@@ -18,12 +18,26 @@ fn id(symbol: &str) -> InstrumentId {
     InstrumentId::new(symbol).expect("non-blank instrument id")
 }
 
+/// A demand costing one wire subscription — the single-feed venue case, and
+/// the shape every case below was written against.
 fn demand(symbol: &str, reason: DemandReason, strategy: Option<&str>, at: i64) -> Demand {
+    weighted(symbol, reason, strategy, at, 1)
+}
+
+/// A demand costing `weight` wire subscriptions (KR = 3, US = 2).
+fn weighted(
+    symbol: &str,
+    reason: DemandReason,
+    strategy: Option<&str>,
+    at: i64,
+    weight: u16,
+) -> Demand {
     Demand {
         instrument_id: id(symbol),
         reason,
         strategy_id: strategy.map(str::to_string),
         requested_at_ns: at,
+        weight,
     }
 }
 
@@ -957,4 +971,230 @@ fn contract_codes_and_ranks_are_stable() {
         ["LIMIT_EXCEEDED", "LIMIT_RESERVED_FOR_TRADING", "COOLDOWN"]
     );
     assert_eq!(KIS_WS_SUBSCRIPTION_CAP_DEFAULT, 40);
+}
+
+// --- wire-unit accounting (GPT-AUTO-CHECK-0002 P0) -------------------------
+
+/// A KIS KR instrument is three subscriptions, so the cap of 40 holds 13 of
+/// them and one wire unit is left over. Counting instruments instead would open
+/// 120 subscriptions against a 40-subscription connection.
+#[test]
+fn kr_weight_three_fills_the_forty_unit_cap_with_thirteen_instruments() {
+    let mut allocator =
+        Allocator::new(KIS_WS_SUBSCRIPTION_CAP_DEFAULT, COOLDOWN_NS).expect("valid limit");
+    let demands: Vec<Demand> = (0..20)
+        .map(|index| {
+            weighted(
+                &format!("{:06}", index * 10),
+                DemandReason::EntryNearCandidate,
+                Some("s_a"),
+                100 + i64::from(index),
+                3,
+            )
+        })
+        .collect();
+
+    let allocation = allocator.allocate(&demands, 1_000).expect("allocates");
+    assert_eq!(allocation.subscribed.len(), 13, "13 x 3 = 39 of 40 units");
+    assert_eq!(allocation.granted_weight(), 39);
+    assert!(allocation.granted_weight() <= allocator.limit());
+    assert_eq!(allocation.rejected.len(), 7);
+    assert!(
+        allocation
+            .rejected
+            .iter()
+            .all(|rejection| rejection.reason == RejectReason::LimitExceeded)
+    );
+}
+
+/// US instruments cost two, so the same cap holds twenty of them.
+#[test]
+fn us_weight_two_fills_the_same_cap_with_twenty_instruments() {
+    let mut allocator =
+        Allocator::new(KIS_WS_SUBSCRIPTION_CAP_DEFAULT, COOLDOWN_NS).expect("valid limit");
+    let demands: Vec<Demand> = (0..25)
+        .map(|index| {
+            weighted(
+                &format!("SYM{index:03}"),
+                DemandReason::EntryNearCandidate,
+                Some("s_a"),
+                100 + i64::from(index),
+                2,
+            )
+        })
+        .collect();
+
+    let allocation = allocator.allocate(&demands, 1_000).expect("allocates");
+    assert_eq!(allocation.subscribed.len(), 20);
+    assert_eq!(allocation.granted_weight(), 40);
+}
+
+/// One wire unit cannot carry a three-unit instrument, and the protective claim
+/// that fails to fit is a capacity breach measured in wire units — not a
+/// provider refusal discovered on the socket.
+#[test]
+fn a_three_unit_instrument_does_not_fit_a_one_unit_cap() {
+    let mut allocator = Allocator::new(1, COOLDOWN_NS).expect("valid limit");
+    let allocation = allocator
+        .allocate(
+            &[weighted(
+                "005930",
+                DemandReason::OpenPosition,
+                Some("s_a"),
+                100,
+                3,
+            )],
+            1_000,
+        )
+        .expect("allocates");
+
+    assert!(allocation.subscribed.is_empty());
+    assert_eq!(allocation.granted_weight(), 0);
+    let breach = allocation
+        .capacity_breach
+        .as_ref()
+        .expect("capital at risk with no feed");
+    assert_eq!(breach.needed, 3, "wire units, not instruments");
+    assert_eq!(breach.limit, 1);
+    assert_eq!(breach.unsubscribed, vec![id("005930")]);
+}
+
+/// A refused heavy claim does not let a lighter, weaker one jump the queue.
+#[test]
+fn a_lighter_weaker_claim_does_not_pack_in_behind_a_refused_one() {
+    let mut allocator = Allocator::new(3, COOLDOWN_NS).expect("valid limit");
+    let allocation = allocator
+        .allocate(
+            &[
+                weighted("000660", DemandReason::OpenPosition, Some("s_a"), 100, 2),
+                weighted("005930", DemandReason::PendingOrder, Some("s_b"), 110, 2),
+                weighted(
+                    "035420",
+                    DemandReason::EntryNearCandidate,
+                    Some("s_c"),
+                    120,
+                    1,
+                ),
+            ],
+            1_000,
+        )
+        .expect("allocates");
+
+    assert_eq!(subscribed(&allocation), vec!["000660".to_string()]);
+    assert_eq!(allocation.granted_weight(), 2);
+    assert_eq!(
+        rejected(&allocation),
+        vec![
+            ("005930".to_string(), RejectReason::LimitExceeded),
+            ("035420".to_string(), RejectReason::LimitExceeded),
+        ],
+        "the spare unit stays unused rather than serving the weakest claim"
+    );
+}
+
+/// Several strategies wanting one instrument still cost one instrument's worth
+/// of wire.
+#[test]
+fn shared_instrument_costs_its_weight_once() {
+    let mut allocator = Allocator::new(3, COOLDOWN_NS).expect("valid limit");
+    let allocation = allocator
+        .allocate(
+            &[
+                weighted("005930", DemandReason::OpenPosition, Some("s_a"), 100, 3),
+                weighted("005930", DemandReason::PendingOrder, Some("s_b"), 105, 3),
+                weighted("005930", DemandReason::OnDemandUi, None, 110, 3),
+            ],
+            1_000,
+        )
+        .expect("allocates");
+    assert_eq!(allocation.subscribed.len(), 1);
+    assert_eq!(allocation.granted_weight(), 3);
+    assert_eq!(allocation.subscribed[0].weight, 3);
+    assert!(allocation.capacity_breach.is_none());
+}
+
+/// The wire cost belongs to the instrument; two callers disagreeing about it is
+/// a bug, not something to resolve by taking the larger.
+#[test]
+fn contradictory_weights_are_refused() {
+    let mut allocator = Allocator::new(8, COOLDOWN_NS).expect("valid limit");
+    assert!(matches!(
+        allocator.allocate(
+            &[
+                weighted("005930", DemandReason::OpenPosition, Some("s_a"), 100, 3),
+                weighted("005930", DemandReason::PendingOrder, Some("s_b"), 105, 2),
+            ],
+            1_000
+        ),
+        Err(FeedError::ConflictingDemandWeight { .. })
+    ));
+    assert!(matches!(
+        allocator.allocate(
+            &[weighted(
+                "005930",
+                DemandReason::OpenPosition,
+                Some("s_a"),
+                100,
+                0
+            )],
+            1_000
+        ),
+        Err(FeedError::InvalidWeight { .. })
+    ));
+    assert!(
+        allocator.subscribed_ids().is_empty(),
+        "a refused cycle must not have touched the allocator"
+    );
+}
+
+/// The weight survives a restart: a restored allocator knows the connection is
+/// already carrying three subscriptions, not one.
+#[test]
+fn weight_round_trips_through_a_snapshot() {
+    let mut allocator = Allocator::new(4, COOLDOWN_NS).expect("valid limit");
+    allocator
+        .allocate(
+            &[weighted(
+                "005930",
+                DemandReason::OpenPosition,
+                Some("s_a"),
+                100,
+                3,
+            )],
+            1_000,
+        )
+        .expect("allocates");
+    let bytes = allocator.snapshot().expect("serializable");
+    let mut restored = Allocator::restore(&bytes).expect("round trip");
+
+    let next = restored
+        .allocate(
+            &[
+                weighted("005930", DemandReason::OpenPosition, Some("s_a"), 100, 3),
+                weighted("000660", DemandReason::OpenPosition, Some("s_b"), 110, 3),
+            ],
+            2_000,
+        )
+        .expect("allocates");
+    assert_eq!(
+        next.granted_weight(),
+        3,
+        "4 units cannot carry two KR instruments"
+    );
+    assert!(next.capacity_breach.is_some());
+
+    // A snapshot whose held weights exceed the limit is corrupt, not clamped.
+    let mut wire: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
+    wire["limit"] = serde_json::json!(2);
+    assert!(matches!(
+        Allocator::restore(&serde_json::to_vec(&wire).expect("serializable")),
+        Err(FeedError::AllocatorStateCorrupt(_))
+    ));
+
+    let mut wire: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
+    wire["held"][0]["weight"] = serde_json::json!(0);
+    assert!(matches!(
+        Allocator::restore(&serde_json::to_vec(&wire).expect("serializable")),
+        Err(FeedError::AllocatorStateCorrupt(_))
+    ));
 }

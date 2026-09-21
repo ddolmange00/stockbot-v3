@@ -4,6 +4,19 @@
 //! per app key, while the engine can want many more. This kernel decides, at
 //! one instant, which instruments hold that scarce capacity.
 //!
+//! # The limit is counted in wire subscriptions, not instruments
+//!
+//! A provider caps **subscriptions**, and one instrument is rarely one
+//! subscription: a KR instrument needs `H0STCNT0` + `H0NXCNT0` + `H0STASP0`
+//! (three), a US one needs the `D` and `R` overseas feeds (two). Counting
+//! instruments against a subscription cap therefore over-commits the connection
+//! by 2-3x and the excess is discovered as a provider refusal, after capital is
+//! already unwatched. Every [`Demand`] carries the [`weight`](Demand::weight) —
+//! the wire cost of that instrument — and [`Allocator::new`]'s `limit`,
+//! [`CapacityBreach`] and the cooldown/eviction bookkeeping are all in those
+//! same units. A caller whose instruments each cost one wire subscription
+//! passes `weight: 1` and gets the previous behaviour exactly.
+//!
 //! Rules it enforces, all from IN-0065:
 //!
 //! * priority is `OPEN_POSITION > PENDING_ORDER > ENTRY_NEAR_CANDIDATE >
@@ -58,7 +71,10 @@ use crate::error::FeedError;
 pub const KIS_WS_SUBSCRIPTION_CAP_DEFAULT: usize = 40;
 
 /// Snapshot format version written by [`Allocator::snapshot`].
-pub const SNAPSHOT_VERSION: u16 = 1;
+///
+/// `2` adds the per-instrument wire `weight`; a v1 snapshot counted instruments
+/// against a subscription cap and cannot be reinterpreted, so it is refused.
+pub const SNAPSHOT_VERSION: u16 = 2;
 
 feed_enum! {
     /// Why something wants an instrument streamed HOT. Declaration order is
@@ -141,6 +157,11 @@ pub struct Demand {
     pub strategy_id: Option<String>,
     /// When the claim was raised. Used as the FIFO tie-break inside one rank.
     pub requested_at_ns: i64,
+    /// Wire subscriptions this instrument consumes if it is granted (KR = 3,
+    /// US = 2, a single-feed venue = 1). Must be at least 1, and every demand
+    /// for the same instrument must agree: the cost belongs to the instrument,
+    /// not to the caller.
+    pub weight: u16,
 }
 
 /// One granted subscription, shared by every demand for that instrument.
@@ -153,6 +174,9 @@ pub struct Subscription {
     /// Every strategy holding a claim, sorted; empty when all claims were
     /// engine-wide or human.
     pub holders: Vec<String>,
+    /// Wire subscriptions this grant consumes. The sum over
+    /// [`Allocation::subscribed`] never exceeds [`Allocator::limit`].
+    pub weight: u16,
 }
 
 /// A subscription that existed in the previous cycle and does not in this one.
@@ -198,9 +222,10 @@ pub struct CapabilityDegradation {
 /// eviction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapacityBreach {
-    /// Distinct instruments with protective demand this cycle.
+    /// Wire subscriptions the protective demand of this cycle needs — the sum
+    /// of the weights, not a count of instruments.
     pub needed: usize,
-    /// Concurrent subscription ceiling.
+    /// Concurrent wire-subscription ceiling.
     pub limit: usize,
     /// Protective instruments left without a subscription, sorted by id.
     pub unsubscribed: Vec<InstrumentId>,
@@ -219,6 +244,19 @@ pub struct Allocation {
     pub degraded: Vec<CapabilityDegradation>,
     /// Set when a protective instrument was left unsubscribed.
     pub capacity_breach: Option<CapacityBreach>,
+}
+
+impl Allocation {
+    /// Wire subscriptions the granted set consumes.
+    ///
+    /// The invariant a caller asserts against its provider limit: this is what
+    /// the connection will actually hold open.
+    pub fn granted_weight(&self) -> usize {
+        self.subscribed
+            .iter()
+            .map(|subscription| usize::from(subscription.weight))
+            .sum()
+    }
 }
 
 /// Cooldown left behind by an eviction.
@@ -245,6 +283,8 @@ struct Held {
     reason: DemandReason,
     /// Instant the instrument entered its current uninterrupted subscription.
     subscribed_at_ns: i64,
+    /// Wire subscriptions the slot holds open.
+    weight: u16,
 }
 
 /// One instrument's merged demand for this cycle.
@@ -253,6 +293,8 @@ struct Claim {
     instrument_id: InstrumentId,
     /// Strongest reason among the merged demands.
     top_reason: DemandReason,
+    /// Wire cost, identical across every demand for this instrument.
+    weight: u16,
     /// `1` when the allocator still holds a cooldown record for this
     /// instrument, `0` otherwise. Part of the sort key, so an instrument that
     /// was recently evicted queues behind an equally ranked instrument that was
@@ -288,6 +330,7 @@ impl Claim {
             instrument_id: self.instrument_id,
             reasons: self.reasons.into_iter().collect(),
             holders: self.holders.into_iter().collect(),
+            weight: self.weight,
         }
     }
 }
@@ -314,6 +357,7 @@ struct HeldRecord {
     /// rather than silently reinterpreted.
     rank: u8,
     subscribed_at_ns: i64,
+    weight: u16,
 }
 
 /// One cooldown on the wire.
@@ -343,12 +387,14 @@ pub struct Allocator {
 }
 
 impl Allocator {
-    /// Builds an allocator for `limit` concurrent subscriptions.
+    /// Builds an allocator for `limit` concurrent **wire subscriptions**.
     ///
     /// `limit` is the venue/app-key ceiling (see
-    /// [`KIS_WS_SUBSCRIPTION_CAP_DEFAULT`]); zero is refused because it can
-    /// never subscribe anything. `cooldown_ns` may be `0` (eviction with no
-    /// hold-off) but not negative.
+    /// [`KIS_WS_SUBSCRIPTION_CAP_DEFAULT`]) counted the way the provider counts
+    /// it — subscriptions, not instruments. With KR instruments at
+    /// [`Demand::weight`] 3, a limit of 40 holds 13 instruments and leaves one
+    /// unit spare. Zero is refused because it can never subscribe anything.
+    /// `cooldown_ns` may be `0` (eviction with no hold-off) but not negative.
     pub fn new(limit: usize, cooldown_ns: i64) -> Result<Allocator, FeedError> {
         if limit == 0 {
             return Err(FeedError::InvalidLimit);
@@ -365,7 +411,7 @@ impl Allocator {
         })
     }
 
-    /// Concurrent subscription ceiling.
+    /// Concurrent wire-subscription ceiling.
     pub const fn limit(&self) -> usize {
         self.limit
     }
@@ -421,10 +467,15 @@ impl Allocator {
             .iter()
             .map(|(id, claim)| (id.clone(), claim.rank()))
             .collect();
-        let protective: BTreeMap<String, InstrumentId> = claims
+        let protective: BTreeMap<String, (InstrumentId, u16)> = claims
             .values()
             .filter(|claim| claim.top_reason.is_protective())
-            .map(|claim| (claim.key().to_string(), claim.instrument_id.clone()))
+            .map(|claim| {
+                (
+                    claim.key().to_string(),
+                    (claim.instrument_id.clone(), claim.weight),
+                )
+            })
             .collect();
 
         let mut ordered: Vec<Claim> = claims.into_values().collect();
@@ -441,16 +492,18 @@ impl Allocator {
         // A cooldown exists to stop two candidates flapping over one slot. With
         // spare capacity there is nothing to flap over, and an open position is
         // never made to wait, so the hold-off narrows to exactly that case.
-        let trading_contended = trading.len() > self.limit;
-        let mut granted: Vec<Claim> = Vec::with_capacity(self.limit);
+        let trading_contended = total_weight(&trading) > self.limit;
+        let mut granted: Vec<Claim> = Vec::new();
+        let mut survivors: Vec<Claim> = Vec::new();
         for claim in trading {
             if trading_contended && !claim.top_reason.is_protective() && self.is_cooling(&claim) {
                 Self::refuse(&mut rejected, claim, RejectReason::Cooldown);
             } else {
-                granted.push(claim);
+                survivors.push(claim);
             }
         }
-        let overflow = granted.split_off(self.limit.min(granted.len()));
+        let mut used = 0_usize;
+        let overflow = Self::fit(survivors, self.limit, &mut used, &mut granted);
         for claim in overflow {
             Self::refuse(&mut rejected, claim, RejectReason::LimitExceeded);
         }
@@ -458,26 +511,25 @@ impl Allocator {
         // If any trading demand went unserved this cycle, the desk does not get
         // a stream out of the same connection.
         let trading_refused = !rejected.is_empty();
-        let spare = self.limit - granted.len();
+        let spare = self.limit - used;
         if trading_refused {
             for claim in ui {
                 Self::refuse(&mut rejected, claim, RejectReason::LimitReservedForTrading);
             }
         } else {
-            let ui_contended = ui.len() > spare;
-            let mut ui_granted: Vec<Claim> = Vec::new();
+            let ui_contended = total_weight(&ui) > spare;
+            let mut ui_survivors: Vec<Claim> = Vec::new();
             for claim in ui {
                 if ui_contended && self.is_cooling(&claim) {
                     Self::refuse(&mut rejected, claim, RejectReason::Cooldown);
                 } else {
-                    ui_granted.push(claim);
+                    ui_survivors.push(claim);
                 }
             }
-            let ui_overflow = ui_granted.split_off(spare.min(ui_granted.len()));
+            let ui_overflow = Self::fit(ui_survivors, self.limit, &mut used, &mut granted);
             for claim in ui_overflow {
                 Self::refuse(&mut rejected, claim, RejectReason::LimitReservedForTrading);
             }
-            granted.extend(ui_granted);
         }
 
         // Only a claim that actually took a slot clears its cooldown: a
@@ -563,13 +615,17 @@ impl Allocator {
         let unsubscribed: Vec<InstrumentId> = protective
             .iter()
             .filter(|(key, _)| !granted_keys.contains(*key))
-            .map(|(_, id)| id.clone())
+            .map(|(_, (id, _))| id.clone())
             .collect();
         let capacity_breach = if unsubscribed.is_empty() {
             None
         } else {
             Some(CapacityBreach {
-                needed: protective.len(),
+                // Wire units, because that is the ceiling that refused them.
+                needed: protective
+                    .values()
+                    .map(|(_, weight)| usize::from(*weight))
+                    .sum(),
                 limit: self.limit,
                 unsubscribed,
             })
@@ -589,6 +645,7 @@ impl Allocator {
                         instrument_id: claim.instrument_id.clone(),
                         reason: claim.top_reason,
                         subscribed_at_ns,
+                        weight: claim.weight,
                     },
                 )
             })
@@ -618,6 +675,7 @@ impl Allocator {
                     reason: held.reason,
                     rank: held.reason.rank(),
                     subscribed_at_ns: held.subscribed_at_ns,
+                    weight: held.weight,
                 })
                 .collect(),
             cooldowns: self
@@ -666,10 +724,14 @@ impl Allocator {
                 wire.cooldown_ns
             )));
         }
-        if wire.held.len() > wire.limit {
+        let held_weight: usize = wire
+            .held
+            .iter()
+            .map(|record| usize::from(record.weight))
+            .sum();
+        if held_weight > wire.limit {
             return Err(FeedError::AllocatorStateCorrupt(format!(
-                "{} held subscriptions exceed limit {}",
-                wire.held.len(),
+                "{held_weight} held wire subscriptions exceed limit {}",
                 wire.limit
             )));
         }
@@ -677,6 +739,12 @@ impl Allocator {
         let mut latest_observed_ns: Option<i64> = None;
         let mut current: BTreeMap<String, Held> = BTreeMap::new();
         for record in wire.held {
+            if record.weight == 0 {
+                return Err(FeedError::AllocatorStateCorrupt(format!(
+                    "{} holds weight 0; a subscription costs at least 1 wire unit",
+                    record.instrument_id
+                )));
+            }
             if record.rank != record.reason.rank() {
                 return Err(FeedError::AllocatorStateCorrupt(format!(
                     "{} holds rank {} but reason {}",
@@ -689,6 +757,7 @@ impl Allocator {
                 instrument_id: record.instrument_id,
                 reason: record.reason,
                 subscribed_at_ns: record.subscribed_at_ns,
+                weight: record.weight,
             };
             if current.insert(key.clone(), held).is_some() {
                 return Err(FeedError::AllocatorStateCorrupt(format!(
@@ -758,6 +827,35 @@ impl Allocator {
         })
     }
 
+    /// Grants claims in priority order until one does not fit, and returns the
+    /// rest.
+    ///
+    /// **Stops at the first claim that does not fit** instead of skipping it to
+    /// pack a lighter one in behind it. Packing would let a cheaper, weaker
+    /// claim take capacity a stronger one was refused, which is the priority
+    /// inversion IN-0065 exists to prevent; the cost is at most `weight - 1`
+    /// unused wire units.
+    fn fit(
+        ordered: Vec<Claim>,
+        limit: usize,
+        used: &mut usize,
+        granted: &mut Vec<Claim>,
+    ) -> Vec<Claim> {
+        let mut overflow = Vec::new();
+        let mut full = false;
+        for claim in ordered {
+            let cost = usize::from(claim.weight);
+            if full || *used + cost > limit {
+                full = true;
+                overflow.push(claim);
+                continue;
+            }
+            *used += cost;
+            granted.push(claim);
+        }
+        overflow
+    }
+
     /// Whether a live cooldown outranks this claim.
     fn is_cooling(&self, claim: &Claim) -> bool {
         self.cooldown
@@ -796,9 +894,21 @@ impl Allocator {
                 Some(id) => Some(id.clone()),
                 None => None,
             };
+            if demand.weight == 0 {
+                return Err(FeedError::InvalidWeight {
+                    instrument_id: demand.instrument_id.as_str().to_string(),
+                });
+            }
             let key = demand.instrument_id.as_str().to_string();
             match claims.get_mut(&key) {
                 Some(claim) => {
+                    if claim.weight != demand.weight {
+                        return Err(FeedError::ConflictingDemandWeight {
+                            instrument_id: key,
+                            first: claim.weight,
+                            second: demand.weight,
+                        });
+                    }
                     if demand.reason.rank() < claim.rank() {
                         claim.top_reason = demand.reason;
                         claim.claimed_at_ns = demand.requested_at_ns;
@@ -822,6 +932,7 @@ impl Allocator {
                         Claim {
                             instrument_id: demand.instrument_id.clone(),
                             top_reason: demand.reason,
+                            weight: demand.weight,
                             cooldown_flag: 0,
                             claimed_at_ns: demand.requested_at_ns,
                             reasons,
@@ -833,4 +944,9 @@ impl Allocator {
         }
         Ok(claims)
     }
+}
+
+/// Wire subscriptions a set of claims would consume.
+fn total_weight(claims: &[Claim]) -> usize {
+    claims.iter().map(|claim| usize::from(claim.weight)).sum()
 }

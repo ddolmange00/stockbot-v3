@@ -1,0 +1,76 @@
+//! `stock-stream` — the KIS realtime websocket runtime (S8 E-4a).
+//!
+//! The workspace's first async, network-touching crate. Everything below it is
+//! a pure kernel; this crate is the only place a socket, a credential or a
+//! wall clock exists, and it adds **no market semantics of its own**.
+//!
+//! # Assembly
+//!
+//! | this crate | reused kernel | what the kernel decides |
+//! |---|---|---|
+//! | [`auth`] | — | (approval exchange, this crate only) |
+//! | [`session`] | — | (socket, subscribe diff, reconnect ladder) |
+//! | [`pipeline`] | [`stock_provider::kis::frame`] | what a realtime line says |
+//! | [`pipeline`] | [`stock_provider::quote`] | normal / locked / crossed / one-sided / empty / stale |
+//! | [`pipeline`] | [`stock_provider::aggregate`] | which second closed, revised, or never had a feed |
+//! | [`pipeline`] | [`stock_feed::dedup`] | is this record a retransmit |
+//! | [`pipeline`] | [`stock_feed::sequence`] | is the stream sequenced, gapped or stale |
+//! | [`pipeline`] | [`stock_lake`] | what is committed in a partition |
+//! | [`hot`] | [`stock_feed::alloc`] | which instruments may hold a scarce subscription |
+//! | [`config`] | [`stock_domain`] · [`stock_data::calendar`] | identity, market, session zone |
+//!
+//! # Data flow
+//!
+//! ```text
+//!   Demand[] ─▶ hot::HotSet ─▶ watch<Vec<Subscription>> ─▶ session::KisWsSession
+//!                                                              │ bounded mpsc
+//!                                                              ▼
+//!                                             pipeline::Pipeline ─▶ CommitUnit
+//!                                                     │                  │
+//!                                            latest book (memory)   LakeWriter
+//!                                                                        ▼
+//!                                              lake/canonical/bars/market=KR/tf=S1/…
+//! ```
+//!
+//! # Invariants
+//!
+//! * **No order capability.** [`config::StreamCredentials`] has no account
+//!   field and the boot guard refuses an env file that carries one, so the
+//!   process cannot place, amend or cancel anything.
+//! * **No secret in a log, an error or a snapshot.** See [`config::SecretString`]
+//!   and the note at the top of [`error`].
+//! * **No unbounded channel.** The session event channel is bounded and full
+//!   means wait, never drop (`IMP-CODE-RULES` §8).
+//! * **No clock inside a kernel.** Every instant enters as an explicit
+//!   `now_ns`, so a replay of the same frames produces the same bars.
+//! * **No `unwrap`/`expect` outside tests.**
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod auth;
+pub mod config;
+pub mod error;
+pub mod hot;
+pub mod pipeline;
+pub mod session;
+
+pub use error::StreamError;
+
+/// Reads the wall clock as epoch nanoseconds.
+///
+/// The **only** clock read in the crate. Everything downstream takes the result
+/// as an argument, which is what makes live and replay the same code path. A
+/// pre-1970 clock is refused rather than wrapped into a negative instant.
+pub fn wall_clock_ns() -> Result<i64, StreamError> {
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| StreamError::Config {
+            field: "system clock",
+            reason: "is set before 1970-01-01".to_string(),
+        })?;
+    i64::try_from(since_epoch.as_nanos()).map_err(|_| StreamError::Config {
+        field: "system clock",
+        reason: "is outside the representable nanosecond range".to_string(),
+    })
+}

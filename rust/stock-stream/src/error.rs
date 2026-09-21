@@ -1,0 +1,172 @@
+//! One error type for the whole crate.
+//!
+//! # Why the network errors are re-categorised rather than wrapped
+//!
+//! `reqwest::Error` and `tungstenite::Error` render request URLs, response
+//! bodies and handshake headers in their `Display`. The approval exchange posts
+//! the app key and app secret and receives an approval key, so letting either
+//! error's own text reach a log or a `?` chain is how a credential ends up in a
+//! log file. Every transport failure therefore collapses into a **category**
+//! ([`StreamError::ApprovalTransport`], [`StreamError::WebSocket`]) whose payload
+//! is a fixed string this crate wrote, never provider text.
+//!
+//! The kernel errors (`ProviderError`, `FeedError`, `LakeError`, `DomainError`)
+//! are carried transparently: they describe our own data, contain no
+//! credentials, and their codes are the contract the callers already read.
+
+use stock_domain::error::DomainError;
+use stock_feed::error::FeedError;
+use stock_lake::error::LakeError;
+use stock_provider::error::ProviderError;
+
+/// Everything that can go wrong in the KIS stream runtime.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum StreamError {
+    /// A configuration value is outside its contract.
+    #[error("config: {field} {reason}")]
+    Config {
+        /// Field that was refused.
+        field: &'static str,
+        /// Why it was refused.
+        reason: String,
+    },
+
+    /// The env file could not be read or parsed. The offending *value* is never
+    /// echoed — only the key and the line number.
+    #[error("env file {path}: line {line}: {reason}")]
+    EnvFile {
+        /// Path of the file.
+        path: String,
+        /// 1-based line number.
+        line: usize,
+        /// What was wrong with the line.
+        reason: String,
+    },
+
+    /// A required env key is absent or blank.
+    #[error("env file {path}: {key} is required and must not be blank")]
+    EnvMissing {
+        /// Path of the file.
+        path: String,
+        /// Key that was missing.
+        key: String,
+    },
+
+    /// The boot guard refused the process. Order capability, not a typo.
+    #[error("boot refused: {reason}")]
+    BootRefused {
+        /// Named reason, safe to log.
+        reason: String,
+    },
+
+    /// The approval exchange failed below the HTTP status layer.
+    #[error("KIS approval request failed while {stage} (provider text withheld)")]
+    ApprovalTransport {
+        /// Stage of the exchange, e.g. `sending`, `reading the body`.
+        stage: &'static str,
+    },
+
+    /// The approval endpoint answered with a non-success status.
+    #[error("KIS approval returned HTTP {status} (body withheld)")]
+    ApprovalStatus {
+        /// HTTP status code.
+        status: u16,
+    },
+
+    /// The approval response carried no usable `approval_key`.
+    #[error("KIS approval response carried no usable approval_key")]
+    ApprovalMissingKey,
+
+    /// The websocket transport failed. `category` is one of this crate's own
+    /// strings ([`crate::session::ws_category`]).
+    #[error("websocket: {category}")]
+    WebSocket {
+        /// Transport failure category.
+        category: String,
+    },
+
+    /// A HOT demand cannot be turned into a KIS subscription identity.
+    #[error("unsupported subscription target: {reason}")]
+    UnsupportedTarget {
+        /// Why the identity was refused.
+        reason: String,
+    },
+
+    /// The consumer of the session event channel is gone. Nothing is dropped on
+    /// the floor: the session stops instead.
+    #[error("session event channel closed before the session finished")]
+    EventChannelClosed,
+
+    /// A bar could not be turned into a canonical row.
+    #[error("bar row: {reason}")]
+    BarRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
+    /// Arrow rejected the record batch.
+    #[error("arrow: {reason}")]
+    Arrow {
+        /// Arrow's own message (no credentials pass through here).
+        reason: String,
+    },
+
+    /// Provider kernel error (frame parse, quote normalization, aggregation).
+    #[error(transparent)]
+    Provider(#[from] ProviderError),
+
+    /// Feed kernel error (allocation, dedup, sequence).
+    #[error(transparent)]
+    Feed(#[from] FeedError),
+
+    /// Lake error (commit, manifest, layout).
+    #[error(transparent)]
+    Lake(#[from] LakeError),
+
+    /// Domain contract error.
+    #[error(transparent)]
+    Domain(#[from] DomainError),
+
+    /// Filesystem failure outside the lake's own paths.
+    #[error("io {path}: {kind}")]
+    Io {
+        /// Path involved.
+        path: String,
+        /// `std::io::ErrorKind` rendering.
+        kind: String,
+    },
+}
+
+impl From<arrow::error::ArrowError> for StreamError {
+    fn from(err: arrow::error::ArrowError) -> StreamError {
+        StreamError::Arrow {
+            reason: err.to_string(),
+        }
+    }
+}
+
+impl StreamError {
+    /// A short, stable code for logs and counters.
+    pub fn code(&self) -> &'static str {
+        match self {
+            StreamError::Config { .. } => "CONFIG",
+            StreamError::EnvFile { .. } => "ENV_FILE",
+            StreamError::EnvMissing { .. } => "ENV_MISSING",
+            StreamError::BootRefused { .. } => "BOOT_REFUSED",
+            StreamError::ApprovalTransport { .. } => "APPROVAL_TRANSPORT",
+            StreamError::ApprovalStatus { .. } => "APPROVAL_STATUS",
+            StreamError::ApprovalMissingKey => "APPROVAL_MISSING_KEY",
+            StreamError::WebSocket { .. } => "WEBSOCKET",
+            StreamError::UnsupportedTarget { .. } => "UNSUPPORTED_TARGET",
+            StreamError::EventChannelClosed => "EVENT_CHANNEL_CLOSED",
+            StreamError::BarRow { .. } => "BAR_ROW",
+            StreamError::Arrow { .. } => "ARROW",
+            StreamError::Provider(_) => "PROVIDER",
+            StreamError::Feed(_) => "FEED",
+            StreamError::Lake(_) => "LAKE",
+            StreamError::Domain(_) => "DOMAIN",
+            StreamError::Io { .. } => "IO",
+        }
+    }
+}

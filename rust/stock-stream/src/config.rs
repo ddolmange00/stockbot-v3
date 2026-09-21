@@ -1,0 +1,452 @@
+//! Credentials, endpoints and the boot guard.
+//!
+//! # Secret discipline
+//!
+//! [`SecretString`] is the only container for an app key, an app secret or an
+//! approval key. Its `Debug` prints `<redacted>`, it has no `Display`, no
+//! `Serialize` and no `PartialEq`, and the single accessor is named
+//! [`SecretString::expose`] so a call site that leaks one is visible in review.
+//! Nothing in this crate formats a secret into an error, a log line or a
+//! snapshot.
+//!
+//! # Boot guard
+//!
+//! Same rules as `stockbot/shared/utils/env_loader.py::TraderEnvGuard`
+//! (`KIS_ENV` is `paper` or `prod`; `KIS_BASE_URL` must match it) plus the
+//! `KisQuoteOnlyConfig` principle: this process is **structurally
+//! order-incapable**, so an env file that carries an account number — or
+//! `ENABLE_TRADING=true`, or a live-trading confirmation — is refused at boot
+//! rather than ignored. [`StreamCredentials`] has no account field at all, so
+//! even a bypassed guard could not place an order with it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+
+use chrono::{NaiveDate, TimeZone};
+use stock_data::calendar::session::market_tz;
+use stock_domain::market::MarketId;
+
+use crate::error::StreamError;
+
+/// KIS production REST host (canonical form).
+pub const KIS_PROD_REST: &str = "https://openapi.koreainvestment.com:9443";
+/// KIS paper REST host (canonical form).
+pub const KIS_PAPER_REST: &str = "https://openapivts.koreainvestment.com:29443";
+/// KIS production realtime websocket endpoint.
+pub const KIS_PROD_WS: &str = "ws://ops.koreainvestment.com:21000";
+/// KIS paper realtime websocket endpoint.
+pub const KIS_PAPER_WS: &str = "ws://ops.koreainvestment.com:31000";
+
+/// Accepted spellings of the production REST host, mirroring
+/// `env_loader.KIS_PROD_URLS`.
+const PROD_REST_URLS: [&str; 2] = [KIS_PROD_REST, "https://openapi.koreainvestment.com"];
+/// Accepted spellings of the paper REST host, mirroring
+/// `env_loader.KIS_PAPER_URLS`.
+const PAPER_REST_URLS: [&str; 2] = [KIS_PAPER_REST, "https://openapivts.koreainvestment.com"];
+
+/// Env keys that make a process order-capable, or that only exist because one
+/// is. Any of them present is a boot refusal (`reason` is the key name; the
+/// value is never read or echoed).
+const ORDER_CAPABLE_KEYS: [&str; 2] = ["ENABLE_TRADING", "CONFIRM_LIVE_TRADING"];
+
+/// Substring that marks an account-bearing env key (`KIS_ACCOUNT_NO`,
+/// `KIS_QUOTE_ACCOUNT_NO`, `ACCOUNT_PRODUCT_CODE`, ...). Matched as a substring
+/// rather than a fixed list so a renamed account variable still trips the guard.
+const ACCOUNT_KEY_MARKER: &str = "ACCOUNT";
+
+/// A string whose content must never reach a log, an error or a snapshot.
+#[derive(Clone)]
+pub struct SecretString(String);
+
+impl SecretString {
+    /// Wraps a secret, refusing a blank one: an empty credential is a
+    /// misconfiguration that would otherwise fail much later, at the provider.
+    pub fn new(value: impl Into<String>) -> Result<SecretString, StreamError> {
+        let value = value.into();
+        if value.trim().is_empty() {
+            return Err(StreamError::Config {
+                field: "secret",
+                reason: "must not be blank".to_string(),
+            });
+        }
+        Ok(SecretString(value))
+    }
+
+    /// The secret itself. Every call site is a place a credential can escape;
+    /// there are exactly three in this crate (the approval POST body and the
+    /// subscribe payload builder).
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretString(<redacted>)")
+    }
+}
+
+/// Which KIS environment the process talks to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum KisEnv {
+    /// Paper (모의투자).
+    Paper,
+    /// Production. Read-only here: this crate has no order path.
+    Prod,
+}
+
+impl KisEnv {
+    /// Parses `paper` / `prod`, case-insensitively. Anything else is refused
+    /// rather than defaulted — a typo must not silently select production.
+    pub fn parse(raw: &str) -> Result<KisEnv, StreamError> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "PAPER" => Ok(KisEnv::Paper),
+            "PROD" => Ok(KisEnv::Prod),
+            other => Err(StreamError::BootRefused {
+                reason: format!("KIS_ENV must be 'paper' or 'prod', got {other:?}"),
+            }),
+        }
+    }
+
+    /// Contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            KisEnv::Paper => "paper",
+            KisEnv::Prod => "prod",
+        }
+    }
+
+    /// REST host the approval exchange runs against.
+    pub const fn rest_base(self) -> &'static str {
+        match self {
+            KisEnv::Paper => KIS_PAPER_REST,
+            KisEnv::Prod => KIS_PROD_REST,
+        }
+    }
+
+    /// Realtime websocket endpoint.
+    pub const fn ws_url(self) -> &'static str {
+        match self {
+            KisEnv::Paper => KIS_PAPER_WS,
+            KisEnv::Prod => KIS_PROD_WS,
+        }
+    }
+
+    /// Refuses a `KIS_BASE_URL` that belongs to the other environment.
+    ///
+    /// A paper env pointed at the production host (or the reverse) is the
+    /// configuration that sends paper intent to a live account, so it fails the
+    /// boot instead of being corrected.
+    pub fn check_base_url(self, base_url: &str) -> Result<(), StreamError> {
+        let trimmed = base_url.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let is_prod = PROD_REST_URLS.contains(&trimmed);
+        let is_paper = PAPER_REST_URLS.contains(&trimmed);
+        if !is_prod && !is_paper {
+            return Err(StreamError::BootRefused {
+                reason: format!(
+                    "KIS_BASE_URL {trimmed:?} is neither a KIS paper nor a KIS prod host"
+                ),
+            });
+        }
+        match self {
+            KisEnv::Prod if !is_prod => Err(StreamError::BootRefused {
+                reason: format!("KIS_ENV=prod but KIS_BASE_URL looks like paper: {trimmed:?}"),
+            }),
+            KisEnv::Paper if !is_paper => Err(StreamError::BootRefused {
+                reason: format!("KIS_ENV=paper but KIS_BASE_URL looks like prod: {trimmed:?}"),
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A parsed env file: keys and values, with the path kept for error messages.
+///
+/// Values are held verbatim and are never logged. The parser follows the same
+/// conventions as `stockbot/shared/utils/env_loader.py`: `KEY=VALUE`, `#`
+/// comment lines, a whitespace-introduced inline comment on unquoted values,
+/// and matching surrounding quotes taken verbatim.
+#[derive(Debug)]
+pub struct EnvFile {
+    path: String,
+    entries: BTreeMap<String, String>,
+}
+
+impl EnvFile {
+    /// Reads and parses a file.
+    pub fn read(path: &Path) -> Result<EnvFile, StreamError> {
+        let text = std::fs::read_to_string(path).map_err(|err| StreamError::Io {
+            path: path.display().to_string(),
+            kind: err.kind().to_string(),
+        })?;
+        EnvFile::parse(&path.display().to_string(), &text)
+    }
+
+    /// Parses already-read text. Split out so the golden tests never touch a
+    /// real env file.
+    pub fn parse(path: &str, text: &str) -> Result<EnvFile, StreamError> {
+        let mut entries = BTreeMap::new();
+        for (index, raw_line) in text.lines().enumerate() {
+            let line_no = index + 1;
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let Some((key, value)) = line.split_once('=') else {
+                return Err(StreamError::EnvFile {
+                    path: path.to_string(),
+                    line: line_no,
+                    reason: "expected KEY=VALUE".to_string(),
+                });
+            };
+            let key = key.trim().to_string();
+            if key.is_empty() {
+                return Err(StreamError::EnvFile {
+                    path: path.to_string(),
+                    line: line_no,
+                    reason: "blank key".to_string(),
+                });
+            }
+            let value = parse_value(value).map_err(|reason| StreamError::EnvFile {
+                path: path.to_string(),
+                line: line_no,
+                reason,
+            })?;
+            entries.insert(key, value);
+        }
+        Ok(EnvFile {
+            path: path.to_string(),
+            entries,
+        })
+    }
+
+    /// Path this file came from.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Value of a key, if present.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(String::as_str)
+    }
+
+    /// Keys, sorted. Values are deliberately not exposed in bulk.
+    pub fn keys(&self) -> Vec<&str> {
+        self.entries.keys().map(String::as_str).collect()
+    }
+
+    fn require(&self, key: &str) -> Result<&str, StreamError> {
+        match self.get(key) {
+            Some(value) if !value.trim().is_empty() => Ok(value),
+            _ => Err(StreamError::EnvMissing {
+                path: self.path.clone(),
+                key: key.to_string(),
+            }),
+        }
+    }
+}
+
+/// Parses the right-hand side of a `KEY=VALUE` line.
+fn parse_value(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if let Some(quote) = raw.chars().next().filter(|c| *c == '"' || *c == '\'') {
+        let rest = &raw[quote.len_utf8()..];
+        let Some(close) = rest.find(quote) else {
+            return Err("unmatched opening quote in value".to_string());
+        };
+        let suffix = &rest[close + quote.len_utf8()..];
+        let trimmed_suffix = suffix.trim();
+        let comment_follows = suffix.chars().next().is_some_and(char::is_whitespace)
+            && trimmed_suffix.starts_with('#');
+        if !trimmed_suffix.is_empty() && !comment_follows {
+            return Err("unexpected text after closing quote".to_string());
+        }
+        return Ok(rest[..close].to_string());
+    }
+    // An inline comment on an unquoted value is whitespace followed by `#`; a
+    // `#` with no preceding whitespace stays, because secrets may contain one.
+    let mut cut = raw.len();
+    let bytes = raw.as_bytes();
+    for index in 1..bytes.len() {
+        if bytes[index] == b'#' && bytes[index - 1].is_ascii_whitespace() {
+            cut = index - 1;
+            break;
+        }
+    }
+    Ok(raw[..cut].trim().to_string())
+}
+
+/// The credentials this process may hold: an environment and one read-only
+/// app key pair. **There is no account field**, so a balance query or an order
+/// is not expressible with this type.
+#[derive(Debug)]
+pub struct StreamCredentials {
+    env: KisEnv,
+    app_key: SecretString,
+    app_secret: SecretString,
+    rest_base: String,
+    ws_url: String,
+}
+
+impl StreamCredentials {
+    /// Applies the boot guard and extracts the credentials.
+    pub fn from_env_file(file: &EnvFile) -> Result<StreamCredentials, StreamError> {
+        let accounts: Vec<&str> = file
+            .keys()
+            .into_iter()
+            .filter(|key| key.to_ascii_uppercase().contains(ACCOUNT_KEY_MARKER))
+            .collect();
+        if !accounts.is_empty() {
+            return Err(StreamError::BootRefused {
+                reason: format!(
+                    "the HOT stream is order-incapable and must hold no account variable: {}",
+                    accounts.join(", ")
+                ),
+            });
+        }
+        for key in ORDER_CAPABLE_KEYS {
+            if let Some(value) = file.get(key)
+                && !value.trim().is_empty()
+            {
+                return Err(StreamError::BootRefused {
+                    reason: format!(
+                        "{key} is set; the HOT stream never orders and refuses an \
+                         order-capable env file"
+                    ),
+                });
+            }
+        }
+
+        let env = KisEnv::parse(file.require("KIS_ENV")?)?;
+        if let Some(base_url) = file.get("KIS_BASE_URL") {
+            env.check_base_url(base_url)?;
+        }
+        let app_key = SecretString::new(file.require("KIS_APP_KEY")?)?;
+        let app_secret = SecretString::new(file.require("KIS_APP_SECRET")?)?;
+
+        Ok(StreamCredentials {
+            env,
+            app_key,
+            app_secret,
+            rest_base: env.rest_base().to_string(),
+            ws_url: env.ws_url().to_string(),
+        })
+    }
+
+    /// Environment in force.
+    pub const fn env(&self) -> KisEnv {
+        self.env
+    }
+
+    /// App key.
+    pub const fn app_key(&self) -> &SecretString {
+        &self.app_key
+    }
+
+    /// App secret.
+    pub const fn app_secret(&self) -> &SecretString {
+        &self.app_secret
+    }
+
+    /// REST host for the approval exchange.
+    pub fn rest_base(&self) -> &str {
+        &self.rest_base
+    }
+
+    /// Realtime websocket endpoint.
+    pub fn ws_url(&self) -> &str {
+        &self.ws_url
+    }
+}
+
+/// The trading session the stream is bound to for one run.
+///
+/// A KIS realtime frame carries `HHMMSS` and nothing else, so every instant in
+/// the pipeline is composed against this record. It is resolved once, at the
+/// process edge, and then passed by value: the kernels never look up a calendar
+/// or read a clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionSpec {
+    market: MarketId,
+    date_iso: String,
+    midnight_ns: i64,
+    is_trading_day: bool,
+    early_close: bool,
+}
+
+impl SessionSpec {
+    /// Resolves `date_iso` (`YYYY-MM-DD`) to exchange-local midnight.
+    ///
+    /// The offset is resolved by `chrono-tz` for that date, so a DST boundary is
+    /// data, not a branch. An ambiguous or non-existent local midnight (no
+    /// exchange has one today, but a zone rule change could create one) is
+    /// refused rather than guessed.
+    pub fn resolve(
+        market: MarketId,
+        date_iso: &str,
+        is_trading_day: bool,
+        early_close: bool,
+    ) -> Result<SessionSpec, StreamError> {
+        let date =
+            NaiveDate::parse_from_str(date_iso, "%Y-%m-%d").map_err(|_| StreamError::Config {
+                field: "session date",
+                reason: format!("{date_iso:?} is not YYYY-MM-DD"),
+            })?;
+        let naive_midnight = date.and_hms_opt(0, 0, 0).ok_or(StreamError::Config {
+            field: "session date",
+            reason: "midnight does not exist on that date".to_string(),
+        })?;
+        let local = market_tz(market)
+            .from_local_datetime(&naive_midnight)
+            .single()
+            .ok_or_else(|| StreamError::Config {
+                field: "session date",
+                reason: format!(
+                    "local midnight on {date_iso} is ambiguous or absent in the venue zone"
+                ),
+            })?;
+        let midnight_ns = local
+            .timestamp_nanos_opt()
+            .ok_or_else(|| StreamError::Config {
+                field: "session date",
+                reason: format!("{date_iso} is outside the representable nanosecond range"),
+            })?;
+        Ok(SessionSpec {
+            market,
+            date_iso: date_iso.to_string(),
+            midnight_ns,
+            is_trading_day,
+            early_close,
+        })
+    }
+
+    /// Market the session belongs to.
+    pub const fn market(&self) -> MarketId {
+        self.market
+    }
+
+    /// `YYYY-MM-DD` of the session; also the `date=` partition segment.
+    pub fn date_iso(&self) -> &str {
+        &self.date_iso
+    }
+
+    /// Epoch-ns of `00:00:00` exchange-local on the session date.
+    pub const fn midnight_ns(&self) -> i64 {
+        self.midnight_ns
+    }
+
+    /// Was the exchange open on this date?
+    pub const fn is_trading_day(&self) -> bool {
+        self.is_trading_day
+    }
+
+    /// Does the regular session end early?
+    pub const fn early_close(&self) -> bool {
+        self.early_close
+    }
+}

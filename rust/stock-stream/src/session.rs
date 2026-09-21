@@ -1,0 +1,720 @@
+//! The KIS realtime websocket session: connect, subscribe, receive, reconnect.
+//!
+//! ```text
+//!  targets (watch)                      events (bounded mpsc)
+//!        │                                        ▲
+//!        ▼                                        │
+//!   ┌──────────────────────────────────────────────────────┐
+//!   │ KisWsSession::run                                    │
+//!   │   connect ─▶ subscribe diff (gap) ─▶ recv loop       │
+//!   │        ▲                               │             │
+//!   │        └──── ReconnectTracker ◀────────┘ close/error │
+//!   └──────────────────────────────────────────────────────┘
+//! ```
+//!
+//! # What this module decides, and what it does not
+//!
+//! It owns the socket and nothing else. A received text frame is forwarded
+//! verbatim to the event channel; parsing, aggregation and persistence are
+//! [`crate::pipeline`]'s. The only frame it answers itself is `PINGPONG`, which
+//! is a transport keepalive rather than market data.
+//!
+//! # Backpressure, never a drop
+//!
+//! The event channel is bounded ([`IMP-CODE-RULES`] §8 forbids
+//! `unbounded_channel`). When it is full the session **waits** and counts the
+//! wait in [`SessionMetrics::backpressure_waits`]; it never discards a frame,
+//! because a dropped frame is a bar that silently loses volume. If the consumer
+//! is gone entirely the session stops with
+//! [`StreamError::EventChannelClosed`] rather than reading into a void.
+//!
+//! # Reconnect policy
+//!
+//! `1, 2, 4, 8, 16, 30` seconds, then 30 forever ([`plan/S8.md`] §E). The
+//! counter resets only after a session that stayed up for
+//! [`BackoffPolicy::stable_after`] — resetting on every successful *connect*
+//! would turn an accept-then-drop server into a hot loop.
+//!
+//! [`IMP-CODE-RULES`]: https://example.invalid
+//! [`plan/S8.md`]: https://example.invalid
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use futures_util::sink::SinkExt;
+use futures_util::stream::{SplitSink, StreamExt};
+use serde::Serialize;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, timeout};
+use tokio_tungstenite::tungstenite::{Bytes, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+use crate::auth::ApprovalKey;
+use crate::error::StreamError;
+
+/// Delay between two subscribe requests on one connection.
+///
+/// KIS drops a client that bursts its subscription set; the Python reference
+/// implementation spaces them by 50 ms and that value is carried over.
+pub const DEFAULT_SUBSCRIBE_GAP: Duration = Duration::from_millis(50);
+
+/// How long a silent socket is tolerated before the loop takes an idle turn.
+///
+/// Not a disconnect: the turn exists so a target change is noticed and so the
+/// pipeline can advance its staleness clock on a quiet market.
+pub const DEFAULT_RECV_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Reconnect delays in seconds (`plan/S8.md` §E).
+pub const DEFAULT_BACKOFF_SECS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+
+/// A session that stayed up this long is treated as healthy, so the next
+/// failure starts the ladder from the bottom again.
+pub const DEFAULT_STABLE_AFTER: Duration = Duration::from_secs(60);
+
+/// `tr_type` of a subscribe request.
+pub const TR_TYPE_SUBSCRIBE: &str = "1";
+/// `tr_type` of an unsubscribe request.
+pub const TR_TYPE_UNSUBSCRIBE: &str = "2";
+/// `tr_id` KIS uses for its transport keepalive.
+pub const PINGPONG_TR_ID: &str = "PINGPONG";
+
+/// One realtime feed to hold open: a TR id and its key.
+///
+/// A KR instrument needs two of these (`H0STCNT0` for KRX and `H0NXCNT0` for
+/// NXT), which is why the unit of subscription is this pair and not an
+/// instrument.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Subscription {
+    /// KIS TR id, e.g. `H0STCNT0`.
+    pub tr_id: String,
+    /// TR key: the 6-digit KRX code, or `D<venue><symbol>` overseas.
+    pub tr_key: String,
+}
+
+impl Subscription {
+    /// Builds a subscription, refusing blank parts.
+    pub fn new(
+        tr_id: impl Into<String>,
+        tr_key: impl Into<String>,
+    ) -> Result<Subscription, StreamError> {
+        let tr_id = tr_id.into();
+        let tr_key = tr_key.into();
+        if tr_id.trim().is_empty() || tr_key.trim().is_empty() {
+            return Err(StreamError::UnsupportedTarget {
+                reason: "tr_id and tr_key must both be non-blank".to_string(),
+            });
+        }
+        Ok(Subscription { tr_id, tr_key })
+    }
+}
+
+/// Whether a request opens or closes a feed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SubscribeAction {
+    /// Open the feed (`tr_type = 1`).
+    Subscribe,
+    /// Close the feed (`tr_type = 2`).
+    Unsubscribe,
+}
+
+impl SubscribeAction {
+    /// The `tr_type` string KIS expects.
+    pub const fn tr_type(self) -> &'static str {
+        match self {
+            SubscribeAction::Subscribe => TR_TYPE_SUBSCRIBE,
+            SubscribeAction::Unsubscribe => TR_TYPE_UNSUBSCRIBE,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct PayloadHeader<'a> {
+    approval_key: &'a str,
+    custtype: &'a str,
+    tr_type: &'a str,
+    #[serde(rename = "content-type")]
+    content_type: &'a str,
+}
+
+#[derive(Serialize)]
+struct PayloadInput<'a> {
+    tr_id: &'a str,
+    tr_key: &'a str,
+}
+
+#[derive(Serialize)]
+struct PayloadBody<'a> {
+    input: PayloadInput<'a>,
+}
+
+#[derive(Serialize)]
+struct SubscribePayload<'a> {
+    header: PayloadHeader<'a>,
+    body: PayloadBody<'a>,
+}
+
+/// Builds the JSON a subscribe/unsubscribe request is sent as.
+///
+/// Shape and key order are the KIS sample's, as carried by the Python
+/// reference implementation: a `header` holding the approval key, `custtype`
+/// `P`, the `tr_type` and `content-type: utf-8`, and a `body.input` naming the
+/// feed. Key order is pinned by the struct field order, not by a map, so the
+/// bytes on the wire are reproducible.
+pub fn subscribe_payload(
+    approval: &ApprovalKey,
+    action: SubscribeAction,
+    subscription: &Subscription,
+) -> Result<String, StreamError> {
+    let payload = SubscribePayload {
+        header: PayloadHeader {
+            approval_key: approval.expose(),
+            custtype: "P",
+            tr_type: action.tr_type(),
+            content_type: "utf-8",
+        },
+        body: PayloadBody {
+            input: PayloadInput {
+                tr_id: &subscription.tr_id,
+                tr_key: &subscription.tr_key,
+            },
+        },
+    };
+    serde_json::to_string(&payload).map_err(|_| StreamError::Config {
+        field: "subscribe payload",
+        reason: "could not be serialized".to_string(),
+    })
+}
+
+/// Returns the frame verbatim when it is a KIS `PINGPONG` keepalive.
+///
+/// A realtime data frame is `flag|tr_id|count|payload` and never parses as
+/// JSON, so this check is exact rather than heuristic.
+pub fn heartbeat_frame(raw: &str) -> Option<&str> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let tr_id = value.get("header")?.get("tr_id")?.as_str()?;
+    (tr_id == PINGPONG_TR_ID).then_some(raw)
+}
+
+/// What the session tells its consumer.
+///
+/// Deliberately **not** `#[non_exhaustive]`: a new event must break every
+/// consumer's `match` so it is handled, not absorbed by a wildcard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// The socket is open.
+    Connected,
+    /// A subscribe or unsubscribe request was sent.
+    Requested {
+        /// Open or close.
+        action: SubscribeAction,
+        /// Feed the request names.
+        subscription: Subscription,
+    },
+    /// A market-data frame, verbatim.
+    Frame(String),
+    /// A `PINGPONG` keepalive was answered.
+    Heartbeat,
+    /// The receive timeout elapsed with the socket still open.
+    Idle,
+    /// The connection ended.
+    Disconnected {
+        /// Category of the ending, never provider text.
+        category: String,
+    },
+    /// A reconnect is scheduled.
+    Reconnecting {
+        /// 0-based attempt index within the current ladder.
+        attempt: usize,
+        /// Delay before the next connect.
+        delay: Duration,
+    },
+}
+
+/// Counters a supervisor can read while the session runs.
+#[derive(Debug, Default)]
+pub struct SessionMetrics {
+    frames_forwarded: AtomicU64,
+    heartbeats: AtomicU64,
+    backpressure_waits: AtomicU64,
+    connects: AtomicU64,
+    reconnects: AtomicU64,
+    requests_sent: AtomicU64,
+}
+
+impl SessionMetrics {
+    /// Market-data frames handed to the consumer.
+    pub fn frames_forwarded(&self) -> u64 {
+        self.frames_forwarded.load(Ordering::Relaxed)
+    }
+
+    /// `PINGPONG` frames answered.
+    pub fn heartbeats(&self) -> u64 {
+        self.heartbeats.load(Ordering::Relaxed)
+    }
+
+    /// How often the session had to wait for channel capacity. Non-zero means
+    /// the consumer is slower than the feed — nothing was dropped.
+    pub fn backpressure_waits(&self) -> u64 {
+        self.backpressure_waits.load(Ordering::Relaxed)
+    }
+
+    /// Successful connects, including the first.
+    pub fn connects(&self) -> u64 {
+        self.connects.load(Ordering::Relaxed)
+    }
+
+    /// Scheduled reconnects.
+    pub fn reconnects(&self) -> u64 {
+        self.reconnects.load(Ordering::Relaxed)
+    }
+
+    /// Subscribe and unsubscribe requests written to the socket.
+    pub fn requests_sent(&self) -> u64 {
+        self.requests_sent.load(Ordering::Relaxed)
+    }
+
+    fn bump(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Reconnect ladder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackoffPolicy {
+    steps: Vec<Duration>,
+    stable_after: Duration,
+}
+
+impl BackoffPolicy {
+    /// Builds a ladder. The step list must be non-empty; the last step repeats
+    /// forever, which is what bounds the delay.
+    pub fn new(steps: Vec<Duration>, stable_after: Duration) -> Result<BackoffPolicy, StreamError> {
+        if steps.is_empty() {
+            return Err(StreamError::Config {
+                field: "backoff steps",
+                reason: "must contain at least one delay".to_string(),
+            });
+        }
+        Ok(BackoffPolicy {
+            steps,
+            stable_after,
+        })
+    }
+
+    /// `1, 2, 4, 8, 16, 30` seconds with a 60 s stability window.
+    pub fn kis_default() -> BackoffPolicy {
+        BackoffPolicy {
+            steps: DEFAULT_BACKOFF_SECS
+                .iter()
+                .map(|secs| Duration::from_secs(*secs))
+                .collect(),
+            stable_after: DEFAULT_STABLE_AFTER,
+        }
+    }
+
+    /// Delay for a 0-based attempt index, saturating at the last step.
+    pub fn delay(&self, attempt: usize) -> Duration {
+        let index = attempt.min(self.steps.len() - 1);
+        self.steps[index]
+    }
+
+    /// How long a connection must last to be called stable.
+    pub const fn stable_after(&self) -> Duration {
+        self.stable_after
+    }
+}
+
+/// Where the ladder currently stands.
+///
+/// Split out of the async loop so the sequence is testable without a socket:
+/// this is the whole reconnect *policy*, and [`KisWsSession`] only sleeps for
+/// what it returns.
+#[derive(Clone, Debug)]
+pub struct ReconnectTracker {
+    policy: BackoffPolicy,
+    attempt: usize,
+}
+
+impl ReconnectTracker {
+    /// Starts at the bottom of the ladder.
+    pub fn new(policy: BackoffPolicy) -> ReconnectTracker {
+        ReconnectTracker { policy, attempt: 0 }
+    }
+
+    /// Delay to wait after a connection that lasted `session_duration`.
+    ///
+    /// A session at or beyond [`BackoffPolicy::stable_after`] resets the ladder
+    /// **before** the delay is taken, so a long-lived connection that finally
+    /// drops reconnects in one second.
+    pub fn next_delay(&mut self, session_duration: Duration) -> Duration {
+        if session_duration >= self.policy.stable_after {
+            self.attempt = 0;
+        }
+        let delay = self.policy.delay(self.attempt);
+        self.attempt = self.attempt.saturating_add(1);
+        delay
+    }
+
+    /// Attempts taken since the last reset.
+    pub const fn attempt(&self) -> usize {
+        self.attempt
+    }
+}
+
+/// Everything the session needs that is not a credential.
+#[derive(Clone, Debug)]
+pub struct SessionConfig {
+    /// `ws://` endpoint ([`crate::config::KisEnv::ws_url`], or a test server).
+    pub ws_url: String,
+    /// Delay between two subscription requests.
+    pub subscribe_gap: Duration,
+    /// Silence tolerated before an idle turn.
+    pub recv_timeout: Duration,
+    /// Reconnect ladder.
+    pub backoff: BackoffPolicy,
+}
+
+impl SessionConfig {
+    /// Defaults for a KIS endpoint.
+    pub fn new(ws_url: impl Into<String>) -> Result<SessionConfig, StreamError> {
+        let ws_url = ws_url.into();
+        if ws_url.trim().is_empty() {
+            return Err(StreamError::Config {
+                field: "ws_url",
+                reason: "must not be blank".to_string(),
+            });
+        }
+        Ok(SessionConfig {
+            ws_url,
+            subscribe_gap: DEFAULT_SUBSCRIBE_GAP,
+            recv_timeout: DEFAULT_RECV_TIMEOUT,
+            backoff: BackoffPolicy::kis_default(),
+        })
+    }
+}
+
+/// Why one connection ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// The caller asked the session to stop.
+    Shutdown,
+    /// The connection ended and a reconnect is due.
+    Closed(String),
+}
+
+type WsSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
+
+/// The websocket session.
+///
+/// Holds the approval key for the whole run: KIS issues one per app key and it
+/// is reused across reconnects, so a reconnect storm does not become an
+/// approval-request storm.
+#[derive(Debug)]
+pub struct KisWsSession {
+    config: SessionConfig,
+    approval: ApprovalKey,
+    metrics: Arc<SessionMetrics>,
+}
+
+impl KisWsSession {
+    /// Binds a config to an approval key.
+    pub fn new(config: SessionConfig, approval: ApprovalKey) -> KisWsSession {
+        KisWsSession {
+            config,
+            approval,
+            metrics: Arc::new(SessionMetrics::default()),
+        }
+    }
+
+    /// Shared counters; clone before `run` consumes the session.
+    pub fn metrics(&self) -> Arc<SessionMetrics> {
+        Arc::clone(&self.metrics)
+    }
+
+    /// Runs until `shutdown` flips to `true` or a channel owner disappears.
+    ///
+    /// `targets` is the live subscription set: every change is applied to the
+    /// open connection as a diff, so an instrument that stays HOT is never
+    /// re-subscribed and never loses a tick to a reconnect.
+    pub async fn run(
+        self,
+        mut targets: watch::Receiver<Vec<Subscription>>,
+        events: mpsc::Sender<SessionEvent>,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> Result<(), StreamError> {
+        let mut tracker = ReconnectTracker::new(self.config.backoff.clone());
+        loop {
+            if *shutdown.borrow() {
+                return Ok(());
+            }
+            let wanted = targets.borrow().clone();
+            if wanted.is_empty() {
+                // Nothing is HOT: hold the socket closed rather than keeping an
+                // empty subscription open, and wake on the next change.
+                tokio::select! {
+                    changed = shutdown.changed() => {
+                        if changed.is_err() {
+                            return Ok(());
+                        }
+                    }
+                    changed = targets.changed() => {
+                        if changed.is_err() {
+                            return Ok(());
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let started = Instant::now();
+            let outcome = self
+                .serve_once(&mut targets, &events, &mut shutdown, wanted)
+                .await;
+            let lifetime = started.elapsed();
+
+            let category = match outcome {
+                Ok(Outcome::Shutdown) => return Ok(()),
+                Ok(Outcome::Closed(category)) => category,
+                Err(StreamError::EventChannelClosed) => {
+                    return Err(StreamError::EventChannelClosed);
+                }
+                Err(err) => err.code().to_string(),
+            };
+            tracing::warn!(category = %category, "kis websocket disconnected");
+            self.emit(&events, SessionEvent::Disconnected { category })
+                .await?;
+
+            let attempt = tracker.attempt();
+            let delay = tracker.next_delay(lifetime);
+            SessionMetrics::bump(&self.metrics.reconnects);
+            tracing::info!(
+                attempt,
+                delay_ms = delay.as_millis() as u64,
+                "reconnect scheduled"
+            );
+            self.emit(&events, SessionEvent::Reconnecting { attempt, delay })
+                .await?;
+
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                changed = shutdown.changed() => {
+                    // Either the owner asked to stop or it is gone; both end the run.
+                    let _ = changed;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    async fn serve_once(
+        &self,
+        targets: &mut watch::Receiver<Vec<Subscription>>,
+        events: &mpsc::Sender<SessionEvent>,
+        shutdown: &mut watch::Receiver<bool>,
+        wanted: Vec<Subscription>,
+    ) -> Result<Outcome, StreamError> {
+        let (socket, _response) = tokio_tungstenite::connect_async(self.config.ws_url.as_str())
+            .await
+            .map_err(|err| StreamError::WebSocket {
+                category: ws_category(&err),
+            })?;
+        SessionMetrics::bump(&self.metrics.connects);
+        tracing::info!(url = %self.config.ws_url, "kis websocket connected");
+        self.emit(events, SessionEvent::Connected).await?;
+
+        let (mut sink, mut source) = socket.split();
+        let mut active: BTreeSet<Subscription> = BTreeSet::new();
+        self.apply_targets(&mut sink, &mut active, &wanted, events)
+            .await?;
+
+        loop {
+            tokio::select! {
+                biased;
+
+                changed = shutdown.changed() => {
+                    let _ = changed;
+                    return Ok(Outcome::Shutdown);
+                }
+
+                changed = targets.changed() => {
+                    if changed.is_err() {
+                        return Ok(Outcome::Shutdown);
+                    }
+                    let wanted = targets.borrow().clone();
+                    self.apply_targets(&mut sink, &mut active, &wanted, events).await?;
+                }
+
+                received = timeout(self.config.recv_timeout, source.next()) => {
+                    match received {
+                        Err(_elapsed) => {
+                            self.emit(events, SessionEvent::Idle).await?;
+                        }
+                        Ok(None) => {
+                            return Ok(Outcome::Closed("stream ended".to_string()));
+                        }
+                        Ok(Some(Err(err))) => {
+                            return Ok(Outcome::Closed(ws_category(&err)));
+                        }
+                        Ok(Some(Ok(message))) => {
+                            if let Some(outcome) =
+                                self.handle_message(message, &mut sink, events).await?
+                            {
+                                return Ok(outcome);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns `Some` when the connection is over.
+    async fn handle_message(
+        &self,
+        message: Message,
+        sink: &mut WsSink,
+        events: &mpsc::Sender<SessionEvent>,
+    ) -> Result<Option<Outcome>, StreamError> {
+        match message {
+            Message::Text(text) => {
+                let raw = text.as_str();
+                if heartbeat_frame(raw).is_some() {
+                    let echo = Bytes::from(raw.as_bytes().to_vec());
+                    sink.send(Message::Pong(echo))
+                        .await
+                        .map_err(|err| StreamError::WebSocket {
+                            category: ws_category(&err),
+                        })?;
+                    SessionMetrics::bump(&self.metrics.heartbeats);
+                    self.emit(events, SessionEvent::Heartbeat).await?;
+                } else {
+                    SessionMetrics::bump(&self.metrics.frames_forwarded);
+                    self.emit(events, SessionEvent::Frame(raw.to_string()))
+                        .await?;
+                }
+                Ok(None)
+            }
+            Message::Ping(payload) => {
+                sink.send(Message::Pong(payload))
+                    .await
+                    .map_err(|err| StreamError::WebSocket {
+                        category: ws_category(&err),
+                    })?;
+                Ok(None)
+            }
+            Message::Close(_) => Ok(Some(Outcome::Closed("server sent close".to_string()))),
+            // A binary frame, a pong or a raw frame is not market data on this
+            // feed. It is counted by neither path and deliberately not turned
+            // into an event: inventing a `Frame` out of it would hand the
+            // pipeline bytes it cannot parse.
+            Message::Binary(_) | Message::Pong(_) | Message::Frame(_) => Ok(None),
+        }
+    }
+
+    async fn apply_targets(
+        &self,
+        sink: &mut WsSink,
+        active: &mut BTreeSet<Subscription>,
+        wanted: &[Subscription],
+        events: &mpsc::Sender<SessionEvent>,
+    ) -> Result<(), StreamError> {
+        let wanted: BTreeSet<Subscription> = wanted.iter().cloned().collect();
+        // Releases first: a slot freed before a new claim asks for it is the
+        // difference between a diff that fits under the KIS cap and one that
+        // does not.
+        let removals: Vec<Subscription> = active.difference(&wanted).cloned().collect();
+        let additions: Vec<Subscription> = wanted.difference(active).cloned().collect();
+
+        for subscription in removals {
+            self.send_request(sink, SubscribeAction::Unsubscribe, &subscription, events)
+                .await?;
+            active.remove(&subscription);
+        }
+        for subscription in additions {
+            self.send_request(sink, SubscribeAction::Subscribe, &subscription, events)
+                .await?;
+            active.insert(subscription);
+        }
+        Ok(())
+    }
+
+    async fn send_request(
+        &self,
+        sink: &mut WsSink,
+        action: SubscribeAction,
+        subscription: &Subscription,
+        events: &mpsc::Sender<SessionEvent>,
+    ) -> Result<(), StreamError> {
+        let payload = subscribe_payload(&self.approval, action, subscription)?;
+        sink.send(Message::text(payload))
+            .await
+            .map_err(|err| StreamError::WebSocket {
+                category: ws_category(&err),
+            })?;
+        SessionMetrics::bump(&self.metrics.requests_sent);
+        tracing::debug!(
+            tr_id = %subscription.tr_id,
+            tr_key = %subscription.tr_key,
+            tr_type = action.tr_type(),
+            "subscription request sent"
+        );
+        self.emit(
+            events,
+            SessionEvent::Requested {
+                action,
+                subscription: subscription.clone(),
+            },
+        )
+        .await?;
+        tokio::time::sleep(self.config.subscribe_gap).await;
+        Ok(())
+    }
+
+    /// Sends an event, waiting for capacity rather than dropping it.
+    async fn emit(
+        &self,
+        events: &mpsc::Sender<SessionEvent>,
+        event: SessionEvent,
+    ) -> Result<(), StreamError> {
+        match events.try_send(event) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(event)) => {
+                SessionMetrics::bump(&self.metrics.backpressure_waits);
+                events
+                    .send(event)
+                    .await
+                    .map_err(|_| StreamError::EventChannelClosed)
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(StreamError::EventChannelClosed),
+        }
+    }
+}
+
+/// Collapses a tungstenite error into one of this crate's own category
+/// strings.
+///
+/// Deliberately lossy: `tungstenite::Error::Http` renders the response body and
+/// `Error::Url` renders the URL, and neither belongs in a log next to a
+/// credential exchange. The variant name is enough to act on; the detail lives
+/// in the reconnect behaviour, not in the text.
+pub fn ws_category(error: &tokio_tungstenite::tungstenite::Error) -> String {
+    use tokio_tungstenite::tungstenite::Error;
+    match error {
+        Error::ConnectionClosed => "connection closed",
+        Error::AlreadyClosed => "already closed",
+        Error::Io(_) => "io",
+        Error::Tls(_) => "tls",
+        Error::Capacity(_) => "capacity",
+        Error::Protocol(_) => "protocol",
+        Error::WriteBufferFull(_) => "write buffer full",
+        Error::Utf8(_) => "invalid utf-8",
+        Error::AttackAttempt => "attack attempt",
+        Error::Url(_) => "url",
+        Error::Http(_) => "http handshake",
+        Error::HttpFormat(_) => "http format",
+    }
+    .to_string()
+}

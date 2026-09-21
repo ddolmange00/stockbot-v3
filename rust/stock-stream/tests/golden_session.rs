@@ -1,0 +1,468 @@
+//! Golden: approval, subscribe protocol, keepalive, reconnect ladder,
+//! target diff and backpressure (S8 E-4a §1·§2).
+//!
+//! Every case runs against a loopback server started by `tests/common`. The
+//! reconnect ladder is measured on `tokio`'s **virtual** clock so the real
+//! sequence `1, 2, 4, 8, 16, 30` is asserted without waiting a minute; the
+//! socket cases use a real clock with millisecond delays, because auto-advancing
+//! virtual time next to real I/O readiness proves nothing about either.
+
+mod common;
+
+use std::time::Duration;
+
+use stock_stream::auth::{ApprovalKey, approval_key};
+use stock_stream::config::SecretString;
+use stock_stream::session::{
+    BackoffPolicy, KisWsSession, ReconnectTracker, SessionConfig, SessionEvent, SubscribeAction,
+    Subscription, heartbeat_frame, subscribe_payload,
+};
+use tokio::sync::{mpsc, watch};
+
+use common::{FromClient, MockHttp, MockWs};
+
+const APPROVAL: &str = "test-approval-key";
+const APP_KEY: &str = "PSxxxxxxxxxxAPPKEYxxxxxxxxxx";
+const APP_SECRET: &str = "SEcRETxxxxxxxxxxxxxxxxxxxxxxxxxxSECRET";
+
+fn approval() -> ApprovalKey {
+    ApprovalKey::new(APPROVAL).expect("non-blank approval key")
+}
+
+fn subscription(tr_id: &str, tr_key: &str) -> Subscription {
+    Subscription::new(tr_id, tr_key).expect("non-blank subscription")
+}
+
+/// A session config with millisecond timings, for socket cases.
+fn fast_config(url: &str) -> SessionConfig {
+    SessionConfig {
+        subscribe_gap: Duration::from_millis(1),
+        recv_timeout: Duration::from_millis(50),
+        backoff: BackoffPolicy::new(
+            vec![
+                Duration::from_millis(10),
+                Duration::from_millis(20),
+                Duration::from_millis(40),
+            ],
+            Duration::from_secs(10),
+        )
+        .expect("non-empty ladder"),
+        ..SessionConfig::new(url).expect("session config")
+    }
+}
+
+// --- 1. approval -----------------------------------------------------------
+
+#[tokio::test]
+async fn approval_exchange_returns_the_key_and_posts_the_credentials() {
+    let mut server = MockHttp::start(200, r#"{"approval_key":"granted-key"}"#).await;
+    let client = reqwest::Client::new();
+    let key = approval_key(
+        &client,
+        server.base(),
+        &SecretString::new(APP_KEY).expect("key"),
+        &SecretString::new(APP_SECRET).expect("secret"),
+    )
+    .await
+    .expect("approval succeeds");
+    assert_eq!(key.expose(), "granted-key");
+
+    let body = server.next_request_body().await.expect("request captured");
+    assert!(
+        body.contains("\"grant_type\":\"client_credentials\""),
+        "{body}"
+    );
+    assert!(
+        body.contains(APP_KEY),
+        "the app key is posted, as KIS requires"
+    );
+    assert!(body.contains(APP_SECRET));
+}
+
+#[tokio::test]
+async fn approval_without_a_key_in_the_reply_is_an_error() {
+    let server = MockHttp::start(200, r#"{"msg1":"no key for you"}"#).await;
+    let client = reqwest::Client::new();
+    let error = approval_key(
+        &client,
+        server.base(),
+        &SecretString::new(APP_KEY).expect("key"),
+        &SecretString::new(APP_SECRET).expect("secret"),
+    )
+    .await
+    .expect_err("a reply without approval_key is not a success");
+    assert_eq!(error.code(), "APPROVAL_MISSING_KEY");
+}
+
+#[tokio::test]
+async fn approval_failure_reports_the_status_without_the_credentials() {
+    let server = MockHttp::start(401, r#"{"msg1":"EGW00133","appkey":"echoed-back"}"#).await;
+    let client = reqwest::Client::new();
+    let error = approval_key(
+        &client,
+        server.base(),
+        &SecretString::new(APP_KEY).expect("key"),
+        &SecretString::new(APP_SECRET).expect("secret"),
+    )
+    .await
+    .expect_err("401 is a failure");
+    assert_eq!(error.code(), "APPROVAL_STATUS");
+
+    let rendered = format!("{error} / {error:?}");
+    assert!(rendered.contains("401"), "{rendered}");
+    assert!(!rendered.contains(APP_KEY), "{rendered}");
+    assert!(!rendered.contains(APP_SECRET), "{rendered}");
+    assert!(
+        !rendered.contains("echoed-back"),
+        "the provider body must not be re-rendered: {rendered}"
+    );
+}
+
+#[tokio::test]
+async fn no_connection_subscribes_without_an_approval_key() {
+    // Structural: `ApprovalKey` cannot be blank and `KisWsSession` takes one by
+    // value, so "subscribe without approval" is not expressible.
+    assert!(ApprovalKey::new("   ").is_err());
+
+    let mut server = MockWs::start().await;
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, _events_rx) = mpsc::channel(64);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(
+        KisWsSession::new(fast_config(server.url()), approval()).run(
+            targets_rx,
+            events_tx,
+            shutdown_rx,
+        ),
+    );
+
+    let payload = server.next_text().await.expect("subscribe request");
+    assert!(
+        payload.contains(&format!("\"approval_key\":\"{APPROVAL}\"")),
+        "{payload}"
+    );
+}
+
+// --- 2. subscribe protocol -------------------------------------------------
+
+#[test]
+fn subscribe_payload_matches_the_kis_shape() {
+    let payload = subscribe_payload(
+        &approval(),
+        SubscribeAction::Subscribe,
+        &subscription("H0STCNT0", "005930"),
+    )
+    .expect("payload serializes");
+    assert_eq!(
+        payload,
+        format!(
+            "{{\"header\":{{\"approval_key\":\"{APPROVAL}\",\"custtype\":\"P\",\
+             \"tr_type\":\"1\",\"content-type\":\"utf-8\"}},\
+             \"body\":{{\"input\":{{\"tr_id\":\"H0STCNT0\",\"tr_key\":\"005930\"}}}}}}"
+        )
+    );
+
+    let unsubscribe = subscribe_payload(
+        &approval(),
+        SubscribeAction::Unsubscribe,
+        &subscription("H0STASP0", "005930"),
+    )
+    .expect("payload serializes");
+    assert!(unsubscribe.contains("\"tr_type\":\"2\""), "{unsubscribe}");
+    assert_eq!(SubscribeAction::Subscribe.tr_type(), "1");
+    assert_eq!(SubscribeAction::Unsubscribe.tr_type(), "2");
+}
+
+#[tokio::test]
+async fn subscriptions_are_spaced_by_the_configured_gap() {
+    let gap = Duration::from_millis(60);
+    let mut server = MockWs::start().await;
+    let config = SessionConfig {
+        subscribe_gap: gap,
+        ..fast_config(server.url())
+    };
+    let (_targets_tx, targets_rx) = watch::channel(vec![
+        subscription("H0STCNT0", "005930"),
+        subscription("H0NXCNT0", "005930"),
+        subscription("H0STASP0", "005930"),
+    ]);
+    let (events_tx, _events_rx) = mpsc::channel(64);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(KisWsSession::new(config, approval()).run(targets_rx, events_tx, shutdown_rx));
+
+    let first_at = {
+        let payload = server.next_text().await.expect("first subscribe");
+        assert!(payload.contains("\"tr_type\":\"1\""), "{payload}");
+        std::time::Instant::now()
+    };
+    let mut received = 1;
+    while received < 3 {
+        server.next_text().await.expect("subscribe");
+        received += 1;
+    }
+    let elapsed = first_at.elapsed();
+    assert!(
+        elapsed >= gap * 2,
+        "three requests need two gaps, observed {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn target_changes_unsubscribe_then_subscribe_the_difference() {
+    let mut server = MockWs::start().await;
+    let (targets_tx, targets_rx) = watch::channel(vec![
+        subscription("H0STCNT0", "005930"),
+        subscription("H0STCNT0", "000660"),
+    ]);
+    let (events_tx, _events_rx) = mpsc::channel(64);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(
+        KisWsSession::new(fast_config(server.url()), approval()).run(
+            targets_rx,
+            events_tx,
+            shutdown_rx,
+        ),
+    );
+
+    let initial = server.take_text(2).await;
+    assert_eq!(initial.len(), 2);
+    assert!(
+        initial
+            .iter()
+            .all(|payload| payload.contains("\"tr_type\":\"1\""))
+    );
+
+    // 005930 stays, 000660 goes, 035720 arrives.
+    targets_tx
+        .send(vec![
+            subscription("H0STCNT0", "005930"),
+            subscription("H0STCNT0", "035720"),
+        ])
+        .expect("targets updated");
+
+    let diff = server.take_text(2).await;
+    assert_eq!(diff.len(), 2);
+    assert!(
+        diff[0].contains("\"tr_type\":\"2\"") && diff[0].contains("000660"),
+        "a released slot is given back first: {}",
+        diff[0]
+    );
+    assert!(
+        diff[1].contains("\"tr_type\":\"1\"") && diff[1].contains("035720"),
+        "{}",
+        diff[1]
+    );
+    assert!(
+        !diff.iter().any(|payload| payload.contains("005930")),
+        "an unchanged instrument is not touched: {diff:?}"
+    );
+}
+
+// --- 3. keepalive ----------------------------------------------------------
+
+#[test]
+fn only_a_pingpong_header_is_a_keepalive() {
+    let ping = r#"{"header":{"tr_id":"PINGPONG","datetime":"20260921093000"}}"#;
+    assert_eq!(heartbeat_frame(ping), Some(ping));
+    assert_eq!(
+        heartbeat_frame(r#"{"header":{"tr_id":"H0STCNT0"},"body":{"rt_cd":"0"}}"#),
+        None
+    );
+    assert_eq!(heartbeat_frame("0|H0STCNT0|1|005930^093000^70000"), None);
+}
+
+#[tokio::test]
+async fn a_pingpong_is_answered_with_a_pong_of_the_same_payload() {
+    let mut server = MockWs::start().await;
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, mut events_rx) = mpsc::channel(64);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let session = KisWsSession::new(fast_config(server.url()), approval());
+    let metrics = session.metrics();
+    tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
+
+    server.next_text().await.expect("subscribe request");
+    let ping = r#"{"header":{"tr_id":"PINGPONG","datetime":"20260921093000"}}"#;
+    server.push(ping);
+
+    let pong = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match server.next_from_client().await {
+                Some(FromClient::Pong(payload)) => return payload,
+                Some(FromClient::Text(_)) => {}
+                None => panic!("the server stopped"),
+            }
+        }
+    })
+    .await
+    .expect("a pong arrives");
+    assert_eq!(String::from_utf8_lossy(&pong), ping);
+    assert_eq!(metrics.heartbeats(), 1);
+
+    // A keepalive is transport, not market data: it is never forwarded. The
+    // drain is bounded by a deadline, not by an empty channel — the session
+    // emits an `Idle` event every `recv_timeout`, so "wait for silence" would
+    // never return.
+    let mut forwarded_frames = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(50), events_rx.recv()).await {
+            Ok(Some(SessionEvent::Frame(_))) => forwarded_frames += 1,
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => {}
+        }
+    }
+    assert_eq!(forwarded_frames, 0);
+    assert_eq!(metrics.frames_forwarded(), 0);
+}
+
+// --- 4·5. reconnect ladder -------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn the_ladder_is_1_2_4_8_16_30_and_then_30() {
+    let mut tracker = ReconnectTracker::new(BackoffPolicy::kis_default());
+    let mut observed = Vec::new();
+    for _ in 0..8 {
+        let delay = tracker.next_delay(Duration::ZERO);
+        // Measured on the virtual clock: the sleep is what the session does.
+        let started = tokio::time::Instant::now();
+        tokio::time::sleep(delay).await;
+        observed.push(started.elapsed().as_secs());
+    }
+    assert_eq!(observed, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+}
+
+#[test]
+fn a_stable_session_resets_the_ladder() {
+    let policy = BackoffPolicy::kis_default();
+    let stable = policy.stable_after();
+    let mut tracker = ReconnectTracker::new(policy);
+
+    assert_eq!(tracker.next_delay(Duration::ZERO), Duration::from_secs(1));
+    assert_eq!(tracker.next_delay(Duration::ZERO), Duration::from_secs(2));
+    assert_eq!(tracker.next_delay(Duration::ZERO), Duration::from_secs(4));
+    assert_eq!(tracker.attempt(), 3);
+
+    // A connection that lived past the stability window starts over.
+    assert_eq!(tracker.next_delay(stable), Duration::from_secs(1));
+    assert_eq!(tracker.attempt(), 1);
+    // One second short of it does not.
+    assert_eq!(
+        tracker.next_delay(stable - Duration::from_secs(1)),
+        Duration::from_secs(2)
+    );
+}
+
+#[tokio::test]
+async fn a_dropping_server_walks_the_ladder_and_then_connects() {
+    let mut server = MockWs::with_drops(3).await;
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, mut events_rx) = mpsc::channel(64);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let session = KisWsSession::new(fast_config(server.url()), approval());
+    let metrics = session.metrics();
+    tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
+
+    let mut delays = Vec::new();
+    let mut connected = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !connected && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_secs(5), events_rx.recv()).await {
+            Ok(Some(SessionEvent::Reconnecting { attempt, delay })) => {
+                assert_eq!(attempt, delays.len(), "attempts advance one at a time");
+                delays.push(delay);
+            }
+            Ok(Some(SessionEvent::Connected)) => connected = true,
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the session stopped"),
+            Err(_) => panic!("no event within the timeout; delays so far {delays:?}"),
+        }
+    }
+
+    assert!(connected, "the fourth connection is served");
+    assert_eq!(
+        delays,
+        vec![
+            Duration::from_millis(10),
+            Duration::from_millis(20),
+            Duration::from_millis(40),
+        ],
+        "one delay per refused connection, in ladder order"
+    );
+    assert_eq!(metrics.reconnects(), 3);
+    assert!(server.connections() >= 4);
+
+    // The served connection subscribes, so the reconnect did not lose the set.
+    let payload = server.next_text().await.expect("subscribe after reconnect");
+    assert!(payload.contains("005930"), "{payload}");
+}
+
+// --- 6. shutdown -----------------------------------------------------------
+
+#[tokio::test]
+async fn shutdown_ends_the_run_without_an_error() {
+    let mut server = MockWs::start().await;
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, _events_rx) = mpsc::channel(64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(
+        KisWsSession::new(fast_config(server.url()), approval()).run(
+            targets_rx,
+            events_tx,
+            shutdown_rx,
+        ),
+    );
+
+    server.next_text().await.expect("subscribe request");
+    shutdown_tx.send(true).expect("shutdown flag set");
+
+    let result = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("the session stops promptly")
+        .expect("the task did not panic");
+    result.expect("a requested shutdown is not an error");
+}
+
+// --- 7. backpressure -------------------------------------------------------
+
+#[tokio::test]
+async fn a_full_channel_blocks_the_session_and_drops_nothing() {
+    let mut server = MockWs::start().await;
+    // Capacity 1: the session fills it with `Connected` and then has to wait.
+    let (events_tx, mut events_rx) = mpsc::channel(1);
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let session = KisWsSession::new(fast_config(server.url()), approval());
+    let metrics = session.metrics();
+    tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
+
+    server.next_text().await.expect("subscribe request");
+    let lines = [
+        "0|H0STCNT0|1|frame-one",
+        "0|H0STCNT0|1|frame-two",
+        "0|H0STCNT0|1|frame-three",
+    ];
+    for line in lines {
+        server.push(line);
+    }
+
+    // Drain slowly: every frame must still arrive, in order.
+    let mut frames = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while frames.len() < lines.len() && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_secs(5), events_rx.recv()).await {
+            Ok(Some(SessionEvent::Frame(line))) => frames.push(line),
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the session stopped"),
+            Err(_) => break,
+        }
+    }
+
+    assert_eq!(frames, lines, "backpressure delays, it never drops");
+    assert!(
+        metrics.backpressure_waits() > 0,
+        "a one-slot channel must have made the session wait"
+    );
+    assert_eq!(metrics.frames_forwarded(), 3);
+}

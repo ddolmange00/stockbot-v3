@@ -26,6 +26,30 @@ pub enum FeedError {
     #[error("cooldown_ns must not be negative: {0}")]
     InvalidCooldown(i64),
 
+    /// A demand claimed zero wire subscriptions. Every instrument costs at
+    /// least one, so a zero would let the allocator grant free capacity.
+    #[error("{instrument_id} declared weight 0; a subscription costs at least 1 wire unit")]
+    InvalidWeight {
+        /// Instrument the demand names.
+        instrument_id: String,
+    },
+
+    /// Two demands for one instrument disagree about how many wire
+    /// subscriptions it costs. The cost is a property of the instrument and the
+    /// venue, not of the caller, so the disagreement is a bug rather than
+    /// something to resolve by taking the larger.
+    #[error(
+        "{instrument_id} is claimed with weight {first} and weight {second};          one instrument has one wire cost"
+    )]
+    ConflictingDemandWeight {
+        /// Instrument the demands name.
+        instrument_id: String,
+        /// Weight seen first.
+        first: u16,
+        /// Weight that contradicted it.
+        second: u16,
+    },
+
     /// A non-positive staleness tolerance would mark every feed stale at once.
     #[error("stale_after_ns must be at least 1: {0}")]
     InvalidStaleAfter(i64),
