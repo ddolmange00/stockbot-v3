@@ -44,6 +44,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
+if __package__:
+    from . import supply_chain as sc
+else:
+    import supply_chain as sc
+
 ROOT = Path(__file__).resolve().parents[1]
 
 SCHEMA = "verify_repo.v1"
@@ -124,6 +129,9 @@ class CommandOutcome:
     reason: str | None = None
     stdout: str = ""
     stderr: str = ""
+    returncode: int | None = None
+    raw_stdout: bytes | None = None
+    raw_stderr: bytes | None = None
 
 
 class SubprocessRunner:
@@ -131,14 +139,11 @@ class SubprocessRunner:
 
     def run(
         self, argv: Sequence[str], cwd: Path, timeout: float
-    ) -> subprocess.CompletedProcess[str]:
+    ) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             list(argv),
             cwd=str(cwd),
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=timeout,
             check=False,
         )
@@ -164,6 +169,10 @@ def _decode(stream: str | bytes | None) -> str:
     if isinstance(stream, bytes):
         return stream.decode("utf-8", errors="replace")
     return stream
+
+
+def _bytes(stream: str | bytes | None) -> bytes:
+    return stream.encode("utf-8") if isinstance(stream, str) else stream or b""
 
 
 @dataclass(frozen=True)
@@ -208,6 +217,7 @@ class Context:
     git_commit: str | None = None
     dirty: bool | None = None
     _git_meta: list[CommandOutcome] | None = None
+    supply_chain: dict | None = None
 
     def execute(
         self, argv: Sequence[str], *, timeout: float, cwd: Path | None = None,
@@ -225,8 +235,10 @@ class Context:
                 rendered,
                 FAIL,
                 f"timeout {timeout:.0f}s 초과",
-                _tail(_decode(exc.stdout)),
-                _tail(_decode(exc.stderr)),
+                _decode(exc.stdout) if full_stdout else _tail(_decode(exc.stdout)),
+                _decode(exc.stderr) if full_stdout else _tail(_decode(exc.stderr)),
+                raw_stdout=_bytes(exc.stdout) if full_stdout else None,
+                raw_stderr=_bytes(exc.stderr) if full_stdout else None,
             )
         except OSError as exc:
             return CommandOutcome(rendered, FAIL, f"실행 실패: {type(exc).__name__}: {exc}")
@@ -235,10 +247,17 @@ class Context:
         stdout = _decode(completed.stdout)
         if not full_stdout:
             stdout = _tail(stdout)
-        stderr = _tail(_decode(completed.stderr))
+        stderr = _decode(completed.stderr)
+        if not full_stdout:
+            stderr = _tail(stderr)
         if completed.returncode == 0:
-            return CommandOutcome(rendered, PASS, None, stdout, stderr)
-        return CommandOutcome(rendered, FAIL, f"exit {completed.returncode}", stdout, stderr)
+            return CommandOutcome(rendered, PASS, None, stdout, stderr, completed.returncode,
+                                  _bytes(completed.stdout) if full_stdout else None,
+                                  _bytes(completed.stderr) if full_stdout else None)
+        return CommandOutcome(rendered, FAIL, f"exit {completed.returncode}", stdout, stderr,
+                              completed.returncode,
+                              _bytes(completed.stdout) if full_stdout else None,
+                              _bytes(completed.stderr) if full_stdout else None)
 
     def skipped(self, argv: Sequence[str], reason: str) -> CommandOutcome:
         return CommandOutcome(_render(argv), NOT_RUN, reason)
@@ -581,66 +600,116 @@ def step_docs(ctx: Context) -> list[CommandOutcome]:
 
 
 def step_audit(ctx: Context) -> list[CommandOutcome]:
+    """Run all three audits, retain exact reports, and bind local inventory evidence."""
     outcomes: list[CommandOutcome] = []
-    rust_dir = ctx.root / "rust"
-    cargo_audit_argv = [ctx.tools.cargo or "cargo", "audit"]
-    if ctx.tools.cargo_audit is None or ctx.tools.cargo is None:
-        outcomes.append(
-            ctx.skipped(cargo_audit_argv, "cargo-audit 미설치 — Rust 취약점 스캔 미실행")
+    store = sc.Objects(ctx.root / sc.DIRECTORY)
+    materials: dict[str, str] = {}
+    issues: list[str] = []
+    scans: dict[str, str] = {}
+    metadata = {}
+    try:
+        if not ctx.dry_run:
+            for path in (*sc.LOCKS.values(), "rust/Cargo.toml", "pyproject.toml",
+                         f"{UI_DIR}/package.json", "scripts/verify_repo.py"):
+                try:
+                    materials[path] = store.put((ctx.root / path).read_bytes())
+                except OSError as exc:
+                    issues.append(f"{path}: {type(exc).__name__}: {exc.strerror}")
+        commands = {
+            "cargo": ([ctx.tools.cargo or "cargo", "audit", "--json"],
+                      ctx.tools.cargo_audit if ctx.tools.cargo else None, ctx.root / "rust",
+                      "cargo-audit 미설치 — Rust 취약점 스캔 미실행"),
+            "python": ([ctx.tools.pip_audit or "pip-audit", "--progress-spinner", "off",
+                        "--format", "json", "--no-deps", "--disable-pip"],
+                       ctx.tools.pip_audit, ctx.root, "pip-audit 미설치 — Python 취약점 스캔 미실행"),
+            "pnpm": ([ctx.tools.pnpm or "pnpm", "audit", "--json"],
+                     ctx.tools.pnpm, ctx.root / UI_DIR, "pnpm 미발견 — JS/TS 취약점 스캔 미실행"),
+        }
+        for ecosystem, (argv, tool, cwd, unavailable) in commands.items():
+            reason = unavailable if tool is None else None
+            if not ctx.dry_run and reason is None:
+                required = [sc.LOCKS[ecosystem]]
+                if ecosystem == "pnpm":
+                    required.append(f"{UI_DIR}/package.json")
+                missing = [path for path in required if not (ctx.root / path).is_file()]
+                if missing:
+                    reason = f"{', '.join(missing)} 없음 — 취약점 스캔 미실행"
+                    if ecosystem == "python":
+                        reason += " — authoritative Python lock missing; production inventory unpinned"
+                elif ecosystem == "python":
+                    try:
+                        requirements = store.put(sc.python_requirements(ctx.root))
+                        argv += ["-r", str(store.directory / requirements)]
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        reason = f"Python scan input unavailable: {exc}"
+            raw = (ctx.skipped(argv, reason) if reason else
+                   ctx.execute(argv, timeout=TIMEOUT_AUDIT, cwd=cwd, full_stdout=True))
+            outcomes.append(_audit_result(ecosystem, raw))
+            if not ctx.dry_run:
+                tool_sha = None
+                if tool:
+                    try:
+                        tool_path = Path(tool)
+                        if not tool_path.is_absolute():
+                            tool_path = ctx.root / tool_path
+                        tool_sha = store.put(tool_path.read_bytes())
+                    except OSError as exc:
+                        issues.append(f"{ecosystem} scanner executable: {type(exc).__name__}: {exc.strerror}")
+                command = [Path(argv[0]).name, *[
+                    str(Path(arg).relative_to(ctx.root)) if Path(arg).is_absolute()
+                    and Path(arg).is_relative_to(ctx.root) else arg for arg in argv[1:]
+                ]]
+                scans[ecosystem] = store.json({
+                    "tool": tool_sha, "command": _render(command), "exit_code": raw.returncode,
+                    "input": materials.get(sc.LOCKS[ecosystem]),
+                    "stdout": store.put(raw.raw_stdout if raw.raw_stdout is not None else b""),
+                    "stderr": store.put(raw.raw_stderr if raw.raw_stderr is not None else b""),
+                })
+        if ctx.dry_run:
+            return outcomes
+        if ctx.tools.cargo:
+            result = ctx.execute([ctx.tools.cargo, "metadata", "--offline", "--locked",
+                                  "--all-features", "--format-version", "1"],
+                                 timeout=TIMEOUT_AUDIT, cwd=ctx.root / "rust", full_stdout=True)
+            if result.status == PASS:
+                try:
+                    metadata = sc.read_json(result.raw_stdout or b"")
+                except ValueError as exc:
+                    issues.append(f"cargo metadata: {exc}")
+            else:
+                issues.append(f"cargo metadata unavailable: {result.reason}")
+        tree = ctx.execute(["git", "rev-parse", "HEAD^{tree}"], timeout=TIMEOUT_GIT)
+        ctx.supply_chain = sc.produce(
+            ctx.root, store, {"git_commit": ctx.git_commit, "git_tree": tree.stdout.strip()
+                             if tree.status == PASS else None, "dirty": ctx.dirty},
+            metadata, scans, materials, issues,
         )
-    elif not rust_dir.is_dir():
-        outcomes.append(ctx.skipped(cargo_audit_argv, f"{rust_dir} 없음"))
-    else:
-        outcomes.append(ctx.execute(cargo_audit_argv, timeout=TIMEOUT_AUDIT, cwd=rust_dir))
-
-    pip_audit_argv = [ctx.tools.pip_audit or "pip-audit", "--progress-spinner", "off"]
-    if ctx.tools.pip_audit is None:
-        outcomes.append(
-            ctx.skipped(pip_audit_argv, "pip-audit 미설치 — Python 취약점 스캔 미실행")
-        )
-    else:
-        outcomes.append(ctx.execute(pip_audit_argv, timeout=TIMEOUT_AUDIT))
-
-    pnpm_audit_argv = [ctx.tools.pnpm or "pnpm", "audit", "--json"]
-    ui_dir = ctx.root / UI_DIR
-    missing = [name for name in ("package.json", "pnpm-lock.yaml") if not (ui_dir / name).is_file()]
-    if ctx.tools.pnpm is None:
-        outcomes.append(ctx.skipped(pnpm_audit_argv, "pnpm 미발견 — JS/TS 취약점 스캔 미실행"))
-    elif missing:
-        outcomes.append(ctx.skipped(pnpm_audit_argv, f"{UI_DIR}: {', '.join(missing)} 없음"))
-    else:
-        outcome = ctx.execute(
-            pnpm_audit_argv, timeout=TIMEOUT_AUDIT, cwd=ui_dir, full_stdout=True,
-        )
-        outcomes.append(_pnpm_audit_result(outcome))
+        summary = ctx.supply_chain["summary"]
+        status = {sc.VERIFIED: PASS, sc.NOT_VERIFIED: NOT_RUN, sc.BLOCKED: FAIL}[summary["status"]]
+        outcomes.append(CommandOutcome("supply-chain evidence", status,
+                                       json.dumps(ctx.supply_chain, sort_keys=True)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        outcomes.append(CommandOutcome("supply-chain evidence", NOT_RUN, f"NOT_VERIFIED: {exc}"))
     return outcomes
 
 
-def _pnpm_audit_result(outcome: CommandOutcome) -> CommandOutcome:
-    """레지스트리/도구 오류는 NOT_RUN. 온전한 감사 결과만 PASS/FAIL 근거로 쓴다."""
+def _audit_result(ecosystem: str, outcome: CommandOutcome) -> CommandOutcome:
+    """Only valid, complete scanner JSON supports PASS/FAIL; outages are NOT_RUN."""
     if outcome.status == NOT_RUN:
         return outcome
-    status, reason = outcome.status, outcome.reason
-    try:
-        report = json.loads(outcome.stdout)
-        counts = [
-            report["metadata"]["vulnerabilities"][severity]
-            for severity in ("info", "low", "moderate", "high", "critical")
-        ]
-        if "error" in report or any(type(count) is not int or count < 0 for count in counts):
-            raise ValueError("invalid audit report")
-    except (ValueError, KeyError, TypeError):
-        status = NOT_RUN
-        reason = "유효한 pnpm audit 결과 없음 — JS/TS 취약점 스캔 미완료"
+    label = {"cargo": "Rust", "python": "Python", "pnpm": "JS/TS"}[ecosystem]
+    report = sc.scan_report(ecosystem, outcome.raw_stdout or b"", outcome.returncode)
+    status = sc.scan_gate(report)
+    reason = outcome.reason
+    if status == NOT_RUN:
+        reason = f"유효한 {ecosystem} audit 결과 없음 — {label} 취약점 스캔 미완료"
         if outcome.reason:
             reason += f" ({outcome.reason})"
-    else:
-        if sum(counts):
-            status = FAIL
-            reason = f"JS/TS 취약점 {sum(counts)}건"
-            if outcome.reason:
-                reason += f" ({outcome.reason})"
-    return CommandOutcome(outcome.command, status, reason, _tail(outcome.stdout), outcome.stderr)
+    elif status == FAIL:
+        reason = f"{label} 취약점 {report['total']}건"
+        if outcome.reason:
+            reason += f" ({outcome.reason})"
+    return CommandOutcome(outcome.command, status, reason, _tail(outcome.stdout), _tail(outcome.stderr))
 
 
 def step_static(ctx: Context) -> list[CommandOutcome]:
@@ -854,6 +923,7 @@ def main(
         "started_at": started_at,
         "steps": steps,
         "overall": overall,
+        "supply_chain": ctx.supply_chain,
     }
 
     report_path = Path(args.report)

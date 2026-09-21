@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 import scripts.verify_repo as vr
 
+from tests.unit.test_supply_chain import REPORTS, SOURCE, make_inputs, write
+
 ALL_TOOLS = vr.ToolPaths(
     python="fake-python",
     ruff="fake-ruff",
@@ -27,9 +29,7 @@ ALL_TOOLS = vr.ToolPaths(
     pip_audit="fake-pip-audit",
 )
 NO_TOOLS = vr.ToolPaths()
-AUDIT_CLEAN = json.dumps({"metadata": {"vulnerabilities": {
-    "info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0,
-}}})
+AUDIT_CLEAN = json.dumps(REPORTS["pnpm"])
 
 CLEAN_RUST = """
 //! Pure kernel module.
@@ -103,6 +103,19 @@ class FakeRunner:
                 return subprocess.CompletedProcess(list(argv), code, out, err)
         if list(argv) == ["fake-pnpm", "audit", "--json"]:
             return subprocess.CompletedProcess(list(argv), 0, AUDIT_CLEAN, "")
+        if list(argv) == ["fake-cargo", "audit", "--json"]:
+            return subprocess.CompletedProcess(list(argv), 0, json.dumps(REPORTS["cargo"]), "")
+        if argv[0] == "fake-pip-audit":
+            return subprocess.CompletedProcess(list(argv), 0, json.dumps(REPORTS["python"]), "")
+        if list(argv[:2]) == ["fake-cargo", "metadata"]:
+            metadata = {"packages": [{"name": "supply-cargo", "version": "1.0.0",
+                                      "source": "registry+https://github.com/rust-lang/crates.io-index",
+                                      "manifest_path": str(cwd.parent / "cached/Cargo.toml")}]}
+            return subprocess.CompletedProcess(list(argv), 0, json.dumps(metadata), "")
+        if list(argv) == ["git", "rev-parse", "HEAD"]:
+            return subprocess.CompletedProcess(list(argv), 0, SOURCE["git_commit"], "")
+        if list(argv) == ["git", "rev-parse", "HEAD^{tree}"]:
+            return subprocess.CompletedProcess(list(argv), 0, SOURCE["git_tree"], "")
         code, out, err = self.default
         return subprocess.CompletedProcess(list(argv), code, out, err)
 
@@ -120,6 +133,7 @@ def make_repo(tmp_path: Path, *, rust_source: str = CLEAN_RUST) -> Path:
         target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("", encoding="utf-8")
+    make_inputs(tmp_path)
     return tmp_path
 
 
@@ -141,6 +155,20 @@ def run_main(
 
 def step(report: dict, step_id: int) -> dict:
     return next(s for s in report["steps"] if s["id"] == step_id)
+
+
+def complete_audit(repo: Path, runner: FakeRunner) -> vr.ToolPaths:
+    inputs = make_inputs(repo)
+    paths = {name: str(write(repo, f"tools/fake-{name.replace('_', '-')}", b"test scanner"))
+             for name in ("cargo_audit", "pip_audit", "pnpm")}
+    for key, value in {
+        "fake-cargo metadata": json.dumps(inputs.metadata),
+        "fake-cargo audit": json.dumps(REPORTS["cargo"]),
+        "fake-pip-audit": json.dumps(REPORTS["python"]),
+        "fake-pnpm audit": json.dumps(REPORTS["pnpm"]),
+    }.items():
+        runner.results.setdefault(key, (0, value, ""))
+    return replace(ALL_TOOLS, **paths)
 
 
 # ── 집계 규칙 ────────────────────────────────────────────────────────────────
@@ -167,7 +195,9 @@ def test_hostile_console_preserves_report_and_exit_codes(
     repo = make_repo(tmp_path / "report\u2014\U0001f642")
     runner = FakeRunner(results={"git status --porcelain": (0, " M file.py\n", "")})
     args = [] if expected_status == vr.FAIL else ["--allow-dirty"]
-    tools = replace(ALL_TOOLS, pnpm=None) if expected_status == vr.NOT_RUN else ALL_TOOLS
+    tools = complete_audit(repo, runner)
+    if expected_status == vr.NOT_RUN:
+        tools = replace(tools, pnpm=None)
     buffer = io.BytesIO()
     with io.TextIOWrapper(buffer, encoding=encoding, errors="strict") as stream:
         with monkeypatch.context() as patch:
@@ -208,7 +238,8 @@ def test_hostile_console_handles_argparse(tmp_path, monkeypatch, args, expected_
 def test_all_pass_exits_zero(tmp_path):
     repo = make_repo(tmp_path)
     runner = FakeRunner(results={"git status --porcelain": (0, "", "")})
-    code, report = run_main(repo, [], runner)
+    tools = complete_audit(repo, runner)
+    code, report = run_main(repo, [], runner, tools=tools)
 
     assert [s["status"] for s in report["steps"]] == [vr.PASS] * 8
     assert report["overall"] == vr.PASS
@@ -325,7 +356,8 @@ def test_audit_runs_pnpm_in_ui_directory_and_preserves_evidence(tmp_path):
     runner = FakeRunner(results={"fake-pnpm audit": (0, AUDIT_CLEAN, "registry audit evidence")})
     _, report = run_main(repo, ["--only", "7"], runner)
     record = step(report, 7)
-    assert record["status"] == vr.PASS
+    assert record["status"] == vr.NOT_RUN
+    assert report["supply_chain"]["summary"]["status"] == vr.sc.NOT_VERIFIED
     assert (["fake-pnpm", "audit", "--json"], repo / vr.UI_DIR, vr.TIMEOUT_AUDIT) in runner.requests
     assert "fake-pnpm audit --json" in record["command"]
     assert AUDIT_CLEAN in record["stdout_tail"]
@@ -348,8 +380,8 @@ def test_audit_cannot_pass_without_js_audit(tmp_path, missing):
     assert missing in record["reason"]
     assert any("audit --json" in command for command in record["command"])
     assert not any("pnpm audit" in command for command in runner.calls)
-    assert "fake-cargo audit" in runner.calls
-    assert "fake-pip-audit --progress-spinner off" in runner.calls
+    assert "fake-cargo audit --json" in runner.calls
+    assert any(c.startswith("fake-pip-audit --progress-spinner off") for c in runner.calls)
 
 
 @pytest.mark.parametrize("returncode, output", [
@@ -391,7 +423,8 @@ def test_js_vulnerabilities_fail_even_in_large_report(tmp_path, returncode):
     repo = make_repo(tmp_path)
     audit_report = json.loads(AUDIT_CLEAN)
     audit_report["metadata"]["vulnerabilities"]["high"] = 1
-    audit_report["advisories"] = {"GHSA-test": {"detail": "x" * (vr.TAIL_CHARS + 100)}}
+    audit_report["advisories"] = {"GHSA-test": {
+        "severity": "high", "detail": "x" * (vr.TAIL_CHARS + 100)}}
     output = json.dumps(audit_report)
     runner = FakeRunner(results={"fake-pnpm audit": (returncode, output, "")})
     code, report = run_main(repo, ["--only", "7"], runner)
@@ -406,7 +439,10 @@ def test_js_vulnerabilities_fail_even_in_large_report(tmp_path, returncode):
 
 def test_audit_failure_outranks_unavailable_js_audit(tmp_path):
     repo = make_repo(tmp_path)
-    runner = FakeRunner(results={"fake-cargo audit": (1, "Rust vulnerability", "")})
+    report = {"vulnerabilities": {"count": 1, "found": True,
+              "list": [{"advisory": {"id": "Rust vulnerability", "severity": "critical"},
+                        "package": {"name": "supply-cargo"}}]}}
+    runner = FakeRunner(results={"fake-cargo audit": (1, json.dumps(report), "")})
     code, report = run_main(repo, ["--only", "7"], runner, tools=replace(ALL_TOOLS, pnpm=None))
     assert step(report, 7)["status"] == vr.FAIL
     assert "Rust vulnerability" in step(report, 7)["stdout_tail"]
@@ -523,6 +559,7 @@ def test_report_schema_fields(tmp_path):
         "started_at",
         "steps",
         "overall",
+        "supply_chain",
     }
     assert report["schema"] == "verify_repo.v1"
     assert report["git_commit"] == "deadbeef"
@@ -717,3 +754,71 @@ def test_step_eight_not_run_when_rust_tree_absent(tmp_path):
     assert record["status"] == vr.NOT_RUN
     assert "정적 검사 미실행" in record["reason"]
     assert code == 2
+
+
+@pytest.mark.parametrize("missing", ["python_lock", "scanner", "third_party_license"])
+def test_stage7_missing_authority_cannot_pass(tmp_path, missing):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner()
+    tools = complete_audit(repo, runner)
+    if missing == "python_lock":
+        (repo / vr.sc.LOCKS["python"]).unlink()
+    elif missing == "scanner":
+        tools = replace(tools, cargo_audit=None)
+    else:
+        path = repo / "registry/dep/Cargo.toml"
+        path.write_text(path.read_text().replace('license="MIT"', ''), encoding="utf-8")
+    code, report = run_main(repo, ["--only", "7"], runner, tools=tools)
+    assert code == 2
+    assert step(report, 7)["status"] == vr.NOT_RUN
+    assert report["supply_chain"]["summary"]["status"] == vr.sc.NOT_VERIFIED
+    if missing == "python_lock":
+        assert not any("fake-pip-audit" in call for call in runner.calls)
+        assert not (repo / "uv.lock").exists()
+
+
+def test_stage7_complete_evidence_and_first_party_no_license_pass(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner()
+    tools = complete_audit(repo, runner)
+    _, report = run_main(repo, ["--only", "7"], runner, tools=tools)
+    assert step(report, 7)["status"] == vr.PASS
+    assert report["supply_chain"]["summary"]["status"] == vr.sc.VERIFIED
+    store = vr.sc.Objects(repo / vr.sc.DIRECTORY)
+    artifact = vr.sc.read_json(store.get(report["supply_chain"]["sha256"]))
+    assert vr.sc.summarize(artifact, store) == report["supply_chain"]["summary"]
+
+
+@pytest.mark.parametrize("critical", [False, True])
+def test_stage7_captures_full_raw_stdout_and_binary_stderr(tmp_path, critical):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner()
+    tools = complete_audit(repo, runner)
+    scan = json.loads(AUDIT_CLEAN)
+    if critical:
+        scan["metadata"]["vulnerabilities"]["critical"] = 1
+        scan["advisories"] = {"CVE-test": {"severity": "critical"}}
+    scan["extra"] = "x" * (vr.TAIL_CHARS * 3)
+    raw_stdout = (json.dumps(scan, indent=2) + "\r\n").encode()
+    raw_stderr = b"start\xff\r\n" + b"z" * (vr.TAIL_CHARS * 3) + b"\r\nend"
+    runner.results["fake-pnpm audit"] = (int(critical), raw_stdout, raw_stderr)
+    _, report = run_main(repo, ["--only", "7"], runner, tools=tools)
+    assert step(report, 7)["status"] == (vr.FAIL if critical else vr.PASS)
+    assert report["supply_chain"]["summary"]["status"] == (
+        vr.sc.BLOCKED if critical else vr.sc.VERIFIED)
+    store = vr.sc.Objects(repo / vr.sc.DIRECTORY)
+    artifact = vr.sc.read_json(store.get(report["supply_chain"]["sha256"]))
+    captured = vr.sc.read_json(store.get(artifact["scans"]["pnpm"]))
+    assert store.get(captured["stdout"]) == raw_stdout
+    assert store.get(captured["stderr"]) == raw_stderr
+    assert captured["stdout"] == vr.sc.digest(raw_stdout)
+    assert captured["stderr"] == vr.sc.digest(raw_stderr)
+    assert len(step(report, 7)["stdout_tail"]) <= vr.TAIL_CHARS
+    if not critical:
+        (store.directory / captured["stderr"]).write_bytes(b"tampered")
+        assert vr.sc.summarize(artifact, store)["status"] == vr.sc.NOT_VERIFIED
+
+
+def test_stage7_display_tail_alone_cannot_authorize_pass():
+    outcome = vr.CommandOutcome("pnpm audit", vr.PASS, stdout=AUDIT_CLEAN, returncode=0)
+    assert vr._audit_result("pnpm", outcome).status == vr.NOT_RUN
