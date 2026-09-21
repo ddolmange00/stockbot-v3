@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>KAIVROS · Final Desk Full Prototype</title>
+<style>
+:root{
+ --bg:#090a0c;--bg2:#0d0f12;--bg3:#111318;--line:#262a30;--line2:#383e47;
+ --text:#f0f2f5;--muted:#9aa1ac;--dim:#656c76;--gold:#d3ad61;--green:#49b98a;
+ --red:#df7456;--orange:#d99a3e;--blue:#6d9ff1;--violet:#9588e8;--cyan:#63b9c5;
+ --sans:"Segoe UI Variable Text","Pretendard","Apple SD Gothic Neo",Inter,sans-serif;
+ --mono:"JetBrains Mono","Cascadia Code",ui-monospace,monospace
+}
+*{box-sizing:border-box}
+html{background:var(--bg);scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font:12px/1.42 var(--sans);letter-spacing:-.006em}
+button,input,select{font:inherit}
+button{cursor:pointer}
+::selection{background:#d3ad6135}
+::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#2d3138}::-webkit-scrollbar-track{background:transparent}
+.shell{min-height:100vh}
+.topbar{height:48px;position:sticky;top:0;z-index:70;display:flex;align-items:center;padding:0 18px;border-bottom:1px solid var(--line);background:rgba(9,10,12,.96);backdrop-filter:blur(14px)}
+.brand{font-size:10px;font-weight:850;letter-spacing:.14em;color:var(--muted);white-space:nowrap}.brand b{color:var(--gold)}
+.nav{display:flex;align-self:stretch;margin-left:22px}.nav button{border:0;border-left:1px solid transparent;border-right:1px solid transparent;background:none;color:var(--dim);padding:0 11px;font-size:9px;letter-spacing:.02em}.nav button:hover{color:var(--text)}.nav button.active{color:var(--text);background:#111318;border-color:var(--line)}
+.spacer{flex:1}
+.search-wrap{position:relative;width:min(310px,30vw)}.search{width:100%;height:29px;padding:0 8px;border:0;border-bottom:1px solid var(--line2);outline:0;background:transparent;color:var(--text);font-size:10px}.search:focus{border-color:var(--gold)}
+.search-results{display:none;position:absolute;top:35px;left:0;right:0;background:#0f1115;border:1px solid var(--line2);box-shadow:0 18px 50px #0008}.search-results.open{display:block}.search-item{padding:8px 9px;border-bottom:1px solid var(--line);cursor:pointer}.search-item:last-child{border-bottom:0}.search-item:hover{background:#16191e}.search-item b{font-size:9px}.search-item small{display:block;color:var(--dim);font-size:7px}
+.top-status{display:flex;gap:11px;align-items:center;margin-left:13px;color:var(--muted);font:8px var(--mono);white-space:nowrap}.status-dot{width:5px;height:5px;border-radius:50%;background:var(--green)}.mode{color:var(--orange)}
+.contextbar{height:31px;display:flex;align-items:center;padding:0 18px;border-bottom:1px solid var(--line);background:#0b0c0f;position:sticky;top:48px;z-index:60}
+.breadcrumb{font-size:8px;color:var(--dim)}.breadcrumb b{color:var(--text);font-weight:600}.subnav{display:flex;height:100%;margin-left:20px}.subnav button{border:0;background:none;color:var(--dim);padding:0 9px;font-size:8px;border-bottom:2px solid transparent}.subnav button.active{color:var(--text);border-bottom-color:var(--gold)}.context-actions{margin-left:auto;display:flex;gap:7px}.ghost{border:0;background:none;color:var(--muted);font-size:8px;padding:4px 6px}.ghost:hover{color:var(--gold)}
+.page{max-width:1540px;margin:0 auto;padding:15px 20px 72px}
+.kicker{font-size:8px;font-weight:800;color:var(--gold);letter-spacing:.14em;text-transform:uppercase}
+.page-title{display:flex;align-items:flex-end;gap:12px;padding-bottom:9px;border-bottom:1px solid var(--line)}.page-title h1{margin:0;font-size:21px;letter-spacing:-.025em;font-weight:680}.page-title p{margin:0 0 2px;color:var(--muted);font-size:8px}
+.section{padding:13px 0;border-bottom:1px solid var(--line)}.section:last-child{border-bottom:0}.section-head{height:25px;display:flex;align-items:center}.section-head h2{margin:0;font-size:11px}.section-head p{margin:0 0 0 8px;font-size:8px;color:var(--dim)}.section-head .right{margin-left:auto}
+.cols-2{display:grid;grid-template-columns:1fr 1fr;gap:18px}.cols-3{display:grid;grid-template-columns:1.4fr .85fr .75fr;gap:18px}.cols-4{display:grid;grid-template-columns:repeat(4,1fr);gap:0;border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.split-col+.split-col{border-left:1px solid var(--line);padding-left:18px}
+.stat-grid{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-left:1px solid var(--line)}.stat{padding:7px 8px;min-height:47px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}.stat small{display:block;color:var(--dim);font-size:7px}.stat b{display:block;margin-top:3px;font:700 10px var(--mono)}
+.up{color:var(--green)}.down{color:var(--red)}.warn{color:var(--orange)}.blue{color:var(--blue)}.violet{color:var(--violet)}.muted{color:var(--muted)}.dim{color:var(--dim)}
+.tag{display:inline-flex;align-items:center;border:1px solid var(--line2);padding:1px 4px;color:var(--muted);font:7px var(--mono);white-space:nowrap}.tag.good{color:var(--green);border-color:#315b49}.tag.warn{color:var(--orange);border-color:#614b2c}.tag.bad{color:var(--red);border-color:#65392e}.tag.info{color:var(--blue);border-color:#345079}.tag.proxy{color:var(--violet);border-color:#4a416e}
+.hero{display:grid;grid-template-columns:minmax(0,1.72fr) 300px;gap:20px;padding:6px 0 11px;border-bottom:1px solid var(--line)}.hero h1{font-size:24px;line-height:1.16;letter-spacing:-.03em;margin:4px 0 8px;font-weight:670}.hero h1 em{font-style:normal;color:var(--gold)}.facts{display:flex;gap:15px;flex-wrap:wrap}.fact{display:flex;gap:5px;align-items:baseline}.fact b{font:700 10px var(--mono)}.fact span{font-size:7px;color:var(--dim)}
+.hero-side{border-left:1px solid var(--line);padding-left:17px;display:grid;grid-template-columns:82px 1fr;gap:11px;align-items:center}.gauge{width:78px;height:46px;position:relative}.gauge svg{width:78px;height:46px}.gauge path{fill:none;stroke-width:8}.gauge .base{stroke:#292d32}.gauge .value{stroke:var(--gold);stroke-dasharray:86 134}.gauge-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end}.gauge-center b{font:700 16px/1 var(--mono)}.gauge-center small{font-size:7px;color:var(--dim)}
+.sessionline{height:22px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);color:var(--dim);font-size:7px}.sessionline b{font:700 7px var(--mono);color:var(--green)}.sessionline b.us{color:var(--orange)}
+.ticker-strip{display:grid;grid-template-columns:repeat(8,1fr);border-left:1px solid var(--line);border-bottom:1px solid var(--line)}.ticker{height:63px;padding:6px 7px;border-right:1px solid var(--line);position:relative}.ticker:nth-child(4){border-right:2px solid var(--line2)}.ticker-top{display:flex;align-items:baseline}.ticker-top b{font-size:8px}.ticker-top span{margin-left:auto;font:700 8px var(--mono)}.ticker-mid{font:7px var(--mono);color:var(--dim);margin-top:1px}.ticker svg{position:absolute;left:7px;right:7px;bottom:5px;width:calc(100% - 14px);height:24px}.spark{fill:none;stroke:var(--green);stroke-width:1.2}.spark.gold{stroke:var(--gold)}.spark.blue{stroke:var(--blue)}.spark.red{stroke:var(--red)}.spark.proxy{stroke-dasharray:3 2}
+.table-wrap{overflow:auto;border-top:1px solid var(--line)}table{width:100%;border-collapse:collapse}th,td{padding:6px 6px;border-bottom:1px solid #1c1f23;text-align:left;white-space:nowrap}th{font-size:7px;color:var(--dim);font-weight:600;position:sticky;top:0;background:var(--bg)}td{font-size:8px}.click-row{cursor:pointer}.click-row:hover{background:#101318}.num{font-family:var(--mono);text-align:right}.bar{height:4px;background:#22262b;min-width:50px}.bar i{display:block;height:100%;background:var(--gold)}
+.heat{height:6px;display:grid;grid-template-columns:repeat(12,1fr);gap:2px;min-width:110px}.heat i{background:#23262b}.heat .a{background:#5c4a2b}.heat .b{background:#896936}.heat .c{background:#be9650}.heat .r{background:#814638}
+.timeline{border-left:1px solid var(--line2);margin-left:6px}.timeline-item{position:relative;padding:0 0 13px 15px}.timeline-item:before{content:"";position:absolute;width:5px;height:5px;border-radius:50%;background:var(--gold);left:-3px;top:4px}.timeline-item b{font-size:8px}.timeline-item small{display:block;color:var(--dim);font-size:7px;margin-top:2px}
+.kv{border-top:1px solid var(--line)}.kv-row{display:grid;grid-template-columns:115px 1fr;gap:10px;padding:6px 0;border-bottom:1px solid #1c1f23}.kv-row dt{font-size:7px;color:var(--dim)}.kv-row dd{margin:0;font-size:8px}
+.flow-rows{border-top:1px solid var(--line)}.flow-row{display:grid;grid-template-columns:145px 1fr 60px 60px 50px;gap:9px;align-items:center;min-height:34px;border-bottom:1px solid #1c1f23;cursor:pointer}.flow-row:hover{background:#101318}.flow-row b{font-size:8px}.flow-row small{display:block;color:var(--dim);font-size:7px}
+.event-list{border-top:1px solid var(--line)}.event-row{display:grid;grid-template-columns:80px 1fr 70px 55px;gap:8px;align-items:center;min-height:43px;border-bottom:1px solid #1c1f23;cursor:pointer}.event-row:hover{background:#101318}.event-row .time{font:700 7px var(--mono);color:var(--gold)}.event-row b{font-size:8px}.event-row small{display:block;color:var(--dim);font-size:7px}.impact{height:4px;background:#25282d}.impact i{display:block;height:100%;background:var(--orange)}
+.alert-list{border-top:1px solid var(--line)}.alert{display:grid;grid-template-columns:78px 1fr auto;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid #1c1f23}.alert time{font:7px var(--mono);color:var(--dim)}.alert b{font-size:8px}.alert small{display:block;color:var(--dim);font-size:7px}
+.map{height:570px;position:relative;background:radial-gradient(circle at 50% 45%,#141820,#0a0b0d 68%);border-top:1px solid var(--line);border-bottom:1px solid var(--line);overflow:hidden}.map svg{position:absolute;inset:0;width:100%;height:100%}.map line{stroke:#323842;stroke-width:1}.map .edge-strong{stroke:#806d45;stroke-width:1.6}.node{position:absolute;transform:translate(-50%,-50%);border:1px solid var(--line2);background:#101318;padding:4px 6px;font-size:7px;cursor:pointer;white-space:nowrap}.node:hover{border-color:var(--gold);color:var(--gold)}.node.big{padding:6px 8px;font-size:8px}.node.kr{color:var(--green)}.node.us{color:var(--blue)}.node.sector{color:var(--gold);border-color:#625431}
+.chart{height:300px;position:relative;border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:linear-gradient(180deg,#0d1014,#090a0c)}.chart svg{width:100%;height:100%}.chart .gridline{stroke:#21252a;stroke-width:1}.chart .line{fill:none;stroke:var(--gold);stroke-width:2}.chart .line2{fill:none;stroke:var(--blue);stroke-width:1.5}.chart .forecast{fill:none;stroke:var(--violet);stroke-width:1.5;stroke-dasharray:5 5}.chart text{fill:#666d77;font:7px var(--mono)}
+.state-rail{display:flex;align-items:center;gap:0;overflow:auto;padding:4px 0}.state-step{display:flex;align-items:center;color:var(--dim);font:7px var(--mono);white-space:nowrap}.state-step:after{content:"→";color:#3a3f46;padding:0 5px}.state-step:last-child:after{display:none}.state-step.active{color:var(--gold)}.state-step.good{color:var(--green)}.state-step.bad{color:var(--red)}.state-step.warn{color:var(--orange)}
+.drawer-backdrop{display:none;position:fixed;inset:79px 0 0;background:#0005;z-index:75}.drawer-backdrop.open{display:block}.drawer{position:fixed;top:79px;right:0;bottom:0;width:min(430px,94vw);z-index:80;background:#0d0f12;border-left:1px solid var(--line2);transform:translateX(101%);transition:transform .15s ease;overflow:auto}.drawer.open{transform:none}.drawer-head{position:sticky;top:0;background:#0d0f12;border-bottom:1px solid var(--line);padding:10px 12px;display:flex;align-items:flex-start;z-index:2}.drawer-head h2{margin:0;font-size:14px}.drawer-head small{display:block;color:var(--dim);font-size:7px}.x{margin-left:auto;border:0;background:none;color:var(--muted);font-size:16px}.drawer-body{padding:10px 12px}
+.modal-bg{display:none;position:fixed;inset:0;z-index:100;background:#000a;align-items:center;justify-content:center;padding:24px}.modal-bg.open{display:flex}.modal{width:min(1080px,96vw);max-height:90vh;overflow:auto;background:#0d0f12;border:1px solid var(--line2)}.modal-head{height:47px;display:flex;align-items:center;padding:0 13px;border-bottom:1px solid var(--line);position:sticky;top:0;background:#0d0f12;z-index:2}.modal-head h3{margin:0;font-size:11px}.modal-head small{margin-left:8px;color:var(--dim);font-size:7px}.modal-body{padding:12px}
+.confirm-box{max-width:520px}.danger-zone{border-top:1px solid #5e332a;margin-top:12px;padding-top:10px}.danger{border:1px solid #6a382d;background:#25120f;color:#f0b19f;padding:6px 9px;font-size:8px}.danger:hover{background:#321713}
+.empty{padding:28px 0;text-align:center;color:var(--dim);font-size:8px}
+.mobile-note{display:none}
+@media(max-width:1100px){.nav{overflow:auto}.search-wrap{width:230px}.ticker-strip{grid-template-columns:repeat(4,1fr)}.ticker:nth-child(4){border-right:1px solid var(--line)}.cols-3{grid-template-columns:1fr}.split-col+.split-col{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:10px}.cols-4{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:720px){.topbar{padding:0 10px}.brand{width:42px;overflow:hidden}.nav{margin-left:5px}.nav button{padding:0 7px}.search-wrap{display:none}.top-status{margin-left:7px}.top-status span:not(.status-dot):not(.mode){display:none}.contextbar{padding:0 10px;overflow:auto}.subnav{margin-left:8px}.page{padding:12px 10px 60px}.hero{grid-template-columns:1fr}.hero-side{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:9px}.hero h1{font-size:20px}.ticker-strip{grid-template-columns:repeat(2,1fr)}.ticker:nth-child(4){border-right:1px solid var(--line)}.cols-2,.cols-3{grid-template-columns:1fr}.split-col+.split-col{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:9px}.stat-grid{grid-template-columns:repeat(2,1fr)}.flow-row{grid-template-columns:110px 1fr 55px}.flow-row>*:nth-child(4),.flow-row>*:nth-child(5){display:none}.event-row{grid-template-columns:72px 1fr 50px}.event-row>*:nth-child(3){display:none}.table-wrap{overflow:auto}.map{height:calc(100vh - 150px)}.drawer{top:48px;width:100vw}.drawer-backdrop{top:48px}.modal-bg{padding:0}.modal{width:100vw;height:100vh;max-height:none;border:0}.mobile-note{display:block;color:var(--dim);font-size:7px}}
+</style>
+</head>
+<body>
+<div class="shell">
+<header class="topbar">
+ <div class="brand">KAIV<b>ROS</b></div>
+ <nav class="nav" id="topNav"></nav>
+ <div class="spacer"></div>
+ <div class="search-wrap">
+  <input id="globalSearch" class="search" placeholder="종목 · 섹터 · 이벤트 · 전략 검색">
+  <div id="searchResults" class="search-results"></div>
+ </div>
+ <div class="top-status"><i class="status-dot"></i><span>DATA 97%</span><span class="mode">SHADOW</span></div>
+</header>
+<div class="contextbar">
+ <div class="breadcrumb" id="breadcrumb"></div>
+ <nav class="subnav" id="subNav"></nav>
+ <div class="context-actions"><button class="ghost" id="provenanceBtn">PROVENANCE</button></div>
+</div>
+<main class="page" id="app"></main>
+</div>
+<div class="drawer-backdrop" id="drawerBackdrop"></div>
+<aside class="drawer" id="drawer"><div class="drawer-head"><div><h2 id="drawerTitle"></h2><small id="drawerSub"></small></div><button class="x" id="drawerClose">×</button></div><div class="drawer-body" id="drawerBody"></div></aside>
+<div class="modal-bg" id="modalBg"><div class="modal" id="modal"><div class="modal-head"><h3 id="modalTitle"></h3><small id="modalSub"></small><button class="x" id="modalClose">×</button></div><div class="modal-body" id="modalBody"></div></div></div>
+<script>
+
+const NAV={
+ briefing:{label:'브리핑',subs:['home']},
+ market:{label:'시장',subs:['overview','map','sectors','flows','events','options']},
+ discover:{label:'탐색',subs:['candidates','watchlist','scenarios','anomaly']},
+ trade:{label:'매매',subs:['positions','orders','capital','automation','safety']},
+ research:{label:'리서치',subs:['instrument','news','fundamentals','people','knowledge','reports']},
+ review:{label:'회고',subs:['journal','eod','weekly','shadow','replay','counterfactual','performance']},
+ system:{label:'시스템',subs:['runtime','data-health','providers','strategies','human-ledger','ops']}
+};
+const LABELS={
+ home:'홈',overview:'개요',map:'시장맵',sectors:'섹터',flows:'수급',events:'이벤트',options:'옵션',
+ candidates:'후보',watchlist:'관심종목',scenarios:'시나리오',anomaly:'이상탐지',
+ positions:'포지션',orders:'주문/집행',capital:'자본',automation:'자동매매',safety:'안전',
+ instrument:'종목 워크스페이스',news:'뉴스·공시',fundamentals:'재무',people:'인물·지분',knowledge:'지식',reports:'리포트',
+ journal:'저널',eod:'EOD',weekly:'주간',shadow:'섀도우',replay:'리플레이',counterfactual:'Why-not',performance:'성과',
+ runtime:'런타임','data-health':'데이터 품질',providers:'Provider',strategies:'전략 Package','human-ledger':'Human Ledger',ops:'Ops'
+};
+const Q={H:'HEALTHY',D:'DEGRADED',S:'STALE',M:'MISSING',U:'UNSUPPORTED',C:'CONFLICTED'};
+const candidates=[
+ {rank:1,s:'SK하이닉스',m:'KR',sector:'HBM',strategy:'S04_SWING_BREAKOUT',family:'F04',state:'PULLBACK',why:'SOX 강세 · 외인 순매수 · 구조 유지',score:92,vol:'2.8%',trigger:'1.2%',quality:'HEALTHY',scenario:'SCN-KR-091'},
+ {rank:2,s:'한미반도체',m:'KR',sector:'HBM 장비',strategy:'S04_SWING_BREAKOUT',family:'F01',state:'BREAKOUT',why:'RS 상위 · RVOL 확대',score:89,vol:'3.4%',trigger:'0.7%',quality:'HEALTHY',scenario:'SCN-KR-114'},
+ {rank:3,s:'HD현대일렉트릭',m:'KR',sector:'전력',strategy:'S07_RETEST',family:'F04',state:'RETEST',why:'기관 5일 연속 · sector flow',score:86,vol:'2.2%',trigger:'0.9%',quality:'HEALTHY',scenario:'SCN-KR-083'},
+ {rank:4,s:'삼성전자',m:'KR',sector:'반도체',strategy:'S04_SWING_BREAKOUT',family:'F01',state:'EVENT',why:'실적 전 변동성 상승',score:82,vol:'1.9%',trigger:'2.4%',quality:'DEGRADED',scenario:'SCN-KR-072'},
+ {rank:5,s:'NVDA',m:'US',sector:'Semis',strategy:'S04_SWING_BREAKOUT',family:'F01',state:'ACTIVE',why:'SOX 주도 · breadth 양호',score:81,vol:'2.6%',trigger:'0.0%',quality:'HEALTHY',scenario:'SCN-US-033'},
+ {rank:6,s:'LIG넥스원',m:'KR',sector:'방산',strategy:'S05_ROTATION',family:'F07',state:'WATCH',why:'수급 개선 · 저항 근접',score:79,vol:'2.5%',trigger:'2.9%',quality:'HEALTHY',scenario:'SCN-KR-061'}
+];
+const positions=[
+ {s:'NVDA',m:'US',strategy:'S04_SWING_BREAKOUT',qty:'18',avg:'174.20',last:'181.44',pnl:'+4.16%',r:'+1.42R',pm:'HOLD',impact:'THESIS_OK',age:'8d',quality:'HEALTHY'},
+ {s:'SK하이닉스',m:'KR',strategy:'S04_SWING_BREAKOUT',qty:'35',avg:'201,500',last:'205,700',pnl:'+2.08%',r:'+0.62R',pm:'HOLD',impact:'THESIS_OK',age:'3d',quality:'HEALTHY'},
+ {s:'HD현대일렉트릭',m:'KR',strategy:'S07_RETEST',qty:'12',avg:'318,000',last:'323,500',pnl:'+1.73%',r:'+0.41R',pm:'ADD_ELIGIBLE',impact:'TEMP_WEAKNESS',age:'5d',quality:'HEALTHY'},
+ {s:'MSFT',m:'US',strategy:'ACC_HIDDEN_GEM',qty:'9',avg:'508.10',last:'511.22',pnl:'+0.61%',r:'—',pm:'ACCUMULATE',impact:'THESIS_OK',age:'21d',quality:'STALE'}
+];
+const orders=[
+ {id:'KR-24091',s:'한미반도체',state:'ACK',qty:'20',fill:'0',remain:'20',type:'LIMIT 178,400',reserve:'HARD_RESERVED',recon:'SYNCED'},
+ {id:'KR-24087',s:'HD현대일렉트릭',state:'PARTIAL',qty:'10',fill:'4',remain:'6',type:'LIMIT 321,000',reserve:'HARD_RESERVED',recon:'SYNCED'},
+ {id:'US-13822',s:'NVDA',state:'PendingCancel',qty:'6',fill:'2',remain:'4',type:'LIMIT 179.80',reserve:'HARD_RESERVED',recon:'CANCEL_IN_FLIGHT'},
+ {id:'US-13811',s:'MSFT',state:'UNKNOWN_RECOVERY',qty:'3',fill:'?',remain:'?',type:'LIMIT 509.30',reserve:'RECOVERY_LOCK',recon:'BROKER_TRUTH_REQUIRED'}
+];
+const qualityTone=q=>q==='HEALTHY'?'good':q==='STALE'||q==='DEGRADED'?'warn':q==='CONFLICTED'||q==='MISSING'?'bad':'info';
+const stateTone=s=>/FILLED|ACTIVE|ACK|HOLD|SYNCED|PASS|HEALTHY/.test(s)?'good':/UNKNOWN|REJECT|FAIL|CONFLICT|KILL/.test(s)?'bad':/Pending|PARTIAL|STALE|DEGRADED|EVENT|WAIT|PREPARED|SUBMITTING/.test(s)?'warn':'';
+const tag=(v,t='')=>`<span class="tag ${t||stateTone(String(v))}">${v}</span>`;
+const qtag=q=>tag(q,qualityTone(q));
+const heat=(red=false)=>`<div class="heat">${Array.from({length:12},(_,i)=>`<i class="${red?(i<6?'r':''):(i>2&&i<9?(i>4?'c':'b'):'a')}"></i>`).join('')}</div>`;
+const spark=(cls='gold',variant=0)=>`<svg viewBox="0 0 220 27" preserveAspectRatio="none"><path class="spark ${cls}" d="${variant%3===0?'M0 23 C20 24 28 18 44 19 S72 21 88 14 S116 16 132 10 S162 8 180 5 S205 8 220 4':variant%3===1?'M0 20 L22 18 L44 21 L66 16 L88 17 L110 12 L132 14 L154 8 L176 10 L198 6 L220 7':'M0 9 L22 11 L44 10 L66 14 L88 13 L110 18 L132 16 L154 21 L176 19 L198 23 L220 22'}"/></svg>`;
+function sessionState(){
+ const now=new Date();
+ const parts=(tz)=>Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(now).filter(x=>x.type!=='literal').map(x=>[x.type,x.value]));
+ const kr=parts('Asia/Seoul'), us=parts('America/New_York');
+ const mins=p=>(+p.hour%24)*60+(+p.minute);
+ const kWeek=['Mon','Tue','Wed','Thu','Fri'].includes(kr.weekday), uWeek=['Mon','Tue','Wed','Thu','Fri'].includes(us.weekday);
+ const kCash=kWeek&&mins(kr)>=540&&mins(kr)<930;
+ const kNight=(kWeek&&mins(kr)>=1080)||(['Tue','Wed','Thu','Fri','Sat'].includes(kr.weekday)&&mins(kr)<360);
+ const uCash=uWeek&&mins(us)>=570&&mins(us)<960;
+ const uFut=(us.weekday==='Sun'&&mins(us)>=1080)||(['Mon','Tue','Wed','Thu'].includes(us.weekday)&&(mins(us)<1020||mins(us)>=1080))||(us.weekday==='Fri'&&mins(us)<1020);
+ return {
+  kr:{mode:kCash?'cash':kNight?'future':'closed',txt:`${kr.hour}:${kr.minute} · ${kCash?'REGULAR OPEN':kNight?'CASH CLOSED · KRX NIGHT FUT':'CASH CLOSED'}`},
+  us:{mode:uCash?'cash':uFut?'future':'closed',txt:`${us.hour}:${us.minute} ET · ${uCash?'CASH OPEN':uFut?'CASH CLOSED · INDEX FUT OPEN':'CASH/FUT CLOSED'}`}
+ };
+}
+function indexTiles(){
+ const s=sessionState();
+ const kr=[
+  ['KOSPI','2,742.18','+0.84%','gold','K200 FUT +0.47%'],
+  ['KOSDAQ','918.42','+0.31%','', 'KQ150 FUT -0.18%'],
+  ['KOSPI 200','371.25','+0.92%','gold','K200 FUT +0.47%'],
+  ['KOSDAQ 150','1,482.4','+0.28%','','KQ150 FUT -0.18%']
+ ];
+ const us=[
+  ['NASDAQ','18,628','+1.42%','blue','NQ FUT +0.63%'],
+  ['S&P 500','5,972','+0.88%','gold','ES FUT +0.39%'],
+  ['DOW','42,184','+0.42%','','YM FUT +0.17%'],
+  ['SOX','5,338','+2.18%','gold','NQ FUT +0.63%']
+ ];
+ const mk=(x,i,market,mode)=>{
+  const sec=mode==='cash'?'LIVE CASH':mode==='future'?x[4]:'Fri close · BTC proxy context';
+  return `<div class="ticker click-row" data-drawer="index" data-id="${x[0]}"><div class="ticker-top"><b>${x[0]}</b><span class="up">${x[2]}</span></div><div class="ticker-mid">${x[1]} · ${sec}</div>${spark(x[3],i)}</div>`
+ };
+ return `<div class="sessionline"><span>KR</span><b>${s.kr.txt}</b><span>US</span><b class="us">${s.us.txt}</b></div><div class="ticker-strip">${kr.map((x,i)=>mk(x,i,'KR',s.kr.mode)).join('')}${us.map((x,i)=>mk(x,i+4,'US',s.us.mode)).join('')}</div>`;
+}
+function pageTitle(title,sub,kicker='KAIVROS FINAL DESK'){return `<div class="kicker">${kicker}</div><div class="page-title"><h1>${title}</h1><p>${sub}</p></div>`}
+function statGrid(items){return `<div class="stat-grid">${items.map(x=>`<div class="stat"><small>${x[0]}</small><b class="${x[2]||''}">${x[1]}</b></div>`).join('')}</div>`}
+
+function candidateTable(rows=candidates){
+ return `<div class="table-wrap"><table><thead><tr><th>#</th><th>종목</th><th>시장</th><th>섹터</th><th>전략/Family</th><th>상태</th><th>Why now</th><th>Signal</th><th>Vol</th><th>Trigger</th><th>Quality</th></tr></thead><tbody>${rows.map(r=>`<tr class="click-row" data-drawer="candidate" data-id="${r.s}"><td>${String(r.rank).padStart(2,'0')}</td><td><b>${r.s}</b></td><td>${r.m}</td><td>${r.sector}</td><td>${r.strategy}<br><span class="dim">${r.family}</span></td><td>${tag(r.state)}</td><td>${r.why}</td><td><div style="display:flex;gap:5px;align-items:center"><div class="bar"><i style="width:${r.score}%"></i></div><span class="num">${r.score}</span></div></td><td class="num">${r.vol}</td><td class="num">${r.trigger}</td><td>${qtag(r.quality)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function renderBriefing(){
+ const sectors=[
+  ['HBM · 반도체','US linkage high','+4,180억','+1,020억','91',false],
+  ['전력기기','institution-led','+960억','+1,760억','83',false],
+  ['조선 · 방산','steady inflow','+420억','+500억','68',false],
+  ['인터넷','neutral','+120억','-30억','49',false],
+  ['바이오','distribution','-830억','-310억','39',true]
+ ];
+ return `<div class="hero"><div><div class="kicker">KR + US integrated command brief</div><h1>미장 반도체 강세가 국장 <em>HBM·전력 인프라</em>로 이어지는 중. CPI 전까지 추격보다 리테스트 우선.</h1><div class="facts"><div class="fact"><b class="up">62</b><span>Risk appetite</span></div><div class="fact"><b class="up">+3,420억</b><span>KR 외국인</span></div><div class="fact"><b>37</b><span>후보</span></div><div class="fact"><b class="warn">12h 06m</b><span>CPI</span></div><div class="fact"><b>7</b><span>활성 시나리오</span></div><div class="fact"><b class="down">3</b><span>경고</span></div></div></div><aside class="hero-side"><div class="gauge"><svg viewBox="0 0 120 72"><path class="base" d="M15 62 A45 45 0 0 1 105 62"/><path class="value" d="M15 62 A45 45 0 0 1 105 62"/></svg><div class="gauge-center"><b>62</b><small>RISK-ON</small></div></div><div><b style="font-size:9px">시장 체온 · 중간 이상</b><p class="muted" style="font-size:8px;margin:3px 0 0">섹터 강도 양호. CPI 근접으로 확인형 진입 우선.</p></div></aside></div>
+ ${indexTiles()}
+ <section class="section cols-3">
+  <div class="split-col"><div class="section-head"><h2>Sector flow</h2><p>오늘 돈이 어디로 몰리는지</p><div class="right"><button class="ghost" data-route="market:sectors">전체 ↗</button></div></div><div class="flow-rows">${sectors.map(s=>`<div class="flow-row" data-drawer="sector" data-id="${s[0]}"><div><b>${s[0]}</b><small>${s[1]}</small></div>${heat(s[5])}<div class="num ${s[2][0]==='-'?'down':'up'}">${s[2]}</div><div class="num ${s[3][0]==='-'?'down':'up'}">${s[3]}</div><div class="num">${s[4]}</div></div>`).join('')}</div></div>
+  <div class="split-col"><div class="section-head"><h2>Event radar</h2><p>가까운 이벤트</p><div class="right"><button class="ghost" data-route="market:events">전체 ↗</button></div></div><div class="event-list">
+   <div class="event-row" data-modal="event" data-id="US CPI"><div class="time">오늘 21:30</div><div><b>미국 CPI</b><small>2.8% / core 3.0%</small></div><div>${qtag('HEALTHY')}</div><div class="impact"><i style="width:86%"></i></div></div>
+   <div class="event-row" data-modal="event" data-id="FOMC"><div class="time">D+2 03:00</div><div><b>FOMC</b><small>동결 · 점도표</small></div><div>${tag('HIGH','warn')}</div><div class="impact"><i style="width:100%"></i></div></div>
+   <div class="event-row" data-modal="event" data-id="삼성전자 실적"><div class="time">내일 장전</div><div><b>삼성전자 실적</b><small>HBM mix · ASP</small></div><div>${tag('MED')}</div><div class="impact"><i style="width:62%"></i></div></div>
+   <div class="event-row" data-modal="event" data-id="US Options Expiry"><div class="time">금요일</div><div><b>미 옵션 만기</b><small>gamma / pin risk</small></div><div>${tag('HIGH','warn')}</div><div class="impact"><i style="width:74%"></i></div></div>
+  </div></div>
+  <div class="split-col"><div class="section-head"><h2>Automation</h2><p>실행 상태</p><div class="right"><button class="ghost" data-route="trade:automation">상세 ↗</button></div></div>${statGrid([['Candidates','37'],['Scenarios','7'],['Pending','2'],['Positions','7'],['Risk warnings','3','warn'],['Data quality','97%','up'],['PendingCancel','1','warn'],['UnknownRecovery','1','down']])}<div class="alert-list" style="margin-top:8px"><div class="alert"><time>09:12:08</time><div><b>SK하이닉스 scenario revised</b><small>rev 4 · pullback zone narrowed</small></div>${tag('SCENARIO')}</div><div class="alert"><time>09:11:44</time><div><b>US-13822 PendingCancel</b><small>cancel requested · 4 remaining reserved</small></div>${tag('PENDING','warn')}</div><div class="alert"><time>09:08:19</time><div><b>Provider degraded</b><small>US short interest · context unaffected</small></div>${tag('DEGRADED','warn')}</div></div></div>
+ </section>
+ <section class="section"><div class="section-head"><h2>Today candidates</h2><p>상위 후보 · 왜 뽑혔는지 · 다음 조건</p><div class="right"><button class="ghost" data-route="discover:candidates">전체 37개 ↗</button></div></div>${candidateTable(candidates.slice(0,6))}</section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Portfolio & exposure</h2><p>KR/US 분리</p></div>${statGrid([['KR positions','4'],['US positions','3'],['KR deployable','₩ 12.8M'],['US deployable','$ 8.4K'],['Hard reserved','₩ 1.9M'],['Conditional demand','₩ 5.7M'],['KR kill','OFF','up'],['US kill','OFF','up']])}</div><div class="split-col"><div class="section-head"><h2>Watch & position alerts</h2></div><div class="alert-list"><div class="alert"><time>09:13</time><div><b>SK하이닉스</b><small>retest zone 1.2% away</small></div>${tag('WATCH')}</div><div class="alert"><time>09:08</time><div><b>MSFT</b><small>quote age 5m 12s</small></div>${tag('STALE','warn')}</div><div class="alert"><time>08:55</time><div><b>삼성전자</b><small>earnings D-1 · event exposure</small></div>${tag('EVENT','warn')}</div></div></div></section>`;
+}
+
+function renderMarket(sub){
+ if(sub==='map') return renderMarketMap();
+ if(sub==='sectors') return renderSectors();
+ if(sub==='flows') return renderFlows();
+ if(sub==='events') return renderEvents();
+ if(sub==='options') return renderOptions();
+ return `${pageTitle('Market Overview','KR/US 시장 상태 · breadth · volatility · rates/FX · leadership')}${indexTiles()}
+ <section class="section cols-3">
+  <div class="split-col"><div class="section-head"><h2>Market breadth</h2><p>상승/하락 · 신고가 · 분산</p></div>
+   <div class="chart"><svg viewBox="0 0 760 300" preserveAspectRatio="none"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line" d="M0 220 C75 210,115 195,160 200 S255 165,310 175 S405 140,455 150 S555 112,610 120 S700 88,760 95"/><path class="line2" d="M0 185 C80 180,120 170,170 177 S260 160,320 164 S410 145,470 155 S580 135,640 140 S720 126,760 132"/></svg></div>
+   ${statGrid([['KR breadth','61%','up'],['US breadth','67%','up'],['52w highs','37'],['Dispersion','1.42σ']])}
+  </div>
+  <div class="split-col"><div class="section-head"><h2>Rates / FX / Vol</h2></div><div class="kv"><div class="kv-row"><dt>US 10Y</dt><dd>4.12% · +2bp</dd></div><div class="kv-row"><dt>DXY</dt><dd>101.8 · -0.2%</dd></div><div class="kv-row"><dt>USD/KRW</dt><dd>1,381.7 · -0.21%</dd></div><div class="kv-row"><dt>VIX</dt><dd>15.8 · <span class="up">-4.7%</span></dd></div><div class="kv-row"><dt>MOVE</dt><dd>88.4 · neutral</dd></div></div>
+   <div class="section-head" style="margin-top:10px"><h2>Regime</h2></div>${statGrid([['Risk appetite','62','up'],['Growth','+0.7','up'],['Inflation','+0.2'],['Liquidity','+0.5','up']])}
+  </div>
+  <div class="split-col"><div class="section-head"><h2>Leadership</h2></div><div class="flow-rows"><div class="flow-row"><div><b>US Semis</b><small>SOX</small></div><div class="bar"><i style="width:94%"></i></div><div class="num up">+2.8%</div><div class="num">94</div><div></div></div><div class="flow-row"><div><b>KR HBM</b><small>foreign-led</small></div><div class="bar"><i style="width:91%"></i></div><div class="num up">+3.1%</div><div class="num">91</div><div></div></div><div class="flow-row"><div><b>Power</b><small>institution-led</small></div><div class="bar"><i style="width:83%"></i></div><div class="num up">+1.7%</div><div class="num">83</div><div></div></div><div class="flow-row"><div><b>Bio</b><small>distribution</small></div><div class="bar"><i style="width:39%;background:var(--red)"></i></div><div class="num down">-1.2%</div><div class="num">39</div><div></div></div></div></div>
+ </section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>KR → US / US → KR transmission</h2><p>관계 강도와 실증 전파는 분리</p></div><div class="map" style="height:300px"><svg viewBox="0 0 900 300"><line class="edge-strong" x1="160" y1="85" x2="450" y2="150"/><line class="edge-strong" x1="450" y1="150" x2="730" y2="82"/><line x1="450" y1="150" x2="180" y2="235"/><line x1="450" y1="150" x2="720" y2="230"/></svg><div class="node us big" style="left:18%;top:28%">NVIDIA</div><div class="node sector big" style="left:50%;top:50%">AI Compute</div><div class="node kr big" style="left:81%;top:27%">SK hynix</div><div class="node kr" style="left:20%;top:78%">한미반도체</div><div class="node kr" style="left:80%;top:76%">전력·냉각</div></div></div><div class="split-col"><div class="section-head"><h2>Nearest market events</h2></div><div class="event-list"><div class="event-row" data-modal="event" data-id="US CPI"><div class="time">오늘 21:30</div><div><b>US CPI</b><small>macro · high impact</small></div><div>${tag('HIGH','warn')}</div><div class="impact"><i style="width:88%"></i></div></div><div class="event-row"><div class="time">D+2</div><div><b>FOMC</b><small>rates · high impact</small></div><div>${tag('HIGH','warn')}</div><div class="impact"><i style="width:100%"></i></div></div></div></div></section>`;
+}
+function renderMarketMap(){
+ return `${pageTitle('Market Map','섹터 → 종목 → 관계 → 후보/보유 오버레이','DECK.GL TARGET · PROTOTYPE')}
+ <section class="section"><div class="section-head"><h2>8,500-node semantic map</h2><p>줌 아웃 = 섹터 · 중간 = 리더 · 줌 인 = 종목+edge</p><div class="right">${tag('MISSING RELATION DATA','warn')} ${tag('LAYOUT DEMO','info')}</div></div>
+ <div class="map">
+  <svg viewBox="0 0 1200 570"><line class="edge-strong" x1="225" y1="145" x2="590" y2="275"/><line x1="590" y1="275" x2="940" y2="140"/><line class="edge-strong" x1="590" y1="275" x2="955" y2="410"/><line x1="590" y1="275" x2="240" y2="420"/><line x1="940" y1="140" x2="955" y2="410"/><line x1="240" y1="420" x2="955" y2="410"/></svg>
+  <div class="node sector big" style="left:49%;top:48%" data-drawer="sector" data-id="HBM · 반도체">HBM · 반도체</div>
+  <div class="node us big" style="left:19%;top:25%" data-drawer="instrument" data-id="NVDA">NVIDIA · 후보/보유</div>
+  <div class="node kr big" style="left:78%;top:24%" data-drawer="instrument" data-id="SK하이닉스">SK하이닉스 · 후보/보유</div>
+  <div class="node kr" style="left:20%;top:74%" data-drawer="instrument" data-id="한미반도체">한미반도체 · 후보</div>
+  <div class="node kr" style="left:80%;top:72%" data-drawer="instrument" data-id="HD현대일렉트릭">HD현대일렉트릭 · 후보</div>
+  <div class="node sector" style="left:50%;top:18%">US Semis</div><div class="node sector" style="left:50%;top:80%">Power infra</div>
+  <div class="node us" style="left:9%;top:50%">AVGO</div><div class="node kr" style="left:91%;top:49%">삼성전자</div>
+ </div></section>
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>Layer controls</h2></div><div class="kv"><div class="kv-row"><dt>Node size</dt><dd>Market cap</dd></div><div class="kv-row"><dt>Color</dt><dd>Market / sector</dd></div><div class="kv-row"><dt>Badges</dt><dd>Candidate · Watch · Position</dd></div><div class="kv-row"><dt>Edges</dt><dd>Business / Transmission / Co-move</dd></div></div></div><div class="split-col"><div class="section-head"><h2>Quality</h2></div>${statGrid([['Nodes','8,897'],['Sectors','64'],['Mcap known','7,812'],['Relations','MISSING','warn']])}</div><div class="split-col"><div class="section-head"><h2>Selected context</h2></div><p class="muted">종목을 클릭하면 오른쪽 drawer에서 현재 후보/시나리오/포지션/데이터 품질을 보고 Instrument Workspace로 이동.</p></div></section>`;
+}
+function renderSectors(){
+ const rows=['HBM · 반도체','전력기기','조선 · 방산','인터넷','자동차','2차전지','바이오','은행'].map((n,i)=>({n,score:[91,83,68,49,57,44,39,52][i],ff:[4180,960,420,120,-90,-210,-830,210][i],inst:[1020,1760,500,-30,140,-120,-310,320][i]}));
+ return `${pageTitle('Sector Intelligence','수급 · 상대강도 · breadth · 리더 집중도 · US↔KR 연계')}${indexTiles()}
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Sector ranking</h2><p>1D · 5D · 20D</p></div><div class="flow-rows">${rows.map((r,i)=>`<div class="flow-row" data-drawer="sector" data-id="${r.n}"><div><b>${r.n}</b><small>${i<3?'leader':'context'}</small></div>${heat(r.score<45)}<div class="num ${r.ff<0?'down':'up'}">${r.ff>0?'+':''}${r.ff}억</div><div class="num ${r.inst<0?'down':'up'}">${r.inst>0?'+':''}${r.inst}억</div><div class="num">${r.score}</div></div>`).join('')}</div></div><div class="split-col"><div class="section-head"><h2>Relative strength history</h2></div><div class="chart"><svg viewBox="0 0 760 300" preserveAspectRatio="none"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line" d="M0 240 C80 220,110 200,170 205 S260 170,320 175 S420 130,475 138 S585 88,650 100 S715 74,760 80"/><path class="line2" d="M0 200 C90 205,130 190,180 193 S270 180,330 182 S430 168,490 172 S590 150,650 155 S720 142,760 145"/></svg></div>${statGrid([['HBM RS','91','up'],['Breadth','74%','up'],['Leader conc.','42%'],['Candidates','8']])}</div></section>`;
+}
+
+function renderFlows(){
+ return `${pageTitle('Market Flows','외국인 · 기관 · 개인 · ETF · 회전 · 집중도')}
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>KR cumulative flow</h2><p>intraday</p></div><div class="chart"><svg viewBox="0 0 760 300" preserveAspectRatio="none"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line" d="M0 220 C80 215,115 188,170 192 S270 150,320 158 S420 115,475 124 S580 90,640 96 S720 70,760 78"/><path class="line2" d="M0 180 C90 190,125 170,180 176 S280 155,330 163 S430 148,490 151 S590 132,650 138 S720 125,760 130"/></svg></div><div class="cols-4"><div class="stat"><small>Foreign</small><b class="up">+3,420억</b></div><div class="stat"><small>Institution</small><b class="up">+680억</b></div><div class="stat"><small>Retail</small><b class="down">-3,950억</b></div><div class="stat"><small>Top3 conc.</small><b>67%</b></div></div></div>
+ <div class="split-col"><div class="section-head"><h2>Flow concentration</h2></div><div class="table-wrap"><table><thead><tr><th>Sector</th><th>Foreign</th><th>Inst.</th><th>Turnover</th><th>5D</th><th>Quality</th></tr></thead><tbody><tr><td>HBM</td><td class="up">+4,180억</td><td class="up">+1,020억</td><td>+31%</td><td class="up">+8,420억</td><td>${qtag('HEALTHY')}</td></tr><tr><td>Power</td><td class="up">+960억</td><td class="up">+1,760억</td><td>+18%</td><td class="up">+4,110억</td><td>${qtag('HEALTHY')}</td></tr><tr><td>Bio</td><td class="down">-830억</td><td class="down">-310억</td><td>-9%</td><td class="down">-1,540억</td><td>${qtag('DEGRADED')}</td></tr><tr><td>Short interest</td><td colspan="4" class="dim">provider currently unavailable</td><td>${qtag('UNSUPPORTED')}</td></tr></tbody></table></div></div></section>
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>ETF / sector proxy</h2></div>${statGrid([['SOXX flow','+2.4%','up'],['SMH flow','+1.9%','up'],['KODEX 반도체','+1.1%','up'],['KR leverage','neutral']])}</div><div class="split-col"><div class="section-head"><h2>Liquidity</h2></div>${statGrid([['Turnover','+18%','up'],['Top10 share','34%'],['Median RVOL','1.32×'],['Spread','normal']])}</div><div class="split-col"><div class="section-head"><h2>Data honesty</h2></div><p class="muted">지원하지 않는 축은 0으로 채우지 않고 UNSUPPORTED. provider 간 불일치가 생기면 CONFLICTED로 별도 비교.</p></div></section>`;
+}
+function renderEvents(){
+ const rows=[
+ ['오늘 21:30','US CPI','Macro','2.8% / core 3.0%','HIGH','HEALTHY'],
+ ['D+2 03:00','FOMC','Macro','hold consensus','CRITICAL','HEALTHY'],
+ ['내일 장전','삼성전자 실적','Earnings','HBM mix · ASP','HIGH','HEALTHY'],
+ ['금요일','US options expiry','Derivatives','gamma / pin risk','HIGH','HEALTHY'],
+ ['D+4','NVDA earnings','Earnings','AI demand / gross margin','HIGH','HEALTHY'],
+ ['D+7','PCE','Macro','Fed preferred inflation','MED','HEALTHY']
+ ];
+ return `${pageTitle('Event Intelligence','거시 · 실적 · 공시 · 파생 일정 · Thesis Impact')}
+ <section class="section cols-3"><div class="split-col" style="grid-column:span 2"><div class="section-head"><h2>Agenda</h2><p>scheduled / occurred / available time 분리</p></div><div class="table-wrap"><table><thead><tr><th>Time</th><th>Event</th><th>Type</th><th>Previous / Consensus</th><th>Impact</th><th>Quality</th></tr></thead><tbody>${rows.map(r=>`<tr class="click-row" data-modal="event" data-id="${r[1]}"><td class="num">${r[0]}</td><td><b>${r[1]}</b></td><td>${r[2]}</td><td>${r[3]}</td><td>${tag(r[4],r[4]==='CRITICAL'?'bad':'warn')}</td><td>${qtag(r[5])}</td></tr>`).join('')}</tbody></table></div></div>
+ <div class="split-col"><div class="section-head"><h2>Event Sentinel</h2><p>typed impact, no order authority</p></div><div class="kv"><div class="kv-row"><dt>Latest</dt><dd>MEMORY_GUIDANCE_CHANGE</dd></div><div class="kv-row"><dt>Impact</dt><dd>THESIS_WEAKENING</dd></div><div class="kv-row"><dt>Severity</dt><dd>${tag('HIGH','warn')}</dd></div><div class="kv-row"><dt>Confidence</dt><dd>0.78</dd></div><div class="kv-row"><dt>Authority</dt><dd>${tag('CONTEXT_ONLY','proxy')}</dd></div><div class="kv-row"><dt>Human review</dt><dd>required</dd></div></div></div></section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Impact timeline</h2></div><div class="timeline"><div class="timeline-item"><b>08:30 · KR macro checkpoint</b><small>no material event</small></div><div class="timeline-item"><b>09:02 · HBM supply-chain article</b><small>triage → no thesis contradiction</small></div><div class="timeline-item"><b>09:07 · Samsung filing available</b><small>FACT · candidate refs 4 · review queued</small></div><div class="timeline-item"><b>21:30 · US CPI</b><small>scheduled · high volatility window</small></div></div></div><div class="split-col"><div class="section-head"><h2>Source types</h2></div><div class="kv"><div class="kv-row"><dt>FACT</dt><dd>official release / filing</dd></div><div class="kv-row"><dt>SURVEY</dt><dd>consensus snapshot before release</dd></div><div class="kv-row"><dt>MODEL_NOWCAST</dt><dd>${tag('AUTHORITY 0','proxy')}</dd></div><div class="kv-row"><dt>INTERPRETATION</dt><dd>LLM / human interpretation separate</dd></div></div></div></section>`;
+}
+function renderOptions(){
+ return `${pageTitle('Options Intelligence','IV · skew · OI · gamma · expiry context')}
+<div class="section" style="padding-top:8px">${tag('CONTEXT_ONLY','proxy')} ${tag('AUTHORITY 0','proxy')} <span class="dim">검증 전 진입/사이징 권한 없음</span></div>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Implied volatility term</h2></div><div class="chart"><svg viewBox="0 0 760 300" preserveAspectRatio="none"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line2" d="M30 205 L160 185 L290 175 L420 160 L550 152 L690 147"/></svg></div>${statGrid([['1W IV','29.4%'],['1M IV','27.8%'],['3M IV','26.1%'],['Expected move','±3.8%']])}</div><div class="split-col"><div class="section-head"><h2>Skew / Open Interest</h2></div><div class="table-wrap"><table><thead><tr><th>Strike zone</th><th>Call OI</th><th>Put OI</th><th>Skew</th></tr></thead><tbody><tr><td>-5%</td><td>18K</td><td>44K</td><td class="warn">put-rich</td></tr><tr><td>ATM</td><td>61K</td><td>58K</td><td>flat</td></tr><tr><td>+5%</td><td>46K</td><td>22K</td><td>call-rich</td></tr></tbody></table></div><div class="section-head" style="margin-top:10px"><h2>Provider</h2></div><div class="kv"><div class="kv-row"><dt>Source</dt><dd>prototype / not wired</dd></div><div class="kv-row"><dt>Quality</dt><dd>${qtag('UNSUPPORTED')}</dd></div><div class="kv-row"><dt>Authority</dt><dd>${tag('OFF','proxy')}</dd></div></div></div></section>`;
+}
+function renderDiscover(sub){
+ if(sub==='watchlist') return renderWatchlist();
+ if(sub==='scenarios') return renderScenarios();
+ if(sub==='anomaly') return renderAnomaly();
+ return `${pageTitle('Candidate Registry','살아 있는 Opportunity · 근거 · 다음 조건 · why-not')}
+ <section class="section"><div class="section-head"><h2>Active candidates</h2><p>WATCHLIST ⇄ CANDIDATE → POSITION</p><div class="right">${tag('37 ACTIVE')} ${tag('6 NEAR TRIGGER','warn')}</div></div>${candidateTable()}</section>
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>Discovery axis</h2></div>${statGrid([['STRUCTURAL','21'],['QUALITY','9'],['ANOMALY','7'],['Closed today','4']])}</div><div class="split-col"><div class="section-head"><h2>Why-not</h2></div><div class="kv"><div class="kv-row"><dt>WAIT_TRIGGER</dt><dd>12</dd></div><div class="kv-row"><dt>WAIT_ACCEPT</dt><dd>5</dd></div><div class="kv-row"><dt>DATA_STALE</dt><dd class="warn">2</dd></div><div class="kv-row"><dt>CAPITAL_DENIED</dt><dd>3</dd></div></div></div><div class="split-col"><div class="section-head"><h2>Expiring</h2></div><div class="alert-list"><div class="alert"><time>D-1</time><div><b>POSCO홀딩스</b><small>horizon expiry</small></div>${tag('WAIT')}</div><div class="alert"><time>D-2</time><div><b>AVGO</b><small>evidence freshness</small></div>${tag('WATCH')}</div></div></div></section>`;
+}
+function renderWatchlist(){
+ const rows=[['SK하이닉스','scanner','candidate active','retest 1.2%','오늘'],['삼성전자','human','event D-1','earnings review','오늘'],['AVGO','closed position','watch recycle','US semis','D+2'],['효성중공업','scanner','no scenario','sector flow','D+3'],['TSM','human','research requested','supply chain','D+5']];
+ return `${pageTitle('Watchlist','관심 이유 · 현재 변화 · 다음 검토 · Candidate 상태')}<section class="section"><div class="table-wrap"><table><thead><tr><th>Instrument</th><th>Source</th><th>Status</th><th>Change / reason</th><th>Next review</th><th>HOT</th></tr></thead><tbody>${rows.map(r=>`<tr class="click-row" data-drawer="instrument" data-id="${r[0]}"><td><b>${r[0]}</b></td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td><td>${tag(r[0]==='SK하이닉스'?'HOT':'WARM',r[0]==='SK하이닉스'?'good':'')}</td></tr>`).join('')}</tbody></table></div></section>`;
+}
+function renderScenarios(){
+ return `${pageTitle('Scenario Registry','revision · entry · invalidation · horizon · policy refs')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Scenario</th><th>Candidate</th><th>Strategy</th><th>Rev</th><th>State</th><th>Entry</th><th>Invalidation</th><th>Horizon</th><th>Capital</th></tr></thead><tbody>${candidates.slice(0,5).map((r,i)=>`<tr class="click-row" data-drawer="scenario" data-id="${r.scenario}"><td>${r.scenario}</td><td>${r.s}</td><td>${r.strategy}</td><td>r${4-i%2}</td><td>${tag(['ARMED','WATCH','TRIGGERED','WATCH','ACTIVE'][i])}</td><td>${['201–204K','177–179K','318–322K','event wait','filled'][i]}</td><td>${['195.5K','171K','308K','thesis break','stop 169.5'][i]}</td><td>5TD</td><td>${i===4?'TARGET_WEIGHT':'RISK_BASED'}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>State distribution</h2></div>${statGrid([['WATCH','18'],['ARMED','8'],['TRIGGERED','3'],['ACTIVE','8']])}</div><div class="split-col"><div class="section-head"><h2>Revision discipline</h2></div><p class="muted">Scenario 변경은 mutation이 아니라 revision. 이전 revision과 diff, 변경 근거, evidence bundle을 보존.</p></div></section>`;
+}
+function renderAnomaly(){
+ const rows=[['한미반도체','RVOL','3.8×','STRUCTURAL candidate strengthened','HEALTHY'],['삼성전자','Gap','+2.4%','earnings context found','HEALTHY'],['LIG넥스원','Volume shock','2.9σ','new candidate not created','HEALTHY'],['MSFT','Quote stale','6m 12s','position affected','STALE'],['Bio basket','Flow divergence','-2.1σ','sector weakening','DEGRADED']];
+ return `${pageTitle('Anomaly Radar','가격 · 거래량 · RVOL · 변동성 · 갭 · 이벤트 충격 · authority 0')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Target</th><th>Anomaly</th><th>Magnitude</th><th>Effect</th><th>Quality</th></tr></thead><tbody>${rows.map(r=>`<tr class="click-row" data-drawer="instrument" data-id="${r[0]}"><td><b>${r[0]}</b></td><td>${r[1]}</td><td class="num">${r[2]}</td><td>${r[3]}</td><td>${qtag(r[4])}</td></tr>`).join('')}</tbody></table></div></section><section class="section"><div class="section-head"><h2>Authority</h2></div><p class="muted">Anomaly 자체는 BUY/SELL이 아니다. 기존 Candidate를 강화하거나 Scanner가 구조 후보를 다시 계산하게 하는 관측 신호다.</p></section>`;
+}
+
+function renderTrade(sub){
+ if(sub==='orders') return renderOrders();
+ if(sub==='capital') return renderCapital();
+ if(sub==='automation') return renderAutomation();
+ if(sub==='safety') return renderSafety();
+ return `${pageTitle('Positions','시장별 노출 · PM · thesis impact · pinned package')}
+ <section class="section"><div class="section-head"><h2>Open positions</h2><p>KR / US account authority separated</p><div class="right">${tag('7 OPEN')} ${tag('0 UNPROTECTED','good')}</div></div>
+ <div class="table-wrap"><table><thead><tr><th>Instrument</th><th>Market</th><th>Strategy owner</th><th>Qty</th><th>Avg</th><th>Last</th><th>P&L</th><th>R</th><th>PM</th><th>Thesis impact</th><th>Age</th><th>Quality</th></tr></thead><tbody>${positions.map(r=>`<tr class="click-row" data-drawer="position" data-id="${r.s}"><td><b>${r.s}</b></td><td>${r.m}</td><td>${r.strategy}</td><td class="num">${r.qty}</td><td class="num">${r.avg}</td><td class="num">${r.last}</td><td class="num ${r.pnl[0]==='+'?'up':'down'}">${r.pnl}</td><td class="num">${r.r}</td><td>${tag(r.pm)}</td><td>${tag(r.impact,r.impact==='THESIS_OK'?'good':'warn')}</td><td>${r.age}</td><td>${qtag(r.quality)}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>KR account</h2></div>${statGrid([['Positions','4'],['Exposure','₩ 18.3M'],['Deployable','₩ 12.8M'],['Reserved','₩ 1.9M']])}</div><div class="split-col"><div class="section-head"><h2>US account</h2></div>${statGrid([['Positions','3'],['Exposure','$ 11.2K'],['Deployable','$ 8.4K'],['Reserved','$ 1.9K']])}</div><div class="split-col"><div class="section-head"><h2>PM queue</h2></div><div class="alert-list"><div class="alert"><time>09:12</time><div><b>HD현대일렉트릭</b><small>ADD_ELIGIBLE · structure intact</small></div>${tag('READY')}</div><div class="alert"><time>09:10</time><div><b>MSFT</b><small>stale quote · HOLD state frozen</small></div>${tag('STALE','warn')}</div></div></div></section>`;
+}
+function renderOrders(){
+ const rail=s=>`<div class="state-rail">${['INTENT','PREFLIGHT','SUBMITTED','ACK','PARTIAL','PendingCancel','FILLED','CANCELLED','REJECTED','UNKNOWN_RECOVERY'].map(x=>`<span class="state-step ${x===s?'active':''}">${x}</span>`).join('')}</div>`;
+ return `${pageTitle('Orders & Execution','broker truth · reconcile · partial fill · PendingCancel · UnknownRecovery')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Order</th><th>Instrument</th><th>State</th><th>Qty</th><th>Filled</th><th>Remaining</th><th>Type</th><th>Reservation</th><th>Reconcile</th></tr></thead><tbody>${orders.map(r=>`<tr class="click-row" data-drawer="order" data-id="${r.id}"><td>${r.id}</td><td><b>${r.s}</b></td><td>${tag(r.state)}</td><td class="num">${r.qty}</td><td class="num">${r.fill}</td><td class="num">${r.remain}</td><td>${r.type}</td><td>${tag(r.reserve,r.reserve==='RECOVERY_LOCK'?'bad':'warn')}</td><td>${tag(r.recon)}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Selected · US-13822</h2><p>cancel in flight</p></div>${rail('PendingCancel')}<div class="kv"><div class="kv-row"><dt>Cancel requested</dt><dd>09:11:44.230</dd></div><div class="kv-row"><dt>Additional fills</dt><dd>2 filled after cancel request</dd></div><div class="kv-row"><dt>Capital</dt><dd>remaining 4 shares still reserved</dd></div><div class="kv-row"><dt>Terminal?</dt><dd>${tag('NO','warn')}</dd></div></div></div><div class="split-col"><div class="section-head"><h2>UnknownRecovery</h2><p>blind retry forbidden</p></div><div class="danger-zone"><div class="danger">US-13811 · broker truth unknown · reservation = RECOVERY_LOCK</div><div class="kv"><div class="kv-row"><dt>Next action</dt><dd>reconcile broker truth</dd></div><div class="kv-row"><dt>Retry submit</dt><dd>${tag('FORBIDDEN','bad')}</dd></div><div class="kv-row"><dt>New risk</dt><dd>${tag('BLOCKED','bad')}</dd></div></div><button class="ghost" data-modal="reconcile" data-id="US-13811">Open reconcile timeline ↗</button></div></div></section>`;
+}
+function renderCapital(){
+ const rows=[
+ ['KR-RSV-901','SK하이닉스','HARD_RESERVED','PREPARED','₩ 1.25M','entry near'],
+ ['KR-RSV-902','HD현대일렉트릭','CONDITIONAL_CLAIM','REQUESTED','₩ 2.40M','add condition'],
+ ['KR-RSV-903','한미반도체','CONDITIONAL_CLAIM','SUBMITTING','₩ 1.10M','breakout'],
+ ['US-RSV-501','MSFT','OPPORTUNISTIC','REQUESTED','$ 1.2K','accumulation'],
+ ['US-RSV-502','NVDA','HARD_RESERVED','RECOVERY_LOCK','$ 720','unknown order']
+ ];
+ return `${pageTitle('Capital','KR/US 독립 · reservation class × saga lifecycle')}
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>KR CapitalAccount</h2><p>KRW authority</p></div>${statGrid([['NAV','₩ 32.4M'],['Deployed','₩ 16.2M'],['HARD_RESERVED','₩ 1.9M','warn'],['Conditional','₩ 5.7M'],['Stressed demand','₩ 7.3M','warn'],['Deployable','₩ 12.8M','up'],['Occupancy','50.0%'],['Denied opp.','₩ 0.6M']])}</div><div class="split-col"><div class="section-head"><h2>US CapitalAccount</h2><p>USD authority</p></div>${statGrid([['NAV','$ 21.5K'],['Deployed','$ 11.2K'],['HARD_RESERVED','$ 1.9K','warn'],['Conditional','$ 3.1K'],['Stressed demand','$ 4.0K','warn'],['Deployable','$ 8.4K','up'],['Occupancy','52.1%'],['Denied opp.','$ 0.4K']])}</div></section>
+ <section class="section"><div class="section-head"><h2>Reservations</h2><p>두 축을 합쳐 한 상태로 만들지 않음</p></div><div class="table-wrap"><table><thead><tr><th>Reservation</th><th>Instrument</th><th>Class</th><th>Saga lifecycle</th><th>Amount</th><th>Reason</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${r[0]}</td><td><b>${r[1]}</b></td><td>${tag(r[2],r[2]==='HARD_RESERVED'?'warn':'')}</td><td>${tag(r[3],r[3]==='RECOVERY_LOCK'?'bad':'')}</td><td class="num">${r[4]}</td><td>${r[5]}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="section"><div class="section-head"><h2>Capital lifecycle</h2></div><div class="state-rail">${['REQUESTED','PREPARED','SUBMITTING','BROKER_ACK','PARTIAL','REJECT','UNKNOWN','COMMITTED','RELEASED','RECOVERY_LOCK'].map(x=>`<span class="state-step">${x}</span>`).join('')}</div></section>`;
+}
+function renderAutomation(){
+ return `${pageTitle('Automation','DATA / SCANNER / POSITION loops · HOT subscriptions · intent pipeline')}
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>Runtime loops</h2></div><div class="kv"><div class="kv-row"><dt>DATA</dt><dd>${tag('RUNNING','good')} delta 124ms</dd></div><div class="kv-row"><dt>SCANNER</dt><dd>${tag('DELTA','info')} 63 changed symbols</dd></div><div class="kv-row"><dt>POSITION</dt><dd>${tag('STREAM','good')} 7 protected</dd></div><div class="kv-row"><dt>HUMAN</dt><dd>${tag('CONNECTED','good')}</dd></div></div></div><div class="split-col"><div class="section-head"><h2>HOT subscriptions</h2></div>${statGrid([['Positions','7'],['Pending orders','2'],['Near-entry','11'],['UI on-demand','1'],['Shared instruments','4'],['Evictions','0'],['Stale','1','warn'],['Capacity','—']])}</div><div class="split-col"><div class="section-head"><h2>Execution mode</h2></div><div class="kv"><div class="kv-row"><dt>Mode</dt><dd>${tag('SHADOW','info')}</dd></div><div class="kv-row"><dt>KR trading arm</dt><dd>${tag('DISARMED','warn')}</dd></div><div class="kv-row"><dt>US trading arm</dt><dd>${tag('DISARMED','warn')}</dd></div><div class="kv-row"><dt>Broker write</dt><dd>${tag('stock-execd only')}</dd></div></div></div></section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Priority queue</h2></div><div class="table-wrap"><table><thead><tr><th>Class</th><th>Task</th><th>Queue</th><th>Deadline</th></tr></thead><tbody><tr><td>P0</td><td>SAFETY</td><td>0</td><td>healthy</td></tr><tr><td>P1</td><td>EXECUTION_ENTRY</td><td>2</td><td class="warn">1 near</td></tr><tr><td>P2</td><td>POSITION_CRITICAL</td><td>1</td><td>healthy</td></tr><tr><td>P3</td><td>MARKET_DELTA</td><td>63</td><td>chunked</td></tr><tr><td>P4</td><td>FULL_SCAN</td><td>1</td><td>deferred</td></tr></tbody></table></div></div><div class="split-col"><div class="section-head"><h2>Capability degradation</h2></div><div class="alert-list"><div class="alert"><time>09:08</time><div><b>SHORT_INTEREST.US</b><small>CONTEXT_ONLY · affected path continues</small></div>${qtag('DEGRADED')}</div><div class="alert"><time>08:58</time><div><b>BENCHMARK.MA50_MA200</b><small>ACC package NOT_READY</small></div>${qtag('MISSING')}</div></div></div></section>
+ <section class="section danger-zone"><div class="section-head"><h2>Control zone</h2><p>관측 UI와 분리 · 실제 명령은 durable receipt 필수</p></div><button class="danger" data-modal="command" data-id="Trading Arm">Trading Arm…</button> <button class="danger" data-modal="command" data-id="Kill Switch">Kill Switch…</button></section>`;
+}
+function renderSafety(){
+ const gates=[['DATA_FRESHNESS','PASS','all'],['DUPLICATE_ENTRY','PASS','all'],['LIQUIDITY_FLOOR','PASS','all'],['TRADING_ARM','FAIL','KR+US'],['SESSION_WINDOW','PASS','active'],['DIRTY_INSTRUMENT','PASS','all'],['ACCOUNT_VALIDITY','PASS','both'],['KILL_SWITCH','PASS','both']];
+ return `${pageTitle('Safety','HARD_GATE · stale ladder · kill · warning-only risk')}
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>HARD_GATE status</h2><p>17 canonical gates</p></div><div class="table-wrap"><table><thead><tr><th>Gate</th><th>Status</th><th>Scope</th></tr></thead><tbody>${gates.map(r=>`<tr><td>${r[0]}</td><td>${tag(r[1],r[1]==='PASS'?'good':'bad')}</td><td>${r[2]}</td></tr>`).join('')}</tbody></table></div></div><div class="split-col"><div class="section-head"><h2>Warning-only</h2><p>손실 자동 kill 없음</p></div>${statGrid([['Daily loss','-0.7%','warn'],['Drawdown','-3.8%','warn'],['Portfolio heat','5.6R','warn'],['Auto-kill','DISABLED','up']])}<p class="muted">일손실·누적 DD·portfolio heat는 표시/경고/회고 항목. 자동 kill 트리거가 아님.</p></div></section>
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>Stale ladder</h2></div><div class="kv"><div class="kv-row"><dt>&lt;5m</dt><dd>${tag('NORMAL','good')}</dd></div><div class="kv-row"><dt>≥5m</dt><dd>${tag('WARNING','warn')}</dd></div><div class="kv-row"><dt>≥15m</dt><dd>${tag('NEW RISK BLOCK','bad')}</dd></div><div class="kv-row"><dt>≥30m</dt><dd>${tag('OPERATOR ESCALATION','bad')}</dd></div></div></div><div class="split-col"><div class="section-head"><h2>KR Kill</h2></div>${statGrid([['State','OFF','up'],['Resting BUY','0'],['Protective SELL','CONTINUES','up'],['Release','MANUAL']])}</div><div class="split-col"><div class="section-head"><h2>US Kill</h2></div>${statGrid([['State','OFF','up'],['Resting BUY','1'],['Protective SELL','CONTINUES','up'],['Release','MANUAL']])}</div></section>
+ <section class="section danger-zone"><button class="danger" data-modal="command" data-id="KR Kill Switch">KR Kill Switch…</button> <button class="danger" data-modal="command" data-id="US Kill Switch">US Kill Switch…</button></section>`;
+}
+
+function instrumentHeader(sym='SK하이닉스'){
+ return `<section class="section" style="padding-top:7px"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><div><b style="font-size:15px">${sym}</b><span class="dim" style="margin-left:6px">000660 · KR</span></div>${tag('CANDIDATE','good')}${tag('POSITION','info')}${qtag('HEALTHY')}<span class="spacer"></span><span class="num">205,700</span><span class="up num">+2.08%</span></div><div class="facts" style="margin-top:7px"><div class="fact"><b>S04_SWING_BREAKOUT</b><span>strategy</span></div><div class="fact"><b>SCN-KR-091 r4</b><span>scenario</span></div><div class="fact"><b>spkg 1.0.0</b><span>pinned</span></div><div class="fact"><b class="warn">CPI D-0</b><span>event</span></div></div></section>`
+}
+function renderResearch(sub){
+ if(sub==='news') return renderNews();
+ if(sub==='fundamentals') return renderFundamentals();
+ if(sub==='people') return renderPeople();
+ if(sub==='knowledge') return renderKnowledge();
+ if(sub==='reports') return renderReports();
+ return `${pageTitle('Instrument Workspace','종목 하나의 판단·근거·차트·시나리오·이벤트·저널')}${instrumentHeader()}
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>Decision summary</h2></div><div class="kv"><div class="kv-row"><dt>Market sentence</dt><dd>HBM leader · foreign accumulation · retest zone</dd></div><div class="kv-row"><dt>Candidate</dt><dd>${tag('PULLBACK','warn')} signal 92</dd></div><div class="kv-row"><dt>Scenario</dt><dd>ARMED · entry 201–204K</dd></div><div class="kv-row"><dt>Invalidation</dt><dd>195.5K close below structure</dd></div><div class="kv-row"><dt>Why-not</dt><dd>WAIT_ACCEPT</dd></div><div class="kv-row"><dt>Next condition</dt><dd>retest held + volume confirm</dd></div></div></div>
+ <div class="split-col"><div class="section-head"><h2>Evidence / counter-case</h2></div><div class="timeline"><div class="timeline-item"><b>SOX +2.18%</b><small>CONFIRMATORY · healthy</small></div><div class="timeline-item"><b>Foreign flow +4,180억</b><small>CONFIRMATORY · healthy</small></div><div class="timeline-item"><b>Sector RS 91</b><small>REQUIRED feature bundle</small></div><div class="timeline-item"><b>Counter-case: CPI</b><small>volatility event within 12h</small></div></div></div>
+ <div class="split-col"><div class="section-head"><h2>Current exposure</h2></div>${statGrid([['Position','35 sh'],['Avg entry','201,500'],['P&L','+2.08%','up'],['R','+0.62R','up'],['PM','HOLD'],['Stop','195,500'],['Order','none'],['Quality','HEALTHY','up']])}</div></section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Chart · scenario overlays</h2><p>Lightweight Charts target</p></div><div class="chart"><svg viewBox="0 0 760 300" preserveAspectRatio="none"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line" d="M0 235 C65 220,95 205,145 210 S235 185,290 190 S385 155,430 165 S520 120,575 127 S665 93,720 105 S745 92,760 95"/><path class="forecast" d="M575 127 L650 112 L720 86"/></svg></div><div class="facts"><div class="fact"><b>201–204K</b><span>entry zone</span></div><div class="fact"><b class="down">195.5K</b><span>invalidation</span></div><div class="fact"><b>216K</b><span>target 1</span></div><div class="fact"><b class="violet">p10/p50/p90</b><span>authority 0</span></div></div></div>
+ <div class="split-col"><div class="section-head"><h2>Scenario state</h2></div><div class="state-rail">${['WATCH','ARMED','TRIGGERED','STARTER_PENDING','STARTER_FILLED','ADD_ELIGIBLE','INVALIDATED','EXPIRED'].map((x,i)=>`<span class="state-step ${i===1?'active':''}">${x}</span>`).join('')}</div><div class="kv"><div class="kv-row"><dt>Revision</dt><dd>r4 · narrowed entry zone</dd></div><div class="kv-row"><dt>Horizon</dt><dd>5 trading days</dd></div><div class="kv-row"><dt>Capital policy</dt><dd>RISK_BASED</dd></div><div class="kv-row"><dt>Position policy</dt><dd>PM-SWING-v3</dd></div><div class="kv-row"><dt>Execution</dt><dd>LIMIT preferred · gap rules active</dd></div></div><button class="ghost" data-drawer="scenario" data-id="SCN-KR-091">Open revision diff ↗</button></div></section>
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>Fundamentals</h2></div><div class="kv"><div class="kv-row"><dt>Revenue YoY</dt><dd class="up">+24.1%</dd></div><div class="kv-row"><dt>Margin</dt><dd>31.4%</dd></div><div class="kv-row"><dt>Net cash</dt><dd>healthy</dd></div><div class="kv-row"><dt>Restatement</dt><dd>none</dd></div></div></div><div class="split-col"><div class="section-head"><h2>Flow</h2></div>${statGrid([['Foreign 1D','+4,180억','up'],['Inst. 1D','+1,020억','up'],['RVOL','1.8×'],['Sector RS','91','up']])}</div><div class="split-col"><div class="section-head"><h2>News / filings</h2></div><div class="alert-list"><div class="alert"><time>09:07</time><div><b>DART filing</b><small>FACT · no contradiction</small></div>${tag('FACT','good')}</div><div class="alert"><time>08:42</time><div><b>Supply-chain news</b><small>INTERPRETATION · context only</small></div>${tag('CTX','proxy')}</div></div></div></section>`;
+}
+function renderNews(){
+ const rows=[['09:07','SK하이닉스','DART filing','FACT','THESIS_OK','HEALTHY'],['08:42','HBM basket','Supply-chain report','INTERPRETATION','TEMPORARY_WEAKNESS','HEALTHY'],['07:55','NVDA','SEC 8-K','FACT','THESIS_OK','HEALTHY'],['06:30','US Macro','CPI preview','SURVEY_CONSENSUS','CONTEXT','HEALTHY'],['Yesterday','MSFT','Broker report','INTERPRETATION','CONTEXT','STALE']];
+ return `${pageTitle('News & Filings','사실 · 해석 · available_at · thesis impact 분리')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Available</th><th>Target</th><th>Title</th><th>Source type</th><th>Thesis impact</th><th>Quality</th></tr></thead><tbody>${rows.map(r=>`<tr class="click-row" data-drawer="evidence" data-id="${r[2]}"><td>${r[0]}</td><td><b>${r[1]}</b></td><td>${r[2]}</td><td>${tag(r[3],r[3]==='FACT'?'good':'proxy')}</td><td>${tag(r[4],r[4].includes('WEAK')?'warn':'')}</td><td>${qtag(r[5])}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Fact</h2></div><p>공시 원문, 공식 발표, 숫자. occurred_at / available_at / ingested_at을 분리해 PIT를 보존.</p></div><div class="split-col"><div class="section-head"><h2>Interpretation</h2></div><p class="muted">LLM/리서치 해석은 confidence/evidence/counter-case와 함께 별도 표시. 명령이 아님.</p></div></section>`;
+}
+function renderFundamentals(){
+ return `${pageTitle('Fundamentals Explorer','재무 · 추정치 · valuation · revision / restatement PIT')}
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>SK하이닉스 · earnings trend</h2></div><div class="chart"><svg viewBox="0 0 760 300" preserveAspectRatio="none"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line" d="M40 245 L160 220 L280 185 L400 160 L520 115 L640 88 L720 72"/><path class="line2" d="M40 230 L160 225 L280 205 L400 185 L520 150 L640 122 L720 108"/></svg></div></div><div class="split-col"><div class="section-head"><h2>Snapshot</h2></div>${statGrid([['Revenue YoY','+24.1%','up'],['OP margin','31.4%'],['FCF','positive','up'],['Net cash','healthy','up'],['Forward PE','12.8×'],['Estimate rev.','+6.2%','up'],['Restatement','none'],['Quality','HEALTHY','up']])}</div></section>
+ <section class="section"><div class="section-head"><h2>Revision history</h2><p>새 공시가 과거를 덮어쓰지 않음</p></div><div class="table-wrap"><table><thead><tr><th>Period</th><th>Available at</th><th>Revision</th><th>Revenue</th><th>OP</th><th>Source</th></tr></thead><tbody><tr><td>2026 Q2</td><td>2026-08-01 08:02</td><td>r1</td><td>17.4T</td><td>5.5T</td><td>DART</td></tr><tr><td>2026 Q1</td><td>2026-05-02 08:03</td><td>r2</td><td>15.9T</td><td>4.6T</td><td>DART restated</td></tr></tbody></table></div></section>`;
+}
+function renderPeople(){
+ return `${pageTitle('People & Ownership','주요주주 · 기관 · insider · 경영진 이벤트 · context')}
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>Ownership</h2></div><div class="table-wrap"><table><thead><tr><th>Holder</th><th>Type</th><th>Share</th><th>Δ</th></tr></thead><tbody><tr><td>Major holder A</td><td>strategic</td><td>20.1%</td><td>—</td></tr><tr><td>Institution B</td><td>fund</td><td>4.8%</td><td class="up">+0.3%</td></tr><tr><td>Institution C</td><td>fund</td><td>3.1%</td><td class="down">-0.1%</td></tr></tbody></table></div></div><div class="split-col"><div class="section-head"><h2>Management events</h2></div><div class="timeline"><div class="timeline-item"><b>CEO commentary</b><small>official transcript · FACT</small></div><div class="timeline-item"><b>Insider filing</b><small>available 2026-09-18</small></div><div class="timeline-item"><b>Board change</b><small>no material thesis impact</small></div></div></div><div class="split-col"><div class="section-head"><h2>Authority</h2></div>${tag('CONTEXT_ONLY','proxy')}<p class="muted">인물/지분 변화는 사실 기반 context. 성격·능력·의도 추정 점수는 만들지 않는다.</p></div></section>`;
+}
+function renderKnowledge(){
+ return `${pageTitle('Knowledge','공시·뉴스·리포트 원문 + 임베딩 검색 + entity link')}
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Search</h2></div><input class="search" style="width:100%" value="HBM 공급망 변화" readonly><div class="alert-list" style="margin-top:10px"><div class="alert"><time>0.92</time><div><b>DART · 2026-09-18</b><small>SK하이닉스 capacity guidance</small></div>${qtag('HEALTHY')}</div><div class="alert"><time>0.86</time><div><b>Company IR · 2026-08-01</b><small>HBM mix and ASP commentary</small></div>${qtag('HEALTHY')}</div><div class="alert"><time>0.81</time><div><b>Research memo</b><small>equipment lead-time evidence</small></div>${tag('INTERPRETATION','proxy')}</div></div></div><div class="split-col"><div class="section-head"><h2>Selected evidence</h2></div><div class="kv"><div class="kv-row"><dt>Source</dt><dd>DART</dd></div><div class="kv-row"><dt>Available</dt><dd>2026-09-18 08:01</dd></div><div class="kv-row"><dt>Entities</dt><dd>SK hynix · HBM · NVIDIA</dd></div><div class="kv-row"><dt>Quality</dt><dd>${qtag('HEALTHY')}</dd></div><div class="kv-row"><dt>Authority</dt><dd>${tag('CONTEXT_ONLY','proxy')}</dd></div></div></div></section>`;
+}
+function renderReports(){
+ return `${pageTitle('Reports Library','브리핑 · 주간회고 · 업로드 · 리서치 memo')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Title</th><th>Market</th><th>Linked</th></tr></thead><tbody><tr><td>2026-09-21</td><td>Daily Brief</td><td>KR+US Morning Command Brief</td><td>Both</td><td>37 candidates</td></tr><tr><td>2026-09-20</td><td>Weekly Review</td><td>Week 38 decision review</td><td>Both</td><td>journal</td></tr><tr><td>2026-09-20</td><td>Research</td><td>HBM supply-chain memo</td><td>KR/US</td><td>8 instruments</td></tr><tr><td>2026-09-19</td><td>Strategy</td><td>S04 validation note</td><td>Both</td><td>package 1.0.0</td></tr></tbody></table></div></section>`;
+}
+
+function renderReview(sub){
+ if(sub==='eod') return renderEod();
+ if(sub==='weekly') return renderWeekly();
+ if(sub==='shadow') return renderShadow();
+ if(sub==='replay') return renderReplay();
+ if(sub==='counterfactual') return renderCounterfactual();
+ if(sub==='performance') return renderPerformance();
+ return `${pageTitle('Decision Journal','CandidateCreated → ScenarioRevised → CapitalReserved → Order → Fill → PM → Close')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Time</th><th>Event</th><th>Instrument</th><th>Strategy</th><th>Before</th><th>After</th><th>Reason</th><th>Quality</th></tr></thead><tbody>
+ <tr><td>09:12:08</td><td>ScenarioRevised</td><td>SK하이닉스</td><td>S04</td><td>r3</td><td>r4</td><td>entry zone narrowed</td><td>${qtag('HEALTHY')}</td></tr>
+ <tr><td>09:11:44</td><td>StateTransition</td><td>NVDA</td><td>S04</td><td>PARTIAL</td><td>PendingCancel</td><td>cancel intent accepted locally</td><td>${qtag('HEALTHY')}</td></tr>
+ <tr><td>09:10:03</td><td>CapabilityDegraded</td><td>MSFT</td><td>ACC</td><td>HEALTHY</td><td>STALE</td><td>quote age 5m+</td><td>${qtag('STALE')}</td></tr>
+ <tr><td>09:07:31</td><td>CandidateCreated</td><td>한미반도체</td><td>S04</td><td>WATCHLIST</td><td>CANDIDATE</td><td>STRUCTURAL discovery</td><td>${qtag('HEALTHY')}</td></tr>
+ <tr><td>08:58:10</td><td>HumanOverride</td><td>삼성전자</td><td>S04</td><td>WATCH</td><td>WATCH</td><td>annotation only</td><td>${qtag('HEALTHY')}</td></tr>
+ </tbody></table></div></section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Clocks</h2></div>${statGrid([['EVENT','09:11:43.882'],['KNOWLEDGE','09:11:44.012'],['ENGINE seq','0182441'],['Decision fp','ab21…9f']])}</div><div class="split-col"><div class="section-head"><h2>Search by provenance</h2></div><div class="kv"><div class="kv-row"><dt>candidate_id</dt><dd>instrument:strategy:epoch</dd></div><div class="kv-row"><dt>scenario_id</dt><dd>SCN-KR-091</dd></div><div class="kv-row"><dt>order_id</dt><dd>US-13822</dd></div><div class="kv-row"><dt>package</dt><dd>S04/1.0.0</dd></div></div></div></section>`;
+}
+function renderEod(){
+ return `${pageTitle('End-of-Day Review','무슨 일이 있었고 무엇을 검토해야 하는가')}
+ <section class="section cols-3"><div class="split-col">${statGrid([['Trades','6'],['Net R','+1.12R','up'],['Realized','+0.48%','up'],['Unrealized','+1.36%','up'],['Denied opp.','3'],['Overrides','1'],['Data incidents','2','warn'],['Warnings','4','warn']])}</div><div class="split-col"><div class="section-head"><h2>Top decisions</h2></div><div class="timeline"><div class="timeline-item"><b>NVDA partial → cancel</b><small>execution counterfactual saved</small></div><div class="timeline-item"><b>SK hynix hold</b><small>thesis intact · no add</small></div><div class="timeline-item"><b>Bio candidates demoted</b><small>sector flow weakened</small></div></div></div><div class="split-col"><div class="section-head"><h2>Tomorrow</h2></div><div class="alert-list"><div class="alert"><time>08:30</time><div><b>KR pre-open checkpoint</b><small>scanner FULL/DELTA</small></div>${tag('PLAN')}</div><div class="alert"><time>21:30</time><div><b>US CPI</b><small>event sentinel</small></div>${tag('HIGH','warn')}</div></div></div></section>`;
+}
+function renderWeekly(){
+ return `${pageTitle('Weekly Review','전략·family·market·regime별 판독')}
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Weekly curve</h2></div><div class="chart"><svg viewBox="0 0 760 300"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line" d="M30 220 L150 190 L270 205 L390 155 L510 130 L630 110 L730 92"/></svg></div></div><div class="split-col"><div class="section-head"><h2>Attribution</h2></div><div class="table-wrap"><table><thead><tr><th>Strategy</th><th>Trials</th><th>Net R</th><th>Hit</th><th>DD</th></tr></thead><tbody><tr><td>S04_SWING_BREAKOUT</td><td>18</td><td class="up">+3.2R</td><td>61%</td><td>-1.4R</td></tr><tr><td>S07_RETEST</td><td>11</td><td class="up">+1.1R</td><td>55%</td><td>-0.8R</td></tr><tr><td>ACC_HIDDEN_GEM</td><td>7</td><td>n/a</td><td>—</td><td>capital metric</td></tr></tbody></table></div></div></section>`;
+}
+function renderShadow(){
+ return `${pageTitle('Shadow','shadow positions/orders · parity · strategy attribution')}
+ <section class="section cols-3"><div class="split-col">${statGrid([['Shadow trades','42'],['Cost-adjusted R','+4.31R','up'],['Parity','98.7%','up'],['Divergences','3','warn']])}</div><div class="split-col"><div class="section-head"><h2>Divergences</h2></div><div class="alert-list"><div class="alert"><time>#1</time><div><b>Fill timing</b><small>adapter-allowed difference</small></div>${tag('KNOWN')}</div><div class="alert"><time>#2</time><div><b>Data arrival</b><small>knowledge clock offset</small></div>${tag('REVIEW','warn')}</div></div></div><div class="split-col"><div class="section-head"><h2>Gate</h2></div><div class="kv"><div class="kv-row"><dt>Semantic fp</dt><dd>match</dd></div><div class="kv-row"><dt>Decision tape</dt><dd>match 98.7%</dd></div><div class="kv-row"><dt>Live-ready</dt><dd>${tag('NO','warn')}</dd></div></div></div></section>`;
+}
+function renderReplay(){
+ return `${pageTitle('Replay','같은 event tape로 같은 UI와 decision state 재생')}<section class="section" style="background:#110d15;padding:8px 10px">${tag('REPLAY','proxy')} <span class="dim">Live와 혼동 금지 · event / knowledge / engine clocks 분리</span></section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Replay timeline</h2><p>09:00:00 → 10:15:00</p></div><div class="chart"><svg viewBox="0 0 760 300"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line" d="M0 235 C80 225,120 210,170 215 S270 180,320 187 S420 150,475 160 S580 118,640 125 S720 100,760 105"/></svg></div><div style="display:flex;gap:6px;padding-top:8px"><button class="ghost">◀ Step</button><button class="ghost">▶ Play</button><button class="ghost">Step ▶</button><span class="spacer"></span><span class="num">ENGINE seq 0182441</span></div></div><div class="split-col"><div class="section-head"><h2>State at cursor</h2></div><div class="kv"><div class="kv-row"><dt>Event time</dt><dd>09:11:43.882</dd></div><div class="kv-row"><dt>Knowledge time</dt><dd>09:11:44.012</dd></div><div class="kv-row"><dt>Engine seq</dt><dd>0182441</dd></div><div class="kv-row"><dt>Candidate</dt><dd>SK하이닉스 · ARMED</dd></div><div class="kv-row"><dt>Scenario</dt><dd>r4</dd></div><div class="kv-row"><dt>Capital</dt><dd>REQUESTED</dd></div><div class="kv-row"><dt>Intent</dt><dd>none</dd></div></div></div></section>
+ <section class="section"><div class="section-head"><h2>Decision events</h2></div><div class="timeline"><div class="timeline-item"><b>09:07 CandidateCreated</b><small>STRUCTURAL</small></div><div class="timeline-item"><b>09:10 ScenarioRevised</b><small>r3 → r4</small></div><div class="timeline-item"><b>09:11 ARMED</b><small>entry condition near</small></div><div class="timeline-item"><b>09:14 WAIT_ACCEPT</b><small>confirmation missing</small></div></div></section>`;
+}
+function renderCounterfactual(){
+ const rows=[['CF-901','SK하이닉스','POLICY_COUNTERFACTUAL','WAIT_ACCEPT','confirmation missing','+1.1R later'],['CF-902','한미반도체','CAPITAL_COUNTERFACTUAL','CAPITAL_DENIED','competing opportunity','+0.6R later'],['CF-903','NVDA','EXECUTION_COUNTERFACTUAL','EXECUTION_PENDING','partial/no full fill','+0.8R path'],['CF-904','MSFT','POLICY_COUNTERFACTUAL','DATA_STALE','quote stale','-0.3R later']];
+ return `${pageTitle('Why-not / Counterfactual','왜 안 샀는지 정책·자본·집행을 분리해 기억')}<section class="section"><div class="table-wrap"><table><thead><tr><th>ID</th><th>Instrument</th><th>Type</th><th>Why-not</th><th>Missing / denial</th><th>Outcome later</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${r[0]}</td><td><b>${r[1]}</b></td><td>${tag(r[2],r[2].includes('CAPITAL')?'warn':'')}</td><td>${r[3]}</td><td>${r[4]}</td><td>${r[5]}</td></tr>`).join('')}</tbody></table></div></section><section class="section"><p class="muted">Outcome label은 나중에 별도 생성. 당시 why-not을 hindsight로 바꾸지 않는다.</p></section>`;
+}
+function renderPerformance(){
+ return `${pageTitle('Performance','strategy · family · sector · market · regime · package cohort')}
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>Cost-adjusted R</h2></div><div class="chart"><svg viewBox="0 0 760 300"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line" d="M20 235 L100 215 L180 225 L260 190 L340 178 L420 145 L500 152 L580 118 L660 95 L740 88"/></svg></div></div><div class="split-col"><div class="section-head"><h2>Cohorts</h2></div><div class="table-wrap"><table><thead><tr><th>Cohort</th><th>N</th><th>Net R</th><th>Quality</th></tr></thead><tbody><tr><td>S04 / package 1.0.0</td><td>63</td><td class="up">+8.4R</td><td>${qtag('HEALTHY')}</td></tr><tr><td>F04 Pullback</td><td>31</td><td class="up">+4.1R</td><td>${qtag('HEALTHY')}</td></tr><tr><td>KR HBM</td><td>22</td><td class="up">+3.8R</td><td>${qtag('HEALTHY')}</td></tr><tr><td>Risk-on regime</td><td>41</td><td class="up">+6.2R</td><td>${qtag('HEALTHY')}</td></tr></tbody></table></div></div></section>`;
+}
+
+function renderSystem(sub){
+ if(sub==='data-health') return renderDataHealth();
+ if(sub==='providers') return renderProviders();
+ if(sub==='strategies') return renderStrategies();
+ if(sub==='human-ledger') return renderHumanLedger();
+ if(sub==='ops') return renderOps();
+ return `${pageTitle('Runtime','stock-runtime · stock-execd · stock-surface · one-shot jobs')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Process</th><th>Health</th><th>Heartbeat</th><th>Uptime</th><th>Queue</th><th>Lease / fence</th><th>Last restart</th></tr></thead><tbody>
+ <tr><td><b>stock-runtime</b></td><td>${tag('HEALTHY','good')}</td><td>0.4s</td><td>06:41:22</td><td>66</td><td>token 18 · ttl 30s</td><td>07:14</td></tr>
+ <tr><td><b>stock-execd</b></td><td>${tag('HEALTHY','good')}</td><td>0.2s</td><td>06:40:58</td><td>2</td><td>session 42</td><td>07:15</td></tr>
+ <tr><td><b>stock-surface</b></td><td>${tag('HEALTHY','good')}</td><td>0.1s</td><td>06:42:10</td><td>WS 1</td><td>human writer</td><td>07:13</td></tr>
+ <tr><td><b>Toss thin adapter</b></td><td>${tag('HEALTHY','good')}</td><td>32s</td><td>poll</td><td>0</td><td>read-only</td><td>—</td></tr>
+ </tbody></table></div></section>
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>IPC</h2></div>${statGrid([['Runtime↔execd','0.8ms'],['Surface delta','42ms'],['Frame rejects','0'],['Reconnects','1']])}</div><div class="split-col"><div class="section-head"><h2>Storage</h2></div>${statGrid([['runtime.sqlite','healthy','up'],['execution.sqlite','healthy','up'],['human.sqlite','healthy','up'],['WAL locks','0']])}</div><div class="split-col"><div class="section-head"><h2>Deadlines</h2></div>${statGrid([['Discovery miss','0'],['Entry miss','0'],['PM miss','0'],['Reconcile miss','1','warn']])}</div></section>`;
+}
+function renderDataHealth(){
+ const rows=[
+ ['OHLCV.5m','KR','KIS','backup-cache','HEALTHY','0.4s','99.8%','S04,S07'],
+ ['OHLCV.1d','US','Primary','fallback','HEALTHY','12m','100%','all'],
+ ['SECTOR_RS','KR','derived','—','HEALTHY','3m','98.4%','S04,S05'],
+ ['SHORT_INTEREST','US','provider-x','none','DEGRADED','2d','61%','context'],
+ ['BENCHMARK.MA50_MA200','KR/US','none','none','MISSING','—','0%','ACC'],
+ ['NEWS_SENTIMENT','KR','source-a','source-b','CONFLICTED','6m','94%','context'],
+ ['OPTIONS_GAMMA','US','none','none','UNSUPPORTED','—','0%','OFF']
+ ];
+ return `${pageTitle('Data Health','capability · provider · freshness · coverage · affected path')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Capability</th><th>Market</th><th>Primary</th><th>Fallback</th><th>Quality</th><th>Freshness</th><th>Coverage</th><th>Affects</th></tr></thead><tbody>${rows.map(r=>`<tr class="click-row" data-drawer="quality" data-id="${r[0]}"><td><b>${r[0]}</b></td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${qtag(r[4])}</td><td>${r[5]}</td><td>${r[6]}</td><td>${r[7]}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="section cols-2"><div class="split-col"><div class="section-head"><h2>CONFLICTED example</h2></div><div class="kv"><div class="kv-row"><dt>Primary</dt><dd>sentiment +0.42 · 09:02</dd></div><div class="kv-row"><dt>Fallback</dt><dd>sentiment -0.18 · 09:04</dd></div><div class="kv-row"><dt>UI behavior</dt><dd>${tag('NO SILENT MERGE','bad')}</dd></div></div></div><div class="split-col"><div class="section-head"><h2>Affected paths</h2></div><p class="muted">가격·브로커·계좌 truth 불신은 신규 위험 금지. CONTEXT 장애는 UNKNOWN/DEGRADED 표시 후 경로 유지. 무관 포지션 자동청산 금지.</p></div></section>`;
+}
+function renderProviders(){
+ const rows=[['OHLCV.KR','KIS','cache','read','HEALTHY','native exchange ts','PIT yes'],['OHLCV.US','KIS US','alt','read','HEALTHY','exchange ts','PIT yes'],['DART','Open DART','none','read','HEALTHY','available_at normalized','PIT yes'],['SEC','SEC API','none','read','HEALTHY','filing accepted','PIT yes'],['Short interest','Provider X','none','read','DEGRADED','daily','PIT partial'],['Options','UNSUPPORTED','—','—','UNSUPPORTED','—','—']];
+ return `${pageTitle('Provider Registry','primary / fallback / entitlement / timestamp semantics / PIT suitability')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Capability</th><th>Primary</th><th>Fallback</th><th>Access</th><th>Health</th><th>Timestamp</th><th>PIT</th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${qtag(r[4])}</td><td>${r[5]}</td><td>${r[6]}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="section"><p class="muted">Provider를 하나에 몰빵하지 않고 canonical field별 primary/fallback/UNSUPPORTED를 명시. 호출은 Orchestrator가 소유.</p></section>`;
+}
+function renderStrategies(){
+ const rows=[['S04_SWING_BREAKOUT','1.0.0','spkg-a19c','ACTIVE','54/44','exec-v3','12','VERIFIED'],['S07_RETEST','0.9.3','spkg-b812','ACTIVE','54/44','exec-v3','4','IMPLEMENTED'],['ACC_HIDDEN_GEM','1.0.0','spkg-c991','NOT_READY','54/44','exec-v3','2','LOCKED_TARGET'],['S05_ROTATION','0.8.1','spkg-d210','RESEARCH','54/44','exec-v3','0','IMPLEMENTED']];
+ return `${pageTitle('Strategy Packages','package · semantic fingerprint · deployment · pinned positions')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Strategy</th><th>Version</th><th>Package</th><th>Runtime state</th><th>ABI</th><th>Execution semantics</th><th>Pinned pos.</th><th>Validation</th></tr></thead><tbody>${rows.map(r=>`<tr class="click-row" data-drawer="strategy" data-id="${r[0]}"><td><b>${r[0]}</b></td><td>${r[1]}</td><td>${r[2]}</td><td>${tag(r[3],r[3]==='ACTIVE'?'good':r[3]==='NOT_READY'?'bad':'')}</td><td>${r[4]}</td><td>${r[5]}</td><td class="num">${r[6]}</td><td>${tag(r[7],r[7]==='VERIFIED'?'good':'')}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="section danger-zone"><div class="section-head"><h2>Deployment control</h2><p>permission advertised by backend only</p></div><button class="danger" data-modal="command" data-id="Activate Strategy Package">Activate package…</button> <button class="danger" data-modal="command" data-id="Rollback Deployment Set">Rollback deployment…</button></section>`;
+}
+function renderHumanLedger(){
+ const rows=[['HC-9012','09:02:11','owner','POSITION:삼성전자','ANNOTATE','RECEIPT_CONFIRMED','done'],['HC-9009','08:58:10','owner','CANDIDATE:SK하이닉스','REVIEW_NOTE','SUCCEEDED','done'],['HC-9003','Yesterday','owner','KR_ACCOUNT','KILL_RELEASE','SUCCEEDED','manual'],['HC-8992','Yesterday','owner','STRATEGY:S07','PACKAGE_DECISION','SUCCEEDED','approved']];
+ return `${pageTitle('Human Decision Ledger','durable HumanCommand · before state · receipt · result')}
+ <section class="section"><div class="table-wrap"><table><thead><tr><th>Command</th><th>Time</th><th>Actor</th><th>Target</th><th>Action</th><th>Status</th><th>Result</th></tr></thead><tbody>${rows.map(r=>`<tr class="click-row" data-drawer="command" data-id="${r[0]}"><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td><td>${tag(r[5],r[5].includes('SUCC')||r[5].includes('CONF')?'good':'')}</td><td>${r[6]}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="section"><p class="muted">durable receipt가 없으면 UI는 Done이라고 표시하지 않는다. Override는 target/reason/before state/replay branch를 남긴다.</p></section>`;
+}
+function renderOps(){
+ return `${pageTitle('Operations','WS · WAL · storage · supervisor · graceful restart')}
+ <section class="section cols-3"><div class="split-col"><div class="section-head"><h2>Surface</h2></div>${statGrid([['WS clients','1'],['Delta lag','42ms'],['Gap refresh','0'],['Decode','3.1ms']])}</div><div class="split-col"><div class="section-head"><h2>Storage</h2></div>${statGrid([['Parquet lake','healthy','up'],['Manifest gen','1842'],['WAL locks','0'],['GC pending','12']])}</div><div class="split-col"><div class="section-head"><h2>UI performance</h2></div>${statGrid([['Map FPS','58','up'],['Filter','18ms'],['Boot snapshot','2.4MB'],['Memory','184MB']])}</div></section>
+ <section class="section"><div class="section-head"><h2>Alerts</h2></div><div class="alert-list"><div class="alert"><time>09:10</time><div><b>US quote stale</b><small>MSFT · 6m 12s · warning only</small></div>${tag('WARN','warn')}</div><div class="alert"><time>08:59</time><div><b>Reconcile backlog</b><small>1 UnknownRecovery</small></div>${tag('ACTION','bad')}</div></div></section>
+ <section class="section danger-zone"><div class="section-head"><h2>Controlled operations</h2></div><button class="danger" data-modal="command" data-id="Restart stock-surface">Restart surface…</button> <button class="danger" data-modal="command" data-id="Controlled Shutdown">Controlled shutdown…</button></section>`;
+}
+
+const app=document.getElementById('app'),topNav=document.getElementById('topNav'),subNav=document.getElementById('subNav'),breadcrumb=document.getElementById('breadcrumb');
+const drawer=document.getElementById('drawer'),drawerBackdrop=document.getElementById('drawerBackdrop'),drawerTitle=document.getElementById('drawerTitle'),drawerSub=document.getElementById('drawerSub'),drawerBody=document.getElementById('drawerBody');
+const modalBg=document.getElementById('modalBg'),modalTitle=document.getElementById('modalTitle'),modalSub=document.getElementById('modalSub'),modalBody=document.getElementById('modalBody');
+let route={top:'briefing',sub:'home'};
+
+function renderRoute(){
+ [...topNav.children].forEach(b=>b.classList.toggle('active',b.dataset.key===route.top));
+ subNav.innerHTML=NAV[route.top].subs.map(s=>`<button data-sub="${s}" class="${route.sub===s?'active':''}">${LABELS[s]}</button>`).join('');
+ breadcrumb.innerHTML=`<b>${NAV[route.top].label}</b> &nbsp;/&nbsp; ${LABELS[route.sub]}`;
+ if(route.top==='briefing') app.innerHTML=renderBriefing();
+ if(route.top==='market') app.innerHTML=renderMarket(route.sub);
+ if(route.top==='discover') app.innerHTML=renderDiscover(route.sub);
+ if(route.top==='trade') app.innerHTML=renderTrade(route.sub);
+ if(route.top==='research') app.innerHTML=renderResearch(route.sub);
+ if(route.top==='review') app.innerHTML=renderReview(route.sub);
+ if(route.top==='system') app.innerHTML=renderSystem(route.sub);
+ bindDynamic();
+ history.replaceState(null,'',`#${route.top}/${route.sub}`);
+}
+Object.entries(NAV).forEach(([k,v])=>{const b=document.createElement('button');b.textContent=v.label;b.dataset.key=k;b.onclick=()=>{route={top:k,sub:v.subs[0]};closeDrawer();renderRoute()};topNav.appendChild(b)});
+subNav.onclick=e=>{const b=e.target.closest('[data-sub]');if(!b)return;route.sub=b.dataset.sub;closeDrawer();renderRoute()};
+
+function drawerHtml(type,id){
+ if(type==='candidate'){
+  const r=candidates.find(x=>x.s===id)||candidates[0];
+  return {title:r.s,sub:`${r.m} · Candidate #${r.rank} · ${r.scenario}`,html:`
+   <div style="display:flex;gap:5px;flex-wrap:wrap">${tag(r.state)} ${qtag(r.quality)} ${tag(r.strategy,'info')}</div>
+   <div class="kv" style="margin-top:10px"><div class="kv-row"><dt>Why now</dt><dd>${r.why}</dd></div><div class="kv-row"><dt>Family</dt><dd>${r.family}</dd></div><div class="kv-row"><dt>Signal</dt><dd>${r.score}</dd></div><div class="kv-row"><dt>Trigger distance</dt><dd>${r.trigger}</dd></div><div class="kv-row"><dt>Scenario</dt><dd>${r.scenario} · r4</dd></div><div class="kv-row"><dt>Why-not</dt><dd>${r.state==='ACTIVE'?'—':'WAIT_ACCEPT'}</dd></div><div class="kv-row"><dt>Package</dt><dd>${r.strategy}/1.0.0 · pinned on entry</dd></div></div>
+   <div class="section-head" style="margin-top:10px"><h2>Next required condition</h2></div><p class="muted">Structure held + confirmation volume. Candidate 자체는 주문 권한이 없음.</p>
+   <button class="ghost" data-route="research:instrument">Open Instrument Workspace ↗</button> <button class="ghost" data-route="discover:scenarios">Open Scenario ↗</button>`};
+ }
+ if(type==='instrument') return {title:id,sub:'Instrument quick view',html:`${instrumentHeader(id)}<div class="kv"><div class="kv-row"><dt>Status</dt><dd>${tag('CANDIDATE','good')} ${tag('POSITION','info')}</dd></div><div class="kv-row"><dt>Quality</dt><dd>${qtag(id==='MSFT'?'STALE':'HEALTHY')}</dd></div><div class="kv-row"><dt>Sector</dt><dd>HBM / Semis</dd></div><div class="kv-row"><dt>Scenario</dt><dd>SCN-091 r4</dd></div></div><button class="ghost" data-route="research:instrument">Open full workspace ↗</button>`};
+ if(type==='sector') return {title:id,sub:'Sector quick intelligence',html:`${statGrid([['RS','91','up'],['Foreign','+4,180억','up'],['Institution','+1,020억','up'],['Candidates','8']])}<div class="section-head" style="margin-top:10px"><h2>Leaders</h2></div><div class="alert-list"><div class="alert"><time>#1</time><div><b>SK하이닉스</b><small>candidate + position</small></div>${tag('92','good')}</div><div class="alert"><time>#2</time><div><b>한미반도체</b><small>breakout near</small></div>${tag('89','good')}</div></div><div class="section-head" style="margin-top:10px"><h2>Relationship data</h2></div><p class="muted">business relationship / empirical transmission은 별도 edge. 현재 일부 관계 축은 MISSING.</p><button class="ghost" data-route="market:sectors">Open full sector ↗</button> <button class="ghost" data-route="market:map">Open map ↗</button>`};
+ if(type==='scenario') return {title:id,sub:'Scenario revision detail',html:`<div class="state-rail">${['WATCH','ARMED','TRIGGERED','STARTER_PENDING','STARTER_FILLED','ADD_ELIGIBLE'].map((x,i)=>`<span class="state-step ${i===1?'active':''}">${x}</span>`).join('')}</div><div class="kv"><div class="kv-row"><dt>Revision</dt><dd>r4</dd></div><div class="kv-row"><dt>Entry</dt><dd>201–204K</dd></div><div class="kv-row"><dt>Invalidation</dt><dd>195.5K close below structure</dd></div><div class="kv-row"><dt>Horizon</dt><dd>5 trading days</dd></div><div class="kv-row"><dt>Capital</dt><dd>RISK_BASED</dd></div><div class="kv-row"><dt>Diff</dt><dd>r3 → r4: entry zone narrowed, invalidation unchanged</dd></div></div>`};
+ if(type==='position'){
+  const r=positions.find(x=>x.s===id)||positions[0];
+  return {title:r.s,sub:`${r.m} position · management owner ${r.strategy}`,html:`${statGrid([['Qty',r.qty],['Avg',r.avg],['Last',r.last],['P&L',r.pnl,r.pnl[0]==='+'?'up':'down'],['R',r.r],['Age',r.age],['PM',r.pm],['Quality',r.quality,r.quality==='HEALTHY'?'up':'warn']])}<div class="kv" style="margin-top:10px"><div class="kv-row"><dt>Pinned package</dt><dd>${r.strategy}/1.0.0 · hash a19c…</dd></div><div class="kv-row"><dt>Scenario</dt><dd>SCN-091 r4</dd></div><div class="kv-row"><dt>Thesis impact</dt><dd>${tag(r.impact)}</dd></div><div class="kv-row"><dt>Protection</dt><dd>${tag('ACTIVE','good')}</dd></div></div><button class="ghost" data-route="research:instrument">Instrument Workspace ↗</button>`};
+ }
+ if(type==='order'){
+  const r=orders.find(x=>x.id===id)||orders[0];
+  return {title:r.id,sub:`${r.s} · broker execution truth`,html:`<div style="display:flex;gap:5px">${tag(r.state)} ${tag(r.reserve,r.reserve==='RECOVERY_LOCK'?'bad':'warn')}</div><div class="state-rail" style="margin-top:8px">${['INTENT','PREFLIGHT','SUBMITTED','ACK','PARTIAL','PendingCancel','FILLED','CANCELLED','REJECTED','UNKNOWN_RECOVERY'].map(x=>`<span class="state-step ${x===r.state?'active':''}">${x}</span>`).join('')}</div><div class="kv"><div class="kv-row"><dt>Quantity</dt><dd>${r.qty}</dd></div><div class="kv-row"><dt>Filled</dt><dd>${r.fill}</dd></div><div class="kv-row"><dt>Remaining</dt><dd>${r.remain}</dd></div><div class="kv-row"><dt>Type</dt><dd>${r.type}</dd></div><div class="kv-row"><dt>Reconcile</dt><dd>${r.recon}</dd></div><div class="kv-row"><dt>Blind retry</dt><dd>${r.state==='UNKNOWN_RECOVERY'?tag('FORBIDDEN','bad'):'n/a'}</dd></div></div>`};
+ }
+ if(type==='index') return {title:id,sub:'Market quick view',html:`<div class="chart" style="height:220px">${spark(id.includes('NASDAQ')?'blue':'gold')}</div>${statGrid([['Last','current/official'],['Delta','+0.84%','up'],['Session','AUTO'],['Quality','HEALTHY','up']])}<p class="muted">현물 마감 후 공식 종가를 유지하고, 공식 선물이 열리면 secondary context로 표시. 주말 proxy는 index truth를 대체하지 않음.</p>`};
+ if(type==='evidence') return {title:id,sub:'Evidence / provenance',html:`<div style="display:flex;gap:5px">${tag('FACT','good')} ${qtag('HEALTHY')}</div><div class="kv" style="margin-top:8px"><div class="kv-row"><dt>occurred_at</dt><dd>2026-09-21 09:05:12</dd></div><div class="kv-row"><dt>available_at</dt><dd>2026-09-21 09:07:01</dd></div><div class="kv-row"><dt>ingested_at</dt><dd>2026-09-21 09:07:04</dd></div><div class="kv-row"><dt>source</dt><dd>DART / official</dd></div><div class="kv-row"><dt>authority</dt><dd>CONFIRMATORY</dd></div><div class="kv-row"><dt>bundle_id</dt><dd>dfb-119a</dd></div></div>`};
+ if(type==='quality') return {title:id,sub:'Capability data health',html:`<div style="display:flex;gap:5px">${qtag(id.includes('NEWS')?'CONFLICTED':id.includes('BENCH')?'MISSING':'HEALTHY')}</div><div class="kv" style="margin-top:8px"><div class="kv-row"><dt>Primary</dt><dd>provider-a</dd></div><div class="kv-row"><dt>Fallback</dt><dd>provider-b</dd></div><div class="kv-row"><dt>Freshness</dt><dd>6m</dd></div><div class="kv-row"><dt>Coverage</dt><dd>94%</dd></div><div class="kv-row"><dt>Affected</dt><dd>S04 · ACC · 2 candidates</dd></div></div>`};
+ if(type==='strategy') return {title:id,sub:'Strategy package registry',html:`<div style="display:flex;gap:5px">${tag('IMPLEMENTED','good')} ${tag('ABI 54/44')} ${qtag('HEALTHY')}</div><div class="kv" style="margin-top:8px"><div class="kv-row"><dt>Version</dt><dd>1.0.0</dd></div><div class="kv-row"><dt>Package hash</dt><dd>a19c…7f</dd></div><div class="kv-row"><dt>Semantic fp</dt><dd>dfp-v1:8a1…</dd></div><div class="kv-row"><dt>Open pins</dt><dd>12 positions</dd></div><div class="kv-row"><dt>Compatibility</dt><dd>runtime ABI 54/44 · exec-v3</dd></div></div>`};
+ if(type==='command') return {title:id,sub:'Human command receipt',html:`<div class="kv"><div class="kv-row"><dt>Actor</dt><dd>owner</dd></div><div class="kv-row"><dt>Before revision</dt><dd>rev 18420</dd></div><div class="kv-row"><dt>Durable receipt</dt><dd>${tag('CONFIRMED','good')}</dd></div><div class="kv-row"><dt>Result</dt><dd>SUCCEEDED</dd></div><div class="kv-row"><dt>Ledger</dt><dd>HC-9012</dd></div></div>`};
+ return {title:id||'Detail',sub:'',html:'<div class="empty">No detail</div>'};
+}
+function openDrawer(type,id){const d=drawerHtml(type,id);drawerTitle.textContent=d.title;drawerSub.textContent=d.sub;drawerBody.innerHTML=d.html;drawer.classList.add('open');drawerBackdrop.classList.add('open');bindDynamic(drawerBody)}
+function closeDrawer(){drawer.classList.remove('open');drawerBackdrop.classList.remove('open')}
+document.getElementById('drawerClose').onclick=closeDrawer;drawerBackdrop.onclick=closeDrawer;
+
+function modalHtml(type,id){
+ if(type==='event') return {title:id,sub:'history · consensus · scenario · affected assets',html:`<div class="cols-2"><div class="split-col"><div class="chart"><svg viewBox="0 0 760 300"><line class="gridline" x1="0" y1="75" x2="760" y2="75"/><line class="gridline" x1="0" y1="150" x2="760" y2="150"/><line class="gridline" x1="0" y1="225" x2="760" y2="225"/><path class="line" d="M30 70 L125 95 L220 105 L315 128 L410 120 L505 145 L600 138"/><path class="forecast" d="M600 138 L680 150 L740 144"/></svg></div>${statGrid([['Previous','2.9%'],['Consensus','2.8%'],['Model range','2.7–2.9%'],['Severity','HIGH','warn']])}</div><div class="split-col"><div class="section-head"><h2>Scenario</h2></div><div class="kv"><div class="kv-row"><dt>Below</dt><dd>growth assets supportive</dd></div><div class="kv-row"><dt>Inline</dt><dd>focus shifts to FOMC</dd></div><div class="kv-row"><dt>Above</dt><dd>rates/USD ↑ · vol ↑</dd></div><div class="kv-row"><dt>Authority</dt><dd>${tag('CONTEXT_ONLY','proxy')}</dd></div><div class="kv-row"><dt>Affected</dt><dd>NASDAQ · SOX · HBM · KR growth</dd></div></div></div></div>`};
+ if(type==='reconcile') return {title:`${id} · Reconcile`,sub:'broker truth required',html:`<div class="danger">UNKNOWN_RECOVERY · 신규 재발사 금지 · 자본 RECOVERY_LOCK 유지</div><div class="timeline" style="margin-top:12px"><div class="timeline-item"><b>09:10:01 submit</b><small>client idempotency confirmed</small></div><div class="timeline-item"><b>09:10:02 transport timeout</b><small>broker ack not observed</small></div><div class="timeline-item"><b>09:10:04 query broker</b><small>response pending</small></div><div class="timeline-item"><b>current</b><small>operator escalation · reconcile only</small></div></div>`};
+ if(type==='command') return {title:id,sub:'dangerous HumanCommand confirmation · prototype only',html:`<div class="confirm-box"><div class="danger">이 프로토타입은 실제 명령을 보내지 않는다. Production UI에서는 durable HumanCommand receipt 이후에만 상태 변경을 표시한다.</div><div class="kv" style="margin-top:10px"><div class="kv-row"><dt>Action</dt><dd>${id}</dd></div><div class="kv-row"><dt>Scope</dt><dd>explicit account / strategy required</dd></div><div class="kv-row"><dt>Protective SELL</dt><dd>continues during kill</dd></div><div class="kv-row"><dt>Resting BUY</dt><dd>cancel requested before transition</dd></div><div class="kv-row"><dt>Release</dt><dd>manual where applicable</dd></div></div><div style="margin-top:12px"><button class="ghost" data-close-modal>Cancel</button> <button class="danger" data-demo-receipt>Write durable command (demo)</button></div><div id="receiptArea"></div></div>`};
+ return {title:id||'Detail',sub:'',html:'<div class="empty">No detail</div>'}
+}
+function openModal(type,id){const m=modalHtml(type,id);modalTitle.textContent=m.title;modalSub.textContent=m.sub;modalBody.innerHTML=m.html;modalBg.classList.add('open');document.body.style.overflow='hidden';bindDynamic(modalBody)}
+function closeModal(){modalBg.classList.remove('open');document.body.style.overflow=''}
+document.getElementById('modalClose').onclick=closeModal;modalBg.onclick=e=>{if(e.target===modalBg)closeModal()};document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();closeDrawer()}});
+
+function bindDynamic(root=document){
+ root.querySelectorAll('[data-drawer]').forEach(el=>{el.onclick=e=>{if(e.target.closest('[data-route]'))return;openDrawer(el.dataset.drawer,el.dataset.id)}});
+ root.querySelectorAll('[data-modal]').forEach(el=>{el.onclick=e=>{e.stopPropagation();openModal(el.dataset.modal,el.dataset.id)}});
+ root.querySelectorAll('[data-route]').forEach(el=>{el.onclick=e=>{e.stopPropagation();const [top,sub]=el.dataset.route.split(':');route={top,sub};closeDrawer();closeModal();renderRoute()}});
+ root.querySelectorAll('[data-close-modal]').forEach(el=>el.onclick=closeModal);
+ root.querySelectorAll('[data-demo-receipt]').forEach(el=>el.onclick=()=>{const a=document.getElementById('receiptArea');if(a)a.innerHTML=`<div class="section" style="margin-top:10px">${tag('RECEIPT_CONFIRMED','good')} <span class="num">HC-DEMO-0001</span><p class="muted">Demo only · no local/remote action executed.</p></div>`});
+}
+
+const searchInput=document.getElementById('globalSearch'),searchResults=document.getElementById('searchResults');
+const SEARCH=[
+ {type:'Instrument',label:'SK하이닉스',sub:'000660 · KR · HBM',action:'instrument'},
+ {type:'Instrument',label:'NVDA',sub:'US · Semis',action:'instrument'},
+ {type:'Sector',label:'HBM · 반도체',sub:'KR · US linked',action:'sector'},
+ {type:'Event',label:'US CPI',sub:'오늘 21:30',action:'event'},
+ {type:'Strategy',label:'S04_SWING_BREAKOUT',sub:'package 1.0.0',action:'strategy'}
+];
+searchInput.oninput=()=>{const q=searchInput.value.trim().toLowerCase();if(!q){searchResults.classList.remove('open');return}const rows=SEARCH.filter(x=>(x.label+' '+x.sub).toLowerCase().includes(q));searchResults.innerHTML=rows.map((x,i)=>`<div class="search-item" data-search-index="${SEARCH.indexOf(x)}"><b>${x.label}</b><small>${x.type} · ${x.sub}</small></div>`).join('')||'<div class="search-item"><small>검색 결과 없음</small></div>';searchResults.classList.add('open');searchResults.querySelectorAll('[data-search-index]').forEach(el=>el.onclick=()=>{const x=SEARCH[+el.dataset.searchIndex];searchResults.classList.remove('open');searchInput.value='';if(x.action==='event')openModal('event',x.label);else openDrawer(x.action,x.label)})};
+document.addEventListener('click',e=>{if(!e.target.closest('.search-wrap'))searchResults.classList.remove('open')});
+document.addEventListener('keydown',e=>{if(e.key==='/'&&!['INPUT','TEXTAREA'].includes(document.activeElement.tagName)){e.preventDefault();searchInput.focus()}});
+document.getElementById('provenanceBtn').onclick=()=>{drawerTitle.textContent='Why / Provenance';drawerSub.textContent='decision-relevant datum envelope';drawerBody.innerHTML=`<div class="kv"><div class="kv-row"><dt>value</dt><dd>selected UI datum</dd></div><div class="kv-row"><dt>occurred_at</dt><dd>market/event time</dd></div><div class="kv-row"><dt>available_at</dt><dd>knowledge availability</dd></div><div class="kv-row"><dt>ingested_at</dt><dd>system ingest</dd></div><div class="kv-row"><dt>decision_at</dt><dd>where relevant</dd></div><div class="kv-row"><dt>source</dt><dd>provider / derived</dd></div><div class="kv-row"><dt>quality</dt><dd>${qtag('HEALTHY')}</dd></div><div class="kv-row"><dt>authority</dt><dd>${tag('CONFIRMATORY')}</dd></div><div class="kv-row"><dt>revision</dt><dd>18420</dd></div><div class="kv-row"><dt>bundle_id</dt><dd>dfb-119a</dd></div></div>`;drawer.classList.add('open');drawerBackdrop.classList.add('open')};
+
+function initFromHash(){
+ const h=location.hash.replace('#','').split('/');
+ if(h[0]&&NAV[h[0]]) route.top=h[0];
+ if(h[1]&&NAV[route.top].subs.includes(h[1])) route.sub=h[1]; else route.sub=NAV[route.top].subs[0];
+}
+window.addEventListener('popstate',()=>{initFromHash();renderRoute()});
+initFromHash();
+renderRoute();
+</script>
+</body>
+</html>
