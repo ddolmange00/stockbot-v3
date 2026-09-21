@@ -10,7 +10,10 @@
 use stock_domain::execution::OrderState;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::{Money, Price, Qty};
-use stock_execution::broker_error::{BrokerAction, BrokerErrorClass, RetryPolicy, next_action};
+use stock_execution::broker_error::{
+    BROKER_ERROR_TAXONOMY_VERSION, BrokerAction, BrokerErrorClass, BrokerErrorTaxonomyIdentity,
+    RetryPolicy, current_broker_error_taxonomy_identity, next_action,
+};
 use stock_execution::error::ExecutionError;
 use stock_execution::idempotency::{IdempotencyDisposition, IdempotencyKey};
 use stock_execution::order::{
@@ -1160,6 +1163,125 @@ fn every_order_state_is_reachable() {
 }
 
 // ── broker error table (IMP-40 §12) ──────────────────────────────────────────
+
+/// Fixed independently from the six-class policy table and retry boundaries.
+/// A behavior/code/version change must not silently keep the release identity.
+#[test]
+fn broker_taxonomy_identity_pins_the_closed_policy() {
+    assert_eq!(BROKER_ERROR_TAXONOMY_VERSION, 1);
+    let identity = current_broker_error_taxonomy_identity();
+    assert_eq!(
+        identity.as_str(),
+        "broker-error.v1:sha256:0f796710cbeacf033e6ce56a21889d6a237654af641b4cade405c757a30310ae"
+    );
+    assert_eq!(identity, current_broker_error_taxonomy_identity());
+    let json = serde_json::to_string(&identity).unwrap();
+    assert_eq!(json, format!("\"{}\"", identity.as_str()));
+    assert_eq!(
+        serde_json::from_str::<BrokerErrorTaxonomyIdentity>(&json).unwrap(),
+        identity
+    );
+}
+
+/// Neutral parsing rejects malformed identities through both construction paths.
+#[test]
+fn malformed_broker_taxonomy_identity_cannot_bypass_validation_via_serde() {
+    let digest = "a".repeat(64);
+    for value in [
+        String::new(),
+        " \t\n".to_string(),
+        "broker-error.v1".to_string(),
+        format!("broker-error.v0:sha256:{digest}"),
+        format!("broker-error.v01:sha256:{digest}"),
+        format!("broker-error.v+1:sha256:{digest}"),
+        format!("broker-error.v4294967296:sha256:{digest}"),
+        format!("broker-error.v1:sha256:{}", "A".repeat(64)),
+        format!("broker-error.v1:sha256:{}", "g".repeat(64)),
+        format!("broker-error.v1:sha256:{}", "a".repeat(63)),
+        format!("broker-error.v1:sha256:{digest} "),
+        format!(" broker-error.v1:sha256:{digest}"),
+    ] {
+        assert!(
+            BrokerErrorTaxonomyIdentity::new(&value).is_err(),
+            "{value:?}"
+        );
+        assert!(
+            serde_json::from_value::<BrokerErrorTaxonomyIdentity>(serde_json::Value::String(
+                value.clone()
+            ))
+            .is_err(),
+            "{value:?}"
+        );
+    }
+
+    // Shape validation accepts historical/future identities without declaring
+    // support for their policy or silently substituting this kernel's identity.
+    for version in [1, 2, u32::MAX] {
+        let value = format!("broker-error.v{version}:sha256:{digest}");
+        let parsed = BrokerErrorTaxonomyIdentity::new(&value).unwrap();
+        assert_eq!(parsed.as_str(), value);
+        assert_eq!(
+            serde_json::from_value::<BrokerErrorTaxonomyIdentity>(serde_json::Value::String(value))
+                .unwrap(),
+            parsed
+        );
+    }
+}
+
+/// The codes hashed by the identity must be the codes adapters serialize.
+#[test]
+fn broker_taxonomy_codes_match_the_closed_wire_vocabulary() {
+    let codes = [
+        "RETRYABLE_TRANSPORT",
+        "RATE_LIMIT",
+        "PERMANENT_REJECT",
+        "AUTH",
+        "MARKET_STATE",
+        "AMBIGUOUS_SUBMIT",
+    ];
+    assert_eq!(BrokerErrorClass::ALL.len(), codes.len());
+    for (class, code) in BrokerErrorClass::ALL.into_iter().zip(codes) {
+        assert_eq!(class.code(), code);
+        let wire = serde_json::to_value(class).unwrap();
+        assert_eq!(wire, code);
+        assert_eq!(
+            serde_json::from_value::<BrokerErrorClass>(wire).unwrap(),
+            class
+        );
+    }
+    assert!(serde_json::from_str::<BrokerErrorClass>("\"UNKNOWN\"").is_err());
+}
+
+#[test]
+fn execution_taxonomy_identity_reaches_release_evidence_without_redefinition() {
+    use stock_runtime::release::{ReleaseBundle, ReleaseBundleDraft};
+
+    let identity = current_broker_error_taxonomy_identity();
+    let digest = "a".repeat(64);
+    let wire = serde_json::json!({
+        "release_bundle_id": "rb-taxonomy-interop",
+        "source": {"git_tree": "tree", "git_commit": "commit", "dirty": false},
+        "rust": {"toolchain": "1.97.1", "cargo_lock_sha256": digest,
+            "stock_runtime_sha256": digest, "stock_execd_sha256": digest,
+            "stock_surface_sha256": digest},
+        "python": {"version": "3.12", "uv_lock_sha256": digest, "stockcore_wheel_sha256": digest},
+        "ui": {"pnpm_lock_sha256": digest, "asset_manifest_sha256": digest},
+        "schemas": {"semantic_abi_sha256": digest, "strategy_package_schema_sha256": digest,
+            "proto_sha256": digest},
+        "broker_error_taxonomy_identity": identity,
+        "package_set_hash": digest, "config_schema_hash": digest,
+        "built_at_ns": 0, "target": "x86_64-pc-windows-msvc"
+    });
+    let draft: ReleaseBundleDraft = serde_json::from_value(wire).unwrap();
+    let release = ReleaseBundle::try_from(draft).unwrap();
+    assert_eq!(release.broker_error_taxonomy_identity(), &identity);
+    let emitted = serde_json::to_value(&release).unwrap();
+    assert_eq!(emitted["broker_error_taxonomy_identity"], identity.as_str());
+    let restored =
+        ReleaseBundle::try_from(serde_json::from_value::<ReleaseBundleDraft>(emitted).unwrap())
+            .unwrap();
+    assert_eq!(release.identity(), restored.identity());
+}
 
 /// The `class x state` table in full: 6 classes x the 10 `OrderState`
 /// variants, with the expectation written from `IMP-40` §12 rather than copied

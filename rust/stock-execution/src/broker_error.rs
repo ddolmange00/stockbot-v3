@@ -14,9 +14,84 @@
 //!   state. `IMP-40` §12: "reconcile first, never blind retry", and `IMP-40`
 //!   Acceptance counts blind retries out of `UnknownRecovery` as zero.
 
+use sha2::{Digest, Sha256};
+pub use stock_domain::execution::BrokerErrorTaxonomyIdentity;
 use stock_domain::execution::OrderState;
 
 use crate::error::ExecutionError;
+
+/// Semantic version of the closed classes and next-action policy (IN-0058).
+/// Bump on semantic changes, including ones outside the boundary projection
+/// used by [`current_broker_error_taxonomy_identity`], and review its golden.
+pub const BROKER_ERROR_TAXONOMY_VERSION: u32 = 1;
+
+/// Identity of this kernel's classes and policy, computed from their behavior.
+///
+/// SHA-256 domain `stock-execution.broker-error-taxonomy.v1\0`; each field
+/// is prefixed by its big-endian u64 byte length. In order: semantic version
+/// (u32), class/state counts (u64), then declaration-order class/state codes
+/// and policy results. Strings are UTF-8; numeric values are big-endian.
+/// Budgets are 0, 1, 2, 3, u32::MAX; validation is INVALID or VALID + stored
+/// budget. For valid budgets, attempts are 0, 1, max-1, max, max+1, u32::MAX
+/// (saturating at the endpoints, retaining duplicates). Each result encodes
+/// RETRY + after_attempt, RECONCILE, TERMINAL + state code, or ESCALATE.
+///
+/// This covers all closed classes/states and today's retry branches. It is
+/// a drift guard, not proof over every u32 input: new policy branches must
+/// extend the projection and bump [`BROKER_ERROR_TAXONOMY_VERSION`].
+pub fn current_broker_error_taxonomy_identity() -> BrokerErrorTaxonomyIdentity {
+    let mut hash = Sha256::new();
+    hash.update(b"stock-execution.broker-error-taxonomy.v1\0");
+    let mut field = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+    };
+    field(&BROKER_ERROR_TAXONOMY_VERSION.to_be_bytes());
+    field(&(BrokerErrorClass::ALL.len() as u64).to_be_bytes());
+    field(&(OrderState::ALL.len() as u64).to_be_bytes());
+    for class in BrokerErrorClass::ALL {
+        field(class.code().as_bytes());
+        for state in OrderState::ALL {
+            field(state.code().as_bytes());
+            for max in [0, 1, 2, 3, u32::MAX] {
+                field(&max.to_be_bytes());
+                let Ok(policy) = RetryPolicy::new(max) else {
+                    field(b"INVALID");
+                    continue;
+                };
+                field(b"VALID");
+                field(&policy.max_attempts().to_be_bytes());
+                for attempts in [
+                    0,
+                    1,
+                    max.saturating_sub(1),
+                    max,
+                    max.saturating_add(1),
+                    u32::MAX,
+                ] {
+                    field(&attempts.to_be_bytes());
+                    match next_action(class, state, attempts, &policy) {
+                        BrokerAction::Retry { after_attempt } => {
+                            field(b"RETRY");
+                            field(&after_attempt.to_be_bytes());
+                        }
+                        BrokerAction::Reconcile => field(b"RECONCILE"),
+                        BrokerAction::Terminal(terminal) => {
+                            field(b"TERMINAL");
+                            field(terminal.code().as_bytes());
+                        }
+                        BrokerAction::Escalate => field(b"ESCALATE"),
+                    }
+                }
+            }
+        }
+    }
+    BrokerErrorTaxonomyIdentity::new(format!(
+        "broker-error.v{BROKER_ERROR_TAXONOMY_VERSION}:sha256:{}",
+        hex::encode(hash.finalize())
+    ))
+    .expect("positive taxonomy version and SHA-256 produce a canonical identity")
+}
 
 /// What the broker's refusal actually was (`IMP-40` §12).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

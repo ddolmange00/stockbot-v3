@@ -14,6 +14,58 @@
 
 use crate::error::DomainError;
 
+/// Versioned identity of the canonical broker-error taxonomy/policy.
+///
+/// This neutral contract validates only the identity spelling. The semantic
+/// identity is computed by stock-execution; runtime/release code may bind and
+/// compare it without depending on broker execution authority.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub struct BrokerErrorTaxonomyIdentity(String);
+
+impl BrokerErrorTaxonomyIdentity {
+    /// Parses a canonical identity without trimming or assuming policy support.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a malformed version or digest.
+    pub fn new(value: impl Into<String>) -> Result<Self, DomainError> {
+        let value = value.into();
+        let valid = value
+            .strip_prefix("broker-error.v")
+            .and_then(|rest| rest.split_once(":sha256:"))
+            .is_some_and(|(version, digest)| {
+                version
+                    .parse::<u32>()
+                    .is_ok_and(|number| number > 0 && number.to_string() == version)
+                    && digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            });
+        if !valid {
+            return Err(DomainError::InvalidField {
+                field: "broker_error_taxonomy_identity".to_owned(),
+                reason: "expected broker-error.v<positive u32>:sha256:<64 lower-case hex>"
+                    .to_owned(),
+            });
+        }
+        Ok(Self(value))
+    }
+
+    /// Canonical value to cite in manifests and capability evidence.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for BrokerErrorTaxonomyIdentity {
+    type Error = DomainError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
 code_enum! {
     /// Authoritative order state. Only the execution process writes it.
     pub enum OrderState {

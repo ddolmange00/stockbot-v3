@@ -89,7 +89,10 @@ pub use attribution::{
     AllocationRule, AttributionError, BrokerFill, FillAllocator, VirtualFillAllocation,
     allocate_fill,
 };
-pub use broker_error::{BrokerAction, BrokerErrorClass, RetryPolicy, next_action};
+pub use broker_error::{
+    BROKER_ERROR_TAXONOMY_VERSION, BrokerAction, BrokerErrorClass, BrokerErrorTaxonomyIdentity,
+    RetryPolicy, current_broker_error_taxonomy_identity, next_action,
+};
 pub use error::ExecutionError;
 pub use fill::{
     FILL_FACT_FIELDS, FillFacts, FillFactsError, FillLedger, FillLedgerError, FillVerdict,

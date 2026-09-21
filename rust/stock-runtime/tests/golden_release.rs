@@ -23,6 +23,11 @@ use stock_runtime::release::{
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
 
+// Opaque supplied identity; runtime must neither recompute nor replace it.
+// The execution tests exercise the actual producer-to-ReleaseBundle round trip.
+const TAXONOMY_IDENTITY: &str =
+    "broker-error.v1:sha256:000000000000000000000000000000000000000000000000000000000000000e";
+
 /// A distinct 64-lower-case-hex digest per tag.
 fn hex(tag: u32) -> String {
     format!("{tag:064x}")
@@ -92,6 +97,7 @@ fn bundle_draft(dirty: bool) -> ReleaseBundleDraft {
             strategy_package_schema_sha256: hex(10),
             proto_sha256: hex(11),
         },
+        broker_error_taxonomy_identity: TAXONOMY_IDENTITY.to_string(),
         package_set_hash: hex(12),
         config_schema_hash: hex(13),
         built_at_ns: 1_758_000_000_000_000_000,
@@ -187,6 +193,101 @@ fn same_label_cannot_transfer_pass_to_different_release_content() {
 }
 
 #[test]
+fn broker_taxonomy_version_or_policy_change_requires_fresh_release_evidence() {
+    let original = release("rb-taxonomy");
+    let registry = full_registry("rb-taxonomy");
+    let pass = PlatformAcceptance::evaluate(&original, &registry).unwrap();
+    assert_eq!(pass.status(), AcceptanceStatus::Pass);
+    let manifest = serde_json::to_value(&original).unwrap();
+    let base: ReleaseBundleDraft = serde_json::from_value(manifest).unwrap();
+    let identical = ReleaseBundle::try_from(base.clone()).unwrap();
+    assert_eq!(identical.identity(), original.identity());
+    assert_eq!(
+        PlatformAcceptance::evaluate(&identical, &registry).unwrap(),
+        pass
+    );
+
+    // Only the taxonomy changes: every other manifest byte and label match.
+    for identity in [
+        base.broker_error_taxonomy_identity
+            .replacen(".v1:", ".v2:", 1),
+        format!("broker-error.v1:sha256:{}", hex(999)),
+    ] {
+        let mut changed = base.clone();
+        changed.broker_error_taxonomy_identity = identity;
+        let changed = ReleaseBundle::try_from(changed).unwrap();
+        assert_eq!(changed.release_bundle_id(), original.release_bundle_id());
+        assert_ne!(changed.identity(), original.identity());
+        assert_eq!(
+            PlatformAcceptance::evaluate(&changed, &registry).unwrap_err(),
+            ReleaseError::MissingGroupEvidence {
+                stage: LadderStage::ALL[0].code()
+            }
+        );
+        let stored: PlatformAcceptanceWire =
+            serde_json::from_value(serde_json::to_value(&pass).unwrap()).unwrap();
+        assert!(stored.verify(&changed, &registry).is_err());
+
+        // Fresh verification under the changed identity is required and works.
+        let mut fresh = CheckRegistry::new(ImpactGraph::new());
+        for stage in LadderStage::ALL {
+            let mut draft = record_draft(
+                &stage_check_id(stage),
+                stage,
+                CheckStatus::Pass,
+                "rb-taxonomy",
+            );
+            draft.release_bundle_identity = changed.identity().as_str().to_string();
+            draft.evidence_refs = vec![format!("evidence://fresh/{}", stage.code())];
+            fresh.append(CheckRecord::try_from(draft).unwrap()).unwrap();
+        }
+        assert_eq!(
+            PlatformAcceptance::evaluate(&changed, &fresh)
+                .unwrap()
+                .status(),
+            AcceptanceStatus::Pass
+        );
+        let stored: PlatformAcceptanceWire =
+            serde_json::from_value(serde_json::to_value(&pass).unwrap()).unwrap();
+        assert!(stored.verify(&changed, &fresh).is_err());
+    }
+}
+
+#[test]
+fn broker_taxonomy_identity_is_required_and_malformed_values_fail_closed() {
+    let original = ReleaseBundle::try_from(bundle_draft(false)).unwrap();
+    let mut missing = serde_json::to_value(&original).unwrap();
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("broker_error_taxonomy_identity");
+    assert!(serde_json::from_value::<ReleaseBundleDraft>(missing).is_err());
+    for identity in [
+        String::new(),
+        " \t\n".to_string(),
+        "broker-error.v1".to_string(),
+        format!("broker-error.v0:sha256:{}", hex(1)),
+        format!("broker-error.v01:sha256:{}", hex(1)),
+        format!("broker-error.v+1:sha256:{}", hex(1)),
+        format!("broker-error.v4294967296:sha256:{}", hex(1)),
+        format!("broker-error.v1:sha256:{}", "A".repeat(64)),
+        format!("broker-error.v1:sha256:{}", "z".repeat(64)),
+        format!("broker-error.v1:sha256:{}", "a".repeat(63)),
+        format!("broker-error.v1:sha256:{}", "a".repeat(65)),
+        format!(" broker-error.v1:sha256:{}", hex(1)),
+        format!("broker-error.v1:sha256:{} ", hex(1)),
+    ] {
+        let mut draft = bundle_draft(false);
+        draft.broker_error_taxonomy_identity = identity.clone();
+        assert_eq!(
+            invalid_field(ReleaseBundle::try_from(draft).unwrap_err()),
+            "release_bundle.broker_error_taxonomy_identity",
+            "{identity:?}"
+        );
+    }
+}
+
+#[test]
 fn release_identity_covers_every_material_manifest_axis_but_not_the_display_label() {
     let base = bundle_draft(false);
     let base_identity = ReleaseBundle::try_from(base.clone()).unwrap().identity();
@@ -222,12 +323,16 @@ fn release_identity_covers_every_material_manifest_axis_but_not_the_display_labe
     changed!(|d: &mut ReleaseBundleDraft| d.schemas.semantic_abi_sha256 = hex(109));
     changed!(|d: &mut ReleaseBundleDraft| d.schemas.strategy_package_schema_sha256 = hex(110));
     changed!(|d: &mut ReleaseBundleDraft| d.schemas.proto_sha256 = hex(111));
+    changed!(
+        |d: &mut ReleaseBundleDraft| d.broker_error_taxonomy_identity =
+            format!("broker-error.v1:sha256:{}", hex(114))
+    );
     changed!(|d: &mut ReleaseBundleDraft| d.package_set_hash = hex(112));
     changed!(|d: &mut ReleaseBundleDraft| d.config_schema_hash = hex(113));
     changed!(|d: &mut ReleaseBundleDraft| d.built_at_ns += 1);
     changed!(|d: &mut ReleaseBundleDraft| d.target.push_str("-other"));
 
-    assert_eq!(variants.len(), 20);
+    assert_eq!(variants.len(), 21);
     for (axis, variant) in variants.into_iter().enumerate() {
         let identity = ReleaseBundle::try_from(variant).unwrap().identity();
         assert_ne!(
@@ -291,6 +396,10 @@ fn a_clean_manifest_is_promotable() {
     assert_eq!(manifest.schemas().semantic_abi_sha256(), hex(9));
     assert_eq!(manifest.schemas().strategy_package_schema_sha256(), hex(10));
     assert_eq!(manifest.schemas().proto_sha256(), hex(11));
+    assert_eq!(
+        manifest.broker_error_taxonomy_identity().as_str(),
+        TAXONOMY_IDENTITY
+    );
     assert_eq!(manifest.package_set_hash(), hex(12));
     assert_eq!(manifest.config_schema_hash(), hex(13));
     assert_eq!(manifest.built_at_ns(), 1_758_000_000_000_000_000);

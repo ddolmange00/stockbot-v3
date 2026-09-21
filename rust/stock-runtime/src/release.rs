@@ -102,6 +102,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
+use stock_domain::execution::BrokerErrorTaxonomyIdentity;
 
 use crate::error::ReleaseError;
 use crate::promotion::ReleaseBundleId;
@@ -573,6 +574,7 @@ pub struct ReleaseBundle {
     python: PythonArtifacts,
     ui: UiArtifacts,
     schemas: SchemaHashes,
+    broker_error_taxonomy_identity: BrokerErrorTaxonomyIdentity,
     package_set_hash: String,
     config_schema_hash: String,
     built_at_ns: i64,
@@ -581,7 +583,8 @@ pub struct ReleaseBundle {
 
 /// SHA-256 of the complete material manifest, independent of its display label.
 ///
-/// The v1 encoding is domain-separated, with each field prefixed by its byte
+/// The v2 encoding adds the canonical broker-error taxonomy identity to v1.
+/// It is domain-separated, with each field prefixed by its byte
 /// length as a big-endian u64. Fields follow manifest declaration order, omit
 /// only `release_bundle_id`, and encode strings as UTF-8, dirty as one 0/1 byte,
 /// and the build instant as a big-endian i64. It has no delimiter ambiguities,
@@ -623,6 +626,10 @@ pub struct ReleaseBundleDraft {
     pub ui: UiArtifactsDraft,
     /// §1 `schemas`.
     pub schemas: SchemaHashesDraft,
+    /// IN-0058 identity supplied by the execution kernel, validated as a neutral
+    /// [`BrokerErrorTaxonomyIdentity`] contract without recomputing its semantics.
+    /// Required even when reading older manifests; missing identity fails closed.
+    pub broker_error_taxonomy_identity: String,
     /// §1 `package_set_hash`.
     pub package_set_hash: String,
     /// §1 `config_schema_hash`.
@@ -639,7 +646,8 @@ impl TryFrom<ReleaseBundleDraft> for ReleaseBundle {
     /// # Errors
     ///
     /// [`ReleaseError::InvalidField`] for a blank id or target, any of the
-    /// eleven digests that is not 64 lower-case hex characters, or a negative
+    /// digests that is not 64 lower-case hex characters, a malformed broker-error
+    /// taxonomy identity, or a negative
     /// `built_at_ns`. A dirty tree is **not** refused here — a dirty build is a
     /// real build that may be described, tested and archived; what it may not
     /// be is promoted ([`ReleaseBundle::promotable`]).
@@ -654,6 +662,15 @@ impl TryFrom<ReleaseBundleDraft> for ReleaseBundle {
             python: PythonArtifacts::try_from(draft.python)?,
             ui: UiArtifacts::try_from(draft.ui)?,
             schemas: SchemaHashes::try_from(draft.schemas)?,
+            broker_error_taxonomy_identity: BrokerErrorTaxonomyIdentity::new(
+                draft.broker_error_taxonomy_identity,
+            )
+            .map_err(|err| {
+                ReleaseError::invalid(
+                    "release_bundle.broker_error_taxonomy_identity",
+                    &err.to_string(),
+                )
+            })?,
             package_set_hash: sha256_hex(
                 "release_bundle.package_set_hash",
                 draft.package_set_hash,
@@ -715,10 +732,11 @@ impl ReleaseBundle {
             config_schema_hash,
             built_at_ns,
             target,
+            broker_error_taxonomy_identity,
         } = self;
         let dirty = [u8::from(*dirty)];
         let built_at_ns = built_at_ns.to_be_bytes();
-        let fields: [&[u8]; 20] = [
+        let fields: [&[u8]; 21] = [
             git_tree.as_bytes(),
             git_commit.as_bytes(),
             &dirty,
@@ -735,13 +753,14 @@ impl ReleaseBundle {
             semantic_abi_sha256.as_bytes(),
             strategy_package_schema_sha256.as_bytes(),
             proto_sha256.as_bytes(),
+            broker_error_taxonomy_identity.as_str().as_bytes(),
             package_set_hash.as_bytes(),
             config_schema_hash.as_bytes(),
             &built_at_ns,
             target.as_bytes(),
         ];
         let mut hash = Sha256::new();
-        hash.update(b"stock-runtime.release-bundle.v1\0");
+        hash.update(b"stock-runtime.release-bundle.v2\0");
         for field in fields {
             hash.update((field.len() as u64).to_be_bytes());
             hash.update(field);
@@ -772,6 +791,11 @@ impl ReleaseBundle {
     /// §1 `schemas`.
     pub const fn schemas(&self) -> &SchemaHashes {
         &self.schemas
+    }
+
+    /// IN-0058 broker-error contract bound to this release's evidence.
+    pub const fn broker_error_taxonomy_identity(&self) -> &BrokerErrorTaxonomyIdentity {
+        &self.broker_error_taxonomy_identity
     }
 
     /// §1 `package_set_hash`.
