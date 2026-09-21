@@ -41,7 +41,12 @@
 - `reqwest`·`tungstenite` 오류는 **원문을 쓰지 않는다**. 둘 다 URL·응답 바디·핸드셰이크 헤더를
   `Display` 에 찍기 때문에, 전송 실패는 이 crate 가 쓴 카테고리 문자열
   (`ApprovalTransport` / `ApprovalStatus{status}` / `WebSocket{category}`)로만 보고된다.
-- 구독 ACK(JSON)은 `rt_cd`·`tr_id`·`tr_key`·`msg1` 만 읽고 본문을 로그에 남기지 않는다.
+- 구독 ACK(JSON)에서 로그에 남기는 것은 `rt_cd`·`tr_id`·`tr_key`·`msg_cd`(전부 우리가 보냈거나
+  고정 코드) 뿐이다. `msg1` 은 **provider 텍스트**라 길이와 sha256 앞 8자만 남기고, 나머지 본문
+  (`output.key`/`iv` = 계좌 통보 채널 AES 자료)은 읽지도 않는다.
+- 프레임 페이로드는 `session::RedactedFrame` 로 옮겨 다닌다. `Debug`/`Display` =
+  `frame(tr=…, len=…, sha=…)` 이고 `as_str()` 가 유일한 판독 경로다. 파생 `Debug` 였다면 누군가의
+  첫 `{:?}` 한 번으로 ACK 본문이 로그에 찍힌다.
 - 주문 능력 0: `StreamCredentials` 에 **계좌 필드가 없다**.
 
 ### env 네임스페이스 (`.claude/rules/security.md` P2-6)
@@ -95,6 +100,14 @@
   문제이므로 사다리를 타지 않고 런을 중단한다.
 - **죽은 소켓.** 마지막 수신 후 `liveness_timeout`(기본 60s) 무수신이면 끊고 재접속한다.
   `connect_async` 는 10s 상한.
+- **커밋된 revision 은 닫힌 것이다.** 재기동 뒤 같은 초를 부분 재집계하면 완전한 봉을 불완전한
+  봉으로 덮어쓰게 되므로, 동일 내용 재도출은 무연산이고 내용이 다르면 **다음 revision 으로 append**
+  한다(`IMP-50-DATA.md` §9 늦은 틱 규칙과 동일, `LakeWriter::promotions()` 로 계수). 리더는
+  compaction 이 최대 revision 으로 해소한다.
+- **PINGPONG 은 전송 생존이지 데이터 신선도가 아니다.** 시장 데이터 staleness 는
+  `Pipeline::on_frame` 만 리셋하고, keepalive 는 `on_transport_keepalive` 로 **staleness 를 진행**
+  시킨다. 호가·체결을 하나도 안 내면서 PINGPONG 만 응답하는 피드는 소켓이 살아 있어도
+  `SeqState::Stale` 이 된다.
 - **봉 1건 오류는 치명이 아니다.** 행으로 만들 수 없는 봉은 `bar_errors` 로 세고 건너뛴다. lake
   실패와 approval 실패만 런을 멈춘다(1초 결손 vs writer 상실).
 - **시계는 인자.** 벽시계를 읽는 함수는 `stock_stream::wall_clock_ns()` 하나뿐이다(세션의 tokio
@@ -142,6 +155,7 @@ cargo clippy -p stock-stream -p stock-feed --all-targets -- -D warnings
 cargo fmt -p stock-stream -p stock-feed --check
 ```
 
-골든: `tests/golden_session.rs`(17) · `tests/golden_pipeline.rs`(14) · `tests/golden_hot.rs`(17) ·
-`tests/golden_env.rs`(20). 프레임 fixture 는 `stock-provider/tests/fixtures/feed/` 를 **읽기만** 한다
+골든: `tests/golden_session.rs`(20) · `tests/golden_pipeline.rs`(18) · `tests/golden_hot.rs`(17) ·
+`tests/golden_env.rs`(20) = 75. 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
+(`tests/common::capture_logs`). 프레임 fixture 는 `stock-provider/tests/fixtures/feed/` 를 **읽기만** 한다
 (복사본 금지). 해외 프레임은 fixture 팩에 없어 골든이 25컬럼 라인을 직접 조립한다.

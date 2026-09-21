@@ -211,6 +211,8 @@ pub struct PipelineCounters {
     pub conflicts: u64,
     /// Live de-duplication slots (bounded by the TTL sweep).
     pub dedup_slots: u64,
+    /// Transport keepalives observed. They prove the socket, never the feed.
+    pub keepalives: u64,
     /// Prints pushed into an aggregator.
     pub trades: u64,
     /// NXT prints observed but not aggregated (see the module docs).
@@ -311,6 +313,27 @@ impl BarRow {
     /// The commit key: `(instrument_id, ts_ns, revision)`.
     pub fn key(&self) -> (String, i64, u32) {
         (self.instrument_id.clone(), self.ts_ns, self.revision)
+    }
+
+    /// Whether two rows describe the same bar.
+    ///
+    /// Everything except `pit_available_at_ns`, which records **when we learned
+    /// the bar was complete**. A restart legitimately learns the same bar at a
+    /// different instant, and that must not look like a contradiction.
+    pub fn same_bar(&self, other: &BarRow) -> bool {
+        self.instrument_id == other.instrument_id
+            && self.market == other.market
+            && self.ts_ns == other.ts_ns
+            && self.open == other.open
+            && self.high == other.high
+            && self.low == other.low
+            && self.close == other.close
+            && self.price_scale == other.price_scale
+            && self.volume == other.volume
+            && self.turnover == other.turnover
+            && self.quality == other.quality
+            && self.source_id == other.source_id
+            && self.revision == other.revision
     }
 
     fn from_bar(bar: &LiveBar, available_at_ns: i64) -> Result<BarRow, StreamError> {
@@ -557,13 +580,32 @@ impl Pipeline {
         })
     }
 
-    /// Advances the staleness clock on a quiet socket and expires dedup slots.
+    /// Advances the market-data staleness clock and expires dedup slots.
+    ///
+    /// Call this whenever time passed and **no market data arrived** — a quiet
+    /// socket, a disconnect, or a transport keepalive
+    /// ([`Pipeline::on_transport_keepalive`]). Only
+    /// [`Pipeline::on_frame`] resets the silence, so a feed that answers
+    /// `PINGPONG` on schedule while publishing no prints still goes
+    /// [`SeqState::Stale`]: the connection is alive and the data is not, and
+    /// those are different facts.
     pub fn on_idle(&mut self, now_ns: i64) -> Result<(), StreamError> {
         let now_ns = self.monotonic(now_ns);
         self.sequence.on_tick(now_ns)?;
         self.dedup.evict_expired(now_ns)?;
         self.counters.dedup_slots = self.dedup.len() as u64;
         Ok(())
+    }
+
+    /// A `PINGPONG` was answered: the transport is alive, the market data is
+    /// not any fresher.
+    ///
+    /// Identical to [`Pipeline::on_idle`] and named separately because the
+    /// distinction is the whole point — treating a keepalive as market-data
+    /// activity is how a dead feed on a healthy socket stays `HEALTHY` forever.
+    pub fn on_transport_keepalive(&mut self, now_ns: i64) -> Result<(), StreamError> {
+        self.counters.keepalives = self.counters.keepalives.saturating_add(1);
+        self.on_idle(now_ns)
     }
 
     /// Closes every open bar whose interval ends at or before `event_ns`.
@@ -587,9 +629,12 @@ impl Pipeline {
 
     /// A subscribe/unsubscribe acknowledgement.
     ///
-    /// Only `rt_cd`, `tr_id`, `tr_key` and `msg1` are read. The body of an
-    /// encrypted-TR acknowledgement carries key material, and this crate
-    /// neither subscribes to those TRs nor logs a control body.
+    /// `rt_cd`, `tr_id` and `tr_key` are ours — we sent the TR and the key, and
+    /// the return code is a fixed vocabulary. `msg1` is **provider text**: the
+    /// server chooses its content and an acknowledgement body can echo the
+    /// request, so it is reported as a digest and a length, never verbatim. The
+    /// rest of the body (an encrypted-TR ack carries `output.key`/`iv`) is not
+    /// read at all.
     fn on_control(&mut self, line: &str) -> FrameOutcome {
         self.counters.control_messages = self.counters.control_messages.saturating_add(1);
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -611,11 +656,16 @@ impl Pipeline {
 
         if rt_cd.as_deref().is_some_and(|code| code != "0") {
             self.counters.control_rejected = self.counters.control_rejected.saturating_add(1);
+            let msg1 = field("body", "msg1").unwrap_or_default();
             tracing::error!(
                 tr_id = tr_id.as_deref().unwrap_or("<absent>"),
                 tr_key = tr_key.as_deref().unwrap_or("<absent>"),
                 rt_cd = rt_cd.as_deref().unwrap_or("<absent>"),
-                msg1 = field("body", "msg1").as_deref().unwrap_or("<absent>"),
+                // `msg_cd` is a fixed KIS code (OPSP0002, ...); `msg1` is free
+                // provider text and only its shape is reported.
+                msg_cd = field("body", "msg_cd").as_deref().unwrap_or("<absent>"),
+                msg1_len = msg1.len(),
+                msg1_sha = %crate::short_digest(msg1.as_bytes()),
                 "KIS refused a subscription"
             );
             let rejected = match (tr_id, tr_key) {
@@ -1103,6 +1153,19 @@ struct PartitionState {
     source_revisions: BTreeSet<String>,
 }
 
+impl PartitionState {
+    /// Highest revision held for one bar, if any.
+    fn top_revision(&self, instrument_id: &str, ts_ns: i64) -> Option<u32> {
+        self.rows
+            .range(
+                (instrument_id.to_string(), ts_ns, 0)
+                    ..=(instrument_id.to_string(), ts_ns, u32::MAX),
+            )
+            .map(|((_, _, revision), _)| *revision)
+            .next_back()
+    }
+}
+
 /// Commits [`CommitUnit`]s, holding each partition's full session content.
 ///
 /// A lake generation is a **snapshot**: the reader sees exactly the files the
@@ -1115,6 +1178,13 @@ struct PartitionState {
 /// `CURRENT` on that first touch and carried forward from each returned
 /// manifest afterwards, so a restart re-reads rather than assuming.
 ///
+/// **A published `(instrument, ts, revision)` is closed.** A restart that
+/// re-derives the same second from a partial replay would otherwise overwrite a
+/// complete bar with an incomplete one; instead an identical re-derivation is a
+/// no-op and a differing one is appended as the next revision, which is exactly
+/// the late-tick rule of `IMP-50-DATA.md` §9. Compaction resolves a bar to its
+/// highest revision, so the reader still sees one.
+///
 /// This is synchronous `std::fs` on purpose — the lake commit is fsync-bound
 /// and has no async form; the caller keeps it off the reactor thread.
 #[derive(Debug)]
@@ -1122,6 +1192,7 @@ pub struct LakeWriter {
     root: PathBuf,
     writer_id: String,
     partitions: BTreeMap<String, PartitionState>,
+    promotions: u64,
 }
 
 impl LakeWriter {
@@ -1131,7 +1202,15 @@ impl LakeWriter {
             root: root.into(),
             writer_id: writer_id.into(),
             partitions: BTreeMap::new(),
+            promotions: 0,
         }
+    }
+
+    /// How often a re-derived bar was appended as a new revision instead of
+    /// overwriting a published one. Non-zero after a restart means the replay
+    /// disagreed with what was already committed.
+    pub const fn promotions(&self) -> u64 {
+        self.promotions
     }
 
     /// Lake root.
@@ -1154,9 +1233,45 @@ impl LakeWriter {
                 reason: format!("partition {} vanished after load", unit.partition),
             });
         };
+        let mut promotions = 0_u64;
         for row in &unit.rows {
-            state.rows.insert(row.key(), row.clone());
+            match state.rows.get(&row.key()) {
+                // Nothing published under this identity yet.
+                None => {
+                    state.rows.insert(row.key(), row.clone());
+                }
+                // The same bar again, byte for byte apart from when we learned
+                // it: a retry, or a restart that re-derived what is already
+                // there. Idempotent.
+                Some(existing) if existing.same_bar(row) => {}
+                // A different bar is claiming a revision that is already
+                // published. A published revision is closed — decisions may
+                // have read it — so the correction is appended as the next
+                // revision instead of overwriting it (`IMP-50-DATA.md` §9).
+                Some(_) => {
+                    let next = state
+                        .top_revision(&row.instrument_id, row.ts_ns)
+                        .map_or(row.revision, |top| top.saturating_add(1));
+                    let mut promoted = row.clone();
+                    promoted.revision = next;
+                    tracing::warn!(
+                        instrument = %row.instrument_id,
+                        ts_ns = row.ts_ns,
+                        claimed_revision = row.revision,
+                        stored_revision = next,
+                        "a committed revision was re-derived differently; appended as a revision"
+                    );
+                    promotions += 1;
+                    state.rows.insert(promoted.key(), promoted);
+                }
+            }
         }
+        self.promotions = self.promotions.saturating_add(promotions);
+        let Some(state) = self.partitions.get_mut(&unit.partition) else {
+            return Err(StreamError::BarRow {
+                reason: format!("partition {} vanished mid-merge", unit.partition),
+            });
+        };
         for revision in &unit.source_revisions {
             state.source_revisions.insert(revision.clone());
         }

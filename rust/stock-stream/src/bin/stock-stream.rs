@@ -316,6 +316,8 @@ async fn run() -> Result<(), StreamError> {
                     dedup_slots = counters.dedup_slots,
                     bars_finalized = counters.bars_finalized,
                     bars_missing = counters.bars_missing,
+                    keepalives = counters.keepalives,
+                    sequence = %format_args!("{:?}", pipeline.sequence_state()),
                     bar_errors = counters.bar_errors,
                     parse_failures = counters.parse_failures,
                     control_rejected = counters.control_rejected,
@@ -330,11 +332,11 @@ async fn run() -> Result<(), StreamError> {
 
         let now_ns = wall_clock_ns()?;
         match event {
-            SessionEvent::Frame(line) => {
+            SessionEvent::Frame(frame) => {
                 if let FrameOutcome::Control {
                     rejected: Some(subscription),
                     ..
-                } = pipeline.on_frame(&line, now_ns)?
+                } = pipeline.on_frame(frame.as_str(), now_ns)?
                     && hot.note_subscribe_rejected(&subscription).is_some()
                 {
                     // The feed we were granted is not live. Re-plan is the
@@ -348,7 +350,13 @@ async fn run() -> Result<(), StreamError> {
             | SessionEvent::Reconnecting { .. } => {
                 pipeline.on_idle(now_ns)?;
             }
-            SessionEvent::Connected | SessionEvent::Requested { .. } | SessionEvent::Heartbeat => {}
+            // A keepalive proves the socket, not the feed. It must still
+            // advance the market-data staleness clock, or a venue that answers
+            // PINGPONG while publishing nothing looks healthy forever.
+            SessionEvent::Heartbeat => {
+                pipeline.on_transport_keepalive(now_ns)?;
+            }
+            SessionEvent::Connected | SessionEvent::Requested { .. } => {}
         }
 
         let units = pipeline.take_ready(now_ns, false)?;

@@ -289,6 +289,80 @@ fn content_length_of(head: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// Runs `body` with every `tracing` event **from this thread** captured, and
+/// returns the text.
+///
+/// A redaction claim is about what reaches the log, so the goldens assert
+/// against the emitted line rather than against the code that writes it.
+///
+/// The subscriber is installed **globally, once per test binary**, and routes
+/// to a per-thread buffer. A thread-local `with_default` looked simpler but is
+/// not reliable here: `tracing` short-circuits its macros on a cached global
+/// max-level hint, and with the rest of the suite running in parallel that hint
+/// can still read `OFF` when the scoped default is entered — the capture then
+/// comes back empty at random.
+pub fn capture_logs<T>(body: impl FnOnce() -> T) -> (T, String) {
+    install_capture_subscriber();
+    SINK.with(|sink| {
+        *sink.borrow_mut() = Some(Arc::new(std::sync::Mutex::new(Vec::new())));
+    });
+    let outcome = body();
+    let captured = SINK.with(|sink| {
+        sink.borrow_mut()
+            .take()
+            .and_then(|buffer| {
+                buffer
+                    .lock()
+                    .ok()
+                    .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+            })
+            .unwrap_or_default()
+    });
+    (outcome, captured)
+}
+
+thread_local! {
+    /// Where this thread's events go while a capture is active.
+    static SINK: std::cell::RefCell<Option<Arc<std::sync::Mutex<Vec<u8>>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Appends to the calling thread's buffer, discarding everything else.
+struct ThreadSink;
+
+impl std::io::Write for ThreadSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        SINK.with(|sink| {
+            if let Some(buffer) = sink.borrow().as_ref()
+                && let Ok(mut bytes) = buffer.lock()
+            {
+                bytes.extend_from_slice(buf);
+            }
+        });
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn install_capture_subscriber() {
+    static INSTALLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(|| ThreadSink)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        // Only one test binary thread reaches here first; a second attempt is
+        // impossible behind the `OnceLock`, so a failure would mean something
+        // else installed a global subscriber and the capture cannot work.
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("no other global tracing subscriber in the test binary");
+    });
+}
+
 /// A self-cleaning temp directory for lake commits.
 pub struct TempRoot {
     path: PathBuf,

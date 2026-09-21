@@ -460,11 +460,11 @@ async fn a_full_channel_blocks_the_session_and_drops_nothing() {
     }
 
     // Drain slowly: every frame must still arrive, in order.
-    let mut frames = Vec::new();
+    let mut frames: Vec<String> = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while frames.len() < lines.len() && tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_secs(5), events_rx.recv()).await {
-            Ok(Some(SessionEvent::Frame(line))) => frames.push(line),
+            Ok(Some(SessionEvent::Frame(frame))) => frames.push(frame.as_str().to_string()),
             Ok(Some(_)) => {}
             Ok(None) => panic!("the session stopped"),
             Err(_) => break,
@@ -591,4 +591,180 @@ async fn a_refused_approval_stops_the_run() {
         .expect_err("a 401 is fatal");
     assert_eq!(error.code(), "APPROVAL_STATUS");
     assert_eq!(server.connections(), 0, "no socket is opened without a key");
+}
+
+// --- 10. a frame is carried, never printed --------------------------------
+
+/// A KIS control acknowledgement can carry `body.output.key`/`iv` — the AES
+/// material of the account notice channel. A derived `Debug` on the event enum
+/// would put it into the first `{:?}` anyone writes (codex S2, session.rs:284).
+#[tokio::test]
+async fn a_frame_event_never_prints_its_payload() {
+    const AES_KEY: &str = "0123456789abcdef0123456789abcdef";
+    const AES_IV: &str = "abcdef0123456789";
+    let ack = format!(
+        r#"{{"header":{{"tr_id":"H0STCNI0","tr_key":"005930"}},"body":{{"rt_cd":"0","output":{{"key":"{AES_KEY}","iv":"{AES_IV}"}}}}}}"#
+    );
+
+    let mut server = MockWs::start().await;
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, mut events_rx) = mpsc::channel(64);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(
+        KisWsSession::new(fast_config(server.url()), fixed_approval()).run(
+            targets_rx,
+            events_tx,
+            shutdown_rx,
+        ),
+    );
+
+    server.next_text().await.expect("subscribe request");
+    server.push(ack.clone());
+
+    let frame = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events_rx.recv().await {
+                Some(SessionEvent::Frame(frame)) => return frame,
+                Some(_) => {}
+                None => panic!("the session stopped"),
+            }
+        }
+    })
+    .await
+    .expect("the frame arrives");
+
+    let rendered = format!(
+        "{frame:?} / {frame} / {:?}",
+        SessionEvent::Frame(frame.clone())
+    );
+    assert!(!rendered.contains(AES_KEY), "{rendered}");
+    assert!(!rendered.contains(AES_IV), "{rendered}");
+    assert!(!rendered.contains("output"), "{rendered}");
+    assert!(rendered.contains("tr=<json>"), "{rendered}");
+    assert!(
+        rendered.contains(&format!("len={}", ack.len())),
+        "{rendered}"
+    );
+
+    // The payload itself is still intact for the pipeline.
+    assert_eq!(frame.as_str(), ack);
+}
+
+/// A realtime line reports its TR id, which is ours, and nothing else.
+#[tokio::test]
+async fn a_market_data_frame_reports_its_tr_and_digest_only() {
+    let line = "0|H0STCNT0|1|005930^093000^70000^2^500";
+    let mut server = MockWs::start().await;
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, mut events_rx) = mpsc::channel(64);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(
+        KisWsSession::new(fast_config(server.url()), fixed_approval()).run(
+            targets_rx,
+            events_tx,
+            shutdown_rx,
+        ),
+    );
+
+    server.next_text().await.expect("subscribe request");
+    server.push(line);
+
+    let frame = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events_rx.recv().await {
+                Some(SessionEvent::Frame(frame)) => return frame,
+                Some(_) => {}
+                None => panic!("the session stopped"),
+            }
+        }
+    })
+    .await
+    .expect("the frame arrives");
+
+    let rendered = format!("{frame:?}");
+    assert!(rendered.contains("tr=H0STCNT0"), "{rendered}");
+    assert!(!rendered.contains("005930"), "{rendered}");
+    assert!(!rendered.contains("70000"), "{rendered}");
+    assert_eq!(frame.as_str(), line);
+}
+
+/// End to end: a feed that answers the keepalive while publishing nothing keeps
+/// the session alive and the market data stale.
+#[tokio::test]
+async fn a_keepalive_only_feed_stays_connected_but_goes_stale() {
+    use stock_stream::config::SessionSpec;
+    use stock_stream::pipeline::{Pipeline, PipelineConfig};
+
+    let mut server = MockWs::start().await;
+    let config = SessionConfig {
+        recv_timeout: Duration::from_millis(20),
+        liveness_timeout: Duration::from_secs(30),
+        ..fast_config(server.url())
+    };
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, mut events_rx) = mpsc::channel(256);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let session = KisWsSession::new(config, fixed_approval());
+    let metrics = session.metrics();
+    tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
+
+    server.next_text().await.expect("subscribe request");
+
+    let spec = SessionSpec::resolve(
+        stock_domain::market::MarketId::Kr,
+        "2026-09-21",
+        true,
+        false,
+    )
+    .expect("session resolves");
+    let base = spec.midnight_ns() + (9 * 3_600 + 30 * 60) * 1_000_000_000;
+    let mut pipeline = Pipeline::new(PipelineConfig::for_session(spec)).expect("pipeline builds");
+
+    // One print, then keepalives only.
+    pipeline
+        .on_frame(
+            "0|H0STCNT0|1|005930^093000^70000^2^500^0.72^69880^69500^70200^69400^70010^70000^12^\
+             150012^10482000000^210^250^40^119.05^10100^12100^1^54.35^87.20^090000^2^500^093000^2^\
+             700^090005^5^-100^20260921^0^N^1200^980^15200^14900^0.42^121000^104.15^0^0^69900",
+            base + 50_000_000,
+        )
+        .expect("print accepted");
+
+    let mut virtual_ns = base + 50_000_000;
+    let mut keepalives = 0_u64;
+    let mut disconnects = 0_u64;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while keepalives < 30 && tokio::time::Instant::now() < deadline {
+        server.push(r#"{"header":{"tr_id":"PINGPONG","datetime":"20260921093000"}}"#);
+        match tokio::time::timeout(Duration::from_secs(2), events_rx.recv()).await {
+            Ok(Some(SessionEvent::Heartbeat)) => {
+                keepalives += 1;
+                virtual_ns += 1_000_000_000;
+                pipeline
+                    .on_transport_keepalive(virtual_ns)
+                    .expect("keepalive");
+            }
+            Ok(Some(SessionEvent::Idle)) => {}
+            Ok(Some(SessionEvent::Disconnected { .. })) => disconnects += 1,
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the session stopped"),
+            Err(_) => break,
+        }
+    }
+
+    assert!(
+        keepalives >= 30,
+        "the server answered {keepalives} keepalives"
+    );
+    assert_eq!(disconnects, 0, "the socket is healthy the whole time");
+    assert!(metrics.heartbeats() >= 30);
+    assert_eq!(metrics.frames_forwarded(), 0, "a keepalive is not a frame");
+    assert!(
+        matches!(
+            pipeline.sequence_state(),
+            stock_feed::sequence::SeqState::Stale { .. }
+        ),
+        "the feed published nothing for 30s: {:?}",
+        pipeline.sequence_state()
+    );
 }

@@ -25,6 +25,10 @@ arrow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Redaction only: a short digest lets two log lines be correlated without the
+# payload ever being written.
+sha2 = { workspace = true }
+hex = { workspace = true }
 # Session date -> exchange-local midnight instant. `clock` stays OFF workspace-wide,
 # so chrono still cannot read a wall clock here.
 chrono = { workspace = true }
@@ -39,3 +43,7 @@ tracing-subscriber = { workspace = true }
 [dev-dependencies]
 # `test-util` = `tokio::time::pause`; `io-util` = the offline mock HTTP server.
 tokio = { workspace = true, features = ["test-util", "io-util"] }
+# The goldens capture what `tracing` actually emitted, so a redaction claim is
+# proven against the log line rather than against the code that writes it.
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

@@ -19,6 +19,15 @@
 //! [`crate::pipeline`]'s. The only frame it answers itself is `PINGPONG`, which
 //! is a transport keepalive rather than market data.
 //!
+//! # A frame is carried, never printed
+//!
+//! The payload travels as [`RedactedFrame`], whose `Debug` and `Display` are a
+//! TR id, a length and a digest. A KIS control acknowledgement can carry
+//! `body.output.key` / `iv` (the AES material of the account notice channel),
+//! so a derived `Debug` on the event enum would put key material into the first
+//! `{:?}` anyone writes — including the one `tracing` writes for a dropped
+//! event. [`RedactedFrame::as_str`] is the single way to read the bytes.
+//!
 //! # Backpressure, never a drop
 //!
 //! The event channel is bounded ([`IMP-CODE-RULES`] §8 forbids
@@ -214,6 +223,79 @@ pub fn subscribe_payload(
     })
 }
 
+/// A frame payload that cannot be printed by accident.
+///
+/// Holds the text verbatim for the pipeline and renders as
+/// `frame(tr=H0STCNT0, len=214, sha=1f4c9a02)` for a human.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RedactedFrame {
+    payload: String,
+}
+
+impl RedactedFrame {
+    /// Wraps a received payload.
+    pub fn new(payload: impl Into<String>) -> RedactedFrame {
+        RedactedFrame {
+            payload: payload.into(),
+        }
+    }
+
+    /// The payload. The only read path; every call site is a place the bytes
+    /// can escape.
+    pub fn as_str(&self) -> &str {
+        &self.payload
+    }
+
+    /// Bytes in the payload.
+    pub fn len(&self) -> usize {
+        self.payload.len()
+    }
+
+    /// Whether the payload is empty.
+    pub fn is_empty(&self) -> bool {
+        self.payload.is_empty()
+    }
+
+    /// Short digest of the payload, for correlating log lines.
+    pub fn digest(&self) -> String {
+        crate::short_digest(self.payload.as_bytes())
+    }
+
+    /// TR id, read from the wire header only.
+    ///
+    /// A realtime line is `flag|tr_id|count|payload`; a control acknowledgement
+    /// is JSON and is reported as `<json>` rather than parsed, because parsing
+    /// it here to print a field is how the rest of the body reaches a log.
+    pub fn tr_id(&self) -> &str {
+        if self.payload.trim_start().starts_with('{') {
+            return "<json>";
+        }
+        let mut parts = self.payload.splitn(4, '|');
+        match (parts.next(), parts.next()) {
+            (Some(_flag), Some(tr_id)) if !tr_id.is_empty() => tr_id,
+            _ => "<unknown>",
+        }
+    }
+}
+
+impl core::fmt::Debug for RedactedFrame {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "frame(tr={}, len={}, sha={})",
+            self.tr_id(),
+            self.len(),
+            self.digest()
+        )
+    }
+}
+
+impl core::fmt::Display for RedactedFrame {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self, f)
+    }
+}
+
 /// Returns the frame verbatim when it is a KIS `PINGPONG` keepalive.
 ///
 /// A realtime data frame is `flag|tr_id|count|payload` and never parses as
@@ -300,8 +382,8 @@ pub enum SessionEvent {
         /// Feed the request names.
         subscription: Subscription,
     },
-    /// A market-data frame, verbatim.
-    Frame(String),
+    /// A market-data frame. The payload is carried, not printable.
+    Frame(RedactedFrame),
     /// A `PINGPONG` keepalive was answered.
     Heartbeat,
     /// The receive timeout elapsed with the socket still open.
@@ -707,7 +789,7 @@ impl KisWsSession {
                     self.emit(events, SessionEvent::Heartbeat).await?;
                 } else {
                     SessionMetrics::bump(&self.metrics.frames_forwarded);
-                    self.emit(events, SessionEvent::Frame(raw.to_string()))
+                    self.emit(events, SessionEvent::Frame(RedactedFrame::new(raw)))
                         .await?;
                 }
                 Ok(None)

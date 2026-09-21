@@ -26,7 +26,7 @@ use stock_stream::session::{
 };
 use tokio::sync::{mpsc, watch};
 
-use common::{MockWs, TempRoot, provider_fixture_lines, wait_until};
+use common::{MockWs, TempRoot, capture_logs, provider_fixture_lines, wait_until};
 
 const SECOND: i64 = 1_000_000_000;
 const SESSION_DATE: &str = "2026-09-21";
@@ -820,9 +820,9 @@ async fn frames_replayed_over_the_socket_reach_the_lake() {
     let mut received = 0_usize;
     while received < lines.len() {
         match tokio::time::timeout(Duration::from_secs(5), events_rx.recv()).await {
-            Ok(Some(SessionEvent::Frame(line))) => {
+            Ok(Some(SessionEvent::Frame(frame))) => {
                 pipeline
-                    .on_frame(&line, ingest(received as i64))
+                    .on_frame(frame.as_str(), ingest(received as i64))
                     .expect("replayed frame is accepted");
                 received += 1;
             }
@@ -852,4 +852,214 @@ async fn frames_replayed_over_the_socket_reach_the_lake() {
         wait_until(|| server.connections() >= 1, Duration::from_secs(1)).await,
         "the session connected exactly once"
     );
+}
+
+// --- codex(astra) findings -------------------------------------------------
+
+/// `msg1` is provider text. A server that echoes the request would put the
+/// approval key into it, so the log gets a digest and a length and nothing
+/// else (codex S2, pipeline.rs:614).
+#[test]
+fn a_refusal_never_logs_the_provider_message() {
+    const APPROVAL: &str = "approval-key-abcdef0123456789";
+    let nack = format!(
+        r#"{{"header":{{"tr_id":"H0STASP0","tr_key":"005930"}},"body":{{"rt_cd":"1","msg_cd":"OPSP0002","msg1":"REJECTED for approval_key={APPROVAL}"}}}}"#
+    );
+
+    let (outcome, logs) = capture_logs(|| {
+        let mut pipeline = pipeline();
+        let outcome = pipeline.on_frame(&nack, ingest(0)).expect("nack handled");
+        (outcome, pipeline.counters().control_rejected)
+    });
+    let (outcome, rejected) = outcome;
+
+    assert_eq!(rejected, 1);
+    assert!(
+        !logs.contains(APPROVAL),
+        "the provider message reached the log: {logs}"
+    );
+    assert!(!logs.contains("REJECTED for"), "{logs}");
+    assert!(
+        logs.contains("msg_cd"),
+        "the fixed KIS code is useful: {logs}"
+    );
+    assert!(logs.contains("msg1_sha"), "{logs}");
+    assert!(logs.contains("msg1_len"), "{logs}");
+
+    let rendered = format!("{outcome:?}");
+    assert!(!rendered.contains(APPROVAL), "{rendered}");
+    assert!(!rendered.contains("REJECTED for"), "{rendered}");
+}
+
+/// A `PINGPONG` proves the socket and nothing about the market data. If it
+/// counted as feed activity, a venue publishing nothing would look healthy for
+/// the rest of the day (codex S2, bin:351).
+#[test]
+fn keepalives_do_not_refresh_market_data_staleness() {
+    let mut pipeline = pipeline();
+    let line = provider_fixture_lines("kis_h0stcnt0_5.txt")
+        .first()
+        .expect("fixture line")
+        .clone();
+    pipeline.on_frame(&line, ingest(0)).expect("one print");
+    assert_eq!(
+        pipeline.sequence_state(),
+        stock_feed::sequence::SeqState::DegradedNoSequence
+    );
+
+    // Thirty seconds of keepalives and no prints at all.
+    for step in 1..=30 {
+        pipeline
+            .on_transport_keepalive(ingest(0) + step * SECOND)
+            .expect("keepalive");
+    }
+
+    assert_eq!(pipeline.counters().keepalives, 30);
+    match pipeline.sequence_state() {
+        stock_feed::sequence::SeqState::Stale { underlying, .. } => assert_eq!(
+            *underlying,
+            stock_feed::sequence::SeqState::DegradedNoSequence
+        ),
+        other => panic!("a feed that published nothing for 30s is stale, got {other:?}"),
+    }
+}
+
+/// A published `(instrument, ts, revision)` is closed. A restart that re-derives
+/// the same second from a partial replay must not overwrite the complete bar
+/// (codex S1, pipeline.rs:1154).
+#[test]
+fn a_restart_never_overwrites_a_published_revision() {
+    let root = TempRoot::new("closed-revision");
+
+    // First process: two prints inside 09:30:00, committed as revision 0.
+    let mut pipeline_a = pipeline();
+    let mut writer_a = LakeWriter::new(root.path(), "golden-closed");
+    pipeline_a
+        .on_frame(&kr_line("093000", 70_000, 12, 150_012), ingest(0))
+        .expect("print");
+    pipeline_a
+        .on_frame(
+            &kr_line("093000", 70_040, 8, 150_020),
+            ingest(0) + 10_000_000,
+        )
+        .expect("print");
+    pipeline_a.close_bars_until(at(1), at(1)).expect("flush");
+    let units = pipeline_a.take_ready(at(1), true).expect("flush");
+    assert_eq!(units.len(), 1);
+    let partition = units[0].partition.clone();
+    commit_units(&mut writer_a, &units);
+    assert_eq!(
+        read_partition_rows(root.path(), &partition),
+        vec![(
+            "005930".to_string(),
+            at(0),
+            70_040,
+            20,
+            0,
+            "HEALTHY".to_string()
+        )],
+        "the complete bar holds both prints"
+    );
+    drop(writer_a);
+    drop(pipeline_a);
+
+    // Second process: only the first print of that second is replayed.
+    let mut pipeline_b = pipeline();
+    let mut writer_b = LakeWriter::new(root.path(), "golden-closed");
+    pipeline_b
+        .on_frame(&kr_line("093000", 70_000, 12, 150_012), ingest(0))
+        .expect("print");
+    pipeline_b.close_bars_until(at(1), at(1)).expect("flush");
+    let units = pipeline_b.take_ready(at(1), true).expect("flush");
+    assert_eq!(units.len(), 1);
+    assert_eq!(
+        units[0].rows[0].revision, 0,
+        "the replay believes it is first"
+    );
+    commit_units(&mut writer_b, &units);
+
+    assert_eq!(
+        writer_b.promotions(),
+        1,
+        "the clash was noticed, not absorbed"
+    );
+    let rows = read_partition_rows(root.path(), &partition);
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "005930".to_string(),
+                at(0),
+                70_040,
+                20,
+                0,
+                "HEALTHY".to_string()
+            ),
+            (
+                "005930".to_string(),
+                at(0),
+                70_000,
+                12,
+                1,
+                "HEALTHY".to_string()
+            ),
+        ],
+        "revision 0 is untouched and the partial re-derivation is appended"
+    );
+}
+
+/// Re-deriving exactly the same bar is a retry, not a contradiction.
+#[test]
+fn an_identical_re_derivation_is_idempotent() {
+    let root = TempRoot::new("idempotent-revision");
+    let line = kr_line("093000", 70_000, 12, 150_012);
+
+    let mut pipeline_a = pipeline();
+    let mut writer_a = LakeWriter::new(root.path(), "golden-idempotent");
+    pipeline_a.on_frame(&line, ingest(0)).expect("print");
+    pipeline_a.close_bars_until(at(1), at(1)).expect("flush");
+    let units = pipeline_a.take_ready(at(1), true).expect("flush");
+    let partition = units[0].partition.clone();
+    commit_units(&mut writer_a, &units);
+    drop(writer_a);
+
+    // A new process replays the identical tape at a different wall clock.
+    let mut pipeline_b = pipeline();
+    let mut writer_b = LakeWriter::new(root.path(), "golden-idempotent");
+    pipeline_b
+        .on_frame(&line, ingest(0) + 5 * SECOND)
+        .expect("print");
+    pipeline_b
+        .close_bars_until(at(1), ingest(0) + 6 * SECOND)
+        .expect("flush");
+    let units = pipeline_b
+        .take_ready(ingest(0) + 6 * SECOND, true)
+        .expect("flush");
+    commit_units(&mut writer_b, &units);
+
+    assert_eq!(writer_b.promotions(), 0, "the same bar is the same bar");
+    assert_eq!(
+        read_partition_rows(root.path(), &partition).len(),
+        1,
+        "no duplicate revision is invented for a retry"
+    );
+}
+
+/// One `H0STCNT0` record built from the fixture layout with the time, price and
+/// volume columns replaced — the fixture has one print per second and this case
+/// needs two inside one.
+fn kr_line(hhmmss: &str, price: i64, volume: i64, accumulated: i64) -> String {
+    let template = provider_fixture_lines("kis_h0stcnt0_5.txt")
+        .first()
+        .expect("fixture line")
+        .clone();
+    let (head, payload) = template.rsplit_once('|').expect("frame has a payload");
+    let mut fields: Vec<String> = payload.split('^').map(str::to_string).collect();
+    // Column order is `kis::fields::TRADE_FIELDS`: 1 = STCK_CNTG_HOUR,
+    // 2 = STCK_PRPR, 12 = CNTG_VOL, 13 = ACML_VOL.
+    fields[1] = hhmmss.to_string();
+    fields[2] = price.to_string();
+    fields[12] = volume.to_string();
+    fields[13] = accumulated.to_string();
+    format!("{head}|{}", fields.join("^"))
 }

@@ -62,6 +62,19 @@ pub mod session;
 
 pub use error::StreamError;
 
+/// First 8 hex characters of the SHA-256 of `bytes`.
+///
+/// The redaction primitive of this crate. A provider string — a control
+/// acknowledgement message, a frame payload — may contain anything the provider
+/// chose to echo back, including credential material, so it is never logged.
+/// The digest is enough to say "this is the same payload as the one three lines
+/// up" and not enough to recover a single byte of it.
+pub fn short_digest(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(bytes);
+    hex::encode(&digest[..4])
+}
+
 /// Reads the wall clock as epoch nanoseconds.
 ///
 /// The **only** wall-clock read in the crate: every `now_ns` in a kernel or a
