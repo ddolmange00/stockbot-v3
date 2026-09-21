@@ -3,8 +3,8 @@
 
 use arrow::datatypes::{DataType, Schema};
 use stock_domain::arrow_schema::{
-    Timeframe, bars_schema, candidates_schema, decisions_schema, features_schema,
-    symbol_master_schema,
+    Timeframe, bars_schema, candidates_schema, corporate_actions_schema, decisions_schema,
+    events_schema, features_schema, fundamentals_schema, symbol_master_schema,
 };
 use stock_domain::error::DomainError;
 use stock_domain::lake;
@@ -175,6 +175,176 @@ fn symbol_master_schema_snapshot() {
     // The permanent id is the only identity column; a `market` column would be
     // a second statement of what `KR-…`/`US-…` already says.
     assert!(schema.field_with_name("market").is_err());
+}
+
+/// Canonical fundamentals (S8 E-5c). Long format: one metric fact per row, an
+/// exact integer pair for the value, and the three source clocks with a
+/// **nullable** `available_at_ns` — the DART case is a date without a time, and
+/// a non-nullable instant column would force it to be invented.
+#[test]
+fn fundamentals_schema_snapshot() {
+    assert_eq!(
+        snapshot(&fundamentals_schema()),
+        vec![
+            ("fact_id".into(), DataType::Utf8, false),
+            ("instrument_id".into(), DataType::Utf8, false),
+            ("fiscal_start".into(), DataType::Date32, true),
+            ("fiscal_end".into(), DataType::Date32, false),
+            ("fiscal_kind".into(), DataType::Utf8, false),
+            ("metric_id".into(), DataType::Utf8, false),
+            ("source_metric_id".into(), DataType::Utf8, false),
+            ("value_raw".into(), DataType::Int64, true),
+            ("value_scale".into(), DataType::UInt8, true),
+            ("unit".into(), DataType::Utf8, false),
+            ("currency".into(), DataType::Utf8, true),
+            ("source_id".into(), DataType::Utf8, false),
+            ("source_revision".into(), DataType::Utf8, false),
+            ("occurred_at_ns".into(), DataType::Int64, true),
+            ("available_at_ns".into(), DataType::Int64, true),
+            ("available_date".into(), DataType::Date32, true),
+            ("availability_policy".into(), DataType::Utf8, false),
+            ("ingested_at_ns".into(), DataType::Int64, false),
+            ("quality".into(), DataType::Utf8, false),
+            ("revision".into(), DataType::UInt32, false),
+            ("supersedes".into(), DataType::Utf8, true),
+            ("source_filing_id".into(), DataType::Utf8, false),
+            ("source_form".into(), DataType::Utf8, true),
+            ("source_fy".into(), DataType::Int32, true),
+            ("source_fp".into(), DataType::Utf8, true),
+        ]
+    );
+}
+
+/// Canonical events (S8 E-5c). `instrument_id` is nullable because a marketwide
+/// notice has no single subject; `payload_sha256` is fixed 32 bytes so the
+/// IN-0053 dedup comparison is a byte comparison, not a string one.
+#[test]
+fn events_schema_snapshot() {
+    assert_eq!(
+        snapshot(&events_schema()),
+        vec![
+            ("event_id".into(), DataType::Utf8, false),
+            ("instrument_id".into(), DataType::Utf8, true),
+            ("source_id".into(), DataType::Utf8, false),
+            ("source_event_id".into(), DataType::Utf8, false),
+            ("event_kind".into(), DataType::Utf8, false),
+            ("source_event_kind".into(), DataType::Utf8, true),
+            ("occurred_at_ns".into(), DataType::Int64, true),
+            ("available_at_ns".into(), DataType::Int64, true),
+            ("available_date".into(), DataType::Date32, true),
+            ("availability_policy".into(), DataType::Utf8, false),
+            ("ingested_at_ns".into(), DataType::Int64, false),
+            ("revision".into(), DataType::UInt32, false),
+            ("supersedes".into(), DataType::Utf8, true),
+            ("payload_json".into(), DataType::Utf8, false),
+            (
+                "payload_sha256".into(),
+                DataType::FixedSizeBinary(32),
+                false
+            ),
+            ("quality".into(), DataType::Utf8, false),
+        ]
+    );
+}
+
+/// Canonical corporate actions (S8 E-5c). Layers 1 and 2 in one dataset,
+/// separated by `record_kind`; every ratio and factor is an exact integer pair.
+#[test]
+fn corporate_actions_schema_snapshot() {
+    assert_eq!(
+        snapshot(&corporate_actions_schema()),
+        vec![
+            ("action_row_id".into(), DataType::Utf8, false),
+            ("action_id".into(), DataType::Utf8, false),
+            ("record_kind".into(), DataType::Utf8, false),
+            ("instrument_id".into(), DataType::Utf8, false),
+            ("action_kind".into(), DataType::Utf8, false),
+            ("ex_date".into(), DataType::Date32, true),
+            ("record_date".into(), DataType::Date32, true),
+            ("pay_date".into(), DataType::Date32, true),
+            ("ratio_num".into(), DataType::Int64, true),
+            ("ratio_den".into(), DataType::Int64, true),
+            ("cash_amount_raw".into(), DataType::Int64, true),
+            ("cash_amount_scale".into(), DataType::UInt8, true),
+            ("currency".into(), DataType::Utf8, true),
+            ("announced_at_ns".into(), DataType::Int64, true),
+            ("effective_at_ns".into(), DataType::Int64, true),
+            ("available_at_ns".into(), DataType::Int64, true),
+            ("available_date".into(), DataType::Date32, true),
+            ("availability_policy".into(), DataType::Utf8, false),
+            ("ingested_at_ns".into(), DataType::Int64, false),
+            ("factor_price_num".into(), DataType::Int64, true),
+            ("factor_price_den".into(), DataType::Int64, true),
+            ("factor_qty_num".into(), DataType::Int64, true),
+            ("factor_qty_den".into(), DataType::Int64, true),
+            ("factor_policy_version".into(), DataType::Utf8, true),
+            ("derived_from_action_id".into(), DataType::Utf8, true),
+            ("source_id".into(), DataType::Utf8, false),
+            ("source_revision".into(), DataType::Utf8, false),
+            ("revision".into(), DataType::UInt32, false),
+            ("supersedes".into(), DataType::Utf8, true),
+            ("quality".into(), DataType::Utf8, false),
+        ]
+    );
+}
+
+/// `decision_at` is stamped by the consumer that makes a decision. A source row
+/// that carried one would let `ingested_at` be copied into it and turn our
+/// receipt time into "when we decided", which is exactly the leak PIT replay
+/// exists to prevent (GPT-PROPOSAL-0004 §4).
+#[test]
+fn canonical_source_schemas_have_no_decision_clock() {
+    for schema in [
+        fundamentals_schema(),
+        events_schema(),
+        corporate_actions_schema(),
+    ] {
+        for column in ["decision_at", "decision_at_ns", "pit_decision_at_ns"] {
+            assert!(
+                schema.field_with_name(column).is_err(),
+                "{column} must not be a canonical source column"
+            );
+        }
+        // Every one of the three carries the same availability triple.
+        assert!(
+            schema
+                .field_with_name("available_at_ns")
+                .expect("column present")
+                .is_nullable()
+        );
+        schema
+            .field_with_name("available_date")
+            .expect("available_date column");
+        schema
+            .field_with_name("availability_policy")
+            .expect("availability_policy column");
+        assert!(
+            !schema
+                .field_with_name("ingested_at_ns")
+                .expect("column present")
+                .is_nullable()
+        );
+    }
+}
+
+/// Money and quantities stay exact integers in every canonical source dataset:
+/// no `Float64` column exists to round a filing value or a dividend into a
+/// different number.
+#[test]
+fn canonical_source_schemas_hold_no_floats() {
+    for schema in [
+        fundamentals_schema(),
+        events_schema(),
+        corporate_actions_schema(),
+    ] {
+        for field in schema.fields() {
+            assert!(
+                !matches!(field.data_type(), DataType::Float64 | DataType::Float32),
+                "{} is a float",
+                field.name()
+            );
+        }
+    }
 }
 
 #[test]
@@ -446,6 +616,91 @@ fn partitions_refuse_non_iso_dates() {
                 Err(DomainError::InvalidDate)
             ),
             "{bad:?} must be refused"
+        );
+    }
+}
+
+/// Canonical source partitions are **coarse**: one market, one year, no symbol
+/// and no date directory. These datasets arrive a handful of rows at a time, so
+/// a finer grain would spend a directory, a manifest and a `CURRENT` on a few
+/// kilobytes — the tiny-file failure the lake exists to end
+/// (GPT-PROPOSAL-0004 §4).
+#[test]
+fn canonical_source_partitions_are_market_and_year() {
+    assert_eq!(
+        lake::fundamentals_partition(MarketId::Kr, "2025-12-31").expect("iso date"),
+        "lake/canonical/fundamentals/market=KR/period=2025"
+    );
+    assert_eq!(
+        lake::events_partition(Some(MarketId::Us), "2026-07-22").expect("iso date"),
+        "lake/canonical/events/market=US/period=2026"
+    );
+    assert_eq!(
+        lake::corporate_actions_partition(MarketId::Us, "2026-08-17").expect("iso date"),
+        "lake/canonical/corporate_actions/market=US/period=2026"
+    );
+    // A marketwide notice belongs to no market; filing it under KR or US would
+    // make the other market's scan miss it.
+    assert_eq!(
+        lake::events_partition(None, "2026-07-22").expect("iso date"),
+        "lake/canonical/events/market=GLOBAL/period=2026"
+    );
+    assert_eq!(lake::MARKETWIDE, "GLOBAL");
+
+    for path in [
+        lake::fundamentals_partition(MarketId::Kr, "2025-12-31").expect("iso date"),
+        lake::events_partition(None, "2026-07-22").expect("iso date"),
+        lake::corporate_actions_partition(MarketId::Us, "2026-08-17").expect("iso date"),
+    ] {
+        assert!(!path.contains("symbol="), "{path}");
+        assert!(!path.contains("date="), "{path}");
+    }
+}
+
+/// The caller always passes the row's own date and the truncation happens in
+/// one place, exactly as it does for bars: a consumer that slices `&date[..4]`
+/// itself is a second copy of the rule, and the day the two disagree the rows
+/// land where no reader looks.
+#[test]
+fn canonical_period_truncates_the_callers_date() {
+    use lake::PartitionGrain;
+
+    for (date, label) in [
+        ("2026-01-01", "2026"),
+        ("2026-12-31", "2026"),
+        ("2024-02-29", "2024"),
+        ("2027-01-01", "2027"),
+    ] {
+        let period = lake::canonical_period(date).expect("iso date");
+        assert_eq!(period.grain, PartitionGrain::Year, "{date}");
+        assert_eq!(period.label, label, "{date}");
+        assert_eq!(period.segment(), format!("period={label}"), "{date}");
+    }
+
+    // Every day of one year is one partition; the next year is another.
+    let y2026 = lake::corporate_actions_partition(MarketId::Kr, "2026-01-02").expect("iso date");
+    assert_eq!(
+        lake::corporate_actions_partition(MarketId::Kr, "2026-12-30").expect("iso date"),
+        y2026
+    );
+    assert_ne!(
+        lake::corporate_actions_partition(MarketId::Kr, "2027-01-04").expect("iso date"),
+        y2026
+    );
+
+    for bad in ["2026", "2026-9-20", "20260920", "", "abcd-ef-gh"] {
+        assert!(
+            matches!(lake::canonical_period(bad), Err(DomainError::InvalidDate)),
+            "{bad:?} must be refused"
+        );
+        assert!(
+            lake::fundamentals_partition(MarketId::Kr, bad).is_err(),
+            "{bad:?}"
+        );
+        assert!(lake::events_partition(None, bad).is_err(), "{bad:?}");
+        assert!(
+            lake::corporate_actions_partition(MarketId::Us, bad).is_err(),
+            "{bad:?}"
         );
     }
 }

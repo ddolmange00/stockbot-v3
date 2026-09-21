@@ -15,15 +15,27 @@
 //! | `candidates` | `candidates.v1` | [`candidates_schema`] |
 //! | `decisions` | `decisions.v1` | [`decisions_schema`] |
 //! | `symbol_master` | `symbol_master.v1` | [`symbol_master_schema`] |
+//! | `fundamentals` | `fundamentals.v1` | [`fundamentals_schema`] |
+//! | `events` | `events.v1` | [`events_schema`] |
+//! | `corporate_actions` | `corporate_actions.v1` | [`corporate_actions_schema`] |
 //!
 //! Adding a version here is the deliberate act that makes a migration readable;
 //! it is not something a writer can do by writing a new string into a manifest.
+//!
+//! A schema is a shape, and the three canonical **source** datasets have rules a
+//! shape cannot state — an adjustment factor without the action it came from, a
+//! date-only filing stamped as midnight, a revision that supersedes nothing.
+//! Those rules live in `stock_domain::canonical`, and [`validate_rows`] is the
+//! single place this crate binds a dataset to them, exactly as
+//! [`expected_schema`] binds it to a field list.
 
+use arrow::array::RecordBatch;
 use arrow::datatypes::Schema;
 use stock_domain::arrow_schema::{
-    Timeframe, bars_schema, candidates_schema, decisions_schema, features_schema,
-    symbol_master_schema,
+    Timeframe, bars_schema, candidates_schema, corporate_actions_schema, decisions_schema,
+    events_schema, features_schema, fundamentals_schema, symbol_master_schema,
 };
+use stock_domain::canonical;
 
 use crate::error::LakeError;
 
@@ -37,14 +49,26 @@ pub const CANDIDATES_V1: &str = "candidates.v1";
 pub const DECISIONS_V1: &str = "decisions.v1";
 /// Symbol-master ledger, first contract (S8 E-5b, `stock-symbol`).
 pub const SYMBOL_MASTER_V1: &str = "symbol_master.v1";
+/// Long-format fundamentals facts, first contract (S8 E-5c).
+pub const FUNDAMENTALS_V1: &str = "fundamentals.v1";
+/// Canonical public events, first contract (S8 E-5c).
+pub const EVENTS_V1: &str = "events.v1";
+/// Corporate actions (layers 1 and 2), first contract (S8 E-5c).
+pub const CORPORATE_ACTIONS_V1: &str = "corporate_actions.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 5] = [
+pub const KNOWN: [(&str, &[&str]); 8] = [
     ("bars", &[BARS_V1]),
     ("features", &[FEATURES_V1]),
     ("candidates", &[CANDIDATES_V1]),
     ("decisions", &[DECISIONS_V1]),
     ("symbol_master", &[SYMBOL_MASTER_V1]),
+    (canonical::FUNDAMENTALS_DATASET, &[FUNDAMENTALS_V1]),
+    (canonical::EVENTS_DATASET, &[EVENTS_V1]),
+    (
+        canonical::CORPORATE_ACTIONS_DATASET,
+        &[CORPORATE_ACTIONS_V1],
+    ),
 ];
 
 /// Versions this build understands for `dataset`, or `None` for an unknown
@@ -83,12 +107,49 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         ("candidates", CANDIDATES_V1) => Ok(candidates_schema()),
         ("decisions", DECISIONS_V1) => Ok(decisions_schema()),
         ("symbol_master", SYMBOL_MASTER_V1) => Ok(symbol_master_schema()),
+        (canonical::FUNDAMENTALS_DATASET, FUNDAMENTALS_V1) => Ok(fundamentals_schema()),
+        (canonical::EVENTS_DATASET, EVENTS_V1) => Ok(events_schema()),
+        (canonical::CORPORATE_ACTIONS_DATASET, CORPORATE_ACTIONS_V1) => {
+            Ok(corporate_actions_schema())
+        }
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),
             known: versions.join(", "),
         }),
     }
+}
+
+/// Row rules a `dataset` declares beyond its field list.
+///
+/// Returns `Ok(())` for a dataset that has none — `bars` geometry is owned by
+/// `stock_data::bar::Bar` at the producer, and `features`/`candidates`/
+/// `decisions` are engine output whose invariants were already enforced by the
+/// types that produced them. The three canonical **source** datasets are
+/// different: their rows come from outside, so the boundary that writes them is
+/// where a violation has to stop.
+///
+/// A violation is an [`LakeError::InvalidArgument`] naming the row and the
+/// column (`rows[7].available_at_ns`), never a dropped row.
+pub fn validate_rows(dataset: &str, batch: &RecordBatch) -> Result<(), LakeError> {
+    let checked = match dataset {
+        canonical::FUNDAMENTALS_DATASET => canonical::validate_fundamentals_batch(batch),
+        canonical::EVENTS_DATASET => canonical::validate_events_batch(batch),
+        canonical::CORPORATE_ACTIONS_DATASET => canonical::validate_corporate_actions_batch(batch),
+        _ => return Ok(()),
+    };
+    checked.map_err(|err| match err {
+        stock_domain::error::DomainError::InvalidField { field, reason } => {
+            LakeError::InvalidArgument {
+                field: format!("{dataset}.{field}"),
+                reason,
+            }
+        }
+        other => LakeError::InvalidArgument {
+            field: dataset.to_string(),
+            reason: other.to_string(),
+        },
+    })
 }
 
 /// Fail-closed compatibility check used wherever the data itself is not at hand.

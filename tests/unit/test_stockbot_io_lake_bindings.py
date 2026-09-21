@@ -1,8 +1,10 @@
 """S8 E-4c — `stockcore` lake 바인딩 (`rust/stock-py/src/lake_io.rs`).
 
-대조 대상은 네 함수뿐이다: `lake_commit_bars` · `lake_read_bars` · `lake_current_generation` ·
-`lake_recover`. 커밋 원자성·crash 매트릭스는 `rust/stock-lake` 의 골든이 증명하므로 여기서는
-**Python 경계**만 본다 — 행 dict 가 14 열 계약을 정확히 지키는지, 위반이 조용한 기본값 대신
+대조 대상 = bars 전용 `lake_commit_bars` · `lake_read_bars`, canonical source 일반 함수
+`lake_commit_rows` · `lake_read_rows` · `canonical_partition`(S8 E-5c), 그리고
+`lake_current_generation` · `lake_recover`. 커밋 원자성·crash 매트릭스는 `rust/stock-lake` 의
+골든이, 행 규칙 전수는 `rust/stock-domain/tests/golden_canonical.rs` 가 증명하므로 여기서는
+**Python 경계**만 본다 — 행 dict 가 열 계약을 정확히 지키는지, 위반이 조용한 기본값 대신
 위치를 담은 `ValueError` 로 올라오는지, CAS 와 멱등 재시도가 Python 에서 그대로 보이는지.
 
 `stockcore` 미설치는 skip 이 아니라 실패다(미설치를 통과로 위장하면 아무것도 대조하지 않으면서
@@ -11,6 +13,7 @@ PASS 를 보고한다). 빌드 = `cd rust/stock-py && maturin develop --release`
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -335,3 +338,287 @@ def test_every_day_of_a_month_commits_to_the_same_d1_partition(tmp_path) -> None
     # 다음 달은 다른 파티션이라 아직 아무것도 커밋되지 않았다.
     with pytest.raises(RuntimeError, match="has no committed generation"):
         stockcore.lake_read_bars(str(tmp_path), MARKET, TF, "2026-10-01")
+
+
+# ── canonical source 데이터셋 (S8 E-5c) ──────────────────────────────────────
+#
+# `lake_commit_rows` · `lake_read_rows` 는 dataset 일반 함수다. 여기서 보는 것은 세 가지뿐이다:
+# ① 행 dict ↔ Arrow 표기(날짜 = ISO 문자열, 다이제스트 = hex, 없는 값 = None)가 왕복에서
+# 그대로인가 ② `stock_domain::canonical` 의 행 규칙 위반이 위치를 담은 `ValueError` 인가
+# ③ 거부된 커밋이 generation 을 만들지 않는가. 규칙 자체의 전수 대조는 Rust 골든
+# (`rust/stock-domain/tests/golden_canonical.rs`)이 한다.
+
+FUNDAMENTALS_PARTITION = "market=KR/period=2025"
+EVENTS_PARTITION = "market=US/period=2026"
+CA_PARTITION = "market=US/period=2026"
+
+
+def fundamentals_row(**overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "fact_id": "fact:fictional-dart-2025-fy-revenue:r0",
+        "instrument_id": "KR-000000123",
+        "fiscal_start": "2025-01-01",
+        "fiscal_end": "2025-12-31",
+        "fiscal_kind": "FY",
+        "metric_id": "FS.REVENUE",
+        "source_metric_id": "ifrs-full_Revenue",
+        "value_raw": 123_456_789_000,
+        "value_scale": 0,
+        "unit": "KRW",
+        "currency": "KRW",
+        "source_id": "DART_XBRL:fictional-v1",
+        "source_revision": "sha256:1111",
+        # DART 는 접수 '날짜'만 준다 — 00:00 으로 stamp 하지 않고 다음 세션부터 쓴다.
+        "occurred_at_ns": None,
+        "available_at_ns": None,
+        "available_date": "2026-03-31",
+        "availability_policy": "NEXT_SESSION",
+        "ingested_at_ns": 1_774_949_400_000_000_000,
+        "quality": "HEALTHY",
+        "revision": 0,
+        "supersedes": None,
+        "source_filing_id": "20999999999999",
+        "source_form": "ANNUAL_REPORT",
+        "source_fy": 2025,
+        "source_fp": "FY",
+    }
+    row.update(overrides)
+    return row
+
+
+def event_row(**overrides: Any) -> dict[str, Any]:
+    payload = '{"form":"8-K","item":"2.02","summary":"fictional earnings release"}'
+    row: dict[str, Any] = {
+        "event_id": "event:fictional-sec-0000123456-26-000001:r0",
+        "instrument_id": "US-000000456",
+        "source_id": "SEC_EDGAR:fictional-v1",
+        "source_event_id": "0000123456-26-000001",
+        "event_kind": "MATERIAL_EVENT",
+        "source_event_kind": "8-K:2.02",
+        "occurred_at_ns": 1_784_743_200_000_000_000,
+        "available_at_ns": 1_784_744_100_000_000_000,
+        "available_date": "2026-07-22",
+        "availability_policy": "EXACT",
+        "ingested_at_ns": 1_784_744_115_000_000_000,
+        "revision": 0,
+        "supersedes": None,
+        "payload_json": payload,
+        "payload_sha256": hashlib.sha256(payload.encode()).hexdigest(),
+        "quality": "HEALTHY",
+    }
+    row.update(overrides)
+    if "payload_json" in overrides and "payload_sha256" not in overrides:
+        row["payload_sha256"] = hashlib.sha256(row["payload_json"].encode()).hexdigest()
+    return row
+
+
+def action_row(**overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "action_row_id": "ca-row:fictional-split:r0:raw",
+        "action_id": "ca:fictional-split-2026",
+        "record_kind": "RAW_EVENT",
+        "instrument_id": "US-000000789",
+        "action_kind": "SPLIT",
+        "ex_date": "2026-08-17",
+        "record_date": "2026-08-14",
+        "pay_date": None,
+        "ratio_num": 2,
+        "ratio_den": 1,
+        "cash_amount_raw": None,
+        "cash_amount_scale": None,
+        "currency": None,
+        "announced_at_ns": 1_785_868_200_000_000_000,
+        "effective_at_ns": 1_786_955_400_000_000_000,
+        "available_at_ns": 1_785_868_200_000_000_000,
+        "available_date": "2026-08-04",
+        "availability_policy": "EXACT",
+        "ingested_at_ns": 1_785_868_210_000_000_000,
+        "factor_price_num": None,
+        "factor_price_den": None,
+        "factor_qty_num": None,
+        "factor_qty_den": None,
+        "factor_policy_version": None,
+        "derived_from_action_id": None,
+        "source_id": "US_CA_SOURCE:fictional-v1",
+        "source_revision": "sha256:2222",
+        "revision": 0,
+        "supersedes": None,
+        "quality": "HEALTHY",
+    }
+    row.update(overrides)
+    return row
+
+
+def commit_rows(root: Any, dataset: str, partition: str, rows: list[dict[str, Any]]) -> dict:
+    return stockcore.lake_commit_rows(
+        str(root),
+        dataset,
+        partition,
+        rows,
+        writer_id=WRITER,
+        source_revisions=REVISIONS,
+        expected_prev=0,
+    )
+
+
+def test_canonical_partitions_come_from_rust() -> None:
+    assert (
+        stockcore.canonical_partition("fundamentals", "2025-12-31", market="KR")
+        == FUNDAMENTALS_PARTITION
+    )
+    assert stockcore.canonical_partition("events", "2026-07-22", market="US") == EVENTS_PARTITION
+    assert (
+        stockcore.canonical_partition("corporate_actions", "2026-08-17", market="US")
+        == CA_PARTITION
+    )
+    # 시장 전체 공지는 어느 시장도 아니다 — KR/US 어느 쪽 스캔에도 묻히면 안 된다.
+    assert stockcore.canonical_partition("events", "2026-07-22") == "market=GLOBAL/period=2026"
+    with pytest.raises(ValueError, match="market"):
+        stockcore.canonical_partition("fundamentals", "2025-12-31")
+    with pytest.raises(ValueError, match="canonical source dataset"):
+        stockcore.canonical_partition("bars", "2025-12-31", market="KR")
+
+
+def test_fundamentals_round_trip_and_row_rules(tmp_path) -> None:
+    rows = [
+        fundamentals_row(),
+        # 정정 공시 = 덮어쓰기가 아니라 revision+1 + supersedes.
+        fundamentals_row(
+            fact_id="fact:fictional-dart-2025-fy-revenue:r1",
+            value_raw=123_400_000_000,
+            revision=1,
+            supersedes="fact:fictional-dart-2025-fy-revenue:r0",
+        ),
+    ]
+    summary = commit_rows(tmp_path, "fundamentals", FUNDAMENTALS_PARTITION, rows)
+    assert summary["generation"] == 1
+    assert summary["rows"] == 2
+
+    outcome = stockcore.lake_read_rows(str(tmp_path), "fundamentals", FUNDAMENTALS_PARTITION)
+    assert outcome["generation"] == 1
+    assert outcome["quarantined"] == []
+    assert outcome["source_revisions"] == REVISIONS
+    # 날짜는 ISO 문자열로, 없는 값은 None 으로 그대로 돌아온다(0·"" 강등 없음).
+    assert outcome["rows"] == rows
+
+    # 날짜만 있는 공시를 00:00 으로 stamp 하는 것은 없는 사실을 만드는 것이다.
+    midnight = 20_543 * 86_400 * 10**9  # 2026-03-31 00:00:00 UTC
+    bad = [fundamentals_row(available_at_ns=midnight, availability_policy="EXACT")]
+    with pytest.raises(ValueError, match=r"rows\[0\].available_at_ns"):
+        commit_rows(tmp_path / "reject", "fundamentals", FUNDAMENTALS_PARTITION, bad)
+    assert (
+        stockcore.lake_current_generation(
+            str(tmp_path / "reject"), "fundamentals", FUNDAMENTALS_PARTITION
+        )
+        is None
+    )
+
+    # 해소되지 않은 provider 티커는 영구 id 가 아니다.
+    with pytest.raises(ValueError, match=r"rows\[0\].instrument_id"):
+        commit_rows(
+            tmp_path / "ticker",
+            "fundamentals",
+            FUNDAMENTALS_PARTITION,
+            [fundamentals_row(instrument_id="005930")],
+        )
+    # 키 누락은 NULL 로 채우지 않는다.
+    missing = fundamentals_row()
+    del missing["currency"]
+    with pytest.raises(ValueError, match=r"rows\[0\].*currency"):
+        commit_rows(tmp_path / "missing", "fundamentals", FUNDAMENTALS_PARTITION, [missing])
+
+
+def test_events_round_trip_and_payload_digest(tmp_path) -> None:
+    rows = [
+        event_row(),
+        event_row(
+            event_id="event:fictional-market-notice:r0",
+            instrument_id=None,
+            source_event_id="fictional-notice-1",
+            event_kind="MARKET_NOTICE",
+            source_event_kind=None,
+            payload_json='{"notice":"fictional market holiday"}',
+        ),
+    ]
+    summary = commit_rows(tmp_path, "events", EVENTS_PARTITION, rows)
+    assert summary["generation"] == 1
+
+    outcome = stockcore.lake_read_rows(str(tmp_path), "events", EVENTS_PARTITION)
+    # 다이제스트는 64 자 hex 로 왕복하고, 시장 전체 공지의 instrument_id 는 None 으로 남는다.
+    assert outcome["rows"] == rows
+    assert outcome["rows"][1]["instrument_id"] is None
+
+    # payload 를 고치고 옛 다이제스트를 남기면 증거가 증거가 아니게 된다.
+    forged = [
+        event_row(
+            payload_json='{"form":"8-K","item":"2.02","summary":"edited"}',
+            payload_sha256=rows[0]["payload_sha256"],
+        )
+    ]
+    with pytest.raises(ValueError, match=r"rows\[0\].payload_sha256"):
+        commit_rows(tmp_path / "forged", "events", EVENTS_PARTITION, forged)
+
+    # IN-0053: 같은 dedup 키 + 다른 payload = CONFLICT, 마지막 쓰기 승리 없음.
+    conflict = [
+        event_row(),
+        event_row(
+            event_id="event:fictional-sec-0000123456-26-000001:r0:dup",
+            payload_json='{"form":"8-K","item":"2.02","summary":"different"}',
+        ),
+    ]
+    with pytest.raises(ValueError, match=r"rows\[1\].payload_sha256"):
+        commit_rows(tmp_path / "conflict", "events", EVENTS_PARTITION, conflict)
+    assert (
+        stockcore.lake_current_generation(str(tmp_path / "conflict"), "events", EVENTS_PARTITION)
+        is None
+    )
+
+
+def test_corporate_actions_round_trip_and_layer_rules(tmp_path) -> None:
+    factor = action_row(
+        action_row_id="ca-row:fictional-split:r0:factor",
+        record_kind="ADJUSTMENT_FACTOR",
+        factor_price_num=1,
+        factor_price_den=2,
+        factor_qty_num=2,
+        factor_qty_den=1,
+        factor_policy_version="split-rational-v1",
+        derived_from_action_id="ca:fictional-split-2026",
+        source_id="CANONICAL_CA_DERIVER:fictional-v1",
+        source_revision="input:ca-row:fictional-split:r0:raw",
+        ingested_at_ns=1_785_868_220_000_000_000,
+    )
+    rows = [action_row(), factor]
+    summary = commit_rows(tmp_path, "corporate_actions", CA_PARTITION, rows)
+    assert summary["generation"] == 1
+
+    outcome = stockcore.lake_read_rows(str(tmp_path), "corporate_actions", CA_PARTITION)
+    # 두 층이 한 파티션에 있다 — factor 는 자기가 나온 조건에서 한 디렉터리도 떨어지지 않는다.
+    assert outcome["rows"] == rows
+
+    # 부모 없는 factor 는 파생이 아니다.
+    orphan = dict(factor)
+    orphan["derived_from_action_id"] = None
+    with pytest.raises(ValueError, match=r"rows\[0\].derived_from_action_id"):
+        commit_rows(tmp_path / "orphan", "corporate_actions", CA_PARTITION, [orphan])
+
+    # 현금 배당의 조정 계수는 정책·기준가가 정본에 고정되기 전까지 만들지 않는다.
+    dividend_factor = dict(factor)
+    dividend_factor["action_kind"] = "DIVIDEND"
+    with pytest.raises(ValueError, match=r"rows\[0\].record_kind"):
+        commit_rows(tmp_path / "dividend", "corporate_actions", CA_PARTITION, [dividend_factor])
+
+    # 비율 분모 0 은 계수가 아니다.
+    with pytest.raises(ValueError, match=r"rows\[0\].ratio_den"):
+        commit_rows(
+            tmp_path / "ratio",
+            "corporate_actions",
+            CA_PARTITION,
+            [action_row(ratio_den=0)],
+        )
+    assert (
+        stockcore.lake_current_generation(
+            str(tmp_path / "ratio"), "corporate_actions", CA_PARTITION
+        )
+        is None
+    )

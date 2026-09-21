@@ -1,0 +1,411 @@
+//! Golden: the three canonical **source** datasets bound to the lake
+//! (S8 E-5c) — `fundamentals.v1`, `events.v1`, `corporate_actions.v1`.
+//!
+//! Two bindings are proven here, and they are different claims:
+//!
+//! * a `schema_version` resolves to the Arrow schema the batch is compared
+//!   against, so a commit round-trips byte for byte through Parquet;
+//! * a dataset's **row rules** run before anything is encoded, so a row that
+//!   violates `stock_domain::canonical` never becomes a generation. The refusal
+//!   names the batch, the row and the column.
+
+mod common;
+
+use std::sync::Arc;
+
+use arrow::array::{RecordBatch, StringArray};
+use common::{STALE_LOCK_NS, TempRoot};
+use sha2::{Digest, Sha256};
+use stock_domain::canonical::{
+    CorporateActionRow, EventRow, FundamentalsRow, corporate_actions_batch, date32_from_iso,
+    events_batch, fundamentals_batch,
+};
+use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::error::LakeError;
+use stock_lake::reader::{Verify, read_partition};
+use stock_lake::{layout, schema};
+
+const NO_REVISIONS: [String; 0] = [];
+const WRITER: &str = "ingest-canonical";
+
+/// 2026-03-31 09:30 UTC, well after the fixture's fiscal end.
+const INGESTED_NS: i64 = 1_774_949_400_000_000_000;
+
+fn day(iso: &str) -> i32 {
+    date32_from_iso(iso).expect("iso date")
+}
+
+fn commit(
+    root: &std::path::Path,
+    dataset: &str,
+    partition: &str,
+    schema_version: &str,
+    key_columns: &[&str],
+    batch: &RecordBatch,
+) -> Result<u64, LakeError> {
+    let batches = [batch.clone()];
+    let request = CommitRequest {
+        root,
+        dataset,
+        partition,
+        batches: &batches,
+        schema_version,
+        key_columns,
+        expected_prev: 0,
+        writer_id: WRITER,
+        source_revisions: &NO_REVISIONS,
+        heartbeat_rows: None,
+    };
+    commit_partition(&request).map(|manifest| manifest.generation())
+}
+
+fn committed_generation(root: &std::path::Path, dataset: &str, partition: &str) -> Option<u64> {
+    let dir = layout::partition_dir(root, dataset, partition).expect("partition path");
+    layout::read_current(&dir).expect("CURRENT")
+}
+
+/// Asserts a refused commit and that the partition stayed empty.
+#[track_caller]
+fn refused(result: Result<u64, LakeError>, field_fragment: &str) {
+    match result {
+        Err(LakeError::InvalidArgument { field, reason }) => assert!(
+            field.contains(field_fragment),
+            "expected a refusal naming {field_fragment}, got {field}: {reason}"
+        ),
+        other => panic!("expected InvalidArgument for {field_fragment}, got {other:?}"),
+    }
+}
+
+// ── fundamentals ───────────────────────────────────────────────────────────
+
+fn fundamentals_rows() -> RecordBatch {
+    let row = FundamentalsRow {
+        fact_id: "fact:fictional-dart-2025-fy-revenue:r0",
+        instrument_id: "KR-000000123",
+        fiscal_start: Some(day("2025-01-01")),
+        fiscal_end: day("2025-12-31"),
+        fiscal_kind: "FY",
+        metric_id: "FS.REVENUE",
+        source_metric_id: "ifrs-full_Revenue",
+        value_raw: Some(123_456_789_000),
+        value_scale: Some(0),
+        unit: "KRW",
+        currency: Some("KRW"),
+        source_id: "DART_XBRL:fictional-v1",
+        source_revision: "sha256:1111",
+        occurred_at_ns: None,
+        available_at_ns: None,
+        available_date: Some(day("2026-03-31")),
+        availability_policy: "NEXT_SESSION",
+        ingested_at_ns: INGESTED_NS,
+        quality: "HEALTHY",
+        revision: 0,
+        supersedes: None,
+        source_filing_id: "20999999999999",
+        source_form: Some("ANNUAL_REPORT"),
+        source_fy: Some(2025),
+        source_fp: Some("FY"),
+    };
+    let restated = FundamentalsRow {
+        fact_id: "fact:fictional-dart-2025-fy-revenue:r1",
+        value_raw: Some(123_400_000_000),
+        source_revision: "sha256:2222",
+        revision: 1,
+        supersedes: Some("fact:fictional-dart-2025-fy-revenue:r0"),
+        ..row.clone()
+    };
+    fundamentals_batch(&[row, restated]).expect("valid fundamentals rows")
+}
+
+#[test]
+fn fundamentals_commit_and_read_round_trip() {
+    let root = TempRoot::new("canonical-fundamentals");
+    let partition = "market=KR/period=2025";
+    let batch = fundamentals_rows();
+
+    let generation = commit(
+        root.path(),
+        "fundamentals",
+        partition,
+        schema::FUNDAMENTALS_V1,
+        &["fact_id"],
+        &batch,
+    )
+    .expect("commit");
+    assert_eq!(generation, 1);
+
+    let outcome =
+        read_partition(root.path(), "fundamentals", partition, Verify::Sha256).expect("read");
+    assert_eq!(outcome.generation, 1);
+    assert!(outcome.quarantined.is_empty());
+    assert_eq!(outcome.batches.len(), 1);
+    // Both revisions survive: a restatement appends, so the reader sees the
+    // lineage and picks the latest as an explicit query policy.
+    assert_eq!(outcome.batches[0], batch);
+}
+
+#[test]
+fn fundamentals_rows_are_validated_before_anything_is_encoded() {
+    let root = TempRoot::new("canonical-fundamentals-reject");
+    let partition = "market=KR/period=2025";
+    let valid = fundamentals_rows();
+
+    // A batch assembled outside `fundamentals_batch` (a Python producer, a
+    // migration) reaches the lake unchecked, so the lake checks it: the
+    // availability policy is rewritten to claim an instant the row does not
+    // have.
+    let mut columns = valid.columns().to_vec();
+    let policy_index = valid
+        .schema()
+        .index_of("availability_policy")
+        .expect("column");
+    columns[policy_index] = Arc::new(StringArray::from(vec!["EXACT", "EXACT"]));
+    let tampered = RecordBatch::try_new(valid.schema(), columns).expect("batch");
+
+    refused(
+        commit(
+            root.path(),
+            "fundamentals",
+            partition,
+            schema::FUNDAMENTALS_V1,
+            &["fact_id"],
+            &tampered,
+        ),
+        "rows[0].availability_policy",
+    );
+    assert_eq!(
+        committed_generation(root.path(), "fundamentals", partition),
+        None,
+        "a refused commit leaves no generation"
+    );
+}
+
+// ── events ─────────────────────────────────────────────────────────────────
+
+fn events_rows() -> RecordBatch {
+    let payload = r#"{"form":"8-K","item":"2.02","summary":"fictional earnings release"}"#;
+    let digest = Sha256::digest(payload.as_bytes()).to_vec();
+    let marketwide_payload = r#"{"notice":"fictional market holiday"}"#;
+    let marketwide_digest = Sha256::digest(marketwide_payload.as_bytes()).to_vec();
+
+    let filing = EventRow {
+        event_id: "event:fictional-sec-0000123456-26-000001:r0",
+        instrument_id: Some("US-000000456"),
+        source_id: "SEC_EDGAR:fictional-v1",
+        source_event_id: "0000123456-26-000001",
+        event_kind: "MATERIAL_EVENT",
+        source_event_kind: Some("8-K:2.02"),
+        occurred_at_ns: Some(1_784_743_200_000_000_000),
+        available_at_ns: Some(1_784_744_100_000_000_000),
+        available_date: Some(day("2026-07-22")),
+        availability_policy: "EXACT",
+        ingested_at_ns: 1_784_744_115_000_000_000,
+        revision: 0,
+        supersedes: None,
+        payload_json: payload,
+        payload_sha256: &digest,
+        quality: "HEALTHY",
+    };
+    let marketwide = EventRow {
+        event_id: "event:fictional-market-notice:r0",
+        instrument_id: None,
+        source_event_id: "fictional-notice-1",
+        event_kind: "MARKET_NOTICE",
+        source_event_kind: None,
+        payload_json: marketwide_payload,
+        payload_sha256: &marketwide_digest,
+        ..filing.clone()
+    };
+    events_batch(&[filing, marketwide]).expect("valid event rows")
+}
+
+#[test]
+fn events_commit_and_read_round_trip() {
+    let root = TempRoot::new("canonical-events");
+    let partition = "market=US/period=2026";
+    let batch = events_rows();
+
+    let generation = commit(
+        root.path(),
+        "events",
+        partition,
+        schema::EVENTS_V1,
+        &["event_id"],
+        &batch,
+    )
+    .expect("commit");
+    assert_eq!(generation, 1);
+
+    let outcome = read_partition(root.path(), "events", partition, Verify::Sha256).expect("read");
+    assert_eq!(outcome.generation, 1);
+    assert_eq!(outcome.batches[0], batch);
+}
+
+#[test]
+fn event_payload_must_match_its_digest_at_the_lake_boundary() {
+    let root = TempRoot::new("canonical-events-reject");
+    let partition = "market=US/period=2026";
+    let valid = events_rows();
+
+    let mut columns = valid.columns().to_vec();
+    let payload_index = valid.schema().index_of("payload_json").expect("column");
+    columns[payload_index] = Arc::new(StringArray::from(vec![
+        r#"{"form":"8-K","item":"2.02","summary":"edited after hashing"}"#,
+        r#"{"notice":"fictional market holiday"}"#,
+    ]));
+    let tampered = RecordBatch::try_new(valid.schema(), columns).expect("batch");
+
+    refused(
+        commit(
+            root.path(),
+            "events",
+            partition,
+            schema::EVENTS_V1,
+            &["event_id"],
+            &tampered,
+        ),
+        "rows[0].payload_sha256",
+    );
+    assert_eq!(committed_generation(root.path(), "events", partition), None);
+}
+
+// ── corporate actions ──────────────────────────────────────────────────────
+
+fn corporate_action_rows() -> RecordBatch {
+    let raw = CorporateActionRow {
+        action_row_id: "ca-row:fictional-split:r0:raw",
+        action_id: "ca:fictional-split-2026",
+        record_kind: "RAW_EVENT",
+        instrument_id: "US-000000789",
+        action_kind: "SPLIT",
+        ex_date: Some(day("2026-08-17")),
+        record_date: Some(day("2026-08-14")),
+        pay_date: None,
+        ratio_num: Some(2),
+        ratio_den: Some(1),
+        cash_amount_raw: None,
+        cash_amount_scale: None,
+        currency: None,
+        announced_at_ns: Some(1_785_868_200_000_000_000),
+        effective_at_ns: Some(1_786_955_400_000_000_000),
+        available_at_ns: Some(1_785_868_200_000_000_000),
+        available_date: Some(day("2026-08-04")),
+        availability_policy: "EXACT",
+        ingested_at_ns: 1_785_868_210_000_000_000,
+        factor_price_num: None,
+        factor_price_den: None,
+        factor_qty_num: None,
+        factor_qty_den: None,
+        factor_policy_version: None,
+        derived_from_action_id: None,
+        source_id: "US_CA_SOURCE:fictional-v1",
+        source_revision: "sha256:2222",
+        revision: 0,
+        supersedes: None,
+        quality: "HEALTHY",
+    };
+    let factor = CorporateActionRow {
+        action_row_id: "ca-row:fictional-split:r0:factor",
+        record_kind: "ADJUSTMENT_FACTOR",
+        factor_price_num: Some(1),
+        factor_price_den: Some(2),
+        factor_qty_num: Some(2),
+        factor_qty_den: Some(1),
+        factor_policy_version: Some("split-rational-v1"),
+        derived_from_action_id: Some("ca:fictional-split-2026"),
+        source_id: "CANONICAL_CA_DERIVER:fictional-v1",
+        source_revision: "input:ca-row:fictional-split:r0:raw",
+        ingested_at_ns: 1_785_868_220_000_000_000,
+        ..raw.clone()
+    };
+    corporate_actions_batch(&[raw, factor]).expect("valid corporate-action rows")
+}
+
+#[test]
+fn corporate_actions_commit_and_read_round_trip() {
+    let root = TempRoot::new("canonical-ca");
+    let partition = "market=US/period=2026";
+    let batch = corporate_action_rows();
+
+    let generation = commit(
+        root.path(),
+        "corporate_actions",
+        partition,
+        schema::CORPORATE_ACTIONS_V1,
+        &["action_row_id"],
+        &batch,
+    )
+    .expect("commit");
+    assert_eq!(generation, 1);
+
+    let outcome =
+        read_partition(root.path(), "corporate_actions", partition, Verify::Sha256).expect("read");
+    assert_eq!(outcome.generation, 1);
+    // Both layers land in one partition, so a factor is never one directory
+    // away from the terms it was derived from.
+    assert_eq!(outcome.batches[0], batch);
+    assert_eq!(outcome.batches[0].num_rows(), 2);
+}
+
+#[test]
+fn a_factor_without_its_parent_never_becomes_a_generation() {
+    let root = TempRoot::new("canonical-ca-reject");
+    let partition = "market=US/period=2026";
+    let valid = corporate_action_rows();
+
+    let mut columns = valid.columns().to_vec();
+    let parent_index = valid
+        .schema()
+        .index_of("derived_from_action_id")
+        .expect("column");
+    columns[parent_index] = Arc::new(StringArray::from(vec![None::<&str>, None]));
+    let tampered = RecordBatch::try_new(valid.schema(), columns).expect("batch");
+
+    refused(
+        commit(
+            root.path(),
+            "corporate_actions",
+            partition,
+            schema::CORPORATE_ACTIONS_V1,
+            &["action_row_id"],
+            &tampered,
+        ),
+        "rows[1].derived_from_action_id",
+    );
+    assert_eq!(
+        committed_generation(root.path(), "corporate_actions", partition),
+        None
+    );
+
+    // Recovery has nothing to undo: the refusal happened before any bytes were
+    // written.
+    let report = stock_lake::recover(root.path(), "corporate_actions", partition, STALE_LOCK_NS)
+        .expect("recover");
+    assert!(report.is_clean(), "{report:?}");
+}
+
+// ── registry ───────────────────────────────────────────────────────────────
+
+#[test]
+fn the_three_datasets_resolve_to_their_arrow_contracts() {
+    for (dataset, version, columns) in [
+        ("fundamentals", schema::FUNDAMENTALS_V1, 25),
+        ("events", schema::EVENTS_V1, 16),
+        ("corporate_actions", schema::CORPORATE_ACTIONS_V1, 30),
+    ] {
+        let resolved = schema::expected_schema(dataset, version).expect("registered dataset");
+        assert_eq!(resolved.fields().len(), columns, "{dataset}");
+        assert_eq!(schema::known_versions(dataset), Some([version].as_slice()));
+        // An unknown version is refused, not guessed at.
+        assert!(schema::expected_schema(dataset, "v2").is_err(), "{dataset}");
+    }
+}
+
+/// Datasets without declared row rules are unaffected: `validate_rows` is a
+/// per-dataset binding, not a global pass that would have to know every schema.
+#[test]
+fn datasets_without_row_rules_are_untouched() {
+    let bars = common::bars_batch(&[common::bar("KRX:005930", 1, 70_000, 0)]);
+    schema::validate_rows("bars", &bars).expect("bars has no canonical row rules");
+    schema::validate_rows("features", &bars).expect("no rules declared for features either");
+}

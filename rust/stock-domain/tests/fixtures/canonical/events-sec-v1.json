@@ -1,0 +1,30 @@
+{
+  "raw": {
+    "provider": "SEC_EDGAR",
+    "cik": "0000123456",
+    "accessionNumber": "0000123456-26-000001",
+    "form": "8-K",
+    "filingDate": "2026-07-22",
+    "acceptanceDateTime": "20260722161500",
+    "items": "2.02",
+    "primaryDocument": "fictional-8k.htm"
+  },
+  "normalized": {
+    "event_id": "event:fictional-sec-0000123456-26-000001:r0",
+    "instrument_id": "US-000000456",
+    "source_id": "SEC_EDGAR:fictional-v1",
+    "source_event_id": "0000123456-26-000001",
+    "event_kind": "MATERIAL_EVENT",
+    "source_event_kind": "8-K:2.02",
+    "occurred_at_ns": 1784743200000000000,
+    "available_at_ns": 1784744100000000000,
+    "available_date": "2026-07-22",
+    "availability_policy": "EXACT",
+    "ingested_at_ns": 1784744115000000000,
+    "revision": 0,
+    "supersedes": null,
+    "payload_json": "{\"form\":\"8-K\",\"item\":\"2.02\",\"summary\":\"fictional earnings release\"}",
+    "payload_sha256": "124ea8854757dfea781429e3d94a41370f77baa0ca99e57784fb0e5480a2e492",
+    "quality": "HEALTHY"
+  }
+}

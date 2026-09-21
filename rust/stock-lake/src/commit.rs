@@ -770,6 +770,16 @@ fn validate_request(request: &CommitRequest<'_>) -> Result<Schema, LakeError> {
             });
         }
         schema::compare_fields(&contract, &batch.schema(), &format!("batches[{index}]"))?;
+        // The field list says the column exists; the dataset's row rules say the
+        // value in it is a fact. Checked before anything is encoded, so a
+        // refused batch leaves no bytes behind.
+        schema::validate_rows(request.dataset, batch).map_err(|err| match err {
+            LakeError::InvalidArgument { field, reason } => LakeError::InvalidArgument {
+                field: format!("batches[{index}].{field}"),
+                reason,
+            },
+            other => other,
+        })?;
     }
     Ok(contract)
 }

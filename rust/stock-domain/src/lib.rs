@@ -74,6 +74,7 @@ macro_rules! code_enum {
 pub mod abi;
 pub mod arrow_schema;
 pub mod candidate;
+pub mod canonical;
 pub mod capital;
 pub mod data_role;
 pub mod discovery;

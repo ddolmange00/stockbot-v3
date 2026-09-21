@@ -21,14 +21,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array,
+    Array, ArrayRef, Date32Array, FixedSizeBinaryArray, Int32Array, Int64Array, RecordBatch,
+    StringArray, UInt8Array, UInt32Array,
 };
+use arrow::datatypes::{DataType, Schema};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList};
 
 use stock_data::bar::Bar;
 use stock_domain::arrow_schema::{Timeframe, bars_schema};
+use stock_domain::canonical as domain_canonical;
+use stock_domain::error::DomainError;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::lake as domain_lake;
 use stock_domain::market::MarketId;
@@ -797,10 +801,507 @@ fn symbol_resolve(
     Ok(out.unbind())
 }
 
+// ── canonical source 데이터셋 (S8 E-5c) ────────────────────────────────────
+
+/// `fundamentals`·`events`·`corporate_actions` 결속: dataset → (schema 버전, 파티션 안 유일 키).
+///
+/// bars 가 전용 함수를 유지하는 이유와 같은 이유로 이 셋은 **일반 함수**다 — 봉은 가격 기하라는
+/// 고유 규칙이 있어 `stock_data::bar::Bar` 를 경유해야 하지만, 이 셋의 규칙은 전부
+/// `stock_domain::canonical` 이 소유하므로 dataset 마다 함수를 복제하면 같은 변환이 세 벌이 된다.
+///
+/// 키가 행 id 하나인 것은 계약이다: `fact_id`·`event_id`·`action_row_id` 는 "source 신원 +
+/// revision" 으로 만들어진 **불변 행 식별자**라 정정판(revision+1)은 다른 행이고, 논리 신원으로
+/// 키를 잡으면 정정이 원본을 덮어쓴다.
+const CANONICAL_DATASETS: [(&str, &str, &str); 3] = [
+    (
+        domain_canonical::FUNDAMENTALS_DATASET,
+        lake_schema::FUNDAMENTALS_V1,
+        "fact_id",
+    ),
+    (
+        domain_canonical::EVENTS_DATASET,
+        lake_schema::EVENTS_V1,
+        "event_id",
+    ),
+    (
+        domain_canonical::CORPORATE_ACTIONS_DATASET,
+        lake_schema::CORPORATE_ACTIONS_V1,
+        "action_row_id",
+    ),
+];
+
+fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
+    CANONICAL_DATASETS
+        .iter()
+        .find(|(name, _, _)| *name == dataset)
+        .map(|(_, version, key)| (*version, *key))
+        .ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "canonical source dataset 이 아니다: {dataset} ({}). bars 는 \
+                 lake_commit_bars/lake_read_bars 를 쓴다",
+                CANONICAL_DATASETS
+                    .iter()
+                    .map(|(name, _, _)| *name)
+                    .collect::<Vec<_>>()
+                    .join("|")
+            ))
+        })
+}
+
+/// dataset 별 행 규칙(`stock_domain::canonical`). 커밋 전에 여기서 한 번, lake 가 다시 한 번
+/// 본다 — 앞의 것은 위치를 담은 `ValueError` 를 주고, 뒤의 것은 이 바인딩을 거치지 않은 writer
+/// 까지 막는다.
+fn validate_canonical(dataset: &str, batch: &RecordBatch) -> PyResult<()> {
+    let checked = match dataset {
+        domain_canonical::FUNDAMENTALS_DATASET => {
+            domain_canonical::validate_fundamentals_batch(batch)
+        }
+        domain_canonical::EVENTS_DATASET => domain_canonical::validate_events_batch(batch),
+        domain_canonical::CORPORATE_ACTIONS_DATASET => {
+            domain_canonical::validate_corporate_actions_batch(batch)
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "행 규칙이 선언되지 않은 dataset: {other}"
+            )));
+        }
+    };
+    checked.map_err(|err| match err {
+        DomainError::InvalidField { field, reason } => {
+            PyValueError::new_err(format!("{field}: {reason}"))
+        }
+        other => PyValueError::new_err(other.to_string()),
+    })
+}
+
+/// 한 열의 값들. Arrow 배열 생성을 열 타입 하나당 한 곳에서만 한다.
+enum ColumnValues {
+    Text(Vec<Option<String>>),
+    I64(Vec<Option<i64>>),
+    I32(Vec<Option<i32>>),
+    U8(Vec<Option<u8>>),
+    U32(Vec<Option<u32>>),
+    Date(Vec<Option<i32>>),
+    Digest(Vec<Option<Vec<u8>>>),
+}
+
+impl ColumnValues {
+    fn empty(data_type: &DataType, name: &str) -> PyResult<ColumnValues> {
+        Ok(match data_type {
+            DataType::Utf8 => ColumnValues::Text(Vec::new()),
+            DataType::Int64 => ColumnValues::I64(Vec::new()),
+            DataType::Int32 => ColumnValues::I32(Vec::new()),
+            DataType::UInt8 => ColumnValues::U8(Vec::new()),
+            DataType::UInt32 => ColumnValues::U32(Vec::new()),
+            DataType::Date32 => ColumnValues::Date(Vec::new()),
+            DataType::FixedSizeBinary(DIGEST_BYTES) => ColumnValues::Digest(Vec::new()),
+            other => {
+                return Err(PyRuntimeError::new_err(format!(
+                    "{name} 열의 Arrow 타입 {other:?} 은 이 바인딩이 변환하지 못한다"
+                )));
+            }
+        })
+    }
+
+    fn push(&mut self, value: Option<Bound<'_, PyAny>>, index: usize, name: &str) -> PyResult<()> {
+        match self {
+            ColumnValues::Text(values) => values.push(match value {
+                None => None,
+                Some(value) => Some(text_value(&value, index, name)?),
+            }),
+            ColumnValues::I64(values) => values.push(match value {
+                None => None,
+                Some(value) => Some(int_value(&value, index, name)?),
+            }),
+            ColumnValues::I32(values) => values.push(match value {
+                None => None,
+                Some(value) => Some(bounded_int::<i32>(&value, index, name, "i32")?),
+            }),
+            ColumnValues::U8(values) => values.push(match value {
+                None => None,
+                Some(value) => Some(bounded_int::<u8>(&value, index, name, "u8")?),
+            }),
+            ColumnValues::U32(values) => values.push(match value {
+                None => None,
+                Some(value) => Some(bounded_int::<u32>(&value, index, name, "u32")?),
+            }),
+            ColumnValues::Date(values) => values.push(match value {
+                None => None,
+                Some(value) => {
+                    let iso = text_value(&value, index, name)?;
+                    Some(
+                        domain_canonical::date32_from_iso(&iso)
+                            .map_err(|err| row_err(index, format!("{name}: {err} ({iso})")))?,
+                    )
+                }
+            }),
+            ColumnValues::Digest(values) => values.push(match value {
+                None => None,
+                Some(value) => {
+                    let hex = text_value(&value, index, name)?;
+                    Some(decode_digest(&hex, index, name)?)
+                }
+            }),
+        }
+        Ok(())
+    }
+
+    fn finish(self, name: &str) -> PyResult<ArrayRef> {
+        Ok(match self {
+            ColumnValues::Text(values) => Arc::new(values.into_iter().collect::<StringArray>()),
+            ColumnValues::I64(values) => Arc::new(values.into_iter().collect::<Int64Array>()),
+            ColumnValues::I32(values) => Arc::new(values.into_iter().collect::<Int32Array>()),
+            ColumnValues::U8(values) => Arc::new(values.into_iter().collect::<UInt8Array>()),
+            ColumnValues::U32(values) => Arc::new(values.into_iter().collect::<UInt32Array>()),
+            ColumnValues::Date(values) => Arc::new(values.into_iter().collect::<Date32Array>()),
+            ColumnValues::Digest(values) => Arc::new(
+                FixedSizeBinaryArray::try_from_sparse_iter_with_size(
+                    values.into_iter(),
+                    DIGEST_BYTES,
+                )
+                .map_err(|err| PyRuntimeError::new_err(format!("{name} 열 생성 실패: {err}")))?,
+            ),
+        })
+    }
+}
+
+/// `payload_sha256` 의 바이트 수. Arrow `FixedSizeBinary(32)` 와 같은 값이어야 한다.
+const DIGEST_BYTES: i32 = 32;
+
+fn text_value(value: &Bound<'_, PyAny>, index: usize, key: &str) -> PyResult<String> {
+    value.extract::<String>().map_err(|_| {
+        row_err(
+            index,
+            format!("{key} 가 문자열이 아니다: {}", type_name(value)),
+        )
+    })
+}
+
+fn bounded_int<T: TryFrom<i64>>(
+    value: &Bound<'_, PyAny>,
+    index: usize,
+    key: &str,
+    bound: &str,
+) -> PyResult<T> {
+    let raw = int_value(value, index, key)?;
+    T::try_from(raw).map_err(|_| row_err(index, format!("{key} 범위 밖({bound}): {raw}")))
+}
+
+/// 64 자 소문자 hex → 32 바이트. 다이제스트를 문자열로 주고받는 이유는 왕복 동일성이다 —
+/// `bytes` 로 받으면 Python 쪽에서 `.hex()` 와 `.digest()` 가 섞인다.
+fn decode_digest(value: &str, index: usize, key: &str) -> PyResult<Vec<u8>> {
+    let expected = DIGEST_BYTES as usize * 2;
+    if value.len() != expected {
+        return Err(row_err(
+            index,
+            format!("{key} 는 {expected} 자 hex 여야 한다: {} 자", value.len()),
+        ));
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(DIGEST_BYTES as usize);
+    for pair in bytes.chunks_exact(2) {
+        let high = hex_nibble(pair[0])
+            .ok_or_else(|| row_err(index, format!("{key} 가 hex 가 아니다: {value}")))?;
+        let low = hex_nibble(pair[1])
+            .ok_or_else(|| row_err(index, format!("{key} 가 hex 가 아니다: {value}")))?;
+        out.push(high << 4 | low);
+    }
+    Ok(out)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn encode_digest(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// 행 dict 목록 → 스키마 계약대로의 `RecordBatch`.
+///
+/// 키 집합은 스키마 열과 **정확히** 같아야 한다. 누락 키를 NULL 로 채우지 않는 이유는 bars 와
+/// 같다: 빠뜨린 열과 "없다고 진술한 열"은 다른 사실이고, 전자를 후자로 바꾸면 결손이 데이터가
+/// 된다. 비-nullable 열의 `None` 도 마찬가지로 거부한다.
+fn rows_to_batch(schema: &Schema, rows: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    let mut columns: Vec<ColumnValues> = schema
+        .fields()
+        .iter()
+        .map(|field| ColumnValues::empty(field.data_type(), field.name()))
+        .collect::<PyResult<_>>()?;
+
+    let mut count = 0_usize;
+    for (index, value) in rows.try_iter()?.enumerate() {
+        let value = value?;
+        let row = value
+            .cast::<PyDict>()
+            .map_err(|_| row_err(index, format!("dict 가 아니다: {}", type_name(&value))))?;
+        for key in row.keys() {
+            let name = key.extract::<String>().map_err(|_| {
+                row_err(index, format!("키가 문자열이 아니다: {}", type_name(&key)))
+            })?;
+            if !names.contains(&name.as_str()) {
+                return Err(row_err(
+                    index,
+                    format!("스키마에 없는 키: {name} ({} 열 = {names:?})", names.len()),
+                ));
+            }
+        }
+        for (field, column) in schema.fields().iter().zip(columns.iter_mut()) {
+            let name = field.name().as_str();
+            let cell = match row.get_item(name)? {
+                None => {
+                    return Err(row_err(
+                        index,
+                        format!("{name} 키 누락 — 없는 값은 None 으로 명시한다"),
+                    ));
+                }
+                Some(value) if value.is_none() => {
+                    if !field.is_nullable() {
+                        return Err(row_err(
+                            index,
+                            format!("{name} 이 None 이다 — 이 열은 비-nullable 이다"),
+                        ));
+                    }
+                    None
+                }
+                Some(value) => Some(value),
+            };
+            column.push(cell, index, name)?;
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return Err(PyValueError::new_err(
+            "rows 가 비어 있다 — 빈 커밋은 generation 을 올리지 않는다(호출자가 판단한다)",
+        ));
+    }
+
+    let arrays = columns
+        .into_iter()
+        .zip(schema.fields().iter())
+        .map(|(column, field)| column.finish(field.name()))
+        .collect::<PyResult<Vec<ArrayRef>>>()?;
+    RecordBatch::try_new(Arc::new(schema.clone()), arrays)
+        .map_err(|err| PyValueError::new_err(format!("RecordBatch 생성 실패: {err}")))
+}
+
+fn batch_to_rows(py: Python<'_>, batch: &RecordBatch, out: &Bound<'_, PyList>) -> PyResult<()> {
+    for index in 0..batch.num_rows() {
+        let row = PyDict::new(py);
+        for (position, field) in batch.schema().fields().iter().enumerate() {
+            let array = batch.column(position);
+            let name = field.name().as_str();
+            if array.is_null(index) {
+                if !field.is_nullable() {
+                    return Err(PyRuntimeError::new_err(format!(
+                        "{name}[{index}] 가 null 이다 — 비-nullable 열이다"
+                    )));
+                }
+                row.set_item(name, py.None())?;
+                continue;
+            }
+            match field.data_type() {
+                DataType::Utf8 => {
+                    row.set_item(name, downcast::<StringArray>(array, name)?.value(index))?
+                }
+                DataType::Int64 => {
+                    row.set_item(name, downcast::<Int64Array>(array, name)?.value(index))?
+                }
+                DataType::Int32 => {
+                    row.set_item(name, downcast::<Int32Array>(array, name)?.value(index))?
+                }
+                DataType::UInt8 => {
+                    row.set_item(name, downcast::<UInt8Array>(array, name)?.value(index))?
+                }
+                DataType::UInt32 => {
+                    row.set_item(name, downcast::<UInt32Array>(array, name)?.value(index))?
+                }
+                DataType::Date32 => row.set_item(
+                    name,
+                    domain_canonical::date32_to_iso(
+                        downcast::<Date32Array>(array, name)?.value(index),
+                    ),
+                )?,
+                DataType::FixedSizeBinary(DIGEST_BYTES) => row.set_item(
+                    name,
+                    encode_digest(downcast::<FixedSizeBinaryArray>(array, name)?.value(index)),
+                )?,
+                other => {
+                    return Err(PyRuntimeError::new_err(format!(
+                        "{name} 열의 Arrow 타입 {other:?} 은 이 바인딩이 변환하지 못한다"
+                    )));
+                }
+            }
+        }
+        out.append(row)?;
+    }
+    Ok(())
+}
+
+fn downcast<'a, T: 'static>(array: &'a ArrayRef, name: &str) -> PyResult<&'a T> {
+    array
+        .as_any()
+        .downcast_ref::<T>()
+        .ok_or_else(|| PyRuntimeError::new_err(format!("{name} 열이 계약 타입이 아니다")))
+}
+
+/// canonical source dataset 의 파티션(dataset 아래 상대 경로).
+///
+/// `market=None` 은 시장 전체 공지(`events` 전용, `market=GLOBAL`)다. 절삭은 Rust 가 한다 —
+/// Python 이 `date[:4]` 를 쓰면 같은 규칙이 두 곳에 생긴다.
+#[pyfunction]
+#[pyo3(signature = (dataset, date_iso, *, market=None))]
+fn canonical_partition(dataset: &str, date_iso: &str, market: Option<&str>) -> PyResult<String> {
+    let market_id = match market {
+        None => None,
+        Some(code) => Some(MarketId::from_code(code).map_err(arg_err)?),
+    };
+    let domain_path = match dataset {
+        domain_canonical::FUNDAMENTALS_DATASET => {
+            let market_id = market_id.ok_or_else(|| {
+                PyValueError::new_err("fundamentals 파티션에는 market 이 필요하다")
+            })?;
+            domain_lake::fundamentals_partition(market_id, date_iso).map_err(arg_err)?
+        }
+        domain_canonical::EVENTS_DATASET => {
+            domain_lake::events_partition(market_id, date_iso).map_err(arg_err)?
+        }
+        domain_canonical::CORPORATE_ACTIONS_DATASET => {
+            let market_id = market_id.ok_or_else(|| {
+                PyValueError::new_err("corporate_actions 파티션에는 market 이 필요하다")
+            })?;
+            domain_lake::corporate_actions_partition(market_id, date_iso).map_err(arg_err)?
+        }
+        other => {
+            canonical_binding(other)?;
+            unreachable!("canonical_binding accepted an unhandled dataset")
+        }
+    };
+    layout::from_domain_partition(dataset, &domain_path).map_err(lake_err)
+}
+
+/// 정규화된 canonical source 행을 한 파티션의 다음 generation 으로 커밋한다 (S8 E-5c).
+///
+/// `dataset` = `fundamentals` · `events` · `corporate_actions`. 행 dict 의 키 집합은 그
+/// dataset 의 Arrow 스키마 열과 **정확히** 같아야 하고, 값 표기는 열 타입이 정한다:
+/// `Date32` 열은 `YYYY-MM-DD` 문자열, `payload_sha256` 은 64 자 hex, 정수 열은 Python `int`
+/// (`bool` 거부), 없는 값은 `None` 명시.
+///
+/// 열 규칙(PIT 3시각·midnight 위장·revision 계보·factor 계층·정확 유리수)은
+/// `stock_domain::canonical` 이 소유하고 위반은 위치를 담은 `ValueError` 다. CAS·원자성·멱등
+/// 재시도는 bars 와 같은 `stock_lake` 경로이므로 `RuntimeError` 로 올라온다.
+#[pyfunction]
+#[pyo3(signature = (
+    root,
+    dataset,
+    partition,
+    rows,
+    *,
+    writer_id,
+    source_revisions,
+    expected_prev,
+))]
+// 인자 8개 = Python 쪽 키워드 인자 계약이다(`lake_commit_bars` 와 같은 이유). 구조체로 묶으면
+// Python 호출자가 dict 를 만들어야 하고, 그 dict 가 다시 검증 대상이 된다.
+#[allow(clippy::too_many_arguments)]
+fn lake_commit_rows(
+    py: Python<'_>,
+    root: &str,
+    dataset: &str,
+    partition: &str,
+    rows: &Bound<'_, PyAny>,
+    writer_id: &str,
+    source_revisions: Vec<String>,
+    expected_prev: u64,
+) -> PyResult<Py<PyDict>> {
+    let (schema_version, key_column) = canonical_binding(dataset)?;
+    let contract = lake_schema::expected_schema(dataset, schema_version).map_err(lake_err)?;
+    let batch = rows_to_batch(&contract, rows)?;
+    validate_canonical(dataset, &batch)?;
+
+    let batches = [batch];
+    let key_columns = [key_column];
+    let root = Path::new(root);
+    let request = CommitRequest {
+        root,
+        dataset,
+        partition,
+        batches: &batches,
+        schema_version,
+        key_columns: &key_columns,
+        expected_prev,
+        writer_id,
+        source_revisions: &source_revisions,
+        heartbeat_rows: None,
+    };
+    let manifest = py
+        .detach(|| stock_lake::commit_partition(&request))
+        .map_err(lake_err)?;
+    manifest_summary(py, &manifest)
+}
+
+/// 커밋된 generation 의 canonical source 행을 읽는다 (S8 E-5c).
+///
+/// 반환 = `{"generation", "rows", "quarantined", "source_revisions"}` — `lake_read_bars` 와
+/// 같은 모양이고, `rows` 의 표기도 `lake_commit_rows` 입력과 같다(날짜 = ISO 문자열, 다이제스트
+/// = hex). 신뢰할 수 없는 파일은 건너뛰지 않고 `quarantined` 로 올라온다.
+#[pyfunction]
+#[pyo3(signature = (root, dataset, partition, *, verify="sha256"))]
+fn lake_read_rows(
+    py: Python<'_>,
+    root: &str,
+    dataset: &str,
+    partition: &str,
+    verify: &str,
+) -> PyResult<Py<PyDict>> {
+    canonical_binding(dataset)?;
+    let verify = verify_of(verify)?;
+    let root = Path::new(root);
+    let (outcome, revisions) = py
+        .detach(|| {
+            let outcome = stock_lake::read_partition(root, dataset, partition, verify)?;
+            let manifest =
+                stock_lake::reader::read_manifest_at(root, dataset, partition, outcome.generation)?;
+            let revisions = manifest.source_revisions().to_vec();
+            Ok::<_, LakeError>((outcome, revisions))
+        })
+        .map_err(lake_err)?;
+
+    let rows = PyList::empty(py);
+    for batch in &outcome.batches {
+        batch_to_rows(py, batch, &rows)?;
+    }
+    let quarantined = PyList::empty(py);
+    for entry in &outcome.quarantined {
+        let item = PyDict::new(py);
+        item.set_item("path", entry.path.as_str())?;
+        item.set_item("reason", entry.reason.to_string())?;
+        quarantined.append(item)?;
+    }
+    let out = PyDict::new(py);
+    out.set_item("generation", outcome.generation)?;
+    out.set_item("rows", rows)?;
+    out.set_item("quarantined", quarantined)?;
+    out.set_item("source_revisions", revisions)?;
+    Ok(out.unbind())
+}
+
 /// lake 함수를 `stockcore` 모듈에 등록한다.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_commit_bars, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_bars, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_commit_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_read_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;
     m.add_function(wrap_pyfunction!(lake_current_generation, m)?)?;
     m.add_function(wrap_pyfunction!(lake_recover, m)?)?;
     m.add_function(wrap_pyfunction!(symbol_resolve, m)?)?;

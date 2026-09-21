@@ -514,6 +514,8 @@ fn the_symbol_master_dataset_is_registered() {
         Some(["symbol_master.v1"].as_slice())
     );
     // Every dataset in the registry resolves, and nothing outside it does.
+    // Adding a dataset is a deliberate edit in both places (S8 E-5c added the
+    // three canonical source datasets).
     let datasets: Vec<&str> = schema::KNOWN.iter().map(|(name, _)| *name).collect();
     assert_eq!(
         datasets,
@@ -522,7 +524,10 @@ fn the_symbol_master_dataset_is_registered() {
             "features",
             "candidates",
             "decisions",
-            "symbol_master"
+            "symbol_master",
+            "fundamentals",
+            "events",
+            "corporate_actions"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

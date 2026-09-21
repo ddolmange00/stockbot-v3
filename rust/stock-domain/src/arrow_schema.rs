@@ -172,6 +172,152 @@ pub fn symbol_master_schema() -> Schema {
     ])
 }
 
+/// Canonical fundamentals facts — **long format**, one metric fact per row
+/// (GPT-PROPOSAL-0004 §1).
+///
+/// Wide format was rejected: DART account ids and SEC taxonomy tags do not
+/// cover the same set of concepts, so a column-per-metric layout changes shape
+/// every time a provider adds one, and there is nowhere to hang the unit,
+/// provenance and revision *of one fact*.
+///
+/// Three column groups carry the rules of [`crate::canonical`]:
+///
+/// * `value_raw` + `value_scale` — the provider's exact decimal. There is no
+///   `Float64` value column: a revenue of `123456789000` must survive the round
+///   trip digit for digit.
+/// * `occurred_at_ns` / `available_at_ns` / `available_date` /
+///   `availability_policy` / `ingested_at_ns` — the source clocks.
+///   `available_at_ns` is **nullable** because DART publishes a receipt date
+///   without a time; that case is `NULL` + `available_date` +
+///   `NEXT_SESSION`, never midnight. There is deliberately **no `decision_at`
+///   column** — that instant belongs to the consumer that makes a decision, and
+///   a source row that carried one would let `ingested_at` be copied into it.
+/// * `revision` + `supersedes` — restatements append, never overwrite.
+///
+/// `metric_id` is the canonical vocabulary and `source_metric_id` is the
+/// provider's own key, kept verbatim so a mapping change stays auditable.
+pub fn fundamentals_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("fact_id", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, false),
+        // Not every provider states the period start (SEC frames give the end).
+        Field::new("fiscal_start", DataType::Date32, true),
+        Field::new("fiscal_end", DataType::Date32, false),
+        Field::new("fiscal_kind", DataType::Utf8, false),
+        Field::new("metric_id", DataType::Utf8, false),
+        Field::new("source_metric_id", DataType::Utf8, false),
+        Field::new("value_raw", DataType::Int64, true),
+        Field::new("value_scale", DataType::UInt8, true),
+        Field::new("unit", DataType::Utf8, false),
+        // NULL for shares/count/ratio metrics; required for monetary ones.
+        Field::new("currency", DataType::Utf8, true),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("occurred_at_ns", DataType::Int64, true),
+        Field::new("available_at_ns", DataType::Int64, true),
+        Field::new("available_date", DataType::Date32, true),
+        Field::new("availability_policy", DataType::Utf8, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("quality", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+        Field::new("source_filing_id", DataType::Utf8, false),
+        Field::new("source_form", DataType::Utf8, true),
+        Field::new("source_fy", DataType::Int32, true),
+        Field::new("source_fp", DataType::Utf8, true),
+    ])
+}
+
+/// Canonical public events — disclosures, filings, marketwide notices
+/// (GPT-PROPOSAL-0004 §2).
+///
+/// `instrument_id` is the only identity column that is nullable, and it is
+/// genuinely absent: a marketwide notice affects no single security, and
+/// attaching one would invent a subject.
+///
+/// `payload_json` is the normalized, stably serialized projection and
+/// `payload_sha256` is its digest — the two together are what make the IN-0053
+/// dedup key decidable: the same `(source_id, source_event_id, revision,
+/// event_kind)` with a different digest is a conflict, not a duplicate. The
+/// immutable provider body stays under `lake/raw` (`IMP-50-DATA.md` §4).
+///
+/// `event_kind` is the canonical semantic kind and `source_event_kind` keeps the
+/// provider's own token (`8-K:2.02`, a DART disclosure code) verbatim.
+pub fn events_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("event_id", DataType::Utf8, false),
+        // NULL = marketwide / non-security event.
+        Field::new("instrument_id", DataType::Utf8, true),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_event_id", DataType::Utf8, false),
+        Field::new("event_kind", DataType::Utf8, false),
+        Field::new("source_event_kind", DataType::Utf8, true),
+        Field::new("occurred_at_ns", DataType::Int64, true),
+        Field::new("available_at_ns", DataType::Int64, true),
+        Field::new("available_date", DataType::Date32, true),
+        Field::new("availability_policy", DataType::Utf8, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+        Field::new("payload_json", DataType::Utf8, false),
+        Field::new("payload_sha256", DataType::FixedSizeBinary(32), false),
+        Field::new("quality", DataType::Utf8, false),
+    ])
+}
+
+/// Corporate actions — layers 1 and 2 of the four-way split
+/// (`STRATEGY.md` §2, `IMP-50-DATA.md` §14, GPT-PROPOSAL-0004 §3).
+///
+/// One dataset holds the raw event and the derived adjustment factor, told
+/// apart by `record_kind`, so a factor can never be read without the terms it
+/// came from. Layer 3 (strategy price policy) and layer 4 (account cash and
+/// quantity mutation) are **not** columns here: a split has to reach the chart,
+/// the position quantity, the resting orders and the stops through different
+/// code paths, and merging them into one row is how one of the four silently
+/// gets skipped.
+///
+/// Ratios and factors are exact integer pairs, never a decimal: a 3-for-2 split
+/// is `3/2`, and `1.5` rounded into a price is a different order.
+/// `factor_policy_version` and `derived_from_action_id` are what make a layer-2
+/// row reproducible; a cash dividend has no universal rational factor, so that
+/// combination is refused rather than guessed
+/// ([`crate::canonical::validate_corporate_action_row`]).
+pub fn corporate_actions_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("action_row_id", DataType::Utf8, false),
+        Field::new("action_id", DataType::Utf8, false),
+        Field::new("record_kind", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("action_kind", DataType::Utf8, false),
+        Field::new("ex_date", DataType::Date32, true),
+        Field::new("record_date", DataType::Date32, true),
+        Field::new("pay_date", DataType::Date32, true),
+        Field::new("ratio_num", DataType::Int64, true),
+        Field::new("ratio_den", DataType::Int64, true),
+        Field::new("cash_amount_raw", DataType::Int64, true),
+        Field::new("cash_amount_scale", DataType::UInt8, true),
+        Field::new("currency", DataType::Utf8, true),
+        Field::new("announced_at_ns", DataType::Int64, true),
+        Field::new("effective_at_ns", DataType::Int64, true),
+        Field::new("available_at_ns", DataType::Int64, true),
+        Field::new("available_date", DataType::Date32, true),
+        Field::new("availability_policy", DataType::Utf8, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        // Layer 2 only; NULL on every RAW_EVENT row.
+        Field::new("factor_price_num", DataType::Int64, true),
+        Field::new("factor_price_den", DataType::Int64, true),
+        Field::new("factor_qty_num", DataType::Int64, true),
+        Field::new("factor_qty_den", DataType::Int64, true),
+        Field::new("factor_policy_version", DataType::Utf8, true),
+        Field::new("derived_from_action_id", DataType::Utf8, true),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+        Field::new("quality", DataType::Utf8, false),
+    ])
+}
+
 /// Durable decision transitions (`ARCHITECTURE.md` §8 event sourcing).
 ///
 /// `ordering_seq` is the causal engine sequence; the four `pit_*` columns keep

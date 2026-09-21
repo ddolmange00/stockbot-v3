@@ -227,6 +227,103 @@ pub fn bars_partition_bucketed(
     ))
 }
 
+/// The calendar year a canonical source row is filed under.
+///
+/// The three source datasets (`fundamentals`, `events`, `corporate_actions`)
+/// are coarse by design: a filing year holds a few thousand rows, and the
+/// scan over them is "this instrument, this period", answered by row-group
+/// statistics on `instrument_id` exactly as it is for bars. A per-symbol or
+/// per-date directory here would re-create the tiny-file problem for data that
+/// arrives a handful of rows at a time (GPT-PROPOSAL-0004 §4 *"bounded coarse
+/// time partitions, not per-symbol directories"*).
+///
+/// The caller passes the **row's own date** — `fiscal_end` for a fact, the
+/// availability date for an event, the ex/effective date for an action — and
+/// the truncation happens here, for the same reason [`bars_period`] owns it:
+/// a caller that slices `&date[..4]` itself is a second copy of the rule.
+pub fn canonical_period(date_iso: &str) -> Result<PartitionPeriod, DomainError> {
+    if !is_iso_date(date_iso) {
+        return Err(DomainError::InvalidDate);
+    }
+    Ok(PartitionPeriod {
+        grain: PartitionGrain::Year,
+        label: date_iso[..4].to_string(),
+    })
+}
+
+/// Partition directory for one market and fiscal year of `fundamentals.v1`.
+///
+/// ```text
+/// lake/canonical/fundamentals/market=KR/period=2025
+/// ```
+///
+/// `fiscal_end_iso` is the fact's fiscal period end: a fact is looked up by the
+/// period it describes, not by the day it was filed, and a restatement filed
+/// two years later still belongs beside the original.
+pub fn fundamentals_partition(
+    market: MarketId,
+    fiscal_end_iso: &str,
+) -> Result<String, DomainError> {
+    let period = canonical_period(fiscal_end_iso)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/market={}/{}",
+        crate::canonical::FUNDAMENTALS_DATASET,
+        market.code(),
+        period.segment()
+    ))
+}
+
+/// Partition directory for one market and year of `events.v1`.
+///
+/// ```text
+/// lake/canonical/events/market=US/period=2026
+/// lake/canonical/events/market=GLOBAL/period=2026   marketwide notice
+/// ```
+///
+/// `market = None` is the marketwide case, which is also the only case where
+/// `instrument_id` is NULL — a notice that affects no single security has no
+/// market either, and filing it under `KR` or `US` would make one of the two
+/// scans miss it.
+///
+/// `date_iso` is the availability date the row resolves to (its
+/// `available_date`, or the UTC date of its `available_at_ns`): events are read
+/// by *when they became knowable*, which is the same axis a PIT filter uses.
+pub fn events_partition(market: Option<MarketId>, date_iso: &str) -> Result<String, DomainError> {
+    let period = canonical_period(date_iso)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/market={}/{}",
+        crate::canonical::EVENTS_DATASET,
+        market.map_or(MARKETWIDE, MarketId::code),
+        period.segment()
+    ))
+}
+
+/// Partition directory for one market and year of `corporate_actions.v1`.
+///
+/// ```text
+/// lake/canonical/corporate_actions/market=US/period=2026
+/// ```
+///
+/// `date_iso` is the ex/effective date — the day the action changes prices and
+/// quantities, which is the day a backtest and a live position both ask for.
+/// Both layers of one action (`RAW_EVENT` and `ADJUSTMENT_FACTOR`) land in the
+/// same directory, so a factor is never one partition away from its terms.
+pub fn corporate_actions_partition(
+    market: MarketId,
+    date_iso: &str,
+) -> Result<String, DomainError> {
+    let period = canonical_period(date_iso)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/market={}/{}",
+        crate::canonical::CORPORATE_ACTIONS_DATASET,
+        market.code(),
+        period.segment()
+    ))
+}
+
+/// Market segment of an events partition that belongs to no single market.
+pub const MARKETWIDE: &str = "GLOBAL";
+
 /// `lake/canonical/bars/market=<M>/tf=<TF>` — everything above the period.
 fn bars_prefix(market: MarketId, tf: Timeframe) -> String {
     format!(

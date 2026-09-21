@@ -1,0 +1,42 @@
+{
+  "raw": {
+    "provider": "DART",
+    "endpoint": "fnlttSinglAcnt",
+    "rcept_no": "20999999999999",
+    "rcept_dt": "20260331",
+    "stock_code": "000000",
+    "bsns_year": "2025",
+    "reprt_code": "11011",
+    "account_id": "ifrs-full_Revenue",
+    "account_nm": "Revenue",
+    "fs_div": "CFS",
+    "thstrm_amount": "123456789000"
+  },
+  "normalized": {
+    "fact_id": "fact:fictional-dart-2025-fy-revenue:r0",
+    "instrument_id": "KR-000000123",
+    "fiscal_start": "2025-01-01",
+    "fiscal_end": "2025-12-31",
+    "fiscal_kind": "FY",
+    "metric_id": "FS.REVENUE",
+    "source_metric_id": "ifrs-full_Revenue",
+    "value_raw": 123456789000,
+    "value_scale": 0,
+    "unit": "KRW",
+    "currency": "KRW",
+    "source_id": "DART_XBRL:fictional-v1",
+    "source_revision": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "occurred_at_ns": null,
+    "available_at_ns": null,
+    "available_date": "2026-03-31",
+    "availability_policy": "NEXT_SESSION",
+    "ingested_at_ns": 1774915800000000000,
+    "quality": "HEALTHY",
+    "revision": 0,
+    "supersedes": null,
+    "source_filing_id": "20999999999999",
+    "source_form": "ANNUAL_REPORT",
+    "source_fy": 2025,
+    "source_fp": "FY"
+  }
+}

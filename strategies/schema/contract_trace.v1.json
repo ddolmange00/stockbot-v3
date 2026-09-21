@@ -1041,6 +1041,93 @@
         "golden_resolver",
         "golden_arrow"
       ]
+    },
+    {
+      "id": "arrow.fundamentals",
+      "source": "STRATEGY",
+      "section": "§9",
+      "quote": "재무(KIS·DART·SEC XBRL) = `fiscal_period`·`available_at`·restatement `revision` 보존",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/arrow_schema.rs",
+          "pattern": "pub fn fundamentals_schema"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub fn validate_fundamentals_row"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "fn validate_revision"
+        },
+        {
+          "file": "src/lake.rs",
+          "pattern": "pub fn fundamentals_partition"
+        }
+      ],
+      "tests": [
+        "golden_canonical",
+        "golden_arrow_lake"
+      ]
+    },
+    {
+      "id": "arrow.events",
+      "source": "ARCH",
+      "section": "§6",
+      "quote": "Event = `lake/canonical/events`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/arrow_schema.rs",
+          "pattern": "pub fn events_schema"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub fn validate_event_row"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub fn validate_events_batch"
+        },
+        {
+          "file": "src/lake.rs",
+          "pattern": "pub fn events_partition"
+        }
+      ],
+      "tests": [
+        "golden_canonical",
+        "golden_arrow_lake"
+      ]
+    },
+    {
+      "id": "arrow.corporate_actions",
+      "source": "STRATEGY",
+      "section": "§2",
+      "quote": "raw market event / adjustment factor / 전략 관점 가격 정책 / 회계상 현금·수량 변동",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/arrow_schema.rs",
+          "pattern": "pub fn corporate_actions_schema"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub fn validate_corporate_action_row"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub enum CorporateActionRecordKind"
+        },
+        {
+          "file": "src/lake.rs",
+          "pattern": "pub fn corporate_actions_partition"
+        }
+      ],
+      "tests": [
+        "golden_canonical",
+        "golden_arrow_lake"
+      ]
     }
   ]
 }
