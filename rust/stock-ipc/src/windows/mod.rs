@@ -1,8 +1,11 @@
 //! Local, ACL-restricted byte pipes, physically bound to one channel each.
-//! ACL identity is the current Windows user or SYSTEM, not a process role.
+//! Deployment must explicitly supply distinct runtime and execd Windows SIDs.
+//! ACLs authorize Windows identities, not individual processes or protocol roles.
 //! CRC checks detect corruption; they do not authenticate a peer.
 
 mod security;
+
+pub use security::PipeIdentities;
 
 use std::io;
 use std::marker::PhantomData;
@@ -66,10 +69,15 @@ impl<C: ChannelKind> Endpoint<C> {
     }
 
     /// Create the sole server instance, failing if the name is already owned.
-    /// Requires an active Tokio I/O runtime. Never uses a default descriptor.
-    pub fn bind(&self, half_frame_timeout_ns: i64) -> Result<Server<C>, PipeError> {
+    /// Requires an active Tokio I/O runtime and validated deployment identities.
+    /// Never adds the current user, SYSTEM, or a default descriptor implicitly.
+    pub fn bind(
+        &self,
+        identities: &PipeIdentities,
+        half_frame_timeout_ns: i64,
+    ) -> Result<Server<C>, PipeError> {
         let decoder = FrameDecoder::new(half_frame_timeout_ns)?;
-        let security = security::PipeSecurity::new()?;
+        let security = security::PipeSecurity::new(identities)?;
         let mut attributes = security.attributes();
         // SAFETY: attributes and its owned descriptor live through this call;
         // CreateNamedPipe copies the descriptor and does not inherit the handle.

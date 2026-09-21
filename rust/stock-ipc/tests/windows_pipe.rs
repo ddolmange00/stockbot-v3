@@ -3,13 +3,20 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use stock_ipc::windows::{Client, Endpoint, Server};
+use stock_ipc::windows::{Client, Endpoint, PipeIdentities, Server};
 use stock_ipc::{
     Channel, ChannelKind, DecodeEvent, DecoderState, Execution, Frame, IpcError, Telemetry, encode,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, PipeMode};
 use tokio::time::timeout;
+
+#[path = "support/windows.rs"]
+mod support;
+
+fn identities() -> PipeIdentities {
+    PipeIdentities::from_sids(&support::current_user_sid().unwrap(), "S-1-5-19").unwrap()
+}
 
 const FRAME_TIMEOUT: i64 = 1_000_000_000;
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -24,7 +31,7 @@ fn namespace() -> String {
 }
 
 async fn connected<C: ChannelKind>(endpoint: &Endpoint<C>) -> (Server<C>, Client<C>) {
-    let mut server = endpoint.bind(FRAME_TIMEOUT).unwrap();
+    let mut server = endpoint.bind(&identities(), FRAME_TIMEOUT).unwrap();
     let client = endpoint.open(FRAME_TIMEOUT).unwrap();
     timeout(TEST_TIMEOUT, server.connect())
         .await
@@ -35,7 +42,7 @@ async fn connected<C: ChannelKind>(endpoint: &Endpoint<C>) -> (Server<C>, Client
 
 async fn raw_peer<C: ChannelKind>(timeout_ns: i64) -> (Server<C>, NamedPipeClient) {
     let endpoint = Endpoint::<C>::new(&namespace()).unwrap();
-    let mut server = endpoint.bind(timeout_ns).unwrap();
+    let mut server = endpoint.bind(&identities(), timeout_ns).unwrap();
     let client = ClientOptions::new()
         .pipe_mode(PipeMode::Byte)
         .open(endpoint.name())
@@ -108,8 +115,9 @@ async fn current_user_roundtrip_has_distinct_physical_channels_and_byte_mode() {
 #[tokio::test]
 async fn second_first_instance_is_refused() {
     let endpoint = Endpoint::<Execution>::new(&namespace()).unwrap();
-    let server = endpoint.bind(FRAME_TIMEOUT).unwrap();
-    assert!(endpoint.bind(FRAME_TIMEOUT).is_err());
+    let identities = identities();
+    let server = endpoint.bind(&identities, FRAME_TIMEOUT).unwrap();
+    assert!(endpoint.bind(&identities, FRAME_TIMEOUT).is_err());
     assert!(server.is_open());
 }
 
