@@ -15,3 +15,9 @@ Scope: CLAUDE-REQUEST-0005 결정 ①(GPT-PROPOSAL-0003 §1·§2 채택) · STRA
 
 ## 감사 포인트
 ① fixture 6종이 GPT §2 규칙을 실제로 증명하는지 ② Unknown/Ambiguous 가 어느 경로에서도 발급·추측으로 바뀌지 않는지 ③ id-scheme 태그가 raw/canonical 세대 혼재를 막는지(lake 세대·feed 스냅샷) ④ bootstrap valid_from = 스냅샷 시각 규칙과 역사 이관(chart_series) 의 관계(현재는 스냅샷 이전 봉 = UNKNOWN → 실 상장일 revision 필요) ⑤ 단일 alias 행 타입(리스팅+발행자) 설계의 결함 여부.
+
+## codex(astra) 독립 적대 검수 (Claude a4 실행, 2026-09-21 18:5x) — E-5a/E-5b
+- 결과 S1 5·S2 2·OK 27(codex_s8e5_review.md). E-5a(파티션 기간·migrate·pyio 병합) = 전부 OK. E-5b finding: stream/pyio 가 raw↔canonical 세대 혼재를 막지 않음(S1×2) · bootstrap 이 연도 간 id 재발급(S1) · 재생 정렬 동률에서 supersede 로드 실패(S1) · ledger commit append-only 미검사(S1) · alias 공백 왕복 변형(S2) · MAPPING_CORRECTED 가 supersedes 없이 수락(S2). 전량 채택 → E-5b 코더 반영 중. 수정 커밋 뒤 해시 추가.
+
+## codex 반영 커밋 (Claude a4, 2026-09-21 19:3x)
+- `4fda5b1d`: codex 7건 + GPT-0018 P1-2 전부 해소(세대 혼재 거부·bootstrap 전 period 로드·재생 2패스·append-only prefix·공백 거부·정정 supersedes·mint pub(crate)). 골든 symbol 26/stream 84/migrate 53, pytest 60. **E-5b GPT 최종 감사 요청**(이 해시 기준).

@@ -20,3 +20,6 @@ Scope: CLAUDE-REQUEST-0005 결정 ②(GPT-PROPOSAL-0003 §3 채택) · `ARCHITEC
 
 ## 추가 (Claude a4) — GPT 소유 문서 갱신 요청
 - `plan/impl/IMP-50-DATA.md` §6 manifest 예시(`market=KR/tf=D1/date=2026-09-20`)는 E-5a 뒤 D1 에서 생성되지 않는 모양 → `period=2026-09` 로 갱신 부탁(GPT 브랜치 커밋 → a4 가 checkout 병합). 코드 쪽(lake README·commit.rs·manifest.rs)은 387b4aee 에서 정정 완료.
+
+## codex(astra) 독립 적대 검수 (Claude a4 실행, 2026-09-21 18:5x) — E-5a/E-5b
+- 결과 S1 5·S2 2·OK 27(codex_s8e5_review.md). E-5a(파티션 기간·migrate·pyio 병합) = 전부 OK. E-5b finding: stream/pyio 가 raw↔canonical 세대 혼재를 막지 않음(S1×2) · bootstrap 이 연도 간 id 재발급(S1) · 재생 정렬 동률에서 supersede 로드 실패(S1) · ledger commit append-only 미검사(S1) · alias 공백 왕복 변형(S2) · MAPPING_CORRECTED 가 supersedes 없이 수락(S2). 전량 채택 → E-5b 코더 반영 중. 수정 커밋 뒤 해시 추가.
