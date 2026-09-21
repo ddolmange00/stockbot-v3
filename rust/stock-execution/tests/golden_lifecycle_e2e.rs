@@ -27,6 +27,12 @@
 //! | 11 | stale market | stale price 5/15/30분 |
 //! | 12 | broker-only orphan | (IMP-40 §18 orphan state; no §9-3 row of its own) |
 //!
+//! Row 13 is not one of the twelve. It is the acceptance row `plan/S8.md`
+//! D ④-c held open (`GPT-AUTO-CHECK-8c-0007` P1): a broker that cancels part
+//! of a working order and goes on working the rest, which neither book could
+//! state until `observed_cancelled` and
+//! [`stock_position::PositionEvent::ExitOrderCancelled`] existed.
+//!
 //! # What is composed, and what is not
 //!
 //! Every row is built from the existing pure API. No production code is touched
@@ -44,9 +50,10 @@ mod common;
 use common::lifecycle::{
     Acceptance, ENTRY, Gate, KillState, LADDER_PRICE, LOT_SIZE, LotReplay, MIN_NS, NOW_NS,
     OPEN_QTY, STOP, TP1_PRICE, advance, allocation, apply, assert_acceptance, bot_owned_truth,
-    engine_event, fill_event, fill_id, instrument, intent_id, ladder_lot, lot_id, money, order_id,
-    order_intent, ordering, pin, pin_v2, price, progress, resting, roundtrip_order,
-    roundtrip_position, rung_status, shares, solo, step, step_with, tp_lot, tp1_policy, view,
+    engine_event, exit_order, fill_event, fill_id, instrument, intent_id, ladder_lot, lot_id,
+    money, order_id, order_intent, ordering, pin, pin_v2, price, progress, reconciled_event,
+    resting, roundtrip_order, roundtrip_position, rung_status, shares, solo, step, step_with,
+    tp_lot, tp1_policy, view,
 };
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
@@ -672,6 +679,7 @@ fn e2e_03_lost_ack_reconciles_into_attributed_truth() {
             avg_fill_price: Some(price(LADDER_PRICE)),
             // No fill is held for attribution here, so identity is not read
             // (`apply_reconciled`: the `held > 0 && delta > 0` row).
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     )
@@ -1639,6 +1647,168 @@ fn e2e_12_broker_only_orphan_is_quarantined() {
     owned.permit(&view(&buy, Purpose::Add, ExecutionMode::Shadow));
 
     assert_acceptance(&Acceptance::row("12 broker-only orphan"));
+}
+
+// ── 13 — partial broker cancel (D ④-c acceptance) ────────────────────────────
+
+/// The row `GPT-AUTO-CHECK-8c-0007` P1 held the slice open for: the broker
+/// cancels **part** of a working order and goes on working the rest.
+///
+/// Not an `IMP-40` §19 fixture — it is the acceptance row of `plan/S8.md`
+/// D ④-c, and it exists because neither book could state it. `CancelAck`
+/// carries one meaning in both of them, "the whole remainder is confirmed
+/// dead", so an exit order the broker partly killed had no event to report it
+/// with: execution had to choose between `PARTIAL` (cancelled 0, working 80)
+/// and `CANCELLED` (cancelled 80, working 0), and the position registry went
+/// on promising shares no broker was working, which refused every later exit
+/// for the rest of the lot's life.
+///
+/// One 100-share take-profit, 20 sold, 30 cancelled, 50 still working. Both
+/// books now hold the same three numbers, and the 30 the broker released are
+/// exit capacity the position can register again.
+#[test]
+fn e2e_13_partial_broker_cancel_keeps_both_books_conserved() {
+    // ── execution ────────────────────────────────────────────────────────
+    let batch = solo(
+        "i-tp",
+        "W01",
+        pin("W01"),
+        "lot-W01",
+        Side::Sell,
+        OPEN_QTY,
+        Some(price(TP1_PRICE)),
+    );
+    let record = resting(order_intent(&batch, "i-tp", 1), "BRK-X");
+    let sold = fill_event("F-1", 20, TP1_PRICE, 30);
+    let (record, reason) = advance(&record, &sold);
+    assert_eq!(reason, ExecutionReason::PartialFillApplied);
+    assert_eq!(record.remaining(), shares(80));
+
+    // The broker answer arrives through reconciliation, which is where a
+    // cancelled/working split can be stated at all.
+    let (record, _) = advance(
+        &record,
+        &OrderEvent::Unknown {
+            reason: "PARTIAL_CANCEL_REPORTED".to_string(),
+        },
+    );
+    assert_eq!(record.state(), OrderState::UnknownRecovery);
+
+    let resolved = stock_execution::order::reduce_order(
+        &record,
+        &reconciled_event(OrderState::Partial, 20, TP1_PRICE, Some(30)),
+    )
+    .expect("the broker's cancelled/working split");
+    assert_eq!(resolved.reason, ExecutionReason::Reconciled);
+    assert_eq!(
+        released_qty(&resolved.effects),
+        30,
+        "only what the broker confirmed cancelled comes back"
+    );
+    let record = resolved.next;
+    assert_eq!(record.state(), OrderState::Partial, "50 are still working");
+    assert_eq!(record.cumulative_filled(), shares(20));
+    assert_eq!(record.cancelled(), shares(30));
+    assert_eq!(record.remaining(), shares(50));
+
+    // ── position ─────────────────────────────────────────────────────────
+    let opened = tp_lot();
+    let pin_at_open = opened.pin().clone();
+    let exiting = apply(
+        &opened,
+        PositionEvent::ExitRequested {
+            ordering: ordering(2),
+            reason: ExitReason::TakeProfit,
+        },
+    );
+    let registered = apply(
+        &exiting,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: ordering(3),
+            order_id: order_id("BRK-X"),
+            qty: shares(OPEN_QTY),
+            purpose: Purpose::Exit,
+        },
+    );
+    assert_eq!(registered.exit_outstanding_raw(), OPEN_QTY);
+
+    let tp_fill = PositionEvent::Fill {
+        ordering: ordering(4),
+        fill_id: fill_id("F-1"),
+        order_id: order_id("BRK-X"),
+        side: Side::Sell,
+        qty: shares(20),
+        price: price(TP1_PRICE),
+    };
+    let after_fill = apply(&registered, tp_fill);
+    assert_eq!(after_fill.qty(), shares(80), "100 held − 20 sold");
+    assert_eq!(exit_order(&after_fill, "BRK-X").outstanding_raw(), 80);
+
+    let cancelled = step(
+        &after_fill,
+        PositionEvent::ExitOrderCancelled {
+            ordering: ordering(5),
+            order_id: order_id("BRK-X"),
+            cancelled_qty: shares(30),
+        },
+    )
+    .expect("the same cancellation, on the position side");
+    assert_eq!(cancelled.reason, ReasonCode::ExitOrderCancelled);
+    assert!(cancelled.intents.is_empty(), "a cancel sells nothing");
+    let settled = cancelled.next;
+    assert_eq!(settled.qty(), shares(80), "the book did not move");
+    assert_eq!(settled.cost_basis(), after_fill.cost_basis());
+
+    // ── the two books state the same three numbers ───────────────────────
+    let registry = exit_order(&settled, "BRK-X");
+    assert_eq!(registry.qty(), record.submitted_qty());
+    assert_eq!(registry.filled(), record.cumulative_filled());
+    assert_eq!(registry.cancelled(), record.cancelled());
+    assert_eq!(registry.outstanding_raw(), record.remaining().raw());
+    assert_eq!(
+        registry.filled().raw() + registry.cancelled().raw() + registry.outstanding_raw(),
+        OPEN_QTY,
+        "20 sold + 30 cancelled + 50 working = the 100 the order was sent for"
+    );
+    assert_eq!(settled.exit_outstanding_raw(), 50);
+
+    // The freed 30 are capacity again: 50 still working + 30 new = the 80 held.
+    let replaced = step(
+        &settled,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: ordering(6),
+            order_id: order_id("BRK-Y"),
+            qty: shares(30),
+            purpose: Purpose::Reduce,
+        },
+    )
+    .expect("the cancelled shares can be sold again");
+    assert_eq!(replaced.reason, ReasonCode::ExitOrderRegistered);
+    assert_eq!(replaced.next.exit_outstanding_raw(), 80);
+
+    // And the restored lot answers identically — the cancellation is a field
+    // of the registry, not a reading of one.
+    assert_eq!(roundtrip_position(&settled), settled);
+    assert_eq!(
+        exit_order(&roundtrip_position(&settled), "BRK-X").outstanding_raw(),
+        50
+    );
+
+    assert_acceptance(
+        &Acceptance::row("13 partial broker cancel")
+            .orders(std::slice::from_ref(&record))
+            .duplicate_fill(&record, sold)
+            .position(&settled, OPEN_QTY, 0)
+            .duplicate_position_fill(PositionEvent::Fill {
+                ordering: ordering(7),
+                fill_id: fill_id("F-1"),
+                order_id: order_id("BRK-X"),
+                side: Side::Sell,
+                qty: shares(20),
+                price: price(TP1_PRICE),
+            })
+            .pin_stable("position", pin_at_open, settled.pin().clone()),
+    );
 }
 
 // ── the matrix itself ────────────────────────────────────────────────────────

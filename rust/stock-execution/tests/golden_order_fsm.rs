@@ -478,6 +478,7 @@ fn order_id_is_never_reassigned() {
             order_id: Some(OrderId::new("BRK-2").expect("order id")),
             cumulative_filled: shares(0),
             avg_fill_price: None,
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     )
@@ -533,6 +534,7 @@ fn reconcile_resolves_unknown_to_partial() {
             order_id: None,
             cumulative_filled: shares(40),
             avg_fill_price: None,
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     );
@@ -562,6 +564,7 @@ fn reconcile_resolves_unknown_to_ack() {
             order_id: None,
             cumulative_filled: shares(0),
             avg_fill_price: None,
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     );
@@ -583,6 +586,7 @@ fn reconcile_resolves_unknown_to_filled_with_unattributed_shares() {
             order_id: None,
             cumulative_filled: shares(100),
             avg_fill_price: Some(price(10_030)),
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     );
@@ -610,6 +614,7 @@ fn unattributed_shares_without_an_average_clear_the_cost() {
             order_id: None,
             cumulative_filled: shares(100),
             avg_fill_price: None,
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     );
@@ -634,6 +639,7 @@ fn reconcile_resolves_unknown_to_cancelled_and_releases() {
             order_id: None,
             cumulative_filled: shares(40),
             avg_fill_price: None,
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     );
@@ -661,6 +667,7 @@ fn reconcile_may_not_unfill() {
                 order_id: None,
                 cumulative_filled: shares(0),
                 avg_fill_price: None,
+                observed_cancelled: None,
                 counted_fill_ids: None,
             }
         )
@@ -683,6 +690,7 @@ fn reconcile_refuses_a_state_that_contradicts_the_quantity() {
                 order_id: None,
                 cumulative_filled: shares(40),
                 avg_fill_price: None,
+                observed_cancelled: None,
                 counted_fill_ids: None,
             }
         )
@@ -739,6 +747,7 @@ fn unknown_recovery_is_left_only_by_reconciliation() {
                 order_id: None,
                 cumulative_filled: shares(40),
                 avg_fill_price: None,
+                observed_cancelled: None,
                 counted_fill_ids: None,
             },
         );
@@ -808,6 +817,7 @@ fn terminal_orders_refuse_every_event() {
             order_id: None,
             cumulative_filled: shares(0),
             avg_fill_price: None,
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     ];
@@ -1396,6 +1406,7 @@ fn p0_0005_gpt_repro_forty_at_100_then_sixty_at_110() {
             order_id: None,
             cumulative_filled: shares(60),
             avg_fill_price: Some(price(10_500)),
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     );
@@ -1565,6 +1576,7 @@ fn p0_8c0005_a_reconciled_gap_round_trips_with_its_witness() {
             order_id: None,
             cumulative_filled: shares(60),
             avg_fill_price: Some(price(10_500)),
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     )
@@ -1706,6 +1718,7 @@ fn resolved_partial(filled: i64) -> OrderEvent {
         order_id: None,
         cumulative_filled: shares(filled),
         avg_fill_price: Some(price(10_000)),
+        observed_cancelled: None,
         counted_fill_ids: None,
     }
 }
@@ -1719,6 +1732,7 @@ fn resolved_partial_with_identity(filled: i64, counted: &[&str]) -> OrderEvent {
         order_id: None,
         cumulative_filled: shares(filled),
         avg_fill_price: Some(price(10_000)),
+        observed_cancelled: None,
         counted_fill_ids: Some(
             counted
                 .iter()
@@ -2356,6 +2370,7 @@ fn p0_0007_wire_refuses_a_held_fill_on_a_sealed_order() {
             order_id: None,
             cumulative_filled: shares(100),
             avg_fill_price: Some(price(10_000)),
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     )
@@ -2391,6 +2406,7 @@ fn resolved_sixty_counting(counted: Option<&[&str]>) -> OrderEvent {
         order_id: None,
         cumulative_filled: shares(60),
         avg_fill_price: Some(price(10_100)),
+        observed_cancelled: None,
         counted_fill_ids: counted.map(|ids| {
             ids.iter()
                 .map(|id| FillId::new(*id).expect("fill id"))
@@ -2521,4 +2537,241 @@ fn p0_8c0007_the_broker_average_stands_while_shares_stay_unnamed() {
     // shares the broker reports.
     assert_eq!(reconciled.filled_notional(), Some(money(606_000)));
     assert_eq!(reconciled.avg_fill_price(), Some(price(10_100)));
+}
+
+// ── P1 (GPT-AUTO-CHECK-8c-0007): the partial broker cancel ──────────────────
+//
+// The audit's acceptance row is one order in three parts at once: submitted
+// 100, filled 20, cancelled 30, and 50 still working. `CancelAck` cannot say
+// it — it means "the whole remainder is dead" and nothing else — and before
+// `observed_cancelled` the two available reconcile answers were both wrong:
+// `PARTIAL` left cancelled at 0 and remaining at 80, `CANCELLED` moved all 80
+// into cancelled. The broker's own cumulative cancelled figure is the third
+// number, so the record can now hold the row the broker is actually reporting.
+
+/// 100 submitted, `F-1` 20 filled, then a lost acknowledgement — the state the
+/// broker is asked about.
+fn partial_cancel_probe() -> OrderRecord {
+    let partial = step(&resting(100), fill("F-1", 20, 10_000)).next;
+    assert_eq!(partial.cumulative_filled(), shares(20));
+    assert_eq!(partial.remaining(), shares(80));
+    assert_eq!(partial.cancelled(), shares(0));
+
+    step(
+        &partial,
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    )
+    .next
+}
+
+/// A reconcile answer carrying the broker's cancelled/working split.
+fn resolved_with_cancel(observed: OrderState, filled: i64, cancelled: Option<i64>) -> OrderEvent {
+    OrderEvent::ReconcileResolved {
+        observed,
+        order_id: None,
+        cumulative_filled: shares(filled),
+        avg_fill_price: Some(price(10_000)),
+        observed_cancelled: cancelled.map(shares),
+        counted_fill_ids: None,
+    }
+}
+
+/// Puts a record that is no longer in recovery back into it, so a second
+/// broker answer can be applied to it.
+fn back_to_recovery(record: &OrderRecord) -> OrderRecord {
+    step(
+        record,
+        OrderEvent::Unknown {
+            reason: "RECHECK".to_string(),
+        },
+    )
+    .next
+}
+
+/// The audit's row, literally: `20 + 30 + 50 == 100` in one record, the order
+/// still `PARTIAL` because 50 shares are still working, and the 30 the broker
+/// confirmed cancelled released — no more and no less.
+#[test]
+fn p1_8c0007_a_partial_broker_cancel_is_one_record() {
+    let unknown = partial_cancel_probe();
+
+    let answer = step(
+        &unknown,
+        resolved_with_cancel(OrderState::Partial, 20, Some(30)),
+    );
+
+    assert_eq!(answer.reason, ExecutionReason::Reconciled);
+    assert_eq!(answer.next.state(), OrderState::Partial);
+    assert_eq!(answer.next.cumulative_filled(), shares(20));
+    assert_eq!(answer.next.cancelled(), shares(30));
+    assert_eq!(answer.next.remaining(), shares(50));
+    assert_eq!(
+        answer.next.cumulative_filled().raw()
+            + answer.next.cancelled().raw()
+            + answer.next.remaining().raw(),
+        answer.next.submitted_qty().raw(),
+        "20 filled + 30 cancelled + 50 working = the 100 submitted"
+    );
+    assert_eq!(
+        answer.effects,
+        vec![ExecutionEffect::ReleaseReservation { qty: shares(30) }],
+        "only the shares the broker confirmed dead come back"
+    );
+    // The fill is untouched by the cancel: 20 × 100.00 exactly.
+    assert_eq!(answer.next.filled_notional(), Some(money(200_000)));
+    assert_eq!(answer.next.avg_fill_price(), Some(price(10_000)));
+
+    // And the row survives a restart, because it is three fields of the
+    // record rather than a reading of one.
+    let json = serde_json::to_string(&answer.next).expect("serialize");
+    let reloaded = serde_json::from_str::<OrderRecord>(&json).expect("reload");
+    assert_eq!(reloaded, answer.next);
+    assert_eq!(reloaded.cancelled(), shares(30));
+    assert_eq!(reloaded.remaining(), shares(50));
+}
+
+/// `observed_cancelled` is cumulative, so a broker that has now killed 60 of
+/// the 100 releases the 30 it killed since the last answer — and an answer
+/// that repeats 60 releases nothing at all.
+#[test]
+fn p1_8c0007_a_second_answer_releases_only_the_new_cancellation() {
+    let first = step(
+        &partial_cancel_probe(),
+        resolved_with_cancel(OrderState::Partial, 20, Some(30)),
+    )
+    .next;
+
+    let second = step(
+        &back_to_recovery(&first),
+        resolved_with_cancel(OrderState::Partial, 20, Some(60)),
+    );
+    assert_eq!(second.next.cancelled(), shares(60));
+    assert_eq!(second.next.remaining(), shares(20));
+    assert_eq!(
+        second.effects,
+        vec![ExecutionEffect::ReleaseReservation { qty: shares(30) }],
+        "60 − 30, not 60"
+    );
+
+    let repeated = step(
+        &back_to_recovery(&second.next),
+        resolved_with_cancel(OrderState::Partial, 20, Some(60)),
+    );
+    assert_eq!(repeated.next.cancelled(), shares(60));
+    assert_eq!(repeated.next.remaining(), shares(20));
+    assert!(
+        repeated.effects.is_empty(),
+        "a cumulative answer restated releases nothing a second time"
+    );
+}
+
+/// Cancellation is the broker declaring shares dead. A later answer reporting
+/// fewer of them contradicts the earlier one, and neither is adopted.
+#[test]
+fn p1_8c0007_a_shrinking_cancelled_quantity_is_refused() {
+    let first = step(
+        &partial_cancel_probe(),
+        resolved_with_cancel(OrderState::Partial, 20, Some(30)),
+    )
+    .next;
+    let unknown = back_to_recovery(&first);
+
+    let err = reduce_order(
+        &unknown,
+        &resolved_with_cancel(OrderState::Partial, 20, Some(10)),
+    )
+    .expect_err("30 cancelled shares cannot become 10");
+
+    assert!(
+        matches!(err, ExecutionError::Conservation(_)),
+        "got {err:?}"
+    );
+    assert_eq!(unknown.cancelled(), shares(30), "and nothing moved");
+}
+
+/// More shares accounted for than were ever ordered.
+#[test]
+fn p1_8c0007_filled_and_cancelled_may_not_exceed_the_order() {
+    let unknown = partial_cancel_probe();
+
+    let err = reduce_order(
+        &unknown,
+        &resolved_with_cancel(OrderState::Partial, 20, Some(90)),
+    )
+    .expect_err("20 + 90 > 100");
+
+    assert!(
+        matches!(err, ExecutionError::Conservation(_)),
+        "got {err:?}"
+    );
+}
+
+/// The split and the state have to tell the same story: a sealed order works
+/// nothing, and an order that works nothing is not `PARTIAL`.
+#[test]
+fn p1_8c0007_the_split_and_the_observed_state_must_agree() {
+    let unknown = partial_cancel_probe();
+
+    let short = reduce_order(
+        &unknown,
+        &resolved_with_cancel(OrderState::Cancelled, 20, Some(30)),
+    )
+    .expect_err("a CANCELLED order cannot leave 50 working");
+    assert!(
+        matches!(short, ExecutionError::Conservation(_)),
+        "got {short:?}"
+    );
+
+    let idle = reduce_order(
+        &unknown,
+        &resolved_with_cancel(OrderState::Partial, 20, Some(80)),
+    )
+    .expect_err("a PARTIAL order with no remainder is not working");
+    assert!(
+        matches!(idle, ExecutionError::Conservation(_)),
+        "got {idle:?}"
+    );
+
+    // The one that does agree: the broker cancelled the whole remainder.
+    let sealed = step(
+        &unknown,
+        resolved_with_cancel(OrderState::Cancelled, 20, Some(80)),
+    );
+    assert_eq!(sealed.next.state(), OrderState::Cancelled);
+    assert_eq!(sealed.next.cancelled(), shares(80));
+    assert_eq!(sealed.next.remaining(), shares(0));
+    assert_eq!(
+        sealed.effects,
+        vec![ExecutionEffect::ReleaseReservation { qty: shares(80) }],
+        "released once, not once per path"
+    );
+}
+
+/// `None` is not "nothing was cancelled" — it is "the broker reported no
+/// split", and it keeps the answer this reducer always gave: a working order's
+/// cancelled quantity does not move, and a terminal one retires its remainder.
+#[test]
+fn p1_8c0007_no_split_reported_keeps_the_answer_it_always_gave() {
+    let unknown = partial_cancel_probe();
+
+    let working = step(
+        &unknown,
+        resolved_with_cancel(OrderState::Partial, 20, None),
+    );
+    assert_eq!(working.next.cancelled(), shares(0));
+    assert_eq!(working.next.remaining(), shares(80));
+    assert!(working.effects.is_empty());
+
+    let sealed = step(
+        &unknown,
+        resolved_with_cancel(OrderState::Cancelled, 20, None),
+    );
+    assert_eq!(sealed.next.cancelled(), shares(80));
+    assert_eq!(sealed.next.remaining(), shares(0));
+    assert_eq!(
+        sealed.effects,
+        vec![ExecutionEffect::ReleaseReservation { qty: shares(80) }]
+    );
 }

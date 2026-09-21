@@ -23,8 +23,11 @@
 //!    equations — see rule 5.
 //! 2. **A cancel request releases nothing.** `IMP-40` §13: sending a cancel for
 //!    the unfilled 60 of a 100-share order does not free the 60. Only
-//!    [`OrderEvent::CancelAck`], [`OrderEvent::Rejected`] and a reconciled
-//!    `CANCELLED`/`REJECTED` emit [`ExecutionEffect::ReleaseReservation`].
+//!    [`OrderEvent::CancelAck`], [`OrderEvent::Rejected`], a reconciled
+//!    `CANCELLED`/`REJECTED` and a reconciliation whose `observed_cancelled`
+//!    is larger than the one held ([`OrderEvent::ReconcileResolved`]) emit
+//!    [`ExecutionEffect::ReleaseReservation`] — each of them a broker
+//!    confirmation, never a local request.
 //! 3. **A replayed fill moves nothing; a contradictory one reconciles.** A
 //!    restart that re-reads the same broker tape lands on the same numbers, so
 //!    a known `fill_id` restating the same facts is a quiet transition, not an
@@ -713,6 +716,32 @@ pub enum OrderEvent {
         cumulative_filled: Qty,
         /// Average fill price the broker reports, when it reports one.
         avg_fill_price: Option<Price>,
+        /// **Cumulative** quantity the broker's order detail says it has
+        /// cancelled on this order — the one number that can state a *partial*
+        /// cancel (`GPT-AUTO-CHECK-8c-0007` P1).
+        ///
+        /// [`OrderEvent::CancelAck`] carries a single meaning, "the whole
+        /// remainder is confirmed dead", so a broker that killed 30 of a
+        /// 100-share order and left 50 working has no acknowledgement to send:
+        /// the record it needs is `filled 20 / cancelled 30 / remaining 50`,
+        /// and before this field no event could name that third number. The
+        /// broker order detail reports it directly, so it is carried rather
+        /// than derived.
+        ///
+        /// `Some(c)` **replaces** [`OrderRecord::cancelled`] and re-derives the
+        /// remainder as `submitted − cumulative_filled − c`; the increase over
+        /// the cancelled quantity already held is what
+        /// [`ExecutionEffect::ReleaseReservation`] frees, so a reconciliation
+        /// that repeats the same `c` releases nothing a second time. It is
+        /// cumulative and therefore monotone: a smaller figure would un-cancel
+        /// shares the broker already declared dead, and is refused rather than
+        /// adopted.
+        ///
+        /// `None` is the answer of a broker that reported no split, and keeps
+        /// the behaviour that predates this field: a working order's cancelled
+        /// quantity does not move, and a terminal `CANCELLED`/`REJECTED` retires
+        /// its whole remainder.
+        observed_cancelled: Option<Qty>,
         /// Fill ids the broker's own order detail says are **already counted**
         /// in `cumulative_filled`. This is the durable fill identity of
         /// IN-0053 travelling with the reconciliation answer, not a new number
@@ -1333,6 +1362,7 @@ pub fn reduce_order(
             order_id,
             cumulative_filled,
             avg_fill_price,
+            observed_cancelled,
             counted_fill_ids,
         } => apply_reconciled(
             record,
@@ -1340,6 +1370,7 @@ pub fn reduce_order(
             order_id.as_ref(),
             *cumulative_filled,
             *avg_fill_price,
+            *observed_cancelled,
             counted_fill_ids.as_deref(),
         )?,
     };
@@ -1741,6 +1772,33 @@ fn exact_named_notional(fills: &FillLedger) -> Result<Option<Money>, ExecutionEr
 /// of the position is genuinely unknown, so the average and the notional are
 /// cleared rather than left showing a number that is now wrong.
 ///
+/// # The cancelled/working split
+///
+/// `observed_cancelled` is the broker's cumulative cancelled quantity, and it
+/// is the only way a *partial* cancel reaches this record
+/// (`GPT-AUTO-CHECK-8c-0007` P1). With `Some(c)` the order's three quantities
+/// are taken from broker truth together rather than one at a time:
+/// `cancelled = c` and `remaining = submitted − cumulative_filled − c`, so the
+/// audit's row — submitted 100, filled 20, cancelled 30, working 50 — is one
+/// record rather than a choice between two wrong ones. Four ways that answer
+/// can be self-contradictory are refused instead of adopted, each with the
+/// record left untouched:
+///
+/// * `c` below the cancelled quantity already held — cancellation is the
+///   broker declaring shares dead, and the dead do not come back to work.
+/// * `cumulative_filled + c` above `submitted` — more shares accounted for
+///   than were ever ordered.
+/// * a working observed state (`ACK`/`PARTIAL`/`PENDING_CANCEL`) with no
+///   remainder left — an order working nothing is not working.
+/// * a terminal observed state with a remainder left — a sealed order has no
+///   shares at the venue.
+///
+/// The increase `c − cancelled` is released through the ordinary
+/// [`ExecutionEffect::ReleaseReservation`], so `IMP-40` §13 still holds in both
+/// directions: a cancel *request* frees nothing, and what reconciliation frees
+/// is exactly what the broker confirmed cancelled — once, because `c` is
+/// cumulative and a repeated answer has no increase in it.
+///
 /// # Fills held for attribution
 ///
 /// This is also where [`hold_for_attribution`]'s question is answered
@@ -1794,6 +1852,7 @@ fn apply_reconciled(
     observed_order_id: Option<&OrderId>,
     observed_filled: Qty,
     observed_avg: Option<Price>,
+    observed_cancelled: Option<Qty>,
     counted_fill_ids: Option<&[FillId]>,
 ) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
     if record.state != OrderState::UnknownRecovery {
@@ -1841,6 +1900,52 @@ fn apply_reconciled(
             "reconciled state and cumulative filled quantity disagree",
         ));
     }
+
+    // The broker's cancelled/working split, when it sent one. Validated here
+    // and applied below, so a contradictory answer leaves the record untouched
+    // rather than half-adopted.
+    let reconciled_cancelled = match observed_cancelled {
+        None => None,
+        Some(cancelled) => {
+            whole_shares("reconciled.observed_cancelled", cancelled)?;
+            if cancelled.raw() < 0 {
+                return Err(ExecutionError::invalid_field(
+                    "reconciled.observed_cancelled",
+                    "must not be negative",
+                ));
+            }
+            if cancelled.raw() < record.cancelled.raw() {
+                return Err(ExecutionError::Conservation(
+                    "reconciliation may not un-cancel shares that were already cancelled",
+                ));
+            }
+            let remaining = record
+                .submitted_qty
+                .raw()
+                .checked_sub(observed_filled.raw())
+                .and_then(|working| working.checked_sub(cancelled.raw()))
+                .ok_or(ExecutionError::Overflow("reconciled.remaining"))?;
+            if remaining < 0 {
+                return Err(ExecutionError::Conservation(
+                    "the filled and cancelled quantities the broker reports exceed the order",
+                ));
+            }
+            // The split and the state the broker reports have to be the same
+            // story. `is_terminal` answers both halves: a resting order works
+            // a remainder, a sealed one has none.
+            if !observed.is_terminal() && remaining == 0 {
+                return Err(ExecutionError::Conservation(
+                    "a working order with no remainder is not working",
+                ));
+            }
+            if observed.is_terminal() && remaining > 0 {
+                return Err(ExecutionError::Conservation(
+                    "a terminal order leaves no remainder at the broker",
+                ));
+            }
+            Some((cancelled, remaining))
+        }
+    };
 
     let held = record.pending_attribution.total_qty_raw()?;
 
@@ -1906,6 +2011,12 @@ fn apply_reconciled(
     }
     next.cumulative_filled = observed_filled;
     next.remaining = shares(record.remaining.raw() - delta)?;
+    if let Some((cancelled, remaining)) = reconciled_cancelled {
+        // Broker truth states all three quantities at once; the remainder
+        // derived from the fill delta alone does not know about the cancel.
+        next.cancelled = cancelled;
+        next.remaining = shares(remaining)?;
+    }
 
     let mut effects = Vec::new();
     if held > 0 {
@@ -2119,6 +2230,24 @@ fn apply_reconciled(
         next.filled_notional = exact;
     }
 
+    // Only the *increase* is released: `observed_cancelled` is cumulative, so
+    // an answer repeating a figure already held frees nothing a second time.
+    if let Some((cancelled, _)) = reconciled_cancelled {
+        let released = cancelled
+            .raw()
+            .checked_sub(record.cancelled.raw())
+            .ok_or(ExecutionError::Overflow("reconciled.released"))?;
+        if released > 0 {
+            effects.push(ExecutionEffect::ReleaseReservation {
+                qty: shares(released)?,
+            });
+        }
+    }
+
+    // A terminal state with no split reported retires whatever is still
+    // working. With a split there is nothing left to retire — the checks above
+    // refused a terminal answer that kept a remainder — so this is a no-op
+    // rather than a second release of the same shares.
     if matches!(observed, OrderState::Cancelled | OrderState::Rejected) {
         let released = next.remaining;
         next.cancelled = shares(next.cancelled.raw() + released.raw())?;

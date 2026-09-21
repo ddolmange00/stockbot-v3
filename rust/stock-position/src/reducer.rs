@@ -125,6 +125,11 @@ fn apply_mechanical(
             purpose,
             ..
         } => on_exit_order_submitted(state, order_id, *qty, *purpose),
+        PositionEvent::ExitOrderCancelled {
+            order_id,
+            cancelled_qty,
+            ..
+        } => on_exit_order_cancelled(state, order_id, *cancelled_qty),
         PositionEvent::Fill {
             fill_id,
             order_id,
@@ -736,6 +741,67 @@ fn on_exit_order_submitted(
         state.with_exit_order(order_id.clone(), order),
         Vec::new(),
         ReasonCode::ExitOrderRegistered,
+    ))
+}
+
+/// Records the broker's confirmed cancellation on a registered reduce order.
+///
+/// Registration promises shares: `Σ outstanding ≤ position qty`, so until this
+/// event existed a cancelled exit order went on promising its whole unfilled
+/// size and every later exit was refused for the rest of the lot's life
+/// (`GPT-AUTO-CHECK-0010` 잔여). [`crate::ExitOrder::outstanding_raw`] now
+/// subtracts the cancellation, so the ceiling moves by arithmetic rather than
+/// by a second rule.
+///
+/// Three refusals, and they are the SELL-side form of the ones
+/// `stock_execution`'s `observed_cancelled` makes:
+///
+/// * An order this position never registered. It is not a cancellation of
+///   anything this book can reason about, and inventing a row for it would let
+///   an unregistered id raise the exit ceiling — the inverse of the hole
+///   `ExitOrderSubmitted` closed.
+/// * A figure below the one already held. The quantity is cumulative, which is
+///   what makes a redelivered broker answer resolve the same shares rather
+///   than twice as many, and cumulative means monotone.
+/// * `filled + cancelled` above the order's size — more shares accounted for
+///   than the order was ever sent for.
+///
+/// Nothing about the position's own quantity, cost or capital moves here: a
+/// cancellation is the absence of a sale, not a sale.
+fn on_exit_order_cancelled(
+    state: &PositionState,
+    order_id: &OrderId,
+    cancelled_qty: Qty,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+
+    let Some(existing) = state.exit_orders().get(order_id) else {
+        return Err(PositionError::invalid_field(
+            "exit_order_cancelled.order_id",
+            &format!("order {order_id} is not a registered reduce order"),
+        ));
+    };
+    let cancelled = existing
+        .with_cancelled(cancelled_qty)
+        .map_err(|err| match err {
+            PositionError::ConservationViolated { detail, .. } => {
+                PositionError::ConservationViolated {
+                    order: order_id.to_string(),
+                    detail,
+                }
+            }
+            other => other,
+        })?;
+    if &cancelled == existing {
+        // The same cumulative figure restated: the broker is repeating itself.
+        return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+    }
+
+    Ok((
+        state.with_exit_order(order_id.clone(), cancelled),
+        Vec::new(),
+        ReasonCode::ExitOrderCancelled,
     ))
 }
 

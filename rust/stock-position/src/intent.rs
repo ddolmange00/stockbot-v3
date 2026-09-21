@@ -81,6 +81,10 @@ code_enum! {
         /// A reduce order was registered against the position, so its fills
         /// can be attributed to it (`GPT-AUTO-CHECK-0010` P0).
         ExitOrderRegistered => "EXIT_ORDER_REGISTERED",
+        /// The broker confirmed a cancellation on a registered reduce order,
+        /// so the shares it no longer promises are free for a later exit
+        /// (`GPT-AUTO-CHECK-0010` 잔여, `plan/S8.md` D ④-c).
+        ExitOrderCancelled => "EXIT_ORDER_CANCELLED",
         /// A working rung was cancelled.
         TrancheReaped => "TRANCHE_REAPED",
         /// The kill switch engaged: new risk is blocked and a cancel was

@@ -305,6 +305,28 @@ pub fn fill_event(id: &str, qty: i64, at: i64, fee: i64) -> OrderEvent {
     }
 }
 
+/// A broker reconciliation answer.
+///
+/// `cancelled` is the broker's **cumulative** cancelled quantity — the field
+/// that lets one record hold a partial cancel (`GPT-AUTO-CHECK-8c-0007` P1).
+/// `None` is the answer of a broker that reported no cancelled/working split
+/// and is what every row before 13 sends.
+pub fn reconciled_event(
+    observed: OrderState,
+    cumulative_filled: i64,
+    avg: i64,
+    cancelled: Option<i64>,
+) -> OrderEvent {
+    OrderEvent::ReconcileResolved {
+        observed,
+        order_id: None,
+        cumulative_filled: shares(cumulative_filled),
+        avg_fill_price: Some(price(avg)),
+        observed_cancelled: cancelled.map(shares),
+        counted_fill_ids: None,
+    }
+}
+
 /// Applies `event` and hands back the advanced record together with the reason,
 /// so a row can assert both without restating the call.
 pub fn advance(record: &OrderRecord, event: &OrderEvent) -> (OrderRecord, ExecutionReason) {
@@ -544,6 +566,15 @@ pub fn apply(state: &PositionState, event: PositionEvent) -> PositionState {
 /// Status of a planned rung, by rung id.
 pub fn rung_status(state: &PositionState, id: &str) -> stock_position::RungStatus {
     state.ladder().by_id(&rung_id(id)).expect("rung").1.status()
+}
+
+/// A registered reduce order, by broker order id — the SELL-side counterpart
+/// of [`progress`] (`GPT-AUTO-CHECK-0010`).
+pub fn exit_order(state: &PositionState, broker_id: &str) -> stock_position::ExitOrder {
+    *state
+        .exit_orders()
+        .get(&order_id(broker_id))
+        .expect("registered reduce order")
 }
 
 /// Per-order progress of a rung, by broker order id.
@@ -1064,6 +1095,7 @@ fn assert_no_blind_retry(row: &'static str) {
             avg_fill_price: Some(price(ENTRY)),
             // No fill is held for attribution here, so identity is not read
             // (`apply_reconciled`: the `held > 0 && delta > 0` row).
+            observed_cancelled: None,
             counted_fill_ids: None,
         },
     )

@@ -43,3 +43,7 @@ pytest conformance·contract_trace   37 passed(stockcore 재빌드 없음 = 계�
 
 ## 5. 요청 형식
 findings 는 frozen 매핑 + file:line + 재현 골든 스케치. 새 IN id·아키텍처 항목 금지. 회신은 `GPT-AUTO-CHECK-8c-0008`.
+
+## Addendum (14:05 KST) — 같은 재감사에 포함 요청
+- GPT-8c-0007 P1(브로커 부분취소) 순수 어휘 반영: execution `ReconcileResolved.observed_cancelled: Option<Qty>`(누적; `Some(c)` → `cancelled = c`·`remaining = submitted − filled − c`, 감소·초과·working↔잔량0·terminal↔잔량>0 거부, 해제 = 증분만) + position `ExitOrderCancelled{order_id, cancelled_qty}`(누적; `ExitOrder.cancelled`, outstanding 자동 해제, 행 유지) + E2E ⑬ 두 장부 보존식 일치. 축 6 = 누적 의미·증분 해제·행 유지(재등록 방지) 결정의 정본 정합, `BrokerTruth`/`Reconciled` 경로가 exit order cancelled 를 나르지 않는 점의 심각도.
+- 스냅샷: `cargo test --workspace` 1717 passed / 0 failed(order 93·E2E 15·reducer 63·state wire 27) · clippy 0 · fmt 0 (14:05 KST).

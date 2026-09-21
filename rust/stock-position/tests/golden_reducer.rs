@@ -2423,3 +2423,249 @@ fn full_exit_fill_closes_the_position() {
     assert_eq!(t.next.phase(), PositionPhase::Closed);
     assert_eq!(t.next.avg_price(), price(10_000));
 }
+
+// ── P1 (GPT-AUTO-CHECK-0010 잔여): a cancelled exit order stops promising ────
+//
+// Registering a reduce order is a promise against the position:
+// `Σ outstanding ≤ position qty`. With no way to record a cancellation that
+// promise never expired — a 100-share exit the broker killed went on counting
+// against the ceiling, and every later exit was refused for the rest of the
+// lot's life. `ExitOrderCancelled` is the broker's cumulative confirmed
+// cancellation, and `outstanding` subtracts it.
+
+/// The broker cancels 30 of a 100-share exit order: the position gets those 30
+/// shares of exit capacity back, and the order goes on owning the 70 it is
+/// still working.
+#[test]
+fn p1_0010_a_partly_cancelled_exit_order_frees_what_it_no_longer_promises() {
+    let (state, ctx) = exiting_with_registered_order(100);
+    assert_eq!(state.exit_outstanding_raw(), 100);
+
+    let cancelled = step(
+        &state,
+        PositionEvent::ExitOrderCancelled {
+            ordering: key(4),
+            order_id: order("o-exit"),
+            cancelled_qty: shares(30),
+        },
+        &ctx,
+    )
+    .expect("a confirmed cancellation");
+
+    assert_eq!(cancelled.reason, ReasonCode::ExitOrderCancelled);
+    assert!(cancelled.intents.is_empty(), "a cancel sells nothing");
+    let next = cancelled.next;
+    assert_eq!(next.qty(), state.qty(), "the book did not move");
+    assert_eq!(next.cost_basis(), state.cost_basis());
+    let registered = next.exit_orders().get(&order("o-exit")).expect("order");
+    assert_eq!(registered.qty(), shares(100));
+    assert_eq!(registered.filled(), shares(0));
+    assert_eq!(registered.cancelled(), shares(30));
+    assert_eq!(registered.outstanding_raw(), 70);
+    assert_eq!(next.exit_outstanding_raw(), 70);
+
+    // The freed capacity is real: before the cancellation this registration
+    // was refused as a short.
+    let refused = step(
+        &state,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(4),
+            order_id: order("o-exit-2"),
+            qty: shares(30),
+            purpose: Purpose::Reduce,
+        },
+        &ctx,
+    )
+    .expect_err("130 promised of 100 held");
+    assert!(
+        matches!(refused, PositionError::ConservationViolated { .. }),
+        "got {refused}"
+    );
+
+    let second = step(
+        &next,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(5),
+            order_id: order("o-exit-2"),
+            qty: shares(30),
+            purpose: Purpose::Reduce,
+        },
+        &ctx,
+    )
+    .expect("70 working + 30 new = the 100 held");
+    assert_eq!(second.reason, ReasonCode::ExitOrderRegistered);
+    assert_eq!(second.next.exit_outstanding_raw(), 100);
+}
+
+/// The whole order cancelled: it promises nothing, so the position's exit
+/// capacity is whole again — and the row stays in the registry, so the order
+/// id keeps its identity and a fill arriving after it is refused rather than
+/// unattributable.
+#[test]
+fn p1_0010_a_fully_cancelled_exit_order_promises_nothing() {
+    let (state, ctx) = exiting_with_registered_order(100);
+
+    let cancelled = apply(
+        &state,
+        PositionEvent::ExitOrderCancelled {
+            ordering: key(4),
+            order_id: order("o-exit"),
+            cancelled_qty: shares(100),
+        },
+        &ctx,
+    );
+    assert_eq!(cancelled.exit_outstanding_raw(), 0);
+    let registered = cancelled
+        .exit_orders()
+        .get(&order("o-exit"))
+        .expect("the row is kept, not dropped");
+    assert_eq!(registered.cancelled(), shares(100));
+    assert!(registered.is_done(), "nothing is working on it");
+
+    // A fresh exit for the whole position registers again.
+    let replaced = apply(
+        &cancelled,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(5),
+            order_id: order("o-exit-2"),
+            qty: shares(100),
+            purpose: Purpose::Exit,
+        },
+        &ctx,
+    );
+    assert_eq!(replaced.exit_outstanding_raw(), 100);
+
+    // And a late fill on the dead order is refused by the order's own
+    // conservation equation: 100 cancelled leaves no share for it to sell.
+    let err = step(
+        &replaced,
+        PositionEvent::Fill {
+            ordering: key(6),
+            fill_id: fill("f-late"),
+            order_id: order("o-exit"),
+            side: Side::Sell,
+            qty: shares(10),
+            price: price(10_400),
+        },
+        &ctx,
+    )
+    .expect_err("a cancelled order sells nothing");
+    match err {
+        PositionError::ConservationViolated { order, detail } => {
+            assert_eq!(order, "o-exit");
+            assert!(detail.contains("cancelled 100"), "{detail}");
+        }
+        other => panic!("expected a conservation refusal, got {other}"),
+    }
+}
+
+/// The quantity is the broker's cumulative confirmation, which is what makes a
+/// redelivered answer resolve the same shares rather than twice as many — so
+/// it is monotone, and a restatement is a no-op.
+#[test]
+fn p1_0010_a_shrinking_cancellation_is_refused() {
+    let (state, ctx) = exiting_with_registered_order(100);
+    let cancelled = apply(
+        &state,
+        PositionEvent::ExitOrderCancelled {
+            ordering: key(4),
+            order_id: order("o-exit"),
+            cancelled_qty: shares(30),
+        },
+        &ctx,
+    );
+
+    let err = step(
+        &cancelled,
+        PositionEvent::ExitOrderCancelled {
+            ordering: key(5),
+            order_id: order("o-exit"),
+            cancelled_qty: shares(10),
+        },
+        &ctx,
+    )
+    .expect_err("30 cancelled shares cannot become 10");
+    assert!(err.to_string().contains("may not decrease"), "got {err}");
+
+    let restated = step(
+        &cancelled,
+        PositionEvent::ExitOrderCancelled {
+            ordering: key(5),
+            order_id: order("o-exit"),
+            cancelled_qty: shares(30),
+        },
+        &ctx,
+    )
+    .expect("the broker repeating itself");
+    assert_eq!(restated.reason, ReasonCode::NoChange);
+    assert_eq!(restated.next.exit_orders(), cancelled.exit_orders());
+    assert_eq!(restated.next.exit_outstanding_raw(), 70);
+}
+
+/// One equation covers fills and cancellations together: an order may not sell
+/// and kill more shares than it was sent for.
+#[test]
+fn p1_0010_a_cancellation_beyond_the_order_is_refused() {
+    let (state, ctx) = exiting_with_registered_order(40);
+    let sold = apply(
+        &state,
+        PositionEvent::Fill {
+            ordering: key(4),
+            fill_id: fill("f-tp"),
+            order_id: order("o-exit"),
+            side: Side::Sell,
+            qty: shares(20),
+            price: price(10_400),
+        },
+        &ctx,
+    );
+    assert_eq!(sold.exit_outstanding_raw(), 20);
+
+    let err = step(
+        &sold,
+        PositionEvent::ExitOrderCancelled {
+            ordering: key(5),
+            order_id: order("o-exit"),
+            cancelled_qty: shares(30),
+        },
+        &ctx,
+    )
+    .expect_err("20 sold + 30 cancelled on a 40-share order");
+
+    match err {
+        PositionError::ConservationViolated { order, detail } => {
+            assert_eq!(order, "o-exit");
+            assert!(
+                detail.contains("40 shares the order was sent for"),
+                "{detail}"
+            );
+        }
+        other => panic!("expected a conservation refusal, got {other}"),
+    }
+    assert_eq!(sold.exit_outstanding_raw(), 20, "and nothing moved");
+}
+
+/// The inverse of the hole `ExitOrderSubmitted` closed: an id the position
+/// never registered cannot raise its exit ceiling by claiming to have been
+/// cancelled.
+#[test]
+fn p1_0010_an_unregistered_order_cannot_be_cancelled() {
+    let (state, ctx) = exiting_with_registered_order(100);
+
+    let err = step(
+        &state,
+        PositionEvent::ExitOrderCancelled {
+            ordering: key(4),
+            order_id: order("o-nobody-sent-this"),
+            cancelled_qty: shares(30),
+        },
+        &ctx,
+    )
+    .expect_err("an unregistered order is not cancellable");
+
+    assert!(
+        err.to_string().contains("not a registered reduce order"),
+        "got {err}"
+    );
+    assert_eq!(state.exit_outstanding_raw(), 100, "and nothing moved");
+}

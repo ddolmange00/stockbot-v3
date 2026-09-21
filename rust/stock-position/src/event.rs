@@ -156,6 +156,32 @@ pub enum PositionEvent {
         /// What the order is for. An `ADD` is refused — a buy has a rung.
         purpose: Purpose,
     },
+    /// The broker confirmed it will not work part or all of a registered
+    /// reduce order any further.
+    ///
+    /// Registration is a promise against the position: `Σ outstanding` may
+    /// never pass the shares held, so an order that is cancelled and says so
+    /// nowhere keeps promising shares no broker is working, and every later
+    /// exit is refused for the rest of the lot's life (`GPT-AUTO-CHECK-0010`
+    /// 잔여, `plan/S8.md` D ④-c). This is the event that says so.
+    ///
+    /// It is the SELL-side counterpart of `stock_execution`'s
+    /// `observed_cancelled` and carries the same kind of number — the broker's
+    /// **cumulative** confirmed cancellation on that order, not an increment —
+    /// so a redelivered answer resolves the same shares rather than twice as
+    /// many. The order row stays in the registry when it resolves: a fill
+    /// arriving afterwards is then refused by the order's own conservation
+    /// equation instead of becoming an unattributable sell.
+    ExitOrderCancelled {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Registered reduce order the broker cancelled on. An order this
+        /// position never registered is refused.
+        order_id: OrderId,
+        /// Cumulative shares the broker confirms will never fill on it.
+        /// `filled + cancelled` may not pass the order's size.
+        cancelled_qty: Qty,
+    },
     /// The broker acknowledged a cancel. Only now may the unfilled remainder
     /// be released, and only this order's remainder.
     ///
@@ -266,6 +292,7 @@ impl PositionEvent {
             PositionEvent::Fill { ordering, .. }
             | PositionEvent::PartialFill { ordering, .. }
             | PositionEvent::ExitOrderSubmitted { ordering, .. }
+            | PositionEvent::ExitOrderCancelled { ordering, .. }
             | PositionEvent::CancelAck { ordering, .. }
             | PositionEvent::CancelRejected { ordering, .. }
             | PositionEvent::LostAck { ordering, .. }
@@ -287,6 +314,7 @@ impl PositionEvent {
             PositionEvent::Fill { .. } => "FILL",
             PositionEvent::PartialFill { .. } => "PARTIAL_FILL",
             PositionEvent::ExitOrderSubmitted { .. } => "EXIT_ORDER_SUBMITTED",
+            PositionEvent::ExitOrderCancelled { .. } => "EXIT_ORDER_CANCELLED",
             PositionEvent::CancelAck { .. } => "CANCEL_ACK",
             PositionEvent::CancelRejected { .. } => "CANCEL_REJECTED",
             PositionEvent::LostAck { .. } => "LOST_ACK",

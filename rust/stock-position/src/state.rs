@@ -728,23 +728,42 @@ impl LadderRung {
 /// execution side knew which broker order sold the shares and the position
 /// side had thrown that identity away (`GPT-AUTO-CHECK-0010` P0, IN-0024).
 ///
-/// A registered order is a ceiling as well as a name: `filled` may never pass
-/// `qty`, so a broker that reports more sold than was ever asked for is a
-/// reconciliation question rather than a smaller position.
+/// A registered order is a ceiling as well as a name: `filled + cancelled` may
+/// never pass `qty`, so a broker that reports more sold than was ever asked for
+/// is a reconciliation question rather than a smaller position.
+///
+/// # Outstanding, not submitted
+///
+/// What the registry promises the position is
+/// [`ExitOrder::outstanding_raw`] — `qty − filled − cancelled` — and not `qty`.
+/// A cancelled order that kept promising its whole size would block every
+/// later exit for the rest of the lot's life: `Σ outstanding ≤ position qty`
+/// would still be counting shares no broker is working
+/// (`GPT-AUTO-CHECK-0010` 잔여, `plan/S8.md` D ④-c). The row itself is kept
+/// rather than removed when the order resolves, so the identity a fill is
+/// judged against survives the cancel and the order id cannot be re-registered
+/// under different terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(into = "ExitOrderWire", try_from = "ExitOrderWire")]
 pub struct ExitOrder {
     qty: Qty,
     filled: Qty,
+    cancelled: Qty,
     purpose: Purpose,
 }
 
 /// Untrusted shape of [`ExitOrder`]; only reachable through `TryFrom`.
+///
+/// `cancelled` has no `serde` default on purpose: a document written before
+/// the field existed and one whose cancellation was deleted would otherwise
+/// be the same document, and the difference is an order that promises shares
+/// nobody is working (`GPT-AUTO-CHECK-8c-0005` P0-3 applied to this registry).
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExitOrderWire {
     qty: Qty,
     filled: Qty,
+    cancelled: Qty,
     purpose: Purpose,
 }
 
@@ -753,6 +772,7 @@ impl From<ExitOrder> for ExitOrderWire {
         ExitOrderWire {
             qty: order.qty,
             filled: order.filled,
+            cancelled: order.cancelled,
             purpose: order.purpose,
         }
     }
@@ -763,6 +783,7 @@ impl TryFrom<ExitOrderWire> for ExitOrder {
 
     fn try_from(wire: ExitOrderWire) -> Result<ExitOrder, PositionError> {
         let order = ExitOrder::submitted(wire.qty, wire.purpose)?;
+        let order = order.with_cancelled(wire.cancelled)?;
         order.with_fill(wire.filled)
     }
 }
@@ -789,6 +810,7 @@ impl ExitOrder {
         Ok(ExitOrder {
             qty,
             filled: Qty::new(0, 0)?,
+            cancelled: Qty::new(0, 0)?,
             purpose,
         })
     }
@@ -803,19 +825,27 @@ impl ExitOrder {
         self.filled
     }
 
+    /// Shares the broker confirmed will never fill on it.
+    pub const fn cancelled(&self) -> Qty {
+        self.cancelled
+    }
+
     /// What the order is for.
     pub const fn purpose(&self) -> Purpose {
         self.purpose
     }
 
-    /// Shares still working at the broker.
+    /// Shares still working at the broker — what the order still promises the
+    /// position, which is neither its size nor its unfilled part once a cancel
+    /// has been confirmed.
     pub fn outstanding_raw(&self) -> i64 {
-        self.qty.raw() - self.filled.raw()
+        self.qty.raw() - self.filled.raw() - self.cancelled.raw()
     }
 
-    /// Whether the whole order has filled.
-    pub const fn is_done(&self) -> bool {
-        self.filled.raw() == self.qty.raw()
+    /// Whether the broker is working nothing further on this order, whether it
+    /// ended by filling, by cancellation or by both.
+    pub fn is_done(&self) -> bool {
+        self.outstanding_raw() == 0
     }
 
     /// Replaces the cumulative filled quantity, refusing a total the order was
@@ -828,17 +858,63 @@ impl ExitOrder {
                 "must not be negative",
             ));
         }
-        if filled.raw() > self.qty.raw() {
+        let accounted = filled
+            .raw()
+            .checked_add(self.cancelled.raw())
+            .ok_or(PositionError::Overflow("exit_order.filled"))?;
+        if accounted > self.qty.raw() {
             return Err(PositionError::ConservationViolated {
                 order: "exit_order".to_string(),
                 detail: format!(
-                    "filled {} exceeds the {} shares the order was sent for",
+                    "filled {} and cancelled {} exceed the {} shares the order was sent for",
                     filled.raw(),
+                    self.cancelled.raw(),
                     self.qty.raw()
                 ),
             });
         }
         Ok(ExitOrder { filled, ..*self })
+    }
+
+    /// Replaces the cumulative cancelled quantity.
+    ///
+    /// Cumulative rather than incremental, for the reason
+    /// `stock_execution`'s own `observed_cancelled` is: a broker answer
+    /// restated is then the no-op it should be instead of a second
+    /// cancellation of the same shares. It is therefore monotone — a figure
+    /// below the one already held would put shares the broker declared dead
+    /// back to work — and it shares the order's one conservation equation with
+    /// the fills.
+    pub fn with_cancelled(&self, cancelled: Qty) -> Result<ExitOrder, PositionError> {
+        whole_shares("exit_order.cancelled", cancelled)?;
+        if cancelled.raw() < 0 {
+            return Err(PositionError::invalid_field(
+                "exit_order.cancelled",
+                "must not be negative",
+            ));
+        }
+        if cancelled.raw() < self.cancelled.raw() {
+            return Err(PositionError::invalid_field(
+                "exit_order.cancelled",
+                "is cumulative and may not decrease",
+            ));
+        }
+        let accounted = cancelled
+            .raw()
+            .checked_add(self.filled.raw())
+            .ok_or(PositionError::Overflow("exit_order.cancelled"))?;
+        if accounted > self.qty.raw() {
+            return Err(PositionError::ConservationViolated {
+                order: "exit_order".to_string(),
+                detail: format!(
+                    "filled {} and cancelled {} exceed the {} shares the order was sent for",
+                    self.filled.raw(),
+                    cancelled.raw(),
+                    self.qty.raw()
+                ),
+            });
+        }
+        Ok(ExitOrder { cancelled, ..*self })
     }
 
     /// Adds one fill to the cumulative, refusing an overfill.

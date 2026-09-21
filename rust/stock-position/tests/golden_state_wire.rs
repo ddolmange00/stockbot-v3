@@ -254,6 +254,51 @@ fn exited() -> PositionState {
     )
 }
 
+/// A reduce order the broker partly cancelled: 100 sent, 60 sold, 30 confirmed
+/// dead and 10 still working.
+///
+/// The registry's third number. Before [`PositionEvent::ExitOrderCancelled`]
+/// the row could only say 100 sent and 60 sold, so the 30 the broker had
+/// killed went on being promised to the position and no later exit could be
+/// registered against them (`GPT-AUTO-CHECK-0010` 잔여, `plan/S8.md` D ④-c).
+fn partly_cancelled_exit() -> PositionState {
+    let exiting = apply(
+        &planned(),
+        PositionEvent::ExitRequested {
+            ordering: key(2),
+            reason: ExitReason::ThesisInvalidated,
+        },
+    );
+    let submitted = apply(
+        &exiting,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(3),
+            order_id: order("BRK-X"),
+            qty: shares(100),
+            purpose: Purpose::Exit,
+        },
+    );
+    let sold = apply(
+        &submitted,
+        PositionEvent::Fill {
+            ordering: key(4),
+            fill_id: fill("F-X"),
+            order_id: order("BRK-X"),
+            side: Side::Sell,
+            qty: shares(60),
+            price: price(10_100),
+        },
+    );
+    apply(
+        &sold,
+        PositionEvent::ExitOrderCancelled {
+            ordering: key(5),
+            order_id: order("BRK-X"),
+            cancelled_qty: shares(30),
+        },
+    )
+}
+
 /// Every representative lot with the name its golden reports.
 fn representatives() -> Vec<(&'static str, PositionState)> {
     vec![
@@ -382,6 +427,28 @@ fn the_serialised_shape_is_unchanged() {
     // is empty; `exited()` below is where it carries one
     // (`GPT-AUTO-CHECK-0010` P0).
     assert_eq!(doc["exit_orders"], json!({}));
+    // And the registry's own three numbers, on the lot that carries one: the
+    // shares the order was sent for, the shares it sold, and the shares the
+    // broker confirmed it will never sell. `outstanding` is read from the
+    // three rather than stored beside them.
+    let cancelled_doc = serde_json::to_value(partly_cancelled_exit()).expect("serialize");
+    assert_eq!(
+        cancelled_doc["exit_orders"],
+        json!({
+            "BRK-X": {
+                "qty": {"raw": 100, "scale": 0},
+                "filled": {"raw": 60, "scale": 0},
+                "cancelled": {"raw": 30, "scale": 0},
+                "purpose": "EXIT",
+            }
+        })
+    );
+    assert_eq!(partly_cancelled_exit().exit_outstanding_raw(), 10);
+    assert_eq!(
+        roundtrip(&partly_cancelled_exit()),
+        partly_cancelled_exit(),
+        "the cancellation survives the wire"
+    );
     assert_eq!(
         doc["fills"],
         json!([{
@@ -757,18 +824,47 @@ fn wire_rejects_a_malformed_fill_row() {
 }
 
 /// The SELL-side registry is checked on the way in exactly as the rungs are: a
-/// reduce order that has filled more than it was sent for could never have
-/// been reached in process, and a restored one that claims it is a ledger that
-/// lost a sale (`GPT-AUTO-CHECK-0010` P0).
+/// reduce order whose fills and cancellation add up past the shares it was sent
+/// for could never have been reached in process, and a restored one that claims
+/// it is a ledger that lost a sale (`GPT-AUTO-CHECK-0010` P0 and 잔여).
 #[test]
 fn wire_rejects_a_reduce_order_that_overfilled() {
     let overfilled = refuse(&exited(), |doc| {
         doc["exit_orders"]["BRK-X"]["filled"]["raw"] = json!(101);
     });
     assert!(
-        overfilled.contains("exceeds the 100 shares the order was sent for"),
+        overfilled.contains("exceed the 100 shares the order was sent for"),
         "{overfilled}"
     );
+
+    // The same equation from the other side: 60 sold and 60 cancelled is 120
+    // shares of an order that was sent for 100.
+    let over_cancelled = refuse(&partly_cancelled_exit(), |doc| {
+        doc["exit_orders"]["BRK-X"]["cancelled"]["raw"] = json!(60);
+    });
+    assert!(
+        over_cancelled.contains("exceed the 100 shares the order was sent for"),
+        "{over_cancelled}"
+    );
+
+    let negative_cancelled = refuse(&partly_cancelled_exit(), |doc| {
+        doc["exit_orders"]["BRK-X"]["cancelled"]["raw"] = json!(-1);
+    });
+    assert!(
+        negative_cancelled.contains("must not be negative"),
+        "{negative_cancelled}"
+    );
+
+    // No `serde` default: a document written before the field existed and one
+    // whose cancellation was deleted would otherwise read the same, and the
+    // difference is an order that promises shares nobody is working.
+    let dropped = refuse(&partly_cancelled_exit(), |doc| {
+        doc["exit_orders"]["BRK-X"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("cancelled");
+    });
+    assert!(dropped.contains("cancelled"), "{dropped}");
 
     let no_shares = refuse(&exited(), |doc| {
         doc["exit_orders"]["BRK-X"]["qty"]["raw"] = json!(0);
