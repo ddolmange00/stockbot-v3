@@ -62,7 +62,9 @@ pub use tape::{
     StepKind, TapeDiff, TerminalAccounting,
 };
 pub use trial::{
-    BarStatus, CensorReason, DataRole, ExecutionSpecHash, IntervalMeta, LabelBar, LabelOutcome,
-    LabelSide, PackagePin, PurgeEmbargoSpec, PurgeReason, PurgeResult, Registered, TimeRange,
-    TrialId, TrialRegistry, TrialSpec, TrialSpecDraft, TrialSpecHash, label, purge,
+    BarStatus, CensorReason, DataRole, ExecutionSpecHash, IntervalMeta, LABEL_GENERATOR_VERSION,
+    LabelBar, LabelGeneratorVersion, LabelOutcome, LabelPriceBasis, LabelSide, LabelSpec, Labelled,
+    PackagePin, PurgeEmbargoSpec, PurgeReason, PurgeResult, Registered, RngAlgorithmVersion,
+    StreamPartitionVersion, TimeRange, TrialId, TrialRegistry, TrialSpec, TrialSpecDraft,
+    TrialSpecHash, label, purge,
 };

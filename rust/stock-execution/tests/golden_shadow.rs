@@ -730,6 +730,70 @@ fn a_mark_at_another_scale_than_the_fills_is_refused() {
     assert_eq!(money_row(&result), (1, Some(100), fee, -fee, 0, 0));
 }
 
+/// GPT-AUTO-CHECK-8c-0012 P1-3: BUY 100 as 50 @ t1 and 50 @ t3 at 100; the
+/// mid drops to 80 at t2 while the first 50 are already held, and recovers to
+/// 100 at t4. The adverse move the partial fill sat through is `mae`, not 0.
+#[test]
+fn a_partial_fill_is_exposed_to_marks_before_the_last_fill() {
+    let intent = market_buy(100);
+    let outcome = outcome_of(
+        100,
+        vec![
+            sim_fill(t(1), Side::Buy, 100, 50),
+            sim_fill(t(3), Side::Buy, 100, 50),
+        ],
+        Remainder::Filled,
+        Arm::Realistic,
+    );
+    let tape = path(vec![
+        print_only(t(0), 100, 1),
+        regular(t(2), quote(79, 81, 500, 500)),
+        regular(t(4), quote(99, 101, 500, 500)),
+    ]);
+    let result = result_of(&outcome, &intent, &tape);
+    let fee = 2 * sim_fill(t(1), Side::Buy, 100, 50).fee().raw();
+    assert_eq!(
+        money_row(&result),
+        (100, Some(100), fee, -fee, 0, -100_000_000),
+        "t0 has no inventory; t2 marks 50 held at 80 = -1,000 (money scale 5); t4 marks 100 at 100 = 0"
+    );
+
+    // A point at the first fill's own instant is the quote that fill executed
+    // against, not a mark on it: no inventory exists at that instant yet.
+    let tape = path(vec![regular(t(1), quote(89, 91, 500, 500))]);
+    let result = result_of(&outcome, &intent, &tape);
+    assert_eq!(money_row(&result), (100, Some(100), fee, -fee, 0, 0));
+
+    // For a sell the same path is favourable while it is short 50 at 80.
+    let intent = FillIntent::new(
+        Side::Sell,
+        FillKind::Market,
+        shares(100),
+        TimeInForce::Day,
+        NOW_NS,
+    )
+    .expect("intent");
+    let outcome = outcome_of(
+        100,
+        vec![
+            sim_fill(t(1), Side::Sell, 100, 50),
+            sim_fill(t(3), Side::Sell, 100, 50),
+        ],
+        Remainder::Filled,
+        Arm::Realistic,
+    );
+    let tape = path(vec![
+        regular(t(2), quote(79, 81, 500, 500)),
+        regular(t(4), quote(99, 101, 500, 500)),
+    ]);
+    let result = result_of(&outcome, &intent, &tape);
+    let fee = 2 * sim_fill(t(1), Side::Sell, 100, 50).fee().raw();
+    assert_eq!(
+        money_row(&result),
+        (100, Some(100), fee, -fee, 100_000_000, 0)
+    );
+}
+
 /// Astra(codex) 2026-09-21: `pnl = last mark − fees` and that mark lies between
 /// the excursions, so `pnl + fees ∉ [mae, mfe]` was not produced by
 /// `from_outcome` and is refused by the constructor (and so by the wire).

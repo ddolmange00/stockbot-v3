@@ -4,7 +4,7 @@
 //! The rows worth pinning here are the ones a reviewer cannot check by reading:
 //! that a causally impossible step cannot be recorded at all, that a comparison
 //! locates a divergence at the exact link rather than merely saying "different",
-//! that every one of the fourteen §11 axes actually reaches the digest, and that
+//! that every one of the sixteen axes (fourteen §11 + two IN-0083) reaches the digest, and that
 //! the framing cannot be talked into a collision by a value containing a
 //! separator.
 //!
@@ -148,6 +148,8 @@ fn capsule_draft() -> ReproCapsuleDraft {
         fill_model_version: "fill.realistic.v1".to_string(),
         cost_model_version: "cost.kr.v2".to_string(),
         seed: 42,
+        rng_algorithm_version: "chacha20.v1".to_string(),
+        stream_partition_version: "stream.v1".to_string(),
         replay_mode: ReplayMode::Shadow,
         decision_tape_hash: tape.causal_hash(),
         terminal_accounting_hash: terminal().accounting_hash(),
@@ -159,6 +161,8 @@ fn replay_draft() -> ReplayHashDraft {
         event_tape_ids: vec![event("evt-1"), event("evt-2")],
         semantic_fingerprint: hex64('a'),
         seed: 7,
+        rng_algorithm_version: "chacha20.v1".to_string(),
+        stream_partition_version: "stream.v1".to_string(),
         ordering_rule: ORDERING_RULE_V1,
         engine_build: "stock-runtime 0.1.0+abc123".to_string(),
         release_bundle_id: Some("bundle-2026-09-21".to_string()),
@@ -1388,6 +1392,14 @@ fn replay_hash_moves_with_every_one_of_the_fourteen_axes() {
     variants.push(draft);
 
     let mut draft = replay_draft();
+    draft.rng_algorithm_version = "chacha20.v2".to_string();
+    variants.push(draft);
+
+    let mut draft = replay_draft();
+    draft.stream_partition_version = "stream.v2".to_string();
+    variants.push(draft);
+
+    let mut draft = replay_draft();
     draft.ordering_rule = "ordering_key.v2:stable_id_only";
     variants.push(draft);
 
@@ -1431,7 +1443,11 @@ fn replay_hash_moves_with_every_one_of_the_fourteen_axes() {
     draft.runtime_config_hash = hex64('8');
     variants.push(draft);
 
-    assert_eq!(variants.len(), 14, "IMP-70 §11 names fourteen axes");
+    assert_eq!(
+        variants.len(),
+        16,
+        "IMP-70 §11 names fourteen axes; IN-0083 adds the RNG pair"
+    );
 
     let mut seen = BTreeSet::new();
     seen.insert(base.as_str().to_string());
@@ -1442,7 +1458,7 @@ fn replay_hash_moves_with_every_one_of_the_fourteen_axes() {
             "axis {index} did not reach the digest"
         );
     }
-    assert_eq!(seen.len(), 15);
+    assert_eq!(seen.len(), 17, "base + sixteen single-axis variants");
 }
 
 #[test]
@@ -1512,9 +1528,57 @@ fn decision_tape_pinned_causal_hash() {
 fn replay_hash_pinned_digest() {
     assert_eq!(
         ReplayHash::derive(&replay_input(replay_draft())).as_str(),
-        "9d2328c59637c3ad925f34201b9b0fd83f32ddd7abd56e828f266c78255f5d64",
-        "IMP-70 §11 fourteen-axis digest"
+        "78702ac25f328d57c45b50c2df53e7988ebe0c7bb1032e07b5c470b3e76df56f",
+        "IMP-70 §11 fourteen axes + IN-0083 RNG pair, replay_hash.v2"
     );
+}
+
+/// IN-0083: a seed without its generator, or a generator without its stream
+/// partitioning rule, is not reproducibility evidence. Both replay hash input
+/// and capsule refuse the half-specified form.
+#[test]
+fn rng_provenance_must_be_complete() {
+    for (field, mutate) in [
+        (
+            "replay_hash.rng_algorithm_version",
+            Box::new(|d: &mut ReplayHashDraft| d.rng_algorithm_version = " ".to_string())
+                as Box<dyn Fn(&mut ReplayHashDraft)>,
+        ),
+        (
+            "replay_hash.stream_partition_version",
+            Box::new(|d: &mut ReplayHashDraft| d.stream_partition_version = String::new()),
+        ),
+    ] {
+        let mut draft = replay_draft();
+        mutate(&mut draft);
+        assert!(
+            matches!(
+                ReplayHashInput::try_from(draft),
+                Err(TapeError::InvalidField { field: got, .. }) if got == field
+            ),
+            "{field}"
+        );
+    }
+    let mut draft = capsule_draft();
+    draft.rng_algorithm_version = String::new();
+    assert!(matches!(
+        ReproCapsule::try_from(draft),
+        Err(TapeError::InvalidField { field, .. }) if field == "repro_capsule.rng_algorithm_version"
+    ));
+    let mut draft = capsule_draft();
+    draft.stream_partition_version = "  ".to_string();
+    assert!(matches!(
+        ReproCapsule::try_from(draft),
+        Err(TapeError::InvalidField { field, .. })
+            if field == "repro_capsule.stream_partition_version"
+    ));
+
+    let capsule = ReproCapsule::try_from(capsule_draft()).expect("capsule");
+    assert_eq!(capsule.rng_algorithm_version(), "chacha20.v1");
+    assert_eq!(capsule.stream_partition_version(), "stream.v1");
+    let input = replay_input(replay_draft());
+    assert_eq!(input.rng_algorithm_version(), "chacha20.v1");
+    assert_eq!(input.stream_partition_version(), "stream.v1");
 }
 
 #[test]
@@ -1574,6 +1638,14 @@ fn tape_framing_matches_stock_domain_rule() {
     for (field, value) in [
         ("semantic_fingerprint", draft.semantic_fingerprint.as_str()),
         ("seed", &draft.seed.to_string()),
+        (
+            "rng_algorithm_version",
+            draft.rng_algorithm_version.as_str(),
+        ),
+        (
+            "stream_partition_version",
+            draft.stream_partition_version.as_str(),
+        ),
         ("ordering_rule", draft.ordering_rule),
         ("engine_build", draft.engine_build.as_str()),
     ] {

@@ -3,7 +3,9 @@
 //!
 //! The rows worth pinning here are the ones a reviewer cannot check by reading:
 //! that a re-registered specification cannot move the multiplicity count, that
-//! every one of the eighteen §1 axes actually reaches the digest, that purge
+//! every §1 axis — including the four provenance axes `IN-0087` and `IN-0083`
+//! froze (label generator version, label price basis, RNG algorithm version,
+//! stream partition version) — actually reaches the digest, that purge
 //! removes a training interval whose *label window* reaches into a test window
 //! even though the interval itself ends before it, that the answer does not
 //! depend on the order the intervals arrived in, and that a bar touching both
@@ -19,9 +21,10 @@ use std::collections::BTreeSet;
 use stock_domain::numeric::{Fixed, Price};
 use stock_runtime::error::TrialError;
 use stock_runtime::trial::{
-    BarStatus, CensorReason, DataRole, ExecutionSpecHash, HoldoutId, IntervalMeta, LabelBar,
-    LabelOutcome, LabelSide, PackagePin, PackagePinWire, PurgeEmbargoSpec, PurgeReason, TimeRange,
-    TimeRangeWire, TrialRegistry, TrialSpec, TrialSpecDraft, TrialSpecHash, label, purge,
+    BarStatus, CensorReason, DataRole, ExecutionSpecHash, HoldoutId, IntervalMeta,
+    LABEL_GENERATOR_VERSION, LabelBar, LabelOutcome, LabelPriceBasis, LabelSide, LabelSpec,
+    PackagePin, PackagePinWire, PurgeEmbargoSpec, PurgeReason, TimeRange, TimeRangeWire,
+    TrialRegistry, TrialSpec, TrialSpecDraft, TrialSpecHash, label, purge,
 };
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
@@ -54,11 +57,15 @@ fn draft() -> TrialSpecDraft {
         calendar_revision: "cal-r4".to_string(),
         corporate_action_revision: "ca-r9".to_string(),
         feature_revision: "feat-r12".to_string(),
+        label_generator_version: LABEL_GENERATOR_VERSION.to_string(),
+        label_price_basis: LabelPriceBasis::Adjusted,
         pm_policy_version: "pm-2.0".to_string(),
         capital_policy_version: "cap-1.4".to_string(),
         execution_model_version: "exec-0.9".to_string(),
         cost_model_version: "cost-1.1".to_string(),
         random_seed: Some(42),
+        rng_algorithm_version: Some("chacha20.v1".to_string()),
+        stream_partition_version: Some("stream.v1".to_string()),
         data_window: TimeRangeWire {
             start_ns: days(1_000),
             end_ns: days(1_400),
@@ -83,6 +90,24 @@ fn bar(high: i64, low: i64, close: i64) -> LabelBar {
 
 fn bar_status(high: i64, low: i64, close: i64, status: BarStatus) -> LabelBar {
     LabelBar::new(price(high), price(low), price(close), status).expect("bar")
+}
+
+/// The provenance every §13 golden labels under: this crate's own generator,
+/// on corporate-action adjusted prices (`IN-0087`).
+fn label_spec() -> LabelSpec {
+    LabelSpec::new(LABEL_GENERATOR_VERSION, LabelPriceBasis::Adjusted).expect("label spec")
+}
+
+/// [`label`] under [`label_spec`], keeping just the outcome — the stamp itself
+/// is pinned by `label_stamps_the_spec_that_produced_it`.
+fn outcome_of(
+    path: &[LabelBar],
+    entry: Price,
+    target: Price,
+    stop: Price,
+    side: LabelSide,
+) -> Result<LabelOutcome, TrialError> {
+    label(path, entry, target, stop, side, &label_spec()).map(|labelled| labelled.outcome())
 }
 
 fn train(start: i64, end: i64, horizon: i64) -> IntervalMeta {
@@ -116,6 +141,19 @@ fn trial_spec_accepts_a_complete_specification() {
     assert_eq!(spec.data_window().start_ns(), days(1_000));
     assert_eq!(spec.random_seed(), Some(42));
     assert_eq!(spec.variants_tested(), 7);
+    assert_eq!(
+        spec.label_generator_version().as_str(),
+        LABEL_GENERATOR_VERSION
+    );
+    assert_eq!(spec.label_price_basis(), LabelPriceBasis::Adjusted);
+    assert_eq!(
+        spec.rng_algorithm_version().map(|v| v.as_str()),
+        Some("chacha20.v1")
+    );
+    assert_eq!(
+        spec.stream_partition_version().map(|v| v.as_str()),
+        Some("stream.v1")
+    );
 }
 
 #[test]
@@ -172,46 +210,183 @@ fn trial_spec_rejects_zero_variants_tested() {
     ));
 }
 
+/// Whitespace only — blank for every axis that carries a string.
+fn blank() -> String {
+    "  ".to_string()
+}
+
 #[test]
 fn trial_spec_rejects_a_blank_axis() {
-    for (name, mutate) in [
-        ("trial_spec.trial_id", 0_usize),
-        ("trial_spec.hypothesis_id", 1),
-        ("trial_spec.universe_snapshot", 2),
-        ("trial_spec.calendar_revision", 3),
-        ("trial_spec.corporate_action_revision", 4),
-        ("trial_spec.feature_revision", 5),
-        ("trial_spec.pm_policy_version", 6),
-        ("trial_spec.capital_policy_version", 7),
-        ("trial_spec.execution_model_version", 8),
-        ("trial_spec.cost_model_version", 9),
-        ("trial_spec.preregistered_change_axis", 10),
-    ] {
+    let axes: Vec<(&str, Mutation)> = vec![
+        (
+            "trial_spec.trial_id",
+            Box::new(|d: &mut TrialSpecDraft| d.trial_id = blank()),
+        ),
+        (
+            "trial_spec.hypothesis_id",
+            Box::new(|d: &mut TrialSpecDraft| d.hypothesis_id = blank()),
+        ),
+        (
+            "trial_spec.universe_snapshot",
+            Box::new(|d: &mut TrialSpecDraft| d.universe_snapshot = blank()),
+        ),
+        (
+            "trial_spec.calendar_revision",
+            Box::new(|d: &mut TrialSpecDraft| d.calendar_revision = blank()),
+        ),
+        (
+            "trial_spec.corporate_action_revision",
+            Box::new(|d: &mut TrialSpecDraft| d.corporate_action_revision = blank()),
+        ),
+        (
+            "trial_spec.feature_revision",
+            Box::new(|d: &mut TrialSpecDraft| d.feature_revision = blank()),
+        ),
+        (
+            "trial_spec.label_generator_version",
+            Box::new(|d: &mut TrialSpecDraft| d.label_generator_version = blank()),
+        ),
+        (
+            "trial_spec.pm_policy_version",
+            Box::new(|d: &mut TrialSpecDraft| d.pm_policy_version = blank()),
+        ),
+        (
+            "trial_spec.capital_policy_version",
+            Box::new(|d: &mut TrialSpecDraft| d.capital_policy_version = blank()),
+        ),
+        (
+            "trial_spec.execution_model_version",
+            Box::new(|d: &mut TrialSpecDraft| d.execution_model_version = blank()),
+        ),
+        (
+            "trial_spec.cost_model_version",
+            Box::new(|d: &mut TrialSpecDraft| d.cost_model_version = blank()),
+        ),
+        (
+            "trial_spec.preregistered_change_axis",
+            Box::new(|d: &mut TrialSpecDraft| d.preregistered_change_axis = blank()),
+        ),
+        (
+            "trial_spec.rng_algorithm_version",
+            Box::new(|d: &mut TrialSpecDraft| d.rng_algorithm_version = Some(blank())),
+        ),
+        (
+            "trial_spec.stream_partition_version",
+            Box::new(|d: &mut TrialSpecDraft| d.stream_partition_version = Some(blank())),
+        ),
+    ];
+    for (name, mutate) in axes {
         let mut draft = draft();
-        let blank = "  ".to_string();
-        match mutate {
-            0 => draft.trial_id = blank,
-            1 => draft.hypothesis_id = blank,
-            2 => draft.universe_snapshot = blank,
-            3 => draft.calendar_revision = blank,
-            4 => draft.corporate_action_revision = blank,
-            5 => draft.feature_revision = blank,
-            6 => draft.pm_policy_version = blank,
-            7 => draft.capital_policy_version = blank,
-            8 => draft.execution_model_version = blank,
-            _ => {
-                if mutate == 9 {
-                    draft.cost_model_version = blank;
-                } else {
-                    draft.preregistered_change_axis = blank;
-                }
-            }
-        }
+        mutate(&mut draft);
         match TrialSpec::try_from(draft) {
             Err(TrialError::InvalidField { field, .. }) => assert_eq!(field, name),
             other => panic!("{name} was not refused: {other:?}"),
         }
     }
+}
+
+/// `IN-0083`: seed, RNG algorithm and stream partition are one declaration. A
+/// seeded run with no named algorithm cannot be reproduced (Rust's `StdRng` is
+/// explicitly non-portable), and a stochastic run with no seed is not promotion
+/// evidence at all — so every partial combination is refused, in Rust and on
+/// the wire.
+#[test]
+fn trial_spec_refuses_a_partly_declared_stochastic_run() {
+    let partial: Vec<(&str, Mutation)> = vec![
+        (
+            "seed only",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.rng_algorithm_version = None;
+                d.stream_partition_version = None;
+            }),
+        ),
+        (
+            "algorithm only",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.random_seed = None;
+                d.stream_partition_version = None;
+            }),
+        ),
+        (
+            "partition only",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.random_seed = None;
+                d.rng_algorithm_version = None;
+            }),
+        ),
+        (
+            "seed and algorithm, no partition",
+            Box::new(|d: &mut TrialSpecDraft| d.stream_partition_version = None),
+        ),
+        (
+            "seed and partition, no algorithm",
+            Box::new(|d: &mut TrialSpecDraft| d.rng_algorithm_version = None),
+        ),
+        (
+            "algorithm and partition, no seed",
+            Box::new(|d: &mut TrialSpecDraft| d.random_seed = None),
+        ),
+    ];
+    for (name, mutate) in partial {
+        let mut draft = draft();
+        mutate(&mut draft);
+        match TrialSpec::try_from(draft) {
+            Err(TrialError::InvalidField { field, reason }) => {
+                assert_eq!(field, "trial_spec.random_seed", "{name}");
+                assert!(reason.contains("IN-0083"), "{name}: {reason}");
+            }
+            other => panic!("{name} was not refused: {other:?}"),
+        }
+    }
+
+    let mut none = draft();
+    none.random_seed = None;
+    none.rng_algorithm_version = None;
+    none.stream_partition_version = None;
+    let deterministic = TrialSpec::try_from(none).expect("a deterministic trial declares none");
+    assert!(deterministic.random_seed().is_none());
+    assert!(deterministic.rng_algorithm_version().is_none());
+    assert!(deterministic.stream_partition_version().is_none());
+}
+
+/// A manifest is how a partly declared stochastic run would actually arrive, so
+/// the same `IN-0083` refusal has to survive JSON.
+#[test]
+fn the_wire_refuses_a_partly_declared_stochastic_run() {
+    for absent in [
+        vec!["random_seed"],
+        vec!["rng_algorithm_version"],
+        vec!["stream_partition_version"],
+        vec!["random_seed", "rng_algorithm_version"],
+        vec!["random_seed", "stream_partition_version"],
+        vec!["rng_algorithm_version", "stream_partition_version"],
+    ] {
+        let mut value: serde_json::Value = serde_json::to_value(spec()).expect("serialize");
+        for key in &absent {
+            value
+                .as_object_mut()
+                .expect("object")
+                .insert((*key).to_string(), serde_json::Value::Null);
+        }
+        let err = serde_json::from_value::<TrialSpec>(value)
+            .expect_err("a partly declared stochastic run must be refused on the wire");
+        assert!(err.to_string().contains("random_seed"), "{absent:?}: {err}");
+    }
+
+    // All three absent is the deterministic trial, and it deserializes.
+    let mut value: serde_json::Value = serde_json::to_value(spec()).expect("serialize");
+    for key in [
+        "random_seed",
+        "rng_algorithm_version",
+        "stream_partition_version",
+    ] {
+        value
+            .as_object_mut()
+            .expect("object")
+            .insert(key.to_string(), serde_json::Value::Null);
+    }
+    let deterministic: TrialSpec = serde_json::from_value(value).expect("deterministic trial");
+    assert!(deterministic.random_seed().is_none());
 }
 
 #[test]
@@ -237,11 +412,16 @@ fn trial_spec_rejects_a_blank_optional_axis_but_accepts_its_absence() {
     let mut absent = draft();
     absent.holdout_id = None;
     absent.parent_strategy_version = None;
+    // The stochastic triple is absent as a whole (`IN-0083`).
     absent.random_seed = None;
+    absent.rng_algorithm_version = None;
+    absent.stream_partition_version = None;
     let spec = TrialSpec::try_from(absent).expect("optional axes may be absent");
     assert!(spec.holdout_id().is_none());
     assert!(spec.parent_strategy_version().is_none());
     assert!(spec.random_seed().is_none());
+    assert!(spec.rng_algorithm_version().is_none());
+    assert!(spec.stream_partition_version().is_none());
 }
 
 // ── §1 TrialSpec: wire ───────────────────────────────────────────────────────
@@ -296,11 +476,15 @@ fn trial_spec_wire_refusals_survive_deserialization() {
 ///
 /// Verified against an independent implementation of the framing rule (not by
 /// copying what the crate printed): `sha256` of
-/// `trial_spec_hash.v1\n` followed by one `field=<len>:<value>\n` line per axis
+/// `trial_spec_hash.v2\n` followed by one `field=<len>:<value>\n` line per axis
 /// in §1 order, optional axes framed `-` / `+<len>:<value>`, the dataset
 /// generations preceded by their count.
+///
+/// `v2` is `v1` plus the four provenance axes (`IN-0087` label generator
+/// version and price basis, `IN-0083` RNG algorithm version and stream
+/// partition version), so a `v1` digest and a `v2` digest can never collide.
 const PINNED_TRIAL_SPEC_HASH: &str =
-    "c899c4ac6ca27c12068e92de29f0f323d2d2d9a644dd205ec37f14fbd901551a";
+    "0efe23b01a88fbfab770d2b44ac0e35d6c173c1e3a28c12eed98052dd22589e2";
 
 #[test]
 fn trial_spec_hash_pinned_digest() {
@@ -408,12 +592,38 @@ fn trial_spec_hash_moves_for_every_axis() {
             Box::new(|d: &mut TrialSpecDraft| d.cost_model_version = "cost-1.2".to_string()),
         ),
         (
+            "label_generator_version",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.label_generator_version = "target_before_stop.v2".to_string()
+            }),
+        ),
+        (
+            "label_price_basis",
+            Box::new(|d: &mut TrialSpecDraft| d.label_price_basis = LabelPriceBasis::Raw),
+        ),
+        (
             "random_seed",
             Box::new(|d: &mut TrialSpecDraft| d.random_seed = Some(43)),
         ),
         (
-            "random_seed_absent",
-            Box::new(|d: &mut TrialSpecDraft| d.random_seed = None),
+            "rng_algorithm_version",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.rng_algorithm_version = Some("pcg64.v1".to_string())
+            }),
+        ),
+        (
+            "stream_partition_version",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.stream_partition_version = Some("stream.v2".to_string())
+            }),
+        ),
+        (
+            "stochastic_triple_absent",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.random_seed = None;
+                d.rng_algorithm_version = None;
+                d.stream_partition_version = None;
+            }),
         ),
         (
             "data_window_start",
@@ -581,9 +791,10 @@ fn variants_tested_alone_does_not_mint_a_trial_and_is_not_summed() {
     assert_eq!(registry.rows(), 3, "7, 9 and 2 are three declarations");
 }
 
-/// Expected: `execution_spec_hash.v1` over the execution axes of `draft()`.
+/// Expected: `execution_spec_hash.v2` over the execution axes of `draft()`,
+/// verified against the same independent implementation of the framing rule.
 const PINNED_EXECUTION_SPEC_HASH: &str =
-    "394dc46168428a85700eca5428b97fdb3c51525eea40338c104f428c235aba65";
+    "6b860de3ebdf4f6209cb0d1b9a16e94407848f828493caf04acf3e1b99fa2179";
 
 #[test]
 fn execution_spec_hash_pinned_digest() {
@@ -705,12 +916,38 @@ fn execution_spec_hash_moves_for_execution_axes_only() {
             Box::new(|d: &mut TrialSpecDraft| d.cost_model_version = "cost-1.2".to_string()),
         ),
         (
+            "label_generator_version",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.label_generator_version = "target_before_stop.v2".to_string()
+            }),
+        ),
+        (
+            "label_price_basis",
+            Box::new(|d: &mut TrialSpecDraft| d.label_price_basis = LabelPriceBasis::Raw),
+        ),
+        (
             "random_seed",
             Box::new(|d: &mut TrialSpecDraft| d.random_seed = Some(43)),
         ),
         (
-            "random_seed_absent",
-            Box::new(|d: &mut TrialSpecDraft| d.random_seed = None),
+            "rng_algorithm_version",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.rng_algorithm_version = Some("pcg64.v1".to_string())
+            }),
+        ),
+        (
+            "stream_partition_version",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.stream_partition_version = Some("stream.v2".to_string())
+            }),
+        ),
+        (
+            "stochastic_triple_absent",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.random_seed = None;
+                d.rng_algorithm_version = None;
+                d.stream_partition_version = None;
+            }),
         ),
         (
             "data_window.start",
@@ -952,7 +1189,7 @@ fn data_role_codes_round_trip() {
 fn label_reads_a_win_when_only_the_target_is_touched() {
     let path = [bar(10_600, 9_900, 10_550)];
     assert_eq!(
-        label(
+        outcome_of(
             &path,
             price(10_000),
             price(10_500),
@@ -968,7 +1205,7 @@ fn label_reads_a_win_when_only_the_target_is_touched() {
 fn label_reads_a_loss_when_only_the_stop_is_touched() {
     let path = [bar(10_100, 9_400, 9_450)];
     assert_eq!(
-        label(
+        outcome_of(
             &path,
             price(10_000),
             price(10_500),
@@ -983,7 +1220,7 @@ fn label_reads_a_loss_when_only_the_stop_is_touched() {
 #[test]
 fn one_bar_touching_both_levels_is_ambiguous_not_a_win() {
     let path = [bar(10_600, 9_400, 10_000)];
-    let outcome = label(
+    let outcome = outcome_of(
         &path,
         price(10_000),
         price(10_500),
@@ -1006,7 +1243,7 @@ fn ambiguity_is_decided_per_bar_not_across_the_path() {
     // both.
     let path = [bar(10_600, 9_900, 10_550), bar(10_000, 9_400, 9_450)];
     assert_eq!(
-        label(
+        outcome_of(
             &path,
             price(10_000),
             price(10_500),
@@ -1026,7 +1263,7 @@ fn label_stops_at_the_first_deciding_bar() {
         bar(10_000, 9_400, 9_450),  // would have been a loss
     ];
     assert_eq!(
-        label(
+        outcome_of(
             &path,
             price(10_000),
             price(10_500),
@@ -1041,7 +1278,7 @@ fn label_stops_at_the_first_deciding_bar() {
 #[test]
 fn an_unfinished_path_is_censored_at_the_data_end() {
     let path = [bar(10_100, 9_600, 9_800), bar(10_200, 9_700, 10_100)];
-    let outcome = label(
+    let outcome = outcome_of(
         &path,
         price(10_000),
         price(10_500),
@@ -1061,7 +1298,7 @@ fn a_halt_censors_the_path_even_when_the_bar_range_covers_the_target() {
         bar_status(10_600, 9_400, 10_550, BarStatus::Halted),
     ];
     assert_eq!(
-        label(
+        outcome_of(
             &path,
             price(10_000),
             price(10_500),
@@ -1080,7 +1317,7 @@ fn a_delisting_censors_the_path() {
         bar(10_100, 9_900, 10_000),
         bar_status(10_050, 9_950, 10_000, BarStatus::Delisted),
     ];
-    let outcome = label(
+    let outcome = outcome_of(
         &path,
         price(10_000),
         price(10_500),
@@ -1096,7 +1333,7 @@ fn a_delisting_censors_the_path() {
 fn the_short_side_reads_the_levels_the_other_way_round() {
     let path = [bar(10_100, 9_400, 9_450)];
     assert_eq!(
-        label(
+        outcome_of(
             &path,
             price(10_000),
             price(9_500),
@@ -1109,7 +1346,7 @@ fn the_short_side_reads_the_levels_the_other_way_round() {
 
     let stopped = [bar(10_600, 9_900, 10_550)];
     assert_eq!(
-        label(
+        outcome_of(
             &stopped,
             price(10_000),
             price(9_500),
@@ -1125,19 +1362,19 @@ fn the_short_side_reads_the_levels_the_other_way_round() {
 fn label_refuses_levels_on_the_wrong_side_of_the_entry() {
     let path = [bar(10_100, 9_900, 10_000)];
     assert!(matches!(
-        label(&path, price(10_000), price(9_500), price(9_000), LabelSide::Long),
+        outcome_of(&path, price(10_000), price(9_500), price(9_000), LabelSide::Long),
         Err(TrialError::InvalidField { field, .. }) if field == "label.target"
     ));
     assert!(matches!(
-        label(&path, price(10_000), price(10_500), price(10_200), LabelSide::Long),
+        outcome_of(&path, price(10_000), price(10_500), price(10_200), LabelSide::Long),
         Err(TrialError::InvalidField { field, .. }) if field == "label.stop"
     ));
     assert!(matches!(
-        label(&path, price(10_000), price(10_500), price(11_000), LabelSide::Short),
+        outcome_of(&path, price(10_000), price(10_500), price(11_000), LabelSide::Short),
         Err(TrialError::InvalidField { field, .. }) if field == "label.target"
     ));
     assert!(matches!(
-        label(&path, price(10_000), price(9_500), price(9_000), LabelSide::Short),
+        outcome_of(&path, price(10_000), price(9_500), price(9_000), LabelSide::Short),
         Err(TrialError::InvalidField { field, .. }) if field == "label.stop"
     ));
 }
@@ -1145,7 +1382,7 @@ fn label_refuses_levels_on_the_wrong_side_of_the_entry() {
 #[test]
 fn label_refuses_an_empty_path() {
     assert!(matches!(
-        label(&[], price(10_000), price(10_500), price(9_500), LabelSide::Long),
+        outcome_of(&[], price(10_000), price(10_500), price(9_500), LabelSide::Long),
         Err(TrialError::InvalidField { field, .. }) if field == "label.path"
     ));
 }
@@ -1154,7 +1391,7 @@ fn label_refuses_an_empty_path() {
 fn label_refuses_prices_at_different_scales() {
     let path = [bar(10_600, 9_900, 10_550)];
     assert_eq!(
-        label(
+        outcome_of(
             &path,
             price(10_000),
             Fixed::new(105_000, 3).expect("target"),
@@ -1176,7 +1413,7 @@ fn label_refuses_prices_at_different_scales() {
     )
     .expect("bar");
     assert_eq!(
-        label(
+        outcome_of(
             &[rescaled],
             price(10_000),
             price(10_500),
@@ -1263,12 +1500,101 @@ fn label_refuses_non_positive_prices() {
     ] {
         assert!(
             matches!(
-                label(&path, price(entry), price(target), price(stop), LabelSide::Long),
+                outcome_of(&path, price(entry), price(target), price(stop), LabelSide::Long),
                 Err(TrialError::InvalidField { field: got, .. }) if got == field
             ),
             "levels ({entry}, {target}, {stop})"
         );
     }
+}
+
+// ── §13 label provenance (IN-0087) ───────────────────────────────────────────
+
+/// `IN-0087`: the outcome is traceable to the generator and price policy that
+/// made it, whatever the outcome was.
+#[test]
+fn label_stamps_the_spec_that_produced_it() {
+    let cases: [(&[LabelBar], LabelOutcome); 4] = [
+        (&[bar(10_600, 9_900, 10_550)], LabelOutcome::Win),
+        (&[bar(10_100, 9_400, 9_450)], LabelOutcome::Loss),
+        (&[bar(10_600, 9_400, 10_000)], LabelOutcome::Ambiguous),
+        (
+            &[bar(10_100, 9_600, 9_800)],
+            LabelOutcome::Censored(CensorReason::DataEnd),
+        ),
+    ];
+    for basis in LabelPriceBasis::ALL {
+        let spec = LabelSpec::new(LABEL_GENERATOR_VERSION, basis).expect("spec");
+        for (path, expected) in cases {
+            let labelled = label(
+                path,
+                price(10_000),
+                price(10_500),
+                price(9_500),
+                LabelSide::Long,
+                &spec,
+            )
+            .expect("label");
+            assert_eq!(labelled.outcome(), expected, "{basis}");
+            assert_eq!(labelled.spec(), &spec, "{basis}");
+            assert_eq!(labelled.spec().price_basis(), basis);
+            assert_eq!(
+                labelled.spec().generator_version().as_str(),
+                LABEL_GENERATOR_VERSION
+            );
+        }
+    }
+}
+
+/// A version stamp is only provenance if it names the code that ran, so a spec
+/// declaring another generator is refused rather than stamped.
+#[test]
+fn label_refuses_a_spec_naming_another_generator() {
+    let path = [bar(10_600, 9_900, 10_550)];
+    for other in [
+        "target_before_stop.v2",
+        "triple_barrier.v1",
+        "TARGET_BEFORE_STOP.V1",
+    ] {
+        let spec = LabelSpec::new(other, LabelPriceBasis::Adjusted).expect("spec");
+        assert!(
+            matches!(
+                label(&path, price(10_000), price(10_500), price(9_500), LabelSide::Long, &spec),
+                Err(TrialError::InvalidField { field, .. }) if field == "label.spec.generator_version"
+            ),
+            "{other} was stamped instead of refused"
+        );
+    }
+}
+
+#[test]
+fn label_spec_refuses_a_blank_generator_version() {
+    assert!(matches!(
+        LabelSpec::new("  ", LabelPriceBasis::Raw),
+        Err(TrialError::InvalidField { field, .. }) if field == "label.spec.generator_version"
+    ));
+}
+
+#[test]
+fn label_price_basis_codes_round_trip() {
+    for basis in LabelPriceBasis::ALL {
+        assert_eq!(
+            LabelPriceBasis::from_code(basis.code()).expect("basis"),
+            basis
+        );
+        assert_eq!(basis.to_string(), basis.code());
+    }
+    assert_eq!(LabelPriceBasis::Raw.code(), "RAW");
+    assert_eq!(LabelPriceBasis::Adjusted.code(), "ADJUSTED");
+    assert!(matches!(
+        LabelPriceBasis::from_code("UNADJUSTED"),
+        Err(TrialError::UnknownCode(code)) if code == "UNADJUSTED"
+    ));
+    // The wire carries the same codes the hash frames.
+    assert_eq!(
+        serde_json::to_value(LabelPriceBasis::Adjusted).expect("json"),
+        serde_json::json!("ADJUSTED")
+    );
 }
 
 // ── vocabulary ───────────────────────────────────────────────────────────────

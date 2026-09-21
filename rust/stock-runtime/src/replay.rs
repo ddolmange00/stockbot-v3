@@ -32,7 +32,7 @@ use crate::tape::{
 };
 
 /// Rule id that leads every [`ReplayHash`] input.
-pub const REPLAY_HASH_RULE_ID: &str = "replay_hash.v1";
+pub const REPLAY_HASH_RULE_ID: &str = "replay_hash.v2";
 
 /// The ordering rule `IN-0021` froze, as the string a replay hash records.
 ///
@@ -109,7 +109,7 @@ impl core::fmt::Display for ReplayMode {
 
 /// Named, unvalidated inputs for a [`ReplayHashInput`].
 ///
-/// A struct literal rather than a fourteen-argument constructor: the fields are
+/// A struct literal rather than a sixteen-argument constructor: the fields are
 /// interchangeable `String`s, so positional construction is exactly the shape
 /// where a `cost_model_version` silently lands in `fill_model_version`. Nothing
 /// consumes a draft except [`ReplayHashInput::try_from`], which validates every
@@ -122,6 +122,13 @@ pub struct ReplayHashDraft {
     pub semantic_fingerprint: String,
     /// Seed handed to every stochastic component.
     pub seed: u64,
+    /// The named, portable generator the seed drives (`IN-0083`: a seed
+    /// alone reproduces nothing if the algorithm behind it may change).
+    pub rng_algorithm_version: String,
+    /// How stochastic streams are partitioned across components/workers
+    /// (`IN-0083` stable stream partitioning), so worker count or order
+    /// cannot move a sample.
+    pub stream_partition_version: String,
     /// The ordering rule in force — normally [`ORDERING_RULE_V1`].
     pub ordering_rule: &'static str,
     /// Engine build identity.
@@ -158,6 +165,8 @@ pub struct ReplayHashInput {
     event_tape_ids: Vec<EventId>,
     semantic_fingerprint: String,
     seed: u64,
+    rng_algorithm_version: String,
+    stream_partition_version: String,
     ordering_rule: &'static str,
     engine_build: String,
     release_bundle_id: Option<String>,
@@ -204,6 +213,14 @@ impl TryFrom<ReplayHashDraft> for ReplayHashInput {
                 draft.semantic_fingerprint,
             )?,
             seed: draft.seed,
+            rng_algorithm_version: non_blank(
+                "replay_hash.rng_algorithm_version",
+                draft.rng_algorithm_version,
+            )?,
+            stream_partition_version: non_blank(
+                "replay_hash.stream_partition_version",
+                draft.stream_partition_version,
+            )?,
             ordering_rule,
             engine_build: non_blank("replay_hash.engine_build", draft.engine_build)?,
             release_bundle_id,
@@ -251,6 +268,16 @@ impl ReplayHashInput {
     /// The seed.
     pub const fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// The named generator the seed drives.
+    pub fn rng_algorithm_version(&self) -> &str {
+        &self.rng_algorithm_version
+    }
+
+    /// The stream partitioning rule.
+    pub fn stream_partition_version(&self) -> &str {
+        &self.stream_partition_version
     }
 
     /// The ordering rule in force.
@@ -324,6 +351,11 @@ impl ReplayHashInput {
         for (field, value) in [
             ("semantic_fingerprint", self.semantic_fingerprint.as_str()),
             ("seed", &self.seed.to_string()),
+            ("rng_algorithm_version", self.rng_algorithm_version.as_str()),
+            (
+                "stream_partition_version",
+                self.stream_partition_version.as_str(),
+            ),
             ("ordering_rule", self.ordering_rule),
             ("engine_build", self.engine_build.as_str()),
         ] {
@@ -415,7 +447,7 @@ impl core::fmt::Display for ReplayHash {
 /// shape.
 ///
 /// One struct serves both roles: a capsule read from JSON and a capsule built
-/// in Rust go through the same fourteen-field literal and the same validation,
+/// in Rust go through the same sixteen-field literal and the same validation,
 /// so the two paths cannot accept different documents.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -442,6 +474,10 @@ pub struct ReproCapsuleDraft {
     pub cost_model_version: String,
     /// Seed.
     pub seed: u64,
+    /// The named generator the seed drives (`IN-0083`).
+    pub rng_algorithm_version: String,
+    /// The stream partitioning rule (`IN-0083`).
+    pub stream_partition_version: String,
     /// Which replay mode produced the tape (`IMP-70` §9: the mode is engraved
     /// in the result *and* the manifest).
     pub replay_mode: ReplayMode,
@@ -473,6 +509,8 @@ pub struct ReproCapsule {
     fill_model_version: String,
     cost_model_version: String,
     seed: u64,
+    rng_algorithm_version: String,
+    stream_partition_version: String,
     replay_mode: ReplayMode,
     decision_tape_hash: String,
     terminal_accounting_hash: String,
@@ -528,6 +566,14 @@ impl TryFrom<ReproCapsuleDraft> for ReproCapsule {
                 draft.cost_model_version,
             )?,
             seed: draft.seed,
+            rng_algorithm_version: non_blank(
+                "repro_capsule.rng_algorithm_version",
+                draft.rng_algorithm_version,
+            )?,
+            stream_partition_version: non_blank(
+                "repro_capsule.stream_partition_version",
+                draft.stream_partition_version,
+            )?,
             replay_mode: draft.replay_mode,
             decision_tape_hash: sha256_hex(
                 "repro_capsule.decision_tape_hash",
@@ -595,6 +641,16 @@ impl ReproCapsule {
     /// Seed.
     pub const fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// The named generator the seed drives.
+    pub fn rng_algorithm_version(&self) -> &str {
+        &self.rng_algorithm_version
+    }
+
+    /// The stream partitioning rule.
+    pub fn stream_partition_version(&self) -> &str {
+        &self.stream_partition_version
     }
 
     /// Replay mode that produced the tape.

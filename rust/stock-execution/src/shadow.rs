@@ -620,15 +620,22 @@ impl ShadowTradeResult {
     ///   more flattering than the fills were. Money never reads it: `pnl`,
     ///   `mfe` and `mae` are all computed from `notional` itself, so a rounded
     ///   average cannot leak into a P&L.
-    /// - A **mark** is taken from each tape point strictly after the last
+    /// - A **mark** is taken from each tape point strictly after the **first**
     ///   fill: the quote mid when the point has a book (floored on a half
     ///   tick, the same way for both sides), else the print, else the auction
     ///   price. A point with no price contributes nothing. Suspended and
     ///   closed points still mark: an excursion is a measurement, not a fill.
-    /// - Each mark gives `excursion = mark x filled - notional` for a buy and
-    ///   `notional - mark x filled` for a sell.
+    /// - Excursions are taken over the **order lifetime**, not only after the
+    ///   last fill: at each mark the inventory is the quantity filled **before
+    ///   that instant** — the point a fill executed against is consumed by the
+    ///   fill and does not mark it — so the shares a partial fill already holds
+    ///   are exposed to every later mark up to and past the next fill
+    ///   (GPT-AUTO-CHECK-8c-0012 P1-3). Each mark gives
+    ///   `excursion = mark x filled_so_far - notional_so_far` for a buy and the
+    ///   negation for a sell.
     /// - `mfe = max(0, max excursion)`, `mae = min(0, min excursion)`,
-    ///   `pnl = last excursion - fees`, all widened to the money scale.
+    ///   `pnl = last excursion - fees`, all widened to the money scale. The
+    ///   last excursion is at the last priced mark, whatever inventory it saw.
     ///
     /// # Errors
     ///
@@ -657,7 +664,6 @@ impl ShadowTradeResult {
         let mut fees_raw: i128 = 0;
         let mut price_scale: Option<u8> = None;
         let mut fee_scale: Option<u8> = None;
-        let mut last_fill_at_ns = i64::MIN;
         for fill in outcome.fills() {
             match price_scale {
                 None => price_scale = Some(fill.price().scale()),
@@ -680,7 +686,6 @@ impl ShadowTradeResult {
             fees_raw = fees_raw
                 .checked_add(i128::from(fill.fee().raw()))
                 .ok_or(ShadowError::Overflow("shadow_result.fees"))?;
-            last_fill_at_ns = last_fill_at_ns.max(fill.at_ns());
         }
 
         // A zero fill has no scale of its own; the tape's is the only honest
@@ -716,8 +721,28 @@ impl ShadowTradeResult {
         let mut worst: i128 = 0;
         let mut last: i128 = 0;
         if filled_raw > 0 {
+            // Fills in instant order, so inventory can be walked alongside the
+            // tape. A stable sort keeps same-instant fills in outcome order.
+            let mut fills: Vec<_> = outcome.fills().iter().collect();
+            fills.sort_by_key(|fill| fill.at_ns());
+            let mut next_fill = 0;
+            let mut held_raw: i128 = 0;
+            let mut held_notional: i128 = 0;
             for point in mark_path.points() {
-                if point.at_ns() <= last_fill_at_ns {
+                // Every fill strictly before this instant is inventory here;
+                // a fill at this instant executed against this very point.
+                while let Some(fill) = fills.get(next_fill) {
+                    if fill.at_ns() >= point.at_ns() {
+                        break;
+                    }
+                    held_raw += i128::from(fill.qty().raw());
+                    held_notional = i128::from(fill.price().raw())
+                        .checked_mul(i128::from(fill.qty().raw()))
+                        .and_then(|term| held_notional.checked_add(term))
+                        .ok_or(ShadowError::Overflow("shadow_result.notional"))?;
+                    next_fill += 1;
+                }
+                if held_raw == 0 {
                     continue;
                 }
                 let Some(mark) = mark_of(*point)? else {
@@ -730,11 +755,11 @@ impl ShadowTradeResult {
                     return Err(ShadowError::MixedScale("shadow_result.mark_path.price"));
                 }
                 let marked = i128::from(mark.raw())
-                    .checked_mul(i128::from(filled_raw))
+                    .checked_mul(held_raw)
                     .ok_or(ShadowError::Overflow("shadow_result.mark_value"))?;
                 let excursion = match intent.side() {
-                    Side::Buy => marked.checked_sub(notional),
-                    Side::Sell => notional.checked_sub(marked),
+                    Side::Buy => marked.checked_sub(held_notional),
+                    Side::Sell => held_notional.checked_sub(marked),
                 }
                 .ok_or(ShadowError::Overflow("shadow_result.excursion"))?;
                 best = best.max(excursion);

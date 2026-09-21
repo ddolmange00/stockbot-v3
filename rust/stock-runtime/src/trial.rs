@@ -19,7 +19,10 @@
 //! * **What did the trade actually do?** — [`label`] is §13's target-before-stop
 //!   rule with its two refusals intact: a bar that touches both target and stop
 //!   is [`LabelOutcome::Ambiguous`], and a path that ends before either is
-//!   [`LabelOutcome::Censored`]. Neither is forced into a win or a loss.
+//!   [`LabelOutcome::Censored`]. Neither is forced into a win or a loss. The
+//!   result is a [`Labelled`], stamped with the [`LabelSpec`] that produced it
+//!   (`IN-0087`), and the same two axes are in [`TrialSpec`] and its hash, so a
+//!   changed label semantics can never reuse an old trial identity.
 //!
 //! Purity matches the rest of the crate: no clock, no I/O, no floating point.
 //! Prices are [`stock_domain::numeric::Price`] integer ticks and time is an
@@ -56,14 +59,14 @@ use crate::tape::{framed, framed_option};
 /// Changing the framing or the field order changes this string, so an old and a
 /// new rule can never collide on one digest — and a registry holding both stays
 /// honest about which specs were counted under which rule.
-pub const TRIAL_SPEC_HASH_RULE_ID: &str = "trial_spec_hash.v1";
+pub const TRIAL_SPEC_HASH_RULE_ID: &str = "trial_spec_hash.v2";
 
 /// Rule id framed into every [`ExecutionSpecHash`] input.
 ///
 /// A different rule from [`TRIAL_SPEC_HASH_RULE_ID`] on purpose: the two hashes
 /// are derived from overlapping bytes, and the rule id is what keeps a row
 /// digest from ever being mistaken for an execution digest.
-pub const EXECUTION_SPEC_HASH_RULE_ID: &str = "execution_spec_hash.v1";
+pub const EXECUTION_SPEC_HASH_RULE_ID: &str = "execution_spec_hash.v2";
 
 /// Rejects a blank or whitespace-only value.
 ///
@@ -181,6 +184,29 @@ trial_id!(
     /// Feature-definition revision.
     FeatureRevision,
     "trial_spec.feature_revision"
+);
+trial_id!(
+    /// Which label generator produced the outcomes this trial learned from
+    /// (`IN-0087`: *label generator version을 model/trial fingerprint에 포함*).
+    /// The implementation this crate carries is [`LABEL_GENERATOR_VERSION`].
+    LabelGeneratorVersion,
+    "trial_spec.label_generator_version"
+);
+trial_id!(
+    /// The named, portable RNG the stochastic components ran under — algorithm
+    /// *and* version (`IN-0083`). A seed alone does not reproduce a run: Rust's
+    /// `StdRng`/`SmallRng` are explicitly non-portable aliases whose algorithm
+    /// may change between releases.
+    RngAlgorithmVersion,
+    "trial_spec.rng_algorithm_version"
+);
+trial_id!(
+    /// The stream-partitioning scheme that assigned sub-streams to parallel
+    /// samplers (`IN-0083`: *여러 worker 병렬 샘플링은 stable stream
+    /// partitioning 사용* — worker count and order must not change the sample
+    /// set).
+    StreamPartitionVersion,
+    "trial_spec.stream_partition_version"
 );
 trial_id!(
     /// A policy version: position management or capital allocation.
@@ -346,11 +372,68 @@ impl TimeRange {
     }
 }
 
+// ── label price basis ────────────────────────────────────────────────────────
+
+/// Which price series the labels were read from (`IN-0087`: *corporate action
+/// adjusted/raw policy를 label generator가 명시*).
+///
+/// A frozen two-variant contract rather than a boolean `adjusted` flag, so the
+/// code string survives in a manifest and an unknown value is refused instead of
+/// defaulting. It is a separate axis from
+/// [`TrialSpec::corporate_action_revision`]: the revision says *which* corporate
+/// actions were known, this says *whether they were applied to the prices the
+/// label read*. Either one can change while the other stands still, and either
+/// change makes a different label.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum LabelPriceBasis {
+    /// Prices as the exchange printed them, no corporate-action adjustment.
+    #[serde(rename = "RAW")]
+    Raw,
+    /// Prices adjusted for the corporate actions of
+    /// [`TrialSpec::corporate_action_revision`].
+    #[serde(rename = "ADJUSTED")]
+    Adjusted,
+}
+
+impl LabelPriceBasis {
+    /// Every basis, in declaration order.
+    pub const ALL: [LabelPriceBasis; 2] = [LabelPriceBasis::Raw, LabelPriceBasis::Adjusted];
+
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            LabelPriceBasis::Raw => "RAW",
+            LabelPriceBasis::Adjusted => "ADJUSTED",
+        }
+    }
+
+    /// Parses a contract string. Unknown input is an error, never a default.
+    ///
+    /// # Errors
+    ///
+    /// [`TrialError::UnknownCode`] for anything that is not `RAW` or
+    /// `ADJUSTED`.
+    pub fn from_code(code: &str) -> Result<LabelPriceBasis, TrialError> {
+        LabelPriceBasis::ALL
+            .into_iter()
+            .find(|basis| basis.code() == code)
+            .ok_or_else(|| TrialError::UnknownCode(code.to_string()))
+    }
+}
+
+impl core::fmt::Display for LabelPriceBasis {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
 // ── trial spec ───────────────────────────────────────────────────────────────
 
 /// Named, unvalidated inputs for a [`TrialSpec`] — and the spec's wire shape.
 ///
-/// A struct literal rather than an eighteen-argument constructor: most axes are
+/// A struct literal rather than a twenty-two-argument constructor: most axes are
 /// interchangeable `String`s, so positional construction is exactly the shape
 /// where a `cost_model_version` silently lands in `execution_model_version` and
 /// the hash still looks fine. One struct serves both roles, so a spec read from
@@ -376,6 +459,10 @@ pub struct TrialSpecDraft {
     pub corporate_action_revision: String,
     /// Feature-definition revision.
     pub feature_revision: String,
+    /// Which label generator produced the outcomes (`IN-0087`).
+    pub label_generator_version: String,
+    /// Whether those labels were read from adjusted or raw prices (`IN-0087`).
+    pub label_price_basis: LabelPriceBasis,
     /// Position-management policy version.
     pub pm_policy_version: String,
     /// Capital policy version.
@@ -385,7 +472,15 @@ pub struct TrialSpecDraft {
     /// Cost-model version.
     pub cost_model_version: String,
     /// Seed handed to every stochastic component, when the run used one.
+    ///
+    /// Present or absent together with [`TrialSpecDraft::rng_algorithm_version`]
+    /// and [`TrialSpecDraft::stream_partition_version`] (`IN-0083`).
     pub random_seed: Option<u64>,
+    /// The named, portable RNG that seed drives (`IN-0083`).
+    pub rng_algorithm_version: Option<String>,
+    /// The stable stream-partitioning scheme parallel samplers used
+    /// (`IN-0083`).
+    pub stream_partition_version: Option<String>,
     /// The data window the trial ran over.
     pub data_window: TimeRangeWire,
     /// The holdout this trial opens, when it opens one.
@@ -406,6 +501,17 @@ pub struct TrialSpecDraft {
 /// would let one experiment change what it claimed to be without changing its
 /// count.
 ///
+/// Four axes beyond the §1 list are carried for provenance the frozen intake
+/// notes require: `label_generator_version` and `label_price_basis` are
+/// `IN-0087`'s *label generator version을 model/trial fingerprint에 포함* and
+/// *corporate action adjusted/raw policy를 label generator가 명시*, so a trial
+/// whose target/stop implementation or price basis changed can no longer reuse
+/// an older identity; `rng_algorithm_version` and `stream_partition_version` are
+/// `IN-0083`'s *RNG algorithm/version + seed를 trial manifest에 기록* and *stable
+/// stream partitioning*, and they stand or fall together with `random_seed` —
+/// a seeded run with no named algorithm, or an unseeded stochastic run, is not
+/// promotion evidence and [`TrialSpec::try_from`] refuses to build one.
+///
 /// ```compile_fail,E0451
 /// # use stock_runtime::trial::TrialSpec;
 /// // No literal: every field is private outside the crate.
@@ -423,11 +529,15 @@ pub struct TrialSpec {
     calendar_revision: CalendarRevision,
     corporate_action_revision: RevisionId,
     feature_revision: FeatureRevision,
+    label_generator_version: LabelGeneratorVersion,
+    label_price_basis: LabelPriceBasis,
     pm_policy_version: PolicyVersion,
     capital_policy_version: PolicyVersion,
     execution_model_version: ExecutionModelVersion,
     cost_model_version: CostModelVersion,
     random_seed: Option<u64>,
+    rng_algorithm_version: Option<RngAlgorithmVersion>,
+    stream_partition_version: Option<StreamPartitionVersion>,
     data_window: TimeRange,
     holdout_id: Option<HoldoutId>,
     preregistered_change_axis: String,
@@ -440,9 +550,11 @@ impl TryFrom<TrialSpecDraft> for TrialSpec {
     /// # Errors
     ///
     /// [`TrialError::InvalidField`] for a blank axis, an empty
-    /// `data_generations`, a `package_hash` that is not a digest, or
-    /// `variants_tested == 0`; [`TrialError::InvalidRange`] for a data window
-    /// that does not run forwards.
+    /// `data_generations`, a `package_hash` that is not a digest,
+    /// `variants_tested == 0`, or a `random_seed` /
+    /// `rng_algorithm_version` / `stream_partition_version` triple that is
+    /// only partly declared (`IN-0083`); [`TrialError::InvalidRange`] for a
+    /// data window that does not run forwards.
     fn try_from(draft: TrialSpecDraft) -> Result<Self, Self::Error> {
         if draft.data_generations.is_empty() {
             return Err(TrialError::invalid(
@@ -454,6 +566,40 @@ impl TryFrom<TrialSpecDraft> for TrialSpec {
             return Err(TrialError::invalid(
                 "trial_spec.variants_tested",
                 "must be at least 1: the trial itself is one variant",
+            ));
+        }
+        // `IN-0083`: a seed is only reproducible next to the named algorithm it
+        // drives and the partitioning that hands sub-streams to workers, and a
+        // stochastic run with no seed cannot be promotion evidence at all. The
+        // three are therefore one declaration: all present, or all absent.
+        let declared = [
+            ("random_seed", draft.random_seed.is_some()),
+            (
+                "rng_algorithm_version",
+                draft.rng_algorithm_version.is_some(),
+            ),
+            (
+                "stream_partition_version",
+                draft.stream_partition_version.is_some(),
+            ),
+        ];
+        if declared.iter().any(|(_, present)| *present)
+            && !declared.iter().all(|(_, present)| *present)
+        {
+            let missing = declared
+                .iter()
+                .filter(|(_, present)| !*present)
+                .map(|(name, _)| *name)
+                .collect::<Vec<&str>>()
+                .join(", ");
+            return Err(TrialError::invalid(
+                "trial_spec.random_seed",
+                &format!(
+                    "IN-0083: random_seed, rng_algorithm_version and \
+                     stream_partition_version are one declaration — a partly \
+                     declared stochastic run is not reproducible evidence \
+                     (missing: {missing})"
+                ),
             ));
         }
         let data_generations = draft
@@ -469,6 +615,14 @@ impl TryFrom<TrialSpecDraft> for TrialSpec {
             None => None,
             Some(value) => Some(HoldoutId::new(value)?),
         };
+        let rng_algorithm_version = match draft.rng_algorithm_version {
+            None => None,
+            Some(value) => Some(RngAlgorithmVersion::new(value)?),
+        };
+        let stream_partition_version = match draft.stream_partition_version {
+            None => None,
+            Some(value) => Some(StreamPartitionVersion::new(value)?),
+        };
         Ok(TrialSpec {
             trial_id: TrialId::new(draft.trial_id)?,
             hypothesis_id: HypothesisId::new(draft.hypothesis_id)?,
@@ -479,6 +633,8 @@ impl TryFrom<TrialSpecDraft> for TrialSpec {
             calendar_revision: CalendarRevision::new(draft.calendar_revision)?,
             corporate_action_revision: RevisionId::new(draft.corporate_action_revision)?,
             feature_revision: FeatureRevision::new(draft.feature_revision)?,
+            label_generator_version: LabelGeneratorVersion::new(draft.label_generator_version)?,
+            label_price_basis: draft.label_price_basis,
             pm_policy_version: PolicyVersion(non_blank(
                 "trial_spec.pm_policy_version",
                 draft.pm_policy_version,
@@ -490,6 +646,8 @@ impl TryFrom<TrialSpecDraft> for TrialSpec {
             execution_model_version: ExecutionModelVersion::new(draft.execution_model_version)?,
             cost_model_version: CostModelVersion::new(draft.cost_model_version)?,
             random_seed: draft.random_seed,
+            rng_algorithm_version,
+            stream_partition_version,
             data_window: TimeRange::try_from(draft.data_window)?,
             holdout_id,
             preregistered_change_axis: non_blank(
@@ -547,6 +705,16 @@ impl TrialSpec {
         &self.feature_revision
     }
 
+    /// Which label generator produced the outcomes (`IN-0087`).
+    pub const fn label_generator_version(&self) -> &LabelGeneratorVersion {
+        &self.label_generator_version
+    }
+
+    /// Whether those labels were read from adjusted or raw prices (`IN-0087`).
+    pub const fn label_price_basis(&self) -> LabelPriceBasis {
+        self.label_price_basis
+    }
+
     /// Position-management policy version.
     pub const fn pm_policy_version(&self) -> &PolicyVersion {
         &self.pm_policy_version
@@ -567,9 +735,22 @@ impl TrialSpec {
         &self.cost_model_version
     }
 
-    /// Seed handed to every stochastic component.
+    /// Seed handed to every stochastic component. Present exactly when
+    /// [`TrialSpec::rng_algorithm_version`] and
+    /// [`TrialSpec::stream_partition_version`] are (`IN-0083`).
     pub const fn random_seed(&self) -> Option<u64> {
         self.random_seed
+    }
+
+    /// The named, portable RNG the seed drives (`IN-0083`).
+    pub fn rng_algorithm_version(&self) -> Option<&RngAlgorithmVersion> {
+        self.rng_algorithm_version.as_ref()
+    }
+
+    /// The stable stream-partitioning scheme parallel samplers used
+    /// (`IN-0083`).
+    pub fn stream_partition_version(&self) -> Option<&StreamPartitionVersion> {
+        self.stream_partition_version.as_ref()
     }
 
     /// The data window the trial ran over.
@@ -640,6 +821,13 @@ impl TrialSpec {
     /// · `variants_tested` · `holdout_id`) describe *why* and *how many times*
     /// it ran, not what ran, and are left out. Two specs equal here are one
     /// trial for the overfitting gate, whatever their record ids say.
+    ///
+    /// The four provenance axes are on the execution side, not the lineage
+    /// side: a different label generator or price basis makes different
+    /// outcomes out of the same path (`IN-0087`), and a different RNG algorithm
+    /// or stream partition makes a different sample out of the same seed
+    /// (`IN-0083`). Either one is a different replay, so neither may share an
+    /// execution identity with the run it replaced.
     fn execution_hash_input(&self) -> String {
         let mut buf = String::new();
         buf.push_str(EXECUTION_SPEC_HASH_RULE_ID);
@@ -687,6 +875,11 @@ impl TrialSpec {
                 self.corporate_action_revision.as_str(),
             ),
             ("feature_revision", self.feature_revision.as_str()),
+            (
+                "label_generator_version",
+                self.label_generator_version.as_str(),
+            ),
+            ("label_price_basis", self.label_price_basis.code()),
             ("pm_policy_version", self.pm_policy_version.as_str()),
             (
                 "capital_policy_version",
@@ -705,6 +898,22 @@ impl TrialSpec {
         }
         buf.push_str("random_seed=");
         framed_option(buf, self.random_seed.map(|s| s.to_string()).as_deref());
+        buf.push('\n');
+        buf.push_str("rng_algorithm_version=");
+        framed_option(
+            buf,
+            self.rng_algorithm_version
+                .as_ref()
+                .map(RngAlgorithmVersion::as_str),
+        );
+        buf.push('\n');
+        buf.push_str("stream_partition_version=");
+        framed_option(
+            buf,
+            self.stream_partition_version
+                .as_ref()
+                .map(StreamPartitionVersion::as_str),
+        );
         buf.push('\n');
         for (field, value) in [
             ("data_window.start_ns", self.data_window.start_ns()),
@@ -1588,6 +1797,83 @@ impl core::fmt::Display for LabelOutcome {
     }
 }
 
+/// The label generator this crate implements: `IMP-70` §13's target-before-stop
+/// rule with ambiguity and censoring intact, as [`label`] computes it.
+///
+/// `IN-0087` puts the generator version in the trial fingerprint, which only
+/// means anything if the version names the code that actually ran — so [`label`]
+/// refuses a [`LabelSpec`] declaring any other generator rather than stamping a
+/// claim it cannot honour. Changing the rule below means changing this string
+/// in the same edit, which moves every [`TrialSpecHash`] that declared it.
+pub const LABEL_GENERATOR_VERSION: &str = "target_before_stop.v1";
+
+/// Which label generator ran, and on which price series (`IN-0087`).
+///
+/// Fields are private and [`LabelSpec::new`] is the only way to build one, so a
+/// [`Labelled`] outcome always carries a validated provenance pair rather than
+/// two loose strings a caller may have left empty.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LabelSpec {
+    generator_version: LabelGeneratorVersion,
+    price_basis: LabelPriceBasis,
+}
+
+impl LabelSpec {
+    /// Rejects a blank generator version.
+    ///
+    /// # Errors
+    ///
+    /// [`TrialError::InvalidField`] for an empty or whitespace-only
+    /// `generator_version`.
+    pub fn new(
+        generator_version: impl Into<String>,
+        price_basis: LabelPriceBasis,
+    ) -> Result<LabelSpec, TrialError> {
+        Ok(LabelSpec {
+            generator_version: LabelGeneratorVersion(non_blank(
+                "label.spec.generator_version",
+                generator_version.into(),
+            )?),
+            price_basis,
+        })
+    }
+
+    /// The declared generator version.
+    pub const fn generator_version(&self) -> &LabelGeneratorVersion {
+        &self.generator_version
+    }
+
+    /// The price series the path was read from.
+    pub const fn price_basis(&self) -> LabelPriceBasis {
+        self.price_basis
+    }
+}
+
+/// A label and the [`LabelSpec`] it was produced under.
+///
+/// The outcome never travels alone: `IN-0087` requires a label to be traceable
+/// to the generator and price policy that made it, and a bare
+/// [`LabelOutcome`] in a training row cannot say whether `WIN` came from an
+/// adjusted or a raw path. Fields are private, so the stamp cannot be replaced
+/// after the fact.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Labelled {
+    outcome: LabelOutcome,
+    spec: LabelSpec,
+}
+
+impl Labelled {
+    /// What the path did.
+    pub const fn outcome(&self) -> LabelOutcome {
+        self.outcome
+    }
+
+    /// The generator version and price basis that produced it.
+    pub const fn spec(&self) -> &LabelSpec {
+        &self.spec
+    }
+}
+
 /// Refuses two prices that are not at one scale.
 fn same_scale(field: &str, expected: u8, found: u8) -> Result<(), TrialError> {
     if expected != found {
@@ -1621,10 +1907,22 @@ fn same_scale(field: &str, expected: u8, found: u8) -> Result<(), TrialError> {
 /// every price involved must be at one scale, so no rescaling — and therefore
 /// no rounding — happens inside the decision.
 ///
+/// # Provenance
+///
+/// `spec` is `IN-0087`'s label provenance and both halves behave differently.
+/// [`LabelSpec::generator_version`] is *checked*: only
+/// [`LABEL_GENERATOR_VERSION`] — the rule in the table above — is accepted, so
+/// a row can never claim a generator this code does not implement.
+/// [`LabelSpec::price_basis`] is *stamped*: adjusting prices for corporate
+/// actions happens upstream, in whatever produced `path`, `entry`, `target` and
+/// `stop`. This function compares the numbers it is given and records which
+/// basis the caller says they are on; it cannot verify that claim, and a caller
+/// that adjusts the path but declares [`LabelPriceBasis::Raw`] will be believed.
+///
 /// # Errors
 ///
-/// [`TrialError::InvalidField`] for an empty path, or levels on the wrong side
-/// of the entry for the given [`LabelSide`];
+/// [`TrialError::InvalidField`] for a `spec` naming another generator, an empty
+/// path, or levels on the wrong side of the entry for the given [`LabelSide`];
 /// [`TrialError::ScaleMismatch`] when `entry`, `target`, `stop` and every bar
 /// are not all at one scale.
 pub fn label(
@@ -1633,7 +1931,17 @@ pub fn label(
     target: Price,
     stop: Price,
     side: LabelSide,
-) -> Result<LabelOutcome, TrialError> {
+    spec: &LabelSpec,
+) -> Result<Labelled, TrialError> {
+    if spec.generator_version().as_str() != LABEL_GENERATOR_VERSION {
+        return Err(TrialError::invalid(
+            "label.spec.generator_version",
+            &format!(
+                "this generator is {LABEL_GENERATOR_VERSION}: a label may not be \
+                 stamped with a version whose rule did not produce it"
+            ),
+        ));
+    }
     if path.is_empty() {
         return Err(TrialError::invalid(
             "label.path",
@@ -1682,13 +1990,19 @@ pub fn label(
             }
         }
     }
+    let stamped = |outcome: LabelOutcome| Labelled {
+        outcome,
+        spec: spec.clone(),
+    };
     for (index, bar) in path.iter().enumerate() {
         // `LabelBar::new` already pinned high/low/close to one scale, so one
         // check per bar settles the whole bar against the entry's scale.
         same_scale(&format!("label.path[{index}]"), scale, bar.high().scale())?;
         match bar.status() {
-            BarStatus::Halted => return Ok(LabelOutcome::Censored(CensorReason::Halt)),
-            BarStatus::Delisted => return Ok(LabelOutcome::Censored(CensorReason::Delist)),
+            BarStatus::Halted => return Ok(stamped(LabelOutcome::Censored(CensorReason::Halt))),
+            BarStatus::Delisted => {
+                return Ok(stamped(LabelOutcome::Censored(CensorReason::Delist)));
+            }
             BarStatus::Trading => {}
         }
         let (target_hit, stop_hit) = match side {
@@ -1702,11 +2016,11 @@ pub fn label(
             ),
         };
         match (target_hit, stop_hit) {
-            (true, true) => return Ok(LabelOutcome::Ambiguous),
-            (true, false) => return Ok(LabelOutcome::Win),
-            (false, true) => return Ok(LabelOutcome::Loss),
+            (true, true) => return Ok(stamped(LabelOutcome::Ambiguous)),
+            (true, false) => return Ok(stamped(LabelOutcome::Win)),
+            (false, true) => return Ok(stamped(LabelOutcome::Loss)),
             (false, false) => {}
         }
     }
-    Ok(LabelOutcome::Censored(CensorReason::DataEnd))
+    Ok(stamped(LabelOutcome::Censored(CensorReason::DataEnd)))
 }
