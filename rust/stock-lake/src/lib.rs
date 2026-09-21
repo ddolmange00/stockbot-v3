@@ -63,7 +63,8 @@ pub mod recover;
 pub mod schema;
 
 pub use commit::{
-    CommitRequest, FailPoint, HEARTBEAT_ROWS, commit_partition, commit_partition_with,
+    CommitRequest, FailPoint, HEARTBEAT_ROWS, commit_partition, commit_partition_locked,
+    commit_partition_with,
 };
 pub use compaction::{
     CompactionReport, DEFAULT_MIN_GRACE_NS, GcReport, GcRequest, MaintenanceFailPoint, TieBreak,

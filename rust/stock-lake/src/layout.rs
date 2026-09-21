@@ -39,6 +39,8 @@ pub const TEMP_DIR: &str = "_tmp";
 pub const QUARANTINE_DIR: &str = "_quarantine";
 /// Single-writer lock file.
 pub const LOCK_FILE: &str = "_lock";
+/// Staging name for an atomic lock rewrite (heartbeat, fence replacement).
+pub const LOCK_TMP_FILE: &str = "_lock.tmp";
 /// File naming the committed generation.
 pub const CURRENT_FILE: &str = "CURRENT";
 /// Staging name for [`CURRENT_FILE`].
@@ -72,11 +74,12 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Names this crate owns inside a partition directory. A partition path that
 /// contains one of them would collide with the layout itself.
-pub const RESERVED_SEGMENTS: [&str; 5] = [
+pub const RESERVED_SEGMENTS: [&str; 6] = [
     MANIFEST_DIR,
     TEMP_DIR,
     QUARANTINE_DIR,
     LOCK_FILE,
+    LOCK_TMP_FILE,
     CURRENT_FILE,
 ];
 
@@ -423,6 +426,7 @@ pub struct PartitionLock {
     writer_id: String,
     pid: u32,
     acquired_at_ns: i64,
+    fence: u64,
 }
 
 impl PartitionLock {
@@ -454,15 +458,17 @@ impl PartitionLock {
     fn try_acquire(path: &Path, writer_id: &str) -> Result<Option<PartitionLock>, LakeError> {
         let now = now_ns()?;
         let pid = std::process::id();
+        let fence = mint_fence(writer_id, pid, now);
         // The guard is constructed **only** after `create_new` wins. Building it
         // first would mean the losing branch drops a guard, and `Drop` deletes
         // the lock file — the other holder's.
-        match create_new_sync(path, &lock_body(writer_id, pid, now, now)?) {
+        match create_new_sync(path, &lock_body(writer_id, pid, now, now, fence)?) {
             Ok(()) => Ok(Some(PartitionLock {
                 path: path.to_path_buf(),
                 writer_id: writer_id.to_string(),
                 pid,
                 acquired_at_ns: now,
+                fence,
             })),
             Err(LakeError::Io { source, .. })
                 if source.kind() == std::io::ErrorKind::AlreadyExists =>
@@ -473,12 +479,98 @@ impl PartitionLock {
         }
     }
 
+    /// This holder's fencing token.
+    pub fn fence(&self) -> u64 {
+        self.fence
+    }
+
+    /// Confirms this guard still owns the lock on disk.
+    ///
+    /// Everything a holder does to shared state goes through this first. Being
+    /// broken by recovery is not something a process notices on its own: it was
+    /// stopped, swapped out or merely slow, and when it resumes its in-memory
+    /// guard still *looks* valid. Comparing the fence is the only way it can find
+    /// out, and the answer has to arrive **before** the next rename, not after.
+    pub fn verify(&self) -> Result<(), LakeError> {
+        let found = Self::fence_of(&self.path)?;
+        if found == Some(self.fence) {
+            Ok(())
+        } else {
+            Err(LakeError::LockLost {
+                expected: self.fence,
+                found,
+            })
+        }
+    }
+
+    fn fence_of(path: &Path) -> Result<Option<u64>, LakeError> {
+        let body = match fs::read_to_string(path) {
+            Ok(body) => body,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(LakeError::io(path, err)),
+        };
+        let parsed: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(_) => return Ok(None),
+        };
+        Ok(parsed.get("fence").and_then(serde_json::Value::as_u64))
+    }
+
     /// Refreshes the liveness stamp to `now_ns`.
+    ///
+    /// Fence-checked on both sides of the write: once before touching the
+    /// staging file, and again immediately before the rename that publishes it.
+    /// A holder broken between those two points must not overwrite the lock of
+    /// the writer that replaced it.
     pub fn heartbeat(&self, now_ns: i64) -> Result<(), LakeError> {
-        let bytes = lock_body(&self.writer_id, self.pid, self.acquired_at_ns, now_ns)?;
-        write_sync(&self.path, &bytes)?;
+        self.verify()?;
+        let bytes = lock_body(
+            &self.writer_id,
+            self.pid,
+            self.acquired_at_ns,
+            now_ns,
+            self.fence,
+        )?;
+        let staging = self.path.with_file_name(LOCK_TMP_FILE);
+        write_sync(&staging, &bytes)?;
+        if let Err(err) = self.verify() {
+            remove_file(&staging)?;
+            return Err(err);
+        }
+        rename(&staging, &self.path)?;
         BEAT_COUNT.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Releases the lock, refusing if it is no longer ours.
+    pub fn release(self) -> Result<(), LakeError> {
+        self.verify()?;
+        let path = self.path.clone();
+        std::mem::forget(self);
+        remove_file(&path)
+    }
+
+    /// Replaces a stale holder's lock with a fresh fence, invalidating the old
+    /// one even if its owner never notices it was broken. Only recovery calls
+    /// this.
+    pub(crate) fn break_and_take(
+        partition_dir: &Path,
+        writer_id: &str,
+    ) -> Result<PartitionLock, LakeError> {
+        let path = partition_dir.join(LOCK_FILE);
+        let now = now_ns()?;
+        let pid = std::process::id();
+        let fence = mint_fence(writer_id, pid, now);
+        let staging = partition_dir.join(LOCK_TMP_FILE);
+        write_sync(&staging, &lock_body(writer_id, pid, now, now, fence)?)?;
+        rename(&staging, &path)?;
+        Ok(PartitionLock {
+            path,
+            writer_id: writer_id.to_string(),
+            pid,
+            acquired_at_ns: now,
+            fence,
+        })
     }
 
     /// Refreshes the liveness stamp with the current clock.
@@ -517,26 +609,42 @@ impl PartitionLock {
             .get("heartbeat_ns")
             .and_then(serde_json::Value::as_i64))
     }
-
-    /// Removes a lock file without owning it. Only recovery may call this.
-    pub(crate) fn break_lock(partition_dir: &Path) -> Result<(), LakeError> {
-        remove_file(&partition_dir.join(LOCK_FILE))
-    }
 }
 
-/// The `_lock` document. `acquired_at_ns` is diagnostics; `heartbeat_ns` is the
-/// only field recovery makes a decision on.
+/// Counter that keeps two fences minted in the same clock tick distinct.
+static FENCE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A fencing token: unique per acquisition and never zero, which is reserved for
+/// "no fence on disk".
+fn mint_fence(writer_id: &str, pid: u32, acquired_at_ns: i64) -> u64 {
+    let seq = FENCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = Sha256::new();
+    hasher.update(writer_id.as_bytes());
+    hasher.update(pid.to_le_bytes());
+    hasher.update(acquired_at_ns.to_le_bytes());
+    hasher.update(seq.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut head = [0_u8; 8];
+    head.copy_from_slice(&digest[..8]);
+    u64::from_le_bytes(head) | 1
+}
+
+/// The `_lock` document. `acquired_at_ns` is diagnostics, `heartbeat_ns` is what
+/// recovery judges liveness by, and `fence` is what every holder checks before it
+/// changes anything.
 fn lock_body(
     writer_id: &str,
     pid: u32,
     acquired_at_ns: i64,
     heartbeat_ns: i64,
+    fence: u64,
 ) -> Result<Vec<u8>, LakeError> {
     let body = serde_json::json!({
         "writer_id": writer_id,
         "pid": pid,
         "acquired_at_ns": acquired_at_ns,
         "heartbeat_ns": heartbeat_ns,
+        "fence": fence,
     });
     serde_json::to_vec(&body).map_err(|err| LakeError::InvalidArgument {
         field: "lock body".to_string(),
@@ -546,12 +654,26 @@ fn lock_body(
 
 impl Drop for PartitionLock {
     fn drop(&mut self) {
-        if let Err(err) = fs::remove_file(&self.path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            // Reported, never swallowed: a lock file that outlives its holder
-            // blocks the next writer until recovery breaks it.
-            eprintln!("failed to release {}: {err}", self.path.display());
+        // A holder that was broken and replaced must not delete its successor's
+        // lock. Checking the fence here is what keeps a zombie's `drop` from
+        // handing the partition to a third writer.
+        match PartitionLock::fence_of(&self.path) {
+            Ok(Some(fence)) if fence == self.fence => {
+                if let Err(err) = fs::remove_file(&self.path)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("failed to release {}: {err}", self.path.display());
+                }
+            }
+            Ok(_) => eprintln!(
+                "lock at {} is no longer fence {}; leaving it for its owner",
+                self.path.display(),
+                self.fence
+            ),
+            Err(err) => eprintln!(
+                "could not read {} while releasing: {err}",
+                self.path.display()
+            ),
         }
     }
 }
@@ -616,4 +738,11 @@ pub fn check_relative(field: &str, value: &str) -> Result<(), LakeError> {
         }
     }
     Ok(())
+}
+
+impl PartitionLock {
+    /// True when this lock guards `partition_dir`.
+    pub fn guards(&self, partition_dir: &Path) -> bool {
+        self.path == partition_dir.join(LOCK_FILE)
+    }
 }

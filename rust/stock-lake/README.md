@@ -22,8 +22,11 @@ Atomic Parquet generation commit for the canonical lake (S8 E-1).
 
 crash 주입판: `commit_partition_with(req, FailPoint)` · `compact_with(..., MaintenanceFailPoint)` ·
 `gc_with(&GcRequest, MaintenanceFailPoint)`.
+이미 락을 쥔 호출자용: `commit_partition_locked(req, FailPoint, &PartitionLock)` — 여러 작업을 한 배타
+구간으로 묶거나 중단된 commit 을 재개할 때. 재개 시 fence 가 깨졌으면 **첫 변형 전에** `LockLost`.
 보조: `reader::read_manifest_at` · `layout::{from_domain_partition, PartitionLock}` ·
 `schema::{expected_schema, check_schema_version, compare_fields}` ·
+`PartitionLock::{acquire, verify, fence, beat, heartbeat, release, guards}` ·
 `manifest::GenerationManifest::{seal, validate, check_supersedes, check_schema_known, check_belongs_to}`.
 
 ## 디스크 레이아웃
@@ -32,7 +35,8 @@ crash 주입판: `commit_partition_with(req, FailPoint)` · `compact_with(..., M
 <root>/<dataset>/<partition>/
   CURRENT                                   커밋된 generation 십진수 — 유일한 가시성 스위치
   CURRENT.tmp                               crash 잔재. 리더는 읽지 않는다
-  _lock                                     단일 writer 락: writer_id·pid·acquired_at_ns·heartbeat_ns
+  _lock                                     단일 writer 락: writer_id·pid·acquired_at_ns·heartbeat_ns·fence
+  _lock.tmp                                 락 원자 갱신(heartbeat·fence 교체) 스테이징
   _manifests/gen-0000000042.json            봉인된 manifest(10자리 zero pad = 사전순 == 숫자순)
   _manifests/gen-0000000042.json.tmp        generation 예약(create_new) → 스테이징된 manifest
   _manifests/gen-0000000041.json.tombstone  gc 된 generation 의 증거
@@ -97,6 +101,30 @@ footer 메타데이터를 늘린다 — 실측 튜닝은 S8 E 벤치 소관.
 
 holder 의 `pid` 는 기록만 하고 **생존 검사에 쓰지 않는다**: std 로는 프로세스 핸들을 열 수 없고,
 `tasklist` 같은 외부 바이너리 출력 형식에 복구 경로를 의존시키지 않는다. liveness 신호는 heartbeat 하나뿐이다.
+
+### fence — 깨진 holder 가 후임의 락을 못 건드린다
+
+heartbeat 만으로는 부족하다. **깨졌다는 사실은 holder 가 스스로 알 수 없다** — 멈췄다 재개했을 뿐이고
+메모리 속 guard 는 여전히 유효해 보인다. recover 가 A 를 stale 로 깨고 B 가 획득한 뒤 A 가 재개하면,
+fence 가 없을 때 A 의 heartbeat 가 **B 의 `_lock` 을 덮어쓰고** A 의 `drop` 이 **B 의 락을 지운다**
+(split-brain: B 가 commit 중인데 제3 writer 가 들어온다).
+
+그래서 락 본문에 `fence: u64`(획득마다 새로 발행, `0` 은 "fence 없음" 예약)를 싣고 guard 가 자기 fence 를
+기억한다. 규칙:
+
+| 지점 | 검사 |
+|---|---|
+| `heartbeat()` | 쓰기 **전**·rename **직전** 2회 (`_lock.tmp` → rename, 원자적) |
+| `release()` / `Drop` | 일치할 때만 삭제. 불일치 = **삭제하지 않고** stderr 로 보고 |
+| commit: temp 디렉터리 생성 · 예약 `create_new` · `gen-N/` rename · manifest rename · `CURRENT` 교체 | 각 직전 1회 |
+| gc: tombstone rename · 데이터 삭제 · quarantine 삭제 | 각 직전 1회 |
+| `commit_partition_locked` 진입 | 1회 + 이 파티션의 락인지 확인 |
+
+불일치·부재 = `LakeError::LockLost { expected, found }` 로 **fail-closed**, 후임의 락 파일은 무변경.
+recover 의 break 는 삭제가 아니라 **새 fence 로 재작성**(`break_and_take`)이라, 옛 holder 는 자기가 깨진 걸
+몰라도 아무것도 못 한다. 증명: `golden_crash.rs::a_broken_holder_cannot_touch_its_successors_lock`
+(A 깨짐 → B 획득 → A 의 verify/beat/commit 전부 `LockLost` · B 락 바이트 동일 · A drop 뒤에도 동일 · B 정상 commit)
+· `::recovery_staleness_boundary_is_29_30_31_seconds` · `::a_lock_for_another_partition_is_refused`.
 
 ## schema 결속
 
@@ -238,7 +266,7 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
 
 ```bash
 cd rust
-cargo test -p stock-lake                    # 58 (commit 17 · compaction 16 · crash 13 · manifest 12)
+cargo test -p stock-lake                    # 62 (commit 17 · compaction 16 · crash 16 · manifest 13)
                                             # commit 는 100만 행 heartbeat 골든 때문에 ~20s
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check

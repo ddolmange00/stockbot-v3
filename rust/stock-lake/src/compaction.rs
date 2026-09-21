@@ -386,7 +386,7 @@ pub fn gc_with(
         });
     }
     let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
-    let _lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
 
     let current = layout::read_current(&partition_dir)?;
     let mut report = GcReport {
@@ -430,6 +430,8 @@ pub fn gc_with(
             continue;
         }
 
+        // Both halves of "tombstone then delete" are mutations of shared state.
+        lock.verify()?;
         layout::rename(
             &manifest_path,
             &layout::tombstone_path(&partition_dir, generation),
@@ -439,11 +441,12 @@ pub fn gc_with(
                 MaintenanceFailPoint::AfterTombstoneRename,
             ));
         }
+        lock.verify()?;
         layout::remove_dir_all(&layout::generation_dir(&partition_dir, generation))?;
         report.collected.push(generation);
     }
 
-    collect_quarantine(&partition_dir, request, &mut report)?;
+    collect_quarantine(&partition_dir, request, &lock, &mut report)?;
     Ok(report)
 }
 
@@ -452,6 +455,7 @@ pub fn gc_with(
 fn collect_quarantine(
     partition_dir: &Path,
     request: &GcRequest<'_>,
+    lock: &PartitionLock,
     report: &mut GcReport,
 ) -> Result<(), LakeError> {
     let quarantine_root = partition_dir.join(layout::QUARANTINE_DIR);
@@ -472,6 +476,7 @@ fn collect_quarantine(
             });
         match quarantined_at {
             Some(at) if at.saturating_add(request.quarantine_grace_ns) < request.now_ns => {
+                lock.verify()?;
                 layout::remove_dir_all(&path)?;
                 report.collected_quarantine.push(name);
             }

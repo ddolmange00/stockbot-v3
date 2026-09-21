@@ -92,6 +92,7 @@ pub fn recover(
     layout::create_dir_all(&partition_dir)?;
 
     let mut report = RecoveryReport::default();
+    let mut broken: Option<PartitionLock> = None;
     if let Some(holder) = PartitionLock::holder(&partition_dir)? {
         // Staleness is measured against the *heartbeat*, never against how long
         // the lock has been held: a commit of a full trading day runs for
@@ -106,10 +107,16 @@ pub fn recover(
         if !stale {
             return Err(LakeError::PartitionLocked { holder });
         }
-        PartitionLock::break_lock(&partition_dir)?;
+        // Breaking is a *replacement*, not a deletion: the new fence invalidates
+        // the old holder even if it never learns it was broken, so a zombie that
+        // resumes cannot heartbeat over us or delete our lock on its way out.
+        broken = Some(PartitionLock::break_and_take(&partition_dir, "recover")?);
         report.broken_lock = Some(holder);
     }
-    let _lock = PartitionLock::acquire(&partition_dir, "recover", layout::LOCK_WAIT)?;
+    let _lock = match broken {
+        Some(lock) => lock,
+        None => PartitionLock::acquire(&partition_dir, "recover", layout::LOCK_WAIT)?,
+    };
     report.current = layout::read_current(&partition_dir)?;
 
     // 1. in-flight writer output
@@ -136,6 +143,13 @@ pub fn recover(
         report
             .removed_partial_files
             .push(layout::CURRENT_TMP_FILE.to_string());
+    }
+    let lock_tmp = partition_dir.join(layout::LOCK_TMP_FILE);
+    if lock_tmp.exists() {
+        layout::remove_file(&lock_tmp)?;
+        report
+            .removed_partial_files
+            .push(layout::LOCK_TMP_FILE.to_string());
     }
     let manifest_dir = partition_dir.join(layout::MANIFEST_DIR);
     let manifest_entries = layout::list_dir(&manifest_dir)?;
@@ -178,6 +192,7 @@ pub fn recover(
                 | layout::TEMP_DIR
                 | layout::QUARANTINE_DIR
                 | layout::LOCK_FILE
+                | layout::LOCK_TMP_FILE
                 | layout::CURRENT_FILE
         ) {
             continue;

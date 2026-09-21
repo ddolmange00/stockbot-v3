@@ -215,6 +215,20 @@ pub enum LakeError {
         path: String,
     },
 
+    /// This holder no longer owns the partition lock: recovery judged it stale
+    /// and a different writer took over.
+    ///
+    /// Fail-closed and reported *before* the mutation that would have collided,
+    /// so the writer that replaced us keeps a consistent partition and its lock
+    /// file is left exactly as it was.
+    #[error("partition lock was lost: held fence {expected}, found {found:?}")]
+    LockLost {
+        /// Fence this holder was issued.
+        expected: u64,
+        /// Fence found on disk; `None` when the lock file is gone or unreadable.
+        found: Option<u64>,
+    },
+
     /// Another process holds the single-writer lock on this partition.
     #[error("partition is locked by {holder}")]
     PartitionLocked {

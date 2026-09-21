@@ -581,6 +581,9 @@ fn recovery_judges_a_lock_by_its_heartbeat_not_its_age() {
             "pid": std::process::id(),
             "acquired_at_ns": now - one_hour,
             "heartbeat_ns": now,
+            // Same fence: this is the *same* holder, just one that acquired long
+            // ago and is still beating.
+            "fence": held.fence(),
         })
         .to_string(),
     )
@@ -722,4 +725,155 @@ fn crash_tests_use_a_real_partition() {
         commit_partition(&bad),
         Err(LakeError::InvalidArgument { .. })
     ));
+}
+
+/// Being broken is not something a holder can notice on its own, so the lock
+/// carries a fence.
+///
+/// The split-brain this prevents: recovery judges A stale and B takes over;
+/// A then resumes — from a pause, a swap-out, a long GC — with an in-memory
+/// guard that still looks valid. Without a fence A's next heartbeat overwrites
+/// B's lock and A's `drop` deletes it, handing the partition to a third writer
+/// while B is mid-commit. With one, every one of A's actions refuses first and
+/// B's lock file is left byte-for-byte alone.
+#[test]
+fn a_broken_holder_cannot_touch_its_successors_lock() {
+    let root = TempRoot::new("crash-fence");
+    let seed = baseline();
+    commit_partition(&request(root.path(), &seed, 0, "ingest-kr", &NO_REVISIONS))
+        .expect("generation 1");
+    let partition = partition_dir(root.path());
+    let thirty_s = 30_000_000_000_i64;
+
+    // A holds the lock, then stops beating.
+    let a = stock_lake::PartitionLock::acquire(&partition, "writer-a", std::time::Duration::ZERO)
+        .expect("A takes the lock");
+    let a_fence = a.fence();
+    a.heartbeat(layout::now_ns().expect("clock") - 31_000_000_000)
+        .expect("A's last beat, 31s ago");
+
+    // Recovery breaks it and B takes over.
+    let report = stock_lake::recover(root.path(), DATASET, PARTITION, thirty_s)
+        .expect("a silent heartbeat is breakable");
+    assert!(report.broken_lock.is_some());
+    let b = stock_lake::PartitionLock::acquire(&partition, "writer-b", std::time::Duration::ZERO)
+        .expect("B takes the lock");
+    assert_ne!(b.fence(), a_fence, "a new acquisition mints a new fence");
+    let b_lock_bytes = std::fs::read(partition.join(layout::LOCK_FILE)).expect("B's lock");
+
+    // A resumes. Every action it can take is refused, and B's file is untouched.
+    let lost = |err: &LakeError| {
+        matches!(err, LakeError::LockLost { expected, found }
+            if *expected == a_fence && *found == Some(b.fence()))
+    };
+    let err = a.verify().expect_err("A no longer owns the lock");
+    assert!(lost(&err), "{err}");
+    let err = a.beat().expect_err("A must not heartbeat over B");
+    assert!(lost(&err), "{err}");
+    assert_eq!(
+        std::fs::read(partition.join(layout::LOCK_FILE)).expect("B's lock"),
+        b_lock_bytes,
+        "B's lock is byte-for-byte unchanged"
+    );
+    assert!(
+        !partition.join(layout::LOCK_TMP_FILE).exists(),
+        "A's staging write is cleaned up, not left to be renamed later"
+    );
+
+    // A resuming its commit refuses before the first mutation.
+    let resumed = [bars_batch(&[bar("KRX:005930", 2, 71_000, 0)])];
+    let err = stock_lake::commit_partition_locked(
+        &request(root.path(), &resumed, 1, "writer-a", &NO_REVISIONS),
+        FailPoint::None,
+        &a,
+    )
+    .expect_err("a broken holder cannot commit");
+    assert!(lost(&err), "{err}");
+    assert_eq!(current(root.path()), Some(1), "nothing was written");
+    assert!(temp_entries(root.path()).is_empty());
+
+    // A's drop leaves B's lock in place.
+    drop(a);
+    assert_eq!(
+        std::fs::read(partition.join(layout::LOCK_FILE)).expect("B's lock survives A's drop"),
+        b_lock_bytes
+    );
+
+    // B commits normally through its own lock.
+    let mine = [bars_batch(&[bar("KRX:000660", 2, 180_000, 0)])];
+    let manifest = stock_lake::commit_partition_locked(
+        &request(root.path(), &mine, 1, "writer-b", &NO_REVISIONS),
+        FailPoint::None,
+        &b,
+    )
+    .expect("B owns the partition");
+    assert_eq!(manifest.generation(), 2);
+    assert_eq!(current(root.path()), Some(2));
+    b.release().expect("B releases its own lock");
+    assert!(!partition.join(layout::LOCK_FILE).exists());
+}
+
+/// The staleness boundary, three cases.
+///
+/// The heartbeat is stamped exactly 30 s in the past and the threshold moves
+/// around it. Recovery breaks when `now - heartbeat > stale_lock_after_ns`, and
+/// the few milliseconds between stamping and reading are what make 30 s fall on
+/// the "stale" side — stated here rather than left to chance.
+#[test]
+fn recovery_staleness_boundary_is_29_30_31_seconds() {
+    let second = 1_000_000_000_i64;
+    for (threshold_s, breaks) in [(29_i64, true), (30, true), (31, false)] {
+        let root = TempRoot::new(&format!("crash-boundary-{threshold_s}"));
+        let seed = baseline();
+        commit_partition(&request(root.path(), &seed, 0, "ingest-kr", &NO_REVISIONS))
+            .expect("generation 1");
+        let partition = partition_dir(root.path());
+
+        let held =
+            stock_lake::PartitionLock::acquire(&partition, "writer-a", std::time::Duration::ZERO)
+                .expect("take the lock");
+        held.heartbeat(layout::now_ns().expect("clock") - 30 * second)
+            .expect("beat 30s ago");
+
+        let outcome = stock_lake::recover(root.path(), DATASET, PARTITION, threshold_s * second);
+        if breaks {
+            let report = outcome.unwrap_or_else(|err| {
+                panic!("{threshold_s}s threshold must break a 30s-silent lock: {err}")
+            });
+            assert!(report.broken_lock.is_some(), "{threshold_s}s");
+            assert!(
+                held.verify().is_err(),
+                "{threshold_s}s: the broken holder's fence is invalidated"
+            );
+        } else {
+            let err = outcome.expect_err("31s threshold must not break a 30s-silent lock");
+            assert!(matches!(err, LakeError::PartitionLocked { .. }), "{err}");
+            assert!(held.verify().is_ok(), "{threshold_s}s: still ours");
+        }
+        drop(held);
+    }
+}
+
+/// `commit_partition_locked` refuses a lock that guards a different partition,
+/// so "I hold *a* lock" can never be mistaken for "I hold *this* lock".
+#[test]
+fn a_lock_for_another_partition_is_refused() {
+    let root = TempRoot::new("crash-fence-wrong-partition");
+    let other = layout::partition_dir(root.path(), DATASET, "market=KR/tf=D1/date=2026-09-21")
+        .expect("other partition");
+    layout::create_dir_all(&other).expect("create");
+    let wrong = stock_lake::PartitionLock::acquire(&other, "writer-a", std::time::Duration::ZERO)
+        .expect("lock the other partition");
+
+    let seed = baseline();
+    let err = stock_lake::commit_partition_locked(
+        &request(root.path(), &seed, 0, "writer-a", &NO_REVISIONS),
+        FailPoint::None,
+        &wrong,
+    )
+    .expect_err("that lock guards somewhere else");
+    assert!(
+        matches!(&err, LakeError::InvalidArgument { field, .. } if field == "lock"),
+        "{err}"
+    );
 }

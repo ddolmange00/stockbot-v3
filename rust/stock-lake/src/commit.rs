@@ -178,6 +178,34 @@ pub fn commit_partition_with(
     result
 }
 
+/// Commits under a lock the caller already holds.
+///
+/// For callers that need several operations to be one exclusive stretch —
+/// compaction reads a generation and then supersedes it — and for resuming a
+/// commit after a pause, which is where the fence earns its keep: if recovery
+/// broke this lock while the caller was away, the first mutation refuses with
+/// [`LakeError::LockLost`] instead of racing the writer that replaced it.
+///
+/// The lock must guard this request's partition.
+pub fn commit_partition_locked(
+    request: &CommitRequest<'_>,
+    fail_point: FailPoint,
+    lock: &PartitionLock,
+) -> Result<GenerationManifest, LakeError> {
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    if !lock.guards(&partition_dir) {
+        return Err(LakeError::InvalidArgument {
+            field: "lock".to_string(),
+            reason: format!(
+                "lock guards a different partition than {}",
+                partition_dir.display()
+            ),
+        });
+    }
+    lock.verify()?;
+    commit_locked(request, fail_point, &partition_dir, lock)
+}
+
 /// The commit body, with the partition lock already held. Shared with
 /// compaction, which holds the lock across read + dedupe + commit.
 pub(crate) fn commit_locked(
@@ -249,6 +277,7 @@ fn run_commit(
     let temp_dir = partition_dir
         .join(layout::TEMP_DIR)
         .join(layout::temp_dir_name(request.writer_id)?);
+    lock.verify()?;
     layout::create_dir_all(&temp_dir)?;
     trace.temp_dir = Some(temp_dir.clone());
 
@@ -406,6 +435,7 @@ fn run_commit(
     // `create_new` is the atomic part: two writers that somehow both reach here
     // cannot both own generation N, lock or no lock.
     let reservation = layout::manifest_tmp_path(partition_dir, generation);
+    lock.verify()?;
     match layout::create_new_sync(&reservation, b"") {
         Ok(()) => {}
         Err(LakeError::Io { source, .. }) if source.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -432,6 +462,8 @@ fn run_commit(
     // when no writer is running.
 
     // --- publish data -----------------------------------------------------
+    // Last check before the first rename that touches shared state.
+    lock.verify()?;
     layout::create_dir_all(&generation_dir)?;
     trace.generation_dir = Some(generation_dir.clone());
     for (name, path) in &written {
@@ -456,6 +488,7 @@ fn run_commit(
     stop_at(fail_point, FailPoint::AfterManifestTmp)?;
 
     // A failed rename leaves the reservation in place, still fencing the number.
+    lock.verify()?;
     layout::rename(&reservation, &published)?;
     stop_at(fail_point, FailPoint::AfterManifestRename)?;
 
@@ -465,6 +498,7 @@ fn run_commit(
     trace.current_tmp = Some(current_tmp.clone());
     stop_at(fail_point, FailPoint::AfterCurrentTmp)?;
 
+    lock.verify()?;
     layout::rename(&current_tmp, &layout::current_path(partition_dir))?;
     trace.current_tmp = None;
     stop_at(fail_point, FailPoint::AfterCurrentRename)?;
