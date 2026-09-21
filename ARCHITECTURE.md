@@ -247,7 +247,7 @@ tests/
 **목표 레이아웃 [IN-0011 · 대표님 승인 2026-09-20 §12]** — tiny-file/JSON 스냅샷 폭증(실측 2026-09-20: `observe` 12.83GB/86,946 파일 · `us` 1.15GB/7,056 · `state` 0.47GB/26,373 · `ledger` 0.086GB/39,874)은 구조적 제거 대상.
 
 ```
-data/lake/raw/ · lake/canonical/{bars,fundamentals,events,corporate_actions}/ · lake/features/     Parquet(ZSTD, market/tf/date[/bucket] 파티션 — `rust/stock-domain` lake 상수: row-group 1,048,576행·최소 파일 8MiB·intraday 기본 16버킷, 실측 벤치 = S8 E)
+data/lake/raw/ · lake/canonical/{bars,fundamentals,events,corporate_actions}/ · lake/features/     Parquet(ZSTD, 파티션 = intraday `market/tf/date[/bucket]` · D1 `market/tf/period=YYYY-MM` · W1 `period=YYYY`(E-5a) — `rust/stock-domain` lake 상수: writer row-group 상한 1,048,576행(실제 방출 단위 131,072 = heartbeat)·최소 파일 8MiB 는 **intraday 버킷 기준**(D1 월 파티션은 최대 0.34MiB·8,500 종목 외삽 2.7MiB 라 D1 에 적용 안 함)·intraday 기본 16버킷(HOT 40 종목엔 여유, ≈150~170 종목에 정합) — 실측 = `docs/research/2026-09-21-lake-partition-bench/`)
 data/state/runtime.sqlite · execution.sqlite · human.sqlite        SQLite WAL, single writer = stock-runtime · stock-execd · stock-surface (runtime.sqlite `user_version` 2 = 기존 runtime 테이블 + Strategy Registry 5: `package_record`(불변)·`package_research_event`(append-only)·`deployment_set`·`deployment_member`(불변)·`active_pointer`(단일행 CAS) — `rust/stock-domain/migrations/registry.sql`, S8 C 2차 ②)
 data/decisions/year=YYYY/month=MM/*.parquet · data/outcomes/…     판정·결과 이력
 data/strategy_registry/<id>/<version>/ · data/knowledge/ · data/archive/legacy_json/

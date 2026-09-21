@@ -212,6 +212,8 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
 
 ## 파티션 크기 지침
 
+- **함정(실측 2026-09-21)**: reader 가 돌려주는 RecordBatch(기본 1,024행)를 합치지 않고 그대로 `commit_partition` 에 넘기면 "배치 1개 = 파일 1개" 규칙 때문에 같은 23,135행이 350,809 B → 503,086 B(+43%), 읽기 4.2 → 13.0 ms(3.1×)가 된다. read→write 파이프(컴팩션 외)는 반드시 배치를 하나로 concat 한 뒤 커밋한다(`compaction::compact` 는 이미 그렇게 한다).
+
 - row group = `commit::HEARTBEAT_ROWS` = **131,072 행**(writer 상한은 `TARGET_ROW_GROUP_ROWS` = 1,048,576).
   `instrument_id` 서술 검색은 `symbol=` 디렉터리 대신 row-group 통계로 답하므로, 작은 그룹은 선택도가
   높고 footer 가 커진다. 이 값이 heartbeat 주기이기도 하다(위 "liveness" 절).

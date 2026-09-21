@@ -1,0 +1,3693 @@
+{
+ "schema_version": "lake_partition_bench.v1",
+ "date": "2026-09-21",
+ "machine": {
+  "cpu": "AMD Ryzen AI 7 350 w/ Radeon 860M",
+  "cores": 8,
+  "logical_processors": 16,
+  "max_clock_mhz": 2000,
+  "ram_kb": 32811500,
+  "os": "Microsoft Windows 11 Home 10.0.26200",
+  "disk": "SK hynix PC801 HFS001TEJ9X101N NVMe SSD 1,024,209,543,168 B (NTFS, C:)",
+  "toolchain": "rustc 1.97.1 (8bab26f4f 2026-07-14) x86_64-pc-windows-msvc / cargo 1.97.1",
+  "profile": "release"
+ },
+ "constants_under_test": {
+  "TARGET_ROW_GROUP_ROWS": 1048576,
+  "MIN_FILE_BYTES": 8388608,
+  "INTRADAY_DEFAULT_BUCKETS": 16,
+  "MAX_BUCKETS": 256,
+  "stock_lake_HEARTBEAT_ROWS": 131072,
+  "source": "rust/stock-domain/src/lake.rs, rust/stock-lake/src/commit.rs"
+ },
+ "d1_real": {
+  "runs_wall_ms": [
+   6556.7,
+   6988.9,
+   6831.1
+  ],
+  "runs_peak_working_set_mib": [
+   172.2,
+   167.6,
+   164.4
+  ],
+  "source_json_files": 1155,
+  "source_json_bytes": 130927940,
+  "lake_on_disk_bytes": 15614324,
+  "lake_files": 264,
+  "lake_dirs": 358,
+  "migration_report": {
+   "schema_version": "bars_migration_report.v3",
+   "observe_root": "C:/Users/ddolm/orca/stockbot-v3/data/observe",
+   "lake_root": "C:/Users/ddolm/AppData/Local/Temp/claude/C--Users-ddolm-orca-stockbot-v3/e193a455-28e8-4087-be69-3aa06603c22d/scratchpad/bench/lake_d1_r2",
+   "symbol_master": null,
+   "id_scheme": "raw",
+   "dry_run": false,
+   "market_filter": null,
+   "since": null,
+   "limit": null,
+   "files_ok": 1155,
+   "files_skipped": 0,
+   "rows_total": 794854,
+   "mismatches": 0,
+   "unresolved_files": 0,
+   "files_count": 1155,
+   "files_note": "파일별 항목은 scratch 의 bars_migration_report.v3.json 원본에만 둔다(1,155건)"
+  },
+  "read_ms": {
+   "partition": "market=KR/tf=D1/period=2025-07",
+   "rows": 23135,
+   "rust_sha256": {
+    "median": 3.978,
+    "runs": [
+     5.037,
+     3.833,
+     4.038,
+     4.513,
+     3.978,
+     3.543,
+     3.916
+    ]
+   },
+   "rust_none": {
+    "median": 3.667,
+    "runs": [
+     4.452,
+     3.661,
+     3.668,
+     3.9,
+     3.667,
+     3.463,
+     3.353
+    ]
+   },
+   "python_stockcore_sha256": {
+    "median": 47.294,
+    "runs": [
+     51.447,
+     45.542,
+     47.294,
+     48.236,
+     48.242,
+     45.649,
+     43.314
+    ]
+   },
+   "python_stockcore_none": {
+    "median": 42.182,
+    "runs": [
+     42.884,
+     42.752,
+     42.815,
+     42.182,
+     40.96,
+     41.022,
+     40.368
+    ]
+   }
+  },
+  "partitions": [
+   {
+    "partition": "market=KR/tf=D1/period=2023-08",
+    "market": "KR",
+    "period": "2023-08",
+    "dates": 13,
+    "instruments": 139,
+    "rows": 878,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 21021,
+    "row_groups": 1,
+    "row_group_rows": [
+     878
+    ],
+    "footer_bytes": 3095,
+    "uncompressed_bytes": 39891,
+    "manifest_plus_current_bytes": 8448,
+    "source_revisions_count": 140
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2023-09",
+    "market": "KR",
+    "period": "2023-09",
+    "dates": 19,
+    "instruments": 883,
+    "rows": 11274,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 195200,
+    "row_groups": 1,
+    "row_group_rows": [
+     11274
+    ],
+    "footer_bytes": 3131,
+    "uncompressed_bytes": 379990,
+    "manifest_plus_current_bytes": 50859,
+    "source_revisions_count": 884
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2023-10",
+    "market": "KR",
+    "period": "2023-10",
+    "dates": 19,
+    "instruments": 887,
+    "rows": 16821,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 269597,
+    "row_groups": 1,
+    "row_group_rows": [
+     16821
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 510139,
+    "manifest_plus_current_bytes": 51087,
+    "source_revisions_count": 888
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2023-11",
+    "market": "KR",
+    "period": "2023-11",
+    "dates": 22,
+    "instruments": 893,
+    "rows": 19593,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 308351,
+    "row_groups": 1,
+    "row_group_rows": [
+     19593
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 572079,
+    "manifest_plus_current_bytes": 51429,
+    "source_revisions_count": 894
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2023-12",
+    "market": "KR",
+    "period": "2023-12",
+    "dates": 19,
+    "instruments": 898,
+    "rows": 17018,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 273391,
+    "row_groups": 1,
+    "row_group_rows": [
+     17018
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 511938,
+    "manifest_plus_current_bytes": 51714,
+    "source_revisions_count": 899
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-01",
+    "market": "KR",
+    "period": "2024-01",
+    "dates": 22,
+    "instruments": 901,
+    "rows": 19786,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 312083,
+    "row_groups": 1,
+    "row_group_rows": [
+     19786
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 575400,
+    "manifest_plus_current_bytes": 51885,
+    "source_revisions_count": 902
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-02",
+    "market": "KR",
+    "period": "2024-02",
+    "dates": 19,
+    "instruments": 906,
+    "rows": 17166,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 275138,
+    "row_groups": 1,
+    "row_group_rows": [
+     17166
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 513523,
+    "manifest_plus_current_bytes": 52170,
+    "source_revisions_count": 907
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-03",
+    "market": "KR",
+    "period": "2024-03",
+    "dates": 20,
+    "instruments": 912,
+    "rows": 18167,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 291838,
+    "row_groups": 1,
+    "row_group_rows": [
+     18167
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 536815,
+    "manifest_plus_current_bytes": 52512,
+    "source_revisions_count": 913
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-04",
+    "market": "KR",
+    "period": "2024-04",
+    "dates": 21,
+    "instruments": 912,
+    "rows": 19140,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 302247,
+    "row_groups": 1,
+    "row_group_rows": [
+     19140
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 557659,
+    "manifest_plus_current_bytes": 52512,
+    "source_revisions_count": 913
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-05",
+    "market": "KR",
+    "period": "2024-05",
+    "dates": 20,
+    "instruments": 917,
+    "rows": 18325,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 293407,
+    "row_groups": 1,
+    "row_group_rows": [
+     18325
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 539814,
+    "manifest_plus_current_bytes": 52797,
+    "source_revisions_count": 918
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-06",
+    "market": "KR",
+    "period": "2024-06",
+    "dates": 19,
+    "instruments": 921,
+    "rows": 17444,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 279670,
+    "row_groups": 1,
+    "row_group_rows": [
+     17444
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 519400,
+    "manifest_plus_current_bytes": 53025,
+    "source_revisions_count": 922
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-07",
+    "market": "KR",
+    "period": "2024-07",
+    "dates": 23,
+    "instruments": 923,
+    "rows": 21208,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 327918,
+    "row_groups": 1,
+    "row_group_rows": [
+     21208
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 600001,
+    "manifest_plus_current_bytes": 53139,
+    "source_revisions_count": 924
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-08",
+    "market": "KR",
+    "period": "2024-08",
+    "dates": 21,
+    "instruments": 927,
+    "rows": 19422,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 303862,
+    "row_groups": 1,
+    "row_group_rows": [
+     19422
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 560185,
+    "manifest_plus_current_bytes": 53367,
+    "source_revisions_count": 928
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-09",
+    "market": "KR",
+    "period": "2024-09",
+    "dates": 18,
+    "instruments": 928,
+    "rows": 16688,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 260251,
+    "row_groups": 1,
+    "row_group_rows": [
+     16688
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 494710,
+    "manifest_plus_current_bytes": 53424,
+    "source_revisions_count": 929
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-10",
+    "market": "KR",
+    "period": "2024-10",
+    "dates": 20,
+    "instruments": 933,
+    "rows": 18593,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 286846,
+    "row_groups": 1,
+    "row_group_rows": [
+     18593
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 536520,
+    "manifest_plus_current_bytes": 53709,
+    "source_revisions_count": 934
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-11",
+    "market": "KR",
+    "period": "2024-11",
+    "dates": 21,
+    "instruments": 938,
+    "rows": 19673,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 305651,
+    "row_groups": 1,
+    "row_group_rows": [
+     19673
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 560302,
+    "manifest_plus_current_bytes": 53994,
+    "source_revisions_count": 939
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2024-12",
+    "market": "KR",
+    "period": "2024-12",
+    "dates": 20,
+    "instruments": 942,
+    "rows": 18790,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 292458,
+    "row_groups": 1,
+    "row_group_rows": [
+     18790
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 536662,
+    "manifest_plus_current_bytes": 54222,
+    "source_revisions_count": 943
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-01",
+    "market": "KR",
+    "period": "2025-01",
+    "dates": 18,
+    "instruments": 943,
+    "rows": 16961,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 266626,
+    "row_groups": 1,
+    "row_group_rows": [
+     16961
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 492536,
+    "manifest_plus_current_bytes": 54279,
+    "source_revisions_count": 944
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-02",
+    "market": "KR",
+    "period": "2025-02",
+    "dates": 20,
+    "instruments": 949,
+    "rows": 18947,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 296785,
+    "row_groups": 1,
+    "row_group_rows": [
+     18947
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 538134,
+    "manifest_plus_current_bytes": 54621,
+    "source_revisions_count": 950
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-03",
+    "market": "KR",
+    "period": "2025-03",
+    "dates": 20,
+    "instruments": 953,
+    "rows": 19014,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 297565,
+    "row_groups": 1,
+    "row_group_rows": [
+     19014
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 538892,
+    "manifest_plus_current_bytes": 54849,
+    "source_revisions_count": 954
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-04",
+    "market": "KR",
+    "period": "2025-04",
+    "dates": 22,
+    "instruments": 955,
+    "rows": 20989,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 321977,
+    "row_groups": 1,
+    "row_group_rows": [
+     20989
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 578001,
+    "manifest_plus_current_bytes": 54963,
+    "source_revisions_count": 956
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-05",
+    "market": "KR",
+    "period": "2025-05",
+    "dates": 19,
+    "instruments": 961,
+    "rows": 18215,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 284985,
+    "row_groups": 1,
+    "row_group_rows": [
+     18215
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 521096,
+    "manifest_plus_current_bytes": 55305,
+    "source_revisions_count": 962
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-06",
+    "market": "KR",
+    "period": "2025-06",
+    "dates": 19,
+    "instruments": 1003,
+    "rows": 18650,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 296074,
+    "row_groups": 1,
+    "row_group_rows": [
+     18650
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 532434,
+    "manifest_plus_current_bytes": 57699,
+    "source_revisions_count": 1004
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-07",
+    "market": "KR",
+    "period": "2025-07",
+    "dates": 23,
+    "instruments": 1009,
+    "rows": 23135,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 350809,
+    "row_groups": 1,
+    "row_group_rows": [
+     23135
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 621924,
+    "manifest_plus_current_bytes": 58041,
+    "source_revisions_count": 1010
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-08",
+    "market": "KR",
+    "period": "2025-08",
+    "dates": 20,
+    "instruments": 1014,
+    "rows": 20230,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 314292,
+    "row_groups": 1,
+    "row_group_rows": [
+     20230
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 562219,
+    "manifest_plus_current_bytes": 58326,
+    "source_revisions_count": 1015
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-09",
+    "market": "KR",
+    "period": "2025-09",
+    "dates": 22,
+    "instruments": 1015,
+    "rows": 22316,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 339141,
+    "row_groups": 1,
+    "row_group_rows": [
+     22316
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 604345,
+    "manifest_plus_current_bytes": 58383,
+    "source_revisions_count": 1016
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-10",
+    "market": "KR",
+    "period": "2025-10",
+    "dates": 18,
+    "instruments": 1016,
+    "rows": 18275,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 287962,
+    "row_groups": 1,
+    "row_group_rows": [
+     18275
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 519095,
+    "manifest_plus_current_bytes": 58440,
+    "source_revisions_count": 1017
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-11",
+    "market": "KR",
+    "period": "2025-11",
+    "dates": 20,
+    "instruments": 1025,
+    "rows": 20400,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 314929,
+    "row_groups": 1,
+    "row_group_rows": [
+     20400
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 562674,
+    "manifest_plus_current_bytes": 58953,
+    "source_revisions_count": 1026
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2025-12",
+    "market": "KR",
+    "period": "2025-12",
+    "dates": 21,
+    "instruments": 1031,
+    "rows": 21572,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 329238,
+    "row_groups": 1,
+    "row_group_rows": [
+     21572
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 583711,
+    "manifest_plus_current_bytes": 59295,
+    "source_revisions_count": 1032
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2026-01",
+    "market": "KR",
+    "period": "2026-01",
+    "dates": 21,
+    "instruments": 1032,
+    "rows": 21663,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 334309,
+    "row_groups": 1,
+    "row_group_rows": [
+     21663
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 584819,
+    "manifest_plus_current_bytes": 59352,
+    "source_revisions_count": 1033
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2026-02",
+    "market": "KR",
+    "period": "2026-02",
+    "dates": 17,
+    "instruments": 1032,
+    "rows": 17543,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 281442,
+    "row_groups": 1,
+    "row_group_rows": [
+     17543
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 501410,
+    "manifest_plus_current_bytes": 59352,
+    "source_revisions_count": 1033
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2026-03",
+    "market": "KR",
+    "period": "2026-03",
+    "dates": 21,
+    "instruments": 1034,
+    "rows": 21699,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 334663,
+    "row_groups": 1,
+    "row_group_rows": [
+     21699
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 583875,
+    "manifest_plus_current_bytes": 59466,
+    "source_revisions_count": 1035
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2026-04",
+    "market": "KR",
+    "period": "2026-04",
+    "dates": 22,
+    "instruments": 1034,
+    "rows": 22748,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 342010,
+    "row_groups": 1,
+    "row_group_rows": [
+     22748
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 592639,
+    "manifest_plus_current_bytes": 59466,
+    "source_revisions_count": 1035
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2026-05",
+    "market": "KR",
+    "period": "2026-05",
+    "dates": 18,
+    "instruments": 1037,
+    "rows": 18641,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 291741,
+    "row_groups": 1,
+    "row_group_rows": [
+     18641
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 513940,
+    "manifest_plus_current_bytes": 59637,
+    "source_revisions_count": 1038
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2026-06",
+    "market": "KR",
+    "period": "2026-06",
+    "dates": 21,
+    "instruments": 1039,
+    "rows": 21780,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 335660,
+    "row_groups": 1,
+    "row_group_rows": [
+     21780
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 580463,
+    "manifest_plus_current_bytes": 59751,
+    "source_revisions_count": 1040
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2026-07",
+    "market": "KR",
+    "period": "2026-07",
+    "dates": 22,
+    "instruments": 1042,
+    "rows": 22913,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 345608,
+    "row_groups": 1,
+    "row_group_rows": [
+     22913
+    ],
+    "footer_bytes": 3138,
+    "uncompressed_bytes": 593983,
+    "manifest_plus_current_bytes": 59922,
+    "source_revisions_count": 1043
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2026-08",
+    "market": "KR",
+    "period": "2026-08",
+    "dates": 20,
+    "instruments": 1043,
+    "rows": 19792,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 303659,
+    "row_groups": 1,
+    "row_group_rows": [
+     19792
+    ],
+    "footer_bytes": 3132,
+    "uncompressed_bytes": 525739,
+    "manifest_plus_current_bytes": 59979,
+    "source_revisions_count": 1044
+   },
+   {
+    "partition": "market=KR/tf=D1/period=2026-09",
+    "market": "KR",
+    "period": "2026-09",
+    "dates": 14,
+    "instruments": 893,
+    "rows": 10127,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 176884,
+    "row_groups": 1,
+    "row_group_rows": [
+     10127
+    ],
+    "footer_bytes": 3131,
+    "uncompressed_bytes": 320357,
+    "manifest_plus_current_bytes": 51429,
+    "source_revisions_count": 894
+   },
+   {
+    "partition": "market=US/tf=D1/period=2022-08",
+    "market": "US",
+    "period": "2022-08",
+    "dates": 5,
+    "instruments": 1,
+    "rows": 5,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 4577,
+    "row_groups": 1,
+    "row_group_rows": [
+     5
+    ],
+    "footer_bytes": 2980,
+    "uncompressed_bytes": 791,
+    "manifest_plus_current_bytes": 579,
+    "source_revisions_count": 2
+   },
+   {
+    "partition": "market=US/tf=D1/period=2022-09",
+    "market": "US",
+    "period": "2022-09",
+    "dates": 21,
+    "instruments": 73,
+    "rows": 1030,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 27845,
+    "row_groups": 1,
+    "row_group_rows": [
+     1030
+    ],
+    "footer_bytes": 3061,
+    "uncompressed_bytes": 49952,
+    "manifest_plus_current_bytes": 4687,
+    "source_revisions_count": 74
+   },
+   {
+    "partition": "market=US/tf=D1/period=2022-10",
+    "market": "US",
+    "period": "2022-10",
+    "dates": 21,
+    "instruments": 73,
+    "rows": 1533,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 40154,
+    "row_groups": 1,
+    "row_group_rows": [
+     1533
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 73025,
+    "manifest_plus_current_bytes": 4687,
+    "source_revisions_count": 74
+   },
+   {
+    "partition": "market=US/tf=D1/period=2022-11",
+    "market": "US",
+    "period": "2022-11",
+    "dates": 21,
+    "instruments": 73,
+    "rows": 1533,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 39769,
+    "row_groups": 1,
+    "row_group_rows": [
+     1533
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 72881,
+    "manifest_plus_current_bytes": 4687,
+    "source_revisions_count": 74
+   },
+   {
+    "partition": "market=US/tf=D1/period=2022-12",
+    "market": "US",
+    "period": "2022-12",
+    "dates": 21,
+    "instruments": 73,
+    "rows": 1533,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 38405,
+    "row_groups": 1,
+    "row_group_rows": [
+     1533
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 72993,
+    "manifest_plus_current_bytes": 4687,
+    "source_revisions_count": 74
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-01",
+    "market": "US",
+    "period": "2023-01",
+    "dates": 20,
+    "instruments": 73,
+    "rows": 1460,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 36796,
+    "row_groups": 1,
+    "row_group_rows": [
+     1460
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 69966,
+    "manifest_plus_current_bytes": 4687,
+    "source_revisions_count": 74
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-02",
+    "market": "US",
+    "period": "2023-02",
+    "dates": 19,
+    "instruments": 74,
+    "rows": 1399,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 35183,
+    "row_groups": 1,
+    "row_group_rows": [
+     1399
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 66847,
+    "manifest_plus_current_bytes": 4744,
+    "source_revisions_count": 75
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-03",
+    "market": "US",
+    "period": "2023-03",
+    "dates": 23,
+    "instruments": 75,
+    "rows": 1707,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 42218,
+    "row_groups": 1,
+    "row_group_rows": [
+     1707
+    ],
+    "footer_bytes": 3063,
+    "uncompressed_bytes": 81004,
+    "manifest_plus_current_bytes": 4801,
+    "source_revisions_count": 76
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-04",
+    "market": "US",
+    "period": "2023-04",
+    "dates": 19,
+    "instruments": 75,
+    "rows": 1425,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 35978,
+    "row_groups": 1,
+    "row_group_rows": [
+     1425
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 67459,
+    "manifest_plus_current_bytes": 4801,
+    "source_revisions_count": 76
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-05",
+    "market": "US",
+    "period": "2023-05",
+    "dates": 22,
+    "instruments": 75,
+    "rows": 1650,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 41260,
+    "row_groups": 1,
+    "row_group_rows": [
+     1650
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 77916,
+    "manifest_plus_current_bytes": 4801,
+    "source_revisions_count": 76
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-06",
+    "market": "US",
+    "period": "2023-06",
+    "dates": 21,
+    "instruments": 75,
+    "rows": 1557,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 38666,
+    "row_groups": 1,
+    "row_group_rows": [
+     1557
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 73617,
+    "manifest_plus_current_bytes": 4801,
+    "source_revisions_count": 76
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-07",
+    "market": "US",
+    "period": "2023-07",
+    "dates": 20,
+    "instruments": 76,
+    "rows": 1509,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 38342,
+    "row_groups": 1,
+    "row_group_rows": [
+     1509
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 72022,
+    "manifest_plus_current_bytes": 4858,
+    "source_revisions_count": 77
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-08",
+    "market": "US",
+    "period": "2023-08",
+    "dates": 23,
+    "instruments": 80,
+    "rows": 1804,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 44626,
+    "row_groups": 1,
+    "row_group_rows": [
+     1804
+    ],
+    "footer_bytes": 3064,
+    "uncompressed_bytes": 85102,
+    "manifest_plus_current_bytes": 5086,
+    "source_revisions_count": 81
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-09",
+    "market": "US",
+    "period": "2023-09",
+    "dates": 20,
+    "instruments": 80,
+    "rows": 1600,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 40333,
+    "row_groups": 1,
+    "row_group_rows": [
+     1600
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 76419,
+    "manifest_plus_current_bytes": 5086,
+    "source_revisions_count": 81
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-10",
+    "market": "US",
+    "period": "2023-10",
+    "dates": 22,
+    "instruments": 80,
+    "rows": 1760,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 44105,
+    "row_groups": 1,
+    "row_group_rows": [
+     1760
+    ],
+    "footer_bytes": 3064,
+    "uncompressed_bytes": 83439,
+    "manifest_plus_current_bytes": 5086,
+    "source_revisions_count": 81
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-11",
+    "market": "US",
+    "period": "2023-11",
+    "dates": 21,
+    "instruments": 80,
+    "rows": 1680,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 42792,
+    "row_groups": 1,
+    "row_group_rows": [
+     1680
+    ],
+    "footer_bytes": 3063,
+    "uncompressed_bytes": 79612,
+    "manifest_plus_current_bytes": 5086,
+    "source_revisions_count": 81
+   },
+   {
+    "partition": "market=US/tf=D1/period=2023-12",
+    "market": "US",
+    "period": "2023-12",
+    "dates": 20,
+    "instruments": 83,
+    "rows": 1619,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 41589,
+    "row_groups": 1,
+    "row_group_rows": [
+     1619
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 76900,
+    "manifest_plus_current_bytes": 5257,
+    "source_revisions_count": 84
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-01",
+    "market": "US",
+    "period": "2024-01",
+    "dates": 21,
+    "instruments": 83,
+    "rows": 1743,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 43988,
+    "row_groups": 1,
+    "row_group_rows": [
+     1743
+    ],
+    "footer_bytes": 3064,
+    "uncompressed_bytes": 81768,
+    "manifest_plus_current_bytes": 5257,
+    "source_revisions_count": 84
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-02",
+    "market": "US",
+    "period": "2024-02",
+    "dates": 20,
+    "instruments": 83,
+    "rows": 1660,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 42728,
+    "row_groups": 1,
+    "row_group_rows": [
+     1660
+    ],
+    "footer_bytes": 3063,
+    "uncompressed_bytes": 78552,
+    "manifest_plus_current_bytes": 5257,
+    "source_revisions_count": 84
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-03",
+    "market": "US",
+    "period": "2024-03",
+    "dates": 20,
+    "instruments": 83,
+    "rows": 1660,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 42080,
+    "row_groups": 1,
+    "row_group_rows": [
+     1660
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 78600,
+    "manifest_plus_current_bytes": 5257,
+    "source_revisions_count": 84
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-04",
+    "market": "US",
+    "period": "2024-04",
+    "dates": 22,
+    "instruments": 83,
+    "rows": 1826,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 46087,
+    "row_groups": 1,
+    "row_group_rows": [
+     1826
+    ],
+    "footer_bytes": 3064,
+    "uncompressed_bytes": 86384,
+    "manifest_plus_current_bytes": 5257,
+    "source_revisions_count": 84
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-05",
+    "market": "US",
+    "period": "2024-05",
+    "dates": 22,
+    "instruments": 84,
+    "rows": 1835,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 46058,
+    "row_groups": 1,
+    "row_group_rows": [
+     1835
+    ],
+    "footer_bytes": 3065,
+    "uncompressed_bytes": 86557,
+    "manifest_plus_current_bytes": 5314,
+    "source_revisions_count": 85
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-06",
+    "market": "US",
+    "period": "2024-06",
+    "dates": 19,
+    "instruments": 86,
+    "rows": 1612,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 40067,
+    "row_groups": 1,
+    "row_group_rows": [
+     1612
+    ],
+    "footer_bytes": 3062,
+    "uncompressed_bytes": 76299,
+    "manifest_plus_current_bytes": 5428,
+    "source_revisions_count": 87
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-07",
+    "market": "US",
+    "period": "2024-07",
+    "dates": 22,
+    "instruments": 88,
+    "rows": 1919,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 47169,
+    "row_groups": 1,
+    "row_group_rows": [
+     1919
+    ],
+    "footer_bytes": 3064,
+    "uncompressed_bytes": 90750,
+    "manifest_plus_current_bytes": 5542,
+    "source_revisions_count": 89
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-08",
+    "market": "US",
+    "period": "2024-08",
+    "dates": 22,
+    "instruments": 88,
+    "rows": 1936,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 48105,
+    "row_groups": 1,
+    "row_group_rows": [
+     1936
+    ],
+    "footer_bytes": 3066,
+    "uncompressed_bytes": 91722,
+    "manifest_plus_current_bytes": 5542,
+    "source_revisions_count": 89
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-09",
+    "market": "US",
+    "period": "2024-09",
+    "dates": 20,
+    "instruments": 89,
+    "rows": 1763,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 43555,
+    "row_groups": 1,
+    "row_group_rows": [
+     1763
+    ],
+    "footer_bytes": 3063,
+    "uncompressed_bytes": 83408,
+    "manifest_plus_current_bytes": 5599,
+    "source_revisions_count": 90
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-10",
+    "market": "US",
+    "period": "2024-10",
+    "dates": 23,
+    "instruments": 91,
+    "rows": 2071,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 50131,
+    "row_groups": 1,
+    "row_group_rows": [
+     2071
+    ],
+    "footer_bytes": 3067,
+    "uncompressed_bytes": 96901,
+    "manifest_plus_current_bytes": 5713,
+    "source_revisions_count": 92
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-11",
+    "market": "US",
+    "period": "2024-11",
+    "dates": 20,
+    "instruments": 92,
+    "rows": 1831,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 46240,
+    "row_groups": 1,
+    "row_group_rows": [
+     1831
+    ],
+    "footer_bytes": 3064,
+    "uncompressed_bytes": 87123,
+    "manifest_plus_current_bytes": 5770,
+    "source_revisions_count": 93
+   },
+   {
+    "partition": "market=US/tf=D1/period=2024-12",
+    "market": "US",
+    "period": "2024-12",
+    "dates": 21,
+    "instruments": 93,
+    "rows": 1936,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 47612,
+    "row_groups": 1,
+    "row_group_rows": [
+     1936
+    ],
+    "footer_bytes": 3064,
+    "uncompressed_bytes": 91079,
+    "manifest_plus_current_bytes": 5827,
+    "source_revisions_count": 94
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-01",
+    "market": "US",
+    "period": "2025-01",
+    "dates": 20,
+    "instruments": 94,
+    "rows": 1862,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 46360,
+    "row_groups": 1,
+    "row_group_rows": [
+     1862
+    ],
+    "footer_bytes": 3064,
+    "uncompressed_bytes": 88031,
+    "manifest_plus_current_bytes": 5884,
+    "source_revisions_count": 95
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-02",
+    "market": "US",
+    "period": "2025-02",
+    "dates": 19,
+    "instruments": 95,
+    "rows": 1797,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 44889,
+    "row_groups": 1,
+    "row_group_rows": [
+     1797
+    ],
+    "footer_bytes": 3064,
+    "uncompressed_bytes": 85007,
+    "manifest_plus_current_bytes": 5941,
+    "source_revisions_count": 96
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-03",
+    "market": "US",
+    "period": "2025-03",
+    "dates": 21,
+    "instruments": 96,
+    "rows": 1997,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 48728,
+    "row_groups": 1,
+    "row_group_rows": [
+     1997
+    ],
+    "footer_bytes": 3066,
+    "uncompressed_bytes": 94198,
+    "manifest_plus_current_bytes": 5998,
+    "source_revisions_count": 97
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-04",
+    "market": "US",
+    "period": "2025-04",
+    "dates": 21,
+    "instruments": 96,
+    "rows": 2016,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 51295,
+    "row_groups": 1,
+    "row_group_rows": [
+     2016
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 95538,
+    "manifest_plus_current_bytes": 5998,
+    "source_revisions_count": 97
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-05",
+    "market": "US",
+    "period": "2025-05",
+    "dates": 21,
+    "instruments": 97,
+    "rows": 2035,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 51107,
+    "row_groups": 1,
+    "row_group_rows": [
+     2035
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 95960,
+    "manifest_plus_current_bytes": 6055,
+    "source_revisions_count": 98
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-06",
+    "market": "US",
+    "period": "2025-06",
+    "dates": 20,
+    "instruments": 97,
+    "rows": 1940,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 48175,
+    "row_groups": 1,
+    "row_group_rows": [
+     1940
+    ],
+    "footer_bytes": 3065,
+    "uncompressed_bytes": 91938,
+    "manifest_plus_current_bytes": 6055,
+    "source_revisions_count": 98
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-07",
+    "market": "US",
+    "period": "2025-07",
+    "dates": 22,
+    "instruments": 97,
+    "rows": 2134,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 51253,
+    "row_groups": 1,
+    "row_group_rows": [
+     2134
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 100158,
+    "manifest_plus_current_bytes": 6055,
+    "source_revisions_count": 98
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-08",
+    "market": "US",
+    "period": "2025-08",
+    "dates": 21,
+    "instruments": 98,
+    "rows": 2050,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 50502,
+    "row_groups": 1,
+    "row_group_rows": [
+     2050
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 96489,
+    "manifest_plus_current_bytes": 6112,
+    "source_revisions_count": 99
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-09",
+    "market": "US",
+    "period": "2025-09",
+    "dates": 21,
+    "instruments": 100,
+    "rows": 2080,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 50805,
+    "row_groups": 1,
+    "row_group_rows": [
+     2080
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 97680,
+    "manifest_plus_current_bytes": 6226,
+    "source_revisions_count": 101
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-10",
+    "market": "US",
+    "period": "2025-10",
+    "dates": 23,
+    "instruments": 100,
+    "rows": 2300,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 55822,
+    "row_groups": 1,
+    "row_group_rows": [
+     2300
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 108209,
+    "manifest_plus_current_bytes": 6226,
+    "source_revisions_count": 101
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-11",
+    "market": "US",
+    "period": "2025-11",
+    "dates": 19,
+    "instruments": 101,
+    "rows": 1911,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 47398,
+    "row_groups": 1,
+    "row_group_rows": [
+     1911
+    ],
+    "footer_bytes": 3065,
+    "uncompressed_bytes": 90082,
+    "manifest_plus_current_bytes": 6283,
+    "source_revisions_count": 102
+   },
+   {
+    "partition": "market=US/tf=D1/period=2025-12",
+    "market": "US",
+    "period": "2025-12",
+    "dates": 22,
+    "instruments": 102,
+    "rows": 2235,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 52986,
+    "row_groups": 1,
+    "row_group_rows": [
+     2235
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 104916,
+    "manifest_plus_current_bytes": 6340,
+    "source_revisions_count": 103
+   },
+   {
+    "partition": "market=US/tf=D1/period=2026-01",
+    "market": "US",
+    "period": "2026-01",
+    "dates": 20,
+    "instruments": 102,
+    "rows": 2040,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 50160,
+    "row_groups": 1,
+    "row_group_rows": [
+     2040
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 95620,
+    "manifest_plus_current_bytes": 6340,
+    "source_revisions_count": 103
+   },
+   {
+    "partition": "market=US/tf=D1/period=2026-02",
+    "market": "US",
+    "period": "2026-02",
+    "dates": 19,
+    "instruments": 103,
+    "rows": 1954,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 48673,
+    "row_groups": 1,
+    "row_group_rows": [
+     1954
+    ],
+    "footer_bytes": 3067,
+    "uncompressed_bytes": 91970,
+    "manifest_plus_current_bytes": 6397,
+    "source_revisions_count": 104
+   },
+   {
+    "partition": "market=US/tf=D1/period=2026-03",
+    "market": "US",
+    "period": "2026-03",
+    "dates": 22,
+    "instruments": 104,
+    "rows": 2277,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 56625,
+    "row_groups": 1,
+    "row_group_rows": [
+     2277
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 107957,
+    "manifest_plus_current_bytes": 6454,
+    "source_revisions_count": 105
+   },
+   {
+    "partition": "market=US/tf=D1/period=2026-04",
+    "market": "US",
+    "period": "2026-04",
+    "dates": 21,
+    "instruments": 107,
+    "rows": 2202,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 54883,
+    "row_groups": 1,
+    "row_group_rows": [
+     2202
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 103949,
+    "manifest_plus_current_bytes": 6625,
+    "source_revisions_count": 108
+   },
+   {
+    "partition": "market=US/tf=D1/period=2026-05",
+    "market": "US",
+    "period": "2026-05",
+    "dates": 20,
+    "instruments": 109,
+    "rows": 2160,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 51890,
+    "row_groups": 1,
+    "row_group_rows": [
+     2160
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 101362,
+    "manifest_plus_current_bytes": 6739,
+    "source_revisions_count": 110
+   },
+   {
+    "partition": "market=US/tf=D1/period=2026-06",
+    "market": "US",
+    "period": "2026-06",
+    "dates": 21,
+    "instruments": 109,
+    "rows": 2289,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 56107,
+    "row_groups": 1,
+    "row_group_rows": [
+     2289
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 108291,
+    "manifest_plus_current_bytes": 6739,
+    "source_revisions_count": 110
+   },
+   {
+    "partition": "market=US/tf=D1/period=2026-07",
+    "market": "US",
+    "period": "2026-07",
+    "dates": 22,
+    "instruments": 112,
+    "rows": 2430,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 59424,
+    "row_groups": 1,
+    "row_group_rows": [
+     2430
+    ],
+    "footer_bytes": 3069,
+    "uncompressed_bytes": 113852,
+    "manifest_plus_current_bytes": 6910,
+    "source_revisions_count": 113
+   },
+   {
+    "partition": "market=US/tf=D1/period=2026-08",
+    "market": "US",
+    "period": "2026-08",
+    "dates": 21,
+    "instruments": 112,
+    "rows": 2278,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 55801,
+    "row_groups": 1,
+    "row_group_rows": [
+     2278
+    ],
+    "footer_bytes": 3068,
+    "uncompressed_bytes": 105503,
+    "manifest_plus_current_bytes": 6910,
+    "source_revisions_count": 113
+   },
+   {
+    "partition": "market=US/tf=D1/period=2026-09",
+    "market": "US",
+    "period": "2026-09",
+    "dates": 13,
+    "instruments": 106,
+    "rows": 675,
+    "status": "VERIFIED",
+    "generation": 1,
+    "parquet_files": 1,
+    "bytes": 20856,
+    "row_groups": 1,
+    "row_group_rows": [
+     675
+    ],
+    "footer_bytes": 3054,
+    "uncompressed_bytes": 33998,
+    "manifest_plus_current_bytes": 6567,
+    "source_revisions_count": 107
+   }
+  ]
+ },
+ "s1_synthetic": {
+  "b16_40sym_hb131072": {
+   "process": {
+    "wall_ms": 3659.1,
+    "peak_ws_mib": 154.1
+   },
+   "buckets": 16,
+   "bytes_per_row": 21.86689423076923,
+   "bytes_total": 20467413,
+   "commit_ms_total": 3418.1,
+   "date": "2026-09-18",
+   "generate_ms": 104.5,
+   "heartbeat_rows": 131072,
+   "mode": "s1",
+   "partitions": [
+    {
+     "bytes": 2490464,
+     "bytes_per_row": 21.286017094017094,
+     "commit_ms": 420.8,
+     "files": [
+      {
+       "bytes": 2490464,
+       "compressed_bytes": 2484507,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3189,
+       "row_group_rows": [
+        117000
+       ],
+       "row_groups": 1,
+       "rows": 117000,
+       "uncompressed_bytes": 3089318
+      }
+     ],
+     "instruments": 5,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=00",
+     "rows": 117000
+    },
+    {
+     "bytes": 1518940,
+     "bytes_per_row": 21.637321937321936,
+     "commit_ms": 263.3,
+     "files": [
+      {
+       "bytes": 1518940,
+       "compressed_bytes": 1513873,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3168,
+       "row_group_rows": [
+        70200
+       ],
+       "row_groups": 1,
+       "rows": 70200,
+       "uncompressed_bytes": 1945278
+      }
+     ],
+     "instruments": 3,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=02",
+     "rows": 70200
+    },
+    {
+     "bytes": 1081881,
+     "bytes_per_row": 23.117115384615385,
+     "commit_ms": 176.1,
+     "files": [
+      {
+       "bytes": 1081881,
+       "compressed_bytes": 1077253,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1366489
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=03",
+     "rows": 46800
+    },
+    {
+     "bytes": 1079014,
+     "bytes_per_row": 23.055854700854702,
+     "commit_ms": 175.9,
+     "files": [
+      {
+       "bytes": 1079014,
+       "compressed_bytes": 1074386,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1387255
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=05",
+     "rows": 46800
+    },
+    {
+     "bytes": 1044169,
+     "bytes_per_row": 22.31130341880342,
+     "commit_ms": 185.3,
+     "files": [
+      {
+       "bytes": 1044169,
+       "compressed_bytes": 1039586,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3130,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1316211
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=06",
+     "rows": 46800
+    },
+    {
+     "bytes": 1524458,
+     "bytes_per_row": 21.715925925925927,
+     "commit_ms": 246.4,
+     "files": [
+      {
+       "bytes": 1524458,
+       "compressed_bytes": 1519389,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3168,
+       "row_group_rows": [
+        70200
+       ],
+       "row_groups": 1,
+       "rows": 70200,
+       "uncompressed_bytes": 1926860
+      }
+     ],
+     "instruments": 3,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=07",
+     "rows": 70200
+    },
+    {
+     "bytes": 1048971,
+     "bytes_per_row": 22.413910256410258,
+     "commit_ms": 168.8,
+     "files": [
+      {
+       "bytes": 1048971,
+       "compressed_bytes": 1044388,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3130,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1316988
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=08",
+     "rows": 46800
+    },
+    {
+     "bytes": 1105055,
+     "bytes_per_row": 23.612286324786325,
+     "commit_ms": 177.9,
+     "files": [
+      {
+       "bytes": 1105055,
+       "compressed_bytes": 1100426,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1399332
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=09",
+     "rows": 46800
+    },
+    {
+     "bytes": 1960152,
+     "bytes_per_row": 20.941794871794873,
+     "commit_ms": 315.1,
+     "files": [
+      {
+       "bytes": 1960152,
+       "compressed_bytes": 1954633,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3184,
+       "row_group_rows": [
+        93600
+       ],
+       "row_groups": 1,
+       "rows": 93600,
+       "uncompressed_bytes": 2462589
+      }
+     ],
+     "instruments": 4,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=10",
+     "rows": 93600
+    },
+    {
+     "bytes": 1957147,
+     "bytes_per_row": 20.90969017094017,
+     "commit_ms": 322.5,
+     "files": [
+      {
+       "bytes": 1957147,
+       "compressed_bytes": 1951628,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3184,
+       "row_group_rows": [
+        93600
+       ],
+       "row_groups": 1,
+       "rows": 93600,
+       "uncompressed_bytes": 2440903
+      }
+     ],
+     "instruments": 4,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=11",
+     "rows": 93600
+    },
+    {
+     "bytes": 1081758,
+     "bytes_per_row": 23.11448717948718,
+     "commit_ms": 183.6,
+     "files": [
+      {
+       "bytes": 1081758,
+       "compressed_bytes": 1077130,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1394044
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=12",
+     "rows": 46800
+    },
+    {
+     "bytes": 1965777,
+     "bytes_per_row": 21.001891025641026,
+     "commit_ms": 285.4,
+     "files": [
+      {
+       "bytes": 1965777,
+       "compressed_bytes": 1960259,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3183,
+       "row_group_rows": [
+        93600
+       ],
+       "row_groups": 1,
+       "rows": 93600,
+       "uncompressed_bytes": 2460611
+      }
+     ],
+     "instruments": 4,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=13",
+     "rows": 93600
+    },
+    {
+     "bytes": 1535906,
+     "bytes_per_row": 21.87900284900285,
+     "commit_ms": 232.8,
+     "files": [
+      {
+       "bytes": 1535906,
+       "compressed_bytes": 1530837,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3168,
+       "row_group_rows": [
+        70200
+       ],
+       "row_groups": 1,
+       "rows": 70200,
+       "uncompressed_bytes": 1916391
+      }
+     ],
+     "instruments": 3,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=14",
+     "rows": 70200
+    },
+    {
+     "bytes": 1073721,
+     "bytes_per_row": 22.94275641025641,
+     "commit_ms": 172.1,
+     "files": [
+      {
+       "bytes": 1073721,
+       "compressed_bytes": 1069093,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1343284
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=15",
+     "rows": 46800
+    }
+   ],
+   "rows_total": 936000,
+   "seconds_per_symbol": 23400,
+   "seed": 20260921,
+   "symbols": 40,
+   "target_row_group_rows": 1048576
+  },
+  "b16_40sym_hb1048576": {
+   "process": {
+    "wall_ms": 3724.6,
+    "peak_ws_mib": 156.2
+   },
+   "buckets": 16,
+   "bytes_per_row": 21.86689423076923,
+   "bytes_total": 20467413,
+   "commit_ms_total": 3470.1,
+   "date": "2026-09-18",
+   "generate_ms": 105.9,
+   "heartbeat_rows": 1048576,
+   "mode": "s1",
+   "partitions": [
+    {
+     "bytes": 2490464,
+     "bytes_per_row": 21.286017094017094,
+     "commit_ms": 385.5,
+     "files": [
+      {
+       "bytes": 2490464,
+       "compressed_bytes": 2484507,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3189,
+       "row_group_rows": [
+        117000
+       ],
+       "row_groups": 1,
+       "rows": 117000,
+       "uncompressed_bytes": 3089318
+      }
+     ],
+     "instruments": 5,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=00",
+     "rows": 117000
+    },
+    {
+     "bytes": 1518940,
+     "bytes_per_row": 21.637321937321936,
+     "commit_ms": 233.4,
+     "files": [
+      {
+       "bytes": 1518940,
+       "compressed_bytes": 1513873,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3168,
+       "row_group_rows": [
+        70200
+       ],
+       "row_groups": 1,
+       "rows": 70200,
+       "uncompressed_bytes": 1945278
+      }
+     ],
+     "instruments": 3,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=02",
+     "rows": 70200
+    },
+    {
+     "bytes": 1081881,
+     "bytes_per_row": 23.117115384615385,
+     "commit_ms": 189.0,
+     "files": [
+      {
+       "bytes": 1081881,
+       "compressed_bytes": 1077253,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1366489
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=03",
+     "rows": 46800
+    },
+    {
+     "bytes": 1079014,
+     "bytes_per_row": 23.055854700854702,
+     "commit_ms": 174.2,
+     "files": [
+      {
+       "bytes": 1079014,
+       "compressed_bytes": 1074386,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1387255
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=05",
+     "rows": 46800
+    },
+    {
+     "bytes": 1044169,
+     "bytes_per_row": 22.31130341880342,
+     "commit_ms": 194.3,
+     "files": [
+      {
+       "bytes": 1044169,
+       "compressed_bytes": 1039586,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3130,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1316211
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=06",
+     "rows": 46800
+    },
+    {
+     "bytes": 1524458,
+     "bytes_per_row": 21.715925925925927,
+     "commit_ms": 236.0,
+     "files": [
+      {
+       "bytes": 1524458,
+       "compressed_bytes": 1519389,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3168,
+       "row_group_rows": [
+        70200
+       ],
+       "row_groups": 1,
+       "rows": 70200,
+       "uncompressed_bytes": 1926860
+      }
+     ],
+     "instruments": 3,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=07",
+     "rows": 70200
+    },
+    {
+     "bytes": 1048971,
+     "bytes_per_row": 22.413910256410258,
+     "commit_ms": 176.1,
+     "files": [
+      {
+       "bytes": 1048971,
+       "compressed_bytes": 1044388,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3130,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1316988
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=08",
+     "rows": 46800
+    },
+    {
+     "bytes": 1105055,
+     "bytes_per_row": 23.612286324786325,
+     "commit_ms": 176.8,
+     "files": [
+      {
+       "bytes": 1105055,
+       "compressed_bytes": 1100426,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1399332
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=09",
+     "rows": 46800
+    },
+    {
+     "bytes": 1960152,
+     "bytes_per_row": 20.941794871794873,
+     "commit_ms": 301.6,
+     "files": [
+      {
+       "bytes": 1960152,
+       "compressed_bytes": 1954633,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3184,
+       "row_group_rows": [
+        93600
+       ],
+       "row_groups": 1,
+       "rows": 93600,
+       "uncompressed_bytes": 2462589
+      }
+     ],
+     "instruments": 4,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=10",
+     "rows": 93600
+    },
+    {
+     "bytes": 1957147,
+     "bytes_per_row": 20.90969017094017,
+     "commit_ms": 305.1,
+     "files": [
+      {
+       "bytes": 1957147,
+       "compressed_bytes": 1951628,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3184,
+       "row_group_rows": [
+        93600
+       ],
+       "row_groups": 1,
+       "rows": 93600,
+       "uncompressed_bytes": 2440903
+      }
+     ],
+     "instruments": 4,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=11",
+     "rows": 93600
+    },
+    {
+     "bytes": 1081758,
+     "bytes_per_row": 23.11448717948718,
+     "commit_ms": 184.7,
+     "files": [
+      {
+       "bytes": 1081758,
+       "compressed_bytes": 1077130,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1394044
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=12",
+     "rows": 46800
+    },
+    {
+     "bytes": 1965777,
+     "bytes_per_row": 21.001891025641026,
+     "commit_ms": 335.0,
+     "files": [
+      {
+       "bytes": 1965777,
+       "compressed_bytes": 1960259,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3183,
+       "row_group_rows": [
+        93600
+       ],
+       "row_groups": 1,
+       "rows": 93600,
+       "uncompressed_bytes": 2460611
+      }
+     ],
+     "instruments": 4,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=13",
+     "rows": 93600
+    },
+    {
+     "bytes": 1535906,
+     "bytes_per_row": 21.87900284900285,
+     "commit_ms": 290.8,
+     "files": [
+      {
+       "bytes": 1535906,
+       "compressed_bytes": 1530837,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3168,
+       "row_group_rows": [
+        70200
+       ],
+       "row_groups": 1,
+       "rows": 70200,
+       "uncompressed_bytes": 1916391
+      }
+     ],
+     "instruments": 3,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=14",
+     "rows": 70200
+    },
+    {
+     "bytes": 1073721,
+     "bytes_per_row": 22.94275641025641,
+     "commit_ms": 205.8,
+     "files": [
+      {
+       "bytes": 1073721,
+       "compressed_bytes": 1069093,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3165,
+       "row_group_rows": [
+        46800
+       ],
+       "row_groups": 1,
+       "rows": 46800,
+       "uncompressed_bytes": 1343284
+      }
+     ],
+     "instruments": 2,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=15",
+     "rows": 46800
+    }
+   ],
+   "rows_total": 936000,
+   "seconds_per_symbol": 23400,
+   "seed": 20260921,
+   "symbols": 40,
+   "target_row_group_rows": 1048576
+  },
+  "b1_40sym_hb131072": {
+   "process": {
+    "wall_ms": 3376.5,
+    "peak_ws_mib": 506.9
+   },
+   "buckets": 1,
+   "bytes_per_row": 21.00761752136752,
+   "bytes_total": 19663130,
+   "commit_ms_total": 3122.2,
+   "date": "2026-09-18",
+   "generate_ms": 127.1,
+   "heartbeat_rows": 131072,
+   "mode": "s1",
+   "partitions": [
+    {
+     "bytes": 19663130,
+     "bytes_per_row": 21.00761752136752,
+     "commit_ms": 3040.5,
+     "files": [
+      {
+       "bytes": 19663130,
+       "compressed_bytes": 19625086,
+       "file": "part-0000.parquet",
+       "footer_bytes": 14588,
+       "row_group_rows": [
+        131072,
+        131072,
+        131072,
+        131072,
+        131072,
+        131072,
+        131072,
+        18496
+       ],
+       "row_groups": 8,
+       "rows": 936000,
+       "uncompressed_bytes": 24572238
+      }
+     ],
+     "instruments": 40,
+     "overhead_bytes": 571,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=00",
+     "rows": 936000
+    }
+   ],
+   "rows_total": 936000,
+   "seconds_per_symbol": 23400,
+   "seed": 20260921,
+   "symbols": 40,
+   "target_row_group_rows": 1048576
+  },
+  "b1_40sym_hb1048576": {
+   "process": {
+    "wall_ms": 3224.8,
+    "peak_ws_mib": 511.5
+   },
+   "buckets": 1,
+   "bytes_per_row": 17.566200854700856,
+   "bytes_total": 16441964,
+   "commit_ms_total": 2992.7,
+   "date": "2026-09-18",
+   "generate_ms": 96.0,
+   "heartbeat_rows": 1048576,
+   "mode": "s1",
+   "partitions": [
+    {
+     "bytes": 16441964,
+     "bytes_per_row": 17.566200854700856,
+     "commit_ms": 2920.0,
+     "files": [
+      {
+       "bytes": 16441964,
+       "compressed_bytes": 16418280,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3233,
+       "row_group_rows": [
+        936000
+       ],
+       "row_groups": 1,
+       "rows": 936000,
+       "uncompressed_bytes": 23132303
+      }
+     ],
+     "instruments": 40,
+     "overhead_bytes": 571,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=00",
+     "rows": 936000
+    }
+   ],
+   "rows_total": 936000,
+   "seconds_per_symbol": 23400,
+   "seed": 20260921,
+   "symbols": 40,
+   "target_row_group_rows": 1048576
+  },
+  "b16_160sym_hb131072": {
+   "process": {
+    "wall_ms": 12891.5,
+    "peak_ws_mib": 556.9
+   },
+   "buckets": 16,
+   "bytes_per_row": 21.143958867521366,
+   "bytes_total": 79162982,
+   "commit_ms_total": 12186.1,
+   "date": "2026-09-18",
+   "generate_ms": 500.6,
+   "heartbeat_rows": 131072,
+   "mode": "s1",
+   "partitions": [
+    {
+     "bytes": 5432961,
+     "bytes_per_row": 21.107074592074593,
+     "commit_ms": 918.5,
+     "files": [
+      {
+       "bytes": 5432961,
+       "compressed_bytes": 5421671,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4824,
+       "row_group_rows": [
+        131072,
+        126328
+       ],
+       "row_groups": 2,
+       "rows": 257400,
+       "uncompressed_bytes": 6780261
+      }
+     ],
+     "instruments": 11,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=00",
+     "rows": 257400
+    },
+    {
+     "bytes": 1994366,
+     "bytes_per_row": 21.30732905982906,
+     "commit_ms": 335.5,
+     "files": [
+      {
+       "bytes": 1994366,
+       "compressed_bytes": 1988844,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3185,
+       "row_group_rows": [
+        93600
+       ],
+       "row_groups": 1,
+       "rows": 93600,
+       "uncompressed_bytes": 2545505
+      }
+     ],
+     "instruments": 4,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=01",
+     "rows": 93600
+    },
+    {
+     "bytes": 7781985,
+     "bytes_per_row": 20.785216346153845,
+     "commit_ms": 1291.8,
+     "files": [
+      {
+       "bytes": 7781985,
+       "compressed_bytes": 7766223,
+       "file": "part-0000.parquet",
+       "footer_bytes": 6457,
+       "row_group_rows": [
+        131072,
+        131072,
+        112256
+       ],
+       "row_groups": 3,
+       "rows": 374400,
+       "uncompressed_bytes": 9735914
+      }
+     ],
+     "instruments": 16,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=02",
+     "rows": 374400
+    },
+    {
+     "bytes": 5397597,
+     "bytes_per_row": 20.969685314685314,
+     "commit_ms": 822.0,
+     "files": [
+      {
+       "bytes": 5397597,
+       "compressed_bytes": 5386306,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4824,
+       "row_group_rows": [
+        131072,
+        126328
+       ],
+       "row_groups": 2,
+       "rows": 257400,
+       "uncompressed_bytes": 6758558
+      }
+     ],
+     "instruments": 11,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=03",
+     "rows": 257400
+    },
+    {
+     "bytes": 4916479,
+     "bytes_per_row": 21.010594017094018,
+     "commit_ms": 735.3,
+     "files": [
+      {
+       "bytes": 4916479,
+       "compressed_bytes": 4905637,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4822,
+       "row_group_rows": [
+        131072,
+        102928
+       ],
+       "row_groups": 2,
+       "rows": 234000,
+       "uncompressed_bytes": 6117012
+      }
+     ],
+     "instruments": 10,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=04",
+     "rows": 234000
+    },
+    {
+     "bytes": 4488805,
+     "bytes_per_row": 21.314363722697056,
+     "commit_ms": 634.5,
+     "files": [
+      {
+       "bytes": 4488805,
+       "compressed_bytes": 4478849,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4806,
+       "row_group_rows": [
+        131072,
+        79528
+       ],
+       "row_groups": 2,
+       "rows": 210600,
+       "uncompressed_bytes": 5637091
+      }
+     ],
+     "instruments": 9,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=05",
+     "rows": 210600
+    },
+    {
+     "bytes": 2448819,
+     "bytes_per_row": 20.930076923076925,
+     "commit_ms": 389.3,
+     "files": [
+      {
+       "bytes": 2448819,
+       "compressed_bytes": 2442862,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3189,
+       "row_group_rows": [
+        117000
+       ],
+       "row_groups": 1,
+       "rows": 117000,
+       "uncompressed_bytes": 3056487
+      }
+     ],
+     "instruments": 5,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=06",
+     "rows": 117000
+    },
+    {
+     "bytes": 2969602,
+     "bytes_per_row": 21.151011396011395,
+     "commit_ms": 458.2,
+     "files": [
+      {
+       "bytes": 2969602,
+       "compressed_bytes": 2961000,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4782,
+       "row_group_rows": [
+        131072,
+        9328
+       ],
+       "row_groups": 2,
+       "rows": 140400,
+       "uncompressed_bytes": 3700756
+      }
+     ],
+     "instruments": 6,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=07",
+     "rows": 140400
+    },
+    {
+     "bytes": 3993141,
+     "bytes_per_row": 21.33088141025641,
+     "commit_ms": 555.7,
+     "files": [
+      {
+       "bytes": 3993141,
+       "compressed_bytes": 3983629,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4804,
+       "row_group_rows": [
+        131072,
+        56128
+       ],
+       "row_groups": 2,
+       "rows": 187200,
+       "uncompressed_bytes": 4940200
+      }
+     ],
+     "instruments": 8,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=08",
+     "rows": 187200
+    },
+    {
+     "bytes": 4089514,
+     "bytes_per_row": 21.845694444444444,
+     "commit_ms": 565.8,
+     "files": [
+      {
+       "bytes": 4089514,
+       "compressed_bytes": 4080001,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4804,
+       "row_group_rows": [
+        131072,
+        56128
+       ],
+       "row_groups": 2,
+       "rows": 187200,
+       "uncompressed_bytes": 5127562
+      }
+     ],
+     "instruments": 8,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=09",
+     "rows": 187200
+    },
+    {
+     "bytes": 4914775,
+     "bytes_per_row": 21.003311965811967,
+     "commit_ms": 735.2,
+     "files": [
+      {
+       "bytes": 4914775,
+       "compressed_bytes": 4903933,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4822,
+       "row_group_rows": [
+        131072,
+        102928
+       ],
+       "row_groups": 2,
+       "rows": 234000,
+       "uncompressed_bytes": 6118052
+      }
+     ],
+     "instruments": 10,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=10",
+     "rows": 234000
+    },
+    {
+     "bytes": 7428499,
+     "bytes_per_row": 21.163814814814813,
+     "commit_ms": 1032.8,
+     "files": [
+      {
+       "bytes": 7428499,
+       "compressed_bytes": 7413185,
+       "file": "part-0000.parquet",
+       "footer_bytes": 6454,
+       "row_group_rows": [
+        131072,
+        131072,
+        88856
+       ],
+       "row_groups": 3,
+       "rows": 351000,
+       "uncompressed_bytes": 9303882
+      }
+     ],
+     "instruments": 15,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=11",
+     "rows": 351000
+    },
+    {
+     "bytes": 4963672,
+     "bytes_per_row": 21.212273504273504,
+     "commit_ms": 744.7,
+     "files": [
+      {
+       "bytes": 4963672,
+       "compressed_bytes": 4952828,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4822,
+       "row_group_rows": [
+        131072,
+        102928
+       ],
+       "row_groups": 2,
+       "rows": 234000,
+       "uncompressed_bytes": 6209647
+      }
+     ],
+     "instruments": 10,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=12",
+     "rows": 234000
+    },
+    {
+     "bytes": 7396165,
+     "bytes_per_row": 21.071695156695156,
+     "commit_ms": 1051.8,
+     "files": [
+      {
+       "bytes": 7396165,
+       "compressed_bytes": 7380853,
+       "file": "part-0000.parquet",
+       "footer_bytes": 6454,
+       "row_group_rows": [
+        131072,
+        131072,
+        88856
+       ],
+       "row_groups": 3,
+       "rows": 351000,
+       "uncompressed_bytes": 9263191
+      }
+     ],
+     "instruments": 15,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=13",
+     "rows": 351000
+    },
+    {
+     "bytes": 6494716,
+     "bytes_per_row": 21.35015121630506,
+     "commit_ms": 956.0,
+     "files": [
+      {
+       "bytes": 6494716,
+       "compressed_bytes": 6480312,
+       "file": "part-0000.parquet",
+       "footer_bytes": 6437,
+       "row_group_rows": [
+        131072,
+        131072,
+        42056
+       ],
+       "row_groups": 3,
+       "rows": 304200,
+       "uncompressed_bytes": 8098500
+      }
+     ],
+     "instruments": 13,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=14",
+     "rows": 304200
+    },
+    {
+     "bytes": 4451886,
+     "bytes_per_row": 21.13905982905983,
+     "commit_ms": 604.4,
+     "files": [
+      {
+       "bytes": 4451886,
+       "compressed_bytes": 4441930,
+       "file": "part-0000.parquet",
+       "footer_bytes": 4806,
+       "row_group_rows": [
+        131072,
+        79528
+       ],
+       "row_groups": 2,
+       "rows": 210600,
+       "uncompressed_bytes": 5545468
+      }
+     ],
+     "instruments": 9,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=15",
+     "rows": 210600
+    }
+   ],
+   "rows_total": 3744000,
+   "seconds_per_symbol": 23400,
+   "seed": 20260921,
+   "symbols": 160,
+   "target_row_group_rows": 1048576
+  },
+  "b16_160sym_hb1048576": {
+   "process": {
+    "wall_ms": 12267.8,
+    "peak_ws_mib": 557.0
+   },
+   "buckets": 16,
+   "bytes_per_row": 19.49423344017094,
+   "bytes_total": 72986410,
+   "commit_ms_total": 11686.0,
+   "date": "2026-09-18",
+   "generate_ms": 376.7,
+   "heartbeat_rows": 1048576,
+   "mode": "s1",
+   "partitions": [
+    {
+     "bytes": 5007957,
+     "bytes_per_row": 19.4559324009324,
+     "commit_ms": 946.4,
+     "files": [
+      {
+       "bytes": 5007957,
+       "compressed_bytes": 4998902,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3210,
+       "row_group_rows": [
+        257400
+       ],
+       "row_groups": 1,
+       "rows": 257400,
+       "uncompressed_bytes": 6243652
+      }
+     ],
+     "instruments": 11,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=00",
+     "rows": 257400
+    },
+    {
+     "bytes": 1994366,
+     "bytes_per_row": 21.30732905982906,
+     "commit_ms": 313.5,
+     "files": [
+      {
+       "bytes": 1994366,
+       "compressed_bytes": 1988844,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3185,
+       "row_group_rows": [
+        93600
+       ],
+       "row_groups": 1,
+       "rows": 93600,
+       "uncompressed_bytes": 2545505
+      }
+     ],
+     "instruments": 4,
+     "overhead_bytes": 569,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=01",
+     "rows": 93600
+    },
+    {
+     "bytes": 6985908,
+     "bytes_per_row": 18.658942307692307,
+     "commit_ms": 988.1,
+     "files": [
+      {
+       "bytes": 6985908,
+       "compressed_bytes": 6974144,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3220,
+       "row_group_rows": [
+        374400
+       ],
+       "row_groups": 1,
+       "rows": 374400,
+       "uncompressed_bytes": 8966660
+      }
+     ],
+     "instruments": 16,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=02",
+     "rows": 374400
+    },
+    {
+     "bytes": 4935600,
+     "bytes_per_row": 19.174825174825173,
+     "commit_ms": 845.1,
+     "files": [
+      {
+       "bytes": 4935600,
+       "compressed_bytes": 4926545,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3210,
+       "row_group_rows": [
+        257400
+       ],
+       "row_groups": 1,
+       "rows": 257400,
+       "uncompressed_bytes": 6249959
+      }
+     ],
+     "instruments": 11,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=03",
+     "rows": 257400
+    },
+    {
+     "bytes": 4578219,
+     "bytes_per_row": 19.56503846153846,
+     "commit_ms": 696.2,
+     "files": [
+      {
+       "bytes": 4578219,
+       "compressed_bytes": 4569603,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3210,
+       "row_group_rows": [
+        234000
+       ],
+       "row_groups": 1,
+       "rows": 234000,
+       "uncompressed_bytes": 5625587
+      }
+     ],
+     "instruments": 10,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=04",
+     "rows": 234000
+    },
+    {
+     "bytes": 4184780,
+     "bytes_per_row": 19.870750237416903,
+     "commit_ms": 594.6,
+     "files": [
+      {
+       "bytes": 4184780,
+       "compressed_bytes": 4176609,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3209,
+       "row_group_rows": [
+        210600
+       ],
+       "row_groups": 1,
+       "rows": 210600,
+       "uncompressed_bytes": 5221194
+      }
+     ],
+     "instruments": 9,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=05",
+     "rows": 210600
+    },
+    {
+     "bytes": 2448819,
+     "bytes_per_row": 20.930076923076925,
+     "commit_ms": 364.9,
+     "files": [
+      {
+       "bytes": 2448819,
+       "compressed_bytes": 2442862,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3189,
+       "row_group_rows": [
+        117000
+       ],
+       "row_groups": 1,
+       "rows": 117000,
+       "uncompressed_bytes": 3056487
+      }
+     ],
+     "instruments": 5,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=06",
+     "rows": 117000
+    },
+    {
+     "bytes": 2912853,
+     "bytes_per_row": 20.74681623931624,
+     "commit_ms": 434.1,
+     "files": [
+      {
+       "bytes": 2912853,
+       "compressed_bytes": 2906403,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3202,
+       "row_group_rows": [
+        140400
+       ],
+       "row_groups": 1,
+       "rows": 140400,
+       "uncompressed_bytes": 3605196
+      }
+     ],
+     "instruments": 6,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=07",
+     "rows": 140400
+    },
+    {
+     "bytes": 3747242,
+     "bytes_per_row": 20.017318376068378,
+     "commit_ms": 525.3,
+     "files": [
+      {
+       "bytes": 3747242,
+       "compressed_bytes": 3739516,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3207,
+       "row_group_rows": [
+        187200
+       ],
+       "row_groups": 1,
+       "rows": 187200,
+       "uncompressed_bytes": 4571408
+      }
+     ],
+     "instruments": 8,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=08",
+     "rows": 187200
+    },
+    {
+     "bytes": 3832746,
+     "bytes_per_row": 20.474070512820514,
+     "commit_ms": 531.4,
+     "files": [
+      {
+       "bytes": 3832746,
+       "compressed_bytes": 3825018,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3208,
+       "row_group_rows": [
+        187200
+       ],
+       "row_groups": 1,
+       "rows": 187200,
+       "uncompressed_bytes": 4793974
+      }
+     ],
+     "instruments": 8,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=09",
+     "rows": 187200
+    },
+    {
+     "bytes": 4592234,
+     "bytes_per_row": 19.624931623931623,
+     "commit_ms": 769.4,
+     "files": [
+      {
+       "bytes": 4592234,
+       "compressed_bytes": 4583618,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3210,
+       "row_group_rows": [
+        234000
+       ],
+       "row_groups": 1,
+       "rows": 234000,
+       "uncompressed_bytes": 5646532
+      }
+     ],
+     "instruments": 10,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=10",
+     "rows": 234000
+    },
+    {
+     "bytes": 6557563,
+     "bytes_per_row": 18.68251566951567,
+     "commit_ms": 1016.9,
+     "files": [
+      {
+       "bytes": 6557563,
+       "compressed_bytes": 6546239,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3220,
+       "row_group_rows": [
+        351000
+       ],
+       "row_groups": 1,
+       "rows": 351000,
+       "uncompressed_bytes": 8393951
+      }
+     ],
+     "instruments": 15,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=11",
+     "rows": 351000
+    },
+    {
+     "bytes": 4632769,
+     "bytes_per_row": 19.79815811965812,
+     "commit_ms": 717.4,
+     "files": [
+      {
+       "bytes": 4632769,
+       "compressed_bytes": 4624156,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3210,
+       "row_group_rows": [
+        234000
+       ],
+       "row_groups": 1,
+       "rows": 234000,
+       "uncompressed_bytes": 5755275
+      }
+     ],
+     "instruments": 10,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=12",
+     "rows": 234000
+    },
+    {
+     "bytes": 6585205,
+     "bytes_per_row": 18.761267806267806,
+     "commit_ms": 1045.6,
+     "files": [
+      {
+       "bytes": 6585205,
+       "compressed_bytes": 6573880,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3220,
+       "row_group_rows": [
+        351000
+       ],
+       "row_groups": 1,
+       "rows": 351000,
+       "uncompressed_bytes": 8435625
+      }
+     ],
+     "instruments": 15,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=13",
+     "rows": 351000
+    },
+    {
+     "bytes": 5812664,
+     "bytes_per_row": 19.10803418803419,
+     "commit_ms": 972.9,
+     "files": [
+      {
+       "bytes": 5812664,
+       "compressed_bytes": 5802620,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3213,
+       "row_group_rows": [
+        304200
+       ],
+       "row_groups": 1,
+       "rows": 304200,
+       "uncompressed_bytes": 7187545
+      }
+     ],
+     "instruments": 13,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=14",
+     "rows": 304200
+    },
+    {
+     "bytes": 4177485,
+     "bytes_per_row": 19.836111111111112,
+     "commit_ms": 623.0,
+     "files": [
+      {
+       "bytes": 4177485,
+       "compressed_bytes": 4169316,
+       "file": "part-0000.parquet",
+       "footer_bytes": 3208,
+       "row_group_rows": [
+        210600
+       ],
+       "row_groups": 1,
+       "rows": 210600,
+       "uncompressed_bytes": 5167056
+      }
+     ],
+     "instruments": 9,
+     "overhead_bytes": 570,
+     "partition": "market=KR/tf=S1/date=2026-09-18/bucket=15",
+     "rows": 210600
+    }
+   ],
+   "rows_total": 3744000,
+   "seconds_per_symbol": 23400,
+   "seed": 20260921,
+   "symbols": 160,
+   "target_row_group_rows": 1048576
+  },
+  "read_ms": {
+   "b1_40sym_hb131072_bucket00": {
+    "rows": 936000,
+    "sha256_median": 103.546,
+    "none_median": 92.818
+   },
+   "b1_40sym_hb1048576_bucket00": {
+    "rows": 936000,
+    "sha256_median": 89.944,
+    "none_median": 92.313
+   },
+   "b16_40sym_hb131072_bucket00": {
+    "rows": 117000,
+    "sha256_median": 14.811,
+    "none_median": 12.783
+   },
+   "b16_160sym_hb131072_bucket02": {
+    "rows": 374400,
+    "sha256_median": 42.864,
+    "none_median": 39.029
+   },
+   "b16_160sym_hb1048576_bucket02": {
+    "rows": 374400,
+    "sha256_median": 39.696,
+    "none_median": 36.059
+   }
+  }
+ },
+ "monthly_rewrite": {
+  "one_file_per_commit": {
+   "days": [
+    {
+     "bytes": 29813,
+     "commit_ms": 94.6,
+     "day_index": 1,
+     "generation": 1,
+     "rows": 1003,
+     "ts_ns": 1751328000000000000
+    },
+    {
+     "bytes": 50351,
+     "commit_ms": 47.6,
+     "day_index": 2,
+     "generation": 2,
+     "rows": 2006,
+     "ts_ns": 1751414400000000000
+    },
+    {
+     "bytes": 70112,
+     "commit_ms": 53.0,
+     "day_index": 3,
+     "generation": 3,
+     "rows": 3009,
+     "ts_ns": 1751500800000000000
+    },
+    {
+     "bytes": 86228,
+     "commit_ms": 58.5,
+     "day_index": 4,
+     "generation": 4,
+     "rows": 4013,
+     "ts_ns": 1751587200000000000
+    },
+    {
+     "bytes": 103590,
+     "commit_ms": 67.1,
+     "day_index": 5,
+     "generation": 5,
+     "rows": 5018,
+     "ts_ns": 1751846400000000000
+    },
+    {
+     "bytes": 119363,
+     "commit_ms": 66.7,
+     "day_index": 6,
+     "generation": 6,
+     "rows": 6023,
+     "ts_ns": 1751932800000000000
+    },
+    {
+     "bytes": 133111,
+     "commit_ms": 62.4,
+     "day_index": 7,
+     "generation": 7,
+     "rows": 7028,
+     "ts_ns": 1752019200000000000
+    },
+    {
+     "bytes": 147765,
+     "commit_ms": 65.9,
+     "day_index": 8,
+     "generation": 8,
+     "rows": 8033,
+     "ts_ns": 1752105600000000000
+    },
+    {
+     "bytes": 162457,
+     "commit_ms": 61.3,
+     "day_index": 9,
+     "generation": 9,
+     "rows": 9038,
+     "ts_ns": 1752192000000000000
+    },
+    {
+     "bytes": 175973,
+     "commit_ms": 68.3,
+     "day_index": 10,
+     "generation": 10,
+     "rows": 10043,
+     "ts_ns": 1752451200000000000
+    },
+    {
+     "bytes": 189849,
+     "commit_ms": 68.4,
+     "day_index": 11,
+     "generation": 11,
+     "rows": 11049,
+     "ts_ns": 1752537600000000000
+    },
+    {
+     "bytes": 204528,
+     "commit_ms": 94.3,
+     "day_index": 12,
+     "generation": 12,
+     "rows": 12055,
+     "ts_ns": 1752624000000000000
+    },
+    {
+     "bytes": 217515,
+     "commit_ms": 80.9,
+     "day_index": 13,
+     "generation": 13,
+     "rows": 13061,
+     "ts_ns": 1752710400000000000
+    },
+    {
+     "bytes": 231400,
+     "commit_ms": 76.2,
+     "day_index": 14,
+     "generation": 14,
+     "rows": 14067,
+     "ts_ns": 1752796800000000000
+    },
+    {
+     "bytes": 243335,
+     "commit_ms": 76.9,
+     "day_index": 15,
+     "generation": 15,
+     "rows": 15073,
+     "ts_ns": 1753056000000000000
+    },
+    {
+     "bytes": 254908,
+     "commit_ms": 86.0,
+     "day_index": 16,
+     "generation": 16,
+     "rows": 16079,
+     "ts_ns": 1753142400000000000
+    },
+    {
+     "bytes": 271915,
+     "commit_ms": 85.7,
+     "day_index": 17,
+     "generation": 17,
+     "rows": 17086,
+     "ts_ns": 1753228800000000000
+    },
+    {
+     "bytes": 284972,
+     "commit_ms": 88.5,
+     "day_index": 18,
+     "generation": 18,
+     "rows": 18093,
+     "ts_ns": 1753315200000000000
+    },
+    {
+     "bytes": 298545,
+     "commit_ms": 91.6,
+     "day_index": 19,
+     "generation": 19,
+     "rows": 19100,
+     "ts_ns": 1753401600000000000
+    },
+    {
+     "bytes": 310349,
+     "commit_ms": 98.6,
+     "day_index": 20,
+     "generation": 20,
+     "rows": 20108,
+     "ts_ns": 1753660800000000000
+    },
+    {
+     "bytes": 324060,
+     "commit_ms": 108.6,
+     "day_index": 21,
+     "generation": 21,
+     "rows": 21117,
+     "ts_ns": 1753747200000000000
+    },
+    {
+     "bytes": 336262,
+     "commit_ms": 104.9,
+     "day_index": 22,
+     "generation": 22,
+     "rows": 22126,
+     "ts_ns": 1753833600000000000
+    },
+    {
+     "bytes": 350809,
+     "commit_ms": 98.0,
+     "day_index": 23,
+     "generation": 23,
+     "rows": 23135,
+     "ts_ns": 1753920000000000000
+    }
+   ],
+   "final_bytes": 350809,
+   "final_rows": 23135,
+   "mode": "monthly",
+   "on_disk_bytes_all_generations": 5932133,
+   "src_partition": "market=KR/tf=D1/period=2025-07",
+   "src_root": "C:/Users/ddolm/AppData/Local/Temp/claude/C--Users-ddolm-orca-stockbot-v3/e193a455-28e8-4087-be69-3aa06603c22d/scratchpad/bench/lake_d1_r2",
+   "total_ms": 1851.0,
+   "trading_days": 23,
+   "write_amplification": 13.104595378111735,
+   "written_bytes_total": 4597210
+  },
+  "reader_batches_committed_as_is": {
+   "final_bytes": 503086,
+   "final_rows": 23135,
+   "mode": "monthly",
+   "on_disk_bytes_all_generations": 8829537,
+   "src_partition": "market=KR/tf=D1/period=2025-07",
+   "src_root": "C:/Users/ddolm/AppData/Local/Temp/claude/C--Users-ddolm-orca-stockbot-v3/e193a455-28e8-4087-be69-3aa06603c22d/scratchpad/bench/lake_d1_r2",
+   "total_ms": 14408.7,
+   "trading_days": 23,
+   "write_amplification": 14.724723009584842,
+   "written_bytes_total": 7407802,
+   "note": "reader 가 돌려주는 1,024행 배치를 합치지 않고 그대로 커밋한 경우 — gen-23 파일 23개",
+   "read_ms_sha256_median": 13.018
+  },
+  "read_ms_sha256_median_one_file": 4.175
+ }
+}
