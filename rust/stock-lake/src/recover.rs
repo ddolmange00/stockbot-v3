@@ -69,10 +69,11 @@ impl RecoveryReport {
 /// Cleans one partition after a restart. Idempotent: running it twice on a clean
 /// partition reports nothing both times.
 ///
-/// `stale_lock_after_ns` is how old a `_lock` must be before recovery may break
-/// it. A live writer's lock is younger than that and recovery refuses with
-/// [`LakeError::PartitionLocked`] rather than deleting the directory the writer
-/// is filling.
+/// `stale_lock_after_ns` is how long a `_lock`'s **heartbeat** may have been
+/// silent before recovery may break it. A live writer refreshes its heartbeat
+/// between steps, so recovery refuses with [`LakeError::PartitionLocked`] rather
+/// than deleting the directory that writer is filling — however long the commit
+/// has been running.
 pub fn recover(
     root: &Path,
     dataset: &str,
@@ -84,13 +85,17 @@ pub fn recover(
 
     let mut report = RecoveryReport::default();
     if let Some(holder) = PartitionLock::holder(&partition_dir)? {
-        let age_ok = match PartitionLock::acquired_at_ns(&partition_dir)? {
-            Some(acquired) => layout::now_ns()? - acquired > stale_lock_after_ns,
-            // A lock body with no readable timestamp has no age, so it is never
-            // treated as stale.
+        // Staleness is measured against the *heartbeat*, never against how long
+        // the lock has been held: a commit of a full trading day runs for
+        // minutes, and breaking that lock would delete the generation directory
+        // the writer is still filling.
+        let stale = match PartitionLock::heartbeat_ns(&partition_dir)? {
+            Some(beat) => layout::now_ns()? - beat > stale_lock_after_ns,
+            // No readable heartbeat (missing field, torn rewrite) is not evidence
+            // of death.
             None => false,
         };
-        if !age_ok {
+        if !stale {
             return Err(LakeError::PartitionLocked { holder });
         }
         PartitionLock::break_lock(&partition_dir)?;

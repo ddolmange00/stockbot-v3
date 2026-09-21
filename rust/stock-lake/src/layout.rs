@@ -358,12 +358,26 @@ pub fn temp_dir_name(writer_id: &str) -> Result<String, LakeError> {
 /// into a commit owns exactly such a directory. The lock is what makes that
 /// assumption true rather than hoped for.
 ///
+/// **Liveness is proven by `heartbeat_ns`, not by age.** Committing a full
+/// trading day can legitimately take minutes, so "this lock was taken a long
+/// time ago" says nothing about whether its holder is alive — breaking it on age
+/// alone deletes the generation directory a live writer is still filling. The
+/// holder refreshes `heartbeat_ns` between long steps ([`PartitionLock::beat`])
+/// and recovery only breaks a lock whose *heartbeat* has stopped.
+///
+/// The holder's `pid` is recorded for diagnostics and deliberately **not** used
+/// as a liveness check: std cannot open a process handle, and shelling out to
+/// `tasklist` would make recovery depend on an external binary's output format.
+/// The heartbeat is the only liveness signal this crate trusts.
+///
 /// Released on drop. A holder that dies without dropping leaves the file behind;
-/// [`crate::recover::recover`] is the only function allowed to break it, and only
-/// past an explicit staleness threshold.
+/// [`crate::recover::recover`] is the only function allowed to break it.
 #[derive(Debug)]
 pub struct PartitionLock {
     path: PathBuf,
+    writer_id: String,
+    pid: u32,
+    acquired_at_ns: i64,
 }
 
 impl PartitionLock {
@@ -393,18 +407,17 @@ impl PartitionLock {
     }
 
     fn try_acquire(path: &Path, writer_id: &str) -> Result<Option<PartitionLock>, LakeError> {
-        let body = serde_json::json!({
-            "writer_id": writer_id,
-            "pid": std::process::id(),
-            "acquired_at_ns": now_ns()?,
-        });
-        let bytes = serde_json::to_vec(&body).map_err(|err| LakeError::InvalidArgument {
-            field: "lock body".to_string(),
-            reason: err.to_string(),
-        })?;
-        match create_new_sync(path, &bytes) {
+        let now = now_ns()?;
+        let pid = std::process::id();
+        // The guard is constructed **only** after `create_new` wins. Building it
+        // first would mean the losing branch drops a guard, and `Drop` deletes
+        // the lock file — the other holder's.
+        match create_new_sync(path, &lock_body(writer_id, pid, now, now)?) {
             Ok(()) => Ok(Some(PartitionLock {
                 path: path.to_path_buf(),
+                writer_id: writer_id.to_string(),
+                pid,
+                acquired_at_ns: now,
             })),
             Err(LakeError::Io { source, .. })
                 if source.kind() == std::io::ErrorKind::AlreadyExists =>
@@ -413,6 +426,21 @@ impl PartitionLock {
             }
             Err(err) => Err(err),
         }
+    }
+
+    /// Refreshes the liveness stamp to `now_ns`.
+    pub fn heartbeat(&self, now_ns: i64) -> Result<(), LakeError> {
+        let bytes = lock_body(&self.writer_id, self.pid, self.acquired_at_ns, now_ns)?;
+        write_sync(&self.path, &bytes)
+    }
+
+    /// Refreshes the liveness stamp with the current clock.
+    ///
+    /// Called by the holder between long steps — after each Parquet file is
+    /// written, after each digest, and around compaction's read/dedupe — so
+    /// recovery can tell "still encoding" from "died mid encode".
+    pub fn beat(&self) -> Result<(), LakeError> {
+        self.heartbeat(now_ns()?)
     }
 
     /// Current lock body, if the partition is locked.
@@ -425,19 +453,21 @@ impl PartitionLock {
         }
     }
 
-    /// `acquired_at_ns` from the lock body, if it can be read.
-    pub fn acquired_at_ns(partition_dir: &Path) -> Result<Option<i64>, LakeError> {
+    /// `heartbeat_ns` from the lock body, if it can be read.
+    ///
+    /// `Ok(None)` means "no usable liveness stamp": the lock is gone, or its body
+    /// is mid-rewrite or unparsable. Callers must read that as **not stale** — a
+    /// torn read of a heartbeat is not evidence that the writer died.
+    pub fn heartbeat_ns(partition_dir: &Path) -> Result<Option<i64>, LakeError> {
         let Some(body) = Self::holder(partition_dir)? else {
             return Ok(None);
         };
         let parsed: serde_json::Value = match serde_json::from_str(&body) {
             Ok(value) => value,
-            // A lock body this crate cannot parse is still a lock; it just has no
-            // usable age, so it is never treated as stale.
             Err(_) => return Ok(None),
         };
         Ok(parsed
-            .get("acquired_at_ns")
+            .get("heartbeat_ns")
             .and_then(serde_json::Value::as_i64))
     }
 
@@ -445,6 +475,26 @@ impl PartitionLock {
     pub(crate) fn break_lock(partition_dir: &Path) -> Result<(), LakeError> {
         remove_file(&partition_dir.join(LOCK_FILE))
     }
+}
+
+/// The `_lock` document. `acquired_at_ns` is diagnostics; `heartbeat_ns` is the
+/// only field recovery makes a decision on.
+fn lock_body(
+    writer_id: &str,
+    pid: u32,
+    acquired_at_ns: i64,
+    heartbeat_ns: i64,
+) -> Result<Vec<u8>, LakeError> {
+    let body = serde_json::json!({
+        "writer_id": writer_id,
+        "pid": pid,
+        "acquired_at_ns": acquired_at_ns,
+        "heartbeat_ns": heartbeat_ns,
+    });
+    serde_json::to_vec(&body).map_err(|err| LakeError::InvalidArgument {
+        field: "lock body".to_string(),
+        reason: err.to_string(),
+    })
 }
 
 impl Drop for PartitionLock {

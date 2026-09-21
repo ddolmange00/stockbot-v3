@@ -16,7 +16,7 @@ use arrow::array::{Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array
 use arrow::datatypes::Schema;
 use stock_domain::arrow_schema::{Timeframe, bars_schema};
 use stock_lake::commit::CommitRequest;
-use stock_lake::compaction::{GcReport, GcRequest};
+use stock_lake::compaction::{DEFAULT_MIN_GRACE_NS, GcReport, GcRequest};
 use stock_lake::error::LakeError;
 use stock_lake::layout;
 use stock_lake::recover::{RecoveryReport, recover};
@@ -180,11 +180,15 @@ pub fn gc_request<'a>(root: &'a Path, grace_ns: i64, now_ns: i64) -> GcRequest<'
         dataset: DATASET,
         partition: PARTITION,
         grace_ns,
+        min_grace_ns: DEFAULT_MIN_GRACE_NS,
         quarantine_grace_ns: i64::MAX,
         now_ns,
         pinned: &[],
     }
 }
+
+/// The shortest `grace_ns` gc will accept.
+pub const MIN_GRACE_NS: i64 = DEFAULT_MIN_GRACE_NS;
 
 /// Runs gc with the given request.
 pub fn run_gc(request: &GcRequest<'_>) -> Result<GcReport, LakeError> {

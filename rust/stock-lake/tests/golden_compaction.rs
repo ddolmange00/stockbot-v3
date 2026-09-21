@@ -332,7 +332,7 @@ fn a_crash_after_the_tombstone_rename_is_finished_by_recovery() {
         + 3_600_000_000_000;
 
     let err = gc_with(
-        &gc_request(root.path(), 0, now),
+        &gc_request(root.path(), common::MIN_GRACE_NS, now),
         MaintenanceFailPoint::AfterTombstoneRename,
     )
     .expect_err("crash mid tombstone");
@@ -360,7 +360,7 @@ fn a_crash_after_the_tombstone_rename_is_finished_by_recovery() {
     // The fail point that belongs to compaction is refused here.
     assert!(matches!(
         gc_with(
-            &gc_request(root.path(), 0, now),
+            &gc_request(root.path(), common::MIN_GRACE_NS, now),
             MaintenanceFailPoint::AfterNewGenCommit
         ),
         Err(LakeError::InvalidArgument { .. })
@@ -402,7 +402,7 @@ fn gc_after_the_grace_window_collects_only_superseded_generations() {
         .committed_at_ns()
         + 3_600_000_000_000;
 
-    let report = run_gc(&gc_request(root.path(), 0, now)).expect("gc");
+    let report = run_gc(&gc_request(root.path(), common::MIN_GRACE_NS, now)).expect("gc");
     assert_eq!(report.collected, vec![1, 2]);
     assert!(report.retained_in_grace.is_empty());
     assert!(report.retained_pinned.is_empty());
@@ -424,7 +424,7 @@ fn gc_after_the_grace_window_collects_only_superseded_generations() {
     assert_eq!(outcome.num_rows(), 4);
     assert!(outcome.quarantined.is_empty());
 
-    let again = run_gc(&gc_request(root.path(), 0, now)).expect("gc twice");
+    let again = run_gc(&gc_request(root.path(), common::MIN_GRACE_NS, now)).expect("gc twice");
     assert!(again.collected.is_empty(), "{again:?}");
 }
 
@@ -441,7 +441,7 @@ fn pinned_generations_survive_gc() {
 
     let request = GcRequest {
         pinned: &[2],
-        ..gc_request(root.path(), 0, now)
+        ..gc_request(root.path(), common::MIN_GRACE_NS, now)
     };
     let report = run_gc(&request).expect("gc");
     assert_eq!(report.collected, vec![1]);
@@ -472,7 +472,7 @@ fn gc_reports_corrupt_manifests_and_keeps_going() {
     )
     .expect("corrupt manifest 1");
 
-    let report = run_gc(&gc_request(root.path(), 0, now)).expect("gc");
+    let report = run_gc(&gc_request(root.path(), common::MIN_GRACE_NS, now)).expect("gc");
     assert_eq!(report.skipped_corrupt, vec![1]);
     assert_eq!(report.collected, vec![2], "generation 2 is still swept");
     assert!(
@@ -497,7 +497,7 @@ fn gc_leaves_uncommitted_generations_to_recovery() {
     )
     .expect_err("crash before CURRENT");
 
-    let report = run_gc(&gc_request(root.path(), 0, i64::MAX)).expect("gc");
+    let report = run_gc(&gc_request(root.path(), common::MIN_GRACE_NS, i64::MAX)).expect("gc");
     assert_eq!(report.skipped_uncommitted, vec![2]);
     assert!(report.collected.is_empty());
     assert!(
@@ -551,4 +551,109 @@ fn quarantine_is_collected_only_after_its_own_grace() {
     let report = run_gc(&sweep).expect("gc");
     assert_eq!(report.retained_quarantine, vec!["undated-writer-1-0"]);
     assert!(orphan.exists());
+}
+
+/// gc will not run without a reader-safety floor, and will not run below it.
+///
+/// A reader resolves `CURRENT` and *then* opens the files its manifest names.
+/// `grace_ns` is the width of that window; setting it to zero means "delete the
+/// files a reader has already committed to reading", so it is refused rather
+/// than honoured.
+#[test]
+fn gc_refuses_to_run_without_a_reader_safety_floor() {
+    let root = TempRoot::new("gc-floor");
+    seed_three_generations(root.path());
+    let now = read_manifest_at(root.path(), DATASET, PARTITION, 3)
+        .expect("manifest 3")
+        .committed_at_ns()
+        + 3_600_000_000_000;
+
+    let no_floor = GcRequest {
+        min_grace_ns: 0,
+        ..gc_request(root.path(), common::MIN_GRACE_NS, now)
+    };
+    let err = run_gc(&no_floor).expect_err("a zero floor is not a grace period");
+    assert!(
+        matches!(&err, LakeError::InvalidArgument { field, .. } if field == "min_grace_ns"),
+        "{err}"
+    );
+
+    let below = GcRequest {
+        grace_ns: common::MIN_GRACE_NS - 1,
+        ..gc_request(root.path(), common::MIN_GRACE_NS, now)
+    };
+    let err = run_gc(&below).expect_err("grace below the floor");
+    assert!(
+        matches!(&err, LakeError::InvalidArgument { field, .. } if field == "grace_ns"),
+        "{err}"
+    );
+
+    // Neither refusal touched anything.
+    assert_eq!(
+        generation_dirs(root.path()),
+        vec!["gen-1", "gen-2", "gen-3"]
+    );
+    assert_eq!(common::MIN_GRACE_NS, 60_000_000_000, "the floor is 60s");
+}
+
+/// A reader that resolved a generation gc then collected does not panic and does
+/// not silently return a short partition: every missing file is reported.
+#[test]
+fn a_reader_racing_gc_gets_missing_reported_not_hidden() {
+    let root = TempRoot::new("gc-reader-race");
+    seed_three_generations(root.path());
+
+    // The reader resolves generation 1 and holds its manifest — this is the
+    // in-flight state the grace window exists to protect.
+    let resolved = read_manifest_at(root.path(), DATASET, PARTITION, 1).expect("manifest 1");
+    let resolved_bytes = common::manifest_bytes(root.path(), 1);
+    let files: Vec<String> = resolved
+        .files()
+        .iter()
+        .map(|file| file.path().to_string())
+        .collect();
+    assert!(!files.is_empty());
+
+    let now = read_manifest_at(root.path(), DATASET, PARTITION, 3)
+        .expect("manifest 3")
+        .committed_at_ns()
+        + 3_600_000_000_000;
+    let report = run_gc(&gc_request(root.path(), common::MIN_GRACE_NS, now)).expect("gc");
+    assert!(report.collected.contains(&1));
+
+    // gc tombstones the manifest before deleting data, so the next reader to
+    // resolve generation 1 is told loudly that it is gone.
+    let err = read_manifest_at(root.path(), DATASET, PARTITION, 1)
+        .expect_err("the tombstoned generation is not silently empty");
+    assert!(
+        matches!(err, LakeError::ManifestMissing { generation: 1, .. }),
+        "{err}"
+    );
+    for file in &files {
+        assert!(
+            !layout::generation_dir(&partition_dir(root.path()), 1)
+                .join(file)
+                .exists()
+        );
+    }
+
+    // Reconstruct the already-resolved reader's view — its manifest, its
+    // generation — and read through it. The rows are gone; what matters is that
+    // the outcome says so instead of returning a clean empty partition.
+    std::fs::write(
+        layout::manifest_path(&partition_dir(root.path()), 1),
+        &resolved_bytes,
+    )
+    .expect("restore the reader's resolved manifest");
+    std::fs::write(layout::current_path(&partition_dir(root.path())), b"1")
+        .expect("the reader's resolved generation");
+
+    let outcome = read_partition(root.path(), DATASET, PARTITION, Verify::Sha256).expect("read");
+    assert_eq!(outcome.generation, 1);
+    assert!(outcome.batches.is_empty());
+    assert_eq!(outcome.quarantined.len(), files.len());
+    for entry in &outcome.quarantined {
+        assert_eq!(entry.reason, stock_lake::QuarantineReason::Missing);
+        assert!(entry.path.starts_with("gen-1/"), "{}", entry.path);
+    }
 }

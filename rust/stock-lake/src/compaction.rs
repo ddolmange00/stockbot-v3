@@ -103,6 +103,15 @@ pub struct GcReport {
     pub retained_quarantine: Vec<String>,
 }
 
+/// Floor on [`GcRequest::grace_ns`], and its default.
+///
+/// A reader resolves `CURRENT`, then opens the files its manifest names. Between
+/// those two steps the generation can be superseded, and gc is what decides
+/// whether the files are still there. Sixty seconds is the window that read
+/// has to complete in; a smaller grace would let gc delete a partition out from
+/// under a reader that had already committed to it.
+pub const DEFAULT_MIN_GRACE_NS: i64 = 60_000_000_000;
+
 /// Everything [`gc`] needs.
 #[derive(Debug, Clone, Copy)]
 pub struct GcRequest<'a> {
@@ -112,8 +121,13 @@ pub struct GcRequest<'a> {
     pub dataset: &'a str,
     /// Partition below the dataset.
     pub partition: &'a str,
-    /// How long a superseded generation is kept after its commit.
+    /// How long a superseded generation is kept after its commit. Must be at
+    /// least `min_grace_ns`.
     pub grace_ns: i64,
+    /// Reader-safety floor on `grace_ns`. Must be positive;
+    /// [`DEFAULT_MIN_GRACE_NS`] unless the caller has measured its readers.
+    /// Zero is refused — "delete immediately" is not a grace period.
+    pub min_grace_ns: i64,
     /// How long a quarantined writer's output is kept.
     pub quarantine_grace_ns: i64,
     /// Clock the grace windows are measured against.
@@ -166,7 +180,7 @@ pub fn compact_with(
     // Held across read + dedupe + commit: compaction reads the generation it is
     // about to supersede, and a writer landing in between would be compacted
     // away.
-    let _lock = PartitionLock::acquire(&partition_dir, writer_id, layout::LOCK_WAIT)?;
+    let lock = PartitionLock::acquire(&partition_dir, writer_id, layout::LOCK_WAIT)?;
 
     let current = layout::read_current(&partition_dir)?.ok_or_else(|| LakeError::NotCommitted {
         dataset: dataset.to_string(),
@@ -187,8 +201,13 @@ pub fn compact_with(
         return Err(LakeError::EmptyCommit);
     }
 
+    // Reading and de-duplicating a whole generation is the longest stretch in
+    // this crate with no file being created; without a beat the lock would look
+    // abandoned to a concurrent recovery.
     let rows_in = outcome.num_rows() as u64;
+    lock.beat()?;
     let deduplicated = deduplicate(&outcome.batches, key_columns, tie_break)?;
+    lock.beat()?;
     let source_revisions = source.source_revisions().to_vec();
     let request = CommitRequest {
         root,
@@ -201,7 +220,7 @@ pub fn compact_with(
         writer_id,
         source_revisions: &source_revisions,
     };
-    let manifest = commit::commit_locked(&request, commit::FailPoint::None, &partition_dir)?;
+    let manifest = commit::commit_locked(&request, commit::FailPoint::None, &partition_dir, &lock)?;
 
     if fail_point == MaintenanceFailPoint::AfterNewGenCommit {
         return Err(LakeError::MaintenanceFailPointTriggered(
@@ -346,6 +365,23 @@ pub fn gc_with(
         return Err(LakeError::InvalidArgument {
             field: "fail_point".to_string(),
             reason: "AfterNewGenCommit belongs to compact_with, not gc_with".to_string(),
+        });
+    }
+    if request.min_grace_ns <= 0 {
+        return Err(LakeError::InvalidArgument {
+            field: "min_grace_ns".to_string(),
+            reason: format!(
+                "must be positive (suggested {DEFAULT_MIN_GRACE_NS} ns); a zero floor lets gc                  delete files a reader has already resolved"
+            ),
+        });
+    }
+    if request.grace_ns < request.min_grace_ns {
+        return Err(LakeError::InvalidArgument {
+            field: "grace_ns".to_string(),
+            reason: format!(
+                "{} ns is below the reader-safety floor of {} ns",
+                request.grace_ns, request.min_grace_ns
+            ),
         });
     }
     let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;

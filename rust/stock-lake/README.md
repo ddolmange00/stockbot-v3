@@ -18,7 +18,7 @@ Atomic Parquet generation commit for the canonical lake (S8 E-1).
 | `reader::read_partition(root, dataset, partition, Verify)` | 지금 커밋된 것은 무엇이고, 신뢰할 수 없는 파일은 무엇인가 | `NotCommitted`·`CorruptCurrent`·`ManifestMissing`·`ManifestPartitionMismatch`·`UnknownSchemaVersion`; 파일 단위 손상은 `quarantined` |
 | `recover::recover(root, dataset, partition, stale_lock_after_ns)` | 재기동 후 `CURRENT` 가 도달할 수 없게 된 것은 무엇인가 | 삭제 목록 리포트. 살아있는 `_lock` 이면 `PartitionLocked`, 우리가 쓰지 않은 이름은 `unknown_entries` 로 보고만 |
 | `compaction::compact(root, dataset, partition, key_columns, TieBreak, writer_id)` | 현재 generation 을 중복 없이 다시 써라 | 일부라도 못 읽으면 `CompactionBlocked` — 조용히 행을 버리지 않는다 |
-| `compaction::gc(&GcRequest)` | grace 를 넘긴 구 generation·quarantine 을 지워라 | `CURRENT`·`pinned`·미커밋·읽을 수 없는 manifest 는 대상 아님(각각 리포트 필드) |
+| `compaction::gc(&GcRequest)` | grace 를 넘긴 구 generation·quarantine 을 지워라 | `min_grace_ns` 하한 미달 = `InvalidArgument`; `CURRENT`·`pinned`·미커밋·읽을 수 없는 manifest 는 대상 아님(각각 리포트 필드) |
 
 crash 주입판: `commit_partition_with(req, FailPoint)` · `compact_with(..., MaintenanceFailPoint)` ·
 `gc_with(&GcRequest, MaintenanceFailPoint)`.
@@ -32,7 +32,7 @@ crash 주입판: `commit_partition_with(req, FailPoint)` · `compact_with(..., M
 <root>/<dataset>/<partition>/
   CURRENT                                   커밋된 generation 십진수 — 유일한 가시성 스위치
   CURRENT.tmp                               crash 잔재. 리더는 읽지 않는다
-  _lock                                     단일 writer 락: writer_id·pid·acquired_at_ns
+  _lock                                     단일 writer 락: writer_id·pid·acquired_at_ns·heartbeat_ns
   _manifests/gen-0000000042.json            봉인된 manifest(10자리 zero pad = 사전순 == 숫자순)
   _manifests/gen-0000000042.json.tmp        generation 예약(create_new) → 스테이징된 manifest
   _manifests/gen-0000000041.json.tombstone  gc 된 generation 의 증거
@@ -57,8 +57,26 @@ _lock 획득 → temp parquet write → close → sync_all → sha256(64KiB 스�
   → CURRENT.tmp → CURRENT rename        <- 여기서 처음 보인다
 ```
 
-두 writer 를 막는 장치는 둘이고 서로 독립이다: `_lock` 이 직렬화하고, generation 번호 자체는
-`create_new` 예약으로 정확히 한 writer 만 이긴다(락을 우회해도 반쪽 generation 이 생기지 않는다).
+두 writer 를 막는 장치는 셋이고 서로 독립이다:
+① `_lock` 이 직렬화한다.
+② generation 번호 예약 `gen-N.json.tmp` 는 `create_new` 라 정확히 한 writer 만 이긴다.
+③ **발행된 `gen-N.json` 자체가 최종 펜스다.** 예약 파일은 발행 시 rename 으로 소멸하므로 `create_new`
+만으로는 발행 뒤 같은 번호가 다시 열린다. 그래서 예약 **전에** `gen-N.json` 존재를 먼저 확인하고,
+존재하면 `GenerationConflict`(+`_quarantine/`)로 거부한다. 예약 파일은 **commit 경로가 절대 삭제하지
+않는다** — rename 으로만 사라지고, 실패한 commit 이 남긴 예약은 `recover()` 가(락을 쥔 채, writer 없는
+상태에서) 치운다. rename 이 실패하면 예약은 그대로 남아 번호를 계속 펜스한다.
+
+### `_lock` 의 liveness = heartbeat, 나이 아님
+
+전 종목 하루치 commit 은 정상적으로 수 분이 걸린다. 따라서 "락을 잡은 지 오래됐다"는 holder 가 죽었다는
+증거가 아니며, 나이로 락을 깨면 **살아 있는 writer 가 채우는 중인 `gen-N/` 을 recover 가 지운다**.
+holder 는 긴 단계 사이(파일 write 마다·digest 마다·compaction 의 read/dedupe 전후)에 `PartitionLock::beat()`
+로 `heartbeat_ns` 를 갱신하고, `recover(.., stale_lock_after_ns)` 는 **heartbeat 침묵 시간**만으로 판정한다.
+`acquired_at_ns` 는 진단용이다. heartbeat 를 읽을 수 없으면(파일 없음·재기록 중 torn read·필드 없음)
+**stale 이 아닌 것으로** 판정한다 — 끊긴 읽기는 죽음의 증거가 아니다.
+
+holder 의 `pid` 는 기록만 하고 **생존 검사에 쓰지 않는다**: std 로는 프로세스 핸들을 열 수 없고,
+`tasklist` 같은 외부 바이너리 출력 형식에 복구 경로를 의존시키지 않는다. liveness 신호는 heartbeat 하나뿐이다.
 
 ## schema 결속
 
@@ -130,6 +148,20 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
   읽히고 `Sha256` 에서만 quarantine 된다(`golden_commit.rs::only_the_digest_catches_a_silently_substituted_file`).
 - 열린 파일 핸들은 rename 전에 모두 drop 한다(Rust std 는 `FILE_SHARE_DELETE` 를 주지만 의존하지 않는다).
 
+## 리더 ↔ gc 계약
+
+리더는 두 단계로 읽는다: ① `CURRENT` 를 해석해 generation 을 정하고 ② 그 manifest 가 지목한 파일을 연다.
+그 사이에 generation 이 밀려날 수 있으므로, **리더는 `CURRENT` 를 읽은 뒤 `grace_ns` 안에 파일을 열어야
+한다.** `GcRequest.min_grace_ns`(기본 `DEFAULT_MIN_GRACE_NS` = 60s, **0 거부**)가 그 창의 하한이고,
+`grace_ns < min_grace_ns` 도 거부한다 — "즉시 삭제"는 grace 가 아니다.
+
+창을 놓친 리더에게 일어나는 일은 두 가지뿐이고 둘 다 **소리가 난다**:
+- gc 는 manifest 를 `.tombstone` 으로 먼저 rename 한 뒤 데이터를 지우므로, 그 generation 을 이제 해석하려는
+  리더는 `ManifestMissing` 오류를 받는다(빈 성공이 아니다).
+- 이미 manifest 를 손에 쥔 리더가 파일을 열면 `ReadOutcome.quarantined` 에
+  `QuarantineReason::Missing` 으로 **파일 경로와 함께 보고**된다. 패닉도, 조용히 짧아진 파티션도 아니다.
+  (`golden_compaction.rs::a_reader_racing_gc_gets_missing_reported_not_hidden`)
+
 ## 파티션 크기 지침
 
 - row group = `stock_domain::lake::TARGET_ROW_GROUP_ROWS` = **1,048,576 행**. `instrument_id` 서술 검색은
@@ -168,7 +200,9 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
 7. **`_lock` 은 최대 `LOCK_WAIT`(5초) 대기 후 `PartitionLocked`.** 즉시 실패가 아니라 짧게 기다리는 이유는,
    동시에 들어온 두 writer 를 직렬화해서 패자가 "락 충돌"이 아니라 자기 문제인 `GenerationConflict` 를
    받게 하기 위해서다.
-8. **provenance 는 커밋의 일부다.** `source_revisions` 는 manifest 에 기록된 **순서 있는 시퀀스**이고,
+8. **gc 는 `min_grace_ns` 없이 돌지 않는다.** 리더의 "CURRENT 해석 → 파일 open" 창을 보호하는 하한이고,
+   0 은 거부한다. 기본 60s 는 측정치가 아니라 보수적 기본값이다(실측 시 조정 대상).
+9. **provenance 는 커밋의 일부다.** `source_revisions` 는 manifest 에 기록된 **순서 있는 시퀀스**이고,
    lost-ack 재시도 검증에서 집합 동등이 아니라 정확 일치로 비교한다. 같은 바이트·다른 계보는
    `RetryProvenanceMismatch` 다.
 
@@ -182,7 +216,7 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
 
 ```bash
 cd rust
-cargo test -p stock-lake                    # 54 (commit 16 · compaction 14 · crash 12 · manifest 12)
+cargo test -p stock-lake                    # 57 (commit 16 · compaction 16 · crash 13 · manifest 12)
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```

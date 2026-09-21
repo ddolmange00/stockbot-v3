@@ -534,42 +534,138 @@ fn unknown_entries_are_reported_not_deleted() {
     assert!(partition.join("NOTES.txt").exists());
 }
 
-/// Recovery assumes no writer is running, and enforces it: a fresh lock stops
-/// the sweep, a stale one is broken and reported.
+/// Recovery assumes no writer is running, and enforces it — by **heartbeat, not
+/// by age**.
+///
+/// Committing a full trading day legitimately takes minutes. If recovery broke a
+/// lock because it was *acquired* long ago, it would delete the generation
+/// directory that writer is still filling. So the holder stamps `heartbeat_ns`
+/// between steps and only a silent heartbeat is stale; `acquired_at_ns` is
+/// diagnostics.
 #[test]
-fn recovery_refuses_to_run_against_a_live_writer() {
+fn recovery_judges_a_lock_by_its_heartbeat_not_its_age() {
     let root = TempRoot::new("crash-recover-lock");
     let seed = baseline();
     commit_partition(&request(root.path(), &seed, 0, "ingest-kr", &NO_REVISIONS))
         .expect("generation 1");
 
     let partition = partition_dir(root.path());
+    let one_second = 1_000_000_000_i64;
+    let one_hour = 3_600_000_000_000_i64;
+
     let held =
         stock_lake::PartitionLock::acquire(&partition, "live-writer", std::time::Duration::ZERO)
             .expect("hold the lock");
 
-    // One hour of staleness required: the lock was taken moments ago.
-    let err = stock_lake::recover(root.path(), DATASET, PARTITION, 3_600_000_000_000)
-        .expect_err("a live writer stops recovery");
+    // A writer that is still beating survives, whatever the threshold.
+    held.beat().expect("heartbeat");
+    let err = stock_lake::recover(root.path(), DATASET, PARTITION, one_second)
+        .expect_err("a beating writer stops recovery");
     match err {
         LakeError::PartitionLocked { holder } => {
             assert!(holder.contains("live-writer"), "{holder}");
+            assert!(holder.contains("heartbeat_ns"), "{holder}");
+            assert!(holder.contains("acquired_at_ns"), "{holder}");
         }
         other => panic!("expected PartitionLocked, got {other}"),
     }
 
-    std::mem::forget(held); // simulate a holder that died without releasing
-    let report = stock_lake::recover(root.path(), DATASET, PARTITION, 0).expect("break the lock");
+    // An hour-old acquisition with a fresh heartbeat is still a live writer.
+    // (The body is rewritten by hand because `acquired_at_ns` is stamped at
+    // acquire time and cannot be backdated through the API.)
+    let now = layout::now_ns().expect("clock");
+    std::fs::write(
+        partition.join(layout::LOCK_FILE),
+        serde_json::json!({
+            "writer_id": "long-running-writer",
+            "pid": std::process::id(),
+            "acquired_at_ns": now - one_hour,
+            "heartbeat_ns": now,
+        })
+        .to_string(),
+    )
+    .expect("craft an old-but-beating lock");
+    let err = stock_lake::recover(root.path(), DATASET, PARTITION, one_second)
+        .expect_err("age of acquisition is not the criterion");
+    assert!(matches!(err, LakeError::PartitionLocked { .. }), "{err}");
+
+    // The heartbeat stops. Now it is stale.
+    held.heartbeat(now - one_hour).expect("stop beating");
+    let report = stock_lake::recover(root.path(), DATASET, PARTITION, one_second)
+        .expect("a silent heartbeat is breakable");
     let broken = report.broken_lock.as_ref().expect("the break is reported");
     assert!(broken.contains("live-writer"), "{broken}");
     assert!(!report.is_clean(), "breaking a lock is not a clean run");
     assert!(!partition.join(layout::LOCK_FILE).exists());
+    drop(held);
 }
 
-/// A commit refused for a reason other than a fail point removes exactly the
-/// paths it created — including the generation reservation.
+/// A generation number whose manifest is already published can never be handed
+/// out again.
+///
+/// The reservation file is *consumed by the rename* that publishes the manifest,
+/// so `create_new` on it stops fencing the moment the commit succeeds. The
+/// published `gen-N.json` is the fence that cannot be un-published, and it is
+/// checked first.
 #[test]
-fn a_refused_commit_leaves_no_reservation_behind() {
+fn a_published_manifest_fences_its_generation_number() {
+    let root = TempRoot::new("crash-published-fence");
+    let seed = baseline();
+    commit_partition(&request(root.path(), &seed, 0, "ingest-kr", &NO_REVISIONS))
+        .expect("generation 1");
+
+    // Writer A publishes the manifest for generation 2 and dies before CURRENT.
+    let mine = [bars_batch(&[bar("KRX:005930", 2, 71_000, 0)])];
+    commit_partition_with(
+        &request(root.path(), &mine, 1, "writer-a", &NO_REVISIONS),
+        FailPoint::AfterManifestRename,
+    )
+    .expect_err("crash before CURRENT");
+    assert!(
+        manifest_entries(root.path()).contains(&"gen-0000000002.json".to_string()),
+        "generation 2 is published"
+    );
+    // Remove only the data directory, so the early `GenerationDirExists` guard
+    // steps aside and the reservation fence is the thing under test.
+    std::fs::remove_dir_all(layout::generation_dir(&partition_dir(root.path()), 2))
+        .expect("drop the data directory");
+
+    // Writer B, still believing generation 1 is current, encodes and reaches the
+    // reservation step.
+    let theirs = [bars_batch(&[bar("KRX:000660", 2, 180_000, 0)])];
+    let err = commit_partition(&request(root.path(), &theirs, 1, "writer-b", &NO_REVISIONS))
+        .expect_err("generation 2 is already published");
+    let LakeError::GenerationConflict {
+        expected,
+        quarantined,
+        single_writer_violation,
+        ..
+    } = &err
+    else {
+        panic!("expected GenerationConflict, got {err}");
+    };
+    assert_eq!(*expected, 1);
+    assert!(*single_writer_violation);
+    assert!(quarantined.is_some(), "B's bytes are kept as evidence");
+
+    // A's published manifest is untouched and no reservation was created.
+    assert!(
+        manifest_entries(root.path())
+            .iter()
+            .all(|name| !name.ends_with(".tmp")),
+        "{:?}",
+        manifest_entries(root.path())
+    );
+    assert_eq!(current(root.path()), Some(1));
+}
+
+/// A generation reservation fences its number until `recover()` clears it.
+///
+/// The commit path never deletes a reservation — deleting it would reopen the
+/// number to a writer that never saw the attempt that took it. Only recovery,
+/// holding the lock with no writer running, removes it.
+#[test]
+fn a_reservation_fences_the_generation_until_recovery() {
     let root = TempRoot::new("crash-reservation");
     let seed = baseline();
     commit_partition(&request(root.path(), &seed, 0, "ingest-kr", &NO_REVISIONS))

@@ -155,7 +155,7 @@ pub fn commit_partition_with(
 ) -> Result<GenerationManifest, LakeError> {
     let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
     let lock = PartitionLock::acquire(&partition_dir, request.writer_id, layout::LOCK_WAIT)?;
-    let result = commit_locked(request, fail_point, &partition_dir);
+    let result = commit_locked(request, fail_point, &partition_dir, &lock);
     drop(lock);
     result
 }
@@ -166,9 +166,10 @@ pub(crate) fn commit_locked(
     request: &CommitRequest<'_>,
     fail_point: FailPoint,
     partition_dir: &Path,
+    lock: &PartitionLock,
 ) -> Result<GenerationManifest, LakeError> {
     let mut trace = CommitTrace::default();
-    match run_commit(request, fail_point, partition_dir, &mut trace) {
+    match run_commit(request, fail_point, partition_dir, lock, &mut trace) {
         Ok(manifest) => Ok(manifest),
         Err(err @ LakeError::FailPointTriggered(_)) => Err(err),
         Err(err) => match trace.rollback() {
@@ -187,7 +188,6 @@ pub(crate) fn commit_locked(
 #[derive(Debug, Default)]
 struct CommitTrace {
     temp_dir: Option<PathBuf>,
-    reservation: Option<PathBuf>,
     generation_dir: Option<PathBuf>,
     current_tmp: Option<PathBuf>,
 }
@@ -200,9 +200,6 @@ impl CommitTrace {
         if let Some(path) = &self.generation_dir {
             layout::remove_dir_all(path)?;
         }
-        if let Some(path) = &self.reservation {
-            layout::remove_file(path)?;
-        }
         if let Some(path) = &self.temp_dir {
             layout::remove_dir_all(path)?;
         }
@@ -214,6 +211,7 @@ fn run_commit(
     request: &CommitRequest<'_>,
     fail_point: FailPoint,
     partition_dir: &Path,
+    lock: &PartitionLock,
     trace: &mut CommitTrace,
 ) -> Result<GenerationManifest, LakeError> {
     let contract = validate_request(request)?;
@@ -243,6 +241,9 @@ fn run_commit(
         let path = temp_dir.join(&name);
         handles.push(write_parquet(&path, &contract, batch)?);
         written.push((name, path));
+        // Encoding a day of bars is minutes of work; without this the lock would
+        // look abandoned to a recovery running alongside it.
+        lock.beat()?;
     }
     if fail_point == FailPoint::MidTempWrite {
         truncate_last_file(&mut handles, &written)?;
@@ -263,6 +264,7 @@ fn run_commit(
         let (sha256, bytes) = layout::sha256_file(path)?;
         let rows = verify_written_file(path, &contract)?;
         files.push(FileEntry::new(name.clone(), sha256, rows, bytes)?);
+        lock.beat()?;
     }
     let claimed: u64 = files.iter().map(FileEntry::rows).sum();
     let expected = keys.len() as u64;
@@ -351,10 +353,33 @@ fn run_commit(
     }
 
     // --- reserve the generation number ------------------------------------
+    // Two fences, checked in this order, because the reservation file is
+    // *consumed by rename* when the manifest is published: after publication
+    // `gen-N.json.tmp` no longer exists, so `create_new` alone would hand the
+    // number out a second time. The published manifest is therefore checked
+    // first, and it is the one that cannot be un-published.
+    layout::create_dir_all(&partition_dir.join(layout::MANIFEST_DIR))?;
+    let published = layout::manifest_path(partition_dir, generation);
+    if published.exists() {
+        let quarantined = quarantine(
+            partition_dir,
+            &temp_dir,
+            &format!(
+                "generation {generation} is already published at {}",
+                published.display()
+            ),
+        )?;
+        trace.temp_dir = None;
+        return Err(LakeError::GenerationConflict {
+            expected: request.expected_prev,
+            found: now_current,
+            quarantined: Some(quarantined),
+            single_writer_violation: true,
+        });
+    }
     // `create_new` is the atomic part: two writers that somehow both reach here
     // cannot both own generation N, lock or no lock.
     let reservation = layout::manifest_tmp_path(partition_dir, generation);
-    layout::create_dir_all(&partition_dir.join(layout::MANIFEST_DIR))?;
     match layout::create_new_sync(&reservation, b"") {
         Ok(()) => {}
         Err(LakeError::Io { source, .. }) if source.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -374,7 +399,11 @@ fn run_commit(
         }
         Err(err) => return Err(err),
     }
-    trace.reservation = Some(reservation.clone());
+    // Deliberately *not* recorded in `CommitTrace`: the reservation is the fence
+    // for this generation number and it disappears only by being renamed to
+    // `gen-N.json`. Deleting it on a failed commit would reopen the number to a
+    // writer that never saw this attempt. `recover()` clears it, under the lock,
+    // when no writer is running.
 
     // --- publish data -----------------------------------------------------
     layout::create_dir_all(&generation_dir)?;
@@ -400,9 +429,8 @@ fn run_commit(
     crate::manifest::write_manifest_tmp(&reservation, &manifest)?;
     stop_at(fail_point, FailPoint::AfterManifestTmp)?;
 
-    let manifest_path = layout::manifest_path(partition_dir, generation);
-    layout::rename(&reservation, &manifest_path)?;
-    trace.reservation = None;
+    // A failed rename leaves the reservation in place, still fencing the number.
+    layout::rename(&reservation, &published)?;
     stop_at(fail_point, FailPoint::AfterManifestRename)?;
 
     // --- publish CURRENT --------------------------------------------------
