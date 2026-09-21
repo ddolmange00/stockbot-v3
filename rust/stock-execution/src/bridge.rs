@@ -160,7 +160,7 @@ impl OrderIntent {
         expected_position_revision: u64,
         tif: TimeInForce,
     ) -> Result<OrderIntent, ExecutionError> {
-        let Some(delta) = result.broker_delta.as_ref() else {
+        let Some(delta) = result.broker_delta() else {
             return Err(ExecutionError::UnboundProvenance {
                 intent_id: submit_as.as_str().to_string(),
                 reason: "the netted batch produced no broker order",
@@ -173,9 +173,9 @@ impl OrderIntent {
             });
         }
         let Some(carrier) = result
-            .executed_allocation
+            .executed_allocation()
             .iter()
-            .find(|row| row.intent_id == *submit_as)
+            .find(|row| *row.intent_id() == *submit_as)
         else {
             return Err(ExecutionError::UnboundProvenance {
                 intent_id: submit_as.as_str().to_string(),
@@ -183,38 +183,34 @@ impl OrderIntent {
             });
         };
 
-        let kind = match order.limit {
+        let kind = match order.limit() {
             Some(_) => OrderKind::Limit,
             None => OrderKind::Market,
         };
         let idempotency_key = IdempotencyKey::derive(
-            order.account.account_id(),
-            &order.instrument_id,
+            order.account().account_id(),
+            order.instrument_id(),
             submit_as.as_str(),
             intent_revision,
         )?;
-        let scenario_pin = ScenarioPin::new(
-            carrier.pin.scenario_id.as_str(),
-            carrier.pin.scenario_revision,
-        )?;
-        let package_pin = PackagePin::new(
-            carrier.pin.strategy_package_id.as_str(),
-            carrier.pin.package_hash.as_str(),
-        )?;
+        let pin = carrier.pin();
+        let scenario_pin = ScenarioPin::new(pin.scenario_id.as_str(), pin.scenario_revision)?;
+        let package_pin =
+            PackagePin::new(pin.strategy_package_id.as_str(), pin.package_hash.as_str())?;
         OrderIntent::new(
             submit_as.as_str(),
             idempotency_key,
-            order.account.account_id(),
-            order.instrument_id.clone(),
-            order.side,
+            order.account().account_id(),
+            order.instrument_id().clone(),
+            order.side(),
             kind,
             tif,
-            order.qty,
-            order.limit,
+            order.qty(),
+            order.limit(),
             expected_position_revision,
             scenario_pin,
             package_pin,
-            carrier.pin.entry_decision_id.as_str(),
+            pin.entry_decision_id.as_str(),
         )
     }
 }

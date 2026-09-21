@@ -47,15 +47,42 @@
 //! Fees are **not** folded into `avg_cost`: they are accumulated separately in
 //! [`PositionLot::accrued_fee`] so a cost basis stays a price fact and a fee
 //! stays a cost fact.
+//!
+//! # A fill is applied to a lot exactly once
+//!
+//! Every lot carries its own [`FillLedger`] — the crate's one definition of
+//! fill identity ([`crate::fill`], IN-0053), not a second one. Both
+//! [`LotLedger::open_lot`] and [`LotLedger::reduce_lot`] ask it **before** any
+//! quantity, cost or fee moves:
+//!
+//! | the lot's ledger says | what happens |
+//! |---|---|
+//! | [`FillVerdict::New`] | the allocation is applied and recorded |
+//! | [`FillVerdict::ExactDuplicate`] | nothing moves; [`LotApplied::Replayed`] |
+//! | [`FillVerdict::Conflict`] | nothing moves; [`LotError::FillConflict`] |
+//!
+//! Before this, the economic addition ran first and only the
+//! `opened_by_fill_ids` history was deduplicated, so replaying one legitimate
+//! allocation row moved a lot from 10 shares to 20 while the history still
+//! showed one fill (`GPT-AUTO-CHECK-8c-0005` P0-2). Applying the same row once,
+//! twice or a hundred times now lands on the same numbers, which is what
+//! IN-0053 asks of a restart that re-reads the same broker tape.
+//!
+//! One lot takes at most one allocation row per broker fill. Two rows of the
+//! same fill differ in `allocated_qty`, so a second one aimed at the same lot
+//! is a [`FillVerdict::Conflict`] rather than a second slice — the lot book
+//! cannot tell that case from a tampered replay, and refusing is the side that
+//! moves no shares.
 
 use stock_domain::error::DomainError;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::package::PositionPin;
-use stock_position::FillId;
+use stock_position::{FillId, Side};
 use thiserror::Error;
 
 use crate::attribution::VirtualFillAllocation;
+use crate::fill::{FillFacts, FillFactsError, FillLedger, FillVerdict};
 
 /// Stable lot identifier.
 ///
@@ -101,6 +128,10 @@ pub struct PositionLot {
     accrued_fee: Money,
     management_owner: PositionPin,
     opened_by_fill_ids: Vec<FillId>,
+    /// Every broker fill already applied to this lot, with the facts it
+    /// stated. Consulted before any economic field changes, so the same fill
+    /// cannot be counted twice (`GPT-AUTO-CHECK-8c-0005` P0-2).
+    fills: FillLedger,
 }
 
 impl PositionLot {
@@ -121,18 +152,27 @@ impl PositionLot {
         instrument_id: InstrumentId,
         alloc: &VirtualFillAllocation,
         price: Price,
+        facts: FillFacts,
     ) -> Result<PositionLot, LotError> {
-        let qty = alloc.allocated_qty;
+        let qty = alloc.allocated_qty();
         let cost_basis = mul_qty_price("lot.cost_basis", qty, price)?;
+        let mut fills = FillLedger::new();
+        fills
+            .record(alloc.fill_id().clone(), facts)
+            .map_err(|_| LotError::InvalidField {
+                field: "lot.fills",
+                reason: "an empty fill ledger refused the fill that opens the lot",
+            })?;
         Ok(PositionLot {
             lot_id,
             instrument_id,
             qty,
             cost_basis,
             avg_cost: price,
-            accrued_fee: alloc.allocated_fee,
-            management_owner: alloc.pin.clone(),
-            opened_by_fill_ids: vec![alloc.fill_id.clone()],
+            accrued_fee: alloc.allocated_fee(),
+            management_owner: alloc.pin().clone(),
+            opened_by_fill_ids: vec![alloc.fill_id().clone()],
+            fills,
         })
     }
 
@@ -176,6 +216,12 @@ impl PositionLot {
         &self.opened_by_fill_ids
     }
 
+    /// Every fill applied to this lot — opens and reduces — with the facts it
+    /// stated. The ledger a replay is judged against.
+    pub const fn fills(&self) -> &FillLedger {
+        &self.fills
+    }
+
     /// A lot reduced to zero shares. It stays in the ledger as history.
     pub const fn is_closed(&self) -> bool {
         self.qty.raw() == 0
@@ -199,11 +245,30 @@ pub enum LotReconcile {
     },
 }
 
+/// What one lot did with an allocation.
+///
+/// The two answers a caller must tell apart: a fill that moved the book, and a
+/// fill the book had already counted. Both are successes — a restart that
+/// re-reads the same broker tape must not error — but only the first one
+/// changed anything.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LotApplied {
+    /// The allocation was new to this lot and was applied.
+    Applied,
+    /// This exact fill was already applied to this lot, stating the same
+    /// facts. Nothing moved (`GPT-AUTO-CHECK-8c-0005` P0-2).
+    Replayed,
+}
+
 /// The lots of one instrument for one account.
 ///
-/// Duplicate-fill protection lives in [`crate::attribution::FillAllocator`],
-/// which is the single place a broker fill becomes allocations. The ledger
-/// applies what it is handed; there is no second idempotency vocabulary here.
+/// Each lot carries its own [`FillLedger`], so a broker fill is applied to a
+/// lot exactly once however many times it is delivered. The allocator
+/// ([`crate::attribution::FillAllocator`]) dedups the same fill on the way in;
+/// this ledger dedups it again on the way down, because an allocation row can
+/// reach a lot book from a replayed tape without passing an allocator at all.
+/// It is the same definition of identity in both places ([`crate::fill`]), not
+/// a second vocabulary.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct LotLedger {
     instrument_id: InstrumentId,
@@ -255,87 +320,103 @@ impl LotLedger {
     /// [`LotError::OwnerPinImmutable`], which names the fields that differ, and
     /// nothing changes; the caller opens a new lot id instead, which is what a
     /// package upgrade must do.
+    ///
+    /// # The same fill is applied once
+    ///
+    /// The lot's [`FillLedger`] is consulted **before** quantity, cost or fee
+    /// move. An exact replay returns [`LotApplied::Replayed`] having changed
+    /// nothing, and the same `fill_id` stating different facts is
+    /// [`LotError::FillConflict`] with the ledger untouched
+    /// (`GPT-AUTO-CHECK-8c-0005` P0-2).
     pub fn open_lot(
         &mut self,
         alloc: &VirtualFillAllocation,
         price: Price,
-    ) -> Result<(), LotError> {
-        let Some(lot_id) = alloc.lot_id.clone() else {
+    ) -> Result<LotApplied, LotError> {
+        let Some(lot_id) = alloc.lot_id().cloned() else {
             return Err(LotError::MissingLotId);
         };
-        if alloc.allocated_qty.scale() != 0 {
-            return Err(LotError::ScaleMismatch("allocation.allocated_qty"));
-        }
-        if alloc.allocated_qty.raw() <= 0 {
-            return Err(LotError::InvalidField {
-                field: "allocation.allocated_qty",
-                reason: "must be strictly positive",
-            });
-        }
-        if price.raw() <= 0 {
-            return Err(LotError::InvalidField {
-                field: "allocation.price",
-                reason: "must be strictly positive",
-            });
-        }
-        if alloc.allocated_fee.scale() != price.scale() {
-            return Err(LotError::ScaleMismatch("allocation.allocated_fee"));
-        }
+        let facts = fill_facts(alloc, price, Side::Buy)?;
         // The allocation's own two statements about who is acting must agree
         // before either is written into a lot.
-        if alloc.pin.management_owner_strategy != alloc.strategy_id.as_str() {
+        if alloc.pin().management_owner_strategy != alloc.strategy_id().as_str() {
             return Err(LotError::OwnerStrategyMismatch {
                 lot_id,
-                pin_owner: alloc.pin.management_owner_strategy.clone(),
-                allocation_strategy: alloc.strategy_id.as_str().to_string(),
+                pin_owner: alloc.pin().management_owner_strategy.clone(),
+                allocation_strategy: alloc.strategy_id().as_str().to_string(),
             });
         }
 
         let Some(index) = self.lots.iter().position(|lot| lot.lot_id == lot_id) else {
-            let lot = PositionLot::open(lot_id, self.instrument_id.clone(), alloc, price)?;
+            let lot = PositionLot::open(lot_id, self.instrument_id.clone(), alloc, price, facts)?;
             self.lots.push(lot);
-            return Ok(());
+            return Ok(LotApplied::Applied);
         };
 
         let existing = &self.lots[index];
-        let differs = pin_differences(&existing.management_owner, &alloc.pin);
+        // Ownership is asked first: a foreign pin must be refused rather than
+        // answered "already applied" by a ledger that only compares the four
+        // fill facts.
+        let differs = pin_differences(&existing.management_owner, alloc.pin());
         if !differs.is_empty() {
             return Err(LotError::OwnerPinImmutable {
                 lot_id,
                 lot_owner: existing.management_owner.management_owner_strategy.clone(),
-                requested_owner: alloc.pin.management_owner_strategy.clone(),
+                requested_owner: alloc.pin().management_owner_strategy.clone(),
                 differs,
             });
-        }
-        if existing.is_closed() {
-            return Err(LotError::ReopenClosedLot(lot_id));
         }
         if existing.avg_cost.scale() != price.scale() {
             return Err(LotError::ScaleMismatch("lot.avg_cost"));
         }
+        // Before the closed-lot guard: replaying the fill that built a lot
+        // which has since been sold out must stay a no-op, not become a
+        // refusal that a restart cannot get past.
+        match existing.fills.check(alloc.fill_id(), facts) {
+            FillVerdict::ExactDuplicate => return Ok(LotApplied::Replayed),
+            FillVerdict::Conflict { differs, .. } => {
+                return Err(LotError::FillConflict {
+                    lot_id,
+                    fill_id: alloc.fill_id().to_string(),
+                    differs,
+                });
+            }
+            FillVerdict::New => {}
+        }
+        if existing.is_closed() {
+            return Err(LotError::ReopenClosedLot(lot_id));
+        }
 
-        let added = mul_qty_price("lot.cost_basis", alloc.allocated_qty, price)?;
+        let added = mul_qty_price("lot.cost_basis", alloc.allocated_qty(), price)?;
         let new_cost = checked_add("lot.cost_basis", existing.cost_basis, added)?;
         let new_qty = Qty::new(
             existing
                 .qty
                 .raw()
-                .checked_add(alloc.allocated_qty.raw())
+                .checked_add(alloc.allocated_qty().raw())
                 .ok_or(LotError::Overflow("lot.qty"))?,
             0,
         )?;
         let new_avg = Price::new(ceil_div(new_cost.raw(), new_qty.raw()), price.scale())?;
-        let new_fee = checked_add("lot.accrued_fee", existing.accrued_fee, alloc.allocated_fee)?;
+        let new_fee = checked_add(
+            "lot.accrued_fee",
+            existing.accrued_fee,
+            alloc.allocated_fee(),
+        )?;
 
         let lot = &mut self.lots[index];
         lot.qty = new_qty;
         lot.cost_basis = new_cost;
         lot.avg_cost = new_avg;
         lot.accrued_fee = new_fee;
-        if !lot.opened_by_fill_ids.contains(&alloc.fill_id) {
-            lot.opened_by_fill_ids.push(alloc.fill_id.clone());
-        }
-        Ok(())
+        lot.opened_by_fill_ids.push(alloc.fill_id().clone());
+        lot.fills
+            .record(alloc.fill_id().clone(), facts)
+            .map_err(|_| LotError::InvalidField {
+                field: "lot.fills",
+                reason: "the lot ledger refused a fill it had just judged new",
+            })?;
+        Ok(LotApplied::Applied)
     }
 
     /// Applies a SELL allocation to one lot.
@@ -343,23 +424,42 @@ impl LotLedger {
     /// Selling more than the lot holds is [`LotError::ReduceExceedsLot`] and the
     /// ledger is unchanged — the surplus is a reconciliation question, not a
     /// negative lot. Reaching zero closes the lot; the row stays for history.
-    pub fn reduce_lot(&mut self, lot_id: &LotId, qty: Qty) -> Result<(), LotError> {
-        if qty.scale() != 0 {
-            return Err(LotError::ScaleMismatch("reduce.qty"));
-        }
-        if qty.raw() <= 0 {
-            return Err(LotError::InvalidField {
-                field: "reduce.qty",
-                reason: "must be strictly positive",
-            });
-        }
-        let Some(index) = self.lots.iter().position(|lot| lot.lot_id == *lot_id) else {
-            return Err(LotError::UnknownLot(lot_id.clone()));
+    ///
+    /// The input is the allocation row rather than a bare `(lot_id, qty)` pair
+    /// for one reason: a reduce needs a fill identity too. Without it a
+    /// replayed sell tape would sell the same shares twice, which is the
+    /// mirror of `GPT-AUTO-CHECK-8c-0005` P0-2. The lot's [`FillLedger`] is
+    /// asked before the quantity moves, and `price` is the execution price the
+    /// broker stated — it is part of the fill's identity, not of the reduce
+    /// arithmetic, which removes `qty × avg_cost` exactly as before.
+    pub fn reduce_lot(
+        &mut self,
+        alloc: &VirtualFillAllocation,
+        price: Price,
+    ) -> Result<LotApplied, LotError> {
+        let Some(lot_id) = alloc.lot_id().cloned() else {
+            return Err(LotError::MissingLotId);
+        };
+        let facts = fill_facts(alloc, price, Side::Sell)?;
+        let qty = alloc.allocated_qty();
+        let Some(index) = self.lots.iter().position(|lot| lot.lot_id == lot_id) else {
+            return Err(LotError::UnknownLot(lot_id));
         };
         let existing = &self.lots[index];
+        match existing.fills.check(alloc.fill_id(), facts) {
+            FillVerdict::ExactDuplicate => return Ok(LotApplied::Replayed),
+            FillVerdict::Conflict { differs, .. } => {
+                return Err(LotError::FillConflict {
+                    lot_id,
+                    fill_id: alloc.fill_id().to_string(),
+                    differs,
+                });
+            }
+            FillVerdict::New => {}
+        }
         if qty.raw() > existing.qty.raw() {
             return Err(LotError::ReduceExceedsLot {
-                lot_id: lot_id.clone(),
+                lot_id,
                 held: existing.qty.raw(),
                 requested: qty.raw(),
             });
@@ -379,7 +479,13 @@ impl LotLedger {
         let lot = &mut self.lots[index];
         lot.qty = new_qty;
         lot.cost_basis = new_cost;
-        Ok(())
+        lot.fills
+            .record(alloc.fill_id().clone(), facts)
+            .map_err(|_| LotError::InvalidField {
+                field: "lot.fills",
+                reason: "the lot ledger refused a fill it had just judged new",
+            })?;
+        Ok(LotApplied::Applied)
     }
 
     /// `Σ` open lot quantity, in whole shares.
@@ -410,6 +516,26 @@ impl LotLedger {
             diff: Qty::new(diff, 0)?,
         })
     }
+}
+
+// ── fill identity ───────────────────────────────────────────────────
+
+/// The four facts an allocation states about its broker fill, on the crate's
+/// one definition of fill identity ([`crate::fill`]).
+///
+/// `side` is the direction being applied — the allocation row carries a lot and
+/// a quantity, not a side — so one `fill_id` cannot be counted once as a buy and
+/// once as a sell.
+fn fill_facts(
+    alloc: &VirtualFillAllocation,
+    price: Price,
+    side: Side,
+) -> Result<FillFacts, LotError> {
+    let facts = FillFacts::new(side, alloc.allocated_qty(), price, alloc.allocated_fee())?;
+    if alloc.allocated_fee().scale() != price.scale() {
+        return Err(LotError::ScaleMismatch("allocation.allocated_fee"));
+    }
+    Ok(facts)
 }
 
 // ── pin comparison ───────────────────────────────────────────────────────────
@@ -579,6 +705,24 @@ pub enum LotError {
     #[error("lot {0} is closed")]
     ReopenClosedLot(LotId),
 
+    /// The same `fill_id` was already applied to this lot and now states
+    /// different facts ([`crate::fill`], IN-0053). Neither statement is
+    /// adopted and the lot is untouched: the two cannot both be true, so
+    /// broker truth is re-established before either moves a share
+    /// (`GPT-AUTO-CHECK-8c-0005` P0-2).
+    #[error(
+        "conflicting fill {fill_id} on lot {lot_id}: {} differ from the fill already applied",
+        .differs.join(", ")
+    )]
+    FillConflict {
+        /// Lot that was left unchanged.
+        lot_id: LotId,
+        /// Fill id both statements claim.
+        fill_id: String,
+        /// Fields that disagree, in [`crate::fill::FILL_FACT_FIELDS`] order.
+        differs: Vec<&'static str>,
+    },
+
     /// A reduce asked for more than the lot holds.
     #[error("lot {lot_id} holds {held} shares; cannot reduce by {requested}")]
     ReduceExceedsLot {
@@ -593,4 +737,27 @@ pub enum LotError {
     /// A `stock-domain` constructor refused a value.
     #[error("domain: {0}")]
     Domain(#[from] DomainError),
+}
+
+impl From<FillFactsError> for LotError {
+    /// Maps the shared fill-facts refusals onto this ledger's own field names,
+    /// so [`crate::fill`] stays the single definition without the lot book
+    /// inheriting a foreign error type.
+    fn from(err: FillFactsError) -> LotError {
+        match err {
+            FillFactsError::QtyScale => LotError::ScaleMismatch("allocation.allocated_qty"),
+            FillFactsError::QtyNotPositive => LotError::InvalidField {
+                field: "allocation.allocated_qty",
+                reason: "must be strictly positive",
+            },
+            FillFactsError::PriceNotPositive => LotError::InvalidField {
+                field: "allocation.price",
+                reason: "must be strictly positive",
+            },
+            FillFactsError::NegativeFee => LotError::InvalidField {
+                field: "allocation.allocated_fee",
+                reason: "must not be negative",
+            },
+        }
+    }
 }

@@ -81,7 +81,7 @@ pub use broker_error::{BrokerAction, BrokerErrorClass, RetryPolicy, next_action}
 pub use error::ExecutionError;
 pub use fill::{FILL_FACT_FIELDS, FillFacts, FillFactsError, FillLedger, FillVerdict};
 pub use idempotency::{IDEMPOTENCY_RULE_ID, IdempotencyDisposition, IdempotencyKey};
-pub use lot::{LotError, LotId, LotLedger, LotReconcile, PIN_FIELDS, PositionLot};
+pub use lot::{LotApplied, LotError, LotId, LotLedger, LotReconcile, PIN_FIELDS, PositionLot};
 pub use netting::{
     AccountKey, BrokerOrder, CancelIntent, ExecutedAllocation, IntentAttribution, IntentId,
     InternalNetted, NettingError, NettingResult, NettingWarning, StrategyId, StrategyIntent,

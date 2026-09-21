@@ -12,10 +12,13 @@
 //!
 //! # The four rules that make this worth having
 //!
-//! 1. **Conservation.** `cumulative_filled + remaining + cancelled ==
-//!    submitted_qty` holds after every transition, and a fill larger than the
-//!    remainder is [`ExecutionError::Conservation`] rather than an invented
-//!    share ([`OrderRecord::check`]).
+//! 1. **Conservation.** Two equations hold after every transition and on every
+//!    record read back from storage ([`OrderRecord::check`]):
+//!    `cumulative_filled + remaining + cancelled == submitted_qty`, and
+//!    `Σ fills + unattributed_filled == cumulative_filled` — every filled share
+//!    is either named by a fill id or counted as an `UNKNOWN_RECONCILED` one,
+//!    never neither. A fill larger than the remainder is
+//!    [`ExecutionError::Conservation`] rather than an invented share.
 //! 2. **A cancel request releases nothing.** `IMP-40` §13: sending a cancel for
 //!    the unfilled 60 of a 100-share order does not free the 60. Only
 //!    [`OrderEvent::CancelAck`], [`OrderEvent::Rejected`] and a reconciled
@@ -772,6 +775,7 @@ pub struct OrderRecord {
     filled_notional: Option<Money>,
     avg_fill_price: Option<Price>,
     fills: FillLedger,
+    unattributed_filled: Qty,
     revision: u64,
 }
 
@@ -782,6 +786,11 @@ pub struct OrderRecord {
 /// blank order id cannot survive a restart. Every field then goes through
 /// [`OrderRecord::check`], which is what makes a persisted record that does not
 /// balance a refusal rather than a silently accepted ledger.
+///
+/// `unattributed_filled` has no `serde` default on purpose: a record written
+/// before the field existed cannot be told apart from one whose ledger row was
+/// deleted, and defaulting it to zero would be the caller choosing which
+/// (`GPT-AUTO-CHECK-8c-0005` P0-3).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OrderRecordWire {
@@ -795,6 +804,7 @@ struct OrderRecordWire {
     filled_notional: Option<Money>,
     avg_fill_price: Option<Price>,
     fills: FillLedger,
+    unattributed_filled: Qty,
     revision: u64,
 }
 
@@ -817,6 +827,7 @@ impl TryFrom<OrderRecordWire> for OrderRecord {
             filled_notional: wire.filled_notional,
             avg_fill_price: wire.avg_fill_price,
             fills: wire.fills,
+            unattributed_filled: wire.unattributed_filled,
             revision: wire.revision,
         };
         record.check()?;
@@ -840,6 +851,7 @@ impl OrderRecord {
             filled_notional: None,
             avg_fill_price: None,
             fills: FillLedger::new(),
+            unattributed_filled: shares(0)?,
             revision: 0,
         };
         record.check()?;
@@ -901,6 +913,17 @@ impl OrderRecord {
         &self.fills
     }
 
+    /// Shares reconciliation found at the broker that no local fill explains —
+    /// `UNKNOWN_RECONCILED` (`STRATEGY.md` §14).
+    ///
+    /// The durable witness for the one gap [`OrderRecord::check`] allows
+    /// between the fill ledger and [`OrderRecord::cumulative_filled`]. It is
+    /// raised only by [`OrderEvent::ReconcileResolved`], alongside the
+    /// [`ExecutionEffect::UnattributedFill`] that reports the same shares.
+    pub const fn unattributed_filled(&self) -> Qty {
+        self.unattributed_filled
+    }
+
     /// Transition counter; `+1` per committed transition, unchanged by a quiet
     /// replay.
     pub const fn revision(&self) -> u64 {
@@ -919,6 +942,7 @@ impl OrderRecord {
             ("order_record.cumulative_filled", self.cumulative_filled),
             ("order_record.remaining", self.remaining),
             ("order_record.cancelled", self.cancelled),
+            ("order_record.unattributed_filled", self.unattributed_filled),
         ] {
             whole_shares(field, qty)?;
             if qty.raw() < 0 {
@@ -1002,20 +1026,28 @@ impl OrderRecord {
             ));
         }
 
-        // The fill ledger and the cumulative quantity must agree. A ledger
-        // that totals *more* than the order ever filled is a corrupt or
-        // tampered record, not a number to adopt.
+        // Every filled share is either named by a fill in the ledger or
+        // counted as an unattributed reconciliation share. Nothing else:
         //
-        // The relation is `<=` rather than `==` because
-        // [`apply_reconciled`] raises `cumulative_filled` by shares the broker
-        // reports and the local tape cannot name — `UNKNOWN_RECONCILED`
-        // (`STRATEGY.md` §14). Those shares are real and are applied, but they
-        // have no `fill_id`, so they are in the cumulative and not in the
-        // ledger. The gap is exactly `Σ UnattributedFill`.
+        //     Σ fills + unattributed_filled == cumulative_filled
+        //
+        // An equation, not `<=`. `apply_reconciled` raises `cumulative_filled`
+        // by shares the broker reports and the local tape cannot name —
+        // `UNKNOWN_RECONCILED` (`STRATEGY.md` §14) — and those shares have no
+        // `fill_id`, so `unattributed_filled` is the durable witness that
+        // counts them. While the relation was `<=`, that legitimate gap also
+        // excused an illegitimate one: deleting an applied row from a
+        // persisted `fills` list left the record balanced, and the deleted
+        // `fill_id` then settled a second time on replay
+        // (`GPT-AUTO-CHECK-8c-0005` P0-3). A deleted row explains nothing, so
+        // the gap must now be stated rather than inferred.
         let ledger_filled = self.fills.total_qty_raw()?;
-        if ledger_filled > self.cumulative_filled.raw() {
+        let accounted = ledger_filled
+            .checked_add(self.unattributed_filled.raw())
+            .ok_or(ExecutionError::Overflow("order_record.fill_accounting"))?;
+        if accounted != self.cumulative_filled.raw() {
             return Err(ExecutionError::Conservation(
-                "the fill ledger may not total more than the cumulative filled quantity",
+                "the fill ledger plus the unattributed shares must equal the cumulative quantity",
             ));
         }
 
@@ -1472,6 +1504,18 @@ fn apply_reconciled(
 
     let mut effects = Vec::new();
     if delta > 0 {
+        // The effect tells the caller; this field is what survives a restart.
+        // Without it the gap between the fill ledger and `cumulative_filled`
+        // would be unexplained on reload, and an unexplained gap is
+        // indistinguishable from a deleted ledger row
+        // (`GPT-AUTO-CHECK-8c-0005` P0-3).
+        next.unattributed_filled = shares(
+            record
+                .unattributed_filled
+                .raw()
+                .checked_add(delta)
+                .ok_or(ExecutionError::Overflow("reconciled.unattributed_filled"))?,
+        )?;
         effects.push(ExecutionEffect::UnattributedFill {
             qty: shares(delta)?,
         });

@@ -18,7 +18,7 @@ use stock_execution::attribution::{
     AllocationRule, AttributionError, BrokerFill, FillAllocator, VirtualFillAllocation,
     allocate_fill,
 };
-use stock_execution::lot::{LotError, LotId, LotLedger, LotReconcile, PositionLot};
+use stock_execution::lot::{LotApplied, LotError, LotId, LotLedger, LotReconcile, PositionLot};
 use stock_execution::netting::{
     AccountKey, CancelIntent, ExecutedAllocation, IntentId, NettingError, NettingWarning,
     StrategyId, StrategyIntent, dedup_cancels, net_intents,
@@ -123,6 +123,44 @@ fn intent_in(
     .expect("intent")
 }
 
+/// One intent, netted alone, so its executed allocation is the whole delta and
+/// carries exactly `owner`, `lot` and `qty`.
+///
+/// This is the only way a test can hold an [`ExecutedAllocation`]: the row has
+/// no literal form outside the crate and `net_intents` is its sole producer
+/// (`GPT-AUTO-CHECK-8c-0005` P0-1). Which is the point — a pin a test could
+/// type in is a pin a caller could type in.
+#[allow(clippy::too_many_arguments)]
+fn allocation_of(
+    id: &str,
+    strategy: &str,
+    owner: &PositionPin,
+    lot: Option<LotId>,
+    side: Side,
+    qty: i64,
+    seq: u64,
+) -> Vec<ExecutedAllocation> {
+    let intents = vec![
+        StrategyIntent::new(
+            intent_id(id),
+            strategy_id(strategy),
+            owner.clone(),
+            lot,
+            account(),
+            instrument(),
+            side,
+            shares(qty),
+            None,
+            key(seq),
+        )
+        .expect("intent"),
+    ];
+    net_intents(&account(), &instrument(), &intents)
+        .expect("netting")
+        .executed_allocation()
+        .to_vec()
+}
+
 /// `W01 ADD +20`, `W07 EXIT −30` — `IMP-40-LIFECYCLE.md` §15.
 fn strategy_example() -> Vec<StrategyIntent> {
     vec![
@@ -173,43 +211,56 @@ fn strategy_example_nets_plus20_minus30_into_one_broker_sell_10() {
     let result = net_intents(&account(), &instrument(), &intents).expect("netting");
 
     // Broker sees exactly one order for the delta.
-    let delta = result.broker_delta.as_ref().expect("broker delta");
-    assert_eq!(delta.side, Side::Sell);
-    assert_eq!(delta.qty, shares(10));
-    assert_eq!(delta.account, account());
-    assert_eq!(delta.instrument_id, instrument());
+    let delta = result.broker_delta().expect("broker delta");
+    assert_eq!(delta.side(), Side::Sell);
+    assert_eq!(delta.qty(), shares(10));
+    assert_eq!(delta.account(), &account());
+    assert_eq!(delta.instrument_id(), &instrument());
 
     // Layer 1: the original intents survive netting at full size.
-    assert_eq!(result.intent_attribution.len(), 2);
-    assert_eq!(result.intent_attribution[0].intent_id, intent_id("i-w01"));
-    assert_eq!(result.intent_attribution[0].qty, shares(20));
-    assert_eq!(result.intent_attribution[0].side, Side::Buy);
-    assert_eq!(result.intent_attribution[1].intent_id, intent_id("i-w07"));
-    assert_eq!(result.intent_attribution[1].qty, shares(30));
-    assert_eq!(result.intent_attribution[1].side, Side::Sell);
+    assert_eq!(result.intent_attribution().len(), 2);
+    assert_eq!(
+        result.intent_attribution()[0].intent_id(),
+        &intent_id("i-w01")
+    );
+    assert_eq!(result.intent_attribution()[0].qty(), shares(20));
+    assert_eq!(result.intent_attribution()[0].side(), Side::Buy);
+    assert_eq!(
+        result.intent_attribution()[1].intent_id(),
+        &intent_id("i-w07")
+    );
+    assert_eq!(result.intent_attribution()[1].qty(), shares(30));
+    assert_eq!(result.intent_attribution()[1].side(), Side::Sell);
 
     // Layer 2: only W07 carries the broker delta, and only 10 of its 30.
-    assert_eq!(result.executed_allocation.len(), 1);
-    assert_eq!(result.executed_allocation[0].intent_id, intent_id("i-w07"));
-    assert_eq!(result.executed_allocation[0].qty, shares(10));
+    assert_eq!(result.executed_allocation().len(), 1);
+    assert_eq!(
+        result.executed_allocation()[0].intent_id(),
+        &intent_id("i-w07")
+    );
+    assert_eq!(result.executed_allocation()[0].qty(), shares(10));
     assert_eq!(result.executed_qty_raw(), result.broker_qty_raw());
 
     // The offset is internal and free.
-    assert_eq!(result.internal_netted.len(), 1);
-    let netted = &result.internal_netted[0];
-    assert_eq!(netted.buy_intent_id, intent_id("i-w01"));
-    assert_eq!(netted.sell_intent_id, intent_id("i-w07"));
-    assert_eq!(netted.qty, shares(20));
-    assert_eq!(netted.fee.raw(), 0);
+    assert_eq!(result.internal_netted().len(), 1);
+    let netted = &result.internal_netted()[0];
+    assert_eq!(netted.buy_intent_id(), &intent_id("i-w01"));
+    assert_eq!(netted.sell_intent_id(), &intent_id("i-w07"));
+    assert_eq!(netted.qty(), shares(20));
+    assert_eq!(netted.fee().raw(), 0);
     assert_eq!(result.internal_netted_qty_raw(), 20);
 
-    assert!(result.warnings.is_empty());
+    assert!(result.warnings().is_empty());
 }
 
 #[test]
 fn intent_attribution_and_executed_allocation_are_different_books() {
     let result = net_intents(&account(), &instrument(), &strategy_example()).expect("netting");
-    let intended: i64 = result.intent_attribution.iter().map(|a| a.qty.raw()).sum();
+    let intended: i64 = result
+        .intent_attribution()
+        .iter()
+        .map(|a| a.qty().raw())
+        .sum();
     assert_eq!(
         intended, 50,
         "INTENT_ATTRIBUTION is +20 and −30 at full size"
@@ -238,9 +289,9 @@ fn three_strategies_split_a_delta_by_largest_remainder_with_ordering_tie_break()
 
     assert_eq!(result.broker_qty_raw(), 10);
     let allocated: Vec<(String, i64)> = result
-        .executed_allocation
+        .executed_allocation()
         .iter()
-        .map(|a| (a.intent_id.to_string(), a.qty.raw()))
+        .map(|a| (a.intent_id().to_string(), a.qty().raw()))
         .collect();
     assert_eq!(
         allocated,
@@ -271,9 +322,9 @@ fn largest_remainder_places_the_leftover_unit_on_the_largest_fraction() {
 
     assert_eq!(result.broker_qty_raw(), 7);
     let allocated: Vec<i64> = result
-        .executed_allocation
+        .executed_allocation()
         .iter()
-        .map(|a| a.qty.raw())
+        .map(|a| a.qty().raw())
         .collect();
     assert_eq!(allocated, vec![4, 2, 1]);
     assert_eq!(result.executed_qty_raw(), 7);
@@ -411,13 +462,13 @@ fn self_cross_is_absorbed_internally_and_warned() {
 
     assert_eq!(result.broker_qty_raw(), 15);
     assert_eq!(
-        result.broker_delta.as_ref().map(|o| o.side),
+        result.broker_delta().as_ref().map(|o| o.side()),
         Some(Side::Buy)
     );
     assert_eq!(result.internal_netted_qty_raw(), 5);
-    assert_eq!(result.internal_netted[0].fee.raw(), 0);
+    assert_eq!(result.internal_netted()[0].fee().raw(), 0);
     assert_eq!(
-        result.warnings,
+        result.warnings(),
         vec![NettingWarning::SelfCross {
             strategy_id: strategy_id("W01")
         }]
@@ -432,15 +483,15 @@ fn a_sell_delta_takes_the_highest_limit_and_reports_the_conflict() {
     ];
     let result = net_intents(&account(), &instrument(), &intents).expect("netting");
 
-    let delta = result.broker_delta.as_ref().expect("delta");
-    assert_eq!(delta.qty, shares(20));
+    let delta = result.broker_delta().expect("delta");
+    assert_eq!(delta.qty(), shares(20));
     assert_eq!(
-        delta.limit,
+        delta.limit(),
         Some(price(10_100)),
         "never sell below a stated limit"
     );
     assert_eq!(
-        result.warnings,
+        result.warnings(),
         vec![NettingWarning::LimitConflict {
             chosen: price(10_100),
             distinct: vec![price(10_000), price(10_100)],
@@ -455,9 +506,9 @@ fn a_buy_delta_takes_the_lowest_limit() {
         intent("i-b2", "S02", Side::Buy, 10, Some(price(9_900)), 2),
     ];
     let result = net_intents(&account(), &instrument(), &intents).expect("netting");
-    let delta = result.broker_delta.as_ref().expect("delta");
+    let delta = result.broker_delta().expect("delta");
     assert_eq!(
-        delta.limit,
+        delta.limit(),
         Some(price(9_900)),
         "never pay above a stated limit"
     );
@@ -468,9 +519,9 @@ fn a_fully_netted_intents_limit_does_not_bind_the_broker_order() {
     // W01's buy is entirely internal, so its 100.00 limit never constrains the
     // SELL 10 that actually reaches the broker.
     let result = net_intents(&account(), &instrument(), &strategy_example()).expect("netting");
-    let delta = result.broker_delta.as_ref().expect("delta");
-    assert_eq!(delta.limit, Some(price(9_900)));
-    assert!(result.warnings.is_empty());
+    let delta = result.broker_delta().expect("delta");
+    assert_eq!(delta.limit(), Some(price(9_900)));
+    assert!(result.warnings().is_empty());
 }
 
 #[test]
@@ -480,8 +531,8 @@ fn an_exactly_flat_batch_sends_no_broker_order() {
         intent("i-sell", "S02", Side::Sell, 12, None, 2),
     ];
     let result = net_intents(&account(), &instrument(), &intents).expect("netting");
-    assert!(result.broker_delta.is_none());
-    assert!(result.executed_allocation.is_empty());
+    assert!(result.broker_delta().is_none());
+    assert!(result.executed_allocation().is_empty());
     assert_eq!(result.internal_netted_qty_raw(), 12);
 }
 
@@ -523,7 +574,8 @@ fn three_way_allocation() -> Vec<ExecutedAllocation> {
     ];
     net_intents(&account(), &instrument(), &intents)
         .expect("netting")
-        .executed_allocation
+        .executed_allocation()
+        .to_vec()
 }
 
 #[test]
@@ -539,19 +591,19 @@ fn a_fill_conserves_quantity_and_fee_to_the_minor_unit() {
     )
     .expect("allocate");
 
-    let qty: i64 = rows.iter().map(|r| r.allocated_qty.raw()).sum();
-    let fee: i64 = rows.iter().map(|r| r.allocated_fee.raw()).sum();
+    let qty: i64 = rows.iter().map(|r| r.allocated_qty().raw()).sum();
+    let fee: i64 = rows.iter().map(|r| r.allocated_fee().raw()).sum();
     assert_eq!(qty, 10, "Σ allocated_qty == fill.qty");
     assert_eq!(fee, 1_001, "Σ allocated_fee == fill.fee, to the minor unit");
 
-    let fees: Vec<i64> = rows.iter().map(|r| r.allocated_fee.raw()).collect();
+    let fees: Vec<i64> = rows.iter().map(|r| r.allocated_fee().raw()).collect();
     assert_eq!(
         fees,
         vec![401, 300, 300],
         "the residual minor unit goes to the largest remainder, ties by ordering"
     );
     for row in &rows {
-        assert_eq!(row.allocation_rule_version, "pro_rata.v1");
+        assert_eq!(row.allocation_rule_version(), "pro_rata.v1");
     }
 }
 
@@ -566,14 +618,15 @@ fn slippage_is_signed_so_positive_is_always_cost() {
         AllocationRule::ProRata,
     )
     .expect("allocate");
-    assert_eq!(rows[0].allocated_qty, shares(4));
-    assert_eq!(rows[0].allocated_slippage, Some(money(200)));
+    assert_eq!(rows[0].allocated_qty(), shares(4));
+    assert_eq!(rows[0].allocated_slippage(), Some(money(200)));
 
     // Mirror on the buy side: (100.50 − 100.00) × 20 = 10.00.
     let buys = vec![intent("i-b1", "S01", Side::Buy, 20, None, 1)];
     let buy_allocation = net_intents(&account(), &instrument(), &buys)
         .expect("netting")
-        .executed_allocation;
+        .executed_allocation()
+        .to_vec();
     let buy_rows = allocate_fill(
         &fill("f-2", Side::Buy, 20, 10_050, 0),
         &buy_allocation,
@@ -581,7 +634,7 @@ fn slippage_is_signed_so_positive_is_always_cost() {
         AllocationRule::ProRata,
     )
     .expect("allocate");
-    assert_eq!(buy_rows[0].allocated_slippage, Some(money(1_000)));
+    assert_eq!(buy_rows[0].allocated_slippage(), Some(money(1_000)));
 }
 
 #[test]
@@ -594,7 +647,7 @@ fn a_missing_reference_price_leaves_slippage_unknown_not_zero() {
         AllocationRule::ProRata,
     )
     .expect("allocate");
-    assert!(rows.iter().all(|r| r.allocated_slippage.is_none()));
+    assert!(rows.iter().all(|r| r.allocated_slippage().is_none()));
 }
 
 #[test]
@@ -610,7 +663,7 @@ fn partial_fills_accumulate_in_order_and_end_on_the_target() {
             AllocationRule::ProRata,
         )
         .expect("first fill");
-    let split: Vec<i64> = first.iter().map(|r| r.allocated_qty.raw()).collect();
+    let split: Vec<i64> = first.iter().map(|r| r.allocated_qty().raw()).collect();
     assert_eq!(split, vec![2, 1, 1]);
     assert_eq!(allocator.remaining_total_raw(), 6);
     assert_eq!(allocator.remaining(&intent_id("i-s1")), Some(shares(2)));
@@ -622,7 +675,7 @@ fn partial_fills_accumulate_in_order_and_end_on_the_target() {
             AllocationRule::ProRata,
         )
         .expect("second fill");
-    let split: Vec<i64> = second.iter().map(|r| r.allocated_qty.raw()).collect();
+    let split: Vec<i64> = second.iter().map(|r| r.allocated_qty().raw()).collect();
     assert_eq!(split, vec![2, 2, 2]);
     assert!(allocator.is_complete());
 
@@ -631,8 +684,8 @@ fn partial_fills_accumulate_in_order_and_end_on_the_target() {
         let total: i64 = first
             .iter()
             .chain(second.iter())
-            .filter(|r| r.intent_id == intent_id(intent))
-            .map(|r| r.allocated_qty.raw())
+            .filter(|r| *r.intent_id() == intent_id(intent))
+            .map(|r| r.allocated_qty().raw())
             .sum();
         assert_eq!(total, expected, "intent {intent}");
     }
@@ -708,26 +761,26 @@ fn internally_netted_quantity_produces_no_fill_allocation() {
 
     let rows = allocate_fill(
         &fill("f-1", Side::Sell, 10, 9_900, 500),
-        &result.executed_allocation,
+        result.executed_allocation(),
         None,
         AllocationRule::ProRata,
     )
     .expect("allocate");
 
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].intent_id, intent_id("i-w07"));
+    assert_eq!(rows[0].intent_id(), &intent_id("i-w07"));
     assert_eq!(
-        rows.iter().map(|r| r.allocated_qty.raw()).sum::<i64>(),
+        rows.iter().map(|r| r.allocated_qty().raw()).sum::<i64>(),
         10,
         "only the 10 shares the broker actually executed are attributed"
     );
     assert_eq!(
-        rows.iter().map(|r| r.allocated_fee.raw()).sum::<i64>(),
+        rows.iter().map(|r| r.allocated_fee().raw()).sum::<i64>(),
         500,
         "the whole broker fee lands on the executed share, none on the offset"
     );
     assert!(
-        !rows.iter().any(|r| r.intent_id == intent_id("i-w01")),
+        !rows.iter().any(|r| *r.intent_id() == intent_id("i-w01")),
         "the internally netted buy never receives a fill row"
     );
 }
@@ -750,22 +803,54 @@ struct Buy<'a> {
     fill: &'a str,
 }
 
+/// One sell allocation row against `lot`, produced the only way an allocation
+/// row can be: netting one intent, then attributing one broker fill to it.
+fn sell_allocation(
+    fill_name: &str,
+    strategy: &str,
+    lot: &str,
+    qty: i64,
+    price_raw: i64,
+) -> VirtualFillAllocation {
+    let allocation = allocation_of(
+        &format!("i-{fill_name}"),
+        strategy,
+        &pin(strategy, "1.0.0"),
+        Some(lot_id(lot)),
+        Side::Sell,
+        qty,
+        9,
+    );
+    allocate_fill(
+        &fill(fill_name, Side::Sell, qty, price_raw, 0),
+        &allocation,
+        None,
+        AllocationRule::ProRata,
+    )
+    .expect("allocate")
+    .remove(0)
+}
+
 /// Runs `buy` through the attribution ledger under `owner`'s provenance and
 /// books the resulting row on `ledger`.
 ///
 /// `owner` is the pin the *executed allocation* carries, not a second value
 /// handed to the lot book: `open_lot` has no pin argument, so the only way to
 /// book a lot under a given pin is to have the fill carry it.
-fn apply_buy(ledger: &mut LotLedger, buy: Buy<'_>, owner: &PositionPin) -> Result<(), LotError> {
-    let allocation = vec![ExecutedAllocation {
-        intent_id: intent_id(&format!("i-{}", buy.fill)),
-        strategy_id: strategy_id(buy.strategy),
-        pin: owner.clone(),
-        lot_id: Some(lot_id(buy.lot)),
-        side: Side::Buy,
-        qty: shares(buy.qty),
-        ordering: key(1),
-    }];
+fn apply_buy(
+    ledger: &mut LotLedger,
+    buy: Buy<'_>,
+    owner: &PositionPin,
+) -> Result<LotApplied, LotError> {
+    let allocation = allocation_of(
+        &format!("i-{}", buy.fill),
+        buy.strategy,
+        owner,
+        Some(lot_id(buy.lot)),
+        Side::Buy,
+        buy.qty,
+        1,
+    );
     let rows = allocate_fill(
         &fill(buy.fill, Side::Buy, buy.qty, buy.price_raw, buy.fee_raw),
         &allocation,
@@ -858,8 +943,13 @@ fn reducing_more_than_the_lot_holds_is_refused_and_changes_nothing() {
     )
     .expect("open");
 
+    // A reduce is an allocation row like any other: it carries the fill whose
+    // identity the lot dedups on.
     let err = ledger
-        .reduce_lot(&lot_id("lot-1"), shares(11))
+        .reduce_lot(
+            &sell_allocation("s-1", "W01", "lot-1", 11, 10_000),
+            price(10_000),
+        )
         .expect_err("over-reduce");
     assert!(matches!(
         err,
@@ -872,7 +962,10 @@ fn reducing_more_than_the_lot_holds_is_refused_and_changes_nothing() {
     assert_eq!(ledger.net_position().expect("net"), shares(10));
 
     ledger
-        .reduce_lot(&lot_id("lot-1"), shares(10))
+        .reduce_lot(
+            &sell_allocation("s-2", "W01", "lot-1", 10, 10_000),
+            price(10_000),
+        )
         .expect("close");
     let lot = ledger.lot(&lot_id("lot-1")).expect("lot");
     assert!(lot.is_closed());
@@ -988,15 +1081,7 @@ fn an_open_lot_is_never_migrated_to_a_newer_package() {
 fn an_allocation_without_a_lot_id_cannot_be_booked() {
     let owner = pin("W01", "1.0.0");
     let mut ledger = LotLedger::new(instrument());
-    let allocation = vec![ExecutedAllocation {
-        intent_id: intent_id("i-1"),
-        strategy_id: strategy_id("W01"),
-        pin: owner.clone(),
-        lot_id: None,
-        side: Side::Buy,
-        qty: shares(10),
-        ordering: key(1),
-    }];
+    let allocation = allocation_of("i-1", "W01", &owner, None, Side::Buy, 10, 1);
     let rows = allocate_fill(
         &fill("f-1", Side::Buy, 10, 10_000, 0),
         &allocation,
@@ -1034,29 +1119,47 @@ fn a_lot_must_name_the_fill_that_opened_it() {
     assert_eq!(lot.opened_by_fill_ids(), &[fill_id("f-1")]);
 }
 
+/// A lot cannot be opened with zero shares, and since
+/// `GPT-AUTO-CHECK-8c-0005` P0-1 the reason is structural rather than a guard:
+/// no producer emits a zero-quantity row, and `VirtualFillAllocation` has no
+/// literal form outside the crate, so there is no fourth way in.
 #[test]
 fn a_lot_cannot_be_opened_with_zero_shares() {
-    let mut ledger = LotLedger::new(instrument());
-    let zero = VirtualFillAllocation {
-        fill_id: fill_id("f-1"),
-        intent_id: intent_id("i-1"),
-        strategy_id: strategy_id("W01"),
-        pin: pin("W01", "1.0.0"),
-        lot_id: Some(lot_id("lot-1")),
-        allocated_qty: shares(0),
-        allocated_fee: money(0),
-        allocated_slippage: None,
-        allocation_rule_version: AllocationRule::ProRata.version(),
-    };
-    let err = ledger.open_lot(&zero, price(10_000)).expect_err("zero qty");
-    assert!(matches!(
-        err,
-        LotError::InvalidField {
-            field: "allocation.allocated_qty",
-            ..
-        }
-    ));
-    assert!(ledger.lots().is_empty());
+    // 1. the intent refuses the quantity,
+    let err = StrategyIntent::new(
+        intent_id("i-1"),
+        strategy_id("W01"),
+        pin("W01", "1.0.0"),
+        Some(lot_id("lot-1")),
+        account(),
+        instrument(),
+        Side::Buy,
+        shares(0),
+        None,
+        key(1),
+    )
+    .expect_err("zero qty");
+    assert!(matches!(err, NettingError::InvalidQty { .. }));
+
+    // 2. an intent that carries none of the delta gets no executed allocation
+    //    row, so a zero row never exists to be booked,
+    let netted = net_intents(&account(), &instrument(), &strategy_example()).expect("netting");
+    assert!(
+        netted
+            .executed_allocation()
+            .iter()
+            .all(|row| row.qty().raw() > 0)
+    );
+
+    // 3. and neither does a zero attribution share.
+    let rows = allocate_fill(
+        &fill("f-1", Side::Sell, 10, 9_900, 0),
+        netted.executed_allocation(),
+        None,
+        AllocationRule::ProRata,
+    )
+    .expect("allocate");
+    assert!(rows.iter().all(|row| row.allocated_qty().raw() > 0));
 }
 
 // ── P0 (GPT-AUTO-CHECK-0005): the attribution ledger uses the same rule ──────
@@ -1076,7 +1179,8 @@ fn hundred_share_allocation() -> Vec<ExecutedAllocation> {
         &[intent("i-b1", "B01", Side::Buy, 100, None, 1)],
     )
     .expect("netting")
-    .executed_allocation
+    .executed_allocation()
+    .to_vec()
 }
 
 /// Applies `F-1` as 40 @ 100.00 with a 0.15 fee and hands back the allocator
@@ -1232,15 +1336,15 @@ fn p0_0005_a_malformed_replay_is_refused_rather_than_answered_from_the_store() {
 /// The `STRATEGY.md` §14 W07 allocation, at scenario revision 3, ready to open
 /// `lot-W07`.
 fn w07_allocation(owner: &PositionPin, fill_name: &str, qty: i64) -> VirtualFillAllocation {
-    let allocation = vec![ExecutedAllocation {
-        intent_id: intent_id("i-w07"),
-        strategy_id: strategy_id("W07"),
-        pin: owner.clone(),
-        lot_id: Some(lot_id("lot-W07")),
-        side: Side::Buy,
-        qty: shares(qty),
-        ordering: key(2),
-    }];
+    let allocation = allocation_of(
+        "i-w07",
+        "W07",
+        owner,
+        Some(lot_id("lot-W07")),
+        Side::Buy,
+        qty,
+        2,
+    );
     allocate_fill(
         &fill(fill_name, Side::Buy, qty, 9_000, 0),
         &allocation,
@@ -1262,7 +1366,7 @@ fn p0_8c0004_a_lot_is_pinned_to_the_provenance_its_fill_carried() {
     ledger.open_lot(&alloc, price(9_000)).expect("open");
 
     let lot = ledger.lot(&lot_id("lot-W07")).expect("lot");
-    assert_eq!(lot.management_owner(), &alloc.pin);
+    assert_eq!(lot.management_owner(), alloc.pin());
     assert_eq!(lot.management_owner(), &owner);
     assert_eq!(lot.management_owner().scenario_revision, 3);
     assert_eq!(lot.management_owner().scenario_id, "scn-W07");
@@ -1336,31 +1440,7 @@ fn p0_8c0004_an_exactly_matching_pin_still_accumulates_on_the_lot() {
     assert_eq!(lot.opened_by_fill_ids().len(), 2);
 }
 
-/// Upstream of the lot book, the same rule: an allocation that credits one
-/// strategy while pinning another is refused where the allocator is built, so
-/// the contradiction never reaches a fill row.
-#[test]
-fn p0_8c0004_an_allocation_pinned_to_another_strategy_is_refused() {
-    let err = FillAllocator::new(&[ExecutedAllocation {
-        intent_id: intent_id("i-w07"),
-        strategy_id: strategy_id("W07"),
-        pin: pin("W01", "1.0.0"),
-        lot_id: Some(lot_id("lot-W07")),
-        side: Side::Buy,
-        qty: shares(30),
-        ordering: key(2),
-    }])
-    .expect_err("the row credits W07 and pins W01");
-    assert_eq!(
-        err,
-        AttributionError::InvalidField {
-            field: "allocation.pin.management_owner_strategy",
-            reason: "must name the allocation's own strategy",
-        }
-    );
-}
-
-/// And upstream of *that*: an intent cannot be built at all if its
+/// An intent cannot be built at all if its
 /// `strategy_id` and its pin's management owner disagree, so no netting batch
 /// can produce such a row in the first place.
 #[test]
@@ -1393,17 +1473,296 @@ fn p0_8c0004_an_intent_pinned_to_another_strategy_cannot_be_built() {
 #[test]
 fn p0_8c0004_the_pin_reaches_the_fill_row_unchanged() {
     let result = net_intents(&account(), &instrument(), &strategy_example()).expect("netting");
-    assert_eq!(result.executed_allocation.len(), 1);
-    assert_eq!(result.executed_allocation[0].pin, pin("W07", "1.0.0"));
+    assert_eq!(result.executed_allocation().len(), 1);
+    assert_eq!(result.executed_allocation()[0].pin(), &pin("W07", "1.0.0"));
 
     let rows = allocate_fill(
         &fill("f-1", Side::Sell, 10, 9_900, 500),
-        &result.executed_allocation,
+        result.executed_allocation(),
         None,
         AllocationRule::ProRata,
     )
     .expect("allocate");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].pin, pin("W07", "1.0.0"));
-    assert_eq!(rows[0].pin, result.executed_allocation[0].pin);
+    assert_eq!(rows[0].pin(), &pin("W07", "1.0.0"));
+    assert_eq!(rows[0].pin(), result.executed_allocation()[0].pin());
+}
+
+// ── P0 (GPT-AUTO-CHECK-8c-0005): one fill, one application to a lot ─────────
+//
+// The audit's first probe took one *legitimate* allocation row out of
+// `allocate_fill` and handed it to `open_lot` twice. The economic addition ran
+// before fill identity protected anything, so the lot went from 10 shares to
+// 20 while `opened_by_fill_ids` still showed one fill. IN-0053 requires
+// injecting the same event 1–100 times to land where one injection lands.
+//
+// The lot now keeps its own `FillLedger` — the crate's one definition of fill
+// identity, not a second one — and asks it before any field moves.
+
+/// 1, 2 and 100 applications of one allocation land on the same lot.
+///
+/// Removing the identity guard in `LotLedger::open_lot` is the negative
+/// control for this test.
+#[test]
+fn p0_8c0005_the_same_allocation_applied_1_2_and_100_times_is_one_application() {
+    let owner = pin("W07", "1.0.0");
+    let alloc = w07_allocation(&owner, "f-replay", 10);
+
+    let mut once = LotLedger::new(instrument());
+    assert_eq!(
+        once.open_lot(&alloc, price(9_000)).expect("open"),
+        LotApplied::Applied
+    );
+
+    let mut twice = once.clone();
+    assert_eq!(
+        twice.open_lot(&alloc, price(9_000)).expect("replay"),
+        LotApplied::Replayed,
+        "an exact replay is a success that moves nothing"
+    );
+    assert_eq!(twice, once, "and leaves the ledger identical");
+
+    let mut hundred = LotLedger::new(instrument());
+    for _ in 0..100 {
+        hundred.open_lot(&alloc, price(9_000)).expect("apply");
+    }
+    assert_eq!(hundred, once);
+
+    let lot = once.lot(&lot_id("lot-W07")).expect("lot");
+    assert_eq!(lot.qty(), shares(10), "the probe's 10 -> 20 cannot happen");
+    assert_eq!(lot.cost_basis(), money(90_000));
+    assert_eq!(lot.accrued_fee(), money(0));
+    assert_eq!(lot.opened_by_fill_ids().len(), 1);
+    assert_eq!(lot.fills().len(), 1);
+}
+
+/// The same lot, an accumulating second fill, then the *first* one replayed:
+/// the replay is still a no-op, so the accumulation is neither undone nor
+/// doubled.
+#[test]
+fn p0_8c0005_a_replay_between_two_real_fills_changes_nothing() {
+    let owner = pin("W07", "1.0.0");
+    let first = w07_allocation(&owner, "f-1", 30);
+    let second = w07_allocation(&owner, "f-2", 10);
+
+    let mut ledger = LotLedger::new(instrument());
+    ledger.open_lot(&first, price(9_000)).expect("open");
+    ledger.open_lot(&second, price(9_500)).expect("accumulate");
+    let after_two = ledger.clone();
+
+    assert_eq!(
+        ledger.open_lot(&first, price(9_000)).expect("replay f-1"),
+        LotApplied::Replayed
+    );
+    assert_eq!(
+        ledger.open_lot(&second, price(9_500)).expect("replay f-2"),
+        LotApplied::Replayed
+    );
+    assert_eq!(ledger, after_two);
+
+    let lot = ledger.lot(&lot_id("lot-W07")).expect("lot");
+    assert_eq!(lot.qty(), shares(40));
+    // 30 × 90.00 + 10 × 95.00 = 3,650.00.
+    assert_eq!(lot.cost_basis(), money(365_000));
+    assert_eq!(lot.opened_by_fill_ids().len(), 2);
+}
+
+/// The same `fill_id` saying something else is a conflict, never a duplicate:
+/// the two statements cannot both be true, so neither moves a share.
+#[test]
+fn p0_8c0005_the_same_fill_id_with_other_facts_never_mutates_the_lot() {
+    let owner = pin("W07", "1.0.0");
+    let mut ledger = LotLedger::new(instrument());
+    ledger
+        .open_lot(&w07_allocation(&owner, "f-1", 30), price(9_000))
+        .expect("open");
+    let before = ledger.clone();
+
+    // Same id, different quantity.
+    let restated = w07_allocation(&owner, "f-1", 5);
+    let err = ledger
+        .open_lot(&restated, price(9_000))
+        .expect_err("f-1 already said 30");
+    match err {
+        LotError::FillConflict {
+            lot_id: id,
+            fill_id,
+            differs,
+        } => {
+            assert_eq!(id, lot_id("lot-W07"));
+            assert_eq!(fill_id, "f-1");
+            assert_eq!(differs, vec!["qty"]);
+        }
+        other => panic!("expected FillConflict, got {other}"),
+    }
+    assert_eq!(ledger, before, "a conflict changed nothing");
+
+    // Same id and quantity, different price.
+    let repriced = w07_allocation(&owner, "f-1", 30);
+    let err = ledger
+        .open_lot(&repriced, price(9_500))
+        .expect_err("f-1 already said 90.00");
+    assert!(matches!(err, LotError::FillConflict { .. }), "got {err}");
+    assert_eq!(ledger, before);
+}
+
+/// The mirror on the sell side: a replayed reduce does not sell the same
+/// shares twice, and a restated one is refused.
+#[test]
+fn p0_8c0005_a_replayed_sell_allocation_does_not_reduce_twice() {
+    let owner = pin("W01", "1.0.0");
+    let mut ledger = LotLedger::new(instrument());
+    apply_buy(
+        &mut ledger,
+        Buy {
+            lot: "lot-1",
+            strategy: "W01",
+            qty: 10,
+            price_raw: 10_000,
+            fee_raw: 0,
+            fill: "f-1",
+        },
+        &owner,
+    )
+    .expect("open");
+
+    let sell = sell_allocation("s-1", "W01", "lot-1", 4, 10_500);
+    assert_eq!(
+        ledger.reduce_lot(&sell, price(10_500)).expect("reduce"),
+        LotApplied::Applied
+    );
+    let after_one = ledger.clone();
+
+    for _ in 0..100 {
+        assert_eq!(
+            ledger.reduce_lot(&sell, price(10_500)).expect("replay"),
+            LotApplied::Replayed
+        );
+    }
+    assert_eq!(ledger, after_one);
+    assert_eq!(
+        ledger.lot(&lot_id("lot-1")).expect("lot").qty(),
+        shares(6),
+        "10 held − 4 sold, once"
+    );
+
+    // The same sell id restating its quantity moves nothing either.
+    let restated = sell_allocation("s-1", "W01", "lot-1", 6, 10_500);
+    let err = ledger
+        .reduce_lot(&restated, price(10_500))
+        .expect_err("s-1 already said 4");
+    assert!(matches!(err, LotError::FillConflict { .. }), "got {err}");
+    assert_eq!(ledger, after_one);
+}
+
+/// Replaying the buy that opened a lot which has since been sold out stays a
+/// no-op rather than becoming `ReopenClosedLot`: a restart re-reading the tape
+/// must be able to get past it.
+#[test]
+fn p0_8c0005_replaying_the_opening_fill_of_a_closed_lot_is_still_quiet() {
+    let owner = pin("W01", "1.0.0");
+    let mut ledger = LotLedger::new(instrument());
+    apply_buy(
+        &mut ledger,
+        Buy {
+            lot: "lot-1",
+            strategy: "W01",
+            qty: 10,
+            price_raw: 10_000,
+            fee_raw: 0,
+            fill: "f-1",
+        },
+        &owner,
+    )
+    .expect("open");
+    ledger
+        .reduce_lot(
+            &sell_allocation("s-1", "W01", "lot-1", 10, 10_000),
+            price(10_000),
+        )
+        .expect("close");
+    assert!(ledger.lot(&lot_id("lot-1")).expect("lot").is_closed());
+    let closed = ledger.clone();
+
+    let replay = apply_buy(
+        &mut ledger,
+        Buy {
+            lot: "lot-1",
+            strategy: "W01",
+            qty: 10,
+            price_raw: 10_000,
+            fee_raw: 0,
+            fill: "f-1",
+        },
+        &owner,
+    )
+    .expect("the opening fill replayed");
+    assert_eq!(replay, LotApplied::Replayed);
+    assert_eq!(ledger, closed);
+}
+
+/// A *new* fill on a closed lot is still refused: the quiet path above is the
+/// replay, not a reopening.
+#[test]
+fn p0_8c0005_a_new_fill_still_cannot_reopen_a_closed_lot() {
+    let owner = pin("W01", "1.0.0");
+    let mut ledger = LotLedger::new(instrument());
+    apply_buy(
+        &mut ledger,
+        Buy {
+            lot: "lot-1",
+            strategy: "W01",
+            qty: 10,
+            price_raw: 10_000,
+            fee_raw: 0,
+            fill: "f-1",
+        },
+        &owner,
+    )
+    .expect("open");
+    ledger
+        .reduce_lot(
+            &sell_allocation("s-1", "W01", "lot-1", 10, 10_000),
+            price(10_000),
+        )
+        .expect("close");
+
+    let err = apply_buy(
+        &mut ledger,
+        Buy {
+            lot: "lot-1",
+            strategy: "W01",
+            qty: 5,
+            price_raw: 10_000,
+            fee_raw: 0,
+            fill: "f-2",
+        },
+        &owner,
+    )
+    .expect_err("a closed lot takes no new shares");
+    assert!(matches!(err, LotError::ReopenClosedLot(_)), "got {err}");
+}
+
+/// A foreign pin is refused before the ledger is even asked, so a row whose
+/// four fill facts happen to match an applied one cannot be answered
+/// "already applied" and quietly accepted.
+#[test]
+fn p0_8c0005_ownership_is_asked_before_the_fill_ledger() {
+    let right = pin("W07", "1.0.0");
+    let wrong = pin_at("W07", "9.9.9", 999, "c");
+    let mut ledger = LotLedger::new(instrument());
+    ledger
+        .open_lot(&w07_allocation(&right, "f-1", 30), price(9_000))
+        .expect("open");
+    let before = ledger.clone();
+
+    // Identical fill facts (same id, qty, price, fee), other provenance.
+    let err = ledger
+        .open_lot(&w07_allocation(&wrong, "f-1", 30), price(9_000))
+        .expect_err("a foreign pin is not a duplicate");
+    assert!(
+        matches!(err, LotError::OwnerPinImmutable { .. }),
+        "got {err}"
+    );
+    assert_eq!(ledger, before);
 }

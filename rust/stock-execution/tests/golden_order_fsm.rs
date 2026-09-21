@@ -1398,8 +1398,11 @@ fn p0_0005_gpt_repro_forty_at_100_then_sixty_at_110() {
     );
     // The 20 shares reconciliation added carry no fill id, so the ledger
     // totals less than the cumulative — the one gap `OrderRecord::check`
-    // allows, and the reason it is `<=` rather than `==`.
+    // allows. It is allowed because it is *stated*: `unattributed_filled`
+    // closes the equation rather than the check being relaxed to `<=`
+    // (`GPT-AUTO-CHECK-8c-0005` P0-3).
     assert_eq!(resolved.next.fills().total_qty_raw().expect("total"), 40);
+    assert_eq!(resolved.next.unattributed_filled(), shares(20));
 }
 
 /// A sealed order cannot be pushed anywhere, so a contradictory fill on one is
@@ -1469,7 +1472,9 @@ fn p0_0005_conflict_verdict_survives_a_restart() {
 }
 
 /// A stored ledger that totals more than the order ever filled is a corrupt
-/// record, not a number to adopt. Deleting the ledger check in
+/// record, not a number to adopt. Since `GPT-AUTO-CHECK-8c-0005` P0-3 the
+/// relation is the equation `Σ fills + unattributed == cumulative`, so this
+/// tampering breaks it from the high side. Deleting the ledger check in
 /// `OrderRecord::check` is the negative control for this test.
 #[test]
 fn p0_0005_wire_refuses_a_fill_ledger_over_the_cumulative_quantity() {
@@ -1495,4 +1500,112 @@ fn p0_0005_wire_refuses_a_repeated_fill_id() {
 
     let err = serde_json::from_str::<OrderRecord>(&doubled).expect_err("repeated fill id");
     assert!(err.to_string().contains("duplicate fill id"), "got {err}");
+}
+
+// ── P0 (GPT-AUTO-CHECK-8c-0005): a persisted fill row cannot be erased ───────
+//
+// The audit's second probe serialized a partially filled order, deleted the
+// single row from `fills`, and reloaded it: the record still balanced, because
+// `check()` only required `Σ fills <= cumulative_filled`. The deleted `F-1`
+// was then classified `New` and settled a second time — 40 filled became 80.
+//
+// The gap the `<=` existed for is real (`UNKNOWN_RECONCILED` shares have no
+// fill id), so the fix is not to forbid the gap but to make it *stated*:
+// `unattributed_filled` is the durable witness and the relation is the
+// equation `Σ fills + unattributed_filled == cumulative_filled`.
+
+/// The probe, exactly: delete the applied row, keep every quantity. The record
+/// no longer balances, so it never becomes an `OrderRecord` to replay into.
+///
+/// Relaxing the equation back to `<=` in `OrderRecord::check` is the negative
+/// control for this test.
+#[test]
+fn p0_8c0005_wire_refuses_a_deleted_fill_row() {
+    let record = applied_forty();
+    assert_eq!(record.cumulative_filled(), shares(40));
+    assert_eq!(record.fills().len(), 1);
+    assert_eq!(record.unattributed_filled(), shares(0));
+
+    let mut wire: serde_json::Value = serde_json::to_value(&record).expect("serialize");
+    wire["fills"]
+        .as_array_mut()
+        .expect("fills is a list")
+        .clear();
+
+    let err = serde_json::from_value::<OrderRecord>(wire).expect_err("erased ledger row");
+    assert!(err.to_string().contains("conservation"), "got {err}");
+}
+
+/// The legitimate gap still round-trips: 40 named by `F-1`, 20 reconciled
+/// without an id, and the witness says so.
+#[test]
+fn p0_8c0005_a_reconciled_gap_round_trips_with_its_witness() {
+    let unknown = step(
+        &applied_forty(),
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    )
+    .next;
+    let resolved = step(
+        &unknown,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Partial,
+            order_id: None,
+            cumulative_filled: shares(60),
+            avg_fill_price: Some(price(10_500)),
+        },
+    )
+    .next;
+    assert_eq!(resolved.cumulative_filled(), shares(60));
+    assert_eq!(resolved.fills().total_qty_raw().expect("total"), 40);
+    assert_eq!(resolved.unattributed_filled(), shares(20));
+
+    let json = serde_json::to_string(&resolved).expect("serialize");
+    let reloaded: OrderRecord = serde_json::from_str(&json).expect("a stated gap reloads");
+    assert_eq!(reloaded, resolved);
+    assert_eq!(reloaded.unattributed_filled(), shares(20));
+}
+
+/// A witness larger than the gap is as corrupt as a deleted row: the equation
+/// refuses both directions, so unattributed shares cannot be invented either.
+#[test]
+fn p0_8c0005_wire_refuses_more_unattributed_shares_than_the_gap() {
+    let json = serde_json::to_string(&applied_forty()).expect("serialize");
+    let inflated = json.replace(
+        "\"unattributed_filled\":{\"raw\":0,\"scale\":0}",
+        "\"unattributed_filled\":{\"raw\":10,\"scale\":0}",
+    );
+    assert_ne!(inflated, json, "fixture did not match the serialized shape");
+
+    let err = serde_json::from_str::<OrderRecord>(&inflated).expect_err("invented gap");
+    assert!(err.to_string().contains("conservation"), "got {err}");
+}
+
+/// After a restart the ledger still holds `F-1`, so the broker resending it is
+/// a quiet no-op when it says the same thing and a conflict when it does not.
+/// Either way the order settles once — the probe's `40 -> 80` cannot happen.
+#[test]
+fn p0_8c0005_a_replayed_fill_after_restart_never_settles_twice() {
+    let record = applied_forty();
+    let json = serde_json::to_string(&record).expect("serialize");
+    let reloaded: OrderRecord = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(reloaded, record);
+
+    // Same facts: quiet, and nothing moves.
+    let quiet = step(&reloaded, fill_with_fee("F-1", 40, 10_000, 15));
+    assert_eq!(quiet.reason, ExecutionReason::DuplicateFillIgnored);
+    assert_eq!(quiet.next, reloaded);
+    assert_eq!(quiet.next.cumulative_filled(), shares(40));
+    assert!(quiet.effects.is_empty());
+
+    // Other facts: a conflict, and still nothing settles.
+    let conflict = assert_conflict(
+        &reloaded,
+        fill_with_fee("F-1", 60, 11_000, 99),
+        "qty,price,fee",
+    );
+    assert_eq!(conflict.next.cumulative_filled(), shares(40));
+    assert_eq!(conflict.next.fills().total_qty_raw().expect("total"), 40);
+    assert_eq!(conflict.next.unattributed_filled(), shares(0));
 }

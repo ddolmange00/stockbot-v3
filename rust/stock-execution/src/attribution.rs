@@ -110,32 +110,86 @@ impl AllocationRule {
 }
 
 /// One `VIRTUAL_FILL_ALLOCATION` row (`STRATEGY.md` §14).
+///
+/// Fields are private and there is no constructor: a row exists only because
+/// [`FillAllocator::allocate`] (or its one-shot wrapper [`allocate_fill`])
+/// divided a real [`BrokerFill`] across a real
+/// [`ExecutedAllocation`]. It is the value [`crate::lot::LotLedger`] pins a lot
+/// to and the one it dedups on, so a hand-written row would be a pin and a
+/// fill identity of the caller's choosing (`GPT-AUTO-CHECK-8c-0005` P0-1):
+///
+/// ```compile_fail,E0451
+/// # use stock_execution::attribution::VirtualFillAllocation;
+/// // No literal: every field is private outside the crate.
+/// let forged = VirtualFillAllocation {
+///     allocation_rule_version: "pro_rata.v1",
+///     ..todo!()
+/// };
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct VirtualFillAllocation {
+    fill_id: FillId,
+    intent_id: IntentId,
+    strategy_id: StrategyId,
+    pin: PositionPin,
+    lot_id: Option<LotId>,
+    allocated_qty: Qty,
+    allocated_fee: Money,
+    allocated_slippage: Option<Money>,
+    allocation_rule_version: &'static str,
+}
+
+impl VirtualFillAllocation {
     /// Broker fill this row came from.
-    pub fill_id: FillId,
+    pub const fn fill_id(&self) -> &FillId {
+        &self.fill_id
+    }
+
     /// Intent that carried the share; the join key back to
     /// `INTENT_ATTRIBUTION`.
-    pub intent_id: IntentId,
+    pub const fn intent_id(&self) -> &IntentId {
+        &self.intent_id
+    }
+
     /// Strategy credited.
-    pub strategy_id: StrategyId,
+    pub const fn strategy_id(&self) -> &StrategyId {
+        &self.strategy_id
+    }
+
     /// Provenance credited, copied unchanged from
     /// [`ExecutedAllocation::pin`] — package, scenario, policy version, entry
     /// decision and management owner in one value. It is what
     /// [`crate::lot::LotLedger::open_lot`] pins a lot to, so a fill can only
     /// ever open or extend a lot under the strategy state that authorized the
     /// order.
-    pub pin: PositionPin,
+    pub const fn pin(&self) -> &PositionPin {
+        &self.pin
+    }
+
     /// Lot the share belongs to, when the intent named one.
-    pub lot_id: Option<LotId>,
+    pub fn lot_id(&self) -> Option<&LotId> {
+        self.lot_id.as_ref()
+    }
+
     /// Shares credited; `Σ == fill.qty` exactly.
-    pub allocated_qty: Qty,
+    pub const fn allocated_qty(&self) -> Qty {
+        self.allocated_qty
+    }
+
     /// Fee credited; `Σ == fill.fee` exactly, to the minor unit.
-    pub allocated_fee: Money,
+    pub const fn allocated_fee(&self) -> Money {
+        self.allocated_fee
+    }
+
     /// Signed slippage cost, `None` when no reference price was supplied.
-    pub allocated_slippage: Option<Money>,
+    pub const fn allocated_slippage(&self) -> Option<Money> {
+        self.allocated_slippage
+    }
+
     /// Rule that produced this row.
-    pub allocation_rule_version: &'static str,
+    pub const fn allocation_rule_version(&self) -> &'static str {
+        self.allocation_rule_version
+    }
 }
 
 /// One intent's outstanding share of a broker order.
@@ -176,49 +230,53 @@ impl FillAllocator {
         let Some(first) = allocation.first() else {
             return Err(AttributionError::NoAllocation);
         };
-        let side = first.side;
+        let side = first.side();
 
         let mut entries: Vec<AllocEntry> = Vec::with_capacity(allocation.len());
         for row in allocation {
-            if row.side != side {
+            if row.side() != side {
                 return Err(AttributionError::MixedSides);
             }
-            if row.qty.scale() != 0 {
+            if row.qty().scale() != 0 {
                 return Err(AttributionError::ScaleMismatch("allocation.qty"));
             }
-            if row.qty.raw() <= 0 {
+            if row.qty().raw() <= 0 {
                 return Err(AttributionError::InvalidField {
                     field: "allocation.qty",
                     reason: "must be strictly positive",
                 });
             }
-            if entries.iter().any(|seen| seen.intent_id == row.intent_id) {
-                return Err(AttributionError::DuplicateIntent(row.intent_id.clone()));
+            if entries
+                .iter()
+                .any(|seen| seen.intent_id == *row.intent_id())
+            {
+                return Err(AttributionError::DuplicateIntent(row.intent_id().clone()));
             }
-            if entries.iter().any(|seen| seen.ordering == row.ordering) {
+            if entries.iter().any(|seen| seen.ordering == *row.ordering()) {
                 return Err(AttributionError::AmbiguousOrdering(
-                    row.ordering.stable_id.clone(),
+                    row.ordering().stable_id.clone(),
                 ));
             }
             // The pin is what the lot book will be pinned to, and a row whose
             // pin names a different owner than the row's own strategy would
             // credit one strategy and pin another. `StrategyIntent::new`
-            // already refuses that upstream; re-checked here because an
-            // `ExecutedAllocation` is a plain record a caller can also build.
-            if row.pin.management_owner_strategy != row.strategy_id.as_str() {
+            // already guarantees it upstream and `net_intents` is now the only
+            // producer of these rows; re-checked here so the two statements a
+            // row makes about who is acting are never trusted unexamined.
+            if row.pin().management_owner_strategy != row.strategy_id().as_str() {
                 return Err(AttributionError::InvalidField {
                     field: "allocation.pin.management_owner_strategy",
                     reason: "must name the allocation's own strategy",
                 });
             }
             entries.push(AllocEntry {
-                intent_id: row.intent_id.clone(),
-                strategy_id: row.strategy_id.clone(),
-                pin: row.pin.clone(),
-                lot_id: row.lot_id.clone(),
-                ordering: row.ordering.clone(),
-                target_raw: row.qty.raw(),
-                remaining_raw: row.qty.raw(),
+                intent_id: row.intent_id().clone(),
+                strategy_id: row.strategy_id().clone(),
+                pin: row.pin().clone(),
+                lot_id: row.lot_id().cloned(),
+                ordering: row.ordering().clone(),
+                target_raw: row.qty().raw(),
+                remaining_raw: row.qty().raw(),
             });
         }
         entries.sort_by(|a, b| a.ordering.cmp(&b.ordering));

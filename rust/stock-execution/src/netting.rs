@@ -323,31 +323,78 @@ pub struct CancelIntent {
 // ── output ───────────────────────────────────────────────────────────────────
 
 /// The single order the broker is asked for, or nothing when the batch nets flat.
+///
+/// Fields are private and no constructor is exported: the only `BrokerOrder`
+/// that exists is the one [`net_intents`] put inside a [`NettingResult`]. See
+/// that type for why (`GPT-AUTO-CHECK-8c-0005` P0-1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokerOrder {
+    account: AccountKey,
+    instrument_id: InstrumentId,
+    side: Side,
+    qty: Qty,
+    limit: Option<Price>,
+}
+
+impl BrokerOrder {
     /// Account the order belongs to.
-    pub account: AccountKey,
+    pub const fn account(&self) -> &AccountKey {
+        &self.account
+    }
+
     /// Instrument.
-    pub instrument_id: InstrumentId,
+    pub const fn instrument_id(&self) -> &InstrumentId {
+        &self.instrument_id
+    }
+
     /// Net side.
-    pub side: Side,
+    pub const fn side(&self) -> Side {
+        self.side
+    }
+
     /// Net quantity, strictly positive.
-    pub qty: Qty,
+    pub const fn qty(&self) -> Qty {
+        self.qty
+    }
+
     /// Resolved limit; see [`net_intents`] for the conservative rule.
-    pub limit: Option<Price>,
+    pub const fn limit(&self) -> Option<Price> {
+        self.limit
+    }
 }
 
 /// `INTENT_ATTRIBUTION`: what a strategy asked for, at full size.
+///
+/// Read-only for the same reason as [`NettingResult`]: these rows are a
+/// statement about what netting saw, not a shape a caller fills in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntentAttribution {
+    intent_id: IntentId,
+    strategy_id: StrategyId,
+    side: Side,
+    qty: Qty,
+}
+
+impl IntentAttribution {
     /// Intent id.
-    pub intent_id: IntentId,
+    pub const fn intent_id(&self) -> &IntentId {
+        &self.intent_id
+    }
+
     /// Strategy that issued it.
-    pub strategy_id: StrategyId,
+    pub const fn strategy_id(&self) -> &StrategyId {
+        &self.strategy_id
+    }
+
     /// Side as requested.
-    pub side: Side,
+    pub const fn side(&self) -> Side {
+        self.side
+    }
+
     /// Quantity as requested — never reduced by netting.
-    pub qty: Qty,
+    pub const fn qty(&self) -> Qty {
+        self.qty
+    }
 }
 
 /// `EXECUTED_ALLOCATION`: the share of the broker delta an intent carries.
@@ -363,23 +410,66 @@ pub struct IntentAttribution {
 /// ([`crate::order::OrderIntent::from_broker_order`]) and the lot book reads a
 /// lot's owner off the allocation derived from it, so neither can be handed a
 /// pin that names a strategy state which did not authorize the broker delta.
+///
+/// Which is why the fields are private and no constructor is exported: a row a
+/// caller could write is a pin a caller could choose
+/// (`GPT-AUTO-CHECK-8c-0005` P0-1).
+///
+/// ```compile_fail,E0451
+/// # use stock_execution::netting::ExecutedAllocation;
+/// // No literal: every field is private outside the crate.
+/// let forged = ExecutedAllocation {
+///     lot_id: None,
+///     ..todo!()
+/// };
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutedAllocation {
+    intent_id: IntentId,
+    strategy_id: StrategyId,
+    pin: PositionPin,
+    lot_id: Option<LotId>,
+    side: Side,
+    qty: Qty,
+    ordering: OrderingKey,
+}
+
+impl ExecutedAllocation {
     /// Intent id.
-    pub intent_id: IntentId,
+    pub const fn intent_id(&self) -> &IntentId {
+        &self.intent_id
+    }
+
     /// Strategy that issued it.
-    pub strategy_id: StrategyId,
+    pub const fn strategy_id(&self) -> &StrategyId {
+        &self.strategy_id
+    }
+
     /// Where the intent came from, copied unchanged from
     /// [`StrategyIntent::pin`].
-    pub pin: PositionPin,
+    pub const fn pin(&self) -> &PositionPin {
+        &self.pin
+    }
+
     /// Lot the fill belongs to, when the intent named one.
-    pub lot_id: Option<LotId>,
+    pub fn lot_id(&self) -> Option<&LotId> {
+        self.lot_id.as_ref()
+    }
+
     /// Side of the broker delta (identical for every row).
-    pub side: Side,
+    pub const fn side(&self) -> Side {
+        self.side
+    }
+
     /// Allocated whole shares; `Σ qty == broker delta qty` exactly.
-    pub qty: Qty,
+    pub const fn qty(&self) -> Qty {
+        self.qty
+    }
+
     /// Causal order, carried so fill apportionment breaks ties the same way.
-    pub ordering: OrderingKey,
+    pub const fn ordering(&self) -> &OrderingKey {
+        &self.ordering
+    }
 }
 
 /// `INTERNAL_NETTED`: quantity that cancelled inside the account.
@@ -389,14 +479,32 @@ pub struct ExecutedAllocation {
 /// research question (`STRATEGY.md` §14), not a ledger entry here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InternalNetted {
+    buy_intent_id: IntentId,
+    sell_intent_id: IntentId,
+    qty: Qty,
+    fee: Money,
+}
+
+impl InternalNetted {
     /// Buy side of the offset.
-    pub buy_intent_id: IntentId,
+    pub const fn buy_intent_id(&self) -> &IntentId {
+        &self.buy_intent_id
+    }
+
     /// Sell side of the offset.
-    pub sell_intent_id: IntentId,
+    pub const fn sell_intent_id(&self) -> &IntentId {
+        &self.sell_intent_id
+    }
+
     /// Offset whole shares.
-    pub qty: Qty,
+    pub const fn qty(&self) -> Qty {
+        self.qty
+    }
+
     /// Always zero: no broker touched this quantity.
-    pub fee: Money,
+    pub const fn fee(&self) -> Money {
+        self.fee
+    }
 }
 
 /// Something the caller must see, which is not a refusal.
@@ -424,25 +532,78 @@ pub enum NettingWarning {
 }
 
 /// Everything netting produced for one account × instrument batch.
+///
+/// # Why this is not a record the caller can fill in
+///
+/// A [`NettingResult`] is the *evidence* that netting ran: it says which
+/// strategy intents authorized this broker delta and under which
+/// [`PositionPin`]. [`crate::order::OrderIntent::from_broker_order`] believes
+/// it — it reads the submitted order's scenario, package and entry decision
+/// straight off one of these rows.
+///
+/// While every field was public, that check compared two values the same
+/// caller had just built: a hand-written `NettingResult` whose `broker_delta`
+/// happened to equal the order, carrying a row pinned to any scenario revision
+/// at all, passed the bridge without [`net_intents`] ever running
+/// (`GPT-AUTO-CHECK-8c-0005` P0-1). So the fields are private, the accessors
+/// below are read-only, and [`net_intents`] is the only function in the crate
+/// that constructs one:
+///
+/// ```compile_fail,E0451
+/// # use stock_execution::netting::NettingResult;
+/// // No literal: every field is private outside the crate.
+/// let forged = NettingResult {
+///     broker_delta: None,
+///     ..todo!()
+/// };
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NettingResult {
-    /// Account the batch belongs to.
-    pub account: AccountKey,
-    /// Instrument the batch belongs to.
-    pub instrument_id: InstrumentId,
-    /// The one broker order, or `None` when buys and sells cancel exactly.
-    pub broker_delta: Option<BrokerOrder>,
-    /// Layer 1: original intents, ordered by [`OrderingKey`].
-    pub intent_attribution: Vec<IntentAttribution>,
-    /// Layer 2: shares of the broker delta, ordered by [`OrderingKey`].
-    pub executed_allocation: Vec<ExecutedAllocation>,
-    /// Internally cancelled quantity, fee zero.
-    pub internal_netted: Vec<InternalNetted>,
-    /// Conditions the caller must see.
-    pub warnings: Vec<NettingWarning>,
+    account: AccountKey,
+    instrument_id: InstrumentId,
+    broker_delta: Option<BrokerOrder>,
+    intent_attribution: Vec<IntentAttribution>,
+    executed_allocation: Vec<ExecutedAllocation>,
+    internal_netted: Vec<InternalNetted>,
+    warnings: Vec<NettingWarning>,
 }
 
 impl NettingResult {
+    /// Account the batch belongs to.
+    pub const fn account(&self) -> &AccountKey {
+        &self.account
+    }
+
+    /// Instrument the batch belongs to.
+    pub const fn instrument_id(&self) -> &InstrumentId {
+        &self.instrument_id
+    }
+
+    /// The one broker order, or `None` when buys and sells cancel exactly.
+    pub const fn broker_delta(&self) -> Option<&BrokerOrder> {
+        self.broker_delta.as_ref()
+    }
+
+    /// Layer 1: original intents, ordered by [`OrderingKey`].
+    pub fn intent_attribution(&self) -> &[IntentAttribution] {
+        &self.intent_attribution
+    }
+
+    /// Layer 2: shares of the broker delta, ordered by [`OrderingKey`].
+    pub fn executed_allocation(&self) -> &[ExecutedAllocation] {
+        &self.executed_allocation
+    }
+
+    /// Internally cancelled quantity, fee zero.
+    pub fn internal_netted(&self) -> &[InternalNetted] {
+        &self.internal_netted
+    }
+
+    /// Conditions the caller must see.
+    pub fn warnings(&self) -> &[NettingWarning] {
+        &self.warnings
+    }
+
     /// Quantity the broker is asked for, zero when the batch nets flat.
     pub fn broker_qty_raw(&self) -> i64 {
         self.broker_delta.as_ref().map_or(0, |o| o.qty.raw())
@@ -958,4 +1119,101 @@ pub fn dedup_cancels(cancels: &[CancelIntent]) -> Result<Vec<CancelIntent>, Nett
         merged.push(cancel.clone());
     }
     Ok(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The one check that only a crate-internal test can reach.
+    //!
+    //! [`crate::attribution::FillAllocator::new`] refuses an
+    //! [`ExecutedAllocation`] whose pin names a different strategy than the row
+    //! credits. Since `GPT-AUTO-CHECK-8c-0005` P0-1 the row's fields are
+    //! private and [`net_intents`] — which inherits the invariant from
+    //! [`StrategyIntent::new`] — is its only producer, so no external caller can
+    //! build that contradiction any more. The guard stays as the check that
+    //! would catch this module drifting, and this is where it is exercised.
+
+    use stock_domain::instrument::InstrumentId;
+    use stock_domain::market::MarketId;
+    use stock_domain::numeric::Qty;
+    use stock_domain::package::PositionPin;
+    use stock_domain::time::OrderingKey;
+    use stock_position::Side;
+
+    use super::{AccountKey, ExecutedAllocation, IntentId, StrategyId};
+    use crate::attribution::{AttributionError, FillAllocator};
+    use crate::lot::LotId;
+
+    #[test]
+    fn an_allocation_pinned_to_another_strategy_is_refused() {
+        let row = ExecutedAllocation {
+            intent_id: IntentId::new("i-w07").expect("intent id"),
+            strategy_id: StrategyId::new("W07").expect("strategy id"),
+            pin: PositionPin::new(
+                "pkg-W01".to_string(),
+                "b".repeat(64),
+                "1.0.0".to_string(),
+                "scn-W01".to_string(),
+                3,
+                "pm.v1".to_string(),
+                "dec-W01".to_string(),
+                "W01".to_string(),
+            )
+            .expect("pin"),
+            lot_id: Some(LotId::new("lot-W07").expect("lot id")),
+            side: Side::Buy,
+            qty: Qty::new(30, 0).expect("qty"),
+            ordering: OrderingKey {
+                engine_delivery_seq: 2,
+                priority_class: 0,
+                source_seq: 2,
+                stable_id: "evt-0002".to_string(),
+            },
+        };
+
+        let err = FillAllocator::new(&[row]).expect_err("the row credits W07 and pins W01");
+        assert_eq!(
+            err,
+            AttributionError::InvalidField {
+                field: "allocation.pin.management_owner_strategy",
+                reason: "must name the allocation's own strategy",
+            }
+        );
+    }
+
+    #[test]
+    fn the_batch_that_produces_such_a_row_cannot_be_netted() {
+        // The same contradiction one layer up: `StrategyIntent::new` refuses
+        // it, so `net_intents` has no batch that could emit the row above.
+        let account = AccountKey::new("KR-ACCT-1", MarketId::Kr).expect("account");
+        let err = super::StrategyIntent::new(
+            IntentId::new("i-w07").expect("intent id"),
+            StrategyId::new("W07").expect("strategy id"),
+            PositionPin::new(
+                "pkg-W01".to_string(),
+                "b".repeat(64),
+                "1.0.0".to_string(),
+                "scn-W01".to_string(),
+                3,
+                "pm.v1".to_string(),
+                "dec-W01".to_string(),
+                "W01".to_string(),
+            )
+            .expect("pin"),
+            Some(LotId::new("lot-W07").expect("lot id")),
+            account,
+            InstrumentId::new("KR:005930").expect("instrument"),
+            Side::Buy,
+            Qty::new(30, 0).expect("qty"),
+            None,
+            OrderingKey {
+                engine_delivery_seq: 2,
+                priority_class: 0,
+                source_seq: 2,
+                stable_id: "evt-0002".to_string(),
+            },
+        )
+        .expect_err("owner mismatch");
+        assert!(matches!(err, super::NettingError::OwnerMismatch { .. }));
+    }
 }
