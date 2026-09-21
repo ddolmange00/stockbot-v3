@@ -39,8 +39,11 @@ pub struct PipeIdentities {
 impl PipeIdentities {
     /// Validate two canonical numeric SIDs using Windows parsing and account
     /// lookup. Both must resolve to user accounts or service identities (including
-    /// per-service SIDs). Groups, aliases, missing/unmapped SIDs and duplicates
-    /// fail closed. A service/account must be provisioned before calling this.
+    /// per-service SIDs). Execd must use a dedicated identity: SYSTEM, LocalService
+    /// and NetworkService are shared accounts and are rejected for that role.
+    /// Groups, aliases, missing/unmapped SIDs and duplicates fail closed. A
+    /// service/account must be provisioned before calling this; deployment owns
+    /// its least-privilege permissions and exclusive use by execd.
     /// Resolution is synchronous; configure once before starting the I/O loop.
     pub fn from_sids(runtime: &str, execd: &str) -> io::Result<Self> {
         let runtime = resolve_sid(runtime)?;
@@ -49,6 +52,12 @@ impl PipeIdentities {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "runtime and execd must have distinct Windows SIDs",
+            ));
+        }
+        if matches!(execd.as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "execd requires a dedicated Windows identity, not a shared built-in service account",
             ));
         }
         Ok(Self { runtime, execd })

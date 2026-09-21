@@ -34,24 +34,54 @@ fn sid_text(sid: *mut core::ffi::c_void) -> String {
 #[test]
 fn identities_require_two_distinct_resolved_user_or_service_sids() {
     let user = support::current_user_sid().unwrap();
-    assert!(PipeIdentities::from_sids(&user, "S-1-5-19").is_ok());
+    let service = support::DEDICATED_SERVICE_SID;
+    assert!(PipeIdentities::from_sids(&user, service).is_ok());
+    // A separately resolved user account is also valid in the execd role.
+    assert!(PipeIdentities::from_sids(service, &user).is_ok());
     assert!(PipeIdentities::from_sids(&user, &user).is_err());
+    assert!(PipeIdentities::from_sids(service, service).is_err());
 
     for bad in [
         "",
         "S-1-nope",
+        "SY",
+        "LS",
+        "NS",
+        "s-1-5-18",
+        "S-1-5-018",
+        "S-1-5-19\0",
         "S-1-5-19)(A;;GA;;;S-1-1-0",
+        "S-1-1-0",
+        "S-1-5-7",
+        "S-1-5-32-544",
         "S-1-5-32-545",
+        "S-1-5-80-0",
+        "S-1-5-80-1-2-3-4-5",
         "S-1-5-21-1111111111-2222222222-3333333333-4444",
     ] {
-        assert!(PipeIdentities::from_sids(&user, bad).is_err(), "{bad}");
+        assert!(PipeIdentities::from_sids(&user, bad).is_err(), "{bad:?}");
+        assert!(PipeIdentities::from_sids(bad, service).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn execd_rejects_each_shared_builtin_service_principal() {
+    let user = support::current_user_sid().unwrap();
+    for shared in ["S-1-5-18", "S-1-5-19", "S-1-5-20"] {
+        // Resolution is valid; it is authorization for execd that must fail.
+        assert!(PipeIdentities::from_sids(shared, &user).is_ok());
+        for runtime in [user.as_str(), support::DEDICATED_SERVICE_SID] {
+            let error = PipeIdentities::from_sids(runtime, shared).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{shared}");
+            assert!(error.to_string().contains("dedicated Windows identity"));
+        }
     }
 }
 
 #[tokio::test]
 async fn installed_dacl_contains_only_explicit_runtime_and_execd_identities() {
     let user = support::current_user_sid().unwrap();
-    let execd = "S-1-5-19";
+    let execd = support::DEDICATED_SERVICE_SID;
     let identities = PipeIdentities::from_sids(&user, execd).unwrap();
     let endpoint =
         Endpoint::<Execution>::new(&format!("acl-explicit-{}", std::process::id())).unwrap();
@@ -109,9 +139,10 @@ async fn installed_dacl_contains_only_explicit_runtime_and_execd_identities() {
     let mut expected = vec![user, execd.to_owned()];
     expected.sort();
     assert_eq!(trustees, expected);
-    assert!(
-        !trustees
-            .iter()
-            .any(|sid| { matches!(sid.as_str(), "S-1-1-0" | "S-1-5-7" | "S-1-5-18") })
-    );
+    assert!(!trustees.iter().any(|sid| {
+        matches!(
+            sid.as_str(),
+            "S-1-1-0" | "S-1-5-7" | "S-1-5-18" | "S-1-5-19" | "S-1-5-20"
+        )
+    }));
 }

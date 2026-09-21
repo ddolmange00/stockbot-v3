@@ -8,6 +8,13 @@ use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+// W32Time's per-service SID is a dedicated principal, distinct from the shared
+// LocalService account its process may use. This fixture only resolves the
+// existing Windows service identity; it neither starts nor configures a service
+// and is never deployment configuration for stock-execd.
+pub const DEDICATED_SERVICE_SID: &str =
+    "S-1-5-80-4267341169-2882910712-659946508-2704364837-2204554466";
+
 /// Owns exactly one successful Win32 LocalAlloc-family allocation.
 pub struct LocalAllocation(pub NonNull<c_void>);
 

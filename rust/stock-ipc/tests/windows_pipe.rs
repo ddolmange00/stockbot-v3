@@ -15,7 +15,11 @@ use tokio::time::timeout;
 mod support;
 
 fn identities() -> PipeIdentities {
-    PipeIdentities::from_sids(&support::current_user_sid().unwrap(), "S-1-5-19").unwrap()
+    PipeIdentities::from_sids(
+        &support::current_user_sid().unwrap(),
+        support::DEDICATED_SERVICE_SID,
+    )
+    .unwrap()
 }
 
 const FRAME_TIMEOUT: i64 = 1_000_000_000;
