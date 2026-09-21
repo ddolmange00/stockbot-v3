@@ -362,15 +362,23 @@ def _lock_packages(lock_bytes: bytes, ecosystem: str) -> list[dict]:
         import yaml  # Existing optional tooling; absence is NOT_VERIFIED, never an empty SBOM.
 
         try:
-            lock = yaml.safe_load(lock_bytes)
+            documents = list(yaml.safe_load_all(lock_bytes))
         except yaml.YAMLError as exc:
             raise ValueError(f"invalid pnpm lock: {exc}") from exc
-        if str(lock["lockfileVersion"]) != "9.0":
-            raise ValueError("unsupported pnpm lock format")
-        packages = []
-        for key, value in lock["packages"].items():
-            name, version = key.rsplit("@", 1)
-            packages.append({**value, "name": name, "version": version})
+        merged = {}
+        # pnpm can store package-manager dependencies and the application in separate
+        # v9 YAML documents. Both inventories belong to the same captured lock bytes.
+        for document in documents:
+            lock = _object(document)
+            if str(lock["lockfileVersion"]) != "9.0":
+                raise ValueError("unsupported pnpm lock format")
+            for key, value in _object(lock["packages"]).items():
+                name, version = key.rsplit("@", 1)
+                package = {**_object(value), "name": name, "version": version}
+                if key in merged and _locked_fields(merged[key], ecosystem) != _locked_fields(package, ecosystem):
+                    raise ValueError("conflicting pnpm lock identity")
+                merged[key] = package
+        packages = list(merged.values())
     else:
         lock = tomllib.loads(lock_bytes.decode("utf-8"))
         packages = lock["package"]

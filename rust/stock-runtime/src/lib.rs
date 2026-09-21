@@ -64,6 +64,7 @@ pub mod reaper;
 pub mod release;
 pub mod replay;
 pub mod schedule;
+pub mod supply_chain;
 pub mod tape;
 pub mod trial;
 pub mod uncertainty;

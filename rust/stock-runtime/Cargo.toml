@@ -19,5 +19,5 @@ thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 
-[dev-dependencies]
+# Pure parsing of supply-chain evidence bytes supplied by the host.
 serde_json = { workspace = true }

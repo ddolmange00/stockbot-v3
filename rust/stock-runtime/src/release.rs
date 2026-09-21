@@ -106,6 +106,7 @@ use stock_domain::execution::BrokerErrorTaxonomyIdentity;
 
 use crate::error::ReleaseError;
 use crate::promotion::ReleaseBundleId;
+use crate::supply_chain::{self, SupplyChainBinding, SupplyChainStatus};
 
 /// Schema id of the §6 acceptance document.
 ///
@@ -575,6 +576,9 @@ pub struct ReleaseBundle {
     ui: UiArtifacts,
     schemas: SchemaHashes,
     broker_error_taxonomy_identity: BrokerErrorTaxonomyIdentity,
+    supply_chain: Option<SupplyChainBinding>,
+    #[serde(skip)]
+    supply_chain_verified: bool,
     package_set_hash: String,
     config_schema_hash: String,
     built_at_ns: i64,
@@ -583,7 +587,7 @@ pub struct ReleaseBundle {
 
 /// SHA-256 of the complete material manifest, independent of its display label.
 ///
-/// The v2 encoding adds the canonical broker-error taxonomy identity to v1.
+/// The v3 encoding adds supply-chain content identity and summary to v2.
 /// It is domain-separated, with each field prefixed by its byte
 /// length as a big-endian u64. Fields follow manifest declaration order, omit
 /// only `release_bundle_id`, and encode strings as UTF-8, dirty as one 0/1 byte,
@@ -630,6 +634,9 @@ pub struct ReleaseBundleDraft {
     /// [`BrokerErrorTaxonomyIdentity`] contract without recomputing its semantics.
     /// Required even when reading older manifests; missing identity fails closed.
     pub broker_error_taxonomy_identity: String,
+    /// IN-0048 immutable evidence identity. Older/missing evidence remains
+    /// representable for audit, but can never be promoted.
+    pub supply_chain: Option<SupplyChainBinding>,
     /// §1 `package_set_hash`.
     pub package_set_hash: String,
     /// §1 `config_schema_hash`.
@@ -652,6 +659,14 @@ impl TryFrom<ReleaseBundleDraft> for ReleaseBundle {
     /// real build that may be described, tested and archived; what it may not
     /// be is promoted ([`ReleaseBundle::promotable`]).
     fn try_from(draft: ReleaseBundleDraft) -> Result<ReleaseBundle, ReleaseError> {
+        if let Some(binding) = &draft.supply_chain
+            && !supply_chain::valid_digest(&binding.sha256)
+        {
+            return Err(ReleaseError::invalid(
+                "release_bundle.supply_chain",
+                "invalid SHA-256",
+            ));
+        }
         Ok(ReleaseBundle {
             release_bundle_id: bundle_id(
                 "release_bundle.release_bundle_id",
@@ -662,6 +677,8 @@ impl TryFrom<ReleaseBundleDraft> for ReleaseBundle {
             python: PythonArtifacts::try_from(draft.python)?,
             ui: UiArtifacts::try_from(draft.ui)?,
             schemas: SchemaHashes::try_from(draft.schemas)?,
+            supply_chain: draft.supply_chain,
+            supply_chain_verified: false,
             broker_error_taxonomy_identity: BrokerErrorTaxonomyIdentity::new(
                 draft.broker_error_taxonomy_identity,
             )
@@ -733,10 +750,23 @@ impl ReleaseBundle {
             built_at_ns,
             target,
             broker_error_taxonomy_identity,
+            supply_chain,
+            supply_chain_verified: _,
         } = self;
         let dirty = [u8::from(*dirty)];
         let built_at_ns = built_at_ns.to_be_bytes();
-        let fields: [&[u8]; 21] = [
+        let (supply_sha, supply_status, component_count, vulnerability_count) = match supply_chain {
+            Some(binding) => (
+                binding.sha256.as_str(),
+                binding.summary.status.code(),
+                binding.summary.component_count,
+                binding.summary.vulnerability_count,
+            ),
+            None => ("", "NOT_VERIFIED", 0, 0),
+        };
+        let component_count = component_count.to_be_bytes();
+        let vulnerability_count = vulnerability_count.to_be_bytes();
+        let fields: [&[u8]; 25] = [
             git_tree.as_bytes(),
             git_commit.as_bytes(),
             &dirty,
@@ -754,13 +784,17 @@ impl ReleaseBundle {
             strategy_package_schema_sha256.as_bytes(),
             proto_sha256.as_bytes(),
             broker_error_taxonomy_identity.as_str().as_bytes(),
+            supply_sha.as_bytes(),
+            supply_status.as_bytes(),
+            &component_count,
+            &vulnerability_count,
             package_set_hash.as_bytes(),
             config_schema_hash.as_bytes(),
             &built_at_ns,
             target.as_bytes(),
         ];
         let mut hash = Sha256::new();
-        hash.update(b"stock-runtime.release-bundle.v2\0");
+        hash.update(b"stock-runtime.release-bundle.v3\0");
         for field in fields {
             hash.update((field.len() as u64).to_be_bytes());
             hash.update(field);
@@ -823,18 +857,58 @@ impl ReleaseBundle {
         self.source.dirty
     }
 
-    /// §1's one rule: *dirty build는 promotion 불가*.
+    /// Verify the versioned artifact and every referenced object's bytes.
+    /// The host resolves SHA-256 addresses; this pure kernel performs no I/O.
+    /// A failed attempt clears any previous verification.
+    ///
+    /// # Errors
+    /// Missing, tampered, foreign, malformed evidence or a forged summary.
+    pub fn verify_supply_chain<'a>(
+        &mut self,
+        artifact: &[u8],
+        resolve: impl Fn(&str) -> Option<&'a [u8]>,
+    ) -> Result<(), ReleaseError> {
+        self.supply_chain_verified = false;
+        let binding = self
+            .supply_chain
+            .as_ref()
+            .ok_or(ReleaseError::SupplyChainNotVerified)?;
+        supply_chain::verify(self, binding, artifact, resolve)?;
+        self.supply_chain_verified = true;
+        Ok(())
+    }
+
+    /// Immutable evidence identity and summary; verification is process-local.
+    pub const fn supply_chain(&self) -> Option<&SupplyChainBinding> {
+        self.supply_chain.as_ref()
+    }
+
+    /// Clean build and complete, vulnerability-free IN-0048 evidence are required.
     ///
     /// # Errors
     ///
     /// [`ReleaseError::DirtyBuild`] when the manifest records a dirty tree.
-    /// Nothing else: every other §1 invariant was already enforced at
-    /// construction, so a bundle that reaches here and is clean is promotable.
+    /// Missing evidence is NOT_VERIFIED; vulnerability results block promotion.
     pub fn promotable(&self) -> Result<(), ReleaseError> {
         if self.source.dirty {
             return Err(ReleaseError::DirtyBuild {
                 release_bundle_id: self.release_bundle_id.as_str().to_string(),
             });
+        }
+        let binding = self
+            .supply_chain
+            .as_ref()
+            .ok_or(ReleaseError::SupplyChainNotVerified)?;
+        if !self.supply_chain_verified {
+            return Err(ReleaseError::SupplyChainNotVerified);
+        }
+        if binding.summary.status == SupplyChainStatus::Blocked {
+            return Err(ReleaseError::SupplyChainVulnerabilities {
+                count: binding.summary.vulnerability_count,
+            });
+        }
+        if binding.summary.status != SupplyChainStatus::Verified {
+            return Err(ReleaseError::SupplyChainNotVerified);
         }
         Ok(())
     }

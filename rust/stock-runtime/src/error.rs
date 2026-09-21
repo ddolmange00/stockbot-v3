@@ -593,6 +593,16 @@ impl TrialError {
 /// would be the "NOT_RUN 을 PASS 처리" the section's 금지 list forbids.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ReleaseError {
+    /// IN-0048 evidence is missing, unavailable, or has not been checked from bytes.
+    #[error("supply-chain evidence NOT_VERIFIED")]
+    SupplyChainNotVerified,
+
+    /// All reported vulnerabilities, including critical, block promotion.
+    #[error("supply-chain vulnerabilities block promotion: {count}")]
+    SupplyChainVulnerabilities {
+        /// Findings bound to the immutable scanner reports.
+        count: u64,
+    },
     /// A field failed its own validation — a blank id, a hash that is not a
     /// digest, a negative instant, a `PASS` with no evidence.
     #[error("invalid field {field}: {reason}")]

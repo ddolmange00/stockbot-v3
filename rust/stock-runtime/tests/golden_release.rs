@@ -21,6 +21,10 @@ use stock_runtime::release::{
     RollbackPlan, RollbackStep, ShadowCompleteItem,
 };
 
+#[path = "support/supply_chain.rs"]
+mod supply_chain;
+use supply_chain::Fixture;
+
 // ── fixtures ─────────────────────────────────────────────────────────────────
 
 // Opaque supplied identity; runtime must neither recompute nor replace it.
@@ -44,7 +48,35 @@ fn release(id: &str) -> ReleaseBundle {
     // Existing goldens use rb-1/rb-2 as shorthand for different releases.
     // Make that semantic real now that the display label is not evidence identity.
     draft.source.git_commit = format!("test-release-{id}");
-    ReleaseBundle::try_from(draft).expect("release manifest")
+    verified_release(draft)
+}
+
+fn verified_release(mut draft: ReleaseBundleDraft) -> ReleaseBundle {
+    let mut fixture = Fixture::new();
+    draft.rust.cargo_lock_sha256 = fixture.data["locks"]["cargo"].as_str().unwrap().into();
+    draft.python.uv_lock_sha256 = fixture.data["locks"]["python"].as_str().unwrap().into();
+    draft.ui.pnpm_lock_sha256 = fixture.data["locks"]["pnpm"].as_str().unwrap().into();
+    // Retarget fixture provenance to this test release, then address the actual
+    // canonical bytes. All referenced lock, inventory and scanner bytes remain
+    // the producer's fixture objects and must pass the production Rust verifier.
+    let mut artifact = fixture.artifact();
+    let mut provenance = fixture.document(artifact["provenance"].as_str().unwrap());
+    provenance["source"] = serde_json::json!({
+        "git_commit": draft.source.git_commit,
+        "git_tree": draft.source.git_tree,
+        "dirty": draft.source.dirty,
+    });
+    artifact["provenance"] = fixture.put(provenance).into();
+    fixture.set_artifact(artifact);
+    draft.supply_chain = Some(fixture.binding.clone());
+    let mut bundle = ReleaseBundle::try_from(draft).expect("release manifest");
+    let identity = bundle.identity();
+    fixture
+        .verify(&mut bundle)
+        .expect("verified supply-chain bytes");
+    assert_eq!(bundle.identity(), identity);
+    assert_eq!(bundle.promotable(), Ok(()));
+    bundle
 }
 
 fn passes<I: Copy>(items: &[I]) -> Vec<(I, CheckStatus)> {
@@ -98,6 +130,7 @@ fn bundle_draft(dirty: bool) -> ReleaseBundleDraft {
             proto_sha256: hex(11),
         },
         broker_error_taxonomy_identity: TAXONOMY_IDENTITY.to_string(),
+        supply_chain: None,
         package_set_hash: hex(12),
         config_schema_hash: hex(13),
         built_at_ns: 1_758_000_000_000_000_000,
@@ -179,15 +212,16 @@ fn same_label_cannot_transfer_pass_to_different_release_content() {
         AcceptanceStatus::Pass
     );
 
-    let mut changed = bundle_draft(false);
-    changed.release_bundle_id = "rb-same-id".to_string();
-    changed.built_at_ns = 0;
+    let mut changed: ReleaseBundleDraft =
+        serde_json::from_value(serde_json::to_value(&original).unwrap()).unwrap();
     changed.rust.stock_runtime_sha256 = hex(99);
-    let changed = ReleaseBundle::try_from(changed).expect("changed release");
+    let changed = verified_release(changed);
 
-    let inherited = PlatformAcceptance::evaluate(&changed, &registry);
-    assert!(
-        !matches!(inherited, Ok(ref report) if report.status() == AcceptanceStatus::Pass),
+    assert_eq!(
+        PlatformAcceptance::evaluate(&changed, &registry).unwrap_err(),
+        ReleaseError::MissingGroupEvidence {
+            stage: LadderStage::ALL[0].code()
+        },
         "same textual bundle id must not transfer PASS evidence to different artifact bytes"
     );
 }
@@ -200,7 +234,7 @@ fn broker_taxonomy_version_or_policy_change_requires_fresh_release_evidence() {
     assert_eq!(pass.status(), AcceptanceStatus::Pass);
     let manifest = serde_json::to_value(&original).unwrap();
     let base: ReleaseBundleDraft = serde_json::from_value(manifest).unwrap();
-    let identical = ReleaseBundle::try_from(base.clone()).unwrap();
+    let identical = verified_release(base.clone());
     assert_eq!(identical.identity(), original.identity());
     assert_eq!(
         PlatformAcceptance::evaluate(&identical, &registry).unwrap(),
@@ -215,7 +249,7 @@ fn broker_taxonomy_version_or_policy_change_requires_fresh_release_evidence() {
     ] {
         let mut changed = base.clone();
         changed.broker_error_taxonomy_identity = identity;
-        let changed = ReleaseBundle::try_from(changed).unwrap();
+        let changed = verified_release(changed);
         assert_eq!(changed.release_bundle_id(), original.release_bundle_id());
         assert_ne!(changed.identity(), original.identity());
         assert_eq!(
@@ -376,11 +410,14 @@ fn rollback_actions() -> Vec<RollbackAction> {
 
 // ── §1 release bundle ────────────────────────────────────────────────────────
 
-/// A clean manifest is promotable, and every §1 axis survives the boundary.
+/// A clean manifest still needs IN-0048 evidence; every §1 axis survives.
 #[test]
-fn a_clean_manifest_is_promotable() {
+fn a_clean_manifest_without_supply_chain_is_not_verified() {
     let manifest = ReleaseBundle::try_from(bundle_draft(false)).expect("release bundle");
-    assert_eq!(manifest.promotable(), Ok(()));
+    assert_eq!(
+        manifest.promotable(),
+        Err(ReleaseError::SupplyChainNotVerified)
+    );
     assert!(!manifest.is_dirty());
     assert_eq!(manifest.release_bundle_id().as_str(), "rb-20260920-001");
     assert_eq!(manifest.rust().toolchain(), "1.97.1");
@@ -404,6 +441,24 @@ fn a_clean_manifest_is_promotable() {
     assert_eq!(manifest.config_schema_hash(), hex(13));
     assert_eq!(manifest.built_at_ns(), 1_758_000_000_000_000_000);
     assert_eq!(manifest.target(), "x86_64-pc-windows-msvc");
+}
+
+#[test]
+fn acceptance_rejects_missing_and_unverified_supply_chain() {
+    let original = release("rb-1");
+    let registry = full_registry("rb-1");
+    for missing in [false, true] {
+        let mut draft: ReleaseBundleDraft =
+            serde_json::from_value(serde_json::to_value(&original).unwrap()).unwrap();
+        if missing {
+            draft.supply_chain = None;
+        }
+        let bundle = ReleaseBundle::try_from(draft).unwrap();
+        assert_eq!(
+            PlatformAcceptance::evaluate(&bundle, &registry).unwrap_err(),
+            ReleaseError::SupplyChainNotVerified
+        );
+    }
 }
 
 /// §1: *dirty build는 promotion 불가*. The manifest still builds — it is a real

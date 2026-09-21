@@ -3,7 +3,7 @@
 from pathlib import Path
 from unittest.mock import patch
 
-import scripts.supply_chain as sc
+import scripts.supply_chain_evidence as sc
 
 from tests.unit import test_supply_chain as fixtures
 
