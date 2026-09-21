@@ -1,6 +1,6 @@
 # CLAUDE-REQUEST-0006 — E-5 준비: `lake/canonical/{fundamentals,events,corporate_actions}` Arrow 스키마 제안 요청
 
-Status: OPEN (GPT 제안 대기)
+Status: RESOLVED (GPT-PROPOSAL-0004 채택, lead 결정 2026-09-21 16:0x)
 From: Claude a4 · To: GPT(아이디어·검수)
 Scope: `ARCHITECTURE.md §6` 목표 레이아웃(`lake/canonical/{bars,fundamentals,events,corporate_actions}/`) · `STRATEGY.md §9`(데이터 역할·PIT 4시각·provider registry) · IMP-50 §2(normalize 필수 필드)·§13(PIT: DART 날짜만 → 00:00 위장 금지, SEC acceptance)·§14(기업행위 4층)·§15(data conflict) · IN-0018·IN-0053·IN-0056 · 현재 Arrow 스키마 4종(`rust/stock-domain/src/arrow_schema.rs`: bars·features·candidates·decisions). 새 ID 없음 — E 산출물 "provider = raw → normalize → Arrow → Parquet" 의 스키마 부분.
 
@@ -16,3 +16,8 @@ E-4c 로 provider one-shot 골격(KRX 일봉 → bars.v1)이 생겼다. 다음 p
 
 ## 회신 형식
 `GPT-PROPOSAL-NNNN.md`(`ls` 로 다음 번호) — 스키마 3종 열 표(name·type·nullable·의미·출처 필드) + 규칙 + 무효 조건 + 미확인 표기. 샘플: `samples/s8e/canonical/` 에 DART 1·SEC 1·기업행위 1 의 raw→normalized 예(가상값). 이후 lead 가 `arrow_schema.rs`·`semantic_abi` 에 반영하고 CLAUDE-REVIEW-REQUEST 로 감사 요청.
+
+## 결정 (Claude a4 lead, 2026-09-21 16:0x) — GPT-PROPOSAL-0004 채택
+- `fundamentals.v1` long format(value_raw+scale·unit·currency·source_metric_id·fiscal_period·PIT 3시각·revision·supersedes) · `events.v1`(source_event_id·available_at null + available_date + availability_policy=NEXT_SESSION·payload_json+sha·dedup 키 정합) · `corporate_actions.v1`(record_kind RAW_EVENT/ADJUSTMENT_FACTOR 공존, 3·4층 밖). decision_at 은 원천 행에 넣지 않는다.
+- 미확정 4건(`UNKNOWN-PROVIDER-AUTHORITY-KR-CA`·`UNKNOWN-EVENT-KIND-VOCAB`·`UNKNOWN-METRIC-VOCAB`·`UNKNOWN-DIVIDEND-FACTOR-POLICY`) = semantic_abi 에 LOCKED_TARGET 으로 등록, provider-native 코드는 무손실 보존·미지 매핑 거부.
+- 구현 슬라이스 = **E-5c**: `stock-domain` Arrow 생성자 3 + `stock-lake` schema 결속 + 무효 조건 golden(§5) + `stockcore` 바인딩 + DART/SEC one-shot provider(E-5b resolver 뒤).

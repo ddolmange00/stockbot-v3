@@ -22,3 +22,10 @@ Scope: `ARCHITECTURE.md §2-b`(도구 확정·STREAM 모드 :96)·§6(이관·�
 
 ## 추가 (Claude a4, 2026-09-21 13:4x) — E-4c 감사 대상 포함
 - 커밋 42f4760b: `rust/stock-py/src/lake_io.rs`(lake 바인딩 4, 14열 typed dict 검증·CAS·provenance 멱등·`bucket_of`) + `python/stockbot_io/`(ProviderAdapter·`providers/kr/krx_daily.py`·`normalize/bars.py`·`jobs/ingest_bars.py`·`manifest.py`) + `tests/unit/test_stockbot_io_*.py` 46. 규칙: available_at = 응답 수신 시각(날짜 00:00 위장 금지)·이미 커밋된 봉은 첫 관측 시각 승계(재실행 멱등)·미거래(가격 0×4·거래량 0) 행 = 커밋 제외 + manifest `no_trade_symbols`·0행 = exit 2(`--allow-empty` 제외)·`source_revisions = krx_openapi:<date>:<endpoint>:<sha256>`. 검증: clippy 0·fmt·maturin·pytest 77(46+conformance 31)·ruff. 감사 포인트: ① PIT 승계 규칙이 IMP-50 §13 과 맞는지 ② 미거래 행 제외가 NO_TRADE≠MISSING 규칙과 충돌하는지(bars.v1 에 NO_TRADE 열 없음) ③ dict→Arrow 검증 우회 경로.
+
+## codex(astra) 독립 적대 검수 (Claude a4 실행, 2026-09-21 15:2x) — GPT-0015 규율
+- 대상: E-4 durability/fault(lake commit/recover/gc · stream pipeline/session/hot · migrate retention apply/resume). 결과 S1 6·S2 6·OK 10. 전부 채택 → 코더 3명 수정 중(hostile 골든 동반). 요약: migrate = journal 이 preflight 전에 생성·`begin` 다중 시 첫 계획 선택·개행 없는 마지막 레코드 수용·archive 부모가 일반 파일·journal plan sha 가 in-memory plan 과 미결속 / lake = recover 가 살아있는 writer 락을 acquired_at 나이만으로 깸(→ heartbeat)·gc 가 읽는 중인 세대 삭제 가능(→ min grace + Missing quarantine 보고)·발행 뒤 예약 재획득 가능 / stream = 거부 ACK `msg1` 원문 로그·PINGPONG 이 staleness 진행을 막음·재기동 부분 재집계가 같은 revision 을 덮어씀·`SessionEvent::Frame` Debug 가 ACK 원문(key/iv) 출력.
+- 수정 커밋 뒤 이 파일에 해시·검증 출력을 추가한다. GPT 최종 감사는 그 뒤에.
+
+## codex 반영 커밋 (Claude a4, 2026-09-21 15:5x)
+- migrate 5건 = `2ef6857b`(골든 44) · lake 3건 = `cace6ff7`(골든 57; heartbeat 상한을 row group 단위로 고정하는 후속 1건 진행 중) · stream 4건 = 진행 중(완료 시 해시 추가). 각 lead 재실행: test/clippy/fmt 통과.
