@@ -2304,8 +2304,10 @@ dependencies = [
 name = "stock-position"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "stock-data",
  "stock-domain",
  "thiserror",

@@ -114,6 +114,7 @@ macro_rules! code_enum {
     };
 }
 
+pub mod arbitration;
 pub mod capital;
 pub mod error;
 pub mod event;
@@ -125,6 +126,10 @@ pub mod reducer;
 pub mod safety;
 pub mod state;
 
+pub use arbitration::{
+    AccountId, AccountSnapshot, Allocation, ArbitrationRequest, ConcentrationLimits, DenialReason,
+    Grant, PositionExposure, RequestId, SectorId, arbitrate,
+};
 pub use capital::{Reservation, ReservationClass, SagaState};
 pub use error::{Invariant, PositionError};
 pub use event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder};

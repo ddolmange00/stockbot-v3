@@ -14,6 +14,10 @@ stock-domain = { path = "../stock-domain" }
 stock-data = { path = "../stock-data" }
 serde = { workspace = true }
 thiserror = { workspace = true }
+# capital_allocation_hash.v1 (IMP-70 §8) — same workspace pins the package hash,
+# the decision fingerprint and the decision tape already use.
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

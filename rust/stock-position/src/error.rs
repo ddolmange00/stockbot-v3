@@ -124,6 +124,21 @@ pub enum PositionError {
         to: SagaState,
     },
 
+    /// Two concurrent capital requests carried the same
+    /// [`stock_domain::time::OrderingKey`]
+    /// (`plan/impl/IMP-70-VALIDATION.md` §8 "stable ordering").
+    ///
+    /// `IN-0021` makes the key the whole ordering rule, so there is no second
+    /// field left to break the tie with. Breaking it on `request_id` anyway
+    /// would make the allocation depend on which request the caller happened to
+    /// pass first, which is exactly what §8's permutation test forbids. The
+    /// batch is refused whole.
+    #[error("two capital requests share ordering key {stable_id}")]
+    AmbiguousOrdering {
+        /// Stable id both requests carried.
+        stable_id: String,
+    },
+
     /// A reservation release was attempted while broker truth was `UNKNOWN`.
     /// Owner decision (GPT-REPLY-8c-0002 §2): release under `UNKNOWN` is
     /// forbidden, full stop.
