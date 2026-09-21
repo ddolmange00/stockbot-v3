@@ -332,7 +332,7 @@ fn a_position_pin_names_its_single_management_owner() {
         "S04_SWING_BREAKOUT".to_string(),
     )
     .expect("owner present");
-    assert_eq!(pin.management_owner_strategy, "S04_SWING_BREAKOUT");
+    assert_eq!(pin.management_owner_strategy(), "S04_SWING_BREAKOUT");
     assert_eq!(pin.originating_scenario_revision(), 3);
 
     assert!(matches!(

@@ -70,10 +70,14 @@ fn fill(id: &str) -> FillId {
     FillId::new(id).expect("fill id")
 }
 
+/// A package hash has the one shape `PositionPin::new` accepts: 64
+/// lower-case hex characters, the output of `stock_domain::package::package_hash`.
+const PACKAGE_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 fn pin() -> PositionPin {
     PositionPin::new(
         "S04_SWING_BREAKOUT".to_string(),
-        "hash-1".to_string(),
+        PACKAGE_HASH.to_string(),
         "1.0.0".to_string(),
         "scn-1".to_string(),
         1,

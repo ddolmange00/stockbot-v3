@@ -194,9 +194,9 @@ impl OrderIntent {
             intent_revision,
         )?;
         let pin = carrier.pin();
-        let scenario_pin = ScenarioPin::new(pin.scenario_id.as_str(), pin.scenario_revision)?;
-        let package_pin =
-            PackagePin::new(pin.strategy_package_id.as_str(), pin.package_hash.as_str())?;
+        let scenario_pin =
+            ScenarioPin::new(pin.scenario_id(), pin.originating_scenario_revision())?;
+        let package_pin = PackagePin::new(pin.strategy_package_id(), pin.package_hash())?;
         OrderIntent::new(
             submit_as.as_str(),
             idempotency_key,
@@ -210,7 +210,7 @@ impl OrderIntent {
             expected_position_revision,
             scenario_pin,
             package_pin,
-            pin.entry_decision_id.as_str(),
+            pin.entry_decision_id(),
         )
     }
 }

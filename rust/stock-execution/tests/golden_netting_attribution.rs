@@ -1254,7 +1254,7 @@ fn an_open_lot_is_never_migrated_to_a_newer_package() {
     assert!(matches!(err, LotError::OwnerPinImmutable { .. }));
     let lot = ledger.lot(&lot_id("lot-1")).expect("lot");
     assert_eq!(lot.qty(), shares(10));
-    assert_eq!(lot.management_owner().package_version, "1.0.0");
+    assert_eq!(lot.management_owner().package_version(), "1.0.0");
 
     // The newer package opens its own lot; the old one is untouched.
     apply_buy(
@@ -1276,7 +1276,7 @@ fn an_open_lot_is_never_migrated_to_a_newer_package() {
             .lot(&lot_id("lot-1"))
             .expect("lot")
             .management_owner()
-            .package_version,
+            .package_version(),
         "1.0.0"
     );
     assert_eq!(
@@ -1284,7 +1284,7 @@ fn an_open_lot_is_never_migrated_to_a_newer_package() {
             .lot(&lot_id("lot-2"))
             .expect("lot")
             .management_owner()
-            .package_version,
+            .package_version(),
         "2.0.0"
     );
     assert_eq!(ledger.net_position().expect("net"), shares(15));
@@ -1581,10 +1581,10 @@ fn p0_8c0004_a_lot_is_pinned_to_the_provenance_its_fill_carried() {
     let lot = ledger.lot(&lot_id("lot-W07")).expect("lot");
     assert_eq!(lot.management_owner(), alloc.pin());
     assert_eq!(lot.management_owner(), &owner);
-    assert_eq!(lot.management_owner().scenario_revision, 3);
-    assert_eq!(lot.management_owner().scenario_id, "scn-W07");
-    assert_eq!(lot.management_owner().strategy_package_id, "pkg-W07");
-    assert_eq!(lot.management_owner().entry_decision_id, "dec-W07");
+    assert_eq!(lot.management_owner().originating_scenario_revision(), 3);
+    assert_eq!(lot.management_owner().scenario_id(), "scn-W07");
+    assert_eq!(lot.management_owner().strategy_package_id(), "pkg-W07");
+    assert_eq!(lot.management_owner().entry_decision_id(), "dec-W07");
 }
 
 /// The audited hostile fixture: the same strategy name, `WRONG-SCENARIO`-style

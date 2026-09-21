@@ -27,6 +27,7 @@ use crate::instrument::InstrumentId;
 use crate::ipc;
 use crate::market::MarketId;
 use crate::numeric::{Fixed, Money, Price, Qty};
+use crate::package::required_sha256_hex;
 use crate::sqlite::WriterId;
 use crate::time::{OrderingKey, Pit4};
 
@@ -62,18 +63,6 @@ fn missing(field: &str) -> DomainError {
 fn required_text(field: &str, value: String) -> Result<String, DomainError> {
     if value.trim().is_empty() {
         return Err(invalid(field, "must not be blank"));
-    }
-    Ok(value)
-}
-
-/// 64 lower-case hex characters — the shape every sha256 in this system has.
-fn required_sha256_hex(field: &str, value: String) -> Result<String, DomainError> {
-    let looks_right = value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !looks_right {
-        return Err(invalid(field, "must be 64 lower-case hex characters"));
     }
     Ok(value)
 }

@@ -280,7 +280,7 @@ impl FillAllocator {
             // already guarantees it upstream and `net_intents` is now the only
             // producer of these rows; re-checked here so the two statements a
             // row makes about who is acting are never trusted unexamined.
-            if row.pin().management_owner_strategy != row.strategy_id().as_str() {
+            if row.pin().management_owner_strategy() != row.strategy_id().as_str() {
                 return Err(AttributionError::InvalidField {
                     field: "allocation.pin.management_owner_strategy",
                     reason: "must name the allocation's own strategy",

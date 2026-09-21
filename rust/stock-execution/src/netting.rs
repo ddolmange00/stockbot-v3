@@ -192,18 +192,21 @@ pub struct StrategyIntent {
 impl StrategyIntent {
     /// The one construction path.
     ///
-    /// Refuses a quantity that is not strictly positive whole shares, a pin
-    /// with a blank scenario id or package hash, and — the reason this
-    /// constructor exists — a pin whose
+    /// Refuses a quantity that is not strictly positive whole shares and — the
+    /// reason this constructor exists — a pin whose
     /// [`PositionPin::management_owner_strategy`] is not the `strategy_id` that
     /// issued the intent. `STRATEGY.md` §14 gives a lot exactly one management
     /// owner; an intent that says one strategy and pins another would carry
-    /// that contradiction all the way to the lot book.
+    /// that contradiction all the way to the lot book. That cross-object
+    /// equality is the only pin check left here: every *intra*-pin rule (blank
+    /// axes, package-hash shape) is enforced by
+    /// [`PositionPin::new`](stock_domain::package::PositionPin::new), which is
+    /// the pin's only construction path, so a second copy here could only
+    /// drift.
     ///
     /// # Errors
     ///
-    /// [`NettingError::InvalidQty`], [`NettingError::BlankField`] or
-    /// [`NettingError::OwnerMismatch`].
+    /// [`NettingError::InvalidQty`] or [`NettingError::OwnerMismatch`].
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         intent_id: IntentId,
@@ -229,17 +232,11 @@ impl StrategyIntent {
                 reason: "must be strictly positive",
             });
         }
-        if pin.scenario_id.trim().is_empty() {
-            return Err(NettingError::BlankField("strategy_intent.pin.scenario_id"));
-        }
-        if pin.package_hash.trim().is_empty() {
-            return Err(NettingError::BlankField("strategy_intent.pin.package_hash"));
-        }
-        if pin.management_owner_strategy != strategy_id.as_str() {
+        if pin.management_owner_strategy() != strategy_id.as_str() {
             return Err(NettingError::OwnerMismatch {
                 intent_id,
                 strategy_id: strategy_id.as_str().to_string(),
-                pin_owner: pin.management_owner_strategy,
+                pin_owner: pin.management_owner_strategy().to_string(),
             });
         }
         Ok(StrategyIntent {

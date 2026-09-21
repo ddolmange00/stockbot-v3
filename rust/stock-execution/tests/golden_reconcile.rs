@@ -33,6 +33,9 @@ use stock_execution::reconcile::{
 use stock_position::{OrderId, Side};
 
 const FIXTURE: &str = include_str!("fixtures/reconcile_parity.json");
+/// A package hash has the one shape `PositionPin::new` accepts: 64 lower-case
+/// hex characters.
+const PACKAGE_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const SCALE: u8 = 2;
 const BASE_NS: i64 = 1_700_000_000_000_000_000;
 
@@ -57,7 +60,7 @@ fn pit(base: i64) -> Pit4 {
 fn pin(owner: &str) -> PositionPin {
     PositionPin::new(
         "S04_SWING_BREAKOUT".to_string(),
-        "hash-1".to_string(),
+        PACKAGE_HASH.to_string(),
         "1.0.0".to_string(),
         "scn-1".to_string(),
         1,

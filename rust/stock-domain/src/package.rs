@@ -76,6 +76,25 @@ pub struct PackageManifest {
     pub created_at_ns: i64,
 }
 
+/// Names of the eight [`PositionPin`] axes, in declaration order.
+///
+/// The order is the one [`PositionPin::differences`] reports and the one
+/// `strategies/schema/strategy_package.v1.json` `$defs.position_pin` lists, so
+/// a refusal, a wire document and this array all name the same axis by the same
+/// word. The storage-column spelling of the same eight axes is
+/// [`crate::sqlite::OPEN_POSITION_PIN_COLUMNS`] (`scenario_id/revision` are
+/// `originating_*` there).
+pub const POSITION_PIN_FIELDS: [&str; 8] = [
+    "strategy_package_id",
+    "package_hash",
+    "package_version",
+    "scenario_id",
+    "scenario_revision",
+    "position_policy_version",
+    "entry_decision_id",
+    "management_owner_strategy",
+];
+
 /// What a position is pinned to at entry time.
 ///
 /// Deploying a new package never mutates an open position: the position keeps
@@ -86,26 +105,46 @@ pub struct PackageManifest {
 /// owner on the pin, "two position managers editing the same lot" is only
 /// prevented by convention; with it, a lot that has no single owner cannot be
 /// constructed or deserialized.
+///
+/// # Canonical value
+///
+/// The fields are private and [`PositionPin::new`] is the only way to build
+/// one — including from serde, which routes through it. Netting, fill
+/// attribution and the lot book carry this pin verbatim into persistent lot
+/// provenance (`IMP-40` §9/§14: the provenance is immutable), so a pin with a
+/// blank policy version or a package hash that is not a content address would
+/// become an unfixable ledger fact. A public field would also mean a struct
+/// literal outside this crate, which is a pin a caller chose rather than one a
+/// package produced (`GPT-AUTO-CHECK-8c-0006` P1-3).
+///
+/// ```compile_fail,E0451
+/// # use stock_domain::package::PositionPin;
+/// // No literal: every field is private outside the crate.
+/// let forged = PositionPin {
+///     scenario_revision: 1,
+///     ..todo!()
+/// };
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "PositionPinWire")]
 pub struct PositionPin {
     /// Package id at entry.
-    pub strategy_package_id: String,
+    strategy_package_id: String,
     /// Package hash at entry.
-    pub package_hash: String,
+    package_hash: String,
     /// Package version at entry.
-    pub package_version: String,
+    package_version: String,
     /// Scenario that produced the entry.
-    pub scenario_id: String,
+    scenario_id: String,
     /// Immutable scenario revision at entry.
-    pub scenario_revision: u32,
+    scenario_revision: u32,
     /// Position-management policy version at entry.
-    pub position_policy_version: String,
+    position_policy_version: String,
     /// Entry decision id.
-    pub entry_decision_id: String,
+    entry_decision_id: String,
     /// The single strategy allowed to manage this lot. Other strategies may only
     /// emit `ADVISORY_INTENT`.
-    pub management_owner_strategy: String,
+    management_owner_strategy: String,
 }
 
 /// Untrusted shape of [`PositionPin`]; only reachable through `TryFrom`.
@@ -139,11 +178,55 @@ impl TryFrom<PositionPinWire> for PositionPin {
     }
 }
 
+/// 64 lower-case hex characters — the shape every sha256 in this system has,
+/// and exactly what [`package_hash`] emits.
+///
+/// One definition for the crate: [`crate::ipc_domain`] checks the same field on
+/// the wire, and two copies could drift into accepting different digests for
+/// the same fact.
+pub(crate) fn required_sha256_hex(field: &str, value: String) -> Result<String, DomainError> {
+    let looks_right = value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !looks_right {
+        return Err(DomainError::InvalidField {
+            field: field.to_string(),
+            reason: "must be 64 lower-case hex characters".to_string(),
+        });
+    }
+    Ok(value)
+}
+
+/// Rejects a blank pin axis as `position_pin.<field>`.
+fn required_pin_text(field: &str, value: String) -> Result<String, DomainError> {
+    if value.trim().is_empty() {
+        return Err(DomainError::MissingField(format!("position_pin.{field}")));
+    }
+    Ok(value)
+}
+
 impl PositionPin {
-    /// Builds a pin, requiring a named management owner.
+    /// The one construction path: every axis validated, nothing defaulted.
     ///
     /// The eight parameters are the pin's own fields; it exists precisely to
-    /// carry them verbatim into the position ledger.
+    /// carry them verbatim into the position ledger, which is why they are
+    /// checked here and nowhere later.
+    ///
+    /// | field | rule | why |
+    /// |---|---|---|
+    /// | `package_hash` | 64 lower-case hex (`required_sha256_hex`) | the package is a content address ([`package_hash`], `STRATEGY.md` §3-5); the registry stores `package_id = package_hash` (`migrations/registry.sql`) |
+    /// | `strategy_package_id` | non-blank | `strategies/schema/strategy_package.v1.json` `$defs.position_pin` types it `non_empty_string`, not `sha256_hex`, and `crate::sqlite` `open_positions` carries no equality CHECK for it; the compiler happens to emit the hash as the id, but the frozen contract does not require the pin to assert that |
+    /// | `package_version`, `position_policy_version` | non-blank | `stock-strategy` validates versions as *exact* (no ranges, no `x`) and never as semver, and that check belongs to the compiler that reads the authoring source — the pin only refuses the empty string |
+    /// | `scenario_id`, `entry_decision_id` | non-blank | `IMP-40` §9/§14 immutable provenance: an unnamed origin cannot be reconstructed later |
+    /// | `scenario_revision` | `u32`, taken as given | `0` is a legitimate first revision, so there is nothing to reject |
+    /// | `management_owner_strategy` | non-blank | `STRATEGY.md` §3-5: exactly one manager per lot |
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::MissingField`] naming the blank axis, or
+    /// [`DomainError::InvalidField`] for a `package_hash` that is not a sha256
+    /// hex digest.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         strategy_package_id: String,
@@ -155,12 +238,75 @@ impl PositionPin {
         entry_decision_id: String,
         management_owner_strategy: String,
     ) -> Result<PositionPin, DomainError> {
-        if management_owner_strategy.trim().is_empty() {
-            return Err(DomainError::MissingField(
-                "position_pin.management_owner_strategy".to_string(),
-            ));
-        }
         Ok(PositionPin {
+            strategy_package_id: required_pin_text("strategy_package_id", strategy_package_id)?,
+            package_hash: required_sha256_hex("position_pin.package_hash", package_hash)?,
+            package_version: required_pin_text("package_version", package_version)?,
+            scenario_id: required_pin_text("scenario_id", scenario_id)?,
+            scenario_revision,
+            position_policy_version: required_pin_text(
+                "position_policy_version",
+                position_policy_version,
+            )?,
+            entry_decision_id: required_pin_text("entry_decision_id", entry_decision_id)?,
+            management_owner_strategy: required_pin_text(
+                "management_owner_strategy",
+                management_owner_strategy,
+            )?,
+        })
+    }
+
+    /// Package id at entry.
+    pub fn strategy_package_id(&self) -> &str {
+        &self.strategy_package_id
+    }
+
+    /// Content address of the package build at entry.
+    pub fn package_hash(&self) -> &str {
+        &self.package_hash
+    }
+
+    /// Package version at entry.
+    pub fn package_version(&self) -> &str {
+        &self.package_version
+    }
+
+    /// Scenario that produced the entry.
+    pub fn scenario_id(&self) -> &str {
+        &self.scenario_id
+    }
+
+    /// Scenario revision the lot is attributed to.
+    pub const fn originating_scenario_revision(&self) -> u32 {
+        self.scenario_revision
+    }
+
+    /// Position-management policy version at entry.
+    pub fn position_policy_version(&self) -> &str {
+        &self.position_policy_version
+    }
+
+    /// Entry decision id.
+    pub fn entry_decision_id(&self) -> &str {
+        &self.entry_decision_id
+    }
+
+    /// The single strategy allowed to manage this lot.
+    pub fn management_owner_strategy(&self) -> &str {
+        &self.management_owner_strategy
+    }
+
+    /// The axes on which `self` and `other` disagree, in
+    /// [`POSITION_PIN_FIELDS`] order. Empty means the two pins are the same
+    /// fact.
+    ///
+    /// It lives here, not at the caller, because it destructures the pin: an
+    /// axis added to the struct and forgotten here stops the build, whereas the
+    /// same comparison written over the accessors would silently declare a new
+    /// axis equal and therefore migratable — the exact failure `IMP-40` §14
+    /// forbids.
+    pub fn differences(&self, other: &PositionPin) -> Vec<&'static str> {
+        let PositionPin {
             strategy_package_id,
             package_hash,
             package_version,
@@ -169,12 +315,23 @@ impl PositionPin {
             position_policy_version,
             entry_decision_id,
             management_owner_strategy,
-        })
-    }
+        } = self;
 
-    /// Scenario revision the lot is attributed to.
-    pub const fn originating_scenario_revision(&self) -> u32 {
-        self.scenario_revision
+        let same = [
+            *strategy_package_id == other.strategy_package_id,
+            *package_hash == other.package_hash,
+            *package_version == other.package_version,
+            *scenario_id == other.scenario_id,
+            *scenario_revision == other.scenario_revision,
+            *position_policy_version == other.position_policy_version,
+            *entry_decision_id == other.entry_decision_id,
+            *management_owner_strategy == other.management_owner_strategy,
+        ];
+        same.into_iter()
+            .enumerate()
+            .filter(|(_, same)| !same)
+            .map(|(index, _)| POSITION_PIN_FIELDS[index])
+            .collect()
     }
 }
 

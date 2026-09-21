@@ -339,10 +339,10 @@ impl LotLedger {
         let facts = fill_facts(alloc, price, Side::Buy)?;
         // The allocation's own two statements about who is acting must agree
         // before either is written into a lot.
-        if alloc.pin().management_owner_strategy != alloc.strategy_id().as_str() {
+        if alloc.pin().management_owner_strategy() != alloc.strategy_id().as_str() {
             return Err(LotError::OwnerStrategyMismatch {
                 lot_id,
-                pin_owner: alloc.pin().management_owner_strategy.clone(),
+                pin_owner: alloc.pin().management_owner_strategy().to_string(),
                 allocation_strategy: alloc.strategy_id().as_str().to_string(),
             });
         }
@@ -357,12 +357,15 @@ impl LotLedger {
         // Ownership is asked first: a foreign pin must be refused rather than
         // answered "already applied" by a ledger that only compares the four
         // fill facts.
-        let differs = pin_differences(&existing.management_owner, alloc.pin());
+        let differs = existing.management_owner.differences(alloc.pin());
         if !differs.is_empty() {
             return Err(LotError::OwnerPinImmutable {
                 lot_id,
-                lot_owner: existing.management_owner.management_owner_strategy.clone(),
-                requested_owner: alloc.pin().management_owner_strategy.clone(),
+                lot_owner: existing
+                    .management_owner
+                    .management_owner_strategy()
+                    .to_string(),
+                requested_owner: alloc.pin().management_owner_strategy().to_string(),
                 differs,
             });
         }
@@ -538,60 +541,16 @@ fn fill_facts(
     Ok(facts)
 }
 
-// ── pin comparison ───────────────────────────────────────────────────────────
+// ── pin comparison ────────────────────────────────────────────────────────────
 
 /// Every field of a [`PositionPin`], in the order
 /// [`LotError::OwnerPinImmutable`] reports them.
 ///
-/// The list is exhaustive on purpose: a pin field added to `stock-domain` and
-/// forgotten here would silently become migratable, which is the exact failure
-/// `IMP-40` §14 forbids. The comparison destructures the pin, so the compiler
-/// refuses to build until the new field is placed.
-pub const PIN_FIELDS: [&str; 8] = [
-    "strategy_package_id",
-    "package_hash",
-    "package_version",
-    "scenario_id",
-    "scenario_revision",
-    "position_policy_version",
-    "entry_decision_id",
-    "management_owner_strategy",
-];
-
-/// The pin fields on which `lot` and `incoming` disagree, in [`PIN_FIELDS`]
-/// order. Empty means the two pins are the same fact.
-fn pin_differences(lot: &PositionPin, incoming: &PositionPin) -> Vec<&'static str> {
-    let PositionPin {
-        strategy_package_id,
-        package_hash,
-        package_version,
-        scenario_id,
-        scenario_revision,
-        position_policy_version,
-        entry_decision_id,
-        management_owner_strategy,
-    } = lot;
-
-    let mut differs = Vec::new();
-    for (index, same) in [
-        *strategy_package_id == incoming.strategy_package_id,
-        *package_hash == incoming.package_hash,
-        *package_version == incoming.package_version,
-        *scenario_id == incoming.scenario_id,
-        *scenario_revision == incoming.scenario_revision,
-        *position_policy_version == incoming.position_policy_version,
-        *entry_decision_id == incoming.entry_decision_id,
-        *management_owner_strategy == incoming.management_owner_strategy,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if !same {
-            differs.push(PIN_FIELDS[index]);
-        }
-    }
-    differs
-}
+/// It is `stock-domain`'s own list rather than a copy: the pin's fields are
+/// private there, so the exhaustive destructure that refuses to build until a
+/// new axis is placed lives beside them, in
+/// [`PositionPin::differences`](stock_domain::package::PositionPin::differences).
+pub const PIN_FIELDS: [&str; 8] = stock_domain::package::POSITION_PIN_FIELDS;
 
 // ── arithmetic ───────────────────────────────────────────────────────────────
 
