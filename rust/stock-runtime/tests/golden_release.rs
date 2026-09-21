@@ -36,6 +36,9 @@ fn release(id: &str) -> ReleaseBundle {
     let mut draft = bundle_draft(false);
     draft.release_bundle_id = id.to_string();
     draft.built_at_ns = 0;
+    // Existing goldens use rb-1/rb-2 as shorthand for different releases.
+    // Make that semantic real now that the display label is not evidence identity.
+    draft.source.git_commit = format!("test-release-{id}");
     ReleaseBundle::try_from(draft).expect("release manifest")
 }
 
@@ -125,6 +128,7 @@ fn record_draft(
         test_ids: vec!["golden_release".to_string()],
         evidence_refs,
         release_bundle_id: bundle_id.to_string(),
+        release_bundle_identity: release(bundle_id).identity().as_str().to_string(),
         status: status.code().to_string(),
         owner: "lead".to_string(),
         last_verified_at_ns: 1_000,
@@ -156,6 +160,86 @@ fn full_registry(bundle_id: &str) -> CheckRegistry {
             .expect("append");
     }
     registry
+}
+
+#[test]
+fn same_label_cannot_transfer_pass_to_different_release_content() {
+    let registry = full_registry("rb-same-id");
+    let original = release("rb-same-id");
+    assert_eq!(
+        PlatformAcceptance::evaluate(&original, &registry)
+            .expect("original acceptance")
+            .status(),
+        AcceptanceStatus::Pass
+    );
+
+    let mut changed = bundle_draft(false);
+    changed.release_bundle_id = "rb-same-id".to_string();
+    changed.built_at_ns = 0;
+    changed.rust.stock_runtime_sha256 = hex(99);
+    let changed = ReleaseBundle::try_from(changed).expect("changed release");
+
+    let inherited = PlatformAcceptance::evaluate(&changed, &registry);
+    assert!(
+        !matches!(inherited, Ok(ref report) if report.status() == AcceptanceStatus::Pass),
+        "same textual bundle id must not transfer PASS evidence to different artifact bytes"
+    );
+}
+
+#[test]
+fn release_identity_covers_every_material_manifest_axis_but_not_the_display_label() {
+    let base = bundle_draft(false);
+    let base_identity = ReleaseBundle::try_from(base.clone()).unwrap().identity();
+
+    let mut relabelled = base.clone();
+    relabelled.release_bundle_id = "purely-a-display-label".to_string();
+    assert_eq!(
+        ReleaseBundle::try_from(relabelled).unwrap().identity(),
+        base_identity
+    );
+
+    let mut variants = Vec::new();
+    macro_rules! changed {
+        ($body:expr) => {{
+            let mut draft = base.clone();
+            $body(&mut draft);
+            variants.push(draft);
+        }};
+    }
+    changed!(|d: &mut ReleaseBundleDraft| d.source.git_tree.push('1'));
+    changed!(|d: &mut ReleaseBundleDraft| d.source.git_commit.push('1'));
+    changed!(|d: &mut ReleaseBundleDraft| d.source.dirty = !d.source.dirty);
+    changed!(|d: &mut ReleaseBundleDraft| d.rust.toolchain.push_str("-other"));
+    changed!(|d: &mut ReleaseBundleDraft| d.rust.cargo_lock_sha256 = hex(101));
+    changed!(|d: &mut ReleaseBundleDraft| d.rust.stock_runtime_sha256 = hex(102));
+    changed!(|d: &mut ReleaseBundleDraft| d.rust.stock_execd_sha256 = hex(103));
+    changed!(|d: &mut ReleaseBundleDraft| d.rust.stock_surface_sha256 = hex(104));
+    changed!(|d: &mut ReleaseBundleDraft| d.python.version.push_str("-other"));
+    changed!(|d: &mut ReleaseBundleDraft| d.python.uv_lock_sha256 = hex(105));
+    changed!(|d: &mut ReleaseBundleDraft| d.python.stockcore_wheel_sha256 = hex(106));
+    changed!(|d: &mut ReleaseBundleDraft| d.ui.pnpm_lock_sha256 = hex(107));
+    changed!(|d: &mut ReleaseBundleDraft| d.ui.asset_manifest_sha256 = hex(108));
+    changed!(|d: &mut ReleaseBundleDraft| d.schemas.semantic_abi_sha256 = hex(109));
+    changed!(|d: &mut ReleaseBundleDraft| d.schemas.strategy_package_schema_sha256 = hex(110));
+    changed!(|d: &mut ReleaseBundleDraft| d.schemas.proto_sha256 = hex(111));
+    changed!(|d: &mut ReleaseBundleDraft| d.package_set_hash = hex(112));
+    changed!(|d: &mut ReleaseBundleDraft| d.config_schema_hash = hex(113));
+    changed!(|d: &mut ReleaseBundleDraft| d.built_at_ns += 1);
+    changed!(|d: &mut ReleaseBundleDraft| d.target.push_str("-other"));
+
+    assert_eq!(variants.len(), 20);
+    for (axis, variant) in variants.into_iter().enumerate() {
+        let identity = ReleaseBundle::try_from(variant).unwrap().identity();
+        assert_ne!(
+            identity, base_identity,
+            "material manifest axis {axis} was omitted"
+        );
+    }
+    assert_eq!(
+        ReleaseBundle::try_from(base.clone()).unwrap().identity(),
+        ReleaseBundle::try_from(base).unwrap().identity(),
+        "identical manifests must have deterministic identity"
+    );
 }
 
 fn artifact_evidence(bundle_id: &str, expected: u32, observed: u32) -> ArtifactEvidence {
@@ -668,6 +752,7 @@ fn a_result_for_an_unregistered_check_is_refused() {
             &check("P100.GHOST.001"),
             CheckOutcome {
                 release_bundle_id: bundle("rb-1"),
+                release_bundle_identity: release("rb-1").identity(),
                 status: CheckStatus::Pass,
                 evidence_refs: vec![evidence_ref("evidence://ghost")],
                 verified_at_ns: 10,
@@ -698,6 +783,7 @@ fn a_re_verification_rebinds_the_row_to_its_bundle() {
             &check("P100.SOAK.005"),
             CheckOutcome {
                 release_bundle_id: bundle("rb-2"),
+                release_bundle_identity: release("rb-2").identity(),
                 status: CheckStatus::Pass,
                 evidence_refs: vec![evidence_ref("evidence://soak-5day")],
                 verified_at_ns: 5_000,
@@ -729,6 +815,7 @@ fn a_verification_that_moves_backwards_is_refused() {
             &check("P100.CONTRACT.001"),
             CheckOutcome {
                 release_bundle_id: bundle("rb-1"),
+                release_bundle_identity: release("rb-1").identity(),
                 status: CheckStatus::Pass,
                 evidence_refs: vec![evidence_ref("evidence://old")],
                 verified_at_ns: 999,
@@ -763,6 +850,7 @@ fn a_refused_update_leaves_the_registry_unchanged() {
             &check("P100.CONTRACT.001"),
             CheckOutcome {
                 release_bundle_id: bundle("rb-2"),
+                release_bundle_identity: release("rb-2").identity(),
                 status: CheckStatus::Pass,
                 evidence_refs: Vec::new(),
                 verified_at_ns: 9_000,
@@ -775,6 +863,7 @@ fn a_refused_update_leaves_the_registry_unchanged() {
             &check("P100.CONTRACT.001"),
             CheckOutcome {
                 release_bundle_id: bundle("rb-2"),
+                release_bundle_identity: release("rb-2").identity(),
                 status: CheckStatus::Fail,
                 evidence_refs: Vec::new(),
                 verified_at_ns: -1,
@@ -787,6 +876,7 @@ fn a_refused_update_leaves_the_registry_unchanged() {
             &check("P100.CONTRACT.001"),
             CheckOutcome {
                 release_bundle_id: bundle("rb-2"),
+                release_bundle_identity: release("rb-2").identity(),
                 status: CheckStatus::Fail,
                 evidence_refs: Vec::new(),
                 verified_at_ns: 1,
@@ -1134,6 +1224,7 @@ fn foreign_bundle_evidence_cannot_be_reused_by_append_or_update() {
                     &check("target"),
                     CheckOutcome {
                         release_bundle_id: bundle("rb-2"),
+                        release_bundle_identity: release("rb-2").identity(),
                         status: CheckStatus::Pass,
                         evidence_refs: refs,
                         verified_at_ns: 2_000,
@@ -1206,6 +1297,7 @@ fn stale_evidence_cannot_be_reused_by_append_or_update() {
                         &check("target"),
                         CheckOutcome {
                             release_bundle_id: bundle("rb-1"),
+                            release_bundle_identity: release("rb-1").identity(),
                             status: CheckStatus::Pass,
                             evidence_refs: vec![evidence_ref("evidence://source")],
                             verified_at_ns: 3_000,
@@ -1269,6 +1361,7 @@ fn invalidated_failure_evidence_cannot_be_reused_by_append_or_update() {
                     &check("target"),
                     CheckOutcome {
                         release_bundle_id: bundle("rb-1"),
+                        release_bundle_identity: release("rb-1").identity(),
                         status: CheckStatus::Pass,
                         evidence_refs: vec![evidence_ref("evidence://failed-soak")],
                         verified_at_ns: 3_000,
@@ -1314,6 +1407,7 @@ fn historical_evidence_cannot_be_reused_after_the_current_row_replaces_it() {
                 &check("source"),
                 CheckOutcome {
                     release_bundle_id: bundle("rb-1"),
+                    release_bundle_identity: release("rb-1").identity(),
                     status: intermediate,
                     evidence_refs: if intermediate.is_pass() {
                         vec![evidence_ref("evidence://replacement")]
@@ -1338,6 +1432,7 @@ fn historical_evidence_cannot_be_reused_after_the_current_row_replaces_it() {
                     &check("source"),
                     CheckOutcome {
                         release_bundle_id: bundle(target_bundle),
+                        release_bundle_identity: release(target_bundle).identity(),
                         status: CheckStatus::Pass,
                         evidence_refs: vec![
                             evidence_ref("evidence://new"),
@@ -1378,6 +1473,7 @@ fn foreign_evidence_in_history_cannot_be_laundered_through_another_check() {
             &check("source"),
             CheckOutcome {
                 release_bundle_id: bundle("rb-2"),
+                release_bundle_identity: release("rb-2").identity(),
                 status: CheckStatus::Pass,
                 evidence_refs: vec![evidence_ref("evidence://replacement")],
                 verified_at_ns: 2_000,
@@ -1412,6 +1508,7 @@ fn foreign_evidence_in_history_cannot_be_laundered_through_another_check() {
                     &check("target"),
                     CheckOutcome {
                         release_bundle_id: bundle("rb-2"),
+                        release_bundle_identity: release("rb-2").identity(),
                         status: CheckStatus::Pass,
                         evidence_refs: vec![evidence_ref("evidence://source")],
                         verified_at_ns: 3_000,
@@ -1470,6 +1567,7 @@ fn fresh_same_bundle_evidence_can_be_shared_by_append_and_update() {
             &check("pending"),
             CheckOutcome {
                 release_bundle_id: bundle("rb-1"),
+                release_bundle_identity: release("rb-1").identity(),
                 status: CheckStatus::Pass,
                 evidence_refs: vec![evidence_ref("evidence://source")],
                 verified_at_ns: 3_000,
@@ -1506,6 +1604,7 @@ fn new_evidence_after_rebuild_restores_acceptance_without_rewriting_history() {
                 &check(&id),
                 CheckOutcome {
                     release_bundle_id: bundle("rb-2"),
+                    release_bundle_identity: release("rb-2").identity(),
                     status: CheckStatus::Pass,
                     evidence_refs: vec![evidence_ref(&format!("evidence://{id}"))],
                     verified_at_ns: 3_000,
@@ -1519,6 +1618,7 @@ fn new_evidence_after_rebuild_restores_acceptance_without_rewriting_history() {
                 &check(&id),
                 CheckOutcome {
                     release_bundle_id: bundle("rb-2"),
+                    release_bundle_identity: release("rb-2").identity(),
                     status: CheckStatus::Pass,
                     evidence_refs: vec![evidence_ref(&format!("evidence://rb-2/{id}"))],
                     verified_at_ns: 3_000,

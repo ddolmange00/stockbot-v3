@@ -101,6 +101,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use sha2::{Digest, Sha256};
+
 use crate::error::ReleaseError;
 use crate::promotion::ReleaseBundleId;
 
@@ -577,6 +579,34 @@ pub struct ReleaseBundle {
     target: String,
 }
 
+/// SHA-256 of the complete material manifest, independent of its display label.
+///
+/// The v1 encoding is domain-separated, with each field prefixed by its byte
+/// length as a big-endian u64. Fields follow manifest declaration order, omit
+/// only `release_bundle_id`, and encode strings as UTF-8, dirty as one 0/1 byte,
+/// and the build instant as a big-endian i64. It has no delimiter ambiguities,
+/// JSON ordering dependence, platform-native integers or caller-chosen labels.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(transparent)]
+pub struct ReleaseBundleIdentity(String);
+
+impl ReleaseBundleIdentity {
+    /// Restores a digest recorded with evidence; ownership is checked against
+    /// [`ReleaseBundle::identity`], not established by parsing alone.
+    ///
+    /// # Errors
+    ///
+    /// [`ReleaseError::InvalidField`] for anything but 64 lower-case hex digits.
+    pub fn new(value: impl Into<String>) -> Result<Self, ReleaseError> {
+        Ok(Self(sha256_hex("release_bundle_identity", value.into())?))
+    }
+
+    /// The canonical lower-case SHA-256 digest.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Untrusted on-the-wire shape of [`ReleaseBundle`].
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -639,9 +669,84 @@ impl TryFrom<ReleaseBundleDraft> for ReleaseBundle {
 }
 
 impl ReleaseBundle {
-    /// §1 `release_bundle_id`.
+    /// §1 `release_bundle_id`, for display/reference only.
     pub const fn release_bundle_id(&self) -> &ReleaseBundleId {
         &self.release_bundle_id
+    }
+
+    /// Deterministic evidence identity of every material manifest field.
+    pub fn identity(&self) -> ReleaseBundleIdentity {
+        // Exhaustive patterns deliberately make adding a manifest field a
+        // compile error here until its identity encoding is considered.
+        let Self {
+            release_bundle_id: _,
+            source:
+                SourceRef {
+                    git_tree,
+                    git_commit,
+                    dirty,
+                },
+            rust:
+                RustArtifacts {
+                    toolchain,
+                    cargo_lock_sha256,
+                    stock_runtime_sha256,
+                    stock_execd_sha256,
+                    stock_surface_sha256,
+                },
+            python:
+                PythonArtifacts {
+                    version,
+                    uv_lock_sha256,
+                    stockcore_wheel_sha256,
+                },
+            ui:
+                UiArtifacts {
+                    pnpm_lock_sha256,
+                    asset_manifest_sha256,
+                },
+            schemas:
+                SchemaHashes {
+                    semantic_abi_sha256,
+                    strategy_package_schema_sha256,
+                    proto_sha256,
+                },
+            package_set_hash,
+            config_schema_hash,
+            built_at_ns,
+            target,
+        } = self;
+        let dirty = [u8::from(*dirty)];
+        let built_at_ns = built_at_ns.to_be_bytes();
+        let fields: [&[u8]; 20] = [
+            git_tree.as_bytes(),
+            git_commit.as_bytes(),
+            &dirty,
+            toolchain.as_bytes(),
+            cargo_lock_sha256.as_bytes(),
+            stock_runtime_sha256.as_bytes(),
+            stock_execd_sha256.as_bytes(),
+            stock_surface_sha256.as_bytes(),
+            version.as_bytes(),
+            uv_lock_sha256.as_bytes(),
+            stockcore_wheel_sha256.as_bytes(),
+            pnpm_lock_sha256.as_bytes(),
+            asset_manifest_sha256.as_bytes(),
+            semantic_abi_sha256.as_bytes(),
+            strategy_package_schema_sha256.as_bytes(),
+            proto_sha256.as_bytes(),
+            package_set_hash.as_bytes(),
+            config_schema_hash.as_bytes(),
+            &built_at_ns,
+            target.as_bytes(),
+        ];
+        let mut hash = Sha256::new();
+        hash.update(b"stock-runtime.release-bundle.v1\0");
+        for field in fields {
+            hash.update((field.len() as u64).to_be_bytes());
+            hash.update(field);
+        }
+        ReleaseBundleIdentity(hex::encode(hash.finalize()))
     }
 
     /// §1 `source`.
@@ -1333,6 +1438,7 @@ pub struct CheckRecord {
     test_ids: Vec<TestId>,
     evidence_refs: Vec<EvidenceRef>,
     release_bundle_id: ReleaseBundleId,
+    release_bundle_identity: ReleaseBundleIdentity,
     status: CheckStatus,
     owner: CheckOwner,
     last_verified_at_ns: i64,
@@ -1357,6 +1463,9 @@ pub struct CheckRecordDraft {
     pub evidence_refs: Vec<String>,
     /// §7 `release_bundle_id`.
     pub release_bundle_id: String,
+    /// Content identity of the manifest the check ran against; never defaulted
+    /// from the label when reading old evidence.
+    pub release_bundle_identity: String,
     /// §7 `status`, as a [`CheckStatus`] contract string.
     pub status: String,
     /// §7 `owner`.
@@ -1422,6 +1531,7 @@ impl TryFrom<CheckRecordDraft> for CheckRecord {
                 "check_record.release_bundle_id",
                 draft.release_bundle_id,
             )?,
+            release_bundle_identity: ReleaseBundleIdentity::new(draft.release_bundle_identity)?,
             status,
             owner: CheckOwner::new(draft.owner)?,
             last_verified_at_ns: instant(
@@ -1464,10 +1574,14 @@ impl CheckRecord {
         &self.evidence_refs
     }
 
-    /// §7 `release_bundle_id` — the bundle this row's status was established
-    /// against.
+    /// §7 `release_bundle_id`, retained as a display/reference label.
     pub const fn release_bundle_id(&self) -> &ReleaseBundleId {
         &self.release_bundle_id
+    }
+
+    /// Material manifest identity this row's evidence belongs to.
+    pub const fn release_bundle_identity(&self) -> &ReleaseBundleIdentity {
+        &self.release_bundle_identity
     }
 
     /// §7 `status`.
@@ -1498,8 +1612,10 @@ impl CheckRecord {
 /// leave a row claiming a pass for bytes it never saw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckOutcome {
-    /// The bundle the check ran against.
+    /// Display/reference label of the bundle the check ran against.
     pub release_bundle_id: ReleaseBundleId,
+    /// Content identity of the manifest the check actually ran against.
+    pub release_bundle_identity: ReleaseBundleIdentity,
     /// What it produced.
     pub status: CheckStatus,
     /// Where the result is recorded.
@@ -1753,7 +1869,7 @@ impl CheckRegistry {
     fn evidence_was_used(
         &self,
         check_id: &CheckId,
-        release_bundle_id: &ReleaseBundleId,
+        release_bundle_identity: &ReleaseBundleIdentity,
         evidence_refs: &[EvidenceRef],
     ) -> bool {
         self.history.iter().any(|prior| {
@@ -1762,7 +1878,7 @@ impl CheckRegistry {
                 .iter()
                 .any(|evidence| evidence_refs.contains(evidence))
                 && (&prior.check_id == check_id
-                    || &prior.release_bundle_id != release_bundle_id
+                    || &prior.release_bundle_identity != release_bundle_identity
                     || prior.status == CheckStatus::Stale
                     || self
                         .invalidated_at(prior)
@@ -1795,7 +1911,7 @@ impl CheckRegistry {
         if record.status.is_pass()
             && self.evidence_was_used(
                 &record.check_id,
-                &record.release_bundle_id,
+                &record.release_bundle_identity,
                 &record.evidence_refs,
             )
         {
@@ -1857,7 +1973,11 @@ impl CheckRegistry {
             ));
         }
         if outcome.status.is_pass()
-            && self.evidence_was_used(check_id, &outcome.release_bundle_id, &outcome.evidence_refs)
+            && self.evidence_was_used(
+                check_id,
+                &outcome.release_bundle_identity,
+                &outcome.evidence_refs,
+            )
         {
             return Err(ReleaseError::invalid(
                 "check_outcome.evidence_refs",
@@ -1868,6 +1988,7 @@ impl CheckRegistry {
             return Err(ReleaseError::UnknownCheck(check_id.as_str().to_string()));
         };
         record.release_bundle_id = outcome.release_bundle_id;
+        record.release_bundle_identity = outcome.release_bundle_identity;
         record.status = outcome.status;
         record.evidence_refs = outcome.evidence_refs;
         record.last_verified_at_ns = verified_at_ns;
@@ -2040,7 +2161,7 @@ impl AcceptanceCheck {
         &self.evidence
     }
 
-    /// §6 `artifact` — the bundle the evidence was produced under.
+    /// §6 `artifact` — the display/reference label recorded with the evidence.
     pub const fn artifact(&self) -> Option<&ReleaseBundleId> {
         self.artifact.as_ref()
     }
@@ -2117,6 +2238,8 @@ impl TryFrom<AcceptanceCheckWire> for AcceptanceCheck {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PlatformAcceptance {
     release_bundle_id: ReleaseBundleId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_bundle_identity: Option<ReleaseBundleIdentity>,
     status: AcceptanceStatus,
     checks: Vec<AcceptanceCheck>,
 }
@@ -2127,6 +2250,10 @@ pub struct PlatformAcceptance {
 pub struct PlatformAcceptanceWire {
     /// §6 `release_bundle_id`.
     pub release_bundle_id: String,
+    /// Material manifest identity. Legacy FAIL reports can omit it, but an
+    /// evaluated or verified report always binds to a manifest identity.
+    #[serde(default)]
+    pub release_bundle_identity: Option<String>,
     /// §6 `status`.
     pub status: String,
     /// §6 `checks`.
@@ -2169,6 +2296,10 @@ impl PlatformAcceptanceWire {
                 "platform_acceptance.release_bundle_id",
                 wire.release_bundle_id,
             )?,
+            release_bundle_identity: wire
+                .release_bundle_identity
+                .map(ReleaseBundleIdentity::new)
+                .transpose()?,
             status: AcceptanceStatus::from_code(&wire.status)?,
             checks,
         })
@@ -2202,6 +2333,12 @@ impl PlatformAcceptance {
     /// §6 `release_bundle_id`.
     pub const fn release_bundle_id(&self) -> &ReleaseBundleId {
         &self.release_bundle_id
+    }
+
+    /// Evidence identity, present on every evaluated/verified report.
+    /// Only an unverified legacy FAIL report can lack it.
+    pub const fn release_bundle_identity(&self) -> Option<&ReleaseBundleIdentity> {
+        self.release_bundle_identity.as_ref()
     }
 
     /// §6 `status`.
@@ -2246,11 +2383,12 @@ impl PlatformAcceptance {
     ) -> Result<PlatformAcceptance, ReleaseError> {
         release.promotable()?;
         let release_bundle_id = release.release_bundle_id();
+        let release_bundle_identity = release.identity();
         for stage in LadderStage::ALL {
             let covered = registry.records().any(|record| {
                 record.ladder_stage == stage
                     && record.required
-                    && &record.release_bundle_id == release_bundle_id
+                    && record.release_bundle_identity == release_bundle_identity
                     && !record.evidence_refs.is_empty()
             });
             if !covered {
@@ -2262,7 +2400,7 @@ impl PlatformAcceptance {
         let mut checks = Vec::with_capacity(registry.len());
         let mut status = AcceptanceStatus::Pass;
         for record in registry.records() {
-            let own = &record.release_bundle_id == release_bundle_id;
+            let own = record.release_bundle_identity == release_bundle_identity;
             let effective = if own
                 && record.status.is_pass()
                 && record.last_verified_at_ns < release.built_at_ns()
@@ -2295,6 +2433,7 @@ impl PlatformAcceptance {
         }
         Ok(PlatformAcceptance {
             release_bundle_id: release_bundle_id.clone(),
+            release_bundle_identity: Some(release_bundle_identity),
             status,
             checks,
         })
