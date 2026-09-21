@@ -1,0 +1,80 @@
+# stockbot_io
+
+provider 수집 **one-shot job** 패키지(S8 E-4c). `ARCHITECTURE.md`:56 의 "Python job (one-shot)"
+= `spawn → 필요한 provider 만 load → Arrow/Parquet 출력 → manifest → exit`.
+
+정본: `plan/S8.md` §E · `plan/impl/IMP-50-DATA.md` §1(패키지 구조)·§2(ProviderAdapter)·
+§13(PIT)·§17(lifecycle) · `ARCHITECTURE.md`:56~57 · bars 계약 = `rust/stock-domain/src/arrow_schema.rs`.
+
+## 경계
+
+| 규칙 | 근거 |
+|---|---|
+| `stockbot` import 0 | `ARCHITECTURE.md`:57 thin adapter — 이 프로세스는 httpx 수준의 의존만 갖는다 |
+| pyarrow 의존 0 | 정규화된 행 dict 를 `stockcore.lake_commit_bars` 에 넘기고 **RecordBatch·Parquet 은 Rust 가 만든다**(`rust/stock-py/src/lake_io.rs`) |
+| 판단 권한 0 | 스캔·진입·주문 로직 없음. provider 는 원문을 계약 형태로 옮기기만 한다 |
+| 장기 daemon 0 | 프로세스는 커밋·manifest 뒤 종료한다. 재시도는 스케줄러 소관 |
+| 키는 env **이름**으로만 | `--api-key-env` 가 지목한 환경변수만 읽는다. env 파일 로드 없음, 값 로그 없음 |
+
+## 구조
+
+```text
+providers/base.py            ProviderAdapter Protocol · RawRequest/RawBatch/RawPayload · 계보(source_revisions)
+providers/kr/krx_daily.py    KRX Open API 일봉(sto/stk_bydd_trd · sto/ksq_bydd_trd)
+normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_ns = 개장 · PIT)
+jobs/ingest_bars.py          one-shot CLI
+manifest.py                  ingest_job.v1 job manifest (atomic write)
+```
+
+## 실행
+
+```bash
+KRX_OPENAPI_KEY=<키> .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_bars \
+  --provider krx --market KR --date 2026-09-19 --lake-root data/lake/canonical [--dry-run] \
+  [--symbols 005930,000660] [--api-key-env KRX_OPENAPI_KEY] [--allow-empty]
+```
+
+`python/` 이 `sys.path` 에 있어야 한다(`PYTHONPATH=python` 또는 테스트처럼 경로 주입).
+
+| 종료코드 | 뜻 |
+|---|---|
+| 0 | 커밋 성공 · dry-run 성공 · `--allow-empty` 로 선언한 0행 |
+| 2 | provider·정규화 실패(HTTP·응답 형식·행 계약·API 키 부재·설명 없는 0행) |
+| 3 | lake 실패(CAS 패배·schema 불일치·I/O) |
+
+manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없던 실행도 남긴다** —
+흔적이 성공한 실행에만 있으면 "돌지 않음"과 "돌았는데 못 넣음"을 구분할 수 없다. 예외는 인자
+자체가 틀린 경우(argparse 실패·`--date` 형식·provider 와 맞지 않는 `--market`)뿐이다: 남길 실행이
+아직 없고 파티션도 정해지지 않는다. 같은 `job_id` 의 manifest 가 이미 있으면 덮어쓰지 않고
+`FileExistsError` 다(실행 기록은 실행마다 하나).
+
+## 계약 판정 (이 패키지가 정하는 것)
+
+| 항목 | 규칙 | 이유 |
+|---|---|---|
+| `instrument_id` | KRX 단축코드 6자리 **원문 그대로** | 현재 프로젝트에 `MARKET:symbol` 같은 정본 형식이 없다. `rust/stock-migrate/src/bars.rs`:7 과 같은 판단이고, 정본 형식 결정은 `plan/S8.md` §E 대기 항목 |
+| `ts_ns` | 거래일 정규장 개장(KR 09:00 KST) | 봉 라벨 = 구간 시작. 날짜만 아는 값을 00:00 으로 찍는 것은 금지(IMP-50 §13). 상수는 `rust/stock-data/src/calendar/session.rs::KR_CONTINUOUS_OPEN` 과 같다 |
+| `pit_available_at_ns` | **응답 수신 완료 시각** | 일봉은 장 마감 후 발행된다. 거래일 00:00 도 개장 시각도 "알려진 순간"이 아니다 |
+| `price_scale` | 원문 문자열의 소수 자릿수를 `Decimal` 로 정확히 센 값(행 단위) | float 를 거치면 반올림 출처를 증명할 수 없다. KRX 일봉은 정수 원이라 실측 0 |
+| `quality` | 거래대금(`ACC_TRDVAL`) 결손 = `DEGRADED`, 그 외 `HEALTHY` | 결손을 0 으로 쓰지 않는다 |
+| 체결 없는 종목 | 가격 4개가 모두 0 + 거래량 0 = **커밋 제외**, manifest `no_trade_symbols` 에 기록 | KRX 는 미거래를 가격 0 으로 준다. 0 은 가격이 아니라 부재이고 bars 가격 열은 non-nullable 이다. 일부만 0 이거나 거래량이 있는데 0 이면 손상된 원문이라 오류 |
+| `source_revisions` | `krx_openapi:<date>:<endpoint>:<응답 sha256>` 정렬 | 계보는 lake 가 재시도에서 **순서까지** 정확 비교한다. 응답에서 기계적으로 유도돼야 재실행이 멱등하다 |
+| `expected_prev` | `CURRENT - 1`(없으면 0) | 재실행이 lake 의 멱등 경로로 들어가 같은 generation 을 돌려받는다. `rust/stock-migrate/src/bars.rs` 이관기와 같은 규칙 |
+
+## 알려진 한계
+
+- `bars.v1` 에는 NO_TRADE 열이 없다. 체결 없는 종목은 **행 자체가 없음**으로만 표현되고, 그
+  종목 목록은 job manifest 에만 남는다(IMP-50 §8 의 NO_TRADE ↔ MISSING 구분은 스키마 확장 대기).
+- 거래일 여부를 판단하지 않는다. KRX 는 휴장일·미발행·인증 문제를 모두 0행으로 주므로 0행은
+  기본적으로 실패(종료코드 2)이고, 호출자가 `--allow-empty` 로 예상을 선언해야 정상 종료다.
+- intraday(분봉) 버킷 파티션은 `stockcore.lake_commit_bars(buckets=...)` 로 열려 있으나 이
+  job 은 D1 만 수집한다.
+
+## 검증
+
+```bash
+.venv/Scripts/python.exe -m pytest tests/unit/test_stockbot_io_*.py -q
+.venv/Scripts/ruff.exe check python/
+```
+
+실 KRX 호출은 테스트에 없다 — 전부 `httpx.MockTransport` 오프라인이다.

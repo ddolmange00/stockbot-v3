@@ -1,9 +1,9 @@
 # stock-py
 
-`stock-domain`(도메인 계약)·`stock-data`(순수 커널)·`stock-strategy`(전략 컴파일러 계약)를 Python
-모듈 `stockcore` 로 노출하는 PyO3(abi3-py312) cdylib 이며 `rust/` workspace 멤버다. 계산 의미의
-정본은 Rust 쪽이고 이 crate 는 규칙을 다시 구현하지 않으며 `DomainError`·`KernelError` 는 전부
-`ValueError` 로 올린다
+`stock-domain`(도메인 계약)·`stock-data`(순수 커널)·`stock-strategy`(전략 컴파일러 계약)·
+`stock-lake`(Parquet 원자 커밋)를 Python 모듈 `stockcore` 로 노출하는 PyO3(abi3-py312) cdylib 이며
+`rust/` workspace 멤버다. 계산 의미의 정본은 Rust 쪽이고 이 crate 는 규칙을 다시 구현하지 않으며
+`DomainError`·`KernelError` 는 전부 `ValueError` 로 올린다
 (`ARCHITECTURE.md` §2-b · `STRATEGY.md` §3-5). 결측은 `None` 으로 올라오고 절대 `0` 이 되지 않는다.
 
 ## 계약 노출 (`src/lib.rs`, `stock-domain` + `stock-strategy`)
@@ -57,11 +57,41 @@ Python 원본과 의도적으로 다른 지점(전부 "조용한 값" 대신 거
 `compute_mfe_mae` 의 `mfe_bar`/`mae_bar` 는 `-1` 센티널이 아니라 `None` 이며,
 `compute_candidate_grade` 의 컷은 env 가 아니라 인자로만 들어온다.
 
+## lake 노출 (`src/lake_io.rs`, `stock-lake`)
+
+Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonical Parquet 을 쓰게
+하는 층이다(`ARCHITECTURE.md`:56~57). 정규화된 행 dict 목록을 받아 RecordBatch·커밋은 Rust 가
+한다. 모듈 이름이 `lake` 가 아닌 것은 `src/lib.rs` 가 계약 쪽 `stock_domain::lake` 를 같은
+이름으로 쓰기 때문이다.
+
+함수(4):
+
+| 함수 | 답하는 질문 |
+|---|---|
+| `lake_commit_bars(root, market, tf, date_iso, rows, *, writer_id, source_revisions, expected_prev, buckets=None)` | 이 행들을 다음 generation 으로 커밋해라 (반환 = manifest 요약: `generation·partition·rows·bytes·files[{path,sha256,rows,bytes}]·source_revisions·manifest_sha256·writer_id·schema_version·committed_at_ns`) |
+| `lake_read_bars(root, market, tf, date_iso, *, buckets=None, bucket_of=None, verify="sha256")` | 지금 커밋된 행은 무엇이고 신뢰할 수 없는 파일은 무엇인가 (`{generation, rows, quarantined}`) |
+| `lake_current_generation(root, dataset, partition)` | 이 파티션에 커밋된 generation (없으면 `None`) |
+| `lake_recover(root, dataset, partition, stale_lock_after_ns)` | 재기동 후 `CURRENT` 가 도달할 수 없게 된 것 (`RecoveryReport` dict) |
+
+- `rows` 의 dict 키는 `bars_schema` 14 열과 **정확히** 같다. 누락·타입 불일치(bool 포함)·미지 키·
+  계약 밖 `quality`·파티션과 다른 `market`·불가능한 봉 기하는 전부 `ValueError` 이고 메시지에
+  **리스트 위치**(`rows[7]: …`)가 들어간다. 기본값으로 채우지 않는다.
+- 봉 기하·scale 상한은 `stock_data::bar::Bar::with_turnover` 와 `Fixed::new` 가 판정한다(재구현 없음).
+- `stock_lake::LakeError` 는 `RuntimeError` 로 올라온다(`Display` 전문). 호출자가 "행이 틀렸다"와
+  "lake 가 거부했다"를 종료코드로 구분할 수 있어야 한다.
+- 파티션은 `stock_domain::lake::bars_partition`/`bars_partition_bucketed` 가 정한다. `buckets` 는
+  버킷 **개수**이며 커밋 하나는 파티션 하나이므로 모든 행이 같은 버킷이어야 하고(아니면 위치를
+  담은 거부), 읽기는 `bucket_of`(instrument_id)로 그 종목이 있는 버킷을 찾는다.
+- 디스크 I/O 는 `Python::detach`(GIL 해제) 안에서 한다.
+- 이 4 함수는 `contract_items` 합집합·conformance 대상이 아니다(`stock-lake` 는 계약 id 를 선언하지
+  않는다). 대조 = `tests/unit/test_stockbot_io_lake_bindings.py`.
+
 ## 빌드·검증
 
 빌드 = `cd rust/stock-py && <repo>/.venv/Scripts/python.exe -m maturin develop --release`(`.venv` 에
 maturin 이 없으면 `VIRTUAL_ENV` 를 `.venv` 로 두고 PATH 의 `maturin develop --release`).
 대조 = `tests/unit/test_stockcore_conformance.py`(계약) ·
-`tests/unit/test_stockcore_kernel_parity.py`(커널 parity — 미설치는 skip 이 아니라 실패).
-`stock-domain`·`stock-data`·`stock-strategy` 를 고친 뒤에는 `maturin develop` 을 다시 돌려야 테스트가
-현행을 본다.
+`tests/unit/test_stockcore_kernel_parity.py`(커널 parity — 미설치는 skip 이 아니라 실패) ·
+`tests/unit/test_stockbot_io_lake_bindings.py`(lake 경계).
+`stock-domain`·`stock-data`·`stock-strategy`·`stock-lake` 를 고친 뒤에는 `maturin develop` 을 다시
+돌려야 테스트가 현행을 본다.

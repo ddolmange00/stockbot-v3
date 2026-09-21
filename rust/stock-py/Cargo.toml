@@ -16,6 +16,8 @@ stock-domain = { path = "../stock-domain" }
 stock-data = { path = "../stock-data" }
 # S8 C 전략 컴파일러. 계약 선언(`abi::contract_items`)을 합집합에 넣기 위해서만 쓴다.
 stock-strategy = { path = "../stock-strategy" }
+# S8 E-1 lake. 커밋 원자성·CAS·manifest·복구 규칙의 정본이고 stock-py 는 행 변환만 한다.
+stock-lake = { path = "../stock-lake" }
 pyo3 = { workspace = true }
 # arrow is required to pattern-match `DataType` when mapping Arrow schemas to the
 # contract strings; it must stay on the same version as stock-domain's arrow.

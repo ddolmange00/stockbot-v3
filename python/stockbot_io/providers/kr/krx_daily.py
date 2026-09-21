@@ -1,0 +1,237 @@
+"""KRX Open API 일봉 provider (`sto/stk_bydd_trd` · `sto/ksq_bydd_trd`).
+
+엔드포인트·필드 이름은 현행 러너의 `stockbot/markets/kr/sources/krx_openapi_client.py` 가
+검증한 것과 같다(그 모듈을 import 하지는 않는다 — `ARCHITECTURE.md`:57 thin adapter):
+
+* base = ``https://data-dbg.krx.co.kr/svc/apis/``, 인증 = 헤더 ``AUTH_KEY``
+* 응답 = ``{"OutBlock_1": [ {...}, ... ]}``, 값은 전부 문자열. 오류 응답에는 ``OutBlock_1`` 이
+  없고 ``respCode``/``respMsg`` 만 온다
+* 종목 행 = ``ISU_CD``(6자리 단축코드) · ``BAS_DD`` · ``TDD_OPNPRC``/``TDD_HGPRC``/
+  ``TDD_LWPRC``/``TDD_CLSPRC`` · ``ACC_TRDVOL`` · ``ACC_TRDVAL``
+
+이 provider 가 원문에 대해 내리는 유일한 판정은 **체결 없는 종목**이다. KRX 는 그날 거래가
+없던 종목의 가격을 ``0`` 으로 준다(현행 모듈 주석의 실측: KOSPI 32 · KOSDAQ 89행). ``0`` 은
+가격이 아니라 부재이고, `bars` 의 가격 열은 non-nullable 이므로 그런 행은 **쓰지 않고**
+`NormalizedBars.no_trade_symbols` 로 세어 manifest 에 남긴다. 가격 일부만 0 이거나 거래량이
+있는데 가격이 0 인 행은 손상된 원문이라 오류다.
+
+키는 헤더로만 전달하며 로그·예외 메시지·manifest 어디에도 값이 들어가지 않는다.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import httpx
+
+from ...normalize.bars import (
+    QUALITY_DEGRADED,
+    QUALITY_HEALTHY,
+    NormalizedBars,
+    NormalizeError,
+    bars_row,
+    decimal_of,
+    integer_of,
+    session_open_ns,
+)
+from ..base import (
+    ProviderError,
+    RawBatch,
+    RawPayload,
+    RawRequest,
+    as_text,
+    payload_sha256,
+    require_rows,
+)
+
+PROVIDER_ID = "krx_openapi"
+PROVIDER_VERSION = "1.0.0"
+MARKET = "KR"
+TIMEFRAME = "D1"
+
+BASE_URL = "https://data-dbg.krx.co.kr/svc/apis/"
+#: 보드별 일별매매 엔드포인트. 두 응답이 한 거래일의 KR universe 를 이룬다.
+ENDPOINTS: tuple[str, ...] = ("sto/stk_bydd_trd", "sto/ksq_bydd_trd")
+ROWS_KEY = "OutBlock_1"
+DEFAULT_TIMEOUT_S = 30.0
+
+_PRICE_FIELDS = {
+    "open": "TDD_OPNPRC",
+    "high": "TDD_HGPRC",
+    "low": "TDD_LWPRC",
+    "close": "TDD_CLSPRC",
+}
+_SYMBOL_FIELD = "ISU_CD"
+_DATE_FIELD = "BAS_DD"
+_VOLUME_FIELD = "ACC_TRDVOL"
+_TURNOVER_FIELD = "ACC_TRDVAL"
+
+
+class KrxDailyProvider:
+    """KRX Open API 일봉 어댑터 (`ProviderAdapter` 구현)."""
+
+    provider_id = PROVIDER_ID
+    version = PROVIDER_VERSION
+
+    def __init__(
+        self,
+        api_key: str,
+        client: httpx.Client,
+        *,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        now_ns: Any = time.time_ns,
+    ) -> None:
+        if not api_key:
+            raise ProviderError("KRX API 키가 비어 있다")
+        self._api_key = api_key
+        self._client = client
+        self._timeout_s = timeout_s
+        self._now_ns = now_ns
+
+    # ── fetch ────────────────────────────────────────────────────────────
+    def fetch(self, request: RawRequest) -> RawBatch:
+        """두 보드의 일별매매를 가져온다. HTTP·형식 실패는 :class:`ProviderError`."""
+        if request.market != MARKET:
+            raise ProviderError(f"{PROVIDER_ID} 는 {MARKET} 만 다룬다 (요청: {request.market})")
+        bas_dd = request.date_iso.replace("-", "")
+        if len(bas_dd) != 8 or not bas_dd.isdigit():
+            raise ProviderError(f"date 는 YYYY-MM-DD 여야 한다: {request.date_iso}")
+
+        payloads: list[RawPayload] = []
+        for endpoint in ENDPOINTS:
+            params = {"basDd": bas_dd}
+            try:
+                response = self._client.get(
+                    BASE_URL + endpoint,
+                    params=params,
+                    headers={"AUTH_KEY": self._api_key},
+                    timeout=self._timeout_s,
+                )
+            except httpx.HTTPError as exc:  # 네트워크·타임아웃 — 키는 메시지에 없다
+                raise ProviderError(f"{endpoint}: HTTP 전송 실패 ({type(exc).__name__})") from exc
+            fetched_at_ns = int(self._now_ns())
+            if response.status_code != 200:
+                raise ProviderError(f"{endpoint}: HTTP {response.status_code}")
+            try:
+                body = response.json()
+            except ValueError as exc:
+                raise ProviderError(f"{endpoint}: 비-JSON 응답 (HTTP 200)") from exc
+            if not isinstance(body, dict):
+                raise ProviderError(f"{endpoint}: 응답이 객체가 아니다 ({type(body).__name__})")
+            if ROWS_KEY not in body:
+                # 오류 응답은 respCode/respMsg 만 온다. 빈 목록으로 중화하지 않는다.
+                detail = as_text(body.get("respMsg")) or as_text(body.get("respCode")) or "사유 없음"
+                raise ProviderError(f"{endpoint}: {ROWS_KEY} 부재 ({detail})")
+            require_rows(body[ROWS_KEY], endpoint)
+            payloads.append(
+                RawPayload(
+                    endpoint=endpoint,
+                    params=params,
+                    body=body,
+                    sha256=payload_sha256(body),
+                    fetched_at_ns=fetched_at_ns,
+                )
+            )
+        return RawBatch(
+            provider_id=self.provider_id,
+            version=self.version,
+            request=request,
+            payloads=tuple(payloads),
+        )
+
+    # ── normalize ────────────────────────────────────────────────────────
+    def normalize(self, raw: RawBatch) -> list[dict[str, Any]]:
+        """`ProviderAdapter` 계약. 세부 집계가 필요하면 :meth:`normalize_report`."""
+        return self.normalize_report(raw).rows
+
+    def normalize_report(self, raw: RawBatch) -> NormalizedBars:
+        """원문 → `bars` 14 열 dict + 버려진 행 집계."""
+        date_iso = raw.request.date_iso
+        wanted = set(raw.request.symbols) if raw.request.symbols is not None else None
+        ts_ns = session_open_ns(MARKET, date_iso)
+        bas_dd = date_iso.replace("-", "")
+        report = NormalizedBars()
+        seen: set[str] = set()
+
+        for payload in raw.payloads:
+            rows = require_rows(payload.body[ROWS_KEY], payload.endpoint)
+            for index, source in enumerate(rows):
+                where = f"{payload.endpoint}[{index}]"
+                symbol = as_text(source.get(_SYMBOL_FIELD))
+                if not symbol:
+                    raise NormalizeError(f"{where}: {_SYMBOL_FIELD} 가 비어 있다")
+                if wanted is not None and symbol not in wanted:
+                    continue
+                row_date = as_text(source.get(_DATE_FIELD))
+                if row_date != bas_dd:
+                    raise NormalizeError(
+                        f"{where} ({symbol}): {_DATE_FIELD}={row_date!r} 는 요청 거래일 {bas_dd} 가 아니다"
+                    )
+                if symbol in seen:
+                    raise NormalizeError(f"{where}: {symbol} 이 같은 거래일에 두 번 왔다")
+                seen.add(symbol)
+
+                prices = {
+                    name: decimal_of(as_text(source.get(field)), f"{where} ({symbol}) {field}")
+                    for name, field in _PRICE_FIELDS.items()
+                }
+                volume = integer_of(
+                    as_text(source.get(_VOLUME_FIELD)), f"{where} ({symbol}) {_VOLUME_FIELD}"
+                )
+                zero_prices = [name for name, value in prices.items() if value == 0]
+                if zero_prices:
+                    if len(zero_prices) == len(prices) and volume == 0:
+                        report.no_trade_symbols.append(symbol)
+                        continue
+                    raise NormalizeError(
+                        f"{where} ({symbol}): 가격 {sorted(zero_prices)} 만 0 이고 "
+                        f"volume={volume} 이다 — 부재와 체결을 함께 주장하는 원문"
+                    )
+
+                turnover_text = as_text(source.get(_TURNOVER_FIELD))
+                if turnover_text:
+                    turnover: int | None = integer_of(
+                        turnover_text, f"{where} ({symbol}) {_TURNOVER_FIELD}"
+                    )
+                    quality = QUALITY_HEALTHY
+                else:
+                    # 거래대금 결손 = 계약 미달이지 0 이 아니다.
+                    turnover = None
+                    quality = QUALITY_DEGRADED
+                    report.degraded_rows += 1
+
+                report.rows.append(
+                    bars_row(
+                        instrument_id=symbol,
+                        market=MARKET,
+                        ts_ns=ts_ns,
+                        prices=prices,
+                        volume=volume,
+                        turnover=turnover,
+                        pit_available_at_ns=payload.fetched_at_ns,
+                        quality=quality,
+                        source_id=PROVIDER_ID,
+                    )
+                )
+
+        report.no_trade_symbols.sort()
+        report.rows.sort(key=_row_order)
+        return report
+
+
+def _row_order(row: dict[str, Any]) -> tuple[str, int]:
+    """커밋 순서를 결정론으로 고정한다 — 파일 바이트가 같아야 재실행이 멱등하다."""
+    return (str(row["instrument_id"]), int(row["ts_ns"]))
+
+
+__all__ = [
+    "BASE_URL",
+    "ENDPOINTS",
+    "MARKET",
+    "PROVIDER_ID",
+    "PROVIDER_VERSION",
+    "ROWS_KEY",
+    "TIMEFRAME",
+    "KrxDailyProvider",
+]

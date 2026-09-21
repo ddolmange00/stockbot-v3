@@ -8,6 +8,9 @@
 //! 노출한다([`CONTRACT_CRATES`]) — 합치는 규칙이 한 곳에 있어야 중복 선언이 드러난다.
 
 mod kernel;
+// `stock-lake` 바인딩. 모듈 이름이 `lake` 가 아닌 이유는 이 파일이 계약 쪽
+// `stock_domain::lake`(파티션 규칙)를 같은 이름으로 쓰고 있기 때문이다.
+mod lake_io;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -457,5 +460,6 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(arrow_schema_json, m)?)?;
     m.add_function(wrap_pyfunction!(bars_schema_json, m)?)?;
     kernel::register(m)?;
+    lake_io::register(m)?;
     Ok(())
 }

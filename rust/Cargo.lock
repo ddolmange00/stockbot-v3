@@ -2333,6 +2333,7 @@ dependencies = [
  "serde_json",
  "stock-data",
  "stock-domain",
+ "stock-lake",
  "stock-strategy",
 ]
 
