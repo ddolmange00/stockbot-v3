@@ -22,6 +22,21 @@
 //! Both refusals are *recorded*: `human.sql` keeps `REJECTED` rows with a
 //! `reject_reason`, and "nothing happened" is not an answer to a click.
 //!
+//! # The same two checks run again at the handoff
+//!
+//! Durable-before-action puts a persisted `RECEIVED` row between the checks and
+//! the act, so the checks alone decide nothing: the TTL can elapse and the
+//! target can move while the row waits. [`CommandLedger::dispatch`] therefore
+//! re-runs expiry and current revision in the same order, against the instant
+//! and the revision at the handoff (IN-0037: expected entity revision + TTL,
+//! `REJECT_STALE_COMMAND`, no automatic re-interpretation). Intake keeps its
+//! own copy of the checks — a command that is already dead should never cost a
+//! runtime evaluation — and neither check substitutes for the other.
+//!
+//! `apply` needs no third copy: it can only follow a `DISPATCHED` row, and the
+//! runtime has acted by then. Withdrawing a command that is already in flight
+//! is [`CommandLedger::reject`], not a re-check.
+//!
 //! # Idempotency
 //!
 //! `IMP-60` §3: *"더블클릭/reconnect 재전송은 command_id idempotent."* Resending
@@ -517,10 +532,12 @@ code_enum! {
     /// These are *judgements*, not contract errors: the command was
     /// well-formed and the system declined it. Each one is a durable row.
     pub enum RejectReason {
-        /// `now_ns` is past `expires_at_ns` (`IMP-60` §3).
+        /// `now_ns` is past `expires_at_ns` at intake or at the runtime
+        /// handoff (`IMP-60` §3).
         Expired => "EXPIRED",
-        /// The target moved since the operator looked at it (`IMP-60` §3,
-        /// IN-0037: no automatic re-interpretation).
+        /// The target moved since the operator looked at it — at intake or
+        /// between intake and the handoff (`IMP-60` §3, IN-0037: no automatic
+        /// re-interpretation).
         StaleCommand => "STALE_COMMAND",
         /// A risk-increasing command arrived without the latest read-model
         /// refresh (`IMP-60` §4).
@@ -542,6 +559,14 @@ code_enum! {
         ActorMismatch => "ACTOR_MISMATCH",
         /// No append-only approval event backs a risk-increasing command.
         MissingApproval => "MISSING_APPROVAL",
+        /// An evidence timestamp is later than the dispatch instant. Nothing
+        /// that has not happened yet can authorise an action now (IN-0014
+        /// clock health: a clock incident is fail-safe, not a pass).
+        FutureEvidence => "FUTURE_EVIDENCE",
+        /// Evidence that must be *about this command* — the refresh the
+        /// operator read, the confirmation they clicked — is stamped before the
+        /// command was issued, so it was gathered for something else.
+        EvidencePrecedesCommand => "EVIDENCE_PRECEDES_COMMAND",
     }
 }
 
@@ -1263,24 +1288,38 @@ impl CommandLedger {
         })
     }
 
-    /// Hands a received command to the runtime, against §4 evidence.
+    /// Hands a received command to the runtime, against the world as it is at
+    /// `now_ns` and §4 evidence.
     ///
-    /// Three things are checked in order: the class has the axes it needs
-    /// ([`authorize`]), the authenticated actor is the actor the command
-    /// claims, and the evidence was gathered against the revision the command
-    /// carries. A failure at any of them is a durable `REJECTED` row, not an
-    /// error — the operator clicked, and the ledger has to say what happened.
+    /// The handoff, not intake, is the moment that matters, so §3's two checks
+    /// run here again in §3's order against `now_ns` and `current_revision` —
+    /// the *current* revision of the target, read at the handoff, not the one
+    /// intake saw. A command whose TTL elapsed while it sat in `RECEIVED`, or
+    /// whose target moved in the meantime, is refused here (IN-0037). Then the
+    /// class has the axes it needs ([`authorize`]) and the evidence is checked
+    /// to be about this command — the same actor, the same revision, and
+    /// gathered at a time that had already happened.
+    ///
+    /// Every one of those failures is a durable `REJECTED` row on the same
+    /// command and the same audit ledger (IN-0093: *"모든 명령은 동일
+    /// HumanCommand/audit 원장 통과"*), returned as the
+    /// [`CommandOutcome::Rejected`] intake would have returned rather than as
+    /// an error — the operator clicked, and the ledger has to say what
+    /// happened. A [`SurfaceError`] is reserved for calls the lifecycle never
+    /// allows, which leave the book untouched.
     ///
     /// # Errors
     ///
     /// * [`SurfaceError::UnknownCommand`] — nothing was received under this id
     ///   (durable-before-action).
     /// * [`SurfaceError::IllegalTransition`] — the row is not `RECEIVED`.
+    /// * [`SurfaceError::InvalidField`] — `now_ns` is not positive.
     pub fn dispatch(
         &mut self,
         command_id: &CommandId,
         evidence: &RiskApproval,
         now_ns: i64,
+        current_revision: u64,
     ) -> Result<CommandOutcome, SurfaceError> {
         let now_ns = positive_ns("dispatch.now_ns", now_ns)?;
         let record = self
@@ -1294,9 +1333,22 @@ impl CommandLedger {
             });
         }
 
-        let refusal = match authorize(record.command().kind(), evidence) {
-            Err(rejection) => Some(rejection),
-            Ok(()) => Self::evidence_binding(record.command(), evidence),
+        let command = record.command();
+        let refusal = if now_ns > command.expires_at_ns() {
+            Some(rejection(
+                RejectReason::Expired,
+                "command TTL elapsed before the runtime handoff",
+            ))
+        } else if current_revision != command.expected_revision() {
+            Some(rejection(
+                RejectReason::StaleCommand,
+                "target revision moved between intake and the runtime handoff",
+            ))
+        } else {
+            match authorize(command.kind(), evidence) {
+                Err(rejection) => Some(rejection),
+                Ok(()) => Self::evidence_binding(command, evidence, now_ns),
+            }
         };
         let outcome = match refusal {
             Some(rejection) => CommandOutcome::Rejected(rejection),
@@ -1306,20 +1358,60 @@ impl CommandLedger {
         Ok(outcome)
     }
 
-    /// Checks that the evidence is about *this* command.
+    /// Checks that the evidence is about *this* command, at a time that had
+    /// already happened when the command was dispatched.
     ///
     /// [`authorize`] proves the axes exist; this proves they belong together.
     /// Without it, a genuine approval for one position would authorise a
     /// command against another, and an authenticated session would authorise
     /// commands issued under someone else's name — which is exactly the
     /// "`issued_by` as authentication" failure in a different coat.
-    fn evidence_binding(command: &HumanCommand, evidence: &RiskApproval) -> Option<Rejection> {
+    ///
+    /// # Who
+    ///
+    /// Both the authenticated session and the explicit confirmation are bound
+    /// to [`HumanCommand::actor`], which makes them each other's: the person
+    /// who clicked confirm is the person whose credential the surface verified.
+    /// A confirmation collected from somebody else is not a second signature,
+    /// it is somebody else's click; dual control, where it is wanted, is the
+    /// separate [`ApprovalEvent::approver`] axis, which is deliberately *not*
+    /// bound to the command actor.
+    ///
+    /// # When
+    ///
+    /// Every timestamp that authorises this dispatch must be at or before
+    /// `now_ns`: future-dated evidence would let a wrong clock — or a forged
+    /// field — satisfy §4 with something that has not happened (IN-0014 clock
+    /// health, fail-safe on skew). The two axes that exist only for this
+    /// command, the refresh the operator read and the confirmation they
+    /// clicked, must additionally be at or after
+    /// [`HumanCommand::issued_at_ns`]: a screen read before the command was
+    /// issued is not "latest state refresh" for it.
+    ///
+    /// [`ActorAuth`] and [`ApprovalEvent`] carry no such lower bound on
+    /// purpose — a session is authenticated before the click, and a standing
+    /// approval is granted before the command it authorises. No freshness TTL
+    /// is invented for either; §4 names none.
+    fn evidence_binding(
+        command: &HumanCommand,
+        evidence: &RiskApproval,
+        now_ns: i64,
+    ) -> Option<Rejection> {
         if let Some(auth) = evidence.actor_auth()
             && auth.actor() != command.actor()
         {
             return Some(rejection(
                 RejectReason::ActorMismatch,
-                "the authenticated actor is not the actor the command claims",
+                "actor_auth.actor is not the actor the command claims",
+            ));
+        }
+        if let Some(confirm) = evidence.confirm()
+            && confirm.actor() != command.actor()
+        {
+            return Some(rejection(
+                RejectReason::ActorMismatch,
+                "explicit_confirm.actor is not the actor the command claims; \
+                 a separate approver belongs in approval_event.approver",
             ));
         }
         if let Some(refresh) = evidence.state_refresh()
@@ -1337,6 +1429,52 @@ impl CommandLedger {
                 RejectReason::ExpectedRevisionMismatch,
                 "the approved revision is not the revision the command carries",
             ));
+        }
+
+        let refresh_at_ns = evidence.state_refresh().map(StateRefresh::observed_at_ns);
+        let confirm_at_ns = evidence.confirm().map(ExplicitConfirm::confirmed_at_ns);
+        let not_yet: [(Option<i64>, &'static str); 4] = [
+            (
+                refresh_at_ns,
+                "state_refresh.observed_at_ns is after the dispatch instant",
+            ),
+            (
+                confirm_at_ns,
+                "explicit_confirm.confirmed_at_ns is after the dispatch instant",
+            ),
+            (
+                evidence.actor_auth().map(ActorAuth::verified_at_ns),
+                "actor_auth.verified_at_ns is after the dispatch instant",
+            ),
+            (
+                evidence.approval().map(ApprovalEvent::granted_at_ns),
+                "approval_event.granted_at_ns is after the dispatch instant",
+            ),
+        ];
+        for (at_ns, detail) in not_yet {
+            if let Some(at_ns) = at_ns
+                && at_ns > now_ns
+            {
+                return Some(rejection(RejectReason::FutureEvidence, detail));
+            }
+        }
+
+        let before_the_command: [(Option<i64>, &'static str); 2] = [
+            (
+                refresh_at_ns,
+                "state_refresh.observed_at_ns predates the command it is offered for",
+            ),
+            (
+                confirm_at_ns,
+                "explicit_confirm.confirmed_at_ns predates the command it is offered for",
+            ),
+        ];
+        for (at_ns, detail) in before_the_command {
+            if let Some(at_ns) = at_ns
+                && at_ns < command.issued_at_ns()
+            {
+                return Some(rejection(RejectReason::EvidencePrecedesCommand, detail));
+            }
         }
         None
     }

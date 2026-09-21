@@ -8,6 +8,13 @@
 //! five §4 axes is individually load-bearing, that a risk-reducing command
 //! still cannot move without an authenticated actor, and that every refused
 //! call leaves the book exactly as it was.
+//!
+//! The last section is the hostile half: the TTL elapsing and the target moving
+//! *after* intake wrote the durable row, a confirmation collected from another
+//! actor, and evidence stamped in the future or before the command it claims to
+//! authorise. Each of those passed before the checks existed, so each is pinned
+//! by the outcome *and* by the absence of a `DISPATCHED` entry — a refusal that
+//! still handed the command to the runtime would satisfy the outcome alone.
 
 use stock_domain::human::HumanCommandState;
 use stock_surface::command::{
@@ -245,6 +252,7 @@ fn a_resend_after_dispatch_still_replays_the_intake_verdict() {
             &CommandId::new("cmd-1").expect("id"),
             &full_evidence(),
             ISSUED_AT + 2 * SECOND,
+            REVISION,
         )
         .expect("dispatch");
 
@@ -348,7 +356,7 @@ fn nothing_dispatches_without_a_received_row() {
     let id = CommandId::new("never-received").expect("id");
 
     let error = ledger
-        .dispatch(&id, &full_evidence(), ISSUED_AT)
+        .dispatch(&id, &full_evidence(), ISSUED_AT, REVISION)
         .expect_err("no row");
     assert!(matches!(error, SurfaceError::UnknownCommand(ref got) if got == "never-received"));
 
@@ -374,7 +382,7 @@ fn a_rejected_intake_cannot_be_dispatched() {
     let id = CommandId::new("cmd-1").expect("id");
 
     let error = ledger
-        .dispatch(&id, &full_evidence(), ISSUED_AT + TTL + 2)
+        .dispatch(&id, &full_evidence(), ISSUED_AT + TTL + 2, REVISION)
         .expect_err("terminal");
 
     assert!(matches!(
@@ -394,11 +402,11 @@ fn a_command_cannot_be_dispatched_twice() {
         .expect("intake");
     let id = CommandId::new("cmd-1").expect("id");
     ledger
-        .dispatch(&id, &full_evidence(), ISSUED_AT + 2 * SECOND)
+        .dispatch(&id, &full_evidence(), ISSUED_AT + 2 * SECOND, REVISION)
         .expect("dispatch");
 
     let error = ledger
-        .dispatch(&id, &full_evidence(), ISSUED_AT + 3 * SECOND)
+        .dispatch(&id, &full_evidence(), ISSUED_AT + 3 * SECOND, REVISION)
         .expect_err("second dispatch");
 
     assert!(matches!(
@@ -419,7 +427,7 @@ fn an_applied_command_is_terminal() {
         .expect("intake");
     let id = CommandId::new("cmd-1").expect("id");
     ledger
-        .dispatch(&id, &full_evidence(), ISSUED_AT + 2 * SECOND)
+        .dispatch(&id, &full_evidence(), ISSUED_AT + 2 * SECOND, REVISION)
         .expect("dispatch");
     ledger.apply(&id, ISSUED_AT + 3 * SECOND).expect("apply");
 
@@ -448,7 +456,7 @@ fn the_entry_log_records_every_transition_in_order() {
         .expect("intake");
     let id = CommandId::new("cmd-1").expect("id");
     ledger
-        .dispatch(&id, &full_evidence(), ISSUED_AT + 2 * SECOND)
+        .dispatch(&id, &full_evidence(), ISSUED_AT + 2 * SECOND, REVISION)
         .expect("dispatch");
     ledger.apply(&id, ISSUED_AT + 3 * SECOND).expect("apply");
 
@@ -567,7 +575,7 @@ fn an_issued_by_string_is_not_authentication() {
     let other = ActorId::new("someone-else").expect("actor");
     let evidence = full_evidence().with_actor_auth(auth_for(&other));
     let outcome = ledger
-        .dispatch(&id, &evidence, ISSUED_AT + 2 * SECOND)
+        .dispatch(&id, &evidence, ISSUED_AT + 2 * SECOND, REVISION)
         .expect("dispatch");
 
     assert_eq!(
@@ -591,7 +599,7 @@ fn the_refresh_must_be_of_the_revision_the_command_carries() {
     let stale_refresh = full_evidence()
         .with_state_refresh(StateRefresh::new(REVISION - 1, ISSUED_AT).expect("refresh"));
     let outcome = ledger
-        .dispatch(&id, &stale_refresh, ISSUED_AT + 2 * SECOND)
+        .dispatch(&id, &stale_refresh, ISSUED_AT + 2 * SECOND, REVISION)
         .expect("dispatch");
 
     assert_eq!(
@@ -610,7 +618,7 @@ fn the_approval_must_name_the_revision_the_command_carries() {
 
     let wrong_revision = full_evidence().with_expected_revision(REVISION + 1);
     let outcome = ledger
-        .dispatch(&id, &wrong_revision, ISSUED_AT + 2 * SECOND)
+        .dispatch(&id, &wrong_revision, ISSUED_AT + 2 * SECOND, REVISION)
         .expect("dispatch");
 
     assert_eq!(
@@ -628,7 +636,7 @@ fn a_refused_dispatch_is_recorded_not_lost() {
     let id = CommandId::new("cmd-2").expect("id");
 
     let outcome = ledger
-        .dispatch(&id, &RiskApproval::none(), ISSUED_AT + 2 * SECOND)
+        .dispatch(&id, &RiskApproval::none(), ISSUED_AT + 2 * SECOND, REVISION)
         .expect("dispatch");
 
     assert!(matches!(outcome, CommandOutcome::Rejected(_)));
@@ -655,7 +663,7 @@ fn a_fully_evidenced_risk_increase_dispatches() {
     let id = CommandId::new("cmd-2").expect("id");
 
     let outcome = ledger
-        .dispatch(&id, &full_evidence(), ISSUED_AT + 2 * SECOND)
+        .dispatch(&id, &full_evidence(), ISSUED_AT + 2 * SECOND, REVISION)
         .expect("dispatch");
 
     assert_eq!(
@@ -744,4 +752,295 @@ fn a_json_command_with_a_dead_ttl_is_refused_at_the_boundary() {
         &format!("\"expires_at_ns\":{ISSUED_AT}"),
     );
     assert!(serde_json::from_str::<HumanCommand>(&forged).is_err());
+}
+
+// ── the handoff re-checks §3 (IN-0037) ───────────────────────────────────────
+
+/// When the fixtures hand a command to the runtime.
+const DISPATCH_AT: i64 = ISSUED_AT + 2 * SECOND;
+
+/// A ledger holding one `RECEIVED` risk-increasing command, plus its id.
+fn received_add() -> (CommandLedger, CommandId) {
+    let mut ledger = CommandLedger::new();
+    ledger
+        .intake(add_command(), ISSUED_AT + SECOND, REVISION)
+        .expect("intake");
+    (ledger, CommandId::new("cmd-2").expect("id"))
+}
+
+/// §4 evidence with every timestamp chosen and the confirming actor named.
+///
+/// Stamp order: state refresh, confirm, actor auth, approval.
+fn evidence_stamped(stamps: [i64; 4], confirm_actor: &ActorId) -> RiskApproval {
+    RiskApproval::none()
+        .with_state_refresh(StateRefresh::new(REVISION, stamps[0]).expect("refresh"))
+        .with_expected_revision(REVISION)
+        .with_confirm(ExplicitConfirm::new(confirm_actor.clone(), stamps[1]).expect("confirm"))
+        .with_actor_auth(
+            ActorAuth::new(
+                actor(),
+                AuthMethod::WindowsSid,
+                "S-1-5-21-0-0-0-1001",
+                stamps[2],
+            )
+            .expect("actor auth"),
+        )
+        .with_approval(
+            ApprovalEvent::new(
+                ApprovalId::new("appr-1").expect("approval id"),
+                actor(),
+                stamps[3],
+            )
+            .expect("approval"),
+        )
+}
+
+/// Whether the book ever moved this command into the runtime's hands.
+fn ever_dispatched(ledger: &CommandLedger) -> bool {
+    ledger
+        .entries()
+        .iter()
+        .any(|entry| entry.to == HumanCommandState::Dispatched)
+}
+
+#[test]
+fn a_command_that_expires_before_the_handoff_is_refused_at_the_handoff() {
+    // Intake accepted it inside the window; the TTL then elapsed while the row
+    // sat in RECEIVED. The handoff is the moment that matters.
+    let (mut ledger, id) = received_add();
+
+    let outcome = ledger
+        .dispatch(&id, &full_evidence(), ISSUED_AT + TTL + 1, REVISION)
+        .expect("dispatch");
+
+    assert_eq!(
+        outcome.rejection().map(Rejection::reason),
+        Some(RejectReason::Expired)
+    );
+    assert_eq!(
+        ledger.record(&id).map(|record| record.state()),
+        Some(HumanCommandState::Rejected)
+    );
+    assert!(
+        !ever_dispatched(&ledger),
+        "an expired command reached the runtime"
+    );
+    assert_eq!(ledger.entries().len(), 2, "the refusal is a durable row");
+}
+
+#[test]
+fn a_handoff_at_the_expiry_instant_is_still_live() {
+    // `now > expires_at`, not `>=` — the same boundary intake uses.
+    let (mut ledger, id) = received_add();
+
+    let outcome = ledger
+        .dispatch(&id, &full_evidence(), ISSUED_AT + TTL, REVISION)
+        .expect("dispatch");
+
+    assert_eq!(
+        outcome,
+        CommandOutcome::Accepted(HumanCommandState::Dispatched)
+    );
+}
+
+#[test]
+fn a_target_that_moves_between_intake_and_the_handoff_is_stale() {
+    // IN-0037: the revision the runtime would act against is not the one the
+    // operator read, and re-interpreting the command against the new state is
+    // exactly what is forbidden.
+    let (mut ledger, id) = received_add();
+
+    let outcome = ledger
+        .dispatch(&id, &full_evidence(), DISPATCH_AT, REVISION + 1)
+        .expect("dispatch");
+
+    assert_eq!(
+        outcome.rejection().map(Rejection::reason),
+        Some(RejectReason::StaleCommand)
+    );
+    assert_eq!(
+        ledger.record(&id).map(|record| record.state()),
+        Some(HumanCommandState::Rejected)
+    );
+    assert!(
+        !ever_dispatched(&ledger),
+        "a stale command reached the runtime"
+    );
+}
+
+#[test]
+fn the_handoff_checks_expiry_before_revision() {
+    // Same order as §3 intake, so the two copies of the check cannot disagree
+    // about which refusal an operator is shown.
+    let (mut ledger, id) = received_add();
+
+    let outcome = ledger
+        .dispatch(&id, &full_evidence(), ISSUED_AT + TTL + 1, REVISION + 99)
+        .expect("dispatch");
+
+    assert_eq!(
+        outcome.rejection().map(Rejection::reason),
+        Some(RejectReason::Expired)
+    );
+}
+
+// ── §4 evidence belongs to this actor, at a time that has happened ───────────
+
+#[test]
+fn a_confirmation_from_somebody_else_does_not_authorise_the_command() {
+    // Command and credential both say `owner`; the confirm click came from
+    // another session. Dual control lives in approval_event.approver, not in
+    // mixing one person's confirm into another's command.
+    let (mut ledger, id) = received_add();
+    let other = ActorId::new("different-actor").expect("actor");
+
+    let outcome = ledger
+        .dispatch(
+            &id,
+            &evidence_stamped([ISSUED_AT; 4], &other),
+            DISPATCH_AT,
+            REVISION,
+        )
+        .expect("dispatch");
+
+    let rejection = outcome.rejection().expect("rejection");
+    assert_eq!(rejection.reason(), RejectReason::ActorMismatch);
+    assert!(
+        rejection.detail().contains("explicit_confirm.actor"),
+        "the refusal must name the axis: {}",
+        rejection.detail()
+    );
+    assert_eq!(
+        ledger.record(&id).map(|record| record.state()),
+        Some(HumanCommandState::Rejected)
+    );
+    assert!(
+        !ever_dispatched(&ledger),
+        "a foreign confirm reached the runtime"
+    );
+}
+
+#[test]
+fn future_dated_evidence_never_authorises_a_dispatch() {
+    // Every §4 timestamp stamped 100s ahead of a handoff at T0+2s: a clock
+    // incident or a forged field, never an authorisation (IN-0014).
+    let future = ISSUED_AT + 100 * SECOND;
+    let (mut ledger, id) = received_add();
+    let outcome = ledger
+        .dispatch(
+            &id,
+            &evidence_stamped([future; 4], &actor()),
+            DISPATCH_AT,
+            REVISION,
+        )
+        .expect("dispatch");
+    assert_eq!(
+        outcome.rejection().map(Rejection::reason),
+        Some(RejectReason::FutureEvidence)
+    );
+    assert!(!ever_dispatched(&ledger));
+
+    // Each of the four axes is individually load-bearing.
+    for axis in 0..4 {
+        let mut stamps = [ISSUED_AT; 4];
+        stamps[axis] = DISPATCH_AT + 1;
+        let (mut ledger, id) = received_add();
+        let outcome = ledger
+            .dispatch(
+                &id,
+                &evidence_stamped(stamps, &actor()),
+                DISPATCH_AT,
+                REVISION,
+            )
+            .expect("dispatch");
+        assert_eq!(
+            outcome.rejection().map(Rejection::reason),
+            Some(RejectReason::FutureEvidence),
+            "axis {axis} one nanosecond ahead of the handoff was accepted"
+        );
+    }
+}
+
+#[test]
+fn a_refresh_or_confirm_older_than_the_command_is_refused() {
+    // The two axes that exist only for this command: a screen read before the
+    // command was issued is not the refresh the operator acted on, and a click
+    // that predates the command confirmed something else.
+    for axis in 0..2 {
+        let mut stamps = [ISSUED_AT; 4];
+        stamps[axis] = ISSUED_AT - 1;
+        let (mut ledger, id) = received_add();
+        let outcome = ledger
+            .dispatch(
+                &id,
+                &evidence_stamped(stamps, &actor()),
+                DISPATCH_AT,
+                REVISION,
+            )
+            .expect("dispatch");
+        assert_eq!(
+            outcome.rejection().map(Rejection::reason),
+            Some(RejectReason::EvidencePrecedesCommand),
+            "axis {axis} gathered before the command was accepted"
+        );
+        assert!(!ever_dispatched(&ledger));
+    }
+}
+
+#[test]
+fn evidence_inside_the_causal_window_dispatches() {
+    // Refresh and confirm between issue and handoff. The session was
+    // authenticated and the approval granted beforehand — the normal order,
+    // and neither carries a lower bound §4 does not state.
+    let (mut ledger, id) = received_add();
+    let evidence = evidence_stamped(
+        [
+            ISSUED_AT + SECOND,
+            DISPATCH_AT,
+            ISSUED_AT - SECOND,
+            ISSUED_AT - 10 * SECOND,
+        ],
+        &actor(),
+    );
+
+    let outcome = ledger
+        .dispatch(&id, &evidence, DISPATCH_AT, REVISION)
+        .expect("dispatch");
+
+    assert_eq!(
+        outcome,
+        CommandOutcome::Accepted(HumanCommandState::Dispatched)
+    );
+}
+
+#[test]
+fn reject_reason_codes_are_stable() {
+    let codes: Vec<&str> = RejectReason::ALL
+        .iter()
+        .map(|reason| reason.code())
+        .collect();
+    assert_eq!(
+        codes,
+        vec![
+            "EXPIRED",
+            "STALE_COMMAND",
+            "MISSING_STATE_REFRESH",
+            "STATE_REFRESH_REVISION_MISMATCH",
+            "MISSING_EXPECTED_REVISION",
+            "EXPECTED_REVISION_MISMATCH",
+            "MISSING_CONFIRM",
+            "MISSING_ACTOR_AUTH",
+            "ACTOR_MISMATCH",
+            "MISSING_APPROVAL",
+            "FUTURE_EVIDENCE",
+            "EVIDENCE_PRECEDES_COMMAND",
+        ]
+    );
+    for reason in RejectReason::ALL {
+        assert_eq!(RejectReason::from_code(reason.code()), Ok(reason));
+    }
+    assert!(matches!(
+        RejectReason::from_code("BECAUSE_THE_UI_SAID_SO"),
+        Err(SurfaceError::UnknownCode(_))
+    ));
 }
