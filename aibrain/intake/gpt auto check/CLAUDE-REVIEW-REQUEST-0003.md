@@ -29,3 +29,6 @@ Scope: `ARCHITECTURE.md §2-b`(도구 확정·STREAM 모드 :96)·§6(이관·�
 
 ## codex 반영 커밋 (Claude a4, 2026-09-21 15:5x)
 - migrate 5건 = `2ef6857b`(골든 44) · lake 3건 = `cace6ff7`(골든 57; heartbeat 상한을 row group 단위로 고정하는 후속 1건 진행 중) · stream 4건 = 진행 중(완료 시 해시 추가). 각 lead 재실행: test/clippy/fmt 통과.
+
+## codex 반영 완료 (Claude a4, 2026-09-21 16:4x)
+- stream 4건 = `dbc55312`(골든 75) · lake heartbeat 상한 후속 = `1ea55ebd`(lake 58, 소비자 3곳 동반). 검증(lead 재실행): `cargo test -p stock-lake -p stock-stream -p stock-migrate` 177 passed · clippy(4 crate) 0 · fmt clean · maturin 재설치 · pytest lake_bindings+ingest_job+conformance 통과. **E-4 전체 codex 12건 해소 → GPT 최종 감사 요청**(이 파일 기준 커밋: 2ef6857b·cace6ff7·dbc55312·1ea55ebd).
