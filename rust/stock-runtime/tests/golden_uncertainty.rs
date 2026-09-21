@@ -20,8 +20,8 @@
 use stock_runtime::error::TrialError;
 use stock_runtime::uncertainty::{
     CI_Z_95, ClusterProfileWire, DsrInput, EULER_MASCHERONI, Pbo, SHRINKAGE_K, SectorId,
-    TradeSample, TradeSampleDraft, UncertaintyReport, UncertaintyReportWire, standard_normal_cdf,
-    standard_normal_quantile,
+    TradeSample, TradeSampleDraft, UNCERTAINTY_METHOD_VERSION, UncertaintyReport,
+    UncertaintyReportWire, standard_normal_cdf, standard_normal_quantile,
 };
 
 use stock_domain::instrument::InstrumentId;
@@ -80,6 +80,70 @@ fn concurrent_cohort() -> Vec<TradeSample> {
         sample("KR-000000003", "sec-c", 2.0, 10, 20),
         sample("KR-000000004", "sec-d", 0.0, 10, 20),
     ]
+}
+
+/// Five results whose order statistics are exact: `R = {−2, −1, 0, 1, 6}`, one
+/// instrument and one sector each, held one at a time.
+///
+/// Odd `n`, so the median lands on an order statistic rather than between two,
+/// and the worst decile is `⌊5/10⌋ → 1` trade.
+fn odd_cohort() -> Vec<TradeSample> {
+    vec![
+        sample("KR-000000001", "sec-a", -2.0, 10, 11),
+        sample("KR-000000002", "sec-b", -1.0, 20, 21),
+        sample("KR-000000003", "sec-c", 0.0, 30, 31),
+        sample("KR-000000004", "sec-d", 1.0, 40, 41),
+        sample("KR-000000005", "sec-e", 6.0, 50, 51),
+    ]
+}
+
+/// Twenty results `R = 1 … 20`, one instrument and one sector each, held one at
+/// a time — the smallest cohort whose worst decile holds two trades.
+fn twenty_cohort() -> Vec<TradeSample> {
+    (1..=20_i64)
+        .map(|index| {
+            sample(
+                &format!("KR-{index:09}"),
+                &format!("sec-{index:02}"),
+                index as f64,
+                index * 2,
+                index * 2 + 1,
+            )
+        })
+        .collect()
+}
+
+/// A document whose every field passes validation, so a test can move exactly
+/// one axis and know which one the refusal came from.
+///
+/// The numbers are [`independent_cohort`]'s: four independent trades,
+/// `R = {2, 0, 2, 0}`.
+fn valid_wire() -> UncertaintyReportWire {
+    UncertaintyReportWire {
+        raw_n: 4,
+        clusters: ClusterProfileWire {
+            max_concurrency: 1,
+            max_instrument_repeats: 1,
+            max_sector_share: 0.25,
+            concurrency_weighted_n: 4.0,
+            instrument_shrunk_n: 4.0,
+            effective_n: 4.0,
+        },
+        mean_r: 1.0,
+        median_r: 1.0,
+        p10_r: 0.0,
+        p90_r: 2.0,
+        tail_loss: 0.0,
+        sharpe: 1.0,
+        skewness: 0.0,
+        kurtosis: 1.0,
+        top_trade_share: 0.5,
+        ci_low: -0.1,
+        ci_high: 2.1,
+        dsr: 0.95,
+        pbo: 0.1,
+        method_version: UNCERTAINTY_METHOD_VERSION.to_string(),
+    }
 }
 
 fn dsr(trials: u32, variance: f64) -> DsrInput {
@@ -578,47 +642,22 @@ fn report_round_trips() {
 /// or its raw count contradict.
 #[test]
 fn a_report_document_cannot_invent_an_effective_n() {
+    // The fixture itself passes, so every refusal below is the axis it moved.
+    assert!(UncertaintyReport::try_from(valid_wire()).is_ok());
+
     let inflated = UncertaintyReportWire {
-        raw_n: 4,
         clusters: ClusterProfileWire {
-            max_concurrency: 1,
-            max_instrument_repeats: 1,
-            max_sector_share: 0.25,
-            concurrency_weighted_n: 4.0,
-            instrument_shrunk_n: 4.0,
             effective_n: 9.0,
+            ..valid_wire().clusters
         },
-        mean_r: 1.0,
-        sharpe: 1.0,
-        skewness: 0.0,
-        kurtosis: 1.0,
-        top_trade_share: 0.5,
-        ci_low: -0.1,
-        ci_high: 2.1,
-        dsr: 0.95,
-        pbo: 0.1,
+        ..valid_wire()
     };
     assert!(UncertaintyReport::try_from(inflated).is_err());
 
     let backwards_interval = UncertaintyReportWire {
-        raw_n: 4,
-        clusters: ClusterProfileWire {
-            max_concurrency: 1,
-            max_instrument_repeats: 1,
-            max_sector_share: 0.25,
-            concurrency_weighted_n: 4.0,
-            instrument_shrunk_n: 4.0,
-            effective_n: 4.0,
-        },
-        mean_r: 1.0,
-        sharpe: 1.0,
-        skewness: 0.0,
-        kurtosis: 1.0,
-        top_trade_share: 0.5,
         ci_low: 2.1,
         ci_high: -0.1,
-        dsr: 0.95,
-        pbo: 0.1,
+        ..valid_wire()
     };
     assert!(UncertaintyReport::try_from(backwards_interval).is_err());
 }
@@ -629,25 +668,215 @@ fn a_report_document_cannot_invent_an_effective_n() {
 fn a_report_document_cannot_carry_an_impossible_probability() {
     for (dsr_value, pbo_value) in [(1.5_f64, 0.1_f64), (0.9, -0.2)] {
         let wire = UncertaintyReportWire {
-            raw_n: 4,
-            clusters: ClusterProfileWire {
-                max_concurrency: 1,
-                max_instrument_repeats: 1,
-                max_sector_share: 0.25,
-                concurrency_weighted_n: 4.0,
-                instrument_shrunk_n: 4.0,
-                effective_n: 4.0,
-            },
-            mean_r: 1.0,
-            sharpe: 1.0,
-            skewness: 0.0,
-            kurtosis: 1.0,
-            top_trade_share: 0.5,
-            ci_low: -0.1,
-            ci_high: 2.1,
             dsr: dsr_value,
             pbo: pbo_value,
+            ..valid_wire()
         };
         assert!(UncertaintyReport::try_from(wire).is_err());
+    }
+}
+
+// ── IN-0088 distribution summary ─────────────────────────────────────────────
+
+/// The three quantiles, against values computed by hand on cohorts whose order
+/// statistics are exact — at even `n` and at odd `n`.
+///
+/// Even, `R = {2, 0, 2, 0}` → sorted `{0, 0, 2, 2}`, `n − 1 = 3`:
+///
+/// ```text
+/// median  h = 1.5 → 0 + 0.5·(2 − 0) = 1.0
+/// p10     h = 0.3 → 0 + 0.3·(0 − 0) = 0.0
+/// p90     h = 2.7 → 2 + 0.7·(2 − 2) = 2.0
+/// ```
+///
+/// Odd, `R = {−2, −1, 0, 1, 6}`, `n − 1 = 4`:
+///
+/// ```text
+/// median  h = 2.0 → the order statistic itself      =  0.0
+/// p10     h = 0.4 → −2 + 0.4·(−1 − −2)              = −1.6
+/// p90     h = 3.6 →  1 + 0.6·( 6 −  1)              =  4.0
+/// ```
+#[test]
+fn the_distribution_summary_pins_hand_computed_quantiles() {
+    let even = report(&independent_cohort());
+    assert!(close(even.median_r(), 1.0), "{}", even.median_r());
+    assert!(close(even.p10_r(), 0.0), "{}", even.p10_r());
+    assert!(close(even.p90_r(), 2.0), "{}", even.p90_r());
+
+    let odd = report(&odd_cohort());
+    assert!(close(odd.median_r(), 0.0), "{}", odd.median_r());
+    assert!(close(odd.p10_r(), -1.6), "{}", odd.p10_r());
+    assert!(close(odd.p90_r(), 4.0), "{}", odd.p90_r());
+
+    // `R = 1 … 20`, `n − 1 = 19`: the median falls between the tenth and
+    // eleventh results, and both tails land inside a pair.
+    let twenty = report(&twenty_cohort());
+    assert!(close(twenty.median_r(), 10.5), "{}", twenty.median_r());
+    assert!(close(twenty.p10_r(), 2.9), "{}", twenty.p10_r());
+    assert!(close(twenty.p90_r(), 18.1), "{}", twenty.p90_r());
+}
+
+/// Tail loss is the mean of the worst `⌊n/10⌋` results — one trade below twenty
+/// of them, two at twenty — and never above `p10`.
+#[test]
+fn tail_loss_is_the_worst_decile_mean() {
+    // ⌊5/10⌋ → 1: the single worst result.
+    let odd = report(&odd_cohort());
+    assert!(close(odd.tail_loss(), -2.0), "{}", odd.tail_loss());
+
+    // ⌊20/10⌋ → 2: the mean of `R = 1` and `R = 2`.
+    let twenty = report(&twenty_cohort());
+    assert!(close(twenty.tail_loss(), 1.5), "{}", twenty.tail_loss());
+
+    // ⌊4/10⌋ → 1 by the floor of one: a cohort under ten trades still reports a
+    // tail rather than nothing.
+    let even = report(&independent_cohort());
+    assert!(close(even.tail_loss(), 0.0), "{}", even.tail_loss());
+
+    for found in [odd, twenty, even] {
+        assert!(
+            found.tail_loss() <= found.p10_r()
+                && found.p10_r() <= found.median_r()
+                && found.median_r() <= found.p90_r(),
+            "{} {} {} {}",
+            found.tail_loss(),
+            found.p10_r(),
+            found.median_r(),
+            found.p90_r()
+        );
+    }
+}
+
+/// Why `STRATEGY.md` §11 forbids the mean as the headline: on a cohort carrying
+/// one large winner the mean is positive and the median is a loss.
+#[test]
+fn the_median_does_not_follow_the_mean() {
+    let one_winner = vec![
+        sample("KR-000000001", "sec-a", -1.0, 10, 11),
+        sample("KR-000000002", "sec-b", -1.0, 20, 21),
+        sample("KR-000000003", "sec-c", -1.0, 30, 31),
+        sample("KR-000000004", "sec-d", -1.0, 40, 41),
+        sample("KR-000000005", "sec-e", 10.0, 50, 51),
+    ];
+
+    let found = report(&one_winner);
+    assert!(close(found.mean_r(), 1.2), "{}", found.mean_r());
+    assert!(close(found.median_r(), -1.0), "{}", found.median_r());
+    assert!(close(found.p90_r(), 5.6), "{}", found.p90_r());
+    assert!(close(found.tail_loss(), -1.0), "{}", found.tail_loss());
+}
+
+// ── IN-0088 method version ───────────────────────────────────────────────────
+
+/// Every report carries the rule-set identity, in the struct and in its
+/// document.
+#[test]
+fn every_report_is_stamped_with_the_method_version() {
+    let found = report(&independent_cohort());
+    assert_eq!(found.method_version(), UNCERTAINTY_METHOD_VERSION);
+    assert_eq!(UNCERTAINTY_METHOD_VERSION, "uncertainty.v1");
+
+    let text = serde_json::to_string(&found).expect("serialize");
+    assert!(
+        text.contains("\"method_version\":\"uncertainty.v1\""),
+        "{text}"
+    );
+
+    let restored: UncertaintyReport = serde_json::from_str(&text).expect("deserialize");
+    assert_eq!(restored, found);
+    assert!(close(restored.median_r(), found.median_r()));
+    assert!(close(restored.p10_r(), found.p10_r()));
+    assert!(close(restored.p90_r(), found.p90_r()));
+    assert!(close(restored.tail_loss(), found.tail_loss()));
+}
+
+/// A document produced under another rule set is refused, not re-interpreted —
+/// and a document with no `method_version` at all is not a report.
+#[test]
+fn a_report_document_from_another_method_is_refused() {
+    for claimed in [
+        "uncertainty.v2",
+        "uncertainty.v0",
+        "UNCERTAINTY.V1",
+        "",
+        " ",
+    ] {
+        let refused = UncertaintyReport::try_from(UncertaintyReportWire {
+            method_version: claimed.to_string(),
+            ..valid_wire()
+        })
+        .expect_err("must refuse");
+        assert!(
+            matches!(
+                refused,
+                TrialError::InvalidField { ref field, .. }
+                    if field == "uncertainty_report.method_version"
+            ),
+            "{claimed}: {refused}"
+        );
+    }
+
+    let text = serde_json::to_string(&report(&independent_cohort())).expect("serialize");
+    let stripped = text.replace(",\"method_version\":\"uncertainty.v1\"", "");
+    assert!(stripped != text, "{text}");
+    assert!(serde_json::from_str::<UncertaintyReport>(&stripped).is_err());
+}
+
+/// A hand-written document cannot claim a distribution that no series has:
+/// `tail_loss ≤ p10 ≤ median ≤ p90` is a fact about order statistics, so each
+/// inversion is refused on the way in.
+#[test]
+fn a_report_document_cannot_break_the_distribution_order() {
+    for (expected, wire) in [
+        (
+            "uncertainty_report.p10_r",
+            UncertaintyReportWire {
+                tail_loss: 0.5,
+                ..valid_wire()
+            },
+        ),
+        (
+            "uncertainty_report.median_r",
+            UncertaintyReportWire {
+                median_r: -0.5,
+                ..valid_wire()
+            },
+        ),
+        (
+            "uncertainty_report.p90_r",
+            UncertaintyReportWire {
+                p90_r: 0.5,
+                ..valid_wire()
+            },
+        ),
+    ] {
+        let refused = UncertaintyReport::try_from(wire).expect_err("must refuse");
+        assert!(
+            matches!(refused, TrialError::InvalidField { ref field, .. } if field == expected),
+            "{expected}: {refused}"
+        );
+    }
+
+    for value in [f64::NAN, f64::INFINITY] {
+        for wire in [
+            UncertaintyReportWire {
+                median_r: value,
+                ..valid_wire()
+            },
+            UncertaintyReportWire {
+                p10_r: value,
+                ..valid_wire()
+            },
+            UncertaintyReportWire {
+                p90_r: value,
+                ..valid_wire()
+            },
+            UncertaintyReportWire {
+                tail_loss: value,
+                ..valid_wire()
+            },
+        ] {
+            assert!(UncertaintyReport::try_from(wire).is_err());
+        }
     }
 }

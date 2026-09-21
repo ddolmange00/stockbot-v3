@@ -99,6 +99,7 @@ pub use trial::{
     TrialSpecHash, label, purge,
 };
 pub use uncertainty::{
-    CI_Z_95, ClusterProfile, DsrInput, EULER_MASCHERONI, Pbo, SHRINKAGE_K, SectorId, TradeSample,
-    TradeSampleDraft, UncertaintyReport, standard_normal_cdf, standard_normal_quantile,
+    CI_Z_95, ClusterProfile, DsrInput, EULER_MASCHERONI, MethodVersion, Pbo, SHRINKAGE_K, SectorId,
+    TradeSample, TradeSampleDraft, UNCERTAINTY_METHOD_VERSION, UncertaintyReport,
+    standard_normal_cdf, standard_normal_quantile,
 };

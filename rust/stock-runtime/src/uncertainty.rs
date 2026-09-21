@@ -21,6 +21,23 @@
 //! reading `raw_n = 120` without [`ClusterProfile::max_concurrency`] is exactly
 //! the reading §14 was written to stop.
 //!
+//! `IN-0088` adds four more entries to that same "read together" list and one
+//! piece of provenance:
+//!
+//! ```text
+//! headline 평균보다 median, p10/p90, CI, tail loss를 함께 표시.
+//! uncertainty 계산 method/version을 evidence에 기록.
+//! ```
+//!
+//! [`UncertaintyReport::median_r`], [`UncertaintyReport::p10_r`],
+//! [`UncertaintyReport::p90_r`] and [`UncertaintyReport::tail_loss`] are those
+//! four, and every report carries [`UNCERTAINTY_METHOD_VERSION`] — the identity
+//! of the rules below — so a bundle assembled under one rule set can never be
+//! read as though it had been produced under another. `STRATEGY.md` §11's
+//! *중앙값·p10/p90 병기, 평균 헤드라인 금지* is why the distribution summary
+//! travels inside the report rather than beside it: a caller holding the mean
+//! is holding the four numbers §11 forbids it to be read without.
+//!
 //! # What is measured and what is an input
 //!
 //! Everything except PBO is computed here from the trades. PBO is **not**:
@@ -76,6 +93,86 @@ pub const CI_Z_95: f64 = 1.959_963_984_540_054;
 /// Euler–Mascheroni constant γ, as it appears in the Bailey–López de Prado
 /// expected-maximum-Sharpe expression.
 pub const EULER_MASCHERONI: f64 = 0.577_215_664_901_532_9;
+
+/// Identity of the calculation rules every [`UncertaintyReport`] in this crate
+/// was produced under (`IN-0088`: *uncertainty 계산 method/version을 evidence에
+/// 기록*).
+///
+/// # What the version covers
+///
+/// The string names the whole rule set a report's numbers depend on, not one
+/// formula:
+///
+/// - the three-stage effective-sample rule and its [`SHRINKAGE_K`]
+///   ([`ClusterProfile`]),
+/// - the confidence interval's `Φ⁻¹(0.975)·s/√effective_n` half-width,
+/// - the quantile rule behind [`UncertaintyReport::median_r`],
+///   [`UncertaintyReport::p10_r`] and [`UncertaintyReport::p90_r`],
+/// - the lower-decile mean behind [`UncertaintyReport::tail_loss`],
+/// - the moment estimators and the Deflated Sharpe expression
+///   [`UncertaintyReport::compute`] documents.
+///
+/// # When it is bumped
+///
+/// Changing any of those — including replacing the `[U]` effective-n prior on
+/// [`ClusterProfile`] with a measured rule — bumps the string to
+/// `uncertainty.v2`. A document carrying any other value is **refused** by
+/// [`UncertaintyReport::try_from`] rather than re-interpreted: the numbers in a
+/// promotion bundle are only comparable to another bundle's if the same rules
+/// produced both, and §11's Tier 2 gate compares a `ci_low` against zero without
+/// being able to ask which rule computed it.
+pub const UNCERTAINTY_METHOD_VERSION: &str = "uncertainty.v1";
+
+/// The rule set an [`UncertaintyReport`] was produced under — a type with
+/// exactly one value, [`UNCERTAINTY_METHOD_VERSION`].
+///
+/// A unit type rather than a string field, for two reasons. A report this build
+/// produced can only have been produced by this build's rules, so the legal
+/// value is one and the type says so; and [`UncertaintyReport`] is `Copy`,
+/// which an owned `String` would end and a `&'static str` would make
+/// deserialisable only from `'static` input. The wire shape still carries the
+/// version as an owned string — that is where another rule set's document
+/// arrives, and [`MethodVersion::parse`] is what refuses it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MethodVersion;
+
+impl MethodVersion {
+    /// The contract string, [`UNCERTAINTY_METHOD_VERSION`].
+    pub const fn code(self) -> &'static str {
+        UNCERTAINTY_METHOD_VERSION
+    }
+
+    /// Accepts the one version this build computes, and refuses every other.
+    ///
+    /// # Errors
+    ///
+    /// [`TrialError::InvalidField`] naming `uncertainty_report.method_version`
+    /// and the value that arrived.
+    pub fn parse(value: &str) -> Result<MethodVersion, TrialError> {
+        if value != UNCERTAINTY_METHOD_VERSION {
+            return Err(TrialError::invalid(
+                "uncertainty_report.method_version",
+                &format!("must be {UNCERTAINTY_METHOD_VERSION}, not {value}"),
+            ));
+        }
+        Ok(MethodVersion)
+    }
+}
+
+impl serde::Serialize for MethodVersion {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(UNCERTAINTY_METHOD_VERSION)
+    }
+}
+
+impl core::fmt::Display for MethodVersion {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(UNCERTAINTY_METHOD_VERSION)
+    }
+}
 
 // ── identifiers ──────────────────────────────────────────────────────────────
 
@@ -769,10 +866,86 @@ fn effective_sample_size(ordered: &[&TradeSample]) -> ClusterProfile {
     }
 }
 
+// ── distribution summary ─────────────────────────────────────────────────────
+
+/// The `p`-quantile of an ascending R series, by linear interpolation between
+/// the two neighbouring order statistics (`IN-0088` *median, p10/p90*).
+///
+/// ```text
+/// h = (n − 1)·p          x_p = r[⌊h⌋] + (h − ⌊h⌋)·(r[⌊h⌋+1] − r[⌊h⌋])
+/// ```
+///
+/// **`SPEC_CONFLICT` — which quantile rule.** `IN-0088` and `STRATEGY.md` §11
+/// (*중앙값·p10/p90 병기*) name the quantiles and fix no estimator, and the
+/// published definitions disagree: on `R = {0, 1, 2, 3}` the p10 is `0.0` by
+/// nearest-rank and `0.3` by this interpolation. Chosen: linear interpolation on
+/// `h = (n−1)p`, the rule whose `p = 0.5` case *is* the ordinary median — the
+/// mean of the two middle values at even `n` — so the three quantiles and the
+/// median a reader computes by hand agree with one estimator rather than two.
+/// Rejected: nearest-rank, which would report a median that jumps by a whole
+/// order statistic when one trade is added, and would make `median_r` disagree
+/// with the median every other tool prints.
+///
+/// `p` is a caller-fixed constant here (`0.1`, `0.5`, `0.9`), `sorted` is
+/// non-empty, and the index is derived from `⌊h⌋ ≤ n − 1`, so no branch can
+/// index out of range.
+fn quantile(sorted: &[f64], p: f64) -> f64 {
+    let last = sorted.len() - 1;
+    let height = last as f64 * p;
+    let lower = height.floor();
+    let index = (lower as usize).min(last);
+    if index == last {
+        return sorted[last];
+    }
+    let fraction = height - lower;
+    sorted[index] + fraction * (sorted[index + 1] - sorted[index])
+}
+
+/// The mean of the worst decile of an ascending R series — `IN-0088`'s *tail
+/// loss*.
+///
+/// ```text
+/// m = max(1, ⌊n/10⌋)     tail_loss = (1/m)·Σ_{i<m} r[i]
+/// ```
+///
+/// **`SPEC_CONFLICT` — what "tail loss" is.** `IN-0088` lists it beside median
+/// and p10/p90 and defines nothing; `STRATEGY.md` §11 uses the same words for a
+/// calibration axis (*기대 net R·tail loss·trigger 확률*) and likewise fixes no
+/// estimator. Chosen: the conditional mean of the lowest `⌊n/10⌋` results — a
+/// count-based CVaR₁₀ — because a quantile the cohort already reports
+/// (`p10_r`) says where the tail starts and says nothing about how far past it
+/// the cohort went, which is the question a tail statistic is read for. The
+/// count is `⌊n/10⌋` rather than an interpolated one so the number is a plain
+/// mean of named trades that a reviewer can recompute. Rejected: (a) the single
+/// worst observation, which is one trade's luck rather than a tail summary and
+/// is already visible through [`UncertaintyReport::top_trade_share`]; (b) an
+/// interpolated CVaR, which would make the number depend on a second quantile
+/// convention on top of `quantile`'s.
+///
+/// Reported in R multiples with the cohort's own sign, not as a positive loss
+/// magnitude: a cohort whose worst decile still made money reports a positive
+/// `tail_loss`, and flipping the sign would hide that. `m ≥ 1` holds for every
+/// cohort [`UncertaintyReport::compute`] accepts (`raw_n ≥ 2`), so the mean is
+/// never `0/0`.
+fn lower_decile_mean(sorted: &[f64]) -> f64 {
+    let count = (sorted.len() / 10).max(1);
+    let mut total = 0.0_f64;
+    for value in &sorted[..count] {
+        total += *value;
+    }
+    total / count as f64
+}
+
 // ── report ───────────────────────────────────────────────────────────────────
 
 /// Untrusted on-the-wire shape of [`UncertaintyReport`].
-#[derive(Copy, Clone, Debug, PartialEq, serde::Deserialize)]
+///
+/// `Clone` but not `Copy`, unlike the report it validates into: the document
+/// carries its `method_version` as an owned [`String`], because a wire shape
+/// that could only hold a `&'static str` could not represent the one thing it
+/// exists to catch — a document written under a rule set this build does not
+/// know.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UncertaintyReportWire {
     /// Closed trades in the cohort.
@@ -781,6 +954,14 @@ pub struct UncertaintyReportWire {
     pub clusters: ClusterProfileWire,
     /// Mean R multiple.
     pub mean_r: f64,
+    /// `IN-0088` median R multiple.
+    pub median_r: f64,
+    /// `IN-0088` 10th percentile of the R series.
+    pub p10_r: f64,
+    /// `IN-0088` 90th percentile of the R series.
+    pub p90_r: f64,
+    /// `IN-0088` tail loss: the mean of the worst decile.
+    pub tail_loss: f64,
     /// Per-trade Sharpe ratio of the R series.
     pub sharpe: f64,
     /// Skewness of the R series.
@@ -797,21 +978,30 @@ pub struct UncertaintyReportWire {
     pub dsr: f64,
     /// Probability of back-test overfitting, as supplied.
     pub pbo: f64,
+    /// Which rule set produced these numbers — must be
+    /// [`UNCERTAINTY_METHOD_VERSION`].
+    pub method_version: String,
 }
 
-/// Everything `IMP-70` §14 says must be read together, for one closed-trade
-/// cohort.
+/// Everything `IMP-70` §14 and `IN-0088` say must be read together, for one
+/// closed-trade cohort — and the [`UNCERTAINTY_METHOD_VERSION`] the numbers were
+/// produced under.
 ///
 /// Built only by [`UncertaintyReport::compute`] or by re-validating a wire
 /// document; there is no field-by-field constructor, because the fields are not
 /// independent — a `dsr` next to someone else's `sharpe` would be a number with
-/// no cohort behind it.
+/// no cohort behind it, and a distribution summary next to another rule set's
+/// `method_version` would be a number nobody can reproduce.
 #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "UncertaintyReportWire")]
 pub struct UncertaintyReport {
     raw_n: u32,
     clusters: ClusterProfile,
     mean_r: f64,
+    median_r: f64,
+    p10_r: f64,
+    p90_r: f64,
+    tail_loss: f64,
     sharpe: f64,
     skewness: f64,
     kurtosis: f64,
@@ -820,6 +1010,7 @@ pub struct UncertaintyReport {
     ci_high: f64,
     dsr: f64,
     pbo: f64,
+    method_version: MethodVersion,
 }
 
 impl TryFrom<UncertaintyReportWire> for UncertaintyReport {
@@ -827,10 +1018,16 @@ impl TryFrom<UncertaintyReportWire> for UncertaintyReport {
 
     /// # Errors
     ///
-    /// [`TrialError::InvalidField`] for a cohort under two trades, a non-finite
+    /// [`TrialError::InvalidField`] for a `method_version` other than
+    /// [`UNCERTAINTY_METHOD_VERSION`], a cohort under two trades, a non-finite
     /// statistic, a share or probability outside `[0, 1]`, an interval that runs
-    /// backwards, or an `effective_n` above `raw_n`.
+    /// backwards, a distribution summary that is not ordered `tail_loss ≤ p10 ≤
+    /// median ≤ p90`, or an `effective_n` above `raw_n`.
     fn try_from(wire: UncertaintyReportWire) -> Result<Self, Self::Error> {
+        // First, before any number is read: a document produced under other
+        // rules is not a report with worse numbers, it is numbers this crate
+        // cannot say anything about.
+        let method_version = MethodVersion::parse(&wire.method_version)?;
         if wire.raw_n < 2 {
             return Err(TrialError::invalid(
                 "uncertainty_report.raw_n",
@@ -846,6 +1043,10 @@ impl TryFrom<UncertaintyReportWire> for UncertaintyReport {
         }
         for (field, value) in [
             ("uncertainty_report.mean_r", wire.mean_r),
+            ("uncertainty_report.median_r", wire.median_r),
+            ("uncertainty_report.p10_r", wire.p10_r),
+            ("uncertainty_report.p90_r", wire.p90_r),
+            ("uncertainty_report.tail_loss", wire.tail_loss),
             ("uncertainty_report.sharpe", wire.sharpe),
             ("uncertainty_report.skewness", wire.skewness),
             ("uncertainty_report.kurtosis", wire.kurtosis),
@@ -874,10 +1075,31 @@ impl TryFrom<UncertaintyReportWire> for UncertaintyReport {
                 "must not precede ci_low",
             ));
         }
+        // The four distribution summaries are order statistics of one series,
+        // so their order is a fact about the series and not a preference: the
+        // worst decile's mean is at or below the tenth percentile, which is at
+        // or below the median, which is at or below the ninetieth. A document
+        // that breaks the chain describes no cohort.
+        for (field, lower, upper) in [
+            ("uncertainty_report.p10_r", wire.tail_loss, wire.p10_r),
+            ("uncertainty_report.median_r", wire.p10_r, wire.median_r),
+            ("uncertainty_report.p90_r", wire.median_r, wire.p90_r),
+        ] {
+            if upper < lower {
+                return Err(TrialError::invalid(
+                    field,
+                    "the distribution summary must run tail_loss ≤ p10 ≤ median ≤ p90",
+                ));
+            }
+        }
         Ok(UncertaintyReport {
             raw_n: wire.raw_n,
             clusters,
             mean_r: wire.mean_r,
+            median_r: wire.median_r,
+            p10_r: wire.p10_r,
+            p90_r: wire.p90_r,
+            tail_loss: wire.tail_loss,
             sharpe: wire.sharpe,
             skewness: wire.skewness,
             kurtosis: wire.kurtosis,
@@ -886,6 +1108,7 @@ impl TryFrom<UncertaintyReportWire> for UncertaintyReport {
             ci_high: wire.ci_high,
             dsr: wire.dsr,
             pbo: wire.pbo,
+            method_version,
         })
     }
 }
@@ -904,6 +1127,13 @@ impl UncertaintyReport {
     ///   over the R series, `sharpe = mean / √m₂` with the population second
     ///   moment, `skewness = m₃/m₂^{3/2}`, `kurtosis = m₄/m₂²` (**not** excess).
     ///   These are the estimators the Deflated Sharpe expression is written in.
+    /// - **median / p10 / p90** — `IN-0088`'s distribution summary, by
+    ///   `quantile`'s linear interpolation on the ascending R series.
+    /// - **tail loss** — `IN-0088`'s tail statistic, by `lower_decile_mean`.
+    ///   Clamped to at most `p10_r`: the two are ordered by construction, and
+    ///   the clamp keeps accumulated rounding from producing a report this
+    ///   module's own wire validation would refuse — the same reason
+    ///   `effective_sample_size` chains its stages through `min`.
     /// - **top trade share** — `max|R| / Σ|R|`, §11's *top trade share*.
     /// - **CI** — `mean ± Φ⁻¹(0.975)·s/√effective_n`, with `s` the Bessel-
     ///   corrected sample standard deviation. The standard error divides by the
@@ -986,6 +1216,17 @@ impl UncertaintyReport {
         }
         let top_trade_share = (absolute_max / absolute_total).clamp(0.0, 1.0);
 
+        // `IN-0088`'s distribution summary. The series is sorted out of the
+        // canonical order with `total_cmp`, so the order statistics are a
+        // function of the multiset of results alone — as bit-identical across
+        // caller orderings as every sum above.
+        let mut ascending: Vec<f64> = ordered.iter().map(|sample| sample.r_multiple()).collect();
+        ascending.sort_by(|left, right| left.total_cmp(right));
+        let median_r = quantile(&ascending, 0.5);
+        let p10_r = quantile(&ascending, 0.1);
+        let p90_r = quantile(&ascending, 0.9);
+        let tail_loss = lower_decile_mean(&ascending).min(p10_r);
+
         let clusters = effective_sample_size(&ordered);
         let sample_deviation = (sum_squares / (count - 1.0)).sqrt();
         let half_width = CI_Z_95 * sample_deviation / clusters.effective_n().sqrt();
@@ -1009,6 +1250,10 @@ impl UncertaintyReport {
             raw_n,
             clusters,
             mean_r,
+            median_r,
+            p10_r,
+            p90_r,
+            tail_loss,
             sharpe,
             skewness,
             kurtosis,
@@ -1017,6 +1262,7 @@ impl UncertaintyReport {
             ci_high,
             dsr,
             pbo: pbo.value(),
+            method_version: MethodVersion,
         })
     }
 
@@ -1036,8 +1282,47 @@ impl UncertaintyReport {
     }
 
     /// Mean R multiple over the cohort.
+    ///
+    /// Not the headline: `STRATEGY.md` §11 writes *중앙값·p10/p90 병기, 평균
+    /// 헤드라인 금지*, so a surface showing this number shows
+    /// [`UncertaintyReport::median_r`], [`UncertaintyReport::p10_r`] and
+    /// [`UncertaintyReport::p90_r`] with it.
     pub const fn mean_r(self) -> f64 {
         self.mean_r
+    }
+
+    /// `IN-0088`'s median R multiple — the `p = 0.5` case of `quantile`, so
+    /// the mean of the two middle results at even `raw_n`.
+    pub const fn median_r(self) -> f64 {
+        self.median_r
+    }
+
+    /// `IN-0088`'s 10th percentile of the R series.
+    pub const fn p10_r(self) -> f64 {
+        self.p10_r
+    }
+
+    /// `IN-0088`'s 90th percentile of the R series.
+    pub const fn p90_r(self) -> f64 {
+        self.p90_r
+    }
+
+    /// `IN-0088`'s *tail loss*: the mean of the worst `⌊raw_n/10⌋` results, in R
+    /// multiples with the cohort's own sign (`lower_decile_mean`).
+    pub const fn tail_loss(self) -> f64 {
+        self.tail_loss
+    }
+
+    /// Which rule set produced this report — always
+    /// [`UNCERTAINTY_METHOD_VERSION`] for a report this crate built or accepted
+    /// (`IN-0088`: *uncertainty 계산 method/version을 evidence에 기록*).
+    ///
+    /// Carried on the report rather than looked up by the reader because the
+    /// report travels inside `IMP-70` §16's evidence bundle: a bundle read back
+    /// years later answers *under which rules* from its own bytes, and does not
+    /// have to trust that the crate reading it is the crate that wrote it.
+    pub const fn method_version(self) -> &'static str {
+        self.method_version.code()
     }
 
     /// Per-trade Sharpe ratio of the R series, `mean / √m₂`.

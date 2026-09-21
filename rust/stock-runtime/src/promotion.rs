@@ -51,8 +51,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::TrialError;
 use crate::holdout::{HoldoutLedger, VersionTuple, VersionTupleWire};
 use crate::trial::{
-    ExecutionModelVersion, HoldoutId, PackagePin, PackagePinWire, TimeRange, TimeRangeWire,
-    TrialRegistry, TrialSpecHash,
+    CostModelVersion, DatasetGenerationId, ExecutionModelVersion, FeatureRevision, HoldoutId,
+    PackagePin, PackagePinWire, TimeRange, TimeRangeWire, TrialRegistry, TrialSpecHash,
 };
 use crate::uncertainty::{UncertaintyReport, UncertaintyReportWire};
 
@@ -251,6 +251,10 @@ pub struct ShadowSummaryWire {
     pub n: u32,
     /// Where the full result is recorded.
     pub result_ref: String,
+    /// Frozen execution model behind this arm.
+    pub execution_model_version: String,
+    /// Frozen cost model behind this arm.
+    pub cost_model_version: String,
 }
 
 /// What one shadow arm produced, as §16's evidence bundle needs to read it.
@@ -261,7 +265,8 @@ pub struct ShadowSummaryWire {
 /// is below `stock-execution` in the dependency order, so depending on it would
 /// make a cycle. Chosen: a thin summary carrying exactly what the evidence check
 /// needs — which arm, whether that arm is promotion-eligible, how many simulated
-/// orders it covers, and a reference to the full result. Rejected alternatives:
+/// orders it covers, its execution/cost versions, and a reference to the full
+/// result. Rejected alternatives:
 /// (a) move the check into `stock-execution`, which would put the §16 bundle in
 /// a crate that knows nothing about trials or holdouts; (b) invert the
 /// dependency, which would make the runtime kernel depend on the execution
@@ -277,6 +282,8 @@ pub struct ShadowSummary {
     promotion_eligible: bool,
     n: u32,
     result_ref: ShadowResultRef,
+    execution_model_version: ExecutionModelVersion,
+    cost_model_version: CostModelVersion,
 }
 
 impl TryFrom<ShadowSummaryWire> for ShadowSummary {
@@ -292,6 +299,8 @@ impl TryFrom<ShadowSummaryWire> for ShadowSummary {
             wire.promotion_eligible,
             wire.n,
             ShadowResultRef::new(wire.result_ref)?,
+            ExecutionModelVersion::new(wire.execution_model_version)?,
+            CostModelVersion::new(wire.cost_model_version)?,
         )
     }
 }
@@ -309,6 +318,8 @@ impl ShadowSummary {
         promotion_eligible: bool,
         n: u32,
         result_ref: ShadowResultRef,
+        execution_model_version: ExecutionModelVersion,
+        cost_model_version: CostModelVersion,
     ) -> Result<ShadowSummary, TrialError> {
         if n == 0 {
             return Err(TrialError::invalid(
@@ -327,6 +338,8 @@ impl ShadowSummary {
             promotion_eligible,
             n,
             result_ref,
+            execution_model_version,
+            cost_model_version,
         })
     }
 
@@ -348,6 +361,16 @@ impl ShadowSummary {
     /// Where the full result is recorded.
     pub const fn result_ref(&self) -> &ShadowResultRef {
         &self.result_ref
+    }
+
+    /// Frozen execution model behind this arm.
+    pub const fn execution_model_version(&self) -> &ExecutionModelVersion {
+        &self.execution_model_version
+    }
+
+    /// Frozen cost model behind this arm.
+    pub const fn cost_model_version(&self) -> &CostModelVersion {
+        &self.cost_model_version
     }
 }
 
@@ -433,19 +456,22 @@ impl UntouchedResult {
 pub struct FillModelCalibrationWire {
     /// Which fill-model version was calibrated.
     pub execution_model_version: String,
+    /// Which cost-model version the calibration used.
+    pub cost_model_version: String,
     /// Where the calibration record lives.
     pub calibration_ref: String,
 }
 
-/// §16's `fill_model_calibration`: which fill model, and where its calibration
-/// record is.
+/// §16's `fill_model_calibration`: which fill/cost models, and where their
+/// calibration record is (`IN-0017` version binding).
 ///
-/// Two axes and no more. §16 fixes no schema, and `IMP-80` §8 owns the
+/// §16 fixes no inner schema, and `IMP-80` §8 owns the
 /// calibration itself; carrying a reference keeps the one copy of those numbers
 /// in the crate that can recompute them.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct FillModelCalibration {
     execution_model_version: ExecutionModelVersion,
+    cost_model_version: CostModelVersion,
     calibration_ref: CalibrationRef,
 }
 
@@ -458,19 +484,22 @@ impl TryFrom<FillModelCalibrationWire> for FillModelCalibration {
                 "promotion_evidence.fill_model_calibration.execution_model_version",
                 wire.execution_model_version,
             )?)?,
+            CostModelVersion::new(wire.cost_model_version)?,
             CalibrationRef::new(wire.calibration_ref)?,
         ))
     }
 }
 
 impl FillModelCalibration {
-    /// Assembles the two already-validated parts.
+    /// Assembles the already-validated model pins and calibration reference.
     pub const fn new(
         execution_model_version: ExecutionModelVersion,
+        cost_model_version: CostModelVersion,
         calibration_ref: CalibrationRef,
     ) -> FillModelCalibration {
         FillModelCalibration {
             execution_model_version,
+            cost_model_version,
             calibration_ref,
         }
     }
@@ -480,6 +509,11 @@ impl FillModelCalibration {
         &self.execution_model_version
     }
 
+    /// Which cost-model version the calibration used.
+    pub const fn cost_model_version(&self) -> &CostModelVersion {
+        &self.cost_model_version
+    }
+
     /// Where the calibration record lives.
     pub const fn calibration_ref(&self) -> &CalibrationRef {
         &self.calibration_ref
@@ -487,33 +521,47 @@ impl FillModelCalibration {
 }
 
 /// Untrusted on-the-wire shape of [`DataCoverage`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataCoverageWire {
     /// The window the evidence covers.
     pub window: TimeRangeWire,
     /// How much of it carried usable data, in parts per million.
     pub covered_ppm: u32,
+    /// Dataset generations, in the trial's declared order.
+    pub data_generations: Vec<String>,
+    /// Feature definition used over this window.
+    pub feature_revision: String,
 }
 
 /// §16's `data_coverage`: over which window, and how much of it was actually
-/// covered.
+/// covered, bound to the data generations and feature revision (`IN-0017`).
 ///
 /// The ratio is integer parts per million rather than `f64`, following
 /// [`crate::pressure`]: coverage is compared against thresholds, and a ratio
 /// stored as a float is a ratio that can arrive as NaN. `covered_ppm == 0` is
 /// refused — a window with no data in it is not coverage evidence.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct DataCoverage {
     window: TimeRange,
     covered_ppm: u32,
+    data_generations: Vec<DatasetGenerationId>,
+    feature_revision: FeatureRevision,
 }
 
 impl TryFrom<DataCoverageWire> for DataCoverage {
     type Error = TrialError;
 
     fn try_from(wire: DataCoverageWire) -> Result<Self, Self::Error> {
-        DataCoverage::new(TimeRange::try_from(wire.window)?, wire.covered_ppm)
+        DataCoverage::new(
+            TimeRange::try_from(wire.window)?,
+            wire.covered_ppm,
+            wire.data_generations
+                .into_iter()
+                .map(DatasetGenerationId::new)
+                .collect::<Result<Vec<_>, _>>()?,
+            FeatureRevision::new(wire.feature_revision)?,
+        )
     }
 }
 
@@ -522,8 +570,15 @@ impl DataCoverage {
     ///
     /// # Errors
     ///
-    /// [`TrialError::InvalidField`] when `covered_ppm` is `0` or above [`PPM`].
-    pub fn new(window: TimeRange, covered_ppm: u32) -> Result<DataCoverage, TrialError> {
+    /// [`TrialError::InvalidField`] when `covered_ppm` is `0` or above [`PPM`],
+    /// or no dataset generation is named. Generation order is preserved, as in
+    /// [`crate::trial::TrialSpec`] and its execution hash; no sorting/deduplication.
+    pub fn new(
+        window: TimeRange,
+        covered_ppm: u32,
+        data_generations: Vec<DatasetGenerationId>,
+        feature_revision: FeatureRevision,
+    ) -> Result<DataCoverage, TrialError> {
         if covered_ppm == 0 {
             return Err(TrialError::invalid(
                 "promotion_evidence.data_coverage.covered_ppm",
@@ -536,20 +591,38 @@ impl DataCoverage {
                 "must not exceed 1_000_000 parts per million",
             ));
         }
+        if data_generations.is_empty() {
+            return Err(TrialError::invalid(
+                "promotion_evidence.data_coverage.data_generations",
+                "must name at least one dataset generation",
+            ));
+        }
         Ok(DataCoverage {
             window,
             covered_ppm,
+            data_generations,
+            feature_revision,
         })
     }
 
     /// The window the evidence covers.
-    pub const fn window(self) -> TimeRange {
+    pub const fn window(&self) -> TimeRange {
         self.window
     }
 
     /// How much of it carried usable data, in parts per million.
-    pub const fn covered_ppm(self) -> u32 {
+    pub const fn covered_ppm(&self) -> u32 {
         self.covered_ppm
+    }
+
+    /// Dataset generations, in the trial's declared order.
+    pub fn data_generations(&self) -> &[DatasetGenerationId] {
+        &self.data_generations
+    }
+
+    /// Feature definition used over this window.
+    pub const fn feature_revision(&self) -> &FeatureRevision {
+        &self.feature_revision
     }
 }
 
@@ -768,9 +841,18 @@ impl TryFrom<PromotionEvidenceWire> for PromotionEvidenceParts {
 /// checked, in this order:
 ///
 /// 1. `trial_lineage` is non-empty and free of duplicates.
-/// 2. Every lineage hash and every failed sibling is **registered**
-///    (`STRATEGY.md` §11: *불변 trial registry … 에 등록되지 않은 실행은 존재하지
-///    않는 것으로 본다*).
+/// 2. Every lineage hash is re-read from the registry and bound to the bundle
+///    (`IN-0017`). Rows are checked in declared order, each in this fixed axis
+///    order: `package_id`, `package_hash`, `package_version`, `data_generations`,
+///    `feature_revision`, `data_window`, `execution_model_version`,
+///    `cost_model_version`, `holdout_id` (only when the row opened a holdout —
+///    a row that opened none contradicts nothing). Each model axis checks
+///    calibration, realistic shadow, then stressed shadow. The first
+///    contradiction wins.
+///    Every failed sibling is then re-read and checked for the same package id.
+///    Its other axes may differ: `STRATEGY.md` §11 says "한 축만 바꾸는 surgical
+///    ablation 을 지원하고 실패 실험도 prereg·결과·사유와 함께 보존". Requiring the
+///    winner's full execution identity would exclude those failed experiments.
 /// 3. `failed_siblings` and `trial_lineage` are disjoint. A row counted as both
 ///    the ancestry and the multiplicity is counted twice by the overfitting gate
 ///    and once by nobody.
@@ -801,9 +883,9 @@ pub struct PromotionEvidence {
 impl PromotionEvidence {
     /// Proves the eleven §16 slots against the registry and the ledger.
     ///
-    /// Nothing is written and nothing is normalised: the call either returns a
-    /// bundle identical to its parts or returns an error and leaves the caller's
-    /// parts untouched.
+    /// Parts are consumed without normalisation. The bundle is built only
+    /// after every check passes; on either outcome the registry and ledger
+    /// remain unchanged. No partial evidence escapes an error.
     ///
     /// # Errors
     ///
@@ -811,7 +893,8 @@ impl PromotionEvidence {
     /// slot carrying the wrong or an ineligible arm, or an `untouched_result`
     /// whose `result_ref` no recorded opening produced;
     /// [`TrialError::UnregisteredTrial`] for a lineage row or failed sibling the
-    /// registry does not hold; [`TrialError::LineageOverlap`] when the two lists
+    /// registry does not hold; [`TrialError::LineageMismatch`] for the first
+    /// frozen-axis contradiction; [`TrialError::LineageOverlap`] when the two lists
     /// share a row; and whatever
     /// [`crate::holdout::HoldoutLedger::promotion_evidence`] refuses
     /// ([`TrialError::HoldoutUntouched`], [`TrialError::HoldoutBurned`],
@@ -843,20 +926,99 @@ impl PromotionEvidence {
         }
 
         for hash in &parts.trial_lineage {
-            if !registry.contains(hash) {
-                return Err(TrialError::UnregisteredTrial {
+            let spec = registry
+                .get(hash)
+                .ok_or_else(|| TrialError::UnregisteredTrial {
                     field: "promotion_evidence.trial_lineage",
                     hash: hash.as_str().to_string(),
-                });
+                })?;
+            for (axis, lineage, bundle) in [
+                (
+                    "package_id",
+                    spec.strategy_package().strategy_package_id(),
+                    parts.package.strategy_package_id(),
+                ),
+                (
+                    "package_hash",
+                    spec.strategy_package().package_hash(),
+                    parts.package.package_hash(),
+                ),
+                (
+                    "package_version",
+                    spec.strategy_package().package_version(),
+                    parts.package.package_version(),
+                ),
+            ] {
+                check_lineage_axis(hash, axis, lineage, bundle)?;
+            }
+            check_lineage_axis(
+                hash,
+                "data_generations",
+                spec.data_generations(),
+                parts.data_coverage.data_generations(),
+            )?;
+            check_lineage_axis(
+                hash,
+                "feature_revision",
+                spec.feature_revision(),
+                parts.data_coverage.feature_revision(),
+            )?;
+            check_lineage_axis(
+                hash,
+                "data_window",
+                &spec.data_window(),
+                &parts.data_coverage.window(),
+            )?;
+            for version in [
+                parts.fill_model_calibration.execution_model_version(),
+                parts.realistic_shadow_result.execution_model_version(),
+                parts.stressed_shadow_result.execution_model_version(),
+            ] {
+                check_lineage_axis(
+                    hash,
+                    "execution_model_version",
+                    spec.execution_model_version(),
+                    version,
+                )?;
+            }
+            for version in [
+                parts.fill_model_calibration.cost_model_version(),
+                parts.realistic_shadow_result.cost_model_version(),
+                parts.stressed_shadow_result.cost_model_version(),
+            ] {
+                check_lineage_axis(
+                    hash,
+                    "cost_model_version",
+                    spec.cost_model_version(),
+                    version,
+                )?;
+            }
+            // A lineage row that opened a holdout must have opened *this* one;
+            // a row that opened none (DEV/VALIDATION work) is legitimate
+            // lineage and names no holdout to contradict (lead integration of
+            // the Astra draft, which refused `None`).
+            if let Some(opened) = spec.holdout_id() {
+                check_lineage_axis(
+                    hash,
+                    "holdout_id",
+                    opened,
+                    parts.untouched_result.holdout_id(),
+                )?;
             }
         }
         for hash in &parts.failed_siblings {
-            if !registry.contains(hash) {
-                return Err(TrialError::UnregisteredTrial {
+            let spec = registry
+                .get(hash)
+                .ok_or_else(|| TrialError::UnregisteredTrial {
                     field: "promotion_evidence.failed_siblings",
                     hash: hash.as_str().to_string(),
-                });
-            }
+                })?;
+            check_lineage_axis(
+                hash,
+                "package_id",
+                spec.strategy_package().strategy_package_id(),
+                parts.package.strategy_package_id(),
+            )?;
         }
 
         let shared: Vec<String> = lineage
@@ -961,8 +1123,8 @@ impl PromotionEvidence {
     }
 
     /// §16 `data_coverage`.
-    pub const fn data_coverage(&self) -> DataCoverage {
-        self.data_coverage
+    pub const fn data_coverage(&self) -> &DataCoverage {
+        &self.data_coverage
     }
 
     /// §16 `effective_n`.
@@ -984,6 +1146,24 @@ impl PromotionEvidence {
     pub const fn release_bundle_id(&self) -> &ReleaseBundleId {
         &self.release_bundle_id
     }
+}
+
+/// Compares typed values before formatting diagnostics; no lossy string equality.
+fn check_lineage_axis<T: PartialEq + core::fmt::Debug + ?Sized>(
+    hash: &TrialSpecHash,
+    axis: &'static str,
+    lineage: &T,
+    bundle: &T,
+) -> Result<(), TrialError> {
+    if lineage != bundle {
+        return Err(TrialError::LineageMismatch {
+            hash: hash.as_str().to_string(),
+            axis,
+            lineage: format!("{lineage:?}"),
+            bundle: format!("{bundle:?}"),
+        });
+    }
+    Ok(())
 }
 
 // ── gates ────────────────────────────────────────────────────────────────────

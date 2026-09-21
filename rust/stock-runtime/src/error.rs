@@ -422,6 +422,20 @@ pub enum TrialError {
         hash: String,
     },
 
+    /// A registered trial contradicts a frozen promotion evidence axis
+    /// (`IN-0017`, `IMP-70` §16). Registration alone is not evidence binding.
+    #[error("trial {hash} contradicts promotion {axis}: lineage={lineage}, bundle={bundle}")]
+    LineageMismatch {
+        /// Registered row hash, not the execution-only hash.
+        hash: String,
+        /// First failing axis in `PromotionEvidence::new`'s documented order.
+        axis: &'static str,
+        /// Frozen value read from the registered row.
+        lineage: String,
+        /// Contradictory value carried by the evidence bundle.
+        bundle: String,
+    },
+
     /// One trial was listed both as ancestry and as a failed sibling
     /// (`IMP-70` §16 `trial_lineage` / `failed_siblings`).
     ///

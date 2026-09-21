@@ -7,7 +7,8 @@
 //! boundary, that the one axis §11 writes with a strict `<` really is strict,
 //! that MinBTL supports the two data lengths §11 states and refuses to
 //! interpolate a third, that a bundle citing a trial nobody registered is
-//! refused, that the ideal shadow arm can never fill a promotion slot, that a
+//! refused, that a registered row cannot be spliced across frozen evidence axes,
+//! that the ideal shadow arm can never fill a promotion slot, that a
 //! challenger missing any single §17 pass leaves the champion exactly where it
 //! was, and that a promoted-past champion is still in the slot afterwards with
 //! its open-position pin.
@@ -18,17 +19,20 @@ use stock_runtime::holdout::{
 };
 use stock_runtime::promotion::{
     COHORT_MAX_TOP_TRADE_SHARE, CalibrationRef, ChampionSlot, ChampionState, CohortGate,
-    DataCoverage, FillModelCalibration, GateAxis, MINBTL_FIVE_YEAR_MAX_CONFIGS,
-    MINBTL_TWO_YEAR_MAX_CONFIGS, MinBtl, PassSet, PromotionEvidence, PromotionEvidenceParts,
-    PromotionEvidenceWire, ReleaseBundleId, RiskMetrics, ShadowArm, ShadowResultRef, ShadowSummary,
-    TierGate, TierVerdict, UntouchedResult, UntouchedResultRef, Withheld,
+    DataCoverage, DataCoverageWire, FillModelCalibration, FillModelCalibrationWire, GateAxis,
+    MINBTL_FIVE_YEAR_MAX_CONFIGS, MINBTL_TWO_YEAR_MAX_CONFIGS, MinBtl, PassSet, PromotionEvidence,
+    PromotionEvidenceParts, PromotionEvidenceWire, ReleaseBundleId, RiskMetrics, ShadowArm,
+    ShadowResultRef, ShadowSummary, ShadowSummaryWire, TierGate, TierVerdict, UntouchedResult,
+    UntouchedResultRef, Withheld,
 };
 use stock_runtime::trial::{
     CostModelVersion, ExecutionModelVersion, FeatureRevision, HoldoutId, LABEL_GENERATOR_VERSION,
     LabelPriceBasis, PackagePin, PackagePinWire, PolicyVersion, StrategyVersion, TimeRange,
     TimeRangeWire, TrialRegistry, TrialSpec, TrialSpecDraft, TrialSpecHash,
 };
-use stock_runtime::uncertainty::{ClusterProfileWire, UncertaintyReport, UncertaintyReportWire};
+use stock_runtime::uncertainty::{
+    ClusterProfileWire, UNCERTAINTY_METHOD_VERSION, UncertaintyReport, UncertaintyReportWire,
+};
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
 
@@ -133,7 +137,7 @@ fn ledger() -> HoldoutLedger {
                 holdout(),
                 days(1_500),
                 Actor::new("owner").expect("actor"),
-                versions("v1.2.0"),
+                versions("3.1.0"),
                 AccessPurpose::new("promotion check for pkg-W27").expect("purpose"),
                 ResultRef::new(UNTOUCHED_REF).expect("result ref"),
             ),
@@ -157,6 +161,10 @@ fn report(raw_n: u32, top_trade_share: f64, ci_low: f64, dsr: f64, pbo: f64) -> 
             effective_n: f64::from(raw_n),
         },
         mean_r: 0.25,
+        median_r: 0.25,
+        p10_r: -0.5,
+        p90_r: 1.0,
+        tail_loss: -0.75,
         sharpe: 0.5,
         skewness: 0.1,
         kurtosis: 3.0,
@@ -165,6 +173,7 @@ fn report(raw_n: u32, top_trade_share: f64, ci_low: f64, dsr: f64, pbo: f64) -> 
         ci_high: ci_low + 1.0,
         dsr,
         pbo,
+        method_version: UNCERTAINTY_METHOD_VERSION.to_string(),
     })
     .expect("report")
 }
@@ -189,6 +198,8 @@ fn shadow(arm: ShadowArm, eligible: bool) -> ShadowSummary {
         eligible,
         120,
         ShadowResultRef::new(format!("result://shadow/{}", arm.code())).expect("shadow result ref"),
+        ExecutionModelVersion::new("exec-0.9").expect("execution model version"),
+        CostModelVersion::new("cost-1.1").expect("cost model version"),
     )
     .expect("shadow summary")
 }
@@ -200,18 +211,21 @@ fn parts() -> PromotionEvidenceParts {
         failed_siblings: vec![hash("trial-0002"), hash("trial-0003")],
         untouched_result: UntouchedResult::new(
             holdout(),
-            versions("v1.2.0"),
+            versions("3.1.0"),
             UntouchedResultRef::new(UNTOUCHED_REF).expect("untouched result ref"),
         ),
         realistic_shadow_result: shadow(ShadowArm::Realistic, true),
         stressed_shadow_result: shadow(ShadowArm::Stressed, true),
         fill_model_calibration: FillModelCalibration::new(
             ExecutionModelVersion::new("exec-0.9").expect("execution model version"),
+            CostModelVersion::new("cost-1.1").expect("cost model version"),
             CalibrationRef::new("calib://exec-0.9/2026H1").expect("calibration ref"),
         ),
         data_coverage: DataCoverage::new(
             TimeRange::new(days(1_000), days(1_400)).expect("window"),
             998_500,
+            spec("trial-0001").data_generations().to_vec(),
+            FeatureRevision::new("feat-r12").expect("feature revision"),
         )
         .expect("data coverage"),
         effective_n: good_report(),
@@ -447,6 +461,14 @@ fn minbtl_reads_the_registry_execution_count() {
 #[test]
 fn a_complete_bundle_carries_all_eleven_slots() {
     let bundle = evidence();
+    assert_eq!(
+        serde_json::to_value(&bundle)
+            .expect("serialize")
+            .as_object()
+            .expect("object")
+            .len(),
+        11
+    );
 
     assert_eq!(bundle.package(), &challenger_package());
     assert_eq!(bundle.trial_lineage(), &[hash("trial-0001")]);
@@ -465,6 +487,426 @@ fn a_complete_bundle_carries_all_eleven_slots() {
     assert_eq!(bundle.effective_n(), good_report());
     assert_eq!(bundle.risk_metrics(), good_risk());
     assert_eq!(bundle.release_bundle_id().as_str(), "bundle-2026-09-21");
+}
+
+// Cross-axis splice regressions for GPT-AUTO-CHECK-0019 P0-1.
+fn bundle_parts(value: serde_json::Value) -> PromotionEvidenceParts {
+    let wire = serde_json::from_value::<PromotionEvidenceWire>(value).expect("wire");
+    PromotionEvidenceParts::try_from(wire).expect("valid inner evidence")
+}
+
+fn assert_lineage_mismatch(error: TrialError, expected_hash: &TrialSpecHash, expected_axis: &str) {
+    match error {
+        TrialError::LineageMismatch {
+            hash,
+            axis,
+            lineage,
+            bundle,
+        } => {
+            assert_eq!(hash, expected_hash.as_str());
+            assert_eq!(axis, expected_axis);
+            assert!(!lineage.is_empty());
+            assert!(!bundle.is_empty());
+            assert_ne!(lineage, bundle);
+        }
+        other => panic!("expected LineageMismatch on {expected_axis}, got {other:?}"),
+    }
+}
+
+fn assert_bundle_axis(pointer: &str, value: serde_json::Value, axis: &str) {
+    let mut wire = serde_json::to_value(evidence()).expect("serialize");
+    *wire.pointer_mut(pointer).expect("existing axis") = value;
+    let refused = PromotionEvidence::new(bundle_parts(wire), &registry(), &ledger())
+        .expect_err("cross-axis splice");
+    assert_lineage_mismatch(refused, &hash("trial-0001"), axis);
+}
+
+#[test]
+fn gpt_probe_rejects_cross_package_execution_splice() {
+    let mut trial = draft("probe-W27");
+    trial.execution_model_version = "exec-A".to_string();
+    let trial = TrialSpec::try_from(trial).expect("probe trial");
+    let hash = TrialSpecHash::derive(&trial);
+    let mut registry = TrialRegistry::new();
+    registry.register(trial);
+    let mut wire = serde_json::to_value(evidence()).expect("serialize");
+    wire["package"]["strategy_package_id"] = serde_json::json!("pkg-DIFFERENT");
+    wire["trial_lineage"] = serde_json::json!([hash.as_str()]);
+    wire["failed_siblings"] = serde_json::json!([]);
+    for slot in [
+        "fill_model_calibration",
+        "realistic_shadow_result",
+        "stressed_shadow_result",
+    ] {
+        wire[slot]["execution_model_version"] = serde_json::json!("exec-DIFFERENT");
+    }
+    let refused = PromotionEvidence::new(bundle_parts(wire), &registry, &ledger())
+        .expect_err("GPT probe must be refused");
+    assert_eq!(
+        refused,
+        TrialError::LineageMismatch {
+            hash: hash.as_str().to_string(),
+            axis: "package_id",
+            lineage: format!("{:?}", "pkg-W27"),
+            bundle: format!("{:?}", "pkg-DIFFERENT"),
+        }
+    );
+}
+
+#[test]
+fn lineage_rejects_package_id_mismatch() {
+    assert_bundle_axis(
+        "/package/strategy_package_id",
+        serde_json::json!("pkg-DIFFERENT"),
+        "package_id",
+    );
+}
+
+#[test]
+fn lineage_rejects_package_hash_mismatch() {
+    assert_bundle_axis(
+        "/package/package_hash",
+        serde_json::json!(hex64('f')),
+        "package_hash",
+    );
+}
+
+#[test]
+fn lineage_rejects_package_version_mismatch() {
+    assert_bundle_axis(
+        "/package/package_version",
+        serde_json::json!("3.2.0"),
+        "package_version",
+    );
+}
+
+#[test]
+fn lineage_rejects_data_generations_mismatch() {
+    assert_bundle_axis(
+        "/data_coverage/data_generations",
+        serde_json::json!(["gen-bars-DIFFERENT"]),
+        "data_generations",
+    );
+}
+
+#[test]
+fn lineage_rejects_feature_revision_mismatch() {
+    assert_bundle_axis(
+        "/data_coverage/feature_revision",
+        serde_json::json!("feat-DIFFERENT"),
+        "feature_revision",
+    );
+}
+
+#[test]
+fn lineage_rejects_data_window_mismatch() {
+    assert_bundle_axis(
+        "/data_coverage/window/start_ns",
+        serde_json::json!(days(999)),
+        "data_window",
+    );
+}
+
+#[test]
+fn lineage_rejects_execution_model_version_mismatch() {
+    assert_bundle_axis(
+        "/fill_model_calibration/execution_model_version",
+        serde_json::json!("exec-DIFFERENT"),
+        "execution_model_version",
+    );
+}
+
+#[test]
+fn lineage_rejects_cost_model_version_mismatch() {
+    assert_bundle_axis(
+        "/fill_model_calibration/cost_model_version",
+        serde_json::json!("cost-DIFFERENT"),
+        "cost_model_version",
+    );
+}
+
+#[test]
+fn lineage_rejects_holdout_id_mismatch() {
+    assert_bundle_axis(
+        "/untouched_result/holdout_id",
+        serde_json::json!("holdout-DIFFERENT"),
+        "holdout_id",
+    );
+}
+
+#[test]
+fn realistic_shadow_rejects_execution_model_version_mismatch() {
+    assert_bundle_axis(
+        "/realistic_shadow_result/execution_model_version",
+        serde_json::json!("DIFFERENT"),
+        "execution_model_version",
+    );
+}
+
+#[test]
+fn realistic_shadow_rejects_cost_model_version_mismatch() {
+    assert_bundle_axis(
+        "/realistic_shadow_result/cost_model_version",
+        serde_json::json!("DIFFERENT"),
+        "cost_model_version",
+    );
+}
+
+#[test]
+fn stressed_shadow_rejects_execution_model_version_mismatch() {
+    assert_bundle_axis(
+        "/stressed_shadow_result/execution_model_version",
+        serde_json::json!("DIFFERENT"),
+        "execution_model_version",
+    );
+}
+
+#[test]
+fn stressed_shadow_rejects_cost_model_version_mismatch() {
+    assert_bundle_axis(
+        "/stressed_shadow_result/cost_model_version",
+        serde_json::json!("DIFFERENT"),
+        "cost_model_version",
+    );
+}
+
+#[test]
+fn lineage_reports_first_axis_in_documented_order() {
+    let original = serde_json::to_value(evidence()).expect("serialize");
+    let mut wire = original.clone();
+    let changes = [
+        (
+            "package_id",
+            "/package/strategy_package_id",
+            serde_json::json!("pkg-DIFFERENT"),
+        ),
+        (
+            "package_hash",
+            "/package/package_hash",
+            serde_json::json!(hex64('f')),
+        ),
+        (
+            "package_version",
+            "/package/package_version",
+            serde_json::json!("3.2.0"),
+        ),
+        (
+            "data_generations",
+            "/data_coverage/data_generations",
+            serde_json::json!(["gen-bars-DIFFERENT"]),
+        ),
+        (
+            "feature_revision",
+            "/data_coverage/feature_revision",
+            serde_json::json!("feat-DIFFERENT"),
+        ),
+        (
+            "data_window",
+            "/data_coverage/window/start_ns",
+            serde_json::json!(days(999)),
+        ),
+        (
+            "execution_model_version",
+            "/fill_model_calibration/execution_model_version",
+            serde_json::json!("exec-DIFFERENT"),
+        ),
+        (
+            "cost_model_version",
+            "/fill_model_calibration/cost_model_version",
+            serde_json::json!("cost-DIFFERENT"),
+        ),
+        (
+            "holdout_id",
+            "/untouched_result/holdout_id",
+            serde_json::json!("holdout-DIFFERENT"),
+        ),
+    ];
+    for (_, pointer, value) in &changes {
+        *wire.pointer_mut(pointer).expect("axis") = value.clone();
+    }
+    for (axis, pointer, _) in &changes {
+        let refused = PromotionEvidence::new(bundle_parts(wire.clone()), &registry(), &ledger())
+            .expect_err("remaining contradiction");
+        assert_lineage_mismatch(refused, &hash("trial-0001"), axis);
+        *wire.pointer_mut(pointer).expect("axis") =
+            original.pointer(pointer).expect("axis").clone();
+    }
+    assert!(PromotionEvidence::new(bundle_parts(wire), &registry(), &ledger()).is_ok());
+
+    // Group by axis across all carriers: shadow execution precedes calibration cost.
+    let mut wire = original;
+    wire["stressed_shadow_result"]["execution_model_version"] = serde_json::json!("exec-other");
+    wire["fill_model_calibration"]["cost_model_version"] = serde_json::json!("cost-other");
+    assert_lineage_mismatch(
+        PromotionEvidence::new(bundle_parts(wire), &registry(), &ledger()).expect_err("axis order"),
+        &hash("trial-0001"),
+        "execution_model_version",
+    );
+}
+
+#[test]
+fn every_lineage_row_is_checked_in_declared_order() {
+    let mut registry = registry();
+    let mut wrong = draft("trial-wrong");
+    wrong.feature_revision = "feat-other".to_string();
+    let wrong = TrialSpec::try_from(wrong).expect("wrong feature trial");
+    let wrong_hash = TrialSpecHash::derive(&wrong);
+    registry.register(wrong);
+    let mut later = draft("trial-later");
+    later.strategy_package.strategy_package_id = "pkg-other".to_string();
+    let later = TrialSpec::try_from(later).expect("wrong package trial");
+    let later_hash = TrialSpecHash::derive(&later);
+    registry.register(later);
+    for (rows, expected_hash, expected_axis) in [
+        (
+            vec![hash("trial-0001"), wrong_hash.clone(), later_hash.clone()],
+            &wrong_hash,
+            "feature_revision",
+        ),
+        (
+            vec![later_hash.clone(), wrong_hash.clone()],
+            &later_hash,
+            "package_id",
+        ),
+    ] {
+        let mut parts = parts();
+        parts.trial_lineage = rows;
+        assert_lineage_mismatch(
+            PromotionEvidence::new(parts, &registry, &ledger()).expect_err("later row"),
+            expected_hash,
+            expected_axis,
+        );
+    }
+}
+
+/// A lineage row that opened no holdout (DEV/VALIDATION work) is legitimate
+/// lineage: it names no holdout to contradict, so the bundle is accepted. A row
+/// that opened *another* holdout is still refused
+/// (`lineage_rejects_holdout_id_mismatch`).
+#[test]
+fn lineage_without_a_holdout_is_accepted() {
+    let mut trial = draft("no-holdout");
+    trial.holdout_id = None;
+    let trial = TrialSpec::try_from(trial).expect("no holdout trial");
+    let hash = TrialSpecHash::derive(&trial);
+    let mut registry = registry();
+    registry.register(trial);
+    let mut parts = parts();
+    parts.trial_lineage.push(hash);
+    PromotionEvidence::new(parts, &registry, &ledger()).expect("a holdout-less row binds");
+}
+
+#[test]
+fn failed_sibling_from_another_package_is_refused() {
+    let mut trial = draft("foreign-sibling");
+    trial.strategy_package.strategy_package_id = "pkg-other".to_string();
+    let trial = TrialSpec::try_from(trial).expect("sibling");
+    let hash = TrialSpecHash::derive(&trial);
+    let mut registry = registry();
+    registry.register(trial);
+    let mut parts = parts();
+    parts.failed_siblings.push(hash.clone());
+    assert_lineage_mismatch(
+        PromotionEvidence::new(parts, &registry, &ledger()).expect_err("foreign sibling"),
+        &hash,
+        "package_id",
+    );
+}
+
+#[test]
+fn failed_sibling_may_have_different_execution_axes_in_the_same_package() {
+    let mut trial = draft("execution-sibling");
+    trial.execution_model_version = "exec-failed".to_string();
+    trial.cost_model_version = "cost-failed".to_string();
+    trial.strategy_package.package_hash = hex64('e');
+    trial.strategy_package.package_version = "3.0.0".to_string();
+    let trial = TrialSpec::try_from(trial).expect("sibling");
+    assert_ne!(trial.execution_hash(), spec("trial-0001").execution_hash());
+    let hash = TrialSpecHash::derive(&trial);
+    let mut registry = registry();
+    registry.register(trial);
+    let mut parts = parts();
+    parts.failed_siblings.push(hash.clone());
+    let bundle =
+        PromotionEvidence::new(parts, &registry, &ledger()).expect("failed search variant");
+    assert!(bundle.failed_siblings().contains(&hash));
+}
+
+#[test]
+fn lineage_mismatch_leaves_registry_and_ledger_unchanged() {
+    let registry = registry();
+    let ledger = ledger();
+    let before_registry = format!("{registry:?}");
+    let before_ledger = format!("{ledger:?}");
+    for pointer in [
+        "/package/strategy_package_id",
+        "/stressed_shadow_result/cost_model_version",
+        "/untouched_result/holdout_id",
+    ] {
+        let mut wire = serde_json::to_value(evidence()).expect("serialize");
+        *wire.pointer_mut(pointer).expect("axis") = serde_json::json!("DIFFERENT");
+        assert!(matches!(
+            PromotionEvidence::new(bundle_parts(wire), &registry, &ledger),
+            Err(TrialError::LineageMismatch { .. })
+        ));
+        assert_eq!(format!("{registry:?}"), before_registry);
+        assert_eq!(format!("{ledger:?}"), before_ledger);
+    }
+    assert!(PromotionEvidence::new(parts(), &registry, &ledger).is_ok());
+}
+
+#[test]
+fn data_coverage_round_trips_and_denies_unknown_or_missing_axes() {
+    let original = parts().data_coverage;
+    let value = serde_json::to_value(&original).expect("serialize");
+    let wire: DataCoverageWire = serde_json::from_value(value.clone()).expect("wire");
+    assert_eq!(DataCoverage::try_from(wire).expect("coverage"), original);
+    for field in ["data_generations", "feature_revision"] {
+        let mut missing = value.clone();
+        missing.as_object_mut().expect("object").remove(field);
+        assert!(serde_json::from_value::<DataCoverageWire>(missing).is_err());
+    }
+    let mut unknown = value;
+    unknown["unknown"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<DataCoverageWire>(unknown).is_err());
+}
+
+#[test]
+fn shadow_summary_round_trips_and_denies_unknown_or_missing_versions() {
+    for arm in [ShadowArm::Realistic, ShadowArm::Stressed] {
+        let original = shadow(arm, true);
+        let value = serde_json::to_value(&original).expect("serialize");
+        let wire: ShadowSummaryWire = serde_json::from_value(value.clone()).expect("wire");
+        assert_eq!(ShadowSummary::try_from(wire).expect("summary"), original);
+        for field in ["execution_model_version", "cost_model_version"] {
+            let mut missing = value.clone();
+            missing.as_object_mut().expect("object").remove(field);
+            assert!(serde_json::from_value::<ShadowSummaryWire>(missing).is_err());
+        }
+        let mut unknown = value;
+        unknown["unknown"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<ShadowSummaryWire>(unknown).is_err());
+    }
+}
+
+#[test]
+fn fill_calibration_round_trips_and_requires_cost_version() {
+    let original = parts().fill_model_calibration;
+    let value = serde_json::to_value(&original).expect("serialize");
+    let wire: FillModelCalibrationWire = serde_json::from_value(value.clone()).expect("wire");
+    assert_eq!(
+        FillModelCalibration::try_from(wire).expect("calibration"),
+        original
+    );
+    let mut missing = value.clone();
+    missing
+        .as_object_mut()
+        .expect("object")
+        .remove("cost_model_version");
+    assert!(serde_json::from_value::<FillModelCalibrationWire>(missing).is_err());
+    let mut unknown = value;
+    unknown["unknown"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<FillModelCalibrationWire>(unknown).is_err());
 }
 
 /// A trial counted as both the ancestry and the multiplicity is refused.
@@ -545,7 +987,7 @@ fn a_burned_holdout_cannot_back_a_promotion() {
     let mut parts = parts();
     parts.untouched_result = UntouchedResult::new(
         holdout(),
-        versions("v1.3.0"),
+        versions("3.2.0"),
         UntouchedResultRef::new(UNTOUCHED_REF).expect("untouched result ref"),
     );
 
@@ -566,7 +1008,7 @@ fn the_untouched_result_ref_must_be_one_the_ledger_recorded() {
     let mut parts = parts();
     parts.untouched_result = UntouchedResult::new(
         holdout(),
-        versions("v1.2.0"),
+        versions("3.1.0"),
         UntouchedResultRef::new("result://somewhere-else").expect("untouched result ref"),
     );
 
@@ -588,6 +1030,8 @@ fn the_ideal_shadow_arm_is_never_promotion_evidence() {
             true,
             10,
             ShadowResultRef::new("result://shadow/IDEAL").expect("ref"),
+            ExecutionModelVersion::new("exec-0.9").expect("execution model version"),
+            CostModelVersion::new("cost-1.1").expect("cost model version"),
         )
         .is_err()
     );
@@ -630,6 +1074,8 @@ fn a_shadow_arm_with_no_orders_is_refused() {
             true,
             0,
             ShadowResultRef::new("result://shadow/REALISTIC").expect("ref"),
+            ExecutionModelVersion::new("exec-0.9").expect("execution model version"),
+            CostModelVersion::new("cost-1.1").expect("cost model version"),
         )
         .is_err()
     );
@@ -640,9 +1086,22 @@ fn a_shadow_arm_with_no_orders_is_refused() {
 #[test]
 fn data_coverage_refuses_an_impossible_ratio() {
     let window = TimeRange::new(days(1_000), days(1_400)).expect("window");
-    assert!(DataCoverage::new(window, 0).is_err());
-    assert!(DataCoverage::new(window, 1_000_001).is_err());
-    assert!(DataCoverage::new(window, 1_000_000).is_ok());
+    let trial = spec("trial-0001");
+    for (ppm, valid) in [(0, false), (1_000_001, false), (1_000_000, true)] {
+        assert_eq!(
+            DataCoverage::new(
+                window,
+                ppm,
+                trial.data_generations().to_vec(),
+                trial.feature_revision().clone()
+            )
+            .is_ok(),
+            valid
+        );
+    }
+    assert!(
+        DataCoverage::new(window, 1_000_000, vec![], trial.feature_revision().clone()).is_err()
+    );
 }
 
 /// Risk metrics refuse a NaN axis, a negative drawdown multiple and a
@@ -905,8 +1364,19 @@ fn every_superseded_champion_stays_in_the_slot() {
         .expect("register second");
     let mut third_parts = parts();
     third_parts.package = third.clone();
+    let mut third_draft = draft("trial-third");
+    third_draft.strategy_package = PackagePinWire {
+        strategy_package_id: third.strategy_package_id().to_string(),
+        package_hash: third.package_hash().to_string(),
+        package_version: third.package_version().to_string(),
+    };
+    let third_spec = TrialSpec::try_from(third_draft).expect("third spec");
+    third_parts.trial_lineage = vec![TrialSpecHash::derive(&third_spec)];
+    third_parts.failed_siblings.clear();
+    let mut registry = registry();
+    registry.register(third_spec);
     let third_evidence =
-        PromotionEvidence::new(third_parts, &registry(), &ledger()).expect("third evidence");
+        PromotionEvidence::new(third_parts, &registry, &ledger()).expect("third evidence");
     slot.promote(&third, &third_evidence, PassSet::ALL)
         .expect("second promotion");
 
