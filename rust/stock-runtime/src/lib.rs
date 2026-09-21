@@ -54,7 +54,7 @@ pub mod availability;
 pub mod error;
 pub mod event;
 pub mod holdout;
-pub mod ipc;
+pub use stock_ipc as ipc;
 pub mod lifecycle;
 pub mod no_trade;
 pub mod pressure;

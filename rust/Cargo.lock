@@ -2266,6 +2266,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "stock-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "stock-lake"
 version = "0.1.0"
 dependencies = [
@@ -2352,6 +2362,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stock-domain",
+ "stock-ipc",
  "thiserror",
 ]
 

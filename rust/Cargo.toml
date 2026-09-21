@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["stock-domain", "stock-data", "stock-py", "stock-strategy", "stock-position", "stock-lake", "stock-feed", "stock-provider", "stock-stream", "stock-execution", "stock-migrate", "stock-runtime", "stock-symbol", "stock-surface"]
+members = ["stock-domain", "stock-data", "stock-py", "stock-strategy", "stock-position", "stock-lake", "stock-feed", "stock-provider", "stock-stream", "stock-execution", "stock-migrate", "stock-runtime", "stock-ipc", "stock-symbol", "stock-surface"]
 
 [workspace.package]
 edition = "2024"
@@ -20,6 +20,7 @@ arrow = "58"
 parquet = { version = "58", features = ["zstd"] }
 prost = "0.14"
 prost-build = "0.14"
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 # sha2 stays on 0.10: 0.11 moves to digest 0.11 and would change the
 # fingerprint/package-hash call sites for no contract benefit.

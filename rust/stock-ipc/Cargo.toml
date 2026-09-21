@@ -1,0 +1,18 @@
+[package]
+name = "stock-ipc"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = ["named-pipe"]
+named-pipe = ["dep:tokio", "dep:windows-sys"]
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true }

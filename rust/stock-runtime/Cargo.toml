@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 stock-domain = { path = "../stock-domain" }
+stock-ipc = { path = "../stock-ipc", default-features = false }
 serde = { workspace = true }
 thiserror = { workspace = true }
 # Golden Decision Tape / replay hash (IMP-70 §10~§12) — same workspace pins the
