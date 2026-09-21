@@ -566,18 +566,36 @@ impl LotLedger {
 
 // ── fill identity ───────────────────────────────────────────────────
 
-/// The four facts an allocation states about its broker fill, on the crate's
+/// The five facts an allocation states about its broker fill, on the crate's
 /// one definition of fill identity ([`crate::fill`]).
 ///
 /// `side` is the direction being applied — the allocation row carries a lot and
 /// a quantity, not a side — so one `fill_id` cannot be counted once as a buy and
 /// once as a sell.
+///
+/// `order_id` is the allocation's own
+/// [`VirtualFillAllocation::order_id`], so a lot dedups on the broker order as
+/// well as on the fill: two different orders claiming one `fill_id` are a
+/// contradiction by the frozen definition, and a lot that could not see that
+/// axis answered the second one [`LotApplied::Replayed`] and left the shares
+/// out of the book entirely (`GPT-AUTO-CHECK-8c-0009` P0-4).
+///
+/// `remaining` stays unstated: an allocation row is a share of one broker
+/// fill and knows nothing about what the order has left to work — that number
+/// belongs to [`crate::order::OrderRecord`].
 fn fill_facts(
     alloc: &VirtualFillAllocation,
     price: Price,
     side: Side,
 ) -> Result<FillFacts, LotError> {
-    let facts = FillFacts::new(side, alloc.allocated_qty(), price, alloc.allocated_fee())?;
+    let facts = FillFacts::stated(
+        side,
+        alloc.allocated_qty(),
+        price,
+        Some(alloc.allocated_fee()),
+        Some(alloc.order_id().clone()),
+        None,
+    )?;
     if alloc.allocated_fee().scale() != price.scale() {
         return Err(LotError::ScaleMismatch("allocation.allocated_fee"));
     }

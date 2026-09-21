@@ -56,12 +56,16 @@ pub struct ReconciledOrder {
     ///
     /// The same axis `stock_execution`'s `ReconcileResolved` carries and for
     /// the same reason: a cumulative quantity says *how many* shares are
-    /// accounted for and nothing about *which*. That difference decides what
-    /// a fill held in [`crate::PositionState::pending_fills`] is — a name for
-    /// shares this figure already counts, or a sale it does not — so a truth
-    /// that omits it (`None`) can settle an order whose count is unchanged
-    /// but may not resolve one whose count grew
-    /// (`GPT-AUTO-CHECK-8c-0008` P0-1).
+    /// accounted for and nothing about *which*. It is read **literally** — a
+    /// fill on this list is inside the figure beside it, a fill that is not is
+    /// outside it — which is what decides a fill held in
+    /// [`crate::PositionState::pending_fills`]: a listed one is the name of
+    /// shares already counted and is promoted without moving a share, an
+    /// unlisted one keeps waiting, and `None` is a broker that carried no
+    /// identity at all and therefore names nothing. Reading the absence as
+    /// "new quantity" instead is the inversion `GPT-AUTO-CHECK-8c-0009` P0-1
+    /// removed; the one refusal left is a list that names more shares than the
+    /// order ever counted without a name.
     pub counted_fill_ids: Option<Vec<FillId>>,
 }
 

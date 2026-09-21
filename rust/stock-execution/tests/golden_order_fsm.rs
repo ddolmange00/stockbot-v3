@@ -1780,8 +1780,8 @@ fn late_fill_held() -> OrderRecord {
 /// The audited reducer answered `PartialFillApplied` with `filled=80
 /// remaining=20 unattributed=20` and a `SettleFill` for the whole 20 shares.
 /// `F-2` is now held instead: the cumulative stays at the broker's 60, the
-/// second snapshot proves `F-2` names the unattributed shares, and the only
-/// effect is an attribution with no economic consequence.
+/// second snapshot names `F-2` among the fills that cumulative counts, and the
+/// only effect is an attribution with no economic consequence.
 #[test]
 fn p0_0007_gpt_repro_late_fill_after_reconcile_does_not_settle_twice() {
     let reconciled = reconciled_with_twenty_unattributed();
@@ -1817,9 +1817,10 @@ fn p0_0007_gpt_repro_late_fill_after_reconcile_does_not_settle_twice() {
         "a held fill settles nothing"
     );
 
-    // Broker truth, asked again: still 60. So `F-2` is one of the shares the
+    // Broker truth, asked again: still 60, and its order detail names `F-2`
+    // among the fills that 60 is made of. So `F-2` is one of the shares the
     // snapshot already reported.
-    let attributed = step(&held.next, resolved_partial(60));
+    let attributed = step(&held.next, resolved_partial_with_identity(60, &["F-2"]));
     assert_eq!(attributed.reason, ExecutionReason::Reconciled);
     assert_eq!(attributed.next.state(), OrderState::Partial);
     assert_eq!(attributed.next.cumulative_filled(), shares(60));
@@ -1850,8 +1851,8 @@ fn p0_0007_gpt_repro_late_fill_after_reconcile_does_not_settle_twice() {
 ///
 /// Same three broker facts, two arrival orders: `F-2` before the snapshot (it
 /// settles ordinarily, and the snapshot then agrees with the tape) and `F-2`
-/// after it (it is held, and the snapshot attributes it). Quantity, cost,
-/// ledger and witness land identically.
+/// after it (it is held, and the snapshot that names it attributes it).
+/// Quantity, cost, ledger and witness land identically.
 #[test]
 fn p0_0007_delivery_order_does_not_change_the_final_accounting() {
     // F-2 before the snapshot.
@@ -1867,7 +1868,11 @@ fn p0_0007_delivery_order_does_not_change_the_final_accounting() {
     let direct = step(&direct, resolved_partial(60)).next;
 
     // The snapshot before F-2.
-    let late = step(&late_fill_held(), resolved_partial(60)).next;
+    let late = step(
+        &late_fill_held(),
+        resolved_partial_with_identity(60, &["F-2"]),
+    )
+    .next;
 
     assert_eq!(late.state(), direct.state());
     assert_eq!(late.cumulative_filled(), direct.cumulative_filled());
@@ -1901,29 +1906,46 @@ fn p0_0007_delivery_order_does_not_change_the_final_accounting() {
 // it; cost and provenance do not (IN-0053, IMP-40 §19). So above `delta == 0`
 // the verdict comes from the broker's own fill identity or it does not come.
 
-/// No fill identity, so nothing is judged. The order stays exactly where it
-/// was — cumulative, remainder, unattributed shares, cost and the holding pen
-/// all unchanged — and asks again.
+/// No fill identity, so nothing is named. `None` is a broker that carried no
+/// fill identity at all, so it puts no held fill inside its cumulative: the
+/// whole increase joins the unnamed pool and `F-2` keeps waiting.
 ///
-/// The delta is deliberately **not** booked as `unattributed_filled`: it may
-/// turn out to be the held fill's own shares, and booking it would be the
-/// guess this branch exists to refuse.
+/// This is the `None` form of the `GPT-AUTO-CHECK-8c-0009` P0-1 rule. It
+/// settles nothing — which is the guarantee this branch has always carried —
+/// but it no longer refuses to advance the record either: a cumulative is a
+/// quantity the broker reports, and reporting it as unnamed is a statement
+/// rather than a guess.
 #[test]
-fn p0_8c0006_a_moved_cumulative_without_fill_identity_settles_nothing() {
+fn p0_8c0006_a_moved_cumulative_without_fill_identity_names_nothing() {
     let held = late_fill_held();
     let asked_again = step(&held, resolved_partial(80));
 
-    assert_eq!(asked_again.reason, ExecutionReason::AwaitingReconcile);
-    assert_eq!(asked_again.next.state(), OrderState::UnknownRecovery);
+    assert_eq!(asked_again.reason, ExecutionReason::Reconciled);
+    assert_eq!(asked_again.next.state(), OrderState::Partial);
+    assert_eq!(asked_again.next.cumulative_filled(), shares(80));
     assert_eq!(
-        asked_again.next, held,
-        "identity-incomplete moves nothing at all"
+        asked_again.next.unattributed_filled(),
+        shares(40),
+        "pool = 20 unnamed + 20 delta, nothing promoted"
+    );
+    assert_eq!(asked_again.next.fills().total_qty_raw().expect("total"), 40);
+    assert!(
+        asked_again
+            .next
+            .pending_attribution()
+            .contains(&FillId::new("F-2").expect("fill id")),
+        "the fill the broker did not name is still held"
     );
     assert_eq!(
         asked_again.effects,
-        vec![ExecutionEffect::RequestReconcile {
-            reason: "IDENTITY_INCOMPLETE delta=20 held=20 unattributed=20".to_string(),
-        }]
+        vec![ExecutionEffect::UnattributedFill { qty: shares(20) }]
+    );
+    assert!(
+        !asked_again
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, ExecutionEffect::SettleFill { .. })),
+        "an unnamed delta settles no held fill"
     );
 }
 
@@ -1952,13 +1974,13 @@ fn two_fills_held() -> OrderRecord {
 /// The audit's counterexample in one step, when both fills are already on hand.
 ///
 /// The broker reports 80 and names `F-2` among the shares it already counted.
-/// `F-2` is re-attributed with no economic effect and `F-3` settles at *its
-/// own* price and fee — the 20 new shares cost what `F-3` cost, which is
-/// precisely what the old quantity-only rule got wrong. Nothing is left
-/// unnamed, so the exact fill facts price the cumulative rather than the
-/// broker's average.
+/// `F-2` is promoted with no economic effect; `F-3`, which the broker did not
+/// name, stays held — the old rule settled it at its own price against the
+/// delta, and that is the identity inversion `GPT-AUTO-CHECK-8c-0009` P0-1
+/// removes. The 20 new shares are unnamed until the broker names the fill that
+/// owns them, so the broker's own average prices the cumulative.
 #[test]
-fn p0_8c0006_broker_identity_absorbs_the_counted_fill_and_settles_the_new_one() {
+fn p0_8c0006_broker_identity_promotes_only_the_counted_fill() {
     let held = two_fills_held();
     assert_eq!(held.pending_attribution().len(), 2);
     assert_eq!(held.cumulative_filled(), shares(60));
@@ -1970,14 +1992,19 @@ fn p0_8c0006_broker_identity_absorbs_the_counted_fill_and_settles_the_new_one() 
     assert_eq!(resolved.next.remaining(), shares(20));
     assert_eq!(
         resolved.next.unattributed_filled(),
-        shares(0),
-        "F-2 named the 20 that were unattributed"
+        shares(20),
+        "pool 40 minus the 20 F-2 names"
     );
-    assert_eq!(resolved.next.fills().total_qty_raw().expect("total"), 80);
-    assert!(resolved.next.pending_attribution().is_empty());
-    // 600_000 (the broker's 60 @ 100.00) + F-3's own 20 × 110.00.
-    assert_eq!(resolved.next.filled_notional(), Some(money(820_000)));
-    assert_eq!(resolved.next.avg_fill_price(), Some(price(10_250)));
+    assert_eq!(resolved.next.fills().total_qty_raw().expect("total"), 60);
+    assert_eq!(resolved.next.pending_attribution().len(), 1);
+    assert!(
+        resolved
+            .next
+            .pending_attribution()
+            .contains(&FillId::new("F-3").expect("fill id"))
+    );
+    assert_eq!(resolved.next.filled_notional(), Some(money(800_000)));
+    assert_eq!(resolved.next.avg_fill_price(), Some(price(10_000)));
     assert_eq!(
         resolved.effects,
         vec![
@@ -1985,13 +2012,15 @@ fn p0_8c0006_broker_identity_absorbs_the_counted_fill_and_settles_the_new_one() 
                 fill_id: FillId::new("F-2").expect("fill id"),
                 qty: shares(20),
             },
-            ExecutionEffect::SettleFill {
-                fill_id: FillId::new("F-3").expect("fill id"),
-                qty: shares(20),
-                price: price(11_000),
-                fee: money(99),
-            },
+            ExecutionEffect::UnattributedFill { qty: shares(20) },
         ]
+    );
+    assert!(
+        !resolved
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, ExecutionEffect::SettleFill { .. })),
+        "reconciliation never settles a held fill"
     );
 }
 
@@ -2015,18 +2044,11 @@ fn only_one_fill_can_be_held_at_a_time() {
 /// converges instead of deadlocking.
 ///
 /// Only `F-2` is held and the broker names it as already counted, so nothing
-/// held explains the 20 new shares. Refusing there would strand the order: a
-/// new fill id is refused in `UNKNOWN_RECOVERY`
-/// (`only_one_fill_can_be_held_at_a_time`), so `F-3` could never arrive to
-/// explain them and every later reconciliation would refuse identically.
-///
-/// Instead the identity is taken at its word in both directions: `F-2` is
-/// re-attributed to the shares it names, and the 20 the broker counts that
-/// nothing local names become ordinary `UNKNOWN_RECONCILED` shares. That is a
-/// statement, not a guess — the broker said which held fills it had counted.
-/// `F-3` then arrives against a working order, is held, and the next
-/// reconciliation re-attributes it with `delta == 0`. Three steps, no
-/// deadlock, and `F-2` was never made to stand in for `F-3`.
+/// held explains the 20 new shares. They become ordinary `UNKNOWN_RECONCILED`
+/// shares: that is a statement, not a guess — the broker said which held fills
+/// its cumulative contains. `F-3` then arrives against a working order, is
+/// held, and the next reconciliation that names it promotes it. Three steps,
+/// no deadlock, and `F-2` was never made to stand in for `F-3`.
 #[test]
 fn p0_8c0006_the_counterexample_converges_instead_of_deadlocking() {
     let held = late_fill_held();
@@ -2069,8 +2091,12 @@ fn p0_8c0006_the_counterexample_converges_instead_of_deadlocking() {
     assert_eq!(held_again.next.cumulative_filled(), shares(80));
     assert_eq!(held_again.next.pending_attribution().len(), 1);
 
-    // ③ The broker still says 80: F-3 names the shares already counted.
-    let converged = step(&held_again.next, resolved_partial(80));
+    // ③ The broker still says 80 and now names F-3: it is the name of shares
+    //    already counted.
+    let converged = step(
+        &held_again.next,
+        resolved_partial_with_identity(80, &["F-3"]),
+    );
     assert_eq!(converged.reason, ExecutionReason::Reconciled);
     assert_eq!(converged.next.state(), OrderState::Partial);
     assert_eq!(converged.next.cumulative_filled(), shares(80));
@@ -2091,117 +2117,120 @@ fn p0_8c0006_the_counterexample_converges_instead_of_deadlocking() {
     );
 }
 
-/// The one direction that stays a contradiction: uncounted held fills claiming
-/// **more** new shares than the broker reports.
+/// Held fills the broker did not name stay held, however many shares they
+/// claim.
 ///
-/// Both `F-2` and `F-3` are held and the broker counted neither, so 40 shares
-/// are claimed against a delta of 20. Trimming one of them to fit would be the
-/// inference IN-0024 forbids, so the record is left untouched.
+/// Both `F-2` and `F-3` are held and the broker counted neither. The old rule
+/// read "uncounted" as "new quantity" and refused because 40 claimed shares
+/// did not fit a delta of 20; the rule now reads the field as written — the
+/// broker's 80 contains neither fill — so nothing is promoted, the delta joins
+/// the unnamed pool, and both fills keep waiting for an answer that names them
+/// (`GPT-AUTO-CHECK-8c-0009` P0-1).
 #[test]
-fn p0_8c0006_uncounted_held_fills_beyond_the_delta_are_refused() {
+fn p0_8c0009_uncounted_held_fills_stay_held() {
     let held = two_fills_held();
     assert_eq!(held.pending_attribution().len(), 2);
 
+    let resolved = step(&held, resolved_partial_with_identity(80, &[]));
+    assert_eq!(resolved.reason, ExecutionReason::Reconciled);
+    assert_eq!(resolved.next.cumulative_filled(), shares(80));
     assert_eq!(
-        reduce_order(&held, &resolved_partial_with_identity(80, &[]))
-            .expect_err("40 claimed against a delta of 20"),
-        ExecutionError::Conservation(
-            "the held fills the broker did not count claim more shares than the reconciled delta"
-        )
+        resolved.next.unattributed_filled(),
+        shares(40),
+        "pool = 20 unnamed + 20 delta, nothing promoted"
     );
-    assert_eq!(held.cumulative_filled(), shares(60));
-    assert_eq!(held.unattributed_filled(), shares(20));
-}
-
-/// With identity present and the held fill *not* among the counted ones, the
-/// old reading is still the right one: `F-2` is the new quantity and settles
-/// once, with its own exact notional.
-#[test]
-fn p0_8c0006_an_uncounted_held_fill_is_new_quantity_and_settles_once() {
-    let settled = step(&late_fill_held(), resolved_partial_with_identity(80, &[]));
-
-    assert_eq!(settled.next.cumulative_filled(), shares(80));
-    assert_eq!(settled.next.remaining(), shares(20));
-    // The 20 shares nobody named are still nobody's.
-    assert_eq!(settled.next.unattributed_filled(), shares(20));
-    assert_eq!(settled.next.fills().total_qty_raw().expect("total"), 60);
-    assert!(settled.next.pending_attribution().is_empty());
-    assert_eq!(settled.next.filled_notional(), Some(money(800_000)));
-    assert_eq!(settled.next.avg_fill_price(), Some(price(10_000)));
+    assert_eq!(resolved.next.pending_attribution().len(), 2);
+    assert_eq!(resolved.next.fills().total_qty_raw().expect("total"), 40);
     assert_eq!(
-        settled.effects,
-        vec![ExecutionEffect::SettleFill {
-            fill_id: FillId::new("F-2").expect("fill id"),
-            qty: shares(20),
-            price: price(10_000),
-            fee: money(15),
-        }]
+        resolved.effects,
+        vec![ExecutionEffect::UnattributedFill { qty: shares(20) }]
     );
 }
 
-/// A cumulative smaller than the uncounted held fill is refused: `F-2` claims
-/// 20 new shares and the broker reports 10. Trimming the fill to fit would
-/// mean inferring which shares are which, and the broker can simply be asked
-/// again.
+/// The single rule read on the smallest case: identity present, the held fill
+/// not among the counted ones.
 ///
-/// The other direction is no longer a refusal — a cumulative *larger* than the
-/// held fill explains it plus shares nobody names yet, which is the ordinary
-/// `UNKNOWN_RECONCILED` fact
-/// (`p0_8c0006_a_delta_wider_than_the_held_fill_leaves_the_rest_unnamed`).
+/// The old reading made `F-2` the new quantity and settled it at its own
+/// price. `Some([])` says the broker's 80 does not contain `F-2`, so settling
+/// it would book shares the broker excluded: it stays held, all 40 filled
+/// shares are unnamed, and the broker's average keeps pricing them.
 #[test]
-fn p0_0007_a_partial_explanation_is_refused() {
+fn p0_8c0009_an_uncounted_held_fill_is_not_promoted() {
+    let resolved = step(&late_fill_held(), resolved_partial_with_identity(80, &[]));
+
+    assert_eq!(resolved.next.cumulative_filled(), shares(80));
+    assert_eq!(resolved.next.remaining(), shares(20));
+    assert_eq!(resolved.next.unattributed_filled(), shares(40));
+    assert_eq!(resolved.next.fills().total_qty_raw().expect("total"), 40);
+    assert_eq!(resolved.next.pending_attribution().len(), 1);
+    assert_eq!(resolved.next.filled_notional(), Some(money(800_000)));
+    assert_eq!(resolved.next.avg_fill_price(), Some(price(10_000)));
+    assert_eq!(
+        resolved.effects,
+        vec![ExecutionEffect::UnattributedFill { qty: shares(20) }]
+    );
+}
+
+/// A cumulative smaller than the held fill is no longer a refusal either.
+///
+/// `F-2` claims 20 shares and the broker reports a delta of 10 — but the
+/// broker also says its 70 does not contain `F-2`, so the two numbers are not
+/// about the same shares and there is nothing to fit. The delta joins the
+/// pool, the fill stays held, and the only refusal left is the one that
+/// matters: naming *more* shares than were ever counted without a name
+/// (`p0_8c0009_promoting_more_than_the_pool_is_refused`).
+#[test]
+fn p0_8c0009_a_smaller_delta_than_the_held_fill_is_not_a_contradiction() {
     let held = late_fill_held();
 
+    let resolved = step(&held, resolved_partial_with_identity(70, &[]));
+    assert_eq!(resolved.reason, ExecutionReason::Reconciled);
+    assert_eq!(resolved.next.cumulative_filled(), shares(70));
     assert_eq!(
-        reduce_order(&held, &resolved_partial_with_identity(70, &[]))
-            .expect_err("20 claimed against a delta of 10"),
-        ExecutionError::Conservation(
-            "the held fills the broker did not count claim more shares than the reconciled delta"
-        )
+        resolved.next.unattributed_filled(),
+        shares(30),
+        "pool = 20 unnamed + 10 delta"
     );
-    // Refused means untouched: the fill is still held and still undecided.
-    assert_eq!(held.pending_attribution().len(), 1);
-    assert_eq!(held.cumulative_filled(), shares(60));
+    assert_eq!(resolved.next.pending_attribution().len(), 1);
+    assert_eq!(resolved.next.fills().total_qty_raw().expect("total"), 40);
 }
 
-/// `Σ(held ∖ counted) < delta`: `F-2` is 20 of the 30 new shares and the other
-/// 10 have no local name yet. Both facts are booked — `F-2` settles, the 10
-/// join `unattributed_filled` — and the presence of unnamed shares means the
-/// broker's average prices the cumulative.
+/// A delta arriving while a fill is held is simply more unnamed quantity.
+///
+/// The broker reports 30 new shares and names none of the held fills, so all
+/// 50 filled-but-unnamed shares sit in the pool together and the broker's
+/// average prices the cumulative. Nothing was inferred about which 20 of them
+/// `F-2` might be.
 #[test]
-fn p0_8c0006_a_delta_wider_than_the_held_fill_leaves_the_rest_unnamed() {
+fn p0_8c0009_a_delta_beside_a_held_fill_is_all_unnamed() {
     let resolved = step(&late_fill_held(), resolved_partial_with_identity(90, &[]));
 
     assert_eq!(resolved.next.cumulative_filled(), shares(90));
     assert_eq!(resolved.next.remaining(), shares(10));
-    assert_eq!(resolved.next.fills().total_qty_raw().expect("total"), 60);
-    assert!(resolved.next.pending_attribution().is_empty());
+    assert_eq!(resolved.next.fills().total_qty_raw().expect("total"), 40);
+    assert_eq!(resolved.next.pending_attribution().len(), 1);
     assert_eq!(
         resolved.next.unattributed_filled(),
-        shares(30),
-        "the 20 that were already unnamed, plus the 10 nothing explains"
+        shares(50),
+        "the 20 that were already unnamed, plus the 30 nothing explains"
     );
     assert_eq!(resolved.next.filled_notional(), Some(money(900_000)));
     assert_eq!(resolved.next.avg_fill_price(), Some(price(10_000)));
     assert_eq!(
         resolved.effects,
-        vec![
-            ExecutionEffect::SettleFill {
-                fill_id: FillId::new("F-2").expect("fill id"),
-                qty: shares(20),
-                price: price(10_000),
-                fee: money(15),
-            },
-            ExecutionEffect::UnattributedFill { qty: shares(10) },
-        ]
+        vec![ExecutionEffect::UnattributedFill { qty: shares(30) }]
     );
 }
 
-/// A held fill cannot name more shares than reconciliation left unattributed.
-/// The broker says the cumulative did not move, but the fill claims 30 of the
-/// 20 unnamed shares — the two statements do not fit, so neither is adopted.
+/// The one refusal the single rule keeps: the fills the broker says it counted
+/// name more shares than it ever counted without a name.
+///
+/// The broker says its cumulative did not move and that `F-2` is one of the
+/// fills it contains — but `F-2` claims 30 of the 20 unnamed shares. The two
+/// statements do not fit, and trimming one to make them fit is the inference
+/// IN-0024 forbids, so neither is adopted (`GPT-AUTO-CHECK-8c-0009` P0-1).
 #[test]
-fn p0_0007_a_held_fill_over_the_unattributed_gap_is_refused() {
+fn p0_8c0009_promoting_more_than_the_pool_is_refused() {
     let held = step(
         &reconciled_with_twenty_unattributed(),
         fill("F-2", 30, 10_000),
@@ -2210,11 +2239,16 @@ fn p0_0007_a_held_fill_over_the_unattributed_gap_is_refused() {
     assert_eq!(held.pending_attribution().len(), 1);
 
     assert_eq!(
-        reduce_order(&held, &resolved_partial(60)).expect_err("over the gap"),
+        reduce_order(&held, &resolved_partial_with_identity(60, &["F-2"]))
+            .expect_err("30 named against a pool of 20"),
         ExecutionError::Conservation(
-            "the held fills name more shares than reconciliation left unattributed"
+            "the held fills the broker counted name more shares than reconciliation left unattributed"
         )
     );
+    // Refused means untouched.
+    assert_eq!(held.cumulative_filled(), shares(60));
+    assert_eq!(held.unattributed_filled(), shares(20));
+    assert_eq!(held.pending_attribution().len(), 1);
 }
 
 /// A fill larger than everything this order could still account for — its
@@ -2438,28 +2472,24 @@ fn probe_8c0007_held() -> OrderRecord {
 }
 
 /// P0-1, the probe literally: the broker says its cumulative did not move
-/// **and** that it counted none of the held fills. Those two statements leave
-/// `F-2` as quantity the broker does not report, so nothing is judged — the
-/// record is returned untouched and the broker is asked again.
+/// **and** that it counted none of the held fills. `F-2` is therefore not part
+/// of the 60, so it is not promoted — and, because nothing about the order's
+/// quantity was in doubt, the record still advances on the broker's own
+/// numbers. The unnamed count and the cost stay exactly where they were.
 #[test]
-fn p0_8c0007_an_explicit_empty_counted_set_is_not_an_absorption() {
+fn p0_8c0007_an_explicit_empty_counted_set_promotes_nothing() {
     let held = probe_8c0007_held();
 
     let answer = step(&held, resolved_sixty_counting(Some(&[])));
 
-    assert_eq!(answer.reason, ExecutionReason::AwaitingReconcile);
-    assert_eq!(
-        answer.effects,
-        vec![ExecutionEffect::RequestReconcile {
-            reason: "IDENTITY_CONTRADICTION delta=0 uncounted=F-2 unattributed=20".to_string(),
-        }]
-    );
-    // Not one number moved, and `F-2` is still held rather than applied.
-    assert_eq!(answer.next, held);
-    assert_eq!(answer.next.state(), OrderState::UnknownRecovery);
+    assert_eq!(answer.reason, ExecutionReason::Reconciled);
+    assert!(answer.effects.is_empty(), "no delta, nothing promoted");
+    assert_eq!(answer.next.state(), OrderState::Partial);
+    assert_eq!(answer.next.cumulative_filled(), shares(60));
     assert_eq!(answer.next.unattributed_filled(), shares(20));
     assert_eq!(answer.next.fills().total_qty_raw().expect("total"), 40);
     assert_eq!(answer.next.pending_attribution().len(), 1);
+    // The provisional broker average still prices the 20 nothing names.
     assert_eq!(answer.next.filled_notional(), Some(money(606_000)));
 }
 
@@ -2500,19 +2530,22 @@ fn p0_8c0007_naming_the_last_share_restores_the_exact_notional() {
     assert_eq!(reloaded.avg_fill_price(), Some(price(10_067)));
 }
 
-/// `counted_fill_ids == None` keeps the reading it always had: no identity was
-/// offered, and a cumulative that did not move admits no new quantity, so the
-/// held fill names shares already counted. The cost converges the same way.
+/// `counted_fill_ids == None` is a broker that carried no fill identity at
+/// all, and an answer that names no fill promotes none: the held fill stays
+/// held and the 20 unnamed shares stay unnamed, priced by the broker's own
+/// average. Only an answer that names `F-2` converges the cost
+/// (`p0_8c0007_naming_the_last_share_restores_the_exact_notional`).
 #[test]
-fn p0_8c0007_no_identity_list_still_absorbs_at_an_unmoved_cumulative() {
+fn p0_8c0009_no_identity_list_promotes_nothing_at_an_unmoved_cumulative() {
     let held = probe_8c0007_held();
 
-    let attributed = step(&held, resolved_sixty_counting(None));
+    let answer = step(&held, resolved_sixty_counting(None));
 
-    assert_eq!(attributed.reason, ExecutionReason::Reconciled);
-    assert_eq!(attributed.next.unattributed_filled(), shares(0));
-    assert_eq!(attributed.next.filled_notional(), Some(money(604_000)));
-    assert_eq!(attributed.next.avg_fill_price(), Some(price(10_067)));
+    assert_eq!(answer.reason, ExecutionReason::Reconciled);
+    assert_eq!(answer.next.unattributed_filled(), shares(20));
+    assert_eq!(answer.next.pending_attribution().len(), 1);
+    assert_eq!(answer.next.filled_notional(), Some(money(606_000)));
+    assert_eq!(answer.next.avg_fill_price(), Some(price(10_100)));
 }
 
 /// The other half of P0-2: while shares remain unattributed there is no set of

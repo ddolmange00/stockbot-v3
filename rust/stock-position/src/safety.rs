@@ -118,6 +118,29 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
         });
     }
 
+    // One broker order id, one order. A position sends two kinds — a rung's
+    // buy and a registered reduce order — and `IN-0024` keeps broker order
+    // identity single, so the union of the two books has to be unique. It was
+    // not: the same id registered in both made every fill, cancel and
+    // reconciliation resolvable two ways, and reconciliation took the rung and
+    // left the exit row's shares outstanding forever
+    // (`GPT-AUTO-CHECK-8c-0009` P0-3). `on_add_requested` and
+    // `on_exit_order_submitted` refuse the overlap on the way in; this is the
+    // restart door, which neither of them guards.
+    for rung in state.ladder().rungs() {
+        let Some(order) = rung.order() else {
+            continue;
+        };
+        if state.exit_orders().contains_key(order.order_id()) {
+            return Err(PositionError::ConservationViolated {
+                order: order.order_id().to_string(),
+                detail:
+                    "one broker order id is registered as both a ladder rung and a reduce order"
+                        .to_string(),
+            });
+        }
+    }
+
     if state.total_committed_risk()?.raw() > state.initial_risk_1r().raw() {
         return Err(PositionError::InvariantViolated(Invariant::RiskBudgetFixed));
     }

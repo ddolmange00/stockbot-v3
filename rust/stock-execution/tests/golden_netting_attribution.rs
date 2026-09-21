@@ -2477,3 +2477,163 @@ fn p2_0410_allocator_wire_refuses_a_duplicate_lot() {
         "{message}"
     );
 }
+
+// ── P0-4 (GPT-AUTO-CHECK-8c-0009): the order id reaches the lot boundary ────
+//
+// `VirtualFillAllocation` carried the fill id, the strategy, the pin and the
+// lot, but not the broker order the fill executed on, so `LotLedger` dedupped
+// on facts that two different broker orders can state identically. The audit's
+// probe: `ORD-A/F-SAME` opens `lot-W01` with 10 shares, `ORD-B/F-SAME` states
+// the same side, quantity, price and fee against the same lot, and the ledger
+// answered `Replayed` — the second order's shares went nowhere and nothing
+// reconciled. Under the frozen definition of fill identity (`crate::fill`),
+// "same fill id, different order" is a contradiction, so it has to be visible
+// where it is judged.
+
+/// One BUY allocation row on `lot-W01`, produced through a named broker order.
+fn buy_allocation_on_order(
+    broker_order: &str,
+    intent: &str,
+    fill_name: &str,
+    qty: i64,
+) -> VirtualFillAllocation {
+    let owner = pin("W01", "1.0.0");
+    let allocation = allocation_of(
+        intent,
+        "W01",
+        &owner,
+        Some(lot_id("lot-W01")),
+        Side::Buy,
+        qty,
+        9,
+    );
+    allocate_fill(
+        &BrokerFill {
+            fill_id: fill_id(fill_name),
+            order_id: order_id(broker_order),
+            side: Side::Buy,
+            qty: shares(qty),
+            price: price(10_000),
+            fee: money(0),
+        },
+        &allocation,
+        order_id(broker_order),
+        None,
+        AllocationRule::ProRata,
+    )
+    .expect("allocate")
+    .remove(0)
+}
+
+/// The row states the broker order it came from — the allocator's own
+/// `expected_order`, not a value a caller supplies.
+#[test]
+fn p0_8c0009_an_allocation_row_states_its_broker_order() {
+    let row = buy_allocation_on_order("ORD-A", "i-a", "F-SAME", 10);
+    assert_eq!(row.order_id(), &order_id("ORD-A"));
+    assert_eq!(row.fill_id(), &fill_id("F-SAME"));
+}
+
+/// The audit's probe: the same `fill_id` on two different broker orders is a
+/// contradiction at the lot boundary, not a replay.
+#[test]
+fn p0_8c0009_the_same_fill_id_on_two_orders_is_a_lot_conflict() {
+    let first = buy_allocation_on_order("ORD-A", "i-a", "F-SAME", 10);
+    let second = buy_allocation_on_order("ORD-B", "i-b", "F-SAME", 10);
+
+    let mut ledger = LotLedger::new(instrument());
+    assert_eq!(
+        ledger.open_lot(&first, price(10_000)).expect("first"),
+        LotApplied::Applied
+    );
+
+    let err = ledger
+        .open_lot(&second, price(10_000))
+        .expect_err("one fill id, two broker orders");
+    assert_eq!(
+        err,
+        LotError::FillConflict {
+            lot_id: lot_id("lot-W01"),
+            fill_id: "F-SAME".to_string(),
+            differs: vec!["order_id"],
+        }
+    );
+    // A refusal moves nothing: the lot still holds the first order's shares.
+    assert_eq!(
+        ledger.lot(&lot_id("lot-W01")).expect("lot").qty(),
+        shares(10)
+    );
+}
+
+/// The same order replaying its own fill is still the quiet no-op it was: the
+/// new axis narrows the ledger, it does not turn every replay into a conflict.
+#[test]
+fn p0_8c0009_the_same_order_replaying_its_fill_is_still_a_replay() {
+    let row = buy_allocation_on_order("ORD-A", "i-a", "F-SAME", 10);
+    let mut ledger = LotLedger::new(instrument());
+    assert_eq!(
+        ledger.open_lot(&row, price(10_000)).expect("first"),
+        LotApplied::Applied
+    );
+    assert_eq!(
+        ledger.open_lot(&row, price(10_000)).expect("replay"),
+        LotApplied::Replayed
+    );
+    assert_eq!(
+        ledger.lot(&lot_id("lot-W01")).expect("lot").qty(),
+        shares(10)
+    );
+}
+
+// ── P1-5 (GPT-AUTO-CHECK-8c-0009): the allocator's own producer axes ────────
+//
+// `FillAllocator::allocate` builds its fill facts with `FillFacts::new`, which
+// states the fee and leaves `order_id` and `remaining` unstated: the expected
+// broker order is a field of the allocator itself and the remainder belongs to
+// the order record. A restored document carrying either axis is therefore a
+// state the serializer cannot produce — and it changed the live verdict, since
+// the replay of the original fill then differed on those axes and came back
+// `FillConflict` instead of the stored rows.
+
+/// A restored `order_id` on the allocator's own fill ledger is refused.
+#[test]
+fn p1_8c0009_allocator_wire_refuses_a_foreign_order_id_axis() {
+    let (allocator, _) = allocator_mid_allocation();
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["fills"][0]["order_id"] = json!("ORD-OTHER");
+    });
+    assert!(
+        message.contains("this ledger's producer never states an order id"),
+        "{message}"
+    );
+}
+
+/// And so is a restored `remaining`.
+#[test]
+fn p1_8c0009_allocator_wire_refuses_a_foreign_remaining_axis() {
+    let (allocator, _) = allocator_mid_allocation();
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["fills"][0]["remaining"] = json!({"raw": 0, "scale": 0});
+    });
+    assert!(
+        message.contains("this ledger's producer never states a remainder"),
+        "{message}"
+    );
+}
+
+/// The restart equality the two refusals protect: with the axes as the
+/// producer writes them, the original fill replays into its stored rows.
+#[test]
+fn p1_8c0009_a_faithful_restore_still_replays_the_original_fill() {
+    let (allocator, first) = allocator_mid_allocation();
+    let mut restored = roundtrip_allocator(&allocator);
+    let again = restored
+        .allocate(
+            &fill("f-1", Side::Sell, 4, 10_000, 1_001),
+            Some(price(10_050)),
+            AllocationRule::ProRata,
+        )
+        .expect("the restored allocator recognises its own fill");
+    assert_eq!(again, first);
+    assert_eq!(restored, allocator);
+}

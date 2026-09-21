@@ -140,6 +140,9 @@ impl AllocationRule {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct VirtualFillAllocation {
     fill_id: FillId,
+    /// Broker order the fill was executed on, copied from
+    /// [`FillAllocator::expected_order`]. See the accessor.
+    order_id: OrderId,
     intent_id: IntentId,
     strategy_id: StrategyId,
     pin: PositionPin,
@@ -154,6 +157,21 @@ impl VirtualFillAllocation {
     /// Broker fill this row came from.
     pub const fn fill_id(&self) -> &FillId {
         &self.fill_id
+    }
+
+    /// Broker order the fill was executed on — the allocator's own
+    /// [`FillAllocator::expected_order`], carried on the row so that fill
+    /// identity survives to the lot boundary.
+    ///
+    /// Without it [`crate::lot::LotLedger`] dedupped on four facts that two
+    /// different broker orders can state identically, so `ORD-A/F-SAME` and
+    /// `ORD-B/F-SAME` were the same fill to a lot and the second one was
+    /// answered [`crate::lot::LotApplied::Replayed`]. The frozen definition of
+    /// fill identity ([`crate::fill`]) makes "same fill id, different order"
+    /// a contradiction, so it has to reach the ledger that judges it
+    /// (`GPT-AUTO-CHECK-8c-0009` P0-4, IN-0024, IN-0053).
+    pub const fn order_id(&self) -> &OrderId {
+        &self.order_id
     }
 
     /// Intent that carried the share; the join key back to
@@ -498,6 +516,7 @@ impl FillAllocator {
             };
             rows.push(VirtualFillAllocation {
                 fill_id: fill.fill_id.clone(),
+                order_id: self.expected_order.clone(),
                 intent_id: entry.intent_id.clone(),
                 strategy_id: entry.strategy_id.clone(),
                 pin: entry.pin.clone(),
@@ -670,7 +689,10 @@ impl TryFrom<FillAllocatorWire> for FillAllocator {
     ///    are a fill that moved the outstanding quantity and left no trace of
     ///    where the shares went.
     /// 3. Per fill, `Σ allocated_qty == fill.qty` and `Σ allocated_fee ==
-    ///    fill.fee` — the conservation equation this ledger exists to keep.
+    ///    fill.fee` — the conservation equation this ledger exists to keep —
+    ///    and the facts state only the axes this producer states: a restored
+    ///    `order_id` or `remaining` is a row `allocate` could not have written
+    ///    (`GPT-AUTO-CHECK-8c-0009` P1-5).
     /// 4. Per entry, `target − Σ allocated == remaining`. This one rule binds
     ///    the outstanding quantity to the rows, which makes a remainder above
     ///    the target, a remainder that forgot a fill and a remainder that
@@ -752,6 +774,27 @@ impl TryFrom<FillAllocatorWire> for FillAllocator {
                 field: "fill_allocator.fills.fee",
                 reason: "a broker fill states its fee",
             })?;
+            // The two axes this producer never states. `FillAllocator::allocate`
+            // builds its rows with `FillFacts::new`, which leaves `order_id`
+            // and `remaining` unstated — the expected broker order is the
+            // allocator's own field and the remainder belongs to the order
+            // record — so a restored row carrying either is a state the
+            // serializer cannot produce. Accepting it changed the live replay
+            // verdict from `ExactDuplicate` to `FillConflict`, which is a
+            // restart that does not equal the run it resumed
+            // (`GPT-AUTO-CHECK-8c-0009` P1-5, IN-0023, IN-0053).
+            if facts.order_id().is_some() {
+                return Err(AttributionError::InvalidField {
+                    field: "fill_allocator.fills.order_id",
+                    reason: "this ledger's producer never states an order id",
+                });
+            }
+            if facts.remaining().is_some() {
+                return Err(AttributionError::InvalidField {
+                    field: "fill_allocator.fills.remaining",
+                    reason: "this ledger's producer never states a remainder",
+                });
+            }
 
             let mut rebuilt: Vec<VirtualFillAllocation> = Vec::with_capacity(group.rows.len());
             let mut qty_total: i64 = 0;
@@ -807,6 +850,10 @@ impl TryFrom<FillAllocatorWire> for FillAllocator {
                     .ok_or(AttributionError::Overflow("fill_allocator.allocated_qty"))?;
                 rebuilt.push(VirtualFillAllocation {
                     fill_id: group.fill_id.clone(),
+                    // The order is the allocator's, never the document's:
+                    // a row cannot name a broker order this allocator was not
+                    // built for.
+                    order_id: allocator.expected_order.clone(),
                     intent_id: entry.intent_id.clone(),
                     strategy_id: entry.strategy_id.clone(),
                     pin: entry.pin.clone(),

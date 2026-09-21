@@ -1,4 +1,4 @@
-//! Single error type for every runtime-kernel refusal.
+//! The crate's refusal types.
 //!
 //! Nothing here is recoverable by substituting a default. A refused envelope is
 //! handed back to the caller unchanged (`IMP-CODE-RULES` §10): the runtime
@@ -6,12 +6,21 @@
 //! P0/P1/P2 event is exactly the failure `plan/impl/IMP-40-LIFECYCLE.md` §3
 //! forbids.
 //!
-//! Queue admission failures are **not** in this enum — they carry the refused
-//! envelope with them and live in [`crate::queue::Overload`]. What is here are
-//! the construction-time refusals: a malformed id, a capacity of zero, a class
-//! that has no in-process queue, a threshold table that is not ordered.
+//! [`RuntimeError`] is the live kernel's refusal: a malformed id, a capacity of
+//! zero, a class that has no in-process queue, a threshold table that is not
+//! ordered. Queue admission failures are **not** in it — they carry the refused
+//! envelope with them and live in [`crate::queue::Overload`].
+//!
+//! [`TapeError`] is the offline half: [`crate::tape`] and [`crate::replay`]
+//! record and compare runs rather than schedule them, and what they refuse is a
+//! causally impossible tape or an under-specified replay identity. It is a
+//! separate enum because a caller comparing two runs must be able to match on
+//! [`TapeError::CausalOrder`] without also handling queue and priority variants
+//! that no tape can ever produce.
 
 use thiserror::Error;
+
+use stock_domain::time::OrderingKey;
 
 /// Every way the runtime kernel refuses to build or configure something.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -58,6 +67,108 @@ impl RuntimeError {
     /// Shorthand for [`RuntimeError::InvalidField`].
     pub(crate) fn invalid(field: &str, reason: &str) -> RuntimeError {
         RuntimeError::InvalidField {
+            field: field.to_string(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+/// Every way a golden decision tape or a replay identity is refused
+/// (`plan/impl/IMP-70-VALIDATION.md` §10~§12).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TapeError {
+    /// A field failed its own validation — a blank id, a fingerprint that is
+    /// not a digest, an empty market-fact list.
+    #[error("invalid field {field}: {reason}")]
+    InvalidField {
+        /// Dotted field path.
+        field: String,
+        /// Why it was refused.
+        reason: String,
+    },
+
+    /// A scale above `stock_domain::numeric::MAX_SCALE`.
+    #[error("scale out of range: must be at most stock_domain::numeric::MAX_SCALE")]
+    ScaleOutOfRange,
+
+    /// A step recorded a link while a required earlier link was absent
+    /// (`IMP-70` §10 "exact causal order").
+    ///
+    /// Refused rather than tolerated: a fill with no order intent behind it is
+    /// a record of capital moving without a decision, which is the one thing a
+    /// golden tape exists to make impossible.
+    #[error("causal order violated: {present} is present but the required {missing} is missing")]
+    CausalOrder {
+        /// Contract code of the link that was present.
+        present: &'static str,
+        /// Contract code of the required link that was missing.
+        missing: &'static str,
+    },
+
+    /// Two links of one step carry causal keys that run backwards or land on
+    /// one position (`IMP-70` §10 "exact causal order",
+    /// `GPT-AUTO-CHECK-0019` P0-2).
+    ///
+    /// Presence alone is not the causal chain: a step whose scenario revision
+    /// was processed *before* the candidate transition it revises encodes a run
+    /// this engine could not have produced, and a shadow comparison built on it
+    /// would explain a divergence with a history that never happened.
+    #[error(
+        "causal ordering regression inside a step: {later} does not come strictly after {earlier}"
+    )]
+    StepOrderingRegression {
+        /// Contract code of the earlier link in causal order.
+        earlier: &'static str,
+        /// Contract code of the later link, whose key was not strictly after.
+        later: &'static str,
+    },
+
+    /// A step carried no link at all: nothing to order it by, nothing to
+    /// compare.
+    #[error("empty decision step: a step must record at least one link")]
+    EmptyStep,
+
+    /// Two links claimed the same slot of one step.
+    #[error("duplicate step kind: {0}")]
+    DuplicateStepKind(&'static str),
+
+    /// A deserialized step carried a link in the wrong field.
+    #[error("step kind mismatch: field {field} carries a {kind} item")]
+    StepKindMismatch {
+        /// The field the item arrived in.
+        field: &'static str,
+        /// The kind the item itself declared.
+        kind: &'static str,
+    },
+
+    /// Two numeric observations of one link shared a label, which would make a
+    /// tolerance comparison ambiguous.
+    #[error("duplicate numeric label: {0}")]
+    DuplicateNumericLabel(String),
+
+    /// A step was appended whose lowest ordering key is not strictly after the
+    /// previous step's highest one (`IN-0021`).
+    #[error("ordering key regression: pushed {pushed:?} is not after {previous:?}")]
+    OrderingRegression {
+        /// Highest ordering key already on the tape.
+        previous: OrderingKey,
+        /// Lowest ordering key of the refused step.
+        pushed: OrderingKey,
+    },
+
+    /// The tape's books are closed: no further step, no second seal.
+    #[error("tape is sealed: its terminal accounting is already recorded")]
+    Sealed,
+
+    /// A contract string did not name a known variant.
+    #[error("unknown code: {0}")]
+    UnknownCode(String),
+}
+
+impl TapeError {
+    /// Shorthand for [`TapeError::InvalidField`].
+    pub(crate) fn invalid(field: &str, reason: &str) -> TapeError {
+        TapeError::InvalidField {
             field: field.to_string(),
             reason: reason.to_string(),
         }

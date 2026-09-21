@@ -2342,8 +2342,10 @@ dependencies = [
 name = "stock-runtime"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "stock-domain",
  "thiserror",
 ]
@@ -2372,9 +2374,11 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "futures-util",
+ "hex",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "stock-data",
  "stock-domain",
  "stock-feed",

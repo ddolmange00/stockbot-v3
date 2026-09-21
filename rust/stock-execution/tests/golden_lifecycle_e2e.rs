@@ -1926,6 +1926,11 @@ fn e2e_13b_partial_cancel_after_lost_ack_reconciles_both_books() {
     assert!(reconciled.intents.is_empty());
     let settled = reconciled.next;
     assert_ne!(settled.phase(), PositionPhase::UnknownRecovery);
+    // 50 shares of a full `EXIT` are still working at the broker, so the lot
+    // is still exiting and the manager lattice stays closed. The phase is
+    // derived from `ExitOrder::purpose` and `outstanding` rather than reset to
+    // `Open`, which is what dropped the lock (`GPT-AUTO-CHECK-8c-0009` P1-6).
+    assert_eq!(settled.phase(), PositionPhase::Exiting);
     assert_eq!(settled.qty(), shares(80), "100 held − 20 sold");
 
     // ── the two books state the same three numbers ───────────────────────
@@ -1949,6 +1954,59 @@ fn e2e_13b_partial_cancel_after_lost_ack_reconciles_both_books() {
     )
     .expect("the cancelled shares can be sold again");
     assert_eq!(replaced.next.exit_outstanding_raw(), 80);
+
+    // The other two non-terminal rows of the same derivation, read from this
+    // very lot. Retire the full exit and leave only the 30-share `REDUCE`
+    // working: the lot is `Reducing`, not `Exiting` and not `Open`.
+    let reducing = apply(
+        &replaced.next,
+        PositionEvent::Reconciled {
+            ordering: ordering(7),
+            broker_truth: BrokerTruth {
+                qty: shares(80),
+                avg_price: price(ENTRY),
+                orders: vec![
+                    ReconciledOrder {
+                        order_id: order_id("BRK-X"),
+                        cumulative_filled: shares(20),
+                        remaining: shares(0),
+                        cancelled: shares(80),
+                        counted_fill_ids: None,
+                    },
+                    ReconciledOrder {
+                        order_id: order_id("BRK-Y"),
+                        cumulative_filled: shares(0),
+                        remaining: shares(30),
+                        cancelled: shares(0),
+                        counted_fill_ids: None,
+                    },
+                ],
+            },
+        },
+    );
+    assert_eq!(reducing.phase(), PositionPhase::Reducing);
+    assert_eq!(reducing.exit_outstanding_raw(), 30);
+
+    // And with nothing working at all, `Open`.
+    let open = apply(
+        &reducing,
+        PositionEvent::Reconciled {
+            ordering: ordering(8),
+            broker_truth: BrokerTruth {
+                qty: shares(80),
+                avg_price: price(ENTRY),
+                orders: vec![ReconciledOrder {
+                    order_id: order_id("BRK-Y"),
+                    cumulative_filled: shares(0),
+                    remaining: shares(0),
+                    cancelled: shares(30),
+                    counted_fill_ids: None,
+                }],
+            },
+        },
+    );
+    assert_eq!(open.phase(), PositionPhase::Open);
+    assert_eq!(open.exit_outstanding_raw(), 0);
 
     // A reduce order owns no capital, so leaving recovery settled no
     // reservation: the lot's claim is exactly the one it opened with.

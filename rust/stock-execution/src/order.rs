@@ -50,12 +50,13 @@
 //!    (`GPT-AUTO-CHECK-0007` P0). So it is held in
 //!    [`OrderRecord::pending_attribution`], the order returns to
 //!    `UNKNOWN_RECOVERY` carrying a [`ExecutionEffect::RequestReconcile`], and
-//!    the next [`OrderEvent::ReconcileResolved`] decides. A cumulative that did
-//!    not move re-attributes them ([`ExecutionEffect::AttributeFill`], no
-//!    economic effect). A cumulative that *did* move is decided by the
-//!    broker's own `counted_fill_ids` and never by quantity alone — equal
-//!    quantities are not equal identities, and without that evidence the order
-//!    stays in recovery (IN-0053: one event, one accounting; never a guessed
+//!    the next [`OrderEvent::ReconcileResolved`] decides — by the broker's own
+//!    `counted_fill_ids` and never by quantity, because equal quantities are
+//!    not equal identities. A held fill the broker names is promoted
+//!    ([`ExecutionEffect::AttributeFill`], no economic effect); one it does not
+//!    name keeps waiting, and the shares it counted meanwhile are unnamed
+//!    quantity like any other. Reconciliation therefore never settles a held
+//!    fill at all (IN-0053: one event, one accounting; never a guessed
 //!    offset).
 //!
 //! # What the structural checks are a witness against
@@ -1802,16 +1803,23 @@ fn exact_named_notional(fills: &FillLedger) -> Result<Option<Money>, ExecutionEr
 /// # Fills held for attribution
 ///
 /// This is also where [`hold_for_attribution`]'s question is answered
-/// (`GPT-AUTO-CHECK-0007` P0). With `held` shares waiting and
-/// `delta = observed - cumulative`:
+/// (`GPT-AUTO-CHECK-0007` P0), and it is answered by **one** rule rather than
+/// by a table of temporal cases. `counted_fill_ids` states the fills the
+/// broker's *current* `cumulative_filled` already includes — that is the
+/// field's own definition — so with `delta = observed − cumulative`:
 ///
-/// | `delta` | `counted_fill_ids` | what happens |
-/// |---|---|---|
-/// | `0` | `None`, or `Some` naming every held fill | the broker's cumulative did not move, so every held fill names shares it already counted: re-attribute. The held fills move into [`OrderRecord::fills`], `unattributed_filled` drops by the same quantity, one [`ExecutionEffect::AttributeFill`] per fill, and no quantity or reservation moves. Refused if the held fills name more shares than were left unattributed |
-/// | `0` | `Some`, missing a held fill | **nothing moves.** The broker says its cumulative did not grow *and* names a counted set this fill is not in — quantity it does not report. Neither statement is overturned by inference: the record is returned untouched with a [`ExecutionEffect::RequestReconcile`] carrying `IDENTITY_CONTRADICTION` (`GPT-AUTO-CHECK-8c-0007` P0-1) |
-/// | `> 0` | `None` | **nothing moves.** The order stays in `UNKNOWN_RECOVERY`, the holding pen keeps its fills, `cumulative_filled`, `remaining`, `unattributed_filled` and the cost are untouched, and a [`ExecutionEffect::RequestReconcile`] asks again with `IDENTITY_INCOMPLETE` |
-/// | `> 0` | `Some`, `Σ(held ∖ counted) <= delta` | split by identity: held ∩ counted are re-attributed (`AttributeFill`, no economic effect), held ∖ counted are settled ([`ExecutionEffect::SettleFill`]), and whatever the two do not cover — `delta − Σ(held ∖ counted)` — is booked as [`ExecutionEffect::UnattributedFill`] |
-/// | `> 0` | `Some`, `Σ(held ∖ counted) > delta` | [`ExecutionError::Conservation`]; the record is untouched and reconciliation is asked again |
+/// ```text
+/// pool          = unattributed_filled + delta
+/// promoted      = held fills the broker named in counted_fill_ids
+/// unattributed  = pool − Σ promoted qty
+/// ```
+///
+/// | `delta` | `counted_fill_ids` | a held fill | what happens |
+/// |---|---|---|---|
+/// | `>= 0` | `None` | any | nothing is promoted. The whole delta joins the unnamed pool ([`ExecutionEffect::UnattributedFill`]) and every held fill stays held |
+/// | `>= 0` | `Some`, naming it | that one | promoted: it moves into [`OrderRecord::fills`], the pool falls by its quantity, and one [`ExecutionEffect::AttributeFill`] is emitted. No share, no reservation and no money moves |
+/// | `>= 0` | `Some`, not naming it | that one | it stays held — the broker just said its cumulative does not include it |
+/// | `>= 0` | either | `Σ promoted > pool` | [`ExecutionError::Conservation`]; the record is untouched |
 ///
 /// Whatever the row, a reconciliation that leaves `unattributed_filled == 0`
 /// re-derives [`OrderRecord::filled_notional`] as the exact integer
@@ -1820,32 +1828,24 @@ fn exact_named_notional(fills: &FillLedger) -> Result<Option<Money>, ExecutionEr
 /// average is a stand-in for shares nothing names; it does not outlive them
 /// (`GPT-AUTO-CHECK-8c-0007` P0-2).
 ///
-/// The third row is `GPT-AUTO-CHECK-8c-0006` P0-5. `delta == held` used to be
-/// read as proof that the held fills *are* the new quantity, and it is not: with
-/// `cumulative = 60` (`F-1 = 40` named, `20` unattributed), a late `F-2 = 20`
-/// that is really the name of those 20, and a genuinely new `F-3 = 20` whose
-/// event has not arrived yet, the broker reports 80 and `delta == held == 20`
-/// — yet settling `F-2` books the new shares at `F-2`'s price and fee instead
-/// of `F-3`'s. Quantity conservation survives that; cost and provenance do not
-/// (IN-0053, `IMP-40` §19 "duplicate fill accounting 0"). `delta == 0` stays
-/// safe without identity because a cumulative that did not move admits no new
-/// quantity at all.
+/// # Why a held fill is never settled here
 ///
-/// So above `delta == 0` the answer comes from the broker's own fill identity
-/// or it does not come: IN-0024 puts broker truth above local inference, and
-/// staying in recovery costs a round trip where guessing costs a mispriced
-/// position.
+/// The rule this replaced classified held fills by quantity: one the broker
+/// had counted was a late name, one it had not was new quantity, and the
+/// second kind was settled against the delta. That is the exact opposite of
+/// what the field says. `Some([])` is the broker stating that its current
+/// cumulative contains none of the held fills, and settling them anyway
+/// promotes shares the broker just excluded — the identity inversion
+/// `GPT-AUTO-CHECK-8c-0009` P0-1 reproduces with `previous 20 / unnamed 20 /
+/// held 20 / broker 40 / counted []`.
 ///
-/// What the identity list does **not** have to do is account for the whole
-/// delta. Shares it leaves over are shares the broker counts and no held fill
-/// names — the ordinary `UNKNOWN_RECONCILED` fact of `STRATEGY.md` §14 — so
-/// they are booked into `unattributed_filled` with an
-/// [`ExecutionEffect::UnattributedFill`], exactly as the `held == 0` branch
-/// books them. That is a statement rather than a guess (the broker named the
-/// counted set), and it is what stops the audit's counterexample from
-/// deadlocking: the fill that owns those shares can still arrive, be held, and
-/// be re-attributed by the next `delta == 0` reconciliation. Only held fills
-/// claiming **more** than the delta remain a contradiction.
+/// Under the single rule the quantity of record is always the broker's own
+/// cumulative and nothing else, so an unnamed share and a held fill can both
+/// wait as long as they need to: the pool grows with every delta, and the
+/// next answer that names a fill takes it out of the pool. Nothing deadlocks,
+/// because a held fill no longer has to be adjudicated before the order can
+/// leave recovery — only priced, and unnamed shares are priced by the broker's
+/// average exactly as they were before any fill was held.
 fn apply_reconciled(
     record: &OrderRecord,
     observed: OrderState,
@@ -1947,64 +1947,6 @@ fn apply_reconciled(
         }
     };
 
-    let held = record.pending_attribution.total_qty_raw()?;
-
-    // Identity-incomplete: the broker counts shares the snapshot did not, and
-    // fills are waiting to be named, but the answer carried no fill identity.
-    // Which held fill is the new quantity cannot be read off an aggregate
-    // (`GPT-AUTO-CHECK-8c-0006` P0-5), so nothing is judged: not the
-    // cumulative, not the remainder, not `unattributed_filled` — the delta is
-    // deliberately *not* booked as unattributed, because it may turn out to be
-    // a held fill's own shares. The order stays where it is and the broker is
-    // asked again, this time for its order detail.
-    if held > 0 && delta > 0 && counted_fill_ids.is_none() {
-        return Ok(Transition {
-            next: record.clone(),
-            effects: vec![ExecutionEffect::RequestReconcile {
-                reason: format!(
-                    "IDENTITY_INCOMPLETE delta={delta} held={held} unattributed={}",
-                    record.unattributed_filled.raw()
-                ),
-            }],
-            reason: ExecutionReason::AwaitingReconcile,
-        });
-    }
-
-    // Identity-contradiction: the broker's cumulative did not move **and** it
-    // named the held fills it had already counted — and a held fill is not on
-    // that list. The two statements cannot both be true: a fill the broker did
-    // not count is quantity it does not report, and a cumulative that did not
-    // move admits none. Absorbing it anyway would overturn the broker's own
-    // identity statement with a local inference, which is exactly what IN-0024
-    // forbids, so nothing is judged and the broker is asked again
-    // (`GPT-AUTO-CHECK-8c-0007` P0-1). `counted_fill_ids == None` keeps the
-    // quantity-monotonicity reading below: no identity was offered, and a
-    // cumulative that did not move admits no new quantity.
-    if held > 0
-        && delta == 0
-        && let Some(counted) = counted_fill_ids
-    {
-        let uncounted: Vec<&str> = record
-            .pending_attribution
-            .ids()
-            .filter(|held_id| !counted.iter().any(|counted_id| counted_id == *held_id))
-            .map(FillId::as_str)
-            .collect();
-        if !uncounted.is_empty() {
-            return Ok(Transition {
-                next: record.clone(),
-                effects: vec![ExecutionEffect::RequestReconcile {
-                    reason: format!(
-                        "IDENTITY_CONTRADICTION delta=0 uncounted={} unattributed={}",
-                        uncounted.join(","),
-                        record.unattributed_filled.raw()
-                    ),
-                }],
-                reason: ExecutionReason::AwaitingReconcile,
-            });
-        }
-    }
-
     let mut next = record.advanced(observed)?;
     if next.order_id.is_none() {
         next.order_id = observed_order_id.cloned();
@@ -2018,184 +1960,80 @@ fn apply_reconciled(
         next.remaining = shares(remaining)?;
     }
 
+    // ── one rule for the held fills ──────────────────────────────────────────
+    //
+    // `counted_fill_ids` names the fills the broker's **current**
+    // `cumulative_filled` already includes. Read literally, that settles every
+    // row at once and no temporal "old versus new" slot has to be inferred:
+    //
+    //     pool          = unattributed_before + delta
+    //     promoted      = held fills the broker named
+    //     unattributed  = pool − Σ promoted qty
+    //
+    // Promotion is attribution only. The quantity of record is the broker's
+    // cumulative, which has already moved, so naming a share never settles it
+    // a second time; a held fill the broker did **not** name stays held,
+    // because the broker just said its cumulative does not include it. The
+    // previous rule read that absence the other way round — "not counted"
+    // meant "new quantity" — and settled it, which is the identity inversion
+    // `GPT-AUTO-CHECK-8c-0009` P0-1 names.
+    let counted = counted_fill_ids.unwrap_or(&[]);
+    let pool = record
+        .unattributed_filled
+        .raw()
+        .checked_add(delta)
+        .ok_or(ExecutionError::Overflow("reconciled.unattributed_pool"))?;
+
     let mut effects = Vec::new();
-    if held > 0 {
-        // Whatever the verdict, the holding pen empties here: these fills have
-        // been judged, and a fill judged twice is the defect itself.
-        next.pending_attribution = FillLedger::new();
-        if delta == 0 {
-            // The broker's cumulative did not move, so the held fills name
-            // shares it already reported — the ones `unattributed_filled` has
-            // been counting. Attribution only: no share, no reservation and no
-            // new money changes hands. The cost of those shares is restated,
-            // not re-settled: once nothing is unattributed the convergence
-            // step below re-derives the notional from the fills' own prices
-            // (`GPT-AUTO-CHECK-8c-0007` P0-2).
-            if record.unattributed_filled.raw() < held {
-                return Err(ExecutionError::Conservation(
-                    "the held fills name more shares than reconciliation left unattributed",
-                ));
-            }
-            next.unattributed_filled = shares(record.unattributed_filled.raw() - held)?;
-            for fill_id in record.pending_attribution.ids() {
-                let Some(facts) = record.pending_attribution.get(fill_id) else {
-                    // `ids()` yields the ledger's own keys, so this cannot
-                    // happen; refusing beats an `expect` in a pure reducer
-                    // (`IMP-CODE-RULES` §10).
-                    return Err(ExecutionError::Conservation("a held fill lost its facts"));
-                };
-                next.fills.record(fill_id.clone(), facts.clone())?;
-                effects.push(ExecutionEffect::AttributeFill {
-                    fill_id: fill_id.clone(),
-                    qty: facts.qty(),
-                });
-            }
-        } else {
-            // `delta > 0`. The early return above guarantees the broker sent
-            // its fill identity, so each held fill is decided by *name*: one
-            // the broker already counted is a late name for shares the
-            // snapshot booked, one it did not is new quantity. An empty list
-            // is a real answer — "none of these was counted" — and lands every
-            // held fill in the settle set, which is what the old `delta ==
-            // held` rule assumed without asking.
-            let counted = counted_fill_ids.unwrap_or(&[]);
-            let mut settled_raw: i64 = 0;
-            let mut absorbed_raw: i64 = 0;
-            let mut notional = record.filled_notional;
-            for fill_id in record.pending_attribution.ids() {
-                let Some(facts) = record.pending_attribution.get(fill_id) else {
-                    return Err(ExecutionError::Conservation("a held fill lost its facts"));
-                };
-                next.fills.record(fill_id.clone(), facts.clone())?;
-
-                if counted.iter().any(|counted_id| counted_id == fill_id) {
-                    // Already in the broker's cumulative: attribution only,
-                    // exactly as the `delta == 0` branch does it. The cost of
-                    // these shares was set when they were booked unattributed
-                    // and naming them does not re-price them.
-                    absorbed_raw = absorbed_raw
-                        .checked_add(facts.qty().raw())
-                        .ok_or(ExecutionError::Overflow("reconciled.absorbed_qty"))?;
-                    effects.push(ExecutionEffect::AttributeFill {
-                        fill_id: fill_id.clone(),
-                        qty: facts.qty(),
-                    });
-                    continue;
-                }
-
-                // New quantity: settle once, here, with its own exact integer
-                // notional — the named facts are a better number than the
-                // broker's rounded average, and `avg_fill_price` stays the
-                // quotient the settle path defines.
-                settled_raw = settled_raw
-                    .checked_add(facts.qty().raw())
-                    .ok_or(ExecutionError::Overflow("reconciled.settled_qty"))?;
-                notional = match notional {
-                    // The cost of this order is already UNKNOWN — earlier
-                    // reconciliation found shares with no reported average.
-                    // Naming one fill does not price the unnamed ones, so
-                    // UNKNOWN it stays rather than becoming a total that
-                    // silently omits them.
-                    None => None,
-                    Some(previous) => {
-                        let added =
-                            notional_of("reconciled.fill_notional", facts.qty(), facts.price())?;
-                        if previous.scale() != added.scale() {
-                            return Err(ExecutionError::ScaleMismatch("reconciled.fill_notional"));
-                        }
-                        Some(Money::new(
-                            previous
-                                .raw()
-                                .checked_add(added.raw())
-                                .ok_or(ExecutionError::Overflow("reconciled.fill_notional"))?,
-                            added.scale(),
-                        )?)
-                    }
-                };
-                let Some(fee) = facts.fee() else {
-                    return Err(ExecutionError::invalid_field(
-                        "fill.fee",
-                        "a held fill must state its fee",
-                    ));
-                };
-                effects.push(ExecutionEffect::SettleFill {
-                    fill_id: fill_id.clone(),
-                    qty: facts.qty(),
-                    price: facts.price(),
-                    fee,
-                });
-            }
-
-            if settled_raw > delta {
-                // The uncounted held fills claim more new shares than the
-                // broker reports. The two statements cannot both be true, and
-                // trimming one to fit would be the inference IN-0024 forbids.
-                return Err(ExecutionError::Conservation(
-                    "the held fills the broker did not count claim more shares \
-                     than the reconciled delta",
-                ));
-            }
-            if record.unattributed_filled.raw() < absorbed_raw {
-                return Err(ExecutionError::Conservation(
-                    "the held fills the broker already counted name more shares than \
-                     reconciliation left unattributed",
-                ));
-            }
-
-            // Whatever the uncounted held fills do not cover is broker-observed
-            // quantity that nothing local names yet — the same fact the
-            // `held == 0` branch below books, reached with the same evidence.
-            // The identity list already said which held fills were counted, so
-            // this remainder is a statement, not a guess; and it is what keeps
-            // the audit's counterexample from deadlocking, because the fill
-            // that owns it can still arrive, be held and be re-attributed by
-            // the next `delta == 0` reconciliation.
-            let unnamed = delta - settled_raw;
-            next.unattributed_filled = shares(
-                record
-                    .unattributed_filled
-                    .raw()
-                    .checked_sub(absorbed_raw)
-                    .and_then(|kept| kept.checked_add(unnamed))
-                    .ok_or(ExecutionError::Overflow("reconciled.unattributed_filled"))?,
-            )?;
-
-            if unnamed > 0 {
-                // Unnamed shares exist, so no set of named facts prices the
-                // whole cumulative. The broker's own average is the only
-                // number that covers them, exactly as in the `held == 0`
-                // branch — and when it reports none, the cost is UNKNOWN.
-                effects.push(ExecutionEffect::UnattributedFill {
-                    qty: shares(unnamed)?,
-                });
-                adopt_broker_average(&mut next, observed_filled, observed_avg)?;
-            } else {
-                next.filled_notional = notional;
-                next.avg_fill_price = match notional {
-                    Some(total) => Some(Price::new(
-                        ceil_div(total.raw(), observed_filled.raw()),
-                        total.scale(),
-                    )?),
-                    None => None,
-                };
-            }
+    let mut kept = FillLedger::new();
+    let mut promoted_raw: i64 = 0;
+    for fill_id in record.pending_attribution.ids() {
+        let Some(facts) = record.pending_attribution.get(fill_id) else {
+            // `ids()` yields the ledger's own keys, so this cannot happen;
+            // refusing beats an `expect` in a pure reducer
+            // (`IMP-CODE-RULES` §10).
+            return Err(ExecutionError::Conservation("a held fill lost its facts"));
+        };
+        if !counted.iter().any(|counted_id| counted_id == fill_id) {
+            kept.record(fill_id.clone(), facts.clone())?;
+            continue;
         }
-    } else if delta > 0 {
-        // The effect tells the caller; this field is what survives a restart.
-        // Without it the gap between the fill ledger and `cumulative_filled`
-        // would be unexplained on reload, and an unexplained gap is
+        next.fills.record(fill_id.clone(), facts.clone())?;
+        promoted_raw = promoted_raw
+            .checked_add(facts.qty().raw())
+            .ok_or(ExecutionError::Overflow("reconciled.promoted_qty"))?;
+        effects.push(ExecutionEffect::AttributeFill {
+            fill_id: fill_id.clone(),
+            qty: facts.qty(),
+        });
+    }
+    if promoted_raw > pool {
+        // The fills the broker says it counted name more shares than it ever
+        // counted without a name. The two statements cannot both be true, and
+        // trimming one to fit would be the inference IN-0024 forbids.
+        return Err(ExecutionError::Conservation(
+            "the held fills the broker counted name more shares than \
+             reconciliation left unattributed",
+        ));
+    }
+    next.pending_attribution = kept;
+    next.unattributed_filled = shares(pool - promoted_raw)?;
+
+    if delta > 0 {
+        // The shares the broker counted since the last answer arrived without
+        // a name — that is what a cumulative is. The effect tells the caller;
+        // `unattributed_filled` is what survives a restart, because an
+        // unexplained gap between the fill ledger and `cumulative_filled` is
         // indistinguishable from a deleted ledger row
-        // (`GPT-AUTO-CHECK-8c-0005` P0-3).
-        next.unattributed_filled = shares(
-            record
-                .unattributed_filled
-                .raw()
-                .checked_add(delta)
-                .ok_or(ExecutionError::Overflow("reconciled.unattributed_filled"))?,
-        )?;
+        // (`GPT-AUTO-CHECK-8c-0005` P0-3). Any `AttributeFill` above then
+        // takes a name back out of that count.
         effects.push(ExecutionEffect::UnattributedFill {
             qty: shares(delta)?,
         });
+        // Unnamed shares exist somewhere in the cumulative, so no set of named
+        // facts prices the whole of it; the broker's own average is the only
+        // number that covers them. The convergence step below takes over the
+        // moment nothing is unnamed.
         adopt_broker_average(&mut next, observed_filled, observed_avg)?;
     }
 

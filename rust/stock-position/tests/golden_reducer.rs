@@ -2731,7 +2731,10 @@ fn p2_0410_reconcile_attributes_a_registered_exit_order() {
 
     assert_eq!(t.reason, ReasonCode::Reconciled);
     assert_ne!(t.next.phase(), PositionPhase::UnknownRecovery);
-    assert_eq!(t.next.phase(), PositionPhase::Open);
+    // 30 shares of the full `EXIT` order are still working, so the lot is
+    // still exiting. The phase is derived from the registry rather than reset
+    // to `Open` (`GPT-AUTO-CHECK-8c-0009` P1-6).
+    assert_eq!(t.next.phase(), PositionPhase::Exiting);
     assert_eq!(t.next.qty(), shares(60), "100 held − 40 sold");
     assert_eq!(t.next.cost_basis(), money(600_000));
     assert!(t.intents.is_empty(), "a reconciliation sends nothing");
@@ -3466,12 +3469,13 @@ fn holding_a_late_fill() -> (PositionState, PolicyContext) {
     (frozen, ctx)
 }
 
-/// A truth that states which fills it counted and leaves the held one out
-/// cannot be true at the same time as the held fill: 20 shares are counted
-/// without a name and a fill names 20 shares of the same order. Neither is
-/// adopted.
+/// A truth that states which fills it counted and leaves the held one out is
+/// the broker saying, in as many words, that its cumulative does **not**
+/// include that fill. The fill therefore stays held and the unnamed count
+/// stays where it is: nothing about the order's quantity has been decided, and
+/// nothing is inferred from the absence (`GPT-AUTO-CHECK-8c-0009` P0-1).
 #[test]
-fn p0_8c0008_a_truth_that_does_not_count_the_held_fill_is_a_contradiction() {
+fn p0_8c0009_a_truth_that_does_not_count_the_held_fill_leaves_it_pending() {
     let (frozen, ctx) = holding_a_late_fill();
 
     let t = step(
@@ -3492,22 +3496,34 @@ fn p0_8c0008_a_truth_that_does_not_count_the_held_fill_is_a_contradiction() {
         },
         &ctx,
     )
-    .expect("a contradiction freezes, it does not error");
+    .expect("a stated cumulative resolves the order whether or not it names a held fill");
 
-    assert_eq!(t.reason, ReasonCode::AwaitingReconcile);
-    assert_eq!(t.next.phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(t.reason, ReasonCode::Reconciled);
+    // 50 shares of the full exit are still working, so the lot is exiting.
+    assert_eq!(t.next.phase(), PositionPhase::Exiting);
     assert!(t.intents.is_empty());
-    assert_eq!(t.next.qty(), frozen.qty());
-    assert_eq!(t.next.exit_orders(), frozen.exit_orders());
-    assert_eq!(t.next.fills(), frozen.fills());
-    assert_eq!(t.next.pending_fills(), frozen.pending_fills());
+    assert_eq!(t.next.qty(), shares(80), "identity is not quantity");
+    let resolved = t.next.exit_orders().get(&order("o-exit")).expect("order");
+    assert_eq!(resolved.filled(), shares(20));
+    assert_eq!(
+        resolved.unnamed_filled(),
+        shares(20),
+        "pool = 20 unnamed + 0 delta, nothing promoted"
+    );
+    assert!(
+        t.next.pending_fills().contains(&fill("F-LATE")),
+        "the fill the broker did not count is still waiting to be named"
+    );
+    assert!(!t.next.fills().contains(&fill("F-LATE")));
 }
 
-/// A cumulative that grew and says nothing about which fills it counted cannot
-/// resolve the held one either: the increase might be that fill or might be
-/// other shares, and guessing is what this whole path exists to refuse.
+/// A cumulative that grew and says nothing about which fills it counted names
+/// no held fill either: `None` is a broker that carried no fill identity at
+/// all, so the whole increase joins the unnamed pool and the held fill stays
+/// held. This is the audit's counterexample in its `None` form
+/// (`GPT-AUTO-CHECK-8c-0009` P0-1).
 #[test]
-fn p0_8c0008_a_grown_cumulative_without_identity_leaves_the_held_fill_frozen() {
+fn p0_8c0009_a_grown_cumulative_without_identity_names_nothing() {
     let (frozen, ctx) = holding_a_late_fill();
 
     let t = step(
@@ -3528,20 +3544,37 @@ fn p0_8c0008_a_grown_cumulative_without_identity_leaves_the_held_fill_frozen() {
         },
         &ctx,
     )
-    .expect("identity incomplete freezes, it does not error");
+    .expect("an unstated identity list is an answer, not a contradiction");
 
-    assert_eq!(t.reason, ReasonCode::AwaitingReconcile);
-    assert_eq!(t.next.phase(), PositionPhase::UnknownRecovery);
-    assert_eq!(t.next.qty(), shares(80), "the book did not move");
-    assert_eq!(t.next.exit_orders(), frozen.exit_orders());
-    assert_eq!(t.next.pending_fills(), frozen.pending_fills());
+    assert_eq!(t.reason, ReasonCode::Reconciled);
+    assert_eq!(t.next.qty(), shares(60), "the broker's own net is the book");
+    let resolved = t.next.exit_orders().get(&order("o-exit")).expect("order");
+    assert_eq!(resolved.filled(), shares(40));
+    assert_eq!(
+        resolved.unnamed_filled(),
+        shares(40),
+        "pool = 20 unnamed + 20 delta, nothing promoted"
+    );
+    assert!(t.next.pending_fills().contains(&fill("F-LATE")));
+    assert_eq!(
+        t.next
+            .named_exit_filled_raw(&order("o-exit"))
+            .expect("named"),
+        0
+    );
 }
 
-/// With the identity stated, a grown cumulative proves the held fill is a
-/// further sale: it is applied as a named fill inside the increase, and
-/// whatever the increase has left over is still unnamed.
+/// The audit's counterexample, literally: previous cumulative 20 with 20
+/// unnamed, `F-LATE` held for 20, and a broker now reporting 40 with an
+/// explicit **empty** counted set.
+///
+/// `Some([])` says the current 40 includes none of the held fills. The old
+/// rule read the absence the other way round — "not counted" meant "new
+/// quantity" — and promoted `F-LATE` into the increase, which is the identity
+/// inversion `GPT-AUTO-CHECK-8c-0009` P0-1 names. The fill stays pending and
+/// all 40 filled shares are unnamed.
 #[test]
-fn p0_8c0008_a_grown_cumulative_names_the_held_fill_as_new_shares() {
+fn p0_8c0009_an_empty_counted_set_on_a_grown_cumulative_promotes_nothing() {
     let (frozen, ctx) = holding_a_late_fill();
 
     let t = step(
@@ -3549,7 +3582,6 @@ fn p0_8c0008_a_grown_cumulative_names_the_held_fill_as_new_shares() {
         PositionEvent::Reconciled {
             ordering: key(7),
             broker_truth: BrokerTruth {
-                // 40 sold of the 100 held at open, 30 cancelled, 30 working.
                 qty: shares(60),
                 avg_price: price(10_000),
                 orders: vec![ReconciledOrder {
@@ -3557,33 +3589,473 @@ fn p0_8c0008_a_grown_cumulative_names_the_held_fill_as_new_shares() {
                     cumulative_filled: shares(40),
                     remaining: shares(30),
                     cancelled: shares(30),
-                    // The increase is not the held fill, so the held fill is
-                    // part of it rather than a name for what came before.
                     counted_fill_ids: Some(Vec::new()),
                 }],
             },
         },
         &ctx,
     )
-    .expect("the broker's own cumulative proves the further sale");
+    .expect("an empty counted set resolves the order without naming anything");
 
     assert_eq!(t.reason, ReasonCode::Reconciled);
     let next = t.next;
-    assert_ne!(next.phase(), PositionPhase::UnknownRecovery);
     assert_eq!(next.qty(), shares(60));
-    let order_now = next.exit_orders().get(&order("o-exit")).expect("order");
-    assert_eq!(order_now.filled(), shares(40));
+    let resolved = next.exit_orders().get(&order("o-exit")).expect("order");
+    assert_eq!(resolved.filled(), shares(40));
+    assert_eq!(resolved.unnamed_filled(), shares(40));
+    assert_eq!(resolved.outstanding_raw(), 30);
+    assert!(
+        next.pending_fills().contains(&fill("F-LATE")),
+        "the broker said its 40 do not include F-LATE"
+    );
+    assert!(!next.fills().contains(&fill("F-LATE")));
+}
+
+/// The same grown cumulative with `F-LATE` **named**: it is promoted, and only
+/// it. Promotion is attribution only — the quantity is still the broker's 60 —
+/// and the pool it came out of is `20 unnamed + 20 delta`, so 20 shares are
+/// still unnamed afterwards.
+#[test]
+fn p0_8c0009_a_named_held_fill_is_promoted_out_of_the_pool() {
+    let (frozen, ctx) = holding_a_late_fill();
+
+    let t = step(
+        &frozen,
+        PositionEvent::Reconciled {
+            ordering: key(7),
+            broker_truth: BrokerTruth {
+                qty: shares(60),
+                avg_price: price(10_000),
+                orders: vec![ReconciledOrder {
+                    order_id: order("o-exit"),
+                    cumulative_filled: shares(40),
+                    remaining: shares(30),
+                    cancelled: shares(30),
+                    counted_fill_ids: Some(vec![fill("F-LATE")]),
+                }],
+            },
+        },
+        &ctx,
+    )
+    .expect("the broker names the fill its cumulative counts");
+
+    assert_eq!(t.reason, ReasonCode::Reconciled);
+    let next = t.next;
+    assert_eq!(next.qty(), shares(60), "attribution moved no share");
+    let resolved = next.exit_orders().get(&order("o-exit")).expect("order");
+    assert_eq!(resolved.filled(), shares(40));
     assert_eq!(
-        order_now.unnamed_filled(),
+        resolved.unnamed_filled(),
         shares(20),
-        "the 20 the first reconciliation counted are still unnamed"
+        "pool 40 minus the 20 F-LATE names"
     );
     assert_eq!(
         next.named_exit_filled_raw(&order("o-exit")).expect("named"),
-        20,
-        "and the held fill is now one of the named 20"
+        20
     );
-    assert!(next.pending_fills().is_empty());
     assert!(next.fills().contains(&fill("F-LATE")));
-    assert_eq!(order_now.outstanding_raw(), 30);
+    assert!(next.pending_fills().is_empty());
+}
+
+/// The one refusal the single rule keeps: the fills the broker says it counted
+/// name more shares than the pool it counted without a name. Promoted 20
+/// against a pool of 10 unnamed plus a delta of 0, so the two statements
+/// cannot both be true and neither is adopted.
+#[test]
+fn p0_8c0009_promoting_more_than_the_pool_is_a_conservation_refusal() {
+    let (frozen, ctx) = holding_a_late_fill();
+
+    // A stored lot whose order carries only 10 unnamed shares while a 20-share
+    // fill waits to be named against it. The reducer cannot reach this shape —
+    // it is the restart door, which is where a disagreement like this arrives.
+    let mut doc: serde_json::Value = serde_json::to_value(&frozen).expect("serialize");
+    doc["exit_orders"]["o-exit"]["filled"] = serde_json::json!({"raw": 10, "scale": 0});
+    doc["exit_orders"]["o-exit"]["unnamed_filled"] = serde_json::json!({"raw": 10, "scale": 0});
+    let restored: PositionState = serde_json::from_value(doc).expect("restore");
+
+    let err = step(
+        &restored,
+        PositionEvent::Reconciled {
+            ordering: key(7),
+            broker_truth: BrokerTruth {
+                qty: shares(80),
+                avg_price: price(10_000),
+                orders: vec![ReconciledOrder {
+                    order_id: order("o-exit"),
+                    cumulative_filled: shares(10),
+                    remaining: shares(60),
+                    cancelled: shares(30),
+                    counted_fill_ids: Some(vec![fill("F-LATE")]),
+                }],
+            },
+        },
+        &ctx,
+    )
+    .expect_err("20 named against a pool of 10");
+
+    assert_eq!(
+        err,
+        PositionError::ConservationViolated {
+            order: "o-exit".to_string(),
+            detail: "the fills the broker counted name 20 shares of the 10 it counted without a \
+                     fill id"
+                .to_string(),
+        }
+    );
+}
+
+// ── P0-2 (GPT-AUTO-CHECK-8c-0009): the BUY side gets the same witness ───────
+//
+// A reconciliation that raises a rung's cumulative states a broker number, not
+// a list of fills, so those shares have no identity either. The audit's probe
+// is what that cost: 100 held, a 10-share rung, broker truth `filled 5 /
+// remaining 5` and a net of 105 — then the late named `F-BUY-LATE` for those
+// same 5 shares arrived, passed the rung's own conservation equation (the
+// remainder really was 5) and bought them a second time: 105 became 110.
+
+/// A ten-share rung whose acknowledgement was lost and whose broker truth
+/// counted five shares without naming a fill.
+fn rung_with_unnamed_five() -> (PositionState, PolicyContext) {
+    let ctx = ctx();
+    let working = apply(&ten_share_lot(), add_event(2, 0, "BUY-LATE"), &ctx);
+    let unknown = apply(
+        &working,
+        PositionEvent::LostAck {
+            ordering: key(3),
+            order_id: Some(order("BUY-LATE")),
+        },
+        &ctx,
+    );
+    let reconciled = apply(
+        &unknown,
+        PositionEvent::Reconciled {
+            ordering: key(4),
+            broker_truth: BrokerTruth {
+                qty: shares(105),
+                avg_price: price(9_990),
+                orders: vec![ReconciledOrder {
+                    order_id: order("BUY-LATE"),
+                    cumulative_filled: shares(5),
+                    remaining: shares(5),
+                    cancelled: shares(0),
+                    counted_fill_ids: None,
+                }],
+            },
+        },
+        &ctx,
+    );
+    assert_eq!(reconciled.qty(), shares(105));
+    (reconciled, ctx)
+}
+
+/// The rung progress of one broker order.
+fn progress_of(state: &PositionState, order_id: &str) -> stock_position::OrderProgress {
+    state
+        .ladder()
+        .by_order(&order(order_id))
+        .expect("rung")
+        .1
+        .order()
+        .expect("progress")
+        .clone()
+}
+
+/// The audit's probe, run to the end: the late named BUY fill moves nothing,
+/// waits, and is then recognised as the name of shares already counted.
+#[test]
+fn p0_8c0009_a_late_named_buy_does_not_buy_the_shares_reconciliation_counted() {
+    let (reconciled, ctx) = rung_with_unnamed_five();
+    let progress = progress_of(&reconciled, "BUY-LATE");
+    assert_eq!(progress.cumulative_filled(), shares(5));
+    assert_eq!(progress.remaining_qty(), shares(5));
+    assert_eq!(
+        progress.unnamed_filled(),
+        shares(5),
+        "five shares counted, nothing naming them"
+    );
+
+    // The late fill for those same five shares. It moves nothing.
+    let held = step(
+        &reconciled,
+        PositionEvent::Fill {
+            ordering: key(5),
+            fill_id: fill("F-BUY-LATE"),
+            order_id: order("BUY-LATE"),
+            side: Side::Buy,
+            qty: shares(5),
+            price: price(9_800),
+        },
+        &ctx,
+    )
+    .expect("the fill is held, not applied");
+
+    assert_eq!(held.reason, ReasonCode::AwaitingReconcile);
+    assert!(held.intents.is_empty());
+    assert_eq!(
+        held.next.qty(),
+        shares(105),
+        "the shares were already bought once"
+    );
+    assert_eq!(held.next.cost_basis(), reconciled.cost_basis());
+    assert_eq!(held.next.phase(), PositionPhase::UnknownRecovery);
+    assert!(held.next.pending_fills().contains(&fill("F-BUY-LATE")));
+    assert!(!held.next.fills().contains(&fill("F-BUY-LATE")));
+
+    // A restart in the middle of the question answers it the same way.
+    let json = serde_json::to_string(&held.next).expect("serialize");
+    let restored = serde_json::from_str::<PositionState>(&json).expect("restore");
+    assert_eq!(restored, held.next);
+
+    // Broker truth names it: same cumulative, now with the identity behind it.
+    let named = step(
+        &restored,
+        PositionEvent::Reconciled {
+            ordering: key(6),
+            broker_truth: BrokerTruth {
+                qty: shares(105),
+                avg_price: price(9_990),
+                orders: vec![ReconciledOrder {
+                    order_id: order("BUY-LATE"),
+                    cumulative_filled: shares(5),
+                    remaining: shares(5),
+                    cancelled: shares(0),
+                    counted_fill_ids: Some(vec![fill("F-BUY-LATE")]),
+                }],
+            },
+        },
+        &ctx,
+    )
+    .expect("the broker names the fill its cumulative counted");
+
+    assert_eq!(named.reason, ReasonCode::Reconciled);
+    let attributed = named.next;
+    assert_eq!(
+        attributed.qty(),
+        shares(105),
+        "still 105: identity, not a purchase"
+    );
+    assert_ne!(attributed.phase(), PositionPhase::UnknownRecovery);
+    let progress = progress_of(&attributed, "BUY-LATE");
+    assert_eq!(progress.cumulative_filled(), shares(5));
+    assert_eq!(progress.unnamed_filled(), shares(0));
+    assert!(attributed.fills().contains(&fill("F-BUY-LATE")));
+    assert!(attributed.pending_fills().is_empty());
+
+    // And now that it has a name, a further delivery of it is the ordinary
+    // duplicate it always should have been.
+    let err = step(
+        &attributed,
+        PositionEvent::Fill {
+            ordering: key(7),
+            fill_id: fill("F-BUY-LATE"),
+            order_id: order("BUY-LATE"),
+            side: Side::Buy,
+            qty: shares(5),
+            price: price(9_800),
+        },
+        &ctx,
+    )
+    .expect_err("a named fill is a duplicate, not a purchase");
+    assert_eq!(err, PositionError::DuplicateFill("F-BUY-LATE".to_string()));
+}
+
+// ── P0-3 (GPT-AUTO-CHECK-8c-0009): one broker order id, one book ────────────
+//
+// A position sends two kinds of order and kept two books of them. Nothing
+// stopped one `OrderId` being in both, and reconciliation resolved the rung
+// and then moved on, so the exit row's shares stayed outstanding forever while
+// the lot walked out of recovery reporting `Open`.
+
+/// A rung already owns the id, so the reduce registry may not take it.
+#[test]
+fn p0_8c0009_an_exit_order_may_not_reuse_a_rungs_broker_order_id() {
+    let ctx = ctx();
+    let working = apply(&ten_share_lot(), add_event(2, 0, "BRK-COLLIDE"), &ctx);
+
+    let err = step(
+        &working,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(3),
+            order_id: order("BRK-COLLIDE"),
+            qty: shares(5),
+            purpose: Purpose::Reduce,
+        },
+        &ctx,
+    )
+    .expect_err("one broker order id belongs to one book");
+    assert_eq!(
+        err,
+        PositionError::invalid_field(
+            "exit_order.order_id",
+            "this order id is already attached to a ladder rung",
+        )
+    );
+    assert!(working.exit_orders().is_empty(), "and nothing was written");
+}
+
+/// The same rule in the other direction.
+#[test]
+fn p0_8c0009_a_rung_may_not_reuse_a_registered_exit_orders_broker_order_id() {
+    let ctx = ctx();
+    let registered = apply(
+        &ten_share_lot(),
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(2),
+            order_id: order("BRK-COLLIDE"),
+            qty: shares(5),
+            purpose: Purpose::Reduce,
+        },
+        &ctx,
+    );
+
+    let err = step(&registered, add_event(3, 0, "BRK-COLLIDE"), &ctx)
+        .expect_err("one broker order id belongs to one book");
+    assert_eq!(
+        err,
+        PositionError::invalid_field(
+            "add.order_id",
+            "this order id is already registered as a reduce order",
+        )
+    );
+    assert_eq!(status_of(&registered, "C1"), RungStatus::Planned);
+}
+
+/// The restart door: a stored lot carrying the overlap is refused on load, so
+/// a document neither registration gate could produce cannot be restored into
+/// one.
+#[test]
+fn p0_8c0009_the_wire_refuses_one_order_id_in_both_books() {
+    let ctx = ctx();
+    let working = apply(&ten_share_lot(), add_event(2, 0, "BRK-RUNG"), &ctx);
+    let registered = apply(
+        &working,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(3),
+            order_id: order("BRK-EXIT"),
+            qty: shares(5),
+            purpose: Purpose::Reduce,
+        },
+        &ctx,
+    );
+
+    let mut doc: serde_json::Value = serde_json::to_value(&registered).expect("serialize");
+    let row = doc["exit_orders"]["BRK-EXIT"].clone();
+    let orders = doc["exit_orders"].as_object_mut().expect("registry");
+    orders.remove("BRK-EXIT");
+    orders.insert("BRK-RUNG".to_string(), row);
+
+    let err = serde_json::from_value::<PositionState>(doc).expect_err("the overlap is refused");
+    assert!(
+        err.to_string()
+            .contains("registered as both a ladder rung and a reduce order"),
+        "{err}"
+    );
+}
+
+// ── P1-6 (GPT-AUTO-CHECK-8c-0009): the phase reconciliation leaves ──────────
+
+/// A working `REDUCE` order leaves the lot `Reducing`, not `Open`: the phase
+/// is derived from `ExitOrder::purpose` and `outstanding`, which the registry
+/// already holds.
+#[test]
+fn p1_8c0009_reconcile_derives_reducing_from_a_working_reduce_order() {
+    let ctx = ctx();
+    let registered = apply(
+        &base(),
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(2),
+            order_id: order("o-trim"),
+            qty: shares(40),
+            purpose: Purpose::Reduce,
+        },
+        &ctx,
+    );
+    let lost = apply(
+        &registered,
+        PositionEvent::LostAck {
+            ordering: key(3),
+            order_id: Some(order("o-trim")),
+        },
+        &ctx,
+    );
+
+    let t = step(
+        &lost,
+        PositionEvent::Reconciled {
+            ordering: key(4),
+            broker_truth: BrokerTruth {
+                qty: shares(90),
+                avg_price: price(10_000),
+                orders: vec![ReconciledOrder {
+                    order_id: order("o-trim"),
+                    cumulative_filled: shares(10),
+                    remaining: shares(30),
+                    cancelled: shares(0),
+                    counted_fill_ids: None,
+                }],
+            },
+        },
+        &ctx,
+    )
+    .expect("an attributed truth");
+
+    assert_eq!(t.next.phase(), PositionPhase::Reducing);
+    assert_eq!(t.next.exit_outstanding_raw(), 30);
+}
+
+/// Nothing outstanding leaves the lot `Open`, and a flat one `Closed`.
+#[test]
+fn p1_8c0009_reconcile_derives_open_and_closed_from_the_registry() {
+    let (registered, ctx) = exiting_with_registered_order(100);
+    let lost = apply(
+        &registered,
+        PositionEvent::LostAck {
+            ordering: key(4),
+            order_id: Some(order("o-exit")),
+        },
+        &ctx,
+    );
+
+    // The whole exit order cancelled: nothing is working, so the lot is open.
+    let open = apply(
+        &lost,
+        PositionEvent::Reconciled {
+            ordering: key(5),
+            broker_truth: BrokerTruth {
+                qty: shares(100),
+                avg_price: price(10_000),
+                orders: vec![ReconciledOrder {
+                    order_id: order("o-exit"),
+                    cumulative_filled: shares(0),
+                    remaining: shares(0),
+                    cancelled: shares(100),
+                    counted_fill_ids: None,
+                }],
+            },
+        },
+        &ctx,
+    );
+    assert_eq!(open.phase(), PositionPhase::Open);
+    assert_eq!(open.exit_outstanding_raw(), 0);
+
+    // The whole exit order filled: the lot is flat and terminal.
+    let closed = apply(
+        &lost,
+        PositionEvent::Reconciled {
+            ordering: key(5),
+            broker_truth: BrokerTruth {
+                qty: shares(0),
+                avg_price: price(10_000),
+                orders: vec![ReconciledOrder {
+                    order_id: order("o-exit"),
+                    cumulative_filled: shares(100),
+                    remaining: shares(0),
+                    cancelled: shares(0),
+                    counted_fill_ids: None,
+                }],
+            },
+        },
+        &ctx,
+    );
+    assert_eq!(closed.phase(), PositionPhase::Closed);
 }

@@ -1,0 +1,259 @@
+//! The ideal arm — the optimistic bound (`IMP-80` §9 `IDEAL`).
+//!
+//! No latency, no impact, no queue, no size limit: the whole order fills at the
+//! first instant the tape shows a price it could have filled at. That makes it
+//! useful for exactly one thing — bounding how much of a Shadow result is
+//! *decision* quality — and useless for promotion, which `STRATEGY.md` §11
+//! reads from the realistic and stressed arms.
+//!
+//! # What this arm still refuses
+//!
+//! Optimistic is not the same as fictional. `IMP-80` §5 bans calling a
+//! quote-less fill exact, so this arm **degrades the precision label** rather
+//! than its prices: a tape of prints reports
+//! [`TradeOnly`](super::PrecisionTier::TradeOnly) and a tape of bars
+//! [`BarOnly`](super::PrecisionTier::BarOnly), with the matching
+//! [`Reason`] note, even though the arm is `IDEAL`. And it obeys every
+//! structural rule the other arms do: no fill inside a halt, VI or price lock;
+//! no fill in an auction without an auction price; no fill from a closed
+//! session's print (`IMP-80` §6).
+
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Price;
+use stock_position::Side;
+
+use super::market_path::{MarketPath, MarketPoint};
+use super::{
+    Arm, CancelCause, FillContext, FillIntent, FillKind, FillModel, FillModelError, FillOutcome,
+    Reason, Remainder, SessionPhase, SimFill, WalkEnd, note_precision, push_note,
+    resolve_remainder, shares, tick_nearest,
+};
+use crate::order::TimeInForce;
+
+/// The optimistic arm.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct IdealFillModel;
+
+impl IdealFillModel {
+    /// Builds the model. It is stateless — there is nothing to configure,
+    /// which is part of what makes it a bound rather than a calibration.
+    pub const fn new() -> IdealFillModel {
+        IdealFillModel
+    }
+}
+
+impl FillModel for IdealFillModel {
+    fn arm(&self) -> Arm {
+        Arm::Ideal
+    }
+
+    fn evaluate(
+        &self,
+        intent: &FillIntent,
+        path: &MarketPath,
+        ctx: &FillContext,
+    ) -> Result<FillOutcome, FillModelError> {
+        let precision = path.precision_tier();
+        let mut notes = Vec::new();
+        note_precision(&mut notes, precision);
+
+        let market = ctx.fees().market();
+        let (deadline, _) = ctx.deadline();
+        // The ideal arm pays no latency: the order is effective the instant the
+        // strategy released it.
+        let effective_at = intent.submitted_at_ns();
+
+        let mut fills: Vec<SimFill> = Vec::new();
+        let mut remaining = intent.qty().raw();
+        let mut saw_point = false;
+        let mut terminal: Option<Remainder> = None;
+
+        for point in path.points() {
+            if point.at_ns() < effective_at {
+                continue;
+            }
+            if point.at_ns() > deadline {
+                break;
+            }
+            saw_point = true;
+
+            let price = executable_price(intent, point, market, &mut notes)?;
+            let immediate = matches!(intent.tif(), TimeInForce::Ioc | TimeInForce::Fok);
+
+            if let Some(price) = price {
+                let qty = shares(remaining)?;
+                let fee = ctx.fees().fill_fee(intent.side(), price, qty)?;
+                fills.push(SimFill::new(point.at_ns(), qty, price, fee)?);
+                remaining = 0;
+            }
+
+            if immediate {
+                // `IOC`/`FOK` resolve at the first point at or after the
+                // effective instant, executable or not: that is what
+                // "immediate" means (`IMP-80` §7). The ideal arm never leaves a
+                // partial remainder, so the only two outcomes are full and none.
+                terminal = Some(if remaining == 0 {
+                    Remainder::Filled
+                } else {
+                    Remainder::Cancelled(match intent.tif() {
+                        TimeInForce::Fok => CancelCause::Fok,
+                        _ => CancelCause::Ioc,
+                    })
+                });
+                break;
+            }
+
+            if remaining == 0 {
+                break;
+            }
+        }
+
+        let end = WalkEnd {
+            remaining,
+            terminal,
+            saw_point,
+            carry_exhausted: false,
+            effective_at,
+        };
+        let remainder = resolve_remainder(&end, path, ctx, &mut notes);
+        FillOutcome::new(intent.qty(), fills, remainder, precision, Arm::Ideal, notes)
+    }
+}
+
+/// The one price this arm would fill at, or [`None`] when the point is not
+/// executable.
+///
+/// # Errors
+///
+/// [`FillModelError::NoAuctionData`] when a live order reaches an auction the
+/// tape gives no price for (`IMP-80` §6); arithmetic refusals from the tick
+/// grid.
+fn executable_price(
+    intent: &FillIntent,
+    point: &MarketPoint,
+    market: MarketId,
+    notes: &mut Vec<Reason>,
+) -> Result<Option<Price>, FillModelError> {
+    let session = point.session();
+
+    if session.is_suspended() {
+        push_note(notes, Reason::TradingSuspended);
+        return Ok(None);
+    }
+    if session.is_auction() {
+        let Some(auction) = point.auction_price() else {
+            return Err(FillModelError::NoAuctionData {
+                at_ns: point.at_ns(),
+            });
+        };
+        return Ok(auction_fill(intent, auction, notes));
+    }
+    if !session.is_continuous() {
+        // Pre-open and closed. A closed-session point may well carry the day's
+        // closing print; `IMP-80` §6 forbids treating it as a fillable price,
+        // and the note says so out loud so a reader does not look for the fill.
+        push_note(
+            notes,
+            match session {
+                SessionPhase::PreOpen => Reason::PreOpenNotExecutable,
+                _ => Reason::ClosedSessionIgnored,
+            },
+        );
+        return Ok(None);
+    }
+
+    // Continuous matching. A quote gives a band; a lone print is a band of one
+    // point; neither gives this arm a size limit.
+    let Some((low, high, opposite)) = band(intent.side(), point) else {
+        return Ok(None);
+    };
+
+    match intent.kind() {
+        FillKind::Market => {
+            // Mid where there is a book, the print where there is not. The mid
+            // floors before snapping to the nearest tick, so the pair
+            // (floor, nearest) is a single documented rule rather than two
+            // roundings that could disagree across arms.
+            let reference = match point.quote() {
+                Some(quote) => {
+                    let mid = (i128::from(quote.bid().raw()) + i128::from(quote.ask().raw())) / 2;
+                    let raw =
+                        i64::try_from(mid).map_err(|_| FillModelError::Overflow("ideal.mid"))?;
+                    tick_nearest(market, Price::new(raw, quote.ask().scale())?)?
+                }
+                None => opposite,
+            };
+            Ok(Some(reference))
+        }
+        FillKind::Limit { limit } => {
+            Ok(limit_fill(intent.side(), limit, low, high, opposite, notes))
+        }
+    }
+}
+
+/// `(band_low, band_high, opposite_touch)` for a continuous point, or [`None`]
+/// when the point shows no price at all.
+fn band(side: Side, point: &MarketPoint) -> Option<(Price, Price, Price)> {
+    if let Some(quote) = point.quote() {
+        return Some((
+            quote.bid(),
+            quote.ask(),
+            super::market_path::opposite_touch(side, quote),
+        ));
+    }
+    point
+        .trade()
+        .map(|trade| (trade.price(), trade.price(), trade.price()))
+}
+
+/// Auction fill: the single auction price, taken in full, if the limit allows.
+fn auction_fill(intent: &FillIntent, auction: Price, notes: &mut Vec<Reason>) -> Option<Price> {
+    let allowed = match intent.kind() {
+        FillKind::Market => true,
+        FillKind::Limit { limit } => match intent.side() {
+            Side::Buy => auction.raw() <= limit.raw(),
+            Side::Sell => auction.raw() >= limit.raw(),
+        },
+    };
+    if !allowed {
+        return None;
+    }
+    push_note(notes, Reason::AuctionFill);
+    push_note(notes, Reason::AuctionSizeUnknown);
+    Some(auction)
+}
+
+/// Where a limit order fills on a continuous point, under the arm's optimistic
+/// reading.
+///
+/// Three cases, in order:
+///
+/// 1. **marketable** — the opposite touch is already at the limit or better, so
+///    the order crosses and takes that better price;
+/// 2. **inside the band** — the limit sits between bid and ask, and this arm
+///    assumes the queue came to us: filled at the limit. This is the
+///    `low <= limit <= high` reading that `IMP-80` §5 permits for `IDEAL` and
+///    forbids everywhere else;
+/// 3. **away** — the band never reached the limit: no fill.
+fn limit_fill(
+    side: Side,
+    limit: Price,
+    low: Price,
+    high: Price,
+    opposite: Price,
+    notes: &mut Vec<Reason>,
+) -> Option<Price> {
+    let marketable = match side {
+        Side::Buy => opposite.raw() <= limit.raw(),
+        Side::Sell => opposite.raw() >= limit.raw(),
+    };
+    if marketable {
+        push_note(notes, Reason::LimitCrossedSpread);
+        return Some(opposite);
+    }
+    if low.raw() <= limit.raw() && limit.raw() <= high.raw() {
+        return Some(limit);
+    }
+    push_note(notes, Reason::PriceMovedAway);
+    None
+}

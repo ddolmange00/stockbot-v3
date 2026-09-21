@@ -13,6 +13,10 @@ path = "src/lib.rs"
 stock-domain = { path = "../stock-domain" }
 serde = { workspace = true }
 thiserror = { workspace = true }
+# Golden Decision Tape / replay hash (IMP-70 §10~§12) — same workspace pins the
+# package hash and the decision fingerprint already use.
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

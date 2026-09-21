@@ -33,13 +33,15 @@
 //! [`PositionError::DuplicateFill`], which leaves quantity and capital exactly
 //! where they were.
 
+use std::collections::BTreeMap;
+
 use stock_data::quant::limit_reaper::ReapTrigger;
 use stock_data::quant::risk_sizer::NoEntryReason;
 use stock_domain::numeric::{Money, Price, Qty};
 
 use crate::capital::{Reservation, SagaState};
 use crate::error::{Invariant, PositionError};
-use crate::event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder};
+use crate::event::{BrokerTruth, ExitReason, PositionEvent};
 use crate::fill::{FillFacts, FillLedger, FillVerdict};
 use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
@@ -506,6 +508,18 @@ fn on_add_requested(
             "this order id is already attached to a rung",
         ));
     }
+    // A broker order id names one order, so it belongs to one of this
+    // position's two books and never to both. The reduce registry is checked
+    // here for the same reason the ladder is checked in
+    // `on_exit_order_submitted`: an id in both makes every later fill, cancel
+    // and reconciliation resolvable two ways, and the one that is consulted
+    // first wins silently (`GPT-AUTO-CHECK-8c-0009` P0-3, IN-0024).
+    if state.exit_orders().contains_key(order_id) {
+        return Err(PositionError::invalid_field(
+            "add.order_id",
+            "this order id is already registered as a reduce order",
+        ));
+    }
 
     let rung = state.ladder().rung(tranche_idx).ok_or_else(|| {
         PositionError::UnplannedAdd(format!("rung index {tranche_idx} is not in the plan"))
@@ -727,6 +741,15 @@ fn on_exit_order_submitted(
     refuse_if_closed(state)?;
     refuse_if_unknown(state)?;
     let order = ExitOrder::submitted(qty, purpose)?;
+
+    // The ladder owns the same id space. See `on_add_requested` for the rule
+    // and `GPT-AUTO-CHECK-8c-0009` P0-3 for what an overlap cost.
+    if state.ladder().by_order(order_id).is_some() {
+        return Err(PositionError::invalid_field(
+            "exit_order.order_id",
+            "this order id is already attached to a ladder rung",
+        ));
+    }
 
     if let Some(existing) = state.exit_orders().get(order_id) {
         if existing.qty() == qty && existing.purpose() == purpose {
@@ -981,6 +1004,23 @@ fn on_fill(
                 .order()
                 .ok_or(PositionError::CorruptState("open rung without an order"))?;
 
+            // The rung already carries shares reconciliation counted without
+            // an identity, so this fill is either the *name* of one of them or
+            // a further purchase, and the rung's own conservation equation
+            // cannot tell them apart — it passed either way, and 105 broker
+            // shares became a local 110 (`GPT-AUTO-CHECK-8c-0009` P0-2). The
+            // SELL side has held such a fill since `GPT-AUTO-CHECK-8c-0008`
+            // P0-1; the BUY side does the same thing here, and the next
+            // attributed `Reconciled` decides it by the same rule.
+            if order.unnamed_filled().raw() > 0 {
+                let (frozen, intents, _) = on_lost_ack(state)?;
+                return Ok((
+                    frozen.with_pending_fill(fill_id.clone(), facts)?,
+                    intents,
+                    ReasonCode::AwaitingReconcile,
+                ));
+            }
+
             // The order's own conservation equation, checked rather than
             // trusted: `filled + remaining == remaining before`.
             let before = order.remaining_qty().raw();
@@ -1113,8 +1153,8 @@ fn live_order_ids(state: &PositionState) -> Vec<OrderId> {
     rungs.chain(exits).collect()
 }
 
-/// How one reconciled reduce order's filled quantity divides between the
-/// fills that name it and the shares nothing names.
+/// How one reconciled order's filled quantity divides between the fills that
+/// name it and the shares nothing names.
 struct Attribution {
     /// Held fills this truth promotes to applied, in the order they were
     /// judged.
@@ -1123,110 +1163,92 @@ struct Attribution {
     unnamed: i64,
 }
 
-/// Decides what the fills held against one reduce order are, given what the
+/// Decides what the fills held against one broker order are, given what the
 /// broker now says that order has filled.
 ///
-/// `None` means the two statements contradict each other; the caller freezes
-/// the lot rather than adopting either. The table (`GPT-AUTO-CHECK-8c-0008`
-/// P0-1, and `stock_execution`'s `counted_fill_ids` for the same axis):
+/// One rule, both sides of the book. `counted_fill_ids` states the fills the
+/// broker's **current** `cumulative_filled` already includes — that is the
+/// field's own definition ([`ReconciledOrder::counted_fill_ids`]) — so the
+/// judgment reads it literally rather than inferring an "old versus new" slot
+/// from quantity (`GPT-AUTO-CHECK-8c-0009` P0-1):
 ///
-/// | broker cumulative | `counted_fill_ids` | held fills | outcome |
+/// ```text
+/// pool          = unnamed_before + delta
+/// promoted      = { pending fills of this order named in counted_fill_ids }
+/// unnamed_after = pool − Σ promoted qty
+/// ```
+///
+/// | `delta` | `counted_fill_ids` | a pending fill of this order | outcome |
 /// |---|---|---|---|
-/// | unchanged | `None` | any | every held fill names shares already counted |
-/// | unchanged | `Some`, covers them | any | same, stated explicitly |
-/// | unchanged | `Some`, misses one | that one | contradiction |
-/// | grew | `None` | none | the increase is unnamed |
-/// | grew | `None` | some | contradiction: identity incomplete |
-/// | grew | `Some` | uncounted ones fit in the increase | they are named shares of it; the rest is unnamed |
-/// | grew | `Some` | uncounted ones exceed it | contradiction |
+/// | `>= 0` | `None` | any | promoted 0; the whole delta joins the unnamed pool and every pending fill stays pending |
+/// | `>= 0` | `Some`, naming it | that one | promoted: it moves into [`PositionState::fills`] and the unnamed pool falls by its quantity |
+/// | `>= 0` | `Some`, not naming it | that one | stays pending — the broker said its cumulative does not include it |
+/// | `>= 0` | either | `Σ promoted > pool` | [`PositionError::ConservationViolated`] |
 ///
-/// Nothing here moves quantity. The position's own quantity is the broker's
-/// net (`truth.qty`) in every one of these rows; what changes is which of the
-/// filled shares have a name.
+/// Promotion is **attribution only**: it moves no quantity and no cost. The
+/// quantity of record already moved — the broker's own cumulative on the
+/// order, and `truth.qty` on the position — so naming a share does not sell or
+/// buy it a second time.
 fn judge_held_fills(
     state: &PositionState,
-    allocation: &ReconciledOrder,
-    previously_filled: Qty,
-) -> Result<Option<Attribution>, PositionError> {
-    let order_id = &allocation.order_id;
-    let unnamed_before = state
-        .exit_orders()
-        .get(order_id)
-        .map_or(0, |order| order.unnamed_filled().raw());
-    let delta = allocation
-        .cumulative_filled
-        .raw()
-        .checked_sub(previously_filled.raw())
-        .ok_or(PositionError::Overflow("reconciled.exit_delta"))?;
+    order_id: &OrderId,
+    side: Side,
+    unnamed_before: i64,
+    delta: i64,
+    counted_fill_ids: Option<&[FillId]>,
+) -> Result<Attribution, PositionError> {
+    let pool = unnamed_before
+        .checked_add(delta)
+        .ok_or(PositionError::Overflow("reconciled.unnamed_pool"))?;
+    if pool < 0 {
+        return Err(PositionError::ConservationViolated {
+            order: order_id.to_string(),
+            detail: format!(
+                "the reconciled cumulative falls {} shares below the shares \
+                 counted without a fill id",
+                -pool
+            ),
+        });
+    }
 
-    let mut counted_here: Vec<FillId> = Vec::new();
-    let mut uncounted_here: Vec<FillId> = Vec::new();
-    let mut counted_qty: i64 = 0;
-    let mut uncounted_qty: i64 = 0;
+    let mut named: Vec<FillId> = Vec::new();
+    let mut promoted_qty: i64 = 0;
     for fill_id in state.pending_fills().ids() {
         let Some(facts) = state.pending_fills().get(fill_id) else {
             continue;
         };
-        if facts.side() != Side::Sell || facts.order_id() != Some(order_id) {
+        if facts.side() != side || facts.order_id() != Some(order_id) {
             continue;
         }
-        let counted = match &allocation.counted_fill_ids {
-            // An unstated list is not an empty one: the broker did not say
-            // which fills it counted, so a held fill is only claimed by an
-            // unchanged cumulative.
-            None => delta == 0,
+        // An unstated list is not an empty one, and neither of them names a
+        // fill: `None` is a broker that carried no fill identity at all, so
+        // nothing it says puts a held fill inside its cumulative.
+        let counted = match counted_fill_ids {
+            None => false,
             Some(ids) => ids.contains(fill_id),
         };
-        if counted {
-            counted_here.push(fill_id.clone());
-            counted_qty = counted_qty
-                .checked_add(facts.qty().raw())
-                .ok_or(PositionError::Overflow("reconciled.counted_qty"))?;
-        } else {
-            uncounted_here.push(fill_id.clone());
-            uncounted_qty = uncounted_qty
-                .checked_add(facts.qty().raw())
-                .ok_or(PositionError::Overflow("reconciled.uncounted_qty"))?;
+        if !counted {
+            continue;
         }
+        named.push(fill_id.clone());
+        promoted_qty = promoted_qty
+            .checked_add(facts.qty().raw())
+            .ok_or(PositionError::Overflow("reconciled.promoted_qty"))?;
     }
 
-    // Shares the broker already counted cannot be named by more fills than
-    // were counted without a name.
-    if counted_qty > unnamed_before {
-        return Ok(None);
+    if promoted_qty > pool {
+        return Err(PositionError::ConservationViolated {
+            order: order_id.to_string(),
+            detail: format!(
+                "the fills the broker counted name {promoted_qty} shares of the \
+                 {pool} it counted without a fill id"
+            ),
+        });
     }
-    if delta == 0 {
-        if !uncounted_here.is_empty() {
-            return Ok(None);
-        }
-        return Ok(Some(Attribution {
-            named: counted_here,
-            unnamed: unnamed_before - counted_qty,
-        }));
-    }
-    if allocation.counted_fill_ids.is_none() {
-        if !uncounted_here.is_empty() {
-            return Ok(None);
-        }
-        return Ok(Some(Attribution {
-            named: Vec::new(),
-            unnamed: unnamed_before
-                .checked_add(delta)
-                .ok_or(PositionError::Overflow("reconciled.unnamed"))?,
-        }));
-    }
-    if uncounted_qty > delta {
-        return Ok(None);
-    }
-    let mut named = counted_here;
-    named.extend(uncounted_here);
-    Ok(Some(Attribution {
+    Ok(Attribution {
         named,
-        unnamed: unnamed_before
-            .checked_sub(counted_qty)
-            .and_then(|held| held.checked_add(delta - uncounted_qty))
-            .ok_or(PositionError::Overflow("reconciled.unnamed"))?,
-    }))
+        unnamed: pool - promoted_qty,
+    })
 }
 
 /// Moves the named fills out of the held ledger and into the applied one.
@@ -1251,6 +1273,38 @@ fn promote_fills(
         }
     }
     Ok((fills, pending))
+}
+
+/// The lifecycle phase broker truth leaves the lot in.
+///
+/// Derived from the registry rather than assumed: [`PositionPhase::Reducing`]
+/// is "a reduce is working" and [`PositionPhase::Exiting`] is "a full exit is
+/// working" ([`PositionPhase`]), and a reconciliation that ends with 50 shares
+/// of a full exit still at the broker has not stopped that being true. Writing
+/// `Open` regardless dropped the manager lock a full exit holds
+/// (`GPT-AUTO-CHECK-8c-0009` P1-6).
+///
+/// | broker net | outstanding exit orders | phase |
+/// |---|---|---|
+/// | `0` | any | `Closed` |
+/// | `> 0` | one is `EXIT` or `PROTECTIVE_EXIT` | `Exiting` |
+/// | `> 0` | only `REDUCE` | `Reducing` |
+/// | `> 0` | none | `Open` |
+///
+/// No new state and no new field: [`ExitOrder::purpose`] and
+/// [`ExitOrder::outstanding_raw`] are both already the registry's own.
+fn reconciled_phase(net: Qty, exit_orders: &BTreeMap<OrderId, ExitOrder>) -> PositionPhase {
+    if net.raw() == 0 {
+        return PositionPhase::Closed;
+    }
+    let working = || exit_orders.values().filter(|o| o.outstanding_raw() > 0);
+    if working().any(|order| matches!(order.purpose(), Purpose::Exit | Purpose::ProtectiveExit)) {
+        return PositionPhase::Exiting;
+    }
+    if working().next().is_some() {
+        return PositionPhase::Reducing;
+    }
+    PositionPhase::Open
 }
 
 /// Settles recovery from execution's reconciliation.
@@ -1370,14 +1424,48 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
         let planned = ladder
             .by_order(&allocation.order_id)
             .map(|(index, rung)| (index, rung.clone()));
+        // One broker order id belongs to one book. The registration gates keep
+        // the two apart on the way in and `check_state_wellformed` keeps a
+        // restored document from carrying the overlap, so an id in both here is
+        // a state neither gate can produce — refused rather than resolved
+        // against whichever book is consulted first
+        // (`GPT-AUTO-CHECK-8c-0009` P0-3).
+        if planned.is_some() && exit_orders.contains_key(&allocation.order_id) {
+            return Err(PositionError::invalid_field(
+                "reconciled.orders",
+                &format!(
+                    "order {} is registered as both a ladder rung and a reduce order",
+                    allocation.order_id
+                ),
+            ));
+        }
         if let Some((index, rung)) = planned {
             let order = rung
                 .order()
                 .ok_or(PositionError::CorruptState("attributed rung has no order"))?;
+            // The BUY side of the same judgment the reduce registry gets: a
+            // reconciliation that raises a rung's cumulative without naming a
+            // fill leaves that many shares unnamed, and a late named BUY fill
+            // on the order is then held rather than applied twice
+            // (`GPT-AUTO-CHECK-8c-0009` P0-2).
+            let delta = allocation
+                .cumulative_filled
+                .raw()
+                .checked_sub(order.cumulative_filled().raw())
+                .ok_or(PositionError::Overflow("reconciled.rung_delta"))?;
+            let Attribution { named, unnamed } = judge_held_fills(
+                state,
+                &allocation.order_id,
+                Side::Buy,
+                order.unnamed_filled().raw(),
+                delta,
+                allocation.counted_fill_ids.as_deref(),
+            )?;
             let progress = order.reconciled(
                 allocation.cumulative_filled,
                 allocation.remaining,
                 allocation.cancelled,
+                Qty::new(unnamed, 0)?,
             )?;
             let status = if allocation.remaining.raw() > 0 {
                 RungStatus::Working
@@ -1387,6 +1475,7 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
                 RungStatus::Reaped
             };
             ladder = ladder.replace(index, rung.with_order(progress, status))?;
+            promoted.extend(named);
             continue;
         }
 
@@ -1408,19 +1497,19 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
 
         // Who the newly counted shares belong to, and what the fills held for
         // this order turn out to be.
-        let verdict = judge_held_fills(state, allocation, registered.filled())?;
-        let Some(Attribution { named, unnamed }) = verdict else {
-            // The truth and the held fills cannot both be true. Nothing is
-            // adopted and the lot stays frozen — the same answer a
-            // contradictory fill id gets, for the same reason.
-            return Ok((
-                state
-                    .with_reservation(reservation)
-                    .with_phase(PositionPhase::UnknownRecovery),
-                Vec::new(),
-                ReasonCode::AwaitingReconcile,
-            ));
-        };
+        let delta = allocation
+            .cumulative_filled
+            .raw()
+            .checked_sub(registered.filled().raw())
+            .ok_or(PositionError::Overflow("reconciled.exit_delta"))?;
+        let Attribution { named, unnamed } = judge_held_fills(
+            state,
+            &allocation.order_id,
+            Side::Sell,
+            registered.unnamed_filled().raw(),
+            delta,
+            allocation.counted_fill_ids.as_deref(),
+        )?;
         let resolved = resolved
             .with_unnamed_filled(Qty::new(unnamed, 0)?)
             .map_err(|err| under_order(err, &allocation.order_id))?;
@@ -1500,11 +1589,7 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
     }
 
     let cost_basis = checked_mul_qty_price("reconciled.cost_basis", truth.qty, truth.avg_price)?;
-    let phase = if truth.qty.raw() == 0 {
-        PositionPhase::Closed
-    } else {
-        PositionPhase::Open
-    };
+    let phase = reconciled_phase(truth.qty, &exit_orders);
     let mut next = state
         .with_book(truth.qty, cost_basis, truth.avg_price)
         .with_ladder(ladder)

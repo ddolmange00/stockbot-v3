@@ -310,7 +310,7 @@ impl RungStatus {
 
 /// What one submitted order has actually done.
 ///
-/// All four quantities are stored, and the conservation equation
+/// The four order quantities are stored, and the conservation equation
 /// `cumulative_filled + remaining + cancelled == submitted` is checked by
 /// `build` on every construction path. Storing `remaining` rather than
 /// recomputing it is deliberate: `STRATEGY.md` §14 requires the remaining
@@ -321,6 +321,21 @@ impl RungStatus {
 /// transmitted order carries the same equation as one built in process: the
 /// `TryFrom` calls `OrderProgress::build`, the single construction path,
 /// rather than restating the check.
+///
+/// # Named and unnamed fills — the BUY-side witness
+///
+/// `cumulative_filled` has the same two parts [`ExitOrder::filled`] has.
+/// Shares that arrived as a [`crate::PositionEvent::Fill`] carry a [`FillId`]
+/// and are in the lot's [`crate::PositionState::fills`] ledger; shares that
+/// arrived as a broker **cumulative** through reconciliation carry no identity
+/// at all, and [`OrderProgress::unnamed_filled`] counts them.
+///
+/// Without that witness a late named BUY fill naming shares reconciliation had
+/// already counted passed the order's own conservation equation — the rung's
+/// remainder still covered it — and was applied a second time: broker truth
+/// 105 became a local 110 (`GPT-AUTO-CHECK-8c-0009` P0-2). It is the exact
+/// mirror of the SELL-side [`ExitOrder::unnamed_filled`], and the reducer
+/// judges both through the same function.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(into = "OrderProgressWire", try_from = "OrderProgressWire")]
 pub struct OrderProgress {
@@ -329,12 +344,20 @@ pub struct OrderProgress {
     cumulative_filled: Qty,
     remaining: Qty,
     cancelled: Qty,
+    /// Of `cumulative_filled`, the shares reconciliation counted **without** a
+    /// [`FillId`]. See the type documentation.
+    unnamed_filled: Qty,
 }
 
 /// Untrusted shape of [`OrderProgress`]; only reachable through `TryFrom`.
 ///
 /// Field order matches [`OrderProgress`] exactly, so the JSON a ledger already
 /// holds is byte-for-byte what this type emits.
+///
+/// `unnamed_filled` has no `serde` default, for the reason
+/// [`ExitOrderWire::cancelled`](ExitOrder) has none: a document written
+/// without the witness and one whose witness was deleted would otherwise be
+/// the same document, and the difference is a late fill applied twice.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OrderProgressWire {
@@ -343,6 +366,7 @@ struct OrderProgressWire {
     cumulative_filled: Qty,
     remaining: Qty,
     cancelled: Qty,
+    unnamed_filled: Qty,
 }
 
 impl From<OrderProgress> for OrderProgressWire {
@@ -353,6 +377,7 @@ impl From<OrderProgress> for OrderProgressWire {
             cumulative_filled: progress.cumulative_filled,
             remaining: progress.remaining,
             cancelled: progress.cancelled,
+            unnamed_filled: progress.unnamed_filled,
         }
     }
 }
@@ -361,7 +386,12 @@ impl TryFrom<OrderProgressWire> for OrderProgress {
     type Error = PositionError;
 
     fn try_from(wire: OrderProgressWire) -> Result<OrderProgress, PositionError> {
-        for value in [wire.cumulative_filled, wire.remaining, wire.cancelled] {
+        for value in [
+            wire.cumulative_filled,
+            wire.remaining,
+            wire.cancelled,
+            wire.unnamed_filled,
+        ] {
             whole_shares("order.wire", value)?;
         }
         OrderProgress::build(
@@ -370,6 +400,7 @@ impl TryFrom<OrderProgressWire> for OrderProgress {
             wire.cumulative_filled.raw(),
             wire.remaining.raw(),
             wire.cancelled.raw(),
+            wire.unnamed_filled.raw(),
         )
     }
 }
@@ -383,9 +414,10 @@ impl OrderProgress {
         cumulative_filled: i64,
         remaining: i64,
         cancelled: i64,
+        unnamed_filled: i64,
     ) -> Result<OrderProgress, PositionError> {
         whole_shares("order.submitted", submitted)?;
-        if cumulative_filled < 0 || remaining < 0 || cancelled < 0 {
+        if cumulative_filled < 0 || remaining < 0 || cancelled < 0 || unnamed_filled < 0 {
             return Err(PositionError::ConservationViolated {
                 order: order_id.to_string(),
                 detail: "no component of an order quantity may be negative".to_string(),
@@ -397,12 +429,22 @@ impl OrderProgress {
                 detail: "filled + remaining + cancelled must equal submitted".to_string(),
             });
         }
+        if unnamed_filled > cumulative_filled {
+            return Err(PositionError::ConservationViolated {
+                order: order_id.to_string(),
+                detail: format!(
+                    "{unnamed_filled} shares counted without a fill id exceed the \
+                     {cumulative_filled} filled"
+                ),
+            });
+        }
         Ok(OrderProgress {
             order_id,
             submitted,
             cumulative_filled: Qty::new(cumulative_filled, 0)?,
             remaining: Qty::new(remaining, 0)?,
             cancelled: Qty::new(cancelled, 0)?,
+            unnamed_filled: Qty::new(unnamed_filled, 0)?,
         })
     }
 
@@ -414,7 +456,7 @@ impl OrderProgress {
                 "must be positive",
             ));
         }
-        OrderProgress::build(order_id, submitted, 0, submitted.raw(), 0)
+        OrderProgress::build(order_id, submitted, 0, submitted.raw(), 0, 0)
     }
 
     /// Broker order id this progress belongs to.
@@ -440,6 +482,35 @@ impl OrderProgress {
     /// Quantity still live at the broker for this order.
     pub const fn remaining_qty(&self) -> Qty {
         self.remaining
+    }
+
+    /// Of [`OrderProgress::cumulative_filled`], the shares no [`FillId`]
+    /// accounts for — the BUY-side mirror of [`ExitOrder::unnamed_filled`].
+    ///
+    /// Reconciliation states a broker **cumulative**, not a list of fills, so
+    /// the shares it adds to a rung's order are economically applied with no
+    /// identity behind them. While this is above zero a named BUY fill on the
+    /// order cannot be told apart from the name of a share already counted, so
+    /// [`crate::reduce_position`] holds it instead of applying it
+    /// (`GPT-AUTO-CHECK-8c-0009` P0-2).
+    pub const fn unnamed_filled(&self) -> Qty {
+        self.unnamed_filled
+    }
+
+    /// Replaces the count of filled shares no fill id accounts for.
+    ///
+    /// Bounded by [`OrderProgress::cumulative_filled`] on the way in, because
+    /// the unnamed part of a quantity cannot be larger than the quantity.
+    pub fn with_unnamed_filled(&self, unnamed_filled: Qty) -> Result<OrderProgress, PositionError> {
+        whole_shares("order.unnamed_filled", unnamed_filled)?;
+        OrderProgress::build(
+            self.order_id.clone(),
+            self.submitted,
+            self.cumulative_filled.raw(),
+            self.remaining.raw(),
+            self.cancelled.raw(),
+            unnamed_filled.raw(),
+        )
     }
 
     /// Nothing more can arrive for this order.
@@ -472,6 +543,7 @@ impl OrderProgress {
             self.cumulative_filled.raw() + filled.raw(),
             self.remaining.raw() - filled.raw(),
             self.cancelled.raw(),
+            self.unnamed_filled.raw(),
         )
     }
 
@@ -509,6 +581,7 @@ impl OrderProgress {
             self.cumulative_filled.raw(),
             0,
             self.cancelled.raw() + cancelled.raw(),
+            self.unnamed_filled.raw(),
         )
     }
 
@@ -516,12 +589,22 @@ impl OrderProgress {
     ///
     /// Only reconciliation may rewrite an order's history, and it must still
     /// balance: the equation is checked here rather than trusted.
+    ///
+    /// `unnamed_filled` is stated rather than carried over, because the shares
+    /// a reconciliation counts without a [`FillId`] are exactly what it is
+    /// deciding: the caller has already divided the new cumulative between the
+    /// held fills the broker named and the shares nothing names
+    /// (`GPT-AUTO-CHECK-8c-0009` P0-1, P0-2), and a figure above the new
+    /// cumulative is refused here rather than clamped.
     pub fn reconciled(
         &self,
         cumulative_filled: Qty,
         remaining: Qty,
         cancelled: Qty,
+        unnamed_filled: Qty,
     ) -> Result<OrderProgress, PositionError> {
+        whole_shares("order.reconciled", unnamed_filled)?;
+        non_negative_qty("unnamed_filled", unnamed_filled)?;
         for (field, value) in [
             ("cumulative_filled", cumulative_filled),
             ("remaining", remaining),
@@ -536,6 +619,7 @@ impl OrderProgress {
             cumulative_filled.raw(),
             remaining.raw(),
             cancelled.raw(),
+            unnamed_filled.raw(),
         )
     }
 
@@ -547,6 +631,8 @@ impl OrderProgress {
             && self.cumulative_filled.raw() >= 0
             && self.cancelled.raw() >= 0
             && self.remaining.raw() >= 0
+            && self.unnamed_filled.raw() >= 0
+            && self.unnamed_filled.raw() <= self.cumulative_filled.raw()
     }
 }
 

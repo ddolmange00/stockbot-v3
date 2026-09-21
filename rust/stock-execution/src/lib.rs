@@ -27,6 +27,13 @@
 //! - [`reconcile`]    — reconciliation FSM + orphan broker state (§18, STRATEGY §14)
 //! - [`bridge`]       — the adapters that join those modules' local input views
 //!
+//! One module answers a different question (`IMP-80-SHADOW.md` §3–§7, ladder
+//! 80): [`fill_model`] is the `EXECUTION_SHADOW` counterfactual — given an
+//! intent and a tape of market evidence, what would have filled, in three arms
+//! (ideal / realistic / stressed). It has no broker either; it stands beside
+//! the chain above rather than inside it, because in Shadow it *replaces* the
+//! broker adapter and in live it does not run at all (`IMP-80` §2).
+//!
 //! # How the modules join up
 //!
 //! Each module above was written against the narrowest input it needs, so none
@@ -66,6 +73,7 @@ pub mod bridge;
 pub mod broker_error;
 pub mod error;
 pub mod fill;
+pub mod fill_model;
 pub mod idempotency;
 pub mod lot;
 pub mod netting;
@@ -81,6 +89,12 @@ pub use broker_error::{BrokerAction, BrokerErrorClass, RetryPolicy, next_action}
 pub use error::ExecutionError;
 pub use fill::{
     FILL_FACT_FIELDS, FillFacts, FillFactsError, FillLedger, FillLedgerError, FillVerdict,
+};
+pub use fill_model::{
+    Arm, CancelCause, FeeSchedule, FillContext, FillIntent, FillKind, FillModel, FillModelError,
+    FillOutcome, IdealFillModel, MarketPath, MarketPoint, PPM, Ppm, PrecisionTier, QuoteSnapshot,
+    RealisticFillModel, Reason, Remainder, SessionPhase, SimFill, StressProfile, StressedFillModel,
+    Trade, TradeOrigin, impact_ppm,
 };
 pub use idempotency::{IDEMPOTENCY_RULE_ID, IdempotencyDisposition, IdempotencyKey};
 pub use lot::{LotApplied, LotError, LotId, LotLedger, LotReconcile, PIN_FIELDS, PositionLot};

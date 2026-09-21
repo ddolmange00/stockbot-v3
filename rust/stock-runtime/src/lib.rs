@@ -17,11 +17,19 @@
 //! - [`queue`]    — `BoundedQueue`, `PriorityClass` P0..P5, overload policy, coalesce
 //! - [`schedule`] — deterministic drain order across classes, starvation budget
 //! - [`pressure`] — NORMAL → PRESSURE → CRITICAL ladder and what each level permits
-//! - [`error`]    — the one refusal type for malformed configuration and envelopes
+//! - [`tape`]     — Golden Decision Tape: causal step chain, chained hash, five-axis compare
+//! - [`replay`]   — replay modes, the §11 replay hash, `ReproCapsule`, determinism verdict
+//! - [`error`]    — the refusal types: `RuntimeError` for the live kernel, `TapeError` for tape/replay
 //!
 //! Queue admission failures are not in [`error`]: they carry the refused
 //! envelope with them ([`queue::Overload`]), because the one thing this crate
 //! must never do is lose a P0/P1/P2 event.
+//!
+//! [`tape`] and [`replay`] are the offline half of the same determinism
+//! contract the scheduler implements (`IN-0021`): the scheduler makes one run
+//! reproducible, and these two make "did two runs decide the same thing?" a
+//! question with a checkable answer (`plan/impl/IMP-70-VALIDATION.md` §9~§12,
+//! `PLAN.md` S8 §G). They are equally pure — no clock, no I/O.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -30,4 +38,16 @@ pub mod error;
 pub mod event;
 pub mod pressure;
 pub mod queue;
+pub mod replay;
 pub mod schedule;
+pub mod tape;
+
+pub use error::{RuntimeError, TapeError};
+pub use replay::{
+    DeterminismFailure, DeterminismVerdict, ReplayHash, ReplayHashDraft, ReplayHashInput,
+    ReplayMode, ReproCapsule, ReproCapsuleDraft,
+};
+pub use tape::{
+    CapitalOpening, DecisionStep, DecisionTape, NumericObservation, NumericTolerance, StepItem,
+    StepKind, TapeDiff, TerminalAccounting,
+};
