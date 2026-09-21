@@ -1,0 +1,559 @@
+"""scripts/verify_repo.py — 단계 판정·집계·보고서 계약 (IMP-95-100-RELEASE §5).
+
+실제 cargo/pytest/pnpm 은 한 번도 돌리지 않는다. 러너와 도구 경로를 주입해
+"어떤 명령을 어떤 순서로 계획했고 그 결과를 어떻게 집계하는가"만 고정한다.
+핵심 불변식: **NOT_RUN 은 PASS 로 승격되지 않는다**(종료 코드 2).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+import scripts.verify_repo as vr
+
+ALL_TOOLS = vr.ToolPaths(
+    python="fake-python",
+    ruff="fake-ruff",
+    mypy="fake-mypy",
+    cargo="fake-cargo",
+    pnpm="fake-pnpm",
+    cargo_audit="fake-cargo-audit",
+    pip_audit="fake-pip-audit",
+)
+NO_TOOLS = vr.ToolPaths()
+
+CLEAN_RUST = """
+//! Pure kernel module.
+//!
+//! Forbidden shapes named in docs only: `SystemTime::now()`, `.unwrap()`.
+
+/// Returns a price. Never `price: f64` — doc line, must not trip the scanner.
+pub struct Order {
+    pub price: Fixed,
+    pub qty: Fixed,
+    /// Research statistic, f64 is allowed here (IMP-CODE-RULES §3).
+    pub score: f64,
+}
+
+pub fn build(raw: &str) -> Result<Order, DomainError> {
+    let parsed = parse(raw)?;
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn braces_in_strings_do_not_break_depth() {
+        let rendered = format!("{} {{", 1);
+        assert_eq!(build(&rendered).unwrap().qty, Fixed::ZERO);
+        let _ = build("x").expect("test only");
+    }
+}
+"""
+
+DIRTY_RUST = """
+use std::time::SystemTime;
+
+pub struct BadFill {
+    pub fill_price: f64,
+    pub notional: f64,
+    pub confidence: f64,
+}
+
+pub fn stamp() -> i64 {
+    let now = SystemTime::now();
+    now.duration_since(UNIX_EPOCH).unwrap().as_nanos() as i64
+}
+"""
+
+
+@dataclass
+class FakeRunner:
+    """명령 문자열의 부분 일치로 결과를 돌려주는 대역 러너."""
+
+    results: dict[str, tuple[int, str, str]] = field(default_factory=dict)
+    raises: dict[str, BaseException] = field(default_factory=dict)
+    default: tuple[int, str, str] = (0, "", "")
+    calls: list[str] = field(default_factory=list)
+
+    def run(
+        self, argv: Sequence[str], cwd: Path, timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        rendered = " ".join(argv)
+        self.calls.append(rendered)
+        for key, exc in self.raises.items():
+            if key in rendered:
+                raise exc
+        for key, value in self.results.items():
+            if key in rendered:
+                code, out, err = value
+                return subprocess.CompletedProcess(list(argv), code, out, err)
+        code, out, err = self.default
+        return subprocess.CompletedProcess(list(argv), code, out, err)
+
+
+def make_repo(tmp_path: Path, *, rust_source: str = CLEAN_RUST) -> Path:
+    """단계 2·4·5·7·8 이 대상 경로 존재 검사를 통과하는 최소 저장소 모양."""
+    src = tmp_path / "rust" / "stock-runtime" / "src"
+    src.mkdir(parents=True)
+    (src / "lib.rs").write_text(rust_source, encoding="utf-8")
+    ui = tmp_path / vr.UI_DIR
+    ui.mkdir(parents=True)
+    (ui / "package.json").write_text("{}", encoding="utf-8")
+    for rel in vr.CONFORMANCE_TESTS:
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+    return tmp_path
+
+
+def run_main(
+    tmp_path: Path,
+    args: list[str],
+    runner: FakeRunner,
+    tools: vr.ToolPaths | None = None,
+) -> tuple[int, dict]:
+    report_path = tmp_path / "report.json"
+    code = vr.main(
+        [*args, "--report", str(report_path)],
+        runner=runner,
+        tools=ALL_TOOLS if tools is None else tools,
+        root=tmp_path,
+    )
+    return code, json.loads(report_path.read_text(encoding="utf-8"))
+
+
+def step(report: dict, step_id: int) -> dict:
+    return next(s for s in report["steps"] if s["id"] == step_id)
+
+
+# ── 집계 규칙 ────────────────────────────────────────────────────────────────
+
+
+def test_combine_precedence_fail_over_not_run_over_pass():
+    assert vr.combine([vr.PASS, vr.NOT_RUN, vr.FAIL]) == vr.FAIL
+    assert vr.combine([vr.PASS, vr.NOT_RUN]) == vr.NOT_RUN
+    assert vr.combine([vr.PASS, vr.PASS]) == vr.PASS
+    assert vr.combine([]) == vr.NOT_RUN
+
+
+def test_exit_codes():
+    assert vr.exit_code(vr.PASS) == 0
+    assert vr.exit_code(vr.FAIL) == 1
+    assert vr.exit_code(vr.NOT_RUN) == 2
+
+
+# ── 전 단계 실행 ─────────────────────────────────────────────────────────────
+
+
+def test_all_pass_exits_zero(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(results={"git status --porcelain": (0, "", "")})
+    code, report = run_main(repo, [], runner)
+
+    assert [s["status"] for s in report["steps"]] == [vr.PASS] * 8
+    assert report["overall"] == vr.PASS
+    assert code == 0
+    assert report["dirty"] is False
+
+
+def test_not_run_is_not_promoted_to_pass(tmp_path):
+    """도구가 없어 실행 못 한 단계가 있으면 전체는 PASS 가 아니다(종료 코드 2)."""
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(results={"git status --porcelain": (0, "", "")})
+    code, report = run_main(repo, [], runner, tools=NO_TOOLS)
+
+    assert step(report, 1)["status"] == vr.PASS  # git 은 PATH 도구가 아니다
+    assert step(report, 8)["status"] == vr.PASS  # 정적 검사도 외부 도구가 필요 없다
+    for step_id in (2, 3, 4, 5, 6, 7):
+        record = step(report, step_id)
+        assert record["status"] == vr.NOT_RUN
+        assert record["reason"]
+    assert "cargo 미발견" in step(report, 2)["reason"]
+    assert "mypy 미설치" in step(report, 3)["reason"]
+    assert "pnpm 미발견" in step(report, 5)["reason"]
+    assert "pip-audit 미설치" in step(report, 7)["reason"]
+
+    assert report["overall"] == vr.NOT_RUN
+    assert code == 2
+
+
+def test_fail_outranks_not_run(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(
+        results={
+            "git status --porcelain": (0, "", ""),
+            "fake-ruff check": (1, "E501 line too long", ""),
+        }
+    )
+    code, report = run_main(
+        repo, [], runner, tools=vr.ToolPaths(python="fake-python", ruff="fake-ruff")
+    )
+
+    assert step(report, 3)["status"] == vr.FAIL
+    assert step(report, 2)["status"] == vr.NOT_RUN
+    assert report["overall"] == vr.FAIL
+    assert code == 1
+
+
+def test_step_halts_after_first_failure_without_claiming_pass(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(
+        results={
+            "git status --porcelain": (0, "", ""),
+            "fake-cargo build": (101, "", "error[E0308]"),
+        }
+    )
+    code, report = run_main(repo, ["--only", "2"], runner)
+
+    record = step(report, 2)
+    assert record["status"] == vr.FAIL
+    assert "exit 101" in record["reason"]
+    assert "앞 명령 FAIL 로 미실행" in record["reason"]
+    # build 만 실행되고 test/clippy/fmt 는 계획에만 남는다.
+    assert [c for c in runner.calls if "fake-cargo" in c] == [
+        "fake-cargo build --workspace --all-targets"
+    ]
+    assert len(record["command"]) == 4
+    assert code == 1
+
+
+def test_runner_exception_is_recorded_as_fail(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(
+        results={"git status --porcelain": (0, "", "")},
+        raises={
+            "fake-cargo build": subprocess.TimeoutExpired(cmd="cargo build", timeout=5400.0)
+        },
+    )
+    code, report = run_main(repo, ["--only", "2"], runner)
+
+    record = step(report, 2)
+    assert record["status"] == vr.FAIL
+    assert "timeout" in record["reason"]
+    assert code == 1
+
+
+def test_os_error_is_recorded_as_fail(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(
+        results={"git status --porcelain": (0, "", "")},
+        raises={"fake-pnpm run check": FileNotFoundError(2, "No such file")},
+    )
+    code, report = run_main(repo, ["--only", "5"], runner)
+
+    record = step(report, 5)
+    assert record["status"] == vr.FAIL
+    assert "실행 실패: FileNotFoundError" in record["reason"]
+    assert code == 1
+
+
+# ── --only ───────────────────────────────────────────────────────────────────
+
+
+def test_only_marks_remaining_steps_not_run(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(results={"git status --porcelain": (0, "", "")})
+    code, report = run_main(repo, ["--only", "1,8"], runner)
+
+    assert step(report, 1)["status"] == vr.PASS
+    assert step(report, 8)["status"] == vr.PASS
+    for step_id in (2, 3, 4, 5, 6, 7):
+        record = step(report, step_id)
+        assert record["status"] == vr.NOT_RUN
+        assert record["reason"] == "[NOT_RUN] (미선택): --only 1,8 로 제외"
+        assert record["command"] == ["(미선택)"]
+    assert not [c for c in runner.calls if "fake-" in c]
+    assert report["overall"] == vr.NOT_RUN
+    assert code == 2
+
+
+def test_only_rejects_unknown_step(tmp_path):
+    repo = make_repo(tmp_path)
+    with pytest.raises(SystemExit):
+        vr.main(["--only", "9"], runner=FakeRunner(), tools=ALL_TOOLS, root=repo)
+    with pytest.raises(SystemExit):
+        vr.main(["--only", "x"], runner=FakeRunner(), tools=ALL_TOOLS, root=repo)
+
+
+# ── dirty 정책 ───────────────────────────────────────────────────────────────
+
+
+def test_dirty_tree_fails_step_one(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(results={"git status --porcelain": (0, " M CLAUDE.md\n", "")})
+    code, report = run_main(repo, ["--only", "1"], runner)
+
+    record = step(report, 1)
+    assert record["status"] == vr.FAIL
+    assert "dirty build 는 promotion 불가" in record["reason"]
+    assert report["dirty"] is True
+    assert code == 1
+
+
+def test_allow_dirty_passes_but_still_records_dirty(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(results={"git status --porcelain": (0, " M CLAUDE.md\n", "")})
+    code, report = run_main(repo, ["--only", "1", "--allow-dirty"], runner)
+
+    record = step(report, 1)
+    assert record["status"] == vr.PASS
+    assert "promotion 불가" in record["reason"]
+    assert report["dirty"] is True
+    # 단계 1 은 PASS 지만 --only 로 빠진 2~8 이 NOT_RUN 이라 전체는 PASS 가 아니다.
+    assert report["overall"] == vr.NOT_RUN
+    assert code == 2
+
+
+def test_git_diff_whitespace_error_fails_step_one(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(
+        results={
+            "git status --porcelain": (0, "", ""),
+            "git diff --check": (2, "a.py:3: trailing whitespace.", ""),
+        }
+    )
+    code, report = run_main(repo, ["--only", "1"], runner)
+
+    assert step(report, 1)["status"] == vr.FAIL
+    assert "trailing whitespace" in step(report, 1)["stdout_tail"]
+    assert code == 1
+
+
+def test_unreadable_git_state_is_not_run_not_pass(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(
+        results={
+            "git rev-parse HEAD": (128, "", "not a git repository"),
+            "git status --porcelain": (128, "", "not a git repository"),
+        }
+    )
+    code, report = run_main(repo, ["--only", "1"], runner)
+
+    assert report["git_commit"] is None
+    assert report["dirty"] is None
+    assert step(report, 1)["status"] == vr.FAIL  # git 명령 자체가 FAIL
+    assert "dirty 판정 불가" in step(report, 1)["reason"]
+    assert code == 1
+
+
+# ── 보고서 스키마 ────────────────────────────────────────────────────────────
+
+
+def test_report_schema_fields(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(
+        results={
+            "git rev-parse HEAD": (0, "deadbeef\n", ""),
+            "git status --porcelain": (0, "", ""),
+        }
+    )
+    _, report = run_main(repo, [], runner)
+
+    assert set(report) == {
+        "schema",
+        "git_commit",
+        "dirty",
+        "started_at",
+        "steps",
+        "overall",
+    }
+    assert report["schema"] == "verify_repo.v1"
+    assert report["git_commit"] == "deadbeef"
+    assert report["started_at"].endswith("+00:00")
+    assert [s["id"] for s in report["steps"]] == [1, 2, 3, 4, 5, 6, 7, 8]
+    for record in report["steps"]:
+        assert set(record) == {
+            "id",
+            "name",
+            "status",
+            "duration_s",
+            "command",
+            "stdout_tail",
+            "stderr_tail",
+            "reason",
+        }
+        assert record["status"] in {vr.PASS, vr.FAIL, vr.NOT_RUN}
+        assert isinstance(record["duration_s"], float)
+        assert isinstance(record["command"], list)
+        assert all(isinstance(c, str) for c in record["command"])
+
+
+def test_report_directory_is_created(tmp_path):
+    repo = make_repo(tmp_path)
+    target = repo / "data" / "observe" / "nested" / "verify_repo.json"
+    code = vr.main(
+        ["--only", "8", "--report", str(target)],
+        runner=FakeRunner(),
+        tools=ALL_TOOLS,
+        root=repo,
+    )
+    assert target.is_file()
+    assert code == 2  # 단계 8 만 PASS, 나머지는 NOT_RUN
+
+
+def test_default_report_path_is_repo_relative(tmp_path):
+    repo = make_repo(tmp_path)
+    vr.main(["--only", "8"], runner=FakeRunner(), tools=ALL_TOOLS, root=repo)
+    assert (repo / vr.DEFAULT_REPORT).is_file()
+
+
+# ── --dry-run ────────────────────────────────────────────────────────────────
+
+
+def test_dry_run_executes_nothing_and_reports_plan(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner()
+    code, report = run_main(repo, ["--dry-run"], runner)
+
+    assert runner.calls == []
+    assert [s["status"] for s in report["steps"]] == [vr.NOT_RUN] * 8
+    assert report["overall"] == vr.NOT_RUN
+    assert report["git_commit"] is None
+    assert report["dirty"] is None
+    assert code == 2
+
+    plan_2 = step(report, 2)["command"]
+    assert "fake-cargo build --workspace --all-targets" in plan_2
+    assert "fake-cargo clippy --workspace --all-targets -- -D warnings" in plan_2
+    assert "fake-cargo fmt --all --check" in plan_2
+    assert any("-m pytest tests/unit" in c for c in step(report, 3)["command"])
+    assert any("validate_state.py" in c for c in step(report, 6)["command"])
+    assert "--dry-run" in step(report, 8)["reason"]
+
+
+def test_dry_run_does_not_hide_a_dirty_tree_as_pass(tmp_path):
+    repo = make_repo(tmp_path)
+    _, report = run_main(repo, ["--dry-run", "--only", "1"], FakeRunner())
+    assert step(report, 1)["status"] == vr.NOT_RUN
+
+
+# ── 단계 8: impl-guide 정적 검사 ─────────────────────────────────────────────
+
+
+def write_crate(root: Path, crate: str, name: str, body: str) -> Path:
+    src = root / crate / "src"
+    src.mkdir(parents=True, exist_ok=True)
+    path = src / name
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_scan_ignores_doc_comments_and_test_modules(tmp_path):
+    write_crate(tmp_path, "stock-runtime", "lib.rs", CLEAN_RUST)
+    result = vr.scan_pure_crates(tmp_path, ["stock-runtime"])
+    assert result.findings == []
+    assert result.allowlisted == []
+    assert result.scanned == 1
+    assert result.missing == []
+
+
+def test_scan_detects_clock_float_money_and_unwrap(tmp_path):
+    write_crate(tmp_path, "stock-runtime", "bad.rs", DIRTY_RUST)
+    findings = vr.scan_pure_crates(tmp_path, ["stock-runtime"]).findings
+
+    rules = sorted(f.rule for f in findings)
+    assert rules == ["clock_now", "float_money", "float_money", "panic_unwrap"]
+    assert all(f.crate == "stock-runtime" for f in findings)
+    assert all(f.path == "stock-runtime/src/bad.rs" for f in findings)
+    # `confidence: f64` 는 통계량이라 잡지 않는다(IMP-CODE-RULES §3).
+    assert not any("confidence" in f.text for f in findings)
+
+
+def test_scan_resumes_after_test_module_with_braces_in_strings(tmp_path):
+    body = """
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        let s = "}} { {{";
+        let _ = go().unwrap();
+    }
+}
+
+pub fn after() {
+    let v = go().unwrap();
+}
+"""
+    write_crate(tmp_path, "stock-position", "x.rs", body)
+    findings = vr.scan_pure_crates(tmp_path, ["stock-position"]).findings
+    assert [(f.rule, f.line) for f in findings] == [("panic_unwrap", 12)]
+
+
+def test_scan_reports_missing_crate_src(tmp_path):
+    write_crate(tmp_path, "stock-domain", "lib.rs", "pub fn ok() {}\n")
+    result = vr.scan_pure_crates(tmp_path, ["stock-domain", "stock-data"])
+    assert result.findings == []
+    assert result.scanned == 1
+    assert result.missing == ["stock-data"]
+
+
+def test_float_money_rule_is_scoped_to_order_path_crates(tmp_path):
+    """연구 커널·계약 crate 의 통계 f64 는 잡지 않는다(lead 결정 ⓒ, IMP-CODE-RULES §3)."""
+    body = "pub struct S {\n    pub notional: f64,\n    pub fill_price: f64,\n}\n"
+    for crate in ("stock-data", "stock-domain", "stock-runtime", "stock-execution"):
+        write_crate(tmp_path, crate, "s.rs", body)
+    result = vr.scan_pure_crates(tmp_path, list(vr.PURE_CRATES))
+
+    hit_crates = sorted({f.crate for f in result.findings})
+    assert hit_crates == ["stock-execution", "stock-runtime"]
+    assert all(f.rule == "float_money" for f in result.findings)
+    assert len(result.findings) == 4  # crate 2 × 필드 2
+    assert set(vr.ORDER_PATH_CRATES).isdisjoint({"stock-data", "stock-domain"})
+
+
+def test_clock_adapter_allowlist_is_reasoned_and_visible(tmp_path):
+    """인가된 Clock 어댑터만 예외이고, 예외는 사유와 함께 보고서에 드러난다(lead 결정 ⓓ)."""
+    adapter = next(iter(vr.CLOCK_ADAPTERS))
+    assert adapter == "stock-domain/src/sqlite.rs"
+    crate, _, name = adapter.partition("/src/")
+    clock_line = "    let nanos = SystemTime::now();\n"
+    write_crate(tmp_path, crate, name, clock_line)
+    write_crate(tmp_path, crate, "other.rs", clock_line)
+
+    result = vr.scan_pure_crates(tmp_path, [crate])
+    assert [f.path for f in result.findings] == [f"{crate}/src/other.rs"]
+    assert [(f.path, reason) for f, reason in result.allowlisted] == [
+        (adapter, vr.CLOCK_ADAPTERS[adapter])
+    ]
+    assert result.allowlist_lines()[0].startswith(f"allowlisted {adapter}:1: [clock_now]")
+    assert vr.CLOCK_ADAPTERS[adapter].strip()
+
+
+def test_blank_allowlist_reason_is_not_an_exception(monkeypatch, tmp_path):
+    """사유가 비면 예외로 치지 않는다(fail-closed) — 빈 문자열로 억제 불가."""
+    monkeypatch.setitem(vr.CLOCK_ADAPTERS, "stock-runtime/src/c.rs", "   ")
+    write_crate(tmp_path, "stock-runtime", "c.rs", "    let n = SystemTime::now();\n")
+    result = vr.scan_pure_crates(tmp_path, ["stock-runtime"])
+    assert [f.rule for f in result.findings] == ["clock_now"]
+    assert result.allowlisted == []
+
+
+def test_step_eight_fails_and_lists_findings(tmp_path):
+    repo = make_repo(tmp_path, rust_source=DIRTY_RUST)
+    code, report = run_main(repo, ["--only", "8"], FakeRunner())
+
+    record = step(report, 8)
+    assert record["status"] == vr.FAIL
+    assert "금지 패턴 4건" in record["reason"]
+    assert "clock_now=1" in record["reason"]
+    assert "float_money=2" in record["reason"]
+    assert "panic_unwrap=1" in record["reason"]
+    assert "allowlisted 0" in record["reason"]
+    assert "stock-runtime/src/lib.rs:" in record["stdout_tail"]
+    assert code == 1
+
+
+def test_step_eight_not_run_when_rust_tree_absent(tmp_path):
+    code, report = run_main(tmp_path, ["--only", "8"], FakeRunner())
+    record = step(report, 8)
+    assert record["status"] == vr.NOT_RUN
+    assert "정적 검사 미실행" in record["reason"]
+    assert code == 2
