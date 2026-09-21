@@ -80,7 +80,13 @@ impl BrokerTruth {
         }
     }
 
-    /// Whether this truth can settle reservation ownership.
+    /// Whether this truth carries any per-order allocation at all.
+    ///
+    /// Necessary but **not** sufficient to settle a reservation: the reducer
+    /// additionally requires the allocation to name every order that is still
+    /// live, and to name each of them once. A truth that accounts for one of
+    /// two live rungs is an allocation for that rung, not a settlement of the
+    /// position's capital (GPT-AUTO-CHECK-8c-0003 P0-1).
     pub fn is_attributed(&self) -> bool {
         !self.orders.is_empty()
     }
@@ -122,6 +128,13 @@ pub enum PositionEvent {
     },
     /// The broker acknowledged a cancel. Only now may the unfilled remainder
     /// be released, and only this order's remainder.
+    ///
+    /// It answers a [`PositionEvent::CancelRequested`] and therefore resolves
+    /// [`crate::RungStatus::CancelPending`] and nothing else. A cancellation
+    /// the broker originated by itself was never requested, so it is not this
+    /// event: it arrives as broker truth through [`PositionEvent::LostAck`] and
+    /// an attributed [`PositionEvent::Reconciled`]
+    /// (GPT-AUTO-CHECK-8c-0003 P1).
     CancelAck {
         /// Causal order.
         ordering: OrderingKey,

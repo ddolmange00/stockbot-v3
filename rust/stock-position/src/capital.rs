@@ -32,18 +32,15 @@ use stock_domain::numeric::{Money, Price, Qty};
 use crate::error::PositionError;
 use crate::state::{checked_mul_qty_price, non_negative_qty, sub_fixed, whole_shares};
 
-code_enum! {
-    /// Axis A — what kind of claim the reservation is.
-    pub enum ReservationClass {
-        /// Cash is locked. This is the only class that reduces available cash.
-        HardReserved => "HARD_RESERVED",
-        /// A priority right on capital if the condition fires. Counted as
-        /// stress demand, not as a cash deduction (`STRATEGY.md` §6, leg 2/3).
-        ConditionalClaim => "CONDITIONAL_CLAIM",
-        /// Uses capital only if it is left over.
-        Opportunistic => "OPPORTUNISTIC",
-    }
-}
+/// Axis A — what kind of claim the reservation is.
+///
+/// This is `stock_domain`'s enum, not a second copy of it. The one-way
+/// promotion rule (`CONDITIONAL_CLAIM | OPPORTUNISTIC -> HARD_RESERVED`) lives
+/// in [`stock_domain::reservation::ReservationClass::promote`] and is the only
+/// way [`Reservation::promote_class`] may change a class, so there is exactly
+/// one place that decides whether locked cash may stop being locked
+/// (GPT-AUTO-CHECK-8c-0003 P0-2).
+pub use stock_domain::reservation::ReservationClass;
 
 code_enum! {
     /// Axis B — the reservation saga (`STRATEGY.md` §1).
@@ -284,12 +281,27 @@ impl Reservation {
     /// Promotes the claim's class (for example `CONDITIONAL_CLAIM` to
     /// `HARD_RESERVED` just before submission, `STRATEGY.md` §6).
     ///
-    /// The saga position is untouched: the two axes are independent.
-    pub fn with_class(&self, class: ReservationClass) -> Reservation {
-        Reservation {
+    /// The saga position is untouched: the two axes are independent. The class
+    /// axis, however, is **one-way** — the decision is delegated to
+    /// [`ReservationClass::promote`], so a `HARD_RESERVED` claim cannot be
+    /// demoted to `OPPORTUNISTIC` and quietly stop deducting cash from
+    /// [`hard_reserved_notional`]. Demoting a hard reservation would free
+    /// locked cash with no broker fact saying the order is gone, which is the
+    /// same mistake as releasing on a cancel *request*.
+    ///
+    /// # Errors
+    ///
+    /// [`PositionError::Domain`] wrapping
+    /// [`stock_domain::error::DomainError::InvalidTransition`] for any class
+    /// move the domain rule refuses, including the no-op `X -> X`.
+    pub fn promote_class(&self, to: ReservationClass) -> Result<Reservation, PositionError> {
+        let class = self.class.promote(to)?;
+        let promoted = Reservation {
             class,
             ..self.clone()
-        }
+        };
+        promoted.validate()?;
+        Ok(promoted)
     }
 
     /// Moves along the saga, refusing anything the table does not allow.
@@ -465,6 +477,60 @@ impl Reservation {
         };
         resolved.validate()?;
         Ok(resolved)
+    }
+
+    /// Keeps the reservation **inside** [`SagaState::RecoveryLock`] while
+    /// writing down what is now known about it.
+    ///
+    /// This is the partial-attribution counterpart of [`Reservation::settle`]:
+    /// reconciliation named some of the orders that own this reservation but
+    /// not all of them, so the saga may not terminate. The quantities the
+    /// caller passes are the ones still owned by orders the broker has *not*
+    /// accounted for, plus whatever the attributed orders left outstanding —
+    /// their capital stays locked until every relevant order is attributed
+    /// (GPT-AUTO-CHECK-8c-0003 P0-1).
+    ///
+    /// The lock may only ever shrink, and only by the quantity an attributed
+    /// order resolved. A larger `reserved` than the one held is a refusal: a
+    /// reconciliation cannot invent a claim on cash.
+    pub fn retain_locked(
+        &self,
+        reserved: Qty,
+        committed: Qty,
+    ) -> Result<Reservation, PositionError> {
+        if self.saga != SagaState::RecoveryLock {
+            return Err(PositionError::IllegalSagaTransition {
+                from: self.saga,
+                to: SagaState::RecoveryLock,
+            });
+        }
+        for (field, value) in [
+            ("reservation.retain_locked.reserved", reserved),
+            ("reservation.retain_locked.committed", committed),
+        ] {
+            whole_shares(field, value)?;
+            non_negative_qty(field, value)?;
+        }
+        if reserved.scale() != self.reserved_qty.scale()
+            || committed.scale() != self.committed_qty.scale()
+        {
+            return Err(PositionError::ScaleMismatch("reservation.retain_locked"));
+        }
+        if reserved.raw() > self.reserved_qty.raw() {
+            return Err(PositionError::invalid_field(
+                "reservation.retain_locked.reserved",
+                "a recovery lock may shrink but never grow",
+            ));
+        }
+        let held = Reservation {
+            class: self.class,
+            saga: SagaState::RecoveryLock,
+            reserved_qty: reserved,
+            committed_qty: committed,
+            unit_price: self.unit_price,
+        };
+        held.validate()?;
+        Ok(held)
     }
 
     /// Cash this reservation locks: `reserved_qty × unit_price` for

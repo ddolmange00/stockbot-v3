@@ -1,0 +1,93 @@
+//! `stock-execution` — pure execution kernel (S8 D ③, ladder 40).
+//!
+//! What lives here is the part of `STRATEGY.md` §14 that can be stated without
+//! a broker on the other end: the order state machine over
+//! [`stock_domain::execution::OrderState`], execution preflight, the
+//! idempotency key, broker error classification, intent netting, fill
+//! attribution and the reconciliation FSM. Everything is a pure transition:
+//! no network, no filesystem, no clock (`plan/impl/IMP-CODE-RULES.md` §4).
+//! Broker submit/cancel/reconcile I/O belongs to `stock-execd` (later slice).
+//!
+//! Vocabulary is not redeclared here. `OrderState` and its transition table
+//! come from `stock-domain`; `Side`, `Qty`, `Price` and the position intent come
+//! from `stock-position`/`stock-domain`. Transport types (`ipc_domain::*V1`,
+//! prost `ipc::*`) are never used as execution-domain types
+//! (`IMP-CODE-RULES` §1).
+//!
+//! Module map (`plan/impl/IMP-40-LIFECYCLE.md` §9–§18):
+//! - [`order`]        — `OrderRecord` + `reduce_order` (§11, §13; conservation)
+//! - [`idempotency`]  — stable `IdempotencyKey` (§9, CODE-RULES §7)
+//! - [`broker_error`] — `BrokerErrorClass` and the next-action policy (§12)
+//! - [`mod@preflight`] — `preflight()` permit/deny (§10)
+//! - [`netting`]      — intent netting, attribution layers (§15, STRATEGY §14)
+//! - [`attribution`]  — fill attribution ledger (STRATEGY §14)
+//! - [`lot`]          — `PositionLot` vs broker net position (§14)
+//! - [`reconcile`]    — reconciliation FSM + orphan broker state (§18, STRATEGY §14)
+//! - [`bridge`]       — the adapters that join those modules' local input views
+//!
+//! # How the modules join up
+//!
+//! Each module above was written against the narrowest input it needs, so none
+//! of them names another's type. [`bridge`] is the only place that knows the
+//! whole chain, and it holds nothing but total field mappings:
+//!
+//! ```text
+//! StrategyIntent ──net_intents──▶ BrokerOrder
+//!                                      │ OrderIntent::from_broker_order
+//!                                      ▼
+//!                                 OrderIntent ──PreflightIntent::from_order_intent──▶ preflight()
+//!                                      │ OrderRecord::new + reduce_order
+//!                                      ▼
+//!                   OrderEvent::Fill ──BrokerFill::from_fill_event──▶ allocate_fill ──▶ LotLedger
+//!                                      │ ExpectedOrder::from_record
+//!                                      ▼
+//!                                 ExpectedOrder ──classify(·, BrokerOrderView)──▶ ReconcileFinding
+//! ```
+//!
+//! There is deliberately no function here that *runs* that chain: sequencing,
+//! persistence and broker I/O belong to `stock-runtime`/`stock-execd`.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+pub mod attribution;
+pub mod bridge;
+pub mod broker_error;
+pub mod error;
+pub mod idempotency;
+pub mod lot;
+pub mod netting;
+pub mod order;
+pub mod preflight;
+pub mod reconcile;
+
+pub use attribution::{
+    AllocationRule, AttributionError, BrokerFill, FillAllocator, VirtualFillAllocation,
+    allocate_fill,
+};
+pub use bridge::IntentIds;
+pub use broker_error::{BrokerAction, BrokerErrorClass, RetryPolicy, next_action};
+pub use error::ExecutionError;
+pub use idempotency::{IDEMPOTENCY_RULE_ID, IdempotencyDisposition, IdempotencyKey};
+pub use lot::{LotError, LotId, LotLedger, LotReconcile, PositionLot};
+pub use netting::{
+    AccountKey, BrokerOrder, CancelIntent, ExecutedAllocation, IntentAttribution, IntentId,
+    InternalNetted, NettingError, NettingResult, NettingWarning, StrategyId, StrategyIntent,
+    dedup_cancels, net_intents,
+};
+pub use order::{
+    ExecutionEffect, ExecutionReason, OrderEvent, OrderIntent, OrderKind, OrderRecord, PackagePin,
+    ScenarioPin, TimeInForce, Transition, reduce_order,
+};
+pub use preflight::{
+    ApprovalEvidence, BrokerSnapshot, CHECK_COUNT, CapitalAccountSnapshot, CheckId, DenyReason,
+    ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PreflightClock,
+    PreflightDeny, PreflightIntent, PreflightOrderKind, PreflightPermit, PreflightQuote, Route,
+    StaleThresholds, WARN_TIER_NS, Warn, preflight,
+};
+pub use reconcile::{
+    BrokerHolding, BrokerOrderView, BrokerTermination, ExpectedOrder, FillProgress,
+    HoldingOwnership, LagBudget, LocalLot, MismatchCause, OrderKey, OwnershipReport,
+    OwnershipStatus, ReconcileAction, ReconcileActionKind, ReconcileError, ReconcileEvidence,
+    ReconcileFinding, classify, classify_holdings,
+};

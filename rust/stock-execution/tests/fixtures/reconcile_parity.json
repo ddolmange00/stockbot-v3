@@ -1,0 +1,2836 @@
+{
+  "generated_by": "scratchpad/gen_reconcile_parity.py",
+  "python_source": [
+    "stockbot/execution/order_reconciler.py::classify",
+    "stockbot/execution/position_ownership.py::classify_holdings"
+  ],
+  "numeric": {
+    "price_scale": 2,
+    "qty_scale": 0
+  },
+  "vocabulary_map": {
+    "local_state": {
+      "created": "INTENT",
+      "pending_submit": "SUBMITTED",
+      "acknowledged": "ACK",
+      "partially_filled": "PARTIAL",
+      "pending_cancel": "PENDING_CANCEL",
+      "filled": "FILLED",
+      "cancelled": "CANCELLED",
+      "rejected": "REJECTED",
+      "unknown": "UNKNOWN_RECOVERY"
+    },
+    "local_state_unmapped": {
+      "pending_replace": "V3 has no replace-in-flight state",
+      "replaced": "V3 has no replace-confirmed state",
+      "expired": "V3 folds expiry into CANCELLED; as a LOCAL state it would be ambiguous",
+      "failed_safe_mode": "halt lives in the kill switch, not in the order state"
+    },
+    "broker_status": {
+      "live": {
+        "state_code": "ACK",
+        "termination": null
+      },
+      "partially_filled": {
+        "state_code": "PARTIAL",
+        "termination": null
+      },
+      "filled": {
+        "state_code": "FILLED",
+        "termination": null
+      },
+      "cancelled": {
+        "state_code": "CANCELLED",
+        "termination": "CANCEL_REPORTED"
+      },
+      "expired": {
+        "state_code": "CANCELLED",
+        "termination": "EXPIRY_REPORTED"
+      },
+      "rejected": {
+        "state_code": "REJECTED",
+        "termination": null
+      },
+      "unknown": {
+        "state_code": "UNKNOWN_RECOVERY",
+        "termination": null
+      }
+    },
+    "cause": {
+      "none": null,
+      "broker_ahead_fill": "BROKER_AHEAD_FILL",
+      "broker_terminal": "BROKER_TERMINAL",
+      "broker_filled": "BROKER_FILLED",
+      "local_ahead_of_broker": "LOCAL_AHEAD_OF_BROKER",
+      "qty_over_order": "QTY_OVER_ORDER",
+      "missing_at_broker": "MISSING_AT_BROKER",
+      "orphan_at_broker": "ORPHAN_AT_BROKER",
+      "status_contradiction": "STATUS_CONTRADICTION",
+      "terminal_contradiction": "TERMINAL_CONTRADICTION",
+      "price_unavailable": "PRICE_UNAVAILABLE",
+      "broker_unknown": "BROKER_UNKNOWN",
+      "awaiting_resolution": "AWAITING_RESOLUTION"
+    },
+    "outcome": {
+      "in_sync": "MATCHED",
+      "caught_up": "LAGGING",
+      "diverged": {
+        "local_ahead_of_broker": "DIVERGED_UNKNOWN",
+        "qty_over_order": "DIVERGED_UNKNOWN",
+        "broker_unknown": "DIVERGED_UNKNOWN",
+        "missing_at_broker": "DIVERGED_UNKNOWN",
+        "orphan_at_broker": "DIVERGED_KNOWN",
+        "status_contradiction": "DIVERGED_KNOWN",
+        "price_unavailable": "DIVERGED_KNOWN",
+        "terminal_contradiction": "MANUAL_INTERVENTION_REQUIRED",
+        "awaiting_resolution": "RECOVERING"
+      }
+    },
+    "action": {
+      "record_fill": "RECORD_FILL",
+      "confirm_cancel": "APPLY_OBSERVED{CANCELLED}",
+      "expire": "APPLY_OBSERVED{CANCELLED}",
+      "reject": "APPLY_OBSERVED{REJECTED}",
+      "mark_unknown": "MARK_UNKNOWN_RECOVERY",
+      "(reconciler blocked set)": "FREEZE + ESCALATE"
+    },
+    "ownership": {
+      "bot_owned": "BOT_OWNED",
+      "external": "EXTERNAL"
+    }
+  },
+  "classify": [
+    {
+      "id": "c01",
+      "note": "submitted, broker acknowledges, nothing filled",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "SUBMITTED",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "ACK",
+          "termination": null,
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "in_sync",
+        "cause": "none",
+        "local_state": "pending_submit",
+        "broker_status": "live",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [],
+        "detail": "both working, cum 0"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_AHEAD_STATE",
+        "actions": [
+          {
+            "kind": "APPLY_OBSERVED",
+            "state": "ACK"
+          }
+        ]
+      },
+      "delta": "Python leaves the ack to the OSM and reports IN_SYNC; the Rust port records SUBMITTED -> ACK, which is a state-only catch-up and emits no broker call"
+    },
+    {
+      "id": "c02",
+      "note": "both acknowledged, nothing filled",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "ACK",
+          "termination": null,
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "in_sync",
+        "cause": "none",
+        "local_state": "acknowledged",
+        "broker_status": "live",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [],
+        "detail": "both working, cum 0"
+      },
+      "rust": {
+        "state": "MATCHED",
+        "cause": null,
+        "actions": []
+      },
+      "delta": null
+    },
+    {
+      "id": "c03",
+      "note": "broker is ahead by a partial fill",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "PARTIAL",
+          "termination": null,
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_ahead_fill",
+        "local_state": "acknowledged",
+        "broker_status": "partially_filled",
+        "local_cum": 0,
+        "broker_filled": 40,
+        "actions": [
+          "record_fill"
+        ],
+        "detail": "caught up +40 fill @ 100.5"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_AHEAD_FILL",
+        "actions": [
+          {
+            "kind": "RECORD_FILL",
+            "qty": 40,
+            "price": {
+              "raw": 10050,
+              "scale": 2
+            }
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c04",
+      "note": "both partially filled at the same cumulative",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "PARTIAL",
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "PARTIAL",
+          "termination": null,
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "in_sync",
+        "cause": "none",
+        "local_state": "partially_filled",
+        "broker_status": "partially_filled",
+        "local_cum": 40,
+        "broker_filled": 40,
+        "actions": [],
+        "detail": "both working, cum 40"
+      },
+      "rust": {
+        "state": "MATCHED",
+        "cause": null,
+        "actions": []
+      },
+      "delta": null
+    },
+    {
+      "id": "c05",
+      "note": "broker is ahead by a further partial fill",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "PARTIAL",
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "PARTIAL",
+          "termination": null,
+          "cumulative_filled": 70,
+          "remaining": 30,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_ahead_fill",
+        "local_state": "partially_filled",
+        "broker_status": "partially_filled",
+        "local_cum": 40,
+        "broker_filled": 70,
+        "actions": [
+          "record_fill"
+        ],
+        "detail": "caught up +30 fill @ 100.5"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_AHEAD_FILL",
+        "actions": [
+          {
+            "kind": "RECORD_FILL",
+            "qty": 30,
+            "price": {
+              "raw": 10050,
+              "scale": 2
+            }
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c06",
+      "note": "lost fills: we booked more than the broker reports",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "PARTIAL",
+          "cumulative_filled": 70,
+          "remaining": 30,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "PARTIAL",
+          "termination": null,
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "local_ahead_of_broker",
+        "local_state": "partially_filled",
+        "broker_status": "partially_filled",
+        "local_cum": 70,
+        "broker_filled": 40,
+        "actions": [
+          "mark_unknown"
+        ],
+        "detail": "local cum 70 > broker filled 40"
+      },
+      "rust": {
+        "state": "DIVERGED_UNKNOWN",
+        "cause": "LOCAL_AHEAD_OF_BROKER",
+        "actions": [
+          {
+            "kind": "MARK_UNKNOWN_RECOVERY"
+          },
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c07",
+      "note": "broker filled the order in full",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "FILLED",
+          "termination": null,
+          "cumulative_filled": 100,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_filled",
+        "local_state": "acknowledged",
+        "broker_status": "filled",
+        "local_cum": 0,
+        "broker_filled": 100,
+        "actions": [
+          "record_fill"
+        ],
+        "detail": "caught up to FILLED +100 @ 100.5"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_FILLED",
+        "actions": [
+          {
+            "kind": "RECORD_FILL",
+            "qty": 100,
+            "price": {
+              "raw": 10050,
+              "scale": 2
+            }
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c08",
+      "note": "broker filled in full but supplied no price",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "FILLED",
+          "termination": null,
+          "cumulative_filled": 100,
+          "remaining": 0,
+          "avg_fill_price": null,
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "price_unavailable",
+        "local_state": "acknowledged",
+        "broker_status": "filled",
+        "local_cum": 0,
+        "broker_filled": 100,
+        "actions": [
+          "mark_unknown"
+        ],
+        "detail": "broker FILLED needs +100 fill with no price"
+      },
+      "rust": {
+        "state": "DIVERGED_KNOWN",
+        "cause": "PRICE_UNAVAILABLE",
+        "actions": [
+          {
+            "kind": "MARK_UNKNOWN_RECOVERY"
+          },
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c09",
+      "note": "both filled",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "FILLED",
+          "cumulative_filled": 100,
+          "remaining": 0,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "FILLED",
+          "termination": null,
+          "cumulative_filled": 100,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "in_sync",
+        "cause": "none",
+        "local_state": "filled",
+        "broker_status": "filled",
+        "local_cum": 100,
+        "broker_filled": 100,
+        "actions": [],
+        "detail": "both filled 100"
+      },
+      "rust": {
+        "state": "MATCHED",
+        "cause": null,
+        "actions": []
+      },
+      "delta": null
+    },
+    {
+      "id": "c10",
+      "note": "our record is terminal FILLED, the broker says cancelled",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "FILLED",
+          "cumulative_filled": 100,
+          "remaining": 0,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "CANCELLED",
+          "termination": "CANCEL_REPORTED",
+          "cumulative_filled": 60,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "local_ahead_of_broker",
+        "local_state": "filled",
+        "broker_status": "cancelled",
+        "local_cum": 100,
+        "broker_filled": 60,
+        "actions": [],
+        "detail": "local cum 100 > broker filled 60"
+      },
+      "rust": {
+        "state": "DIVERGED_UNKNOWN",
+        "cause": "LOCAL_AHEAD_OF_BROKER",
+        "actions": [
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c11",
+      "note": "our record is terminal CANCELLED, the broker is still working",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "CANCELLED",
+          "cumulative_filled": 30,
+          "remaining": 70,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "ACK",
+          "termination": null,
+          "cumulative_filled": 30,
+          "remaining": 70,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "status_contradiction",
+        "local_state": "cancelled",
+        "broker_status": "live",
+        "local_cum": 30,
+        "broker_filled": 30,
+        "actions": [],
+        "detail": "local cancelled but broker still working (live)"
+      },
+      "rust": {
+        "state": "DIVERGED_KNOWN",
+        "cause": "STATUS_CONTRADICTION",
+        "actions": [
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c12",
+      "note": "cancel in flight, broker confirms the cancel",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "PENDING_CANCEL",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "CANCELLED",
+          "termination": "CANCEL_REPORTED",
+          "cumulative_filled": 0,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_terminal",
+        "local_state": "pending_cancel",
+        "broker_status": "cancelled",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [
+          "confirm_cancel"
+        ],
+        "detail": "caught up to CANCELLED (filled 0)"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_TERMINAL",
+        "actions": [
+          {
+            "kind": "APPLY_OBSERVED",
+            "state": "CANCELLED"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c13",
+      "note": "cancel in flight, broker confirms after one more fill",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "PENDING_CANCEL",
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "CANCELLED",
+          "termination": "CANCEL_REPORTED",
+          "cumulative_filled": 60,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_terminal",
+        "local_state": "pending_cancel",
+        "broker_status": "cancelled",
+        "local_cum": 40,
+        "broker_filled": 60,
+        "actions": [
+          "record_fill",
+          "confirm_cancel"
+        ],
+        "detail": "caught up to CANCELLED (filled 60)"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_TERMINAL",
+        "actions": [
+          {
+            "kind": "RECORD_FILL",
+            "qty": 20,
+            "price": {
+              "raw": 10050,
+              "scale": 2
+            }
+          },
+          {
+            "kind": "APPLY_OBSERVED",
+            "state": "CANCELLED"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c14",
+      "note": "broker cancelled an order we never asked to cancel",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "CANCELLED",
+          "termination": "CANCEL_REPORTED",
+          "cumulative_filled": 0,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "status_contradiction",
+        "local_state": "acknowledged",
+        "broker_status": "cancelled",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [
+          "mark_unknown"
+        ],
+        "detail": "broker CANCELLED but local acknowledged (no cancel requested)"
+      },
+      "rust": {
+        "state": "DIVERGED_KNOWN",
+        "cause": "STATUS_CONTRADICTION",
+        "actions": [
+          {
+            "kind": "MARK_UNKNOWN_RECOVERY"
+          },
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c15",
+      "note": "session expiry from a resting order",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "CANCELLED",
+          "termination": "EXPIRY_REPORTED",
+          "cumulative_filled": 0,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_terminal",
+        "local_state": "acknowledged",
+        "broker_status": "expired",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [
+          "expire"
+        ],
+        "detail": "caught up to EXPIRED (filled 0)"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_TERMINAL",
+        "actions": [
+          {
+            "kind": "APPLY_OBSERVED",
+            "state": "CANCELLED"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c16",
+      "note": "session expiry after a partial fill",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "PARTIAL",
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "CANCELLED",
+          "termination": "EXPIRY_REPORTED",
+          "cumulative_filled": 40,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_terminal",
+        "local_state": "partially_filled",
+        "broker_status": "expired",
+        "local_cum": 40,
+        "broker_filled": 40,
+        "actions": [
+          "expire"
+        ],
+        "detail": "caught up to EXPIRED (filled 40)"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_TERMINAL",
+        "actions": [
+          {
+            "kind": "APPLY_OBSERVED",
+            "state": "CANCELLED"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c17",
+      "note": "submission comes back rejected",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "SUBMITTED",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "REJECTED",
+          "termination": null,
+          "cumulative_filled": 0,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_terminal",
+        "local_state": "pending_submit",
+        "broker_status": "rejected",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [
+          "reject"
+        ],
+        "detail": "caught up to REJECTED"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_TERMINAL",
+        "actions": [
+          {
+            "kind": "APPLY_OBSERVED",
+            "state": "REJECTED"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c18",
+      "note": "a rejection arrives for an order we believe is working",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "REJECTED",
+          "termination": null,
+          "cumulative_filled": 0,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "status_contradiction",
+        "local_state": "acknowledged",
+        "broker_status": "rejected",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [
+          "mark_unknown"
+        ],
+        "detail": "broker REJECTED but local acknowledged"
+      },
+      "rust": {
+        "state": "DIVERGED_KNOWN",
+        "cause": "STATUS_CONTRADICTION",
+        "actions": [
+          {
+            "kind": "MARK_UNKNOWN_RECOVERY"
+          },
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c19",
+      "note": "both rejected",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "REJECTED",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "REJECTED",
+          "termination": null,
+          "cumulative_filled": 0,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "in_sync",
+        "cause": "none",
+        "local_state": "rejected",
+        "broker_status": "rejected",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [],
+        "detail": "both rejected"
+      },
+      "rust": {
+        "state": "MATCHED",
+        "cause": null,
+        "actions": []
+      },
+      "delta": null
+    },
+    {
+      "id": "c20",
+      "note": "the broker itself reports an indeterminate state",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "UNKNOWN_RECOVERY",
+          "termination": null,
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "broker_unknown",
+        "local_state": "acknowledged",
+        "broker_status": "unknown",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [
+          "mark_unknown"
+        ],
+        "detail": "broker reports UNKNOWN status"
+      },
+      "rust": {
+        "state": "DIVERGED_UNKNOWN",
+        "cause": "BROKER_UNKNOWN",
+        "actions": [
+          {
+            "kind": "MARK_UNKNOWN_RECOVERY"
+          },
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c21",
+      "note": "recovery resolves against a still-working broker order",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "UNKNOWN_RECOVERY",
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "PARTIAL",
+          "termination": null,
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "awaiting_resolution",
+        "local_state": "unknown",
+        "broker_status": "partially_filled",
+        "local_cum": 40,
+        "broker_filled": 40,
+        "actions": [],
+        "detail": "local UNKNOWN; broker partially_filled -- awaiting manual resolution"
+      },
+      "rust": {
+        "state": "RECOVERING",
+        "cause": "AWAITING_RESOLUTION",
+        "actions": [
+          {
+            "kind": "RESOLVE",
+            "observed": "PARTIAL"
+          }
+        ]
+      },
+      "delta": "Python never auto-resolves UNKNOWN; IMP-40 §11 makes reconciliation the only exit from UNKNOWN_RECOVERY, so the port resolves to the broker-confirmed fate"
+    },
+    {
+      "id": "c22",
+      "note": "recovery resolves against a cancelled broker order (restart case)",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "UNKNOWN_RECOVERY",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "CANCELLED",
+          "termination": "CANCEL_REPORTED",
+          "cumulative_filled": 0,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "awaiting_resolution",
+        "local_state": "unknown",
+        "broker_status": "cancelled",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [],
+        "detail": "local UNKNOWN; broker cancelled -- awaiting manual resolution"
+      },
+      "rust": {
+        "state": "RECOVERING",
+        "cause": "AWAITING_RESOLUTION",
+        "actions": [
+          {
+            "kind": "RESOLVE",
+            "observed": "CANCELLED"
+          }
+        ]
+      },
+      "delta": "same as c21"
+    },
+    {
+      "id": "c23",
+      "note": "recovery resolves and books the fill the broker reports",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "UNKNOWN_RECOVERY",
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "FILLED",
+          "termination": null,
+          "cumulative_filled": 100,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "awaiting_resolution",
+        "local_state": "unknown",
+        "broker_status": "filled",
+        "local_cum": 40,
+        "broker_filled": 100,
+        "actions": [],
+        "detail": "local UNKNOWN; broker filled -- awaiting manual resolution"
+      },
+      "rust": {
+        "state": "RECOVERING",
+        "cause": "AWAITING_RESOLUTION",
+        "actions": [
+          {
+            "kind": "RECORD_FILL",
+            "qty": 60,
+            "price": {
+              "raw": 10050,
+              "scale": 2
+            }
+          },
+          {
+            "kind": "RESOLVE",
+            "observed": "FILLED"
+          }
+        ]
+      },
+      "delta": "same as c21, plus the outstanding fill is booked before the resolve"
+    },
+    {
+      "id": "c24",
+      "note": "the broker does not list the order yet, query budget remains",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": null,
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "missing_at_broker",
+        "local_state": "acknowledged",
+        "broker_status": null,
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [
+          "mark_unknown"
+        ],
+        "detail": "local acknowledged but broker has no record"
+      },
+      "rust": {
+        "state": "RECOVERING",
+        "cause": "MISSING_AT_BROKER",
+        "actions": [
+          {
+            "kind": "FREEZE"
+          }
+        ]
+      },
+      "delta": "Python has no retry budget and diverges immediately; the port queries again while the LagBudget allows it and freezes new risk meanwhile"
+    },
+    {
+      "id": "c25",
+      "note": "the broker still does not list the order, budget exhausted",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": null,
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 3,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "missing_at_broker",
+        "local_state": "acknowledged",
+        "broker_status": null,
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [
+          "mark_unknown"
+        ],
+        "detail": "local acknowledged but broker has no record"
+      },
+      "rust": {
+        "state": "DIVERGED_UNKNOWN",
+        "cause": "MISSING_AT_BROKER",
+        "actions": [
+          {
+            "kind": "MARK_UNKNOWN_RECOVERY"
+          },
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c26",
+      "note": "no broker record for a terminal order (benign)",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "FILLED",
+          "cumulative_filled": 100,
+          "remaining": 0,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": null,
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "in_sync",
+        "cause": "none",
+        "local_state": "filled",
+        "broker_status": null,
+        "local_cum": 100,
+        "broker_filled": 0,
+        "actions": [],
+        "detail": "no broker record; local terminal/created (benign)"
+      },
+      "rust": {
+        "state": "MATCHED",
+        "cause": null,
+        "actions": []
+      },
+      "delta": null
+    },
+    {
+      "id": "c27",
+      "note": "no broker record for an order we never submitted (benign)",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "INTENT",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": null,
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "in_sync",
+        "cause": "none",
+        "local_state": "created",
+        "broker_status": null,
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [],
+        "detail": "no broker record; local terminal/created (benign)"
+      },
+      "rust": {
+        "state": "MATCHED",
+        "cause": null,
+        "actions": []
+      },
+      "delta": null
+    },
+    {
+      "id": "c28",
+      "note": "we never submitted it but the broker is working it",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "INTENT",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "ACK",
+          "termination": null,
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "status_contradiction",
+        "local_state": "created",
+        "broker_status": "live",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [
+          "mark_unknown"
+        ],
+        "detail": "local created but broker still working (live)"
+      },
+      "rust": {
+        "state": "DIVERGED_KNOWN",
+        "cause": "STATUS_CONTRADICTION",
+        "actions": [
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": "INTENT has no edge to UNKNOWN_RECOVERY in the V3 transition table (nothing was submitted), so the port cannot mark it unknown and only freezes + escalates"
+    },
+    {
+      "id": "c29",
+      "note": "the broker reports an order we do not track",
+      "input": {
+        "expected": null,
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "ACK",
+          "termination": null,
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "orphan_at_broker",
+        "local_state": null,
+        "broker_status": "live",
+        "local_cum": 0,
+        "broker_filled": 0,
+        "actions": [],
+        "detail": "broker reports untracked order in live"
+      },
+      "rust": {
+        "state": "DIVERGED_KNOWN",
+        "cause": "ORPHAN_AT_BROKER",
+        "actions": [
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "AWAIT_HUMAN_ATTRIBUTION"
+          }
+        ]
+      },
+      "delta": "IMP-40 §18: an orphan may only be attributed by an explicit HumanCommand; the Python reconciler had no action for that and carried the halt in its blocked set"
+    },
+    {
+      "id": "c30",
+      "note": "the broker filled more than the order size",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "ACK",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "FILLED",
+          "termination": null,
+          "cumulative_filled": 120,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "qty_over_order",
+        "local_state": "acknowledged",
+        "broker_status": "filled",
+        "local_cum": 0,
+        "broker_filled": 120,
+        "actions": [
+          "mark_unknown"
+        ],
+        "detail": "broker filled 120 > ordered 100"
+      },
+      "rust": {
+        "state": "DIVERGED_UNKNOWN",
+        "cause": "QTY_OVER_ORDER",
+        "actions": [
+          {
+            "kind": "MARK_UNKNOWN_RECOVERY"
+          },
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c31",
+      "note": "cancel in flight and one more fill arrives while it is",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "PENDING_CANCEL",
+          "cumulative_filled": 40,
+          "remaining": 60,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "PARTIAL",
+          "termination": null,
+          "cumulative_filled": 70,
+          "remaining": 30,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_ahead_fill",
+        "local_state": "pending_cancel",
+        "broker_status": "partially_filled",
+        "local_cum": 40,
+        "broker_filled": 70,
+        "actions": [
+          "record_fill"
+        ],
+        "detail": "caught up +30 fill @ 100.5"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_AHEAD_FILL",
+        "actions": [
+          {
+            "kind": "RECORD_FILL",
+            "qty": 30,
+            "price": {
+              "raw": 10050,
+              "scale": 2
+            }
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c32",
+      "note": "submission is partially filled before the ack is recorded",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "SUBMITTED",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "PARTIAL",
+          "termination": null,
+          "cumulative_filled": 30,
+          "remaining": 70,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_ahead_fill",
+        "local_state": "pending_submit",
+        "broker_status": "partially_filled",
+        "local_cum": 0,
+        "broker_filled": 30,
+        "actions": [
+          "record_fill"
+        ],
+        "detail": "caught up +30 fill @ 100.5"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_AHEAD_FILL",
+        "actions": [
+          {
+            "kind": "RECORD_FILL",
+            "qty": 30,
+            "price": {
+              "raw": 10050,
+              "scale": 2
+            }
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c33",
+      "note": "a rejection that also reports fills",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "SUBMITTED",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "REJECTED",
+          "termination": null,
+          "cumulative_filled": 30,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_terminal",
+        "local_state": "pending_submit",
+        "broker_status": "rejected",
+        "local_cum": 0,
+        "broker_filled": 30,
+        "actions": [
+          "reject"
+        ],
+        "detail": "caught up to REJECTED"
+      },
+      "rust": {
+        "state": "DIVERGED_UNKNOWN",
+        "cause": "FILLS_ON_REJECTED",
+        "actions": [
+          {
+            "kind": "MARK_UNKNOWN_RECOVERY"
+          },
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": "the Python REJECTED branch applies the rejection and silently drops the reported fills; dropping booked inventory is not a catch-up, so the port halts"
+    },
+    {
+      "id": "c35",
+      "note": "our record is sealed FILLED, the broker says it was cancelled at the same quantity",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "FILLED",
+          "cumulative_filled": 60,
+          "remaining": 0,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "CANCELLED",
+          "termination": "CANCEL_REPORTED",
+          "cumulative_filled": 60,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "terminal_contradiction",
+        "local_state": "filled",
+        "broker_status": "cancelled",
+        "local_cum": 60,
+        "broker_filled": 60,
+        "actions": [],
+        "detail": "local terminal filled but broker CANCELLED"
+      },
+      "rust": {
+        "state": "MANUAL_INTERVENTION_REQUIRED",
+        "cause": "TERMINAL_CONTRADICTION",
+        "actions": [
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c36",
+      "note": "our record is sealed CANCELLED, the broker says it filled",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "CANCELLED",
+          "cumulative_filled": 0,
+          "remaining": 100,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "FILLED",
+          "termination": null,
+          "cumulative_filled": 100,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "diverged",
+        "cause": "terminal_contradiction",
+        "local_state": "cancelled",
+        "broker_status": "filled",
+        "local_cum": 0,
+        "broker_filled": 100,
+        "actions": [],
+        "detail": "local terminal cancelled but broker FILLED 100"
+      },
+      "rust": {
+        "state": "MANUAL_INTERVENTION_REQUIRED",
+        "cause": "TERMINAL_CONTRADICTION",
+        "actions": [
+          {
+            "kind": "FREEZE"
+          },
+          {
+            "kind": "ESCALATE"
+          }
+        ]
+      },
+      "delta": null
+    },
+    {
+      "id": "c34",
+      "note": "cancel in flight, the broker expired it instead",
+      "input": {
+        "expected": {
+          "intent_id": "int-0001",
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state": "PENDING_CANCEL",
+          "cumulative_filled": 20,
+          "remaining": 80,
+          "revision": 1,
+          "expected_at_ns": 1700000000000000000
+        },
+        "observed": {
+          "order_id": "ord-0001",
+          "instrument": "005930",
+          "side": "BUY",
+          "state_code": "CANCELLED",
+          "termination": "EXPIRY_REPORTED",
+          "cumulative_filled": 20,
+          "remaining": 0,
+          "avg_fill_price": {
+            "raw": 10050,
+            "scale": 2
+          },
+          "observed_at": {
+            "occurred_at_ns": 1700000000500000000,
+            "available_at_ns": 1700000000500000000,
+            "ingested_at_ns": 1700000000600000000,
+            "decision_at_ns": 1700000000700000000
+          }
+        },
+        "budget": {
+          "now_ns": 1700000001000000000,
+          "query_attempts": 0,
+          "max_query_attempts": 3,
+          "max_missing_lag_ns": 5000000000
+        }
+      },
+      "python": {
+        "order_id": "ord-0001",
+        "symbol": "005930",
+        "outcome": "caught_up",
+        "cause": "broker_terminal",
+        "local_state": "pending_cancel",
+        "broker_status": "expired",
+        "local_cum": 20,
+        "broker_filled": 20,
+        "actions": [
+          "expire"
+        ],
+        "detail": "caught up to EXPIRED (filled 20)"
+      },
+      "rust": {
+        "state": "LAGGING",
+        "cause": "BROKER_TERMINAL",
+        "actions": [
+          {
+            "kind": "APPLY_OBSERVED",
+            "state": "CANCELLED"
+          }
+        ]
+      },
+      "delta": null
+    }
+  ],
+  "holdings": [
+    {
+      "id": "h01",
+      "note": "one holding we opened, quantities agree",
+      "input": {
+        "broker": [
+          {
+            "instrument": "005930",
+            "qty": 100
+          }
+        ],
+        "local_lots": [
+          {
+            "instrument": "005930",
+            "qty": 100
+          }
+        ]
+      },
+      "python": {
+        "bot_owned": [
+          "005930"
+        ],
+        "external": []
+      },
+      "rust": [
+        {
+          "instrument": "005930",
+          "broker_qty": 100,
+          "local_qty": 100,
+          "status": "BOT_OWNED",
+          "owner_present": true,
+          "actions": []
+        }
+      ],
+      "delta": null
+    },
+    {
+      "id": "h02",
+      "note": "orphan: a holding we never opened",
+      "input": {
+        "broker": [
+          {
+            "instrument": "005180",
+            "qty": 50
+          }
+        ],
+        "local_lots": []
+      },
+      "python": {
+        "bot_owned": [],
+        "external": [
+          "005180"
+        ]
+      },
+      "rust": [
+        {
+          "instrument": "005180",
+          "broker_qty": 50,
+          "local_qty": 0,
+          "status": "EXTERNAL",
+          "owner_present": false,
+          "actions": [
+            {
+              "kind": "FREEZE"
+            },
+            {
+              "kind": "AWAIT_HUMAN_ATTRIBUTION"
+            }
+          ]
+        }
+      ],
+      "delta": null
+    },
+    {
+      "id": "h03",
+      "note": "orphan beside one of ours",
+      "input": {
+        "broker": [
+          {
+            "instrument": "005930",
+            "qty": 100
+          },
+          {
+            "instrument": "035720",
+            "qty": 10
+          }
+        ],
+        "local_lots": [
+          {
+            "instrument": "005930",
+            "qty": 100
+          }
+        ]
+      },
+      "python": {
+        "bot_owned": [
+          "005930"
+        ],
+        "external": [
+          "035720"
+        ]
+      },
+      "rust": [
+        {
+          "instrument": "005930",
+          "broker_qty": 100,
+          "local_qty": 100,
+          "status": "BOT_OWNED",
+          "owner_present": true,
+          "actions": []
+        },
+        {
+          "instrument": "035720",
+          "broker_qty": 10,
+          "local_qty": 0,
+          "status": "EXTERNAL",
+          "owner_present": false,
+          "actions": [
+            {
+              "kind": "FREEZE"
+            },
+            {
+              "kind": "AWAIT_HUMAN_ATTRIBUTION"
+            }
+          ]
+        }
+      ],
+      "delta": null
+    },
+    {
+      "id": "h04",
+      "note": "two orphans, nothing of ours",
+      "input": {
+        "broker": [
+          {
+            "instrument": "000660",
+            "qty": 7
+          },
+          {
+            "instrument": "051910",
+            "qty": 1
+          }
+        ],
+        "local_lots": []
+      },
+      "python": {
+        "bot_owned": [],
+        "external": [
+          "000660",
+          "051910"
+        ]
+      },
+      "rust": [
+        {
+          "instrument": "000660",
+          "broker_qty": 7,
+          "local_qty": 0,
+          "status": "EXTERNAL",
+          "owner_present": false,
+          "actions": [
+            {
+              "kind": "FREEZE"
+            },
+            {
+              "kind": "AWAIT_HUMAN_ATTRIBUTION"
+            }
+          ]
+        },
+        {
+          "instrument": "051910",
+          "broker_qty": 1,
+          "local_qty": 0,
+          "status": "EXTERNAL",
+          "owner_present": false,
+          "actions": [
+            {
+              "kind": "FREEZE"
+            },
+            {
+              "kind": "AWAIT_HUMAN_ATTRIBUTION"
+            }
+          ]
+        }
+      ],
+      "delta": null
+    },
+    {
+      "id": "h05",
+      "note": "quantity mismatch: the broker holds less than our lot",
+      "input": {
+        "broker": [
+          {
+            "instrument": "005930",
+            "qty": 60
+          }
+        ],
+        "local_lots": [
+          {
+            "instrument": "005930",
+            "qty": 100
+          }
+        ]
+      },
+      "python": {
+        "bot_owned": [
+          "005930"
+        ],
+        "external": []
+      },
+      "rust": [
+        {
+          "instrument": "005930",
+          "broker_qty": 60,
+          "local_qty": 100,
+          "status": "UNKNOWN_RECONCILED",
+          "owner_present": true,
+          "actions": [
+            {
+              "kind": "FREEZE"
+            },
+            {
+              "kind": "PROTECT"
+            },
+            {
+              "kind": "ESCALATE"
+            }
+          ]
+        }
+      ],
+      "delta": "Python classifies by symbol membership only and answers BOT_OWNED; STRATEGY §14 makes an unattributable quantity UNKNOWN_RECONCILED (no new entry, protective exit ok)"
+    },
+    {
+      "id": "h06",
+      "note": "quantity mismatch: the broker holds more than our lot",
+      "input": {
+        "broker": [
+          {
+            "instrument": "005930",
+            "qty": 140
+          }
+        ],
+        "local_lots": [
+          {
+            "instrument": "005930",
+            "qty": 100
+          }
+        ]
+      },
+      "python": {
+        "bot_owned": [
+          "005930"
+        ],
+        "external": []
+      },
+      "rust": [
+        {
+          "instrument": "005930",
+          "broker_qty": 140,
+          "local_qty": 100,
+          "status": "UNKNOWN_RECONCILED",
+          "owner_present": true,
+          "actions": [
+            {
+              "kind": "FREEZE"
+            },
+            {
+              "kind": "PROTECT"
+            },
+            {
+              "kind": "ESCALATE"
+            }
+          ]
+        }
+      ],
+      "delta": "same as h05"
+    },
+    {
+      "id": "h07",
+      "note": "our lot is not in the broker balance at all",
+      "input": {
+        "broker": [],
+        "local_lots": [
+          {
+            "instrument": "005930",
+            "qty": 100
+          }
+        ]
+      },
+      "python": {
+        "bot_owned": [],
+        "external": []
+      },
+      "rust": [
+        {
+          "instrument": "005930",
+          "broker_qty": 0,
+          "local_qty": 100,
+          "status": "UNKNOWN_RECONCILED",
+          "owner_present": true,
+          "actions": [
+            {
+              "kind": "FREEZE"
+            },
+            {
+              "kind": "PROTECT"
+            },
+            {
+              "kind": "ESCALATE"
+            }
+          ]
+        }
+      ],
+      "delta": "the Python classifier only walks broker rows, so this lot is invisible to it; the port classifies it as UNKNOWN_RECONCILED instead of leaving it unclassified"
+    },
+    {
+      "id": "h08",
+      "note": "one matching lot beside one mismatched lot",
+      "input": {
+        "broker": [
+          {
+            "instrument": "005930",
+            "qty": 100
+          },
+          {
+            "instrument": "068270",
+            "qty": 20
+          }
+        ],
+        "local_lots": [
+          {
+            "instrument": "005930",
+            "qty": 100
+          },
+          {
+            "instrument": "068270",
+            "qty": 19
+          }
+        ]
+      },
+      "python": {
+        "bot_owned": [
+          "005930",
+          "068270"
+        ],
+        "external": []
+      },
+      "rust": [
+        {
+          "instrument": "005930",
+          "broker_qty": 100,
+          "local_qty": 100,
+          "status": "BOT_OWNED",
+          "owner_present": true,
+          "actions": []
+        },
+        {
+          "instrument": "068270",
+          "broker_qty": 20,
+          "local_qty": 19,
+          "status": "UNKNOWN_RECONCILED",
+          "owner_present": true,
+          "actions": [
+            {
+              "kind": "FREEZE"
+            },
+            {
+              "kind": "PROTECT"
+            },
+            {
+              "kind": "ESCALATE"
+            }
+          ]
+        }
+      ],
+      "delta": "same as h05 for 068270"
+    }
+  ]
+}

@@ -1,0 +1,1252 @@
+//! Order FSM goldens (`STRATEGY.md` §14, `IMP-40` §9/§11/§12/§13/§19).
+//!
+//! The rows of `IMP-40` §19 that belong to the pure layer are one test each:
+//! normal full fill, partial + cancel, lost ack + reconcile, duplicate fill,
+//! restart of a pending order, and kill while a BUY is resting. The §12 broker
+//! error table and the `IMP-CODE-RULES` §7 idempotency table are pinned
+//! exhaustively rather than by example, because their value is in the rows
+//! nobody thinks to write by hand.
+
+use stock_domain::execution::OrderState;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::{Money, Price, Qty};
+use stock_execution::broker_error::{BrokerAction, BrokerErrorClass, RetryPolicy, next_action};
+use stock_execution::error::ExecutionError;
+use stock_execution::idempotency::{IdempotencyDisposition, IdempotencyKey};
+use stock_execution::order::{
+    ExecutionEffect, ExecutionReason, OrderEvent, OrderIntent, OrderKind, OrderRecord, PackagePin,
+    ScenarioPin, TimeInForce, Transition, reduce_order,
+};
+use stock_position::{FillId, OrderId, Side};
+
+const PRICE_SCALE: u8 = 2;
+const PACKAGE_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+// ── fixtures ─────────────────────────────────────────────────────────────────
+
+fn price(raw: i64) -> Price {
+    Price::new(raw, PRICE_SCALE).expect("price")
+}
+
+fn shares(raw: i64) -> Qty {
+    Qty::new(raw, 0).expect("qty")
+}
+
+fn money(raw: i64) -> Money {
+    Money::new(raw, PRICE_SCALE).expect("money")
+}
+
+fn instrument() -> InstrumentId {
+    InstrumentId::new("KRX:005930").expect("instrument")
+}
+
+fn key() -> IdempotencyKey {
+    IdempotencyKey::derive("KR-ACCT-1", &instrument(), "INT-0001", 7).expect("key")
+}
+
+fn limit_intent(qty: i64) -> OrderIntent {
+    OrderIntent::new(
+        "INT-0001",
+        key(),
+        "KR-ACCT-1",
+        instrument(),
+        Side::Buy,
+        OrderKind::Limit,
+        TimeInForce::Day,
+        shares(qty),
+        Some(price(10_000)),
+        3,
+        ScenarioPin::new("SC-1", 2).expect("scenario pin"),
+        PackagePin::new("PKG-1", PACKAGE_HASH).expect("package pin"),
+        "DEC-1",
+    )
+    .expect("intent")
+}
+
+fn fresh(qty: i64) -> OrderRecord {
+    OrderRecord::new(limit_intent(qty)).expect("record")
+}
+
+fn step(record: &OrderRecord, event: OrderEvent) -> Transition<OrderRecord, ExecutionEffect> {
+    reduce_order(record, &event).expect("legal transition")
+}
+
+/// `INTENT -> PREFLIGHT -> SUBMITTED -> ACK` with the broker order id assigned.
+fn resting(qty: i64) -> OrderRecord {
+    let record = fresh(qty);
+    let record = step(&record, OrderEvent::PreflightPassed).next;
+    let record = step(
+        &record,
+        OrderEvent::Submitted {
+            order_id: OrderId::new("BRK-1").expect("order id"),
+        },
+    )
+    .next;
+    step(&record, OrderEvent::Ack).next
+}
+
+fn fill(id: &str, qty: i64, raw_price: i64) -> OrderEvent {
+    OrderEvent::Fill {
+        fill_id: FillId::new(id).expect("fill id"),
+        qty: shares(qty),
+        price: price(raw_price),
+        fee: money(15),
+    }
+}
+
+// ── happy path ───────────────────────────────────────────────────────────────
+
+/// `IMP-40` §19 "normal entry / full fill": the whole quantity fills and the
+/// order seals at `FILLED` with nothing left reserved.
+#[test]
+fn full_fill_walks_intent_to_filled() {
+    let record = resting(100);
+    assert_eq!(record.state(), OrderState::Ack);
+    assert_eq!(record.remaining(), shares(100));
+
+    let transition = step(&record, fill("F-1", 100, 10_000));
+
+    assert_eq!(transition.reason, ExecutionReason::FillApplied);
+    assert_eq!(transition.next.state(), OrderState::Filled);
+    assert_eq!(transition.next.cumulative_filled(), shares(100));
+    assert_eq!(transition.next.remaining(), shares(0));
+    assert_eq!(transition.next.cancelled(), shares(0));
+    assert_eq!(transition.next.filled_notional(), Some(money(1_000_000)));
+    assert_eq!(transition.next.avg_fill_price(), Some(price(10_000)));
+    assert_eq!(
+        transition.effects,
+        vec![ExecutionEffect::SettleFill {
+            fill_id: FillId::new("F-1").expect("fill id"),
+            qty: shares(100),
+            price: price(10_000),
+            fee: money(15),
+        }]
+    );
+    // A completed order releases nothing: every share was spent, not freed.
+    assert!(
+        !transition
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, ExecutionEffect::ReleaseReservation { .. }))
+    );
+}
+
+/// Every committed transition bumps the revision exactly once.
+#[test]
+fn revision_counts_committed_transitions() {
+    let record = fresh(100);
+    assert_eq!(record.revision(), 0);
+    let record = step(&record, OrderEvent::PreflightPassed).next;
+    assert_eq!(record.revision(), 1);
+    let record = step(
+        &record,
+        OrderEvent::Submitted {
+            order_id: OrderId::new("BRK-1").expect("order id"),
+        },
+    )
+    .next;
+    assert_eq!(record.revision(), 2);
+    let record = step(&record, OrderEvent::Ack).next;
+    assert_eq!(record.revision(), 3);
+}
+
+// ── partial fill and cancel (IMP-40 §13) ─────────────────────────────────────
+
+/// The §13 worked example, exactly: 100 ordered, 40 filled, cancel *requested*
+/// releases nothing, cancel *acknowledged* releases 60.
+#[test]
+fn partial_fill_then_cancel_releases_only_on_ack() {
+    let record = resting(100);
+
+    let filled = step(&record, fill("F-1", 40, 10_000));
+    assert_eq!(filled.reason, ExecutionReason::PartialFillApplied);
+    assert_eq!(filled.next.state(), OrderState::Partial);
+    assert_eq!(filled.next.cumulative_filled(), shares(40));
+    assert_eq!(filled.next.remaining(), shares(60));
+
+    let requested = step(&filled.next, OrderEvent::CancelRequested);
+    assert_eq!(requested.reason, ExecutionReason::CancelRequested);
+    assert_eq!(requested.next.state(), OrderState::PendingCancel);
+    assert_eq!(requested.next.remaining(), shares(60));
+    assert_eq!(requested.next.cancelled(), shares(0));
+    assert!(
+        requested.effects.is_empty(),
+        "a cancel request must release nothing (IMP-40 §13)"
+    );
+
+    let acked = step(
+        &requested.next,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(60),
+        },
+    );
+    assert_eq!(acked.reason, ExecutionReason::CancelReleased);
+    assert_eq!(acked.next.state(), OrderState::Cancelled);
+    assert_eq!(acked.next.cumulative_filled(), shares(40));
+    assert_eq!(acked.next.remaining(), shares(0));
+    assert_eq!(acked.next.cancelled(), shares(60));
+    assert_eq!(
+        acked.effects,
+        vec![ExecutionEffect::ReleaseReservation { qty: shares(60) }]
+    );
+}
+
+/// `IMP-40` §19 "kill while resting BUY": the kill requests a cancel, and the
+/// reservation stays held until the broker answers.
+#[test]
+fn kill_while_resting_buy_holds_the_reservation_until_ack() {
+    let record = resting(100);
+
+    let requested = step(&record, OrderEvent::CancelRequested);
+    assert_eq!(requested.next.state(), OrderState::PendingCancel);
+    assert_eq!(requested.next.remaining(), shares(100));
+    assert!(requested.effects.is_empty());
+
+    let acked = step(
+        &requested.next,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(100),
+        },
+    );
+    assert_eq!(acked.next.state(), OrderState::Cancelled);
+    assert_eq!(
+        acked.effects,
+        vec![ExecutionEffect::ReleaseReservation { qty: shares(100) }]
+    );
+}
+
+/// A broker that acknowledges a cancel for a quantity other than the remainder
+/// is a divergence, not a number to adopt.
+#[test]
+fn cancel_ack_must_cover_exactly_the_remainder() {
+    let record = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let pending = step(&record, OrderEvent::CancelRequested).next;
+
+    assert_eq!(
+        reduce_order(
+            &pending,
+            &OrderEvent::CancelAck {
+                cancelled_qty: shares(50)
+            }
+        )
+        .expect_err("mismatched cancel"),
+        ExecutionError::Conservation(
+            "an acknowledged cancel must cover exactly the order's remainder"
+        )
+    );
+}
+
+/// A fill that lands while the cancel is in flight keeps the cancel intent.
+#[test]
+fn fill_during_pending_cancel_keeps_the_cancel_intent() {
+    let pending = step(&resting(100), OrderEvent::CancelRequested).next;
+    let filled = step(&pending, fill("F-1", 40, 10_000));
+
+    assert_eq!(filled.next.state(), OrderState::PendingCancel);
+    assert_eq!(filled.next.cumulative_filled(), shares(40));
+    assert_eq!(filled.next.remaining(), shares(60));
+
+    // The order can still fill in full before the cancel lands.
+    let rest = step(&filled.next, fill("F-2", 60, 10_050));
+    assert_eq!(rest.next.state(), OrderState::Filled);
+    assert_eq!(rest.next.remaining(), shares(0));
+}
+
+/// A refused cancel returns the order to where it was working from.
+#[test]
+fn cancel_rejected_returns_to_ack_when_nothing_filled() {
+    let pending = step(&resting(100), OrderEvent::CancelRequested).next;
+    let refused = step(&pending, OrderEvent::CancelRejected);
+
+    assert_eq!(refused.reason, ExecutionReason::CancelRefused);
+    assert_eq!(refused.next.state(), OrderState::Ack);
+    assert_eq!(refused.next.remaining(), shares(100));
+    assert!(refused.effects.is_empty());
+}
+
+#[test]
+fn cancel_rejected_returns_to_partial_when_something_filled() {
+    let partial = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let pending = step(&partial, OrderEvent::CancelRequested).next;
+    let refused = step(&pending, OrderEvent::CancelRejected);
+
+    assert_eq!(refused.next.state(), OrderState::Partial);
+    assert_eq!(refused.next.cumulative_filled(), shares(40));
+    assert_eq!(refused.next.remaining(), shares(60));
+}
+
+/// A second cancel request while one is already in flight has no edge.
+#[test]
+fn second_cancel_request_is_refused() {
+    let pending = step(&resting(100), OrderEvent::CancelRequested).next;
+
+    assert_eq!(
+        reduce_order(&pending, &OrderEvent::CancelRequested).expect_err("double cancel"),
+        ExecutionError::illegal(OrderState::PendingCancel, OrderState::PendingCancel)
+    );
+}
+
+// ── conservation ─────────────────────────────────────────────────────────────
+
+/// A fill larger than the order's own remainder is a divergence. Shares are
+/// never invented to make a broker message fit.
+#[test]
+fn overfill_is_refused() {
+    let record = step(&resting(100), fill("F-1", 40, 10_000)).next;
+
+    assert_eq!(
+        reduce_order(&record, &fill("F-2", 61, 10_000)).expect_err("overfill"),
+        ExecutionError::Conservation("a fill may not exceed the order's own remainder")
+    );
+    // The refusal left the record untouched.
+    assert_eq!(record.cumulative_filled(), shares(40));
+    assert_eq!(record.remaining(), shares(60));
+}
+
+/// `IMP-CODE-RULES` §11 "duplicate_fill_is_idempotent": a replayed fill id moves
+/// nothing at all — not the state, not a quantity, not the revision.
+#[test]
+fn duplicate_fill_changes_nothing() {
+    let record = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let replay = step(&record, fill("F-1", 40, 10_000));
+
+    assert_eq!(replay.reason, ExecutionReason::DuplicateFillIgnored);
+    assert_eq!(replay.next, record);
+    assert_eq!(replay.next.revision(), record.revision());
+    assert!(replay.effects.is_empty());
+}
+
+/// Replaying the fill that sealed an order reproduces the sealed order rather
+/// than erroring — that is what makes a restart's re-read of the broker tape
+/// safe.
+#[test]
+fn duplicate_fill_on_a_sealed_order_is_still_quiet() {
+    let record = step(&resting(100), fill("F-1", 100, 10_000)).next;
+    assert_eq!(record.state(), OrderState::Filled);
+
+    let replay = step(&record, fill("F-1", 100, 10_000));
+    assert_eq!(replay.next, record);
+}
+
+/// A fill with a non-positive quantity or price is refused before any
+/// arithmetic happens.
+#[test]
+fn malformed_fill_is_refused() {
+    let record = resting(100);
+
+    assert_eq!(
+        reduce_order(&record, &fill("F-1", 0, 10_000)).expect_err("zero qty"),
+        ExecutionError::invalid_field("fill.qty", "must be greater than zero")
+    );
+    assert_eq!(
+        reduce_order(&record, &fill("F-1", 10, 0)).expect_err("zero price"),
+        ExecutionError::invalid_field("fill.price", "must be greater than zero")
+    );
+    assert_eq!(
+        reduce_order(
+            &record,
+            &OrderEvent::Fill {
+                fill_id: FillId::new("F-1").expect("fill id"),
+                qty: shares(10),
+                price: price(10_000),
+                fee: money(-1),
+            }
+        )
+        .expect_err("negative fee"),
+        ExecutionError::invalid_field("fill.fee", "must not be negative")
+    );
+}
+
+// ── VWAP ─────────────────────────────────────────────────────────────────────
+
+/// The average is the exact integer notional divided by the filled quantity,
+/// rounded **up** — the `ceil_div` convention `stock_position`'s lot average
+/// uses, not the legacy Python `f64` running mean.
+#[test]
+fn vwap_is_the_exact_notional_rounded_up() {
+    let record = resting(100);
+    let first = step(&record, fill("F-1", 40, 10_000));
+    assert_eq!(first.next.filled_notional(), Some(money(400_000)));
+    assert_eq!(first.next.avg_fill_price(), Some(price(10_000)));
+
+    let second = step(&first.next, fill("F-2", 60, 10_050));
+    // 40 x 10_000 + 60 x 10_050 = 1_003_000; 1_003_000 / 100 = 10_030 exactly.
+    assert_eq!(second.next.filled_notional(), Some(money(1_003_000)));
+    assert_eq!(second.next.avg_fill_price(), Some(price(10_030)));
+}
+
+/// A quotient that does not divide evenly rounds up, never down.
+#[test]
+fn vwap_rounds_up_on_an_inexact_quotient() {
+    let record = resting(7);
+    let first = step(&record, fill("F-1", 3, 10_100));
+    let second = step(&first.next, fill("F-2", 4, 10_000));
+
+    // 3 x 10_100 + 4 x 10_000 = 70_300; 70_300 / 7 = 10_042.857..., ceil = 10_043.
+    assert_eq!(second.next.filled_notional(), Some(money(70_300)));
+    assert_eq!(second.next.avg_fill_price(), Some(price(10_043)));
+}
+
+// ── rejection ────────────────────────────────────────────────────────────────
+
+/// A preflight denial never reaches the broker, so the whole reservation goes
+/// back.
+#[test]
+fn preflight_denied_releases_the_whole_reservation() {
+    let record = fresh(100);
+    let denied = step(
+        &record,
+        OrderEvent::PreflightDenied {
+            reason: "BUYING_POWER".to_string(),
+        },
+    );
+
+    assert_eq!(denied.reason, ExecutionReason::PreflightDenied);
+    assert_eq!(denied.next.state(), OrderState::Rejected);
+    assert_eq!(denied.next.remaining(), shares(0));
+    assert_eq!(denied.next.cancelled(), shares(100));
+    assert_eq!(
+        denied.effects,
+        vec![ExecutionEffect::ReleaseReservation { qty: shares(100) }]
+    );
+}
+
+/// A broker rejection of a working order releases its remainder.
+#[test]
+fn broker_rejection_releases_the_remainder() {
+    let rejected = step(
+        &resting(100),
+        OrderEvent::Rejected {
+            reason: "ODD_LOT".to_string(),
+        },
+    );
+    assert_eq!(rejected.next.state(), OrderState::Rejected);
+    assert_eq!(
+        rejected.effects,
+        vec![ExecutionEffect::ReleaseReservation { qty: shares(100) }]
+    );
+}
+
+/// `OrderState` has no `PARTIAL -> REJECTED` edge: an order that has filled
+/// cannot also have been rejected.
+#[test]
+fn a_partially_filled_order_cannot_be_rejected() {
+    let partial = step(&resting(100), fill("F-1", 40, 10_000)).next;
+
+    assert_eq!(
+        reduce_order(
+            &partial,
+            &OrderEvent::Rejected {
+                reason: "LATE".to_string()
+            }
+        )
+        .expect_err("reject after fill"),
+        ExecutionError::illegal(OrderState::Partial, OrderState::Rejected)
+    );
+}
+
+// ── order id ─────────────────────────────────────────────────────────────────
+
+/// The broker order id is written once. `STRATEGY.md` §14 attributes fills by
+/// order id, so re-pointing it would silently re-attribute every fill.
+#[test]
+fn order_id_is_never_reassigned() {
+    let record = step(&fresh(100), OrderEvent::PreflightPassed).next;
+    let submitted = step(
+        &record,
+        OrderEvent::Submitted {
+            order_id: OrderId::new("BRK-1").expect("order id"),
+        },
+    )
+    .next;
+    assert_eq!(
+        submitted.order_id(),
+        Some(&OrderId::new("BRK-1").expect("order id"))
+    );
+
+    let unknown = step(
+        &submitted,
+        OrderEvent::Unknown {
+            reason: "TIMEOUT".to_string(),
+        },
+    )
+    .next;
+    let err = reduce_order(
+        &unknown,
+        &OrderEvent::ReconcileResolved {
+            observed: OrderState::Ack,
+            order_id: Some(OrderId::new("BRK-2").expect("order id")),
+            cumulative_filled: shares(0),
+            avg_fill_price: None,
+        },
+    )
+    .expect_err("reassignment");
+    assert!(matches!(err, ExecutionError::Refused(_)), "got {err:?}");
+}
+
+// ── unknown recovery (IMP-40 §11) ────────────────────────────────────────────
+
+/// A lost ack freezes the order. Nothing is released: the order may be resting
+/// at the broker right now.
+#[test]
+fn lost_ack_moves_to_unknown_recovery_without_releasing() {
+    let record = resting(100);
+    let unknown = step(
+        &record,
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    );
+
+    assert_eq!(unknown.reason, ExecutionReason::AwaitingReconcile);
+    assert_eq!(unknown.next.state(), OrderState::UnknownRecovery);
+    assert_eq!(unknown.next.remaining(), shares(100));
+    assert_eq!(unknown.next.cancelled(), shares(0));
+    assert_eq!(
+        unknown.effects,
+        vec![ExecutionEffect::RequestReconcile {
+            reason: "LOST_ACK".to_string()
+        }]
+    );
+}
+
+fn unknown_after_partial() -> OrderRecord {
+    let partial = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    step(
+        &partial,
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    )
+    .next
+}
+
+/// Reconciliation that agrees with the local tape changes only the state.
+#[test]
+fn reconcile_resolves_unknown_to_partial() {
+    let unknown = unknown_after_partial();
+    let resolved = step(
+        &unknown,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Partial,
+            order_id: None,
+            cumulative_filled: shares(40),
+            avg_fill_price: None,
+        },
+    );
+
+    assert_eq!(resolved.reason, ExecutionReason::Reconciled);
+    assert_eq!(resolved.next.state(), OrderState::Partial);
+    assert_eq!(resolved.next.cumulative_filled(), shares(40));
+    assert_eq!(resolved.next.remaining(), shares(60));
+    assert_eq!(resolved.next.avg_fill_price(), Some(price(10_000)));
+    assert!(resolved.effects.is_empty());
+}
+
+/// Broker truth says nothing filled and the order is resting.
+#[test]
+fn reconcile_resolves_unknown_to_ack() {
+    let unknown = step(
+        &resting(100),
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    )
+    .next;
+    let resolved = step(
+        &unknown,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Ack,
+            order_id: None,
+            cumulative_filled: shares(0),
+            avg_fill_price: None,
+        },
+    );
+
+    assert_eq!(resolved.next.state(), OrderState::Ack);
+    assert_eq!(resolved.next.remaining(), shares(100));
+    assert!(resolved.effects.is_empty());
+}
+
+/// Broker truth says the order filled in full while we were blind. The extra 60
+/// shares are real and are applied, flagged as unattributed.
+#[test]
+fn reconcile_resolves_unknown_to_filled_with_unattributed_shares() {
+    let unknown = unknown_after_partial();
+    let resolved = step(
+        &unknown,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: None,
+            cumulative_filled: shares(100),
+            avg_fill_price: Some(price(10_030)),
+        },
+    );
+
+    assert_eq!(resolved.next.state(), OrderState::Filled);
+    assert_eq!(resolved.next.cumulative_filled(), shares(100));
+    assert_eq!(resolved.next.remaining(), shares(0));
+    assert_eq!(resolved.next.avg_fill_price(), Some(price(10_030)));
+    assert_eq!(resolved.next.filled_notional(), Some(money(1_003_000)));
+    assert_eq!(
+        resolved.effects,
+        vec![ExecutionEffect::UnattributedFill { qty: shares(60) }]
+    );
+}
+
+/// Unattributed shares with no broker average leave the cost UNKNOWN rather
+/// than showing the stale average as if it were still true.
+#[test]
+fn unattributed_shares_without_an_average_clear_the_cost() {
+    let unknown = unknown_after_partial();
+    let resolved = step(
+        &unknown,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: None,
+            cumulative_filled: shares(100),
+            avg_fill_price: None,
+        },
+    );
+
+    assert_eq!(resolved.next.avg_fill_price(), None);
+    assert_eq!(resolved.next.filled_notional(), None);
+    assert_eq!(
+        resolved.effects,
+        vec![ExecutionEffect::UnattributedFill { qty: shares(60) }]
+    );
+}
+
+/// Broker truth says the order was cancelled: the dead remainder is released
+/// now, and only now.
+#[test]
+fn reconcile_resolves_unknown_to_cancelled_and_releases() {
+    let unknown = unknown_after_partial();
+    let resolved = step(
+        &unknown,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Cancelled,
+            order_id: None,
+            cumulative_filled: shares(40),
+            avg_fill_price: None,
+        },
+    );
+
+    assert_eq!(resolved.next.state(), OrderState::Cancelled);
+    assert_eq!(resolved.next.cancelled(), shares(60));
+    assert_eq!(resolved.next.remaining(), shares(0));
+    assert_eq!(
+        resolved.effects,
+        vec![ExecutionEffect::ReleaseReservation { qty: shares(60) }]
+    );
+}
+
+/// Fills do not disappear. A broker report below the local cumulative is a
+/// divergence, not a correction.
+#[test]
+fn reconcile_may_not_unfill() {
+    let unknown = unknown_after_partial();
+
+    assert_eq!(
+        reduce_order(
+            &unknown,
+            &OrderEvent::ReconcileResolved {
+                observed: OrderState::Ack,
+                order_id: None,
+                cumulative_filled: shares(0),
+                avg_fill_price: None,
+            }
+        )
+        .expect_err("un-fill"),
+        ExecutionError::Conservation("reconciliation may not un-fill shares that already filled")
+    );
+}
+
+/// A reported state and a reported quantity that contradict each other are
+/// refused rather than reconciled to whichever one is convenient.
+#[test]
+fn reconcile_refuses_a_state_that_contradicts_the_quantity() {
+    let unknown = unknown_after_partial();
+
+    assert_eq!(
+        reduce_order(
+            &unknown,
+            &OrderEvent::ReconcileResolved {
+                observed: OrderState::Filled,
+                order_id: None,
+                cumulative_filled: shares(40),
+                avg_fill_price: None,
+            }
+        )
+        .expect_err("filled but short"),
+        ExecutionError::Conservation("reconciled state and cumulative filled quantity disagree")
+    );
+}
+
+/// `IMP-40` Acceptance "UnknownRecovery blind retry 0": from
+/// `UNKNOWN_RECOVERY`, every event except reconciliation is refused, and no
+/// reconciliation outcome is `SUBMITTED`.
+#[test]
+fn unknown_recovery_is_left_only_by_reconciliation() {
+    let unknown = unknown_after_partial();
+
+    let non_reconcile = [
+        OrderEvent::PreflightPassed,
+        OrderEvent::PreflightDenied {
+            reason: "X".to_string(),
+        },
+        OrderEvent::Submitted {
+            order_id: OrderId::new("BRK-9").expect("order id"),
+        },
+        OrderEvent::Ack,
+        fill("F-9", 10, 10_000),
+        OrderEvent::CancelRequested,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(60),
+        },
+        OrderEvent::CancelRejected,
+        OrderEvent::Rejected {
+            reason: "X".to_string(),
+        },
+        OrderEvent::Unknown {
+            reason: "X".to_string(),
+        },
+    ];
+    for event in &non_reconcile {
+        let err = reduce_order(&unknown, event).expect_err("must be refused");
+        assert!(
+            matches!(
+                err,
+                ExecutionError::Refused(_) | ExecutionError::IllegalTransition { .. }
+            ),
+            "{event:?} produced {err:?}"
+        );
+    }
+
+    for observed in OrderState::ALL {
+        let outcome = reduce_order(
+            &unknown,
+            &OrderEvent::ReconcileResolved {
+                observed,
+                order_id: None,
+                cumulative_filled: shares(40),
+                avg_fill_price: None,
+            },
+        );
+        if let Ok(transition) = outcome {
+            assert_ne!(
+                transition.next.state(),
+                OrderState::Submitted,
+                "reconciliation re-fired the order"
+            );
+        }
+    }
+}
+
+/// The edge itself does not exist: only `PREFLIGHT` may reach `SUBMITTED`.
+#[test]
+fn only_preflight_reaches_submitted() {
+    for from in OrderState::ALL {
+        assert_eq!(
+            from.can_transition(OrderState::Submitted),
+            from == OrderState::Preflight,
+            "{from} -> SUBMITTED"
+        );
+    }
+}
+
+// ── terminal ─────────────────────────────────────────────────────────────────
+
+/// A sealed order accepts no new event.
+#[test]
+fn terminal_orders_refuse_every_event() {
+    let filled = step(&resting(100), fill("F-1", 100, 10_000)).next;
+    let cancelled = step(
+        &step(&resting(100), OrderEvent::CancelRequested).next,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(100),
+        },
+    )
+    .next;
+    let rejected = step(
+        &fresh(100),
+        OrderEvent::PreflightDenied {
+            reason: "X".to_string(),
+        },
+    )
+    .next;
+
+    let events = [
+        OrderEvent::PreflightPassed,
+        OrderEvent::Submitted {
+            order_id: OrderId::new("BRK-9").expect("order id"),
+        },
+        OrderEvent::Ack,
+        fill("F-NEW", 1, 10_000),
+        OrderEvent::CancelRequested,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(0),
+        },
+        OrderEvent::CancelRejected,
+        OrderEvent::Rejected {
+            reason: "X".to_string(),
+        },
+        OrderEvent::Unknown {
+            reason: "X".to_string(),
+        },
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Ack,
+            order_id: None,
+            cumulative_filled: shares(0),
+            avg_fill_price: None,
+        },
+    ];
+
+    for record in [&filled, &cancelled, &rejected] {
+        assert!(record.state().is_terminal());
+        for event in &events {
+            let err = reduce_order(record, event).expect_err("terminal refuses");
+            assert!(
+                matches!(err, ExecutionError::IllegalTransition { .. }),
+                "{:?} + {event:?} produced {err:?}",
+                record.state()
+            );
+        }
+    }
+}
+
+// ── restart (serde) ──────────────────────────────────────────────────────────
+
+/// `IMP-CODE-RULES` §11 "restart_replay_equals_continuous_run": a pending order
+/// persisted and read back produces the same result from the same event.
+#[test]
+fn restart_replay_equals_continuous_run() {
+    let pending = step(&resting(100), fill("F-1", 40, 10_000)).next;
+
+    let json = serde_json::to_string(&pending).expect("serialize");
+    let reloaded: OrderRecord = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(reloaded, pending);
+
+    let continuous = step(&pending, fill("F-2", 60, 10_050));
+    let after_restart = step(&reloaded, fill("F-2", 60, 10_050));
+    assert_eq!(after_restart.next, continuous.next);
+    assert_eq!(after_restart.effects, continuous.effects);
+    assert_eq!(after_restart.reason, continuous.reason);
+}
+
+/// Every record read back from storage goes through the invariant check.
+/// Deleting that call is the negative control for this file.
+#[test]
+fn wire_refuses_a_record_that_does_not_balance() {
+    let pending = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let json = serde_json::to_string(&pending).expect("serialize");
+    // 40 filled + 50 remaining + 0 cancelled != 100 submitted.
+    let tampered = json.replace(
+        "\"remaining\":{\"raw\":60,\"scale\":0}",
+        "\"remaining\":{\"raw\":50,\"scale\":0}",
+    );
+    assert_ne!(tampered, json, "fixture did not match the serialized shape");
+
+    let err = serde_json::from_str::<OrderRecord>(&tampered).expect_err("unbalanced");
+    assert!(err.to_string().contains("conservation"), "got {err}");
+}
+
+/// A terminal state cannot carry a working remainder.
+#[test]
+fn wire_refuses_a_terminal_record_with_a_remainder() {
+    let pending = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let json = serde_json::to_string(&pending)
+        .expect("serialize")
+        .replace("\"PARTIAL\"", "\"FILLED\"");
+
+    let err = serde_json::from_str::<OrderRecord>(&json).expect_err("terminal with remainder");
+    assert!(err.to_string().contains("conservation"), "got {err}");
+}
+
+/// An unknown field is refused rather than silently dropped.
+#[test]
+fn wire_refuses_an_unknown_field() {
+    let pending = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let json = serde_json::to_string(&pending)
+        .expect("serialize")
+        .replacen('{', "{\"shadow_qty\":7,", 1);
+
+    let err = serde_json::from_str::<OrderRecord>(&json).expect_err("unknown field");
+    assert!(err.to_string().contains("shadow_qty"), "got {err}");
+}
+
+/// A working order without its broker order id cannot be attributed, so it
+/// cannot be loaded.
+#[test]
+fn wire_refuses_a_working_order_without_an_order_id() {
+    let pending = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let json = serde_json::to_string(&pending)
+        .expect("serialize")
+        .replace("\"order_id\":\"BRK-1\"", "\"order_id\":null");
+
+    let err = serde_json::from_str::<OrderRecord>(&json).expect_err("no order id");
+    assert!(err.to_string().contains("order_id"), "got {err}");
+}
+
+/// An order whose stored quantity disagrees with its own intent is refused.
+#[test]
+fn wire_refuses_a_submitted_quantity_that_left_the_intent_behind() {
+    let pending = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let json = serde_json::to_string(&pending).expect("serialize").replace(
+        "\"submitted_qty\":{\"raw\":100,\"scale\":0}",
+        "\"submitted_qty\":{\"raw\":140,\"scale\":0}",
+    );
+
+    let err = serde_json::from_str::<OrderRecord>(&json).expect_err("qty drift");
+    assert!(err.to_string().contains("conservation"), "got {err}");
+}
+
+// ── intent validation (IMP-40 §9) ────────────────────────────────────────────
+
+#[test]
+fn a_limit_order_requires_a_positive_limit_price() {
+    let attempt = |limit: Option<Price>| {
+        OrderIntent::new(
+            "INT-1",
+            key(),
+            "ACCT",
+            instrument(),
+            Side::Buy,
+            OrderKind::Limit,
+            TimeInForce::Day,
+            shares(10),
+            limit,
+            0,
+            ScenarioPin::new("SC-1", 1).expect("scenario pin"),
+            PackagePin::new("PKG-1", PACKAGE_HASH).expect("package pin"),
+            "DEC-1",
+        )
+    };
+    assert_eq!(
+        attempt(None).expect_err("no limit"),
+        ExecutionError::invalid_field(
+            "order_intent.limit_price",
+            "a LIMIT order requires a limit price"
+        )
+    );
+    assert_eq!(
+        attempt(Some(price(0))).expect_err("zero limit"),
+        ExecutionError::invalid_field(
+            "order_intent.limit_price",
+            "a limit price must be greater than zero"
+        )
+    );
+    assert!(attempt(Some(price(10_000))).is_ok());
+}
+
+#[test]
+fn a_market_order_refuses_a_limit_price() {
+    let err = OrderIntent::new(
+        "INT-1",
+        key(),
+        "ACCT",
+        instrument(),
+        Side::Buy,
+        OrderKind::Market,
+        TimeInForce::Ioc,
+        shares(10),
+        Some(price(10_000)),
+        0,
+        ScenarioPin::new("SC-1", 1).expect("scenario pin"),
+        PackagePin::new("PKG-1", PACKAGE_HASH).expect("package pin"),
+        "DEC-1",
+    )
+    .expect_err("market with limit");
+    assert_eq!(
+        err,
+        ExecutionError::invalid_field(
+            "order_intent.limit_price",
+            "a MARKET order must not carry a limit price"
+        )
+    );
+}
+
+#[test]
+fn an_intent_refuses_blank_ids_and_a_non_positive_quantity() {
+    let build = |intent_id: &str, qty: i64| {
+        OrderIntent::new(
+            intent_id,
+            key(),
+            "ACCT",
+            instrument(),
+            Side::Buy,
+            OrderKind::Market,
+            TimeInForce::Day,
+            shares(qty),
+            None,
+            0,
+            ScenarioPin::new("SC-1", 1).expect("scenario pin"),
+            PackagePin::new("PKG-1", PACKAGE_HASH).expect("package pin"),
+            "DEC-1",
+        )
+    };
+    assert_eq!(
+        build("   ", 10).expect_err("blank intent id"),
+        ExecutionError::invalid_field("order_intent.intent_id", "must not be blank")
+    );
+    assert_eq!(
+        build("INT-1", 0).expect_err("zero qty"),
+        ExecutionError::invalid_field("order_intent.qty", "must be greater than zero")
+    );
+    assert!(ScenarioPin::new("  ", 1).is_err());
+    assert!(PackagePin::new("PKG-1", "not-a-hash").is_err());
+}
+
+// ── idempotency (IMP-CODE-RULES §7) ──────────────────────────────────────────
+
+/// The digest is pinned to a literal. It must survive a restart, a rebuild and
+/// a platform change, so a change here is a contract change.
+#[test]
+fn idempotency_key_is_a_pinned_digest() {
+    assert_eq!(
+        key().as_str(),
+        "7a798867e2c3e624e2b652026e8a6f463c6924e4622bc5b1781491e66e341d3a"
+    );
+    // Same inputs, same key — the guarantee a restart depends on.
+    assert_eq!(
+        key(),
+        IdempotencyKey::derive("KR-ACCT-1", &instrument(), "INT-0001", 7).expect("key")
+    );
+}
+
+/// Moving any single input moves the key.
+#[test]
+fn idempotency_key_moves_with_every_field() {
+    let other_instrument = InstrumentId::new("KRX:000660").expect("instrument");
+    let variants = [
+        IdempotencyKey::derive("KR-ACCT-2", &instrument(), "INT-0001", 7).expect("key"),
+        IdempotencyKey::derive("KR-ACCT-1", &other_instrument, "INT-0001", 7).expect("key"),
+        IdempotencyKey::derive("KR-ACCT-1", &instrument(), "INT-0002", 7).expect("key"),
+        IdempotencyKey::derive("KR-ACCT-1", &instrument(), "INT-0001", 8).expect("key"),
+    ];
+    for variant in &variants {
+        assert_ne!(*variant, key());
+    }
+    // And they are all different from each other.
+    for (index, left) in variants.iter().enumerate() {
+        for right in &variants[index + 1..] {
+            assert_ne!(left, right);
+        }
+    }
+}
+
+/// The length prefix is what stops a field from impersonating the next one:
+/// `("ab", "c")` and `("a", "bc")` would collide under plain concatenation.
+#[test]
+fn idempotency_framing_defeats_separator_injection() {
+    let left =
+        IdempotencyKey::derive("ab", &InstrumentId::new("c").expect("i"), "X", 1).expect("key");
+    let right =
+        IdempotencyKey::derive("a", &InstrumentId::new("bc").expect("i"), "X", 1).expect("key");
+    assert_ne!(left, right);
+
+    let colon =
+        IdempotencyKey::derive("a:b", &InstrumentId::new("c").expect("i"), "X", 1).expect("key");
+    let newline =
+        IdempotencyKey::derive("a\nb", &InstrumentId::new("c").expect("i"), "X", 1).expect("key");
+    assert_ne!(colon, newline);
+}
+
+#[test]
+fn idempotency_key_refuses_blank_inputs_and_malformed_hex() {
+    assert!(IdempotencyKey::derive("", &instrument(), "INT-1", 0).is_err());
+    assert!(IdempotencyKey::derive("ACCT", &instrument(), "  ", 0).is_err());
+    assert!(IdempotencyKey::parse("ABCD").is_err());
+    assert!(IdempotencyKey::parse(key().as_str().to_uppercase()).is_err());
+    assert!(IdempotencyKey::parse(key().as_str()).is_ok());
+}
+
+/// The §7 table, every state. Nothing outside `FILLED`/`CANCELLED` replays and
+/// nothing at all blindly resends.
+#[test]
+fn idempotency_disposition_covers_every_state() {
+    assert_eq!(
+        IdempotencyDisposition::for_replay(None),
+        IdempotencyDisposition::Fresh
+    );
+
+    for state in OrderState::ALL {
+        let record = record_in_state(state);
+        let disposition = IdempotencyDisposition::for_replay(Some(&record));
+        let expected = match state {
+            OrderState::Filled | OrderState::Cancelled => "REPLAY",
+            OrderState::Rejected => "NEW_REVISION",
+            _ => "RECONCILE",
+        };
+        let actual = match disposition {
+            IdempotencyDisposition::Replay { .. } => "REPLAY",
+            IdempotencyDisposition::NewRevisionRequired => "NEW_REVISION",
+            IdempotencyDisposition::Reconcile => "RECONCILE",
+            IdempotencyDisposition::Fresh => "FRESH",
+        };
+        assert_eq!(actual, expected, "state {state}");
+    }
+}
+
+/// Builds a record genuinely in `state` by driving the reducer, so the table
+/// above is checked against reachable states rather than hand-built structs.
+fn record_in_state(state: OrderState) -> OrderRecord {
+    match state {
+        OrderState::Intent => fresh(100),
+        OrderState::Preflight => step(&fresh(100), OrderEvent::PreflightPassed).next,
+        OrderState::Submitted => {
+            let preflight = step(&fresh(100), OrderEvent::PreflightPassed).next;
+            step(
+                &preflight,
+                OrderEvent::Submitted {
+                    order_id: OrderId::new("BRK-1").expect("order id"),
+                },
+            )
+            .next
+        }
+        OrderState::Ack => resting(100),
+        OrderState::Partial => step(&resting(100), fill("F-1", 40, 10_000)).next,
+        OrderState::PendingCancel => step(&resting(100), OrderEvent::CancelRequested).next,
+        OrderState::Filled => step(&resting(100), fill("F-1", 100, 10_000)).next,
+        OrderState::Cancelled => {
+            step(
+                &step(&resting(100), OrderEvent::CancelRequested).next,
+                OrderEvent::CancelAck {
+                    cancelled_qty: shares(100),
+                },
+            )
+            .next
+        }
+        OrderState::Rejected => {
+            step(
+                &fresh(100),
+                OrderEvent::PreflightDenied {
+                    reason: "X".to_string(),
+                },
+            )
+            .next
+        }
+        OrderState::UnknownRecovery => unknown_after_partial(),
+    }
+}
+
+/// Every one of the eleven states is reachable through the reducer, so the
+/// tables above cover the real machine and not a subset of it.
+#[test]
+fn every_order_state_is_reachable() {
+    for state in OrderState::ALL {
+        assert_eq!(record_in_state(state).state(), state);
+    }
+}
+
+// ── broker error table (IMP-40 §12) ──────────────────────────────────────────
+
+/// The `class x state` table in full: 6 classes x the 10 `OrderState`
+/// variants, with the expectation written from `IMP-40` §12 rather than copied
+/// from the implementation.
+#[test]
+fn broker_error_table_is_exhaustive() {
+    let policy = RetryPolicy::new(3).expect("policy");
+    let mut rows = 0;
+
+    for class in BrokerErrorClass::ALL {
+        for state in OrderState::ALL {
+            rows += 1;
+            let action = next_action(class, state, 0, &policy);
+            let expected = if state.is_terminal() {
+                BrokerAction::Escalate
+            } else {
+                match class {
+                    BrokerErrorClass::Auth | BrokerErrorClass::MarketState => {
+                        BrokerAction::Escalate
+                    }
+                    BrokerErrorClass::AmbiguousSubmit => BrokerAction::Reconcile,
+                    BrokerErrorClass::PermanentReject => {
+                        if state.can_transition(OrderState::Rejected) {
+                            BrokerAction::Terminal(OrderState::Rejected)
+                        } else {
+                            BrokerAction::Reconcile
+                        }
+                    }
+                    BrokerErrorClass::RetryableTransport | BrokerErrorClass::RateLimit => {
+                        if state == OrderState::Preflight {
+                            BrokerAction::Retry { after_attempt: 0 }
+                        } else {
+                            BrokerAction::Reconcile
+                        }
+                    }
+                }
+            };
+            assert_eq!(action, expected, "{class} x {state}");
+        }
+    }
+    assert_eq!(OrderState::ALL.len(), 10);
+    assert_eq!(rows, 60);
+}
+
+/// `IMP-40` §12: an ambiguous submit reconciles first and never blind-retries,
+/// no matter how few attempts have been made.
+#[test]
+fn ambiguous_submit_never_retries() {
+    let policy = RetryPolicy::new(10).expect("policy");
+    for state in OrderState::ALL {
+        for attempts in 0..3 {
+            let action = next_action(BrokerErrorClass::AmbiguousSubmit, state, attempts, &policy);
+            assert_ne!(
+                action,
+                BrokerAction::Retry {
+                    after_attempt: attempts
+                },
+                "{state} after {attempts} attempts"
+            );
+        }
+    }
+}
+
+/// A retry is only ever offered before the order could have reached the broker.
+#[test]
+fn retry_is_offered_only_before_submission() {
+    let policy = RetryPolicy::new(3).expect("policy");
+    for class in BrokerErrorClass::ALL {
+        for state in OrderState::ALL {
+            if let BrokerAction::Retry { .. } = next_action(class, state, 0, &policy) {
+                assert_eq!(state, OrderState::Preflight, "{class} retried from {state}");
+            }
+        }
+    }
+}
+
+/// The retry budget is a bound, not a suggestion; past it the failure goes to a
+/// human instead of looping.
+#[test]
+fn retry_stops_at_the_attempt_bound() {
+    let policy = RetryPolicy::new(2).expect("policy");
+    assert_eq!(
+        next_action(
+            BrokerErrorClass::RetryableTransport,
+            OrderState::Preflight,
+            0,
+            &policy
+        ),
+        BrokerAction::Retry { after_attempt: 0 }
+    );
+    assert_eq!(
+        next_action(
+            BrokerErrorClass::RateLimit,
+            OrderState::Preflight,
+            1,
+            &policy
+        ),
+        BrokerAction::Retry { after_attempt: 1 }
+    );
+    assert_eq!(
+        next_action(
+            BrokerErrorClass::RateLimit,
+            OrderState::Preflight,
+            2,
+            &policy
+        ),
+        BrokerAction::Escalate
+    );
+    assert!(RetryPolicy::new(0).is_err());
+}

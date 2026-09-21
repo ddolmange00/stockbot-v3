@@ -118,6 +118,7 @@ pub mod capital;
 pub mod error;
 pub mod event;
 pub mod intent;
+pub mod policies;
 pub mod policy;
 pub mod reducer;
 pub mod safety;
@@ -127,6 +128,10 @@ pub use capital::{Reservation, ReservationClass, SagaState};
 pub use error::{Invariant, PositionError};
 pub use event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder};
 pub use intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
+pub use policies::{
+    ForecastLean, LadderStage, ManageFacts, ManageFactsInput, Proposal, Ratio, Rule,
+    StrategyParams, StrategyPolicy, Tp1Anchor, align_limit, align_stop,
+};
 pub use policy::{HoldPolicy, PolicyContext, PositionPolicy, PromotionGate};
 pub use reducer::reduce_position;
 pub use state::{

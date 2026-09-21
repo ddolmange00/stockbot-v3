@@ -319,6 +319,17 @@ fn on_cancel_requested(
 /// The broker acknowledged the cancel. Only now is anything released, and only
 /// **this order's** remainder — an acknowledgement for one rung can never free
 /// capital attributable to another (GPT-AUTO-CHECK-8c-0002 P0-2).
+///
+/// The event resolves [`RungStatus::CancelPending`] and nothing else. A
+/// `Working` rung has no cancel in flight, so an acknowledgement for it is a
+/// contradiction and is refused rather than treated as a shortcut from
+/// `Working` straight to `Reaped` (GPT-AUTO-CHECK-8c-0003 P1; owner decision 1,
+/// GPT-REPLY-8c-0002). A cancellation the broker originated on its own — an
+/// exchange-side pull with no local request — carries no `CancelPending` state
+/// either, and is expressed through the reconciliation path
+/// ([`PositionEvent::LostAck`] then an attributed [`PositionEvent::Reconciled`]),
+/// which reaps the rung from broker truth instead of from a request we never
+/// made.
 fn on_cancel_ack(
     state: &PositionState,
     order_id: &OrderId,
@@ -328,11 +339,14 @@ fn on_cancel_ack(
         .ladder()
         .by_order(order_id)
         .ok_or_else(|| PositionError::UnattributedFill(order_id.to_string()))?;
-    if !rung.status().is_open() {
-        return Err(PositionError::UnplannedAdd(format!(
-            "order {order_id} is {} and has nothing to cancel",
-            rung.status()
-        )));
+    if rung.status() != RungStatus::CancelPending {
+        return Err(PositionError::invalid_field(
+            "cancel_ack.order_id",
+            &format!(
+                "cancel not requested: order {order_id} is {} and has no cancel in flight",
+                rung.status()
+            ),
+        ));
     }
     let order = rung
         .order()
@@ -832,6 +846,23 @@ fn on_lost_ack(state: &PositionState) -> Result<Mechanical, PositionError> {
     ))
 }
 
+/// Orders that still own part of this position's reservation.
+///
+/// An order is "still owning" while its rung is open — `Working` or
+/// `CancelPending`. Both can still fill, so both still need their remainder
+/// reserved. This is deliberately *not* [`crate::PlannedLadder::open`], which
+/// answers the narrower question "what does a kill have to ask to cancel" and
+/// therefore skips the rungs whose cancel is already in flight.
+fn live_order_ids(state: &PositionState) -> Vec<OrderId> {
+    state
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| rung.status().is_open())
+        .filter_map(|rung| rung.order().map(|order| order.order_id().clone()))
+        .collect()
+}
+
 /// Settles recovery from execution's reconciliation.
 ///
 /// A net position snapshot is **observation**, not allocation: two different
@@ -839,6 +870,19 @@ fn on_lost_ack(state: &PositionState) -> Result<Mechanical, PositionError> {
 /// say which reservation filled. Without a per-order allocation the capital
 /// stays recovery-locked and the phase stays `UNKNOWN_RECOVERY`
 /// (GPT-AUTO-CHECK-8c-0002 P0-3, `STRATEGY.md` §14).
+///
+/// A *partial* allocation is the same problem one step further in: it names
+/// some of the orders that own the reservation and stays silent about the
+/// rest. Totalling only what it names and settling the whole reservation from
+/// that total returns an omitted — still live — order's capital to free cash,
+/// where it can be spent a second time while the broker is still able to fill
+/// it. So the allocation has to cover **every** live order before the saga may
+/// terminate; short of that the reservation keeps the omitted orders' exact
+/// remainders under `RECOVERY_LOCK` and the phase stays `UNKNOWN_RECOVERY`
+/// (GPT-AUTO-CHECK-8c-0003 P0-1).
+///
+/// Duplicate order ids are refused before any total is accumulated: the same
+/// order counted twice is not an allocation, it is a corrupt one.
 fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanical, PositionError> {
     let scale = state.avg_price().scale();
     if truth.qty.scale() != 0 || truth.qty.raw() < 0 {
@@ -871,9 +915,36 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
         ));
     }
 
+    // An order counted twice would inflate both totals. Refused before a
+    // single share is accumulated, so a corrupt allocation cannot half-apply.
+    for (position, allocation) in truth.orders.iter().enumerate() {
+        if truth.orders[..position]
+            .iter()
+            .any(|earlier| earlier.order_id == allocation.order_id)
+        {
+            return Err(PositionError::invalid_field(
+                "reconciled.orders",
+                &format!(
+                    "order {} appears in the allocation more than once",
+                    allocation.order_id
+                ),
+            ));
+        }
+    }
+
+    // Completeness is measured against the ladder as it stands *before* the
+    // allocation is applied: those are the orders whose capital is at stake.
+    let omitted: Vec<OrderId> = live_order_ids(state)
+        .into_iter()
+        .filter(|live| {
+            !truth
+                .orders
+                .iter()
+                .any(|allocation| &allocation.order_id == live)
+        })
+        .collect();
+
     let mut ladder = state.ladder().clone();
-    let mut reserved_total: i64 = 0;
-    let mut committed_total: i64 = 0;
     for allocation in &truth.orders {
         let (index, rung) = ladder
             .by_order(&allocation.order_id)
@@ -894,9 +965,42 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
         } else {
             RungStatus::Reaped
         };
-        reserved_total += allocation.remaining.raw();
-        committed_total += allocation.cumulative_filled.raw();
         ladder = ladder.replace(index, rung.with_order(progress, status))?;
+    }
+
+    // The reservation is derived from the order book, not from the allocation
+    // list. An order the allocation skipped therefore keeps contributing its
+    // last known remainder instead of silently contributing zero.
+    let mut reserved_total: i64 = 0;
+    let mut committed_total: i64 = 0;
+    for rung in ladder.rungs() {
+        let Some(order) = rung.order() else {
+            continue;
+        };
+        committed_total = committed_total
+            .checked_add(order.cumulative_filled().raw())
+            .ok_or(PositionError::Overflow("reconciled.committed_total"))?;
+        if rung.status().is_open() {
+            reserved_total = reserved_total
+                .checked_add(order.remaining_qty().raw())
+                .ok_or(PositionError::Overflow("reconciled.reserved_total"))?;
+        }
+    }
+
+    if !omitted.is_empty() && reservation.saga() == SagaState::RecoveryLock {
+        // Incomplete attribution cannot leave the recovery lock. The book stays
+        // frozen (`Invariant::UnknownRecoveryFrozen`) and the omitted orders'
+        // remainders stay locked.
+        reservation = reservation
+            .retain_locked(Qty::new(reserved_total, 0)?, Qty::new(committed_total, 0)?)?;
+        return Ok((
+            state
+                .with_ladder(ladder)
+                .with_reservation(reservation)
+                .with_phase(PositionPhase::UnknownRecovery),
+            Vec::new(),
+            ReasonCode::AwaitingReconcile,
+        ));
     }
 
     if reservation.saga() == SagaState::RecoveryLock {

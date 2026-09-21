@@ -1,0 +1,1029 @@
+{
+  "generated_by": "scratchpad/gen_policy_parity.py (S8 D ③ W5)",
+  "market": "KR",
+  "price_scale": 0,
+  "qty_scale": 0,
+  "note": "Python observations, not hand-computed values. Prices are whole KRW in the 1 KRW KRX tick band; *_tick_down / *_tick_up are round_to_kr_tick of the same float.",
+  "cases": [
+    {
+      "id": "protective_mark_equals_stop",
+      "rule": "protective",
+      "inputs": {
+        "mark": 1400,
+        "current_stop": 1400
+      },
+      "python": {
+        "fires": true
+      }
+    },
+    {
+      "id": "protective_mark_one_tick_above_stop",
+      "rule": "protective",
+      "inputs": {
+        "mark": 1401,
+        "current_stop": 1400
+      },
+      "python": {
+        "fires": false
+      }
+    },
+    {
+      "id": "giveback_mfe_1r_frac_exactly_40pct",
+      "rule": "giveback",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1600,
+        "mark": 1560,
+        "giveback_arm_r": 1.0,
+        "giveback_frac": 0.4
+      },
+      "python": {
+        "evaluated": true,
+        "mfe_r": 1.0,
+        "giveback_fraction": 0.4,
+        "fires": true
+      }
+    },
+    {
+      "id": "giveback_frac_39pct_below_threshold",
+      "rule": "giveback",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1600,
+        "mark": 1561,
+        "giveback_arm_r": 1.0,
+        "giveback_frac": 0.4
+      },
+      "python": {
+        "evaluated": true,
+        "mfe_r": 1.0,
+        "giveback_fraction": 0.39,
+        "fires": false
+      }
+    },
+    {
+      "id": "giveback_mfe_below_1r",
+      "rule": "giveback",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1599,
+        "mark": 1540,
+        "giveback_arm_r": 1.0,
+        "giveback_frac": 0.4
+      },
+      "python": {
+        "evaluated": true,
+        "mfe_r": 0.99,
+        "giveback_fraction": 0.5959595959595959,
+        "fires": false
+      }
+    },
+    {
+      "id": "giveback_no_positive_excursion",
+      "rule": "giveback",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1500,
+        "mark": 1450,
+        "giveback_arm_r": 1.0,
+        "giveback_frac": 0.4
+      },
+      "python": {
+        "evaluated": false,
+        "mfe_r": null,
+        "giveback_fraction": null,
+        "fires": false
+      }
+    },
+    {
+      "id": "giveback_deep_winner_half_back",
+      "rule": "giveback",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1800,
+        "mark": 1650,
+        "giveback_arm_r": 1.0,
+        "giveback_frac": 0.4
+      },
+      "python": {
+        "evaluated": true,
+        "mfe_r": 3.0,
+        "giveback_fraction": 0.5,
+        "fires": true
+      }
+    },
+    {
+      "id": "reverse_signal_loser_two_axes",
+      "rule": "reverse_signal",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1549,
+        "mark": 1440,
+        "entry_structure_lo": 1450,
+        "lean": "exit",
+        "forecast_axes": 2,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.49,
+        "structure_broken": true,
+        "fires": true
+      }
+    },
+    {
+      "id": "reverse_signal_mfe_exactly_min",
+      "rule": "reverse_signal",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1550,
+        "mark": 1440,
+        "entry_structure_lo": 1450,
+        "lean": "exit",
+        "forecast_axes": 2,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.5,
+        "structure_broken": true,
+        "fires": false
+      }
+    },
+    {
+      "id": "reverse_signal_single_axis",
+      "rule": "reverse_signal",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1549,
+        "mark": 1440,
+        "entry_structure_lo": 1450,
+        "lean": "exit",
+        "forecast_axes": 1,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.49,
+        "structure_broken": true,
+        "fires": false
+      }
+    },
+    {
+      "id": "reverse_signal_structure_intact",
+      "rule": "reverse_signal",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1549,
+        "mark": 1460,
+        "entry_structure_lo": 1450,
+        "lean": "exit",
+        "forecast_axes": 2,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.49,
+        "structure_broken": false,
+        "fires": false
+      }
+    },
+    {
+      "id": "reverse_signal_lean_hold",
+      "rule": "reverse_signal",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1549,
+        "mark": 1440,
+        "entry_structure_lo": 1450,
+        "lean": "hold",
+        "forecast_axes": 2,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.49,
+        "structure_broken": true,
+        "fires": false
+      }
+    },
+    {
+      "id": "reverse_signal_structure_unknown",
+      "rule": "reverse_signal",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1549,
+        "mark": 1440,
+        "entry_structure_lo": null,
+        "lean": "exit",
+        "forecast_axes": 2,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.49,
+        "structure_broken": false,
+        "fires": false
+      }
+    },
+    {
+      "id": "structure_raise_swing_below_mark",
+      "rule": "structure_raise",
+      "inputs": {
+        "current_stop": 1400,
+        "swing_low": 1450,
+        "mark": 1520
+      },
+      "python": {
+        "consumed_swing_low": 1450,
+        "candidate": 1448.55,
+        "candidate_tick_down": 1448,
+        "fires": true
+      }
+    },
+    {
+      "id": "structure_raise_swing_at_mark",
+      "rule": "structure_raise",
+      "inputs": {
+        "current_stop": 1400,
+        "swing_low": 1520,
+        "mark": 1520
+      },
+      "python": {
+        "consumed_swing_low": null,
+        "candidate": null,
+        "candidate_tick_down": null,
+        "fires": false
+      }
+    },
+    {
+      "id": "structure_raise_swing_above_mark",
+      "rule": "structure_raise",
+      "inputs": {
+        "current_stop": 1400,
+        "swing_low": 1560,
+        "mark": 1520
+      },
+      "python": {
+        "consumed_swing_low": null,
+        "candidate": null,
+        "candidate_tick_down": null,
+        "fires": false
+      }
+    },
+    {
+      "id": "structure_raise_candidate_below_current",
+      "rule": "structure_raise",
+      "inputs": {
+        "current_stop": 1460,
+        "swing_low": 1450,
+        "mark": 1520
+      },
+      "python": {
+        "consumed_swing_low": 1450,
+        "candidate": null,
+        "candidate_tick_down": null,
+        "fires": false
+      }
+    },
+    {
+      "id": "structure_raise_swing_absent",
+      "rule": "structure_raise",
+      "inputs": {
+        "current_stop": 1400,
+        "swing_low": null,
+        "mark": 1520
+      },
+      "python": {
+        "consumed_swing_low": null,
+        "candidate": null,
+        "candidate_tick_down": null,
+        "fires": false
+      }
+    },
+    {
+      "id": "structure_raise_round_number_swing",
+      "rule": "structure_raise",
+      "inputs": {
+        "current_stop": 1400,
+        "swing_low": 2000,
+        "mark": 2100
+      },
+      "python": {
+        "consumed_swing_low": 2000,
+        "candidate": 1998.0,
+        "candidate_tick_down": 1998,
+        "fires": true
+      }
+    },
+    {
+      "id": "breakeven_mfe_exactly_075r",
+      "rule": "breakeven",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "current_stop": 1400,
+        "high_water": 1575,
+        "mark": 1570,
+        "arm_r": 0.75,
+        "lock_r": 0.0
+      },
+      "python": {
+        "mfe_r": 0.75,
+        "lock_level": 1500.0,
+        "armed": 1500.0,
+        "armed_tick_down": 1500,
+        "fires": true
+      }
+    },
+    {
+      "id": "breakeven_mfe_just_below_075r",
+      "rule": "breakeven",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "current_stop": 1400,
+        "high_water": 1574,
+        "mark": 1570,
+        "arm_r": 0.75,
+        "lock_r": 0.0
+      },
+      "python": {
+        "mfe_r": 0.74,
+        "lock_level": 1500.0,
+        "armed": 1400,
+        "armed_tick_down": 1400,
+        "fires": false
+      }
+    },
+    {
+      "id": "breakeven_lock_not_below_mark",
+      "rule": "breakeven",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "current_stop": 1400,
+        "high_water": 1575,
+        "mark": 1500,
+        "arm_r": 0.75,
+        "lock_r": 0.0
+      },
+      "python": {
+        "mfe_r": 0.75,
+        "lock_level": 1500.0,
+        "armed": 1400,
+        "armed_tick_down": 1400,
+        "fires": false
+      }
+    },
+    {
+      "id": "breakeven_current_stop_already_at_entry",
+      "rule": "breakeven",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "current_stop": 1500,
+        "high_water": 1575,
+        "mark": 1570,
+        "arm_r": 0.75,
+        "lock_r": 0.0
+      },
+      "python": {
+        "mfe_r": 0.75,
+        "lock_level": 1500.0,
+        "armed": 1500,
+        "armed_tick_down": 1500,
+        "fires": false
+      }
+    },
+    {
+      "id": "breakeven_deep_winner",
+      "rule": "breakeven",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "current_stop": 1400,
+        "high_water": 1590,
+        "mark": 1580,
+        "arm_r": 0.75,
+        "lock_r": 0.0
+      },
+      "python": {
+        "mfe_r": 0.9,
+        "lock_level": 1500.0,
+        "armed": 1500.0,
+        "armed_tick_down": 1500,
+        "fires": true
+      }
+    },
+    {
+      "id": "tp1_mark_exactly_at_target",
+      "rule": "tp1",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp1_r": 1.0,
+        "tp1_fraction": 0.4,
+        "anchor": "r_multiple",
+        "target_at_entry": null,
+        "qty_open": 100,
+        "mark": 1600,
+        "current_stop": 1400
+      },
+      "python": {
+        "target": 1600.0,
+        "target_tick_up": 1600,
+        "scale_out_qty": 40,
+        "new_stop": 1500,
+        "new_stop_tick_down": 1500,
+        "fires": true
+      }
+    },
+    {
+      "id": "tp1_mark_one_tick_below_target",
+      "rule": "tp1",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp1_r": 1.0,
+        "tp1_fraction": 0.4,
+        "anchor": "r_multiple",
+        "target_at_entry": null,
+        "qty_open": 100,
+        "mark": 1599,
+        "current_stop": 1400
+      },
+      "python": {
+        "target": 1600.0,
+        "target_tick_up": 1600,
+        "scale_out_qty": 40,
+        "new_stop": 1500,
+        "new_stop_tick_down": 1500,
+        "fires": false
+      }
+    },
+    {
+      "id": "tp1_structure_anchor_closer",
+      "rule": "tp1",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp1_r": 1.0,
+        "tp1_fraction": 0.4,
+        "anchor": "structure_target",
+        "target_at_entry": 1570,
+        "qty_open": 100,
+        "mark": 1600,
+        "current_stop": 1400
+      },
+      "python": {
+        "target": 1570,
+        "target_tick_up": 1570,
+        "scale_out_qty": 40,
+        "new_stop": 1500,
+        "new_stop_tick_down": 1500,
+        "fires": true
+      }
+    },
+    {
+      "id": "tp1_structure_anchor_further",
+      "rule": "tp1",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp1_r": 1.0,
+        "tp1_fraction": 0.4,
+        "anchor": "structure_target",
+        "target_at_entry": 1800,
+        "qty_open": 100,
+        "mark": 1600,
+        "current_stop": 1400
+      },
+      "python": {
+        "target": 1600.0,
+        "target_tick_up": 1600,
+        "scale_out_qty": 40,
+        "new_stop": 1500,
+        "new_stop_tick_down": 1500,
+        "fires": true
+      }
+    },
+    {
+      "id": "tp1_structure_anchor_degenerate",
+      "rule": "tp1",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp1_r": 1.0,
+        "tp1_fraction": 0.4,
+        "anchor": "structure_target",
+        "target_at_entry": 1450,
+        "qty_open": 100,
+        "mark": 1600,
+        "current_stop": 1400
+      },
+      "python": {
+        "target": 1600.0,
+        "target_tick_up": 1600,
+        "scale_out_qty": 40,
+        "new_stop": 1500,
+        "new_stop_tick_down": 1500,
+        "fires": true
+      }
+    },
+    {
+      "id": "tp1_fraction_rounds_to_zero",
+      "rule": "tp1",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp1_r": 1.0,
+        "tp1_fraction": 0.4,
+        "anchor": "r_multiple",
+        "target_at_entry": null,
+        "qty_open": 2,
+        "mark": 1600,
+        "current_stop": 1400
+      },
+      "python": {
+        "target": 1600.0,
+        "target_tick_up": 1600,
+        "scale_out_qty": 0,
+        "new_stop": 1500,
+        "new_stop_tick_down": 1500,
+        "fires": false
+      }
+    },
+    {
+      "id": "tp1_stop_already_above_entry",
+      "rule": "tp1",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp1_r": 1.0,
+        "tp1_fraction": 0.4,
+        "anchor": "r_multiple",
+        "target_at_entry": null,
+        "qty_open": 100,
+        "mark": 1600,
+        "current_stop": 1520
+      },
+      "python": {
+        "target": 1600.0,
+        "target_tick_up": 1600,
+        "scale_out_qty": 40,
+        "new_stop": 1520,
+        "new_stop_tick_down": 1520,
+        "fires": true
+      }
+    },
+    {
+      "id": "tp2_mark_exactly_at_target",
+      "rule": "tp2",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp2_r": 2.0,
+        "tp2_fraction": 0.5,
+        "qty_open": 60,
+        "mark": 1700,
+        "high_water": 1700,
+        "current_stop": 1500,
+        "atr_entry": 20,
+        "chandelier_mult": 3.0,
+        "trail_r": 1.0
+      },
+      "python": {
+        "target": 1700.0,
+        "target_tick_up": 1700,
+        "scale_out_qty": 30,
+        "new_stop": 1640.0,
+        "new_stop_tick_down": 1640,
+        "fires": true
+      }
+    },
+    {
+      "id": "tp2_mark_one_tick_below_target",
+      "rule": "tp2",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp2_r": 2.0,
+        "tp2_fraction": 0.5,
+        "qty_open": 60,
+        "mark": 1699,
+        "high_water": 1699,
+        "current_stop": 1500,
+        "atr_entry": 20,
+        "chandelier_mult": 3.0,
+        "trail_r": 1.0
+      },
+      "python": {
+        "target": 1700.0,
+        "target_tick_up": 1700,
+        "scale_out_qty": 30,
+        "new_stop": 1639.0,
+        "new_stop_tick_down": 1639,
+        "fires": false
+      }
+    },
+    {
+      "id": "tp2_odd_quantity_floor",
+      "rule": "tp2",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp2_r": 2.0,
+        "tp2_fraction": 0.5,
+        "qty_open": 61,
+        "mark": 1700,
+        "high_water": 1700,
+        "current_stop": 1500,
+        "atr_entry": 20,
+        "chandelier_mult": 3.0,
+        "trail_r": 1.0
+      },
+      "python": {
+        "target": 1700.0,
+        "target_tick_up": 1700,
+        "scale_out_qty": 30,
+        "new_stop": 1640.0,
+        "new_stop_tick_down": 1640,
+        "fires": true
+      }
+    },
+    {
+      "id": "tp2_no_atr_stamped",
+      "rule": "tp2",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "tp2_r": 2.0,
+        "tp2_fraction": 0.5,
+        "qty_open": 60,
+        "mark": 1700,
+        "high_water": 1700,
+        "current_stop": 1500,
+        "atr_entry": null,
+        "chandelier_mult": 3.0,
+        "trail_r": 1.0
+      },
+      "python": {
+        "target": 1700.0,
+        "target_tick_up": 1700,
+        "scale_out_qty": 30,
+        "new_stop": 1600.0,
+        "new_stop_tick_down": 1600,
+        "fires": true
+      }
+    },
+    {
+      "id": "trail_fixed_r_only_no_atr",
+      "rule": "trail",
+      "inputs": {
+        "current_stop": 1500,
+        "high_water": 1800,
+        "mark": 1790,
+        "per_share_risk": 100,
+        "trail_r": 1.0,
+        "atr_entry": null,
+        "chandelier_mult": 3.0,
+        "swing_low": null,
+        "structure_buffer_atr_mult": 0.3
+      },
+      "python": {
+        "candidate": 1700.0,
+        "candidate_tick_down": 1700,
+        "fires": true
+      }
+    },
+    {
+      "id": "trail_chandelier_dominates",
+      "rule": "trail",
+      "inputs": {
+        "current_stop": 1500,
+        "high_water": 1800,
+        "mark": 1790,
+        "per_share_risk": 100,
+        "trail_r": 1.0,
+        "atr_entry": 20,
+        "chandelier_mult": 3.0,
+        "swing_low": null,
+        "structure_buffer_atr_mult": 0.3
+      },
+      "python": {
+        "candidate": 1740.0,
+        "candidate_tick_down": 1740,
+        "fires": true
+      }
+    },
+    {
+      "id": "trail_structure_dominates",
+      "rule": "trail",
+      "inputs": {
+        "current_stop": 1500,
+        "high_water": 1800,
+        "mark": 1790,
+        "per_share_risk": 100,
+        "trail_r": 1.0,
+        "atr_entry": 20,
+        "chandelier_mult": 3.0,
+        "swing_low": 1760,
+        "structure_buffer_atr_mult": 0.3
+      },
+      "python": {
+        "candidate": 1754.0,
+        "candidate_tick_down": 1754,
+        "fires": true
+      }
+    },
+    {
+      "id": "trail_structure_at_mark_refused",
+      "rule": "trail",
+      "inputs": {
+        "current_stop": 1500,
+        "high_water": 1800,
+        "mark": 1790,
+        "per_share_risk": 100,
+        "trail_r": 1.0,
+        "atr_entry": 20,
+        "chandelier_mult": 3.0,
+        "swing_low": 1790,
+        "structure_buffer_atr_mult": 0.3
+      },
+      "python": {
+        "candidate": 1740.0,
+        "candidate_tick_down": 1740,
+        "fires": true
+      }
+    },
+    {
+      "id": "trail_structure_above_mark_refused",
+      "rule": "trail",
+      "inputs": {
+        "current_stop": 1500,
+        "high_water": 1800,
+        "mark": 1790,
+        "per_share_risk": 100,
+        "trail_r": 1.0,
+        "atr_entry": 20,
+        "chandelier_mult": 3.0,
+        "swing_low": 1795,
+        "structure_buffer_atr_mult": 0.3
+      },
+      "python": {
+        "candidate": 1740.0,
+        "candidate_tick_down": 1740,
+        "fires": true
+      }
+    },
+    {
+      "id": "trail_structure_without_atr_refused",
+      "rule": "trail",
+      "inputs": {
+        "current_stop": 1500,
+        "high_water": 1800,
+        "mark": 1790,
+        "per_share_risk": 100,
+        "trail_r": 1.0,
+        "atr_entry": null,
+        "chandelier_mult": 3.0,
+        "swing_low": 1760,
+        "structure_buffer_atr_mult": 0.3
+      },
+      "python": {
+        "candidate": 1700.0,
+        "candidate_tick_down": 1700,
+        "fires": true
+      }
+    },
+    {
+      "id": "trail_candidate_below_current_stop",
+      "rule": "trail",
+      "inputs": {
+        "current_stop": 1780,
+        "high_water": 1800,
+        "mark": 1790,
+        "per_share_risk": 100,
+        "trail_r": 1.0,
+        "atr_entry": 20,
+        "chandelier_mult": 3.0,
+        "swing_low": null,
+        "structure_buffer_atr_mult": 0.3
+      },
+      "python": {
+        "candidate": 1780,
+        "candidate_tick_down": 1780,
+        "fires": false
+      }
+    },
+    {
+      "id": "trail_structure_buffer_inexact_atr",
+      "rule": "trail",
+      "inputs": {
+        "current_stop": 1500,
+        "high_water": 1800,
+        "mark": 1790,
+        "per_share_risk": 100,
+        "trail_r": 1.0,
+        "atr_entry": 7,
+        "chandelier_mult": 3.0,
+        "swing_low": 1785,
+        "structure_buffer_atr_mult": 0.3
+      },
+      "python": {
+        "candidate": 1782.9,
+        "candidate_tick_down": 1782,
+        "fires": true
+      }
+    },
+    {
+      "id": "trail_defer_add_lean_outside_danger",
+      "rule": "trail_defer",
+      "inputs": {
+        "lean": "add",
+        "candidate": 1700,
+        "current_stop": 1500,
+        "mark": 1600,
+        "per_share_risk": 100,
+        "danger_r": 0.35
+      },
+      "python": {
+        "deferred": true
+      }
+    },
+    {
+      "id": "trail_defer_add_lean_inside_danger",
+      "rule": "trail_defer",
+      "inputs": {
+        "lean": "add",
+        "candidate": 1700,
+        "current_stop": 1500,
+        "mark": 1520,
+        "per_share_risk": 100,
+        "danger_r": 0.35
+      },
+      "python": {
+        "deferred": false
+      }
+    },
+    {
+      "id": "trail_defer_add_lean_at_danger_ceiling",
+      "rule": "trail_defer",
+      "inputs": {
+        "lean": "add",
+        "candidate": 1700,
+        "current_stop": 1500,
+        "mark": 1535,
+        "per_share_risk": 100,
+        "danger_r": 0.35
+      },
+      "python": {
+        "deferred": false
+      }
+    },
+    {
+      "id": "trail_defer_hold_lean",
+      "rule": "trail_defer",
+      "inputs": {
+        "lean": "hold",
+        "candidate": 1700,
+        "current_stop": 1500,
+        "mark": 1600,
+        "per_share_risk": 100,
+        "danger_r": 0.35
+      },
+      "python": {
+        "deferred": false
+      }
+    },
+    {
+      "id": "trail_defer_candidate_not_above_current",
+      "rule": "trail_defer",
+      "inputs": {
+        "lean": "add",
+        "candidate": 1500,
+        "current_stop": 1500,
+        "mark": 1600,
+        "per_share_risk": 100,
+        "danger_r": 0.35
+      },
+      "python": {
+        "deferred": false
+      }
+    },
+    {
+      "id": "time_stop_stalled_dead_money",
+      "rule": "time_stop",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1549,
+        "stage": "initial_risk",
+        "bars_held": 5,
+        "stall_bars": 5,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.49,
+        "action": "time_exit",
+        "fires": true
+      }
+    },
+    {
+      "id": "time_stop_one_bar_early",
+      "rule": "time_stop",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1549,
+        "stage": "initial_risk",
+        "bars_held": 4,
+        "stall_bars": 5,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.49,
+        "action": "hold",
+        "fires": false
+      }
+    },
+    {
+      "id": "time_stop_mfe_exactly_min",
+      "rule": "time_stop",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1550,
+        "stage": "initial_risk",
+        "bars_held": 5,
+        "stall_bars": 5,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.5,
+        "action": "hold",
+        "fires": false
+      }
+    },
+    {
+      "id": "time_stop_bars_unknown",
+      "rule": "time_stop",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1549,
+        "stage": "initial_risk",
+        "bars_held": null,
+        "stall_bars": 5,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.49,
+        "action": "hold",
+        "fires": false
+      }
+    },
+    {
+      "id": "time_stop_runner_not_applicable",
+      "rule": "time_stop",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1549,
+        "stage": "runner",
+        "bars_held": 9,
+        "stall_bars": 5,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 0.49,
+        "action": "hold",
+        "fires": false
+      }
+    },
+    {
+      "id": "time_stop_long_stall_but_moved",
+      "rule": "time_stop",
+      "inputs": {
+        "entry": 1500,
+        "per_share_risk": 100,
+        "high_water": 1700,
+        "stage": "initial_risk",
+        "bars_held": 20,
+        "stall_bars": 5,
+        "min_mfe_r": 0.5
+      },
+      "python": {
+        "mfe_r": 2.0,
+        "action": "hold",
+        "fires": false
+      }
+    }
+  ]
+}

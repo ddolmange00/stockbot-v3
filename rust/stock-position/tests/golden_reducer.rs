@@ -433,18 +433,34 @@ fn p1_second_resting_ladder_rung_is_sized_against_the_first() {
     assert_eq!(add_qty(&second), 10);
     assert!(second.next.total_committed_risk().expect("risk").raw() <= 66_000);
 
-    // Cancel the first leg and the whole planned thirty fits again.
-    let freed = apply(
+    // Cancel the first leg — request first, acknowledgement second — and the
+    // whole planned thirty fits again.
+    let requested = apply(
         &resting,
-        PositionEvent::CancelAck {
+        PositionEvent::CancelRequested {
             ordering: key(3),
+            order_id: order("o-L1"),
+        },
+        &ctx,
+    );
+    assert_eq!(status_of(&requested, "L1"), RungStatus::CancelPending);
+    assert_eq!(
+        requested.pending_ladder_risk().expect("pending").raw(),
+        15_000,
+        "a cancel in flight is still resting risk"
+    );
+
+    let freed = apply(
+        &requested,
+        PositionEvent::CancelAck {
+            ordering: key(4),
             order_id: order("o-L1"),
             released_qty: shares(50),
         },
         &ctx,
     );
     assert_eq!(freed.pending_ladder_risk().expect("pending").raw(), 0);
-    let reopened = step(&freed, add_event(4, 1, "o-L2"), &ctx).expect("second leg after cancel");
+    let reopened = step(&freed, add_event(5, 1, "o-L2"), &ctx).expect("second leg after cancel");
     assert_eq!(add_qty(&reopened), 30);
 }
 
@@ -776,11 +792,21 @@ fn p0_2_cancel_ack_for_one_order_cannot_release_another_rungs_reservation() {
     assert_eq!(remaining_of(&state, "o-L2"), 10);
     assert_eq!(state.reservation().reserved_qty(), shares(80));
 
+    state = apply(
+        &state,
+        PositionEvent::CancelRequested {
+            ordering: key(4),
+            order_id: order("o-L1"),
+        },
+        &ctx,
+    );
+    assert_eq!(state.reservation().reserved_qty(), shares(80));
+
     // L1 has 50 outstanding; claiming 60 would eat into L2's share.
     let err = step(
         &state,
         PositionEvent::CancelAck {
-            ordering: key(4),
+            ordering: key(5),
             order_id: order("o-L1"),
             released_qty: shares(60),
         },
@@ -793,7 +819,7 @@ fn p0_2_cancel_ack_for_one_order_cannot_release_another_rungs_reservation() {
     let ok = apply(
         &state,
         PositionEvent::CancelAck {
-            ordering: key(4),
+            ordering: key(5),
             order_id: order("o-L1"),
             released_qty: shares(50),
         },
@@ -1169,6 +1195,273 @@ fn p0_3_unbalanced_allocation_is_refused() {
     .expect_err("40 + 0 + 0 != 50 submitted");
 
     assert!(matches!(err, PositionError::ConservationViolated { .. }));
+}
+
+// ── GPT-AUTO-CHECK-8c-0003 P0-1 — a partial allocation settles nothing ──────
+
+/// Two live rungs, an allocation that names only the first. Totalling just what
+/// the allocation names and settling the whole reservation from it would return
+/// the second rung's capital to free cash while the broker can still fill it.
+/// The reservation therefore keeps the omitted rung's exact remainder locked
+/// and the phase stays `UNKNOWN_RECOVERY`.
+#[test]
+fn p0_1_partial_allocation_cannot_release_the_omitted_rung() {
+    let ctx = ctx();
+    let mut state = apply(&two_ladder_lot(), add_event(2, 0, "o-L1"), &ctx);
+    state = apply(&state, add_event(3, 1, "o-L2"), &ctx);
+    state = apply(
+        &state,
+        PositionEvent::LostAck {
+            ordering: key(4),
+            order_id: None,
+        },
+        &ctx,
+    );
+    assert_eq!(state.reservation().reserved_qty(), shares(80));
+    assert_eq!(remaining_of(&state, "o-L1"), 50);
+    assert_eq!(remaining_of(&state, "o-L2"), 10);
+    let before = state.clone();
+
+    // Execution accounted for L1 only; L2 is still live at the broker.
+    let t = step(
+        &state,
+        PositionEvent::Reconciled {
+            ordering: key(5),
+            broker_truth: BrokerTruth {
+                qty: shares(100),
+                avg_price: price(10_000),
+                orders: vec![ReconciledOrder {
+                    order_id: order("o-L1"),
+                    cumulative_filled: shares(0),
+                    remaining: shares(0),
+                    cancelled: shares(50),
+                }],
+            },
+        },
+        &ctx,
+    )
+    .expect("partial allocation recorded");
+
+    assert_eq!(t.reason, ReasonCode::AwaitingReconcile);
+    assert_eq!(t.next.phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(t.next.reservation().saga(), SagaState::RecoveryLock);
+
+    // Exactly L2's remainder is still reserved, and it is still locked cash.
+    assert_eq!(t.next.reservation().reserved_qty(), shares(10));
+    assert_eq!(t.next.reservation().committed_qty(), shares(0));
+    assert_eq!(
+        t.next
+            .reservation()
+            .hard_reserved_notional()
+            .expect("locked"),
+        money(100_000)
+    );
+
+    // L1's attributed outcome is applied; L2 is untouched and still live.
+    assert_eq!(status_of(&t.next, "L1"), RungStatus::Reaped);
+    assert_eq!(status_of(&t.next, "L2"), RungStatus::Working);
+    assert_eq!(remaining_of(&t.next, "o-L2"), 10);
+
+    // The book stays frozen while attribution is incomplete.
+    assert_eq!(t.next.qty(), before.qty());
+    assert_eq!(t.next.cost_basis(), before.cost_basis());
+    assert!(t.intents.is_empty());
+}
+
+/// The same order counted twice is a corrupt allocation, not a bigger one. It
+/// is refused before a single share is accumulated, so the state is untouched.
+#[test]
+fn p0_1_duplicate_order_allocation_is_refused() {
+    let ctx = ctx();
+    let mut state = apply(&two_ladder_lot(), add_event(2, 0, "o-L1"), &ctx);
+    state = apply(&state, add_event(3, 1, "o-L2"), &ctx);
+    state = apply(
+        &state,
+        PositionEvent::LostAck {
+            ordering: key(4),
+            order_id: None,
+        },
+        &ctx,
+    );
+    let before = state.clone();
+
+    let duplicated = ReconciledOrder {
+        order_id: order("o-L1"),
+        cumulative_filled: shares(0),
+        remaining: shares(25),
+        cancelled: shares(25),
+    };
+    let err = step(
+        &state,
+        PositionEvent::Reconciled {
+            ordering: key(5),
+            broker_truth: BrokerTruth {
+                qty: shares(100),
+                avg_price: price(10_000),
+                orders: vec![duplicated.clone(), duplicated],
+            },
+        },
+        &ctx,
+    )
+    .expect_err("a duplicate order id must be refused");
+
+    assert!(matches!(err, PositionError::InvalidField { .. }), "{err}");
+    assert_eq!(before, state);
+}
+
+/// With every live order accounted for, the same machinery settles exactly and
+/// the recovery lock is released.
+#[test]
+fn p0_1_full_allocation_of_every_open_order_settles() {
+    let ctx = ctx();
+    let mut state = apply(&two_ladder_lot(), add_event(2, 0, "o-L1"), &ctx);
+    state = apply(&state, add_event(3, 1, "o-L2"), &ctx);
+    state = apply(
+        &state,
+        PositionEvent::LostAck {
+            ordering: key(4),
+            order_id: None,
+        },
+        &ctx,
+    );
+
+    let t = step(
+        &state,
+        PositionEvent::Reconciled {
+            ordering: key(5),
+            broker_truth: BrokerTruth {
+                qty: shares(100),
+                avg_price: price(10_000),
+                orders: vec![
+                    ReconciledOrder {
+                        order_id: order("o-L1"),
+                        cumulative_filled: shares(0),
+                        remaining: shares(0),
+                        cancelled: shares(50),
+                    },
+                    ReconciledOrder {
+                        order_id: order("o-L2"),
+                        cumulative_filled: shares(0),
+                        remaining: shares(0),
+                        cancelled: shares(10),
+                    },
+                ],
+            },
+        },
+        &ctx,
+    )
+    .expect("complete allocation settles");
+
+    assert_eq!(t.reason, ReasonCode::Reconciled);
+    assert_eq!(t.next.phase(), PositionPhase::Open);
+    assert_eq!(t.next.reservation().saga(), SagaState::Released);
+    assert_eq!(t.next.reservation().reserved_qty(), shares(0));
+    assert_eq!(
+        t.next
+            .reservation()
+            .hard_reserved_notional()
+            .expect("released"),
+        money(0)
+    );
+    assert_eq!(status_of(&t.next, "L1"), RungStatus::Reaped);
+    assert_eq!(status_of(&t.next, "L2"), RungStatus::Reaped);
+}
+
+// ── GPT-AUTO-CHECK-8c-0003 P1 — CancelAck resolves CancelPending only ───────
+
+/// `CancelAck` is the answer to a cancel *request*. A `Working` rung has no
+/// request in flight, so the acknowledgement is a contradiction: refusing it is
+/// what keeps the reducer's cancel flight from being weaker than the order FSM.
+#[test]
+fn p1_cancel_ack_without_request_is_refused() {
+    let ctx = ctx();
+    let state = apply(&base(), add_event(2, 0, "o-L1"), &ctx);
+    assert_eq!(status_of(&state, "L1"), RungStatus::Working);
+
+    let err = step(
+        &state,
+        PositionEvent::CancelAck {
+            ordering: key(3),
+            order_id: order("o-L1"),
+            released_qty: shares(33),
+        },
+        &ctx,
+    )
+    .expect_err("no cancel was ever requested");
+
+    match &err {
+        PositionError::InvalidField { field, reason } => {
+            assert_eq!(field, "cancel_ack.order_id");
+            assert!(reason.contains("cancel not requested"), "{reason}");
+        }
+        other => panic!("expected an invalid-field refusal, got {other}"),
+    }
+    assert_eq!(status_of(&state, "L1"), RungStatus::Working);
+    assert_eq!(state.reservation().reserved_qty(), shares(90));
+    assert_eq!(remaining_of(&state, "o-L1"), 33);
+}
+
+/// A cancellation the broker originated on its own has no local request behind
+/// it, so it does not arrive as `CancelAck`. It arrives as broker truth:
+/// `LostAck` freezes the book and an attributed `Reconciled` reaps the rung and
+/// settles the capital — the already-defined recovery path, with no new event
+/// variant and no shortcut past `CancelPending`.
+#[test]
+fn p1_broker_originated_cancel_arrives_through_reconcile() {
+    let ctx = ctx();
+    let mut state = apply(&base(), add_event(2, 0, "o-L1"), &ctx);
+    assert_eq!(status_of(&state, "L1"), RungStatus::Working);
+
+    // The shortcut is closed.
+    assert!(
+        step(
+            &state,
+            PositionEvent::CancelAck {
+                ordering: key(3),
+                order_id: order("o-L1"),
+                released_qty: shares(33),
+            },
+            &ctx,
+        )
+        .is_err()
+    );
+
+    state = apply(
+        &state,
+        PositionEvent::LostAck {
+            ordering: key(3),
+            order_id: Some(order("o-L1")),
+        },
+        &ctx,
+    );
+    assert_eq!(state.phase(), PositionPhase::UnknownRecovery);
+
+    let t = step(
+        &state,
+        PositionEvent::Reconciled {
+            ordering: key(4),
+            broker_truth: BrokerTruth {
+                qty: shares(100),
+                avg_price: price(10_000),
+                orders: vec![ReconciledOrder {
+                    order_id: order("o-L1"),
+                    cumulative_filled: shares(0),
+                    remaining: shares(0),
+                    cancelled: shares(33),
+                }],
+            },
+        },
+        &ctx,
+    )
+    .expect("broker-originated cancel reconciled");
+
+    assert_eq!(t.reason, ReasonCode::Reconciled);
+    assert_eq!(status_of(&t.next, "L1"), RungStatus::Reaped);
+    assert_eq!(remaining_of(&t.next, "o-L1"), 0);
+    assert_eq!(t.next.phase(), PositionPhase::Open);
+    assert_eq!(t.next.reservation().saga(), SagaState::Released);
+    assert_eq!(t.next.reservation().reserved_qty(), shares(0));
+    assert_eq!(t.next.qty(), shares(100));
 }
 
 // ── invariant 7 — promotion is one-way and never while losing ───────────────

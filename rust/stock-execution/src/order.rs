@@ -1,0 +1,1454 @@
+//! The order state machine (`STRATEGY.md` §14, `IMP-40` §9/§11/§13).
+//!
+//! ```text
+//! INTENT -> PREFLIGHT -> SUBMITTED -> ACK -> PARTIAL
+//!        -> FILLED | CANCELLED | REJECTED | UNKNOWN_RECOVERY
+//! ```
+//!
+//! The vocabulary is [`stock_domain::execution::OrderState`] and its
+//! [`OrderState::can_transition`] table — this module does not restate it, it
+//! consumes it. Everything here is a pure transition: no broker client, no
+//! filesystem, no clock (`IMP-CODE-RULES` §4).
+//!
+//! # The four rules that make this worth having
+//!
+//! 1. **Conservation.** `cumulative_filled + remaining + cancelled ==
+//!    submitted_qty` holds after every transition, and a fill larger than the
+//!    remainder is [`ExecutionError::Conservation`] rather than an invented
+//!    share ([`OrderRecord::check`]).
+//! 2. **A cancel request releases nothing.** `IMP-40` §13: sending a cancel for
+//!    the unfilled 60 of a 100-share order does not free the 60. Only
+//!    [`OrderEvent::CancelAck`], [`OrderEvent::Rejected`] and a reconciled
+//!    `CANCELLED`/`REJECTED` emit [`ExecutionEffect::ReleaseReservation`].
+//! 3. **A replayed fill moves nothing.** A restart that re-reads the same
+//!    broker tape lands on the same numbers, so a known `fill_id` is a quiet
+//!    transition, not an error and not a second fill.
+//! 4. **`UNKNOWN_RECOVERY` is left only by reconciliation.** There is no path
+//!    from it back to `SUBMITTED`; re-firing before broker truth is how
+//!    duplicate live orders happen (`IMP-40` Acceptance: "UnknownRecovery blind
+//!    retry 0").
+//!
+//! # Money
+//!
+//! Quantities are whole shares (`scale == 0`) and prices/money are
+//! [`stock_domain::numeric::Fixed`] integers. The authoritative number for a
+//! partially filled order is [`OrderRecord::filled_notional`] — an exact
+//! integer `Σ qty × price`. [`OrderRecord::avg_fill_price`] is that quotient
+//! rounded **up**, the same `ceil_div` convention
+//! `stock_position::reduce_position` uses for a lot's `avg_price`, so the two
+//! ledgers never disagree by a rounding rule. The legacy Python
+//! `stockbot/execution/order_state_machine.py::_vwap` is an `f64` running mean
+//! with no rounding rule at all; `IMP-CODE-RULES` §3 forbids an `f64` price, so
+//! the exact integer notional replaces it and the displayed average is derived,
+//! never accumulated.
+
+use stock_domain::error::DomainError;
+use stock_domain::execution::OrderState;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::{Money, Price, Qty};
+use stock_position::{FillId, OrderId, Side};
+
+use crate::error::ExecutionError;
+use crate::idempotency::IdempotencyKey;
+
+// ── numeric helpers ──────────────────────────────────────────────────────────
+
+/// Refuses a quantity that is not a whole number of shares.
+fn whole_shares(field: &'static str, qty: Qty) -> Result<(), ExecutionError> {
+    if qty.scale() != 0 {
+        return Err(ExecutionError::ScaleMismatch(field));
+    }
+    Ok(())
+}
+
+/// Shares, always at `scale == 0`.
+fn shares(raw: i64) -> Result<Qty, ExecutionError> {
+    Ok(Qty::new(raw, 0)?)
+}
+
+/// `ceil(num / den)` for a positive denominator.
+fn ceil_div(num: i64, den: i64) -> i64 {
+    debug_assert!(den > 0);
+    if num > 0 {
+        (num + den - 1) / den
+    } else {
+        num / den
+    }
+}
+
+/// `qty × price` as money on the price's grid — exact integer arithmetic.
+fn notional_of(field: &'static str, qty: Qty, price: Price) -> Result<Money, ExecutionError> {
+    whole_shares(field, qty)?;
+    let raw = price
+        .raw()
+        .checked_mul(qty.raw())
+        .ok_or(ExecutionError::Overflow(field))?;
+    Ok(Money::new(raw, price.scale())?)
+}
+
+/// Builds an [`OrderId`], turning the `stock-position` refusal into this
+/// crate's error rather than adding a second id vocabulary.
+fn order_id(field: &'static str, raw: &str) -> Result<OrderId, ExecutionError> {
+    OrderId::new(raw).map_err(|_| ExecutionError::invalid_field(field, "must not be blank"))
+}
+
+/// Builds a [`FillId`]; see [`order_id`].
+fn fill_id(field: &'static str, raw: &str) -> Result<FillId, ExecutionError> {
+    FillId::new(raw).map_err(|_| ExecutionError::invalid_field(field, "must not be blank"))
+}
+
+/// Maps the transition table's refusal onto the named edge.
+fn advance(from: OrderState, to: OrderState) -> Result<OrderState, ExecutionError> {
+    from.transition(to).map_err(|err| match err {
+        DomainError::InvalidTransition => ExecutionError::illegal(from, to),
+        other => ExecutionError::Domain(other),
+    })
+}
+
+// ── vocabulary this crate owns ───────────────────────────────────────────────
+
+/// Market or limit.
+///
+/// Declared here rather than reused: `stock-domain` carries only the Protobuf
+/// `ipc::OrderKind`, and `IMP-CODE-RULES` §1 forbids a transport type as an
+/// execution type. The `code()` strings match the wire enum's suffixes so the
+/// two never drift apart in a log line.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum OrderKind {
+    /// No limit price; the venue fills at whatever is there.
+    #[serde(rename = "MARKET")]
+    Market,
+    /// Fills at the limit price or better, or rests.
+    #[serde(rename = "LIMIT")]
+    Limit,
+}
+
+impl OrderKind {
+    /// Every variant, in declaration order.
+    pub const ALL: [OrderKind; 2] = [OrderKind::Market, OrderKind::Limit];
+
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            OrderKind::Market => "MARKET",
+            OrderKind::Limit => "LIMIT",
+        }
+    }
+}
+
+impl core::fmt::Display for OrderKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+/// How long the order stays alive.
+///
+/// The three the KRX and the US venues both express. There is deliberately no
+/// `GTC`: KRX has no good-till-cancelled order, and a tif the venue silently
+/// downgrades to `DAY` would make the local record disagree with broker truth.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum TimeInForce {
+    /// Rests until the session closes.
+    #[serde(rename = "DAY")]
+    Day,
+    /// Fills what it can immediately, cancels the rest.
+    #[serde(rename = "IOC")]
+    Ioc,
+    /// Fills in full immediately or not at all.
+    #[serde(rename = "FOK")]
+    Fok,
+}
+
+impl TimeInForce {
+    /// Every variant, in declaration order.
+    pub const ALL: [TimeInForce; 3] = [TimeInForce::Day, TimeInForce::Ioc, TimeInForce::Fok];
+
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            TimeInForce::Day => "DAY",
+            TimeInForce::Ioc => "IOC",
+            TimeInForce::Fok => "FOK",
+        }
+    }
+}
+
+impl core::fmt::Display for TimeInForce {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+/// Why the reducer did what it did — one code per committed transition, so a
+/// decision tape reads without re-running it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ExecutionReason {
+    /// Execution-side safety revalidation passed.
+    #[serde(rename = "PREFLIGHT_PASSED")]
+    PreflightPassed,
+    /// Preflight refused the order; it never reached the broker.
+    #[serde(rename = "PREFLIGHT_DENIED")]
+    PreflightDenied,
+    /// Sent to the broker and given an order id.
+    #[serde(rename = "SUBMITTED")]
+    Submitted,
+    /// The broker acknowledged.
+    #[serde(rename = "ACKNOWLEDGED")]
+    Acknowledged,
+    /// A fill completed the order.
+    #[serde(rename = "FILL_APPLIED")]
+    FillApplied,
+    /// A fill left a remainder working.
+    #[serde(rename = "PARTIAL_FILL_APPLIED")]
+    PartialFillApplied,
+    /// A `fill_id` already applied arrived again; nothing moved.
+    #[serde(rename = "DUPLICATE_FILL_IGNORED")]
+    DuplicateFillIgnored,
+    /// A cancel was requested; nothing is released until the broker answers.
+    #[serde(rename = "CANCEL_REQUESTED")]
+    CancelRequested,
+    /// A cancel was acknowledged and the remainder released.
+    #[serde(rename = "CANCEL_RELEASED")]
+    CancelReleased,
+    /// The broker refused the cancel; the order is still working.
+    #[serde(rename = "CANCEL_REFUSED")]
+    CancelRefused,
+    /// The broker rejected the order.
+    #[serde(rename = "REJECTED")]
+    Rejected,
+    /// Broker truth is unknown; reconcile before anything else.
+    #[serde(rename = "AWAITING_RECONCILE")]
+    AwaitingReconcile,
+    /// Reconciliation replaced local belief with broker truth.
+    #[serde(rename = "RECONCILED")]
+    Reconciled,
+}
+
+impl ExecutionReason {
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            ExecutionReason::PreflightPassed => "PREFLIGHT_PASSED",
+            ExecutionReason::PreflightDenied => "PREFLIGHT_DENIED",
+            ExecutionReason::Submitted => "SUBMITTED",
+            ExecutionReason::Acknowledged => "ACKNOWLEDGED",
+            ExecutionReason::FillApplied => "FILL_APPLIED",
+            ExecutionReason::PartialFillApplied => "PARTIAL_FILL_APPLIED",
+            ExecutionReason::DuplicateFillIgnored => "DUPLICATE_FILL_IGNORED",
+            ExecutionReason::CancelRequested => "CANCEL_REQUESTED",
+            ExecutionReason::CancelReleased => "CANCEL_RELEASED",
+            ExecutionReason::CancelRefused => "CANCEL_REFUSED",
+            ExecutionReason::Rejected => "REJECTED",
+            ExecutionReason::AwaitingReconcile => "AWAITING_RECONCILE",
+            ExecutionReason::Reconciled => "RECONCILED",
+        }
+    }
+}
+
+impl core::fmt::Display for ExecutionReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+// ── pins ─────────────────────────────────────────────────────────────────────
+
+/// The scenario revision that authorized the order. Immutable: a redeploy never
+/// re-points a working order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "ScenarioPinWire")]
+pub struct ScenarioPin {
+    scenario_id: String,
+    scenario_revision: u32,
+}
+
+/// Untrusted on-the-wire shape of [`ScenarioPin`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioPinWire {
+    scenario_id: String,
+    scenario_revision: u32,
+}
+
+impl TryFrom<ScenarioPinWire> for ScenarioPin {
+    type Error = ExecutionError;
+
+    fn try_from(wire: ScenarioPinWire) -> Result<Self, Self::Error> {
+        ScenarioPin::new(wire.scenario_id, wire.scenario_revision)
+    }
+}
+
+impl ScenarioPin {
+    /// Rejects a blank scenario id.
+    pub fn new(
+        scenario_id: impl Into<String>,
+        scenario_revision: u32,
+    ) -> Result<ScenarioPin, ExecutionError> {
+        let scenario_id = scenario_id.into();
+        if scenario_id.trim().is_empty() {
+            return Err(ExecutionError::invalid_field(
+                "scenario_pin.scenario_id",
+                "must not be blank",
+            ));
+        }
+        Ok(ScenarioPin {
+            scenario_id,
+            scenario_revision,
+        })
+    }
+
+    /// Scenario the order was authorized by.
+    pub fn scenario_id(&self) -> &str {
+        &self.scenario_id
+    }
+
+    /// Immutable revision of that scenario.
+    pub const fn scenario_revision(&self) -> u32 {
+        self.scenario_revision
+    }
+}
+
+/// The strategy package build the order was produced by.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "PackagePinWire")]
+pub struct PackagePin {
+    strategy_package_id: String,
+    package_hash: String,
+}
+
+/// Untrusted on-the-wire shape of [`PackagePin`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackagePinWire {
+    strategy_package_id: String,
+    package_hash: String,
+}
+
+impl TryFrom<PackagePinWire> for PackagePin {
+    type Error = ExecutionError;
+
+    fn try_from(wire: PackagePinWire) -> Result<Self, Self::Error> {
+        PackagePin::new(wire.strategy_package_id, wire.package_hash)
+    }
+}
+
+impl PackagePin {
+    /// Rejects a blank package id and a hash that is not 64 lower-case hex
+    /// characters — the same shape `stock-domain` enforces on the wire.
+    pub fn new(
+        strategy_package_id: impl Into<String>,
+        package_hash: impl Into<String>,
+    ) -> Result<PackagePin, ExecutionError> {
+        let strategy_package_id = strategy_package_id.into();
+        let package_hash = package_hash.into();
+        if strategy_package_id.trim().is_empty() {
+            return Err(ExecutionError::invalid_field(
+                "package_pin.strategy_package_id",
+                "must not be blank",
+            ));
+        }
+        let looks_right = package_hash.len() == 64
+            && package_hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !looks_right {
+            return Err(ExecutionError::invalid_field(
+                "package_pin.package_hash",
+                "must be 64 lower-case hex characters",
+            ));
+        }
+        Ok(PackagePin {
+            strategy_package_id,
+            package_hash,
+        })
+    }
+
+    /// Package identity.
+    pub fn strategy_package_id(&self) -> &str {
+        &self.strategy_package_id
+    }
+
+    /// Content address of the package build.
+    pub fn package_hash(&self) -> &str {
+        &self.package_hash
+    }
+}
+
+// ── the intent ───────────────────────────────────────────────────────────────
+
+/// What `stock-runtime` hands to execution (`IMP-40` §9).
+///
+/// Fields are private and serde routes through [`OrderIntent::new`], so a limit
+/// order without a limit price, a market order carrying one, a blank id or a
+/// non-positive quantity cannot arrive from a struct literal, a JSON document
+/// or a restart replay.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "OrderIntentWire")]
+pub struct OrderIntent {
+    intent_id: String,
+    idempotency_key: IdempotencyKey,
+    account_id: String,
+    instrument_id: InstrumentId,
+    side: Side,
+    kind: OrderKind,
+    tif: TimeInForce,
+    qty: Qty,
+    limit_price: Option<Price>,
+    expected_position_revision: u64,
+    scenario_pin: ScenarioPin,
+    package_pin: PackagePin,
+    entry_decision_id: String,
+}
+
+/// Untrusted on-the-wire shape of [`OrderIntent`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderIntentWire {
+    intent_id: String,
+    idempotency_key: IdempotencyKey,
+    account_id: String,
+    instrument_id: InstrumentId,
+    side: Side,
+    kind: OrderKind,
+    tif: TimeInForce,
+    qty: Qty,
+    limit_price: Option<Price>,
+    expected_position_revision: u64,
+    scenario_pin: ScenarioPin,
+    package_pin: PackagePin,
+    entry_decision_id: String,
+}
+
+impl TryFrom<OrderIntentWire> for OrderIntent {
+    type Error = ExecutionError;
+
+    fn try_from(wire: OrderIntentWire) -> Result<Self, Self::Error> {
+        OrderIntent::new(
+            wire.intent_id,
+            wire.idempotency_key,
+            wire.account_id,
+            wire.instrument_id,
+            wire.side,
+            wire.kind,
+            wire.tif,
+            wire.qty,
+            wire.limit_price,
+            wire.expected_position_revision,
+            wire.scenario_pin,
+            wire.package_pin,
+            wire.entry_decision_id,
+        )
+    }
+}
+
+impl OrderIntent {
+    /// The one construction path.
+    ///
+    /// Refuses: a blank `intent_id`/`account_id`/`entry_decision_id`, a
+    /// fractional or non-positive quantity, a `LIMIT` without a positive limit
+    /// price, and a `MARKET` that carries one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        intent_id: impl Into<String>,
+        idempotency_key: IdempotencyKey,
+        account_id: impl Into<String>,
+        instrument_id: InstrumentId,
+        side: Side,
+        kind: OrderKind,
+        tif: TimeInForce,
+        qty: Qty,
+        limit_price: Option<Price>,
+        expected_position_revision: u64,
+        scenario_pin: ScenarioPin,
+        package_pin: PackagePin,
+        entry_decision_id: impl Into<String>,
+    ) -> Result<OrderIntent, ExecutionError> {
+        let intent_id = non_blank("order_intent.intent_id", intent_id)?;
+        let account_id = non_blank("order_intent.account_id", account_id)?;
+        let entry_decision_id = non_blank("order_intent.entry_decision_id", entry_decision_id)?;
+
+        whole_shares("order_intent.qty", qty)?;
+        if qty.raw() <= 0 {
+            return Err(ExecutionError::invalid_field(
+                "order_intent.qty",
+                "must be greater than zero",
+            ));
+        }
+
+        match (kind, limit_price) {
+            (OrderKind::Limit, Some(price)) if price.raw() > 0 => {}
+            (OrderKind::Limit, Some(_)) => {
+                return Err(ExecutionError::invalid_field(
+                    "order_intent.limit_price",
+                    "a limit price must be greater than zero",
+                ));
+            }
+            (OrderKind::Limit, None) => {
+                return Err(ExecutionError::invalid_field(
+                    "order_intent.limit_price",
+                    "a LIMIT order requires a limit price",
+                ));
+            }
+            (OrderKind::Market, Some(_)) => {
+                return Err(ExecutionError::invalid_field(
+                    "order_intent.limit_price",
+                    "a MARKET order must not carry a limit price",
+                ));
+            }
+            (OrderKind::Market, None) => {}
+        }
+
+        Ok(OrderIntent {
+            intent_id,
+            idempotency_key,
+            account_id,
+            instrument_id,
+            side,
+            kind,
+            tif,
+            qty,
+            limit_price,
+            expected_position_revision,
+            scenario_pin,
+            package_pin,
+            entry_decision_id,
+        })
+    }
+
+    /// Intent identity.
+    pub fn intent_id(&self) -> &str {
+        &self.intent_id
+    }
+
+    /// Stable submission key (`IMP-CODE-RULES` §7).
+    pub const fn idempotency_key(&self) -> &IdempotencyKey {
+        &self.idempotency_key
+    }
+
+    /// Account the order belongs to.
+    pub fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    /// Canonical instrument identity.
+    pub const fn instrument_id(&self) -> &InstrumentId {
+        &self.instrument_id
+    }
+
+    /// Buy or sell.
+    pub const fn side(&self) -> Side {
+        self.side
+    }
+
+    /// Market or limit.
+    pub const fn kind(&self) -> OrderKind {
+        self.kind
+    }
+
+    /// How long the order lives.
+    pub const fn tif(&self) -> TimeInForce {
+        self.tif
+    }
+
+    /// Ordered quantity, whole shares.
+    pub const fn qty(&self) -> Qty {
+        self.qty
+    }
+
+    /// Limit price; present exactly when [`OrderKind::Limit`].
+    pub const fn limit_price(&self) -> Option<Price> {
+        self.limit_price
+    }
+
+    /// Position revision this intent was computed against (`IMP-40` §7).
+    pub const fn expected_position_revision(&self) -> u64 {
+        self.expected_position_revision
+    }
+
+    /// Scenario the order is pinned to.
+    pub const fn scenario_pin(&self) -> &ScenarioPin {
+        &self.scenario_pin
+    }
+
+    /// Package build the order is pinned to.
+    pub const fn package_pin(&self) -> &PackagePin {
+        &self.package_pin
+    }
+
+    /// Entry decision that produced the intent.
+    pub fn entry_decision_id(&self) -> &str {
+        &self.entry_decision_id
+    }
+}
+
+/// Trims-and-checks a required text field.
+fn non_blank(field: &'static str, value: impl Into<String>) -> Result<String, ExecutionError> {
+    let value = value.into();
+    if value.trim().is_empty() {
+        return Err(ExecutionError::invalid_field(field, "must not be blank"));
+    }
+    Ok(value)
+}
+
+// ── events and effects ───────────────────────────────────────────────────────
+
+/// Everything that can happen to an order.
+///
+/// Each variant carries exactly what the transition needs, so a `Fill` without
+/// a price or a `CancelAck` without a cancelled quantity cannot be constructed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrderEvent {
+    /// Execution-side safety revalidation passed.
+    PreflightPassed,
+    /// Execution-side safety revalidation refused the order.
+    PreflightDenied {
+        /// Reason code from the preflight layer.
+        reason: String,
+    },
+    /// The broker accepted the submission and issued an order id.
+    Submitted {
+        /// Broker order id. Never reassigned once set.
+        order_id: OrderId,
+    },
+    /// The broker acknowledged the resting order.
+    Ack,
+    /// A broker fill.
+    Fill {
+        /// Broker fill id; a replay of one already applied moves nothing.
+        fill_id: FillId,
+        /// Filled quantity, whole shares, strictly positive.
+        qty: Qty,
+        /// Fill price, strictly positive.
+        price: Price,
+        /// Fee charged on this fill, non-negative.
+        fee: Money,
+    },
+    /// A cancel was sent. Releases nothing (`IMP-40` §13).
+    CancelRequested,
+    /// The broker confirmed the cancel.
+    CancelAck {
+        /// Quantity the broker says it cancelled; must equal the remainder.
+        cancelled_qty: Qty,
+    },
+    /// The broker refused the cancel and says the order is still working.
+    CancelRejected,
+    /// The broker rejected the order.
+    Rejected {
+        /// Broker reason code.
+        reason: String,
+    },
+    /// Broker truth is unavailable — a lost ack, a timeout, an ambiguous
+    /// submit.
+    Unknown {
+        /// What made the truth unavailable.
+        reason: String,
+    },
+    /// Reconciliation established broker truth. The only way out of
+    /// `UNKNOWN_RECOVERY`.
+    ReconcileResolved {
+        /// State the broker reports.
+        observed: OrderState,
+        /// Order id the broker reports. Fills in the id an ambiguous submit
+        /// never returned; never overwrites one already held.
+        order_id: Option<OrderId>,
+        /// Cumulative filled quantity the broker reports.
+        cumulative_filled: Qty,
+        /// Average fill price the broker reports, when it reports one.
+        avg_fill_price: Option<Price>,
+    },
+}
+
+impl OrderEvent {
+    /// The state this event asks for, used to name the edge in an
+    /// [`ExecutionError::IllegalTransition`]. `Fill` names `PARTIAL` because
+    /// that is the edge a fill needs before it can complete an order.
+    pub const fn attempted_state(&self) -> OrderState {
+        match self {
+            OrderEvent::PreflightPassed => OrderState::Preflight,
+            OrderEvent::PreflightDenied { .. } | OrderEvent::Rejected { .. } => {
+                OrderState::Rejected
+            }
+            OrderEvent::Submitted { .. } => OrderState::Submitted,
+            OrderEvent::Ack | OrderEvent::CancelRejected => OrderState::Ack,
+            OrderEvent::Fill { .. } => OrderState::Partial,
+            OrderEvent::CancelRequested => OrderState::PendingCancel,
+            OrderEvent::CancelAck { .. } => OrderState::Cancelled,
+            OrderEvent::Unknown { .. } => OrderState::UnknownRecovery,
+            OrderEvent::ReconcileResolved { observed, .. } => *observed,
+        }
+    }
+}
+
+/// What a transition asks the world outside this crate to do.
+///
+/// An effect is a *request*, never an action: nothing here touches a broker, a
+/// ledger or a capital account. The capital consequence of an order lives in
+/// exactly these variants, so "which transitions release capital" is answerable
+/// by reading one enum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExecutionEffect {
+    /// Release the reservation held for this quantity. Emitted **only** when a
+    /// cancel is acknowledged or the order is rejected/cancelled by broker
+    /// truth — never on a cancel *request* (`IMP-40` §13, 금지 목록).
+    ReleaseReservation {
+        /// Shares whose reservation is now dead.
+        qty: Qty,
+    },
+    /// Book this fill into the position and cost ledgers.
+    SettleFill {
+        /// Broker fill id.
+        fill_id: FillId,
+        /// Filled shares.
+        qty: Qty,
+        /// Fill price.
+        price: Price,
+        /// Fee charged.
+        fee: Money,
+    },
+    /// Establish broker truth before doing anything else with this order.
+    RequestReconcile {
+        /// Why truth is in doubt.
+        reason: String,
+    },
+    /// Reconciliation found more filled quantity than the local tape explains.
+    /// The shares are real and are applied; the attribution is not known, so
+    /// they are flagged rather than assigned (`STRATEGY.md` §14
+    /// `UNKNOWN_RECONCILED`).
+    UnattributedFill {
+        /// Shares that appeared without a local fill record.
+        qty: Qty,
+    },
+}
+
+/// The result of one pure transition: the next record, what it wants done, and
+/// why.
+///
+/// Shaped like [`stock_position::Transition`] but declared here: that type's
+/// `reason` is `stock_position::ReasonCode`, whose vocabulary has no word for
+/// `PREFLIGHT_PASSED`, `SUBMITTED`, `ACKNOWLEDGED` or `REJECTED`. Reusing it
+/// would mean collapsing four distinct execution transitions onto codes that do
+/// not mean them; `stock-position` is out of this worker's write scope, so the
+/// shape is repeated and the vocabulary is not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transition<S, E> {
+    /// Record after the event.
+    pub next: S,
+    /// What the transition wants done, in emission order.
+    pub effects: Vec<E>,
+    /// Why.
+    pub reason: ExecutionReason,
+}
+
+impl<S, E> Transition<S, E> {
+    /// A transition that asks for nothing.
+    pub fn quiet(next: S, reason: ExecutionReason) -> Transition<S, E> {
+        Transition {
+            next,
+            effects: Vec::new(),
+            reason,
+        }
+    }
+}
+
+// ── the record ───────────────────────────────────────────────────────────────
+
+/// One order's authoritative state. Immutable: every transition returns a new
+/// value, so a captured reference is a stable point-in-time view.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "OrderRecordWire")]
+pub struct OrderRecord {
+    intent: OrderIntent,
+    order_id: Option<OrderId>,
+    state: OrderState,
+    submitted_qty: Qty,
+    cumulative_filled: Qty,
+    remaining: Qty,
+    cancelled: Qty,
+    filled_notional: Option<Money>,
+    avg_fill_price: Option<Price>,
+    fill_ids: Vec<FillId>,
+    revision: u64,
+}
+
+/// Untrusted on-the-wire shape of [`OrderRecord`].
+///
+/// Ids arrive as plain strings because `stock_position`'s id types are
+/// serialize-only; they are rebuilt through their own constructors here, so a
+/// blank order id cannot survive a restart. Every field then goes through
+/// [`OrderRecord::check`], which is what makes a persisted record that does not
+/// balance a refusal rather than a silently accepted ledger.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderRecordWire {
+    intent: OrderIntent,
+    order_id: Option<String>,
+    state: OrderState,
+    submitted_qty: Qty,
+    cumulative_filled: Qty,
+    remaining: Qty,
+    cancelled: Qty,
+    filled_notional: Option<Money>,
+    avg_fill_price: Option<Price>,
+    fill_ids: Vec<String>,
+    revision: u64,
+}
+
+impl TryFrom<OrderRecordWire> for OrderRecord {
+    type Error = ExecutionError;
+
+    fn try_from(wire: OrderRecordWire) -> Result<Self, Self::Error> {
+        let order_id = match wire.order_id {
+            Some(raw) => Some(order_id("order_record.order_id", &raw)?),
+            None => None,
+        };
+        let mut fill_ids = Vec::with_capacity(wire.fill_ids.len());
+        for raw in &wire.fill_ids {
+            fill_ids.push(fill_id("order_record.fill_ids", raw)?);
+        }
+        let record = OrderRecord {
+            intent: wire.intent,
+            order_id,
+            state: wire.state,
+            submitted_qty: wire.submitted_qty,
+            cumulative_filled: wire.cumulative_filled,
+            remaining: wire.remaining,
+            cancelled: wire.cancelled,
+            filled_notional: wire.filled_notional,
+            avg_fill_price: wire.avg_fill_price,
+            fill_ids,
+            revision: wire.revision,
+        };
+        record.check()?;
+        Ok(record)
+    }
+}
+
+impl OrderRecord {
+    /// Opens a record in `INTENT`: nothing filled, nothing cancelled, the whole
+    /// quantity still to do.
+    pub fn new(intent: OrderIntent) -> Result<OrderRecord, ExecutionError> {
+        let submitted_qty = intent.qty();
+        let record = OrderRecord {
+            intent,
+            order_id: None,
+            state: OrderState::Intent,
+            submitted_qty,
+            cumulative_filled: shares(0)?,
+            remaining: submitted_qty,
+            cancelled: shares(0)?,
+            filled_notional: None,
+            avg_fill_price: None,
+            fill_ids: Vec::new(),
+            revision: 0,
+        };
+        record.check()?;
+        Ok(record)
+    }
+
+    /// The intent this order came from.
+    pub const fn intent(&self) -> &OrderIntent {
+        &self.intent
+    }
+
+    /// Broker order id; `None` until the broker issues one.
+    pub const fn order_id(&self) -> Option<&OrderId> {
+        self.order_id.as_ref()
+    }
+
+    /// Authoritative state.
+    pub const fn state(&self) -> OrderState {
+        self.state
+    }
+
+    /// Quantity the order was placed for (`== intent.qty()`).
+    pub const fn submitted_qty(&self) -> Qty {
+        self.submitted_qty
+    }
+
+    /// Quantity filled so far.
+    pub const fn cumulative_filled(&self) -> Qty {
+        self.cumulative_filled
+    }
+
+    /// Quantity still live at the broker.
+    pub const fn remaining(&self) -> Qty {
+        self.remaining
+    }
+
+    /// Quantity the broker confirmed will never fill.
+    pub const fn cancelled(&self) -> Qty {
+        self.cancelled
+    }
+
+    /// Exact `Σ qty × price` over applied fills; `None` while nothing is filled
+    /// or while reconciliation left the cost unknown.
+    pub const fn filled_notional(&self) -> Option<Money> {
+        self.filled_notional
+    }
+
+    /// [`OrderRecord::filled_notional`] divided by
+    /// [`OrderRecord::cumulative_filled`], rounded up.
+    pub const fn avg_fill_price(&self) -> Option<Price> {
+        self.avg_fill_price
+    }
+
+    /// Fill ids already applied, in arrival order.
+    pub fn fill_ids(&self) -> &[FillId] {
+        &self.fill_ids
+    }
+
+    /// Transition counter; `+1` per committed transition, unchanged by a quiet
+    /// replay.
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Every per-order invariant, checked on construction, after every
+    /// transition and on every record read back from storage.
+    ///
+    /// Removing this call is the negative control for the goldens: the
+    /// conservation equation is the one thing no single transition branch can
+    /// prove on its own.
+    pub fn check(&self) -> Result<(), ExecutionError> {
+        for (field, qty) in [
+            ("order_record.submitted_qty", self.submitted_qty),
+            ("order_record.cumulative_filled", self.cumulative_filled),
+            ("order_record.remaining", self.remaining),
+            ("order_record.cancelled", self.cancelled),
+        ] {
+            whole_shares(field, qty)?;
+            if qty.raw() < 0 {
+                return Err(ExecutionError::Conservation(
+                    "no component of an order quantity may be negative",
+                ));
+            }
+        }
+
+        if self.submitted_qty != self.intent.qty() {
+            return Err(ExecutionError::Conservation(
+                "submitted quantity must equal the intent quantity",
+            ));
+        }
+        if self.submitted_qty.raw() <= 0 {
+            return Err(ExecutionError::Conservation(
+                "submitted quantity must be positive",
+            ));
+        }
+
+        let sum = self
+            .cumulative_filled
+            .raw()
+            .checked_add(self.remaining.raw())
+            .and_then(|partial| partial.checked_add(self.cancelled.raw()))
+            .ok_or(ExecutionError::Overflow("order_record.conservation"))?;
+        if sum != self.submitted_qty.raw() {
+            return Err(ExecutionError::Conservation(
+                "filled + remaining + cancelled must equal submitted",
+            ));
+        }
+
+        if self.state.is_terminal() && self.remaining.raw() != 0 {
+            return Err(ExecutionError::Conservation(
+                "a terminal order has no remainder",
+            ));
+        }
+        if self.state == OrderState::Filled && self.cumulative_filled != self.submitted_qty {
+            return Err(ExecutionError::Conservation(
+                "FILLED requires the whole quantity to have filled",
+            ));
+        }
+        if matches!(self.state, OrderState::Intent | OrderState::Preflight)
+            && (self.cumulative_filled.raw() != 0 || self.cancelled.raw() != 0)
+        {
+            return Err(ExecutionError::Conservation(
+                "nothing can fill or cancel before the order is submitted",
+            ));
+        }
+        if matches!(
+            self.state,
+            OrderState::Submitted
+                | OrderState::Ack
+                | OrderState::Partial
+                | OrderState::PendingCancel
+        ) && self.order_id.is_none()
+        {
+            return Err(ExecutionError::invalid_field(
+                "order_record.order_id",
+                "a working order must carry the broker order id",
+            ));
+        }
+
+        if self.filled_notional.is_some() != self.avg_fill_price.is_some() {
+            return Err(ExecutionError::invalid_field(
+                "order_record.avg_fill_price",
+                "the average and the exact notional are known together or not at all",
+            ));
+        }
+        if self.filled_notional.is_some() && self.cumulative_filled.raw() == 0 {
+            return Err(ExecutionError::invalid_field(
+                "order_record.filled_notional",
+                "an unfilled order has no notional",
+            ));
+        }
+        if let (Some(notional), Some(avg)) = (self.filled_notional, self.avg_fill_price)
+            && notional.scale() != avg.scale()
+        {
+            return Err(ExecutionError::ScaleMismatch(
+                "order_record.filled_notional",
+            ));
+        }
+
+        for (index, id) in self.fill_ids.iter().enumerate() {
+            if self.fill_ids[..index].contains(id) {
+                return Err(ExecutionError::DuplicateFill(id.to_string()));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Clones the record into `to`, bumping the revision. The transition table
+    /// is consulted here and nowhere else.
+    fn advanced(&self, to: OrderState) -> Result<OrderRecord, ExecutionError> {
+        let mut next = self.clone();
+        next.state = advance(self.state, to)?;
+        next.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(ExecutionError::Overflow("order_record.revision"))?;
+        Ok(next)
+    }
+}
+
+// ── the reducer ──────────────────────────────────────────────────────────────
+
+/// Applies one event to one order.
+///
+/// Returns the next record, the effects it asks for and the reason, or refuses
+/// and leaves the caller holding the unchanged record.
+///
+/// Order of checks, and why:
+///
+/// 1. The incoming record must be well formed — a corrupt persisted ledger is
+///    refused, not repaired.
+/// 2. A `fill_id` already applied is a quiet no-op **before** the terminal
+///    guard, so replaying the tape that closed an order reproduces the closed
+///    order instead of erroring.
+/// 3. A terminal order accepts no new event.
+/// 4. The per-event branch, which consults
+///    [`OrderState::can_transition`] for every state change.
+/// 5. The resulting record must be well formed.
+pub fn reduce_order(
+    record: &OrderRecord,
+    event: &OrderEvent,
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    record.check()?;
+
+    if let OrderEvent::Fill { fill_id, .. } = event
+        && record.fill_ids.contains(fill_id)
+    {
+        return Ok(Transition::quiet(
+            record.clone(),
+            ExecutionReason::DuplicateFillIgnored,
+        ));
+    }
+
+    if record.state.is_terminal() {
+        return Err(ExecutionError::illegal(
+            record.state,
+            event.attempted_state(),
+        ));
+    }
+
+    // The safety-critical edge that does not exist. `OrderState`'s table alone
+    // would let a stray `PARTIAL` fill walk out of `UNKNOWN_RECOVERY` without
+    // broker truth ever being established; `IMP-40` §11 says reconciliation is
+    // the only exit, so the guard is here rather than in the shared table.
+    if record.state == OrderState::UnknownRecovery
+        && !matches!(event, OrderEvent::ReconcileResolved { .. })
+    {
+        return Err(ExecutionError::Refused(
+            "UNKNOWN_RECOVERY is left only by reconciliation".to_string(),
+        ));
+    }
+
+    let transition = match event {
+        OrderEvent::PreflightPassed => Transition::quiet(
+            record.advanced(OrderState::Preflight)?,
+            ExecutionReason::PreflightPassed,
+        ),
+        OrderEvent::PreflightDenied { .. } => retire(
+            record,
+            OrderState::Rejected,
+            ExecutionReason::PreflightDenied,
+        )?,
+        OrderEvent::Rejected { .. } => {
+            retire(record, OrderState::Rejected, ExecutionReason::Rejected)?
+        }
+        OrderEvent::Submitted { order_id } => apply_submitted(record, order_id)?,
+        OrderEvent::Ack => Transition::quiet(
+            record.advanced(OrderState::Ack)?,
+            ExecutionReason::Acknowledged,
+        ),
+        OrderEvent::Fill {
+            fill_id,
+            qty,
+            price,
+            fee,
+        } => apply_fill(record, fill_id, *qty, *price, *fee)?,
+        OrderEvent::CancelRequested => apply_cancel_requested(record)?,
+        OrderEvent::CancelAck { cancelled_qty } => apply_cancel_ack(record, *cancelled_qty)?,
+        OrderEvent::CancelRejected => apply_cancel_rejected(record)?,
+        OrderEvent::Unknown { reason } => Transition {
+            next: record.advanced(OrderState::UnknownRecovery)?,
+            effects: vec![ExecutionEffect::RequestReconcile {
+                reason: reason.clone(),
+            }],
+            reason: ExecutionReason::AwaitingReconcile,
+        },
+        OrderEvent::ReconcileResolved {
+            observed,
+            order_id,
+            cumulative_filled,
+            avg_fill_price,
+        } => apply_reconciled(
+            record,
+            *observed,
+            order_id.as_ref(),
+            *cumulative_filled,
+            *avg_fill_price,
+        )?,
+    };
+
+    transition.next.check()?;
+    Ok(transition)
+}
+
+/// `PREFLIGHT -> SUBMITTED`, taking the broker order id. The id is written
+/// once: a second, different id would silently re-point every later fill.
+fn apply_submitted(
+    record: &OrderRecord,
+    assigned: &OrderId,
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    if let Some(existing) = &record.order_id
+        && existing != assigned
+    {
+        return Err(ExecutionError::Refused(format!(
+            "order id already assigned as {existing}; refusing to reassign to {assigned}"
+        )));
+    }
+    let mut next = record.advanced(OrderState::Submitted)?;
+    next.order_id = Some(assigned.clone());
+    Ok(Transition::quiet(next, ExecutionReason::Submitted))
+}
+
+/// A broker fill. Refuses a fill larger than this order's own remainder — a
+/// share that was never ordered is a divergence, not a fill.
+fn apply_fill(
+    record: &OrderRecord,
+    fill: &FillId,
+    qty: Qty,
+    price: Price,
+    fee: Money,
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    whole_shares("fill.qty", qty)?;
+    if qty.raw() <= 0 {
+        return Err(ExecutionError::invalid_field(
+            "fill.qty",
+            "must be greater than zero",
+        ));
+    }
+    if price.raw() <= 0 {
+        return Err(ExecutionError::invalid_field(
+            "fill.price",
+            "must be greater than zero",
+        ));
+    }
+    if fee.raw() < 0 {
+        return Err(ExecutionError::invalid_field(
+            "fill.fee",
+            "must not be negative",
+        ));
+    }
+    if let Some(limit) = record.intent.limit_price()
+        && limit.scale() != price.scale()
+    {
+        return Err(ExecutionError::ScaleMismatch("fill.price"));
+    }
+    if qty.raw() > record.remaining.raw() {
+        return Err(ExecutionError::Conservation(
+            "a fill may not exceed the order's own remainder",
+        ));
+    }
+
+    let filled = shares(record.cumulative_filled.raw() + qty.raw())?;
+    let remaining = shares(record.remaining.raw() - qty.raw())?;
+
+    let added = notional_of("fill.notional", qty, price)?;
+    let notional = match record.filled_notional {
+        None => added,
+        Some(previous) => {
+            if previous.scale() != added.scale() {
+                return Err(ExecutionError::ScaleMismatch("fill.notional"));
+            }
+            Money::new(
+                previous
+                    .raw()
+                    .checked_add(added.raw())
+                    .ok_or(ExecutionError::Overflow("fill.notional"))?,
+                added.scale(),
+            )?
+        }
+    };
+    let average = Price::new(ceil_div(notional.raw(), filled.raw()), notional.scale())?;
+
+    let target = if remaining.raw() == 0 {
+        OrderState::Filled
+    } else if record.state == OrderState::PendingCancel {
+        // The cancel intent does not evaporate because more of the order filled.
+        OrderState::PendingCancel
+    } else {
+        OrderState::Partial
+    };
+
+    let mut next = record.advanced(target)?;
+    next.cumulative_filled = filled;
+    next.remaining = remaining;
+    next.filled_notional = Some(notional);
+    next.avg_fill_price = Some(average);
+    next.fill_ids.push(fill.clone());
+
+    Ok(Transition {
+        next,
+        effects: vec![ExecutionEffect::SettleFill {
+            fill_id: fill.clone(),
+            qty,
+            price,
+            fee,
+        }],
+        reason: if remaining.raw() == 0 {
+            ExecutionReason::FillApplied
+        } else {
+            ExecutionReason::PartialFillApplied
+        },
+    })
+}
+
+/// `SUBMITTED | ACK | PARTIAL -> PENDING_CANCEL`. Releases nothing: a cancel
+/// that was sent is not a cancel that was confirmed (`IMP-40` §13, 금지 목록
+/// "cancel request 시 reservation 즉시 release").
+fn apply_cancel_requested(
+    record: &OrderRecord,
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    if !matches!(
+        record.state,
+        OrderState::Submitted | OrderState::Ack | OrderState::Partial
+    ) {
+        return Err(ExecutionError::illegal(
+            record.state,
+            OrderState::PendingCancel,
+        ));
+    }
+    Ok(Transition::quiet(
+        record.advanced(OrderState::PendingCancel)?,
+        ExecutionReason::CancelRequested,
+    ))
+}
+
+/// The broker confirmed the cancel. The confirmed quantity must be exactly this
+/// order's remainder — a broker that cancels more or less than is outstanding is
+/// a divergence, not a number to adopt.
+fn apply_cancel_ack(
+    record: &OrderRecord,
+    cancelled_qty: Qty,
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    whole_shares("cancel_ack.cancelled_qty", cancelled_qty)?;
+    if cancelled_qty != record.remaining {
+        return Err(ExecutionError::Conservation(
+            "an acknowledged cancel must cover exactly the order's remainder",
+        ));
+    }
+
+    // With the remainder retired, an order whose whole quantity filled is
+    // FILLED and anything else is CANCELLED.
+    let target = if record.cumulative_filled == record.submitted_qty {
+        OrderState::Filled
+    } else {
+        OrderState::Cancelled
+    };
+
+    let mut next = record.advanced(target)?;
+    next.cancelled = shares(record.cancelled.raw() + cancelled_qty.raw())?;
+    next.remaining = shares(0)?;
+
+    let effects = if cancelled_qty.raw() > 0 {
+        vec![ExecutionEffect::ReleaseReservation { qty: cancelled_qty }]
+    } else {
+        Vec::new()
+    };
+
+    Ok(Transition {
+        next,
+        effects,
+        reason: ExecutionReason::CancelReleased,
+    })
+}
+
+/// The broker refused the cancel: the order is still working, so it returns to
+/// `ACK` when nothing has filled and `PARTIAL` when something has.
+fn apply_cancel_rejected(
+    record: &OrderRecord,
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    if record.state != OrderState::PendingCancel {
+        return Err(ExecutionError::illegal(record.state, OrderState::Ack));
+    }
+    let target = if record.cumulative_filled.raw() > 0 {
+        OrderState::Partial
+    } else {
+        OrderState::Ack
+    };
+    Ok(Transition::quiet(
+        record.advanced(target)?,
+        ExecutionReason::CancelRefused,
+    ))
+}
+
+/// Retires the remainder into `cancelled` and releases its reservation. Used by
+/// the two rejection paths, which are the only terminal outcomes that keep no
+/// working quantity and fill nothing further.
+fn retire(
+    record: &OrderRecord,
+    to: OrderState,
+    reason: ExecutionReason,
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    let released = record.remaining;
+    let mut next = record.advanced(to)?;
+    next.cancelled = shares(record.cancelled.raw() + released.raw())?;
+    next.remaining = shares(0)?;
+
+    let effects = if released.raw() > 0 {
+        vec![ExecutionEffect::ReleaseReservation { qty: released }]
+    } else {
+        Vec::new()
+    };
+    Ok(Transition {
+        next,
+        effects,
+        reason,
+    })
+}
+
+/// Reconciliation: the only way out of `UNKNOWN_RECOVERY`.
+///
+/// Broker truth wins, with one thing it may not do: it may not un-fill shares.
+/// A reported cumulative below the local one is a divergence
+/// ([`ExecutionError::Conservation`]); a reported cumulative above it is
+/// applied and the difference is flagged as
+/// [`ExecutionEffect::UnattributedFill`] — real shares whose attribution is
+/// unknown (`STRATEGY.md` §14: "귀속 불가 체결은 `UNKNOWN_RECONCILED`").
+///
+/// When unattributed shares arrive and the broker reports no average, the cost
+/// of the position is genuinely unknown, so the average and the notional are
+/// cleared rather than left showing a number that is now wrong.
+fn apply_reconciled(
+    record: &OrderRecord,
+    observed: OrderState,
+    observed_order_id: Option<&OrderId>,
+    observed_filled: Qty,
+    observed_avg: Option<Price>,
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    if record.state != OrderState::UnknownRecovery {
+        return Err(ExecutionError::illegal(record.state, observed));
+    }
+    if let (Some(existing), Some(found)) = (&record.order_id, observed_order_id)
+        && existing != found
+    {
+        return Err(ExecutionError::Refused(format!(
+            "order id already assigned as {existing}; refusing to reassign to {found}"
+        )));
+    }
+    whole_shares("reconciled.cumulative_filled", observed_filled)?;
+    if observed_filled.raw() < 0 {
+        return Err(ExecutionError::invalid_field(
+            "reconciled.cumulative_filled",
+            "must not be negative",
+        ));
+    }
+    if observed_filled.raw() < record.cumulative_filled.raw() {
+        return Err(ExecutionError::Conservation(
+            "reconciliation may not un-fill shares that already filled",
+        ));
+    }
+    let delta = observed_filled.raw() - record.cumulative_filled.raw();
+    if delta > record.remaining.raw() {
+        return Err(ExecutionError::Conservation(
+            "reconciled fill exceeds the order's own remainder",
+        ));
+    }
+
+    let expected = match observed {
+        OrderState::Ack | OrderState::Rejected => observed_filled.raw() == 0,
+        OrderState::Partial => {
+            observed_filled.raw() > 0 && observed_filled.raw() < record.submitted_qty.raw()
+        }
+        OrderState::Filled => observed_filled.raw() == record.submitted_qty.raw(),
+        OrderState::Cancelled => observed_filled.raw() < record.submitted_qty.raw(),
+        _ => {
+            return Err(ExecutionError::illegal(record.state, observed));
+        }
+    };
+    if !expected {
+        return Err(ExecutionError::Conservation(
+            "reconciled state and cumulative filled quantity disagree",
+        ));
+    }
+
+    let mut next = record.advanced(observed)?;
+    if next.order_id.is_none() {
+        next.order_id = observed_order_id.cloned();
+    }
+    next.cumulative_filled = observed_filled;
+    next.remaining = shares(record.remaining.raw() - delta)?;
+
+    let mut effects = Vec::new();
+    if delta > 0 {
+        effects.push(ExecutionEffect::UnattributedFill {
+            qty: shares(delta)?,
+        });
+        match observed_avg {
+            Some(avg) if avg.raw() > 0 => {
+                next.filled_notional =
+                    Some(notional_of("reconciled.notional", observed_filled, avg)?);
+                next.avg_fill_price = Some(avg);
+            }
+            Some(_) => {
+                return Err(ExecutionError::invalid_field(
+                    "reconciled.avg_fill_price",
+                    "must be greater than zero",
+                ));
+            }
+            // The broker reports no average: the cost of the unattributed
+            // shares is UNKNOWN, and UNKNOWN is not the previous number.
+            None => {
+                next.filled_notional = None;
+                next.avg_fill_price = None;
+            }
+        }
+    }
+
+    if matches!(observed, OrderState::Cancelled | OrderState::Rejected) {
+        let released = next.remaining;
+        next.cancelled = shares(next.cancelled.raw() + released.raw())?;
+        next.remaining = shares(0)?;
+        if released.raw() > 0 {
+            effects.push(ExecutionEffect::ReleaseReservation { qty: released });
+        }
+    }
+
+    Ok(Transition {
+        next,
+        effects,
+        reason: ExecutionReason::Reconciled,
+    })
+}

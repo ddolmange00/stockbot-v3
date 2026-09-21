@@ -171,10 +171,116 @@ fn class_axis_is_independent_of_saga_axis() {
     assert_eq!(walks[1], walks[2]);
 
     let submitting = submitted(ReservationClass::ConditionalClaim, 100);
-    let promoted = submitting.with_class(ReservationClass::HardReserved);
+    let promoted = submitting
+        .promote_class(ReservationClass::HardReserved)
+        .expect("promotion");
     assert_eq!(promoted.saga(), SagaState::Submitting);
     assert_eq!(promoted.class(), ReservationClass::HardReserved);
     assert_eq!(promoted.reserved_qty(), submitting.reserved_qty());
+}
+
+// ── GPT-AUTO-CHECK-8c-0003 P0-2 — the class axis is one-way ─────────────────
+
+/// Demoting a `HARD_RESERVED` claim would free locked cash without any broker
+/// fact saying the order is gone. The domain rule refuses it, and the
+/// `stock-position` boundary has no second door that skips the rule: the class
+/// and the locked cash both stay exactly where they were.
+#[test]
+fn p0_2_hard_reserved_cannot_be_demoted() {
+    let live = Reservation::new(ReservationClass::HardReserved, shares(10), price(10_000))
+        .expect("reservation")
+        .transition(SagaState::Prepared)
+        .expect("prepared");
+    assert_eq!(
+        live.hard_reserved_notional().expect("locked"),
+        money(100_000)
+    );
+
+    for demotion in [
+        ReservationClass::Opportunistic,
+        ReservationClass::ConditionalClaim,
+        ReservationClass::HardReserved,
+    ] {
+        let err = live
+            .promote_class(demotion)
+            .expect_err("HARD_RESERVED is terminal on the class axis");
+        assert!(matches!(err, PositionError::Domain(_)), "{err}");
+    }
+
+    assert_eq!(live.class(), ReservationClass::HardReserved);
+    assert_eq!(live.saga(), SagaState::Prepared);
+    assert_eq!(
+        live.hard_reserved_notional().expect("locked"),
+        money(100_000)
+    );
+}
+
+/// A conditional claim is promoted to `HARD_RESERVED` exactly once — which is
+/// what starts the cash deduction — and cannot walk back down afterwards.
+#[test]
+fn p0_2_claim_promotes_to_hard_reserved_once() {
+    let claim = Reservation::new(
+        ReservationClass::ConditionalClaim,
+        shares(10),
+        price(10_000),
+    )
+    .expect("reservation")
+    .transition(SagaState::Prepared)
+    .expect("prepared");
+    assert_eq!(claim.hard_reserved_notional().expect("claim"), money(0));
+
+    let hard = claim
+        .promote_class(ReservationClass::HardReserved)
+        .expect("one-way promotion");
+    assert_eq!(hard.class(), ReservationClass::HardReserved);
+    assert_eq!(hard.saga(), SagaState::Prepared);
+    assert_eq!(
+        hard.hard_reserved_notional().expect("locked"),
+        money(100_000)
+    );
+
+    let err = hard
+        .promote_class(ReservationClass::ConditionalClaim)
+        .expect_err("the promotion does not reverse");
+    assert!(matches!(err, PositionError::Domain(_)), "{err}");
+    assert_eq!(
+        hard.hard_reserved_notional().expect("still locked"),
+        money(100_000)
+    );
+}
+
+/// A recovery lock may only ever shrink, and only while it stays locked.
+/// Growing one would invent a claim on cash that no order ever made.
+#[test]
+fn p0_1_recovery_lock_retention_shrinks_but_never_grows() {
+    let locked = submitted(ReservationClass::HardReserved, 80)
+        .transition(SagaState::Unknown)
+        .expect("unknown")
+        .transition(SagaState::RecoveryLock)
+        .expect("recovery lock");
+
+    let retained = locked
+        .retain_locked(shares(10), shares(0))
+        .expect("shrink to the omitted remainder");
+    assert_eq!(retained.saga(), SagaState::RecoveryLock);
+    assert_eq!(retained.reserved_qty(), shares(10));
+    assert_eq!(
+        retained.hard_reserved_notional().expect("still locked"),
+        money(100_000)
+    );
+
+    assert!(matches!(
+        retained
+            .retain_locked(shares(11), shares(0))
+            .expect_err("a lock cannot grow"),
+        PositionError::InvalidField { .. }
+    ));
+    assert!(matches!(
+        submitted(ReservationClass::HardReserved, 80)
+            .retain_locked(shares(10), shares(0))
+            .expect_err("only a locked reservation is retained"),
+        PositionError::IllegalSagaTransition { .. }
+    ));
 }
 
 /// Available cash is reduced by `HARD_RESERVED` and by nothing else.
