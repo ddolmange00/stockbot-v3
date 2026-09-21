@@ -162,10 +162,19 @@ fn a_dry_run_plans_every_partition_and_writes_nothing_to_the_lake() {
             .all(|partition| partition.status == PartitionStatus::Planned
                 && partition.generation.is_none())
     );
+    // The lineage names the legacy store **and** the id spelling: a generation
+    // that does not say which scheme it holds is one a later reader has to
+    // guess about (GPT-PROPOSAL-0003 §1).
     assert_eq!(
         report.partitions[0].source_revisions,
-        vec!["legacy-chart-series:bars_kr0001".to_string()]
+        vec![
+            "id-scheme:raw".to_string(),
+            "legacy-chart-series:bars_kr0001".to_string()
+        ]
     );
+    assert_eq!(report.id_scheme, "raw");
+    assert_eq!(report.symbol_master, None);
+    assert_eq!(report.unresolved_files, 0);
     assert!(
         list_files(lake.path()).is_empty(),
         "a dry run must leave the lake untouched, found {:?}",
@@ -562,7 +571,10 @@ fn the_report_lands_on_disk_under_its_contract_name() {
         Some(REPORT_FILE)
     );
     let text = std::fs::read_to_string(&written).expect("read");
-    assert!(text.contains("\"schema_version\": \"bars_migration_report.v2\""));
+    assert!(text.contains("\"schema_version\": \"bars_migration_report.v3\""));
+    // v3 states the id spelling and the resolved identity of every file.
+    assert!(text.contains("\"id_scheme\": \"raw\""), "{text}");
+    assert!(text.contains("\"instrument_id\": \"000100\""), "{text}");
     // v2 names the period it owns; a `"date"` key would be v1's one-day shape.
     assert!(text.contains("\"period\": \"2026-09\""), "{text}");
     assert!(text.contains("\"dates\": 2"), "{text}");

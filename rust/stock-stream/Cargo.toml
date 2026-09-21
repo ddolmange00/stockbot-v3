@@ -21,6 +21,10 @@ stock-data = { path = "../stock-data" }
 stock-provider = { path = "../stock-provider" }
 stock-feed = { path = "../stock-feed" }
 stock-lake = { path = "../stock-lake" }
+# S8 E-5b symbol master. Only the `Resolver` trait is used here: the pipeline
+# takes one as an option and keeps the raw-symbol path as the default, so this
+# crate never mints an id of its own.
+stock-symbol = { path = "../stock-symbol" }
 arrow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -46,7 +46,10 @@
 //!
 //! [`Allocator::snapshot`] / [`Allocator::restore`] carry the live subscription
 //! set, its reasons and the cooldown deadlines across a restart, so a replay
-//! resumes with the same subscriptions rather than re-racing for them.
+//! resumes with the same subscriptions rather than re-racing for them. The
+//! snapshot also states its [`IdScheme`](crate::IdScheme): the held set is keyed
+//! by instrument id, and a raw-symbol snapshot restored into a canonical-id
+//! process would hold subscriptions on instruments nobody asked for.
 //!
 //! What this module does **not** do: talk to a broker, count bytes, or decide
 //! when to reconnect. It is a pure function of (demands, now, its own cooldown
@@ -58,8 +61,8 @@ use serde::{Deserialize, Serialize};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::quality::Quality;
 
-use crate::advance_clock;
 use crate::error::FeedError;
+use crate::{IdScheme, advance_clock};
 
 /// Concurrent-subscription ceiling used as a starting point for KIS.
 ///
@@ -72,9 +75,12 @@ pub const KIS_WS_SUBSCRIPTION_CAP_DEFAULT: usize = 40;
 
 /// Snapshot format version written by [`Allocator::snapshot`].
 ///
-/// `2` adds the per-instrument wire `weight`; a v1 snapshot counted instruments
-/// against a subscription cap and cannot be reinterpreted, so it is refused.
-pub const SNAPSHOT_VERSION: u16 = 2;
+/// `2` added the per-instrument wire `weight`; a v1 snapshot counted instruments
+/// against a subscription cap and cannot be reinterpreted. `3` adds
+/// [`IdScheme`]: a held subscription is keyed by an instrument id, and the same
+/// string means a different security under the other spelling, so a snapshot
+/// that does not say which scheme it holds cannot be restored at all.
+pub const SNAPSHOT_VERSION: u16 = 3;
 
 feed_enum! {
     /// Why something wants an instrument streamed HOT. Declaration order is
@@ -340,6 +346,7 @@ impl Claim {
 #[serde(deny_unknown_fields)]
 struct AllocatorSnapshot {
     version: u16,
+    id_scheme: IdScheme,
     limit: usize,
     cooldown_ns: i64,
     clock_ns: Option<i64>,
@@ -380,6 +387,7 @@ struct CooldownRecord {
 #[derive(Clone, Debug)]
 pub struct Allocator {
     limit: usize,
+    id_scheme: IdScheme,
     cooldown_ns: i64,
     current: BTreeMap<String, Held>,
     cooldown: BTreeMap<String, Cooldown>,
@@ -396,6 +404,20 @@ impl Allocator {
     /// unit spare. Zero is refused because it can never subscribe anything.
     /// `cooldown_ns` may be `0` (eviction with no hold-off) but not negative.
     pub fn new(limit: usize, cooldown_ns: i64) -> Result<Allocator, FeedError> {
+        Allocator::with_id_scheme(limit, cooldown_ns, IdScheme::Raw)
+    }
+
+    /// [`Allocator::new`] for a caller that has cut over to a different
+    /// [`IdScheme`].
+    ///
+    /// The allocator does not interpret instrument ids, but its snapshot
+    /// carries them, so the scheme travels with the state rather than being
+    /// assumed by whoever restores it.
+    pub fn with_id_scheme(
+        limit: usize,
+        cooldown_ns: i64,
+        id_scheme: IdScheme,
+    ) -> Result<Allocator, FeedError> {
         if limit == 0 {
             return Err(FeedError::InvalidLimit);
         }
@@ -404,11 +426,17 @@ impl Allocator {
         }
         Ok(Allocator {
             limit,
+            id_scheme,
             cooldown_ns,
             current: BTreeMap::new(),
             cooldown: BTreeMap::new(),
             clock: None,
         })
+    }
+
+    /// How the instrument ids in this allocator's state are spelled.
+    pub const fn id_scheme(&self) -> IdScheme {
+        self.id_scheme
     }
 
     /// Concurrent wire-subscription ceiling.
@@ -664,6 +692,7 @@ impl Allocator {
     pub fn snapshot(&self) -> Result<Vec<u8>, FeedError> {
         let wire = AllocatorSnapshot {
             version: SNAPSHOT_VERSION,
+            id_scheme: self.id_scheme,
             limit: self.limit,
             cooldown_ns: self.cooldown_ns,
             clock_ns: self.clock,
@@ -705,12 +734,29 @@ impl Allocator {
     /// silently forgetting the live set would drop every subscription without
     /// reporting one eviction.
     pub fn restore(bytes: &[u8]) -> Result<Allocator, FeedError> {
+        Allocator::restore_as(bytes, IdScheme::Raw)
+    }
+
+    /// [`Allocator::restore`] for a caller running under `expected` ids.
+    ///
+    /// A snapshot written under the other scheme is
+    /// [`FeedError::AllocatorStateCorrupt`], not a re-read: the held set is
+    /// keyed by instrument id, and the same string names a different security
+    /// under the other spelling, so reusing it would hold subscriptions on
+    /// instruments nobody asked for.
+    pub fn restore_as(bytes: &[u8], expected: IdScheme) -> Result<Allocator, FeedError> {
         let wire: AllocatorSnapshot = serde_json::from_slice(bytes)
             .map_err(|err| FeedError::AllocatorStateCorrupt(err.to_string()))?;
         if wire.version != SNAPSHOT_VERSION {
             return Err(FeedError::AllocatorStateCorrupt(format!(
                 "snapshot version {} is not {SNAPSHOT_VERSION}",
                 wire.version
+            )));
+        }
+        if wire.id_scheme != expected {
+            return Err(FeedError::AllocatorStateCorrupt(format!(
+                "snapshot holds {} instrument ids but this allocator runs on {};                  the same string names a different security under the other scheme",
+                wire.id_scheme, expected
             )));
         }
         if wire.limit == 0 {
@@ -820,6 +866,7 @@ impl Allocator {
 
         Ok(Allocator {
             limit: wire.limit,
+            id_scheme: wire.id_scheme,
             cooldown_ns: wire.cooldown_ns,
             current,
             cooldown,

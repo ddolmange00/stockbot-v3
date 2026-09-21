@@ -4,6 +4,9 @@
 //! stock-migrate inventory --observe-root <dir> --out <dir> [--rules <file>]
 //! stock-migrate bars      --observe-root <dir> --lake-root <dir> --out <dir>
 //!                         [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
+//!                         [--symbol-master <lake-root>] [--symbol-provider <id>]
+//! stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir>
+//!                         [--provider <id>] [--lake-root <dir> --apply --approval-file <file>]
 //! stock-migrate retention --observe-root <dir> --out <dir>
 //!                         [--archive-root <dir>] [--dart-ttl-days N] [--tmp-age-days N]
 //!                         [--as-of <RFC3339>] [--apply --approval-file <file>]
@@ -23,7 +26,7 @@ use std::process::ExitCode;
 use chrono::{DateTime, NaiveDate};
 use stock_domain::market::MarketId;
 use stock_migrate::error::MigrateError;
-use stock_migrate::{bars, inventory, retention};
+use stock_migrate::{bars, inventory, retention, symbols};
 
 /// Printed by `--help` and by every usage error.
 const USAGE: &str = "\
@@ -32,15 +35,23 @@ stock-migrate — data/observe JSON retirement tools (S8 E-4b)
   stock-migrate inventory --observe-root <dir> --out <dir> [--rules <file>]
   stock-migrate bars      --observe-root <dir> --lake-root <dir> --out <dir>
                           [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
+                          [--symbol-master <lake-root>] [--symbol-provider <id>]
+  stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir>
+                          [--provider <id>] [--lake-root <dir> --apply --approval-file <file>]
   stock-migrate retention --observe-root <dir> --out <dir> [--archive-root <dir>]
                           [--dart-ttl-days N] [--tmp-age-days N] [--as-of <RFC3339>]
                           [--apply --approval-file <file>]
   stock-migrate retention --resume <journal> --approval-file <file>
 
-Dry run is the default. --apply writes; `retention --apply` also needs an owner
-approval file containing exactly `APPROVED-BY-OWNER <YYYY-MM-DD>`, runs a
-read-only preflight over the whole plan first, and journals every candidate so
-an interrupted run can be finished with --resume.
+Dry run is the default. --apply writes; `retention --apply` and
+`symbols bootstrap --apply` also need an owner approval file containing exactly
+`APPROVED-BY-OWNER <YYYY-MM-DD>`. Retention additionally runs a read-only
+preflight over the whole plan first and journals every candidate so an
+interrupted run can be finished with --resume.
+
+`bars --symbol-master` resolves the legacy ticker through the committed symbol
+master and writes canonical opaque ids; an unresolved or ambiguous ticker is a
+SKIPPED file, never a guessed id. Without it the raw ticker stays the id.
 ";
 
 fn main() -> ExitCode {
@@ -60,6 +71,9 @@ fn main() -> ExitCode {
 /// Parsed command line.
 struct Args {
     command: String,
+    /// Positional word after the command, when the command takes one
+    /// (`symbols bootstrap`). `None` for the single-word commands.
+    subcommand: Option<String>,
     flags: Vec<(String, Option<String>)>,
 }
 
@@ -74,6 +88,13 @@ impl Args {
         }
         let mut flags = Vec::new();
         let mut pending = iter.collect::<Vec<_>>().into_iter().peekable();
+        // A second bare word is a subcommand, not a value: `symbols bootstrap`.
+        // Treating it as a flag-less token further down would report it as
+        // "not a --flag", which hides the real usage.
+        let subcommand = match pending.peek() {
+            Some(next) if !next.starts_with("--") => pending.next(),
+            _ => None,
+        };
         while let Some(token) = pending.next() {
             let Some(name) = token.strip_prefix("--") else {
                 return Err(MigrateError::invalid(
@@ -87,7 +108,11 @@ impl Args {
             };
             flags.push((name.to_string(), value));
         }
-        Ok(Some(Args { command, flags }))
+        Ok(Some(Args {
+            command,
+            subcommand,
+            flags,
+        }))
     }
 
     fn value(&self, name: &str) -> Result<Option<&str>, MigrateError> {
@@ -148,9 +173,10 @@ fn run() -> Result<ExitCode, MigrateError> {
         "inventory" => run_inventory(&args),
         "bars" => run_bars(&args),
         "retention" => run_retention(&args),
+        "symbols" => run_symbols(&args),
         other => Err(MigrateError::invalid(
             "command",
-            format!("{other:?} is not one of inventory, bars, retention"),
+            format!("{other:?} is not one of inventory, bars, retention, symbols"),
         )),
     }
 }
@@ -184,6 +210,8 @@ fn run_bars(args: &Args) -> Result<ExitCode, MigrateError> {
         "limit",
         "apply",
         "dry-run",
+        "symbol-master",
+        "symbol-provider",
     ])?;
     let observe_root = args.path("observe-root")?;
     let lake_root = args.path("lake-root")?;
@@ -206,12 +234,26 @@ fn run_bars(args: &Args) -> Result<ExitCode, MigrateError> {
                 .map_err(|err| MigrateError::invalid("limit", format!("{limit:?}: {err}")))?,
         );
     }
+    if let Some(root) = args.value("symbol-master")? {
+        options.symbol_master = Some(PathBuf::from(root));
+    }
+    if let Some(provider) = args.value("symbol-provider")? {
+        if options.symbol_master.is_none() {
+            return Err(MigrateError::invalid(
+                "symbol-provider",
+                "names the provider of --symbol-master, which was not given",
+            ));
+        }
+        options.symbol_provider = provider.to_string();
+    }
     let report = bars::run(&options)?;
     let written = bars::write_report(&report, &out)?;
     tracing::info!(
         dry_run = report.dry_run,
+        id_scheme = %report.id_scheme,
         files_ok = report.files_ok,
         files_skipped = report.files_skipped,
+        unresolved_files = report.unresolved_files,
         partitions = report.partitions.len(),
         rows = report.rows_total,
         mismatches = report.mismatches,
@@ -299,6 +341,81 @@ fn run_retention(args: &Args) -> Result<ExitCode, MigrateError> {
     })?;
     report_applied(&applied);
     Ok(ExitCode::SUCCESS)
+}
+
+/// `symbols bootstrap` — today's universe file becomes the first `LISTED`
+/// events of the ledger.
+///
+/// Dry run by default. `--apply` mints permanently, so it needs `--lake-root`
+/// **and** the same owner approval token retention uses: an id written into a
+/// bar partition cannot be taken back.
+fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
+    match args.subcommand.as_deref() {
+        Some("bootstrap") => {}
+        Some(other) => {
+            return Err(MigrateError::invalid(
+                "subcommand",
+                format!("{other:?} is not a `symbols` subcommand (bootstrap)"),
+            ));
+        }
+        None => {
+            return Err(MigrateError::invalid(
+                "subcommand",
+                "`symbols` needs a subcommand: bootstrap",
+            ));
+        }
+    }
+    args.reject_unknown(&[
+        "from",
+        "market",
+        "out",
+        "provider",
+        "lake-root",
+        "apply",
+        "dry-run",
+        "approval-file",
+    ])?;
+    let from = args.path("from")?;
+    let out = args.path("out")?;
+    let market = MarketId::from_code(args.required("market")?)?;
+    let mut options = symbols::BootstrapOptions::new(&from, market);
+    options.apply = apply_requested(args)?;
+    if let Some(provider) = args.value("provider")? {
+        options.provider_id = provider.to_string();
+    }
+    if let Some(root) = args.value("lake-root")? {
+        options.lake_root = Some(PathBuf::from(root));
+    }
+    let approval = if options.apply {
+        Some(read_approval_arg(args)?)
+    } else {
+        None
+    };
+    let (report, _master) = symbols::run(&options, approval.as_ref())?;
+    let written = symbols::write_report(&report, &out)?;
+    tracing::info!(
+        dry_run = report.dry_run,
+        market = %report.market,
+        provider = %report.provider_id,
+        period = %report.period,
+        minted = report.minted,
+        skipped = report.skipped_count,
+        generation = report.generation,
+        report = %written.display(),
+        "symbol master bootstrap complete"
+    );
+    if report.is_clean() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        // Skipped rows are a finding, not a crash: the report names every one
+        // of them and the operator decides whether the universe file or the
+        // rule is wrong.
+        tracing::warn!(
+            skipped = report.skipped_count,
+            "some universe rows got no canonical id; see the report"
+        );
+        Ok(ExitCode::from(1))
+    }
 }
 
 /// Finishes an interrupted apply. The roots, the plan and its digest come from

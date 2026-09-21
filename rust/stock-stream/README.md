@@ -76,6 +76,18 @@
 - **조용한 초는 `MISSING`이지 `NO_TRADE`가 아니다.** `NO_TRADE` 는 그 초 전체의 *이벤트 시각*
   liveness 확인을 요구하는데, KIS 스트림은 체결 사이에 아무것도 보내지 않는다(PINGPONG 은 시장
   시각이 없는 전송 프레임).
+- **id 표기는 옵션이고, 세대가 그걸 말한다(S8 E-5b).** `PipelineConfig.resolver` 가 `None`(기본)이면
+  provider 심볼이 그대로 `instrument_id` 다 — 오늘 디스크의 모든 세대가 그 표기다. `Some` 이면 체결마다
+  `stock_symbol::Resolver` 로 불투명 영구 id 를 찾고, `UNKNOWN`/`AMBIGUOUS` 는 **봉을 만들지 않고**
+  `unresolved`/`ambiguous` 카운터로만 남는다(파서가 id 를 지어내면 한 종목이 영구 id 두 개를 갖는다,
+  GPT-PROPOSAL-0003 §1). 해외 피드는 venue 태그가 `OVERSEAS`(채널이지 거래소가 아님)라 venue 없이
+  묻고, 두 거래소가 한 티커를 다른 종목에 쓰면 그게 `AMBIGUOUS` 다. 어느 표기인지는
+  `CommitUnit::source_revisions` 의 `id-scheme:raw|canonical` 항목이 말하고, dedup 스냅샷도 같은
+  `IdScheme` 을 들고 있어 다른 표기로 복원되지 않는다.
+- **canonical id 는 tr_key 가 아니다.** KIS 는 티커로 구독한다. `HotConfig.resolver` 가 있으면 HOT 는
+  역방향(`venue_symbol`)으로 "그 시각 그 종목이 찍힌 티커"를 찾아 구독하고, 마스터가 이름을 대지
+  못하면 `unsupported` 로 격리한다 — 틀린 tr_key 는 다른 종목을 구독하면서 지켜야 할 포지션을
+  조용히 방치한다.
 - **NXT(`H0NXCNT0`)는 관측만 하고 KRX 봉에 합치지 않는다.** `bars` 스키마에 venue 열이 없어
   합치면 정의된 적 없는 통합 시세를 주장하게 되고, 따로 쓰면 커밋 키가 충돌한다. 통합 규칙은
   열린 계약 질문이다.
@@ -155,7 +167,7 @@ cargo clippy -p stock-stream -p stock-feed --all-targets -- -D warnings
 cargo fmt -p stock-stream -p stock-feed --check
 ```
 
-골든: `tests/golden_session.rs`(20) · `tests/golden_pipeline.rs`(18) · `tests/golden_hot.rs`(17) ·
-`tests/golden_env.rs`(20) = 75. 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
+골든: `tests/golden_session.rs`(20) · `tests/golden_pipeline.rs`(22) · `tests/golden_hot.rs`(20) ·
+`tests/golden_env.rs`(20) = 82. 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
 (`tests/common::capture_logs`). 프레임 fixture 는 `stock-provider/tests/fixtures/feed/` 를 **읽기만** 한다
 (복사본 금지). 해외 프레임은 fixture 팩에 없어 골든이 25컬럼 라인을 직접 조립한다.

@@ -1002,6 +1002,45 @@
         "golden_quote",
         "golden_session_parity"
       ]
+    },
+    {
+      "id": "arrow.symbol_master",
+      "source": "STRATEGY",
+      "section": "§2",
+      "crate": "stock-symbol",
+      "quote": "전략은 ticker 문자열이 아니라 **영구 `instrument_id`** 를 소비",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/id.rs",
+          "pattern": "pub struct CanonicalId"
+        },
+        {
+          "file": "src/event.rs",
+          "pattern": "pub struct ListingEvent"
+        },
+        {
+          "file": "src/master.rs",
+          "pattern": "pub struct SymbolMaster"
+        },
+        {
+          "file": "src/master.rs",
+          "pattern": "pub fn mint"
+        },
+        {
+          "file": "src/resolver.rs",
+          "pattern": "pub trait Resolver"
+        },
+        {
+          "file": "src/arrow_io.rs",
+          "pattern": "pub fn commit"
+        }
+      ],
+      "tests": [
+        "golden_master",
+        "golden_resolver",
+        "golden_arrow"
+      ]
     }
   ]
 }

@@ -17,6 +17,7 @@
 //! | [`inventory`] | what is under `data/observe`, by class and by bytes | one report |
 //! | [`bars`] | can the daily chart cache become `bars.v1` Parquet, byte-verified | lake generations (only with `--apply`) |
 //! | [`retention`] | which files are deletion/archive candidates, and which are protected | one plan |
+//! | [`symbols`] | which canonical id each listed security gets, and why | one report (lake generation only with `--apply` + approval) |
 //!
 //! # Three rules that shape every module here
 //!
@@ -38,6 +39,7 @@ pub mod bars;
 pub mod error;
 pub mod inventory;
 pub mod retention;
+pub mod symbols;
 
 use std::fs::{self, Metadata};
 use std::io::Read;

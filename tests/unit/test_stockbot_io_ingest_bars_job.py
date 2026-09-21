@@ -176,9 +176,16 @@ def test_offline_run_commits_generation_one_and_writes_a_manifest(lake_root) -> 
     assert manifest["exit_code"] == EXIT_OK
     assert manifest["error"] is None
     assert manifest["finished_at_ns"] > manifest["started_at_ns"]
-    assert len(manifest["source_revisions"]) == 2
+    # 두 보드의 계보 + 표기 항목 하나. 표기가 없으면 나중 reader 가 raw 세대인지
+    # canonical 세대인지 추측해야 한다(GPT-PROPOSAL-0003 §1).
+    assert len(manifest["source_revisions"]) == 3
+    assert manifest["id_scheme"] == "raw"
+    assert manifest["unresolved_symbols"] == []
+    assert "id-scheme:raw" in manifest["source_revisions"]
     assert all(
-        rev.startswith(f"krx_openapi:{DATE}:sto/") for rev in manifest["source_revisions"]
+        rev.startswith(f"krx_openapi:{DATE}:sto/")
+        for rev in manifest["source_revisions"]
+        if not rev.startswith("id-scheme:")
     )
     assert manifest["source_revisions"] == sorted(manifest["source_revisions"])
 
@@ -364,7 +371,11 @@ def test_a_second_trading_day_of_the_month_accumulates_into_the_next_generation(
         assert by_key[(row["instrument_id"], row["ts_ns"])] == row
     # 계보는 합집합이다: 세대 안의 행이 두 실행에서 왔으므로 출처도 둘 다 남는다.
     assert set(day_one["source_revisions"]) < set(both["source_revisions"])
-    assert len(both["source_revisions"]) == 4
+    # 두 날 × 두 보드 + 표기 항목 하나(합집합이므로 한 번만 남는다).
+    assert len(both["source_revisions"]) == 5
+    assert [rev for rev in both["source_revisions"] if rev.startswith("id-scheme:")] == [
+        "id-scheme:raw"
+    ]
 
     manifest = manifests(lake_root)[-1]
     assert manifest["partition"] == PARTITION
@@ -395,3 +406,112 @@ def test_a_new_month_starts_a_new_partition(lake_root) -> None:
     assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
     assert stockcore.lake_current_generation(str(lake_root), "bars", october) == 1
     assert len(stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE_10)["rows"]) == 3
+
+
+# ── S8 E-5b: symbol master 어댑터 ────────────────────────────────────────────
+
+
+def test_symbol_resolve_refuses_a_root_with_no_committed_ledger(tmp_path: Path) -> None:
+    """원장이 없으면 빈 판정이 아니라 오류다 — 없는 원장 위의 UNKNOWN 은 거짓말이다."""
+    with pytest.raises(RuntimeError) as err:
+        stockcore.symbol_resolve(
+            str(tmp_path), "KR", ["005930"], provider="kis", at_ns=EXPECTED_TS_NS
+        )
+    assert "symbol master" in str(err.value)
+
+
+def test_symbol_master_option_records_the_scheme_and_commits_nothing_without_a_ledger(
+    lake_root, tmp_path: Path
+) -> None:
+    """`--symbol-master` 가 가리킨 곳에 원장이 없으면 lake 거부(3)이고 bars 는 그대로다."""
+    empty_ledger = tmp_path / "ledger"
+    empty_ledger.mkdir()
+    with client_for() as client:
+        code = main(
+            argv(lake_root, "--symbol-master", str(empty_ledger)),
+            client=client,
+            now_ns=Clock(),
+        )
+    assert code == EXIT_LAKE
+
+    (manifest,) = manifests(lake_root)
+    assert manifest["id_scheme"] == "canonical"
+    assert manifest["committed"] is False
+    assert manifest["generation"] is None
+    assert "symbol master" in (manifest["error"] or "")
+    assert "id-scheme:canonical" in manifest["source_revisions"]
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) is None
+
+
+def test_resolve_rows_rewrites_ids_at_each_bars_own_instant(monkeypatch) -> None:
+    """판정은 봉마다 그 봉의 `ts_ns` 로 한다 — 오늘 시각으로 물으면 이름이 바뀐 종목의
+    과거 봉이 오늘의 주인에게 붙는다. 통과하지 못한 심볼은 조용히 사라지지 않고 사유가 남는다."""
+    from stockbot_io.jobs import ingest_bars
+
+    calls: list[tuple[int, tuple[str, ...]]] = []
+
+    def fake_resolve(root, market, symbols, *, provider, at_ns, venue=None):
+        calls.append((at_ns, tuple(symbols)))
+        assert provider == "kis"
+        assert market == "KR"
+        out = []
+        for symbol in symbols:
+            if symbol == "005930":
+                # 리네임 전후로 같은 종목이 같은 id 를 유지한다.
+                out.append(
+                    {
+                        "symbol": symbol,
+                        "status": "RESOLVED",
+                        "instrument_id": "KR-000000001",
+                        "candidates": [],
+                        "reason": "",
+                    }
+                )
+            elif symbol == "000660":
+                out.append(
+                    {
+                        "symbol": symbol,
+                        "status": "AMBIGUOUS",
+                        "instrument_id": None,
+                        "candidates": ["KR-000000002", "KR-000000003"],
+                        "reason": "claimed by 2 instruments",
+                    }
+                )
+            else:
+                out.append(
+                    {
+                        "symbol": symbol,
+                        "status": "UNKNOWN",
+                        "instrument_id": None,
+                        "candidates": [],
+                        "reason": "has no mapping valid at",
+                    }
+                )
+        return out
+
+    monkeypatch.setattr(ingest_bars.stockcore, "symbol_resolve", fake_resolve)
+
+    rows = [
+        {"instrument_id": "005930", "ts_ns": TS_NS_18, "close": 1},
+        {"instrument_id": "000660", "ts_ns": TS_NS_18, "close": 2},
+        {"instrument_id": "005930", "ts_ns": EXPECTED_TS_NS, "close": 3},
+        {"instrument_id": "035720", "ts_ns": EXPECTED_TS_NS, "close": 4},
+    ]
+    resolved = ingest_bars.resolve_rows(Path("ledger"), "KR", "kis", rows)
+
+    assert [(row["instrument_id"], row["ts_ns"]) for row in resolved.rows] == [
+        ("KR-000000001", TS_NS_18),
+        ("KR-000000001", EXPECTED_TS_NS),
+    ]
+    # 남은 행은 값이 그대로다 — id 만 바뀐다.
+    assert [row["close"] for row in resolved.rows] == [1, 3]
+    # 판정 실패는 심볼 순으로, 사유와 함께.
+    assert resolved.unresolved == [
+        "000660: claimed by 2 instruments",
+        "035720: has no mapping valid at",
+    ]
+    # 봉 시각마다 한 번, 그 시각에 있는 심볼만 묻는다.
+    assert calls == [
+        (TS_NS_18, ("000660", "005930")),
+        (EXPECTED_TS_NS, ("005930", "035720")),
+    ]

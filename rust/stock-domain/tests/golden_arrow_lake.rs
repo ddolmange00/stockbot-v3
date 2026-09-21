@@ -4,6 +4,7 @@
 use arrow::datatypes::{DataType, Schema};
 use stock_domain::arrow_schema::{
     Timeframe, bars_schema, candidates_schema, decisions_schema, features_schema,
+    symbol_master_schema,
 };
 use stock_domain::error::DomainError;
 use stock_domain::lake;
@@ -134,6 +135,46 @@ fn decisions_schema_snapshot() {
             ("payload_json".into(), DataType::Utf8, false),
         ]
     );
+}
+
+/// The symbol-master ledger (S8 E-5b). One row is one immutable mapping event;
+/// the market is the namespace of `instrument_id` rather than a column that
+/// could contradict it, and only the two genuinely-absent facts are nullable.
+#[test]
+fn symbol_master_schema_snapshot() {
+    assert_eq!(
+        snapshot(&symbol_master_schema()),
+        vec![
+            ("event_id".into(), DataType::Utf8, false),
+            ("revision".into(), DataType::UInt32, false),
+            ("kind".into(), DataType::Utf8, false),
+            ("record_kind".into(), DataType::Utf8, false),
+            ("instrument_id".into(), DataType::Utf8, false),
+            ("provider_id".into(), DataType::Utf8, false),
+            ("namespace".into(), DataType::Utf8, false),
+            ("alias".into(), DataType::Utf8, false),
+            ("valid_from_ns".into(), DataType::Int64, false),
+            ("valid_to_ns".into(), DataType::Int64, true),
+            ("source_id".into(), DataType::Utf8, false),
+            ("source_revision".into(), DataType::Utf8, false),
+            ("occurred_at_ns".into(), DataType::Int64, false),
+            ("available_at_ns".into(), DataType::Int64, false),
+            ("ingested_at_ns".into(), DataType::Int64, false),
+            ("supersedes".into(), DataType::Utf8, true),
+        ]
+    );
+    // A ticker is a time-boxed alias, so the window is the fact and "still
+    // current" is NULL, not an instant far in the future.
+    let schema = symbol_master_schema();
+    assert!(
+        schema
+            .field_with_name("valid_to_ns")
+            .expect("column present")
+            .is_nullable()
+    );
+    // The permanent id is the only identity column; a `market` column would be
+    // a second statement of what `KR-…`/`US-…` already says.
+    assert!(schema.field_with_name("market").is_err());
 }
 
 #[test]

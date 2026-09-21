@@ -86,6 +86,7 @@ use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, bars_partition_bucketed};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
+use stock_feed::IdScheme;
 use stock_feed::dedup::{DedupKey, DedupStore, EventRef, Verdict};
 use stock_feed::sequence::{SeqState, SeqTracker};
 use stock_lake::commit::{CommitRequest, commit_partition};
@@ -101,6 +102,8 @@ use stock_provider::kis::frame::{
     VENUE_KRX, parse_frame,
 };
 use stock_provider::quote::{CanonicalQuote, Venue, normalize};
+use stock_symbol::resolver::{Resolution, ResolveQuery, Resolver};
+use stock_symbol::venue::Venue as SymbolVenue;
 
 use crate::config::SessionSpec;
 use crate::error::StreamError;
@@ -114,6 +117,12 @@ pub const BARS_COMMIT_KEY: [&str; 3] = ["instrument_id", "ts_ns", "revision"];
 pub const SOURCE_ID: &str = "kis-ws";
 /// Provider id used as the de-duplication source.
 pub const DEDUP_SOURCE: &str = "kis_ws";
+/// Provider identity a symbol-master lookup is made under.
+///
+/// The master keys mappings by `(provider, venue, symbol)`, so the id the
+/// bootstrap registered has to be the id this pipeline asks with; a mismatch is
+/// an `UNKNOWN` verdict, not a silent fallback to some other provider's naming.
+pub const PROVIDER_ID: &str = "kis";
 /// Default de-duplication TTL: long enough to catch a retransmit burst, short
 /// enough that a trading day does not accumulate a slot per tick forever.
 pub const DEFAULT_DEDUP_TTL_NS: i64 = 60 * 1_000_000_000;
@@ -155,6 +164,20 @@ pub struct PipelineConfig {
     pub batch_interval_ns: i64,
     /// Hash buckets per intraday partition.
     pub bucket_count: u16,
+    /// Provider identity used for symbol-master lookups.
+    pub provider_id: String,
+    /// Symbol master, when this pipeline writes canonical ids.
+    ///
+    /// `None` (the default) keeps the raw provider symbol as the
+    /// `instrument_id`, exactly as every generation on disk holds it today.
+    /// `Some` turns every print through
+    /// [`Resolver::resolve`](stock_symbol::resolver::Resolver::resolve) and
+    /// **drops** the ones that come back `UNKNOWN` or `AMBIGUOUS` — a bar the
+    /// pipeline cannot attribute is a missing second, and inventing an id for it
+    /// would give one security two permanent identities
+    /// (GPT-PROPOSAL-0003 §1). The two modes are tagged in
+    /// [`CommitUnit::source_revisions`] so one generation never mixes them.
+    pub resolver: Option<Arc<dyn Resolver>>,
 }
 
 impl PipelineConfig {
@@ -185,6 +208,19 @@ impl PipelineConfig {
             batch_rows: DEFAULT_BATCH_ROWS,
             batch_interval_ns: DEFAULT_BATCH_INTERVAL_NS,
             bucket_count: INTRADAY_DEFAULT_BUCKETS,
+            provider_id: PROVIDER_ID.to_string(),
+            resolver: None,
+        }
+    }
+
+    /// How this pipeline spells instrument ids.
+    ///
+    /// Derived from the resolver rather than configured separately: a second
+    /// switch could disagree with the thing that actually rewrites the ids.
+    pub fn id_scheme(&self) -> IdScheme {
+        match self.resolver {
+            Some(_) => IdScheme::Canonical,
+            None => IdScheme::Raw,
         }
     }
 }
@@ -231,6 +267,12 @@ pub struct PipelineCounters {
     pub bars_missing: u64,
     /// Bars that could not be turned into a row; skipped, not fatal.
     pub bar_errors: u64,
+    /// Records whose symbol the master does not map at the print's instant.
+    /// No bar is produced for them (fail-honest); they are not zeros.
+    pub unresolved: u64,
+    /// Records whose symbol more than one instrument claimed at that instant.
+    /// Also no bar: picking one would attribute a print to the wrong security.
+    pub ambiguous: u64,
     /// Prints the session policy refused.
     pub outside_session: u64,
     /// Ticks that arrived after their bar's grace window closed.
@@ -482,7 +524,7 @@ impl Pipeline {
             stock_feed::sequence::MAX_BUFFERED_DELTAS,
         )?;
         Ok(Pipeline {
-            dedup: DedupStore::new(ttl_by_class)?,
+            dedup: DedupStore::with_id_scheme(ttl_by_class, config.id_scheme())?,
             sequence,
             aggregators: BTreeMap::new(),
             quotes: BTreeMap::new(),
@@ -787,15 +829,18 @@ impl Pipeline {
                 if !self.market_matches(frame.market(), frame.instrument_id()) {
                     return Ok(0);
                 }
-                self.counters.trades = self.counters.trades.saturating_add(1);
                 let trade = Trade::try_from(frame.as_ref())?;
+                let Some(trade) = self.canonicalise(trade, Some(SymbolVenue::Krx), TRADE_TR_ID)?
+                else {
+                    return Ok(0);
+                };
+                self.counters.trades = self.counters.trades.saturating_add(1);
                 self.push_trade(&trade, frame.price().scale(), TRADE_TR_ID, now_ns)
             }
             KisRecord::OverseasTrade(frame) => {
                 if !self.market_matches(frame.market(), frame.instrument_id()) {
                     return Ok(0);
                 }
-                self.counters.trades = self.counters.trades.saturating_add(1);
                 // `price_scale` is the frame's own `ZDIV`, never a constant: a
                 // venue quoting two decimals and one quoting four must not
                 // share a scale.
@@ -806,6 +851,16 @@ impl Pipeline {
                     frame.trade_volume(),
                     frame.pit().occurred_at_ns(),
                 )?;
+                // The overseas feed tags its venue `OVERSEAS`, which is the
+                // channel, not the exchange. Asking the master for a venue the
+                // frame does not carry would refuse every US print, and
+                // guessing one would point at another listing — so the lookup
+                // spans the provider venues and a ticker two of them give to
+                // two securities comes back AMBIGUOUS.
+                let Some(trade) = self.canonicalise(trade, None, OVERSEAS_TRADE_TR_ID)? else {
+                    return Ok(0);
+                };
+                self.counters.trades = self.counters.trades.saturating_add(1);
                 self.push_trade(&trade, frame.price_scale(), OVERSEAS_TRADE_TR_ID, now_ns)
             }
             KisRecord::NxtTrade(_) => {
@@ -823,9 +878,16 @@ impl Pipeline {
                     self.config.quote_sla_ns,
                 ) {
                     Ok(quote) => {
+                        let Some(instrument) = self.resolve_instrument(
+                            frame.instrument_id(),
+                            Some(SymbolVenue::Krx),
+                            frame.pit().occurred_at_ns(),
+                            QUOTE_TR_ID,
+                        ) else {
+                            return Ok(0);
+                        };
                         self.counters.quotes = self.counters.quotes.saturating_add(1);
-                        self.quotes
-                            .insert(frame.instrument_id().as_str().to_string(), quote);
+                        self.quotes.insert(instrument.as_str().to_string(), quote);
                     }
                     Err(err) => {
                         self.counters.quotes_rejected =
@@ -856,6 +918,84 @@ impl Pipeline {
             "record belongs to another market"
         );
         false
+    }
+
+    /// Rewrites a print instrument id through the symbol master.
+    ///
+    /// `Ok(None)` means the master could not attribute the print. That is a
+    /// **verdict**, not a failure: the counter records it and the second simply
+    /// has no bar, which is the honest answer. Without a resolver the trade is
+    /// returned untouched and the pipeline stays on the raw-symbol scheme.
+    fn canonicalise(
+        &mut self,
+        trade: Trade,
+        venue: Option<SymbolVenue>,
+        tr_id: &'static str,
+    ) -> Result<Option<Trade>, StreamError> {
+        if self.config.resolver.is_none() {
+            return Ok(Some(trade));
+        }
+        let Some(instrument) =
+            self.resolve_instrument(trade.instrument_id(), venue, trade.occurred_at_ns(), tr_id)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Trade::new(
+            instrument,
+            trade.market(),
+            trade.price(),
+            trade.size(),
+            trade.occurred_at_ns(),
+        )?))
+    }
+
+    /// The id to key this record by: the raw provider symbol when no resolver
+    /// is configured, the canonical id when one is, and `None` with a counter
+    /// when the master will not attribute it.
+    fn resolve_instrument(
+        &mut self,
+        raw: &InstrumentId,
+        venue: Option<SymbolVenue>,
+        occurred_at_ns: i64,
+        tr_id: &'static str,
+    ) -> Option<InstrumentId> {
+        // The resolver is cloned out first so the counters stay mutable: an
+        // `Arc` clone is a refcount bump, and holding a borrow of `self.config`
+        // across the counter update would not compile.
+        let Some(resolver) = self.config.resolver.clone() else {
+            return Some(raw.clone());
+        };
+        let query = ResolveQuery {
+            provider_id: &self.config.provider_id,
+            venue,
+            symbol: raw.as_str(),
+            at_ns: occurred_at_ns,
+        };
+        match resolver.resolve(&query) {
+            Resolution::Resolved { instrument, .. } => Some(instrument.into_instrument_id()),
+            verdict @ Resolution::Ambiguous(_) => {
+                self.counters.ambiguous = self.counters.ambiguous.saturating_add(1);
+                tracing::error!(
+                    tr_id,
+                    symbol = raw.as_str(),
+                    verdict = verdict.code(),
+                    "{}",
+                    verdict.reason(&query)
+                );
+                None
+            }
+            verdict @ Resolution::Unknown => {
+                self.counters.unresolved = self.counters.unresolved.saturating_add(1);
+                tracing::warn!(
+                    tr_id,
+                    symbol = raw.as_str(),
+                    verdict = verdict.code(),
+                    "{}",
+                    verdict.reason(&query)
+                );
+                None
+            }
+        }
     }
 
     fn push_trade(
@@ -990,9 +1130,13 @@ impl Pipeline {
         }
 
         let mut units = Vec::with_capacity(groups.len());
+        // Which id spelling these rows hold. A generation that does not say is
+        // one a later reader has to guess about, and the two schemes must never
+        // be mixed inside one (GPT-PROPOSAL-0003 §1).
+        let id_scheme = stock_symbol::id_scheme_marker(self.config.id_scheme().code());
         for (partition, (mut rows, feeds)) in groups {
             rows.sort_by_key(BarRow::key);
-            let source_revisions = feeds
+            let mut source_revisions: Vec<String> = feeds
                 .into_iter()
                 .map(|tr| {
                     format!(
@@ -1001,6 +1145,8 @@ impl Pipeline {
                     )
                 })
                 .collect();
+            source_revisions.push(id_scheme.clone());
+            source_revisions.sort();
             units.push(CommitUnit {
                 partition,
                 rows,

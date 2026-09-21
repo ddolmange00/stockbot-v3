@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["stock-domain", "stock-data", "stock-py", "stock-strategy", "stock-position", "stock-lake", "stock-feed", "stock-provider", "stock-stream", "stock-execution", "stock-migrate", "stock-runtime", "stock-surface"]
+members = ["stock-domain", "stock-data", "stock-py", "stock-strategy", "stock-position", "stock-lake", "stock-feed", "stock-provider", "stock-stream", "stock-execution", "stock-migrate", "stock-runtime", "stock-symbol", "stock-surface"]
 
 [workspace.package]
 edition = "2024"

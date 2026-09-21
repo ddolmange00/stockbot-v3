@@ -31,7 +31,7 @@ manifest.py                  ingest_job.v1 job manifest (atomic write)
 ```bash
 KRX_OPENAPI_KEY=<키> .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_bars \
   --provider krx --market KR --date 2026-09-19 --lake-root data/lake/canonical [--dry-run] \
-  [--symbols 005930,000660] [--api-key-env KRX_OPENAPI_KEY] [--allow-empty]
+  [--symbols 005930,000660] [--api-key-env KRX_OPENAPI_KEY] [--allow-empty]   [--symbol-master data/lake/canonical] [--symbol-provider kis]
 ```
 
 `python/` 이 `sys.path` 에 있어야 한다(`PYTHONPATH=python` 또는 테스트처럼 경로 주입).
@@ -52,7 +52,9 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 
 | 항목 | 규칙 | 이유 |
 |---|---|---|
-| `instrument_id` | KRX 단축코드 6자리 **원문 그대로** | 현재 프로젝트에 `MARKET:symbol` 같은 정본 형식이 없다. `rust/stock-migrate/src/bars.rs`:7 과 같은 판단이고, 정본 형식 결정은 `plan/S8.md` §E 대기 항목 |
+| `instrument_id` | 기본 = KRX 단축코드 6자리 **원문 그대로**. `--symbol-master <lake-root>` 를 주면 커밋된 symbol master(S8 E-5b)가 판정한 불투명 영구 id | 오늘 디스크의 모든 세대가 raw 표기라 기본을 바꾸지 않는다. 컷오버는 명시적인 세대 마이그레이션 한 번이어야 한다(GPT-PROPOSAL-0003 §1) |
+| 판정 실패 심볼 | `--symbol-master` 판정이 UNKNOWN·AMBIGUOUS 인 심볼은 **커밋에서 빠지고** manifest `unresolved_symbols` 에 사유와 함께 남는다. 남은 행이 0 이면 종료코드 2 이고 사유가 그렇게 말한다 | 파서가 id 를 지어내면 한 종목이 영구 id 두 개를 갖는다. 판정은 봉마다 그 봉의 `ts_ns` 로 한다 — 지금 시각으로 물으면 이름이 바뀐 종목의 과거 봉이 오늘의 주인에게 붙는다 |
+| `id_scheme` | manifest 에 `raw`/`canonical`, generation 계보에 `id-scheme:<표기>` | 한 세대가 두 표기를 섞으면 안 되고, 섞였는지는 계보로만 알 수 있다 |
 | `ts_ns` | 거래일 정규장 개장(KR 09:00 KST) | 봉 라벨 = 구간 시작. 날짜만 아는 값을 00:00 으로 찍는 것은 금지(IMP-50 §13). 상수는 `rust/stock-data/src/calendar/session.rs::KR_CONTINUOUS_OPEN` 과 같다 |
 | `pit_available_at_ns` | **응답 수신 완료 시각** | 일봉은 장 마감 후 발행된다. 거래일 00:00 도 개장 시각도 "알려진 순간"이 아니다 |
 | `price_scale` | 원문 문자열의 소수 자릿수를 `Decimal` 로 정확히 센 값(행 단위) | float 를 거치면 반올림 출처를 증명할 수 없다. KRX 일봉은 정수 원이라 실측 0 |

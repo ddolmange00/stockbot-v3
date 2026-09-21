@@ -6,6 +6,7 @@
 
 use stock_domain::instrument::InstrumentId;
 use stock_domain::quality::Quality;
+use stock_feed::IdScheme;
 use stock_feed::alloc::{
     Allocation, Allocator, CapacityBreach, Demand, DemandReason, EvictReason,
     KIS_WS_SUBSCRIPTION_CAP_DEFAULT, RejectReason,
@@ -1197,4 +1198,92 @@ fn weight_round_trips_through_a_snapshot() {
         Allocator::restore(&serde_json::to_vec(&wire).expect("serializable")),
         Err(FeedError::AllocatorStateCorrupt(_))
     ));
+}
+
+/// S8 E-5b: a snapshot says which [`IdScheme`] its held set is keyed by, and a
+/// snapshot from the other scheme is refused rather than reinterpreted.
+///
+/// The failure this prevents is silent: the allocator never parses an
+/// instrument id, so a raw-symbol snapshot restored into a canonical-id process
+/// would load cleanly and then hold subscriptions on `005930` while every
+/// demand names `KR-000000001` — capital unwatched with no error anywhere.
+#[test]
+fn snapshots_carry_their_id_scheme_and_refuse_the_other_one() {
+    let mut raw = Allocator::new(12, 0).expect("allocator");
+    assert_eq!(raw.id_scheme(), IdScheme::Raw, "raw is today's default");
+    raw.allocate(
+        &[weighted(
+            "005930",
+            DemandReason::OpenPosition,
+            Some("s"),
+            100,
+            3,
+        )],
+        1_000,
+    )
+    .expect("allocates");
+    let raw_bytes = raw.snapshot().expect("serializable");
+
+    let mut canonical = Allocator::with_id_scheme(12, 0, IdScheme::Canonical).expect("allocator");
+    assert_eq!(canonical.id_scheme(), IdScheme::Canonical);
+    canonical
+        .allocate(
+            &[weighted(
+                "KR-000000001",
+                DemandReason::OpenPosition,
+                Some("s"),
+                100,
+                3,
+            )],
+            1_000,
+        )
+        .expect("allocates");
+    let canonical_bytes = canonical.snapshot().expect("serializable");
+
+    // Each scheme round-trips into its own process.
+    assert_eq!(
+        Allocator::restore(&raw_bytes)
+            .expect("round trip")
+            .id_scheme(),
+        IdScheme::Raw
+    );
+    assert_eq!(
+        Allocator::restore_as(&canonical_bytes, IdScheme::Canonical)
+            .expect("round trip")
+            .id_scheme(),
+        IdScheme::Canonical
+    );
+
+    // Crossed over, neither is readable.
+    for (bytes, expected) in [
+        (&raw_bytes, IdScheme::Canonical),
+        (&canonical_bytes, IdScheme::Raw),
+    ] {
+        let err = Allocator::restore_as(bytes, expected)
+            .expect_err("a foreign id scheme must be refused");
+        match err {
+            FeedError::AllocatorStateCorrupt(detail) => {
+                assert!(detail.contains("id"), "{detail}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // The version moved with the field: a v2 snapshot cannot be reinterpreted
+    // as a v3 one that merely forgot to say which ids it holds.
+    assert_eq!(stock_feed::alloc::SNAPSHOT_VERSION, 3);
+    let mut wire: serde_json::Value = serde_json::from_slice(&raw_bytes).expect("valid json");
+    wire["version"] = serde_json::json!(2);
+    assert!(matches!(
+        Allocator::restore(&serde_json::to_vec(&wire).expect("serializable")),
+        Err(FeedError::AllocatorStateCorrupt(_))
+    ));
+    // And an unknown scheme name is not a default.
+    let mut wire: serde_json::Value = serde_json::from_slice(&raw_bytes).expect("valid json");
+    wire["id_scheme"] = serde_json::json!("opaque");
+    assert!(matches!(
+        Allocator::restore(&serde_json::to_vec(&wire).expect("serializable")),
+        Err(FeedError::AllocatorStateCorrupt(_))
+    ));
+    assert_eq!(IdScheme::ALL.map(IdScheme::code), ["raw", "canonical"]);
 }

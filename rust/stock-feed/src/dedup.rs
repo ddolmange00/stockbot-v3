@@ -49,15 +49,19 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::advance_clock;
 use crate::error::FeedError;
+use crate::{IdScheme, advance_clock};
 
 /// Semantic classes whose dedup entries must live as long as the ledger does.
 /// A finite TTL on these is refused by [`DedupStore::new`] (IN-0053).
 pub const LEDGER_RETENTION_CLASSES: [&str; 3] = ["order", "fill", "corporate_action"];
 
 /// Snapshot format version written by [`DedupStore::snapshot`].
-pub const SNAPSHOT_VERSION: u16 = 1;
+///
+/// `2` adds [`IdScheme`]: a slot key carries the instrument id, so the same
+/// snapshot read under the other spelling would suppress events for a security
+/// it never saw and admit ones it did.
+pub const SNAPSHOT_VERSION: u16 = 2;
 
 /// How many distinct identity clashes the store keeps before it refuses more.
 ///
@@ -531,6 +535,7 @@ impl Verdict {
 #[serde(deny_unknown_fields)]
 struct DedupSnapshot {
     version: u16,
+    id_scheme: IdScheme,
     ttl_by_class: BTreeMap<String, i64>,
     clock_ns: Option<i64>,
     entries: Vec<SnapshotRecord>,
@@ -550,6 +555,7 @@ struct SnapshotRecord {
 #[derive(Clone, Debug)]
 pub struct DedupStore {
     ttl_by_class: BTreeMap<String, i64>,
+    id_scheme: IdScheme,
     seen: BTreeMap<SlotKey, SeenEntry>,
     conflicts: Vec<ConflictRecord>,
     clock: Option<i64>,
@@ -564,13 +570,32 @@ impl DedupStore {
     /// rather than given an invented retention. Start from
     /// [`default_ttl_by_class`] and add the classes the deployment carries.
     pub fn new(ttl_by_class: BTreeMap<String, i64>) -> Result<DedupStore, FeedError> {
+        DedupStore::with_id_scheme(ttl_by_class, IdScheme::Raw)
+    }
+
+    /// [`DedupStore::new`] for a caller that has cut over to a different
+    /// [`IdScheme`].
+    ///
+    /// The store does not interpret instrument ids, but every slot key carries
+    /// one, so the scheme travels with the state instead of being assumed by
+    /// whoever restores it.
+    pub fn with_id_scheme(
+        ttl_by_class: BTreeMap<String, i64>,
+        id_scheme: IdScheme,
+    ) -> Result<DedupStore, FeedError> {
         validate_ttl_table(&ttl_by_class)?;
         Ok(DedupStore {
             ttl_by_class,
+            id_scheme,
             seen: BTreeMap::new(),
             conflicts: Vec::new(),
             clock: None,
         })
+    }
+
+    /// How the instrument ids in this store's slots are spelled.
+    pub const fn id_scheme(&self) -> IdScheme {
+        self.id_scheme
     }
 
     /// Per-class TTL table in nanoseconds (`0` = forever).
@@ -774,6 +799,7 @@ impl DedupStore {
     pub fn snapshot(&self) -> Result<Vec<u8>, FeedError> {
         let wire = DedupSnapshot {
             version: SNAPSHOT_VERSION,
+            id_scheme: self.id_scheme,
             ttl_by_class: self.ttl_by_class.clone(),
             clock_ns: self.clock,
             entries: self
@@ -799,12 +825,28 @@ impl DedupStore {
     /// deliberately no "start empty" path: that would re-admit everything the
     /// store was suppressing.
     pub fn restore(bytes: &[u8]) -> Result<DedupStore, FeedError> {
+        DedupStore::restore_as(bytes, IdScheme::Raw)
+    }
+
+    /// [`DedupStore::restore`] for a caller running under `expected` ids.
+    ///
+    /// A snapshot written under the other scheme is
+    /// [`FeedError::DedupStoreCorrupt`], not a re-read: the slots are keyed by
+    /// instrument id, so reusing them would suppress events for a security the
+    /// store never saw.
+    pub fn restore_as(bytes: &[u8], expected: IdScheme) -> Result<DedupStore, FeedError> {
         let wire: DedupSnapshot = serde_json::from_slice(bytes)
             .map_err(|err| FeedError::DedupStoreCorrupt(err.to_string()))?;
         if wire.version != SNAPSHOT_VERSION {
             return Err(FeedError::DedupStoreCorrupt(format!(
                 "snapshot version {} is not {SNAPSHOT_VERSION}",
                 wire.version
+            )));
+        }
+        if wire.id_scheme != expected {
+            return Err(FeedError::DedupStoreCorrupt(format!(
+                "snapshot holds {} instrument ids but this store runs on {};                  the same string names a different security under the other scheme",
+                wire.id_scheme, expected
             )));
         }
         validate_ttl_table(&wire.ttl_by_class)
@@ -887,6 +929,7 @@ impl DedupStore {
 
         Ok(DedupStore {
             ttl_by_class: wire.ttl_by_class,
+            id_scheme: wire.id_scheme,
             seen,
             conflicts: wire.conflicts,
             clock: wire.clock_ns,

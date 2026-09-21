@@ -439,7 +439,7 @@ fn unknown_identity_is_reported_not_guessed() {
 
     // The identity mapper itself still refuses rather than guesses.
     let error = HotConfig::kr()
-        .subscriptions_for(&instrument("AAPL"))
+        .subscriptions_for(&instrument("AAPL"), SECOND)
         .expect_err("a US ticker is not a KRX code");
     assert_eq!(error.code(), "UNSUPPORTED_TARGET");
 }
@@ -454,4 +454,191 @@ fn venue_codes_match_the_kis_spelling() {
     assert_eq!(UsVenue::Nys.day_code(), "BAY");
     assert_eq!(UsVenue::Ams.day_code(), "BAA");
     assert!(UsVenue::parse("LSE").is_err());
+}
+
+// ── S8 E-5b: canonical demands still have to reach a KIS tr_key ─────────────
+
+/// One `LISTED` window under the KIS provider id.
+fn listing(
+    event_id: &str,
+    instrument: &stock_symbol::CanonicalId,
+    venue: stock_symbol::Venue,
+    symbol: &str,
+    from: i64,
+    to: Option<i64>,
+) -> stock_symbol::ListingEvent {
+    stock_symbol::ListingEvent::new(stock_symbol::NewListingEvent {
+        event_id: event_id.to_string(),
+        revision: 0,
+        kind: stock_symbol::EventKind::Listed,
+        instrument: instrument.clone(),
+        provider_id: stock_stream::pipeline::PROVIDER_ID.to_string(),
+        alias: stock_symbol::Alias::Venue {
+            venue,
+            provider_symbol: symbol.to_string(),
+        },
+        valid_from_ns: from,
+        valid_to_ns: to,
+        source_id: "golden-hot".to_string(),
+        source_revision: "universe-1".to_string(),
+        occurred_at_ns: from,
+        available_at_ns: from,
+        ingested_at_ns: from,
+        supersedes: None,
+    })
+    .expect("fixture event is valid")
+}
+
+/// A canonical-id demand is subscribed under the **ticker the master says it
+/// printed as at that instant** — an opaque id is not a KIS tr_key.
+#[test]
+fn a_canonical_demand_subscribes_under_its_provider_ticker() {
+    let samsung =
+        stock_symbol::CanonicalId::mint(stock_domain::market::MarketId::Kr, 1).expect("id");
+    let master = stock_symbol::SymbolMaster::replay(vec![
+        listing(
+            "old",
+            &samsung,
+            stock_symbol::Venue::Krx,
+            "005930",
+            0,
+            Some(10 * SECOND),
+        ),
+        // A ticker change: after 10s the same security prints as 005931.
+        listing(
+            "new",
+            &samsung,
+            stock_symbol::Venue::Krx,
+            "005931",
+            10 * SECOND,
+            None,
+        ),
+    ])
+    .expect("replay");
+
+    let config = HotConfig {
+        resolver: Some(std::sync::Arc::new(master) as std::sync::Arc<dyn stock_symbol::Resolver>),
+        ..HotConfig::kr()
+    };
+    assert_eq!(config.id_scheme(), stock_feed::IdScheme::Canonical);
+
+    let mut hot = HotSet::new(config, 8, 0).expect("allocator builds");
+    let update = hot
+        .apply(
+            &[demand("KR-000000001", DemandReason::OpenPosition, SECOND)],
+            SECOND,
+        )
+        .expect("the cycle completes");
+    assert!(update.unsupported.is_empty(), "{:?}", update.unsupported);
+    let keys: Vec<&str> = update
+        .targets
+        .iter()
+        .map(|target| target.tr_key.as_str())
+        .collect();
+    assert_eq!(keys, vec!["005930", "005930"], "KRX + NXT under one ticker");
+
+    // After the rename the same id subscribes under the new ticker, and the old
+    // subscription is dropped rather than left dangling.
+    let update = hot
+        .apply(
+            &[demand(
+                "KR-000000001",
+                DemandReason::OpenPosition,
+                20 * SECOND,
+            )],
+            20 * SECOND,
+        )
+        .expect("the cycle completes");
+    let keys: Vec<&str> = update
+        .targets
+        .iter()
+        .map(|target| target.tr_key.as_str())
+        .collect();
+    assert_eq!(keys, vec!["005931", "005931"]);
+    assert_eq!(update.removed.len(), 2, "the old ticker is unsubscribed");
+}
+
+/// An instrument the master cannot name is isolated, not guessed: a wrong
+/// tr_key subscribes to another security while the position goes unwatched.
+#[test]
+fn an_unnameable_canonical_demand_is_unsupported_not_guessed() {
+    let mapped =
+        stock_symbol::CanonicalId::mint(stock_domain::market::MarketId::Kr, 1).expect("id");
+    let master = stock_symbol::SymbolMaster::replay(vec![listing(
+        "known",
+        &mapped,
+        stock_symbol::Venue::Krx,
+        "005930",
+        0,
+        None,
+    )])
+    .expect("replay");
+    let config = HotConfig {
+        resolver: Some(std::sync::Arc::new(master) as std::sync::Arc<dyn stock_symbol::Resolver>),
+        ..HotConfig::kr()
+    };
+    let mut hot = HotSet::new(config, 8, 0).expect("allocator builds");
+
+    let update = hot
+        .apply(
+            &[
+                demand("KR-000000001", DemandReason::OpenPosition, SECOND),
+                demand("KR-000000002", DemandReason::OpenPosition, SECOND),
+                // A raw ticker under a canonical HOT set is a scheme mix-up, and
+                // it is refused rather than passed through as a tr_key.
+                demand("005930", DemandReason::EntryNearCandidate, SECOND),
+            ],
+            SECOND,
+        )
+        .expect("the cycle completes");
+
+    let keys: Vec<&str> = update
+        .targets
+        .iter()
+        .map(|target| target.tr_key.as_str())
+        .collect();
+    assert_eq!(
+        keys,
+        vec!["005930", "005930"],
+        "only the mapped id reaches the wire"
+    );
+
+    let unsupported: Vec<(&str, bool)> = update
+        .unsupported
+        .iter()
+        .map(|entry| {
+            (
+                entry.instrument_id.as_str(),
+                entry.reason.contains("symbol master") || entry.reason.contains("canonical id"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        unsupported,
+        vec![("005930", true), ("KR-000000002", true)],
+        "{:?}",
+        update.unsupported
+    );
+}
+
+/// Without a resolver the HOT set is exactly what it was: the demand's id is
+/// the tr_key, and the allocator snapshot says `raw`.
+#[test]
+fn without_a_resolver_the_hot_set_is_unchanged() {
+    let config = HotConfig::kr();
+    assert_eq!(config.id_scheme(), stock_feed::IdScheme::Raw);
+    let mut hot = HotSet::new(config, 8, 0).expect("allocator builds");
+    assert_eq!(hot.id_scheme(), stock_feed::IdScheme::Raw);
+    let update = hot
+        .apply(
+            &[demand("005930", DemandReason::OpenPosition, SECOND)],
+            SECOND,
+        )
+        .expect("the cycle completes");
+    let keys: Vec<&str> = update
+        .targets
+        .iter()
+        .map(|target| target.tr_key.as_str())
+        .collect();
+    assert_eq!(keys, vec!["005930", "005930"]);
 }

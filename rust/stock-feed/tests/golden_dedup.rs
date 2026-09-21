@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use stock_feed::IdScheme;
 use stock_feed::dedup::{
     DedupKey, DedupStore, Disposition, EventRef, Identity, LEDGER_RETENTION_CLASSES,
     MAX_CONFLICT_RECORDS, RevisionOf, Verdict, default_ttl_by_class,
@@ -699,4 +700,71 @@ fn contract_codes_are_stable() {
         ["order", "fill", "corporate_action"]
     );
     assert_eq!(default_ttl_by_class().values().copied().max(), Some(0));
+}
+
+/// S8 E-5b: the store's slots are keyed by instrument id, so the snapshot says
+/// which [`IdScheme`] it holds and a foreign one is refused.
+///
+/// Restoring across schemes has no loud failure of its own — the store would
+/// simply start suppressing nothing and admitting everything it had already
+/// seen, which reads as a healthy feed.
+#[test]
+fn snapshots_carry_their_id_scheme_and_refuse_the_other_one() {
+    let mut ttl = default_ttl_by_class();
+    ttl.insert("quote".to_string(), 60 * SECOND_NS);
+
+    let mut raw = DedupStore::new(ttl.clone()).expect("valid ttl table");
+    assert_eq!(raw.id_scheme(), IdScheme::Raw, "raw is today's default");
+    let key = DedupKey::from_event(&stamped(
+        "kis",
+        "e1",
+        Some(0),
+        "quote",
+        SECOND_NS,
+        b"payload",
+    ))
+    .expect("key");
+    assert_eq!(
+        raw.check(&key, SECOND_NS).expect("accepts"),
+        Verdict::Accept
+    );
+    let raw_bytes = raw.snapshot().expect("serializable");
+
+    let canonical = DedupStore::with_id_scheme(ttl, IdScheme::Canonical).expect("valid ttl table");
+    assert_eq!(canonical.id_scheme(), IdScheme::Canonical);
+    let canonical_bytes = canonical.snapshot().expect("serializable");
+
+    assert_eq!(
+        DedupStore::restore(&raw_bytes)
+            .expect("round trip")
+            .id_scheme(),
+        IdScheme::Raw
+    );
+    assert_eq!(
+        DedupStore::restore_as(&canonical_bytes, IdScheme::Canonical)
+            .expect("round trip")
+            .id_scheme(),
+        IdScheme::Canonical
+    );
+
+    for (bytes, expected) in [
+        (&raw_bytes, IdScheme::Canonical),
+        (&canonical_bytes, IdScheme::Raw),
+    ] {
+        let err =
+            DedupStore::restore_as(bytes, expected).expect_err("a foreign id scheme is refused");
+        match err {
+            FeedError::DedupStoreCorrupt(detail) => assert!(detail.contains("id"), "{detail}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // The version moved with the field, and there is still no empty fallback.
+    assert_eq!(stock_feed::dedup::SNAPSHOT_VERSION, 2);
+    let mut wire: serde_json::Value = serde_json::from_slice(&raw_bytes).expect("valid json");
+    wire["version"] = serde_json::json!(1);
+    assert!(matches!(
+        DedupStore::restore(&serde_json::to_vec(&wire).expect("serializable")),
+        Err(FeedError::DedupStoreCorrupt(_))
+    ));
 }

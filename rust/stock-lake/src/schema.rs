@@ -14,6 +14,7 @@
 //! | `features` | `features.v1` | [`features_schema`] |
 //! | `candidates` | `candidates.v1` | [`candidates_schema`] |
 //! | `decisions` | `decisions.v1` | [`decisions_schema`] |
+//! | `symbol_master` | `symbol_master.v1` | [`symbol_master_schema`] |
 //!
 //! Adding a version here is the deliberate act that makes a migration readable;
 //! it is not something a writer can do by writing a new string into a manifest.
@@ -21,6 +22,7 @@
 use arrow::datatypes::Schema;
 use stock_domain::arrow_schema::{
     Timeframe, bars_schema, candidates_schema, decisions_schema, features_schema,
+    symbol_master_schema,
 };
 
 use crate::error::LakeError;
@@ -33,13 +35,16 @@ pub const FEATURES_V1: &str = "features.v1";
 pub const CANDIDATES_V1: &str = "candidates.v1";
 /// Decision transitions, first contract.
 pub const DECISIONS_V1: &str = "decisions.v1";
+/// Symbol-master ledger, first contract (S8 E-5b, `stock-symbol`).
+pub const SYMBOL_MASTER_V1: &str = "symbol_master.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 4] = [
+pub const KNOWN: [(&str, &[&str]); 5] = [
     ("bars", &[BARS_V1]),
     ("features", &[FEATURES_V1]),
     ("candidates", &[CANDIDATES_V1]),
     ("decisions", &[DECISIONS_V1]),
+    ("symbol_master", &[SYMBOL_MASTER_V1]),
 ];
 
 /// Versions this build understands for `dataset`, or `None` for an unknown
@@ -77,6 +82,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         ("features", FEATURES_V1) => Ok(features_schema()),
         ("candidates", CANDIDATES_V1) => Ok(candidates_schema()),
         ("decisions", DECISIONS_V1) => Ok(decisions_schema()),
+        ("symbol_master", SYMBOL_MASTER_V1) => Ok(symbol_master_schema()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),

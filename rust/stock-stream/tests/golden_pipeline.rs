@@ -24,6 +24,10 @@ use stock_stream::pipeline::{
 use stock_stream::session::{
     ApprovalSource, KisWsSession, SessionConfig, SessionEvent, Subscription,
 };
+use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
+use stock_symbol::master::SymbolMaster;
+use stock_symbol::venue::Venue as SymbolVenue;
+use stock_symbol::{CanonicalId, Resolver};
 use tokio::sync::{mpsc, watch};
 
 use common::{MockWs, TempRoot, capture_logs, provider_fixture_lines, wait_until};
@@ -172,8 +176,12 @@ fn fixture_trades_become_one_second_bars_in_the_lake() {
         );
         assert_eq!(
             manifest.source_revisions(),
-            [format!("kis-ws:H0STCNT0:{SESSION_DATE}")],
-            "provenance names the feed and the session, with nothing run-specific in it"
+            [
+                "id-scheme:raw".to_string(),
+                format!("kis-ws:H0STCNT0:{SESSION_DATE}")
+            ],
+            "provenance names the feed, the session and the id spelling, with nothing \
+             run-specific in it"
         );
     }
 
@@ -708,7 +716,10 @@ fn overseas_frames_become_us_one_second_bars() {
         );
         assert_eq!(
             unit.source_revisions,
-            [format!("kis-ws:HDFSCNT0:{SESSION_DATE}")]
+            [
+                "id-scheme:raw".to_string(),
+                format!("kis-ws:HDFSCNT0:{SESSION_DATE}")
+            ]
         );
     }
 
@@ -1062,4 +1073,223 @@ fn kr_line(hhmmss: &str, price: i64, volume: i64, accumulated: i64) -> String {
     fields[12] = volume.to_string();
     fields[13] = accumulated.to_string();
     format!("{head}|{}", fields.join("^"))
+}
+
+// ── S8 E-5b: the symbol-master adapter boundary ─────────────────────────────
+
+/// One `LISTED` window, valid from the session's local midnight.
+fn listed(
+    event_id: &str,
+    instrument: &CanonicalId,
+    venue: SymbolVenue,
+    symbol: &str,
+) -> ListingEvent {
+    let from = session().midnight_ns();
+    ListingEvent::new(NewListingEvent {
+        event_id: event_id.to_string(),
+        revision: 0,
+        kind: EventKind::Listed,
+        instrument: instrument.clone(),
+        provider_id: stock_stream::pipeline::PROVIDER_ID.to_string(),
+        alias: Alias::Venue {
+            venue,
+            provider_symbol: symbol.to_string(),
+        },
+        valid_from_ns: from,
+        valid_to_ns: None,
+        source_id: "golden-pipeline".to_string(),
+        source_revision: "universe-1".to_string(),
+        occurred_at_ns: from,
+        available_at_ns: from,
+        ingested_at_ns: from,
+        supersedes: None,
+    })
+    .expect("fixture event is valid")
+}
+
+fn canonical(sequence: u32) -> CanonicalId {
+    CanonicalId::mint(MarketId::Kr, sequence).expect("sequence in range")
+}
+
+/// A pipeline that resolves through `master` instead of trusting the raw ticker.
+fn canonical_pipeline(master: SymbolMaster) -> Pipeline {
+    let mut config = PipelineConfig::for_session(session());
+    config.resolver = Some(std::sync::Arc::new(master) as std::sync::Arc<dyn Resolver>);
+    Pipeline::new(config).expect("pipeline builds")
+}
+
+/// With a resolver the committed `instrument_id` is the opaque permanent id,
+/// and the generation says so in its lineage — the two schemes are never mixed
+/// inside one generation (GPT-PROPOSAL-0003 §1).
+#[test]
+fn a_resolver_writes_canonical_ids_and_tags_the_generation() {
+    let root = TempRoot::new("canonical-ids");
+    let samsung = canonical(1);
+    let hynix = canonical(2);
+    let master = SymbolMaster::replay(vec![
+        listed("e1", &samsung, SymbolVenue::Krx, "005930"),
+        listed("e2", &hynix, SymbolVenue::Krx, "000660"),
+    ])
+    .expect("replay");
+
+    let mut pipeline = canonical_pipeline(master);
+    let lines = feed_trades(&mut pipeline);
+    assert_eq!(lines.len(), 5);
+    pipeline
+        .close_bars_until(at(5), ingest(5))
+        .expect("tail closes");
+    let units = pipeline.take_ready(ingest(5), true).expect("flush");
+    assert!(!units.is_empty());
+
+    // Nothing was dropped: both fixture tickers are in the master.
+    let counters = pipeline.counters();
+    assert_eq!(counters.unresolved, 0);
+    assert_eq!(counters.ambiguous, 0);
+    assert_eq!(counters.trades, 5);
+
+    for unit in &units {
+        assert!(
+            unit.source_revisions
+                .contains(&"id-scheme:canonical".to_string()),
+            "{:?}",
+            unit.source_revisions
+        );
+        for row in &unit.rows {
+            assert!(
+                row.instrument_id.starts_with("KR-"),
+                "{}",
+                row.instrument_id
+            );
+        }
+    }
+
+    let mut writer = LakeWriter::new(root.path(), "golden-canonical");
+    commit_units(&mut writer, &units);
+    let committed: Vec<String> = read_rows(root.path(), &units)
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
+    assert_eq!(
+        committed
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["KR-000000001", "KR-000000002"]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+    );
+
+    // The bucket a canonical id lands in does not depend on the ticker, which
+    // is the whole reason the id is opaque.
+    assert!(units.iter().all(|unit| unit.partition.contains("bucket=")));
+}
+
+/// A symbol the master does not map produces **no bar** and one counter — the
+/// parser never invents an id (GPT-PROPOSAL-0003 §1 allocation rule).
+#[test]
+fn an_unresolved_symbol_produces_no_bar_and_a_counter() {
+    // Only Samsung is mapped; the fixture also prints SK hynix.
+    let master = SymbolMaster::replay(vec![listed(
+        "e1",
+        &canonical(1),
+        SymbolVenue::Krx,
+        "005930",
+    )])
+    .expect("replay");
+    let mut pipeline = canonical_pipeline(master);
+
+    let (_, logs) = capture_logs(|| {
+        let lines = feed_trades(&mut pipeline);
+        assert_eq!(lines.len(), 5);
+    });
+    pipeline
+        .close_bars_until(at(5), ingest(5))
+        .expect("tail closes");
+    let units = pipeline.take_ready(ingest(5), true).expect("flush");
+
+    let counters = pipeline.counters();
+    assert_eq!(counters.records, 5, "every record was still decoded");
+    assert_eq!(counters.unresolved, 2, "the two 000660 prints are unmapped");
+    assert_eq!(counters.ambiguous, 0);
+    assert_eq!(counters.trades, 3, "only the mapped prints reached a bar");
+    assert!(
+        logs.contains("has no mapping valid at"),
+        "the refusal names the query: {logs}"
+    );
+
+    let instruments: std::collections::BTreeSet<&str> = units
+        .iter()
+        .flat_map(|unit| unit.rows.iter())
+        .map(|row| row.instrument_id.as_str())
+        .collect();
+    assert_eq!(
+        instruments,
+        ["KR-000000001"].into_iter().collect(),
+        "the unmapped symbol has no row at all — not a row of zeros"
+    );
+}
+
+/// Two securities claiming one ticker at one instant is `AMBIGUOUS`, and an
+/// ambiguous print is dropped rather than attributed to whichever id sorts
+/// first.
+#[test]
+fn an_ambiguous_symbol_is_dropped_rather_than_attributed() {
+    // The overseas lookup does not know the venue, so one ticker on two venues
+    // is genuinely ambiguous. Here the same effect is built on KR by mapping
+    // one ticker on KRX and the other security on NXT under the same ticker,
+    // then asking without a venue — which is what `resolve` does for the
+    // overseas feed.
+    let master = SymbolMaster::replay(vec![
+        listed("e1", &canonical(1), SymbolVenue::Krx, "005930"),
+        listed("e2", &canonical(2), SymbolVenue::Nxt, "005930"),
+    ])
+    .expect("replay");
+    let query = stock_symbol::ResolveQuery::any_venue(
+        stock_stream::pipeline::PROVIDER_ID,
+        "005930",
+        session().midnight_ns() + 1,
+    );
+    match master.resolve(&query) {
+        stock_symbol::Resolution::Ambiguous(ids) => assert_eq!(ids.len(), 2),
+        other => panic!("{other:?}"),
+    }
+
+    // On the KRX feed the venue *is* known, so the same master answers one id.
+    let mut pipeline = canonical_pipeline(master);
+    feed_trades(&mut pipeline);
+    pipeline
+        .close_bars_until(at(5), ingest(5))
+        .expect("tail closes");
+    let counters = pipeline.counters();
+    assert_eq!(counters.ambiguous, 0, "the KRX venue disambiguates");
+    assert_eq!(counters.unresolved, 2, "000660 is still unmapped");
+}
+
+/// Without a resolver nothing changes: the raw provider symbol stays the
+/// `instrument_id` and the generation says `id-scheme:raw`.
+#[test]
+fn without_a_resolver_the_raw_symbol_path_is_unchanged() {
+    let mut pipeline = pipeline();
+    feed_trades(&mut pipeline);
+    pipeline
+        .close_bars_until(at(5), ingest(5))
+        .expect("tail closes");
+    let units = pipeline.take_ready(ingest(5), true).expect("flush");
+    let counters = pipeline.counters();
+    assert_eq!(counters.unresolved, 0);
+    assert_eq!(counters.ambiguous, 0);
+
+    let instruments: std::collections::BTreeSet<&str> = units
+        .iter()
+        .flat_map(|unit| unit.rows.iter())
+        .map(|row| row.instrument_id.as_str())
+        .collect();
+    assert_eq!(instruments, ["000660", "005930"].into_iter().collect());
+    for unit in &units {
+        assert!(
+            unit.source_revisions.contains(&"id-scheme:raw".to_string()),
+            "{:?}",
+            unit.source_revisions
+        );
+    }
 }

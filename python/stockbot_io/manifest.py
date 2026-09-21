@@ -51,6 +51,11 @@ class JobManifest:
     degraded_rows: int = 0
     #: 이미 커밋돼 있어 첫 관측 `pit_available_at_ns` 를 유지한 행 수(재실행에서만 > 0).
     carried_pit_rows: int = 0
+    #: `instrument_id` 표기 — `raw`(provider 심볼) 또는 `canonical`(불투명 영구 id).
+    #: 세대 하나가 두 표기를 섞으면 안 되므로 실행 기록에도 남긴다(GPT-PROPOSAL-0003 §1).
+    id_scheme: str = "raw"
+    #: symbol master 가 판정하지 못해 커밋에서 빠진 심볼과 사유. 조용히 버리지 않는다.
+    unresolved_symbols: list[str] = field(default_factory=list)
     #: 실패 사유. 성공이면 None.
     error: str | None = None
     schema: str = SCHEMA

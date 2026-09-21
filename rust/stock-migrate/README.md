@@ -9,9 +9,10 @@
 실행했다**(아래 §5 실측).
 
 ```
-stock-migrate inventory   data/observe 전수 → observe_inventory.v1.json
-stock-migrate bars        chart_series/*_1d.json → bars.v1 Parquet (+ 커밋 후 재읽기 대조)
-stock-migrate retention   삭제·아카이브 후보 → retention_plan.v1.json
+stock-migrate inventory          data/observe 전수 → observe_inventory.v1.json
+stock-migrate bars               chart_series/*_1d.json → bars.v1 Parquet (+ 커밋 후 재읽기 대조)
+stock-migrate retention          삭제·아카이브 후보 → retention_plan.v1.json
+stock-migrate symbols bootstrap  유니버스 파일 → symbol_master.v1 최초 LISTED 이벤트
 ```
 
 ---
@@ -42,6 +43,7 @@ stock-migrate inventory --observe-root <dir> --out <dir> [--rules <file>]
 ```
 stock-migrate bars --observe-root <dir> --lake-root <dir> --out <dir>
                    [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
+                   [--symbol-master <lake-root>] [--symbol-provider <id>]
 ```
 
 `chart_series/<MARKET>_<SYMBOL>_1d.json`(latest 만 — `by_id/` 는 하위 디렉터리라 접미사 규칙에
@@ -55,6 +57,32 @@ manifest·`CURRENT` 를 하나씩 쓰는 tiny-file 문제 자체다). 한 달의
 `--apply` 를 줘야 커밋한다. 커밋 직후 `read_partition(Verify::Sha256)` 으로 다시 읽어 행 수와
 `(instrument_id, ts_ns)` 별 OHLCV·scale·volume·PIT·quality·source·revision 을 원본과 대조하고,
 **MISMATCH 가 1건이라도 있으면 종료 코드 1**.
+
+**신원(S8 E-5b)**: 레거시 `symbol` 은 raw 티커이고 티커는 재사용·개명된다. `--symbol-master
+<lake-root>` 를 주면 봉마다 **그 봉의 `ts_ns`** 로 `stock-symbol` 원장에 물어 불투명 영구
+`instrument_id` 로 바꿔 쓴다. 파일 안 어느 날짜에서든 판정이 UNKNOWN·AMBIGUOUS 면 그 파일 전체가
+`SKIPPED`(사유 접두 `symbol master: `)이고 canonical 행은 하나도 나가지 않는다
+(GPT-PROPOSAL-0003 §5-3). 한 파일이 두 종목으로 갈라져도 쪼개지 않고 SKIPPED 다 — 레거시 파일을
+반으로 자르는 결정은 도구가 아니라 운영자 몫이다. 중복 판정은 파일 이름이 아니라 **신원** 기준이라
+개명 전후 두 파일이 한 id 로 모이면 둘째가 SKIPPED 된다. 플래그가 없으면 raw 티커가 그대로 id 이고,
+어느 쪽인지는 generation 계보의 `id-scheme:raw|canonical` 항목과 보고서의 `id_scheme` 이 말한다.
+
+### `symbols bootstrap`
+
+```
+stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir>
+                        [--provider <id>] [--lake-root <dir> --apply --approval-file <file>]
+```
+
+오늘의 유니버스 파일(`data/state/kis_sector_master.json` · `data/state/us_universe_master.json`)을
+읽어 종목마다 canonical id 하나와 `LISTED` 이벤트 하나를 만든다. **이력 import 가 아니다**: 두
+파일 모두 "지금 상장된 것"의 스냅샷이고 상장일을 담지 않으므로 모든 창은 문서 자신의
+`fetched_at_utc` 에서 열린다. 실제 상장일 채우기는 같은 원장의 나중 revision 이다.
+
+번호는 **정렬된 provider 심볼 순**이라 같은 파일은 언제 누가 돌려도 같은 종목에 같은 id 를 준다.
+KR 은 `ST`(보통주)만 발급하고 나머지 유형·미지 거래소는 `skipped[]` 에 사유와 함께 남는다(조용한
+누락 0). 기본 = dry-run. `--apply` 는 `--lake-root` 와 **승인 파일**이 둘 다 필요하다 — 발급은
+되돌릴 수 없는 유일한 행위다(bars 파티션에 적힌 id 는 영구다).
 
 ### `retention`
 
@@ -165,20 +193,36 @@ classes[]  (MappingClass::ALL 순서, 빈 클래스도 0으로 남는다)
   unmapped_groups[]  prefix · files · bytes · newest_mtime_ns · example   (UNMAPPED 전용)
 ```
 
-### `bars_migration_report.v2.json`
+### `bars_migration_report.v3.json`
 
 ```
-schema_version  "bars_migration_report.v2"
-observe_root · lake_root · dry_run · market_filter · since · limit
-files[]       path · status(OK|SKIPPED) · reason · symbol · market · bar_set_id · bars
-              · price_scale · quality · gap_count · pit_available_at_ns · session
+schema_version  "bars_migration_report.v3"
+observe_root · lake_root · symbol_master · id_scheme · dry_run · market_filter · since · limit
+files[]       path · status(OK|SKIPPED) · reason · symbol · instrument_id · market · bar_set_id
+              · bars · price_scale · quality · gap_count · pit_available_at_ns · session
 partitions[]  partition · market · period · dates · rows · instruments · source_revisions[]
               · status(PLANNED|VERIFIED|MISMATCH) · generation · bytes · detail
-files_ok · files_skipped · rows_total · mismatches
+files_ok · files_skipped · rows_total · mismatches · unresolved_files
 ```
 
 v2 = 파티션이 월이 되면서 `partitions[].date` 가 `period`(`YYYY-MM`) + `dates`(그 안의 거래일 수)로
 갈라진 판본이다. 한 파티션이 한 날짜였던 v1 모양을 그대로 읽으면 `period` 를 잘린 날짜로 오해한다.
+v3 = `id_scheme`·`symbol_master`·`files[].instrument_id`·`unresolved_files` 추가. `--symbol-master`
+를 주면 행의 `instrument_id` 가 더 이상 파일의 `symbol` 이 아니므로, 둘을 같다고 읽던 소비자에게는
+말해 줘야 한다.
+
+### `symbols_bootstrap_report.v1.json`
+
+```
+schema_version  "symbols_bootstrap_report.v1"
+source · source_id · source_revision · market · provider_id · period · dry_run · valid_from_ns
+assignments[] instrument_id · venue · symbol · name · event_id      (정렬된 심볼 순)
+skipped[]     symbol · reason
+minted · skipped_count · generation · lake_root
+```
+
+시계를 읽지 않는다(모든 시각이 문서의 `fetched_at_utc`) → 같은 파일을 두 번 돌리면 바이트가
+같은 보고서가 나온다.
 
 ### `retention_plan.v1.json`
 

@@ -32,6 +32,18 @@
 //!
 //! # One bad demand does not stop the cycle
 //!
+//! # A canonical id is not a wire key
+//!
+//! KIS subscribes by **ticker**: `H0STCNT0`/`005930`, `HDFSCNT0`/`DNASAAPL`. An
+//! opaque `KR-000000001` is not a tr_key and never will be, so once demands
+//! carry canonical ids (S8 E-5b) the HOT set has to go back through the symbol
+//! master to find the ticker that instrument was printed as *at this instant*.
+//! That is [`HotConfig::resolver`]; with it absent the ids are the raw provider
+//! symbols they are today. An instrument the master cannot name is
+//! [`HotUpdate::unsupported`], never a guessed key — the wrong key subscribes to
+//! another security, silently, while the position it was meant to watch goes
+//! dark.
+//!
 //! A demand this config cannot turn into a KIS identity is isolated into
 //! [`HotUpdate::unsupported`] and the rest of the cycle proceeds. Refusing the
 //! whole allocation would let one malformed id drop the feed of every open
@@ -40,12 +52,18 @@
 //! no half-applied state behind.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
+use stock_feed::IdScheme;
 use stock_feed::alloc::{Allocation, Allocator, CapacityBreach, Demand};
+use stock_symbol::CanonicalId;
+use stock_symbol::resolver::Resolver;
+use stock_symbol::venue::Venue as SymbolVenue;
 
 use crate::error::StreamError;
+use crate::pipeline::PROVIDER_ID;
 use crate::session::Subscription;
 
 /// KRX trade feed.
@@ -113,10 +131,17 @@ pub struct HotConfig {
     pub include_nxt: bool,
     /// Also hold the KRX order book feed.
     pub include_quote: bool,
-    /// Venue per US instrument. A US instrument absent from this map is refused
-    /// rather than guessed — the wrong venue letter subscribes to another
-    /// listing.
+    /// Venue per US instrument, keyed by the **provider ticker**. A US
+    /// instrument absent from this map is refused rather than guessed — the
+    /// wrong venue letter subscribes to another listing.
     pub us_venues: BTreeMap<String, UsVenue>,
+    /// Provider identity used for symbol-master lookups.
+    pub provider_id: String,
+    /// Symbol master, when demands carry canonical ids.
+    ///
+    /// `None` (the default) means a demand's `instrument_id` already *is* the
+    /// provider ticker, which is what every producer hands over today.
+    pub resolver: Option<Arc<dyn Resolver>>,
 }
 
 impl HotConfig {
@@ -131,6 +156,8 @@ impl HotConfig {
             include_nxt: true,
             include_quote: false,
             us_venues: BTreeMap::new(),
+            provider_id: PROVIDER_ID.to_string(),
+            resolver: None,
         }
     }
 
@@ -142,6 +169,85 @@ impl HotConfig {
             include_nxt: false,
             include_quote: false,
             us_venues,
+            provider_id: PROVIDER_ID.to_string(),
+            resolver: None,
+        }
+    }
+
+    /// How the demands handed to this config spell their instrument ids.
+    pub fn id_scheme(&self) -> IdScheme {
+        match self.resolver {
+            Some(_) => IdScheme::Canonical,
+            None => IdScheme::Raw,
+        }
+    }
+
+    /// The provider ticker a demand names, at `at_ns`.
+    ///
+    /// Without a resolver the id **is** the ticker. With one, the id has to be a
+    /// canonical opaque id and the master has to hold exactly one window for it
+    /// on the venue being subscribed at that instant; anything else is
+    /// [`StreamError::UnsupportedTarget`], because a guessed ticker subscribes
+    /// to a different security.
+    pub fn provider_symbol(
+        &self,
+        instrument_id: &InstrumentId,
+        at_ns: i64,
+    ) -> Result<String, StreamError> {
+        let Some(resolver) = &self.resolver else {
+            return Ok(instrument_id.as_str().to_string());
+        };
+        let canonical = CanonicalId::parse(instrument_id.as_str()).map_err(|err| {
+            StreamError::UnsupportedTarget {
+                reason: format!(
+                    "{} is not a canonical id, but this HOT set runs on canonical ids: {err}",
+                    instrument_id
+                ),
+            }
+        })?;
+        // The KR wire needs the KRX ticker; the NXT and book feeds use the same
+        // six digits, so one lookup answers all three. The US wire needs the
+        // ticker before the venue map can be consulted at all.
+        match self.market {
+            MarketId::Kr => resolver
+                .venue_symbol(&self.provider_id, SymbolVenue::Krx, &canonical, at_ns)
+                .ok_or_else(|| StreamError::UnsupportedTarget {
+                    reason: format!(
+                        "the symbol master has no single {} ticker for {canonical} at {at_ns}",
+                        SymbolVenue::Krx.code()
+                    ),
+                }),
+            // A US security lists on one venue at a time, but which one is a
+            // fact of the master, not of this config, so every US venue is
+            // asked and two answers is a contradiction rather than a choice.
+            MarketId::Us => {
+                let mut found: Vec<String> = [
+                    SymbolVenue::Nas,
+                    SymbolVenue::Nys,
+                    SymbolVenue::Ams,
+                    SymbolVenue::Arca,
+                    SymbolVenue::Bats,
+                ]
+                .into_iter()
+                .filter_map(|venue| {
+                    resolver.venue_symbol(&self.provider_id, venue, &canonical, at_ns)
+                })
+                .collect();
+                found.sort();
+                found.dedup();
+                match found.len() {
+                    1 => found.pop().ok_or_else(|| StreamError::UnsupportedTarget {
+                        reason: format!("{canonical} lost its ticker between checks"),
+                    }),
+                    _ => Err(StreamError::UnsupportedTarget {
+                        reason: format!(
+                            "the symbol master names {} US tickers for {canonical} at {at_ns}; \
+                             a subscription needs exactly one",
+                            found.len()
+                        ),
+                    }),
+                }
+            }
         }
     }
 
@@ -151,11 +257,19 @@ impl HotConfig {
     /// a KR key is exactly six digits, a US symbol is alphanumeric with `.`/`-`
     /// and must have a known venue. Anything else is
     /// [`StreamError::UnsupportedTarget`], never a best guess.
+    ///
+    /// `at_ns` is the instant the mapping has to hold at. It is unused without a
+    /// resolver (the id is already the ticker) and decides which ticker a
+    /// renamed instrument subscribes under with one.
     pub fn subscriptions_for(
         &self,
         instrument_id: &InstrumentId,
+        at_ns: i64,
     ) -> Result<Vec<Subscription>, StreamError> {
-        let code = instrument_id.as_str().trim().to_ascii_uppercase();
+        let code = self
+            .provider_symbol(instrument_id, at_ns)?
+            .trim()
+            .to_ascii_uppercase();
         match self.market {
             MarketId::Kr => {
                 if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -244,11 +358,20 @@ pub struct HotSet {
 impl HotSet {
     /// Builds a HOT set over a subscription limit and an eviction cooldown.
     pub fn new(config: HotConfig, limit: usize, cooldown_ns: i64) -> Result<HotSet, StreamError> {
+        // The allocator's snapshot is keyed by instrument id, so it has to know
+        // which spelling this set runs on or a restart could restore the other
+        // one's held set.
+        let allocator = Allocator::with_id_scheme(limit, cooldown_ns, config.id_scheme())?;
         Ok(HotSet {
-            allocator: Allocator::new(limit, cooldown_ns)?,
+            allocator,
             config,
             targets: BTreeSet::new(),
         })
+    }
+
+    /// How the demands this set takes spell their instrument ids.
+    pub fn id_scheme(&self) -> IdScheme {
+        self.config.id_scheme()
     }
 
     /// Concurrent instrument ceiling.
@@ -274,7 +397,7 @@ impl HotSet {
         let mut priced = Vec::with_capacity(demands.len());
         let mut unsupported = Vec::new();
         for demand in demands {
-            match self.config.subscriptions_for(&demand.instrument_id) {
+            match self.config.subscriptions_for(&demand.instrument_id, now_ns) {
                 Ok(feeds) => {
                     let weight =
                         u16::try_from(feeds.len()).map_err(|_| StreamError::UnsupportedTarget {
@@ -315,7 +438,10 @@ impl HotSet {
 
         let mut wanted: BTreeSet<Subscription> = BTreeSet::new();
         for subscription in &allocation.subscribed {
-            for feed in self.config.subscriptions_for(&subscription.instrument_id)? {
+            for feed in self
+                .config
+                .subscriptions_for(&subscription.instrument_id, now_ns)?
+            {
                 wanted.insert(feed);
             }
         }

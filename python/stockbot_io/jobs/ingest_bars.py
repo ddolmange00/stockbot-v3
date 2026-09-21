@@ -22,6 +22,12 @@
 API 키는 `--api-key-env` 가 지목한 환경변수에서만 읽는다. env 파일을 로드하지 않고
 (`.claude/rules/security.md` "load_dotenv 기본 탐색 금지"), 값은 로그·manifest·예외 메시지 어디에도
 넣지 않는다.
+
+`--symbol-master <lake-root>` 를 주면 provider 심볼을 커밋된 symbol master(S8 E-5b)로 판정해
+불투명 영구 `instrument_id` 로 바꿔 쓴다. 판정이 UNKNOWN·AMBIGUOUS 인 심볼은 **커밋에서 빠지고**
+manifest 의 `unresolved_symbols` 에 사유와 함께 남는다 — 파서가 id 를 지어내면 한 종목이 영구 id
+두 개를 갖는다(GPT-PROPOSAL-0003 §1). 기본값은 현행 그대로 raw provider 심볼이고, 어느 쪽인지는
+manifest 의 `id_scheme` 과 generation 의 `source_revisions` 에 있는 `id-scheme:` 항목이 말한다.
 """
 
 from __future__ import annotations
@@ -47,6 +53,12 @@ EXIT_PROVIDER = 2
 EXIT_LAKE = 3
 
 DATASET = "bars"
+#: 기본 id 표기 — provider 심볼 그대로. 오늘 디스크의 모든 세대가 이 표기다.
+ID_SCHEME_RAW = "raw"
+#: `--symbol-master` 를 준 실행의 id 표기 — 불투명 영구 id.
+ID_SCHEME_CANONICAL = "canonical"
+#: generation 계보에 남기는 표기 항목의 접두(`stock_symbol::ID_SCHEME_MARKER_PREFIX`).
+ID_SCHEME_MARKER_PREFIX = "id-scheme:"
 #: `stock_domain::lake::bars_partition` 이 돌려주는 domain 경로의 접두. lake API 는 dataset
 #: 아래의 상대 파티션을 받으므로 여기서 떼어낸다(접두가 바뀌면 조용히 통과하지 않고 오류다).
 _DOMAIN_PREFIX = f"lake/canonical/{DATASET}/"
@@ -74,6 +86,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="API 키를 담은 환경변수 이름(값이 아니라 이름)",
     )
     parser.add_argument("--writer-id", default="stockbot_io.krx_daily")
+    parser.add_argument(
+        "--symbol-master",
+        default=None,
+        help="symbol master lake 루트. 주면 provider 심볼을 영구 instrument_id 로 바꿔 커밋한다",
+    )
+    parser.add_argument(
+        "--symbol-provider",
+        default="kis",
+        help="symbol master 에 등록된 provider id(`--symbol-master` 와 함께만 의미가 있다)",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -112,6 +134,54 @@ def _build_provider(
 
         return KrxDailyProvider(api_key, client, now_ns=now_ns)
     raise ProviderError(f"알 수 없는 provider: {name}")
+
+
+@dataclass(frozen=True)
+class ResolvedRows:
+    """symbol master 판정 결과 — 통과한 행과, 빠진 심볼의 사유."""
+
+    #: `instrument_id` 가 영구 id 로 바뀐 행.
+    rows: list[dict[str, Any]]
+    #: `"<symbol>: <사유>"` 목록, 심볼 순. 조용한 누락을 막기 위한 기록이다.
+    unresolved: list[str]
+
+
+def resolve_rows(
+    lake_root: Path,
+    market: str,
+    provider: str,
+    rows: list[dict[str, Any]],
+) -> ResolvedRows:
+    """행의 `instrument_id` 를 커밋된 symbol master 로 판정해 바꾼다.
+
+    판정은 행마다 **그 봉의 `ts_ns`** 로 한다. 지금 시각으로 물으면 이름이 바뀐 종목의 과거
+    봉이 오늘의 주인에게 붙는다. UNKNOWN·AMBIGUOUS 는 예외가 아니라 값이므로 그 행만 빠지고
+    사유가 남는다 — 여기서 id 를 지어내면 한 종목이 영구 id 두 개를 갖는다.
+    """
+    kept: list[dict[str, Any]] = []
+    unresolved: dict[str, str] = {}
+    # 같은 (symbol, ts_ns) 를 두 번 묻지 않도록 봉 시각별로 묶는다. 원장 읽기는 호출마다
+    # 일어나므로 시각 하나에 한 번이 최소 호출이다.
+    by_ts: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_ts.setdefault(int(row["ts_ns"]), []).append(row)
+    for ts_ns in sorted(by_ts):
+        group = by_ts[ts_ns]
+        symbols = sorted({str(row["instrument_id"]) for row in group})
+        verdicts = {
+            v["symbol"]: v
+            for v in stockcore.symbol_resolve(
+                str(lake_root), market, symbols, provider=provider, at_ns=ts_ns
+            )
+        }
+        for row in group:
+            symbol = str(row["instrument_id"])
+            verdict = verdicts[symbol]
+            if verdict["status"] != "RESOLVED":
+                unresolved.setdefault(symbol, f"{symbol}: {verdict['reason']}")
+                continue
+            kept.append({**row, "instrument_id": verdict["instrument_id"]})
+    return ResolvedRows(rows=kept, unresolved=[unresolved[k] for k in sorted(unresolved)])
 
 
 @dataclass(frozen=True)
@@ -201,6 +271,8 @@ def main(
         return EXIT_PROVIDER
 
     lake_root = Path(args.lake_root)
+    symbol_master = Path(args.symbol_master) if args.symbol_master else None
+    id_scheme = ID_SCHEME_CANONICAL if symbol_master else ID_SCHEME_RAW
     symbols = tuple(s.strip() for s in args.symbols.split(",") if s.strip()) if args.symbols else None
     # pid 까지 넣어야 같은 나노초에 뜬 두 프로세스가 서로의 실행 기록을 덮어쓰지 않는다.
     job_id = f"{args.provider}-{market}-{args.date}-{started_at_ns}-{os.getpid()}"
@@ -222,6 +294,7 @@ def main(
         no_trade_symbols: list[str] | None = None,
         degraded_rows: int = 0,
         carried_pit_rows: int = 0,
+        unresolved_symbols: list[str] | None = None,
         error: str | None = None,
     ) -> int:
         manifest = JobManifest(
@@ -244,6 +317,8 @@ def main(
             no_trade_symbols=no_trade_symbols or [],
             degraded_rows=degraded_rows,
             carried_pit_rows=carried_pit_rows,
+            id_scheme=id_scheme,
+            unresolved_symbols=unresolved_symbols or [],
             error=error,
         )
         path = write_manifest(lake_root, manifest)
@@ -285,25 +360,45 @@ def main(
         except (ProviderError, ValueError) as exc:
             return finish(exit_code=EXIT_PROVIDER, error=f"{type(exc).__name__}: {exc}")
 
-        revisions = source_revisions(raw)
+        # 어느 표기의 세대인지는 계보가 말한다. 한 세대가 두 표기를 섞으면 안 된다.
+        revisions = sorted({*source_revisions(raw), f"{ID_SCHEME_MARKER_PREFIX}{id_scheme}"})
         rows: list[dict[str, Any]] = report.rows
+        unresolved: list[str] = []
+        if symbol_master is not None and rows:
+            try:
+                resolved = resolve_rows(symbol_master, market, args.symbol_provider, rows)
+            except RuntimeError as exc:  # 원장 자체를 읽을 수 없다
+                return finish(
+                    exit_code=EXIT_LAKE,
+                    error=f"symbol master 를 읽지 못했다: {exc}",
+                    rows=len(rows),
+                    source_revisions=revisions,
+                    no_trade_symbols=report.no_trade_symbols,
+                    degraded_rows=report.degraded_rows,
+                )
+            rows = resolved.rows
+            unresolved = resolved.unresolved
         common = {
             "rows": len(rows),
             "source_revisions": revisions,
             "no_trade_symbols": report.no_trade_symbols,
             "degraded_rows": report.degraded_rows,
+            "unresolved_symbols": unresolved,
         }
         if not rows:
             if args.allow_empty:
                 return finish(exit_code=EXIT_OK, **common)
-            return finish(
-                exit_code=EXIT_PROVIDER,
-                error=(
-                    f"{args.date} 행 0개 — KRX 는 휴장일·미발행·인증 문제를 모두 0행으로 준다. "
-                    "예상한 상황이면 --allow-empty 로 선언한다"
-                ),
-                **common,
+            reason = (
+                f"{args.date} 행 0개 — KRX 는 휴장일·미발행·인증 문제를 모두 0행으로 준다. "
+                "예상한 상황이면 --allow-empty 로 선언한다"
             )
+            if unresolved:
+                # 0행의 원인이 provider 가 아니라 심볼 판정이면 그렇게 말한다.
+                reason = (
+                    f"{args.date} 남은 행 0개 — symbol master 가 {len(unresolved)}개 심볼을 "
+                    "판정하지 못했다. manifest 의 unresolved_symbols 참조"
+                )
+            return finish(exit_code=EXIT_PROVIDER, error=reason, **common)
         if args.dry_run:
             return finish(exit_code=EXIT_OK, **common)
 

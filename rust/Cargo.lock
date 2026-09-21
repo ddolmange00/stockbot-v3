@@ -2291,7 +2291,9 @@ dependencies = [
  "sha2",
  "stock-data",
  "stock-domain",
+ "stock-feed",
  "stock-lake",
+ "stock-symbol",
  "thiserror",
  "toml",
  "tracing",
@@ -2336,6 +2338,7 @@ dependencies = [
  "stock-domain",
  "stock-lake",
  "stock-strategy",
+ "stock-symbol",
 ]
 
 [[package]]
@@ -2384,11 +2387,34 @@ dependencies = [
  "stock-feed",
  "stock-lake",
  "stock-provider",
+ "stock-symbol",
  "thiserror",
  "tokio",
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "stock-surface"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "stock-domain",
+ "thiserror",
+]
+
+[[package]]
+name = "stock-symbol"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "serde",
+ "serde_json",
+ "stock-domain",
+ "stock-lake",
+ "thiserror",
 ]
 
 [[package]]

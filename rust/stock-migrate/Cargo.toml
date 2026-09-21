@@ -19,6 +19,13 @@ stock-domain = { path = "../stock-domain" }
 # calendar kernel's boundary table — this crate writes no wall-clock literal.
 stock-data = { path = "../stock-data" }
 stock-lake = { path = "../stock-lake" }
+# S8 E-5b symbol master. `symbols bootstrap` mints the first ids and `bars
+# --symbol-master` resolves legacy tickers through the same ledger; this crate
+# never spells an id itself.
+stock-symbol = { path = "../stock-symbol" }
+# `IdScheme` — the raw/canonical vocabulary the lineage marker uses. The pure
+# feed kernel owns it because the snapshots that refuse a foreign scheme are there.
+stock-feed = { path = "../stock-feed" }
 arrow = { workspace = true }
 # Civil dates (`YYYY-MM-DD` in the legacy JSON) and RFC 3339 `as_of` stamps.
 # The `clock` feature stays off workspace-wide, so no module here can read the

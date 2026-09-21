@@ -79,6 +79,37 @@ macro_rules! feed_enum {
     };
 }
 
+feed_enum! {
+    /// How instrument ids are spelled in a snapshot or a lake generation.
+    ///
+    /// The canonical-id migration (S8 E-5b, `stock-symbol`) makes both
+    /// spellings readable at once: a partition written before the cutover holds
+    /// raw provider symbols, one written after holds opaque
+    /// `^(KR|US)-[0-9]{9}$` ids. The two are **not** interchangeable — the same
+    /// string means a different security — so every artefact that carries ids
+    /// says which scheme it holds, and restoring a snapshot under the other one
+    /// is refused rather than reinterpreted (GPT-PROPOSAL-0003 §2-4:
+    /// *"snapshots containing old raw-symbol ids need explicit version
+    /// migration/rejection, not silent reinterpretation"*).
+    ///
+    /// The codes are lower case because they are also the value half of the
+    /// `id-scheme:<code>` lineage entry a lake generation records
+    /// (`stock_symbol::id_scheme_marker`).
+    pub enum IdScheme {
+        /// Provider symbols, as every producer writes today.
+        Raw => "raw",
+        /// Opaque permanent ids minted by the symbol master.
+        Canonical => "canonical",
+    }
+}
+
+impl Default for IdScheme {
+    /// [`IdScheme::Raw`] — what every producer writes until the cutover.
+    fn default() -> IdScheme {
+        IdScheme::Raw
+    }
+}
+
 pub mod alloc;
 pub mod dedup;
 pub mod error;

@@ -4,7 +4,7 @@
 //!
 //! | field | rule | source |
 //! |---|---|---|
-//! | `instrument_id` | the file's `symbol`, verbatim | the only production producer of an `InstrumentId` today is `stock-provider/src/kis/frame.rs:1029`, which passes the raw KRX code through. `stock_domain::instrument::InstrumentId` enforces *non-blank* and nothing else, so a `KRX:` prefix would be this crate inventing a format. |
+//! | `instrument_id` | the file's `symbol`, verbatim — unless `--symbol-master` is given, in which case the symbol resolves through the ledger and an unresolved one is a `SKIPPED` file | the only production producer of an `InstrumentId` today is `stock-provider/src/kis/frame.rs:1029`, which passes the raw KRX code through. `stock_domain::instrument::InstrumentId` enforces *non-blank* and nothing else, so a `KRX:` prefix would be this crate inventing a format. |
 //! | `market` | `MarketId::from_code(file.market)`, cross-checked against the file name | `stock_domain::market` |
 //! | `ts_ns` | the instant the exchange session **opens** on that trading date | `bars_schema` does not declare a label; the project's only bar-labelling contract is `stock_data::resample::BarLabel::Start` ("bucket start … the Python original's behaviour"), and `IMP-50-DATA.md` §13 bans stamping a date-only datum at midnight. The boundary itself is never written here: it is `KR_CONTINUOUS_OPEN` / `US_REGULAR_OPEN` from the S8 B session table. |
 //! | `pit_available_at_ns` | the file's `as_of` | when the snapshot became knowable to this system; absent `as_of` is a `SKIPPED` file, never a guessed stamp |
@@ -26,6 +26,18 @@
 //! instrument and every trading date of that month go into a single generation,
 //! so the converter groups by `(market, period)` and the report names the period
 //! plus the number of dates in it.
+//!
+//! # Identity
+//!
+//! The legacy `symbol` is a raw KRX/US ticker, and tickers get reused and
+//! renamed. With `--symbol-master <lake-root>` every bar resolves through
+//! `stock-symbol` at **its own** `ts_ns`, so a row is attributed to the security
+//! that actually printed it. A symbol the ledger cannot resolve at some date in
+//! the file makes the whole file a `SKIPPED` — never a canonical row under a
+//! guessed id (GPT-PROPOSAL-0003 §5-3: *"historical migration cannot emit
+//! canonical rows for ambiguous symbol mapping"*). Without the flag the raw
+//! symbol stays the id, which is what every generation on disk holds today, and
+//! the generation's lineage says which of the two it is.
 //!
 //! # Idempotency
 //!
@@ -52,21 +64,25 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
+use stock_feed::IdScheme;
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::reader::{Verify, read_partition};
 use stock_lake::{layout, schema};
+use stock_symbol::master::SymbolMaster;
+use stock_symbol::resolver::{Resolution, ResolveQuery, Resolver};
 
 use crate::error::MigrateError;
 
 /// Contract name of the report document.
 ///
-/// v2: one partition is one **month** (`stock_domain::lake::bars_period`), so
-/// `partitions[].date` became `period` + `dates`. A reader that expects v1's
-/// one-date-per-partition shape has to be told, not left to misread `period` as
-/// a truncated date.
-pub const REPORT_SCHEMA: &str = "bars_migration_report.v2";
+/// v2 made one partition one **month** (`stock_domain::lake::bars_period`), so
+/// `partitions[].date` became `period` + `dates`. v3 adds `id_scheme` and
+/// `files[].instrument_id`: with `--symbol-master` the row's `instrument_id` is
+/// no longer the file's `symbol`, and a reader that assumed the two were the
+/// same has to be told rather than left to misread an opaque id as a ticker.
+pub const REPORT_SCHEMA: &str = "bars_migration_report.v3";
 /// File name [`write_report`] writes.
-pub const REPORT_FILE: &str = "bars_migration_report.v2.json";
+pub const REPORT_FILE: &str = "bars_migration_report.v3.json";
 /// Lake dataset written.
 pub const DATASET: &str = "bars";
 /// Directory of the legacy daily chart cache, relative to the observe root.
@@ -93,6 +109,12 @@ pub const PRICE_TOLERANCE: f64 = 1e-9;
 /// Revision of every migrated bar: these are the original prints, not a late
 /// re-issue.
 pub const REVISION: u32 = 0;
+/// Provider identity a `--symbol-master` lookup is made under.
+///
+/// The legacy chart cache was built from KIS responses, so its tickers are KIS
+/// naming and the ledger has to be asked under the same provider the bootstrap
+/// registered (`stock_migrate::symbols::DEFAULT_PROVIDER_ID`).
+pub const SYMBOL_PROVIDER_ID: &str = crate::symbols::DEFAULT_PROVIDER_ID;
 
 // ── source document ─────────────────────────────────────────────────────────
 
@@ -182,6 +204,10 @@ pub struct FileReport {
     pub reason: Option<String>,
     /// `symbol` as the document declares it, when it parsed.
     pub symbol: Option<String>,
+    /// Id the rows were written under. Equal to `symbol` on the raw scheme, the
+    /// canonical opaque id when `--symbol-master` resolved it, and `None` on a
+    /// `SKIPPED` file.
+    pub instrument_id: Option<String>,
     /// `market` as the document declares it, when it parsed.
     pub market: Option<String>,
     /// `bar_set_id`, which becomes the `source_revisions` entry.
@@ -243,6 +269,10 @@ pub struct BarsReport {
     pub observe_root: String,
     /// Lake root that was (or would be) written.
     pub lake_root: String,
+    /// Symbol-master lake root used to resolve the legacy tickers, when given.
+    pub symbol_master: Option<String>,
+    /// `raw` or `canonical` — how the committed rows spell `instrument_id`.
+    pub id_scheme: String,
     /// False only when `--apply` was given.
     pub dry_run: bool,
     /// Market filter, if any.
@@ -264,6 +294,8 @@ pub struct BarsReport {
     /// Partitions with [`PartitionStatus::Mismatch`]. Non-zero means the caller
     /// must exit non-zero.
     pub mismatches: u64,
+    /// Files skipped because the symbol master would not attribute them.
+    pub unresolved_files: u64,
 }
 
 impl BarsReport {
@@ -289,6 +321,11 @@ pub struct BarsOptions {
     /// Stop after this many files (applied after the market filter, in path
     /// order).
     pub limit: Option<usize>,
+    /// Symbol-master lake root. `None` (the default) keeps the raw ticker as
+    /// the `instrument_id`, exactly as every committed generation holds it.
+    pub symbol_master: Option<PathBuf>,
+    /// Provider the ledger is asked under.
+    pub symbol_provider: String,
 }
 
 impl BarsOptions {
@@ -301,6 +338,19 @@ impl BarsOptions {
             market: None,
             since: None,
             limit: None,
+            symbol_master: None,
+            symbol_provider: SYMBOL_PROVIDER_ID.to_string(),
+        }
+    }
+
+    /// How the committed rows spell `instrument_id`.
+    ///
+    /// Derived from the resolver rather than configured separately: a second
+    /// switch could disagree with the thing that actually rewrites the ids.
+    pub fn id_scheme(&self) -> IdScheme {
+        match self.symbol_master {
+            Some(_) => IdScheme::Canonical,
+            None => IdScheme::Raw,
         }
     }
 }
@@ -370,12 +420,26 @@ pub fn run(options: &BarsOptions) -> Result<BarsReport, MigrateError> {
         files.truncate(limit);
     }
 
+    // One ledger load per market that actually has files: the master is a pure
+    // fold over committed events, so re-reading it per file would only add I/O
+    // — and demanding a ledger for a market this run has no files for would be
+    // a refusal with nothing behind it.
+    let mut masters: BTreeMap<&'static str, SymbolMaster> = BTreeMap::new();
+    if let Some(root) = &options.symbol_master {
+        for market in [MarketId::Kr, MarketId::Us] {
+            let prefix = format!("{CHART_SERIES_DIR}/{}_", market.code());
+            if files.iter().any(|(rel, _)| rel.starts_with(&prefix)) {
+                masters.insert(market.code(), crate::symbols::load_master(root, market)?);
+            }
+        }
+    }
+
     let mut file_reports = Vec::with_capacity(files.len());
     let mut partitions: BTreeMap<(&'static str, String), PartitionBuild> = BTreeMap::new();
     let mut claimed: BTreeMap<(&'static str, String), String> = BTreeMap::new();
 
     for (rel_path, path) in &files {
-        match convert_file(path, rel_path, options, &mut claimed) {
+        match convert_file(path, rel_path, options, &masters, &mut claimed) {
             Ok(converted) => {
                 for row in converted.rows {
                     // The period, not the date, is the partition. `bars_period`
@@ -425,10 +489,23 @@ pub fn run(options: &BarsOptions) -> Result<BarsReport, MigrateError> {
         .iter()
         .filter(|file| file.status == FileStatus::Ok)
         .count() as u64;
+    let unresolved_files = file_reports
+        .iter()
+        .filter(|file| {
+            file.reason
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(UNRESOLVED_PREFIX))
+        })
+        .count() as u64;
     Ok(BarsReport {
         schema_version: REPORT_SCHEMA,
         observe_root: options.observe_root.display().to_string(),
         lake_root: options.lake_root.display().to_string(),
+        symbol_master: options
+            .symbol_master
+            .as_ref()
+            .map(|root| root.display().to_string()),
+        id_scheme: options.id_scheme().code().to_string(),
         dry_run: !options.apply,
         market_filter: options.market.map(|market| market.code().to_string()),
         since: options.since.map(|date| date.to_string()),
@@ -439,8 +516,14 @@ pub fn run(options: &BarsOptions) -> Result<BarsReport, MigrateError> {
         partitions: partition_reports,
         rows_total,
         mismatches,
+        unresolved_files,
     })
 }
+
+/// Prefix of every skip reason the symbol master caused. The report counts them
+/// separately from a malformed document: one is missing identity, the other is
+/// a broken file, and an operator fixes them in different places.
+pub const UNRESOLVED_PREFIX: &str = "symbol master: ";
 
 /// A converted file: its rows, its lineage entry and its report line.
 struct Converted {
@@ -456,6 +539,7 @@ fn skipped(path: &str, reason: impl Into<String>, doc: Option<&ChartSeriesDoc>) 
         status: FileStatus::Skipped,
         reason: Some(reason.into()),
         symbol: doc.map(|doc| doc.symbol.clone()),
+        instrument_id: None,
         market: doc.map(|doc| doc.market.clone()),
         bar_set_id: doc.map(|doc| doc.bar_set_id.clone()),
         bars: 0,
@@ -471,6 +555,7 @@ fn convert_file(
     path: &Path,
     rel_path: &str,
     options: &BarsOptions,
+    masters: &BTreeMap<&'static str, SymbolMaster>,
     claimed: &mut BTreeMap<(&'static str, String), String>,
 ) -> Result<Converted, Box<FileReport>> {
     let text = match std::fs::read_to_string(path) {
@@ -536,13 +621,6 @@ fn convert_file(
         Ok(id) => id,
         Err(err) => return Err(skipped(rel_path, err.to_string(), Some(&doc))),
     };
-    if let Some(first) = claimed.insert(
-        (market.code(), instrument_id.as_str().to_string()),
-        rel_path.to_string(),
-    ) {
-        let reason = format!("instrument already converted from {first}");
-        return Err(skipped(rel_path, reason, Some(&doc)));
-    }
     if doc.source.trim().is_empty() {
         return Err(skipped(rel_path, "source is blank", Some(&doc)));
     }
@@ -595,11 +673,34 @@ fn convert_file(
         rows.push(row);
     }
 
+    // Identity last, because it needs the rows: the mapping is asked at each
+    // bar's own instant, so a file that spans a rename still lands on the
+    // security that printed it.
+    let resolved = match masters.get(market.code()) {
+        None => instrument_id.as_str().to_string(),
+        Some(master) => match resolve_file(master, options, &doc.symbol, &rows) {
+            Ok(id) => id,
+            Err(reason) => return Err(skipped(rel_path, reason, Some(&doc))),
+        },
+    };
+    for row in &mut rows {
+        row.instrument_id.clone_from(&resolved);
+    }
+
+    // The duplicate check is on the **identity**, not on the file name: two
+    // legacy files (an old ticker and its rename) legitimately resolve to one
+    // instrument, and committing both would write the same bar twice.
+    if let Some(first) = claimed.insert((market.code(), resolved.clone()), rel_path.to_string()) {
+        let reason = format!("instrument already converted from {first}");
+        return Err(skipped(rel_path, reason, Some(&doc)));
+    }
+
     let report = FileReport {
         path: rel_path.to_string(),
         status: FileStatus::Ok,
         reason: None,
         symbol: Some(doc.symbol.clone()),
+        instrument_id: Some(resolved),
         market: Some(doc.market.clone()),
         bar_set_id: Some(doc.bar_set_id.clone()),
         bars: rows.len() as u64,
@@ -614,6 +715,50 @@ fn convert_file(
         source_revision: format!("{SOURCE_REVISION_PREFIX}{}", doc.bar_set_id),
         report,
     })
+}
+
+/// The one canonical id every row of this file belongs to, or the skip reason.
+///
+/// Every bar is resolved at its **own** `ts_ns`, not at one instant for the
+/// file: a ticker that changed hands mid-history would otherwise attribute the
+/// whole file to whichever security happened to hold it on the day the resolver
+/// was asked. Two different ids inside one file means the legacy document mixed
+/// two securities under one ticker, and that is a skip, not a split — the
+/// converter is an adapter, and deciding how to cut a legacy file in half is an
+/// operator's call.
+fn resolve_file(
+    master: &SymbolMaster,
+    options: &BarsOptions,
+    symbol: &str,
+    rows: &[BarRow],
+) -> Result<String, String> {
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let query = ResolveQuery::any_venue(&options.symbol_provider, symbol, row.ts_ns);
+        match master.resolve(&query) {
+            Resolution::Resolved { instrument, .. } => {
+                found.insert(instrument.as_str().to_string());
+            }
+            verdict => {
+                return Err(format!("{UNRESOLVED_PREFIX}{}", verdict.reason(&query)));
+            }
+        }
+    }
+    let mut found: Vec<String> = found.into_iter().collect();
+    match found.len() {
+        1 => found
+            .pop()
+            .ok_or_else(|| format!("{UNRESOLVED_PREFIX}{symbol} lost its mapping between checks")),
+        0 => Err(format!(
+            "{UNRESOLVED_PREFIX}{symbol} has no bars left to resolve"
+        )),
+        _ => Err(format!(
+            "{UNRESOLVED_PREFIX}{symbol} maps to {} instruments across this file ({}); one legacy \
+             file may not be split across securities",
+            found.len(),
+            found.join(", ")
+        )),
+    }
 }
 
 fn build_row(
@@ -787,7 +932,11 @@ fn commit_one(
     let domain_path =
         stock_domain::lake::bars_partition(market, Timeframe::D1, &build.anchor_date.to_string())?;
     let partition = layout::from_domain_partition(DATASET, &domain_path)?;
-    let source_revisions: Vec<String> = build.source_revisions.iter().cloned().collect();
+    let mut source_revisions: Vec<String> = build.source_revisions.iter().cloned().collect();
+    // Which id spelling this generation holds. The two schemes must never be
+    // mixed inside one (GPT-PROPOSAL-0003 §1).
+    source_revisions.push(stock_symbol::id_scheme_marker(options.id_scheme().code()));
+    source_revisions.sort();
     let instruments = build
         .rows
         .iter()

@@ -464,6 +464,7 @@ fn digest_scheme_matches_the_external_corpus() {
 fn schema_versions_resolve_to_arrow_schemas() {
     use stock_domain::arrow_schema::{
         Timeframe, bars_schema, candidates_schema, decisions_schema, features_schema,
+        symbol_master_schema,
     };
 
     for (dataset, version, expected) in [
@@ -471,6 +472,11 @@ fn schema_versions_resolve_to_arrow_schemas() {
         ("features", schema::FEATURES_V1, features_schema()),
         ("candidates", schema::CANDIDATES_V1, candidates_schema()),
         ("decisions", schema::DECISIONS_V1, decisions_schema()),
+        (
+            "symbol_master",
+            schema::SYMBOL_MASTER_V1,
+            symbol_master_schema(),
+        ),
     ] {
         let resolved = schema::expected_schema(dataset, version).expect("known contract");
         schema::compare_fields(&expected, &resolved, dataset).expect("same fields");
@@ -495,4 +501,50 @@ fn schema_versions_resolve_to_arrow_schemas() {
             "{dataset}/{version} must be refused"
         );
     }
+}
+
+/// S8 E-5b: the symbol-master ledger is a registered dataset, so a writer
+/// cannot invent the version string and a reader cannot be handed a generation
+/// whose columns this build does not know.
+#[test]
+fn the_symbol_master_dataset_is_registered() {
+    assert_eq!(schema::SYMBOL_MASTER_V1, "symbol_master.v1");
+    assert_eq!(
+        schema::known_versions("symbol_master"),
+        Some(["symbol_master.v1"].as_slice())
+    );
+    // Every dataset in the registry resolves, and nothing outside it does.
+    let datasets: Vec<&str> = schema::KNOWN.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        datasets,
+        vec![
+            "bars",
+            "features",
+            "candidates",
+            "decisions",
+            "symbol_master"
+        ]
+    );
+    schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)
+        .expect("the registered version resolves");
+    for (dataset, version) in [
+        ("symbol_master", "symbol_master.v2"),
+        ("symbol_master", "bars.v1"),
+        ("symbols", "symbol_master.v1"),
+    ] {
+        assert!(
+            matches!(
+                schema::expected_schema(dataset, version),
+                Err(LakeError::UnknownSchemaVersion { .. })
+            ),
+            "{dataset}/{version} must be refused"
+        );
+    }
+    // The event id is the commit key, and it is non-nullable: a null key column
+    // is what `commit_partition` refuses as `NullKey`.
+    let resolved =
+        schema::expected_schema("symbol_master", schema::SYMBOL_MASTER_V1).expect("known contract");
+    let event_id = resolved.field_with_name("event_id").expect("key column");
+    assert_eq!(event_id.data_type(), &arrow::datatypes::DataType::Utf8);
+    assert!(!event_id.is_nullable());
 }

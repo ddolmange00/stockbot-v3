@@ -126,6 +126,52 @@ pub fn candidates_schema() -> Schema {
     ])
 }
 
+/// Symbol-master ledger: one row is one immutable mapping event.
+///
+/// The dataset behind `STRATEGY.md` §2 *"전략은 ticker 문자열이 아니라 **영구
+/// `instrument_id`** 를 소비"* and IN-0018's *"symbol master/instrument_id
+/// 변경·상장·상폐·venue 이동 = revisioned event"*. The contract is owned here
+/// because a `schema_version` has to resolve to a schema that both the writer
+/// and the reader compare data against (`stock_lake::schema`); the ledger
+/// semantics live in the `stock-symbol` crate.
+///
+/// Each row states *"between `valid_from_ns` and `valid_to_ns`, provider
+/// `provider_id` called instrument `instrument_id` `alias` in namespace
+/// `namespace`"*. `namespace` is a venue code (`KRX`, `NXT`, `NAS`, ...) for a
+/// `record_kind` of `LISTING` and an issuer scheme (`DART_CORP_CODE`, ...) for
+/// `ISSUER`; a filer is not a tradable security, so it is an alias beside the
+/// venues rather than a component of the id.
+///
+/// There is deliberately **no `market` column**: the market is the namespace of
+/// `instrument_id` (`KR-…` / `US-…`) and a second copy of it would be a column
+/// that can contradict the id.
+///
+/// Only two columns are nullable and both are genuinely absent facts:
+/// `valid_to_ns` is NULL while a mapping is current, and `supersedes` is NULL
+/// unless the event corrects an earlier one.
+pub fn symbol_master_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("event_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("kind", DataType::Utf8, false),
+        Field::new("record_kind", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("provider_id", DataType::Utf8, false),
+        Field::new("namespace", DataType::Utf8, false),
+        Field::new("alias", DataType::Utf8, false),
+        Field::new("valid_from_ns", DataType::Int64, false),
+        // NULL means "still current", which is not the same statement as a
+        // window that ends at some instant.
+        Field::new("valid_to_ns", DataType::Int64, true),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("occurred_at_ns", DataType::Int64, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("supersedes", DataType::Utf8, true),
+    ])
+}
+
 /// Durable decision transitions (`ARCHITECTURE.md` §8 event sourcing).
 ///
 /// `ordering_seq` is the causal engine sequence; the four `pit_*` columns keep

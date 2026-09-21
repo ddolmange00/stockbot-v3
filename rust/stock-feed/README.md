@@ -63,6 +63,12 @@ capability to `STALE` is that layer's call.
   while state is held, a `clock_ns` behind the state it describes, a rank that
   disagrees with its reason, an instrument both held and cooling — all
   `FeedError::AllocatorStateCorrupt`. There is no empty fallback.
+- The snapshot also states its `IdScheme` (`raw` / `canonical`, S8 E-5b
+  `stock-symbol`) and `restore_as(bytes, expected)` refuses the other one. The
+  held set is keyed by instrument id and the allocator never parses one, so a
+  raw-symbol snapshot restored into a canonical-id process would load cleanly
+  and then hold subscriptions on instruments nobody asked for. `Allocator::new`
+  / `restore` are the `Raw` forms, which is what every producer writes today.
 - `KIS_WS_SUBSCRIPTION_CAP_DEFAULT = 40` comes from the vendor sample client
   `koreainvestment/open-trading-api` `examples_llm/kis_auth.py` ("Subscription's
   max is 40"). **The official API contract has not been confirmed to carry this
@@ -103,6 +109,9 @@ capability to `STALE` is that layer's call.
   `snapshot()` / `restore()` apply the same rules plus the `clock_ns` invariant.
   Any corruption is `FeedError::DedupStoreCorrupt`; restoring empty would
   re-admit everything the store was suppressing, so that path does not exist.
+- Slot keys carry the instrument id, so the snapshot states its `IdScheme` too
+  and `restore_as` refuses a foreign one — crossing the schemes has no loud
+  failure of its own, it just stops suppressing what it had already seen.
 
 ## sequence — feed sequence FSM (IN-0022)
 

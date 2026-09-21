@@ -39,6 +39,7 @@ use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{ReadOutcome, Verify};
 use stock_lake::recover::RecoveryReport;
 use stock_lake::{CommitRequest, layout, schema as lake_schema};
+use stock_symbol::resolver::{Resolution, ResolveQuery, Resolver};
 
 /// bars 데이터셋 이름. `stock_lake::schema::KNOWN` 의 항목과 같아야 `bars.v1` 이 해석된다.
 const DATASET: &str = "bars";
@@ -709,11 +710,99 @@ fn lake_recover(
     recovery_dict(py, &report)
 }
 
+/// provider 심볼 목록을 커밋된 symbol master 로 판정한다 (S8 E-5b).
+///
+/// 반환 = 입력 **순서 그대로**의 리스트, 각 항목 =
+/// `{"symbol", "status", "instrument_id", "candidates", "reason"}`.
+///
+/// * `status = "RESOLVED"` → `instrument_id` 는 불투명 영구 id, `candidates` 는 빈 리스트.
+/// * `status = "AMBIGUOUS"` → `instrument_id` 는 `None`, `candidates` 에 후보 id 전부.
+/// * `status = "UNKNOWN"` → 둘 다 비어 있다.
+///
+/// **UNKNOWN·AMBIGUOUS 는 오류가 아니라 판정이다.** 호출자가 그 행을 SKIP 으로 접는다 —
+/// 발급은 마스터 소유자만 하고, 파서가 새 id 를 지어내면 한 종목이 영구 id 두 개를 갖는다
+/// (GPT-PROPOSAL-0003 §1). 그래서 예외가 아니라 값으로 돌려준다.
+///
+/// `at_ns` 는 **사건 시각**이다(봉의 `ts_ns`). 지금 시각으로 물으면 이름이 바뀐 종목의 과거
+/// 봉이 오늘의 주인에게 붙는다.
+///
+/// `venue` 를 주면 그 거래소만, 생략하면 그 provider 의 모든 거래소를 본다 — 한 티커를 두
+/// 거래소가 다른 종목에 쓰면 `AMBIGUOUS` 다.
+///
+/// 원장은 `market` 의 **커밋된 기간 전부**를 읽어 재생한다. 격리된 파일이 있으면 짧아진 원장
+/// 위에서 판정하는 셈이라 `RuntimeError` 다.
+#[pyfunction]
+#[pyo3(signature = (root, market, symbols, *, provider, at_ns, venue=None))]
+fn symbol_resolve(
+    py: Python<'_>,
+    root: &str,
+    market: &str,
+    symbols: Vec<String>,
+    provider: &str,
+    at_ns: i64,
+    venue: Option<&str>,
+) -> PyResult<Py<PyList>> {
+    let market = MarketId::from_code(market).map_err(arg_err)?;
+    let venue = match venue {
+        None => None,
+        Some(code) => Some(stock_symbol::Venue::from_code(code).map_err(arg_err)?),
+    };
+    if let Some(venue) = venue
+        && venue.market() != market
+    {
+        return Err(PyValueError::new_err(format!(
+            "venue {} 는 {} 시장이 아니다",
+            venue.code(),
+            market.code()
+        )));
+    }
+    let root_path = Path::new(root);
+    let master = py
+        .detach(|| stock_symbol::arrow_io::load_committed(root_path, market))
+        .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+    if master.events().is_empty() {
+        return Err(PyRuntimeError::new_err(format!(
+            "{root} 에 {} symbol master 가 커밋돼 있지 않다 — \
+             `stock-migrate symbols bootstrap --apply` 먼저",
+            market.code()
+        )));
+    }
+
+    let out = PyList::empty(py);
+    for symbol in &symbols {
+        let query = ResolveQuery {
+            provider_id: provider,
+            venue,
+            symbol,
+            at_ns,
+        };
+        let verdict = master.resolve(&query);
+        let item = PyDict::new(py);
+        item.set_item("symbol", symbol.as_str())?;
+        item.set_item("status", verdict.code())?;
+        item.set_item(
+            "instrument_id",
+            verdict.instrument().map(stock_symbol::CanonicalId::as_str),
+        )?;
+        let candidates = PyList::empty(py);
+        if let Resolution::Ambiguous(ids) = &verdict {
+            for id in ids {
+                candidates.append(id.as_str())?;
+            }
+        }
+        item.set_item("candidates", candidates)?;
+        item.set_item("reason", verdict.reason(&query))?;
+        out.append(item)?;
+    }
+    Ok(out.unbind())
+}
+
 /// lake 함수를 `stockcore` 모듈에 등록한다.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_commit_bars, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_bars, m)?)?;
     m.add_function(wrap_pyfunction!(lake_current_generation, m)?)?;
     m.add_function(wrap_pyfunction!(lake_recover, m)?)?;
+    m.add_function(wrap_pyfunction!(symbol_resolve, m)?)?;
     Ok(())
 }
