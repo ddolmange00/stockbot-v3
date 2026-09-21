@@ -40,7 +40,7 @@ chrono-tz = "0.10.4"
 # S8 E-4a (`stock-stream`) — the workspace's first async/network crate. Only that
 # crate may depend on these; every other crate stays clock-free and socket-free.
 # `tokio` carries no `fs`/`process`: the lake writer is synchronous std::fs.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
 # ws:// only — the KIS realtime endpoint is plain WebSocket on :21000/:31000, so
 # no TLS feature is enabled here and the crate cannot open a wss:// socket.
 tokio-tungstenite = "0.30"

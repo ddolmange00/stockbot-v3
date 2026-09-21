@@ -1,7 +1,7 @@
 //! Golden: frames -> 1-second bars in the lake, and frames -> latest book
 //! (S8 E-4a §3).
 //!
-//! The frames are the S8 E-3 fixture pack, read in place from
+//! The KR frames are the S8 E-3 fixture pack, read in place from
 //! `stock-provider/tests/fixtures/feed/`. One case drives them through the mock
 //! websocket server so the whole path — socket, bounded channel, pipeline,
 //! Parquet commit, reader — is exercised; the rest feed the pipeline directly,
@@ -21,7 +21,9 @@ use stock_stream::config::SessionSpec;
 use stock_stream::pipeline::{
     BARS_DATASET, CommitUnit, FrameOutcome, LakeWriter, Pipeline, PipelineConfig,
 };
-use stock_stream::session::{KisWsSession, SessionConfig, SessionEvent, Subscription};
+use stock_stream::session::{
+    ApprovalSource, KisWsSession, SessionConfig, SessionEvent, Subscription,
+};
 use tokio::sync::{mpsc, watch};
 
 use common::{MockWs, TempRoot, provider_fixture_lines, wait_until};
@@ -30,13 +32,15 @@ const SECOND: i64 = 1_000_000_000;
 const SESSION_DATE: &str = "2026-09-21";
 /// 09:30:00 exchange-local, as seconds past local midnight.
 const OPEN_OFFSET_S: i64 = 9 * 3_600 + 30 * 60;
+/// One committed row as `(instrument, ts_ns, close, volume, revision, quality)`.
+type Row = (String, i64, i64, i64, u32, String);
 
 fn session() -> SessionSpec {
     SessionSpec::resolve(MarketId::Kr, SESSION_DATE, true, false).expect("KR session resolves")
 }
 
 fn pipeline() -> Pipeline {
-    Pipeline::new(PipelineConfig::kr(session())).expect("pipeline builds")
+    Pipeline::new(PipelineConfig::for_session(session())).expect("pipeline builds")
 }
 
 /// `HH:MM:SS` on the session date, as an epoch instant.
@@ -82,46 +86,67 @@ fn column_str<'a>(batch: &'a arrow::array::RecordBatch, name: &str) -> &'a Strin
         .expect("Utf8 column")
 }
 
-/// Every committed row as `(instrument, ts_ns, close, volume, revision, quality)`.
-fn read_rows(
-    root: &std::path::Path,
-    units: &[CommitUnit],
-) -> Vec<(String, i64, i64, i64, u32, String)> {
+/// Every row committed in one partition.
+fn read_partition_rows(root: &std::path::Path, partition: &str) -> Vec<Row> {
+    let outcome = read_partition(root, BARS_DATASET, partition, Verify::Sha256)
+        .expect("committed partition reads back");
+    assert!(
+        outcome.quarantined.is_empty(),
+        "nothing should be quarantined: {:?}",
+        outcome.quarantined
+    );
     let mut rows = Vec::new();
-    for unit in units {
-        let outcome = read_partition(root, BARS_DATASET, &unit.partition, Verify::Sha256)
-            .expect("committed partition reads back");
-        assert!(
-            outcome.quarantined.is_empty(),
-            "nothing should be quarantined: {:?}",
-            outcome.quarantined
-        );
-        for batch in &outcome.batches {
-            let instrument = column_str(batch, "instrument_id");
-            let ts = column_i64(batch, "ts_ns");
-            let close = column_i64(batch, "close");
-            let volume = column_i64(batch, "volume");
-            let quality = column_str(batch, "quality");
-            let revision = batch
-                .column_by_name("revision")
-                .expect("revision column")
-                .as_any()
-                .downcast_ref::<UInt32Array>()
-                .expect("UInt32 column");
-            for index in 0..batch.num_rows() {
-                rows.push((
-                    instrument.value(index).to_string(),
-                    ts.value(index),
-                    close.value(index),
-                    volume.value(index),
-                    revision.value(index),
-                    quality.value(index).to_string(),
-                ));
-            }
+    for batch in &outcome.batches {
+        let instrument = column_str(batch, "instrument_id");
+        let ts = column_i64(batch, "ts_ns");
+        let close = column_i64(batch, "close");
+        let volume = column_i64(batch, "volume");
+        let quality = column_str(batch, "quality");
+        let revision = batch
+            .column_by_name("revision")
+            .expect("revision column")
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+            .expect("UInt32 column");
+        for index in 0..batch.num_rows() {
+            rows.push((
+                instrument.value(index).to_string(),
+                ts.value(index),
+                close.value(index),
+                volume.value(index),
+                revision.value(index),
+                quality.value(index).to_string(),
+            ));
         }
     }
     rows.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
     rows
+}
+
+/// Every row across the partitions a set of units touched.
+fn read_rows(root: &std::path::Path, units: &[CommitUnit]) -> Vec<Row> {
+    let mut partitions: Vec<&str> = units.iter().map(|unit| unit.partition.as_str()).collect();
+    partitions.sort_unstable();
+    partitions.dedup();
+    let mut rows: Vec<Row> = partitions
+        .into_iter()
+        .flat_map(|partition| read_partition_rows(root, partition))
+        .collect();
+    rows.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    rows
+}
+
+/// Commits every unit and records which partitions it touched.
+fn commit_all(writer: &mut LakeWriter, units: &[CommitUnit], touched: &mut Vec<String>) {
+    for unit in units {
+        writer.commit(unit).expect("commit succeeds");
+        touched.push(unit.partition.clone());
+    }
+}
+
+/// Commits every unit, ignoring which partitions were touched.
+fn commit_units(writer: &mut LakeWriter, units: &[CommitUnit]) {
+    commit_all(writer, units, &mut Vec::new());
 }
 
 #[test]
@@ -145,13 +170,11 @@ fn fixture_trades_become_one_second_bars_in_the_lake() {
             1,
             "first generation of the partition"
         );
-        assert_eq!(manifest.source_revisions(), unit.source_revisions);
-        for revision in manifest.source_revisions() {
-            assert!(
-                revision.starts_with(&format!("kis-ws:H0STCNT0:{SESSION_DATE}:")),
-                "{revision}"
-            );
-        }
+        assert_eq!(
+            manifest.source_revisions(),
+            [format!("kis-ws:H0STCNT0:{SESSION_DATE}")],
+            "provenance names the feed and the session, with nothing run-specific in it"
+        );
     }
 
     let rows = read_rows(root.path(), &units);
@@ -209,11 +232,178 @@ fn fixture_trades_become_one_second_bars_in_the_lake() {
     assert_eq!(counters.bars_revised, 0);
     assert_eq!(
         counters.bars_missing, 2,
-        "005930 stops printing at 09:30:02; the two seconds the flush closes after it were          never confirmed alive, so they are MISSING"
+        "005930 stops printing at 09:30:02; the two seconds the flush closes after it were \
+         never confirmed alive, so they are MISSING"
     );
     assert_eq!(counters.bars_no_trade, 0);
+    assert_eq!(counters.bar_errors, 0);
     assert_eq!(counters.duplicates, 0);
     assert_eq!(counters.parse_failures, 0);
+}
+
+/// A generation is a snapshot: the second commit must not delete the first
+/// commit's bars (adversarial review S0).
+#[test]
+fn a_second_commit_keeps_the_first_commits_rows() {
+    let root = TempRoot::new("snapshot");
+    let mut pipeline = pipeline();
+    let lines = provider_fixture_lines("kis_h0stcnt0_5.txt");
+    let mut writer = LakeWriter::new(root.path(), "golden-snapshot");
+
+    pipeline.on_frame(&lines[0], ingest(0)).expect("print");
+    pipeline.on_frame(&lines[1], ingest(1)).expect("print");
+    let first = pipeline.take_ready(ingest(1), true).expect("flush");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].rows(), 1);
+    let manifest = writer.commit(&first[0]).expect("commit");
+    assert_eq!(manifest.generation(), 1);
+
+    pipeline.on_frame(&lines[2], ingest(2)).expect("print");
+    let second = pipeline.take_ready(ingest(2), true).expect("flush");
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].partition, first[0].partition);
+    assert_eq!(second[0].rows(), 1, "only the new bar is in the unit");
+    let manifest = writer.commit(&second[0]).expect("commit");
+    assert_eq!(manifest.generation(), 2);
+    assert_eq!(manifest.total_rows(), 2, "the generation holds both bars");
+
+    let rows = read_partition_rows(root.path(), &first[0].partition);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].1, at(0));
+    assert_eq!(rows[1].1, at(1));
+}
+
+/// Restarting between two seconds must land on the same partition contents —
+/// and the same Parquet bytes — as one uninterrupted run (IMP-CODE-RULES §11).
+///
+/// The two runs are given the **same instants**, including the shutdown flush
+/// at 09:30:03: `pit_available_at_ns` records when a bar became knowable, so a
+/// restart at a different wall-clock moment legitimately writes a different
+/// value. What must not differ is anything decided by the code.
+#[test]
+fn restart_replay_equals_continuous_run() {
+    let lines = provider_fixture_lines("kis_h0stcnt0_5.txt");
+
+    // Run A: one process across the whole tape.
+    let root_a = TempRoot::new("continuous");
+    let mut touched = Vec::new();
+    let mut pipeline_a = pipeline();
+    let mut writer_a = LakeWriter::new(root_a.path(), "golden-restart");
+    for (index, line) in lines.iter().take(3).enumerate() {
+        pipeline_a
+            .on_frame(line, ingest(index as i64))
+            .expect("print");
+    }
+    pipeline_a.close_bars_until(at(3), at(3)).expect("flush");
+    commit_all(
+        &mut writer_a,
+        &pipeline_a.take_ready(at(3), true).expect("flush"),
+        &mut touched,
+    );
+    for (index, line) in lines.iter().enumerate().skip(3) {
+        pipeline_a
+            .on_frame(line, ingest(index as i64))
+            .expect("print");
+    }
+    pipeline_a
+        .close_bars_until(at(5), ingest(5))
+        .expect("tail closes");
+    commit_all(
+        &mut writer_a,
+        &pipeline_a.take_ready(ingest(5), true).expect("flush"),
+        &mut touched,
+    );
+
+    // Run B: the same tape and the same instants, with the process replaced at
+    // 09:30:03 — a clean shutdown, exactly what the binary does on Ctrl-C.
+    let root_b = TempRoot::new("restarted");
+    let mut pipeline_b = pipeline();
+    let mut writer_b = LakeWriter::new(root_b.path(), "golden-restart");
+    for (index, line) in lines.iter().take(3).enumerate() {
+        pipeline_b
+            .on_frame(line, ingest(index as i64))
+            .expect("print");
+    }
+    pipeline_b.close_bars_until(at(3), at(3)).expect("flush");
+    commit_all(
+        &mut writer_b,
+        &pipeline_b.take_ready(at(3), true).expect("flush"),
+        &mut touched,
+    );
+    drop(writer_b);
+    drop(pipeline_b);
+
+    let mut pipeline_b = pipeline();
+    let mut writer_b = LakeWriter::new(root_b.path(), "golden-restart");
+    for (index, line) in lines.iter().enumerate().skip(3) {
+        pipeline_b
+            .on_frame(line, ingest(index as i64))
+            .expect("print");
+    }
+    pipeline_b
+        .close_bars_until(at(5), ingest(5))
+        .expect("tail closes");
+    commit_all(
+        &mut writer_b,
+        &pipeline_b.take_ready(ingest(5), true).expect("flush"),
+        &mut touched,
+    );
+
+    let mut partitions = touched;
+    partitions.sort();
+    partitions.dedup();
+    assert_eq!(partitions.len(), 2, "two instruments, two hash buckets");
+
+    for partition in &partitions {
+        let rows_a = read_partition_rows(root_a.path(), partition);
+        let rows_b = read_partition_rows(root_b.path(), partition);
+        assert_eq!(rows_b, rows_a, "partition {partition} content differs");
+
+        let manifest_a = committed_manifest(root_a.path(), partition);
+        let manifest_b = committed_manifest(root_b.path(), partition);
+        let digests = |manifest: &stock_lake::manifest::GenerationManifest| {
+            manifest
+                .files()
+                .iter()
+                .map(|file| file.sha256().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            digests(&manifest_b),
+            digests(&manifest_a),
+            "partition {partition}: a restart must write the same Parquet bytes"
+        );
+        assert_eq!(manifest_b.source_revisions(), manifest_a.source_revisions());
+        assert_eq!(manifest_b.total_rows(), manifest_a.total_rows());
+    }
+
+    // The 005930 second that was still open at the restart was flushed by the
+    // shutdown, not lost with the process.
+    let all_rows: Vec<Row> = partitions
+        .iter()
+        .flat_map(|partition| read_partition_rows(root_b.path(), partition))
+        .collect();
+    assert!(
+        all_rows
+            .iter()
+            .any(|row| row.0 == "005930" && row.1 == at(2)),
+        "the second in flight at shutdown was flushed: {all_rows:?}"
+    );
+    assert_eq!(all_rows.len(), 5, "{all_rows:?}");
+}
+
+/// The manifest of whatever generation a partition currently publishes.
+fn committed_manifest(
+    root: &std::path::Path,
+    partition: &str,
+) -> stock_lake::manifest::GenerationManifest {
+    let partition_dir =
+        stock_lake::layout::partition_dir(root, BARS_DATASET, partition).expect("partition dir");
+    let generation = stock_lake::layout::read_current(&partition_dir)
+        .expect("CURRENT readable")
+        .expect("something is committed");
+    stock_lake::reader::read_manifest_at(root, BARS_DATASET, partition, generation)
+        .expect("manifest")
 }
 
 #[test]
@@ -287,15 +477,49 @@ fn duplicate_frames_are_counted_and_not_aggregated_twice() {
 
     let units = pipeline.take_ready(ingest(5), true).expect("flush");
     let mut writer = LakeWriter::new(root.path(), "golden-dedup");
-    for unit in &units {
-        writer.commit(unit).expect("commit succeeds");
-    }
+    commit_units(&mut writer, &units);
     let rows = read_rows(root.path(), &units);
     let first = rows
         .iter()
         .find(|row| row.0 == "005930" && row.1 == at(0))
         .expect("the first second is present");
     assert_eq!(first.3, 12, "volume is the traded size, not twice it");
+}
+
+/// The de-duplication store is swept on the frame path, not only when the
+/// socket goes quiet: a busy feed never idles and would otherwise keep one slot
+/// per tick for the whole session (adversarial review S1).
+#[test]
+fn dedup_slots_stay_bounded_on_a_busy_feed() {
+    let mut pipeline = pipeline();
+    let line = provider_fixture_lines("kis_h0stcnt0_5.txt")
+        .first()
+        .expect("fixture line")
+        .clone();
+    let ttl_ns = stock_stream::pipeline::DEFAULT_DEDUP_TTL_NS;
+    let start = ingest(0);
+
+    // One distinct record per second for three TTL windows, never idling.
+    let mut peak = 0_u64;
+    for step in 0..(3 * ttl_ns / SECOND) {
+        // A distinct payload each second: the accumulated volume column differs.
+        let mutated = line.replace("^150012^", &format!("^{}^", 150_012 + step));
+        pipeline
+            .on_frame(&mutated, start + step * SECOND)
+            .expect("frame accepted");
+        peak = peak.max(pipeline.counters().dedup_slots);
+    }
+
+    let held = pipeline.counters().dedup_slots;
+    let ttl_seconds = (ttl_ns / SECOND) as u64;
+    assert!(
+        held <= ttl_seconds + 2,
+        "held {held} slots for a {ttl_seconds}s TTL"
+    );
+    assert!(
+        peak <= ttl_seconds + 2,
+        "peaked at {peak} slots for a {ttl_seconds}s TTL"
+    );
 }
 
 #[test]
@@ -344,12 +568,34 @@ fn subscribe_acknowledgements_are_not_market_data() {
     assert_eq!(
         outcome,
         FrameOutcome::Control {
-            rt_cd: Some("0".to_string())
+            rt_cd: Some("0".to_string()),
+            rejected: None,
         }
     );
     assert_eq!(pipeline.counters().control_messages, 1);
+    assert_eq!(pipeline.counters().control_rejected, 0);
     assert_eq!(pipeline.counters().parse_failures, 0);
     assert_eq!(pipeline.counters().records, 0);
+}
+
+/// A refused subscription is a feed we believe we hold and do not
+/// (adversarial review S2).
+#[test]
+fn a_refused_subscription_names_the_feed_it_lost() {
+    let mut pipeline = pipeline();
+    let nack = r#"{"header":{"tr_id":"H0STASP0","tr_key":"005930"},"body":{"rt_cd":"1","msg_cd":"OPSP0002","msg1":"ALREADY IN SUBSCRIBE"}}"#;
+    let outcome = pipeline.on_frame(nack, ingest(0)).expect("nack is handled");
+    let FrameOutcome::Control {
+        rt_cd,
+        rejected: Some(subscription),
+    } = outcome
+    else {
+        panic!("a non-zero rt_cd must name the refused feed: {outcome:?}");
+    };
+    assert_eq!(rt_cd.as_deref(), Some("1"));
+    assert_eq!(subscription.tr_id, "H0STASP0");
+    assert_eq!(subscription.tr_key, "005930");
+    assert_eq!(pipeline.counters().control_rejected, 1);
 }
 
 #[test]
@@ -408,6 +654,136 @@ fn sequence_state_reports_the_absence_of_sequence_numbers() {
     }
 }
 
+/// A record from another market would be bucketed against the wrong calendar.
+#[test]
+fn a_record_from_another_market_is_refused() {
+    let mut pipeline = pipeline();
+    let outcome = pipeline
+        .on_frame(&overseas_line("AAPL", "093000", 2, "18025", 30), ingest(0))
+        .expect("the frame parses");
+    assert!(matches!(outcome, FrameOutcome::Data { .. }), "{outcome:?}");
+    assert_eq!(pipeline.counters().market_mismatch, 1);
+    assert_eq!(pipeline.counters().trades, 0);
+}
+
+/// `HDFSCNT0` prices carry `ZDIV` decimals; the bar keeps that scale rather
+/// than a venue constant (provider fix cdc5a374 removed the turnover block).
+#[test]
+fn overseas_frames_become_us_one_second_bars() {
+    let root = TempRoot::new("us-bars");
+    let us_session =
+        SessionSpec::resolve(MarketId::Us, SESSION_DATE, true, false).expect("US session resolves");
+    let midnight = us_session.midnight_ns();
+    let open_offset = 10 * 3_600; // 10:00 ET, inside the regular session
+    let us_at = |step: i64| midnight + (open_offset + step) * SECOND;
+    let mut pipeline =
+        Pipeline::new(PipelineConfig::for_session(us_session)).expect("pipeline builds");
+
+    // 18025 at ZDIV=2 is 180.25; the second print is 180.30 with 40 shares.
+    pipeline
+        .on_frame(
+            &overseas_line("AAPL", "100000", 2, "18025", 30),
+            us_at(0) + 50_000_000,
+        )
+        .expect("first print");
+    pipeline
+        .on_frame(
+            &overseas_line("AAPL", "100001", 2, "18030", 40),
+            us_at(1) + 50_000_000,
+        )
+        .expect("second print");
+    pipeline
+        .close_bars_until(us_at(2), us_at(2) + 50_000_000)
+        .expect("tail closes");
+
+    let units = pipeline
+        .take_ready(us_at(2) + 50_000_000, true)
+        .expect("flush");
+    assert!(!units.is_empty());
+    for unit in &units {
+        assert!(
+            unit.partition.starts_with("market=US/tf=S1/"),
+            "{}",
+            unit.partition
+        );
+        assert_eq!(
+            unit.source_revisions,
+            [format!("kis-ws:HDFSCNT0:{SESSION_DATE}")]
+        );
+    }
+
+    let mut writer = LakeWriter::new(root.path(), "golden-us");
+    commit_units(&mut writer, &units);
+    let rows = read_rows(root.path(), &units);
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "AAPL".to_string(),
+                us_at(0),
+                18_025,
+                30,
+                0,
+                "HEALTHY".to_string()
+            ),
+            (
+                "AAPL".to_string(),
+                us_at(1),
+                18_030,
+                40,
+                0,
+                "HEALTHY".to_string()
+            ),
+        ],
+        "prices stay integer ticks at ZDIV scale, volume stays a share count"
+    );
+    assert_eq!(pipeline.counters().trades, 2);
+    assert_eq!(pipeline.counters().market_mismatch, 0);
+}
+
+/// One `HDFSCNT0` record in the current 25-column schema.
+///
+/// Built here rather than read from a file: the fixture pack has no overseas
+/// capture, and `stock-provider`'s own golden builds its line the same way.
+fn overseas_line(symbol: &str, hhmmss: &str, zdiv: u8, last_raw: &str, volume: u32) -> String {
+    let scaled = |raw: &str| -> String {
+        if zdiv == 0 {
+            return raw.to_string();
+        }
+        let split = raw.len() - usize::from(zdiv);
+        format!("{}.{}", &raw[..split], &raw[split..])
+    };
+    let last = scaled(last_raw);
+    let fields = [
+        symbol,              // SYMB
+        &zdiv.to_string(),   // ZDIV
+        "20260921",          // TYMD
+        "20260921",          // XYMD
+        hhmmss,              // XHMS
+        "20260921",          // KYMD
+        "230000",            // KHMS
+        &last,               // OPEN
+        &last,               // HIGH
+        &last,               // LOW
+        &last,               // LAST
+        "2",                 // SIGN
+        "0.05",              // DIFF
+        "0.03",              // RATE
+        &last,               // PBID
+        &last,               // PASK
+        "100",               // VBID
+        "100",               // VASK
+        &volume.to_string(), // EVOL
+        "125000",            // TVOL
+        "22500000",          // TAMT
+        "500",               // BIVL
+        "480",               // ASVL
+        "1.04",              // STRN
+        "1",                 // MTYP
+    ];
+    format!("0|HDFSCNT0|1|{}", fields.join("^"))
+}
+
 #[tokio::test]
 async fn frames_replayed_over_the_socket_reach_the_lake() {
     let root = TempRoot::new("e2e");
@@ -420,7 +796,7 @@ async fn frames_replayed_over_the_socket_reach_the_lake() {
     };
     let session_task = KisWsSession::new(
         config,
-        ApprovalKey::new("test-approval-key").expect("non-blank"),
+        ApprovalSource::Fixed(ApprovalKey::new("test-approval-key").expect("non-blank")),
     );
     let metrics = session_task.metrics();
 
@@ -462,9 +838,7 @@ async fn frames_replayed_over_the_socket_reach_the_lake() {
         .expect("tail closes");
     let units = pipeline.take_ready(ingest(5), true).expect("flush");
     let mut writer = LakeWriter::new(root.path(), "golden-e2e");
-    for unit in &units {
-        writer.commit(unit).expect("commit succeeds");
-    }
+    commit_units(&mut writer, &units);
 
     let rows = read_rows(root.path(), &units);
     assert_eq!(rows.len(), 5, "{rows:?}");
@@ -478,28 +852,4 @@ async fn frames_replayed_over_the_socket_reach_the_lake() {
         wait_until(|| server.connections() >= 1, Duration::from_secs(1)).await,
         "the session connected exactly once"
     );
-}
-
-#[test]
-fn a_second_commit_advances_the_generation() {
-    let root = TempRoot::new("generations");
-    let mut pipeline = pipeline();
-    let lines = provider_fixture_lines("kis_h0stcnt0_5.txt");
-    let mut writer = LakeWriter::new(root.path(), "golden-generations");
-
-    // First flush: the two 005930 bars that close naturally.
-    pipeline.on_frame(&lines[0], ingest(0)).expect("print");
-    pipeline.on_frame(&lines[1], ingest(1)).expect("print");
-    let first = pipeline.take_ready(ingest(1), true).expect("flush");
-    assert_eq!(first.len(), 1);
-    let manifest = writer.commit(&first[0]).expect("commit");
-    assert_eq!(manifest.generation(), 1);
-
-    // Second flush into the same partition must compare-and-swap onto gen 1.
-    pipeline.on_frame(&lines[2], ingest(2)).expect("print");
-    let second = pipeline.take_ready(ingest(2), true).expect("flush");
-    assert_eq!(second.len(), 1);
-    assert_eq!(second[0].partition, first[0].partition);
-    let manifest = writer.commit(&second[0]).expect("commit");
-    assert_eq!(manifest.generation(), 2);
 }

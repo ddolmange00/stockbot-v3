@@ -9,15 +9,32 @@
 //! Nothing in this crate formats a secret into an error, a log line or a
 //! snapshot.
 //!
+//! # Two credential namespaces
+//!
+//! `KIS_QUOTE_*` is read **first**. It is the quote-split namespace of
+//! `.claude/rules/security.md` P2-6: an account-less, quote-only second app key
+//! that `stockbot/shared/kis/config.py::KisQuoteOnlyConfig` already builds from
+//! the same four variables. Reading it lets the collector share `env/trade.env`
+//! with the trade runner without ever touching the runner's own credential, and
+//! the rules are that file's, verbatim: once `KIS_QUOTE_APP_KEY` is set,
+//! `KIS_QUOTE_APP_SECRET`, `KIS_QUOTE_ENV` and a matching `KIS_QUOTE_BASE_URL`
+//! are all required (a half-configured split is an operator error, not a
+//! fallback), and any account or trading variable **inside that namespace** is
+//! a boot refusal.
+//!
+//! Only when `KIS_QUOTE_APP_KEY` is absent does the loader fall back to the
+//! main `KIS_*` namespace, and there the guard is stricter still: any account
+//! variable anywhere in the file, a truthy `ENABLE_TRADING` or a non-blank
+//! `CONFIRM_LIVE_TRADING` refuses the boot, because that file belongs to an
+//! order-capable process.
+//!
 //! # Boot guard
 //!
-//! Same rules as `stockbot/shared/utils/env_loader.py::TraderEnvGuard`
-//! (`KIS_ENV` is `paper` or `prod`; `KIS_BASE_URL` must match it) plus the
-//! `KisQuoteOnlyConfig` principle: this process is **structurally
-//! order-incapable**, so an env file that carries an account number — or
-//! `ENABLE_TRADING=true`, or a live-trading confirmation — is refused at boot
-//! rather than ignored. [`StreamCredentials`] has no account field at all, so
-//! even a bypassed guard could not place an order with it.
+//! Same env/URL consistency as
+//! `stockbot/shared/utils/env_loader.py::TraderEnvGuard` (`KIS_ENV` is `paper`
+//! or `prod`; the base URL must match it) plus the `KisQuoteOnlyConfig`
+//! principle: [`StreamCredentials`] has **no account field at all**, so even a
+//! bypassed guard could not place an order with it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -45,10 +62,31 @@ const PROD_REST_URLS: [&str; 2] = [KIS_PROD_REST, "https://openapi.koreainvestme
 /// `env_loader.KIS_PAPER_URLS`.
 const PAPER_REST_URLS: [&str; 2] = [KIS_PAPER_REST, "https://openapivts.koreainvestment.com"];
 
-/// Env keys that make a process order-capable, or that only exist because one
-/// is. Any of them present is a boot refusal (`reason` is the key name; the
-/// value is never read or echoed).
-const ORDER_CAPABLE_KEYS: [&str; 2] = ["ENABLE_TRADING", "CONFIRM_LIVE_TRADING"];
+/// Suffixes that make a process order-capable, or that only exist because one
+/// is. Matched case-insensitively **and as a suffix**, so `enable_trading` and
+/// `V3_ENABLE_TRADING` trip the same guard as `ENABLE_TRADING`.
+const ORDER_CAPABLE_SUFFIXES: [&str; 2] = ["ENABLE_TRADING", "CONFIRM_LIVE_TRADING"];
+
+/// Prefix of the quote-split namespace (`.claude/rules/security.md` P2-6).
+const QUOTE_PREFIX: &str = "KIS_QUOTE_";
+
+/// Variables that would make the quote credential tradable. Same list as
+/// `stockbot/shared/kis/config.py`, including the raw KIS spellings.
+const QUOTE_FORBIDDEN: [&str; 5] = [
+    "KIS_QUOTE_ACCOUNT_NO",
+    "KIS_QUOTE_ACCOUNT_PD",
+    "KIS_QUOTE_ENABLE_TRADING",
+    "KIS_QUOTE_CANO",
+    "KIS_QUOTE_ACNT_PRDT_CD",
+];
+
+/// Recognised true tokens, matching `env_loader.Settings.get_bool`.
+fn is_truthy(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_uppercase().as_str(),
+        "1" | "TRUE" | "YES" | "ON"
+    )
+}
 
 /// Substring that marks an account-bearing env key (`KIS_ACCOUNT_NO`,
 /// `KIS_QUOTE_ACCOUNT_NO`, `ACCOUNT_PRODUCT_CODE`, ...). Matched as a substring
@@ -170,10 +208,21 @@ impl KisEnv {
 /// conventions as `stockbot/shared/utils/env_loader.py`: `KEY=VALUE`, `#`
 /// comment lines, a whitespace-introduced inline comment on unquoted values,
 /// and matching surrounding quotes taken verbatim.
-#[derive(Debug)]
 pub struct EnvFile {
     path: String,
     entries: BTreeMap<String, String>,
+}
+
+/// Keys only. An env file holds app secrets, so a derived `Debug` would put
+/// every one of them into the first `{:?}` a caller writes.
+impl fmt::Debug for EnvFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EnvFile")
+            .field("path", &self.path)
+            .field("keys", &self.entries.keys().collect::<Vec<_>>())
+            .field("values", &"<redacted>")
+            .finish()
+    }
 }
 
 impl EnvFile {
@@ -281,11 +330,31 @@ fn parse_value(raw: &str) -> Result<String, String> {
     Ok(raw[..cut].trim().to_string())
 }
 
+/// Which env namespace a credential was read from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CredentialNamespace {
+    /// `KIS_QUOTE_*` — the account-less quote-split key (P2-6).
+    Quote,
+    /// `KIS_*` — the main key, only when no quote split is configured.
+    Main,
+}
+
+impl CredentialNamespace {
+    /// Contract string for logs.
+    pub const fn code(self) -> &'static str {
+        match self {
+            CredentialNamespace::Quote => "KIS_QUOTE_*",
+            CredentialNamespace::Main => "KIS_*",
+        }
+    }
+}
+
 /// The credentials this process may hold: an environment and one read-only
 /// app key pair. **There is no account field**, so a balance query or an order
 /// is not expressible with this type.
 #[derive(Debug)]
 pub struct StreamCredentials {
+    namespace: CredentialNamespace,
     env: KisEnv,
     app_key: SecretString,
     app_secret: SecretString,
@@ -295,7 +364,75 @@ pub struct StreamCredentials {
 
 impl StreamCredentials {
     /// Applies the boot guard and extracts the credentials.
+    ///
+    /// `KIS_QUOTE_*` wins when it is configured; see the module docs for why the
+    /// two namespaces are guarded differently.
     pub fn from_env_file(file: &EnvFile) -> Result<StreamCredentials, StreamError> {
+        match file.get("KIS_QUOTE_APP_KEY") {
+            Some(value) if !value.trim().is_empty() => {
+                StreamCredentials::from_quote_namespace(file)
+            }
+            _ => StreamCredentials::from_main_namespace(file),
+        }
+    }
+
+    /// Which namespace the credential came from.
+    pub const fn namespace(&self) -> CredentialNamespace {
+        self.namespace
+    }
+
+    fn from_quote_namespace(file: &EnvFile) -> Result<StreamCredentials, StreamError> {
+        for forbidden in QUOTE_FORBIDDEN {
+            if file.get(forbidden).is_some() {
+                return Err(StreamError::BootRefused {
+                    reason: format!(
+                        "the {QUOTE_PREFIX}* namespace is quote-only; {forbidden} must not be set"
+                    ),
+                });
+            }
+        }
+        // Belt and braces for a renamed account variable inside the namespace.
+        let strays: Vec<&str> = file
+            .keys()
+            .into_iter()
+            .filter(|key| {
+                let upper = key.to_ascii_uppercase();
+                upper.starts_with(QUOTE_PREFIX)
+                    && (upper.contains(ACCOUNT_KEY_MARKER)
+                        || ORDER_CAPABLE_SUFFIXES
+                            .iter()
+                            .any(|suffix| upper.ends_with(suffix)))
+            })
+            .collect();
+        if !strays.is_empty() {
+            return Err(StreamError::BootRefused {
+                reason: format!(
+                    "the {QUOTE_PREFIX}* namespace is quote-only and must hold no account or \
+                     trading variable: {}",
+                    strays.join(", ")
+                ),
+            });
+        }
+
+        let env = KisEnv::parse(file.require("KIS_QUOTE_ENV")?)?;
+        // Required here, unlike the main namespace: a half-configured split is
+        // an operator error worth a loud boot failure (config.py, P2-6).
+        let base_url = file.require("KIS_QUOTE_BASE_URL")?;
+        env.check_base_url(base_url)?;
+        let app_key = SecretString::new(file.require("KIS_QUOTE_APP_KEY")?)?;
+        let app_secret = SecretString::new(file.require("KIS_QUOTE_APP_SECRET")?)?;
+
+        Ok(StreamCredentials {
+            namespace: CredentialNamespace::Quote,
+            env,
+            app_key,
+            app_secret,
+            rest_base: env.rest_base().to_string(),
+            ws_url: env.ws_url().to_string(),
+        })
+    }
+
+    fn from_main_namespace(file: &EnvFile) -> Result<StreamCredentials, StreamError> {
         let accounts: Vec<&str> = file
             .keys()
             .into_iter()
@@ -304,20 +441,25 @@ impl StreamCredentials {
         if !accounts.is_empty() {
             return Err(StreamError::BootRefused {
                 reason: format!(
-                    "the HOT stream is order-incapable and must hold no account variable: {}",
+                    "the HOT stream is order-incapable and must hold no account variable: {}. \
+                     Point it at the {QUOTE_PREFIX}* quote-split namespace instead",
                     accounts.join(", ")
                 ),
             });
         }
-        for key in ORDER_CAPABLE_KEYS {
-            if let Some(value) = file.get(key)
-                && !value.trim().is_empty()
-            {
+        for key in file.keys() {
+            let upper = key.to_ascii_uppercase();
+            let Some(value) = file.get(key) else {
+                continue;
+            };
+            if upper.ends_with("ENABLE_TRADING") && is_truthy(value) {
                 return Err(StreamError::BootRefused {
-                    reason: format!(
-                        "{key} is set; the HOT stream never orders and refuses an \
-                         order-capable env file"
-                    ),
+                    reason: format!("{key} is true; the HOT stream never orders"),
+                });
+            }
+            if upper.ends_with("CONFIRM_LIVE_TRADING") && !value.trim().is_empty() {
+                return Err(StreamError::BootRefused {
+                    reason: format!("{key} is set; the HOT stream never orders"),
                 });
             }
         }
@@ -330,6 +472,7 @@ impl StreamCredentials {
         let app_secret = SecretString::new(file.require("KIS_APP_SECRET")?)?;
 
         Ok(StreamCredentials {
+            namespace: CredentialNamespace::Main,
             env,
             app_key,
             app_secret,

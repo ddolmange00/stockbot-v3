@@ -13,6 +13,7 @@
 //! | [`pipeline`] | [`stock_provider::kis::frame`] | what a realtime line says |
 //! | [`pipeline`] | [`stock_provider::quote`] | normal / locked / crossed / one-sided / empty / stale |
 //! | [`pipeline`] | [`stock_provider::aggregate`] | which second closed, revised, or never had a feed |
+//! | [`pipeline`] | [`stock_provider::kis::frame`] | KRX and overseas prints become bars; NXT is observed only |
 //! | [`pipeline`] | [`stock_feed::dedup`] | is this record a retransmit |
 //! | [`pipeline`] | [`stock_feed::sequence`] | is the stream sequenced, gapped or stale |
 //! | [`pipeline`] | [`stock_lake`] | what is committed in a partition |
@@ -43,6 +44,10 @@
 //!   means wait, never drop (`IMP-CODE-RULES` §8).
 //! * **No clock inside a kernel.** Every instant enters as an explicit
 //!   `now_ns`, so a replay of the same frames produces the same bars.
+//! * **A generation is a snapshot.** [`pipeline::LakeWriter`] holds the
+//!   session's rows per partition and rewrites the whole set, so a commit adds
+//!   bars instead of replacing them and a restart continues instead of
+//!   truncating.
 //! * **No `unwrap`/`expect` outside tests.**
 
 #![forbid(unsafe_code)]
@@ -59,9 +64,12 @@ pub use error::StreamError;
 
 /// Reads the wall clock as epoch nanoseconds.
 ///
-/// The **only** clock read in the crate. Everything downstream takes the result
-/// as an argument, which is what makes live and replay the same code path. A
-/// pre-1970 clock is refused rather than wrapped into a negative instant.
+/// The **only** wall-clock read in the crate: every `now_ns` in a kernel or a
+/// bar timestamp comes from here, through an argument, which is what makes live
+/// and replay the same code path. ([`session`] additionally uses tokio's
+/// monotonic timers for delays and timeouts — those measure elapsed time and
+/// never name an instant, so they cannot reach a bar.) A pre-1970 clock is
+/// refused rather than wrapped into a negative instant.
 pub fn wall_clock_ns() -> Result<i64, StreamError> {
     let since_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -10,11 +10,18 @@
 //! ```
 //!
 //! The process is **order-incapable by construction**: the credential type has
-//! no account field and the boot guard refuses an env file that carries one, or
-//! that sets `ENABLE_TRADING` / `CONFIRM_LIVE_TRADING`.
+//! no account field, `KIS_QUOTE_*` (the account-less quote-split namespace) is
+//! preferred, and a main-namespace env file carrying an account variable or a
+//! truthy trading flag refuses the boot.
+//!
+//! `Ctrl-C` stops the run cleanly: the socket closes, the open second is closed
+//! and the pending bars are committed before the process exits.
 //!
 //! `--dry-run` connects, subscribes, parses and aggregates, and commits nothing.
 
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -23,12 +30,13 @@ use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason, KIS_WS_SUBSCRIPTION_CAP_DEFAULT};
-use stock_stream::auth::approval_key;
 use stock_stream::config::{EnvFile, SessionSpec, StreamCredentials};
 use stock_stream::error::StreamError;
-use stock_stream::hot::{HotConfig, HotSet};
-use stock_stream::pipeline::{LakeWriter, Pipeline, PipelineConfig};
-use stock_stream::session::{KisWsSession, SessionConfig, SessionEvent, Subscription};
+use stock_stream::hot::{HotConfig, HotSet, UsVenue};
+use stock_stream::pipeline::{CommitUnit, FrameOutcome, LakeWriter, Pipeline, PipelineConfig};
+use stock_stream::session::{
+    ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, Subscription,
+};
 use stock_stream::wall_clock_ns;
 use tokio::sync::{mpsc, watch};
 
@@ -38,15 +46,18 @@ const EVENT_CHANNEL_CAPACITY: usize = 2048;
 const HOT_COOLDOWN_NS: i64 = 30 * 1_000_000_000;
 /// Timeout on the approval exchange.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the run reports its counters.
+const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 
 const USAGE: &str = "\
 stock-stream — KIS HOT websocket collector (S8 E-4a)
 
-  --env-file <path>      env file with KIS_ENV / KIS_APP_KEY / KIS_APP_SECRET (required)
+  --env-file <path>      env file; KIS_QUOTE_* is preferred, KIS_* is the fallback (required)
   --market <KR|US>       market of the HOT symbols (required)
-  --symbols <a,b,c>      initial HOT symbols; temporary until the lifecycle loop feeds demands
+  --symbols <a,b,c>      initial HOT symbols; US entries are <VENUE>:<TICKER>, e.g. NAS:AAPL
   --lake-root <path>     canonical lake root, e.g. data/lake/canonical (required unless --dry-run)
   --session-date <date>  YYYY-MM-DD; defaults to today in the venue's zone
+  --quotes               also hold the KRX order book feed (costs one wire slot per instrument)
   --dry-run              connect, subscribe and aggregate; commit nothing
   --help                 this text
 ";
@@ -58,6 +69,7 @@ struct Args {
     symbols: Vec<String>,
     lake_root: Option<PathBuf>,
     session_date: Option<String>,
+    quotes: bool,
     dry_run: bool,
 }
 
@@ -68,6 +80,7 @@ impl Args {
         let mut symbols: Vec<String> = Vec::new();
         let mut lake_root: Option<PathBuf> = None;
         let mut session_date: Option<String> = None;
+        let mut quotes = false;
         let mut dry_run = false;
 
         let mut iter = argv.into_iter().skip(1);
@@ -75,6 +88,7 @@ impl Args {
             match flag.as_str() {
                 "--help" | "-h" => return Ok(None),
                 "--dry-run" => dry_run = true,
+                "--quotes" => quotes = true,
                 "--env-file" => env_file = Some(PathBuf::from(value(&mut iter, "--env-file")?)),
                 "--lake-root" => lake_root = Some(PathBuf::from(value(&mut iter, "--lake-root")?)),
                 "--session-date" => session_date = Some(value(&mut iter, "--session-date")?),
@@ -119,6 +133,7 @@ impl Args {
             symbols,
             lake_root,
             session_date,
+            quotes,
             dry_run,
         }))
     }
@@ -132,6 +147,36 @@ fn value(
         field: flag,
         reason: "expects a value".to_string(),
     })
+}
+
+/// Splits `--symbols` into instrument ids and, for US, the venue of each.
+///
+/// A US ticker without a venue is refused rather than guessed: the venue letter
+/// selects the listing, and the wrong one subscribes to another company.
+fn resolve_symbols(
+    market: MarketId,
+    raw: &[String],
+) -> Result<(Vec<String>, BTreeMap<String, UsVenue>), StreamError> {
+    let mut ids = Vec::with_capacity(raw.len());
+    let mut venues = BTreeMap::new();
+    for entry in raw {
+        match market {
+            MarketId::Kr => ids.push(entry.to_ascii_uppercase()),
+            MarketId::Us => {
+                let Some((venue, ticker)) = entry.split_once(':') else {
+                    return Err(StreamError::UnsupportedTarget {
+                        reason: format!(
+                            "US symbol {entry:?} must be <VENUE>:<TICKER>, e.g. NAS:AAPL"
+                        ),
+                    });
+                };
+                let ticker = ticker.trim().to_ascii_uppercase();
+                venues.insert(ticker.clone(), UsVenue::parse(venue)?);
+                ids.push(ticker);
+            }
+        }
+    }
+    Ok((ids, venues))
 }
 
 #[tokio::main]
@@ -159,21 +204,10 @@ async fn run() -> Result<(), StreamError> {
         return Ok(());
     };
 
-    if args.market == MarketId::Us {
-        // Honest refusal rather than a process that subscribes and writes
-        // nothing: `TickAggregator` computes turnover as price x size and
-        // refuses a scale mismatch, while an overseas price carries `ZDIV`
-        // decimals against a plain share count. Resolving that is S8 E-3's.
-        return Err(StreamError::BootRefused {
-            reason: "US bars need an overseas turnover scale in stock-provider; \
-                     this build streams KR only"
-                .to_string(),
-        });
-    }
-
     let env_file = EnvFile::read(&args.env_file)?;
     let credentials = StreamCredentials::from_env_file(&env_file)?;
     tracing::info!(
+        namespace = credentials.namespace().code(),
         env = credentials.env().code(),
         ws_url = credentials.ws_url(),
         dry_run = args.dry_run,
@@ -192,15 +226,18 @@ async fn run() -> Result<(), StreamError> {
     // session day, and an out-of-session print is excluded by the session
     // policy rather than silently admitted.
     let session = SessionSpec::resolve(args.market, &date_iso, true, false)?;
-    tracing::info!(date = %session.date_iso(), "session bound");
+    tracing::info!(market = args.market.code(), date = %session.date_iso(), "session bound");
 
-    let mut hot = HotSet::new(
-        HotConfig::kr(),
-        KIS_WS_SUBSCRIPTION_CAP_DEFAULT,
-        HOT_COOLDOWN_NS,
-    )?;
-    let demands = args
-        .symbols
+    let (symbols, us_venues) = resolve_symbols(args.market, &args.symbols)?;
+    let hot_config = match args.market {
+        MarketId::Kr => HotConfig {
+            include_quote: args.quotes,
+            ..HotConfig::kr()
+        },
+        MarketId::Us => HotConfig::us(us_venues),
+    };
+    let mut hot = HotSet::new(hot_config, KIS_WS_SUBSCRIPTION_CAP_DEFAULT, HOT_COOLDOWN_NS)?;
+    let demands = symbols
         .iter()
         .map(|symbol| {
             Ok(Demand {
@@ -217,12 +254,16 @@ async fn run() -> Result<(), StreamError> {
         })
         .collect::<Result<Vec<Demand>, StreamError>>()?;
     let update = hot.apply(&demands, now_ns)?;
-    tracing::info!(targets = update.targets.len(), "initial HOT set");
+    for refused in &update.unsupported {
+        tracing::error!(instrument = %refused.instrument_id, reason = %refused.reason, "HOT demand refused");
+    }
+    tracing::info!(
+        targets = update.targets.len(),
+        instruments = update.allocation.subscribed.len(),
+        "initial HOT set"
+    );
 
-    // The sender is held for the whole run: dropping it closes the watch
-    // channel and would stop the session. Re-allocation from live demand is the
-    // lifecycle loop's (S8 D); until it is wired the target set is the boot set.
-    let (_targets_tx, targets_rx) = watch::channel::<Vec<Subscription>>(update.targets);
+    let (targets_tx, targets_rx) = watch::channel::<Vec<Subscription>>(update.targets);
     let (events_tx, mut events_rx) = mpsc::channel::<SessionEvent>(EVENT_CHANNEL_CAPACITY);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
@@ -232,61 +273,94 @@ async fn run() -> Result<(), StreamError> {
         .map_err(|_| StreamError::ApprovalTransport {
             stage: "building the http client",
         })?;
-    let approval = approval_key(
-        &http,
+    // Re-issued on every connect, as the Python reference implementation does.
+    let approval = ApprovalSource::Kis(KisApproval::new(
+        http,
         credentials.rest_base(),
-        credentials.app_key(),
-        credentials.app_secret(),
-    )
-    .await?;
+        credentials.app_key().clone(),
+        credentials.app_secret().clone(),
+    ));
 
     let session_config = SessionConfig::new(credentials.ws_url())?;
     let ws = KisWsSession::new(session_config, approval);
     let metrics = ws.metrics();
     let handle = tokio::spawn(ws.run(targets_rx, events_tx, shutdown_rx));
 
-    let mut pipeline = Pipeline::new(PipelineConfig::kr(session))?;
+    let signal_tx = shutdown_tx.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            tracing::info!("ctrl-c received; draining");
+            let _ = signal_tx.send(true);
+        }
+    });
+
+    let mut pipeline = Pipeline::new(PipelineConfig::for_session(session))?;
     let mut writer = args
         .lake_root
         .map(|root| LakeWriter::new(root, format!("stock-stream-{}", std::process::id())));
+    let mut report = tokio::time::interval(REPORT_INTERVAL);
+    report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    while let Some(event) = events_rx.recv().await {
+    loop {
+        let event = tokio::select! {
+            event = events_rx.recv() => match event {
+                Some(event) => event,
+                None => break,
+            },
+            _ = report.tick() => {
+                let counters = pipeline.counters();
+                tracing::info!(
+                    frames = counters.frames,
+                    records = counters.records,
+                    duplicates = counters.duplicates,
+                    dedup_slots = counters.dedup_slots,
+                    bars_finalized = counters.bars_finalized,
+                    bars_missing = counters.bars_missing,
+                    bar_errors = counters.bar_errors,
+                    parse_failures = counters.parse_failures,
+                    control_rejected = counters.control_rejected,
+                    rows_committed = counters.rows_committed,
+                    backpressure_waits = metrics.backpressure_waits(),
+                    reconnects = metrics.reconnects(),
+                    "stock-stream heartbeat"
+                );
+                continue;
+            }
+        };
+
         let now_ns = wall_clock_ns()?;
         match event {
             SessionEvent::Frame(line) => {
-                pipeline.on_frame(&line, now_ns)?;
+                if let FrameOutcome::Control {
+                    rejected: Some(subscription),
+                    ..
+                } = pipeline.on_frame(&line, now_ns)?
+                    && hot.note_subscribe_rejected(&subscription).is_some()
+                {
+                    // The feed we were granted is not live. Re-plan is the
+                    // lifecycle loop's (S8 D); until then the target set is
+                    // corrected so the session stops believing it holds one.
+                    let _ = targets_tx.send(hot.targets());
+                }
             }
-            SessionEvent::Idle => {
-                pipeline.on_idle(now_ns)?;
-            }
-            SessionEvent::Disconnected { .. } | SessionEvent::Reconnecting { .. } => {
+            SessionEvent::Idle
+            | SessionEvent::Disconnected { .. }
+            | SessionEvent::Reconnecting { .. } => {
                 pipeline.on_idle(now_ns)?;
             }
             SessionEvent::Connected | SessionEvent::Requested { .. } | SessionEvent::Heartbeat => {}
         }
 
         let units = pipeline.take_ready(now_ns, false)?;
-        if !units.is_empty() {
-            match (&mut writer, args.dry_run) {
-                (Some(writer), false) => {
-                    for unit in &units {
-                        // fsync-bound; kept off the reactor thread.
-                        let rows = unit.rows();
-                        let manifest = tokio::task::block_in_place(|| writer.commit(unit))?;
-                        pipeline.record_commit(rows);
-                        let _ = manifest;
-                    }
-                }
-                _ => {
-                    let rows: usize = units
-                        .iter()
-                        .map(stock_stream::pipeline::CommitUnit::rows)
-                        .sum();
-                    tracing::info!(rows, units = units.len(), "dry-run: bars not committed");
-                }
-            }
-        }
+        commit(&mut pipeline, writer.as_mut(), args.dry_run, &units)?;
     }
+
+    // The socket is gone; close the open second and write what is held rather
+    // than losing the tail of the session with the process.
+    let now_ns = wall_clock_ns()?;
+    pipeline.close_bars_until(now_ns, now_ns)?;
+    let units = pipeline.take_ready(now_ns, true)?;
+    commit(&mut pipeline, writer.as_mut(), args.dry_run, &units)?;
 
     let _ = shutdown_tx.send(true);
     let counters = pipeline.counters();
@@ -295,7 +369,9 @@ async fn run() -> Result<(), StreamError> {
         records = counters.records,
         duplicates = counters.duplicates,
         bars_finalized = counters.bars_finalized,
+        bar_errors = counters.bar_errors,
         rows_committed = counters.rows_committed,
+        generations = counters.generations_committed,
         backpressure_waits = metrics.backpressure_waits(),
         reconnects = metrics.reconnects(),
         "stock-stream stopped"
@@ -307,4 +383,35 @@ async fn run() -> Result<(), StreamError> {
             reason: "did not finish cleanly".to_string(),
         }),
     }
+}
+
+/// Commits the due units, or reports what a dry run would have written.
+///
+/// A lake failure propagates: a writer that cannot write is data loss, not a
+/// gap, and continuing would accumulate a session's bars in memory behind a
+/// broken destination.
+fn commit(
+    pipeline: &mut Pipeline,
+    writer: Option<&mut LakeWriter>,
+    dry_run: bool,
+    units: &[CommitUnit],
+) -> Result<(), StreamError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    match (writer, dry_run) {
+        (Some(writer), false) => {
+            for unit in units {
+                let rows = unit.rows();
+                // fsync-bound; kept off the reactor thread.
+                tokio::task::block_in_place(|| writer.commit(unit))?;
+                pipeline.record_commit(rows);
+            }
+        }
+        _ => {
+            let rows: usize = units.iter().map(CommitUnit::rows).sum();
+            tracing::info!(rows, units = units.len(), "dry-run: bars not committed");
+        }
+    }
+    Ok(())
 }

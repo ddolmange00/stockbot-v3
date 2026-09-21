@@ -35,6 +35,21 @@
 //! [`BackoffPolicy::stable_after`] — resetting on every successful *connect*
 //! would turn an accept-then-drop server into a hot loop.
 //!
+//! # A silent socket is a dead socket
+//!
+//! TCP does not notice a peer that stopped talking, and the KIS feed sends a
+//! `PINGPONG` on its own schedule, so a connection that has delivered nothing
+//! for [`SessionConfig::liveness_timeout`] (default 60 s) is closed and
+//! reconnected rather than held open. Without that a half-open connection looks
+//! healthy while every HOT instrument silently goes unwatched. `connect_async`
+//! is likewise bounded by [`SessionConfig::connect_timeout`].
+//!
+//! # A fresh approval per connection
+//!
+//! [`ApprovalSource`] is asked for a key on **every** connect, as the Python
+//! reference implementation does: an approval key has a lifetime and a
+//! reconnect after a long outage must not present a stale one.
+//!
 //! [`IMP-CODE-RULES`]: https://example.invalid
 //! [`plan/S8.md`]: https://example.invalid
 
@@ -52,7 +67,8 @@ use tokio::time::{Instant, timeout};
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use crate::auth::ApprovalKey;
+use crate::auth::{ApprovalKey, approval_key};
+use crate::config::SecretString;
 use crate::error::StreamError;
 
 /// Delay between two subscribe requests on one connection.
@@ -73,6 +89,16 @@ pub const DEFAULT_BACKOFF_SECS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 /// A session that stayed up this long is treated as healthy, so the next
 /// failure starts the ladder from the bottom again.
 pub const DEFAULT_STABLE_AFTER: Duration = Duration::from_secs(60);
+
+/// Silence after which an open connection is treated as dead.
+///
+/// The KIS feed sends a `PINGPONG` keepalive well inside this window even when
+/// no instrument prints, so a minute of nothing is a broken connection rather
+/// than a quiet market.
+pub const DEFAULT_LIVENESS_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Ceiling on the TCP connect plus websocket handshake.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `tr_type` of a subscribe request.
 pub const TR_TYPE_SUBSCRIBE: &str = "1";
@@ -198,6 +224,67 @@ pub fn heartbeat_frame(raw: &str) -> Option<&str> {
     (tr_id == PINGPONG_TR_ID).then_some(raw)
 }
 
+/// Where a connection gets its approval key.
+///
+/// An enum rather than a trait object: there are exactly two cases, and a
+/// boxed future in the reconnect path would buy nothing but indirection.
+#[derive(Debug)]
+pub enum ApprovalSource {
+    /// A key supplied by the caller. Used by the golden tests, and by any
+    /// caller that already holds one.
+    Fixed(ApprovalKey),
+    /// Re-issued from KIS on every connect.
+    Kis(KisApproval),
+}
+
+impl ApprovalSource {
+    /// Obtains a key for one connection.
+    pub async fn issue(&self) -> Result<ApprovalKey, StreamError> {
+        match self {
+            ApprovalSource::Fixed(key) => Ok(key.clone()),
+            ApprovalSource::Kis(issuer) => issuer.issue().await,
+        }
+    }
+}
+
+/// The live approval exchange. Holds the app key pair for the process
+/// lifetime; both are [`SecretString`], so a `{:?}` of this struct is inert.
+#[derive(Debug)]
+pub struct KisApproval {
+    client: reqwest::Client,
+    rest_base: String,
+    app_key: SecretString,
+    app_secret: SecretString,
+}
+
+impl KisApproval {
+    /// Binds a client and a REST host to one app key pair.
+    pub fn new(
+        client: reqwest::Client,
+        rest_base: impl Into<String>,
+        app_key: SecretString,
+        app_secret: SecretString,
+    ) -> KisApproval {
+        KisApproval {
+            client,
+            rest_base: rest_base.into(),
+            app_key,
+            app_secret,
+        }
+    }
+
+    /// Requests one approval key.
+    pub async fn issue(&self) -> Result<ApprovalKey, StreamError> {
+        approval_key(
+            &self.client,
+            &self.rest_base,
+            &self.app_key,
+            &self.app_secret,
+        )
+        .await
+    }
+}
+
 /// What the session tells its consumer.
 ///
 /// Deliberately **not** `#[non_exhaustive]`: a new event must break every
@@ -226,7 +313,8 @@ pub enum SessionEvent {
     },
     /// A reconnect is scheduled.
     Reconnecting {
-        /// 0-based attempt index within the current ladder.
+        /// 1-based ordinal of the reconnect this delay precedes, within the
+        /// current ladder.
         attempt: usize,
         /// Delay before the next connect.
         delay: Duration,
@@ -373,6 +461,10 @@ pub struct SessionConfig {
     pub subscribe_gap: Duration,
     /// Silence tolerated before an idle turn.
     pub recv_timeout: Duration,
+    /// Silence after which the connection is considered dead and reconnected.
+    pub liveness_timeout: Duration,
+    /// Ceiling on connect plus handshake.
+    pub connect_timeout: Duration,
     /// Reconnect ladder.
     pub backoff: BackoffPolicy,
 }
@@ -391,6 +483,8 @@ impl SessionConfig {
             ws_url,
             subscribe_gap: DEFAULT_SUBSCRIBE_GAP,
             recv_timeout: DEFAULT_RECV_TIMEOUT,
+            liveness_timeout: DEFAULT_LIVENESS_TIMEOUT,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             backoff: BackoffPolicy::kis_default(),
         })
     }
@@ -408,20 +502,16 @@ enum Outcome {
 type WsSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
 
 /// The websocket session.
-///
-/// Holds the approval key for the whole run: KIS issues one per app key and it
-/// is reused across reconnects, so a reconnect storm does not become an
-/// approval-request storm.
 #[derive(Debug)]
 pub struct KisWsSession {
     config: SessionConfig,
-    approval: ApprovalKey,
+    approval: ApprovalSource,
     metrics: Arc<SessionMetrics>,
 }
 
 impl KisWsSession {
-    /// Binds a config to an approval key.
-    pub fn new(config: SessionConfig, approval: ApprovalKey) -> KisWsSession {
+    /// Binds a config to an approval source.
+    pub fn new(config: SessionConfig, approval: ApprovalSource) -> KisWsSession {
         KisWsSession {
             config,
             approval,
@@ -481,14 +571,24 @@ impl KisWsSession {
                 Err(StreamError::EventChannelClosed) => {
                     return Err(StreamError::EventChannelClosed);
                 }
+                // A refused or unobtainable approval is a credential problem,
+                // not a transport blip: retrying it on a ladder would hammer
+                // the auth endpoint and hide the misconfiguration.
+                Err(
+                    err @ (StreamError::ApprovalStatus { .. }
+                    | StreamError::ApprovalMissingKey
+                    | StreamError::ApprovalTransport { .. }),
+                ) => return Err(err),
                 Err(err) => err.code().to_string(),
             };
             tracing::warn!(category = %category, "kis websocket disconnected");
             self.emit(&events, SessionEvent::Disconnected { category })
                 .await?;
 
-            let attempt = tracker.attempt();
             let delay = tracker.next_delay(lifetime);
+            // Reported after the ladder moved, so `attempt` is the ordinal of
+            // the reconnect this delay precedes (1 = the first retry).
+            let attempt = tracker.attempt();
             SessionMetrics::bump(&self.metrics.reconnects);
             tracing::info!(
                 attempt,
@@ -516,18 +616,26 @@ impl KisWsSession {
         shutdown: &mut watch::Receiver<bool>,
         wanted: Vec<Subscription>,
     ) -> Result<Outcome, StreamError> {
-        let (socket, _response) = tokio_tungstenite::connect_async(self.config.ws_url.as_str())
-            .await
-            .map_err(|err| StreamError::WebSocket {
-                category: ws_category(&err),
-            })?;
+        let approval = self.approval.issue().await?;
+        let (socket, _response) = timeout(
+            self.config.connect_timeout,
+            tokio_tungstenite::connect_async(self.config.ws_url.as_str()),
+        )
+        .await
+        .map_err(|_| StreamError::WebSocket {
+            category: "connect timed out".to_string(),
+        })?
+        .map_err(|err| StreamError::WebSocket {
+            category: ws_category(&err),
+        })?;
         SessionMetrics::bump(&self.metrics.connects);
         tracing::info!(url = %self.config.ws_url, "kis websocket connected");
         self.emit(events, SessionEvent::Connected).await?;
 
         let (mut sink, mut source) = socket.split();
         let mut active: BTreeSet<Subscription> = BTreeSet::new();
-        self.apply_targets(&mut sink, &mut active, &wanted, events)
+        let mut last_inbound = Instant::now();
+        self.apply_targets(&approval, &mut sink, &mut active, &wanted, events)
             .await?;
 
         loop {
@@ -544,12 +652,18 @@ impl KisWsSession {
                         return Ok(Outcome::Shutdown);
                     }
                     let wanted = targets.borrow().clone();
-                    self.apply_targets(&mut sink, &mut active, &wanted, events).await?;
+                    self.apply_targets(&approval, &mut sink, &mut active, &wanted, events).await?;
                 }
 
                 received = timeout(self.config.recv_timeout, source.next()) => {
                     match received {
                         Err(_elapsed) => {
+                            if last_inbound.elapsed() >= self.config.liveness_timeout {
+                                // TCP has not noticed; we have. A half-open
+                                // connection leaves every HOT instrument
+                                // unwatched while looking healthy.
+                                return Ok(Outcome::Closed("liveness timeout".to_string()));
+                            }
                             self.emit(events, SessionEvent::Idle).await?;
                         }
                         Ok(None) => {
@@ -559,6 +673,7 @@ impl KisWsSession {
                             return Ok(Outcome::Closed(ws_category(&err)));
                         }
                         Ok(Some(Ok(message))) => {
+                            last_inbound = Instant::now();
                             if let Some(outcome) =
                                 self.handle_message(message, &mut sink, events).await?
                             {
@@ -616,6 +731,7 @@ impl KisWsSession {
 
     async fn apply_targets(
         &self,
+        approval: &ApprovalKey,
         sink: &mut WsSink,
         active: &mut BTreeSet<Subscription>,
         wanted: &[Subscription],
@@ -629,26 +745,40 @@ impl KisWsSession {
         let additions: Vec<Subscription> = wanted.difference(active).cloned().collect();
 
         for subscription in removals {
-            self.send_request(sink, SubscribeAction::Unsubscribe, &subscription, events)
-                .await?;
+            self.send_request(
+                approval,
+                sink,
+                SubscribeAction::Unsubscribe,
+                &subscription,
+                events,
+            )
+            .await?;
             active.remove(&subscription);
         }
         for subscription in additions {
-            self.send_request(sink, SubscribeAction::Subscribe, &subscription, events)
-                .await?;
+            self.send_request(
+                approval,
+                sink,
+                SubscribeAction::Subscribe,
+                &subscription,
+                events,
+            )
+            .await?;
             active.insert(subscription);
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_request(
         &self,
+        approval: &ApprovalKey,
         sink: &mut WsSink,
         action: SubscribeAction,
         subscription: &Subscription,
         events: &mpsc::Sender<SessionEvent>,
     ) -> Result<(), StreamError> {
-        let payload = subscribe_payload(&self.approval, action, subscription)?;
+        let payload = subscribe_payload(approval, action, subscription)?;
         sink.send(Message::text(payload))
             .await
             .map_err(|err| StreamError::WebSocket {

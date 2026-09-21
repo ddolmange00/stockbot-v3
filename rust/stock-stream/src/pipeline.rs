@@ -8,9 +8,9 @@
 //!        │                   │                                        │
 //!        │                   └─ Quote  ─▶ quote::normalize ─▶ latest book
 //!        │
-//!        └─ control JSON (subscribe ACK) ─▶ counted, never parsed as market data
+//!        └─ control JSON (subscribe ACK) ─▶ rt_cd checked, never parsed as market data
 //!
-//!  BarEvent::{Finalized,Revised} ─▶ batch ─▶ stock_lake::commit_partition
+//!  BarEvent::{Finalized,Revised} ─▶ LakeWriter ─▶ stock_lake::commit_partition
 //! ```
 //!
 //! # Nothing here is re-implemented
@@ -18,9 +18,20 @@
 //! The parser, the book normalizer and the aggregator are
 //! [`stock_provider`]'s; de-duplication and sequence state are
 //! [`stock_feed`]'s; the atomic Parquet generation is [`stock_lake`]'s. This
-//! module is the wiring plus three decisions those kernels leave to a caller:
-//! which instant is "now", which bars are honest enough to persist, and which
-//! partition a bar belongs in.
+//! module is the wiring plus the decisions those kernels leave to a caller:
+//! which instant is "now", which bars are honest enough to persist, which
+//! partition a bar belongs in, and what a committed generation must contain.
+//!
+//! # A generation is a snapshot, not a delta
+//!
+//! `stock_lake` publishes one generation at a time and a reader sees **only**
+//! the files that generation's manifest names. Committing just the newest bars
+//! would therefore make generation `n+1` erase every bar of generation `n`.
+//! [`LakeWriter`] keeps the session's rows per partition, seeds them from the
+//! committed generation on first touch (so a restart continues rather than
+//! truncates), and writes the whole accumulated set every time. The rows are
+//! held in a `BTreeMap` keyed by the bar identity, so the batch is in canonical
+//! order and a restart produces byte-identical output to an uninterrupted run.
 //!
 //! # The clock is an argument
 //!
@@ -53,31 +64,47 @@
 //! `(instrument_id, ts_ns, revision)`. They are therefore counted
 //! ([`PipelineCounters::nxt_prints_unaggregated`]) and used for nothing else.
 //! Consolidation is an open contract question, not a default.
+//!
+//! # One bad bar is not a dead process
+//!
+//! A row that cannot be built (a price scale that disagrees with itself, a
+//! fractional share count) is counted in [`PipelineCounters::bar_errors`] and
+//! skipped. Only a lake failure stops the caller: losing one second is a data
+//! gap, losing the writer is a data loss.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array};
+use arrow::array::{
+    Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array,
+};
 use stock_data::resample::{SessionContext, SessionPolicy};
 use stock_domain::arrow_schema::{Timeframe, bars_schema};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, bars_partition_bucketed};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
-use stock_feed::dedup::{DedupStore, EventRef, Verdict};
+use stock_feed::dedup::{DedupKey, DedupStore, EventRef, Verdict};
 use stock_feed::sequence::{SeqState, SeqTracker};
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
+use stock_lake::reader::{Verify, read_partition};
 use stock_lake::schema::BARS_V1;
 use stock_provider::aggregate::{
     BarEvent, BarStatus, LiveBar, SessionRules, TickAggregator, Trade,
 };
-use stock_provider::kis::frame::{KisRecord, SessionClock, TRADE_TR_ID, VENUE_KRX, parse_frame};
+use stock_provider::kis::frame::{
+    KisRecord, NXT_TRADE_TR_ID, OVERSEAS_TRADE_TR_ID, QUOTE_TR_ID, SessionClock, TRADE_TR_ID,
+    VENUE_KRX, parse_frame,
+};
 use stock_provider::quote::{CanonicalQuote, Venue, normalize};
 
 use crate::config::SessionSpec;
 use crate::error::StreamError;
+use crate::session::Subscription;
 
 /// Dataset the 1-second bars are committed to.
 pub const BARS_DATASET: &str = "bars";
@@ -103,10 +130,12 @@ pub const DEFAULT_BATCH_ROWS: usize = 512;
 /// Default age of the oldest pending bar that triggers a commit.
 pub const DEFAULT_BATCH_INTERVAL_NS: i64 = 5 * 1_000_000_000;
 
+const NS_PER_SEC: i64 = 1_000_000_000;
+
 /// Everything the pipeline needs that is not a frame.
 #[derive(Clone, Debug)]
 pub struct PipelineConfig {
-    /// Session the frames belong to; supplies the date and local midnight.
+    /// Session the frames belong to; supplies the market, date and local midnight.
     pub session: SessionSpec,
     /// Session contract, handed verbatim to every aggregator.
     pub rules: SessionRules,
@@ -114,8 +143,6 @@ pub struct PipelineConfig {
     pub late_grace_ns: i64,
     /// Longest event-time silence that still counts as a live feed.
     pub feed_sla_ns: i64,
-    /// Venue price scale for a bar with no observed print (KRX won = 0).
-    pub price_scale: u8,
     /// Book staleness tolerance.
     pub quote_sla_ns: i64,
     /// Silence after which the sequence tracker reports `Stale`.
@@ -131,13 +158,14 @@ pub struct PipelineConfig {
 }
 
 impl PipelineConfig {
-    /// Defaults for a KR session: continuous matching only, KRX won scale.
+    /// Defaults for one session, KR or US.
     ///
-    /// `SessionPolicy::RegularOnly` is deliberate — an auction print carries no
-    /// continuous-market liquidity and would distort a 1-second bar that
-    /// execution reads. The aggregator reports refused prints through
-    /// [`TickAggregator::excluded_by_policy`], so the exclusion is visible.
-    pub fn kr(session: SessionSpec) -> PipelineConfig {
+    /// `SessionPolicy::RegularOnly` is deliberate — an auction or an
+    /// extended-hours print carries no continuous-market liquidity and would
+    /// distort a 1-second bar that execution reads. The aggregator reports
+    /// refused prints through [`TickAggregator::excluded_by_policy`], so the
+    /// exclusion is visible rather than silent.
+    pub fn for_session(session: SessionSpec) -> PipelineConfig {
         let rules = SessionRules {
             policy: SessionPolicy::RegularOnly,
             session: SessionContext {
@@ -151,7 +179,6 @@ impl PipelineConfig {
             rules,
             late_grace_ns: DEFAULT_LATE_GRACE_NS,
             feed_sla_ns: DEFAULT_FEED_SLA_NS,
-            price_scale: 0,
             quote_sla_ns: DEFAULT_QUOTE_SLA_NS,
             stale_after_ns: DEFAULT_STALE_AFTER_NS,
             dedup_ttl_ns: DEFAULT_DEDUP_TTL_NS,
@@ -169,20 +196,25 @@ pub struct PipelineCounters {
     pub frames: u64,
     /// Subscribe/unsubscribe acknowledgements (JSON, not market data).
     pub control_messages: u64,
+    /// Acknowledgements whose `rt_cd` was not `0` — a feed we asked for and did
+    /// not get.
+    pub control_rejected: u64,
     /// Lines the parser refused.
     pub parse_failures: u64,
     /// Records decoded.
     pub records: u64,
+    /// Records for a market this pipeline is not configured for.
+    pub market_mismatch: u64,
     /// Records the de-duplication store had already seen.
     pub duplicates: u64,
     /// Records whose identity clashed with different bytes.
     pub conflicts: u64,
-    /// KRX prints pushed into an aggregator.
+    /// Live de-duplication slots (bounded by the TTL sweep).
+    pub dedup_slots: u64,
+    /// Prints pushed into an aggregator.
     pub trades: u64,
     /// NXT prints observed but not aggregated (see the module docs).
     pub nxt_prints_unaggregated: u64,
-    /// Overseas prints observed but not aggregated (see the module docs).
-    pub overseas_prints_unaggregated: u64,
     /// Book snapshots normalized.
     pub quotes: u64,
     /// Book snapshots the normalizer refused.
@@ -195,11 +227,13 @@ pub struct PipelineCounters {
     pub bars_no_trade: u64,
     /// Closed seconds whose coverage was not confirmed.
     pub bars_missing: u64,
+    /// Bars that could not be turned into a row; skipped, not fatal.
+    pub bar_errors: u64,
     /// Prints the session policy refused.
     pub outside_session: u64,
     /// Ticks that arrived after their bar's grace window closed.
     pub late_beyond_grace: u64,
-    /// Rows committed to the lake.
+    /// Rows handed to the lake writer.
     pub rows_committed: u64,
     /// Generations committed.
     pub generations_committed: u64,
@@ -224,12 +258,143 @@ pub enum FrameOutcome {
     Control {
         /// `rt_cd` as the server wrote it, when present.
         rt_cd: Option<String>,
+        /// Set when the server refused the subscription this acknowledges. The
+        /// caller degrades the instrument's capability and re-plans the HOT
+        /// set; a refused feed that nobody notices is an unwatched position.
+        rejected: Option<Subscription>,
     },
     /// The line was refused. `code` is a [`StreamError::code`] value.
     Rejected {
         /// Error code, safe to log and count.
         code: &'static str,
     },
+}
+
+/// One committed bar row, in the exact column order of `bars.v1`.
+///
+/// A row type rather than an Arrow batch because the writer has to *merge*:
+/// keeping the session's rows in a keyed map is what makes a generation a
+/// snapshot and a restart byte-identical to a continuous run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BarRow {
+    /// Permanent instrument identity.
+    pub instrument_id: String,
+    /// Market code.
+    pub market: String,
+    /// Interval start (the bar's label).
+    pub ts_ns: i64,
+    /// Open, in raw ticks at `price_scale`.
+    pub open: i64,
+    /// High, in raw ticks.
+    pub high: i64,
+    /// Low, in raw ticks.
+    pub low: i64,
+    /// Close, in raw ticks.
+    pub close: i64,
+    /// Decimal places the four prices carry.
+    pub price_scale: u8,
+    /// Traded size (integer count).
+    pub volume: i64,
+    /// Traded value at `price_scale`, absent when the aggregator had none.
+    pub turnover: Option<i64>,
+    /// Instant the bar became knowable to us.
+    pub pit_available_at_ns: i64,
+    /// `HEALTHY`, or `DEGRADED` when a confirmed outage overlapped the second.
+    pub quality: String,
+    /// Always [`SOURCE_ID`] here.
+    pub source_id: String,
+    /// `0` on first close, `+1` per in-grace correction.
+    pub revision: u32,
+}
+
+impl BarRow {
+    /// The commit key: `(instrument_id, ts_ns, revision)`.
+    pub fn key(&self) -> (String, i64, u32) {
+        (self.instrument_id.clone(), self.ts_ns, self.revision)
+    }
+
+    fn from_bar(bar: &LiveBar, available_at_ns: i64) -> Result<BarRow, StreamError> {
+        let (Some(open), Some(high), Some(low), Some(close)) =
+            (bar.open(), bar.high(), bar.low(), bar.close())
+        else {
+            return Err(StreamError::BarRow {
+                reason: format!(
+                    "{} at {} is {} and has no prices; only TRADED bars are written",
+                    bar.instrument_id(),
+                    bar.interval_start_ns(),
+                    bar.status().code()
+                ),
+            });
+        };
+        let scale = open.scale();
+        if high.scale() != scale || low.scale() != scale || close.scale() != scale {
+            return Err(StreamError::BarRow {
+                reason: format!(
+                    "{} at {} mixes price scales",
+                    bar.instrument_id(),
+                    bar.interval_start_ns()
+                ),
+            });
+        }
+        let Some(volume) = bar.volume() else {
+            return Err(StreamError::BarRow {
+                reason: format!(
+                    "{} at {} is TRADED with no volume",
+                    bar.instrument_id(),
+                    bar.interval_start_ns()
+                ),
+            });
+        };
+        if volume.scale() != 0 {
+            return Err(StreamError::BarRow {
+                reason: format!(
+                    "{} at {} reports volume at scale {}; the bars schema has no volume scale \
+                     column and a share count is an integer",
+                    bar.instrument_id(),
+                    bar.interval_start_ns(),
+                    volume.scale()
+                ),
+            });
+        }
+
+        Ok(BarRow {
+            instrument_id: bar.instrument_id().as_str().to_string(),
+            market: bar.market().code().to_string(),
+            ts_ns: bar.interval_start_ns(),
+            open: open.raw(),
+            high: high.raw(),
+            low: low.raw(),
+            close: close.raw(),
+            price_scale: scale,
+            volume: volume.raw(),
+            // Turnover shares the price scale by construction in
+            // `TickAggregator`; anything else would need a scale column the
+            // schema does not have, so it stays absent rather than being
+            // written at the wrong magnitude.
+            turnover: bar
+                .turnover()
+                .filter(|value| value.scale() == scale)
+                .map(Fixed::raw),
+            pit_available_at_ns: available_at_ns,
+            quality: if bar.coverage_gap() {
+                Quality::Degraded
+            } else {
+                Quality::Healthy
+            }
+            .code()
+            .to_string(),
+            source_id: SOURCE_ID.to_string(),
+            revision: bar.revision(),
+        })
+    }
+}
+
+/// A bar waiting to be committed, with the provenance the manifest needs.
+#[derive(Clone, Debug)]
+struct PendingBar {
+    bar: LiveBar,
+    available_at_ns: i64,
+    tr_id: &'static str,
 }
 
 /// Whether a closed bar is a first close or a correction.
@@ -239,45 +404,43 @@ enum BarKind {
     Revised,
 }
 
-/// A bar waiting to be committed, with the provenance the manifest needs.
-#[derive(Clone, Debug)]
-struct PendingBar {
-    bar: LiveBar,
-    available_at_ns: i64,
-    tr_id: &'static str,
-    frame_ordinal: u64,
-}
-
-/// One partition's worth of rows, ready for [`LakeWriter::commit`].
-#[derive(Clone, Debug)]
+/// One partition's worth of new rows, ready for [`LakeWriter::commit`].
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitUnit {
     /// Partition relative to the dataset, e.g. `market=KR/tf=S1/date=…/bucket=07`.
     pub partition: String,
-    /// Rows, sorted by `(instrument_id, ts_ns, revision)`.
-    pub batch: RecordBatch,
-    /// Upstream provenance, deterministic order.
+    /// New rows, sorted by `(instrument_id, ts_ns, revision)`.
+    pub rows: Vec<BarRow>,
+    /// Upstream provenance contributed by these rows, deterministic order.
     pub source_revisions: Vec<String>,
 }
 
 impl CommitUnit {
-    /// Rows in the batch.
+    /// New rows in this unit.
     pub fn rows(&self) -> usize {
-        self.batch.num_rows()
+        self.rows.len()
     }
+}
+
+/// One instrument's aggregator plus the feed that drives it.
+#[derive(Clone, Debug)]
+struct InstrumentAggregator {
+    aggregator: TickAggregator,
+    tr_id: &'static str,
 }
 
 /// The frame pipeline.
 #[derive(Debug)]
 pub struct Pipeline {
     config: PipelineConfig,
-    aggregators: BTreeMap<String, TickAggregator>,
+    aggregators: BTreeMap<String, InstrumentAggregator>,
     quotes: BTreeMap<String, CanonicalQuote>,
     dedup: DedupStore,
     sequence: SeqTracker,
     pending: Vec<PendingBar>,
     pending_since_ns: Option<i64>,
-    frame_ordinal: u64,
     last_now_ns: Option<i64>,
+    last_evict_second: Option<i64>,
     counters: PipelineCounters,
     krx_venue: Venue,
 }
@@ -287,18 +450,9 @@ impl Pipeline {
     pub fn new(config: PipelineConfig) -> Result<Pipeline, StreamError> {
         let ttl_by_class = BTreeMap::from([
             (TRADE_TR_ID.to_string(), config.dedup_ttl_ns),
-            (
-                stock_provider::kis::frame::NXT_TRADE_TR_ID.to_string(),
-                config.dedup_ttl_ns,
-            ),
-            (
-                stock_provider::kis::frame::QUOTE_TR_ID.to_string(),
-                config.dedup_ttl_ns,
-            ),
-            (
-                stock_provider::kis::frame::OVERSEAS_TRADE_TR_ID.to_string(),
-                config.dedup_ttl_ns,
-            ),
+            (NXT_TRADE_TR_ID.to_string(), config.dedup_ttl_ns),
+            (QUOTE_TR_ID.to_string(), config.dedup_ttl_ns),
+            (OVERSEAS_TRADE_TR_ID.to_string(), config.dedup_ttl_ns),
         ]);
         let sequence = SeqTracker::new(
             config.stale_after_ns,
@@ -311,8 +465,8 @@ impl Pipeline {
             quotes: BTreeMap::new(),
             pending: Vec::new(),
             pending_since_ns: None,
-            frame_ordinal: 0,
             last_now_ns: None,
+            last_evict_second: None,
             counters: PipelineCounters::default(),
             krx_venue: Venue::new(VENUE_KRX)?,
             config,
@@ -352,30 +506,24 @@ impl Pipeline {
     pub fn on_frame(&mut self, line: &str, now_ns: i64) -> Result<FrameOutcome, StreamError> {
         let now_ns = self.monotonic(now_ns);
         self.counters.frames = self.counters.frames.saturating_add(1);
-        self.frame_ordinal = self.frame_ordinal.saturating_add(1);
+        // The TTL sweep runs on the frame path, not only on an idle turn: a busy
+        // feed never goes idle, and the dedup store would grow one slot per tick
+        // for the whole session. Once per wall-clock second is enough to bound
+        // it and costs one comparison per frame.
+        self.sweep_dedup(now_ns)?;
 
         if line.trim_start().starts_with('{') {
-            // A subscribe acknowledgement. Only `rt_cd` is read: the body of an
-            // encrypted-TR acknowledgement carries key material, and this crate
-            // neither subscribes to those TRs nor logs a control body.
-            self.counters.control_messages = self.counters.control_messages.saturating_add(1);
-            let rt_cd = serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .and_then(|value| {
-                    value
-                        .get("body")
-                        .and_then(|body| body.get("rt_cd"))
-                        .and_then(|code| code.as_str())
-                        .map(str::to_string)
-                });
-            return Ok(FrameOutcome::Control { rt_cd });
+            return Ok(self.on_control(line));
         }
 
         let clock = match SessionClock::new(self.config.session.midnight_ns(), now_ns) {
             Ok(clock) => clock,
             Err(err) => {
                 self.counters.parse_failures = self.counters.parse_failures.saturating_add(1);
-                tracing::warn!(code = %StreamError::from(err).code(), "frame refused before parse");
+                tracing::warn!(
+                    code = StreamError::from(err).code(),
+                    "frame refused before parse"
+                );
                 return Ok(FrameOutcome::Rejected { code: "PROVIDER" });
             }
         };
@@ -409,6 +557,15 @@ impl Pipeline {
         })
     }
 
+    /// Advances the staleness clock on a quiet socket and expires dedup slots.
+    pub fn on_idle(&mut self, now_ns: i64) -> Result<(), StreamError> {
+        let now_ns = self.monotonic(now_ns);
+        self.sequence.on_tick(now_ns)?;
+        self.dedup.evict_expired(now_ns)?;
+        self.counters.dedup_slots = self.dedup.len() as u64;
+        Ok(())
+    }
+
     /// Closes every open bar whose interval ends at or before `event_ns`.
     ///
     /// Not called on a timer: closing ahead of the tape would emit a
@@ -417,22 +574,70 @@ impl Pipeline {
     /// session is written instead of being dropped with the process.
     pub fn close_bars_until(&mut self, event_ns: i64, now_ns: i64) -> Result<usize, StreamError> {
         let now_ns = self.monotonic(now_ns);
-        let mut closed: Vec<BarEvent> = Vec::new();
-        for aggregator in self.aggregators.values_mut() {
-            closed.extend(aggregator.close_until(event_ns)?);
+        let mut closed: Vec<(Vec<BarEvent>, &'static str)> = Vec::new();
+        for entry in self.aggregators.values_mut() {
+            closed.push((entry.aggregator.close_until(event_ns)?, entry.tr_id));
         }
-        let produced = closed.len();
-        // Every aggregator in this build is fed by the KRX trade feed; NXT and
-        // overseas prints never reach one (see the module docs).
-        self.absorb(closed, TRADE_TR_ID, now_ns);
+        let produced = closed.iter().map(|(events, _)| events.len()).sum();
+        for (events, tr_id) in closed {
+            self.absorb(events, tr_id, now_ns);
+        }
         Ok(produced)
     }
 
-    /// Advances the staleness clock on a quiet socket and expires dedup slots.
-    pub fn on_idle(&mut self, now_ns: i64) -> Result<(), StreamError> {
-        let now_ns = self.monotonic(now_ns);
-        self.sequence.on_tick(now_ns)?;
-        self.dedup.evict_expired(now_ns)?;
+    /// A subscribe/unsubscribe acknowledgement.
+    ///
+    /// Only `rt_cd`, `tr_id`, `tr_key` and `msg1` are read. The body of an
+    /// encrypted-TR acknowledgement carries key material, and this crate
+    /// neither subscribes to those TRs nor logs a control body.
+    fn on_control(&mut self, line: &str) -> FrameOutcome {
+        self.counters.control_messages = self.counters.control_messages.saturating_add(1);
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return FrameOutcome::Control {
+                rt_cd: None,
+                rejected: None,
+            };
+        };
+        let field = |parent: &str, name: &str| -> Option<String> {
+            value
+                .get(parent)
+                .and_then(|node| node.get(name))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        let rt_cd = field("body", "rt_cd");
+        let tr_id = field("header", "tr_id");
+        let tr_key = field("header", "tr_key");
+
+        if rt_cd.as_deref().is_some_and(|code| code != "0") {
+            self.counters.control_rejected = self.counters.control_rejected.saturating_add(1);
+            tracing::error!(
+                tr_id = tr_id.as_deref().unwrap_or("<absent>"),
+                tr_key = tr_key.as_deref().unwrap_or("<absent>"),
+                rt_cd = rt_cd.as_deref().unwrap_or("<absent>"),
+                msg1 = field("body", "msg1").as_deref().unwrap_or("<absent>"),
+                "KIS refused a subscription"
+            );
+            let rejected = match (tr_id, tr_key) {
+                (Some(tr_id), Some(tr_key)) => Subscription::new(tr_id, tr_key).ok(),
+                _ => None,
+            };
+            return FrameOutcome::Control { rt_cd, rejected };
+        }
+        FrameOutcome::Control {
+            rt_cd,
+            rejected: None,
+        }
+    }
+
+    /// Expires de-duplication slots at most once per wall-clock second.
+    fn sweep_dedup(&mut self, now_ns: i64) -> Result<(), StreamError> {
+        let second = now_ns.div_euclid(NS_PER_SEC);
+        if self.last_evict_second != Some(second) {
+            self.last_evict_second = Some(second);
+            self.dedup.evict_expired(now_ns)?;
+        }
+        self.counters.dedup_slots = self.dedup.len() as u64;
         Ok(())
     }
 
@@ -476,26 +681,26 @@ impl Pipeline {
                 frame.raw().join("^"),
             ),
             KisRecord::NxtTrade(frame) => (
-                stock_provider::kis::frame::NXT_TRADE_TR_ID,
+                NXT_TRADE_TR_ID,
                 frame.instrument_id().as_str(),
                 frame.pit().occurred_at_ns(),
                 frame.raw().join("^"),
             ),
             KisRecord::Quote(frame) => (
-                stock_provider::kis::frame::QUOTE_TR_ID,
+                QUOTE_TR_ID,
                 frame.instrument_id().as_str(),
                 frame.pit().occurred_at_ns(),
                 frame.raw().join("^"),
             ),
             KisRecord::OverseasTrade(frame) => (
-                stock_provider::kis::frame::OVERSEAS_TRADE_TR_ID,
+                OVERSEAS_TRADE_TR_ID,
                 frame.instrument_id().as_str(),
                 frame.pit().occurred_at_ns(),
                 frame.raw().join("^"),
             ),
         };
 
-        let key = stock_feed::dedup::DedupKey::from_event(&EventRef {
+        let key = DedupKey::from_event(&EventRef {
             source_id: DEDUP_SOURCE,
             source_event_id: None,
             revision: None,
@@ -506,7 +711,9 @@ impl Pipeline {
             payload_canonical: canonical.as_bytes(),
         })?;
 
-        match self.dedup.check(&key, now_ns)? {
+        let verdict = self.dedup.check(&key, now_ns)?;
+        self.counters.dedup_slots = self.dedup.len() as u64;
+        match verdict {
             Verdict::Accept | Verdict::Revision(_) => Ok(true),
             Verdict::Duplicate => {
                 self.counters.duplicates = self.counters.duplicates.saturating_add(1);
@@ -527,22 +734,33 @@ impl Pipeline {
     fn route(&mut self, record: KisRecord, now_ns: i64) -> Result<usize, StreamError> {
         match record {
             KisRecord::Trade(frame) => {
+                if !self.market_matches(frame.market(), frame.instrument_id()) {
+                    return Ok(0);
+                }
                 self.counters.trades = self.counters.trades.saturating_add(1);
                 let trade = Trade::try_from(frame.as_ref())?;
                 self.push_trade(&trade, frame.price().scale(), TRADE_TR_ID, now_ns)
             }
+            KisRecord::OverseasTrade(frame) => {
+                if !self.market_matches(frame.market(), frame.instrument_id()) {
+                    return Ok(0);
+                }
+                self.counters.trades = self.counters.trades.saturating_add(1);
+                // `price_scale` is the frame's own `ZDIV`, never a constant: a
+                // venue quoting two decimals and one quoting four must not
+                // share a scale.
+                let trade = Trade::new(
+                    frame.instrument_id().clone(),
+                    frame.market(),
+                    frame.price(),
+                    frame.trade_volume(),
+                    frame.pit().occurred_at_ns(),
+                )?;
+                self.push_trade(&trade, frame.price_scale(), OVERSEAS_TRADE_TR_ID, now_ns)
+            }
             KisRecord::NxtTrade(_) => {
                 self.counters.nxt_prints_unaggregated =
                     self.counters.nxt_prints_unaggregated.saturating_add(1);
-                Ok(0)
-            }
-            KisRecord::OverseasTrade(_) => {
-                // `TickAggregator` computes turnover as price x size and refuses
-                // a scale mismatch; an overseas price carries `ZDIV` decimals
-                // while the size is a plain count, so this slice observes the
-                // print and does not invent a scale for it (owner: S8 E-3).
-                self.counters.overseas_prints_unaggregated =
-                    self.counters.overseas_prints_unaggregated.saturating_add(1);
                 Ok(0)
             }
             KisRecord::Quote(frame) => {
@@ -574,6 +792,22 @@ impl Pipeline {
         }
     }
 
+    /// A record from another market would be bucketed against this session's
+    /// calendar and timezone, so it is refused rather than mis-stamped.
+    fn market_matches(&mut self, market: MarketId, instrument_id: &InstrumentId) -> bool {
+        if market == self.config.session.market() {
+            return true;
+        }
+        self.counters.market_mismatch = self.counters.market_mismatch.saturating_add(1);
+        tracing::warn!(
+            instrument = %instrument_id,
+            record_market = market.code(),
+            session_market = self.config.session.market().code(),
+            "record belongs to another market"
+        );
+        false
+    }
+
     fn push_trade(
         &mut self,
         trade: &Trade,
@@ -590,14 +824,17 @@ impl Pipeline {
                 price_scale,
                 self.config.rules,
             )?;
-            self.aggregators.insert(instrument.clone(), aggregator);
+            self.aggregators.insert(
+                instrument.clone(),
+                InstrumentAggregator { aggregator, tr_id },
+            );
         }
-        let Some(aggregator) = self.aggregators.get_mut(&instrument) else {
+        let Some(entry) = self.aggregators.get_mut(&instrument) else {
             return Err(StreamError::BarRow {
                 reason: format!("aggregator for {instrument} vanished between insert and use"),
             });
         };
-        let events = aggregator.push(trade, now_ns)?;
+        let events = entry.aggregator.push(trade, now_ns)?;
         let produced = events.len();
         self.absorb(events, tr_id, now_ns);
         Ok(produced)
@@ -654,7 +891,6 @@ impl Pipeline {
             bar,
             available_at_ns: now_ns,
             tr_id,
-            frame_ordinal: self.frame_ordinal,
         });
     }
 
@@ -678,38 +914,47 @@ impl Pipeline {
         let pending = std::mem::take(&mut self.pending);
         self.pending_since_ns = None;
 
-        let mut groups: BTreeMap<String, Vec<PendingBar>> = BTreeMap::new();
+        let mut groups: BTreeMap<String, (Vec<BarRow>, BTreeSet<&'static str>)> = BTreeMap::new();
         for entry in pending {
+            let row = match BarRow::from_bar(&entry.bar, entry.available_at_ns) {
+                Ok(row) => row,
+                Err(err) => {
+                    // One unrepresentable bar is a gap of one second; aborting
+                    // the run would be a gap of the rest of the day.
+                    self.counters.bar_errors = self.counters.bar_errors.saturating_add(1);
+                    tracing::error!(code = err.code(), "{err}");
+                    continue;
+                }
+            };
             let domain_path = bars_partition_bucketed(
                 entry.bar.market(),
                 entry.bar.tf(),
                 self.config.session.date_iso(),
-                entry.bar.instrument_id().as_str(),
+                &row.instrument_id,
                 self.config.bucket_count,
             )?;
             let partition = layout::from_domain_partition(BARS_DATASET, &domain_path)?;
-            groups.entry(partition).or_default().push(entry);
+            let group = groups.entry(partition).or_default();
+            group.0.push(row);
+            group.1.insert(entry.tr_id);
         }
 
         let mut units = Vec::with_capacity(groups.len());
-        for (partition, mut rows) in groups {
-            rows.sort_by(|left, right| {
-                left.bar
-                    .instrument_id()
-                    .as_str()
-                    .cmp(right.bar.instrument_id().as_str())
-                    .then(
-                        left.bar
-                            .interval_start_ns()
-                            .cmp(&right.bar.interval_start_ns()),
+        for (partition, (mut rows, feeds)) in groups {
+            rows.sort_by_key(BarRow::key);
+            let source_revisions = feeds
+                .into_iter()
+                .map(|tr| {
+                    format!(
+                        "{SOURCE_ID}:{tr}:{date}",
+                        date = self.config.session.date_iso()
                     )
-                    .then(left.bar.revision().cmp(&right.bar.revision()))
-            });
-            let batch = bars_batch(&rows)?;
+                })
+                .collect();
             units.push(CommitUnit {
                 partition,
-                batch,
-                source_revisions: source_revisions(&rows, self.config.session.date_iso()),
+                rows,
+                source_revisions,
             });
         }
         Ok(units)
@@ -722,117 +967,42 @@ impl Pipeline {
     }
 }
 
-/// `kis-ws:<tr>:<session_date>:<first>-<last>` per contributing TR, sorted.
-///
-/// The ordinal range names the frames this generation came from, counted from
-/// the first frame of the run. Sorted and de-duplicated so the same input
-/// produces the same manifest bytes.
-fn source_revisions(rows: &[PendingBar], date_iso: &str) -> Vec<String> {
-    let mut spans: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
-    for row in rows {
-        let span = spans
-            .entry(row.tr_id)
-            .or_insert((row.frame_ordinal, row.frame_ordinal));
-        span.0 = span.0.min(row.frame_ordinal);
-        span.1 = span.1.max(row.frame_ordinal);
-    }
-    spans
-        .into_iter()
-        .map(|(tr, (first, last))| format!("{SOURCE_ID}:{tr}:{date_iso}:{first}-{last}"))
-        .collect()
-}
-
 /// Builds the `bars.v1` record batch for one partition.
-fn bars_batch(rows: &[PendingBar]) -> Result<RecordBatch, StreamError> {
+fn rows_to_batch<'a>(
+    rows: impl ExactSizeIterator<Item = &'a BarRow>,
+) -> Result<RecordBatch, StreamError> {
+    let count = rows.len();
     let schema = Arc::new(bars_schema(Timeframe::S1));
-    let mut instrument = Vec::with_capacity(rows.len());
-    let mut market = Vec::with_capacity(rows.len());
-    let mut ts = Vec::with_capacity(rows.len());
-    let mut open = Vec::with_capacity(rows.len());
-    let mut high = Vec::with_capacity(rows.len());
-    let mut low = Vec::with_capacity(rows.len());
-    let mut close = Vec::with_capacity(rows.len());
-    let mut price_scale = Vec::with_capacity(rows.len());
-    let mut volume = Vec::with_capacity(rows.len());
-    let mut turnover = Vec::with_capacity(rows.len());
-    let mut available = Vec::with_capacity(rows.len());
-    let mut quality = Vec::with_capacity(rows.len());
-    let mut source = Vec::with_capacity(rows.len());
-    let mut revision = Vec::with_capacity(rows.len());
+    let mut instrument = Vec::with_capacity(count);
+    let mut market = Vec::with_capacity(count);
+    let mut ts = Vec::with_capacity(count);
+    let mut open = Vec::with_capacity(count);
+    let mut high = Vec::with_capacity(count);
+    let mut low = Vec::with_capacity(count);
+    let mut close = Vec::with_capacity(count);
+    let mut price_scale = Vec::with_capacity(count);
+    let mut volume = Vec::with_capacity(count);
+    let mut turnover = Vec::with_capacity(count);
+    let mut available = Vec::with_capacity(count);
+    let mut quality = Vec::with_capacity(count);
+    let mut source = Vec::with_capacity(count);
+    let mut revision = Vec::with_capacity(count);
 
     for row in rows {
-        let bar = &row.bar;
-        let (Some(o), Some(h), Some(l), Some(c)) = (bar.open(), bar.high(), bar.low(), bar.close())
-        else {
-            return Err(StreamError::BarRow {
-                reason: format!(
-                    "{} at {} is {} and has no prices; only TRADED bars are written",
-                    bar.instrument_id(),
-                    bar.interval_start_ns(),
-                    bar.status().code()
-                ),
-            });
-        };
-        let scale = o.scale();
-        if h.scale() != scale || l.scale() != scale || c.scale() != scale {
-            return Err(StreamError::BarRow {
-                reason: format!(
-                    "{} at {} mixes price scales",
-                    bar.instrument_id(),
-                    bar.interval_start_ns()
-                ),
-            });
-        }
-        let Some(bar_volume) = bar.volume() else {
-            return Err(StreamError::BarRow {
-                reason: format!(
-                    "{} at {} is TRADED with no volume",
-                    bar.instrument_id(),
-                    bar.interval_start_ns()
-                ),
-            });
-        };
-        if bar_volume.scale() != 0 {
-            return Err(StreamError::BarRow {
-                reason: format!(
-                    "{} at {} reports volume at scale {}; the bars schema has no volume scale \
-                     column and a share count is an integer",
-                    bar.instrument_id(),
-                    bar.interval_start_ns(),
-                    bar_volume.scale()
-                ),
-            });
-        }
-
-        instrument.push(bar.instrument_id().as_str().to_string());
-        market.push(bar.market().code().to_string());
-        ts.push(bar.interval_start_ns());
-        open.push(o.raw());
-        high.push(h.raw());
-        low.push(l.raw());
-        close.push(c.raw());
-        price_scale.push(scale);
-        volume.push(bar_volume.raw());
-        // Turnover shares the price scale by construction in `TickAggregator`;
-        // anything else would need a scale column the schema does not have, so
-        // it stays absent instead of being written at the wrong magnitude.
-        turnover.push(
-            bar.turnover()
-                .filter(|value| value.scale() == scale)
-                .map(|value| value.raw()),
-        );
-        available.push(row.available_at_ns);
-        quality.push(
-            if bar.coverage_gap() {
-                Quality::Degraded
-            } else {
-                Quality::Healthy
-            }
-            .code()
-            .to_string(),
-        );
-        source.push(SOURCE_ID.to_string());
-        revision.push(bar.revision());
+        instrument.push(row.instrument_id.clone());
+        market.push(row.market.clone());
+        ts.push(row.ts_ns);
+        open.push(row.open);
+        high.push(row.high);
+        low.push(row.low);
+        close.push(row.close);
+        price_scale.push(row.price_scale);
+        volume.push(row.volume);
+        turnover.push(row.turnover);
+        available.push(row.pit_available_at_ns);
+        quality.push(row.quality.clone());
+        source.push(row.source_id.clone());
+        revision.push(row.revision);
     }
 
     let columns: Vec<ArrayRef> = vec![
@@ -854,12 +1024,96 @@ fn bars_batch(rows: &[PendingBar]) -> Result<RecordBatch, StreamError> {
     Ok(RecordBatch::try_new(schema, columns)?)
 }
 
-/// Commits [`CommitUnit`]s, tracking each partition's committed generation.
+/// Decodes a committed batch back into rows.
 ///
-/// The generation is the lake's compare-and-swap guard: a writer that guesses
-/// it overwrites another writer's work. It is read from `CURRENT` the first
-/// time a partition is touched and carried forward from each returned manifest
-/// afterwards, so a restart re-reads rather than assuming.
+/// The inverse of [`rows_to_batch`], used when a restart seeds the writer from
+/// the generation already on disk. A column of the wrong type is an error, not
+/// a skipped row: a partially decoded generation would be silently truncated on
+/// the next commit.
+fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<BarRow>, StreamError> {
+    fn strings<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a StringArray, StreamError> {
+        batch
+            .column_by_name(name)
+            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+            .ok_or_else(|| StreamError::BarRow {
+                reason: format!("committed batch has no Utf8 column {name:?}"),
+            })
+    }
+    fn i64s<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a Int64Array, StreamError> {
+        batch
+            .column_by_name(name)
+            .and_then(|column| column.as_any().downcast_ref::<Int64Array>())
+            .ok_or_else(|| StreamError::BarRow {
+                reason: format!("committed batch has no Int64 column {name:?}"),
+            })
+    }
+
+    let instrument = strings(batch, "instrument_id")?;
+    let market = strings(batch, "market")?;
+    let quality = strings(batch, "quality")?;
+    let source = strings(batch, "source_id")?;
+    let ts = i64s(batch, "ts_ns")?;
+    let open = i64s(batch, "open")?;
+    let high = i64s(batch, "high")?;
+    let low = i64s(batch, "low")?;
+    let close = i64s(batch, "close")?;
+    let volume = i64s(batch, "volume")?;
+    let turnover = i64s(batch, "turnover")?;
+    let available = i64s(batch, "pit_available_at_ns")?;
+    let price_scale = batch
+        .column_by_name("price_scale")
+        .and_then(|column| column.as_any().downcast_ref::<UInt8Array>())
+        .ok_or_else(|| StreamError::BarRow {
+            reason: "committed batch has no UInt8 column \"price_scale\"".to_string(),
+        })?;
+    let revision = batch
+        .column_by_name("revision")
+        .and_then(|column| column.as_any().downcast_ref::<UInt32Array>())
+        .ok_or_else(|| StreamError::BarRow {
+            reason: "committed batch has no UInt32 column \"revision\"".to_string(),
+        })?;
+
+    let mut rows = Vec::with_capacity(batch.num_rows());
+    for index in 0..batch.num_rows() {
+        rows.push(BarRow {
+            instrument_id: instrument.value(index).to_string(),
+            market: market.value(index).to_string(),
+            ts_ns: ts.value(index),
+            open: open.value(index),
+            high: high.value(index),
+            low: low.value(index),
+            close: close.value(index),
+            price_scale: price_scale.value(index),
+            volume: volume.value(index),
+            turnover: (!turnover.is_null(index)).then(|| turnover.value(index)),
+            pit_available_at_ns: available.value(index),
+            quality: quality.value(index).to_string(),
+            source_id: source.value(index).to_string(),
+            revision: revision.value(index),
+        });
+    }
+    Ok(rows)
+}
+
+/// What the writer knows about one partition.
+#[derive(Debug, Default)]
+struct PartitionState {
+    generation: u64,
+    rows: BTreeMap<(String, i64, u32), BarRow>,
+    source_revisions: BTreeSet<String>,
+}
+
+/// Commits [`CommitUnit`]s, holding each partition's full session content.
+///
+/// A lake generation is a **snapshot**: the reader sees exactly the files the
+/// committed manifest names. Writing only the newest bars would make every
+/// commit delete the previous ones, so the writer merges instead — seeded from
+/// the committed generation the first time a partition is touched, which is
+/// what makes a restart indistinguishable from an uninterrupted run.
+///
+/// The generation number is the lake's compare-and-swap guard: it is read from
+/// `CURRENT` on that first touch and carried forward from each returned
+/// manifest afterwards, so a restart re-reads rather than assuming.
 ///
 /// This is synchronous `std::fs` on purpose — the lake commit is fsync-bound
 /// and has no async form; the caller keeps it off the reactor thread.
@@ -867,7 +1121,7 @@ fn bars_batch(rows: &[PendingBar]) -> Result<RecordBatch, StreamError> {
 pub struct LakeWriter {
     root: PathBuf,
     writer_id: String,
-    generations: BTreeMap<String, u64>,
+    partitions: BTreeMap<String, PartitionState>,
 }
 
 impl LakeWriter {
@@ -876,7 +1130,7 @@ impl LakeWriter {
         LakeWriter {
             root: root.into(),
             writer_id: writer_id.into(),
-            generations: BTreeMap::new(),
+            partitions: BTreeMap::new(),
         }
     }
 
@@ -885,17 +1139,31 @@ impl LakeWriter {
         &self.root
     }
 
-    /// Commits one unit and returns its manifest.
+    /// Rows this writer currently holds for a partition.
+    pub fn rows_held(&self, partition: &str) -> usize {
+        self.partitions
+            .get(partition)
+            .map_or(0, |state| state.rows.len())
+    }
+
+    /// Merges a unit into its partition and commits the whole partition.
     pub fn commit(&mut self, unit: &CommitUnit) -> Result<GenerationManifest, StreamError> {
-        let expected_prev = match self.generations.get(&unit.partition) {
-            Some(generation) => *generation,
-            None => {
-                let partition_dir =
-                    layout::partition_dir(&self.root, BARS_DATASET, &unit.partition)?;
-                layout::read_current(&partition_dir)?.unwrap_or(0)
-            }
+        self.load(&unit.partition)?;
+        let Some(state) = self.partitions.get_mut(&unit.partition) else {
+            return Err(StreamError::BarRow {
+                reason: format!("partition {} vanished after load", unit.partition),
+            });
         };
-        let batches = [unit.batch.clone()];
+        for row in &unit.rows {
+            state.rows.insert(row.key(), row.clone());
+        }
+        for revision in &unit.source_revisions {
+            state.source_revisions.insert(revision.clone());
+        }
+
+        let batch = rows_to_batch(state.rows.values())?;
+        let batches = [batch];
+        let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
         let manifest = commit_partition(&CommitRequest {
             root: &self.root,
             dataset: BARS_DATASET,
@@ -903,18 +1171,64 @@ impl LakeWriter {
             batches: &batches,
             schema_version: BARS_V1,
             key_columns: &BARS_COMMIT_KEY,
-            expected_prev,
+            expected_prev: state.generation,
             writer_id: &self.writer_id,
-            source_revisions: &unit.source_revisions,
+            source_revisions: &revisions,
         })?;
-        self.generations
-            .insert(unit.partition.clone(), manifest.generation());
+        state.generation = manifest.generation();
         tracing::info!(
             partition = %unit.partition,
             generation = manifest.generation(),
-            rows = unit.rows(),
+            new_rows = unit.rows.len(),
+            total_rows = state.rows.len(),
             "1-second bars committed"
         );
         Ok(manifest)
+    }
+
+    /// Seeds a partition from the committed generation, once.
+    fn load(&mut self, partition: &str) -> Result<(), StreamError> {
+        if self.partitions.contains_key(partition) {
+            return Ok(());
+        }
+        let partition_dir = layout::partition_dir(&self.root, BARS_DATASET, partition)?;
+        let mut state = PartitionState::default();
+        if let Some(generation) = layout::read_current(&partition_dir)? {
+            let outcome = read_partition(&self.root, BARS_DATASET, partition, Verify::Sha256)?;
+            if !outcome.quarantined.is_empty() {
+                // Committing on top of a partially readable generation would
+                // silently drop the rows we could not read.
+                return Err(StreamError::BarRow {
+                    reason: format!(
+                        "partition {partition} generation {generation} has {} unreadable file(s); \
+                         recover it before streaming into it",
+                        outcome.quarantined.len()
+                    ),
+                });
+            }
+            for batch in &outcome.batches {
+                for row in batch_to_rows(batch)? {
+                    state.rows.insert(row.key(), row);
+                }
+            }
+            let manifest = stock_lake::reader::read_manifest_at(
+                &self.root,
+                BARS_DATASET,
+                partition,
+                generation,
+            )?;
+            for revision in manifest.source_revisions() {
+                state.source_revisions.insert(revision.clone());
+            }
+            state.generation = generation;
+            tracing::info!(
+                partition = %partition,
+                generation,
+                rows = state.rows.len(),
+                "resumed a committed partition"
+            );
+        }
+        self.partitions.insert(partition.to_string(), state);
+        Ok(())
     }
 }

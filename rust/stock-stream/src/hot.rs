@@ -29,6 +29,15 @@
 //! [`HotUpdate::capacity_breach`] is the one outcome that is not routine: it
 //! means capital is at risk with no live feed behind it. It is logged at `error`
 //! and returned to the caller, never folded into the eviction list.
+//!
+//! # One bad demand does not stop the cycle
+//!
+//! A demand this config cannot turn into a KIS identity is isolated into
+//! [`HotUpdate::unsupported`] and the rest of the cycle proceeds. Refusing the
+//! whole allocation would let one malformed id drop the feed of every open
+//! position. The allocation itself runs on a **clone** of the allocator and is
+//! only adopted once the wire-unit invariant holds, so a refused cycle leaves
+//! no half-applied state behind.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -111,13 +120,28 @@ pub struct HotConfig {
 }
 
 impl HotConfig {
-    /// KR defaults: trade on both venues plus the book.
+    /// KR defaults: trade on both venues, book **off**.
+    ///
+    /// `H0STASP0` costs a third of every instrument's wire budget and its
+    /// consumers (execution limit placement, the desk book widget) are not
+    /// wired yet, so it is opt-in until something reads it.
     pub fn kr() -> HotConfig {
         HotConfig {
             market: MarketId::Kr,
             include_nxt: true,
-            include_quote: true,
+            include_quote: false,
             us_venues: BTreeMap::new(),
+        }
+    }
+
+    /// US defaults: the two overseas feeds, no book (KIS publishes no
+    /// `H0STASP0` equivalent on this channel).
+    pub fn us(us_venues: BTreeMap<String, UsVenue>) -> HotConfig {
+        HotConfig {
+            market: MarketId::Us,
+            include_nxt: false,
+            include_quote: false,
+            us_venues,
         }
     }
 
@@ -188,6 +212,18 @@ pub struct HotUpdate {
     pub allocation: Allocation,
     /// Set when protective demand went unsubscribed.
     pub capacity_breach: Option<CapacityBreach>,
+    /// Demands this config could not map to a KIS feed, sorted by instrument.
+    /// They never reached the allocator and hold no capacity.
+    pub unsupported: Vec<UnsupportedDemand>,
+}
+
+/// A demand that could not be turned into a subscription identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsupportedDemand {
+    /// Instrument the demand named.
+    pub instrument_id: InstrumentId,
+    /// Why it could not be mapped, safe to log.
+    pub reason: String,
 }
 
 impl HotUpdate {
@@ -231,24 +267,51 @@ impl HotSet {
     /// count for the instrument: one instrument has one wire cost, and letting
     /// a caller declare a different one is how a connection ends up
     /// over-subscribed.
+    ///
+    /// Unmappable demands are isolated rather than fatal, and the allocator is
+    /// only mutated once the whole cycle has been validated.
     pub fn apply(&mut self, demands: &[Demand], now_ns: i64) -> Result<HotUpdate, StreamError> {
         let mut priced = Vec::with_capacity(demands.len());
+        let mut unsupported = Vec::new();
         for demand in demands {
-            let feeds = self.config.subscriptions_for(&demand.instrument_id)?;
-            let weight =
-                u16::try_from(feeds.len()).map_err(|_| StreamError::UnsupportedTarget {
-                    reason: format!(
-                        "{} maps to {} feeds, more than a subscription weight can hold",
-                        demand.instrument_id,
-                        feeds.len()
-                    ),
-                })?;
-            priced.push(Demand {
-                weight,
-                ..demand.clone()
-            });
+            match self.config.subscriptions_for(&demand.instrument_id) {
+                Ok(feeds) => {
+                    let weight =
+                        u16::try_from(feeds.len()).map_err(|_| StreamError::UnsupportedTarget {
+                            reason: format!(
+                                "{} maps to {} feeds, more than a subscription weight can hold",
+                                demand.instrument_id,
+                                feeds.len()
+                            ),
+                        })?;
+                    priced.push(Demand {
+                        weight,
+                        ..demand.clone()
+                    });
+                }
+                Err(err) => {
+                    tracing::error!(
+                        instrument = %demand.instrument_id,
+                        reason = %err,
+                        "HOT demand has no KIS subscription identity"
+                    );
+                    unsupported.push(UnsupportedDemand {
+                        instrument_id: demand.instrument_id.clone(),
+                        reason: err.to_string(),
+                    });
+                }
+            }
         }
-        let allocation = self.allocator.allocate(&priced, now_ns)?;
+        unsupported.sort_by(|left, right| {
+            left.instrument_id
+                .as_str()
+                .cmp(right.instrument_id.as_str())
+        });
+
+        // Trial run: the allocator carries cooldown and subscription memory, so
+        // a cycle that fails validation must not leave half of it applied.
+        let mut trial = self.allocator.clone();
+        let allocation = trial.allocate(&priced, now_ns)?;
 
         let mut wanted: BTreeSet<Subscription> = BTreeSet::new();
         for subscription in &allocation.subscribed {
@@ -259,15 +322,16 @@ impl HotSet {
 
         // Runtime, not debug: this is the invariant the provider enforces, and
         // finding out from KIS means a protective feed is already down.
-        if wanted.len() > self.allocator.limit() {
+        if wanted.len() > trial.limit() {
             return Err(StreamError::UnsupportedTarget {
                 reason: format!(
                     "allocation produced {} wire subscriptions against a limit of {}",
                     wanted.len(),
-                    self.allocator.limit()
+                    trial.limit()
                 ),
             });
         }
+        self.allocator = trial;
 
         let added: Vec<Subscription> = wanted.difference(&self.targets).cloned().collect();
         let removed: Vec<Subscription> = self.targets.difference(&wanted).cloned().collect();
@@ -287,7 +351,26 @@ impl HotSet {
             added,
             removed,
             capacity_breach: allocation.capacity_breach.clone(),
+            unsupported,
             allocation,
         })
+    }
+
+    /// Records that KIS refused a feed we asked for.
+    ///
+    /// The target is dropped from the live set so the next cycle re-requests it
+    /// instead of believing it is held, and the instrument is returned for the
+    /// caller to degrade. Returns `None` when the refusal names a feed this set
+    /// never asked for.
+    pub fn note_subscribe_rejected(&mut self, subscription: &Subscription) -> Option<Subscription> {
+        if self.targets.remove(subscription) {
+            tracing::error!(
+                tr_id = %subscription.tr_id,
+                tr_key = %subscription.tr_key,
+                "a granted HOT feed was refused by the provider"
+            );
+            return Some(subscription.clone());
+        }
+        None
     }
 }

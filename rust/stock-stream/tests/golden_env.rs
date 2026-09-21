@@ -5,8 +5,8 @@
 
 use stock_domain::market::MarketId;
 use stock_stream::config::{
-    EnvFile, KIS_PAPER_REST, KIS_PAPER_WS, KIS_PROD_REST, KIS_PROD_WS, KisEnv, SecretString,
-    SessionSpec, StreamCredentials,
+    CredentialNamespace, EnvFile, KIS_PAPER_REST, KIS_PAPER_WS, KIS_PROD_REST, KIS_PROD_WS, KisEnv,
+    SecretString, SessionSpec, StreamCredentials,
 };
 use stock_stream::error::StreamError;
 
@@ -31,6 +31,7 @@ fn parse(extra: &str) -> Result<StreamCredentials, StreamError> {
 #[test]
 fn clean_paper_env_boots() {
     let credentials = parse("").expect("clean paper env boots");
+    assert_eq!(credentials.namespace(), CredentialNamespace::Main);
     assert_eq!(credentials.env(), KisEnv::Paper);
     assert_eq!(credentials.rest_base(), KIS_PAPER_REST);
     assert_eq!(credentials.ws_url(), KIS_PAPER_WS);
@@ -60,11 +61,102 @@ fn account_variable_refuses_boot() {
 fn order_capable_flags_refuse_boot() {
     for key in [
         "ENABLE_TRADING=true",
+        // Case and prefix variants must trip the same guard.
+        "enable_trading=YES",
+        "V3_ENABLE_TRADING=on",
         "CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND",
     ] {
         let error = parse(&format!("{key}\n")).expect_err("order flag must refuse boot");
         assert_eq!(error.code(), "BOOT_REFUSED", "{key}");
     }
+}
+
+/// A false flag is a fact about the runner, not an order capability.
+#[test]
+fn a_false_trading_flag_is_not_a_refusal() {
+    for key in [
+        "ENABLE_TRADING=false",
+        "ENABLE_TRADING=0",
+        "ENABLE_TRADING=",
+    ] {
+        parse(&format!("{key}\n")).unwrap_or_else(|err| panic!("{key} must boot: {err}"));
+    }
+}
+
+// --- the KIS_QUOTE_* quote-split namespace (security.md P2-6) --------------
+
+fn quote_env(extra: &str) -> String {
+    format!(
+        "KIS_QUOTE_APP_KEY={APP_KEY}\n\
+         KIS_QUOTE_APP_SECRET={APP_SECRET}\n\
+         KIS_QUOTE_ENV=paper\n\
+         KIS_QUOTE_BASE_URL={KIS_PAPER_REST}\n\
+         {extra}"
+    )
+}
+
+fn parse_quote(extra: &str) -> Result<StreamCredentials, StreamError> {
+    let file = EnvFile::parse("<test>", &quote_env(extra)).expect("env text parses");
+    StreamCredentials::from_env_file(&file)
+}
+
+/// The whole point of the split: one env file can carry the runner's
+/// order-capable credential and the account-less quote key side by side, and
+/// the collector reads the second without ever touching the first.
+#[test]
+fn the_quote_namespace_wins_and_ignores_the_runners_account() {
+    let credentials =
+        parse_quote("KIS_ACCOUNT_NO=12345678-01\nKIS_APP_KEY=other\nENABLE_TRADING=true\n")
+            .expect("the quote split boots beside an order-capable runner");
+    assert_eq!(credentials.namespace(), CredentialNamespace::Quote);
+    assert_eq!(credentials.env(), KisEnv::Paper);
+    assert_eq!(credentials.app_key().expose(), APP_KEY);
+    assert_eq!(credentials.rest_base(), KIS_PAPER_REST);
+}
+
+#[test]
+fn a_half_configured_quote_split_refuses_boot() {
+    for missing in [
+        "KIS_QUOTE_APP_SECRET",
+        "KIS_QUOTE_ENV",
+        "KIS_QUOTE_BASE_URL",
+    ] {
+        let text = quote_env("")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with(missing))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let file = EnvFile::parse("<test>", &text).expect("env text parses");
+        let error = StreamCredentials::from_env_file(&file)
+            .expect_err("a half-configured split is an operator error");
+        assert!(
+            matches!(error.code(), "ENV_MISSING" | "BOOT_REFUSED"),
+            "{missing}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_account_inside_the_quote_namespace_refuses_boot() {
+    for key in [
+        "KIS_QUOTE_ACCOUNT_NO=12345678-01",
+        "KIS_QUOTE_CANO=12345678",
+        "KIS_QUOTE_ENABLE_TRADING=true",
+        "KIS_QUOTE_ACNT_PRDT_CD=01",
+    ] {
+        let error =
+            parse_quote(&format!("{key}\n")).expect_err("the quote namespace is quote-only");
+        assert_eq!(error.code(), "BOOT_REFUSED", "{key}");
+    }
+}
+
+#[test]
+fn the_quote_base_url_must_match_the_quote_env() {
+    let text = quote_env("").replace(KIS_PAPER_REST, KIS_PROD_REST);
+    let file = EnvFile::parse("<test>", &text).expect("env text parses");
+    let error =
+        StreamCredentials::from_env_file(&file).expect_err("paper quote env with a prod url");
+    assert_eq!(error.code(), "BOOT_REFUSED");
 }
 
 #[test]
@@ -142,6 +234,17 @@ fn secrets_never_appear_in_debug_output() {
     let approval = stock_stream::auth::ApprovalKey::new("approval-key-value").expect("non-blank");
     let rendered = format!("{approval:?}");
     assert!(!rendered.contains("approval-key-value"), "{rendered}");
+}
+
+/// An env file holds app secrets, so its own `Debug` must show keys only.
+#[test]
+fn env_file_debug_shows_keys_but_no_values() {
+    let file = EnvFile::parse("<test>", &env_text("")).expect("env text parses");
+    let rendered = format!("{file:?}");
+    assert!(rendered.contains("KIS_APP_SECRET"), "{rendered}");
+    assert!(!rendered.contains(APP_SECRET), "{rendered}");
+    assert!(!rendered.contains(APP_KEY), "{rendered}");
+    assert!(rendered.contains("<redacted>"), "{rendered}");
 }
 
 #[test]

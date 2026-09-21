@@ -12,80 +12,122 @@
   watch<Vec<Subscription>>            ┌ tokio-tungstenite
      │                                │
      ▼                                ▼
-  session::KisWsSession  ── connect → 구독 diff(50ms 간격) → recv(5s idle) → PINGPONG=pong
+  session::KisWsSession  ── approval(매 연결) → connect(10s) → 구독 diff(50ms) → recv(5s idle)
+     │                       → PINGPONG=pong → 60s 무수신 = 끊고 재접속
      │  bounded mpsc (drop 없음, 가득 차면 대기 + 카운터)
      ▼
   pipeline::Pipeline
-     ├ stock_provider::kis::frame::parse_frame   프레임 해독(46/59 컬럼)
-     ├ stock_feed::dedup::DedupStore             재전송 판정(content fingerprint)
+     ├ stock_provider::kis::frame::parse_frame   프레임 해독(46/59/25 컬럼)
+     ├ stock_feed::dedup::DedupStore             재전송 판정(content fingerprint, 1초마다 TTL 소거)
      ├ stock_feed::sequence::SeqTracker          시퀀스 상태(KIS = DegradedNoSequence)
      ├ stock_provider::aggregate::TickAggregator 1초봉 확정/정정
      ├ stock_provider::quote::normalize          호가 정규화 → 최신 호가 테이블(메모리)
-     └ stock_lake::commit_partition              Parquet 세대 원자 커밋
+     └ pipeline::LakeWriter → stock_lake::commit_partition   Parquet 세대 원자 커밋
 ```
 
 | 이 crate 모듈 | 파일 | 하는 일 |
 |---|---|---|
-| `config` | `src/config.rs` | `SecretString`·`KisEnv`(paper/prod URL 정합)·env 파일 파서·부트 가드·`SessionSpec`(거래일 → 거래소 자정 ns) |
+| `config` | `src/config.rs` | `SecretString`·`KisEnv`(paper/prod URL 정합)·env 파서·부트 가드(`KIS_QUOTE_*` 우선)·`SessionSpec`(거래일 → 거래소 자정 ns) |
 | `auth` | `src/auth.rs` | `POST /oauth2/Approval` → `ApprovalKey` |
-| `session` | `src/session.rs` | 소켓·구독 diff·PINGPONG·재접속 사다리·backpressure 카운터 |
-| `pipeline` | `src/pipeline.rs` | 프레임 → 1초봉 커밋 + 최신 호가, `LakeWriter`(세대 CAS) |
-| `hot` | `src/hot.rs` | Demand → 배분 → KIS TR id/key 집합 diff |
-| bin | `src/bin/stock-stream.rs` | 진입점(아래 §4) |
+| `session` | `src/session.rs` | 소켓·구독 diff·PINGPONG·재접속 사다리·liveness·backpressure 카운터 |
+| `pipeline` | `src/pipeline.rs` | 프레임 → 1초봉 커밋 + 최신 호가, `LakeWriter`(세션 누적 스냅샷 + 세대 CAS) |
+| `hot` | `src/hot.rs` | Demand → 배분 → KIS TR id/key 집합 diff, wire 단위 한도 |
+| bin | `src/bin/stock-stream.rs` | 진입점(§4) |
 
 ## 2. 비밀 취급 (불변)
 
 - 앱키·앱시크릿·approval key 는 `config::SecretString` 안에만 있다. `Debug` = `SecretString(<redacted>)`,
-  `Display`·`Serialize`·`PartialEq` 없음. 노출 경로는 `expose()` 두 곳뿐 — approval POST 바디와
-  구독 페이로드 빌더.
+  `Display`·`Serialize`·`PartialEq` 없음. `EnvFile` 의 `Debug` 도 **키 이름만** 찍는다.
 - `reqwest`·`tungstenite` 오류는 **원문을 쓰지 않는다**. 둘 다 URL·응답 바디·핸드셰이크 헤더를
   `Display` 에 찍기 때문에, 전송 실패는 이 crate 가 쓴 카테고리 문자열
-  (`StreamError::ApprovalTransport` / `ApprovalStatus{status}` / `WebSocket{category}`)로만 보고된다.
-- 구독 ACK(JSON)은 `rt_cd` 만 읽고 본문을 로그에 남기지 않는다.
-- 주문 능력 0: `StreamCredentials` 에 **계좌 필드가 없고**, env 파일에 `*ACCOUNT*` 키나
-  `ENABLE_TRADING`·`CONFIRM_LIVE_TRADING` 이 있으면 부팅을 거부한다(`KisQuoteOnlyConfig` 와 같은 원칙).
+  (`ApprovalTransport` / `ApprovalStatus{status}` / `WebSocket{category}`)로만 보고된다.
+- 구독 ACK(JSON)은 `rt_cd`·`tr_id`·`tr_key`·`msg1` 만 읽고 본문을 로그에 남기지 않는다.
+- 주문 능력 0: `StreamCredentials` 에 **계좌 필드가 없다**.
+
+### env 네임스페이스 (`.claude/rules/security.md` P2-6)
+
+1. **`KIS_QUOTE_*` 우선** — `KIS_QUOTE_APP_KEY` 가 있으면 `KIS_QUOTE_APP_SECRET`·`KIS_QUOTE_ENV`·
+   `KIS_QUOTE_BASE_URL` 이 전부 필수(절반 설정 = 부팅 거부)이고, 그 네임스페이스 안의 계좌·거래
+   변수(`KIS_QUOTE_ACCOUNT_NO`·`CANO`·`ACNT_PRDT_CD`·`ENABLE_TRADING`)는 거부한다. 규칙은
+   `stockbot/shared/kis/config.py::KisQuoteOnlyConfig` 와 동일하다. 이 모드에서는 파일의 주(main)
+   자격증명·계좌를 **읽지 않는다** — 러너의 env 파일을 그대로 공유하기 위한 설계다.
+2. `KIS_QUOTE_*` 가 없을 때만 `KIS_*` 를 읽고, 이때는 파일 어디에든 계좌 변수가 있거나
+   `ENABLE_TRADING` 이 참이거나 `CONFIRM_LIVE_TRADING` 이 설정돼 있으면 부팅을 거부한다
+   (대소문자·접두 변형 포함).
+
+> 실행 예의 `--env-file` 은 러너 env 파일을 그대로 가리키는 것을 전제로 한다. 그 파일에
+> `KIS_QUOTE_*` 네임스페이스가 실제로 설정돼 있는지는 **미확인**(비밀 파일 열람 금지 규칙상 이
+> 세션에서 확인하지 않았다). 없으면 부팅이 계좌 변수 때문에 거부되므로, 그때는 대표님이
+> `KIS_QUOTE_*` 를 채우거나 시세 전용 env 파일을 따로 지정해야 한다.
 
 ## 3. 계약상 중요한 선택 (기본값이 아니라 판단)
 
-- **쓰는 봉은 `TRADED` 뿐.** `bars.v1` 의 OHLC 는 non-nullable이고 `NO_TRADE`/`MISSING` 초는 가격이
-  없다. 0 을 쓰는 것은 `quality` 어휘가 막으려는 바로 그 강등이라, 두 상태는 카운터
-  (`bars_no_trade`·`bars_missing`)로만 남는다.
-- **조용한 초는 `MISSING`이지 `NO_TRADE`가 아니다.** `NO_TRADE` 는 그 초 전체에 대한 *이벤트 시각*
+- **세대는 스냅샷이다.** `stock_lake` 리더는 커밋된 manifest 가 지정한 파일만 본다. 새 봉만 커밋하면
+  세대 n+1 이 세대 n 의 봉을 지운다. `LakeWriter` 는 파티션별로 세션 행 전체를 들고 있고(첫 접촉 시
+  커밋된 세대에서 적재) 매번 누적 전체를 쓴다. 행은 `(instrument, ts, revision)` 키의 `BTreeMap` 에
+  있어 정렬이 정규형이고, **재기동이 연속 실행과 바이트 동일**하다(골든).
+- **쓰는 봉은 `TRADED` 뿐.** `bars.v1` 의 OHLC 는 non-nullable 이고 `NO_TRADE`/`MISSING` 초는 가격이
+  없다. 0 을 쓰는 것은 `quality` 어휘가 막으려는 강등이라, 두 상태는 카운터로만 남는다.
+- **조용한 초는 `MISSING`이지 `NO_TRADE`가 아니다.** `NO_TRADE` 는 그 초 전체의 *이벤트 시각*
   liveness 확인을 요구하는데, KIS 스트림은 체결 사이에 아무것도 보내지 않는다(PINGPONG 은 시장
   시각이 없는 전송 프레임).
 - **NXT(`H0NXCNT0`)는 관측만 하고 KRX 봉에 합치지 않는다.** `bars` 스키마에 venue 열이 없어
-  합치면 아무도 정의한 적 없는 통합 시세를 주장하게 되고, 따로 쓰면 커밋 키
-  `(instrument_id, ts_ns, revision)` 가 충돌한다. 통합 규칙은 열린 계약 질문이다.
-- **해외(`HDFSCNT0`)는 이 슬라이스에서 봉을 만들지 않는다.** `TickAggregator` 의 turnover 는
-  `price x size` 이고 스케일 불일치를 거부하는데, 해외 가격은 `ZDIV` 소수자리를 갖고 수량은 정수
-  개수다. `--market US` 는 조용히 빈 결과를 내는 대신 명시적으로 부팅을 거부한다(소유 = S8 E-3).
-- **구독 한도는 wire 단위.** KR 1종목 = 3구독(`H0STCNT0`+`H0NXCNT0`+`H0STASP0`), US = 2구독.
-  `Allocator::new(limit)` 의 단위가 구독 수이고, `HotSet::apply` 가 `Demand.weight` 를 자기 config 의
-  피드 수로 다시 채운 뒤 모든 성공 배분에서 `targets.len() <= limit` 을 런타임 검사한다
-  (위반 = 오류; KIS 거부로 발견하지 않는다). 기본 40 → KR 13종목(39) + 1 잔여.
-- **bounded 채널만.** 가득 차면 대기하고 `SessionMetrics::backpressure_waits` 를 올린다. 프레임을
-  버리지 않는다(`IMP-CODE-RULES` §8).
-- **재접속** `1,2,4,8,16,30s` 뒤 30s 고정. 카운터는 *연결 성공* 이 아니라 `stable_after`(기본 60s)
-  이상 유지된 세션 뒤에만 리셋한다 — accept 후 즉시 끊는 서버에서 hot loop 가 되지 않도록.
-- **시계는 인자.** 벽시계를 읽는 함수는 `stock_stream::wall_clock_ns()` 하나뿐이고, 커널 경로는
-  전부 `now_ns` 를 받는다. 되돌아간 시계는 마지막 값으로 고정하고 `clock_regressions` 로 센다.
+  합치면 정의된 적 없는 통합 시세를 주장하게 되고, 따로 쓰면 커밋 키가 충돌한다. 통합 규칙은
+  열린 계약 질문이다.
+- **해외(`HDFSCNT0`)는 1초봉으로 집계한다.** 가격 스케일은 프레임의 `ZDIV` 를 그대로 쓴다
+  (provider `cdc5a374` 가 turnover 를 가격 scale 로 정규화한 뒤 가능해졌다).
+- **다른 시장의 레코드는 거부한다.** KR 세션에 US 프레임이 오면 KST 달력으로 버킷될 것이므로
+  `market_mismatch` 로 세고 버린다.
+- **구독 한도는 wire 단위.** KR 1종목 = 2구독(`H0STCNT0`+`H0NXCNT0`, `--quotes` 시 +`H0STASP0` = 3),
+  US = 2구독. `Allocator::new(limit)` 의 단위가 구독 수이고, `HotSet::apply` 가 `Demand.weight` 를
+  자기 config 의 피드 수로 다시 채운 뒤 모든 성공 배분에서 `targets.len() <= limit` 을 런타임 검사한다
+  (위반 = 오류; KIS 거부로 발견하지 않는다). 기본 40 → KR 20종목(책 없이) / 13종목(+1 잔여, 책 포함).
+- **호가는 opt-in.** `H0STASP0` 소비자(execution 지정가·데스크 호가창)가 배선되기 전까지 종목당
+  wire 1/3 을 쓰지 않는다. `--quotes` 로 켠다.
+- **부분 실패 격리.** 매핑 불가 데맨드는 `HotUpdate.unsupported` 로 격리되고 나머지 배분은 진행한다.
+  배분은 allocator **clone** 위에서 시행하고 불변식 통과 후에만 채택하므로 실패 사이클이 상태를
+  반쯤 바꾸지 않는다. KIS 가 구독을 거부하면(`rt_cd != 0`) `control_rejected` + `tracing::error` +
+  해당 타깃을 HotSet 에서 제거한다.
+- **bounded 채널만.** 가득 차면 대기하고 `backpressure_waits` 를 올린다. 프레임을 버리지 않는다
+  (`IMP-CODE-RULES` §8).
+- **재접속** `1,2,4,8,16,30s` 뒤 30s 고정. 카운터는 `stable_after`(기본 60s) 이상 유지된 세션 뒤에만
+  리셋한다. 연결마다 approval 을 **재발급**하고, approval 거부(`401`·키 없음·전송 실패)는 자격증명
+  문제이므로 사다리를 타지 않고 런을 중단한다.
+- **죽은 소켓.** 마지막 수신 후 `liveness_timeout`(기본 60s) 무수신이면 끊고 재접속한다.
+  `connect_async` 는 10s 상한.
+- **봉 1건 오류는 치명이 아니다.** 행으로 만들 수 없는 봉은 `bar_errors` 로 세고 건너뛴다. lake
+  실패와 approval 실패만 런을 멈춘다(1초 결손 vs writer 상실).
+- **시계는 인자.** 벽시계를 읽는 함수는 `stock_stream::wall_clock_ns()` 하나뿐이다(세션의 tokio
+  타이머는 경과시간만 재고 어떤 instant 도 명명하지 않는다). 되돌아간 시계는 마지막 값으로 고정하고
+  `clock_regressions` 로 센다.
+
+### 알려진 비용 (수정 대상 아님)
+
+구독 버스트 구간(`apply_targets`) 동안에는 수신 루프가 돌지 않는다. 종목 20개 × 2피드 × 50ms ≈ 2초
+동안 들어온 프레임은 OS/tungstenite 수신 버퍼에 쌓였다가 그 뒤에 처리된다. 프레임은 유실되지 않고
+`occurred_at_ns` 는 프레임 자신의 `HHMMSS` 라 봉 값도 바뀌지 않는다. 바뀌는 것은
+`pit_available_at_ns` 뿐이다. 구독을 비동기로 흘리면 50ms 간격 보장이 깨져 KIS 가 연결을 끊는다.
 
 ## 4. 실행
 
 ```bash
 cargo run -p stock-stream -- \
-  --env-file env/trade.env --market KR \
+  --env-file <러너 env 파일> --market KR \
   --symbols 005930,000660 --lake-root data/lake/canonical --dry-run
 ```
 
 | 플래그 | 뜻 |
 |---|---|
-| `--env-file` | `KIS_ENV`·`KIS_APP_KEY`·`KIS_APP_SECRET`(+ 선택 `KIS_BASE_URL`). 계좌 변수 있으면 부팅 거부 |
-| `--market` | `KR` 만 지원(§3 해외 항목) |
-| `--symbols` | 초기 HOT 목록. S8 D 라이프사이클 배선 전까지의 임시 입력이며 `ON_DEMAND_UI` 등급으로 들어간다 |
+| `--env-file` | `KIS_QUOTE_*` 우선, 없으면 `KIS_*`(§2) |
+| `--market` | `KR` 또는 `US` |
+| `--symbols` | 초기 HOT 목록. KR = 6자리 코드, US = `NAS:AAPL` 형식. S8 D 배선 전 임시 입력이며 `ON_DEMAND_UI` 등급 |
 | `--lake-root` | `data/lake/canonical`. `--dry-run` 이면 생략 가능 |
 | `--session-date` | `YYYY-MM-DD`, 기본 = 거래소 현지 오늘 |
+| `--quotes` | KRX 호가 피드도 구독(종목당 wire 1 추가) |
 | `--dry-run` | 접속·구독·파싱·집계까지 하고 **커밋 0** |
+
+`Ctrl-C` = 정상 종료: 소켓을 닫고 열린 초를 닫은 뒤 보류 봉을 커밋하고 끝난다. 10초마다 카운터를
+`tracing::info` 로 낸다.
 
 > **실계정 스모크(paper 포함)는 대표님 승인 뒤에만 한다.** 이 crate 의 자동 테스트는 전부
 > 오프라인이며(로컬 mock WS/HTTP 서버) 실제 KIS 엔드포인트에 접속하는 테스트 경로는 없다.
@@ -95,15 +137,11 @@ cargo run -p stock-stream -- \
 
 ```bash
 cd rust
-cargo test -p stock-stream          # golden 4파일 50
-cargo clippy -p stock-stream --all-targets -- -D warnings
-cargo fmt -p stock-stream --check
+cargo test -p stock-stream -p stock-feed
+cargo clippy -p stock-stream -p stock-feed --all-targets -- -D warnings
+cargo fmt -p stock-stream -p stock-feed --check
 ```
 
-골든: `tests/golden_session.rs`(14 — approval 3·구독 페이로드/간격·targets diff·PINGPONG·사다리
-1,2,4,8,16,30(가상 시계)·안정 리셋·드롭 서버 재접속·shutdown·backpressure) ·
-`tests/golden_pipeline.rs`(9 — fixture → 1초봉 → 커밋 → reader 대조·dedup·호가 3상태·ACK·malformed·
-시퀀스 상태·세대 CAS·mock 서버 종단) · `tests/golden_hot.rs`(13 — 피드 매핑·diff·wire 단위 한도
-경계·capacity breach) · `tests/golden_env.rs`(14 — 부트 가드·URL 정합·마스킹·env 파서·세션 자정).
-
-프레임 fixture 는 `stock-provider/tests/fixtures/feed/` 를 **읽기만** 한다(복사본 금지).
+골든: `tests/golden_session.rs`(17) · `tests/golden_pipeline.rs`(14) · `tests/golden_hot.rs`(17) ·
+`tests/golden_env.rs`(20). 프레임 fixture 는 `stock-provider/tests/fixtures/feed/` 를 **읽기만** 한다
+(복사본 금지). 해외 프레임은 fixture 팩에 없어 골든이 25컬럼 라인을 직접 조립한다.

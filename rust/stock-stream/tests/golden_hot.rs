@@ -2,13 +2,13 @@
 //!
 //! The scarcity rules themselves are `stock-feed`'s goldens. What is pinned
 //! here is the wiring: that an allocated instrument becomes the right KIS
-//! feeds, that the diff is a diff, and that a capacity breach reaches the
-//! caller instead of looking like a routine eviction.
+//! feeds, that the diff is a diff, that the wire-unit ceiling is never exceeded,
+//! and that a capacity breach or a bad demand reaches the caller instead of
+//! being absorbed.
 
 use std::collections::BTreeMap;
 
 use stock_domain::instrument::InstrumentId;
-use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason, KIS_WS_SUBSCRIPTION_CAP_DEFAULT};
 use stock_stream::hot::{
     HotConfig, HotSet, TR_KRX_QUOTE, TR_KRX_TRADE, TR_NXT_TRADE, TR_OVERSEAS_TRADE, UsVenue,
@@ -33,16 +33,48 @@ fn demand(id: &str, reason: DemandReason, at_ns: i64) -> Demand {
     }
 }
 
-fn feeds(update_targets: &[Subscription]) -> Vec<String> {
-    update_targets
+fn feeds(targets: &[Subscription]) -> Vec<String> {
+    targets
         .iter()
         .map(|target| format!("{}:{}", target.tr_id, target.tr_key))
         .collect()
 }
 
+fn with_book() -> HotConfig {
+    HotConfig {
+        include_quote: true,
+        ..HotConfig::kr()
+    }
+}
+
 #[test]
-fn kr_instrument_becomes_three_feeds() {
+fn kr_instrument_becomes_the_two_trade_feeds() {
     let mut hot = HotSet::new(HotConfig::kr(), 8, 0).expect("allocator builds");
+    let update = hot
+        .apply(
+            &[demand("005930", DemandReason::OpenPosition, SECOND)],
+            SECOND,
+        )
+        .expect("allocation succeeds");
+
+    assert_eq!(
+        feeds(&update.targets),
+        vec![
+            format!("{TR_NXT_TRADE}:005930"),
+            format!("{TR_KRX_TRADE}:005930"),
+        ],
+        "the book is opt-in, so the default is the two trade tapes, sorted by tr_id"
+    );
+    assert_eq!(update.added.len(), 2);
+    assert!(update.removed.is_empty());
+    assert!(update.capacity_breach.is_none());
+    assert!(update.unsupported.is_empty());
+}
+
+/// `--quotes` adds the book and with it a third of the instrument's wire cost.
+#[test]
+fn the_book_is_opt_in_and_costs_a_third_slot() {
+    let mut hot = HotSet::new(with_book(), 8, 0).expect("allocator builds");
     let update = hot
         .apply(
             &[demand("005930", DemandReason::OpenPosition, SECOND)],
@@ -56,21 +88,16 @@ fn kr_instrument_becomes_three_feeds() {
             format!("{TR_NXT_TRADE}:005930"),
             format!("{TR_KRX_QUOTE}:005930"),
             format!("{TR_KRX_TRADE}:005930"),
-        ],
-        "NXT trade, KRX book and KRX trade, sorted by tr_id"
+        ]
     );
-    assert_eq!(update.added.len(), 3);
-    assert!(update.removed.is_empty());
-    assert!(update.capacity_breach.is_none());
+    assert_eq!(update.allocation.subscribed[0].weight, 3);
 }
 
 #[test]
 fn trade_only_config_drops_the_book_and_nxt() {
     let config = HotConfig {
-        market: MarketId::Kr,
         include_nxt: false,
-        include_quote: false,
-        us_venues: BTreeMap::new(),
+        ..HotConfig::kr()
     };
     let mut hot = HotSet::new(config, 8, 0).expect("allocator builds");
     let update = hot
@@ -112,7 +139,6 @@ fn demand_change_produces_added_and_removed_only() {
         feeds(&update.added),
         vec![
             format!("{TR_NXT_TRADE}:035720"),
-            format!("{TR_KRX_QUOTE}:035720"),
             format!("{TR_KRX_TRADE}:035720"),
         ]
     );
@@ -120,7 +146,6 @@ fn demand_change_produces_added_and_removed_only() {
         feeds(&update.removed),
         vec![
             format!("{TR_NXT_TRADE}:005930"),
-            format!("{TR_KRX_QUOTE}:005930"),
             format!("{TR_KRX_TRADE}:005930"),
         ]
     );
@@ -138,12 +163,12 @@ fn idempotent_cycle_changes_nothing() {
     let update = hot.apply(&demands, 2 * SECOND).expect("second cycle");
     assert!(update.added.is_empty());
     assert!(update.removed.is_empty());
-    assert_eq!(update.targets.len(), 3);
+    assert_eq!(update.targets.len(), 2);
 }
 
-/// One wire unit cannot carry a three-feed KR instrument. Counting instruments
-/// would have opened three subscriptions against a one-subscription cap and
-/// found out from KIS (GPT-AUTO-CHECK-0002 P0).
+/// One wire unit cannot carry a two-feed KR instrument. Counting instruments
+/// would have opened two subscriptions against a one-subscription cap and found
+/// out from KIS (GPT-AUTO-CHECK-0002 P0).
 #[test]
 fn a_one_unit_limit_carries_no_kr_instrument_and_breaches() {
     let mut hot = HotSet::new(HotConfig::kr(), 1, 0).expect("allocator builds");
@@ -163,14 +188,14 @@ fn a_one_unit_limit_carries_no_kr_instrument_and_breaches() {
         .as_ref()
         .expect("capital at risk without a feed is a breach, not an eviction");
     assert_eq!(breach.limit, 1);
-    assert_eq!(breach.needed, 6, "two KR instruments cost six wire units");
+    assert_eq!(breach.needed, 4, "two KR instruments cost four wire units");
     assert_eq!(breach.unsubscribed.len(), 2);
 }
 
-/// Three units is exactly one KR instrument; the second one breaches.
+/// Two units is exactly one KR instrument; the second one breaches.
 #[test]
-fn a_three_unit_limit_carries_exactly_one_kr_instrument() {
-    let mut hot = HotSet::new(HotConfig::kr(), 3, 0).expect("allocator builds");
+fn a_two_unit_limit_carries_exactly_one_kr_instrument() {
+    let mut hot = HotSet::new(HotConfig::kr(), 2, 0).expect("allocator builds");
     let update = hot
         .apply(
             &[
@@ -181,20 +206,45 @@ fn a_three_unit_limit_carries_exactly_one_kr_instrument() {
         )
         .expect("allocation succeeds");
 
-    assert_eq!(update.targets.len(), 3);
+    assert_eq!(update.targets.len(), 2);
     assert!(
         feeds(&update.targets)
             .iter()
             .all(|feed| feed.ends_with("000660"))
     );
-    assert_eq!(update.capacity_breach.as_ref().map(|b| b.needed), Some(6));
+    assert_eq!(update.capacity_breach.as_ref().map(|b| b.needed), Some(4));
 }
 
-/// The KIS default cap of 40 subscriptions holds 13 KR instruments = 39 feeds.
+/// Without the book, the KIS default cap of 40 subscriptions holds 20 KR
+/// instruments exactly.
 #[test]
-fn the_default_cap_holds_thirteen_kr_instruments() {
+fn the_default_cap_holds_twenty_kr_instruments_without_the_book() {
     let limit = KIS_WS_SUBSCRIPTION_CAP_DEFAULT;
     let mut hot = HotSet::new(HotConfig::kr(), limit, 0).expect("allocator builds");
+    let demands: Vec<Demand> = (0..25)
+        .map(|index| {
+            demand(
+                &format!("{:06}", index * 10),
+                DemandReason::EntryNearCandidate,
+                SECOND,
+            )
+        })
+        .collect();
+
+    let update = hot.apply(&demands, SECOND).expect("allocation succeeds");
+    assert_eq!(update.allocation.subscribed.len(), 20, "2 feeds x 20 = 40");
+    assert_eq!(update.targets.len(), 40);
+    assert!(
+        update.targets.len() <= limit,
+        "the target set may never exceed the provider cap"
+    );
+}
+
+/// With the book on, the same cap holds 13 instruments and leaves one unit.
+#[test]
+fn the_default_cap_holds_thirteen_kr_instruments_with_the_book() {
+    let limit = KIS_WS_SUBSCRIPTION_CAP_DEFAULT;
+    let mut hot = HotSet::new(with_book(), limit, 0).expect("allocator builds");
     let demands: Vec<Demand> = (0..20)
         .map(|index| {
             demand(
@@ -206,47 +256,15 @@ fn the_default_cap_holds_thirteen_kr_instruments() {
         .collect();
 
     let update = hot.apply(&demands, SECOND).expect("allocation succeeds");
-    assert_eq!(update.allocation.subscribed.len(), 13);
+    assert_eq!(update.allocation.subscribed.len(), 13, "3 feeds x 13 = 39");
     assert_eq!(update.targets.len(), 39);
-    assert!(
-        update.targets.len() <= limit,
-        "the target set may never exceed the provider cap"
-    );
-}
-
-/// A US instrument costs two feeds, so the same cap holds twenty.
-#[test]
-fn the_default_cap_holds_twenty_us_instruments() {
-    let limit = KIS_WS_SUBSCRIPTION_CAP_DEFAULT;
-    let config = HotConfig {
-        market: MarketId::Us,
-        include_nxt: false,
-        include_quote: false,
-        us_venues: (0..25)
-            .map(|index| (format!("SYM{index:03}"), UsVenue::Nas))
-            .collect(),
-    };
-    let mut hot = HotSet::new(config, limit, 0).expect("allocator builds");
-    let demands: Vec<Demand> = (0..25)
-        .map(|index| {
-            demand(
-                &format!("SYM{index:03}"),
-                DemandReason::EntryNearCandidate,
-                SECOND,
-            )
-        })
-        .collect();
-
-    let update = hot.apply(&demands, SECOND).expect("allocation succeeds");
-    assert_eq!(update.allocation.subscribed.len(), 20);
-    assert_eq!(update.targets.len(), 40);
     assert!(update.targets.len() <= limit);
 }
 
 #[test]
 fn ui_demand_never_takes_a_slot_from_a_position() {
-    // Three units: exactly one KR instrument fits, and it is the position.
-    let mut hot = HotSet::new(HotConfig::kr(), 3, 0).expect("allocator builds");
+    // Two units: exactly one KR instrument fits, and it is the position.
+    let mut hot = HotSet::new(HotConfig::kr(), 2, 0).expect("allocator builds");
     let update = hot
         .apply(
             &[
@@ -270,10 +288,10 @@ fn ui_demand_never_takes_a_slot_from_a_position() {
 }
 
 /// The weight is the config's, not the caller's: a demand claiming one unit for
-/// a three-feed instrument is re-priced before it reaches the allocator.
+/// a two-feed instrument is re-priced before it reaches the allocator.
 #[test]
 fn the_caller_cannot_understate_the_wire_cost() {
-    let mut hot = HotSet::new(HotConfig::kr(), 4, 0).expect("allocator builds");
+    let mut hot = HotSet::new(HotConfig::kr(), 3, 0).expect("allocator builds");
     let update = hot
         .apply(
             &[
@@ -283,23 +301,74 @@ fn the_caller_cannot_understate_the_wire_cost() {
             SECOND,
         )
         .expect("allocation succeeds");
+
     assert_eq!(
         update.allocation.subscribed.len(),
         1,
-        "four units cannot carry two three-feed instruments, whatever the demand said"
+        "three units cannot carry two two-feed instruments, whatever the demand said"
     );
-    assert_eq!(update.allocation.subscribed[0].weight, 3);
-    assert_eq!(update.targets.len(), 3);
+    assert_eq!(update.allocation.subscribed[0].weight, 2);
+    assert_eq!(update.targets.len(), 2);
+}
+
+/// One demand this config cannot map must not cost every other instrument its
+/// feed (adversarial review S2).
+#[test]
+fn an_unmappable_demand_is_isolated_not_fatal() {
+    let mut hot = HotSet::new(HotConfig::kr(), 8, 0).expect("allocator builds");
+    let update = hot
+        .apply(
+            &[
+                demand("005930", DemandReason::OpenPosition, SECOND),
+                demand("NOT-A-KRX-CODE", DemandReason::OpenPosition, SECOND),
+                demand("000660", DemandReason::PendingOrder, SECOND),
+            ],
+            SECOND,
+        )
+        .expect("the cycle proceeds around the bad demand");
+
+    assert_eq!(update.allocation.subscribed.len(), 2);
+    assert_eq!(update.targets.len(), 4);
+    assert_eq!(update.unsupported.len(), 1);
+    assert_eq!(
+        update.unsupported[0].instrument_id.as_str(),
+        "NOT-A-KRX-CODE"
+    );
+    assert!(
+        feeds(&update.targets)
+            .iter()
+            .any(|feed| feed.ends_with("005930")),
+        "the open position keeps its feed"
+    );
+}
+
+/// A refused subscription leaves the live set, so the next cycle does not
+/// believe a dead feed is held.
+#[test]
+fn a_provider_rejection_drops_the_target() {
+    let mut hot = HotSet::new(HotConfig::kr(), 8, 0).expect("allocator builds");
+    hot.apply(
+        &[demand("005930", DemandReason::OpenPosition, SECOND)],
+        SECOND,
+    )
+    .expect("allocation succeeds");
+    let refused = Subscription::new(TR_NXT_TRADE, "005930").expect("subscription");
+
+    assert_eq!(hot.note_subscribe_rejected(&refused), Some(refused.clone()));
+    assert_eq!(
+        feeds(&hot.targets()),
+        vec![format!("{TR_KRX_TRADE}:005930")]
+    );
+    assert_eq!(
+        hot.note_subscribe_rejected(&refused),
+        None,
+        "a refusal for a feed we do not hold changes nothing"
+    );
 }
 
 #[test]
 fn us_instrument_becomes_the_two_overseas_feeds() {
-    let config = HotConfig {
-        market: MarketId::Us,
-        include_nxt: false,
-        include_quote: false,
-        us_venues: BTreeMap::from([("AAPL".to_string(), UsVenue::Nas)]),
-    };
+    let config = HotConfig::us(BTreeMap::from([("AAPL".to_string(), UsVenue::Nas)]));
     let mut hot = HotSet::new(config, 8, 0).expect("allocator builds");
     let update = hot
         .apply(
@@ -316,31 +385,63 @@ fn us_instrument_becomes_the_two_overseas_feeds() {
     );
 }
 
+/// A US instrument costs two feeds, so the same cap holds twenty.
 #[test]
-fn unknown_identity_is_refused_not_guessed() {
+fn the_default_cap_holds_twenty_us_instruments() {
+    let limit = KIS_WS_SUBSCRIPTION_CAP_DEFAULT;
+    let config = HotConfig::us(
+        (0..25)
+            .map(|index| (format!("SYM{index:03}"), UsVenue::Nas))
+            .collect(),
+    );
+    let mut hot = HotSet::new(config, limit, 0).expect("allocator builds");
+    let demands: Vec<Demand> = (0..25)
+        .map(|index| {
+            demand(
+                &format!("SYM{index:03}"),
+                DemandReason::EntryNearCandidate,
+                SECOND,
+            )
+        })
+        .collect();
+
+    let update = hot.apply(&demands, SECOND).expect("allocation succeeds");
+    assert_eq!(update.allocation.subscribed.len(), 20);
+    assert_eq!(update.targets.len(), 40);
+    assert!(update.targets.len() <= limit);
+}
+
+#[test]
+fn unknown_identity_is_reported_not_guessed() {
     let mut kr = HotSet::new(HotConfig::kr(), 8, 0).expect("allocator builds");
-    let error = kr
+    let update = kr
         .apply(
             &[demand("AAPL", DemandReason::OpenPosition, SECOND)],
             SECOND,
         )
+        .expect("the cycle completes");
+    assert!(update.targets.is_empty(), "a US ticker is not a KRX code");
+    assert_eq!(update.unsupported.len(), 1);
+
+    let mut us = HotSet::new(HotConfig::us(BTreeMap::new()), 8, 0).expect("allocator builds");
+    let update = us
+        .apply(
+            &[demand("AAPL", DemandReason::OpenPosition, SECOND)],
+            SECOND,
+        )
+        .expect("the cycle completes");
+    assert!(update.targets.is_empty());
+    assert!(
+        update.unsupported[0].reason.contains("no known venue"),
+        "{:?}",
+        update.unsupported
+    );
+
+    // The identity mapper itself still refuses rather than guesses.
+    let error = HotConfig::kr()
+        .subscriptions_for(&instrument("AAPL"))
         .expect_err("a US ticker is not a KRX code");
     assert_eq!(error.code(), "UNSUPPORTED_TARGET");
-
-    let config = HotConfig {
-        market: MarketId::Us,
-        include_nxt: false,
-        include_quote: false,
-        us_venues: BTreeMap::new(),
-    };
-    let mut us = HotSet::new(config, 8, 0).expect("allocator builds");
-    let error = us
-        .apply(
-            &[demand("AAPL", DemandReason::OpenPosition, SECOND)],
-            SECOND,
-        )
-        .expect_err("a US symbol with no known venue must not be guessed");
-    assert!(error.to_string().contains("no known venue"), "{error}");
 }
 
 #[test]

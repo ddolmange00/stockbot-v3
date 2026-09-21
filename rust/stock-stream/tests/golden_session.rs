@@ -14,8 +14,8 @@ use std::time::Duration;
 use stock_stream::auth::{ApprovalKey, approval_key};
 use stock_stream::config::SecretString;
 use stock_stream::session::{
-    BackoffPolicy, KisWsSession, ReconnectTracker, SessionConfig, SessionEvent, SubscribeAction,
-    Subscription, heartbeat_frame, subscribe_payload,
+    ApprovalSource, BackoffPolicy, KisApproval, KisWsSession, ReconnectTracker, SessionConfig,
+    SessionEvent, SubscribeAction, Subscription, heartbeat_frame, subscribe_payload,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -27,6 +27,10 @@ const APP_SECRET: &str = "SEcRETxxxxxxxxxxxxxxxxxxxxxxxxxxSECRET";
 
 fn approval() -> ApprovalKey {
     ApprovalKey::new(APPROVAL).expect("non-blank approval key")
+}
+
+fn fixed_approval() -> ApprovalSource {
+    ApprovalSource::Fixed(approval())
 }
 
 fn subscription(tr_id: &str, tr_key: &str) -> Subscription {
@@ -129,7 +133,7 @@ async fn no_connection_subscribes_without_an_approval_key() {
     let (events_tx, _events_rx) = mpsc::channel(64);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
     tokio::spawn(
-        KisWsSession::new(fast_config(server.url()), approval()).run(
+        KisWsSession::new(fast_config(server.url()), fixed_approval()).run(
             targets_rx,
             events_tx,
             shutdown_rx,
@@ -188,7 +192,11 @@ async fn subscriptions_are_spaced_by_the_configured_gap() {
     ]);
     let (events_tx, _events_rx) = mpsc::channel(64);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    tokio::spawn(KisWsSession::new(config, approval()).run(targets_rx, events_tx, shutdown_rx));
+    tokio::spawn(KisWsSession::new(config, fixed_approval()).run(
+        targets_rx,
+        events_tx,
+        shutdown_rx,
+    ));
 
     let first_at = {
         let payload = server.next_text().await.expect("first subscribe");
@@ -217,7 +225,7 @@ async fn target_changes_unsubscribe_then_subscribe_the_difference() {
     let (events_tx, _events_rx) = mpsc::channel(64);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
     tokio::spawn(
-        KisWsSession::new(fast_config(server.url()), approval()).run(
+        KisWsSession::new(fast_config(server.url()), fixed_approval()).run(
             targets_rx,
             events_tx,
             shutdown_rx,
@@ -277,7 +285,7 @@ async fn a_pingpong_is_answered_with_a_pong_of_the_same_payload() {
     let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
     let (events_tx, mut events_rx) = mpsc::channel(64);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    let session = KisWsSession::new(fast_config(server.url()), approval());
+    let session = KisWsSession::new(fast_config(server.url()), fixed_approval());
     let metrics = session.metrics();
     tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
 
@@ -360,7 +368,7 @@ async fn a_dropping_server_walks_the_ladder_and_then_connects() {
     let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
     let (events_tx, mut events_rx) = mpsc::channel(64);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    let session = KisWsSession::new(fast_config(server.url()), approval());
+    let session = KisWsSession::new(fast_config(server.url()), fixed_approval());
     let metrics = session.metrics();
     tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
 
@@ -370,8 +378,12 @@ async fn a_dropping_server_walks_the_ladder_and_then_connects() {
     while !connected && tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_secs(5), events_rx.recv()).await {
             Ok(Some(SessionEvent::Reconnecting { attempt, delay })) => {
-                assert_eq!(attempt, delays.len(), "attempts advance one at a time");
                 delays.push(delay);
+                assert_eq!(
+                    attempt,
+                    delays.len(),
+                    "the reported attempt is the ordinal of the reconnect this delay precedes"
+                );
             }
             Ok(Some(SessionEvent::Connected)) => connected = true,
             Ok(Some(_)) => {}
@@ -407,7 +419,7 @@ async fn shutdown_ends_the_run_without_an_error() {
     let (events_tx, _events_rx) = mpsc::channel(64);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let handle = tokio::spawn(
-        KisWsSession::new(fast_config(server.url()), approval()).run(
+        KisWsSession::new(fast_config(server.url()), fixed_approval()).run(
             targets_rx,
             events_tx,
             shutdown_rx,
@@ -433,7 +445,7 @@ async fn a_full_channel_blocks_the_session_and_drops_nothing() {
     let (events_tx, mut events_rx) = mpsc::channel(1);
     let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    let session = KisWsSession::new(fast_config(server.url()), approval());
+    let session = KisWsSession::new(fast_config(server.url()), fixed_approval());
     let metrics = session.metrics();
     tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
 
@@ -465,4 +477,118 @@ async fn a_full_channel_blocks_the_session_and_drops_nothing() {
         "a one-slot channel must have made the session wait"
     );
     assert_eq!(metrics.frames_forwarded(), 3);
+}
+
+// --- 8. a silent socket is a dead socket ----------------------------------
+
+/// TCP does not notice a peer that stopped talking; the session must
+/// (adversarial review S2).
+#[tokio::test]
+async fn a_silent_connection_is_dropped_and_reconnected() {
+    let mut server = MockWs::start().await;
+    let config = SessionConfig {
+        recv_timeout: Duration::from_millis(10),
+        liveness_timeout: Duration::from_millis(80),
+        ..fast_config(server.url())
+    };
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, mut events_rx) = mpsc::channel(256);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let session = KisWsSession::new(config, fixed_approval());
+    let metrics = session.metrics();
+    tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
+
+    // The server accepts and then says nothing at all, ever.
+    server.next_text().await.expect("subscribe request");
+
+    let mut category = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while category.is_none() && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_secs(2), events_rx.recv()).await {
+            Ok(Some(SessionEvent::Disconnected { category: reason })) => category = Some(reason),
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the session stopped"),
+            Err(_) => break,
+        }
+    }
+    assert_eq!(
+        category.as_deref(),
+        Some("liveness timeout"),
+        "a connection that delivers nothing is closed, not held open"
+    );
+    assert!(metrics.reconnects() >= 1);
+
+    // And it comes back: the second connection subscribes again.
+    let payload = server.next_text().await.expect("subscribe after reconnect");
+    assert!(payload.contains("005930"), "{payload}");
+    assert!(server.connections() >= 2);
+}
+
+// --- 9. one approval per connection ---------------------------------------
+
+/// KIS issues an approval key with a lifetime; a reconnect after an outage must
+/// present a fresh one, exactly as the Python reference implementation does.
+#[tokio::test]
+async fn every_connection_issues_a_fresh_approval() {
+    let mut http = MockHttp::start(200, r#"{"approval_key":"granted-key"}"#).await;
+    // The first connection is dropped before the handshake, so the session
+    // reconnects and must ask again.
+    let mut server = MockWs::with_drops(1).await;
+    let source = ApprovalSource::Kis(KisApproval::new(
+        reqwest::Client::new(),
+        http.base(),
+        SecretString::new(APP_KEY).expect("key"),
+        SecretString::new(APP_SECRET).expect("secret"),
+    ));
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, _events_rx) = mpsc::channel(256);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(KisWsSession::new(fast_config(server.url()), source).run(
+        targets_rx,
+        events_tx,
+        shutdown_rx,
+    ));
+
+    let payload = server.next_text().await.expect("subscribe after reconnect");
+    assert!(
+        payload.contains("\"approval_key\":\"granted-key\""),
+        "{payload}"
+    );
+    // One request per connect attempt, including the one the server dropped.
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(5), http.next_request_body())
+            .await
+            .expect("an approval request per connection")
+            .expect("body captured");
+    }
+}
+
+/// A refused credential is not a transport blip: the run stops instead of
+/// hammering the auth endpoint on a ladder.
+#[tokio::test]
+async fn a_refused_approval_stops_the_run() {
+    let http = MockHttp::start(401, r#"{"msg1":"EGW00133"}"#).await;
+    let server = MockWs::start().await;
+    let source = ApprovalSource::Kis(KisApproval::new(
+        reqwest::Client::new(),
+        http.base(),
+        SecretString::new(APP_KEY).expect("key"),
+        SecretString::new(APP_SECRET).expect("secret"),
+    ));
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, _events_rx) = mpsc::channel(256);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(KisWsSession::new(fast_config(server.url()), source).run(
+        targets_rx,
+        events_tx,
+        shutdown_rx,
+    ));
+
+    let error = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("the session gives up promptly")
+        .expect("the task did not panic")
+        .expect_err("a 401 is fatal");
+    assert_eq!(error.code(), "APPROVAL_STATUS");
+    assert_eq!(server.connections(), 0, "no socket is opened without a key");
 }
