@@ -1031,7 +1031,7 @@
     },
     {
       "id": "arrow.fundamentals",
-      "status": "LOCKED_TARGET",
+      "status": "IMPLEMENTED",
       "title": "canonical fundamentals Arrow 스키마 (long format)",
       "source": "ARCHITECTURE.md §6 · STRATEGY.md §9 · plan/impl/IMP-50-DATA.md §2·§13·§15 · GPT-PROPOSAL-0004 §1",
       "fields": [
@@ -1105,7 +1105,7 @@
     },
     {
       "id": "arrow.events",
-      "status": "LOCKED_TARGET",
+      "status": "IMPLEMENTED",
       "title": "canonical events Arrow 스키마",
       "source": "ARCHITECTURE.md §6 · plan/impl/IMP-50-DATA.md §13 · aibrain/intake/IN-0053 · GPT-PROPOSAL-0004 §2",
       "fields": [
@@ -1160,7 +1160,7 @@
     },
     {
       "id": "arrow.corporate_actions",
-      "status": "LOCKED_TARGET",
+      "status": "IMPLEMENTED",
       "title": "canonical corporate actions Arrow 스키마 (1·2층)",
       "source": "ARCHITECTURE.md §6 · STRATEGY.md §2 · plan/impl/IMP-50-DATA.md §14 · GPT-PROPOSAL-0004 §3",
       "fields": [
