@@ -27,7 +27,11 @@
 //! in a role it was not assigned, a price comparison across two scales. By the
 //! reasoning above, a caller registering a trial must be able to match on
 //! [`TrialError::RoleMismatch`] without also handling `Sealed` or
-//! `CausalOrder`, which no `TrialSpec` can ever produce.
+//! `CausalOrder`, which no `TrialSpec` can ever produce. It also carries the
+//! refusals of the two records built from a finished run —
+//! [`crate::promotion`]'s evidence bundle and [`crate::no_trade`]'s memory of
+//! what was never entered — because both are read by the same promotion
+//! decision as the trial registry itself.
 
 use thiserror::Error;
 
@@ -450,6 +454,81 @@ pub enum TrialError {
     UnknownChallenger {
         /// The package id the slot does not hold.
         package: String,
+    },
+
+    /// One no-trade record listed the same reason twice (`IMP-70` §15).
+    ///
+    /// Refused rather than de-duplicated: the reason list is an ordered
+    /// sequence that the shadow comparison compares literally, and a repeat
+    /// would make two engines that refused for the same causes disagree about
+    /// how many causes there were.
+    #[error("no-trade record repeats reason {code}")]
+    DuplicateNoTradeReason {
+        /// Contract code of the repeated reason.
+        code: &'static str,
+    },
+
+    /// A forward outcome was observed at or before the decision it is supposed
+    /// to follow (`IMP-70` §15 *forward outcome*).
+    ///
+    /// Refused rather than clamped: a label drawn from a window that includes
+    /// the decision instant is not a counterfactual, it is the decision read
+    /// back, and `STRATEGY.md` §11 keeps the label generation after the fact
+    /// precisely to stop hindsight entering the record.
+    #[error(
+        "forward outcome for {candidate_id} at {observed_at_ns} does not follow the decision at {decided_at_ns}"
+    )]
+    ForwardOutcomeRegression {
+        /// The candidate whose refusal was being labelled.
+        candidate_id: String,
+        /// The instant the outcome claims to have been observed.
+        observed_at_ns: i64,
+        /// The decision instant it must follow.
+        decided_at_ns: i64,
+    },
+
+    /// A second forward outcome was attached to a refusal that already carries
+    /// one.
+    ///
+    /// The same rule [`TapeError::Sealed`] applies to a sealed tape: a label
+    /// that can be replaced is a label chosen after seeing which answer was
+    /// convenient, and the no-trade memory exists to be evidence.
+    #[error("no-trade record {candidate_id}@{decided_at_ns} already carries a forward outcome")]
+    ForwardOutcomeAlreadyObserved {
+        /// The candidate whose refusal is already labelled.
+        candidate_id: String,
+        /// Decision instant of that refusal.
+        decided_at_ns: i64,
+    },
+
+    /// Two different refusals were recorded under one no-trade key.
+    ///
+    /// Refused rather than overwritten: the memory is append-only, so the row
+    /// already recorded stays exactly as it is and the disagreeing axis is
+    /// named for the caller to reconcile.
+    #[error(
+        "no-trade record {candidate_id}@{decided_at_ns} already recorded with a different {field}"
+    )]
+    NoTradeContradiction {
+        /// The candidate the two rows disagree about.
+        candidate_id: String,
+        /// Decision instant both rows claim.
+        decided_at_ns: i64,
+        /// First field on which they differ, in record field order.
+        field: &'static str,
+    },
+
+    /// A forward outcome was attached to a refusal the memory never recorded.
+    ///
+    /// The same rule [`RuntimeError::UnknownAlert`] applies to the alert
+    /// ledger: creating the row here would hide a wiring fault behind a
+    /// successful-looking label.
+    #[error("unknown no-trade record: {candidate_id}@{decided_at_ns}")]
+    UnknownNoTradeRecord {
+        /// The candidate the caller named.
+        candidate_id: String,
+        /// Decision instant the caller named.
+        decided_at_ns: i64,
     },
 
     /// Two prices that must be compared are expressed at different scales.

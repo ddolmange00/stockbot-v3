@@ -26,6 +26,8 @@
 //! - [`reaper`]   — the orphan reaper's three-condition rule, by ownership not by name
 //! - [`uncertainty`] — §14 effective n, clustering, CI, DSR, PBO over one cohort
 //! - [`promotion`] — §16 evidence bundle, §11 tier/cohort/MinBTL gates, §17 champion slot
+//! - [`no_trade`]  — §15 no-trade memory: the eight refusal codes, the evidence
+//!   a refusal preserves and the one-shot forward outcome
 //! - [`alert`]    — durable alert rows with fingerprint dedup, and the incident review gate
 //! - [`error`]    — the refusal types: `RuntimeError` for the live kernel,
 //!   `TapeError` for tape/replay, `TrialError` for trial registration, purge
@@ -50,6 +52,7 @@ pub mod error;
 pub mod event;
 pub mod holdout;
 pub mod lifecycle;
+pub mod no_trade;
 pub mod pressure;
 pub mod promotion;
 pub mod queue;
@@ -68,6 +71,9 @@ pub use error::{RuntimeError, TapeError, TrialError};
 pub use holdout::{
     AccessPurpose, Actor, HoldoutAccess, HoldoutLedger, HoldoutStatus, OpenBudget, ResultRef,
     VERSION_AXES, VersionTuple,
+};
+pub use no_trade::{
+    ForwardOutcome, NoTradeKey, NoTradeMemory, NoTradeReason, NoTradeRecord, R_MULTIPLE_BP_PER_R,
 };
 pub use promotion::{
     COHORT_MAX_TOP_TRADE_SHARE, COHORT_MIN_CLOSED, COHORT_MIN_DISJOINT, CalibrationRef,
