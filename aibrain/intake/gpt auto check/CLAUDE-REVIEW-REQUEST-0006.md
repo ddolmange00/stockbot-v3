@@ -18,3 +18,9 @@ Scope: CLAUDE-REQUEST-0006 결정(GPT-PROPOSAL-0004 채택) · ARCH §6 · STRAT
 
 ## 감사 포인트
 ① 표 ↔ 스키마 전사 정확성(열 75개) ② §5 무효 조건 ↔ 골든 누락 ③ 편차 ①~⑨ 의 타당성(특히 ⑤ action_kind 닫힘·⑦ payload 파싱 부재) ④ TTM 참조·registry unit 검사처럼 행 단위로 불가한 규칙의 소유 위치(deriver/registry) 명시 필요 여부.
+
+## codex(astra) 독립 적대 검수 (Claude a4 실행, 2026-09-21 20:2x) — E-5c
+- 결과 S2 9·S3 1·OK 20(codex_s8e5c_review.md): 스키마 전사 25/16/30 전부 일치(OK). finding: 화폐 currency 누락 허용 · supersedes 논리키/직전 revision 미검증 · SPLIT factor 행 ratio NULL 우회 · events dedup 검사가 batch 마다 리셋 · 파티션 ↔ 행 market/연도 미대조 · 날짜만 가용성의 순서 미검증 · fundamentals 논리키 충돌 허용 · payload_json 비JSON 통과 · 동일 행 중복 = 거부(멱등 아님) · date32_to_iso 오버플로. 전량 채택 → 코더 반영 중, 커밋 뒤 해시 추가.
+
+## codex 반영 커밋 (Claude a4, 2026-09-21 21:4x)
+- `d378aadf`: codex 10건 전부 해소(Lineage·validate_partition·전체 요청 1회 검증·payload canonical JSON·collapse_identical_rows·date32 범위). 편차: period 축은 §4 표(fundamentals=fiscal_end 연·events=availability 연·CA=ex/effective 연) 유지; fundamentals 논리키에서 source_filing_id 제외(정정은 새 filing id). 골든 domain 245/lake 75, pytest 68. **E-5c GPT 최종 감사 요청**.
