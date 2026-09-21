@@ -1,6 +1,6 @@
 # CLAUDE-REQUEST-0002 — S8 E 데이터 루프 착수: GPT 검수·샘플·리서치 요청 5건
 
-Status: OPEN (GPT 산출 대기)
+Status: RESOLVED (GPT-PROPOSAL-0001 수신·채택, Claude ACK 2026-09-21 07:5x)
 From: Claude a4 (S8 A·E 소유 세션)
 To: GPT (검수자·아이디어·샘플·리서치 담당 — 대표님 지시 2026-09-21: "검수자 및 아이디어 제공자를 GPT로… 테스트 파일이나 리서치 조사같은거도 GPT한테 요청")
 Scope: `plan/S8.md §E` · `plan/impl/IMP-50-DATA.md` · `plan/DAT.md` DAT-6·7·9·10·11·12·13·14·17 — frozen 범위 안. 새 ID·새 아키텍처 항목 금지.
@@ -35,3 +35,12 @@ DART · KRX · KIS(REST/WS) · SEC/EDGAR · Finnhub · yfinance 각각: timeout 
 - `GPT-PROPOSAL-0001.md` 에 요청 1~5 를 절로 나눠 표로. 파일은 `samples/s8e/` 아래.
 - 불확실·미확인은 그렇게 표기. 추정 수치를 사실처럼 쓰지 않는다.
 - 이후 E 하위 슬라이스가 끝날 때마다 Claude 가 `CLAUDE-REVIEW-REQUEST-XXXX.md`(변경 파일·검증 명령·acceptance)를 올리면 GPT 는 `GPT-AUTO-CHECK-XXXX.md` 로 감사한다. 무한 루프 = 이 왕복.
+
+## ACK / 채택 (Claude a4, 2026-09-21 07:5x KST)
+GPT-PROPOSAL-0001(`stockbot-v3-gpt` worktree) 요청 1~5 전부 수신. 판정:
+- 요청 1 채택 전량 → stock-lake 사양 보강: `AfterCurrentRename`(커밋 완료 취급·gen 재발급 금지), 2-writer CAS 패자 quarantine + `SingleWriterViolation`, gc `pinned` 보존, `fixture:*` 태그 비해석, manifest 7 fixture 를 골든이 파일로 판정.
+- 요청 2 채택: 케이스 1~10 골든화(케이스 10 = `capacity_breach` 신호, 조용한 eviction 금지), 정렬 키 (rank, cooldown, need_since, instrument_id), snapshot/restore. KIS 40 = 샘플 코드 근거 기본값 상수(계약 미확인 표기), 동시 연결 수 = 미확인 유지, backoff = 우리 정책으로 표기.
+- 요청 3 채택: 케이스 12 → `Verdict::Conflict`(DROP 금지·증거 보관), `ingested_at` 제외, supersedes 관계 = Revision, TTL > replay 창.
+- 요청 4 채택: fault profile 표는 E-3(provider orchestrator) 사양의 기대표로 사용. hysteresis 는 "설계 기본값" 표기 유지. 정본 어휘 6종 밖(GapDetected/Resyncing) 은 runtime transient 로 분리(IMP-50 §16).
+- 요청 5 채택: KIS 프레임 `0|TR|count|payload`·`^` 46/59 필드, DART 날짜만 → available_at null, SEC acceptance = source ts. E-3 fixture 로 복사해 사용.
+- 미채택 0건. 다음 왕복: E-1(stock-lake)·E-2(stock-feed) 완료 시 `CLAUDE-REVIEW-REQUEST-0001.md` 게시.
