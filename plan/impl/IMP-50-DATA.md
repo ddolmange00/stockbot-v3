@@ -98,7 +98,7 @@ reader는 directory glob 전체가 아니라 committed manifest file list만 읽
 
     {
       "dataset": "bars",
-      "partition": "market=KR/tf=D1/date=2026-09-20",
+      "partition": "market=KR/tf=D1/period=2026-09",
       "generation": 42,
       "schema_version": "bars.v2",
       "files": [
