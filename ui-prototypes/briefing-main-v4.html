@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark">
+<title>KAIVROS · Briefing V4</title>
+<style>
+:root{--bg:#0a0b0d;--bg2:#0e1013;--line:#262a30;--line2:#383d45;--text:#f0f2f4;--muted:#9aa0aa;--dim:#666c75;--gold:#d2ad62;--green:#49b98a;--red:#df7456;--orange:#d99b40;--blue:#6e9ff2;--violet:#9587ea;--sans:"Segoe UI Variable Text","Pretendard","Apple SD Gothic Neo",Inter,sans-serif;--mono:"JetBrains Mono","Cascadia Code",ui-monospace,monospace}
+*{box-sizing:border-box}html{background:var(--bg);scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font:12px/1.38 var(--sans);letter-spacing:-.006em}button,input{font:inherit}
+.topbar{height:48px;position:sticky;top:0;z-index:50;display:flex;align-items:center;padding:0 20px;border-bottom:1px solid var(--line);background:rgba(10,11,13,.96);backdrop-filter:blur(12px)}.brand{font-size:10px;font-weight:800;letter-spacing:.14em;color:var(--muted)}.brand b{color:var(--gold)}.nav{display:flex;gap:17px;margin-left:26px;font-size:9px;color:var(--dim)}.nav .active{color:var(--text)}.sp{flex:1}.search{width:290px;height:28px;border:0;border-bottom:1px solid var(--line2);background:transparent;color:var(--text);outline:0}.sys{display:flex;align-items:center;gap:7px;margin-left:14px;font:9px var(--mono);color:var(--muted)}.dot{width:5px;height:5px;border-radius:50%;background:var(--green)}
+.page{max-width:1540px;margin:auto;padding:15px 22px 70px}.kicker{font-size:8px;color:var(--gold);font-weight:800;letter-spacing:.14em;text-transform:uppercase}
+.hero{display:grid;grid-template-columns:minmax(0,1.7fr) 310px;gap:20px;padding:6px 0 12px;border-bottom:1px solid var(--line)}.hero h1{font-size:25px;line-height:1.17;letter-spacing:-.03em;margin:5px 0 8px;font-weight:670}.hero h1 em{font-style:normal;color:var(--gold)}.facts{display:flex;gap:16px;flex-wrap:wrap}.fact{display:flex;align-items:baseline;gap:5px}.fact b{font:700 11px var(--mono)}.fact span{font-size:8px;color:var(--dim)}
+.hero-side{border-left:1px solid var(--line);padding-left:18px;display:grid;grid-template-columns:86px 1fr;gap:12px;align-items:center}.gauge{width:82px;height:48px;position:relative}.gauge svg{width:82px;height:48px}.gauge path{fill:none;stroke-width:8}.gb{stroke:#292c31}.gv{stroke:var(--gold);stroke-dasharray:88 136}.gc{position:absolute;left:0;right:0;bottom:0;text-align:center}.gc b{font:700 17px/1 var(--mono)}.gc small{display:block;font-size:7px;color:var(--dim)}.hero-side h3{font-size:10px;margin:0 0 3px}.hero-side p{font-size:9px;color:var(--muted);margin:0}
+.sessionline{display:flex;align-items:center;gap:12px;height:24px;border-bottom:1px solid var(--line);color:var(--dim);font-size:8px}.sessionline b{font:700 8px var(--mono);color:var(--green)}.sessionline .us{color:var(--orange)}.sessionline .weekend{color:var(--violet)}
+.ticker-strip{display:grid;grid-template-columns:repeat(8,1fr);border-left:1px solid var(--line);border-bottom:1px solid var(--line);margin-bottom:14px}.ticker{height:70px;padding:7px 8px;border-right:1px solid var(--line);position:relative}.ticker:nth-child(4){border-right:2px solid var(--line2)}.t-top{display:flex;align-items:baseline}.t-top b{font-size:9px}.t-top span{margin-left:auto;font:700 9px var(--mono)}.t-mid{margin-top:1px;color:var(--dim);font:8px var(--mono)}.t-spark{position:absolute;left:8px;right:8px;bottom:7px;height:27px}.t-spark svg{width:100%;height:100%}.t-spark path{fill:none;stroke:var(--green);stroke-width:1.3}.t-spark .gold{stroke:var(--gold)}.t-spark .blue{stroke:var(--blue)}.t-spark .red{stroke:var(--red)}.t-spark .fut{stroke-dasharray:3 2}.proxy{font-size:7px;color:var(--dim);margin-left:4px}
+.grid-main{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(270px,.7fr) 270px;gap:18px;padding-bottom:14px;border-bottom:1px solid var(--line)}.panel{min-width:0}.panel+.panel{border-left:1px solid var(--line);padding-left:18px}.ph{display:flex;align-items:center;height:25px}.ph h2{font-size:11px;margin:0}.ph p{font-size:8px;color:var(--dim);margin:0 0 0 8px}.ph button{margin-left:auto;border:0;background:transparent;color:var(--muted);font-size:8px;cursor:pointer}.ph button:hover{color:var(--gold)}
+.sector-table{border-top:1px solid var(--line)}.sector-row{display:grid;grid-template-columns:135px 1fr 65px 65px 48px;gap:9px;align-items:center;height:36px;border-bottom:1px solid #1c1f23;cursor:pointer}.sector-row:hover{background:#101215}.sname b{font-size:9px}.sname small{display:block;color:var(--dim);font-size:7px}.heat{height:6px;display:grid;grid-template-columns:repeat(12,1fr);gap:2px}.heat i{background:#23262b}.heat .a{background:#5c4b2b}.heat .b{background:#896a37}.heat .c{background:#bd9651}.heat .r{background:#824839}.cell{font:8px var(--mono);text-align:right}
+.event-list{border-top:1px solid var(--line)}.event{display:grid;grid-template-columns:70px 1fr 46px;gap:8px;align-items:center;min-height:48px;border-bottom:1px solid #1c1f23;cursor:pointer}.event:hover{background:#101215}.etime{font:700 8px var(--mono);color:var(--gold)}.event b{font-size:9px}.event small{display:block;color:var(--dim);font-size:7px}.impact{height:4px;background:#25282d}.impact i{display:block;height:100%;background:var(--orange)}
+.auto-box{border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr}.auto-cell{padding:7px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}.auto-cell:nth-child(2n){border-right:0}.auto-cell small{display:block;color:var(--dim);font-size:7px}.auto-cell b{font:700 10px var(--mono)}.auto-note{padding-top:8px;color:var(--muted);font-size:8px}.auto-note b{color:var(--text)}
+.lower{display:grid;grid-template-columns:minmax(0,1.55fr) 360px;gap:18px;padding-top:14px}.lower .right{border-left:1px solid var(--line);padding-left:18px}.table{width:100%;border-collapse:collapse;border-top:1px solid var(--line)}.table th,.table td{padding:6px 6px;border-bottom:1px solid #1c1f23;text-align:left;font-size:8px}.table th{color:var(--dim);font-size:7px;font-weight:600}.table tr{cursor:pointer}.table tr:hover{background:#101215}.badge{display:inline-block;border:1px solid var(--line2);padding:1px 4px;color:var(--muted);font-size:7px}.badge.hot{color:var(--gold)}.badge.risk{color:var(--red)}.sig{display:flex;align-items:center;gap:5px}.sigbar{width:42px;height:3px;background:#24272c}.sigbar i{display:block;height:100%;background:var(--gold)}
+.watch{border-top:1px solid var(--line)}.watch-row{display:grid;grid-template-columns:1fr 60px 52px;gap:8px;align-items:center;height:32px;border-bottom:1px solid #1c1f23}.watch-row b{font-size:8px}.watch-row small{display:block;color:var(--dim);font-size:7px}.watch-row span{font:8px var(--mono);text-align:right}
+.modalbg{display:none;position:fixed;inset:0;background:#000a;z-index:100;align-items:center;justify-content:center;padding:28px}.modalbg.open{display:flex}.modal{width:min(1120px,96vw);max-height:90vh;overflow:auto;background:#0f1012;border:1px solid var(--line2)}.mh{height:48px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid var(--line)}.mh b{font-size:11px}.mh small{margin-left:8px;color:var(--dim);font-size:8px}.close{margin-left:auto;border:0;background:transparent;color:var(--muted);font-size:17px}.mb{padding:14px}.relation{height:330px;position:relative;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.relation svg{position:absolute;inset:0;width:100%;height:100%}.relation line{stroke:#424851;stroke-width:1.2}.relation .strong{stroke:var(--gold);stroke-width:2}.node{position:absolute;transform:translate(-50%,-50%);padding:4px 7px;border:1px solid var(--line2);background:#121418;font-size:8px}.node.core{border-color:var(--gold);color:var(--gold)}.node.us{color:var(--blue)}.node.kr{color:var(--green)}
+@media(max-width:1050px){.ticker-strip{grid-template-columns:repeat(4,1fr)}.ticker:nth-child(4){border-right:1px solid var(--line)}.grid-main{grid-template-columns:1fr}.panel+.panel{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:10px}.lower{grid-template-columns:1fr}.lower .right{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:10px}}
+</style></head>
+<body>
+<header class="topbar"><div class="brand">KAIV<b>ROS</b></div><nav class="nav"><span class="active">BRIEFING</span><span>MARKET</span><span>RESEARCH</span><span>PORTFOLIO</span><span>AUTOMATION</span></nav><div class="sp"></div><input class="search" placeholder="종목 · 섹터 · 이벤트 검색"><div class="sys"><i class="dot"></i>DATA 97%</div></header>
+<main class="page">
+<div class="kicker">KR + US integrated command brief</div>
+<section class="hero"><div><h1>미장 반도체 강세가 국장 <em>HBM·전력 인프라</em>로 이어지는 중. CPI 전까지 추격보다 리테스트 우선.</h1><div class="facts"><div class="fact"><b class="up">62</b><span>Risk appetite</span></div><div class="fact"><b class="up">+3,420억</b><span>외국인</span></div><div class="fact"><b>37</b><span>후보</span></div><div class="fact"><b class="warn">12h 06m</b><span>CPI</span></div><div class="fact"><b>7</b><span>활성 시나리오</span></div></div></div><aside class="hero-side"><div class="gauge"><svg viewBox="0 0 120 72"><path class="gb" d="M15 62 A45 45 0 0 1 105 62"/><path class="gv" d="M15 62 A45 45 0 0 1 105 62"/></svg><div class="gc"><b>62</b><small>RISK-ON</small></div></div><div><h3>시장 체온 · 중간 이상</h3><p>섹터 강도 양호. CPI 근접으로 확인형 진입 우선.</p></div></aside></section>
+<div class="sessionline"><span>KR</span><b id="krSess">09:13 · REGULAR OPEN</b><span>US</span><b class="us" id="usSess">20:13 ET · CASH CLOSED · NQ FUT OPEN</b><span id="weekendTag"></span></div>
+<div class="ticker-strip" id="tickerStrip"></div>
+
+<section class="grid-main">
+  <div class="panel">
+    <div class="ph"><h2>Sector flow</h2><p>오늘 돈이 어디로 몰리는지</p><button id="relBtn">관계도 자세히 ↗</button></div>
+    <div class="sector-table">
+      <div class="sector-row"><div class="sname"><b>HBM · 반도체</b><small>US linkage high</small></div><div class="heat"><i class="a"></i><i class="a"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="a"></i></div><div class="cell up">+4,180억</div><div class="cell up">+1,020억</div><div class="cell">91</div></div>
+      <div class="sector-row"><div class="sname"><b>전력기기</b><small>institution-led</small></div><div class="heat"><i></i><i class="a"></i><i class="a"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="a"></i><i class="a"></i></div><div class="cell up">+960억</div><div class="cell up">+1,760억</div><div class="cell">83</div></div>
+      <div class="sector-row"><div class="sname"><b>조선 · 방산</b><small>steady inflow</small></div><div class="heat"><i></i><i></i><i class="a"></i><i class="a"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="a"></i><i class="a"></i><i></i></div><div class="cell up">+420억</div><div class="cell up">+500억</div><div class="cell">68</div></div>
+      <div class="sector-row"><div class="sname"><b>인터넷</b><small>neutral</small></div><div class="heat"><i></i><i></i><i></i><i class="a"></i><i class="a"></i><i class="a"></i><i class="a"></i><i></i><i></i><i></i><i></i><i></i></div><div class="cell">+120억</div><div class="cell">-30억</div><div class="cell">49</div></div>
+      <div class="sector-row"><div class="sname"><b>바이오</b><small>distribution</small></div><div class="heat"><i class="r"></i><i class="r"></i><i class="r"></i><i class="r"></i><i class="r"></i><i class="r"></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="cell down">-830억</div><div class="cell down">-310억</div><div class="cell">39</div></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="ph"><h2>Event radar</h2><p>가까운 이벤트만</p></div>
+    <div class="event-list">
+      <div class="event" id="cpi"><div class="etime">오늘 21:30</div><div><b>미국 CPI</b><small>2.8% / core 3.0%</small></div><div class="impact"><i style="width:86%"></i></div></div>
+      <div class="event"><div class="etime">D+2 03:00</div><div><b>FOMC</b><small>동결 · 점도표</small></div><div class="impact"><i style="width:100%"></i></div></div>
+      <div class="event"><div class="etime">내일 장전</div><div><b>삼성전자 실적</b><small>HBM mix · ASP</small></div><div class="impact"><i style="width:62%"></i></div></div>
+      <div class="event"><div class="etime">금요일</div><div><b>미 옵션 만기</b><small>gamma / pin risk</small></div><div class="impact"><i style="width:74%"></i></div></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="ph"><h2>Automation</h2><p>실행 상태</p></div>
+    <div class="auto-box">
+      <div class="auto-cell"><small>Candidates</small><b>37</b></div>
+      <div class="auto-cell"><small>Active scenarios</small><b>7</b></div>
+      <div class="auto-cell"><small>Pending orders</small><b>2</b></div>
+      <div class="auto-cell"><small>Open positions</small><b>7</b></div>
+      <div class="auto-cell"><small>Risk warnings</small><b class="warn">3</b></div>
+      <div class="auto-cell"><small>Data quality</small><b class="up">97%</b></div>
+    </div>
+    <div class="auto-note"><b>현재:</b> 신규진입 가능 · CPI 60분 전부터 신규 위험 자동 축소 예정.</div>
+  </div>
+</section>
+
+<section class="lower">
+  <div>
+    <div class="ph"><h2>Today candidates</h2><p>상위 후보 · why · 상태 · signal</p><button id="candBtn">전체 37개 ↗</button></div>
+    <table class="table">
+      <thead><tr><th>#</th><th>종목</th><th>섹터</th><th>상태</th><th>Why</th><th>Signal</th><th>Vol</th></tr></thead>
+      <tbody>
+        <tr><td>01</td><td><b>SK하이닉스</b></td><td>HBM</td><td><span class="badge hot">PULLBACK</span></td><td>SOX + 외인 + 구조</td><td><div class="sig"><div class="sigbar"><i style="width:92%"></i></div><span>92</span></div></td><td>2.8%</td></tr>
+        <tr><td>02</td><td><b>한미반도체</b></td><td>HBM 장비</td><td><span class="badge">BREAKOUT</span></td><td>RS · RVOL</td><td><div class="sig"><div class="sigbar"><i style="width:89%"></i></div><span>89</span></div></td><td>3.4%</td></tr>
+        <tr><td>03</td><td><b>HD현대일렉트릭</b></td><td>전력</td><td><span class="badge hot">RETEST</span></td><td>기관 · sector flow</td><td><div class="sig"><div class="sigbar"><i style="width:86%"></i></div><span>86</span></div></td><td>2.2%</td></tr>
+        <tr><td>04</td><td><b>삼성전자</b></td><td>반도체</td><td><span class="badge risk">EVENT</span></td><td>실적 전 변동성</td><td><div class="sig"><div class="sigbar"><i style="width:82%"></i></div><span>82</span></div></td><td>1.9%</td></tr>
+        <tr><td>05</td><td><b>LIG넥스원</b></td><td>방산</td><td><span class="badge">WATCH</span></td><td>수급 개선 · 저항 근접</td><td><div class="sig"><div class="sigbar"><i style="width:79%"></i></div><span>79</span></div></td><td>2.5%</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <aside class="right">
+    <div class="ph"><h2>Watch & position alerts</h2><p>내 상태</p></div>
+    <div class="watch">
+      <div class="watch-row"><div><b>SK하이닉스</b><small>리테스트 구간</small></div><span class="up">+2.1%</span><span>WATCH</span></div>
+      <div class="watch-row"><div><b>NVDA</b><small>US 보유</small></div><span class="up">+3.6%</span><span>HOLD</span></div>
+      <div class="watch-row"><div><b>삼성전자</b><small>실적 D-1</small></div><span class="warn">+0.7%</span><span>EVENT</span></div>
+      <div class="watch-row"><div><b>현대일렉트릭</b><small>기관 5일 연속</small></div><span class="up">+1.8%</span><span>RETEST</span></div>
+    </div>
+  </aside>
+</section>
+</main>
+
+<div class="modalbg" id="modal"><div class="modal"><div class="mh"><b id="mt">상세</b><small id="ms"></small><button class="close" id="mc">×</button></div><div class="mb" id="mb"></div></div></div>
+
+<template id="relTpl"><div class="relation"><svg viewBox="0 0 900 330"><line class="strong" x1="450" y1="165" x2="160" y2="78"/><line class="strong" x1="450" y1="165" x2="740" y2="80"/><line x1="450" y1="165" x2="175" y2="255"/><line x1="450" y1="165" x2="725" y2="252"/></svg><div class="node core" style="left:50%;top:50%">HBM cluster</div><div class="node us" style="left:18%;top:24%">NVIDIA</div><div class="node kr" style="left:82%;top:24%">SK hynix</div><div class="node kr" style="left:20%;top:77%">한미반도체</div><div class="node kr" style="left:80%;top:76%">전력·냉각</div></div><p style="font-size:9px;color:var(--muted)">실구현: node/edge마다 supplier·customer·co-move·flow transmission, 방향, 강도, 근거, as_of를 함께 저장. 이 화면은 레이아웃 예시.</p></template>
+<template id="cpiTpl"><h3 style="font-size:11px">CPI history + next consensus</h3><svg style="width:100%;height:230px" viewBox="0 0 760 230"><g stroke="#25282d"><line x1="30" y1="45" x2="740" y2="45"/><line x1="30" y1="110" x2="740" y2="110"/><line x1="30" y1="175" x2="740" y2="175"/></g><path d="M30 55 L115 79 L200 88 L285 106 L370 99 L455 121 L540 115 L620 137" fill="none" stroke="#d2ad62" stroke-width="2"/><path d="M620 137 L685 144 L740 139" fill="none" stroke="#9587ea" stroke-width="2" stroke-dasharray="5 5"/></svg><p style="font-size:9px;color:var(--muted)">직전 2.9% · 컨센서스 2.8% · 모델범위 2.7–2.9%. 하회/부합/상회별 변동성 시나리오 연결.</p></template>
+
+<script>
+const CASH={
+ kr:[
+  {n:'KOSPI',v:'2,742.18',c:'+0.84%',cls:'up',line:'M0 23 C18 25,28 19,44 20 S72 23,88 16 S116 18,132 12 S160 10,178 7 S202 9,220 5',future:'K200 FUT +0.47%',week:'Fri close'},
+  {n:'KOSDAQ',v:'918.42',c:'+0.31%',cls:'up',line:'M0 24 C20 21,30 23,46 18 S74 17,90 19 S116 14,132 16 S160 11,180 14 S205 8,220 11',future:'KQ150 FUT -0.18%',week:'Fri close'},
+  {n:'KOSPI 200',v:'371.25',c:'+0.92%',cls:'up',line:'M0 25 L22 21 L44 22 L66 16 L88 18 L110 12 L132 14 L154 8 L176 11 L198 5 L220 7',future:'K200 FUT +0.47%',week:'Fri close'},
+  {n:'KOSDAQ 150',v:'1,482.4',c:'+0.28%',cls:'up',line:'M0 24 L22 25 L44 20 L66 18 L88 20 L110 15 L132 14 L154 11 L176 13 L198 8 L220 10',future:'KQ150 FUT -0.18%',week:'Fri close'}
+ ],
+ us:[
+  {n:'NASDAQ',v:'18,628',c:'+1.42%',cls:'up',line:'M0 25 C20 26,30 20,48 21 S78 15,96 17 S126 10,145 12 S177 6,196 8 S212 4,220 3',future:'NQ FUT +0.63%',week:'BTC proxy +1.1%'},
+  {n:'S&P 500',v:'5,972',c:'+0.88%',cls:'up',line:'M0 23 L22 21 L44 22 L66 18 L88 19 L110 14 L132 15 L154 10 L176 11 L198 6 L220 7',future:'ES FUT +0.39%',week:'BTC proxy +1.1%'},
+  {n:'DOW',v:'42,184',c:'+0.42%',cls:'up',line:'M0 22 L22 23 L44 20 L66 21 L88 17 L110 18 L132 14 L154 16 L176 12 L198 13 L220 10',future:'YM FUT +0.17%',week:'BTC proxy +1.1%'},
+  {n:'SOX',v:'5,338',c:'+2.18%',cls:'up',line:'M0 26 L22 23 L44 24 L66 18 L88 20 L110 12 L132 14 L154 7 L176 10 L198 4 L220 2',future:'NQ FUT +0.63%',week:'BTC proxy +1.1%'}
+ ]
+};
+function parts(tz){const p=new Intl.DateTimeFormat('en-US',{timeZone:tz,weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date());return Object.fromEntries(p.filter(x=>x.type!=='literal').map(x=>[x.type,x.value]))}
+function min(p){return (+p.hour%24)*60+(+p.minute)}
+function krSession(){const p=parts('Asia/Seoul'),m=min(p),wd=p.weekday;const weekday=['Mon','Tue','Wed','Thu','Fri'].includes(wd);if(weekday&&m>=540&&m<930)return {mode:'cash',txt:p.hour+':'+p.minute+' · REGULAR OPEN'};const night=(weekday&&m>=1080)||(['Tue','Wed','Thu','Fri','Sat'].includes(wd)&&m<360);if(night)return {mode:'future',txt:p.hour+':'+p.minute+' · CASH CLOSED · KRX NIGHT FUT'};return {mode:'weekend',txt:p.hour+':'+p.minute+' · CASH CLOSED'};}
+function usSession(){const p=parts('America/New_York'),m=min(p),wd=p.weekday;const weekday=['Mon','Tue','Wed','Thu','Fri'].includes(wd);if(weekday&&m>=570&&m<960)return {mode:'cash',txt:p.hour+':'+p.minute+' ET · CASH OPEN'};const futures=(wd==='Sun'&&m>=1080)||(['Mon','Tue','Wed','Thu'].includes(wd)&&(m<1020||m>=1080))||(wd==='Fri'&&m<1020);if(futures)return {mode:'future',txt:p.hour+':'+p.minute+' ET · CASH CLOSED · INDEX FUT OPEN'};return {mode:'weekend',txt:p.hour+':'+p.minute+' ET · CASH/FUT CLOSED'};}
+function tile(x,mode,isUs){let sub='LIVE CASH';let lineClass=isUs?'blue':'gold';if(mode==='future'){sub=x.future;lineClass+=' fut'}if(mode==='weekend'){sub=x.week+' · 24/7 context';lineClass+=(isUs?' fut':'')}return '<div class="ticker"><div class="t-top"><b>'+x.n+'</b><span class="'+x.cls+'">'+x.c+'</span></div><div class="t-mid">'+x.v+' <span class="proxy">'+sub+'</span></div><div class="t-spark"><svg viewBox="0 0 220 27" preserveAspectRatio="none"><path class="'+lineClass+'" d="'+x.line+'"/></svg></div></div>'}
+function renderSessions(){const kr=krSession(),us=usSession();document.getElementById('krSess').textContent=kr.txt;document.getElementById('usSess').textContent=us.txt;document.getElementById('krSess').className=kr.mode==='weekend'?'weekend':'';document.getElementById('usSess').className=us.mode==='cash'?'':us.mode==='future'?'us':'weekend';document.getElementById('tickerStrip').innerHTML=CASH.kr.map(x=>tile(x,kr.mode,false)).join('')+CASH.us.map(x=>tile(x,us.mode,true)).join('')}
+renderSessions();setInterval(renderSessions,30000);
+
+const modal=document.getElementById('modal'),mb=document.getElementById('mb'),mt=document.getElementById('mt'),ms=document.getElementById('ms');
+function openM(tpl,t,s){mt.textContent=t;ms.textContent=s;mb.replaceChildren(document.getElementById(tpl).content.cloneNode(true));modal.classList.add('open');document.body.style.overflow='hidden'}
+function closeM(){modal.classList.remove('open');document.body.style.overflow=''}
+document.getElementById('mc').onclick=closeM;modal.onclick=e=>{if(e.target===modal)closeM()};document.addEventListener('keydown',e=>{if(e.key==='Escape')closeM()});
+document.getElementById('relBtn').onclick=()=>openM('relTpl','섹터 관계도','실데이터 연결 전 그래프 구조');
+document.getElementById('cpi').onclick=()=>openM('cpiTpl','경제 이벤트 상세','CPI · history · consensus · scenario');
+document.getElementById('candBtn').onclick=()=>openM('relTpl','후보 상세 구조','후보 → 시나리오 → 종목분석 진입점');
+</script></body></html>
