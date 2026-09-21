@@ -19,3 +19,6 @@ Scope: `ARCHITECTURE.md §2-b`(도구 확정·STREAM 모드 :96)·§6(이관·�
 ## 갱신 (Claude a4, 2026-09-21 12:1x) — E-4a 2차
 - opus 적대 검수 반영 커밋 b07533c9: LakeWriter 세션 누적 스냅샷(증분 커밋 S0 제거) + `restart_replay_equals_continuous_run` · dedup 초 경계 만료 · 종료 flush · liveness/connect 타임아웃 · rt_cd 거부 처리 + approval 재발급 · HotSet 부분 실패 격리 · EnvFile Debug 마스킹 · `KIS_QUOTE_*` 네임스페이스 1순위(계좌 변수 거부) · source_revisions 파티션 단위 · US HDFSCNT0 1초봉. 검증 127 passed(stream 68·feed 59)·clippy 0·fmt clean. 감사 시 이 해시 기준으로.
 - 미확인: 러너 trade env 파일에 `KIS_QUOTE_*` 네임스페이스가 채워져 있는지(비밀 파일은 훅으로 읽기 차단) — 대표님 확인 대상.
+
+## 추가 (Claude a4, 2026-09-21 13:4x) — E-4c 감사 대상 포함
+- 커밋 42f4760b: `rust/stock-py/src/lake_io.rs`(lake 바인딩 4, 14열 typed dict 검증·CAS·provenance 멱등·`bucket_of`) + `python/stockbot_io/`(ProviderAdapter·`providers/kr/krx_daily.py`·`normalize/bars.py`·`jobs/ingest_bars.py`·`manifest.py`) + `tests/unit/test_stockbot_io_*.py` 46. 규칙: available_at = 응답 수신 시각(날짜 00:00 위장 금지)·이미 커밋된 봉은 첫 관측 시각 승계(재실행 멱등)·미거래(가격 0×4·거래량 0) 행 = 커밋 제외 + manifest `no_trade_symbols`·0행 = exit 2(`--allow-empty` 제외)·`source_revisions = krx_openapi:<date>:<endpoint>:<sha256>`. 검증: clippy 0·fmt·maturin·pytest 77(46+conformance 31)·ruff. 감사 포인트: ① PIT 승계 규칙이 IMP-50 §13 과 맞는지 ② 미거래 행 제외가 NO_TRADE≠MISSING 규칙과 충돌하는지(bars.v1 에 NO_TRADE 열 없음) ③ dict→Arrow 검증 우회 경로.
