@@ -264,8 +264,10 @@ impl LiveBar {
         self.volume
     }
 
-    /// Traded value (sum of `price * size`), with the same absence rules as
-    /// [`LiveBar::volume`].
+    /// Traded value (sum of `price * size`), quoted at the **price** scale of
+    /// this instrument's prints — `0` for KRX won, `ZDIV` for the overseas
+    /// feed. It is deliberately not the volume scale: the two are different
+    /// units. Absence follows the same rules as [`LiveBar::volume`].
     pub const fn turnover(&self) -> Option<Fixed> {
         self.turnover
     }
@@ -418,8 +420,10 @@ pub struct TickAggregator {
     session_start_ns: Option<i64>,
     /// Prints and intervals the session policy refused.
     excluded_by_policy: u64,
-    /// Scale of the most recent observed print, if any.
-    observed_scale: Option<u8>,
+    /// Price scale of the most recent observed print, if any.
+    observed_price_scale: Option<u8>,
+    /// Size scale of the most recent observed print, if any.
+    observed_size_scale: Option<u8>,
     instrument: Option<(InstrumentId, MarketId)>,
     current_start_ns: Option<i64>,
     current: Option<Accumulator>,
@@ -484,7 +488,8 @@ impl TickAggregator {
             rules,
             session_start_ns: None,
             excluded_by_policy: 0,
-            observed_scale: None,
+            observed_price_scale: None,
+            observed_size_scale: None,
             instrument: None,
             current_start_ns: None,
             current: None,
@@ -580,7 +585,8 @@ impl TickAggregator {
                 arrived_at_ns: now_ns,
             }]);
         }
-        self.observed_scale = Some(trade.price.scale());
+        self.observed_price_scale = Some(trade.price.scale());
+        self.observed_size_scale = Some(trade.size.scale());
 
         let mut events = Vec::new();
 
@@ -870,8 +876,12 @@ impl TickAggregator {
                     reason: "no instrument bound to this aggregator".to_string(),
                 })?;
         // A NO_TRADE zero is quoted in the same scale as the prints around it,
-        // so a consumer can add it to a traded bar without a rescale.
-        let zero = Fixed::new(0, self.observed_scale.unwrap_or(self.price_scale))?;
+        // so a consumer can add it to a traded bar without a rescale. Volume
+        // and turnover are different units and carry their own scales: before
+        // the first print, sizes default to integer counts and prices to the
+        // venue scale the constructor was given.
+        let zero_volume = Fixed::new(0, self.observed_size_scale.unwrap_or(0))?;
+        let zero_turnover = Fixed::new(0, self.observed_price_scale.unwrap_or(self.price_scale))?;
         let (status, open, high, low, close, volume, turnover) = match (accumulator, observed) {
             (Some(a), _) => (
                 BarStatus::Traded,
@@ -888,8 +898,8 @@ impl TickAggregator {
                 None,
                 None,
                 None,
-                Some(zero),
-                Some(zero),
+                Some(zero_volume),
+                Some(zero_turnover),
             ),
             (None, false) => (BarStatus::Missing, None, None, None, None, None, None),
         };
@@ -946,23 +956,30 @@ fn add(left: Fixed, right: Fixed, what: &'static str) -> Result<Fixed, ProviderE
     Ok(Fixed::new(raw, left.scale())?)
 }
 
-/// `price * size` at the shared scale.
+/// `price * size`, expressed at the **price** scale.
 ///
-/// Both operands come from the same venue at the same scale (KRX won, scale 0),
-/// so the product keeps that scale. A scale mismatch is refused rather than
-/// silently rescaled: a turnover that is off by a power of ten looks plausible.
+/// Price and size are different units, so their scales are unrelated: KRX
+/// quotes whole won against integer shares (`0 x 0`), the overseas feed quotes
+/// its own `ZDIV` decimals against integer shares (`2 x 0`, `4 x 0`). A
+/// difference between them is not a fault — refusing it is what used to stop
+/// the first overseas print from ever building a bar.
+///
+/// The product naturally lives at `price_scale + size_scale`; it is then
+/// expressed at `price_scale`, which is exact whenever the size is an integer
+/// count. A fractional size that would drop digits is
+/// [`stock_domain::error::DomainError::LossyRescale`] rather than a quietly
+/// rounded turnover.
 fn turnover_of(trade: &Trade) -> Result<Fixed, ProviderError> {
-    if trade.price.scale() != trade.size.scale() {
-        return Err(ProviderError::InconsistentScale {
-            what: "turnover",
-            left: trade.price.scale(),
-            right: trade.size.scale(),
-        });
-    }
     let raw = trade
         .price
         .raw()
         .checked_mul(trade.size.raw())
         .ok_or(ProviderError::Overflow("turnover"))?;
-    Ok(Fixed::new(raw, trade.price.scale())?)
+    let product_scale = trade
+        .price
+        .scale()
+        .checked_add(trade.size.scale())
+        .ok_or(ProviderError::Overflow("turnover scale"))?;
+    let product = Fixed::new(raw, product_scale)?;
+    Ok(product.normalize_to(trade.price.scale())?)
 }

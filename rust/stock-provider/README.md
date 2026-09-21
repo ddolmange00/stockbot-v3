@@ -22,10 +22,10 @@ cargo test -p stock-provider \
 |---|---|---|---|
 | `kis::fields` + `kis::frame` | what exactly did this KIS realtime line say | `plan/S8.md` §E (HOT 스트림 `H0STCNT0`·`H0NXCNT0`·`HDFSCNT0`·`H0STASP0`), GPT-PROPOSAL-0001 §5, GPT-PROPOSAL-0002 §1~§6 | `tests/golden_frame.rs` (29) |
 | `quote` | is this book normal, locked, crossed, one-sided, empty or stale | `plan/DAT.md` IN-0056, `plan/impl/IMP-50-DATA.md` §12, GPT-PROPOSAL-0001 §5 | `tests/golden_quote.rs` (17) |
-| `aggregate` | which bars closed, which were revised, which had no feed, which were out of session | `plan/impl/IMP-50-DATA.md` §8·§9, `plan/S8.md` §B IN-0055 | `tests/golden_aggregate.rs` (24), `tests/golden_session_parity.rs` (4) |
+| `aggregate` | which bars closed, which were revised, which had no feed, which were out of session | `plan/impl/IMP-50-DATA.md` §8·§9, `plan/S8.md` §B IN-0055 | `tests/golden_aggregate.rs` (27), `tests/golden_session_parity.rs` (4) |
 | `orchestrator` | which provider may be called, and what is each capability worth | `plan/DAT.md` IN-0018·IN-0046·IN-0091, `plan/impl/IMP-50-DATA.md` §3·§15·§16, `STRATEGY.md` §9, GPT-PROPOSAL-0001 §4 | `tests/golden_orchestrator.rs` (48) |
 
-122 golden assertions in total.
+125 golden assertions in total.
 
 ## Canon this crate binds to
 
@@ -131,6 +131,10 @@ The arrays themselves are checked against the wire by four assertions in
 - **The calendar is not here.** `SessionClock::new(session_midnight_ns,
   ingested_at_ns)` takes the epoch instant of exchange-local midnight; mapping
   a session date to that instant is `stock-data::calendar` (S8 B).
+- **Turnover is quoted at the price scale, not the size scale.** Price and
+  size are different units, so their `Fixed` scales are unrelated: KRX is
+  `0 x 0`, the overseas feed is `ZDIV x 0`. `LiveBar::turnover` carries the
+  price scale and `LiveBar::volume` the size scale.
 - **Negative is malformed, zero is padding.** A negative price or resting size
   is refused on the wire (`SignPolicy::NonNegative`). Only an exact `0` size
   means "the venue padded this slot"; a non-zero size at price `0` is refused

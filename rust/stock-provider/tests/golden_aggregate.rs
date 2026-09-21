@@ -538,6 +538,104 @@ fn a_zero_size_print_is_not_a_trade() {
     ));
 }
 
+// --- turnover across venue scales ------------------------------------------
+
+/// KRX: whole won against integer shares. `70 000 x 12 + 70 010 x 8 +
+/// 69 990 x 20 = 2 799 880`, at price scale 0.
+#[test]
+fn turnover_on_a_whole_won_venue_stays_at_scale_zero() {
+    let mut aggregator = m1();
+    for trade in samsung_trades() {
+        aggregator
+            .push(&trade, trade.occurred_at_ns())
+            .expect("push");
+    }
+    let events = aggregator.close_until(OPEN_NS + 60 * NS).expect("close");
+    let bar = finalized(&events[0]);
+    let turnover = bar.turnover().expect("traded");
+    assert_eq!(turnover, won(2_799_880));
+    assert_eq!(
+        turnover.scale(),
+        KRX_PRICE_SCALE,
+        "turnover is at the price scale"
+    );
+    assert_eq!(bar.volume().expect("traded").scale(), 0, "sizes are counts");
+}
+
+/// The overseas feed: a `ZDIV` price scale against integer share counts. This
+/// is the case that used to fail outright with `InconsistentScale`, so the
+/// first overseas print could never build a bar.
+#[test]
+fn turnover_on_a_decimal_priced_venue_uses_the_price_scale() {
+    // 2026-09-21 14:00:00Z = 10:00 ET, inside US continuous matching.
+    const US_REGULAR_NS: i64 = 1_789_999_200 * NS;
+    let us_rules = SessionRules {
+        policy: SessionPolicy::RegularOnly,
+        session: SessionContext {
+            market: MarketId::Us,
+            is_trading_day: true,
+            early_close: false,
+        },
+    };
+
+    for (price_scale, price_raw, size, expected_turnover) in [
+        // 193.45 x 100 = 19_345.00 -> raw 1_934_500 at scale 2
+        (2u8, 19_345i64, 100i64, 1_934_500i64),
+        // 1.2345 x 7 = 8.6415 -> raw 86_415 at scale 4
+        (4, 12_345, 7, 86_415),
+    ] {
+        let mut aggregator =
+            TickAggregator::new(Timeframe::M1, GRACE_NS, 60 * NS, price_scale, us_rules)
+                .expect("M1");
+        let trade = Trade::new(
+            InstrumentId::new("DNASAAPL").expect("id"),
+            MarketId::Us,
+            Fixed::new(price_raw, price_scale).expect("price scale"),
+            Fixed::new(size, 0).expect("integer share count"),
+            US_REGULAR_NS,
+        )
+        .expect("a decimal price against an integer size is a normal trade");
+        aggregator
+            .push(&trade, US_REGULAR_NS)
+            .expect("an overseas print must build a bar");
+        let events = aggregator
+            .close_until(US_REGULAR_NS + 60 * NS)
+            .expect("close");
+        let bar = finalized(&events[0]);
+        assert_eq!(bar.status(), BarStatus::Traded);
+        assert_eq!(
+            bar.turnover(),
+            Some(Fixed::new(expected_turnover, price_scale).expect("turnover scale")),
+            "turnover is priced at ZDIV {price_scale}, not at the size scale"
+        );
+        assert_eq!(
+            bar.volume(),
+            Some(Fixed::new(size, 0).expect("count")),
+            "volume stays an integer count"
+        );
+    }
+}
+
+#[test]
+fn a_turnover_that_leaves_i64_is_refused_rather_than_wrapped() {
+    let mut aggregator = m1();
+    let huge = Trade::new(
+        InstrumentId::new("005930").expect("id"),
+        MarketId::Kr,
+        won(i64::MAX),
+        won(2),
+        OPEN_NS,
+    )
+    .expect("both are positive");
+    assert!(
+        matches!(
+            aggregator.push(&huge, OPEN_NS),
+            Err(ProviderError::Overflow("turnover"))
+        ),
+        "a wrapped turnover would look like a plausible number"
+    );
+}
+
 // --- adversarial review counterexamples ------------------------------------
 
 /// Review case 1: a batch of delayed frames arrives at once. The ingest clock
