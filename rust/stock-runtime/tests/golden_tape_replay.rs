@@ -20,8 +20,9 @@ use stock_domain::time::OrderingKey;
 use stock_runtime::error::TapeError;
 use stock_runtime::event::EventId;
 use stock_runtime::replay::{
-    DeterminismVerdict, NotComparableReason, ORDERING_RULE_V1, REPLAY_HASH_RULE_ID, ReplayHash,
-    ReplayHashDraft, ReplayHashInput, ReplayMode, ReproCapsule, ReproCapsuleDraft,
+    DatasetRestoreDraft, DeterminismVerdict, InputSnapshot, NotComparableReason, ORDERING_RULE_V1,
+    REPLAY_HASH_RULE_ID, ReplayHash, ReplayHashDraft, ReplayHashInput, ReplayMode, ReproCapsule,
+    ReproCapsuleDraft,
 };
 use stock_runtime::tape::{
     CapitalOpening, DecisionStep, DecisionTape, NumericDivergenceKind, NumericObservation,
@@ -142,6 +143,12 @@ fn capsule_draft() -> ReproCapsuleDraft {
         package_set_hash: hex64('3'),
         config_hash: hex64('4'),
         dataset_generation_ids: vec!["gen-kr-1".to_string(), "gen-us-1".to_string()],
+        dataset_restores: vec![DatasetRestoreDraft {
+            generation_id: "gen-kr-1".to_string(),
+            location: "archive://lake/canonical/bars/gen-kr-1.tar.zst".to_string(),
+            sha256: hex64('5'),
+        }],
+        input_snapshot: InputSnapshot::Fixed,
         universe_snapshot_id: "universe-2026-09-21".to_string(),
         calendar_revision: "cal-7".to_string(),
         corporate_action_revision: "ca-3".to_string(),
@@ -1282,6 +1289,100 @@ fn repro_capsule_refuses_a_half_specified_identity() {
         matches!(&err, TapeError::InvalidField { field, .. } if field == "repro_capsule.dataset_generation_ids[]"),
         "got {err}"
     );
+}
+
+/// GPT-AUTO-CHECK-0027 P1-2 / IN-0098: a generation may be deleted by retention
+/// only once the capsule records where to restore it from and the checksum of
+/// what will come back; a run that reached a live provider is never
+/// reproducible.
+#[test]
+fn repro_capsule_records_restore_references_and_gates_retention() {
+    let capsule = ReproCapsule::try_from(capsule_draft()).expect("capsule");
+    assert_eq!(capsule.restore_gaps(), ["gen-us-1"]);
+    let kr = capsule
+        .retention_may_delete("gen-kr-1")
+        .expect("restore reference recorded");
+    assert_eq!(
+        kr.location(),
+        "archive://lake/canonical/bars/gen-kr-1.tar.zst"
+    );
+    assert_eq!(kr.sha256(), hex64('5'));
+    assert!(
+        matches!(
+            capsule.retention_may_delete("gen-us-1"),
+            Err(TapeError::InvalidField { field, .. }) if field == "repro_capsule.dataset_restores"
+        ),
+        "a generation without a restore reference must be retained"
+    );
+    assert!(
+        matches!(
+            capsule.retention_may_delete("gen-never-read"),
+            Err(TapeError::InvalidField { field, .. })
+                if field == "repro_capsule.dataset_generation_ids"
+        ),
+        "a generation this capsule never read is not its business"
+    );
+    assert!(capsule.reproducible());
+
+    let mut live = capsule_draft();
+    live.input_snapshot = InputSnapshot::LiveProvider;
+    let live = ReproCapsule::try_from(live).expect("capsule");
+    assert!(
+        !live.reproducible(),
+        "IN-0098: live provider call = not reproducible"
+    );
+
+    // Wire: the references round-trip and the rules hold on the way in.
+    let json = serde_json::to_string(&capsule).expect("serialize");
+    assert!(
+        json.contains("\"dataset_restores\"") && json.contains("\"FIXED\""),
+        "{json}"
+    );
+    let restored: ReproCapsule = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(restored, capsule);
+    assert_eq!(restored.restore_gaps(), ["gen-us-1"]);
+
+    for (label, mutate) in [
+        (
+            "orphan generation",
+            Box::new(|d: &mut ReproCapsuleDraft| {
+                d.dataset_restores[0].generation_id = "gen-never-read".to_string()
+            }) as Box<dyn Fn(&mut ReproCapsuleDraft)>,
+        ),
+        (
+            "duplicate generation",
+            Box::new(|d: &mut ReproCapsuleDraft| {
+                let twin = DatasetRestoreDraft {
+                    generation_id: "gen-kr-1".to_string(),
+                    location: "archive://elsewhere".to_string(),
+                    sha256: hex64('6'),
+                };
+                d.dataset_restores.push(twin)
+            }),
+        ),
+        (
+            "blank location",
+            Box::new(|d: &mut ReproCapsuleDraft| d.dataset_restores[0].location = " ".to_string()),
+        ),
+        (
+            "short checksum",
+            Box::new(|d: &mut ReproCapsuleDraft| d.dataset_restores[0].sha256 = "abc".to_string()),
+        ),
+    ] {
+        let mut draft = capsule_draft();
+        mutate(&mut draft);
+        assert!(
+            matches!(
+                ReproCapsule::try_from(draft),
+                Err(TapeError::InvalidField { field, .. })
+                    if field.starts_with("repro_capsule.dataset_restores")
+            ),
+            "{label}"
+        );
+    }
+    let mut value: serde_json::Value = serde_json::from_str(&json).expect("value");
+    value["dataset_restores"][0]["surprise"] = serde_json::Value::from(1);
+    assert!(serde_json::from_value::<ReproCapsule>(value).is_err());
 }
 
 #[test]

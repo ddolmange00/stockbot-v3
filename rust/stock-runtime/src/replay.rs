@@ -462,6 +462,15 @@ pub struct ReproCapsuleDraft {
     pub config_hash: String,
     /// Dataset generations the run read.
     pub dataset_generation_ids: Vec<String>,
+    /// Where a dataset generation can be restored from once retention has
+    /// removed it (`IN-0098`: *input artifact가 retention로 삭제될 경우 restore
+    /// location/checksum을 capsule에 기록*). One entry per generation at most;
+    /// a generation without one is not yet deletable.
+    pub dataset_restores: Vec<DatasetRestoreDraft>,
+    /// Whether every input was snapshotted before the run, or the run reached a
+    /// live provider (`IN-0098`: *외부 provider live call이 필요한 trial은
+    /// reproducible로 표시 금지*).
+    pub input_snapshot: InputSnapshot,
     /// Universe snapshot the run ran against.
     pub universe_snapshot_id: String,
     /// Calendar revision.
@@ -487,6 +496,72 @@ pub struct ReproCapsuleDraft {
     pub terminal_accounting_hash: String,
 }
 
+/// Untrusted on-the-wire shape of [`DatasetRestore`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatasetRestoreDraft {
+    /// The generation this reference restores.
+    pub generation_id: String,
+    /// Immutable restore location (archive path/URI); never a live provider.
+    pub location: String,
+    /// SHA-256 of the archived artifact, 64 lower-case hex.
+    pub sha256: String,
+}
+
+/// Where a retained-then-deleted dataset generation can be restored from, with
+/// the checksum that proves the restored bytes are the ones the run read
+/// (`IN-0098` restore location/checksum).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "DatasetRestoreDraft")]
+pub struct DatasetRestore {
+    generation_id: String,
+    location: String,
+    sha256: String,
+}
+
+impl TryFrom<DatasetRestoreDraft> for DatasetRestore {
+    type Error = TapeError;
+
+    fn try_from(draft: DatasetRestoreDraft) -> Result<Self, Self::Error> {
+        Ok(DatasetRestore {
+            generation_id: non_blank(
+                "repro_capsule.dataset_restores[].generation_id",
+                draft.generation_id,
+            )?,
+            location: non_blank("repro_capsule.dataset_restores[].location", draft.location)?,
+            sha256: sha256_hex("repro_capsule.dataset_restores[].sha256", draft.sha256)?,
+        })
+    }
+}
+
+impl DatasetRestore {
+    /// The generation this reference restores.
+    pub fn generation_id(&self) -> &str {
+        &self.generation_id
+    }
+
+    /// Immutable restore location.
+    pub fn location(&self) -> &str {
+        &self.location
+    }
+
+    /// Checksum of the archived artifact.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
+/// Whether a run's inputs were fixed before it ran (`IN-0098`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum InputSnapshot {
+    /// Every input came from a snapshotted generation.
+    #[serde(rename = "FIXED")]
+    Fixed,
+    /// The run reached a live provider; it cannot be called reproducible.
+    #[serde(rename = "LIVE_PROVIDER")]
+    LiveProvider,
+}
+
 /// Everything a fresh temp workspace needs to re-run one trial
 /// (`IMP-70` §12).
 ///
@@ -503,6 +578,8 @@ pub struct ReproCapsule {
     package_set_hash: String,
     config_hash: String,
     dataset_generation_ids: Vec<String>,
+    dataset_restores: Vec<DatasetRestore>,
+    input_snapshot: InputSnapshot,
     universe_snapshot_id: String,
     calendar_revision: String,
     corporate_action_revision: String,
@@ -536,6 +613,30 @@ impl TryFrom<ReproCapsuleDraft> for ReproCapsule {
             .into_iter()
             .map(|id| non_blank("repro_capsule.dataset_generation_ids[]", id))
             .collect::<Result<Vec<String>, TapeError>>()?;
+        let mut dataset_restores: Vec<DatasetRestore> =
+            Vec::with_capacity(draft.dataset_restores.len());
+        for restore in draft.dataset_restores {
+            let restore = DatasetRestore::try_from(restore)?;
+            if !dataset_generation_ids
+                .iter()
+                .any(|id| id == &restore.generation_id)
+            {
+                return Err(TapeError::invalid(
+                    "repro_capsule.dataset_restores[].generation_id",
+                    "must name a generation this capsule read",
+                ));
+            }
+            if dataset_restores
+                .iter()
+                .any(|seen| seen.generation_id == restore.generation_id)
+            {
+                return Err(TapeError::invalid(
+                    "repro_capsule.dataset_restores[].generation_id",
+                    "one restore reference per generation",
+                ));
+            }
+            dataset_restores.push(restore);
+        }
         Ok(ReproCapsule {
             release_bundle_id: non_blank(
                 "repro_capsule.release_bundle_id",
@@ -545,6 +646,8 @@ impl TryFrom<ReproCapsuleDraft> for ReproCapsule {
             package_set_hash: sha256_hex("repro_capsule.package_set_hash", draft.package_set_hash)?,
             config_hash: sha256_hex("repro_capsule.config_hash", draft.config_hash)?,
             dataset_generation_ids,
+            dataset_restores,
+            input_snapshot: draft.input_snapshot,
             universe_snapshot_id: non_blank(
                 "repro_capsule.universe_snapshot_id",
                 draft.universe_snapshot_id,
@@ -611,6 +714,68 @@ impl ReproCapsule {
     /// Dataset generations the run read.
     pub fn dataset_generation_ids(&self) -> &[String] {
         &self.dataset_generation_ids
+    }
+
+    /// Restore references recorded so far, in capsule order.
+    pub fn dataset_restores(&self) -> &[DatasetRestore] {
+        &self.dataset_restores
+    }
+
+    /// The restore reference for one generation, when one was recorded.
+    pub fn restore_ref(&self, generation_id: &str) -> Option<&DatasetRestore> {
+        self.dataset_restores
+            .iter()
+            .find(|restore| restore.generation_id == generation_id)
+    }
+
+    /// Generations this capsule read that carry no restore reference yet — the
+    /// ones retention must not delete (`IN-0098`).
+    pub fn restore_gaps(&self) -> Vec<&str> {
+        self.dataset_generation_ids
+            .iter()
+            .filter(|id| self.restore_ref(id).is_none())
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// The gate a retention/GC job consults before removing `generation_id`:
+    /// deletion is allowed only once an immutable restore location and checksum
+    /// are recorded here, so the capsule can still be replayed afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [`TapeError::InvalidField`] when this capsule never read the generation
+    /// (nothing to delete on its behalf) or when it read it and no restore
+    /// reference exists.
+    pub fn retention_may_delete(&self, generation_id: &str) -> Result<&DatasetRestore, TapeError> {
+        if !self
+            .dataset_generation_ids
+            .iter()
+            .any(|id| id == generation_id)
+        {
+            return Err(TapeError::invalid(
+                "repro_capsule.dataset_generation_ids",
+                "capsule did not read this generation",
+            ));
+        }
+        self.restore_ref(generation_id).ok_or_else(|| {
+            TapeError::invalid(
+                "repro_capsule.dataset_restores",
+                "no restore location/checksum recorded; retention must retain",
+            )
+        })
+    }
+
+    /// How the inputs were fixed.
+    pub const fn input_snapshot(&self) -> InputSnapshot {
+        self.input_snapshot
+    }
+
+    /// Whether this capsule may be called reproducible: every input was
+    /// snapshotted before the run (`IN-0098`). A run that reached a live
+    /// provider is never reproducible, whatever else it recorded.
+    pub const fn reproducible(&self) -> bool {
+        matches!(self.input_snapshot, InputSnapshot::Fixed)
     }
 
     /// Universe snapshot the run ran against.
