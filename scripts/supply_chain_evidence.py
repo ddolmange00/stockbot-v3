@@ -281,12 +281,21 @@ def scan_report(ecosystem: str, output: str | bytes, exit_code: int | None) -> d
 
 
 def scan_gate(report: dict) -> str:
-    """Stage 7 retains its stricter policy: any verified vulnerability is FAIL."""
+    """Stage 7: any advisory the scanner named is FAIL, whatever its severity.
+
+    `NOT_VERIFIED` keeps its meaning for the *evidence* summary (an advisory without a
+    CVSS score cannot be placed on the severity ladder, so the artifact is not verified),
+    but the gate must not call a known advisory "no valid result": RustSec entries
+    routinely carry no score, and reporting them as NOT_RUN hid two real pyo3 advisories
+    (2026-09-23). Only an unreadable or incomplete scan is NOT_RUN.
+    """
     if report["status"] == BLOCKED:
+        return "FAIL"
+    if report["total"]:
         return "FAIL"
     if report["status"] != VERIFIED:
         return "NOT_RUN"
-    return "FAIL" if report["total"] else "PASS"
+    return "PASS"
 
 
 def _name(value: str) -> str:

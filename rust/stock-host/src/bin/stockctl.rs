@@ -218,12 +218,6 @@ fn run() -> Result<ExitCode> {
 /// those tasks puts the platform back to `legacy_scan_incomplete` and the
 /// answer is to seal again, never to skip more.
 fn legacy_attest(state_dir: &Path, config: &Config) -> Result<ExitCode> {
-    if !config.legacy_autostart_dirs.is_empty() {
-        return Err(refused(
-            "this configuration declares legacy_autostart_dirs, which REPLACES the default \
-             stores including the scheduled-task store; a seal would never be consulted",
-        ));
-    }
     let store = supervisor::legacy::task_store_path(config).ok_or_else(|| {
         refused("SystemRoot is not set, so the scheduled-task store was not located")
     })?;

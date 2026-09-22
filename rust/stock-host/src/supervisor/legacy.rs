@@ -644,10 +644,12 @@ pub fn scan(config: &Config, state_dir: &Path) -> LegacyScan {
         }
         Err(error) => scan.errors.push(format!("process enumeration: {error}")),
     }
-    // An explicit `legacy_autostart_dirs` REPLACES this machine's default
-    // stores, scheduled tasks included: the list is the whole scan surface, and
-    // `autostart_dirs` publishes exactly what was looked at so a reader can see
-    // which stores an operator's configuration left out.
+    // An explicit `legacy_autostart_dirs` relocates the Startup-folder half of
+    // the scan and nothing else: the scheduled-task store is observed on every
+    // scan whatever the configuration says (`GPT-AUTO-CHECK-0059` P0-2 — a
+    // mandatory observation must not be suppressible by an optional override;
+    // `legacy_task_store` may relocate it for a test platform, never skip it).
+    // `autostart_dirs` publishes exactly what was looked at.
     let declared = !config.legacy_autostart_dirs.is_empty();
     let mut directories = if declared {
         config.legacy_autostart_dirs.clone()
@@ -657,7 +659,7 @@ pub fn scan(config: &Config, state_dir: &Path) -> LegacyScan {
     for directory in &directories {
         scan_autostart(directory, &config.legacy_markers, &mut scan);
     }
-    if !declared && let Some(tasks) = task_store(config, &mut scan) {
+    if let Some(tasks) = task_store(config, &mut scan) {
         let observed = observe_task_store(&tasks, &config.legacy_markers, state_dir);
         scan.autostart.extend(observed.autostart);
         scan.errors.extend(observed.errors);

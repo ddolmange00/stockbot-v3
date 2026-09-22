@@ -96,6 +96,10 @@ impl Drop for Reaped {
 struct Setup {
     root: Temp,
     autostart: Temp,
+    /// The scheduled-task store this platform observes: always scanned, so a test
+    /// platform points it at an empty directory of its own instead of the machine's.
+    /// Held only for its lifetime; the configuration names the path.
+    _task_store: Temp,
     namespace: String,
     marker: String,
     sid: String,
@@ -108,6 +112,7 @@ impl Setup {
     fn new(tag: &str, markers: &[&str], overrides: &str) -> Setup {
         let root = Temp::new(tag);
         let autostart = Temp::new(&format!("{tag}-autostart"));
+        let task_store = Temp::new(&format!("{tag}-tasks"));
         let namespace = root
             .path()
             .file_name()
@@ -155,17 +160,20 @@ legacy_scan_interval_ms = 500
 legacy_process_images = ["stock-human"]
 legacy_markers = [{markers}]
 legacy_autostart_dirs = ['{autostart}']
+legacy_task_store = '{task_store}'
 {overrides}
 "#,
             service = windows::DEDICATED_SERVICE_SID,
             markers = quoted.join(", "),
             autostart = autostart.path().display(),
+            task_store = task_store.path().display(),
         );
         let config = root.path().join("stockctl.toml");
         std::fs::write(&config, body).unwrap();
         Setup {
             root,
             autostart,
+            _task_store: task_store,
             namespace,
             marker: markers.first().unwrap_or(&"").to_string(),
             sid,
@@ -915,9 +923,9 @@ fn legacy_scan_unknown_is_not_serving() {
     assert_eq!(report["rows"][0]["status"], "LEGACY_UNKNOWN", "{report:#}");
     let detail = report["rows"][0]["detail"].as_str().unwrap();
     assert!(detail.contains("legacy_scan_incomplete=true"), "{report:#}");
-    // This platform declares `legacy_autostart_dirs`, which replaces the default stores, so
-    // no definition went unread and no seal was consulted. The verdict is published anyway:
-    // a document that does not state it is read as `unknown`, never as clean.
+    // This platform's scheduled-task store is its own empty directory, so no definition
+    // went unread and no seal was consulted. The verdict is published anyway: a document
+    // that does not state it is read as `unknown`, never as clean.
     assert!(
         detail.contains("legacy_attestation=not_needed"),
         "{report:#}"
@@ -1261,24 +1269,36 @@ fn legacy_attest_refuses_when_any_file_is_unreadable() {
     let message = String::from_utf8_lossy(&carrying.stderr);
     assert!(message.contains("stockbot.app.runner"), "{message}");
 
-    // A configuration that declares `legacy_autostart_dirs` replaces the default stores, so
-    // its seal would never be consulted and the verb says so instead of writing one.
-    let replaced = state.path().join("replaced.toml");
+    // Declaring `legacy_autostart_dirs` relocates the Startup-folder scan only; the
+    // scheduled-task store is still observed and its seal still consulted, so the verb
+    // seals under such a configuration instead of refusing (`GPT-AUTO-CHECK-0059` P0-2).
+    std::fs::write(store.path().join("Held"), b"<Task/>").unwrap();
+    let relocated = state.path().join("relocated.toml");
     std::fs::write(
-        &replaced,
-        format!("legacy_autostart_dirs = ['{}']\n", store.path().display()),
+        &relocated,
+        format!(
+            "legacy_autostart_dirs = ['{}']
+legacy_task_store = '{}'
+",
+            state.path().display(),
+            store.path().display()
+        ),
     )
     .unwrap();
+    let sealed_state = Temp::new("stockctl-attest-relocated");
     let output = Command::new(STOCKCTL)
         .arg("legacy-attest")
-        .arg(state.path())
+        .arg(sealed_state.path())
         .arg("--config")
-        .arg(&replaced)
+        .arg(&relocated)
         .output()
         .unwrap();
-    assert!(!output.status.success(), "{output:?}");
+    assert!(output.status.success(), "{output:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("legacy_autostart_dirs"),
+        sealed_state
+            .path()
+            .join("legacy_attestation.v1.json")
+            .is_file(),
         "{output:?}"
     );
 }

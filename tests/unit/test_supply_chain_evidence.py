@@ -144,7 +144,9 @@ def test_inventory_and_license_require_complete_coverage(tmp_path, mutation):
 @pytest.mark.parametrize("severity,status,gate", [
     ("critical", evidence.BLOCKED, "FAIL"), ("high", evidence.VERIFIED, "FAIL"),
     ("moderate", evidence.VERIFIED, "FAIL"), ("low", evidence.VERIFIED, "FAIL"),
-    (None, evidence.NOT_VERIFIED, "NOT_RUN"),
+    # An advisory without a score is still an advisory: the evidence stays NOT_VERIFIED,
+    # the stage-7 gate still fails. Only a scan that named nothing can be NOT_RUN.
+    (None, evidence.NOT_VERIFIED, "FAIL"),
 ])
 def test_shared_severity_and_stage_gate_policy(ecosystem, severity, status, gate):
     report = copy.deepcopy(REPORTS[ecosystem])
@@ -248,3 +250,9 @@ def test_pnpm_v9_repeated_package_identity_cannot_hide_conflicting_resolution(tm
         evidence.NOT_VERIFIED if conflict else evidence.VERIFIED)
     if not conflict:
         assert result["summary"]["component_count"] == 4
+
+
+def test_an_unverified_scan_that_named_no_advisory_is_not_run():
+    report = {"status": evidence.NOT_VERIFIED,
+              "severity_counts": dict.fromkeys(evidence.SEVERITIES, 0), "total": 0}
+    assert evidence.scan_gate(report) == "NOT_RUN"
