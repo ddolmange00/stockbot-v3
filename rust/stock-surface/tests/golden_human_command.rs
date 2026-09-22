@@ -519,13 +519,7 @@ fn every_risk_increasing_command_needs_the_same_five() {
 
 #[test]
 fn risk_reducing_needs_an_authenticated_actor_and_nothing_else() {
-    for kind in [
-        RiskReducing::Reduce,
-        RiskReducing::Exit,
-        RiskReducing::KillActivate,
-        RiskReducing::PauseNewRisk,
-        RiskReducing::RequestReconcile,
-    ] {
+    for kind in PROTECTION {
         let kind = HumanCommandKind::RiskReducing(kind);
         assert_eq!(kind.risk_class(), RiskClass::Reducing);
 
@@ -714,6 +708,8 @@ fn command_codes_are_stable() {
             "KILL_ACTIVATE",
             "PAUSE_NEW_RISK",
             "REQUEST_RECONCILE",
+            "DRAIN",
+            "STOP",
             "NOTE",
             "ACKNOWLEDGE",
         ]
@@ -1017,12 +1013,14 @@ fn evidence_inside_the_causal_window_dispatches() {
 
 /// The commands IN-0037's fail-safe clause covers: *"보호/축소 명령은 stale
 /// 상황에서도 가능한 범위에서 fail-safe 처리하되 결과를 명확히 기록한다"*.
-const PROTECTION: [RiskReducing; 5] = [
+const PROTECTION: [RiskReducing; 7] = [
     RiskReducing::Reduce,
     RiskReducing::Exit,
     RiskReducing::KillActivate,
     RiskReducing::PauseNewRisk,
     RiskReducing::RequestReconcile,
+    RiskReducing::Drain,
+    RiskReducing::Stop,
 ];
 
 /// The commands that add exposure or remove a brake — no waiver.

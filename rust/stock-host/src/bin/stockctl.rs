@@ -4,16 +4,18 @@
 //! ```text
 //! stockctl start <state-dir> [--config stockctl.toml]   foreground supervisor: cold boot in dependency order
 //! stockctl health <state-dir> [--json] [--config ...]   read published health; MISSING/STALE/legacy = exit 1
-//! stockctl drain <state-dir> [--timeout-ms N]           ask the supervisor to drain both services
-//! stockctl stop <state-dir> [--timeout-ms N]            drain, settle pending work, stop, release the lock
+//! stockctl drain <state-dir> --namespace N --runtime-sid S --account KR
+//! stockctl stop <state-dir> --namespace N --runtime-sid S --account KR
 //! stockctl reconcile <state-dir> --namespace N --runtime-sid S --account KR
 //! stockctl verify-platform-100 -- <verify_platform_100 arguments>
 //! ```
 //!
-//! `start` is the only long-running verb. The others are thin clients: they read
-//! the published health documents and, for `drain`/`stop`, leave a request
-//! marker in `<state-dir>/control` for the supervisor to consume. `reconcile`
-//! runs the audited `stock-human` path and never speaks IPC itself.
+//! `start` is the only long-running verb. `health` is a reader. `drain`, `stop`
+//! and `reconcile` are the same audited operator path and nothing else:
+//! a `HumanCommand` signed by the Windows principal running `stockctl`, made
+//! durable by `stock-human`, dispatched over the authenticated human pipe and
+//! ended by an APPLIED/REJECTED receipt (IN-0019, IN-0037, IN-0093). There is no
+//! request file, and no verb here speaks IPC itself.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -23,7 +25,6 @@ use serde_json::{Value, json};
 use stock_host::supervisor::{
     self, SupervisorError,
     config::Config,
-    control::{self, ControlRequest},
     health,
     lock::{self, LockRecord},
 };
@@ -33,10 +34,34 @@ type Result<T> = std::result::Result<T, SupervisorError>;
 const USAGE: &str = "usage:
   stockctl start <state-dir> [--config <stockctl.toml>]
   stockctl health <state-dir> [--json] [--config <stockctl.toml>]
-  stockctl drain <state-dir> [--timeout-ms <n>]
-  stockctl stop <state-dir> [--timeout-ms <n>]
+  stockctl drain <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>] [--timeout-ms <n>]
+  stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>] [--timeout-ms <n>]
   stockctl reconcile <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>]
   stockctl verify-platform-100 -- <verify_platform_100 arguments>";
+
+/// The operator verbs that carry a `HumanCommand`. Each one names the command
+/// the ledger will record and what `stockctl` must observe before it can say
+/// the platform did it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Audited {
+    /// Drain: the runtime leaves service through its shutdown plan.
+    Drain,
+    /// Stop: drain, then release the state directory.
+    Stop,
+    /// Reconcile against broker truth; the platform keeps serving.
+    Reconcile,
+}
+
+impl Audited {
+    /// Verb as typed, which is also the prefix of the command id.
+    const fn verb(self) -> &'static str {
+        match self {
+            Audited::Drain => "drain",
+            Audited::Stop => "stop",
+            Audited::Reconcile => "reconcile",
+        }
+    }
+}
 
 fn refused(message: impl Into<String>) -> SupervisorError {
     SupervisorError::Refused(message.into())
@@ -151,27 +176,20 @@ fn run() -> Result<ExitCode> {
             let config = load_config(args.value("--config")?)?;
             report_health(&args.state_dir, args.flag("--json"), &config)
         }
-        "drain" => {
+        "drain" | "stop" | "reconcile" => {
+            let audited = match verb.as_str() {
+                "drain" => Audited::Drain,
+                "stop" => Audited::Stop,
+                _ => Audited::Reconcile,
+            };
             let args = Args::parse(input, &[])?;
-            args.reject_unknown(&["--timeout-ms"])?;
-            submit(&args, ControlRequest::Drain)
-        }
-        "stop" => {
-            let args = Args::parse(input, &[])?;
-            args.reject_unknown(&["--timeout-ms"])?;
-            submit(&args, ControlRequest::Stop)
-        }
-        "reconcile" => {
-            let args = Args::parse(input, &[])?;
-            args.reject_unknown(&["--namespace", "--runtime-sid", "--account", "--config"])?;
+            let mut known = vec!["--namespace", "--runtime-sid", "--account", "--config"];
+            if audited != Audited::Reconcile {
+                known.push("--timeout-ms");
+            }
+            args.reject_unknown(&known)?;
             let config = load_config(args.value("--config")?)?;
-            reconcile(
-                &args.state_dir,
-                args.required("--namespace")?,
-                args.required("--runtime-sid")?,
-                args.required("--account")?,
-                &config,
-            )
+            command(audited, &args, &config)
         }
         "verify-platform-100" => verify_platform_100(input),
         other => Err(refused(format!("unknown command `{other}`\n{USAGE}"))),
@@ -438,20 +456,82 @@ fn live_supervisor(state_dir: &Path) -> Result<LockRecord> {
     Ok(record)
 }
 
-fn submit(args: &Args, request: ControlRequest) -> Result<ExitCode> {
+/// Runs one audited operator command and, for a lifecycle verb, waits until the
+/// platform's own published health shows what the command did.
+///
+/// There is no raw console path for any of these: the runtime refuses a console
+/// `RECONCILE` (`local.rs`: "use stock-human HumanCommand for audited
+/// reconciliation") and takes `DRAIN`/`STOP` only as applied `HumanCommand`s, so
+/// these verbs exist to spare an operator hand-assembling one.
+fn command(audited: Audited, args: &Args, config: &Config) -> Result<ExitCode> {
     let state_dir = args.state_dir.as_path();
-    let record = live_supervisor(state_dir)?;
+    // The whole invocation is judged before anything is touched: a missing
+    // namespace, identity or account is a usage error, not a half-issued
+    // command.
+    let namespace = args.required("--namespace")?;
+    let runtime_sid = args.required("--runtime-sid")?;
+    let account = args.required("--account")?;
     let timeout_ms = match args.value("--timeout-ms")? {
         Some(value) => value
             .parse::<u64>()
             .map_err(|error| refused(format!("--timeout-ms `{value}`: {error}")))?,
-        None => Config::default().stop_timeout_ms,
+        None => config.stop_timeout_ms,
     };
-    let marker = control::submit(state_dir, request, supervisor::now_ns()?)?;
-    println!("{} requested: {}", request.code(), marker.display());
+    // A lifecycle verb names a live supervisor, so "nothing owns this
+    // directory" is answered here rather than as a pipe failure further in.
+    let owner = match audited {
+        Audited::Reconcile => None,
+        Audited::Drain | Audited::Stop => Some(live_supervisor(state_dir)?),
+    };
+    let output = dispatch_human(audited, state_dir, namespace, runtime_sid, account, config)?;
+    // The record is stock-human's, printed unchanged: reinterpreting an audit
+    // record in a CLI would make two disagreeing accounts of the same command.
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    let Some(owner) = owner else {
+        return Ok(if output.status.success() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    };
+    if !output.status.success() {
+        return Err(refused(format!(
+            "stock-human did not complete the {} command; it stays recoverable in human.sqlite",
+            audited.verb()
+        )));
+    }
+    // Only an APPLIED command may be waited on. A REJECTED or missing record is
+    // a command the platform refused, and a CLI that then waited for a shutdown
+    // would be waiting for something nobody authorised.
+    let state = serde_json::from_slice::<Value>(output.stdout.trim_ascii())
+        .ok()
+        .and_then(|record| {
+            record
+                .get("state")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .ok_or_else(|| refused("stock-human printed no command record"))?;
+    if state != "APPLIED" {
+        return Err(refused(format!(
+            "the {} command ended {state}, not APPLIED",
+            audited.verb()
+        )));
+    }
+    await_effect(audited, state_dir, &owner, timeout_ms)
+}
+
+/// Waits for the supervisor's published document to reflect an APPLIED
+/// lifecycle command.
+fn await_effect(
+    audited: Audited,
+    state_dir: &Path,
+    owner: &LockRecord,
+    timeout_ms: u64,
+) -> Result<ExitCode> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
-        let gone = !record.is_live()?;
+        let gone = !owner.is_live()?;
         let document = health::read(state_dir, "stockctl.json").ok();
         let phase = document
             .as_ref()
@@ -465,10 +545,12 @@ fn submit(args: &Args, request: ControlRequest) -> Result<ExitCode> {
             .and_then(Value::as_str)
             .map(str::to_string);
         // STOP is only complete when the supervisor has released the directory;
-        // DRAIN is complete as soon as the services have left SERVING.
-        let reached = match request {
-            ControlRequest::Stop => gone,
-            ControlRequest::Drain | ControlRequest::Health => {
+        // DRAIN is complete as soon as the services have left SERVING. A
+        // reconcile never arrives here: it leaves the platform serving, so
+        // `command` returns as soon as its record is printed.
+        let reached = match audited {
+            Audited::Stop => gone,
+            Audited::Drain | Audited::Reconcile => {
                 gone || matches!(
                     phase.as_str(),
                     "DRAINING" | "STOPPING" | "STOPPED" | "FAILED"
@@ -488,26 +570,26 @@ fn submit(args: &Args, request: ControlRequest) -> Result<ExitCode> {
         }
         if Instant::now() >= deadline {
             return Err(refused(format!(
-                "{} was not reflected in stockctl.json within {timeout_ms}ms (phase = {phase})",
-                request.code()
+                "the applied {} command was not reflected in stockctl.json within {timeout_ms}ms \
+                 (phase = {phase})",
+                audited.verb()
             )));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-/// Runs the audited `stock-human` reconcile. There is no raw `RECONCILE` path
-/// here: the runtime refuses a console `RECONCILE` request
-/// (`local.rs`: "use stock-human HumanCommand for audited reconciliation"), and
-/// this verb exists so an operator never needs to hand-assemble one.
+/// Builds the `HumanCommand`, hands it to `stock-human` and returns what that
+/// console said. Nothing about authority is decided here.
 #[cfg(windows)]
-fn reconcile(
+fn dispatch_human(
+    audited: Audited,
     state_dir: &Path,
     namespace: &str,
     runtime_sid: &str,
     account: &str,
     config: &Config,
-) -> Result<ExitCode> {
+) -> Result<std::process::Output> {
     use std::io::Write;
     use stock_surface::{
         ActorId, CommandId, EntityId, EntityKind, EntityRef, HumanCommand, HumanCommandKind,
@@ -519,14 +601,22 @@ fn reconcile(
     let actor = stock_ipc::windows::process_user_sid(None)
         .map_err(|error| refused(format!("actor SID: {error}")))?;
     let field = |error: stock_surface::SurfaceError| refused(error.to_string());
+    let kind = HumanCommandKind::RiskReducing(match audited {
+        Audited::Drain => RiskReducing::Drain,
+        Audited::Stop => RiskReducing::Stop,
+        Audited::Reconcile => RiskReducing::RequestReconcile,
+    });
     let command = HumanCommand::new(
-        CommandId::new(format!("stockctl-reconcile-{now}")).map_err(field)?,
+        CommandId::new(format!("stockctl-{}-{now}", audited.verb())).map_err(field)?,
         ActorId::new(actor.as_str()).map_err(field)?,
-        HumanCommandKind::RiskReducing(RiskReducing::RequestReconcile),
+        kind,
         EntityRef::new(EntityKind::System, EntityId::new(account).map_err(field)?)
             .map_err(field)?,
         0,
         now,
+        // One minute of authority. A command that outlived its window is
+        // refused by the runtime's own TTL check, so a console left open, or a
+        // dispatch recovered after a later boot, cannot stop that boot.
         now + 60_000_000_000,
         HumanPayload::empty(),
     )
@@ -557,27 +647,20 @@ fn reconcile(
             .ok_or_else(|| refused("stock-human stdin was not piped"))?;
         writeln!(stdin, "{submission}")?;
     }
-    let output = child.wait_with_output()?;
-    // The record is stock-human's, printed unchanged: reinterpreting an audit
-    // record in a CLI would make two disagreeing accounts of the same command.
-    print!("{}", String::from_utf8_lossy(&output.stdout));
-    Ok(if output.status.success() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(child.wait_with_output()?)
 }
 
 #[cfg(not(windows))]
-fn reconcile(
+fn dispatch_human(
+    _audited: Audited,
     _state_dir: &Path,
     _namespace: &str,
     _runtime_sid: &str,
     _account: &str,
     _config: &Config,
-) -> Result<ExitCode> {
+) -> Result<std::process::Output> {
     Err(refused(
-        "reconcile goes through the authenticated Windows human pipe",
+        "operator commands go through the authenticated Windows human pipe",
     ))
 }
 

@@ -80,6 +80,19 @@ pub enum Request {
     Reconcile { request_id: String },
 }
 
+impl Request {
+    /// The contract string this request serializes as, for the messages a
+    /// supervisor prints about it.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Request::Health => "HEALTH",
+            Request::Drain => "DRAIN",
+            Request::Stop => "STOP",
+            Request::Reconcile { .. } => "RECONCILE",
+        }
+    }
+}
+
 /// Only read/safety control traffic exists in this slice. There is no order
 /// submit variant, broker adapter, credential loader or live-mode switch.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -398,7 +411,18 @@ impl HostService {
         }
         crate::human::read_dispatched(&self.directory.join("human.sqlite"), request)?;
         let result = self.durable.apply_human(request, peer, now);
-        self.storage_result(result)
+        let receipt = self.storage_result(result)?;
+        // Durable-before-action: the receipt above is committed, so the audited
+        // shutdown starts only once the evidence of who asked for it exists.
+        // DRAIN and STOP enter the one canonical shutdown plan; what separates
+        // them is the command the ledger recorded, not a second code path.
+        if matches!(
+            receipt.result,
+            Ok(stock_runtime::human::HumanEffect::Drain | stock_runtime::human::HumanEffect::Stop)
+        ) {
+            self.begin_drain(now)?;
+        }
+        Ok(receipt)
     }
 
     /// Deterministic driver; the OS loop supplies implementations, tests supply

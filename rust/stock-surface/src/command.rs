@@ -227,6 +227,15 @@ code_enum! {
         PauseNewRisk => "PAUSE_NEW_RISK",
         /// Ask execution to reconcile against broker truth.
         RequestReconcile => "REQUEST_RECONCILE",
+        /// Take the account's runtime out of service: stop new risk and settle
+        /// the work already outstanding through the canonical shutdown plan.
+        Drain => "DRAIN",
+        /// Drain and complete the shutdown: lease released, process down.
+        ///
+        /// IN-0093 puts a controlled shutdown on the same authenticated
+        /// command ledger as every other operator action, which is why it is a
+        /// command here rather than a file an operator drops somewhere.
+        Stop => "STOP",
     }
 }
 
@@ -257,7 +266,7 @@ pub enum HumanCommandKind {
 
 impl HumanCommandKind {
     /// Every command, in declaration order.
-    pub const ALL: [HumanCommandKind; 11] = [
+    pub const ALL: [HumanCommandKind; 13] = [
         HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
@@ -267,6 +276,8 @@ impl HumanCommandKind {
         HumanCommandKind::RiskReducing(RiskReducing::KillActivate),
         HumanCommandKind::RiskReducing(RiskReducing::PauseNewRisk),
         HumanCommandKind::RiskReducing(RiskReducing::RequestReconcile),
+        HumanCommandKind::RiskReducing(RiskReducing::Drain),
+        HumanCommandKind::RiskReducing(RiskReducing::Stop),
         HumanCommandKind::Neutral(NeutralCommand::Note),
         HumanCommandKind::Neutral(NeutralCommand::Acknowledge),
     ];
@@ -298,9 +309,10 @@ impl HumanCommandKind {
     /// [`RiskClass::Reducing`] — every command in it either removes exposure
     /// ([`RiskReducing::Reduce`], [`RiskReducing::Exit`]) or engages a
     /// monotone brake ([`RiskReducing::KillActivate`],
-    /// [`RiskReducing::PauseNewRisk`]) or asks for broker truth
-    /// ([`RiskReducing::RequestReconcile`]), and none of them can make the
-    /// position larger than the operator's stale screen showed, whichever
+    /// [`RiskReducing::PauseNewRisk`]) or takes the runtime out of service
+    /// ([`RiskReducing::Drain`], [`RiskReducing::Stop`]) or asks for broker
+    /// truth ([`RiskReducing::RequestReconcile`]), and none of them can make
+    /// the position larger than the operator's stale screen showed, whichever
     /// revision the runtime applies it to. "가능한 범위" is the runtime's half:
     /// a trim for more than is still held is not silently re-interpreted here,
     /// it is a command the runtime refuses when it evaluates it.

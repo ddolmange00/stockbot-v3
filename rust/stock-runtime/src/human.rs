@@ -123,7 +123,8 @@ impl HumanHandoff {
 }
 
 /// Effect of an accepted command. Account controls are applied by the host in
-/// the same transaction as the receipt; handoffs travel to execd as evidence.
+/// the same transaction as the receipt; handoffs travel to execd as evidence;
+/// lifecycle effects are carried out by the host after that receipt is durable.
 // A receipt value built once per command; the protective handoff carries the
 // lot snapshot it was validated against, so the size gap is the evidence itself.
 #[allow(clippy::large_enum_variant)]
@@ -134,6 +135,11 @@ pub enum HumanEffect {
     KillActivate,
     /// Pause new risk for the account.
     PauseNewRisk,
+    /// Take this runtime out of service through its own shutdown plan. Not a
+    /// handoff: the host that persisted this receipt is the process that drains.
+    Drain,
+    /// Drain and complete the shutdown (IN-0093 controlled shutdown).
+    Stop,
     /// Execution request recorded for execd; never a live-order permission.
     Handoff(HumanHandoff),
 }
@@ -220,10 +226,20 @@ fn effect(
             "risk-increasing and unsupported commands are disabled; live enable and kill release are refused",
         );
     };
-    if matches!(
-        kind,
-        RiskReducing::KillActivate | RiskReducing::PauseNewRisk | RiskReducing::RequestReconcile
-    ) {
+    // Account-scoped commands, matched exhaustively: a new brake cannot inherit
+    // another one's effect by falling into a catch-all arm.
+    let account_scoped = match kind {
+        RiskReducing::KillActivate => Some(HumanEffect::KillActivate),
+        RiskReducing::PauseNewRisk => Some(HumanEffect::PauseNewRisk),
+        RiskReducing::Drain => Some(HumanEffect::Drain),
+        RiskReducing::Stop => Some(HumanEffect::Stop),
+        RiskReducing::RequestReconcile => Some(HumanEffect::Handoff(HumanHandoff::Reconcile {
+            command_id: command.command_id().clone(),
+            account: request.account.clone(),
+        })),
+        RiskReducing::Reduce | RiskReducing::Exit => None,
+    };
+    if let Some(effect) = account_scoped {
         if command.target().kind() != EntityKind::System
             || command.target().id().as_str() != request.account.as_str()
             || !command.payload().is_empty()
@@ -232,14 +248,7 @@ fn effect(
                 "account controls require SYSTEM target equal to account and an empty payload",
             );
         }
-        return Ok(match kind {
-            RiskReducing::KillActivate => HumanEffect::KillActivate,
-            RiskReducing::PauseNewRisk => HumanEffect::PauseNewRisk,
-            _ => HumanEffect::Handoff(HumanHandoff::Reconcile {
-                command_id: command.command_id().clone(),
-                account: request.account.clone(),
-            }),
-        });
+        return Ok(effect);
     }
     let position = position.ok_or("protective target is not an open long position")?;
     if command.target().kind() != EntityKind::Position

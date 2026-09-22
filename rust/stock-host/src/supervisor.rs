@@ -6,16 +6,22 @@
 //! runbook with zero hidden manual steps. This module is that supervisor;
 //! `bin/stockctl.rs` is its command line.
 //!
-//! # Why the supervisor has to be the parent
+//! # Who may stop the platform, and who only follows
+//!
+//! A drain or a stop is an operator action, so it travels the one authenticated
+//! path this project has: `stockctl drain|stop` → `HumanCommand` → `stock-human`
+//! → the runtime's authenticated human pipe → a durable APPLIED/REJECTED
+//! receipt (IN-0019, IN-0037, IN-0093). The supervisor takes **no** shutdown
+//! request from anybody. It reads the runtime's published `lifecycle_state`,
+//! and when the runtime has begun to drain it mirrors that decision onto execd,
+//! which has no human pipe of its own. A supervisor that accepted a request
+//! file would be a second, unauthenticated way to stop trading.
 //!
 //! A service's entire control channel is its own stdin/stdout
-//! (`local.rs::commands` and `HostService::snapshot`). Only the process that
-//! spawned it holds those handles, so no second process can ask a service
-//! anything. The supervisor therefore owns the pipes, and every other
-//! `stockctl` invocation talks to the **supervisor** through
-//! [`control`] request markers — this project's existing surface pattern
-//! (`stockbot/surface/surface_requests.py`). No new socket, named pipe or
-//! wire protocol is introduced.
+//! (`local.rs::commands` and `HostService::snapshot`), and only the process that
+//! spawned it holds those handles. That is what the supervisor uses to pass the
+//! mirrored `DRAIN`/`STOP` to execd and to poll both children for health; no
+//! new socket, named pipe or wire protocol is introduced.
 //!
 //! # Boot dependency order
 //!
@@ -27,7 +33,6 @@
 //! `start_timeout_ms` at either gate terminates the children and exits non-zero.
 
 pub mod config;
-pub mod control;
 pub mod health;
 pub mod legacy;
 pub mod lock;
@@ -46,8 +51,8 @@ use sha2::{Digest, Sha256};
 use stock_runtime::lifecycle::ServiceKind;
 use stock_runtime::reaper::{ChildRecord, ChildRecordWire, CommandHash, LeaseId, Pid};
 
+use crate::service::Request;
 use config::Config;
-use control::{ControlRequest, RejectedMarker};
 use health::{ChildHealth, ChildMeta, Phase, SupervisorHealth};
 use legacy::LegacyScan;
 use lock::Lock;
@@ -267,11 +272,19 @@ impl Managed {
         }
     }
 
-    fn send(&mut self, request: ControlRequest) {
+    /// Writes one request on the child's own stdin control channel, in the
+    /// vocabulary the child itself defines ([`Request`]).
+    fn send(&mut self, request: &Request) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let payload = format!("{{\"request\":\"{}\"}}\n", request.code());
+        let payload = match serde_json::to_string(request) {
+            Ok(payload) => format!("{payload}\n"),
+            Err(error) => {
+                self.fault = Some(format!("{} control encode: {error}", request.code()));
+                return;
+            }
+        };
         let written = running
             .stdin
             .write_all(payload.as_bytes())
@@ -379,7 +392,6 @@ pub struct Supervisor {
     started_at_ns: i64,
     legacy: LegacyScan,
     legacy_scanned: Instant,
-    rejected: Vec<RejectedMarker>,
     fault: Option<String>,
     boot_report: Vec<String>,
     published: BTreeMap<String, (String, Instant)>,
@@ -429,7 +441,6 @@ impl Supervisor {
             started_at_ns,
             legacy: LegacyScan::default(),
             legacy_scanned: Instant::now(),
-            rejected: Vec::new(),
             fault: None,
             boot_report: reaped,
             published: BTreeMap::new(),
@@ -454,9 +465,9 @@ impl Supervisor {
         &mut self.services[1]
     }
 
-    /// Installs the Ctrl-C handler, which is treated exactly like a `STOP`
-    /// marker: an operator interrupting the foreground supervisor gets the same
-    /// audited drain as one running `stockctl stop`.
+    /// Installs the Ctrl-C handler. The console signal reaches every process in
+    /// the group, so the children begin their own drains; this flag is what
+    /// stops the supervisor from restarting them and bounds the wait.
     fn watch_interrupt(&self) {
         let flag = Arc::clone(&self.interrupt);
         std::thread::spawn(move || {
@@ -588,7 +599,7 @@ impl Supervisor {
                 .is_none_or(|at| at.elapsed() >= interval)
             {
                 service.last_health = Some(Instant::now());
-                service.send(ControlRequest::Health);
+                service.send(&Request::Health);
             }
         }
     }
@@ -608,7 +619,7 @@ impl Supervisor {
             if self.interrupt.swap(false, Ordering::SeqCst) {
                 self.begin_stop();
             }
-            self.poll_control();
+            self.follow_runtime();
             self.rescan_legacy();
             self.supervise_children()?;
             self.advance_shutdown()?;
@@ -632,27 +643,23 @@ impl Supervisor {
         }
     }
 
-    fn poll_control(&mut self) {
-        let (markers, rejected) = match control::poll(&self.state_dir) {
-            Ok(result) => result,
-            Err(error) => {
-                self.rejected.push(RejectedMarker {
-                    name: "<control directory>".to_string(),
-                    error: error.to_string(),
-                });
-                return;
-            }
-        };
-        self.rejected.extend(rejected);
-        // Bounded: an operator scripting a loop cannot grow the document forever.
-        let overflow = self.rejected.len().saturating_sub(32);
-        self.rejected.drain(..overflow);
-        for marker in markers {
-            match marker.request {
-                ControlRequest::Health => self.publish(true),
-                ControlRequest::Drain => self.begin_drain(),
-                ControlRequest::Stop => self.begin_stop(),
-            }
+    /// Follows the runtime's own audited lifecycle.
+    ///
+    /// The runtime enters `DRAINING` because an authenticated `HumanCommand`
+    /// (`DRAIN`/`STOP`) was applied against its command ledger, because the
+    /// console interrupted it, or because it fenced itself. Whichever it was,
+    /// the decision and its evidence are the runtime's; the supervisor's job is
+    /// to carry it to execd, which has no human pipe, and to stop restarting
+    /// children that are on their way out.
+    ///
+    /// A snapshot that never arrives is not a missed shutdown: the child's
+    /// health sink may drop an intermediate snapshot under load, so `STOPPED`
+    /// alone is enough to complete the sequence.
+    fn follow_runtime(&mut self) {
+        match self.services[0].lifecycle_state() {
+            Some("DRAINING") => self.begin_drain(),
+            Some("STOPPED") => self.begin_stop(),
+            _ => {}
         }
     }
 
@@ -732,6 +739,9 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Mirrors a runtime drain onto execd. The runtime is already draining by
+    /// its own audited decision — the producer stopped first, so execd settles
+    /// what it holds with nothing new arriving.
     fn begin_drain(&mut self) {
         if !matches!(self.phase, Phase::Starting | Phase::Serving) {
             return;
@@ -739,10 +749,7 @@ impl Supervisor {
         self.phase = Phase::Draining;
         self.shutdown_deadline =
             Some(Instant::now() + Duration::from_millis(self.config.stop_timeout_ms));
-        // Runtime first: it is the decision producer, so no new intent reaches
-        // execd while execd is still able to settle what it already holds.
-        self.runtime().send(ControlRequest::Drain);
-        self.execd().send(ControlRequest::Drain);
+        self.execd().send(&Request::Drain);
         self.publish(true);
     }
 
@@ -751,8 +758,9 @@ impl Supervisor {
             return;
         }
         if self.phase != Phase::Draining {
-            self.runtime().send(ControlRequest::Drain);
-            self.execd().send(ControlRequest::Drain);
+            // The DRAINING snapshot was never seen; execd still has to drain
+            // before it is told to stop.
+            self.execd().send(&Request::Drain);
         }
         self.phase = Phase::Stopping;
         self.stop_sent = false;
@@ -778,10 +786,9 @@ impl Supervisor {
                         self.config.stop_timeout_ms
                     ));
                 }
-                // execd first: it owns the broker-facing side, so it finishes
-                // before the producer that could hand it more work.
-                self.execd().send(ControlRequest::Stop);
-                self.runtime().send(ControlRequest::Stop);
+                // Only execd: the runtime stops on its own audited command, and
+                // this sequence is entered because it already did.
+                self.execd().send(&Request::Stop);
                 self.stop_sent = true;
                 self.shutdown_deadline =
                     Some(Instant::now() + Duration::from_millis(self.config.stop_timeout_ms));
@@ -808,12 +815,18 @@ impl Supervisor {
 
     /// Orphan reaper for this supervisor's own children: `STOP`, wait, and only
     /// then terminate the exact recorded process.
+    ///
+    /// This runs when the supervisor itself is leaving — after a failure, a
+    /// refused boot or a console interrupt — and it is the last thing between a
+    /// child and `TerminateProcess`. It is not a control plane: a parent can
+    /// always end its own child, and asking it to shut down first is what keeps
+    /// the durable state intact. Nothing outside this process can reach it.
     pub fn shutdown(&mut self) {
         if self.services.iter().all(|s| s.running.is_none()) {
             return;
         }
         for index in [1, 0] {
-            self.services[index].send(ControlRequest::Stop);
+            self.services[index].send(&Request::Stop);
         }
         let deadline = Instant::now() + Duration::from_millis(self.config.stop_timeout_ms);
         while Instant::now() < deadline {
@@ -915,7 +928,6 @@ impl Supervisor {
                 .iter()
                 .map(|s| s.kind.code().to_string())
                 .collect(),
-            rejected_controls: self.rejected.clone(),
             fault: self.fault.clone(),
         };
         match serde_json::to_string_pretty(&overview) {

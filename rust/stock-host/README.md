@@ -44,7 +44,14 @@ process's stdin for the small local control contract:
 ```
 
 Ctrl-C also requests controlled shutdown. EOF does not stop the service.
-`DRAIN` and `STOP` both run the canonical shutdown plan through STOPPED. A raw
+`DRAIN` and `STOP` both run the canonical shutdown plan through STOPPED. This
+channel belongs to whichever process spawned the service and holds its stdin;
+under `stockctl` that is the supervisor, which uses it to mirror the runtime's
+own audited drain onto execd. An **operator** drains or stops the platform with
+`stockctl drain`/`stockctl stop`, which are `HumanCommand`s (`DRAIN`/`STOP`,
+risk-reducing, account-scoped) carrying actor identity, command id, TTL and an
+APPLIED/REJECTED receipt — IN-0093 puts a controlled shutdown on the same
+ledger as every other operator action. A raw
 console `RECONCILE` is refused: reconcile is an audited `HumanCommand` that the
 `stock-human` console persists in `human.sqlite`, dispatches over the
 authenticated human pipe and finishes from the runtime receipt; the runtime then
@@ -76,7 +83,12 @@ proves it. Do not reorder.
 | 6 | `stockctl health` — `stockctl.json` SERVING, both services RUNNING with `host_safety_verified=true`. `READY` is **not** reachable in this slice (`CALENDAR_LOADED`, `COMMON_TRUTH_HEALTH`, execd broker conditions have no producer yet) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy). |
 | 7 | **Rollback** = `stockctl stop`. Reviving the Python authority is an owner decision, never automatic: the fence stays latched while any of `rust-authority.v1`, `runtime.sqlite`, `execution.sqlite` exists in the state root. | `legacy_retirement.py` (`_AUTHORITY_ARTIFACTS`). |
 
-`stockctl reconcile` is the only reconcile path (audited `HumanCommand` through `stock-human`); a raw console `RECONCILE` is refused.
+`stockctl reconcile`, `stockctl drain` and `stockctl stop` are all the same
+audited path — a `HumanCommand` through `stock-human` and the authenticated
+human pipe — and they are the only one: a raw console `RECONCILE` is refused,
+and no file anywhere in the state directory can drain or stop the platform.
+They therefore need the runtime's human pipe arguments:
+`stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <id>`.
 
 ## Composition and authority
 

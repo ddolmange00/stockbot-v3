@@ -8,7 +8,7 @@ use stock_host::{
 };
 use stock_runtime::{
     human::{HumanEffect, HumanHandoff, HumanRequest},
-    lifecycle::ServiceKind,
+    lifecycle::{ServiceKind, ServiceState},
 };
 use stock_surface::*;
 
@@ -344,6 +344,86 @@ fn stale_neutral_and_risk_increase_refuse_and_approval_never_enables_live() {
     assert_eq!(count(&temp.db("runtime.sqlite"), "kill_switch"), 0);
     assert!(runtime.snapshot().new_risk_blocked);
     assert!(!runtime.snapshot().broker_write_capable);
+}
+
+/// IN-0093: a controlled shutdown is an authenticated operator command on the
+/// same ledger as every other one. The lifecycle moves, and nothing about the
+/// account's control state does.
+#[test]
+fn drain_and_stop_move_the_lifecycle_and_leave_control_state_alone() {
+    for (id, kind, expected) in [
+        ("drain", RiskReducing::Drain, HumanEffect::Drain),
+        ("stop", RiskReducing::Stop, HumanEffect::Stop),
+    ] {
+        let temp = Temp::new();
+        let mut surface = temp.surface(1);
+        let mut runtime = temp.runtime(1);
+        assert_eq!(runtime.snapshot().lifecycle_state, ServiceState::Recovering);
+        let req = request(id, "KR", reducing(kind), 0);
+        persist(&mut surface, &req);
+        let req = dispatch(&mut surface, &req, 2);
+        let receipt = runtime.apply_human(&req, &auth(), now(3)).unwrap();
+
+        assert_eq!(receipt.result.as_ref().unwrap(), &expected);
+        assert_eq!(runtime.snapshot().lifecycle_state, ServiceState::Draining);
+        // Durable before action: the receipt is the evidence of who asked.
+        let db = temp.db("runtime.sqlite");
+        assert_eq!(count(&db, "human_runtime_receipts"), 1);
+        // A shutdown is not account control state. Nothing was latched that a
+        // later boot would inherit, and no execution handoff was invented.
+        assert!(receipt.control_after.is_none());
+        assert_eq!(count(&db, "kill_switch"), 0);
+        assert_eq!(count(&db, "human_account_control"), 0);
+        assert_eq!(count(&db, "human_execution_handoffs"), 0);
+
+        surface.finish(&receipt).unwrap();
+        assert_eq!(
+            surface
+                .record(req.command.command_id())
+                .unwrap()
+                .unwrap()
+                .state(),
+            State::Applied
+        );
+
+        // The ledger stays the only way in: a second command against a runtime
+        // that is already draining is refused, not applied twice.
+        let again = request(&format!("{id}-again"), "KR", reducing(kind), 0);
+        persist(&mut surface, &again);
+        let again = dispatch(&mut surface, &again, 4);
+        assert!(runtime.apply_human(&again, &auth(), now(5)).is_err());
+        assert_eq!(count(&db, "human_runtime_receipts"), 1);
+    }
+}
+
+/// The hazard a request file had and a command does not: a shutdown that was
+/// durably dispatched before a crash must not stop whatever boots next.
+#[test]
+fn a_stop_that_outlived_its_ttl_cannot_shut_a_later_boot_down() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let req = request("stale-stop", "KR", reducing(RiskReducing::Stop), 0);
+    persist(&mut surface, &req);
+    let req = dispatch(&mut surface, &req, 3);
+    // The TTL (now(100)) elapses while nothing is running; the next boot is the
+    // first process to see this command.
+    let mut runtime = temp.runtime(200);
+    let receipt = runtime.apply_human(&req, &auth(), now(201)).unwrap();
+
+    assert_eq!(
+        receipt.result.as_ref().unwrap_err().reason(),
+        RejectReason::Expired
+    );
+    assert_eq!(runtime.snapshot().lifecycle_state, ServiceState::Recovering);
+    surface.finish(&receipt).unwrap();
+    assert_eq!(
+        surface
+            .record(req.command.command_id())
+            .unwrap()
+            .unwrap()
+            .state(),
+        State::Rejected
+    );
 }
 
 #[test]

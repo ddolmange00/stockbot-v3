@@ -2,8 +2,9 @@
 //!
 //! Every test starts the actual supervisor executable, which starts the actual
 //! `stock-runtime.exe` and `stock-execd.exe` over real Named Pipes, and then
-//! drives it the way an operator would: by leaving request markers and reading
-//! published health. Nothing is stubbed and no test is `#[ignore]`d.
+//! drives it the way an operator would: audited `HumanCommand`s over the real
+//! authenticated human pipe, and published health read back from disk. Nothing
+//! is stubbed and no test is `#[ignore]`d.
 //!
 //! Hermetic by construction: each test owns a temporary directory, its own pipe
 //! namespace, its own autostart directory and its own legacy marker string, so
@@ -17,6 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
 const STOCKCTL: &str = env!("CARGO_BIN_EXE_stockctl");
@@ -200,6 +202,24 @@ legacy_autostart_dirs = ['{autostart}']
             .unwrap()
     }
 
+    /// An audited operator verb (`drain`, `stop`, `reconcile`) with exactly the
+    /// arguments an operator types: the human pipe of this platform and the one
+    /// account it serves. The actor is not an argument — `stockctl` reads it
+    /// from the OS.
+    fn control(&self, verb: &str) -> std::process::Output {
+        self.run(
+            verb,
+            &[
+                "--namespace",
+                &self.namespace,
+                "--runtime-sid",
+                &self.sid,
+                "--account",
+                "KR",
+            ],
+        )
+    }
+
     fn document(&self, name: &str) -> Option<Value> {
         let bytes = std::fs::read(self.path().join("health").join(name)).ok()?;
         Some(serde_json::from_slice(&bytes).unwrap())
@@ -210,6 +230,8 @@ legacy_autostart_dirs = ['{autostart}']
 struct Started {
     child: Child,
     root: PathBuf,
+    namespace: String,
+    sid: String,
 }
 
 impl Started {
@@ -224,6 +246,8 @@ impl Started {
         Started {
             child,
             root: setup.path().to_path_buf(),
+            namespace: setup.namespace.clone(),
+            sid: setup.sid.clone(),
         }
     }
 
@@ -269,7 +293,16 @@ impl Drop for Started {
         }
         // Ask for a graceful stop before killing: a failing test must not leave
         // two services holding the temporary directory open.
-        let _ = Command::new(STOCKCTL).arg("stop").arg(&self.root).output();
+        let _ = Command::new(STOCKCTL)
+            .arg("stop")
+            .arg(&self.root)
+            .arg("--namespace")
+            .arg(&self.namespace)
+            .arg("--runtime-sid")
+            .arg(&self.sid)
+            .arg("--account")
+            .arg("KR")
+            .output();
         let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if self.child.try_wait().unwrap().is_some() {
@@ -429,7 +462,7 @@ fn cold_boot_publishes_health_reconciles_and_stop_releases_the_directory() {
         "{refused:?}"
     );
 
-    let stop = setup.run("stop", &[]);
+    let stop = setup.control("stop");
     assert!(stop.status.success(), "{stop:?}");
     assert_eq!(started.wait_exit(90), 0);
 
@@ -473,14 +506,29 @@ fn cold_boot_publishes_health_reconciles_and_stop_releases_the_directory() {
 }
 
 #[test]
-fn a_drain_marker_moves_both_services_out_of_service() {
+fn an_audited_drain_moves_both_services_out_of_service() {
     let _serial = serial();
     let setup = Setup::isolated("stockctl-drain");
     let mut started = Started::spawn(&setup);
     serving(&setup, &mut started);
 
-    let drain = setup.run("drain", &[]);
+    let drain = setup.control("drain");
     assert!(drain.status.success(), "{drain:?}");
+    // The command that did it, named in the operator's own audit record.
+    let line = drain
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .next()
+        .expect("record line");
+    let record: Value = serde_json::from_slice(line.trim_ascii()).unwrap();
+    assert_eq!(record["state"], "APPLIED", "{record:#}");
+    assert_eq!(record["command"]["kind"], "DRAIN", "{record:#}");
+    assert_eq!(record["command"]["actor"], setup.sid, "{record:#}");
+    assert!(
+        record["command"]["expires_at_ns"].as_i64().unwrap()
+            > record["command"]["issued_at_ns"].as_i64().unwrap(),
+        "{record:#}"
+    );
     assert_eq!(started.wait_exit(90), 0);
 
     for name in ["stock-runtime.json", "stock-execd.json"] {
@@ -495,12 +543,93 @@ fn a_drain_marker_moves_both_services_out_of_service() {
     // release their leases, so the supervisor has nothing left to supervise.
     let overview = setup.document("stockctl.json").unwrap();
     assert_eq!(overview["phase"], "STOPPED", "{overview:#}");
-    // The consumed marker is retained where an operator can see it.
-    let done: Vec<_> = std::fs::read_dir(setup.path().join("control").join("done"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(done.len(), 1, "{done:?}");
+    // No file asked for this drain, and none was written to ask for it.
+    assert!(!setup.path().join("control").exists());
+    // The audit survives the platform it stopped.
+    let commands = Connection::open_with_flags(
+        setup.path().join("human.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let (kind, actor, state): (String, String, String) = commands
+        .query_row(
+            "SELECT kind,issued_by,state FROM human_commands",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((kind.as_str(), state.as_str()), ("DRAIN", "APPLIED"));
+    assert_eq!(actor, setup.sid);
+}
+
+/// The boundary GPT-0052 found open: a process that can write the state
+/// directory must not be able to stop the platform. Nothing here is
+/// authenticated, so nothing here is obeyed.
+#[test]
+fn files_written_into_the_state_directory_cannot_stop_the_platform() {
+    let _serial = serial();
+    let setup = Setup::isolated("stockctl-file-guard");
+    let mut started = Started::spawn(&setup);
+    serving(&setup, &mut started);
+
+    // Every shape the retired marker channel accepted, plus the one it refused.
+    let control = setup.path().join("control");
+    std::fs::create_dir_all(&control).unwrap();
+    for (name, body) in [
+        ("00000000000000000001-guard-0.json", r#"{"request":"STOP"}"#),
+        (
+            "00000000000000000002-guard-0.json",
+            r#"{"request":"DRAIN"}"#,
+        ),
+        (
+            "00000000000000000003-guard-0.json",
+            r#"{"request":"STOP","issued_at_ns":1}"#,
+        ),
+    ] {
+        std::fs::write(control.join(name), body).unwrap();
+    }
+    std::fs::write(
+        setup.path().join("outside.json"),
+        br#"{"request":"STOP","issued_at_ns":1}"#,
+    )
+    .unwrap();
+    // A forged receipt cannot speak for the runtime either: the human pipe, not
+    // a file, is what the runtime answers.
+    std::fs::write(
+        setup.path().join("human_commands.json"),
+        br#"{"state":"APPLIED","command":{"kind":"STOP"}}"#,
+    )
+    .unwrap();
+
+    // Long enough that several supervisor ticks and legacy rescans have run.
+    std::thread::sleep(Duration::from_secs(3));
+    let overview = setup.document("stockctl.json").unwrap();
+    assert_eq!(overview["phase"], "SERVING", "{overview:#}");
+    assert_eq!(overview["fault"], Value::Null, "{overview:#}");
+    assert!(started.alive());
+    for name in ["stock-runtime.json", "stock-execd.json"] {
+        let document = setup.document(name).unwrap();
+        assert_eq!(document["supervisor"]["running"], true, "{document:#}");
+        assert_eq!(
+            document["supervisor"]["drain_observed"], false,
+            "{document:#}"
+        );
+    }
+    // The files were never read, so they were never consumed either.
+    for name in [
+        "00000000000000000001-guard-0.json",
+        "00000000000000000002-guard-0.json",
+        "00000000000000000003-guard-0.json",
+    ] {
+        assert!(control.join(name).exists(), "{name} was consumed");
+    }
+    assert!(!control.join("done").exists());
+    assert!(!control.join("rejected").exists());
+
+    // The authenticated path still works on the same platform.
+    let stop = setup.control("stop");
+    assert!(stop.status.success(), "{stop:?}");
+    assert_eq!(started.wait_exit(90), 0);
 }
 
 #[test]
@@ -518,7 +647,7 @@ fn a_second_start_cannot_take_over_a_supervised_directory() {
     assert!(started.alive());
     assert_eq!(setup.document("stockctl.json").unwrap()["phase"], "SERVING");
 
-    assert!(setup.run("stop", &[]).status.success());
+    assert!(setup.control("stop").status.success());
     assert_eq!(started.wait_exit(90), 0);
 }
 
@@ -540,7 +669,7 @@ fn a_crashed_supervisors_lock_is_reclaimed_but_a_live_owner_is_not_overridden() 
             .unwrap();
     assert_ne!(record["pid"], 4_294_967_295_u32, "{record:#}");
     assert!(record["start_time_ns"].as_i64().unwrap() > 0, "{record:#}");
-    assert!(setup.run("stop", &[]).status.success());
+    assert!(setup.control("stop").status.success());
     assert_eq!(started.wait_exit(90), 0);
 
     // A record naming a process that really is alive, while the OS lock is free,
@@ -606,7 +735,7 @@ fn a_crashed_execd_is_restarted_once_and_reconnects() {
     let health = setup.run("health", &["--json"]);
     assert!(health.status.success(), "{health:?}");
 
-    assert!(setup.run("stop", &[]).status.success());
+    assert!(setup.control("stop").status.success());
     assert_eq!(started.wait_exit(90), 0);
 }
 
@@ -692,7 +821,7 @@ fn the_desk_boot_shortcut_is_not_a_legacy_daemon_but_a_runner_autostart_is() {
             .is_empty(),
         "{overview:#}"
     );
-    assert!(setup.run("stop", &[]).status.success());
+    assert!(setup.control("stop").status.success());
     assert_eq!(started.wait_exit(90), 0);
 
     // The same desk shortcut plus one retired runner, on a clean directory.
@@ -768,57 +897,6 @@ fn health_reports_missing_documents_instead_of_calling_them_healthy() {
 }
 
 #[test]
-fn a_control_marker_that_is_not_a_plain_file_is_refused() {
-    let _serial = serial();
-    let setup = Setup::isolated("stockctl-marker-guard");
-    let mut started = Started::spawn(&setup);
-    serving(&setup, &mut started);
-
-    let control = setup.path().join("control");
-    std::fs::create_dir_all(&control).unwrap();
-    // A STOP marker outside the control directory, and an entry inside it that
-    // is not a plain file. A symbolic link needs a privilege this machine may
-    // not grant, so the fallback is a directory entry; both are refused by the
-    // same rule, and neither is followed.
-    let outside = setup.path().join("outside.json");
-    std::fs::write(&outside, br#"{"request":"STOP","issued_at_ns":1}"#).unwrap();
-    let entry = control.join("00000000000000000001-guard-0.json");
-    let kind = match std::os::windows::fs::symlink_file(&outside, &entry) {
-        Ok(()) => "symlink",
-        Err(_) => {
-            std::fs::create_dir(&entry).unwrap();
-            "directory"
-        }
-    };
-
-    started.wait(&setup, 30, |document| {
-        !document["rejected_controls"].as_array().unwrap().is_empty()
-    });
-    let overview = setup.document("stockctl.json").unwrap();
-    let rejected = overview["rejected_controls"].as_array().unwrap();
-    assert_eq!(rejected.len(), 1, "{kind}: {overview:#}");
-    assert!(
-        rejected[0]["error"]
-            .as_str()
-            .unwrap()
-            .contains("regular files"),
-        "{kind}: {overview:#}"
-    );
-    // Refused, not obeyed: the platform is still serving and the entry moved.
-    assert_eq!(overview["phase"], "SERVING", "{kind}: {overview:#}");
-    assert!(started.alive(), "{kind}");
-    assert!(!entry.exists(), "{kind}: the entry must be moved aside");
-    assert!(control.join("rejected").exists(), "{kind}");
-    assert!(
-        !control.join("done").exists(),
-        "{kind}: nothing was accepted"
-    );
-
-    assert!(setup.run("stop", &[]).status.success());
-    assert_eq!(started.wait_exit(90), 0);
-}
-
-#[test]
 fn an_unknown_configuration_key_fails_the_boot_before_anything_is_owned() {
     let _serial = serial();
     let root = Temp::new("stockctl-bad-config");
@@ -864,10 +942,14 @@ fn an_unknown_configuration_key_fails_the_boot_before_anything_is_owned() {
 fn drain_and_stop_refuse_when_no_supervisor_owns_the_directory() {
     let _serial = serial();
     let root = Temp::new("stockctl-no-owner");
+    let sid = windows::current_user_sid().unwrap();
     for verb in ["drain", "stop"] {
         let output = Command::new(STOCKCTL)
             .arg(verb)
             .arg(root.path())
+            .args(["--namespace", "absent-namespace"])
+            .args(["--runtime-sid", &sid])
+            .args(["--account", "KR"])
             .output()
             .unwrap();
         assert!(!output.status.success(), "{verb}: {output:?}");
@@ -875,9 +957,29 @@ fn drain_and_stop_refuse_when_no_supervisor_owns_the_directory() {
             String::from_utf8_lossy(&output.stderr).contains("no supervisor owns"),
             "{verb}: {output:?}"
         );
+        // Refused before anything durable was written: no command was taken in
+        // against a platform that does not exist.
+        assert!(!root.path().join("human.sqlite").exists(), "{verb}");
+        assert!(!root.path().join("control").exists(), "{verb}");
+    }
+
+    // The same verbs refuse an incomplete invocation rather than inventing the
+    // namespace, the runtime identity or the account.
+    for missing in [
+        vec!["--namespace", "absent-namespace"],
+        vec!["--runtime-sid", &sid],
+        vec!["--account", "KR"],
+    ] {
+        let output = Command::new(STOCKCTL)
+            .arg("stop")
+            .arg(root.path())
+            .args(&missing)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{missing:?}: {output:?}");
         assert!(
-            !root.path().join("control").exists(),
-            "{verb} left a marker nobody will read"
+            String::from_utf8_lossy(&output.stderr).contains("is required"),
+            "{missing:?}: {output:?}"
         );
     }
 }
@@ -948,7 +1050,7 @@ fn a_health_document_is_written_atomically_and_is_never_half_read() {
         reads > 50,
         "only {reads} reads; the loop did not exercise this"
     );
-    assert!(setup.run("stop", &[]).status.success());
+    assert!(setup.control("stop").status.success());
     assert_eq!(started.wait_exit(90), 0);
     // Staging files never survive a publication. Judged once publishing has
     // stopped: while the supervisor runs, a `.tmp-` file legitimately exists for

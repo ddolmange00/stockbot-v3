@@ -28,9 +28,10 @@ pub enum Phase {
     Starting,
     /// Both services started and the boot gate was met.
     Serving,
-    /// A drain was requested; the services are shutting down.
+    /// The runtime is draining on its own audited decision, and execd was told
+    /// to drain with it.
     Draining,
-    /// A stop was requested; the supervisor exits when the children have gone.
+    /// The runtime has stopped; the supervisor exits when execd has gone too.
     Stopping,
     /// Everything stopped cleanly.
     Stopped,
@@ -124,8 +125,6 @@ pub struct SupervisorHealth {
     pub legacy: LegacyScan,
     /// Services this supervisor manages, in start order.
     pub services: Vec<String>,
-    /// Control markers refused since boot.
-    pub rejected_controls: Vec<super::control::RejectedMarker>,
     /// Why the supervisor failed, when it did.
     pub fault: Option<String>,
 }

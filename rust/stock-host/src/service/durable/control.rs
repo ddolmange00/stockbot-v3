@@ -171,7 +171,11 @@ impl DurableExecution {
                     }
                 }
             }
-            if let Ok(effect)=&receipt.result {
+            // A lifecycle command changes no account control state: DRAIN/STOP
+            // are carried out by this process now, and latching them into the
+            // control row would make a later boot inherit a shutdown nobody
+            // asked it for. The receipt is the whole durable record.
+            if let Ok(effect)=&receipt.result && !matches!(effect,HumanEffect::Drain|HumanEffect::Stop) {
                 let mut control=existing.unwrap_or(AccountControl {
                     account:request.account.clone(),revision:0,kill_engaged:true,paused:true,reconcile_requested:false,
                     reason:"UNINITIALIZED_FAIL_CLOSED".into(),actor:peer.principal().into(),engaged_at_unix_s:now.unix_ns/1_000_000_000,updated_at_ns:now.unix_ns,
@@ -181,6 +185,8 @@ impl DurableExecution {
                     HumanEffect::PauseNewRisk=>control.paused=true,
                     HumanEffect::Handoff(HumanHandoff::Reconcile {..})=>control.reconcile_requested=true,
                     HumanEffect::Handoff(HumanHandoff::Protect {..})=>{}
+                    // Excluded by the guard above; no control row is written.
+                    HumanEffect::Drain|HumanEffect::Stop=>{}
                 }
                 control.revision=control.revision.checked_add(1).ok_or_else(||invalid("account revision overflow"))?;
                 control.updated_at_ns=now.unix_ns;
