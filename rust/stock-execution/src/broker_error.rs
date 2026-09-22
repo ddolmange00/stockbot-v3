@@ -15,6 +15,7 @@
 //!   Acceptance counts blind retries out of `UnknownRecovery` as zero.
 
 use sha2::{Digest, Sha256};
+use stock_domain::error::DomainError;
 pub use stock_domain::execution::BrokerErrorTaxonomyIdentity;
 use stock_domain::execution::OrderState;
 
@@ -39,7 +40,15 @@ pub const BROKER_ERROR_TAXONOMY_VERSION: u32 = 1;
 /// This covers all closed classes/states and today's retry branches. It is
 /// a drift guard, not proof over every u32 input: new policy branches must
 /// extend the projection and bump [`BROKER_ERROR_TAXONOMY_VERSION`].
-pub fn current_broker_error_taxonomy_identity() -> BrokerErrorTaxonomyIdentity {
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] if the rendered identity does not parse as a
+/// canonical `broker-error.v<N>:sha256:<hex>` — the same validator every
+/// stored identity passes through, so this function carries no unwrap
+/// (`IMP-CODE-RULES` §10).
+pub fn current_broker_error_taxonomy_identity() -> Result<BrokerErrorTaxonomyIdentity, DomainError>
+{
     let mut hash = Sha256::new();
     hash.update(b"stock-execution.broker-error-taxonomy.v1\0");
     let mut field = |bytes: &[u8]| {
@@ -90,7 +99,6 @@ pub fn current_broker_error_taxonomy_identity() -> BrokerErrorTaxonomyIdentity {
         "broker-error.v{BROKER_ERROR_TAXONOMY_VERSION}:sha256:{}",
         hex::encode(hash.finalize())
     ))
-    .expect("positive taxonomy version and SHA-256 produce a canonical identity")
 }
 
 /// What the broker's refusal actually was (`IMP-40` §12).

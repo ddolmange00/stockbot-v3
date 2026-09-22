@@ -1169,12 +1169,12 @@ fn every_order_state_is_reachable() {
 #[test]
 fn broker_taxonomy_identity_pins_the_closed_policy() {
     assert_eq!(BROKER_ERROR_TAXONOMY_VERSION, 1);
-    let identity = current_broker_error_taxonomy_identity();
+    let identity = current_broker_error_taxonomy_identity().unwrap();
     assert_eq!(
         identity.as_str(),
         "broker-error.v1:sha256:0f796710cbeacf033e6ce56a21889d6a237654af641b4cade405c757a30310ae"
     );
-    assert_eq!(identity, current_broker_error_taxonomy_identity());
+    assert_eq!(identity, current_broker_error_taxonomy_identity().unwrap());
     let json = serde_json::to_string(&identity).unwrap();
     assert_eq!(json, format!("\"{}\"", identity.as_str()));
     assert_eq!(
@@ -1256,7 +1256,7 @@ fn broker_taxonomy_codes_match_the_closed_wire_vocabulary() {
 fn execution_taxonomy_identity_reaches_release_evidence_without_redefinition() {
     use stock_runtime::release::{ReleaseBundle, ReleaseBundleDraft};
 
-    let identity = current_broker_error_taxonomy_identity();
+    let identity = current_broker_error_taxonomy_identity().unwrap();
     let digest = "a".repeat(64);
     let wire = serde_json::json!({
         "release_bundle_id": "rb-taxonomy-interop",
