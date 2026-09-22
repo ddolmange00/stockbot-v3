@@ -39,6 +39,11 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 
+[dev-dependencies]
+# Offline IMP-90 fault/soak/restore compositions exercise the semantic owners
+# together; stock-host is the composition crate, so they live here.
+stock-provider = { path = "../stock-provider" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 

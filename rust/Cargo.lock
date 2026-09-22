@@ -2293,6 +2293,7 @@ dependencies = [
  "stock-execution",
  "stock-ipc",
  "stock-position",
+ "stock-provider",
  "stock-runtime",
  "stock-surface",
  "thiserror",
@@ -2394,15 +2395,12 @@ name = "stock-runtime"
 version = "0.1.0"
 dependencies = [
  "hex",
- "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",
  "sha2",
  "stock-domain",
- "stock-execution",
  "stock-ipc",
- "stock-provider",
  "stock-surface",
  "thiserror",
  "toml",
