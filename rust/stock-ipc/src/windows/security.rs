@@ -37,6 +37,14 @@ pub struct PipeIdentities {
 }
 
 impl PipeIdentities {
+    /// Explicit local human-control identities. The physical console may run
+    /// under the runtime owner; this does not relax the dedicated execd policy.
+    pub fn for_human_control(runtime: &str, operator: &str) -> io::Result<Self> {
+        Ok(Self {
+            runtime: resolve_sid(runtime)?,
+            execd: resolve_sid(operator)?,
+        })
+    }
     /// Validate two canonical numeric SIDs using Windows parsing and account
     /// lookup. Both must resolve to user accounts or service identities (including
     /// per-service SIDs). Execd must use a dedicated identity: SYSTEM, LocalService
@@ -62,6 +70,83 @@ impl PipeIdentities {
         }
         Ok(Self { runtime, execd })
     }
+}
+
+/// Read the actual process token owner. This is OS evidence, not a wire claim.
+pub fn process_user_sid(pid: Option<u32>) -> io::Result<String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let process = if let Some(pid) = pid {
+        // SAFETY: opens only a query handle for the OS-reported peer PID.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: OpenProcess transferred this handle.
+        Some(unsafe { OwnedHandle::from_raw_handle(raw) })
+    } else {
+        None
+    };
+    // SAFETY: the current-process pseudo handle needs no ownership transfer.
+    let handle = process.as_ref().map_or_else(
+        || unsafe { GetCurrentProcess() },
+        AsRawHandle::as_raw_handle,
+    );
+    let mut raw = null_mut();
+    // SAFETY: live process handle and writable token output.
+    if unsafe { OpenProcessToken(handle, TOKEN_QUERY, &mut raw) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful OpenProcessToken transfers a handle.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut bytes = 0;
+    // SAFETY: null/zero requests the required buffer size.
+    let status =
+        unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, null_mut(), 0, &mut bytes) };
+    let error = io::Error::last_os_error();
+    if status != 0 || error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+        return Err(error);
+    }
+    if (bytes as usize) < size_of::<TOKEN_USER>() {
+        return Err(io::Error::other("invalid token size"));
+    }
+    let mut storage = vec![0_usize; (bytes as usize).div_ceil(size_of::<usize>())];
+    // SAFETY: aligned storage is at least the OS-requested size.
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            storage.as_mut_ptr().cast(),
+            bytes,
+            &mut bytes,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful query initialized TOKEN_USER and its inline SID.
+    let user = unsafe { &*storage.as_ptr().cast::<TOKEN_USER>() };
+    let mut text = null_mut();
+    // SAFETY: inline SID lives through conversion; text is writable output.
+    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _allocation = LocalAllocation(
+        NonNull::new(text.cast()).ok_or_else(|| io::Error::other("null SID string"))?,
+    );
+    let mut len = 0;
+    // SAFETY: Windows returns a terminated UTF-16 string.
+    unsafe {
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+    }
+    // SAFETY: len covers the initialized string, without its terminator.
+    String::from_utf16(unsafe { std::slice::from_raw_parts(text, len) })
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 fn resolve_sid(input: &str) -> io::Result<String> {

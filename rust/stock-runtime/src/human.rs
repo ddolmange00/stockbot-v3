@@ -1,0 +1,275 @@
+//! Pure HumanCommand runtime contract. Storage and verified peer identity are
+//! supplied by stock-host; stock-surface remains the only TTL/auth/revision kernel.
+use serde::{Deserialize, Serialize};
+use stock_domain::numeric::Fixed;
+use stock_surface::{
+    AccountId, ActorAuth, CommandId, CommandLedger, CommandOutcome, EntityKind, HumanCommand,
+    HumanCommandKind, PayloadValue, RejectReason, Rejection, RiskApproval, RiskReducing,
+};
+
+/// Immutable durable intake plus the evidence supplied by the trusted boundary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanRequest {
+    /// Account the command was issued against.
+    pub account: AccountId,
+    /// The command exactly as it was durably taken in.
+    pub command: HumanCommand,
+    /// Approval evidence carrying the actor provenance verified at intake.
+    pub evidence: RiskApproval,
+    /// Wall-clock intake instant (ns) used by the TTL kernel.
+    pub received_at_ns: i64,
+    /// Runtime revision observed at intake, revalidated at apply time.
+    pub intake_revision: u64,
+}
+
+/// Binds the actual peer credential, never a caller-provided issued_by field.
+/// The transport verifies the principal; actor ids in this host are OS SIDs.
+pub fn bind_peer(request: &HumanRequest, peer: &ActorAuth) -> bool {
+    request.evidence.actor_auth().is_some_and(|auth| {
+        auth.actor() == peer.actor()
+            && auth.principal() == peer.principal()
+            && auth.method() == peer.method()
+            && auth.actor().as_str() == auth.principal()
+    })
+}
+
+/// The authoritative per-account control snapshot. A missing/invalid SQL row
+/// is an error, never this value with false flags filled in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountControl {
+    /// Account this control row belongs to.
+    pub account: AccountId,
+    /// Monotonic revision of the control row.
+    pub revision: u64,
+    /// Kill switch engaged; only a human can release it, never this runtime.
+    pub kill_engaged: bool,
+    /// New risk is paused (`PauseNewRisk`).
+    pub paused: bool,
+    /// A reconcile handoff has been requested and not yet consumed.
+    pub reconcile_requested: bool,
+    /// Human-supplied reason for the current state.
+    pub reason: String,
+    /// Verified actor (OS SID) who produced the current state.
+    pub actor: String,
+    /// Unix seconds at which the kill switch was engaged (0 when not engaged).
+    pub engaged_at_unix_s: i64,
+    /// Instant (ns) of the last update to this row.
+    pub updated_at_ns: i64,
+}
+
+/// Runtime-owned long lot. The supplied revision and quantity come from the
+/// same locked snapshot that will persist the command receipt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionControl {
+    /// Runtime position identifier targeted by protective commands.
+    pub position_id: String,
+    /// Account that owns the lot.
+    pub account: AccountId,
+    /// Instrument of the lot.
+    pub instrument_id: String,
+    /// Currently held long quantity from the locked snapshot.
+    pub quantity: Fixed,
+    /// Position revision from the same locked snapshot.
+    pub revision: u64,
+    /// Owner of management authority over the lot.
+    pub management_owner: String,
+    /// Entry decision that opened the lot.
+    pub entry_decision_id: String,
+}
+
+/// An execution request, never permission to submit a live order. The execd
+/// consumer checks its TTL and records a dry handoff; no mode can be enabled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum HumanHandoff {
+    /// Ask execd to reconcile the account against broker truth.
+    Reconcile {
+        /// Command that requested the reconcile.
+        command_id: CommandId,
+        /// Account to reconcile.
+        account: AccountId,
+    },
+    /// Ask execd to reduce or exit an open long lot (risk-reducing only).
+    Protect {
+        /// Command that requested the protection.
+        command_id: CommandId,
+        /// Account that owns the lot.
+        account: AccountId,
+        /// Lot snapshot the quantity was validated against.
+        position: PositionControl,
+        /// Quantity to reduce; equals the lot quantity for an exit.
+        quantity: Fixed,
+        /// Command expiry (ns) the execd consumer must re-check.
+        expires_at_ns: i64,
+    },
+}
+impl HumanHandoff {
+    /// Command that produced this handoff.
+    pub fn command_id(&self) -> &CommandId {
+        match self {
+            Self::Reconcile { command_id, .. } | Self::Protect { command_id, .. } => command_id,
+        }
+    }
+    /// Account the handoff applies to.
+    pub fn account(&self) -> &AccountId {
+        match self {
+            Self::Reconcile { account, .. } | Self::Protect { account, .. } => account,
+        }
+    }
+}
+
+/// Effect of an accepted command. Account controls are applied by the host in
+/// the same transaction as the receipt; handoffs are consumed by execd.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "effect", deny_unknown_fields)]
+pub enum HumanEffect {
+    /// Engage the account kill switch.
+    KillActivate,
+    /// Pause new risk for the account.
+    PauseNewRisk,
+    /// Execution request recorded for execd; never a live-order permission.
+    Handoff(HumanHandoff),
+}
+
+/// Stored atomically with the effect. Returning an existing receipt precedes
+/// any time check: an ACK lost yesterday must not undo yesterday's action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanReceipt {
+    /// The intake this receipt answers.
+    pub request: HumanRequest,
+    /// Instant (ns) at which the command was evaluated.
+    pub evaluated_at_ns: i64,
+    /// Runtime revision the command was evaluated against.
+    pub revision: u64,
+    /// Kernel dispatch outcome (TTL/auth/revision verdict).
+    pub dispatch: CommandOutcome,
+    /// Effect to apply, or the rejection that stopped it.
+    pub result: Result<HumanEffect, Rejection>,
+    /// Control row after the effect was applied, when the host persisted one.
+    pub control_after: Option<AccountControl>,
+}
+
+/// Build a `RuntimeRefused` rejection with the given detail.
+pub fn refusal(detail: &str) -> Result<Rejection, stock_surface::SurfaceError> {
+    Rejection::new(RejectReason::RuntimeRefused, detail)
+}
+
+/// Apply-time revalidation uses the original intake and the actual runtime
+/// revision. Protection may waive a stale revision, but never expiry or auth.
+pub fn evaluate(
+    request: &HumanRequest,
+    peer: &ActorAuth,
+    now_ns: i64,
+    revision: u64,
+    position: Option<&PositionControl>,
+) -> Result<HumanReceipt, stock_surface::SurfaceError> {
+    let mut kernel = CommandLedger::new();
+    let intake = kernel.intake(
+        request.command.clone(),
+        request.received_at_ns,
+        request.intake_revision,
+    )?;
+    let dispatch = if intake.state() == stock_domain::human::HumanCommandState::Rejected {
+        intake.outcome().clone()
+    } else {
+        kernel.dispatch(
+            request.command.command_id(),
+            &request.evidence,
+            now_ns,
+            revision,
+        )?
+    };
+    let result = if !bind_peer(request, peer) {
+        Err(Rejection::new(
+            RejectReason::ActorMismatch,
+            "verified IPC peer does not own stored actor provenance",
+        )?)
+    } else if let Some(rejected) = dispatch.rejection() {
+        Err(rejected.clone())
+    } else {
+        match effect(request, position) {
+            Ok(effect) => Ok(effect),
+            Err(why) => Err(refusal(why)?),
+        }
+    };
+    Ok(HumanReceipt {
+        request: request.clone(),
+        evaluated_at_ns: now_ns,
+        revision,
+        dispatch,
+        result,
+        control_after: None,
+    })
+}
+
+fn effect(
+    request: &HumanRequest,
+    position: Option<&PositionControl>,
+) -> Result<HumanEffect, &'static str> {
+    let command = &request.command;
+    let HumanCommandKind::RiskReducing(kind) = command.kind() else {
+        return Err(
+            "risk-increasing and unsupported commands are disabled; live enable and kill release are refused",
+        );
+    };
+    if matches!(
+        kind,
+        RiskReducing::KillActivate | RiskReducing::PauseNewRisk | RiskReducing::RequestReconcile
+    ) {
+        if command.target().kind() != EntityKind::System
+            || command.target().id().as_str() != request.account.as_str()
+            || !command.payload().is_empty()
+        {
+            return Err(
+                "account controls require SYSTEM target equal to account and an empty payload",
+            );
+        }
+        return Ok(match kind {
+            RiskReducing::KillActivate => HumanEffect::KillActivate,
+            RiskReducing::PauseNewRisk => HumanEffect::PauseNewRisk,
+            _ => HumanEffect::Handoff(HumanHandoff::Reconcile {
+                command_id: command.command_id().clone(),
+                account: request.account.clone(),
+            }),
+        });
+    }
+    let position = position.ok_or("protective target is not an open long position")?;
+    if command.target().kind() != EntityKind::Position
+        || command.target().id().as_str() != position.position_id
+        || position.account != request.account
+        || position.quantity.raw() <= 0
+    {
+        return Err("protective target/account mismatch or non-long position");
+    }
+    let quantity = match kind {
+        RiskReducing::Exit if command.payload().is_empty() => position.quantity,
+        RiskReducing::Reduce if command.payload().iter().count() == 1 => {
+            match command.payload().get("qty") {
+                Some(PayloadValue::Amount(qty))
+                    if qty.raw() > 0
+                        && qty.scale() == position.quantity.scale()
+                        && qty.raw() <= position.quantity.raw() =>
+                {
+                    *qty
+                }
+                _ => {
+                    return Err(
+                        "reduce qty must be positive, exact-scale and bounded by the current lot",
+                    );
+                }
+            }
+        }
+        _ => return Err("invalid protective payload; no automatic reinterpretation"),
+    };
+    Ok(HumanEffect::Handoff(HumanHandoff::Protect {
+        command_id: command.command_id().clone(),
+        account: request.account.clone(),
+        position: position.clone(),
+        quantity,
+        expires_at_ns: command.expires_at_ns(),
+    }))
+}

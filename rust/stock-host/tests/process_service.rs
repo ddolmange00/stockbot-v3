@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 const RUNTIME: &str = env!("CARGO_BIN_EXE_stock-runtime");
 const EXECD: &str = env!("CARGO_BIN_EXE_stock-execd");
+#[cfg(windows)]
+const HUMAN: &str = env!("CARGO_BIN_EXE_stock-human");
 
 struct Temp(PathBuf);
 impl Temp {
@@ -231,6 +233,61 @@ fn invalid_cli_and_incomplete_acl_fail_before_state_creation() {
 #[path = "../../stock-ipc/tests/support/windows.rs"]
 mod windows;
 
+/// stock-human persists the command in human.sqlite, reads the runtime
+/// revision over the authenticated pipe, dispatches Apply and finishes from the
+/// runtime receipt. The runtime then hands the reconcile to execd via the outbox.
+#[cfg(windows)]
+fn human_reconcile(root: &Path, namespace: &str, sid: &str) {
+    use stock_surface::{
+        ActorId, CommandId, EntityId, EntityKind, EntityRef, HumanCommand, HumanCommandKind,
+        HumanPayload, RiskApproval, RiskReducing,
+    };
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    let command = HumanCommand::new(
+        CommandId::new("process-reconcile").unwrap(),
+        ActorId::new(sid).unwrap(),
+        HumanCommandKind::RiskReducing(RiskReducing::RequestReconcile),
+        EntityRef::new(EntityKind::System, EntityId::new("KR").unwrap()).unwrap(),
+        0,
+        now,
+        now + 60_000_000_000,
+        HumanPayload::empty(),
+    )
+    .unwrap();
+    let submission = json!({
+        "account": "KR",
+        "command": command,
+        "approval": RiskApproval::none(),
+    });
+    let mut child = Command::new(HUMAN)
+        .arg(root)
+        .arg(namespace)
+        .arg(sid)
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{submission}").unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "stock-human must apply the audited reconcile"
+    );
+    let record: Value = serde_json::from_slice(output.stdout.trim_ascii()).unwrap();
+    assert_eq!(record["state"], "APPLIED", "{record}");
+}
+
 #[cfg(windows)]
 #[test]
 fn real_named_pipe_services_reconnect_and_persist_reconcile_receipt() {
@@ -247,13 +304,25 @@ fn real_named_pipe_services_reconnect_and_persist_reconcile_receipt() {
         "--session",
         namespace,
     ];
+    // Only the runtime binds the authenticated human pipe; execd refuses it.
+    let human_args = [
+        "--human-pipe",
+        namespace,
+        "--human-sid",
+        &sid,
+        "--human-account",
+        "KR",
+    ];
+    let runtime_args: Vec<&str> = args.iter().chain(human_args.iter()).copied().collect();
     // Runtime starts first; it must keep serving health while execd is absent.
-    let mut runtime = Process::start(RUNTIME, &temp.0, &args);
+    let mut runtime = Process::start(RUNTIME, &temp.0, &runtime_args);
     runtime.health(|s| s["execution_connected"] == false);
     let mut execd = Process::start(EXECD, &temp.0, &args);
     runtime.health(|s| s["execution_connected"] == true);
     execd.health(|s| s["execution_connected"] == true);
+    // A raw console RECONCILE is refused; reconcile is an audited HumanCommand.
     runtime.request(json!({"request":"RECONCILE","request_id":"process-reconcile"}));
+    human_reconcile(&temp.0, namespace, &sid);
     execd.health(|s| s["reconcile_requests"] == 1);
     runtime.health(|s| s["unacked_frames"] == 0 && s["reconcile_requests"] == 1);
     execd.stop();

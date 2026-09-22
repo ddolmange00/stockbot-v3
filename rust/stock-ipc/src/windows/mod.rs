@@ -6,6 +6,7 @@
 mod security;
 
 pub use security::PipeIdentities;
+pub use security::process_user_sid;
 
 use std::io;
 use std::marker::PhantomData;
@@ -151,6 +152,19 @@ impl<C: ChannelKind, P: AsRawHandle> Pipe<C, P> {
 }
 
 impl<C: ChannelKind> Server<C> {
+    /// Actual connected client's process token owner, independent of payloads.
+    pub fn peer_user_sid(&self) -> io::Result<String> {
+        use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+        let handle = self
+            .raw_handle()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        let mut pid = 0;
+        // SAFETY: borrowed live named-pipe handle, writable PID output.
+        if unsafe { GetNamedPipeClientProcessId(handle, &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        process_user_sid(Some(pid))
+    }
     /// Wait for a client. Error or cancellation closes this listener.
     pub async fn connect(&mut self) -> Result<(), PipeError> {
         let pipe = self
@@ -160,6 +174,23 @@ impl<C: ChannelKind> Server<C> {
         pipe.connect().await?;
         self.pipe = Some(pipe);
         Ok(())
+    }
+}
+
+impl<C: ChannelKind> Client<C> {
+    /// Verify the server as well: an attacker cannot squat on a missing pipe
+    /// and manufacture successful application receipts for the human writer.
+    pub fn peer_user_sid(&self) -> io::Result<String> {
+        use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+        let handle = self
+            .raw_handle()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        let mut pid = 0;
+        // SAFETY: borrowed live named-pipe handle, writable PID output.
+        if unsafe { GetNamedPipeServerProcessId(handle, &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        process_user_sid(Some(pid))
     }
 }
 

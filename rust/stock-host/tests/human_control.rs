@@ -1,0 +1,656 @@
+use rusqlite::{Connection, params};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use stock_domain::{human::HumanCommandState as State, numeric::Fixed, sqlite::LeasePolicy};
+use stock_host::{
+    human::HumanStore,
+    service::{HostService, Time},
+};
+use stock_runtime::{
+    human::{HumanEffect, HumanHandoff, HumanRequest},
+    lifecycle::ServiceKind,
+};
+use stock_surface::*;
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "human-control-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn surface(&self, t: i64) -> HumanStore {
+        HumanStore::open(&self.0, now(t).unix_ns, policy()).unwrap()
+    }
+    fn runtime(&self, t: i64) -> HostService {
+        HostService::open(
+            &self.0,
+            ServiceKind::Runtime,
+            "human-test",
+            now(t),
+            policy(),
+            10_000,
+        )
+        .unwrap()
+    }
+    fn db(&self, file: &str) -> Connection {
+        Connection::open(self.0.join(file)).unwrap()
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn now(n: i64) -> Time {
+    Time {
+        monotonic_ns: n,
+        unix_ns: 1_000_000_000 + n,
+    }
+}
+fn policy() -> LeasePolicy {
+    LeasePolicy::new(1_000_000, 100_000, 10).unwrap()
+}
+fn auth() -> ActorAuth {
+    ActorAuth::new(
+        ActorId::new("test-os-principal").unwrap(),
+        AuthMethod::WindowsSid,
+        "test-os-principal",
+        now(1).unix_ns,
+    )
+    .unwrap()
+}
+fn request(id: &str, account: &str, kind: HumanCommandKind, revision: u64) -> HumanRequest {
+    HumanRequest {
+        account: AccountId::new(account).unwrap(),
+        command: HumanCommand::new(
+            CommandId::new(id).unwrap(),
+            auth().actor().clone(),
+            kind,
+            EntityRef::new(EntityKind::System, EntityId::new(account).unwrap()).unwrap(),
+            revision,
+            now(1).unix_ns,
+            now(100).unix_ns,
+            HumanPayload::empty(),
+        )
+        .unwrap(),
+        evidence: RiskApproval::none().with_actor_auth(auth()),
+        received_at_ns: now(2).unix_ns,
+        intake_revision: revision,
+    }
+}
+fn reducing(kind: RiskReducing) -> HumanCommandKind {
+    HumanCommandKind::RiskReducing(kind)
+}
+fn count(conn: &Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+fn persist(store: &mut HumanStore, req: &HumanRequest) {
+    assert!(
+        store
+            .receive(req.clone(), &auth(), req.received_at_ns)
+            .unwrap()
+            .is_first()
+    );
+}
+fn dispatch(store: &mut HumanStore, req: &HumanRequest, t: i64) -> HumanRequest {
+    store
+        .prepare(
+            req.command.command_id(),
+            now(t).unix_ns,
+            req.intake_revision,
+        )
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn durable_restarts_cover_receive_dispatch_and_lost_apply_ack() {
+    for crash in [State::Received, State::Dispatched, State::Applied] {
+        let temp = Temp::new();
+        let req = request("kill", "KR", reducing(RiskReducing::KillActivate), 0);
+        let mut surface = temp.surface(1);
+        let mut runtime = temp.runtime(1);
+        persist(&mut surface, &req);
+        if crash != State::Received {
+            dispatch(&mut surface, &req, 3);
+        }
+        let first = if crash == State::Applied {
+            Some(runtime.apply_human(&req, &auth(), now(4)).unwrap())
+        } else {
+            None
+        };
+        drop(surface);
+        drop(runtime);
+        let mut surface = temp.surface(5);
+        let mut runtime = temp.runtime(5);
+        let at = if first.is_some() { 200 } else { 6 };
+        let resend = dispatch(&mut surface, &req, at);
+        let receipt = runtime.apply_human(&resend, &auth(), now(at)).unwrap();
+        if let Some(first) = first {
+            assert_eq!(receipt, first);
+        }
+        surface.finish(&receipt).unwrap();
+        surface.finish(&receipt).unwrap();
+        assert_eq!(
+            surface
+                .record(req.command.command_id())
+                .unwrap()
+                .unwrap()
+                .state(),
+            State::Applied
+        );
+        let repeat = surface
+            .receive(req.clone(), &auth(), now(at + 1).unix_ns)
+            .unwrap();
+        assert!(!repeat.is_first());
+        assert_eq!(repeat.state(), State::Received);
+        assert_eq!(surface.audit(req.command.command_id()).unwrap().len(), 3);
+        assert_eq!(
+            count(&temp.db("runtime.sqlite"), "human_runtime_receipts"),
+            1
+        );
+        assert!(
+            runtime
+                .account_control(&req.account, now(at + 1))
+                .unwrap()
+                .kill_engaged
+        );
+        assert_eq!(
+            runtime
+                .account_control(&req.account, now(at + 1))
+                .unwrap()
+                .revision,
+            1
+        );
+    }
+}
+
+#[test]
+fn expired_commands_are_rejected_at_each_unperformed_boundary() {
+    for stage in [0, 1, 2] {
+        let temp = Temp::new();
+        let mut surface = temp.surface(1);
+        let mut runtime = temp.runtime(1);
+        let mut req = request("expired", "KR", reducing(RiskReducing::KillActivate), 0);
+        if stage == 0 {
+            req.received_at_ns = now(101).unix_ns;
+        }
+        persist(&mut surface, &req);
+        if stage == 1 {
+            assert!(
+                surface
+                    .prepare(req.command.command_id(), now(101).unix_ns, 0)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        if stage == 2 {
+            dispatch(&mut surface, &req, 3);
+            drop(surface);
+            surface = temp.surface(4);
+            let receipt = runtime
+                .apply_human(&dispatch(&mut surface, &req, 101), &auth(), now(101))
+                .unwrap();
+            assert_eq!(
+                receipt.result.as_ref().unwrap_err().reason(),
+                RejectReason::Expired
+            );
+            surface.finish(&receipt).unwrap();
+        }
+        assert_eq!(
+            surface
+                .record(req.command.command_id())
+                .unwrap()
+                .unwrap()
+                .rejection()
+                .unwrap()
+                .reason(),
+            RejectReason::Expired
+        );
+        assert_eq!(count(&temp.db("runtime.sqlite"), "kill_switch"), 0);
+    }
+}
+
+#[test]
+fn ttl_boundary_is_inclusive_and_stale_protection_is_audited() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let mut req = request("stale", "KR", reducing(RiskReducing::KillActivate), 99);
+    req.intake_revision = 0;
+    persist(&mut surface, &req);
+    surface
+        .prepare(req.command.command_id(), now(3).unix_ns, 4)
+        .unwrap();
+    let receipt = runtime.apply_human(&req, &auth(), now(100)).unwrap();
+    assert!(receipt.result.is_ok());
+    assert!(receipt.dispatch.stale().is_some());
+    surface.finish(&receipt).unwrap();
+    assert_eq!(
+        surface
+            .record(req.command.command_id())
+            .unwrap()
+            .unwrap()
+            .stale_observed()
+            .len(),
+        2
+    );
+    assert_eq!(
+        surface.audit(req.command.command_id()).unwrap()[2]["receipt"]["dispatch"]["AcceptedStale"]
+            ["stale"]["current_revision"],
+        0
+    );
+}
+
+#[test]
+fn forged_actor_and_changed_command_cannot_gain_authority() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let req = request("actor", "KR", reducing(RiskReducing::KillActivate), 0);
+    let mut wire = serde_json::to_value(&req).unwrap();
+    wire["command"]["actor"] = "forged".into();
+    let forged: HumanRequest = serde_json::from_value(wire).unwrap();
+    persist(&mut surface, &forged);
+    assert!(
+        surface
+            .prepare(forged.command.command_id(), now(3).unix_ns, 0)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        surface
+            .record(forged.command.command_id())
+            .unwrap()
+            .unwrap()
+            .rejection()
+            .unwrap()
+            .reason(),
+        RejectReason::ActorMismatch
+    );
+    assert!(
+        surface
+            .receive(req.clone(), &auth(), now(4).unix_ns)
+            .is_err()
+    );
+    let peer = ActorAuth::new(
+        ActorId::new("attacker").unwrap(),
+        AuthMethod::WindowsSid,
+        "attacker",
+        now(1).unix_ns,
+    )
+    .unwrap();
+    assert!(runtime.apply_human(&req, &peer, now(4)).is_err());
+    assert_eq!(
+        count(&temp.db("runtime.sqlite"), "human_runtime_receipts"),
+        0
+    );
+}
+
+#[test]
+fn stale_neutral_and_risk_increase_refuse_and_approval_never_enables_live() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    for kind in [
+        HumanCommandKind::Neutral(NeutralCommand::Note),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable),
+    ] {
+        let mut stale = request(&format!("stale-{}", kind.code()), "KR", kind, 2);
+        stale.intake_revision = 0;
+        persist(&mut surface, &stale);
+        assert_eq!(
+            surface
+                .record(stale.command.command_id())
+                .unwrap()
+                .unwrap()
+                .rejection()
+                .unwrap()
+                .reason(),
+            RejectReason::StaleCommand
+        );
+        let mut req = request(kind.code(), "KR", kind, 0);
+        req.evidence = req
+            .evidence
+            .with_state_refresh(StateRefresh::new(0, now(1).unix_ns).unwrap())
+            .with_expected_revision(0)
+            .with_confirm(ExplicitConfirm::new(auth().actor().clone(), now(1).unix_ns).unwrap())
+            .with_approval(
+                ApprovalEvent::new(
+                    ApprovalId::new(kind.code()).unwrap(),
+                    auth().actor().clone(),
+                    now(1).unix_ns,
+                )
+                .unwrap(),
+            );
+        persist(&mut surface, &req);
+        dispatch(&mut surface, &req, 3);
+        let receipt = runtime.apply_human(&req, &auth(), now(4)).unwrap();
+        assert_eq!(
+            receipt.result.as_ref().unwrap_err().reason(),
+            RejectReason::RuntimeRefused
+        );
+        surface.finish(&receipt).unwrap();
+    }
+    assert_eq!(count(&temp.db("runtime.sqlite"), "kill_switch"), 0);
+    assert!(runtime.snapshot().new_risk_blocked);
+    assert!(!runtime.snapshot().broker_write_capable);
+}
+
+#[test]
+fn kill_is_account_scoped_persistent_and_files_cannot_override_it() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let kr = request("kr", "KR", reducing(RiskReducing::KillActivate), 0);
+    let us = request("us", "US", reducing(RiskReducing::PauseNewRisk), 0);
+    persist(&mut surface, &kr);
+    let kr = dispatch(&mut surface, &kr, 3);
+    persist(&mut surface, &us);
+    let us = dispatch(&mut surface, &us, 3);
+    surface
+        .finish(&runtime.apply_human(&kr, &auth(), now(4)).unwrap())
+        .unwrap();
+    surface
+        .finish(&runtime.apply_human(&us, &auth(), now(5)).unwrap())
+        .unwrap();
+    std::fs::write(
+        temp.0.join("kill_switch.json"),
+        r#"{"engaged":false,"active":false}"#,
+    )
+    .unwrap();
+    drop(runtime);
+    let mut runtime = temp.runtime(6);
+    assert!(
+        runtime
+            .account_control(&kr.account, now(7))
+            .unwrap()
+            .kill_engaged
+    );
+    assert_eq!(
+        runtime.account_control(&kr.account, now(7)).unwrap().reason,
+        "HUMAN_COMMAND:kr"
+    );
+    assert_eq!(
+        runtime.account_control(&us.account, now(7)).unwrap().reason,
+        "UNINITIALIZED_FAIL_CLOSED"
+    );
+    assert!(
+        runtime
+            .account_control(&AccountId::new("missing").unwrap(), now(7))
+            .is_err()
+    );
+    // A conflicting SQLite edit also fails closed rather than consulting file OFF.
+    temp.db("runtime.sqlite")
+        .execute("UPDATE kill_switch SET engaged=0 WHERE account_id='KR'", [])
+        .unwrap();
+    assert!(runtime.account_control(&kr.account, now(8)).is_err());
+    assert!(
+        runtime
+            .account_control(&us.account, now(8))
+            .unwrap()
+            .kill_engaged
+    );
+}
+
+#[test]
+fn failed_runtime_commit_rolls_back_kill_and_retry_applies_once() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let req = request("atomic", "KR", reducing(RiskReducing::KillActivate), 0);
+    persist(&mut surface, &req);
+    let req = dispatch(&mut surface, &req, 2);
+    let conn = temp.db("runtime.sqlite");
+    conn.execute_batch("CREATE TRIGGER fail_receipt BEFORE INSERT ON human_runtime_receipts BEGIN SELECT RAISE(ABORT,'injected crash before commit'); END;").unwrap();
+    assert!(runtime.apply_human(&req, &auth(), now(3)).is_err());
+    assert_eq!(count(&conn, "kill_switch"), 0);
+    assert_eq!(count(&conn, "human_account_control"), 0);
+    conn.execute_batch("DROP TRIGGER fail_receipt").unwrap();
+    drop(conn);
+    drop(runtime);
+    let mut runtime = temp.runtime(4);
+    assert!(
+        runtime
+            .apply_human(&req, &auth(), now(5))
+            .unwrap()
+            .result
+            .is_ok()
+    );
+    assert_eq!(
+        count(&temp.db("runtime.sqlite"), "human_runtime_receipts"),
+        1
+    );
+}
+
+#[test]
+fn human_intake_rollback_and_append_only_audit_are_enforced() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let req = request("atomic", "KR", reducing(RiskReducing::KillActivate), 0);
+    let conn = temp.db("human.sqlite");
+    conn.execute_batch("CREATE TRIGGER fail_journal BEFORE INSERT ON human_command_journal BEGIN SELECT RAISE(ABORT,'injected journal failure'); END;").unwrap();
+    assert!(
+        surface
+            .receive(req.clone(), &auth(), req.received_at_ns)
+            .is_err()
+    );
+    assert_eq!(count(&conn, "human_commands"), 0);
+    conn.execute_batch("DROP TRIGGER fail_journal").unwrap();
+    persist(&mut surface, &req);
+    assert!(
+        conn.execute("DELETE FROM human_command_journal", [])
+            .is_err()
+    );
+    assert!(
+        conn.execute("UPDATE human_command_journal SET entry_json='{}'", [])
+            .is_err()
+    );
+    assert!(conn.execute("DELETE FROM human_commands", []).is_err());
+    conn.execute("UPDATE human_commands SET state='APPLIED'", [])
+        .unwrap();
+    drop(surface);
+    assert!(HumanStore::open(&temp.0, now(4).unix_ns, policy()).is_err());
+}
+
+fn seed_position(conn: &Connection) {
+    conn.execute("INSERT INTO open_positions VALUES ('lot','KR','KR','005930',10,0,100,0,'owner','pkg','hash','v1','scenario',1,'policy','entry',1,7)",[]).unwrap();
+}
+fn protective(id: &str, kind: RiskReducing, qty: i64) -> HumanRequest {
+    let mut req = request(id, "KR", reducing(kind), 1);
+    let payload = if kind == RiskReducing::Reduce {
+        HumanPayload::new(
+            [(
+                String::from("qty"),
+                PayloadValue::Amount(Fixed::new(qty, 0).unwrap()),
+            )]
+            .into(),
+        )
+        .unwrap()
+    } else {
+        HumanPayload::empty()
+    };
+    req.command = HumanCommand::new(
+        req.command.command_id().clone(),
+        auth().actor().clone(),
+        reducing(kind),
+        EntityRef::new(EntityKind::Position, EntityId::new("lot").unwrap()).unwrap(),
+        1,
+        now(1).unix_ns,
+        now(100).unix_ns,
+        payload,
+    )
+    .unwrap();
+    req
+}
+
+#[test]
+fn stale_reduce_exit_are_bounded_and_handed_to_dry_execution_once() {
+    for kind in [RiskReducing::Reduce, RiskReducing::Exit] {
+        let temp = Temp::new();
+        let mut surface = temp.surface(1);
+        let mut runtime = temp.runtime(1);
+        seed_position(&temp.db("runtime.sqlite"));
+        let mut execd = HostService::open(
+            &temp.0,
+            ServiceKind::Execd,
+            "human-test",
+            now(1),
+            policy(),
+            10_000,
+        )
+        .unwrap();
+        let req = protective("protect", kind, 3);
+        persist(&mut surface, &req);
+        let req = dispatch(&mut surface, &req, 2);
+        let receipt = runtime.apply_human(&req, &auth(), now(3)).unwrap();
+        let HumanEffect::Handoff(HumanHandoff::Protect {
+            quantity, position, ..
+        }) = receipt.result.unwrap()
+        else {
+            panic!("protective handoff")
+        };
+        assert_eq!(
+            quantity.raw(),
+            if kind == RiskReducing::Exit { 10 } else { 3 }
+        );
+        assert_eq!(position.management_owner, "owner");
+        drop(runtime);
+        runtime = temp.runtime(4); // crash before outbox enqueue
+        let rh = runtime.begin_connection(now(5)).unwrap();
+        let eh = execd.begin_connection(now(5)).unwrap();
+        runtime.receive_frame(eh, now(5)).unwrap();
+        execd.receive_frame(rh, now(5)).unwrap();
+        runtime.tick(now(6), vec![], false).unwrap();
+        let frames = runtime.replay(now(7)).unwrap();
+        assert_eq!(frames.len(), 1);
+        for _ in 0..2 {
+            let reply = execd
+                .receive_frame(frames[0].clone(), now(8))
+                .unwrap()
+                .unwrap();
+            runtime.receive_frame(reply, now(8)).unwrap();
+        }
+        let conn = temp.db("execution.sqlite");
+        assert_eq!(count(&conn, "orders"), 0);
+        assert_eq!(count(&conn, "idempotency_keys"), 1);
+        assert_eq!(
+            conn.query_row("SELECT outcome FROM idempotency_keys", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "HUMAN_PROTECTION_DRY_HANDOFF"
+        );
+        let second = protective("second", kind, 3);
+        persist(&mut surface, &second);
+        let second = dispatch(&mut surface, &second, 8);
+        assert!(
+            runtime
+                .apply_human(&second, &auth(), now(9))
+                .unwrap()
+                .result
+                .is_err()
+        );
+        assert_eq!(
+            temp.db("runtime.sqlite")
+                .query_row("SELECT qty_raw FROM open_positions", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            10
+        );
+    }
+}
+
+#[test]
+fn oversize_reduce_and_cross_account_position_are_refused() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    seed_position(&temp.db("runtime.sqlite"));
+    let req = protective("too-much", RiskReducing::Reduce, 11);
+    persist(&mut surface, &req);
+    let req = dispatch(&mut surface, &req, 2);
+    assert!(
+        runtime
+            .apply_human(&req, &auth(), now(3))
+            .unwrap()
+            .result
+            .is_err()
+    );
+    let mut wrong = protective("other-account", RiskReducing::Exit, 0);
+    wrong.account = AccountId::new("US").unwrap();
+    persist(&mut surface, &wrong);
+    let wrong = dispatch(&mut surface, &wrong, 3);
+    assert!(runtime.human_revision(&wrong, now(4)).is_err());
+    assert!(
+        runtime
+            .apply_human(&wrong, &auth(), now(4))
+            .unwrap()
+            .result
+            .is_err()
+    );
+    assert_eq!(
+        count(&temp.db("runtime.sqlite"), "human_execution_handoffs"),
+        0
+    );
+}
+
+#[test]
+fn human_decision_roundtrip_is_exact_idempotent_and_append_only() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let row = HumanDecisionRow {
+        event_id: "decision".into(),
+        account_id: "KR".into(),
+        instrument_id: "005930".into(),
+        human_action: HumanAction::Sell,
+        brain_intent: BrainIntent::Hold,
+        divergence: 1,
+        qty_raw: Some(2),
+        qty_scale: Some(0),
+        price_raw: None,
+        price_scale: None,
+        scenario_id: None,
+        scenario_revision: None,
+        brain_context_json: "{\"snapshot\":\"fixture\"}".into(),
+        note: None,
+        occurred_at_ns: now(2).unix_ns,
+        ingested_at_ns: now(3).unix_ns,
+    };
+    let event = HumanDecisionEvent::from_row(row.clone()).unwrap();
+    assert!(surface.append_decision(&event).unwrap());
+    assert!(!surface.append_decision(&event).unwrap());
+    assert_eq!(surface.decision("decision").unwrap(), Some(event));
+    let mut changed = row;
+    changed.note = Some("changed".into());
+    assert!(
+        surface
+            .append_decision(&HumanDecisionEvent::from_row(changed).unwrap())
+            .is_err()
+    );
+    let conn = temp.db("human.sqlite");
+    assert!(
+        conn.execute("UPDATE human_decision_events SET divergence=0", [])
+            .is_err()
+    );
+    assert!(
+        conn.execute("DELETE FROM human_decision_events", [])
+            .is_err()
+    );
+    let reason: String = conn
+        .query_row(
+            "SELECT brain_intent FROM human_decision_events WHERE event_id=?1",
+            params!["decision"],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reason, "HOLD");
+}

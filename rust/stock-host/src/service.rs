@@ -28,6 +28,8 @@ pub enum HostError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Surface(#[from] stock_surface::SurfaceError),
     #[error("host contract: {0}")]
     Contract(&'static str),
     #[error("host writer is permanently fenced")]
@@ -92,13 +94,16 @@ pub enum Wire {
     Reconcile {
         request_id: String,
     },
+    HumanHandoff {
+        handoff: stock_runtime::human::HumanHandoff,
+    },
 }
 
 impl Wire {
     /// Control frames do not consume durable data sequences. Their envelope
     /// distinguishes them before Session::receive; data goes through the session.
     pub fn control_frame(&self) -> Result<Frame> {
-        if matches!(self, Self::Reconcile { .. }) {
+        if matches!(self, Self::Reconcile { .. } | Self::HumanHandoff { .. }) {
             return Err(HostError::Contract("data must be durably enqueued"));
         }
         Ok(Frame::new(
@@ -129,6 +134,7 @@ pub struct Snapshot {
 }
 
 pub struct HostService {
+    directory: std::path::PathBuf,
     // Exclusive OS file ownership supplements (does not replace) the SQLite
     // fencing token. PID reuse cannot bypass it; a crash releases the OS lock.
     _process_lock: File,
@@ -175,6 +181,7 @@ impl HostService {
         let (durable, dirty_restart) =
             DurableExecution::open(directory, kind, session_id, now, policy)?;
         let mut host = Self {
+            directory: directory.to_path_buf(),
             _process_lock: lock,
             durable,
             fsm: ServiceFsm::new(kind),
@@ -222,6 +229,41 @@ impl HostService {
             unacked_frames: self.unacked_frames,
             reconcile_requests: self.reconcile_requests,
         }
+    }
+
+    /// Account-scoped read from runtime.sqlite. Missing/corrupt state returns
+    /// an error; callers must retain the block and may never consult a file.
+    pub fn account_control(
+        &mut self,
+        account: &stock_surface::AccountId,
+        now: Time,
+    ) -> Result<stock_runtime::human::AccountControl> {
+        self.guard(now)?;
+        self.durable.control(account)
+    }
+
+    pub fn human_revision(
+        &mut self,
+        request: &stock_runtime::human::HumanRequest,
+        now: Time,
+    ) -> Result<u64> {
+        self.guard(now)?;
+        self.durable.human_revision(request)
+    }
+
+    pub fn apply_human(
+        &mut self,
+        request: &stock_runtime::human::HumanRequest,
+        peer: &stock_surface::ActorAuth,
+        now: Time,
+    ) -> Result<stock_runtime::human::HumanReceipt> {
+        self.guard(now)?;
+        if self.fsm.state() == ServiceState::Draining {
+            return Err(HostError::Contract("runtime is draining"));
+        }
+        crate::human::read_dispatched(&self.directory.join("human.sqlite"), request)?;
+        let result = self.durable.apply_human(request, peer, now);
+        self.storage_result(result)
     }
 
     /// Deterministic driver; the OS loop supplies implementations, tests supply
@@ -277,6 +319,8 @@ impl HostService {
             self.fence("READINESS_OBSERVATION_FAILED");
             return Err(error);
         }
+        let pump = self.durable.pump_human(now);
+        self.storage_result(pump)?;
         self.refresh_counts_or_fence()?;
         if stop {
             self.begin_drain(now)?;
@@ -394,7 +438,7 @@ impl HostService {
                 self.check_peer(&session_id)?;
                 None
             }
-            Wire::Reconcile { .. } => {
+            Wire::Reconcile { .. } | Wire::HumanHandoff { .. } => {
                 if self.fsm.kind() != ServiceKind::Execd {
                     return Err(HostError::Contract(
                         "runtime cannot consume reconcile requests",

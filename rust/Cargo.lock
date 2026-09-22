@@ -2292,6 +2292,7 @@ dependencies = [
  "stock-domain",
  "stock-ipc",
  "stock-runtime",
+ "stock-surface",
  "thiserror",
  "tokio",
  "windows-sys 0.61.2",
@@ -2400,6 +2401,7 @@ dependencies = [
  "stock-execution",
  "stock-ipc",
  "stock-provider",
+ "stock-surface",
  "thiserror",
  "toml",
 ]

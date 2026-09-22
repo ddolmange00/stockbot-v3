@@ -346,6 +346,11 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 4,
         steps: &[super::IPC_DDL],
     },
+    Migration {
+        from: 4,
+        to: 5,
+        steps: &[super::RUNTIME_CONTROL_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 2 → 3.
@@ -371,11 +376,18 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
 /// raised to 2 when that became true; without the bump a generation-1
 /// `human.sqlite` would read `found == target`, skip the migration and then fail
 /// on `no such column: heartbeat_ns`.
-pub const HUMAN_MIGRATIONS: &[Migration] = &[Migration {
-    from: 1,
-    to: 2,
-    steps: &[LEASE_1_TO_NS],
-}];
+pub const HUMAN_MIGRATIONS: &[Migration] = &[
+    Migration {
+        from: 1,
+        to: 2,
+        steps: &[LEASE_1_TO_NS],
+    },
+    Migration {
+        from: 2,
+        to: 3,
+        steps: &[super::HUMAN_CONTROL_DDL],
+    },
+];
 
 /// Migrations that lead from `found` to `target`, or `None` if this build knows
 /// no such path.

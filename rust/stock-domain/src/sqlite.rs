@@ -97,15 +97,11 @@ code_enum! {
 
 /// Durability for one writer.
 ///
-/// The cost of a lost commit is not symmetric. A lost `runtime_heartbeat` or
-/// surface command is recomputed on the next tick; a lost `orders`/`fills` commit
-/// means the ledger disagrees with the broker and the next start has to
-/// reconcile a submission it has no record of. Execution therefore pays the fsync
-/// and the other two do not. Throughput numbers are S8 D.
+/// All three writers carry irreversible command/receipt evidence. FULL commits
+/// make durable-before-action survive power loss as well as process crashes.
 pub const fn durability_for(writer: WriterId) -> Durability {
     match writer {
-        WriterId::StockExecd => Durability::Full,
-        WriterId::StockRuntime | WriterId::StockSurface => Durability::Normal,
+        WriterId::StockExecd | WriterId::StockRuntime | WriterId::StockSurface => Durability::Full,
     }
 }
 
@@ -159,6 +155,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime.sql"),
     include_str!("../migrations/registry.sql"),
     include_str!("../migrations/ipc.sql"),
+    include_str!("../migrations/runtime_control.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -178,7 +175,7 @@ pub const RUNTIME_DDL: &str = concat!(
 /// [`migrate::RUNTIME_MIGRATIONS`] and the rule is written out in
 /// `migrations/runtime.sql`.
 /// Generation 4 adds the local IPC checkpoint and transactional outbox.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 4;
+pub const RUNTIME_SCHEMA_VERSION: i64 = 5;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(
@@ -197,7 +194,14 @@ pub const EXECUTION_DDL: &str = concat!(
 pub const EXECUTION_SCHEMA_VERSION: i64 = 3;
 
 /// DDL for `human.sqlite`.
-pub const HUMAN_DDL: &str = include_str!("../migrations/human.sql");
+pub const HUMAN_CONTROL_DDL: &str = include_str!("../migrations/human_control.sql");
+/// Atomic runtime command receipts and account controls.
+pub const RUNTIME_CONTROL_DDL: &str = include_str!("../migrations/runtime_control.sql");
+/// Human schema, including the append-only kernel journal.
+pub const HUMAN_DDL: &str = concat!(
+    include_str!("../migrations/human.sql"),
+    include_str!("../migrations/human_control.sql"),
+);
 /// Schema generation of [`HUMAN_DDL`].
 ///
 /// Generation 2 is the lease column rename alone ? `migrations/human.sql` itself
@@ -208,7 +212,7 @@ pub const HUMAN_DDL: &str = include_str!("../migrations/human.sql");
 /// and only its number was left behind. The number is corrected here, and
 /// [`migrate::HUMAN_MIGRATIONS`] carries a generation-1 file forward rather than
 /// letting it open into a `no such column: heartbeat_ns`.
-pub const HUMAN_SCHEMA_VERSION: i64 = 2;
+pub const HUMAN_SCHEMA_VERSION: i64 = 3;
 
 /// How long a lease stays valid without a heartbeat refresh: 30.000s.
 ///

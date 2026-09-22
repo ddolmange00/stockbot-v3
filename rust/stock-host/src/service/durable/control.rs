@@ -1,0 +1,253 @@
+use rusqlite::{Connection, OptionalExtension, params};
+use stock_domain::{error::DomainError, numeric::Fixed};
+use stock_runtime::human::{
+    AccountControl, HumanEffect, HumanHandoff, HumanReceipt, HumanRequest, PositionControl,
+    bind_peer, evaluate, refusal,
+};
+use stock_runtime::lifecycle::ServiceKind;
+use stock_surface::{AccountId, ActorAuth, EntityKind};
+
+use super::DurableExecution;
+use crate::human::{invalid, json, parse};
+use crate::service::{HostError, Result, Time, Wire};
+
+fn account(
+    conn: &Connection,
+    id: &AccountId,
+) -> std::result::Result<Option<AccountControl>, DomainError> {
+    let control:Option<(i64,bool,bool,String,i64)>=conn.query_row("SELECT revision,paused,reconcile_requested,last_command_id,updated_at_ns FROM human_account_control WHERE account_id=?1",[id.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+    let kill: Option<(i64, String, String, i64)> = conn
+        .query_row(
+            "SELECT engaged,reason,actor,engaged_at_unix_s FROM kill_switch WHERE account_id=?1",
+            [id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let (
+        revision,
+        paused,
+        reconcile_requested,
+        last,
+        updated_at_ns,
+        engaged,
+        reason,
+        actor,
+        engaged_at_unix_s,
+    ) = match (control, kill) {
+        (None, None) => return Ok(None),
+        (Some((rev, pause, reconcile, last, at)), Some((engaged, reason, actor, seconds))) => (
+            u64::try_from(rev).map_err(|_| invalid("negative control revision"))?,
+            pause,
+            reconcile,
+            last,
+            at,
+            engaged,
+            reason,
+            actor,
+            seconds,
+        ),
+        _ => return Err(invalid("missing/contradictory authoritative kill state")),
+    };
+    if !matches!(engaged, 0 | 1)
+        || (engaged == 1 && !paused)
+        || reason.trim().is_empty()
+        || actor.trim().is_empty()
+        || engaged_at_unix_s < 0
+        || updated_at_ns <= 0
+    {
+        return Err(invalid("invalid authoritative kill state"));
+    }
+    let result = AccountControl {
+        account: id.clone(),
+        revision,
+        kill_engaged: engaged == 1,
+        paused,
+        reconcile_requested,
+        reason,
+        actor,
+        engaged_at_unix_s,
+        updated_at_ns,
+    };
+    let stored: String = conn.query_row(
+        "SELECT receipt_json FROM human_runtime_receipts WHERE command_id=?1 AND account_id=?2",
+        params![last, id.as_str()],
+        |r| r.get(0),
+    )?;
+    let receipt: HumanReceipt = parse(&stored)?;
+    if receipt.control_after.as_ref() != Some(&result) || receipt.result.is_err() {
+        return Err(invalid("kill/control state contradicts atomic receipt"));
+    }
+    Ok(Some(result))
+}
+
+fn position(
+    conn: &Connection,
+    request: &HumanRequest,
+) -> std::result::Result<Option<PositionControl>, DomainError> {
+    if request.command.target().kind() != EntityKind::Position {
+        return Ok(None);
+    }
+    let row:Option<(String,String,i64,u8,i64,String,String)>=conn.query_row("SELECT account_id,instrument_id,qty_raw,qty_scale,updated_at_ns,management_owner_strategy,entry_decision_id FROM open_positions WHERE position_id=?1",[request.command.target().id().as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?;
+    row.map(
+        |(account, instrument_id, raw, scale, revision, management_owner, entry_decision_id)| {
+            Ok(PositionControl {
+                position_id: request.command.target().id().to_string(),
+                account: AccountId::new(account).map_err(invalid)?,
+                instrument_id,
+                quantity: Fixed::new(raw, scale)?,
+                revision: u64::try_from(revision)
+                    .map_err(|_| invalid("negative position revision"))?,
+                management_owner,
+                entry_decision_id,
+            })
+        },
+    )
+    .transpose()
+}
+
+impl DurableExecution {
+    pub fn control(&self, id: &AccountId) -> Result<AccountControl> {
+        if self.kind != ServiceKind::Runtime {
+            return Err(HostError::Contract("only runtime owns account controls"));
+        }
+        Ok(self.writer.read(|conn| {
+            account(conn, id)?
+                .ok_or_else(|| invalid("missing authoritative kill state; fail closed"))
+        })?)
+    }
+    pub fn human_revision(&self, request: &HumanRequest) -> Result<u64> {
+        if self.kind != ServiceKind::Runtime {
+            return Err(HostError::Contract("only runtime evaluates humans"));
+        }
+        Ok(self.writer.read(|conn| {
+            let state = account(conn, &request.account)?;
+            let position = position(conn, request)?;
+            if position
+                .as_ref()
+                .is_some_and(|p| p.account != request.account)
+            {
+                return Err(invalid("position belongs to another account"));
+            }
+            Ok(if request.command.target().kind() == EntityKind::Position {
+                position.map_or(0, |p| p.revision)
+            } else {
+                state.map_or(0, |s| s.revision)
+            })
+        })?)
+    }
+    pub fn apply_human(
+        &mut self,
+        request: &HumanRequest,
+        peer: &ActorAuth,
+        now: Time,
+    ) -> Result<HumanReceipt> {
+        if self.kind != ServiceKind::Runtime || !bind_peer(request, peer) {
+            return Err(HostError::Contract(
+                "unauthenticated human runtime dispatch",
+            ));
+        }
+        Ok(self.writer.write_transaction(|tx|{
+            let id=request.command.command_id().as_str();
+            let old:Option<(String,String)>=tx.query_row("SELECT request_json,receipt_json FROM human_runtime_receipts WHERE command_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            if let Some((original,receipt))=old {
+                if original!=json(request)? {return Err(invalid("runtime command id conflict"));}
+                let receipt:HumanReceipt=parse(&receipt)?;
+                if receipt.request!=*request {return Err(invalid("runtime receipt identity conflict"));}
+                return Ok(receipt);
+            }
+            if now.unix_ns<request.received_at_ns {return Err(invalid("runtime clock precedes intake"));}
+            let existing=account(tx,&request.account)?;
+            let target=position(tx,request)?;
+            let revision=if request.command.target().kind()==EntityKind::Position {target.as_ref().map_or(0,|p|p.revision)} else {existing.as_ref().map_or(0,|s|s.revision)};
+            let mut receipt=evaluate(request,peer,now.unix_ns,revision,target.as_ref()).map_err(invalid)?;
+            if let Ok(HumanEffect::Handoff(HumanHandoff::Protect {position,..}))=&receipt.result {
+                // No second reduction may reserve the same still-open lot.
+                // Reconciliation/fills, not an IPC ACK, must resolve its first handoff.
+                let mut stmt=tx.prepare("SELECT handoff_json FROM human_execution_handoffs WHERE account_id=?1")?;
+                for row in stmt.query_map([request.account.as_str()],|r|r.get::<_,String>(0))? {
+                    if let HumanHandoff::Protect {position:old,..}=parse(&row?)? && old.position_id==position.position_id {
+                        receipt.result=Err(refusal("position already has a controlled handoff awaiting reconciliation").map_err(invalid)?);
+                        break;
+                    }
+                }
+            }
+            if let Ok(effect)=&receipt.result {
+                let mut control=existing.unwrap_or(AccountControl {
+                    account:request.account.clone(),revision:0,kill_engaged:true,paused:true,reconcile_requested:false,
+                    reason:"UNINITIALIZED_FAIL_CLOSED".into(),actor:peer.principal().into(),engaged_at_unix_s:now.unix_ns/1_000_000_000,updated_at_ns:now.unix_ns,
+                });
+                match effect {
+                    HumanEffect::KillActivate=>{control.kill_engaged=true;control.paused=true;control.reason=format!("HUMAN_COMMAND:{id}");control.actor=peer.principal().into();control.engaged_at_unix_s=now.unix_ns/1_000_000_000;}
+                    HumanEffect::PauseNewRisk=>control.paused=true,
+                    HumanEffect::Handoff(HumanHandoff::Reconcile {..})=>control.reconcile_requested=true,
+                    HumanEffect::Handoff(HumanHandoff::Protect {..})=>{}
+                }
+                control.revision=control.revision.checked_add(1).ok_or_else(||invalid("account revision overflow"))?;
+                control.updated_at_ns=now.unix_ns;
+                tx.execute("INSERT INTO kill_switch(account_id,engaged,reason,engaged_at_unix_s,actor) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(account_id) DO UPDATE SET engaged=excluded.engaged,reason=excluded.reason,engaged_at_unix_s=excluded.engaged_at_unix_s,actor=excluded.actor",params![control.account.as_str(),control.kill_engaged,control.reason,control.engaged_at_unix_s,control.actor])?;
+                tx.execute("INSERT INTO human_account_control VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision,paused=excluded.paused,reconcile_requested=excluded.reconcile_requested,last_command_id=excluded.last_command_id,updated_at_ns=excluded.updated_at_ns",params![control.account.as_str(),i64::try_from(control.revision).map_err(|_|invalid("account revision exceeds i64"))?,control.paused,control.reconcile_requested,id,now.unix_ns])?;
+                receipt.control_after=Some(control);
+            }
+            tx.execute("INSERT INTO human_runtime_receipts VALUES (?1,?2,?3,?4)",params![id,request.account.as_str(),json(request)?,json(&receipt)?])?;
+            if let Ok(HumanEffect::Handoff(handoff))=&receipt.result {
+                tx.execute("INSERT INTO human_execution_handoffs(command_id,account_id,handoff_json) VALUES (?1,?2,?3)",params![id,request.account.as_str(),json(handoff)?])?;
+            }
+            Ok(receipt)
+        })?)
+    }
+    /// Resume committed effects that crashed before transport enqueue. Logical
+    /// handoff keys are also idempotent inside the existing execution outbox.
+    pub fn pump_human(&mut self, now: Time) -> Result<()> {
+        if self.kind != ServiceKind::Runtime || !self.connected() {
+            return Ok(());
+        }
+        let pending:Vec<HumanHandoff>=self.writer.read(|conn|{
+            let mut stmt=conn.prepare("SELECT handoff_json FROM human_execution_handoffs WHERE enqueued=0 ORDER BY rowid LIMIT 8")?;
+            stmt.query_map([],|r|r.get::<_,String>(0))?.map(|r|parse(&r?)).collect()
+        })?;
+        for handoff in pending {
+            if self.counts()?.1 >= super::MAX_UNACKED {
+                break;
+            }
+            self.enqueue_handoff(&handoff, now)?;
+            self.writer.write_transaction(|tx| {
+                tx.execute(
+                    "UPDATE human_execution_handoffs SET enqueued=1 WHERE command_id=?1",
+                    [handoff.command_id().as_str()],
+                )?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+    fn enqueue_handoff(&mut self, handoff: &HumanHandoff, now: Time) -> Result<()> {
+        let id = format!("human:{}", handoff.command_id());
+        let body = serde_json::to_vec(&Wire::HumanHandoff {
+            handoff: handoff.clone(),
+        })?;
+        if self
+            .writer
+            .read(|conn| super::already_recorded(conn, &id, &body))?
+        {
+            return Ok(());
+        }
+        if self.counts()?.1 >= super::MAX_UNACKED {
+            return Err(HostError::Contract("execution outbox backpressure"));
+        }
+        let mut staged = self.session.clone();
+        let frame = staged.send(&body)?;
+        self.writer.write_transaction(|tx| {
+            super::record(tx, &id, &body, now.unix_ns)?;
+            stock_domain::sqlite::ipc::enqueue(
+                tx,
+                super::CHANNEL,
+                staged.session_id(),
+                frame.header().seq,
+                &stock_ipc::encode(&frame),
+                now.unix_ns,
+            )
+        })?;
+        self.session = staged;
+        Ok(())
+    }
+}

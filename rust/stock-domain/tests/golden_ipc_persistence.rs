@@ -597,7 +597,8 @@ fn storage_constraints_and_writer_fence_apply_to_ipc_mutations() {
         assert_eq!(
             old.read(|c| Ok(c.query_row("PRAGMA synchronous", [], |r| r.get::<_, i64>(0))?))
                 .unwrap(),
-            if writer == WriterId::StockExecd { 2 } else { 1 }
+            2,
+            "every writer commits FULL: {writer:?} carries irreversible command/receipt evidence"
         );
         for column in [
             "last_sent_seq",

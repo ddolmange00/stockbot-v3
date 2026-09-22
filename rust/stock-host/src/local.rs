@@ -48,6 +48,8 @@ struct Options {
     directory: PathBuf,
     session: String,
     pipe: Option<PipeOptions>,
+    #[cfg(windows)]
+    human: Option<crate::human_ipc::windows::HumanPipeOptions>,
 }
 struct PipeOptions {
     namespace: String,
@@ -62,6 +64,9 @@ fn options() -> Result<Options> {
     let mut namespace = None;
     let mut runtime_sid = None;
     let mut execd_sid = None;
+    let mut human_namespace = None;
+    let mut human_sid = None;
+    let mut human_account = None;
     while let Some(flag) = args.next() {
         let value = args
             .next()
@@ -74,14 +79,47 @@ fn options() -> Result<Options> {
             "--pipe" => &mut namespace,
             "--runtime-sid" => &mut runtime_sid,
             "--execd-sid" => &mut execd_sid,
+            "--human-pipe" => &mut human_namespace,
+            "--human-sid" => &mut human_sid,
+            "--human-account" => &mut human_account,
             _ => return Err(HostError::Contract("unknown service option")),
         };
         if slot.replace(value).is_some() {
             return Err(HostError::Contract("duplicate service option"));
         }
     }
+    #[cfg(windows)]
+    let human = match (
+        human_namespace,
+        human_sid,
+        human_account,
+        runtime_sid.clone(),
+    ) {
+        (None, None, None, _) => None,
+        (Some(namespace), Some(operator_sid), Some(account), Some(runtime_sid)) => {
+            Some(crate::human_ipc::windows::HumanPipeOptions {
+                namespace,
+                operator_sid,
+                runtime_sid,
+                account: stock_surface::AccountId::new(account)?,
+            })
+        }
+        _ => {
+            return Err(HostError::Contract(
+                "human pipe requires runtime/operator SIDs and one explicit account",
+            ));
+        }
+    };
+    #[cfg(not(windows))]
+    if human_namespace.is_some() || human_sid.is_some() || human_account.is_some() {
+        return Err(HostError::Contract(
+            "authenticated human pipe requires Windows",
+        ));
+    }
     let pipe = match (namespace, runtime_sid, execd_sid) {
         (None, None, None) => None,
+        #[cfg(windows)]
+        (None, Some(_), None) if human.is_some() => None,
         (Some(namespace), Some(runtime_sid), Some(execd_sid)) => Some(PipeOptions {
             namespace,
             runtime_sid,
@@ -97,6 +135,8 @@ fn options() -> Result<Options> {
         directory: directory.into(),
         session,
         pipe,
+        #[cfg(windows)]
+        human,
     })
 }
 
@@ -147,6 +187,14 @@ fn commands() -> mpsc::Receiver<Request> {
 }
 
 async fn run(kind: ServiceKind, options: Options) -> Result<()> {
+    #[cfg(windows)]
+    let mut human = match options.human {
+        Some(config) if kind == ServiceKind::Runtime => {
+            Some(crate::human_ipc::windows::HumanServer::start(config)?)
+        }
+        Some(_) => return Err(HostError::Contract("human commands belong to runtime")),
+        None => None,
+    };
     // Validate ACL/endpoints before creating state or claiming ownership.
     let transport = match options.pipe {
         Some(pipe) => Some(pipe_worker(kind, pipe)?),
@@ -192,8 +240,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             return Ok(());
         }
         let now = clock.sample()?;
+        #[cfg(windows)]
+        if let Some(server) = human.as_mut() {
+            // At most one command per tick: console load cannot starve leases.
+            if let Ok(incoming) = server.incoming.try_recv() {
+                server.handle(incoming, &mut host, now)?;
+            }
+        }
         // At most one local command per tick; a control flood cannot starve lease/IPC.
         if let Ok(request) = input.try_recv() {
+            if matches!(request, Request::Reconcile { .. }) {
+                eprintln!("use stock-human HumanCommand for audited reconciliation");
+                continue;
+            }
             match host.request(request, now) {
                 Ok(snapshot) => output.publish(serde_json::to_string(&snapshot)?),
                 Err(_) => eprintln!("control request refused"),
