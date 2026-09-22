@@ -142,10 +142,38 @@ carries both halves:
   through `stock_runtime::release::RollbackPlan`, so a missing, partial,
   duplicated or reordered sequence, an artifact from another bundle, disagreeing
   digests, or a receipt that does not name this revision and both the previous
-  and superseded bundle ids all refuse. Each step carries `evidence_sha256`; the
-  `ARTIFACT_CHECKSUM` step additionally carries `artifact`,
-  `release_bundle_id`, `expected_sha256` and `observed_sha256`, and its
-  `expected_sha256` must be the digest the previous bundle recorded.
+  and superseded bundle ids all refuse. Each step's `evidence_sha256` is the
+  address of a `rollback_step_evidence.v1` object under
+  `<state-dir>/rollback/evidence/<sha256>`; the `ARTIFACT_CHECKSUM` step
+  additionally carries `artifact`, `release_bundle_id`, `expected_sha256` and
+  `observed_sha256`, and its `expected_sha256` must be the digest the previous
+  bundle recorded and the digest its evidence object names.
+
+#### Step evidence
+
+Each object repeats this rollback's revision and both bundle ids, carries a
+`produced_at_ns` that must rise strictly across the seven steps, and names in
+`source` the **durable record that step left behind**. The boot re-derives that
+record's digest from the live store and refuses when the record is absent, names
+another rollback, or says the step did not happen. There is no new producer
+here: every record below is one the platform already writes.
+
+| Step | `source.kind` | Record | `ref` | Refused when |
+|---|---|---|---|---|
+| `NEW_RISK_DRAIN` | `HUMAN_COMMAND_RECEIPT` | `human.sqlite` `human_commands` (immutable — `human_control.sql` triggers) | `command_id` | absent, not `APPLIED`, or a kind that does not stop new risk (`DRAIN`/`STOP`/`PAUSE_NEW_RISK`) |
+| `COMPATIBILITY_RECONCILE` | `STATE_COMPATIBILITY` | the restored bundle's identity beside the `PRAGMA user_version` `runtime.sqlite`/`execution.sqlite` actually carry, and `stock_ipc::PROTOCOL_VERSION` | release identity | a database is absent, or the generation/identity differs |
+| `ARTIFACT_CHECKSUM` | `RELEASE_BUNDLE_ARTIFACT` | the restored `ReleaseBundle` manifest | `stock-runtime` / `stock-execd` | the digest is not the one that bundle recorded, or the receipt checksums a different artifact |
+| `ACTIVE_POINTER_SWAP` | `DEPLOYMENT_ACTIVE_POINTER` | `runtime.sqlite` `active_pointer` joined to its immutable `deployment_set` row | revision | the pointer does not name the restored revision, or that revision shipped another bundle |
+| `SERVICE_RESTART_IF_REQUIRED` | `SUPERVISOR_LOCK_RECORD` | `<state-dir>/stockctl.owner.json`, written once when the supervisor took the lock | supervisor pid | no supervisor owns the directory, or it is a different one |
+| `BROKER_RECONCILE` | `EXECUTION_RECONCILE_OBSERVATION` | `execution.sqlite` `execution_reconcile` | `reconcile_id` | absent, not `MATCHED`, or still unresolved |
+| `READY` | `PUBLISHED_HEALTH` | `<state-dir>/health/stockctl.json` | `stockctl.json` | the document is absent, publishes no supervisor identity, or names a supervisor that does not own this directory |
+
+`READY` is the one step with no byte-stable artifact: a health document carries
+`observed_at_ns` and is republished every tick, so what is pinned is the
+publisher's identity (`pid`, `start_time_ns`) rather than the document's bytes.
+`stock_host::cutover::RollbackEvidence::from_*` builds each object from its
+record and `publish` writes it atomically, so the executor that drives the
+procedure and the boot that verifies it render the same bytes.
 
 An unproven rollback does **not** kill the service — it produces no host sample,
 so `host_safety_verified` stays false, `READY` is unreachable and `stockctl

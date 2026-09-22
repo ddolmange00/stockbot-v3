@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -147,7 +149,9 @@ def test_dry_run_plans_both_without_executing(tmp_path):
         assert document[name]["status"] == vr.NOT_RUN
         assert document[name]["reason"] == "--dry-run: 계획만 출력"
     assert "--supply-chain" in document["release_bundle"]["command"]
-    assert "--verify-report" in document["platform_100"]["command"]
+    # 신규 판정에 `--verify-report` 는 없다: §5 보고서는 판정기의 인자가 아니라
+    # 증거 저장소의 객체다(GPT-AUTO-CHECK-0063 P0-1).
+    assert "--verify-report" not in document["platform_100"]["command"]
     assert runner.calls == []
 
 
@@ -179,10 +183,72 @@ def test_operator_axes_pass_through_and_the_report_binds_the_manifest(tmp_path):
     # 등록부 템플릿 → 판정 순서. 판정은 매니페스트가 선언한 release id 로만 부른다.
     verdict = document["platform_100"]["command"]
     assert "--release rb-abcdef012345" in verdict or "rb-abcdef012345" in verdict
-    assert str(repo / "report.json") in verdict  # --verify-report
+    # 보고서는 인자가 아니라 증거다: 내용 주소로 저장소에 들어가고 명령줄에는 없다.
+    assert "--verify-report" not in verdict
+    assert str(repo / "report.json") not in verdict
+    store = vr.sc.Objects(repo / vr.sc.DIRECTORY)
+    assert store.get(vr.sc.digest((repo / "report.json").read_bytes()))
     assert (repo / "report.release" / "registry.json").read_text(encoding="utf-8") == REGISTRY
     assert document["platform_100"]["acceptance"] == vr.FAIL
     assert document["platform_100"]["report"].endswith("platform_acceptance.v1.json")
+
+
+def test_prior_acceptance_is_the_only_thing_verify_report_is_given(tmp_path):
+    """`--verify-report` 는 이전 `platform_acceptance.v1` 재판정 전용이다.
+    §5 보고서를 그 자리에 넘기면 바이너리가 `PlatformAcceptanceWire` 로 해독하다
+    실패해 판정이 아예 공표되지 않는다(GPT-AUTO-CHECK-0063 P0-1)."""
+    repo = make_repo(tmp_path)
+    prior = repo / "prior-acceptance.json"
+    prior.write_text(
+        json.dumps({"release_bundle_id": "rb-abcdef012345", "status": "FAIL", "checks": []}),
+        encoding="utf-8",
+    )
+    runner = produced(FakeRunner(), repo)
+    runner.results["fake-verify-100 --release"] = (1, "PLATFORM-100 FAIL", "")
+    run_main(
+        repo, ["--only", "1", "--prior-acceptance", str(prior)], runner, tools=BUNDLE_TOOLS
+    )
+    verdict = release_doc(repo)["platform_100"]
+    assert "--verify-report" in verdict["command"]
+    assert str(prior) in verdict["command"]
+    assert verdict["acceptance"] == vr.FAIL
+
+    # 형이 다른 문서는 바이너리를 부르기 전에 NOT_RUN 으로 막는다.
+    wrong = repo / "verify-repo-shaped.json"
+    wrong.write_text(json.dumps({"schema": "verify_repo.v1", "steps": []}), encoding="utf-8")
+    runner = produced(FakeRunner(), repo)
+    run_main(
+        repo, ["--only", "1", "--prior-acceptance", str(wrong)], runner, tools=BUNDLE_TOOLS
+    )
+    verdict = release_doc(repo)["platform_100"]
+    assert verdict["status"] == vr.NOT_RUN
+    assert "platform_acceptance.v1 문서가 아니다" in verdict["reason"]
+    assert not [call for call in runner.calls if "--output-dir" in call]
+
+
+def test_planned_verdict_arguments_are_arguments_the_real_binary_accepts(tmp_path):
+    """FakeRunner 는 명령을 해석하지 않으므로 인자 형이 맞는지 알 수 없다. 저장소에
+    `verify_platform_100` 이 빌드돼 있으면 그 사용법을 실제로 읽어 계획된 인자를 대조하고,
+    미빌드면 그 사실이 `NOT_RUN` 사유로 남는지 단언한다 — 미빌드는 skip 이 아니다."""
+    repo = make_repo(tmp_path)
+    run_main(repo, ["--dry-run"], FakeRunner(), tools=BUNDLE_TOOLS)
+    planned = release_doc(repo)["platform_100"]["command"]
+    flags = set(re.findall(r"(?<![\w-])--[a-z0-9-]+", planned))
+    assert flags == {"--release", "--bundle", "--registry", "--evidence-root", "--output-dir"}
+
+    tool = vr.ToolPaths.detect(vr.ROOT).verify_platform_100
+    if tool is None:
+        runner = FakeRunner()
+        run_main(repo, ["--only", "1"], runner, tools=ALL_TOOLS)
+        verdict = release_doc(repo)["platform_100"]
+        assert verdict["status"] == vr.NOT_RUN
+        assert "verify_platform_100 미빌드" in verdict["reason"]
+        assert verdict["acceptance"] is None
+        return
+    usage = subprocess.run([tool, "--help"], capture_output=True, text=True, timeout=120)
+    assert usage.returncode == 0, usage.stderr
+    for flag in flags:
+        assert flag in usage.stdout, f"{flag} is not an argument of {tool}"
 
 
 def test_repeated_runs_replace_the_manifest_but_never_a_published_verdict(tmp_path):

@@ -1,12 +1,20 @@
 //! The cutover gate: a live legacy daemon, an autostart residue or unflat legacy holdings must
 //! refuse BEFORE the authority marker (which latches the Python fence) is written.
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use stock_host::cutover::{Deployment, directory_references, legacy_open_positions};
+use rusqlite::params;
+use stock_domain::sqlite::{self, LeasePolicy, WriterId, durability_for, open_with_wal_at};
+use stock_host::cutover::{
+    ActiveDeployment, Deployment, HumanCommandReceipt, PublishedHealthIdentity,
+    ReconcileObservationRecord, RollbackBinding, RollbackEvidence, directory_references,
+    evidence_directory, legacy_open_positions,
+};
 use stock_host::safety::RUST_MARKER;
+use stock_host::supervisor::health::{self, Phase, SupervisorHealth};
+use stock_host::supervisor::lock::{self, LockRecord};
 use stock_runtime::lifecycle::ServiceKind as K;
 
 #[path = "support/deployment.rs"]
@@ -114,22 +122,267 @@ impl Fixture {
     }
 }
 
-/// §3's seven steps in order, each with the evidence digest it produced.
-fn seven_steps() -> Vec<serde_json::Value> {
-    let evidence = "a".repeat(64);
-    // `support::write_release_bundle` records `stock-runtime` as this digest.
-    let digest = "1".repeat(64);
-    vec![
-        serde_json::json!({"step": "NEW_RISK_DRAIN", "evidence_sha256": evidence}),
-        serde_json::json!({"step": "COMPATIBILITY_RECONCILE", "evidence_sha256": evidence}),
-        serde_json::json!({"step": "ARTIFACT_CHECKSUM", "evidence_sha256": evidence,
-            "artifact": "stock-runtime", "release_bundle_id": PREVIOUS_BUNDLE,
-            "expected_sha256": digest, "observed_sha256": digest}),
-        serde_json::json!({"step": "ACTIVE_POINTER_SWAP", "evidence_sha256": evidence}),
-        serde_json::json!({"step": "SERVICE_RESTART_IF_REQUIRED", "evidence_sha256": evidence}),
-        serde_json::json!({"step": "BROKER_RECONCILE", "evidence_sha256": evidence}),
-        serde_json::json!({"step": "READY", "evidence_sha256": evidence}),
-    ]
+/// The bundle rolled back FROM.
+const SUPERSEDED_BUNDLE: &str = "rb-host-deployment-2";
+/// The audited command that stopped new risk.
+const DRAIN_COMMAND: &str = "stockctl-drain-1800000000000000000";
+/// The broker observation the reconcile step wrote.
+const RECONCILE_ID: &str = "rc-rollback-1";
+/// The supervisor generation that restarted the services.
+const SUPERVISOR_PID: u32 = 4_242;
+const SUPERVISOR_START_NS: i64 = 1_799_000_000_000_000_000;
+
+fn binding() -> RollbackBinding {
+    RollbackBinding {
+        previous_revision: ROLLBACK_REVISION,
+        previous_release_bundle_id: PREVIOUS_BUNDLE.to_string(),
+        superseded_release_bundle_id: SUPERSEDED_BUNDLE.to_string(),
+    }
+}
+
+/// `human_commands` is the surface's file, `deployment_set`/`active_pointer` the
+/// runtime's and `execution_reconcile` the execd's, so each fixture record is
+/// written through that writer's own lease rather than into a hand-made table.
+fn state_database(directory: &Path, writer: WriterId) -> stock_domain::sqlite::WriterConnection {
+    let (name, ddl, version) = match writer {
+        WriterId::StockRuntime => (
+            "runtime.sqlite",
+            sqlite::RUNTIME_DDL,
+            sqlite::RUNTIME_SCHEMA_VERSION,
+        ),
+        WriterId::StockExecd => (
+            "execution.sqlite",
+            sqlite::EXECUTION_DDL,
+            sqlite::EXECUTION_SCHEMA_VERSION,
+        ),
+        WriterId::StockSurface => (
+            "human.sqlite",
+            sqlite::HUMAN_DDL,
+            sqlite::HUMAN_SCHEMA_VERSION,
+        ),
+    };
+    open_with_wal_at(
+        &directory.join(name),
+        writer,
+        ddl,
+        version,
+        durability_for(writer),
+        NOW_NS,
+        LeasePolicy::DEFAULT,
+    )
+    .unwrap()
+}
+
+impl Fixture {
+    /// Writes the durable records §3's seven steps leave behind — the audited
+    /// drain, the live schema generations, the restored bundle's own artifact
+    /// digest, the active pointer, the supervisor that owns this directory, the
+    /// matched broker observation and the published health document — and
+    /// returns the evidence objects derived from them, in §3's order.
+    ///
+    /// `GPT-AUTO-CHECK-0059` P1: before this, six of the seven steps carried
+    /// nothing but 64 arbitrary hex characters, so the receipt below could be
+    /// written without any of these records existing.
+    fn completed_procedure(&self) -> Vec<RollbackEvidence> {
+        let directory = &self.temp.0;
+        let binding = binding();
+        let compatibility = self.load().compatibility();
+
+        let mut human = state_database(directory, WriterId::StockSurface);
+        let receipt = HumanCommandReceipt {
+            command_id: DRAIN_COMMAND.to_string(),
+            kind: "DRAIN".to_string(),
+            issued_by: "S-1-5-21-fixture".to_string(),
+            state: "APPLIED".to_string(),
+            issued_at_ns: NOW_NS - 1_000,
+            applied_at_ns: Some(NOW_NS - 900),
+        };
+        human
+            .write_transaction(|tx| {
+                tx.execute(
+                    "INSERT INTO human_commands (command_id,kind,issued_by,payload_json,state,\
+                     reject_reason,issued_at_ns,applied_at_ns) VALUES (?1,?2,?3,'{}',?4,NULL,?5,?6)",
+                    params![
+                        receipt.command_id,
+                        receipt.kind,
+                        receipt.issued_by,
+                        receipt.state,
+                        receipt.issued_at_ns,
+                        receipt.applied_at_ns
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let deployment = ActiveDeployment {
+            revision: ROLLBACK_REVISION,
+            release_bundle_id: Some(PREVIOUS_BUNDLE.to_string()),
+            config_hash: None,
+            created_at_ns: NOW_NS - 10_000,
+            actor: "operator".to_string(),
+            reason: "rollback".to_string(),
+        };
+        let mut runtime = state_database(directory, WriterId::StockRuntime);
+        runtime
+            .write_transaction(|tx| {
+                tx.execute(
+                    "INSERT INTO deployment_set (revision,created_at_ns,actor,reason,config_hash,\
+                     release_bundle_id) VALUES (?1,?2,?3,?4,NULL,?5)",
+                    params![
+                        i64::try_from(deployment.revision).unwrap(),
+                        deployment.created_at_ns,
+                        deployment.actor,
+                        deployment.reason,
+                        deployment.release_bundle_id
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO active_pointer (id,revision) VALUES (1,?1)",
+                    params![i64::try_from(deployment.revision).unwrap()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let observation = ReconcileObservationRecord {
+            reconcile_id: RECONCILE_ID.to_string(),
+            account_id: "KR-PAPER".to_string(),
+            instrument_id: "005930".to_string(),
+            order_id: None,
+            state: "MATCHED".to_string(),
+            opened_at_ns: NOW_NS - 500,
+            resolved_at_ns: Some(NOW_NS - 400),
+        };
+        let mut execution = state_database(directory, WriterId::StockExecd);
+        execution
+            .write_transaction(|tx| {
+                tx.execute(
+                    "INSERT INTO execution_reconcile VALUES (?1,?2,?3,NULL,?4,'{}','{}',\
+                     'rollback reconcile',?5,?6)",
+                    params![
+                        observation.reconcile_id,
+                        observation.account_id,
+                        observation.instrument_id,
+                        observation.state,
+                        observation.opened_at_ns,
+                        observation.resolved_at_ns
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let supervisor = LockRecord {
+            pid: SUPERVISOR_PID,
+            start_time_ns: SUPERVISOR_START_NS,
+            boot_unix_ns: NOW_NS - 60_000,
+        };
+        fs::write(
+            lock::record_path(directory),
+            serde_json::to_vec(&supervisor).unwrap(),
+        )
+        .unwrap();
+        let published = SupervisorHealth {
+            pid: supervisor.pid,
+            start_time_ns: supervisor.start_time_ns,
+            started_at_ns: supervisor.boot_unix_ns,
+            observed_at_ns: NOW_NS,
+            phase: Phase::Serving,
+            state_dir: directory.clone(),
+            health_stale_after_ms: 10_000,
+            legacy_daemon_detected: false,
+            legacy_autostart_detected: false,
+            legacy_scan_incomplete: false,
+            legacy: Default::default(),
+            services: vec!["STOCK_RUNTIME".into(), "STOCK_EXECD".into()],
+            fault: None,
+        };
+        health::publish(
+            directory,
+            "stockctl.json",
+            &serde_json::to_vec_pretty(&published).unwrap(),
+        )
+        .unwrap();
+
+        let at = |step: i64| NOW_NS - 700 + step * 10;
+        vec![
+            RollbackEvidence::from_human_receipt(&binding, at(0), &receipt).unwrap(),
+            RollbackEvidence::from_state_compatibility(&binding, at(1), &compatibility).unwrap(),
+            // `support::write_release_bundle` records `stock-runtime` as this digest.
+            RollbackEvidence::from_release_artifact(
+                &binding,
+                at(2),
+                "stock-runtime",
+                &"1".repeat(64),
+            ),
+            RollbackEvidence::from_active_deployment(&binding, at(3), &deployment).unwrap(),
+            RollbackEvidence::from_supervisor_lock(&binding, at(4), &supervisor).unwrap(),
+            RollbackEvidence::from_reconcile_observation(&binding, at(5), &observation).unwrap(),
+            RollbackEvidence::from_published_health(
+                &binding,
+                at(6),
+                &PublishedHealthIdentity {
+                    document: "stockctl.json".to_string(),
+                    pid: supervisor.pid,
+                    start_time_ns: supervisor.start_time_ns,
+                },
+            )
+            .unwrap(),
+        ]
+    }
+
+    /// Publishes each evidence object and returns the receipt steps that
+    /// address them.
+    fn steps_of(&self, evidence: &[RollbackEvidence]) -> Vec<serde_json::Value> {
+        evidence
+            .iter()
+            .map(|object| {
+                let address = object.publish(&self.temp.0).unwrap();
+                let mut step = serde_json::json!({
+                    "step": object.step, "evidence_sha256": address
+                });
+                if object.step == "ARTIFACT_CHECKSUM" {
+                    step["artifact"] = serde_json::json!(object.source.reference);
+                    step["release_bundle_id"] = serde_json::json!(PREVIOUS_BUNDLE);
+                    step["expected_sha256"] = serde_json::json!(object.source.digest);
+                    step["observed_sha256"] = serde_json::json!(object.source.digest);
+                }
+                step
+            })
+            .collect()
+    }
+
+    /// A complete receipt whose `index`-th step addresses `object` instead.
+    fn substitute(
+        &self,
+        complete: &[serde_json::Value],
+        index: usize,
+        object: &RollbackEvidence,
+        publish: bool,
+    ) -> Vec<serde_json::Value> {
+        let address = if publish {
+            object.publish(&self.temp.0).unwrap()
+        } else {
+            object.address().unwrap()
+        };
+        let mut steps = complete.to_vec();
+        steps[index]["evidence_sha256"] = serde_json::json!(address);
+        if object.step == "ARTIFACT_CHECKSUM" {
+            steps[index]["artifact"] = serde_json::json!(object.source.reference);
+            steps[index]["expected_sha256"] = serde_json::json!(object.source.digest);
+            steps[index]["observed_sha256"] = serde_json::json!(object.source.digest);
+        }
+        steps
+    }
+
+    /// The refusal this receipt produces, which must never be a host sample.
+    fn refusal(&self, tag: &str, steps: Vec<serde_json::Value>) -> String {
+        self.with_receipt(tag, &receipt_of(steps))
+            .observe(NOW_NS, true, true)
+            .unwrap_err()
+            .to_string()
+    }
 }
 
 fn receipt_of(steps: Vec<serde_json::Value>) -> serde_json::Value {
@@ -137,7 +390,7 @@ fn receipt_of(steps: Vec<serde_json::Value>) -> serde_json::Value {
         "schema": "host_rollback_receipt.v1",
         "previous_revision": ROLLBACK_REVISION,
         "previous_release_bundle_id": PREVIOUS_BUNDLE,
-        "superseded_release_bundle_id": "rb-host-deployment-2",
+        "superseded_release_bundle_id": SUPERSEDED_BUNDLE,
         "steps": steps,
     })
 }
@@ -162,8 +415,11 @@ fn rollback_ready_requires_all_seven_existing_steps() {
         "host contract: rollback receipt is absent; the seven-step rollback procedure is unproven"
     );
 
-    // The complete receipt is the only one that verifies.
-    let proven = fixture.with_receipt("complete", &receipt_of(seven_steps()));
+    // The complete receipt is the only one that verifies, and it verifies because every
+    // step names a durable record this state directory actually holds.
+    let evidence = fixture.completed_procedure();
+    let complete = fixture.steps_of(&evidence);
+    let proven = fixture.with_receipt("complete", &receipt_of(complete.clone()));
     proven
         .observe(NOW_NS, true, true)
         .unwrap()
@@ -172,27 +428,33 @@ fn rollback_ready_requires_all_seven_existing_steps() {
 
     // Partial, reordered, duplicated and truncated sequences are all refused by the frozen
     // plan's own ordering rule — there is no second state machine here.
-    let mut without_ready = seven_steps();
+    let mut without_ready = complete.clone();
     without_ready.pop();
-    let mut without_reconcile = seven_steps();
+    let mut without_reconcile = complete.clone();
     without_reconcile.remove(1);
-    let mut duplicated = seven_steps();
-    duplicated.insert(1, seven_steps()[0].clone());
-    let mut reordered = seven_steps();
+    let mut duplicated = complete.clone();
+    duplicated.insert(1, complete[0].clone());
+    let mut reordered = complete.clone();
     reordered.swap(3, 4);
-    let mut foreign = seven_steps();
+    let mut foreign = complete.clone();
     foreign[2]["release_bundle_id"] = serde_json::json!("rb-freshly-built");
-    let mut mismatched = seven_steps();
+    let mut mismatched = complete.clone();
     mismatched[2]["observed_sha256"] = serde_json::json!("2".repeat(64));
-    let mut invented = seven_steps();
+    let mut invented = complete.clone();
     invented[2]["expected_sha256"] = serde_json::json!("3".repeat(64));
     invented[2]["observed_sha256"] = serde_json::json!("3".repeat(64));
-    let mut unknown_step = seven_steps();
+    let mut unknown_step = complete.clone();
     unknown_step[5]["step"] = serde_json::json!("BROKER_RECONCILE_AGAIN");
-    let mut no_evidence = seven_steps();
+    let mut no_evidence = complete.clone();
     no_evidence[4]["evidence_sha256"] = serde_json::json!("not-a-digest");
-    let mut wrong_artifact = seven_steps();
+    let mut wrong_artifact = complete.clone();
     wrong_artifact[2]["artifact"] = serde_json::json!("stock-surface");
+    // The receipt that `GPT-AUTO-CHECK-0059` P1 showed was accepted: seven well-formed
+    // steps, each carrying 64 hex characters that address nothing.
+    let mut fabricated = complete.clone();
+    for step in &mut fabricated {
+        step["evidence_sha256"] = serde_json::json!("a".repeat(64));
+    }
 
     for (tag, steps, reason) in [
         ("empty", Vec::new(), "does not complete"),
@@ -210,6 +472,11 @@ fn rollback_ready_requires_all_seven_existing_steps() {
         ),
         ("unknown-step", unknown_step, "outside the frozen procedure"),
         ("no-evidence", no_evidence, "content-addressed evidence"),
+        (
+            "fabricated",
+            fabricated,
+            "evidence object this host does not hold",
+        ),
     ] {
         let error = fixture
             .with_receipt(tag, &receipt_of(steps))
@@ -243,7 +510,7 @@ fn rollback_ready_requires_all_seven_existing_steps() {
             serde_json::json!("host_rollback_receipt.v2"),
         ),
     ] {
-        let mut document = receipt_of(seven_steps());
+        let mut document = receipt_of(complete.clone());
         document[field] = value;
         let error = fixture
             .with_receipt(tag, &document)
@@ -260,7 +527,7 @@ fn rollback_ready_requires_all_seven_existing_steps() {
     let swapped = fixture.temp.0.join("rollback-receipt-swapped.json");
     fs::write(
         &swapped,
-        serde_json::to_vec_pretty(&receipt_of(seven_steps())).unwrap(),
+        serde_json::to_vec_pretty(&receipt_of(complete.clone())).unwrap(),
     )
     .unwrap();
     let error = fixture
@@ -290,6 +557,240 @@ fn rollback_ready_requires_all_seven_existing_steps() {
     // A deployment that is not a rollback needs no receipt at all.
     let forward = Fixture::new(None);
     forward.load().observe(NOW_NS, true, true).unwrap();
+}
+
+/// `GPT-AUTO-CHECK-0059` P1: each step's evidence object is content-addressed and is
+/// re-derived from the durable record it names, so a receipt cannot assert a step into
+/// existence. Every case below is a document an operator could write; none of them is a
+/// record the platform produced.
+#[test]
+fn rollback_step_evidence_is_re_derived_from_the_record_it_names() {
+    let _serial = serial();
+    let fixture = Fixture::new(Some(ROLLBACK_REVISION));
+    let evidence = fixture.completed_procedure();
+    let complete = fixture.steps_of(&evidence);
+
+    // An object that was never written: the address is well formed and resolves to nothing.
+    let mut orphan = evidence[0].clone();
+    orphan.payload = serde_json::json!("never published");
+    let steps = fixture.substitute(&complete, 0, &orphan, false);
+    let error = fixture.refusal("orphan", steps);
+    assert!(
+        error.contains("evidence object this host does not hold"),
+        "{error}"
+    );
+
+    // An object replaced after the receipt addressed it. It is published under its own
+    // address so that the complete procedure's own object stays intact.
+    let mut tampered = evidence[1].clone();
+    tampered.payload = serde_json::json!("about to be replaced");
+    let address = tampered.publish(&fixture.temp.0).unwrap();
+    let steps = fixture.substitute(&complete, 1, &tampered, false);
+    fs::write(
+        evidence_directory(&fixture.temp.0).join(&address),
+        b"{\"schema\":\"rollback_step_evidence.v1\"}",
+    )
+    .unwrap();
+    let error = fixture.refusal("tampered-object", steps);
+    assert!(
+        error.contains("not the object its address names"),
+        "{error}"
+    );
+
+    let mut other_revision = evidence[0].clone();
+    other_revision.previous_revision = ROLLBACK_REVISION + 1;
+    let mut other_bundle = evidence[6].clone();
+    other_bundle.superseded_release_bundle_id = "rb-somewhere-else".to_string();
+    // §3's order is a time order: an object reused from an earlier attempt is not later
+    // than the step before it.
+    let mut backwards = evidence[5].clone();
+    backwards.produced_at_ns = evidence[4].produced_at_ns;
+    let mut wrong_kind = evidence[6].clone();
+    wrong_kind.source.kind = evidence[4].source.kind;
+    // The digest is the whole point: a receipt may not supply its own.
+    let mut invented_digest = evidence[0].clone();
+    invented_digest.source.digest = "b".repeat(64);
+    let mut unknown_command = evidence[0].clone();
+    unknown_command.source.reference = "stockctl-drain-that-never-ran".to_string();
+    let mut other_pointer = evidence[3].clone();
+    other_pointer.source.reference = (ROLLBACK_REVISION + 1).to_string();
+    let mut other_identity = evidence[1].clone();
+    other_identity.source.reference = "rb-host-deployment:sha256:0".to_string();
+    let mut other_supervisor = evidence[4].clone();
+    other_supervisor.source.reference = (SUPERVISOR_PID + 1).to_string();
+    let mut child_document = evidence[6].clone();
+    child_document.source.reference = "stock-runtime.json".to_string();
+
+    for (tag, index, object, reason) in [
+        (
+            "other-revision",
+            0,
+            other_revision,
+            "belongs to another rollback",
+        ),
+        (
+            "other-bundle",
+            6,
+            other_bundle,
+            "belongs to another rollback",
+        ),
+        (
+            "backwards",
+            5,
+            backwards,
+            "not later than the step before it",
+        ),
+        ("wrong-kind", 6, wrong_kind, "wrong kind of durable record"),
+        (
+            "invented-digest",
+            0,
+            invented_digest,
+            "disagrees with the durable record it names",
+        ),
+        (
+            "unknown-command",
+            0,
+            unknown_command,
+            "names no human command on this host",
+        ),
+        (
+            "other-pointer",
+            3,
+            other_pointer,
+            "does not name the restored revision",
+        ),
+        (
+            "other-identity",
+            1,
+            other_identity,
+            "names another release identity",
+        ),
+        (
+            "other-supervisor",
+            4,
+            other_supervisor,
+            "names another supervisor",
+        ),
+        (
+            "child-document",
+            6,
+            child_document,
+            "names no supervisor health document",
+        ),
+    ] {
+        let steps = fixture.substitute(&complete, index, &object, true);
+        let error = fixture.refusal(tag, steps);
+        assert!(error.contains(reason), "{tag}: {error}");
+    }
+
+    // The receipt and its evidence must checksum the same artifact: here the evidence is
+    // derived from `stock-execd` while the receipt still checksums `stock-runtime`, and
+    // both digests are ones the previous bundle really recorded.
+    let execd = RollbackEvidence::from_release_artifact(
+        &binding(),
+        evidence[2].produced_at_ns,
+        "stock-execd",
+        &"2".repeat(64),
+    );
+    let address = execd.publish(&fixture.temp.0).unwrap();
+    let mut steps = complete.clone();
+    steps[2]["evidence_sha256"] = serde_json::json!(address);
+    let error = fixture.refusal("artifact-cross-check", steps);
+    assert!(error.contains("name different artifacts"), "{error}");
+}
+
+/// The receipt is not self-sufficient: the same document that verified a moment ago is
+/// refused once the record it names stops saying the step happened. A rollback that was
+/// never driven to the end therefore cannot be re-published as one that was.
+#[test]
+fn a_receipt_is_refused_when_its_durable_record_no_longer_proves_the_step() {
+    let _serial = serial();
+    for (tag, damage, reason) in [
+        (
+            "drain-rejected",
+            &(|directory: &Path| {
+                state_database(directory, WriterId::StockSurface)
+                    .write_transaction(|tx| {
+                        tx.execute(
+                            "UPDATE human_commands SET state='REJECTED',reject_reason='x' \
+                             WHERE command_id=?1",
+                            params![DRAIN_COMMAND],
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+            }) as &dyn Fn(&Path),
+            "was never applied",
+        ),
+        (
+            "reconcile-open",
+            &|directory: &Path| {
+                state_database(directory, WriterId::StockExecd)
+                    .write_transaction(|tx| {
+                        tx.execute(
+                            "UPDATE execution_reconcile SET state='DIVERGED_UNKNOWN',\
+                             resolved_at_ns=NULL WHERE reconcile_id=?1",
+                            params![RECONCILE_ID],
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+            },
+            "unresolved broker observation",
+        ),
+        (
+            "pointer-moved",
+            &|directory: &Path| {
+                state_database(directory, WriterId::StockRuntime)
+                    .write_transaction(|tx| {
+                        tx.execute(
+                            "INSERT INTO deployment_set (revision,created_at_ns,actor,reason,\
+                             config_hash,release_bundle_id) VALUES (?1,1,'operator','forward',\
+                             NULL,'rb-host-deployment-2')",
+                            params![i64::try_from(ROLLBACK_REVISION).unwrap() + 1],
+                        )?;
+                        tx.execute(
+                            "UPDATE active_pointer SET revision=?1 WHERE id=1",
+                            params![i64::try_from(ROLLBACK_REVISION).unwrap() + 1],
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+            },
+            "does not name the restored revision",
+        ),
+        (
+            "human-removed",
+            &|directory: &Path| {
+                fs::remove_file(directory.join("human.sqlite")).unwrap();
+            },
+            "state database this host does not have",
+        ),
+        (
+            "supervisor-replaced",
+            &|directory: &Path| {
+                fs::write(
+                    lock::record_path(directory),
+                    serde_json::to_vec(&LockRecord {
+                        pid: SUPERVISOR_PID + 1,
+                        start_time_ns: SUPERVISOR_START_NS + 1,
+                        boot_unix_ns: NOW_NS,
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            },
+            "names another supervisor",
+        ),
+    ] {
+        let fixture = Fixture::new(Some(ROLLBACK_REVISION));
+        let complete = fixture.steps_of(&fixture.completed_procedure());
+        let proven = fixture.with_receipt("before", &receipt_of(complete.clone()));
+        proven.observe(NOW_NS, true, true).unwrap();
+        damage(&fixture.temp.0);
+        let error = fixture.refusal(tag, complete);
+        assert!(error.contains(reason), "{tag}: {error}");
+    }
 }
 
 /// The legacy tree is the needle of every cutover gate. A manifest whose `legacy_root`

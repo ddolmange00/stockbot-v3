@@ -30,7 +30,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use stock_runtime::error::ReleaseError;
 use stock_runtime::lifecycle::ServiceKind;
 use stock_runtime::promotion::ReleaseBundleId;
@@ -39,13 +41,14 @@ use stock_runtime::release::{
     ArtifactEvidence, ArtifactName, DeploymentRevision, ReleaseBundle, ReleaseBundleDraft,
     RollbackAction, RollbackPlan, RollbackStep,
 };
+use stock_surface::{HumanCommandKind, RiskReducing};
 
 use crate::safety::{
     self, AuthorityProcess, AuthorityRole, ColdBootInventory, Compatibility, CredentialOwnership,
     HostObservation,
 };
 use crate::service::{HostError, Result};
-use crate::supervisor::{config, legacy};
+use crate::supervisor::{config, health, legacy, lock};
 
 /// This release's service images. A process running one of them is a Rust authority, never a
 /// legacy candidate, even when the binary lives inside the legacy deployment tree.
@@ -159,7 +162,7 @@ impl Deployment {
         fs::canonicalize(&manifest.legacy_root).map_err(|_| {
             HostError::Contract("deployment legacy_root does not resolve; cutover cannot inventory")
         })?;
-        let rollback_fault = unproven_rollback(&manifest, &release);
+        let rollback_fault = unproven_rollback(state_directory, &manifest, &release);
         Ok(Self {
             manifest,
             release,
@@ -377,7 +380,8 @@ struct RollbackReceipt {
 struct RollbackReceiptStep {
     /// A `RollbackStep` contract string.
     step: String,
-    /// Digest of what this step left behind (drain record, swap log, reconcile report).
+    /// Address of this step's [`RollbackEvidence`] object under
+    /// [`evidence_directory`]: the SHA-256 of that object's own bytes.
     evidence_sha256: String,
     /// `ARTIFACT_CHECKSUM` only: which artifact was checked, under which bundle, and the two
     /// digests that had to agree.
@@ -396,6 +400,429 @@ fn is_sha256(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+// ── §3 step evidence (GPT-AUTO-CHECK-0059 P1) ────────────────────────────────
+
+/// Schema of one completed step's evidence object.
+pub const ROLLBACK_EVIDENCE_SCHEMA: &str = "rollback_step_evidence.v1";
+
+/// `<state-dir>/rollback/evidence` — one object per completed step, named by the
+/// SHA-256 of its own bytes, which is what the receipt step carries.
+pub fn evidence_directory(state_directory: &Path) -> PathBuf {
+    state_directory.join("rollback").join("evidence")
+}
+
+/// Which durable record a step's evidence was derived from.
+///
+/// One kind per step, because §3's steps leave different records behind: a
+/// receipt that points the drain step at a reconcile row is not a receipt for
+/// that step. Every kind names something the platform **already** writes; none
+/// of them is a new producer, and the verifier re-derives each one from the
+/// live record rather than believing the digest in the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RollbackSourceKind {
+    /// `human.sqlite::human_commands` — the audited command that stopped new
+    /// risk. Immutable: `human_control.sql` refuses deletes and identity edits.
+    #[serde(rename = "HUMAN_COMMAND_RECEIPT")]
+    HumanCommandReceipt,
+    /// [`Compatibility`] over the restored bundle and the `PRAGMA user_version`
+    /// the live state databases actually carry.
+    #[serde(rename = "STATE_COMPATIBILITY")]
+    StateCompatibility,
+    /// The restored `ReleaseBundle` manifest's own artifact digest.
+    #[serde(rename = "RELEASE_BUNDLE_ARTIFACT")]
+    ReleaseBundleArtifact,
+    /// `runtime.sqlite::active_pointer` joined to its `deployment_set` row —
+    /// the single UPDATE that *is* §2's compare-and-swap.
+    #[serde(rename = "DEPLOYMENT_ACTIVE_POINTER")]
+    DeploymentActivePointer,
+    /// `<state-dir>/stockctl.owner.json` — the supervisor generation that owns
+    /// this directory, written once when it took the lock.
+    #[serde(rename = "SUPERVISOR_LOCK_RECORD")]
+    SupervisorLockRecord,
+    /// `execution.sqlite::execution_reconcile` — the broker observation.
+    #[serde(rename = "EXECUTION_RECONCILE_OBSERVATION")]
+    ExecutionReconcileObservation,
+    /// `<state-dir>/health/stockctl.json` — the published document, read for
+    /// the identity of the supervisor that published it.
+    #[serde(rename = "PUBLISHED_HEALTH")]
+    PublishedHealth,
+}
+
+impl RollbackSourceKind {
+    /// The one record kind §3's step leaves behind.
+    pub const fn for_step(step: RollbackStep) -> RollbackSourceKind {
+        match step {
+            RollbackStep::NewRiskDrain => RollbackSourceKind::HumanCommandReceipt,
+            RollbackStep::CompatibilityReconcile => RollbackSourceKind::StateCompatibility,
+            RollbackStep::ArtifactChecksum => RollbackSourceKind::ReleaseBundleArtifact,
+            RollbackStep::ActivePointerSwap => RollbackSourceKind::DeploymentActivePointer,
+            RollbackStep::ServiceRestartIfRequired => RollbackSourceKind::SupervisorLockRecord,
+            RollbackStep::BrokerReconcile => RollbackSourceKind::ExecutionReconcileObservation,
+            RollbackStep::Ready => RollbackSourceKind::PublishedHealth,
+        }
+    }
+}
+
+/// The durable record one step points at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollbackSource {
+    /// Which store the record lives in.
+    pub kind: RollbackSourceKind,
+    /// Identity of the record inside that store: a command id, a release
+    /// identity, an artifact name, a deployment revision, a supervisor pid, a
+    /// reconcile id, or a published document name.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// SHA-256 over the canonical rendering of that record. The verifier
+    /// recomputes it from the live store; it never takes this value on trust.
+    pub digest: String,
+}
+
+/// The deployment facts every step's evidence repeats, so an object lifted from
+/// another rollback cannot be replayed into this one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RollbackBinding {
+    /// The deployment revision being restored.
+    pub previous_revision: u64,
+    /// The bundle that revision shipped.
+    pub previous_release_bundle_id: String,
+    /// The bundle rolled back FROM.
+    pub superseded_release_bundle_id: String,
+}
+
+/// What one completed §3 step left behind, addressed by its own digest.
+///
+/// This is not a second rollback state machine: the order, identity and
+/// checksum rules stay `stock_runtime::release::RollbackPlan`'s. It is the
+/// missing half of the receipt — `GPT-AUTO-CHECK-0059` P1 — so that a step is
+/// bound to a record the platform wrote rather than to 64 arbitrary hex
+/// characters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollbackEvidence {
+    /// [`ROLLBACK_EVIDENCE_SCHEMA`].
+    pub schema: String,
+    /// The `RollbackStep` contract string this object proves.
+    pub step: String,
+    /// [`RollbackBinding::previous_revision`].
+    pub previous_revision: u64,
+    /// [`RollbackBinding::previous_release_bundle_id`].
+    pub previous_release_bundle_id: String,
+    /// [`RollbackBinding::superseded_release_bundle_id`].
+    pub superseded_release_bundle_id: String,
+    /// When the step completed, Unix nanoseconds. §3's order is also a time
+    /// order, so the verifier requires these to rise strictly.
+    pub produced_at_ns: i64,
+    /// The durable record this step produced.
+    pub source: RollbackSource,
+    /// The record as it was read, for a human reading the receipt afterwards.
+    /// It is never the authority: [`RollbackSource::digest`] is re-derived from
+    /// the live store.
+    pub payload: serde_json::Value,
+}
+
+/// The `human_commands` row an audited drain/stop/pause leaves behind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HumanCommandReceipt {
+    /// `human_commands.command_id`.
+    pub command_id: String,
+    /// `human_commands.kind` — one of [`NEW_RISK_DRAIN_KINDS`].
+    pub kind: String,
+    /// `human_commands.issued_by`.
+    pub issued_by: String,
+    /// `human_commands.state`; only `APPLIED` proves the step ran.
+    pub state: String,
+    /// `human_commands.issued_at_ns`.
+    pub issued_at_ns: i64,
+    /// `human_commands.applied_at_ns`.
+    pub applied_at_ns: Option<i64>,
+}
+
+/// The commands that stop authorizing new risk. §3's first step is satisfied by
+/// any of them, and by nothing else — vocabulary taken from the producer
+/// (`stock_surface::HumanCommandKind::code`), never spelled out here.
+pub const NEW_RISK_DRAIN_KINDS: [HumanCommandKind; 3] = [
+    HumanCommandKind::RiskReducing(RiskReducing::Drain),
+    HumanCommandKind::RiskReducing(RiskReducing::Stop),
+    HumanCommandKind::RiskReducing(RiskReducing::PauseNewRisk),
+];
+
+/// `runtime.sqlite::active_pointer` joined to the immutable `deployment_set`
+/// row it points at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ActiveDeployment {
+    /// `active_pointer.revision`.
+    pub revision: u64,
+    /// `deployment_set.release_bundle_id`.
+    pub release_bundle_id: Option<String>,
+    /// `deployment_set.config_hash`.
+    pub config_hash: Option<String>,
+    /// `deployment_set.created_at_ns`.
+    pub created_at_ns: i64,
+    /// `deployment_set.actor`.
+    pub actor: String,
+    /// `deployment_set.reason`.
+    pub reason: String,
+}
+
+/// One `execution.sqlite::execution_reconcile` row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReconcileObservationRecord {
+    /// `execution_reconcile.reconcile_id`.
+    pub reconcile_id: String,
+    /// `execution_reconcile.account_id`.
+    pub account_id: String,
+    /// `execution_reconcile.instrument_id`.
+    pub instrument_id: String,
+    /// `execution_reconcile.order_id`, NULL for a position-level observation.
+    pub order_id: Option<String>,
+    /// `execution_reconcile.state`; only `MATCHED` proves the step ran.
+    pub state: String,
+    /// `execution_reconcile.opened_at_ns`.
+    pub opened_at_ns: i64,
+    /// `execution_reconcile.resolved_at_ns`, NULL while unresolved.
+    pub resolved_at_ns: Option<i64>,
+}
+
+/// The identity a published health document carries for as long as one
+/// supervisor owns the directory: which document, which process, and when that
+/// process started. `observed_at_ns` moves every publication, so the bytes of
+/// the document are not an address — these three fields are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PublishedHealthIdentity {
+    /// File name under `<state-dir>/health`.
+    pub document: String,
+    /// `SupervisorHealth::pid`.
+    pub pid: u32,
+    /// `SupervisorHealth::start_time_ns`.
+    pub start_time_ns: i64,
+}
+
+/// SHA-256 over a record's canonical JSON. Struct fields serialize in
+/// declaration order, so producer and verifier cannot disagree about the bytes.
+fn record_digest(record: &impl Serialize) -> Result<String> {
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(record)?)))
+}
+
+impl RollbackEvidence {
+    fn bind(
+        step: RollbackStep,
+        binding: &RollbackBinding,
+        produced_at_ns: i64,
+        kind: RollbackSourceKind,
+        reference: String,
+        digest: String,
+        payload: serde_json::Value,
+    ) -> RollbackEvidence {
+        RollbackEvidence {
+            schema: ROLLBACK_EVIDENCE_SCHEMA.to_string(),
+            step: step.code().to_string(),
+            previous_revision: binding.previous_revision,
+            previous_release_bundle_id: binding.previous_release_bundle_id.clone(),
+            superseded_release_bundle_id: binding.superseded_release_bundle_id.clone(),
+            produced_at_ns,
+            source: RollbackSource {
+                kind,
+                reference,
+                digest,
+            },
+            payload,
+        }
+    }
+
+    /// `NEW_RISK_DRAIN` from the `human_commands` row the audited command left.
+    ///
+    /// # Errors
+    ///
+    /// Serialization of the record.
+    pub fn from_human_receipt(
+        binding: &RollbackBinding,
+        produced_at_ns: i64,
+        receipt: &HumanCommandReceipt,
+    ) -> Result<RollbackEvidence> {
+        Ok(RollbackEvidence::bind(
+            RollbackStep::NewRiskDrain,
+            binding,
+            produced_at_ns,
+            RollbackSourceKind::HumanCommandReceipt,
+            receipt.command_id.clone(),
+            record_digest(receipt)?,
+            serde_json::to_value(receipt)?,
+        ))
+    }
+
+    /// `COMPATIBILITY_RECONCILE` from the compatibility the restored set was
+    /// judged with — the restored bundle's identity beside the generation the
+    /// live state databases carry.
+    ///
+    /// # Errors
+    ///
+    /// Serialization of the record.
+    pub fn from_state_compatibility(
+        binding: &RollbackBinding,
+        produced_at_ns: i64,
+        compatibility: &Compatibility,
+    ) -> Result<RollbackEvidence> {
+        Ok(RollbackEvidence::bind(
+            RollbackStep::CompatibilityReconcile,
+            binding,
+            produced_at_ns,
+            RollbackSourceKind::StateCompatibility,
+            compatibility.release_identity.clone(),
+            record_digest(compatibility)?,
+            serde_json::to_value(compatibility)?,
+        ))
+    }
+
+    /// `ARTIFACT_CHECKSUM` from the digest the restored bundle recorded for one
+    /// of its own service artifacts.
+    pub fn from_release_artifact(
+        binding: &RollbackBinding,
+        produced_at_ns: i64,
+        artifact: &str,
+        recorded_sha256: &str,
+    ) -> RollbackEvidence {
+        RollbackEvidence::bind(
+            RollbackStep::ArtifactChecksum,
+            binding,
+            produced_at_ns,
+            RollbackSourceKind::ReleaseBundleArtifact,
+            artifact.to_string(),
+            recorded_sha256.to_string(),
+            serde_json::Value::Null,
+        )
+    }
+
+    /// `ACTIVE_POINTER_SWAP` from the row the compare-and-swap moved to.
+    ///
+    /// # Errors
+    ///
+    /// Serialization of the record.
+    pub fn from_active_deployment(
+        binding: &RollbackBinding,
+        produced_at_ns: i64,
+        deployment: &ActiveDeployment,
+    ) -> Result<RollbackEvidence> {
+        Ok(RollbackEvidence::bind(
+            RollbackStep::ActivePointerSwap,
+            binding,
+            produced_at_ns,
+            RollbackSourceKind::DeploymentActivePointer,
+            deployment.revision.to_string(),
+            record_digest(deployment)?,
+            serde_json::to_value(deployment)?,
+        ))
+    }
+
+    /// `SERVICE_RESTART_IF_REQUIRED` from the supervisor generation that owns
+    /// the state directory after the restart.
+    ///
+    /// # Errors
+    ///
+    /// Serialization of the record.
+    pub fn from_supervisor_lock(
+        binding: &RollbackBinding,
+        produced_at_ns: i64,
+        record: &lock::LockRecord,
+    ) -> Result<RollbackEvidence> {
+        Ok(RollbackEvidence::bind(
+            RollbackStep::ServiceRestartIfRequired,
+            binding,
+            produced_at_ns,
+            RollbackSourceKind::SupervisorLockRecord,
+            record.pid.to_string(),
+            record_digest(record)?,
+            serde_json::to_value(record)?,
+        ))
+    }
+
+    /// `BROKER_RECONCILE` from the observation row the reconcile wrote.
+    ///
+    /// # Errors
+    ///
+    /// Serialization of the record.
+    pub fn from_reconcile_observation(
+        binding: &RollbackBinding,
+        produced_at_ns: i64,
+        observation: &ReconcileObservationRecord,
+    ) -> Result<RollbackEvidence> {
+        Ok(RollbackEvidence::bind(
+            RollbackStep::BrokerReconcile,
+            binding,
+            produced_at_ns,
+            RollbackSourceKind::ExecutionReconcileObservation,
+            observation.reconcile_id.clone(),
+            record_digest(observation)?,
+            serde_json::to_value(observation)?,
+        ))
+    }
+
+    /// `READY` from the health document the restored platform published.
+    ///
+    /// # Errors
+    ///
+    /// Serialization of the record.
+    pub fn from_published_health(
+        binding: &RollbackBinding,
+        produced_at_ns: i64,
+        identity: &PublishedHealthIdentity,
+    ) -> Result<RollbackEvidence> {
+        Ok(RollbackEvidence::bind(
+            RollbackStep::Ready,
+            binding,
+            produced_at_ns,
+            RollbackSourceKind::PublishedHealth,
+            identity.document.clone(),
+            record_digest(identity)?,
+            serde_json::to_value(identity)?,
+        ))
+    }
+
+    /// The object's bytes.
+    ///
+    /// # Errors
+    ///
+    /// Serialization.
+    pub fn object(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(self)?)
+    }
+
+    /// The address those bytes have, which is what a receipt step carries.
+    ///
+    /// # Errors
+    ///
+    /// Serialization.
+    pub fn address(&self) -> Result<String> {
+        Ok(hex::encode(Sha256::digest(self.object()?)))
+    }
+
+    /// Writes the object under [`evidence_directory`] and returns its address.
+    ///
+    /// The write is a temporary file, an fsync and a rename, so a reader never
+    /// sees a half-written object at an address that claims to be its digest.
+    ///
+    /// # Errors
+    ///
+    /// Serialization, or the OS error from creating, writing, syncing or
+    /// renaming.
+    pub fn publish(&self, state_directory: &Path) -> Result<String> {
+        use std::io::Write;
+        let bytes = self.object()?;
+        let address = hex::encode(Sha256::digest(&bytes));
+        let directory = evidence_directory(state_directory);
+        fs::create_dir_all(&directory)?;
+        let staging = directory.join(format!(".{address}.tmp-{}", std::process::id()));
+        {
+            let mut file = fs::File::create(&staging)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        fs::rename(&staging, directory.join(&address))?;
+        Ok(address)
+    }
 }
 
 /// The artifact evidence `ARTIFACT_CHECKSUM` carries, refused unless it names one of the
@@ -425,6 +852,276 @@ fn receipt_artifact(
     .ok()
 }
 
+/// The supervisor's own published document (`supervisor.rs::publish`). It is the
+/// only health document that carries `pid`/`start_time_ns` at the top level, and
+/// naming it by constant is also what keeps a receipt from reaching outside
+/// `<state-dir>/health` with a relative path.
+const SUPERVISOR_HEALTH: &str = "stockctl.json";
+
+/// Opens a state database read-only. A file that is not there recorded nothing.
+fn open_state_database(path: &Path) -> std::result::Result<Connection, &'static str> {
+    if !path.is_file() {
+        return Err("rollback step evidence names a state database this host does not have");
+    }
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| "rollback step evidence names a state database that cannot be read")
+}
+
+fn user_version(path: &Path) -> std::result::Result<i64, &'static str> {
+    open_state_database(path)?
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|_| "rollback step evidence names a state database that cannot be read")
+}
+
+/// Re-derives, from the live store, the digest of the record a step names.
+///
+/// Nothing here reads the evidence object's own `digest`: the caller compares
+/// the two. A record that is absent, that names another rollback, or that says
+/// the step did not actually happen (a command that was never applied, a
+/// reconcile that did not match) is a refusal, never an unchecked step.
+fn observed_record(
+    state_directory: &Path,
+    release: &ReleaseBundle,
+    revision: u64,
+    source: &RollbackSource,
+) -> std::result::Result<String, &'static str> {
+    let unrenderable = |_| "rollback step evidence record could not be rendered";
+    match source.kind {
+        RollbackSourceKind::HumanCommandReceipt => {
+            let connection = open_state_database(&state_directory.join("human.sqlite"))?;
+            let row: (String, String, String, i64, Option<i64>) = connection
+                .query_row(
+                    "SELECT kind,issued_by,state,issued_at_ns,applied_at_ns \
+                     FROM human_commands WHERE command_id=?1",
+                    [source.reference.as_str()],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .map_err(|_| "rollback NEW_RISK_DRAIN names no human command on this host")?;
+            let receipt = HumanCommandReceipt {
+                command_id: source.reference.clone(),
+                kind: row.0,
+                issued_by: row.1,
+                state: row.2,
+                issued_at_ns: row.3,
+                applied_at_ns: row.4,
+            };
+            if receipt.state != "APPLIED" {
+                return Err("rollback NEW_RISK_DRAIN names a human command that was never applied");
+            }
+            if !NEW_RISK_DRAIN_KINDS
+                .iter()
+                .any(|kind| kind.code() == receipt.kind)
+            {
+                return Err("rollback NEW_RISK_DRAIN names a command that does not stop new risk");
+            }
+            record_digest(&receipt).map_err(unrenderable)
+        }
+        RollbackSourceKind::StateCompatibility => {
+            let observed = Compatibility {
+                release_identity: release.identity().as_str().into(),
+                runtime_schema: user_version(&state_directory.join("runtime.sqlite"))?,
+                execution_schema: user_version(&state_directory.join("execution.sqlite"))?,
+                protocol: stock_ipc::PROTOCOL_VERSION,
+            };
+            if source.reference != observed.release_identity {
+                return Err("rollback COMPATIBILITY_RECONCILE names another release identity");
+            }
+            record_digest(&observed).map_err(unrenderable)
+        }
+        RollbackSourceKind::ReleaseBundleArtifact => match source.reference.as_str() {
+            "stock-runtime" => Ok(release.rust().stock_runtime_sha256().to_string()),
+            "stock-execd" => Ok(release.rust().stock_execd_sha256().to_string()),
+            _ => Err("rollback ARTIFACT_CHECKSUM names no artifact of the previous bundle"),
+        },
+        RollbackSourceKind::DeploymentActivePointer => {
+            let connection = open_state_database(&state_directory.join("runtime.sqlite"))?;
+            let row: (i64, Option<String>, Option<String>, i64, String, String) = connection
+                .query_row(
+                    "SELECT s.revision,s.release_bundle_id,s.config_hash,s.created_at_ns,\
+                     s.actor,s.reason FROM active_pointer p \
+                     JOIN deployment_set s ON s.revision=p.revision WHERE p.id=1",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
+                )
+                .map_err(
+                    |_| "rollback ACTIVE_POINTER_SWAP names no active deployment on this host",
+                )?;
+            let deployment = ActiveDeployment {
+                revision: u64::try_from(row.0)
+                    .map_err(|_| "the active deployment pointer names an invalid revision")?,
+                release_bundle_id: row.1,
+                config_hash: row.2,
+                created_at_ns: row.3,
+                actor: row.4,
+                reason: row.5,
+            };
+            // The swap is only done when the pointer names the revision being restored,
+            // and that revision may not have shipped a different bundle.
+            if deployment.revision != revision || source.reference != revision.to_string() {
+                return Err("the active deployment pointer does not name the restored revision");
+            }
+            if deployment
+                .release_bundle_id
+                .as_deref()
+                .is_some_and(|id| id != release.release_bundle_id().as_str())
+            {
+                return Err("the restored revision shipped another ReleaseBundle");
+            }
+            record_digest(&deployment).map_err(unrenderable)
+        }
+        RollbackSourceKind::SupervisorLockRecord => {
+            let record = lock::read_record(state_directory).map_err(|_| {
+                "rollback SERVICE_RESTART_IF_REQUIRED names no supervisor of this state directory"
+            })?;
+            if source.reference != record.pid.to_string() {
+                return Err("rollback SERVICE_RESTART_IF_REQUIRED names another supervisor");
+            }
+            record_digest(&record).map_err(unrenderable)
+        }
+        RollbackSourceKind::ExecutionReconcileObservation => {
+            let connection = open_state_database(&state_directory.join("execution.sqlite"))?;
+            let row: (String, String, Option<String>, String, i64, Option<i64>) = connection
+                .query_row(
+                    "SELECT account_id,instrument_id,order_id,state,opened_at_ns,resolved_at_ns \
+                     FROM execution_reconcile WHERE reconcile_id=?1",
+                    [source.reference.as_str()],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
+                )
+                .map_err(
+                    |_| "rollback BROKER_RECONCILE names no reconcile observation on this host",
+                )?;
+            let observation = ReconcileObservationRecord {
+                reconcile_id: source.reference.clone(),
+                account_id: row.0,
+                instrument_id: row.1,
+                order_id: row.2,
+                state: row.3,
+                opened_at_ns: row.4,
+                resolved_at_ns: row.5,
+            };
+            if observation.state != "MATCHED" || observation.resolved_at_ns.is_none() {
+                return Err("rollback BROKER_RECONCILE names an unresolved broker observation");
+            }
+            record_digest(&observation).map_err(unrenderable)
+        }
+        RollbackSourceKind::PublishedHealth => {
+            if source.reference != SUPERVISOR_HEALTH {
+                return Err("rollback READY names no supervisor health document");
+            }
+            let document = health::read(state_directory, SUPERVISOR_HEALTH).map_err(
+                |_| "rollback READY names a health document this host has not published",
+            )?;
+            let identity = PublishedHealthIdentity {
+                document: SUPERVISOR_HEALTH.to_string(),
+                pid: document
+                    .get("pid")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|pid| u32::try_from(pid).ok())
+                    .ok_or("the published health document carries no supervisor identity")?,
+                start_time_ns: document
+                    .get("start_time_ns")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or("the published health document carries no supervisor identity")?,
+            };
+            // The document has to be THIS directory's supervisor: `observed_at_ns` moves
+            // with every publication, so the identity of the publisher is what a later
+            // boot can still check.
+            let owner = lock::read_record(state_directory)
+                .map_err(|_| "rollback READY names no supervisor of this state directory")?;
+            if owner.pid != identity.pid || owner.start_time_ns != identity.start_time_ns {
+                return Err("the published health document is not this directory's supervisor");
+            }
+            record_digest(&identity).map_err(unrenderable)
+        }
+    }
+}
+
+/// Why this step's evidence does not prove the step, or `None` when it does.
+fn unproven_step(
+    state_directory: &Path,
+    release: &ReleaseBundle,
+    binding: &RollbackBinding,
+    step: RollbackStep,
+    entry: &RollbackReceiptStep,
+    produced_at_ns: &mut i64,
+) -> Option<&'static str> {
+    let Ok(bytes) = fs::read(evidence_directory(state_directory).join(&entry.evidence_sha256))
+    else {
+        return Some("rollback receipt step names an evidence object this host does not hold");
+    };
+    if hex::encode(Sha256::digest(&bytes)) != entry.evidence_sha256 {
+        return Some("rollback step evidence object is not the object its address names");
+    }
+    let Ok(evidence) = decode::<RollbackEvidence>(&bytes) else {
+        return Some("rollback step evidence is not rollback_step_evidence.v1");
+    };
+    if evidence.schema != ROLLBACK_EVIDENCE_SCHEMA || evidence.step != entry.step {
+        return Some("rollback step evidence is not this step of this procedure");
+    }
+    if evidence.previous_revision != binding.previous_revision
+        || evidence.previous_release_bundle_id != binding.previous_release_bundle_id
+        || evidence.superseded_release_bundle_id != binding.superseded_release_bundle_id
+    {
+        return Some("rollback step evidence belongs to another rollback");
+    }
+    // §3's order is a time order as well: a step cannot have been completed before the
+    // step it depends on, and an object reused from an earlier attempt shows up here.
+    if evidence.produced_at_ns <= *produced_at_ns {
+        return Some("rollback step evidence is not later than the step before it");
+    }
+    *produced_at_ns = evidence.produced_at_ns;
+    if evidence.source.kind != RollbackSourceKind::for_step(step) {
+        return Some("rollback step evidence names the wrong kind of durable record");
+    }
+    if !is_sha256(&evidence.source.digest) {
+        return Some("rollback step evidence carries no content-addressed source digest");
+    }
+    // The one step §3 already gave a precondition to keeps it: the artifact the receipt
+    // checksums and the artifact the evidence names must be the same one.
+    if step == RollbackStep::ArtifactChecksum
+        && (entry.artifact.as_deref() != Some(evidence.source.reference.as_str())
+            || entry.expected_sha256.as_deref() != Some(evidence.source.digest.as_str()))
+    {
+        return Some("rollback ARTIFACT_CHECKSUM receipt and evidence name different artifacts");
+    }
+    match observed_record(
+        state_directory,
+        release,
+        binding.previous_revision,
+        &evidence.source,
+    ) {
+        Ok(digest) if digest == evidence.source.digest => None,
+        Ok(_) => Some("rollback step evidence disagrees with the durable record it names"),
+        Err(reason) => Some(reason),
+    }
+}
+
 /// Why this rollback boot is unproven, or `None` when it is proven — or is not a rollback.
 ///
 /// `IMP-95-100-RELEASE.md` §3 and `IN-0074`: a rollback is the seven-step procedure, not the
@@ -432,11 +1129,16 @@ fn receipt_artifact(
 /// proves the procedure, by replaying the receipt through the frozen plan. Missing, partial,
 /// duplicated, reordered, foreign-bundle and mismatched-digest receipts all refuse, each
 /// through the rule `RollbackPlan` already owns.
+///
+/// Each step additionally has to produce a [`RollbackEvidence`] object that this host can
+/// re-derive from the record the step left behind (`GPT-AUTO-CHECK-0059` P1). Before that,
+/// six of the seven steps only had to carry 64 hex characters, so a self-consistent JSON
+/// receipt could reach READY without any of those actions having happened.
 fn unproven_rollback(
+    state_directory: &Path,
     manifest: &DeploymentManifest,
     release: &ReleaseBundle,
 ) -> Option<&'static str> {
-    use sha2::{Digest, Sha256};
     let revision = manifest.rollback_from_revision?;
     let Some(reference) = &manifest.rollback_receipt else {
         return Some("rollback receipt is absent; the seven-step rollback procedure is unproven");
@@ -461,7 +1163,13 @@ fn unproven_rollback(
     let Ok(bundle) = ReleaseBundleId::new(receipt.previous_release_bundle_id.clone()) else {
         return Some("rollback receipt does not bind this deployment revision and ReleaseBundle");
     };
+    let binding = RollbackBinding {
+        previous_revision: revision,
+        previous_release_bundle_id: receipt.previous_release_bundle_id.clone(),
+        superseded_release_bundle_id: receipt.superseded_release_bundle_id.clone(),
+    };
     let mut plan = RollbackPlan::new(DeploymentRevision::new(revision), bundle);
+    let mut produced_at_ns = 0_i64;
     for entry in &receipt.steps {
         let Ok(step) = RollbackStep::from_code(&entry.step) else {
             return Some("rollback receipt names a step outside the frozen procedure");
@@ -498,6 +1206,19 @@ fn unproven_rollback(
             Err(_) => {
                 return Some("rollback receipt steps are missing, duplicated or out of §3's order");
             }
+        }
+        // Order is the plan's question and is answered first, so a duplicated or
+        // reordered receipt keeps its own refusal. Whether the step *happened* is
+        // this one's, and it is the half the receipt used to assert for free.
+        if let Some(reason) = unproven_step(
+            state_directory,
+            release,
+            &binding,
+            step,
+            entry,
+            &mut produced_at_ns,
+        ) {
+            return Some(reason);
         }
     }
     if !plan.is_ready() {

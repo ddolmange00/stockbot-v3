@@ -29,6 +29,11 @@
 돌려 형제 문서 `<report>.release.json` 에 적는다. 이 두 항목은 §5 의 여덟 단계가 아니고
 `overall` 에도 들어가지 않는다 — 근거는 `release_document` 위 주석(§14 순환). 저장소에 정본
 생산자가 없는 매니페스트 축은 `--release-arg` 로만 들어온다.
+
+§5 보고서는 §6 판정의 **증거**이지 입력 인자가 아니다. 보고서는 내용 주소로 증거 저장소에
+들어가고(`judge_platform_100`), 판정기는 등록부 행이 가리킬 때 그것을 읽는다.
+`--verify-report` 는 **이전 `platform_acceptance.v1` 을 재판정할 때만** 쓰며
+(`--prior-acceptance`), 신규 판정에는 붙이지 않는다.
 """
 
 from __future__ import annotations
@@ -875,19 +880,54 @@ def produce_release_bundle(
     )
 
 
+# `platform_acceptance.v1` 의 축(`stock_runtime::release::PlatformAcceptanceWire`).
+# `deny_unknown_fields` 라 이 집합 밖 키가 하나라도 있으면 판정기가 해독하지 못한다.
+ACCEPTANCE_FIELDS = frozenset({
+    "release_bundle_id", "release_bundle_identity", "status", "checks",
+})
+ACCEPTANCE_REQUIRED = frozenset({"release_bundle_id", "status", "checks"})
+
+
+def verifiable_acceptance(path: Path, release_id: str) -> str | None:
+    """`--verify-report` 로 넘겨도 되는 문서인지 판정하고, 아니면 이유를 돌려준다.
+
+    판정기는 이 인자를 `PlatformAcceptanceWire` 로 해독한다 — 형이 다른 문서를 넘기면
+    해독 단계에서 종료 코드 2 가 되고 판정 자체가 공표되지 않는다(GPT-AUTO-CHECK-0063 P0-1).
+    """
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"이전 판정 판독 실패: {type(exc).__name__}: {exc}"
+    if not isinstance(document, dict):
+        return f"{path} 는 platform_acceptance.v1 문서가 아니다"
+    keys = set(document)
+    if not keys >= ACCEPTANCE_REQUIRED or not keys <= ACCEPTANCE_FIELDS:
+        return f"{path} 는 platform_acceptance.v1 문서가 아니다"
+    if document["release_bundle_id"] != release_id:
+        return f"이전 판정은 다른 ReleaseBundle({document['release_bundle_id']}) 의 판정이다"
+    return None
+
+
 def judge_platform_100(
-    ctx: Context, report_path: Path, run_dir: Path, bundle: Path | None, stamp: str
+    ctx: Context, report_path: Path, run_dir: Path, bundle: Path | None, stamp: str,
+    prior: Path | None = None,
 ) -> dict:
     """§6 판정 문서를 만든다. `status` 는 **판정을 생성했는가**이고,
-    판정 자체는 `acceptance`(`PASS`/`FAIL`) 다."""
+    판정 자체는 `acceptance`(`PASS`/`FAIL`) 다.
+
+    신규 판정은 `--verify-report` 없이 부른다. §5 보고서는 판정기의 인자가 아니라
+    증거 저장소의 객체이고, 그 자리는 이전 `platform_acceptance.v1` 을 재판정할 때만
+    쓴다(`prior`)."""
     output_dir = run_dir / f"acceptance-{stamp}"
     registry = run_dir / "registry.json"
     tool = ctx.tools.verify_platform_100
     argv = [
         tool or "verify_platform_100", "--release", "<id>", "--bundle", str(bundle or "<bundle>"),
         "--registry", str(registry), "--evidence-root", str(ctx.root / sc.DIRECTORY),
-        "--output-dir", str(output_dir), "--verify-report", str(report_path),
+        "--output-dir", str(output_dir),
     ]
+    if prior is not None:
+        argv += ["--verify-report", str(prior)]
     if ctx.dry_run:
         return _record(ctx.skipped(argv, "--dry-run: 계획만 출력"), acceptance=None, report=None)
     if tool is None:
@@ -904,6 +944,8 @@ def judge_platform_100(
         return _record(CommandOutcome(
             _render(argv), NOT_RUN, f"매니페스트 판독 실패: {type(exc).__name__}: {exc}",
         ), acceptance=None, report=None)
+    if prior is not None and (reason := verifiable_acceptance(prior, release_id)) is not None:
+        return _record(ctx.skipped(argv, reason), acceptance=None, report=None)
     argv[argv.index("<id>")] = release_id
     # 등록부는 정본 requirement graph 의 템플릿이다. 모든 행이 NOT_RUN 으로
     # 시작하므로 이 판정은 "증거가 아직 없다"를 기계가 읽는 형태로 남긴다.
@@ -916,7 +958,9 @@ def judge_platform_100(
     try:
         run_dir.mkdir(parents=True, exist_ok=True)
         registry.write_text(template.stdout, encoding="utf-8")
-        # 보고서 자체가 §6 의 증거 후보다 — 내용 주소로 증거 저장소에 넣는다.
+        # §5 보고서가 §6 으로 들어가는 **유일한** 경로: 내용 주소로 증거 저장소에 넣고,
+        # 등록부 행이 `sha256/<digest>` 로 가리킬 때 판정기가 읽는다
+        # (`verification.rs::verify_repo`). 인자로 넘기는 자리가 아니다.
         sc.Objects(ctx.root / sc.DIRECTORY).put(report_path.read_bytes())
     except (OSError, ValueError) as exc:
         return _record(CommandOutcome(
@@ -936,7 +980,8 @@ def judge_platform_100(
 
 
 def release_document(
-    ctx: Context, report_path: Path, overall: str, stamp: str, extra: Sequence[str]
+    ctx: Context, report_path: Path, overall: str, stamp: str, extra: Sequence[str],
+    prior: Path | None = None,
 ) -> dict:
     run_dir = report_path.parent / f"{report_path.stem}.release"
     bundle_record, bundle = produce_release_bundle(ctx, report_path, run_dir, extra)
@@ -947,7 +992,7 @@ def release_document(
         # §14 의 순환 때문에 이 두 항목은 `overall` 에 들어가지 않는다(위 주석).
         "affects_overall": False,
         "release_bundle": bundle_record,
-        "platform_100": judge_platform_100(ctx, report_path, run_dir, bundle, stamp),
+        "platform_100": judge_platform_100(ctx, report_path, run_dir, bundle, stamp, prior),
     }
 
 
@@ -1086,6 +1131,12 @@ def main(
         "--stockcore-wheel/--asset-manifest)은 여기로만 들어온다. 값이 `-` 로 시작하면"
         " `--release-arg=--proto` 처럼 `=` 로 붙인다",
     )
+    parser.add_argument(
+        "--prior-acceptance",
+        metavar="PATH",
+        help="재판정할 이전 platform_acceptance.v1 문서. 주면 verify_platform_100 에"
+        " --verify-report 로 넘긴다(신규 판정에는 붙이지 않는다)",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
@@ -1126,7 +1177,10 @@ def main(
 
     # 보고서가 §6 의 입력이라 반드시 그 뒤에 돈다. `overall` 은 건드리지 않는다.
     stamp = re.sub(r"[^0-9]", "", started_at)
-    release = release_document(ctx, report_path, overall, stamp, args.release_arg)
+    prior = Path(args.prior_acceptance) if args.prior_acceptance else None
+    if prior is not None and not prior.is_absolute():
+        prior = repo_root / prior
+    release = release_document(ctx, report_path, overall, stamp, args.release_arg, prior)
     release_path = report_path.with_name(f"{report_path.stem}.release.json")
     write_report(release_path, release)
 
