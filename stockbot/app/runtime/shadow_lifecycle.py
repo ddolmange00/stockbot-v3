@@ -26,11 +26,11 @@ import logging
 import math
 import shutil
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, cast
 
 from stockbot.entry.entry_decider import TriggerIntent
 from stockbot.entry.loose_entry import build_loose_tranche_plan
@@ -220,7 +220,23 @@ HALT_CANCEL_TRIGGER = "kill_cancel"
 _symbol_of = symbol_of_key
 
 
-def setup_candidate_map(candidates) -> dict[str, CandidateItem]:
+def _as_int(value: object) -> int:
+    """Narrow a JSON-decoded ``object`` to ``int`` for a D7 persisted-field coercion.
+
+    ``int()``/``float()`` on an untyped ``dict[str, object]`` value is exactly the runtime
+    narrowing D7 (de)serialization performs — every call site here is inside a Position
+    reconstruction whose ``__post_init__`` re-validates the result and whose caller catches
+    the failure — the stdlib overloads just don't accept ``object`` statically.
+    """
+    return int(value)  # type: ignore[call-overload,no-any-return]
+
+
+def _as_float(value: object) -> float:
+    """See ``_as_int``: same runtime-validated narrowing, for ``float`` fields."""
+    return float(value)  # type: ignore[arg-type]
+
+
+def setup_candidate_map(candidates: Iterable[CandidateItem]) -> dict[str, CandidateItem]:
     """W1-C2 F2(grok/codex S2): 사다리 무효화 게이트 입력 후보를 **(symbol, strategy_id) 복합키**로
     키잉한다(first-wins). symbol 단일키 first-wins 는 같은 심볼 공존 setup 에 타 setup 후보(무효화
     토큰·기하)를 오주입해 건강한 arm 오철회/죽은 arm 생존을 만든다. 후보의 setup 축 =
@@ -1131,6 +1147,9 @@ class ShadowBook:
         if stop_width_breached(
             entry_price, stop_price, cap_frac=self._max_stop_pct_swing,
         ):
+            # stop_width_breached() only returns True when stop_price is a finite, valid
+            # (< entry_price) float — see its docstring's "판정 불가" cases.
+            assert stop_price is not None
             cap = self._max_stop_pct_swing
             stop_pct = (entry_price - stop_price) / entry_price
             return f"stop_wide {stop_pct * 100:.2f}% > {cap * 100:.2f}%"
@@ -1152,6 +1171,10 @@ class ShadowBook:
             entry_price, stop_price, target_price,
             min_rr=self._min_rr_swing, enforce=gate.enforce_min_rr,
         ):
+            # rr_too_low() only returns True when stop_price and target_price are both
+            # finite, valid floats (stop < entry < target) — see its docstring's 면제 cases.
+            assert stop_price is not None
+            assert target_price is not None
             cap = self._min_rr_swing
             rr = (target_price - entry_price) / (entry_price - stop_price)
             return f"rr_too_low {rr:.2f} < {cap:.2f}"
@@ -1966,7 +1989,7 @@ class ShadowBook:
     def _ladder_leg_verdict(
         self,
         key: str,
-        plan,
+        plan: TranchePlan,
         candidate: CandidateItem | None,
         snapshot: PriceSnapshot,
         *,
@@ -2359,7 +2382,11 @@ class ShadowBook:
         ``avg_daily_turnover_krw`` (2026-09-06): 참여율 상한의 분모(N일 평균 거래대금). order_loop 과
         **같은 사이저 인자**라 shadow 수량도 같은 clip 을 받는다 — 여기만 빠지면 저유동 종목의 shadow
         R 분모가 실거래보다 커져 cohort 성과가 낙관 편향된다. None = ADV 미가용(clip 미적용·구 동작)."""
+        stop: float | None
         if self._sizer is not None:
+            # self._sizer and self._nominal_equity are set together, both gated on
+            # `sizing_params is not None` in __init__ — see there.
+            assert self._nominal_equity is not None
             atr_val = atr if (atr is not None and math.isfinite(atr)) else 0.0
             sizing = self._sizer.size_long(
                 entry_price=decision_price, atr=atr_val, account_equity=self._nominal_equity,
@@ -4065,7 +4092,7 @@ class ShadowBook:
         sym = str(prov["symbol"])
         per_share_risk = entry_price - stop  # Position 계약: == entry - stop(slipped fill 기준 재계산)
         # P1(flow/13 S00): primary playbook → strategy_id 스탬프(P4 전략별 관리 조인 키). 미등록/부재=None.
-        _playbooks = prov.get("allowed_playbooks") or []
+        _playbooks = cast("list[object]", prov.get("allowed_playbooks") or [])
         # F2(§9.2): 동결된 sleeve-aware primary 우선 — 부재(구 레코드·D7 복원)면 [0] fallback(하위호환).
         _primary = prov.get("primary_playbook") or (str(_playbooks[0]) if _playbooks else None)
         _strat = resolve_strategy(str(_primary)) if _primary else None
@@ -4157,9 +4184,9 @@ class ShadowBook:
             fill_fidelity=fill_fidelity, side=TradeSide.LONG,
             snapshot=snapshot, requested_qty=requested_qty,
             arrival_price=(
-                float(prov["arrival_price"])
-                if isinstance(prov.get("arrival_price"), (int, float))
-                and not isinstance(prov.get("arrival_price"), bool)
+                float(_arrival_price_raw)
+                if isinstance(_arrival_price_raw := prov.get("arrival_price"), (int, float))
+                and not isinstance(_arrival_price_raw, bool)
                 else None
             ),
             execution_condition=execution_condition, trigger_price=trigger_price,
@@ -4266,36 +4293,38 @@ class ShadowBook:
         return Position(
             run_id=str(d["run_id"]),
             symbol=str(d["symbol"]),
-            entry_price=float(d["entry_price"]),  # type: ignore[arg-type]
-            initial_stop=float(d["initial_stop"]),  # type: ignore[arg-type]
-            per_share_risk=float(d["per_share_risk"]),  # type: ignore[arg-type]
-            qty_initial=int(d["qty_initial"]),  # type: ignore[arg-type]
-            qty_open=int(d["qty_open"]),  # type: ignore[arg-type]
-            current_stop=float(d["current_stop"]),  # type: ignore[arg-type]
-            high_water_price=float(d["high_water_price"]),  # type: ignore[arg-type]
+            entry_price=_as_float(d["entry_price"]),
+            initial_stop=_as_float(d["initial_stop"]),
+            per_share_risk=_as_float(d["per_share_risk"]),
+            qty_initial=_as_int(d["qty_initial"]),
+            qty_open=_as_int(d["qty_open"]),
+            current_stop=_as_float(d["current_stop"]),
+            high_water_price=_as_float(d["high_water_price"]),
             # W6-S1b(M-excursions): 구 파일 부재 = None(미추적 = MAE None honest·position_store 동형·하위호환).
             low_water_price=(
-                float(d["low_water_price"]) if d.get("low_water_price") is not None else None
+                _as_float(d["low_water_price"]) if d.get("low_water_price") is not None else None
             ),
             state=PositionState(str(d["state"])),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
-            structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
+            structure_lo=(
+                _as_float(d["structure_lo"]) if d.get("structure_lo") is not None else None
+            ),
             # M-4 피라미딩 상태(구 파일 = 키 부재 → 0/None 폴백 = graceful·비피라미딩 포지션과 동일).
-            qty_added_total=int(d.get("qty_added_total") or 0),
-            pyramid_count=int(d.get("pyramid_count") or 0),
-            last_add_qty=int(d.get("last_add_qty") or 0),
+            qty_added_total=_as_int(d.get("qty_added_total") or 0),
+            pyramid_count=_as_int(d.get("pyramid_count") or 0),
+            last_add_qty=_as_int(d.get("last_add_qty") or 0),
             total_1r_frozen=(
-                float(d["total_1r_frozen"]) if d.get("total_1r_frozen") is not None else None
+                _as_float(d["total_1r_frozen"]) if d.get("total_1r_frozen") is not None else None
             ),
             # M-2 Chandelier 앵커 ATR(구 파일 = 키 부재 → None 폴백 = graceful·chandelier 미평가).
             atr_at_entry=(
-                float(d["atr_at_entry"]) if d.get("atr_at_entry") is not None else None
+                _as_float(d["atr_at_entry"]) if d.get("atr_at_entry") is not None else None
             ),
             # M-9 부분 손절 1회 한정 플래그(구 파일 = 키 부재 → False 폴백 = graceful·미실행).
             risk_cut_done=bool(d.get("risk_cut_done", False)),
             # T-2 target-앵커 TP1 구조 목표가(구 파일 = 키 부재 → None 폴백 = graceful·r_multiple 폴백).
             target_at_entry=(
-                float(d["target_at_entry"]) if d.get("target_at_entry") is not None else None
+                _as_float(d["target_at_entry"]) if d.get("target_at_entry") is not None else None
             ),
             style_at_entry=(
                 str(d["style_at_entry"]) if d.get("style_at_entry") is not None else None
@@ -4304,8 +4333,8 @@ class ShadowBook:
             entry_trading_date=(
                 str(d["entry_trading_date"]) if d.get("entry_trading_date") is not None else None
             ),
-            orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
-            orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),
+            orb_low=(_as_float(d["orb_low"]) if d.get("orb_low") is not None else None),
+            orb_high=(_as_float(d["orb_high"]) if d.get("orb_high") is not None else None),
             originating_scenario_id=(
                 str(d["originating_scenario_id"])
                 if d.get("originating_scenario_id") is not None else None
@@ -4620,7 +4649,7 @@ class ShadowBook:
                 try:
                     if not isinstance(rec, dict):
                         continue
-                    pos = self._deserialize_position(rec["position"])  # type: ignore[arg-type]
+                    pos = self._deserialize_position(rec["position"])
                     _lsp = rec.get("last_seen_price")
                     if pos.strategy_id is None:
                         # R4-orphan(2026-07-03): 진입 불변식 이전에 stamp 된 레거시/관리불가 포지션(strategy_id
@@ -4705,7 +4734,7 @@ class ShadowBook:
                         anticipatory=AnticipatoryState.from_dict(rec.get("anticipatory")),  # D1
                         # M-7: 관측 세션 집합 복원. 구 book(키 부재)=빈 set(재축적). list → set(str) 강제.
                         seen_trading_dates={
-                            str(_d) for _d in rec.get("seen_trading_dates", [])  # type: ignore[union-attr]
+                            str(_d) for _d in rec.get("seen_trading_dates", [])
                         },
                         # M-6: 악재공시 pending 청산 마커 복원(재시작 생존). 구 book(키 부재)=None.
                         news_exit_pending=(
@@ -4745,15 +4774,18 @@ class ShadowBook:
                         raise ValueError(f"pending strategy identity missing for {_pl_sym}")
                     if _pl_key in self.pending_limits:
                         raise ValueError(f"duplicate pending identity {_pl_key!r}")
+                    _pl_qty: int = int(rec["qty"])
                     self.pending_limits[_pl_key] = PendingLimit(
                         symbol=_pl_sym,
-                        limit_price=float(rec["limit_price"]),  # type: ignore[arg-type]
-                        stop=float(rec["stop"]),  # type: ignore[arg-type]
-                        per_share_risk=float(rec["per_share_risk"]),  # type: ignore[arg-type]
-                        qty=int(rec["qty"]),  # type: ignore[arg-type]
-                        target_qty=int(rec.get("target_qty", rec["qty"])),  # type: ignore[arg-type]
-                        filled_qty=int(rec.get("filled_qty", 0)),  # type: ignore[arg-type]
-                        fill_leg_seq=int(rec.get("fill_leg_seq", 0)),  # type: ignore[arg-type]
+                        limit_price=float(rec["limit_price"]),
+                        stop=float(rec["stop"]),
+                        per_share_risk=float(rec["per_share_risk"]),
+                        qty=_pl_qty,
+                        # mypy dict.get(key, default) with an Any-typed default resolves to
+                        # `_VT | None` (typeshed overload quirk) — a pre-typed local avoids it.
+                        target_qty=int(rec.get("target_qty", _pl_qty)),
+                        filled_qty=int(rec.get("filled_qty", 0)),
+                        fill_leg_seq=int(rec.get("fill_leg_seq", 0)),
                         submitted_at=str(rec["submitted_at"]),
                         provenance=dict(prov),
                     )
@@ -4778,7 +4810,7 @@ class ShadowBook:
                     _mp = rec.get("min_price_since_leg1")
                     _pp = rec.get("prev_price")
                     _tid = rec.get("trade_id")
-                    _plan = TranchePlan.from_dict(rec["plan"])  # type: ignore[arg-type]
+                    _plan = TranchePlan.from_dict(rec["plan"])
                     # F2 하위호환: plan 복합키는 plan.symbol + provenance primary_playbook strategy_id 에서
                     # 재구성(_finalize_ladder_plan 이 키잉했던 것과 동형·leg1 체결 position 과 공유 키). strategy
                     # None(구 오염) = honest skip(좀비 사다리 차단).
@@ -4791,8 +4823,8 @@ class ShadowBook:
                         plan=_plan,
                         provenance=dict(prov),
                         submitted_at=str(rec["submitted_at"]),
-                        zone_hi=float(rec["zone_hi"]),  # type: ignore[arg-type]
-                        zone_lo=float(rec["zone_lo"]),  # type: ignore[arg-type]
+                        zone_hi=float(rec["zone_hi"]),
+                        zone_lo=float(rec["zone_lo"]),
                         trade_id=str(_tid) if _tid is not None else None,
                         min_price_since_leg1=float(_mp) if _mp is not None else None,
                         prev_price=float(_pp) if _pp is not None else None,
@@ -4912,9 +4944,14 @@ class ShadowBook:
                         if isinstance(_jef, list) else []
                     )
                     _floor = len(self.journal_emit_failures)
-                    self.journal_emit_failure_total = max(_jt, _floor) if _total_valid else _floor
+                    # `_total_valid` already proved `_jt` is a non-bool int (isinstance checks
+                    # above); mypy can't carry that narrowing through the separately-stored flag.
+                    self.journal_emit_failure_total = (
+                        max(cast(int, _jt), _floor) if _total_valid else _floor
+                    )
                     fields_valid = (
-                        _has_samples and _has_total and _samples_valid and _total_valid and _jt >= _floor
+                        _has_samples and _has_total and _samples_valid and _total_valid
+                        and cast(int, _jt) >= _floor
                     )
                     stored_status = equity.get("measurement_tracking_status")
                     # BROKEN은 손상 사실이므로 고정하지만, UNKNOWN은 구 book에 추적
@@ -5712,6 +5749,8 @@ class ShadowBook:
             return
         # 선제 flatten: 잔량 전부 마지막 관측가에 청산(DATA_STALE_FORCED_EXIT). order_loop 보호 SELL 거울.
         self._rotate_partition(now)
+        # in_danger True ⟹ stale_danger_zone() returned True ⟹ last is not None/finite (its guard).
+        assert last is not None
         self._force_full_exit(
             key, sp, exit_price=last, reason=ExitReason.DATA_STALE_FORCED_EXIT, now=now,
         )
@@ -5810,7 +5849,7 @@ class ShadowBook:
     # ------------------------------------------------------------------ S0D M-8: 레벨 이탈 종가확정
     def consider_close_confirm_break(
         self, now: datetime, snapshots: dict[str, PriceSnapshot | None]
-    ) -> bool:
+    ) -> None:
         """S0D M-8: 보유 포지션의 구조(지지·``structure_lo``) 이탈을 **세션 마감
         확정가**(윈도우 시점 관측가 = 종가 근사)로 최종 판정 → 이탈 시 전량 청산(CLOSE_CONFIRM_BREAK)
         + 미체결 대기주문(pending/plans)도 같은 종가확정 이탈 시 reap. book-level 시각 sweep —
@@ -5861,6 +5900,9 @@ class ShadowBook:
                     continue  # 종가확정 이탈 아님(fail-open: structure_lo/price None 도 여기)
                 self._rotate_partition(now)
                 snap = snapshots.get(sym)
+                # decision.should_reap True ⟹ decide_support_lost() validated reference_price
+                # (=close_px) is not None/finite/positive (its fail-open guard).
+                assert close_px is not None
                 # 청산가 = 종가 근사(close_px). priced 면 spread-aware slippage(snap 전달)·아니면 flat.
                 # anticipatory 와 동일 강제청산 경로(FINAL leg·alpha_eligible).
                 self._force_full_exit(
@@ -6054,7 +6096,7 @@ class ShadowBook:
         self, key: str, sp: ShadowPosition, *, exit_price: float, reason: ExitReason, now: datetime,
         snapshot: PriceSnapshot | None = None,
         extra_signal_payload: dict[str, object] | None = None,
-    ) -> None:
+    ) -> bool:
         """잔량 전부를 ``exit_price`` 에 강제 완전청산: EXIT_SIGNAL + exit FILL + TRADE_CLOSED + book 제거(D7).
         ``key`` = position 복합키(F2·호출부가 해석해 전달·evict 경로는 임시 bare-symbol 키). 강제청산(stale
         flatten·EOD) 공용 — PositionManager 결정 없이 합성하는 청산이라 leg 누적 직접 처리.
@@ -6370,8 +6412,9 @@ class ShadowBook:
     ) -> EntrySnapshot:
         """진입 동결 EntrySnapshot. ``prov`` = ``_provenance(candidate)``(IMMEDIATE 진입 시점 / PULLBACK_LIMIT
         ARM 시점에 동결·look-ahead-safe). setup_archetype = sleeve-aware primary(F2·구 레코드 [0] fallback)."""
-        playbooks = prov.get("allowed_playbooks") or []
-        archetype = prov.get("primary_playbook") or (playbooks[0] if playbooks else None)
+        playbooks = cast("list[object]", prov.get("allowed_playbooks") or [])
+        _archetype_raw = prov.get("primary_playbook") or (playbooks[0] if playbooks else None)
+        archetype = str(_archetype_raw) if _archetype_raw is not None else None
         # D3: 사다리 진입이면 target_qty = 계획 총량(leg1 qty 아님·prov["plan_target_qty"]). 단일 진입은
         # pos.qty_initial(= 그 진입 qty). SNAPSHOT 은 계획, 실 평단/R 은 Position/ClosedOutcome(정직).
         _ptq = prov.get("plan_target_qty")
@@ -6400,7 +6443,7 @@ class ShadowBook:
         # scan-time provenance(cohort 축) — look-ahead prefix(exit_/realized_/mfe/... ) 미저촉.
         feature_snapshot: dict[str, object] = {
             "run_id": self._run_id,
-            "candidate_types": list(prov.get("candidate_types") or []),
+            "candidate_types": list(cast("list[object]", prov.get("candidate_types") or [])),
             "allowed_playbooks": list(playbooks),
             "strategy_id": pos.strategy_id,  # P1(flow/13 S00): 전략 provenance(레지스트리 조인)
             "conviction": prov.get("conviction"),  # P2: 등급·점수·배수·축 분해(등급별 net-R cohort 입력)
@@ -6420,7 +6463,7 @@ class ShadowBook:
             # 값 원천 = 진입 시점 동결 key_levels(_provenance) + 반사실 진입가. degenerate/부재 → None(honest).
             "orb_range_pct": _orb_range_pct(prov),
             "vs_orb15": _vs_orb15(prov, pos.entry_price),
-            "gap": _GAP_CANDIDATE_TYPE in (prov.get("candidate_types") or []),
+            "gap": _GAP_CANDIDATE_TYPE in cast("list[object]", prov.get("candidate_types") or []),
             # F1①: 진입 IS 잔차(fill - arrival)·측정 전용·진입 시점 known(look-ahead 아님·prefix 무저촉).
             "entry_fill_slippage_krw": _entry_slip,
             # F1③: LIMIT 체결 여부(True=resting anchor 체결·slip 0 가정 명시 → adverse selection 측정 축). MARKET=False.
@@ -6641,7 +6684,7 @@ __all__ = [
 ]
 
 
-def load_ladder_params(settings) -> LadderParams:
+def load_ladder_params(settings: Settings) -> LadderParams:
     """TRANCHE_SPLIT·STOP_BUFFER_ATR·EARLY_TRANCHE_RVOL_MIN·LADDER_MIN_GAP_ATR env → LadderParams
     (O-7 공유 로더).
 

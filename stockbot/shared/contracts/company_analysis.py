@@ -6,11 +6,11 @@ coordinates, order state, and position management remain in their own contracts.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 
 from stockbot.market_data.indicators import (
     bollinger_bands,
@@ -216,9 +216,9 @@ class CompanyIdentity:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("identity must be an object")
         return cls(
-            symbol=raw.get("symbol"),
-            market=raw.get("market"),
-            name=raw.get("name"),
+            symbol=cast('str', raw.get("symbol")),
+            market=cast('str', raw.get("market")),
+            name=cast('str', raw.get("name")),
             corp_code=raw.get("corp_code"),
             sector=raw.get("sector"),
             industry=raw.get("industry"),
@@ -282,7 +282,7 @@ class AnalysisFact:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("business fact must be an object")
         return cls(
-            text=raw.get("text"), source_revision=raw.get("source_revision"),
+            text=cast('str', raw.get("text")), source_revision=cast('str', raw.get("source_revision")),
             receipt_no=raw.get("receipt_no"),
             accession_number=raw.get("accession_number"),
             form_type=raw.get("form_type"), filed_at=raw.get("filed_at"),
@@ -415,18 +415,22 @@ class FinancialPeriod:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("financial period must be an object")
         try:
-            scope = StatementScope(raw.get("statement_scope"))
+            scope = StatementScope(cast(str, raw.get("statement_scope")))
         except (TypeError, ValueError) as exc:
             raise CompanyAnalysisContractError("unknown statement_scope") from exc
         return cls(
-            period=raw.get("period"), period_type=raw.get("period_type"),
-            fiscal_year=raw.get("fiscal_year"), fiscal_quarter=raw.get("fiscal_quarter"),
-            statement_scope=scope, currency=raw.get("currency"), unit=raw.get("unit"),
-            source_revision=raw.get("source_revision"),
-            coverage=raw.get("coverage"),
-            proxy_fields=tuple(raw.get("proxy_fields", ())) if isinstance(
-                raw.get("proxy_fields"), list
-            ) else raw.get("proxy_fields"),
+            period=cast(str, raw.get("period")), period_type=cast(str, raw.get("period_type")),
+            fiscal_year=cast(int, raw.get("fiscal_year")),
+            fiscal_quarter=cast("int | None", raw.get("fiscal_quarter")),
+            statement_scope=scope, currency=cast(str, raw.get("currency")),
+            unit=cast(int, raw.get("unit")),
+            source_revision=cast(str, raw.get("source_revision")),
+            coverage=cast(float, raw.get("coverage")),
+            proxy_fields=(
+                tuple(raw.get("proxy_fields", ()))
+                if isinstance(raw.get("proxy_fields"), list)
+                else cast("tuple[str, ...]", raw.get("proxy_fields"))
+            ),
             # 구 저장본에는 basis 키가 없다 — "" 로 남겨 "미표기"임을 소비자가 알게 한다.
             income_basis=raw.get("income_basis") or "",
             cash_flow_basis=raw.get("cash_flow_basis") or "",
@@ -485,8 +489,8 @@ class FilingFinding:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("filing finding must be an object")
         return cls(
-            finding_id=raw.get("finding_id"), category=raw.get("category"),
-            importance=raw.get("importance"), text=raw.get("text"),
+            finding_id=cast('str', raw.get("finding_id")), category=cast('str', raw.get("category")),
+            importance=cast('str', raw.get("importance")), text=cast('str', raw.get("text")),
             filing_item=raw.get("filing_item"),
             evidence_basis=raw.get("evidence_basis"),
             source_locator=raw.get("source_locator"),
@@ -558,16 +562,16 @@ class FilingDigest:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("filing digest must be an object")
         return cls(
-            summary=raw.get("summary"),
+            summary=cast('str', raw.get("summary")),
             keywords=(
                 tuple(raw.get("keywords", ()))
                 if isinstance(raw.get("keywords", ()), list)
                 else raw.get("keywords", ())
             ),
-            model=raw.get("model"),
-            prompt_revision=raw.get("prompt_revision"),
-            source_doc_fingerprint=raw.get("source_doc_fingerprint"),
-            created_at=raw.get("created_at"),
+            model=cast('str', raw.get("model")),
+            prompt_revision=cast('str', raw.get("prompt_revision")),
+            source_doc_fingerprint=cast('str', raw.get("source_doc_fingerprint")),
+            created_at=cast('str', raw.get("created_at")),
             cited_finding_ids=(
                 tuple(raw.get("cited_finding_ids", ()))
                 if isinstance(raw.get("cited_finding_ids", ()), list)
@@ -682,9 +686,9 @@ class DisclosureFact:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("disclosure must be an object")
         return cls(
-            receipt_no=raw.get("receipt_no"), title=raw.get("title"),
-            filed_at=raw.get("filed_at"), risk_level=raw.get("risk_level"),
-            source_revision=raw.get("source_revision"),
+            receipt_no=cast('str', raw.get("receipt_no")), title=cast('str', raw.get("title")),
+            filed_at=cast('str', raw.get("filed_at")), risk_level=cast('str', raw.get("risk_level")),
+            source_revision=cast('str', raw.get("source_revision")),
             form_type=raw.get("form_type"),
             filing_items=(
                 tuple(raw.get("filing_items", ()))
@@ -889,8 +893,8 @@ class MarketSnapshot:
             if interval in raw_pins
         )
         return cls(
-            price=raw.get("price"), price_as_of=raw.get("price_as_of"),
-            bar_revision=raw.get("bar_revision"),
+            price=cast('float', raw.get("price")), price_as_of=cast('str', raw.get("price_as_of")),
+            bar_revision=cast('str', raw.get("bar_revision")),
             foreign_net_buy_krw=raw.get("foreign_net_buy_krw"),
             institution_net_buy_krw=raw.get("institution_net_buy_krw"),
             intraday_bar_revision=raw.get("intraday_bar_revision"),
@@ -952,10 +956,10 @@ class SupplySnapshot:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("supply_snapshot must be an object")
         return cls(
-            data_date=raw.get("data_date"),
-            observed_at=raw.get("observed_at"),
-            source_unit=raw.get("source_unit"),
-            source_revision=raw.get("source_revision"),
+            data_date=cast('str', raw.get("data_date")),
+            observed_at=cast('str', raw.get("observed_at")),
+            source_unit=cast('str', raw.get("source_unit")),
+            source_revision=cast('str', raw.get("source_revision")),
             foreign_net_buy=raw.get("foreign_net_buy"),
             institution_net_buy=raw.get("institution_net_buy"),
         )
@@ -1046,9 +1050,9 @@ class ShortInterestSnapshot:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("short_interest must be an object")
         return cls(
-            data_date=raw.get("data_date"), observed_at=raw.get("observed_at"),
-            source_revision=raw.get("source_revision"),
-            short_ratio_pct=raw.get("short_ratio_pct"), balance_qty=raw.get("balance_qty"),
+            data_date=cast('str', raw.get("data_date")), observed_at=cast('str', raw.get("observed_at")),
+            source_revision=cast('str', raw.get("source_revision")),
+            short_ratio_pct=cast('float', raw.get("short_ratio_pct")), balance_qty=raw.get("balance_qty"),
             rel_change_pct=raw.get("rel_change_pct"),
             cover_signal=bool(raw.get("cover_signal", False)),
             surge_risk=bool(raw.get("surge_risk", False)),
@@ -1148,8 +1152,8 @@ class ConsensusOpinion:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("consensus opinion must be an object")
         return cls(
-            date=raw.get("date"), firm=raw.get("firm"), opinion=raw.get("opinion"),
-            change=raw.get("change"), opinion_code=raw.get("opinion_code"),
+            date=cast('str', raw.get("date")), firm=cast('str', raw.get("firm")), opinion=cast('str', raw.get("opinion")),
+            change=cast('str', raw.get("change")), opinion_code=raw.get("opinion_code"),
             prior_opinion=raw.get("prior_opinion"),
             prior_opinion_code=raw.get("prior_opinion_code"),
             target_price=raw.get("target_price"), close_price=raw.get("close_price"),
@@ -1226,7 +1230,9 @@ def summarize_consensus_targets(
     ).strftime("%Y-%m-%d")
     fresh = [item for item in dated_targets if item.date >= cutoff]
     adopted = fresh or dated_targets  # 통계 없음 → 날짜는 '마지막으로 존재했던' 목표가를 가리킨다
-    prices = sorted(item.target_price for item in fresh)
+    # dated_targets (fresh's source) is already filtered to target_price is not None above;
+    # the walrus + None-check re-narrows for mypy without changing which prices are included.
+    prices = sorted(tp for item in fresh if (tp := item.target_price) is not None)
     median = None
     if prices:
         middle = len(prices) // 2
@@ -1298,9 +1304,9 @@ class RecommendationTrend:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("recommendation trend must be an object")
         return cls(
-            period=raw.get("period"),
-            strong_buy=raw.get("strong_buy"), buy=raw.get("buy"), hold=raw.get("hold"),
-            sell=raw.get("sell"), strong_sell=raw.get("strong_sell"),
+            period=cast('str', raw.get("period")),
+            strong_buy=cast('int', raw.get("strong_buy")), buy=cast('int', raw.get("buy")), hold=cast('int', raw.get("hold")),
+            sell=cast('int', raw.get("sell")), strong_sell=cast('int', raw.get("strong_sell")),
         )
 
 
@@ -1471,8 +1477,8 @@ class ConsensusSnapshot:
             raise CompanyAnalysisContractError("consensus recommendations must be an array")
         stale = raw.get("targets_stale")
         return cls(
-            as_of=raw.get("as_of"), source_revision=raw.get("source_revision"),
-            window_start=raw.get("window_start"), window_end=raw.get("window_end"),
+            as_of=cast('str', raw.get("as_of")), source_revision=cast('str', raw.get("source_revision")),
+            window_start=cast('str', raw.get("window_start")), window_end=cast('str', raw.get("window_end")),
             opinions=tuple(ConsensusOpinion.from_dict(item) for item in opinions),
             sources=tuple(raw.get("sources", ())),
             latest_date=raw.get("latest_date"),
@@ -1623,7 +1629,7 @@ class InvestorFlowRow:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("investor flow row must be an object")
         return cls(
-            date=raw.get("date"), close=raw.get("close"), volume=raw.get("volume"),
+            date=cast('str', raw.get("date")), close=raw.get("close"), volume=raw.get("volume"),
             trade_value=raw.get("trade_value"),
             **{name: raw.get(name) for name in INVESTOR_FLOW_METRIC_FIELDS},
         )
@@ -1693,8 +1699,8 @@ class InvestorFlowSeries:
         if not isinstance(rows, list):
             raise CompanyAnalysisContractError("investor flow rows must be an array")
         return cls(
-            as_of=raw.get("as_of"), source_revision=raw.get("source_revision"),
-            source=raw.get("source"),
+            as_of=cast('str', raw.get("as_of")), source_revision=cast('str', raw.get("source_revision")),
+            source=cast('str', raw.get("source")),
             rows=tuple(InvestorFlowRow.from_dict(item) for item in rows),
             decomposed=bool(raw.get("decomposed", False)),
             value_unit=raw.get("value_unit", "KIS_TR_PBMN"),
@@ -1755,7 +1761,7 @@ class ShortSaleRow:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("short sale row must be an object")
         return cls(
-            date=raw.get("date"), close=raw.get("close"), short_qty=raw.get("short_qty"),
+            date=cast('str', raw.get("date")), close=raw.get("close"), short_qty=raw.get("short_qty"),
             short_value=raw.get("short_value"),
             short_volume_ratio_pct=raw.get("short_volume_ratio_pct"),
             short_value_ratio_pct=raw.get("short_value_ratio_pct"),
@@ -1807,7 +1813,7 @@ class LoanBalanceRow:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("loan balance row must be an object")
         return cls(
-            date=raw.get("date"), new_qty=raw.get("new_qty"), redeem_qty=raw.get("redeem_qty"),
+            date=cast('str', raw.get("date")), new_qty=raw.get("new_qty"), redeem_qty=raw.get("redeem_qty"),
             balance_qty=raw.get("balance_qty"),
             balance_change_qty=raw.get("balance_change_qty"),
             balance_value=raw.get("balance_value"), close=raw.get("close"),
@@ -1871,7 +1877,7 @@ class ShortFlowSeries:
         if not isinstance(sale_rows, list) or not isinstance(loan_rows, list):
             raise CompanyAnalysisContractError("short flow rows must be arrays")
         return cls(
-            as_of=raw.get("as_of"), source_revision=raw.get("source_revision"),
+            as_of=cast('str', raw.get("as_of")), source_revision=cast('str', raw.get("source_revision")),
             sale_rows=tuple(ShortSaleRow.from_dict(item) for item in sale_rows),
             loan_rows=tuple(LoanBalanceRow.from_dict(item) for item in loan_rows),
             sources=tuple(raw.get("sources", ())),
@@ -1909,9 +1915,9 @@ class NewsFact:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("news fact must be an object")
         return cls(
-            title=raw.get("title"), published_at=raw.get("published_at"),
-            source=raw.get("source"), url=raw.get("url"),
-            source_revision=raw.get("source_revision"),
+            title=cast('str', raw.get("title")), published_at=cast('str', raw.get("published_at")),
+            source=cast('str', raw.get("source")), url=cast('str', raw.get("url")),
+            source_revision=cast('str', raw.get("source_revision")),
         )
 
 
@@ -2050,9 +2056,9 @@ class ValuationSnapshot:
             raise CompanyAnalysisContractError("valuation must be an object")
         mismatch = raw.get("pbr_reference_mismatch")
         return cls(
-            as_of=raw.get("as_of"), price=raw.get("price"),
-            price_revision=raw.get("price_revision"),
-            fundamentals_revision=raw.get("fundamentals_revision"),
+            as_of=cast('str', raw.get("as_of")), price=cast('float', raw.get("price")),
+            price_revision=cast('str', raw.get("price_revision")),
+            fundamentals_revision=cast('str', raw.get("fundamentals_revision")),
             eps=raw.get("eps"), per=raw.get("per"), pbr=raw.get("pbr"), bps=raw.get("bps"),
             shares_outstanding=raw.get("shares_outstanding"),
             shares_basis=raw.get("shares_basis"),
@@ -2262,6 +2268,7 @@ class TechnicalSnapshot:
         if any(value is not None for value in band):
             if any(value is None for value in band):
                 raise CompanyAnalysisContractError("bollinger bands must be all present or all absent")
+            assert self.bb_lower is not None and self.bb_mid is not None and self.bb_upper is not None
             if not self.bb_lower <= self.bb_mid <= self.bb_upper:
                 raise CompanyAnalysisContractError("bollinger bands must be ordered lower<=mid<=upper")
         if self.high_252 is not None and self.low_252 is not None and self.low_252 > self.high_252:
@@ -2323,6 +2330,7 @@ class TechnicalSnapshot:
         if any(value is not None for value in prior):
             if any(value is None for value in prior):
                 raise CompanyAnalysisContractError("prior day high/low must be all present or absent")
+            assert self.prior_low is not None and self.prior_high is not None
             if self.prior_low > self.prior_high:
                 raise CompanyAnalysisContractError("prior_low must not be above prior_high")
         if self.supply_bucket is not None and self.supply_bucket not in _SUPPLY_BUCKETS:
@@ -2336,6 +2344,7 @@ class TechnicalSnapshot:
         if any(value is not None for value in zone):
             if any(value is None for value in zone):
                 raise CompanyAnalysisContractError("supply zone lo/hi/strength must be all present or absent")
+            assert self.supply_zone_lo is not None and self.supply_zone_hi is not None
             if self.supply_zone_lo > self.supply_zone_hi:
                 raise CompanyAnalysisContractError("supply_zone_lo must not be above supply_zone_hi")
             if self.supply_bucket not in {"HEAVY", "LIGHT"}:
@@ -2346,6 +2355,9 @@ class TechnicalSnapshot:
         if any(value is not None for value in value_area):
             if any(value is None for value in value_area):
                 raise CompanyAnalysisContractError("value area poc/vah/val must be all present or absent")
+            assert (
+                self.vp_val is not None and self.vp_poc is not None and self.vp_vah is not None
+            )
             if not self.vp_val <= self.vp_poc <= self.vp_vah:
                 raise CompanyAnalysisContractError("value area must be ordered val<=poc<=vah")
         if (
@@ -2398,8 +2410,8 @@ class TechnicalSnapshot:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("technicals must be an object")
         return cls(
-            as_of=raw.get("as_of"), price=raw.get("price"),
-            bar_revision=raw.get("bar_revision"), bar_count=raw.get("bar_count"),
+            as_of=cast('str', raw.get("as_of")), price=cast('float', raw.get("price")),
+            bar_revision=cast('str', raw.get("bar_revision")), bar_count=cast('int', raw.get("bar_count")),
             atr14=raw.get("atr14"), rsi14=raw.get("rsi14"),
             sma5=raw.get("sma5"), sma20=raw.get("sma20"), sma60=raw.get("sma60"),
             sma120=raw.get("sma120"), sma240=raw.get("sma240"),
@@ -2456,7 +2468,10 @@ def compute_technicals(
         price=market_snapshot.price,
         bar_revision=chart_series.bar_set_id,
         bar_count=len(bars),
-        atr14=wilder_atr(bars, 14),
+        # ChartBar (frozen dataclass, read-only fields) structurally satisfies wilder_atr's
+        # _BarLike Protocol (high/low/close/volume) but mypy requires settable Protocol
+        # members to match frozen attributes exactly — same limitation as gate_funnel._EvalLike.
+        atr14=wilder_atr(cast("Sequence[Any]", bars), 14),
         rsi14=wilder_rsi(closes, 14),
         sma5=sma[5],
         sma20=sma[20],
@@ -2542,16 +2557,16 @@ class DrawdownFromHigh:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("drawdown must be an object")
         return cls(
-            lookback_bars=raw.get("lookback_bars"),
-            window_start_date=raw.get("window_start_date"),
-            window_end_date=raw.get("window_end_date"),
-            price=raw.get("price"),
-            peak_close=raw.get("peak_close"),
-            peak_close_date=raw.get("peak_close_date"),
-            peak_high=raw.get("peak_high"),
-            peak_high_date=raw.get("peak_high_date"),
-            drawdown_from_close_pct=raw.get("drawdown_from_close_pct"),
-            drawdown_from_high_pct=raw.get("drawdown_from_high_pct"),
+            lookback_bars=cast('int', raw.get("lookback_bars")),
+            window_start_date=cast('str', raw.get("window_start_date")),
+            window_end_date=cast('str', raw.get("window_end_date")),
+            price=cast('float', raw.get("price")),
+            peak_close=cast('float', raw.get("peak_close")),
+            peak_close_date=cast('str', raw.get("peak_close_date")),
+            peak_high=cast('float', raw.get("peak_high")),
+            peak_high_date=cast('str', raw.get("peak_high_date")),
+            drawdown_from_close_pct=cast('float', raw.get("drawdown_from_close_pct")),
+            drawdown_from_high_pct=cast('float', raw.get("drawdown_from_high_pct")),
             peak_scope=raw.get("peak_scope", PEAK_SCOPE_LOOKBACK_WINDOW),
         )
 
@@ -2610,13 +2625,13 @@ class PreferredSpread:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("preferred_spread must be an object")
         return cls(
-            common_symbol=raw.get("common_symbol"), common_price=raw.get("common_price"),
-            preferred_symbol=raw.get("preferred_symbol"),
-            preferred_name=raw.get("preferred_name"),
-            preferred_price=raw.get("preferred_price"),
-            preferred_price_as_of=raw.get("preferred_price_as_of"),
-            discount_pct=raw.get("discount_pct"),
-            candidate_count=raw.get("candidate_count"), source=raw.get("source"),
+            common_symbol=cast('str', raw.get("common_symbol")), common_price=cast('float', raw.get("common_price")),
+            preferred_symbol=cast('str', raw.get("preferred_symbol")),
+            preferred_name=cast('str', raw.get("preferred_name")),
+            preferred_price=cast('float', raw.get("preferred_price")),
+            preferred_price_as_of=cast('str', raw.get("preferred_price_as_of")),
+            discount_pct=cast('float', raw.get("discount_pct")),
+            candidate_count=cast('int', raw.get("candidate_count")), source=cast('str', raw.get("source")),
         )
 
 
@@ -2659,6 +2674,7 @@ class MarketCapStanding:
         if any(value is not None for value in rank):
             if any(value is None for value in rank):
                 raise CompanyAnalysisContractError("sector rank and peer count must be all present or absent")
+            assert self.sector_rank is not None and self.sector_peer_count is not None
             if self.sector_rank > self.sector_peer_count:
                 raise CompanyAnalysisContractError("sector_rank must not exceed sector_peer_count")
             # 순위는 모집단 as-of 없이 존재할 수 없다 — 언제 기준의 몇 위인지 모르면 해석 불가.
@@ -2683,8 +2699,8 @@ class MarketCapStanding:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("market_cap must be an object")
         return cls(
-            market_cap_krw=raw.get("market_cap_krw"),
-            market_cap_revision=raw.get("market_cap_revision"),
+            market_cap_krw=cast('float', raw.get("market_cap_krw")),
+            market_cap_revision=cast('str', raw.get("market_cap_revision")),
             sector=raw.get("sector"), sector_rank=raw.get("sector_rank"),
             sector_peer_count=raw.get("sector_peer_count"),
             rank_blank_reason=raw.get("rank_blank_reason"),
@@ -2769,8 +2785,8 @@ class DerivedMetrics:
         if not isinstance(blank_raw, list):
             raise CompanyAnalysisContractError("derived metrics blank_reasons must be an array")
         return cls(
-            as_of=raw.get("as_of"), source_revision=raw.get("source_revision"),
-            bar_revision=raw.get("bar_revision"),
+            as_of=cast('str', raw.get("as_of")), source_revision=cast('str', raw.get("source_revision")),
+            bar_revision=cast('str', raw.get("bar_revision")),
             drawdown=DrawdownFromHigh.from_dict(drawdown_raw) if drawdown_raw is not None else None,
             preferred_spread=(
                 PreferredSpread.from_dict(preferred_raw) if preferred_raw is not None else None
@@ -2876,10 +2892,10 @@ class PiotroskiSnapshot:
         if not isinstance(components, list):
             raise CompanyAnalysisContractError("piotroski components must be an array")
         return cls(
-            f_score=raw.get("f_score"), coverage=raw.get("coverage"),
-            source=raw.get("source"),
-            fundamentals_revision=raw.get("fundamentals_revision"),
-            current_period=raw.get("current_period"), prior_period=raw.get("prior_period"),
+            f_score=cast('int', raw.get("f_score")), coverage=cast('int', raw.get("coverage")),
+            source=cast('str', raw.get("source")),
+            fundamentals_revision=cast('str', raw.get("fundamentals_revision")),
+            current_period=cast('str', raw.get("current_period")), prior_period=cast('str', raw.get("prior_period")),
             cfo_proxy_used=bool(raw.get("cfo_proxy_used", False)),
             components=tuple(
                 (item[0], bool(item[1])) if isinstance(item, (list, tuple)) and len(item) == 2
@@ -2969,8 +2985,8 @@ class InsiderTrade:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("insider trade must be an object")
         return cls(
-            filed_date=raw.get("filed_date"), receipt_no=raw.get("receipt_no"),
-            reporter=raw.get("reporter"), officer_role=raw.get("officer_role"),
+            filed_date=cast('str', raw.get("filed_date")), receipt_no=cast('str', raw.get("receipt_no")),
+            reporter=cast('str', raw.get("reporter")), officer_role=raw.get("officer_role"),
             registration=raw.get("registration"),
             major_shareholder=raw.get("major_shareholder"),
             shares_after=raw.get("shares_after"), shares_change=raw.get("shares_change"),
@@ -3067,8 +3083,8 @@ class MajorHolderChange:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("major holder change must be an object")
         return cls(
-            filed_date=raw.get("filed_date"), receipt_no=raw.get("receipt_no"),
-            reporter=raw.get("reporter"), report_type=raw.get("report_type"),
+            filed_date=cast('str', raw.get("filed_date")), receipt_no=cast('str', raw.get("receipt_no")),
+            reporter=cast('str', raw.get("reporter")), report_type=raw.get("report_type"),
             shares=raw.get("shares"), shares_change=raw.get("shares_change"),
             holding_pct=raw.get("holding_pct"),
             holding_pct_change=raw.get("holding_pct_change"),
@@ -3144,8 +3160,8 @@ class TreasuryEvent:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("treasury event must be an object")
         return cls(
-            kind=raw.get("kind"), filed_date=raw.get("filed_date"),
-            receipt_no=raw.get("receipt_no"),
+            kind=cast('str', raw.get("kind")), filed_date=cast('str', raw.get("filed_date")),
+            receipt_no=cast('str', raw.get("receipt_no")),
             common_shares=raw.get("common_shares"),
             preferred_shares=raw.get("preferred_shares"),
             amount_krw=raw.get("amount_krw"), decided_date=raw.get("decided_date"),
@@ -3227,8 +3243,8 @@ class DilutionEvent:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("dilution event must be an object")
         return cls(
-            kind=raw.get("kind"), filed_date=raw.get("filed_date"),
-            receipt_no=raw.get("receipt_no"), new_shares=raw.get("new_shares"),
+            kind=cast('str', raw.get("kind")), filed_date=cast('str', raw.get("filed_date")),
+            receipt_no=cast('str', raw.get("receipt_no")), new_shares=raw.get("new_shares"),
             shares_vs_total_pct=raw.get("shares_vs_total_pct"),
             conversion_price=raw.get("conversion_price"),
             refix=bool(raw.get("refix", False)),
@@ -3277,7 +3293,10 @@ class RepurchasePeriod:
     def from_dict(cls, raw: object) -> RepurchasePeriod:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("repurchase period must be an object")
-        return cls(**{name: raw.get(name) for name in cls.__dataclass_fields__})
+        # raw.get(name) (single-arg, on an untyped dict) resolves to `Any | None` under mypy's
+        # dict.get() overload — the reflective **kwargs unpack needs plain Any (byte-identical
+        # at runtime; __post_init__ still validates each field).
+        return cls(**cast("dict[str, Any]", {name: raw.get(name) for name in cls.__dataclass_fields__}))
 
 
 @dataclass(frozen=True)
@@ -3317,7 +3336,7 @@ class DilutionProxy:
     def from_dict(cls, raw: object) -> DilutionProxy:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("dilution proxy must be an object")
-        return cls(**{name: raw.get(name) for name in cls.__dataclass_fields__})
+        return cls(**cast("dict[str, Any]", {name: raw.get(name) for name in cls.__dataclass_fields__}))
 
 
 @dataclass(frozen=True)
@@ -3434,14 +3453,14 @@ class GovernanceEvents:
         if not isinstance(blank_raw, list):
             raise CompanyAnalysisContractError("governance blank_reasons must be an array")
 
-        def rows(name: str, parser) -> tuple:
+        def rows(name: str, parser: Callable[[object], Any]) -> tuple:
             value = raw.get(name) or []
             if not isinstance(value, list):
                 raise CompanyAnalysisContractError(f"governance {name} must be an array")
             return tuple(parser(item) for item in value)
 
         return cls(
-            as_of=raw.get("as_of"), source_revision=raw.get("source_revision"),
+            as_of=cast('str', raw.get("as_of")), source_revision=cast('str', raw.get("source_revision")),
             insider_trades=rows("insider_trades", InsiderTrade.from_dict),
             major_holders=rows("major_holders", MajorHolderChange.from_dict),
             treasury_events=rows("treasury_events", TreasuryEvent.from_dict),
@@ -3533,7 +3552,7 @@ class CreditBalanceRow:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("credit balance row must be an object")
         return cls(
-            date=raw.get("date"), settlement_date=raw.get("settlement_date"),
+            date=cast('str', raw.get("date")), settlement_date=raw.get("settlement_date"),
             close=raw.get("close"),
             loan_new_qty=raw.get("loan_new_qty"),
             loan_redeem_qty=raw.get("loan_redeem_qty"),
@@ -3603,8 +3622,8 @@ class CreditBalanceSeries:
         if not isinstance(rows, list):
             raise CompanyAnalysisContractError("credit balance rows must be an array")
         return cls(
-            as_of=raw.get("as_of"), source_revision=raw.get("source_revision"),
-            source=raw.get("source"),
+            as_of=cast('str', raw.get("as_of")), source_revision=cast('str', raw.get("source_revision")),
+            source=cast('str', raw.get("source")),
             rows=tuple(CreditBalanceRow.from_dict(item) for item in rows),
             amount_unit=raw.get("amount_unit", "KIS_RAW"),
         )
@@ -3633,7 +3652,7 @@ class InstitutionalManagerHolding:
     def from_dict(cls, raw: object) -> InstitutionalManagerHolding:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("institutional manager must be an object")
-        return cls(**{name: raw.get(name) for name in cls.__dataclass_fields__})
+        return cls(**cast("dict[str, Any]", {name: raw.get(name) for name in cls.__dataclass_fields__}))
 
 
 @dataclass(frozen=True)
@@ -3702,7 +3721,7 @@ class InstitutionalManagerChange:
             raise CompanyAnalysisContractError(
                 "institutional manager change must be an object"
             )
-        return cls(**{name: raw.get(name) for name in cls.__dataclass_fields__})
+        return cls(**cast("dict[str, Any]", {name: raw.get(name) for name in cls.__dataclass_fields__}))
 
 
 @dataclass(frozen=True)
@@ -3881,10 +3900,10 @@ class InstitutionalOwnershipSnapshot:
         if not all(isinstance(value, list) for value in (rows, increases, decreases)):
             raise CompanyAnalysisContractError("institutional manager rows must be arrays")
         return cls(
-            report_period=raw.get("report_period"),
-            published_through=raw.get("published_through"), cusip=raw.get("cusip"),
-            source_revision=raw.get("source_revision"), manager_count=raw.get("manager_count"),
-            reported_shares=raw.get("reported_shares"),
+            report_period=cast('str', raw.get("report_period")),
+            published_through=cast('str', raw.get("published_through")), cusip=cast('str', raw.get("cusip")),
+            source_revision=cast('str', raw.get("source_revision")), manager_count=cast('int', raw.get("manager_count")),
+            reported_shares=cast('float', raw.get("reported_shares")),
             reported_value_usd=raw.get("reported_value_usd"),
             top_managers=tuple(InstitutionalManagerHolding.from_dict(row) for row in rows),
             quality_note=raw.get("quality_note"),
@@ -3938,7 +3957,7 @@ class UpcomingEarningsEvent:
     def from_dict(cls, raw: object) -> UpcomingEarningsEvent:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("upcoming earnings must be an object")
-        return cls(**{name: raw.get(name) for name in cls.__dataclass_fields__})
+        return cls(**cast("dict[str, Any]", {name: raw.get(name) for name in cls.__dataclass_fields__}))
 
 
 @dataclass(frozen=True)
@@ -4011,12 +4030,12 @@ class CompanyAnalysis:
                     f"{payload} revision is not pinned by usable evidence"
                 )
 
-        for item in self.business_facts:
-            _require_revision(item.source_revision, ("business",), "business fact")
-        for item in self.financial_periods:
-            _require_revision(item.source_revision, ("fundamentals",), "financial period")
-        for item in self.disclosures:
-            _require_revision(item.source_revision, ("disclosures",), "disclosure")
+        for fact in self.business_facts:
+            _require_revision(fact.source_revision, ("business",), "business fact")
+        for period in self.financial_periods:
+            _require_revision(period.source_revision, ("fundamentals",), "financial period")
+        for disclosure in self.disclosures:
+            _require_revision(disclosure.source_revision, ("disclosures",), "disclosure")
         if self.market_snapshot is not None:
             _require_revision(
                 self.market_snapshot.bar_revision,
@@ -4115,8 +4134,8 @@ class CompanyAnalysis:
                 ("price_supply", "price_bars"),
                 "derived metrics bars",
             )
-        for item in self.news:
-            _require_revision(item.source_revision, ("news",), "news fact")
+        for news_item in self.news:
+            _require_revision(news_item.source_revision, ("news",), "news fact")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -4181,10 +4200,10 @@ def parse_company_analysis(raw: object) -> CompanyAnalysis:
     upcoming_earnings_raw = raw.get("upcoming_earnings")
     us_research_raw = raw.get("us_research")
     return CompanyAnalysis(
-        schema_version=raw.get("schema_version"),
-        analysis_id=raw.get("analysis_id"),
-        revision=raw.get("revision"),
-        pit_cutoff=raw.get("pit_cutoff"),
+        schema_version=cast('str', raw.get("schema_version")),
+        analysis_id=cast('str', raw.get("analysis_id")),
+        revision=cast('str', raw.get("revision")),
+        pit_cutoff=cast('str', raw.get("pit_cutoff")),
         evidence=evidence,
         identity=CompanyIdentity.from_dict(raw.get("identity")),
         business_facts=tuple(AnalysisFact.from_dict(item) for item in _array(raw, "business_facts")),

@@ -45,7 +45,17 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from datetime import time as dtime
+from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    # Type-only: the real import stays lazy (function-local, see call sites) so these names
+    # never enter the module's runtime import graph.
+    from stockbot.entry.retest import RetestBar
+    from stockbot.entry.wait_features import WaitTickContext
+    from stockbot.learning.gate_funnel import _EvalLike
+    from stockbot.markets.kr.feed.kis_indicator_feed import IntradayBarIntegrity
 
 import httpx
 
@@ -261,6 +271,7 @@ from stockbot.shared.contracts.shadow_comparison import (
 from stockbot.shared.contracts.watchlist import WATCHLIST_ACTION_MONITOR
 from stockbot.shared.kis.auth import KisAuthError
 from stockbot.shared.kis.client import KisApiError, KisReadOnlyClient
+from stockbot.shared.kis.config import KisConfig
 from stockbot.shared.kis.holiday_calendar import CompositeTradingDayCalendar, KrTradingCalendar
 from stockbot.shared.kis.order_records import BalanceParseError, Holding
 from stockbot.shared.kis.rate_limiter import KisRateLimiter
@@ -385,7 +396,7 @@ class AuthFailSoftQuoteClient:
         self._inner = inner
 
     @property
-    def config(self):  # feeds read .config.tr_ids
+    def config(self) -> KisConfig:  # feeds read .config.tr_ids
         return self._inner.config
 
     def query(self, *, tr_id: str, path: str, params: dict[str, str]) -> dict:
@@ -394,6 +405,18 @@ class AuthFailSoftQuoteClient:
         except KisAuthError as exc:
             log.error("quote_key_auth_failed_degraded", extra={"path": path})
             raise KisApiError(f"quote-key auth failed (degraded fail-soft): {exc}") from exc
+
+
+def _as_read_client(candidate: AuthFailSoftQuoteClient | KisReadOnlyClient) -> KisReadOnlyClient:
+    """Narrow the quote/main client union to ``KisReadOnlyClient`` for feed constructors.
+
+    ``AuthFailSoftQuoteClient`` duck-types ``KisReadOnlyClient``'s read seam (``.config``/
+    ``.query()`` — see its docstring) by composition, not inheritance; every quote-capable
+    feed below (``KisDataFeed``/``KospiRegimeFeed``/``KisIndicatorFeed``/``KrTradingCalendar``)
+    only calls that seam, so the substitution is safe at runtime even though the two classes
+    are nominally unrelated.
+    """
+    return cast(KisReadOnlyClient, candidate)
 
 
 @dataclass(frozen=True)
@@ -968,14 +991,17 @@ def build_observe_runtime(
     if quote_stack is not None:
         quote_client = AuthFailSoftQuoteClient(
             KisReadOnlyClient(
-                quote_stack.config,
+                # KisQuoteOnlyConfig is account-less by design (P2-6); KisReadOnlyClient/
+                # KisTransport only read app_key/app_secret/base_url off `config` for query(),
+                # never the account fields, so this cast is a safe structural narrowing.
+                cast(KisConfig, quote_stack.config),
                 quote_stack.token_manager,
                 runtime.http,
                 sleep_fn=sleep_fn,
                 rate_limiter=quote_stack.rate_limiter,  # per-app-key throttle: must NOT share the main one
             )
         )
-    feed = KisDataFeed(quote_client or client, with_depth=with_depth)
+    feed = KisDataFeed(_as_read_client(quote_client or client), with_depth=with_depth)
     osm = OrderStateMachine()
     reconciler = Reconciler(osm, finding_sink=finding_sink)
     # Entry dry-run collaborators (pure). The rvol band classifier only READS its log to
@@ -999,7 +1025,7 @@ def build_observe_runtime(
     kospi_regime_feed = (
         kospi_regime_feed
         if kospi_regime_feed is not None
-        else (KospiRegimeFeed(quote_client or client) if enable_kospi_regime else None)
+        else (KospiRegimeFeed(_as_read_client(quote_client or client)) if enable_kospi_regime else None)
     )
     # 안 B(board별 레짐): KOSDAQ 지수 feed — 주입 우선, 없으면 기존 KIS(canonical trend_state·S3-SL2)를 KOSDAQ
     # index_iscd 로 돌린 2번째 인스턴스. 미주입+미빌드=None → board 라우팅 KOSPI 폴백·byte-identical. day-cached.
@@ -1007,7 +1033,9 @@ def build_observe_runtime(
         kosdaq_regime_feed
         if kosdaq_regime_feed is not None
         else (
-            KospiRegimeFeed(quote_client or client, index_iscd=kosdaq_index_iscd, board="KOSDAQ")
+            KospiRegimeFeed(
+                _as_read_client(quote_client or client), index_iscd=kosdaq_index_iscd, board="KOSDAQ"
+            )
             if (enable_kospi_regime and kosdaq_index_iscd)
             else None
         )
@@ -1045,7 +1073,7 @@ def build_observe_runtime(
             # main 키의 rate 예산을 공유한다(quote-split 격리 없음). 현 prod env 는 KIS_QUOTE_* 구성됨(격리
             # 정상); 미구성 prod 가동 시 지표 fetch 가 main rate 를 소비한다는 점만 명시(W7 item7·코드 무변경).
             # calendar: 위 합성 캘린더 재사용(미구성이면 None = 요일-only, 기존 거동 그대로).
-            indicators = KisIndicatorFeed(quote_client or client, calendar=trading_calendar)
+            indicators = KisIndicatorFeed(_as_read_client(quote_client or client), calendar=trading_calendar)
         else:
             indicators = NullIndicatorFeed()
     return ObserveRuntime(
@@ -1389,11 +1417,13 @@ def observe_once(
         if us_side_source is not None:
             _us_now = now or utc_now()
             _us_totals, _us_fx, _us_untrusted, _us_settled = us_side_source(_us_now)
-            _us_apply = {
-                "fx_rate": _us_fx, "now": _us_now, "session_settled": _us_settled,
-                "untrusted_reason": _us_untrusted,
-            }
-            shadow_book.apply_us_side(_us_totals, **_us_apply)
+            shadow_book.apply_us_side(
+                _us_totals,
+                fx_rate=_us_fx,
+                now=_us_now,
+                session_settled=_us_settled,
+                untrusted_reason=_us_untrusted,
+            )
             # safety-audit F7: **비교 arm 에도 같은 US 항**을 주입한다(판독·FX 조회는 위 1회).
             # US 노출은 arm 별 사실이 아니라 두 arm 과 운영 book 이 공유하는 외부 사실이다 —
             # arm 만 KR_ONLY 로 두면 같은 후보가 arm 마다 다른 분모·다른 heat 로 평가돼 cohort
@@ -1402,7 +1432,13 @@ def observe_once(
             # arm 의 **자기 실현손익·claim** 이 다른 arm 을 막지 못하게 하는 것이고, 각 arm 은
             # 여기서도 자기 동결값·HWM 구성분으로 오버레이를 따로 만든다.
             for comparison in comparison_books:
-                comparison.book.apply_us_side(_us_totals, **_us_apply)
+                comparison.book.apply_us_side(
+                    _us_totals,
+                    fx_rate=_us_fx,
+                    now=_us_now,
+                    session_settled=_us_settled,
+                    untrusted_reason=_us_untrusted,
+                )
         # STR-15: 회수 판정 **직전**에 자본-보존 축을 매 패스 재산출한다. 구 코드는 진입 게이트가
         # 불릴 때만 갱신돼 후보 0건 패스·재기동 직후 창에서 일손실 정지를 아무도 보지 못했다
         # (safety-audit S1-2). 반환값은 아래 분기가 property 로 다시 읽는다(단일 축).
@@ -1520,7 +1556,7 @@ def observe_once(
             snap = snapshots.get(sym)
             return snap.price if snap is not None and snap.has_finite_price() else None
 
-        def _wait_ctx(sym: str):
+        def _wait_ctx(sym: str) -> WaitTickContext:
             from stockbot.entry.wait_features import WaitTickContext
 
             snap = snapshots.get(sym)
@@ -1548,28 +1584,31 @@ def observe_once(
                 day_low=snap.day_low,
             )
 
-        def _retest_bars(sym: str):
+        def _retest_bars(sym: str) -> Sequence[RetestBar] | None:
             # W1-C6(A-3): 확정 분봉 버퍼(swing_low 와 fetch 공유·TTL 캐시). 지원 안 하는 feed/실패 = None
             # (세션 스칼라 근사 폴백 — 단 그 부재가 확정 결손이면 _retest_bars_degraded 가 보류시킨다).
             # advance_retest 가 RETEST_ARMED 심볼만 호출(rate-limit 예산).
             ind = obs.indicators
-            if ind is None or not hasattr(ind, "get_intraday_confirmed_bars"):
+            get_bars = getattr(ind, "get_intraday_confirmed_bars", None)
+            if ind is None or get_bars is None:
                 return None
             try:
-                return ind.get_intraday_confirmed_bars(sym)
+                return cast("Sequence[RetestBar] | None", get_bars(sym))
             except Exception:
                 return None
 
         # W3-T4a: 분봉 버퍼 부재의 **사유**(IntradayBarIntegrity). 위 버퍼 조회와 **같은 fetch** 를 설명하는
         # 레코드를 읽을 뿐이라 추가 KIS 콜 0. 무결성 seam 이 없는 feed(NullIndicatorFeed·테스트 stub)면 None
         # = 판정 근거 없음 = 기존 거동 byte-identical(과차단 금지).
-        def _bar_integrity(sym: str):
+        def _bar_integrity(sym: str) -> IntradayBarIntegrity | None:
             return intraday_bar_integrity(obs.indicators, sym)
 
         # 원장은 **실제 거절이 생긴 틱에만** 만든다(무사건 틱 I/O 0 — 대부분의 틱이 여기다).
         _deny_sink: list[DenyLedger | None] = [None]
 
-        def _deny_bar_integrity(sym: str, integ, *, stage: str, would_trigger: bool) -> None:
+        def _deny_bar_integrity(
+            sym: str, integ: IntradayBarIntegrity | None, *, stage: str, would_trigger: bool
+        ) -> None:
             """분봉 무결성 결손으로 보류한 사실을 entry_deny.v1 원장에 남긴다(fail-soft·주문 무접촉).
 
             원장 선택 근거: 이 사건은 "armed 후보를 결정 시점에 거절했다"는 **결정 축**이라
@@ -1645,10 +1684,11 @@ def observe_once(
         if _rescue_ind is not None and hasattr(_rescue_ind, "get_intraday_confirmed_bars"):
 
             def _rescue_swing(sym: str) -> float | None:
-                if not hasattr(_rescue_ind, "get_intraday_swing_low"):
+                get_swing_low = getattr(_rescue_ind, "get_intraday_swing_low", None)
+                if get_swing_low is None:
                     return None
                 try:
-                    lo = _rescue_ind.get_intraday_swing_low(sym)
+                    lo = cast("float | None", get_swing_low(sym))
                 except Exception:
                     return None
                 # W3-T4a: **그 fetch 의** 무결성을 뒤에 묻는다(추가 콜 0). 확정 결손(예외·절단)이면 값을
@@ -1866,7 +1906,11 @@ def observe_once(
         else:
             record_entry_funnel(
                 _funnel_sink,
-                evals=entry_evals.values(),
+                # gate_funnel._EvalLike declares its members as plain (settable) Protocol
+                # attributes; EntryEvalRow is a frozen dataclass (read-only), which mypy treats
+                # as structurally incompatible even though record_entry_funnel only reads these
+                # fields (never assigns through the Protocol reference). Safe narrowing cast.
+                evals=cast("Iterable[_EvalLike]", entry_evals.values()),
                 submissions=None,
                 trading_date=market_trading_date("KR", _now_s),
                 source="observe",
@@ -2126,7 +2170,9 @@ def _shadow_manage_session_open(obs: ObserveRuntime, now: datetime) -> bool:
     return is_kr_manage_session(now) and _kr_calendar_not_closed(obs, now)
 
 
-def _drain_operator_exits(control_requests, shadow_book, obs, now: datetime) -> None:
+def _drain_operator_exits(
+    control_requests: Path, shadow_book: ShadowBook, obs: ObserveRuntime, now: datetime
+) -> None:
     """운영자 manual_exit 마커 드레인(세션 창 안에서만 호출 — SH-10). 집행가 = **집행 시점의 신선
     관측가**: 드레인이 패스 폴링 루프보다 앞이라 last_seen 폴백은 직전 세션 종가일 수 있다(장외에
     쌓인 마커를 재개장 첫 패스가 금요일가로 체결 = 갭 무시 — 적대검수 S2). 수동 청산은 드물어 심볼당
@@ -2221,7 +2267,7 @@ def _run_shadow_step(
     # single poisoned record (clock-skew submitted_at, malformed restore) can NEVER abort the whole shadow
     # step — without it one bad symbol silently disables ALL new shadow entries every pass (and survives
     # restart). The outer observe_once try/except remains a second layer (deep-review MAJOR).
-    def _guard(symbol: str, fn: Callable[[], None]) -> None:
+    def _guard(symbol: str, fn: Callable[[], object]) -> None:
         try:
             fn()
         except (
@@ -2266,7 +2312,7 @@ def _run_shadow_step(
         )
 
     for key in shadow_book.plan_keys():
-        _guard(key, lambda key=key: _tick_plan(key, snapshots.get(_symbol_of_key(key))))
+        _guard(key, partial(_tick_plan, key, snapshots.get(_symbol_of_key(key))))
     # 1) manage/exit (protect first) — plan_keys/position_keys 는 순회 시작 시 스냅한 list(dict) 라 이번 패스
     #    중 청산 pop 이 순회를 깨지 않는다(consider_*_key 가 pop 후 재조회는 get→None no-op).
     #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection). 둘 다
@@ -2393,20 +2439,23 @@ def _run_shadow_step(
     for key in shadow_book.position_keys():
         snap = snapshots.get(_symbol_of_key(key))
         if snap is not None and snap.has_finite_price():
-            _guard(key, lambda key=key, snap=snap: _manage_then_anticipatory(key, snap))
+            _guard(key, partial(_manage_then_anticipatory, key, snap))
         else:
-            _guard(key, lambda key=key: shadow_book.consider_stale_key(key, now=now))
+            _guard(key, partial(shadow_book.consider_stale_key, key, now=now))
             # M-6: 공시 체크는 시세와 무관(blind 틱에도 폴 가능). 발동해도 청산 집행은 priced 필요 —
             # verdict 는 news_exit_pending(durable)으로 유지돼 다음 priced 패스가 flush. stale-flatten
             # 이 이 패스에 청산했으면(positions 에서 빠짐) has_symbol 게이트로 폴 skip(prior 거동 동형).
             # F-1: 여기도 패스-레벨 캐시 경유(공존 blind setup 전부 동일 assessment).
             if news_monitor is not None and shadow_book.has_symbol(_symbol_of_key(key)):
-                _guard(
-                    key,
-                    lambda key=key: shadow_book.consider_news_invalidation_key(
+                # named def (not lambda default) so `_check_news_once` stays LAZY — evaluated
+                # inside `_guard`'s try, not at this call site — preserving per-symbol isolation
+                # (a poisoned DART poll for one key must not escape `_guard`'s except).
+                def _stale_news_check(key: str = key) -> None:
+                    shadow_book.consider_news_invalidation_key(
                         key, None, _check_news_once(_symbol_of_key(key)), now=now
-                    ),
-                )
+                    )
+
+                _guard(key, _stale_news_check)
     # M-6: 보유 이탈 심볼의 폴 앵커 정리(장기 세션 메모리 누수 방지·bare symbol 집합).
     if news_monitor is not None and prune_news_monitor:
         news_monitor.prune(set(shadow_book.open_symbols()))
@@ -2426,7 +2475,7 @@ def _run_shadow_step(
         shadow_book.consider_pending_key(key, snap, rvol, now=now, session_open=session_open)
 
     for key in shadow_book.pending_keys():
-        _guard(key, lambda key=key: _tick_pending(key, snapshots.get(_symbol_of_key(key))))
+        _guard(key, partial(_tick_pending, key, snapshots.get(_symbol_of_key(key))))
     # 3) entries/arms on would_trigger (and not invalidated — order_loop veto mirror). Session-gated: no
     #    new market activity outside the continuous session / on a holiday (order_loop entry gate mirror).
     #    D3: eligible 눌림(S03d/S03s zone 유효) 후보는 2-leg 사다리 우선(consider_plan_entry True → 단일
@@ -2459,13 +2508,14 @@ def _run_shadow_step(
                 continue
             _guard(
                 sym,
-                lambda c=candidate, snap=snap, ev=ev, spb=setup_pb: _shadow_enter_or_plan(
+                partial(
+                    _shadow_enter_or_plan,
                     shadow_book,
-                    c,
+                    candidate,
                     snap,
                     ev,
                     now,
-                    setup_playbook=spb,
+                    setup_playbook=setup_pb,
                     fire_gate=fire_gate,
                     approval_gate=approval_gate,
                 ),
@@ -2613,7 +2663,12 @@ def _shadow_enter_or_plan(
                     liquidity_meta=_liquidity_meta,  # L1-3: 분모 계보 스탬프
                 )
             else:
-                _loose_meta = (ev.entry_meta or {}).get("loose_entry") or {}
+                # entry_meta values are `object` statically (dict[str, object]); "loose_entry"
+                # is always a dict when present (observe/order_loop producer contract) — narrow
+                # for the .get() reads below (no isinstance check existed before this either).
+                _loose_meta = cast(
+                    "dict[str, object]", (ev.entry_meta or {}).get("loose_entry") or {}
+                )
                 if bool(_loose_meta.get("loose")):
                     # STR-4 코호트 키 파리티: live 는 이 경로를 ``EntryDecision.reason =
                     # starter_tranche:{grade}`` 로 라벨한다(entry_decider). shadow 는 같은 사건에
@@ -2630,7 +2685,12 @@ def _shadow_enter_or_plan(
                         candidate,
                         snap,
                         now=now,
-                        tranche_fraction=float(_loose_meta.get("tranche_fraction", 1.0)),
+                        tranche_fraction=float(
+                            cast(
+                                "float | str",
+                                _loose_meta.get("tranche_fraction", 1.0),
+                            )
+                        ),
                         atr=ev.atr,
                         avg_daily_turnover_krw=ev.avg_daily_turnover_krw,
                         risk_multiplier=(
@@ -2918,7 +2978,10 @@ def _dry_run_entry(
         band_pct_by_archetype=band_pct_map(obs.watcher_params),
         params=obs.loose_entry_params,
     )
-    _entry_meta: dict[str, object] = {"loose_entry": _loose_decision.to_meta()}
+    # Typed handle onto the same dict stored in _entry_meta["loose_entry"] (identity preserved)
+    # so the in-place updates below don't need to subscript through `object`-typed dict values.
+    _loose_entry_meta: dict[str, object] = _loose_decision.to_meta()
+    _entry_meta: dict[str, object] = {"loose_entry": _loose_entry_meta}
     # L1-2/L1-3(2026-09-07): 참여율 상한의 분모와 그 **조정기준 계보**를 결정 시점에 한 번 산출해
     # ①사이징(ShadowBook) ②진입 스탬프(ENTRY_SNAPSHOT feature_snapshot.entry_meta.liquidity)가
     # 같은 값을 쓴다. 사이징 결과(participation_pct·capped_by)는 ShadowBook 이 이 자리에 덧쓴다.
@@ -2935,8 +2998,8 @@ def _dry_run_entry(
         # Preserve the exact watcher route that loose promoted.  Shadow may be unable to assemble
         # the multi-leg plan after sizing/tick rounding; in that case it must restore only this
         # pre-existing fillable route, never invent a new intent.
-        _entry_meta["loose_entry"]["original_trigger_intent"] = _pre_loose_watch.intent.value
-        _entry_meta["loose_entry"]["original_limit_price"] = _pre_loose_watch.limit_price
+        _loose_entry_meta["original_trigger_intent"] = _pre_loose_watch.intent.value
+        _loose_entry_meta["original_limit_price"] = _pre_loose_watch.limit_price
     triggering = watch.intent in TRIGGERING_INTENTS
     # STR-6 라이브 축 판정(`decide_scenario_verdict` 의 프로덕션 소비 지점): 큐 레코드의
     # ``ScenarioRecord.verdict`` 는 **영속된 상태**만 보는 property 라 "이번 틱에 논지가 깨졌나"를
@@ -2945,7 +3008,7 @@ def _dry_run_entry(
     _verdict, _verdict_reason = decide_scenario_verdict(
         inval,
         reached_zone=triggering,
-        expired=bool(candidate.expires_at) and is_expired(candidate.expires_at, _now),
+        expired=candidate.expires_at is not None and is_expired(candidate.expires_at, _now),
         grade=conviction.grade,
     )
     _entry_meta["scenario_verdict"] = {
@@ -3570,7 +3633,7 @@ def run_observe_loop(
                 retest_tol_pct=retest_tol_pct,
                 retest_hold_n=retest_hold_n,
                 retest_wick_body_ratio=retest_wick_body_ratio,
-                progress=lambda n=n: _pulse(n),  # F-6: 진행 심장(틱번호 조기 바인딩)
+                progress=partial(_pulse, n),  # F-6: 진행 심장(틱번호 조기 바인딩)
             )
         except (KisApiError, KisAuthError, BalanceParseError) as exc:
             consecutive_pass_failures += 1
@@ -3705,15 +3768,16 @@ def make_band_transition_sink(
     return _sink
 
 
-def intraday_bar_integrity(indicators: object | None, symbol: str):
+def intraday_bar_integrity(indicators: object | None, symbol: str) -> IntradayBarIntegrity | None:
     """feed 의 **마지막 분봉 fetch** 무결성 레코드(``IntradayBarIntegrity``) 또는 None.
 
     seam 이 없는 feed(NullIndicatorFeed·구 stub)·조회 실패 = None = **판정 근거 없음**(기존 거동 유지·
     과차단 금지). 추가 KIS 콜 0 — 이미 끝난 fetch 를 설명하는 레코드를 읽을 뿐이다."""
-    if indicators is None or not hasattr(indicators, "get_intraday_bar_integrity"):
+    get_integrity = getattr(indicators, "get_intraday_bar_integrity", None)
+    if indicators is None or get_integrity is None:
         return None
     try:
-        return indicators.get_intraday_bar_integrity(symbol)
+        return cast("IntradayBarIntegrity | None", get_integrity(symbol))
     except Exception:
         return None
 
@@ -3997,20 +4061,20 @@ class ScenarioQueueReloader:
                 spec = resolve_strategy(r.playbook) if r.playbook else None
                 axes = [r.playbook] + ([spec.strategy_id] if spec is not None else [])
                 for axis in axes:
-                    key = (r.symbol, axis)
-                    if key in side_map:
+                    side_key = (r.symbol, axis)
+                    if side_key in side_map:
                         log.debug(
                             "scenario_side_map_dup",
                             extra={
                                 "symbol": r.symbol,
                                 "axis": axis,
-                                "kept": side_map[key],
+                                "kept": side_map[side_key],
                                 "dropped": r.scenario_id,
                             },
                         )
                         continue
-                    side_map[key] = r.scenario_id
-                    identity_map[key] = (
+                    side_map[side_key] = r.scenario_id
+                    identity_map[side_key] = (
                         r.scenario_id,
                         r.scenario_revision,
                         r.match_set_id,
@@ -4345,7 +4409,7 @@ class ScenarioQueueReloader:
         retest_latch_enabled: bool = True,
         retest_buffer_pct: float = 0.5,
         retest_tol_pct: float = 0.5,
-        retest_bars_fn: Callable[[str], object | None] | None = None,
+        retest_bars_fn: Callable[[str], Sequence[RetestBar] | None] | None = None,
         retest_bars_degraded_fn: Callable[[str], bool] | None = None,
         retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
         retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
@@ -4381,7 +4445,7 @@ class ScenarioQueueReloader:
             try:
                 from stockbot.position.intraday_reeval import reeval_intraday_structure
 
-                def _preentry_snap(rec, mark: float):
+                def _preentry_snap(rec: ScenarioRecord, mark: float) -> object | None:
                     # pre-entry 틱 재작성 = 당일 구조만(일봉 패턴 갱신은 스캔 re-enqueue 주 경로).
                     ctx_raw = None
                     if wait_ctx_fn is not None:
@@ -4744,7 +4808,10 @@ def main(argv: list[str] | None = None) -> None:
                 return httpx.get(url, params=params, timeout=30.0).content
 
             def _dart_get_json(url: str, params: dict[str, str]) -> dict:
-                return httpx.get(url, params=params, timeout=30.0).json()
+                # httpx.Response.json() is typed Any (library boundary) — DartGetJson only
+                # needs a JSON-object shape (Mapping[str, Any]), which a DART list endpoint
+                # always returns.
+                return cast("dict", httpx.get(url, params=params, timeout=30.0).json())
 
             news_monitor = NewsDisclosureMonitor(
                 provider=DartDisclosureProvider(

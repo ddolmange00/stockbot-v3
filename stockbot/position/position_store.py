@@ -59,6 +59,22 @@ _SCHEMA_VERSION = 3
 _STATE_FILENAME = "runtime_state.json"
 
 
+def _as_int(value: object) -> int:
+    """Narrow a JSON-decoded ``object`` to ``int`` for a persisted-field coercion.
+
+    ``int()``/``float()`` on an untyped ``Mapping[str, object]`` value is exactly the
+    runtime narrowing this module performs — every call site is already wrapped by the
+    caller's ``except (KeyError, TypeError, ValueError, ...)`` -> ``StateStoreError`` on
+    failure — the stdlib overloads just don't accept ``object`` statically.
+    """
+    return int(value)  # type: ignore[call-overload,no-any-return]
+
+
+def _as_float(value: object) -> float:
+    """See ``_as_int``: same runtime-validated narrowing, for ``float`` fields."""
+    return float(value)  # type: ignore[arg-type]
+
+
 def _identity_key(symbol: str, strategy_id: str | None) -> str:
     """공존 live 슬라이스 A: 포지션/인텐트 정체성 = (symbol, strategy_id) 복합키. strategy_id 부재
     (레거시 pre-invariant durable 아티팩트 — 진입 게이트[entry_reject_no_strategy]가 신규 None 을
@@ -133,34 +149,36 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
         return Position(
             run_id=str(d["run_id"]),
             symbol=str(d["symbol"]),
-            entry_price=float(d["entry_price"]),          # type: ignore[arg-type]
-            initial_stop=float(d["initial_stop"]),        # type: ignore[arg-type]
-            per_share_risk=float(d["per_share_risk"]),    # type: ignore[arg-type]
-            qty_initial=int(d["qty_initial"]),            # type: ignore[arg-type]
-            qty_open=int(d["qty_open"]),                  # type: ignore[arg-type]
-            current_stop=float(d["current_stop"]),        # type: ignore[arg-type]
-            high_water_price=float(d["high_water_price"]),  # type: ignore[arg-type]
+            entry_price=_as_float(d["entry_price"]),
+            initial_stop=_as_float(d["initial_stop"]),
+            per_share_risk=_as_float(d["per_share_risk"]),
+            qty_initial=_as_int(d["qty_initial"]),
+            qty_open=_as_int(d["qty_open"]),
+            current_stop=_as_float(d["current_stop"]),
+            high_water_price=_as_float(d["high_water_price"]),
             state=PositionState(str(d["state"])),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
-            structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
+            structure_lo=(
+                _as_float(d["structure_lo"]) if d.get("structure_lo") is not None else None
+            ),
             # M-4 피라미딩: 구 파일 부재 → 0/None(비피라미딩 = byte-identical). 성장 포지션은 이 복원으로
             # 불변식(qty_open <= qty_initial + qty_added_total) 유지 + 다음 add 총-1R 캡 분모 보존.
-            qty_added_total=int(d.get("qty_added_total") or 0),
-            pyramid_count=int(d.get("pyramid_count") or 0),
-            last_add_qty=int(d.get("last_add_qty") or 0),
+            qty_added_total=_as_int(d.get("qty_added_total") or 0),
+            pyramid_count=_as_int(d.get("pyramid_count") or 0),
+            last_add_qty=_as_int(d.get("last_add_qty") or 0),
             total_1r_frozen=(
-                float(d["total_1r_frozen"]) if d.get("total_1r_frozen") is not None else None
+                _as_float(d["total_1r_frozen"]) if d.get("total_1r_frozen") is not None else None
             ),
             # C2: 앵커 복원(구 파일 부재 = None = 미평가 baseline — 하위호환).
             atr_at_entry=(
-                float(d["atr_at_entry"]) if d.get("atr_at_entry") is not None else None
+                _as_float(d["atr_at_entry"]) if d.get("atr_at_entry") is not None else None
             ),
             target_at_entry=(
-                float(d["target_at_entry"]) if d.get("target_at_entry") is not None else None
+                _as_float(d["target_at_entry"]) if d.get("target_at_entry") is not None else None
             ),
             # M-excursions: 구 파일 부재 = None(미추적 = MAE None honest·하위호환).
             low_water_price=(
-                float(d["low_water_price"]) if d.get("low_water_price") is not None else None
+                _as_float(d["low_water_price"]) if d.get("low_water_price") is not None else None
             ),
             style_at_entry=(
                 str(d["style_at_entry"]) if d.get("style_at_entry") is not None else None
@@ -169,8 +187,8 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
             entry_trading_date=(
                 str(d["entry_trading_date"]) if d.get("entry_trading_date") is not None else None
             ),
-            orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
-            orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),
+            orb_low=(_as_float(d["orb_low"]) if d.get("orb_low") is not None else None),
+            orb_high=(_as_float(d["orb_high"]) if d.get("orb_high") is not None else None),
             originating_scenario_id=(
                 str(d["originating_scenario_id"])
                 if d.get("originating_scenario_id") is not None else None
@@ -269,16 +287,18 @@ def _open_buy_from_dict(d: Mapping[str, object]) -> OpenBuyIntent:
         return OpenBuyIntent(
             order_id=str(d["order_id"]),
             symbol=str(d["symbol"]),
-            qty=int(d["qty"]),                        # type: ignore[arg-type]
-            stop_loss=float(d["stop_loss"]),          # type: ignore[arg-type]
+            qty=_as_int(d["qty"]),
+            stop_loss=_as_float(d["stop_loss"]),
             run_id=str(d["run_id"]),
             created_at_utc=str(d["created_at_utc"]),
             broker_order_no=None if odno is None else str(odno),
-            commit_price=None if commit is None else float(commit),  # type: ignore[arg-type]
+            commit_price=None if commit is None else _as_float(commit),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
-            structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
-            orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
-            orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),
+            structure_lo=(
+                _as_float(d["structure_lo"]) if d.get("structure_lo") is not None else None
+            ),
+            orb_low=(_as_float(d["orb_low"]) if d.get("orb_low") is not None else None),
+            orb_high=(_as_float(d["orb_high"]) if d.get("orb_high") is not None else None),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise StateStoreError(f"corrupt persisted open-buy intent: {exc}") from exc
@@ -370,10 +390,10 @@ def _pyramid_marker_from_dict(d: Mapping[str, object]) -> PyramidAddMarker:
     try:
         return PyramidAddMarker(
             symbol=str(d["symbol"]),
-            add_qty=int(d["add_qty"]),                              # type: ignore[arg-type]
-            price=float(d["price"]),                                # type: ignore[arg-type]
-            expected_pyramid_count=int(d["expected_pyramid_count"]),  # type: ignore[arg-type]
-            orig_qty_open=int(d["orig_qty_open"]),                  # type: ignore[arg-type]
+            add_qty=_as_int(d["add_qty"]),
+            price=_as_float(d["price"]),
+            expected_pyramid_count=_as_int(d["expected_pyramid_count"]),
+            orig_qty_open=_as_int(d["orig_qty_open"]),
             trading_date=str(d["trading_date"]),
             run_id=str(d["run_id"]),
             created_at_utc=str(d["created_at_utc"]),
@@ -384,7 +404,7 @@ def _pyramid_marker_from_dict(d: Mapping[str, object]) -> PyramidAddMarker:
             org_no=(str(d["org_no"]) if d.get("org_no") is not None else None),
             cancel_requested=bool(d.get("cancel_requested", False)),
             orig_entry_price=(
-                float(d["orig_entry_price"]) if d.get("orig_entry_price") is not None else None
+                _as_float(d["orig_entry_price"]) if d.get("orig_entry_price") is not None else None
             ),
         )
     except (KeyError, TypeError, ValueError) as exc:
@@ -468,12 +488,14 @@ class LadderTrigger:
                 f"LadderTrigger.invalidation_price must be finite > 0 or None, "
                 f"got {self.invalidation_price}"
             )
-        for name, val in (
+        for name, opt_val in (
             ("early_min_price", self.early_min_price),
             ("early_prev_price", self.early_prev_price),
         ):
-            if val is not None and (not math.isfinite(val) or val <= 0):
-                raise StateStoreError(f"LadderTrigger.{name} must be finite > 0 or None, got {val}")
+            if opt_val is not None and (not math.isfinite(opt_val) or opt_val <= 0):
+                raise StateStoreError(
+                    f"LadderTrigger.{name} must be finite > 0 or None, got {opt_val}"
+                )
         # C4a leg3 불변식: both-or-neither·leg2 > leg3 > plan_stop(strict 내림)·qty 비증가(anti-martingale
         # — build_tranche_plan 이 계획 시점에 강제했지만 durable 재로드/수기 손상 파일도 fail-loud).
         if (self.leg3_price is None) != (self.leg3_qty is None):
@@ -533,23 +555,23 @@ def _ladder_trigger_from_dict(d: Mapping[str, object]) -> LadderTrigger:
         l3q = d.get("leg3_qty")
         return LadderTrigger(
             symbol=str(d["symbol"]),
-            leg1_price=float(d["leg1_price"]),            # type: ignore[arg-type]
-            leg2_price=float(d["leg2_price"]),            # type: ignore[arg-type]
-            leg2_qty=int(d["leg2_qty"]),                  # type: ignore[arg-type]
-            plan_stop=float(d["plan_stop"]),              # type: ignore[arg-type]
+            leg1_price=_as_float(d["leg1_price"]),
+            leg2_price=_as_float(d["leg2_price"]),
+            leg2_qty=_as_int(d["leg2_qty"]),
+            plan_stop=_as_float(d["plan_stop"]),
             strategy_id=str(d["strategy_id"]),
-            support_level=float(d["support_level"]),      # type: ignore[arg-type]
-            zone_hi=float(d["zone_hi"]),                  # type: ignore[arg-type]
-            zone_lo=float(d["zone_lo"]),                  # type: ignore[arg-type]
+            support_level=_as_float(d["support_level"]),
+            zone_hi=_as_float(d["zone_hi"]),
+            zone_lo=_as_float(d["zone_lo"]),
             trading_date=str(d["trading_date"]),
             run_id=str(d["run_id"]),
             created_at_utc=str(d["created_at_utc"]),
-            invalidation_price=None if inval is None else float(inval),  # type: ignore[arg-type]
-            early_min_price=None if emin is None else float(emin),  # type: ignore[arg-type]
-            early_prev_price=None if eprev is None else float(eprev),  # type: ignore[arg-type]
+            invalidation_price=None if inval is None else _as_float(inval),
+            early_min_price=None if emin is None else _as_float(emin),
+            early_prev_price=None if eprev is None else _as_float(eprev),
             early_prev_up=bool(d.get("early_prev_up", False)),
-            leg3_price=None if l3p is None else float(l3p),  # type: ignore[arg-type]
-            leg3_qty=None if l3q is None else int(l3q),      # type: ignore[arg-type]
+            leg3_price=None if l3p is None else _as_float(l3p),
+            leg3_qty=None if l3q is None else _as_int(l3q),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise StateStoreError(f"corrupt persisted ladder trigger: {exc}") from exc
