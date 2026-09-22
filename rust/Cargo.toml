@@ -29,8 +29,10 @@ hex = "0.4"
 # Exact pin: `package::NORMALIZER_VERSION` names this version, because the
 # serializer output is an input to every strategy package hash.
 toml = "=1.1.6"
-# stock-py binding (verified build = 0.27.2).
-pyo3 = { version = "0.27", features = ["abi3-py312"] }
+# stock-py binding (verified build = 0.29.2). 0.29 is the first line without
+# RUSTSEC-2026-0176 (`nth`/`nth_back` OOB read) and RUSTSEC-2026-0177
+# (`PyCFunction::new_closure` missing `Sync` bound); both are patched `>=0.29.0`.
+pyo3 = { version = "0.29", features = ["abi3-py312"] }
 # Calendar/session kernel (S8 B): `chrono` supplies the proleptic Gregorian
 # date math and `chrono-tz` the IANA zone data, so KST/ET wall-clock boundaries
 # resolve their UTC offset per date exactly as Python `zoneinfo` does.
