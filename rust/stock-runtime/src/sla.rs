@@ -452,6 +452,41 @@ impl SlaBudget {
         }
     }
 
+    /// Budget pinned from the 2026-09-22 idle baseline (owner decision: benchmark,
+    /// then fix). Evidence = `docs/research/2026-09-22-sla-idle-baseline/` and the
+    /// fixture `tests/fixtures/sla_idle_baseline_2026-09-22.json` (debug build,
+    /// runtime+execd under `stockctl`, 10 min, 11 samples, no market feed).
+    ///
+    /// | axis | measured idle | budget | margin rule |
+    /// |---|---|---|---|
+    /// | step p95 | ≤ 0.86 ms | 10 ms | a step above 1/5 of the 50 ms tick starts starving the lease heartbeat |
+    /// | step p99 | ≤ 2.7 ms | 25 ms | half a tick |
+    /// | queue depth | 0 | 64 | the host's execution admission bound (`MAX_UNACKED`) |
+    /// | RSS | ≤ 12.3 MiB | 512 MiB | one quarter of the retired Python runner's 2.1 GB (IN-0011 §19) |
+    /// | private commit | ≤ 3.2 MiB | 512 MiB | same |
+    /// | WAL | ≤ 1.6 MiB | 64 MiB | forty times the idle high-water mark |
+    ///
+    /// Slope and 24h drift stay `None`: ten minutes cannot measure a day, so they
+    /// are fixed only by a ≥24 h run. The four zero-tolerance counts are canon.
+    pub const fn v2() -> SlaBudget {
+        SlaBudget {
+            max_decision_p95_ns: Some(10_000_000),
+            max_decision_p99_ns: Some(25_000_000),
+            max_queue_depth: Some(64),
+            max_rss_bytes: Some(512 * 1024 * 1024),
+            max_private_commit_bytes: Some(512 * 1024 * 1024),
+            max_memory_slope_bytes_per_hour: None,
+            max_24h_drift_bytes: None,
+            max_wal_bytes: Some(64 * 1024 * 1024),
+            max_duplicate_orders: Some(0),
+            max_restarts: Some(0),
+            max_orphan_count: Some(0),
+            max_reconcile_divergences: Some(0),
+            max_pm_deadline_misses: None,
+            max_execution_deadline_misses: None,
+        }
+    }
+
     /// The limit for one metric, as an `i64` (slopes and drifts are signed).
     ///
     /// Unsigned limits above [`i64::MAX`] saturate; at byte and nanosecond

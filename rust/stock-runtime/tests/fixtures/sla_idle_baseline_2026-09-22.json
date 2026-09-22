@@ -1,0 +1,499 @@
+[
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 0,
+  "monotonic_ns": 175432300,
+  "wall_time_ns": 1790065393717281600,
+  "clock_healthy": true,
+  "rss_bytes": 11481088,
+  "private_commit_bytes": 2551808,
+  "gauges": {
+   "cpu_ppm": 0,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 88,
+   "threads_and_tasks": 6,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 317272,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 328600,
+   "decision_p99_ns": 328600
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [
+   {
+    "id": "benchsla:58240-1790065393541862700:gap:cpu_ppm:0",
+    "at_monotonic_ns": 175432300,
+    "kind": "ExplainedOperational",
+    "evidence_refs": [
+     "sampler:cpu_ppm:first reading has no interval to divide by"
+    ]
+   },
+   {
+    "id": "benchsla:58240-1790065393541862700:gap:arrow_bytes:0",
+    "at_monotonic_ns": 175432300,
+    "kind": "ExplainedOperational",
+    "evidence_refs": [
+     "sampler:arrow_bytes:no producer in this process"
+    ]
+   },
+   {
+    "id": "benchsla:58240-1790065393541862700:gap:cache_bytes:0",
+    "at_monotonic_ns": 175432300,
+    "kind": "ExplainedOperational",
+    "evidence_refs": [
+     "sampler:cache_bytes:no producer in this process"
+    ]
+   },
+   {
+    "id": "benchsla:58240-1790065393541862700:gap:parquet_bytes:0",
+    "at_monotonic_ns": 175432300,
+    "kind": "ExplainedOperational",
+    "evidence_refs": [
+     "sampler:parquet_bytes:no producer in this process"
+    ]
+   },
+   {
+    "id": "benchsla:58240-1790065393541862700:gap:provider_requests:0",
+    "at_monotonic_ns": 175432300,
+    "kind": "ExplainedOperational",
+    "evidence_refs": [
+     "sampler:provider_requests:no producer in this process"
+    ]
+   },
+   {
+    "id": "benchsla:58240-1790065393541862700:gap:websocket_subscriptions:0",
+    "at_monotonic_ns": 175432300,
+    "kind": "ExplainedOperational",
+    "evidence_refs": [
+     "sampler:websocket_subscriptions:no producer in this process"
+    ]
+   },
+   {
+    "id": "benchsla:58240-1790065393541862700:gap:orphan_count:0",
+    "at_monotonic_ns": 175432300,
+    "kind": "ExplainedOperational",
+    "evidence_refs": [
+     "sampler:orphan_count:no producer in this process"
+    ]
+   }
+  ],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:0"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 1,
+  "monotonic_ns": 60217788700,
+  "wall_time_ns": 1790065453758683700,
+  "clock_healthy": true,
+  "rss_bytes": 12591104,
+  "private_commit_bytes": 3080192,
+  "gauges": {
+   "cpu_ppm": 1919,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 89,
+   "threads_and_tasks": 5,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 580984,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 861100,
+   "decision_p99_ns": 2562900
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:1"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 2,
+  "monotonic_ns": 120262578300,
+  "wall_time_ns": 1790065513802519700,
+  "clock_healthy": true,
+  "rss_bytes": 12730368,
+  "private_commit_bytes": 3371008,
+  "gauges": {
+   "cpu_ppm": 2032,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 89,
+   "threads_and_tasks": 5,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 692224,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 808400,
+   "decision_p99_ns": 2684000
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:2"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 3,
+  "monotonic_ns": 180267867300,
+  "wall_time_ns": 1790065573806854400,
+  "clock_healthy": true,
+  "rss_bytes": 12750848,
+  "private_commit_bytes": 3055616,
+  "gauges": {
+   "cpu_ppm": 2278,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 87,
+   "threads_and_tasks": 3,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 815824,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 798800,
+   "decision_p99_ns": 2606900
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:3"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 4,
+  "monotonic_ns": 240275934400,
+  "wall_time_ns": 1790065633813966600,
+  "clock_healthy": true,
+  "rss_bytes": 12726272,
+  "private_commit_bytes": 3133440,
+  "gauges": {
+   "cpu_ppm": 1838,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 87,
+   "threads_and_tasks": 3,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 927064,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 796400,
+   "decision_p99_ns": 2631900
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:4"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 5,
+  "monotonic_ns": 300316518900,
+  "wall_time_ns": 1790065693853596300,
+  "clock_healthy": true,
+  "rss_bytes": 12857344,
+  "private_commit_bytes": 3203072,
+  "gauges": {
+   "cpu_ppm": 1886,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 87,
+   "threads_and_tasks": 5,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 1038304,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 799900,
+   "decision_p99_ns": 2617600
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:5"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 6,
+  "monotonic_ns": 360318539200,
+  "wall_time_ns": 1790065753854662500,
+  "clock_healthy": true,
+  "rss_bytes": 12800000,
+  "private_commit_bytes": 3141632,
+  "gauges": {
+   "cpu_ppm": 2132,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 87,
+   "threads_and_tasks": 5,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 1157784,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 820200,
+   "decision_p99_ns": 2599500
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:6"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 7,
+  "monotonic_ns": 420323864600,
+  "wall_time_ns": 1790065813859033800,
+  "clock_healthy": true,
+  "rss_bytes": 12816384,
+  "private_commit_bytes": 3080192,
+  "gauges": {
+   "cpu_ppm": 1611,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 87,
+   "threads_and_tasks": 3,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 1269024,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 821500,
+   "decision_p99_ns": 2565600
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:7"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 8,
+  "monotonic_ns": 480365284700,
+  "wall_time_ns": 1790065873899499400,
+  "clock_healthy": true,
+  "rss_bytes": 12783616,
+  "private_commit_bytes": 3059712,
+  "gauges": {
+   "cpu_ppm": 1626,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 87,
+   "threads_and_tasks": 3,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 1380264,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 814400,
+   "decision_p99_ns": 2592800
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:8"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 9,
+  "monotonic_ns": 540420107900,
+  "wall_time_ns": 1790065933953368300,
+  "clock_healthy": true,
+  "rss_bytes": 12800000,
+  "private_commit_bytes": 3055616,
+  "gauges": {
+   "cpu_ppm": 2162,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 87,
+   "threads_and_tasks": 3,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 1499744,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 784200,
+   "decision_p99_ns": 2579100
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:9"
+  ]
+ },
+ {
+  "origin": "RecordedHost",
+  "run_id": "benchsla:58240-1790065393541862700",
+  "release_identity": "82022e86ecdb7b759247f4979cd035081bb89c8a9bb6c38c9a8bfed5a9597acd",
+  "host_fingerprint": "\uc774\uc815\ubbfc:windows-x86_64",
+  "boot_id": "58240-1790065393541862700",
+  "sequence": 10,
+  "monotonic_ns": 600469637200,
+  "wall_time_ns": 1790065994001942800,
+  "clock_healthy": true,
+  "rss_bytes": 12906496,
+  "private_commit_bytes": 3166208,
+  "gauges": {
+   "cpu_ppm": 1772,
+   "queue_depth": 0,
+   "arrow_bytes": 0,
+   "cache_bytes": 0,
+   "open_handles": 87,
+   "threads_and_tasks": 4,
+   "provider_requests": 0,
+   "websocket_subscriptions": 0,
+   "wal_bytes": 1610984,
+   "parquet_bytes": 0,
+   "decision_p95_ns": 756300,
+   "decision_p99_ns": 2572000
+  },
+  "counters": {
+   "pm_deadline_misses": 0,
+   "execution_deadline_misses": 0,
+   "duplicate_orders": 0,
+   "restarts": 0,
+   "reconnects": 1,
+   "reconcile_divergences": 0
+  },
+  "orphan_count": 0,
+  "incidents": [],
+  "evidence_refs": [
+   "soak-sample:benchsla:58240-1790065393541862700:10"
+  ]
+ }
+]

@@ -593,3 +593,78 @@ fn not_measured_outranks_pass_and_fail_outranks_everything() {
         assert_eq!(status.worst(status), status);
     }
 }
+
+// ------------------------------------------------ v2: the measured budget
+
+const IDLE_BASELINE: &str = include_str!("fixtures/sla_idle_baseline_2026-09-22.json");
+
+/// Exactly what the sampler in `stock-host` declares measured on a Windows host
+/// with the process memory API available (no producer for the lake/provider
+/// gauges, no deadline-miss producers yet).
+fn host_measured() -> MeasuredMetrics {
+    MeasuredMetrics::none()
+        .with(SlaMetric::DecisionP95Ns)
+        .with(SlaMetric::DecisionP99Ns)
+        .with(SlaMetric::QueueDepth)
+        .with(SlaMetric::WalBytes)
+        .with(SlaMetric::Restarts)
+        .with(SlaMetric::RssBytes)
+        .with(SlaMetric::PrivateCommitBytes)
+        .with(SlaMetric::RssSlopeBytesPerHour)
+        .with(SlaMetric::PrivateCommitSlopeBytesPerHour)
+        .with(SlaMetric::Rss24hDriftBytes)
+        .with(SlaMetric::PrivateCommit24hDriftBytes)
+}
+
+#[test]
+fn v2_pins_the_idle_baseline_budget_and_leaves_day_scale_axes_unfixed() {
+    let budget = SlaBudget::v2();
+    assert_eq!(budget.max_decision_p95_ns, Some(10_000_000));
+    assert_eq!(budget.max_decision_p99_ns, Some(25_000_000));
+    assert_eq!(budget.max_queue_depth, Some(64));
+    assert_eq!(budget.max_rss_bytes, Some(512 * 1024 * 1024));
+    assert_eq!(budget.max_private_commit_bytes, Some(512 * 1024 * 1024));
+    assert_eq!(budget.max_wal_bytes, Some(64 * 1024 * 1024));
+    // Ten minutes cannot fix a day: still declared, not invented.
+    assert_eq!(budget.max_memory_slope_bytes_per_hour, None);
+    assert_eq!(budget.max_24h_drift_bytes, None);
+    // The canon's zero-tolerance counts are unchanged from v1.
+    for metric in [
+        SlaMetric::DuplicateOrders,
+        SlaMetric::Restarts,
+        SlaMetric::OrphanCount,
+        SlaMetric::ReconcileDivergences,
+    ] {
+        assert_eq!(budget.limit(metric), Some(0), "{metric:?}");
+    }
+}
+
+/// The run the budget was pinned from must pass it: eleven real samples from
+/// runtime+execd under stockctl (2026-09-22, debug build, idle). Day-scale
+/// axes stay NOT_MEASURED because their budget is not fixed, never PASS.
+#[test]
+fn the_idle_baseline_run_passes_v2_on_every_measured_axis() {
+    let samples: Vec<SoakSample> = serde_json::from_str(IDLE_BASELINE).expect("fixture decodes");
+    assert_eq!(samples.len(), 11);
+    let last = samples.last().unwrap().wall_time_ns;
+    let report = evaluate(&samples, &SlaBudget::v2(), &host_measured(), last).unwrap();
+    for metric in [
+        SlaMetric::DecisionP95Ns,
+        SlaMetric::DecisionP99Ns,
+        SlaMetric::QueueDepth,
+        SlaMetric::RssBytes,
+        SlaMetric::PrivateCommitBytes,
+        SlaMetric::WalBytes,
+        SlaMetric::Restarts,
+    ] {
+        assert_eq!(find(&report, metric).status, SlaStatus::Pass, "{metric:?}");
+    }
+    for metric in [
+        SlaMetric::RssSlopeBytesPerHour,
+        SlaMetric::PrivateCommitSlopeBytesPerHour,
+        SlaMetric::Rss24hDriftBytes,
+        SlaMetric::PrivateCommit24hDriftBytes,
+    ] {
+        assert_ne!(find(&report, metric).status, SlaStatus::Pass, "{metric:?}");
+    }
+}

@@ -414,7 +414,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         host.soak_samples_since(sampler.run_id(), now.unix_ns - SLA_WINDOW_NS)?;
                     let report = stock_runtime::sla::evaluate(
                         &window,
-                        &stock_runtime::sla::SlaBudget::v1(),
+                        &stock_runtime::sla::SlaBudget::v2(),
                         &sampler.measured(),
                         now.unix_ns,
                     )

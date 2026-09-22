@@ -57,6 +57,27 @@ Runtime-only flags: `--human-pipe <namespace> --human-sid <operator SID>
 `--boot <runtime boot inputs> --boot-sha256 <hash>` pin the provider/capability
 composition. Execd refuses both groups.
 
+## Cutover runbook — one order, every step verifiable (S8 H, PLAN 95)
+
+The Python trading authority is retired by the Rust runtime writing the
+authority marker (`rust-authority.v1`) into the ONE state root the Python fence
+reads (`DATA_STATE_DIR`, default `<repo>/data/state`). Nothing below is a
+convention: each step is either enforced by a gate or has a command that
+proves it. Do not reorder.
+
+| # | Step | Enforced by / proven by |
+|---|---|---|
+| 0 | **Legacy book is flat.** Every `data/state/**/runtime_state.json` has zero `positions`, `open_buys`, `pyramid_add_markers`, `ladder_leg2_markers`, `ladder_triggers`. | `stock-runtime` refuses the boot otherwise (`legacy holdings must be zero`). Pre-check: `.venv\Scripts\python.exe -c "import json,glob;[print(p,{k:len(v) for k,v in json.load(open(p,encoding='utf-8')).items() if isinstance(v,dict)}) for p in glob.glob('data/state/**/runtime_state.json',recursive=True)]"` |
+| 1 | **Legacy daemons are stopped**: no process whose command line names `stockbot.app.runner`, `stock_analysis_worker`, `us_shadow_runner`, `us_order_runner`. | `stockctl start` refuses (`legacy_daemon_detected`); `stockctl health` shows the scan result. |
+| 2 | **Read-only Python consumers** (dashboard 9101, Toss read-only poller) keep running only from an interpreter **outside** the legacy tree (system Python or a separate venv). They import fenced modules read-only and write nothing (`surface_export` reads kill/pause through the display readers). | The cutover inventory counts interpreters inside `legacy_root` as legacy; `stockctl health` → `legacy_daemon=false`. |
+| 3 | **Autostart residue is gone**: Startup folders and `Run`/`RunOnce` are scanned and refuse the boot. **Task Scheduler is a manual check** (not observable without administrator rights): `schtasks /query /fo LIST /v | findstr /i stockbot` must print nothing. | Automatic: folders and registry. Manual: Task Scheduler (follow-up = OPS-17 automatic observation). |
+| 4 | **Deployment manifest** (`host_deployment.v1`): `release_bundle` with the real `stock-runtime.exe`/`stock-execd.exe` digests, `legacy_root` = the repository that owns the retired Python deployment (must resolve), credential ownership as installed. Pass `--authority-root <repo>/data/state` so the marker lands where the fence reads. | `Deployment::load` refuses an unresolvable `legacy_root`, a dirty bundle or a credential contract violation. |
+| 5 | `stockctl start <state-dir> --config stockctl.toml` — runtime boots first (verify rollback → inventory → cutover → open → verify_storage → select_release → observe_host), then execd. | Marker exists: `<authority-root>\rust-authority.v1`. Fence latched: `.venv\Scripts\python.exe -c "from stockbot.shared.legacy_retirement import rust_selected; print(rust_selected())"` → `True`; `python -m stockbot.app.runner` → `LegacyAuthorityRetired`. |
+| 6 | `stockctl health` — `stockctl.json` SERVING, both services RUNNING with `host_safety_verified=true`. `READY` is **not** reachable in this slice (`CALENDAR_LOADED`, `COMMON_TRUTH_HEALTH`, execd broker conditions have no producer yet) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy). |
+| 7 | **Rollback** = `stockctl stop`. Reviving the Python authority is an owner decision, never automatic: the fence stays latched while any of `rust-authority.v1`, `runtime.sqlite`, `execution.sqlite` exists in the state root. | `legacy_retirement.py` (`_AUTHORITY_ARTIFACTS`). |
+
+`stockctl reconcile` is the only reconcile path (audited `HumanCommand` through `stock-human`); a raw console `RECONCILE` is refused.
+
 ## Composition and authority
 
 - `service.rs`: `HostService` composes the existing `ServiceFsm`/`ShutdownPlan`.
