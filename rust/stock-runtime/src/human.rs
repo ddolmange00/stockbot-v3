@@ -123,6 +123,9 @@ impl HumanHandoff {
 
 /// Effect of an accepted command. Account controls are applied by the host in
 /// the same transaction as the receipt; handoffs are consumed by execd.
+// A receipt value built once per command; the protective handoff carries the
+// lot snapshot it was validated against, so the size gap is the evidence itself.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "effect", deny_unknown_fields)]
 pub enum HumanEffect {

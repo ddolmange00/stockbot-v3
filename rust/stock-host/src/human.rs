@@ -51,6 +51,9 @@ pub fn read_dispatched(path: &Path, request: &HumanRequest) -> Result<()> {
     Ok(())
 }
 
+// Journal envelope written once per state change; the intake carries the whole
+// durable request on purpose, so the variant size gap is the audit record.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 enum Operation {
@@ -101,11 +104,22 @@ fn replay(
     Ok(())
 }
 
+/// `payload_json, kind, issued_by, state, reject_reason, issued_at_ns, applied_at_ns`.
+type CommandRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+    Option<i64>,
+);
+
 fn load(
     conn: &Connection,
     id: &CommandId,
 ) -> std::result::Result<Option<(HumanRequest, CommandLedger)>, DomainError> {
-    let row: Option<(String,String,String,String,Option<String>,i64,Option<i64>)> = conn.query_row(
+    let row: Option<CommandRow> = conn.query_row(
         "SELECT payload_json,kind,issued_by,state,reject_reason,issued_at_ns,applied_at_ns FROM human_commands WHERE command_id=?1", [id.as_str()],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?;
     let Some((payload, kind, actor, state, reason, issued, applied)) = row else {

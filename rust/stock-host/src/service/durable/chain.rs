@@ -313,7 +313,7 @@ impl DurableExecution {
                 &format!("{id}:preflight-denied"),
                 id,
                 OrderEvent::PreflightDenied {
-                    reason: format!("{}", chain::json(&deny)?),
+                    reason: chain::json(&deny)?,
                 },
                 now,
                 fault,

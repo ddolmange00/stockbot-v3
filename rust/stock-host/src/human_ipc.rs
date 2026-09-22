@@ -240,15 +240,18 @@ pub mod windows {
                     HostError::Contract("human dispatch failed; retry durable command")
                 })?;
                 loop {
-                    for event in self.pipe.read().await.map_err(|_| {
+                    // Exactly one reply frame is expected; the first decoded event
+                    // decides, and an empty read keeps waiting until the deadline.
+                    let events = self.pipe.read().await.map_err(|_| {
                         HostError::Contract("human reply lost; retry durable command")
-                    })? {
-                        match event {
+                    })?;
+                    if let Some(event) = events.into_iter().next() {
+                        return match event {
                             DecodeEvent::Frame(reply) if reply.header().seq == self.sequence => {
-                                return Ok(serde_json::from_slice(reply.payload())?);
+                                Ok(serde_json::from_slice(reply.payload())?)
                             }
-                            _ => return Err(HostError::Contract("invalid human IPC response")),
-                        }
+                            _ => Err(HostError::Contract("invalid human IPC response")),
+                        };
                     }
                 }
             })
