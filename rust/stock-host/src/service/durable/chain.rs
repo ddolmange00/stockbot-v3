@@ -541,66 +541,81 @@ impl DurableExecution {
             )
             .map_err(chain::invalid)?;
             let prefix = format!("{}:{id}", observation.observation_id);
-            if !record.state().is_terminal() && record.state() != OrderState::UnknownRecovery {
-                self.event(
-                    &format!("{prefix}:query"),
-                    id,
-                    OrderEvent::Unknown {
-                        reason: "broker reconciliation".into(),
-                    },
-                    now,
-                    CrashPoint::None,
-                )?;
-            }
-            let resolved = OrderEvent::ReconcileResolved {
-                observed: observed.state,
-                order_id: Some(observed.broker_order_id.clone()),
-                cumulative_filled: observed.cumulative_filled,
-                avg_fill_price: observed.avg_fill_price,
-                observed_cancelled: Some(observed.cancelled),
-                counted_fill_ids: Some(fill_ids.iter().cloned().collect()),
-            };
-            self.event(
-                &format!("{prefix}:resolve"),
-                id,
-                resolved.clone(),
-                now,
-                CrashPoint::None,
-            )?;
-            for fill in &observed.fills {
-                self.event(
-                    &format!("{prefix}:fill:{}", fill.fill_id.as_str()),
-                    id,
-                    OrderEvent::Fill {
-                        fill_id: fill.fill_id.clone(),
-                        qty: fill.qty,
-                        price: fill.price,
-                        fee: fill.fee,
-                    },
-                    now,
-                    CrashPoint::None,
-                )?;
-            }
-            let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
-            if !record.pending_attribution().is_empty() {
-                if !record.state().is_terminal() {
+            // A sealed order with nothing unnamed has no transition left: once
+            // `unattributed_filled` is zero, the reducer refuses every event a
+            // terminal record is handed, including a reconciliation restating
+            // its own truth. Every routine broker order list restates exactly
+            // that, and omitting the order instead is the divergence branch
+            // above — so an answer that agrees is recorded as already
+            // reconciled rather than replayed into the reducer.
+            let settled = record.state().is_terminal()
+                && record.unattributed_filled().raw() == 0
+                && record.pending_attribution().is_empty()
+                && observed.state == record.state()
+                && observed.cumulative_filled == record.cumulative_filled()
+                && observed.cancelled == record.cancelled();
+            if !settled {
+                if !record.state().is_terminal() && record.state() != OrderState::UnknownRecovery {
                     self.event(
-                        &format!("{prefix}:attribute-query"),
+                        &format!("{prefix}:query"),
                         id,
                         OrderEvent::Unknown {
-                            reason: "resolve named fill attribution".into(),
+                            reason: "broker reconciliation".into(),
                         },
                         now,
                         CrashPoint::None,
                     )?;
                 }
+                let resolved = OrderEvent::ReconcileResolved {
+                    observed: observed.state,
+                    order_id: Some(observed.broker_order_id.clone()),
+                    cumulative_filled: observed.cumulative_filled,
+                    avg_fill_price: observed.avg_fill_price,
+                    observed_cancelled: Some(observed.cancelled),
+                    counted_fill_ids: Some(fill_ids.iter().cloned().collect()),
+                };
                 self.event(
-                    &format!("{prefix}:attribute"),
+                    &format!("{prefix}:resolve"),
                     id,
-                    resolved,
+                    resolved.clone(),
                     now,
                     CrashPoint::None,
                 )?;
+                for fill in &observed.fills {
+                    self.event(
+                        &format!("{prefix}:fill:{}", fill.fill_id.as_str()),
+                        id,
+                        OrderEvent::Fill {
+                            fill_id: fill.fill_id.clone(),
+                            qty: fill.qty,
+                            price: fill.price,
+                            fee: fill.fee,
+                        },
+                        now,
+                        CrashPoint::None,
+                    )?;
+                }
+                let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
+                if !record.pending_attribution().is_empty() {
+                    if !record.state().is_terminal() {
+                        self.event(
+                            &format!("{prefix}:attribute-query"),
+                            id,
+                            OrderEvent::Unknown {
+                                reason: "resolve named fill attribution".into(),
+                            },
+                            now,
+                            CrashPoint::None,
+                        )?;
+                    }
+                    self.event(
+                        &format!("{prefix}:attribute"),
+                        id,
+                        resolved,
+                        now,
+                        CrashPoint::None,
+                    )?;
+                }
             }
             let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
             let clean = record.state() == observed.state
