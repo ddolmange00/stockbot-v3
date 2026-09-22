@@ -30,11 +30,13 @@ mod support;
 /// The services' cutover inventory observes the OS: two supervised platforms of THIS
 /// installation running at once is a real duplicate-authority condition and refuses the
 /// boot. Every test that starts services therefore runs one platform at a time.
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+#[path = "support/machine_lock.rs"]
+mod machine_lock;
+
+/// One platform at a time, across every test binary and worktree on this machine
+/// (see `support/machine_lock.rs`).
+fn serial() -> machine_lock::MachineGuard {
+    machine_lock::serial()
 }
 #[path = "../../stock-ipc/tests/support/windows.rs"]
 mod windows;

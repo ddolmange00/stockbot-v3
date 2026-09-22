@@ -70,6 +70,7 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Registry",
   "Win32_System_WindowsProgramming",
   "Wdk_System_Threading",
+  "Win32_System_Threading",
 ] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]

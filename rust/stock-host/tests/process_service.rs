@@ -2,7 +2,6 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
     mpsc,
 };
@@ -24,11 +23,13 @@ const HUMAN: &str = env!("CARGO_BIN_EXE_stock-human");
 /// The cutover inventory observes the OS, so two services of THIS installation running at once
 /// is a real duplicate-authority condition. These tests therefore run one deployment at a time
 /// (`real_named_pipe_...` holds a single guard for its runtime+execd pair).
-fn serial() -> MutexGuard<'static, ()> {
-    static SERIAL: Mutex<()> = Mutex::new(());
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+#[path = "support/machine_lock.rs"]
+mod machine_lock;
+
+/// One platform at a time, across every test binary and worktree on this machine
+/// (see `support/machine_lock.rs`).
+fn serial() -> machine_lock::MachineGuard {
+    machine_lock::serial()
 }
 
 struct Temp(PathBuf);

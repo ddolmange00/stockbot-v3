@@ -3,10 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{
-    Mutex, MutexGuard,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use stock_host::cutover::{Deployment, directory_references, legacy_open_positions};
 use stock_host::safety::RUST_MARKER;
@@ -20,11 +17,13 @@ const NOW_NS: i64 = 1_800_000_000_000_000_000;
 /// The inventory observes the whole machine, and an interpreter that is being killed reports an
 /// unreadable image — which this gate must treat as a legacy candidate. Tests that take a
 /// snapshot therefore run one at a time instead of racing each other's daemons.
-fn serial() -> MutexGuard<'static, ()> {
-    static SERIAL: Mutex<()> = Mutex::new(());
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+#[path = "support/machine_lock.rs"]
+mod machine_lock;
+
+/// One platform at a time, across every test binary and worktree on this machine
+/// (see `support/machine_lock.rs`).
+fn serial() -> machine_lock::MachineGuard {
+    machine_lock::serial()
 }
 
 struct Temp(PathBuf);
