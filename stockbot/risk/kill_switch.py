@@ -235,10 +235,13 @@ def read_active(state_path: Path, *, now: datetime | None = None) -> bool:
     treated as ACTIVE, so a damaged kill switch freezes new entries rather than failing open.
 
     ``_load`` now catches every read/parse failure (OSError/ValueError/TypeError/RecursionError)
-    and never propagates, so this call is total by construction. The outer guard is a pure
-    backstop: this is THE per-tick call gating the protective-exit section of order_tick, so ANY
-    unforeseen error in KillSwitch construction must still fail SAFE (ACTIVE = block entries, log,
-    never crash the loop) rather than skip the protective/synthetic-stop SELL.
+    and never propagates. The outer guard is a pure backstop: this is THE per-tick call gating
+    the protective-exit section of order_tick, so ANY unforeseen error in KillSwitch
+    construction must still fail SAFE (ACTIVE = block entries, log, never crash the loop)
+    rather than skip the protective/synthetic-stop SELL. The one deliberate exception is the
+    S8-H authority gate placed *before* the backstop: after a durable Rust cutover this call
+    raises ``LegacyAuthorityRetired`` instead of answering ACTIVE, because a retired runner
+    must not mistake the cutover for an operator stop and keep managing positions.
     """
     # 권위 게이트는 backstop **밖**이다: 컷오버 뒤 이 판독은 "kill ACTIVE" 가 아니라 **거부**여야
     # 하고(tests/unit/test_legacy_retirement.py::test_cached_kill_and_position_writer_refuse_before_io),

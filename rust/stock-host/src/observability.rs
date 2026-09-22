@@ -434,36 +434,6 @@ impl Sampler {
         })
     }
 
-    /// Continues a run from the last sample that was persisted.
-    ///
-    /// The counters carry over — `IMP-90` §13's history cannot be erased by a
-    /// restart — and `restarts` is incremented, because resuming a run in a new
-    /// process *is* the restart the rule counts. The sequence continues, so the
-    /// window stays contiguous for `SoakReport::reduce`.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Contract`] when the stored sample belongs to another run,
-    /// release or host. A different `boot_id` is the restart itself: the
-    /// sequence and the cumulative counters continue so `(run_id, sequence)`
-    /// stays unique, but the evidence window does not — `sla::evaluate`
-    /// refuses mixed boots, and the tick only feeds it samples of its own
-    /// boot, so no slope is ever reported over a gap.
-    pub fn resume(&mut self, last: &SoakSample) -> Result<()> {
-        if last.run_id != self.run_id
-            || last.release_identity != self.release_identity
-            || last.host_fingerprint != self.host_fingerprint
-        {
-            return Err(HostError::Contract(
-                "stored sample belongs to another run, release or host",
-            ));
-        }
-        self.sequence = last.sequence + 1;
-        self.counters = last.counters.clone();
-        self.counters.restarts = self.counters.restarts.saturating_add(1);
-        Ok(())
-    }
-
     /// The run this collector is sampling.
     pub fn run_id(&self) -> &str {
         &self.run_id

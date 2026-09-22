@@ -30,6 +30,8 @@ pub mod windows {
 
     const DEADLINE: Duration = Duration::from_secs(2);
     const TIMEOUT_NS: i64 = 2_000_000_000;
+    /// 20 ms apart: the whole DEADLINE, then the endpoint is declared dead.
+    const REBIND_ATTEMPTS: u32 = 100;
     #[derive(Clone)]
     pub struct HumanPipeOptions {
         pub namespace: String,
@@ -68,9 +70,12 @@ pub mod windows {
                         eprintln!("human pipe listener stopped: {error}");
                         break;
                     }
-                    if let Ok(principal) = listener.peer_user_sid()
-                        && principal == options.operator_sid
+                    let peer = listener.peer_user_sid();
+                    if peer
+                        .as_ref()
+                        .is_ok_and(|principal| *principal == options.operator_sid)
                     {
+                        let principal = peer.expect("checked above");
                         loop {
                             let decoded = match timeout(DEADLINE, listener.read()).await {
                                 Ok(Ok(events)) => events,
@@ -127,6 +132,8 @@ pub mod windows {
                                 break;
                             }
                         }
+                    } else {
+                        eprintln!("human pipe peer refused: principal is not the operator SID");
                     }
                     drop(listener);
                     if send.is_closed() {
@@ -135,12 +142,19 @@ pub mod windows {
                     // mio closes the previous instance asynchronously; with max_instances(1)
                     // the OS answers ERROR_PIPE_BUSY until it is gone. Retry per tick like the
                     // execution pipe worker instead of letting the human endpoint die.
+                    // Bounded: a name that stays taken or an ACL that keeps failing is not
+                    // transient, and a silently dead control endpoint is worse than a loud one.
+                    let mut attempts = 0_u32;
                     listener = loop {
                         match endpoint.bind(&identities, TIMEOUT_NS) {
                             Ok(pipe) => break pipe,
                             Err(error) => {
-                                if send.is_closed() {
-                                    eprintln!("human pipe rebind abandoned: {error}");
+                                attempts += 1;
+                                if send.is_closed() || attempts >= REBIND_ATTEMPTS {
+                                    eprintln!(
+                                        "human pipe rebind failed after {attempts} attempts; \
+                                         endpoint closed: {error}"
+                                    );
                                     return;
                                 }
                                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -253,6 +267,7 @@ pub mod windows {
                             _ => Err(HostError::Contract("invalid human IPC response")),
                         };
                     }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
             .await;

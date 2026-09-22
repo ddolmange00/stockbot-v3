@@ -1,0 +1,306 @@
+//! Single-instance ownership of a state directory, and the orphan reaper that
+//! runs when the previous owner did not get to clean up.
+//!
+//! Two independent facts guard the directory, and they live in two files:
+//!
+//! * an **OS file lock** on the empty `<state-dir>/stockctl.lock`, which the
+//!   kernel releases when the holding process dies — the same mechanism and the
+//!   same zero-byte shape `HostService::open` uses for `STOCK_RUNTIME.lock`;
+//! * a **recorded identity** (pid *and* process start time) in
+//!   `<state-dir>/stockctl.owner.json`.
+//!
+//! Two files and not one, because Windows' `LockFileEx` is mandatory: an
+//! exclusive lock on a range stops **every** other process from reading that
+//! range, so a record kept inside the locked file would be unreadable by
+//! `stockctl health`, `drain` and `stop` for exactly as long as the supervisor
+//! it describes is alive. The lock file stays empty; the record stays outside it.
+//!
+//! The lock alone answers "is someone running"; the record answers "who", and it
+//! is pid **plus** start time because a pid on its own is reused by the OS.
+//! `stock_runtime::reaper` makes the same distinction for children
+//! (`ChildRecord::matches_observed`), and the orphan reap below routes every
+//! kill through [`crate::service::may_reap`] so that a leftover child is only
+//! signalled when its lease has expired, its parent is gone, its ownership
+//! matches, and the live pid is still that exact process.
+//!
+//! Neither file is deleted on a clean stop. A reader that finds the record can
+//! tell "the supervisor is running" from "the supervisor stopped here", which an
+//! absent file could not say.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use stock_domain::sqlite::LEASE_TTL_NS;
+use stock_runtime::lifecycle::ServiceKind;
+use stock_runtime::reaper::ChildRecordWire;
+
+use super::os::{self, Identity};
+
+/// Services `stockctl` starts, and therefore the only ones it may reap.
+pub const MANAGED: [ServiceKind; 2] = [ServiceKind::Runtime, ServiceKind::Execd];
+
+/// `<state-dir>/stockctl.lock` — empty, held under an exclusive OS lock.
+pub fn lock_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("stockctl.lock")
+}
+
+/// `<state-dir>/stockctl.owner.json` — the readable owner record.
+pub fn record_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("stockctl.owner.json")
+}
+
+/// `<state-dir>/stockctl.children.json`.
+pub fn children_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("stockctl.children.json")
+}
+
+/// Who owns, or last owned, the state directory.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockRecord {
+    /// Supervisor process id.
+    pub pid: u32,
+    /// Supervisor process creation time, Unix nanoseconds. Defeats pid reuse.
+    pub start_time_ns: i64,
+    /// When the supervisor took ownership, Unix nanoseconds.
+    pub boot_unix_ns: i64,
+}
+
+impl LockRecord {
+    /// Whether the recorded process is still the live process with that pid.
+    ///
+    /// [`Identity::Opaque`] counts as alive: a process that refuses inspection
+    /// must never have its resources reclaimed on the strength of a guess.
+    ///
+    /// # Errors
+    ///
+    /// The OS error from the process query.
+    pub fn is_live(&self) -> std::io::Result<bool> {
+        Ok(match os::identity(self.pid)? {
+            Identity::Gone => false,
+            Identity::Opaque => true,
+            Identity::Alive { start_time_ns } => start_time_ns == self.start_time_ns,
+        })
+    }
+}
+
+/// Why ownership was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum LockError {
+    /// Another supervisor holds the directory.
+    #[error("state directory is already supervised by pid {pid}")]
+    Owned {
+        /// The live holder's pid.
+        pid: u32,
+    },
+    /// The file lock was free but the recorded owner is still running.
+    #[error(
+        "stockctl.owner.json names live pid {pid} but the OS lock is free; stop that process first"
+    )]
+    Contradiction {
+        /// The pid the record names.
+        pid: u32,
+    },
+    /// The OS refused the lock file itself.
+    #[error("stockctl.lock: {0}")]
+    Io(#[from] std::io::Error),
+    /// The supervisor could not establish its own process identity.
+    #[error("supervisor identity: {0}")]
+    Identity(String),
+}
+
+/// Exclusive ownership of one state directory.
+pub struct Lock {
+    /// The held file. Dropping it releases the OS lock.
+    file: File,
+    path: PathBuf,
+    record: LockRecord,
+}
+
+impl Lock {
+    /// Takes ownership, reclaiming a crashed owner's lock and reaping the
+    /// children it left behind.
+    ///
+    /// Returns the reap decisions that were acted on, for the boot report.
+    ///
+    /// # Errors
+    ///
+    /// [`LockError::Owned`] when a live supervisor holds the directory,
+    /// [`LockError::Contradiction`] when the record disagrees with the OS lock,
+    /// and the OS error for anything else.
+    pub fn acquire(state_dir: &Path, now_ns: i64) -> Result<(Lock, Vec<String>), LockError> {
+        std::fs::create_dir_all(state_dir)?;
+        let path = lock_path(state_dir);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        let previous = read_record(state_dir).ok();
+        if file.try_lock().is_err() {
+            return Err(LockError::Owned {
+                pid: previous.map_or(0, |record| record.pid),
+            });
+        }
+        // The kernel released the lock, so the recorded owner should be gone.
+        // If it is not, something is running without holding the lock and this
+        // supervisor must not start alongside it.
+        if let Some(record) = &previous
+            && record.is_live()?
+        {
+            return Err(LockError::Contradiction { pid: record.pid });
+        }
+        let pid = std::process::id();
+        let start_time_ns = os::identity(pid)
+            .map_err(|error| LockError::Identity(error.to_string()))?
+            .start_time_ns()
+            .ok_or_else(|| {
+                LockError::Identity("the supervisor cannot read its own start time".to_string())
+            })?;
+        let reaped = if previous.is_some() {
+            reap_orphans(state_dir, now_ns)
+        } else {
+            Vec::new()
+        };
+        let record = LockRecord {
+            pid,
+            start_time_ns,
+            boot_unix_ns: now_ns,
+        };
+        write_json(&record_path(state_dir), &record)?;
+        Ok((Lock { file, path, record }, reaped))
+    }
+
+    /// The record this supervisor wrote.
+    pub const fn record(&self) -> &LockRecord {
+        &self.record
+    }
+
+    /// The lock file path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Releases the OS lock, leaving the record for the next reader.
+    ///
+    /// # Errors
+    ///
+    /// The OS error from unlocking.
+    pub fn release(self) -> std::io::Result<()> {
+        self.file.unlock()
+    }
+}
+
+/// Reads the owner recorded in `<state-dir>/stockctl.owner.json`.
+///
+/// # Errors
+///
+/// The OS error, including [`std::io::ErrorKind::NotFound`] when no supervisor
+/// has ever owned the directory, and a parse error for a truncated record.
+pub fn read_record(state_dir: &Path) -> std::io::Result<LockRecord> {
+    let text = std::fs::read_to_string(record_path(state_dir))?;
+    serde_json::from_str(text.trim()).map_err(std::io::Error::other)
+}
+
+/// Replaces the recorded child set.
+///
+/// # Errors
+///
+/// The OS error from writing or renaming.
+pub fn write_children(state_dir: &Path, children: &[ChildRecordWire]) -> std::io::Result<()> {
+    write_json(&children_path(state_dir), children)
+}
+
+/// Temp file, sync, rename: a reader never sees a half-written record.
+fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
+    let staging = path.with_extension(format!("tmp-{}", std::process::id()));
+    {
+        let mut file = File::create(&staging)?;
+        file.write_all(&serde_json::to_vec(value).map_err(std::io::Error::other)?)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&staging, path)
+}
+
+/// Applies `stock_runtime::reaper`'s rule to every child a dead supervisor left.
+///
+/// Returns one line per child describing what was decided, including the
+/// failures — a reaper that silently does nothing is indistinguishable from one
+/// that silently kills the wrong process.
+fn reap_orphans(state_dir: &Path, now_ns: i64) -> Vec<String> {
+    let path = children_path(state_dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => return vec![format!("children record: {error}")],
+    };
+    let wires: Vec<ChildRecordWire> = match serde_json::from_slice(&bytes) {
+        Ok(wires) => wires,
+        Err(error) => return vec![format!("children record: {error}")],
+    };
+    let mut report = Vec::new();
+    for wire in wires {
+        let pid = wire.pid;
+        let record = match stock_runtime::reaper::ChildRecord::try_from(wire) {
+            Ok(record) => record,
+            Err(error) => {
+                report.push(format!("pid {pid}: invalid child record: {error}"));
+                continue;
+            }
+        };
+        let Some(owner) = MANAGED
+            .iter()
+            .copied()
+            .find(|kind| *kind == record.owner_service())
+        else {
+            report.push(format!(
+                "pid {pid}: NOT_OWNED ({})",
+                record.owner_service().code()
+            ));
+            continue;
+        };
+        let identity = match os::identity(pid) {
+            Ok(identity) => identity,
+            Err(error) => {
+                report.push(format!("pid {pid}: process query: {error}"));
+                continue;
+            }
+        };
+        let Some(start_time_ns) = identity.start_time_ns() else {
+            report.push(format!(
+                "pid {pid}: no live process with a readable identity"
+            ));
+            continue;
+        };
+        let observed = match stock_runtime::reaper::Pid::new(pid) {
+            Ok(observed) => observed,
+            Err(error) => {
+                report.push(format!("pid {pid}: {error}"));
+                continue;
+            }
+        };
+        // parent_alive = false: this path only runs after the recorded owner of
+        // the lock was proven gone.
+        match crate::service::may_reap(
+            &record,
+            owner,
+            observed,
+            start_time_ns,
+            false,
+            now_ns,
+            LEASE_TTL_NS,
+        ) {
+            Ok(true) => match os::terminate(pid, start_time_ns) {
+                Ok(true) => report.push(format!("pid {pid}: REAP ({})", owner.code())),
+                Ok(false) => report.push(format!("pid {pid}: vanished before the signal")),
+                Err(error) => report.push(format!("pid {pid}: terminate: {error}")),
+            },
+            Ok(false) => report.push(format!("pid {pid}: KEEP")),
+            Err(error) => report.push(format!("pid {pid}: reaper: {error}")),
+        }
+    }
+    report
+}

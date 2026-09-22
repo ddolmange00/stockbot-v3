@@ -79,3 +79,20 @@ def test_code_fingerprint_tracks_loaded_source_bytes_not_git_head_only(tmp_path)
 
     assert first.startswith("source-v1-")
     assert first != second
+
+
+def test_code_fingerprint_prunes_vendored_and_build_trees(tmp_path) -> None:
+    """Installed dependencies and build output are not policy source. A desk
+    `node_modules` tree holds hundreds of thousands of .js/.json files; walking it
+    made every fingerprint a quarter-hour of I/O and must never enter the digest."""
+    (tmp_path / "stockbot").mkdir()
+    (tmp_path / "stockbot" / "policy.py").write_text("RULE = 1\n", encoding="utf-8")
+    baseline = current_code_fingerprint(tmp_path)
+    for vendored in ("node_modules/pkg", "dist", "__pycache__", ".venv/lib", "target/debug"):
+        folder = tmp_path / "stockbot" / vendored
+        folder.mkdir(parents=True)
+        (folder / "bundle.js").write_text("console.log(1)\n", encoding="utf-8")
+        (folder / "meta.json").write_text("{}\n", encoding="utf-8")
+    assert current_code_fingerprint(tmp_path) == baseline
+    (tmp_path / "stockbot" / "policy.py").write_text("RULE = 2\n", encoding="utf-8")
+    assert current_code_fingerprint(tmp_path) != baseline

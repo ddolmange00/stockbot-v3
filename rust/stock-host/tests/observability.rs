@@ -429,41 +429,6 @@ fn an_unwired_axis_reports_itself_once_per_run() {
 /// Resuming a run continues the sequence, keeps the counters and counts the
 /// restart. A reboot ends the window instead of being absorbed into it.
 #[test]
-fn resume_continues_the_run_and_refuses_a_foreign_one() {
-    let scratch = Scratch::new("resume");
-    let mut sampler = sampler(&scratch, MINUTE_NS);
-    let mut last = synthetic("observability-run", 41, 100 * MIB);
-    last.counters.duplicate_orders = 2;
-    sampler.resume(&last).expect("the same run resumes");
-    assert_eq!(sampler.sequence(), 42);
-    assert_eq!(sampler.counters().duplicate_orders, 2, "history is kept");
-    assert_eq!(sampler.counters().restarts, 1, "resuming is the restart");
-
-    // A different boot is the restart itself: sequence and cumulative counters
-    // continue (uniqueness, history), while the evidence window is the tick's
-    // job to cut — `evaluate` refuses samples of mixed boots.
-    let mut rebooted = synthetic("observability-run", 41, 100 * MIB);
-    rebooted.boot_id = "after-reboot".into();
-    rebooted.counters.restarts = 3;
-    sampler
-        .resume(&rebooted)
-        .expect("the same run continues its sequence across a reboot");
-    assert_eq!(sampler.sequence(), 42);
-    assert_eq!(
-        sampler.counters().restarts,
-        4,
-        "the reboot is one more restart"
-    );
-    let mut foreign = synthetic("another-run", 41, 100 * MIB);
-    foreign.host_fingerprint = "test-host".into();
-    assert!(sampler.resume(&foreign).is_err());
-}
-
-// --------------------------------------------------------------- persistence
-
-/// Record, read back, find the latest and prune by retention — through the same
-/// SQL the runtime writer runs, on a real generation-6 `runtime.sqlite`.
-#[test]
 fn samples_round_trip_and_prune_by_retention() {
     let scratch = Scratch::new("store");
     let mut writer = scratch.runtime_writer();

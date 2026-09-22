@@ -2,6 +2,18 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-22 — S8 WIP 통합(Astra 워크트리 4개 병합) + 95단 cold boot + OPS-15 생산자
+
+- **S8 D 실행 영속 조합(8d0e2fc7)**: `stock-host/execution`(런타임 자본 예약·intent 핸드오프·execd persist-before-adapter·fill/lot 소비자·reconcile truth) + `execution_chain/runtime_execution/execd_execution.sql`; IMP-40 acceptance 골든 11(`tests/execution_persistence.rs`, 6adfd784) — 봉인 주문 재진술이 execd 를 fence 하던 결함 수정.
+- **S8 F HumanCommand 원자 적용(3ebd5ab3)**: `stock-runtime::human` 순수 계약 + `stock-host` 원자 영수증/kill/계정 컨트롤(`human_control.sql`·`runtime_control.sql`), 인증 human pipe + `stock-human` 콘솔, raw 콘솔 RECONCILE 거부. Windows named pipe 재바인드 231 재시도.
+- **S8 E provider 조합(689cce6c)**: `stock-host/composition`(RuntimeConfig·orchestrator·capability gate) — FSM 은 IMP-50 §10 두 축 유지, `CapabilityStatus.recovering` 부기.
+- **S8 H 레거시 권위 은퇴(eae462a8·05c98ee7)**: Python import 가드(RETIRED)·call-site fence(FENCED, AST 완전성 테스트)·`AuthorityProbeError`·루트 로깅 리덕션 필터; Rust `--deployment` 배포 어댑터(`cutover.rs`: rollback 검증·프로세스/자동기동/보유 0 인벤토리 → `select_rust` → `verify_storage` → `select_release`/`observe_host` 주기 관측). safety-auditor 2회(S0·S1 전부 종결).
+- **95단 stockctl(7b65ca6f)**: start/health/drain/stop/reconcile/verify-platform-100, OS lock+고아 회수, health atomic 발행, control 마커, 레거시 daemon/autostart 감지 FAIL, 실프로세스 골든 14.
+- **OPS-15 생산자(04c2ab6d·7bd1d5b9)**: `stock-runtime::sla`(예산·판정, NOT_MEASURED≠PASS) + `stock-host::observability` sampler(RSS/private commit/handles/threads/cpu/WAL/queue/tick p95·p99) → runtime.sqlite 세대 6 `soak_samples`/`alerts` → `health/sla.json`. 잔여 = 예산 수치·sink·execd 축.
+- **경계 골든 복구(08827034)**: stock-runtime 의 stock-execution/provider dev-dep 제거, IMP-90 조합 테스트를 stock-host 로 이관 → stock-execution e2e 16 GREEN.
+- **lease 부트스트랩 원자화(b9a50008)**: DDL+lease 한 트랜잭션, 경합 패자 무커밋; sqlite.rs mojibake 복구; stock-host README.
+- 워크스페이스 clippy `-D warnings` 0(bc8569fc).
+
 ## 2026-09-20 — OWN-10·OWN-11 결정 + 코덱스 아스트라 계획 감사 반영 (문서만)
 
 - **S8 E-1·E-2·E-3 순수 커널 완료(2026-09-21, 사다리 50, a4 세션)**: `rust/stock-lake`(Parquet 원자 커밋·세대 manifest·CAS·파티션 락·recover·compaction/gc·FailPoint 매트릭스, 골든 53) · `rust/stock-feed`(HOT 배분 IN-0065·dedup IN-0053·시퀀스 FSM IN-0022 Conflicted, 골든 52) · `rust/stock-provider`(KIS 프레임·호가 IN-0056·틱→봉 IMP-50 §8·오케스트레이터 IN-0046/0091, 골든 106) · bars Arrow `revision` 열(`927f0692`). lead 사양 3종 + GPT 검수팩(GPT-PROPOSAL-0001) + opus 적대 검수 3회(S0 2·S1 8 채택) 반영. 커밋 `284a0467`·`0008203e`. 네트워크·observe→Parquet 이관·Python provider 이관은 E-4.

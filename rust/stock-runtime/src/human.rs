@@ -80,8 +80,9 @@ pub struct PositionControl {
     pub entry_decision_id: String,
 }
 
-/// An execution request, never permission to submit a live order. The execd
-/// consumer checks its TTL and records a dry handoff; no mode can be enabled.
+/// An execution request, never permission to submit a live order. Execd records
+/// it as durable evidence (dry handoff, or expired past its TTL); acting on it is
+/// the remaining execd adapter slice, and no mode can be enabled by it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum HumanHandoff {
@@ -122,7 +123,7 @@ impl HumanHandoff {
 }
 
 /// Effect of an accepted command. Account controls are applied by the host in
-/// the same transaction as the receipt; handoffs are consumed by execd.
+/// the same transaction as the receipt; handoffs travel to execd as evidence.
 // A receipt value built once per command; the protective handoff carries the
 // lot snapshot it was validated against, so the size gap is the evidence itself.
 #[allow(clippy::large_enum_variant)]

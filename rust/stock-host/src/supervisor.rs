@@ -1,0 +1,998 @@
+//! Process supervisor: the parent of `stock-runtime.exe` and `stock-execd.exe`.
+//!
+//! `PLAN.md` OPS-17 and `ARCHITECTURE.md` §9-4 ask for a supervisor with child
+//! lease/heartbeat, an orphan reaper, a boot dependency order, a graceful
+//! shutdown that does not break pending orders or capital reservations, and a
+//! runbook with zero hidden manual steps. This module is that supervisor;
+//! `bin/stockctl.rs` is its command line.
+//!
+//! # Why the supervisor has to be the parent
+//!
+//! A service's entire control channel is its own stdin/stdout
+//! (`local.rs::commands` and `HostService::snapshot`). Only the process that
+//! spawned it holds those handles, so no second process can ask a service
+//! anything. The supervisor therefore owns the pipes, and every other
+//! `stockctl` invocation talks to the **supervisor** through
+//! [`control`] request markers — this project's existing surface pattern
+//! (`stockbot/surface/surface_requests.py`). No new socket, named pipe or
+//! wire protocol is introduced.
+//!
+//! # Boot dependency order
+//!
+//! `IN-0041` defines runtime READY as *"migration·state recovery·calendar·execd
+//! handshake 뒤"*, so the runtime is by construction **not** READY before execd
+//! exists. The pre-execd gate is therefore "the runtime is serving and has not
+//! begun to shut down", and the real handshake gate is applied afterwards:
+//! both services must report `execution_connected == true`. Exceeding
+//! `start_timeout_ms` at either gate terminates the children and exits non-zero.
+
+pub mod config;
+pub mod control;
+pub mod health;
+pub mod legacy;
+pub mod lock;
+mod os;
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use stock_runtime::lifecycle::ServiceKind;
+use stock_runtime::reaper::{ChildRecord, ChildRecordWire, CommandHash, LeaseId, Pid};
+
+use config::Config;
+use control::{ControlRequest, RejectedMarker};
+use health::{ChildHealth, ChildMeta, Phase, SupervisorHealth};
+use legacy::LegacyScan;
+use lock::Lock;
+
+/// Why the supervisor stopped.
+#[derive(Debug, thiserror::Error)]
+pub enum SupervisorError {
+    /// An operating-system call failed.
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    /// The state directory could not be owned.
+    #[error("{0}")]
+    Lock(#[from] lock::LockError),
+    /// A boot condition was not met, or the machine refused the boot.
+    #[error("{0}")]
+    Refused(String),
+    /// A value the supervisor derived was not a valid domain value.
+    #[error("child record: {0}")]
+    Record(#[from] stock_runtime::error::RuntimeError),
+    /// A document could not be serialized.
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Result of a supervisor operation.
+pub type Result<T> = std::result::Result<T, SupervisorError>;
+
+/// Measured Unix nanoseconds. Never assumed, never cached.
+///
+/// # Errors
+///
+/// [`SupervisorError::Refused`] when the system clock is before the Unix epoch
+/// or beyond `i64` nanoseconds; such a clock cannot timestamp anything.
+pub fn now_ns() -> Result<i64> {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| SupervisorError::Refused(format!("system clock before epoch: {error}")))?;
+    i64::try_from(since.as_nanos())
+        .map_err(|error| SupervisorError::Refused(format!("system clock overflow: {error}")))
+}
+
+/// Default executable for a service, resolved next to the running `stockctl`.
+///
+/// # Errors
+///
+/// [`SupervisorError::Refused`] when the current executable has no directory.
+pub fn sibling_exe(name: &str) -> Result<PathBuf> {
+    let current = std::env::current_exe()?;
+    let directory = current.parent().ok_or_else(|| {
+        SupervisorError::Refused(format!("{} has no parent directory", current.display()))
+    })?;
+    Ok(directory.join(name))
+}
+
+const fn exe_name(kind: ServiceKind) -> &'static str {
+    match kind {
+        ServiceKind::Runtime => "stock-runtime.exe",
+        ServiceKind::Execd => "stock-execd.exe",
+        ServiceKind::Surface => "stock-surface.exe",
+    }
+}
+
+/// A live child process and its control pipe.
+struct Running {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+/// One supervised service.
+struct Managed {
+    kind: ServiceKind,
+    exe: PathBuf,
+    args: Vec<String>,
+    command_hash: String,
+    running: Option<Running>,
+    /// Kept across the child's exit: the reader thread can still deliver the
+    /// final `STOPPED` snapshot after the process has gone.
+    lines: Option<mpsc::Receiver<String>>,
+    snapshot: Option<Value>,
+    last_snapshot_ns: Option<i64>,
+    started_at_ns: Option<i64>,
+    pid: Option<u32>,
+    start_time_ns: Option<i64>,
+    restarts: u32,
+    drain_observed: bool,
+    exit_code: Option<i32>,
+    fault: Option<String>,
+    unrecognised_output: u64,
+    last_health: Option<Instant>,
+    restart_at: Option<Instant>,
+}
+
+impl Managed {
+    fn new(kind: ServiceKind, exe: PathBuf, args: Vec<String>) -> Managed {
+        // The digest, not the argument vector: `IMP-CODE-RULES` §9 keeps command
+        // lines — which is where a credential ends up — out of published state.
+        let mut digest = Sha256::new();
+        digest.update(exe.as_os_str().as_encoded_bytes());
+        for argument in &args {
+            digest.update([0]);
+            digest.update(argument.as_bytes());
+        }
+        Managed {
+            kind,
+            exe,
+            args,
+            command_hash: hex::encode(digest.finalize()),
+            running: None,
+            lines: None,
+            snapshot: None,
+            last_snapshot_ns: None,
+            started_at_ns: None,
+            pid: None,
+            start_time_ns: None,
+            restarts: 0,
+            drain_observed: false,
+            exit_code: None,
+            fault: None,
+            unrecognised_output: 0,
+            last_health: None,
+            restart_at: None,
+        }
+    }
+
+    fn spawn(&mut self, state_dir: &Path, now_ns: i64) -> Result<()> {
+        let mut child = Command::new(&self.exe)
+            .arg(state_dir)
+            .args(&self.args)
+            .current_dir(state_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|error| {
+                SupervisorError::Refused(format!("start {}: {error}", self.exe.display()))
+            })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| SupervisorError::Refused("child stdout was not piped".to_string()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| SupervisorError::Refused("child stdin was not piped".to_string()))?;
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let pid = child.id();
+        self.pid = Some(pid);
+        self.start_time_ns = os::identity(pid)?.start_time_ns();
+        self.started_at_ns = Some(now_ns);
+        self.exit_code = None;
+        self.snapshot = None;
+        self.last_snapshot_ns = None;
+        self.last_health = None;
+        self.lines = Some(lines);
+        self.running = Some(Running { child, stdin });
+        Ok(())
+    }
+
+    fn ingest(&mut self, line: &str, now_ns: i64) {
+        match serde_json::from_str::<Value>(line) {
+            Ok(value) if value.get("lifecycle_state").is_some() => {
+                if matches!(
+                    value["lifecycle_state"].as_str(),
+                    Some("DRAINING" | "STOPPED")
+                ) {
+                    self.drain_observed = true;
+                }
+                self.snapshot = Some(value);
+                self.last_snapshot_ns = Some(now_ns);
+            }
+            // COMMON_TRUTH replies and anything else are not health.
+            Ok(_) | Err(_) => self.unrecognised_output += 1,
+        }
+    }
+
+    /// Consumes everything the child said and notices that it has exited.
+    fn pump(&mut self, now_ns: i64) {
+        let mut received = Vec::new();
+        if let Some(lines) = self.lines.as_ref() {
+            while let Ok(line) = lines.try_recv() {
+                received.push(line);
+            }
+        }
+        let mut exited = None;
+        if let Some(running) = self.running.as_mut() {
+            match running.child.try_wait() {
+                Ok(status) => exited = status,
+                Err(error) => self.fault = Some(format!("wait: {error}")),
+            }
+        }
+        if exited.is_some() {
+            // The reader thread may still hold the final snapshot. Its stdout is
+            // closed, so this drains and then sees a disconnected channel; it
+            // cannot wait on a live process.
+            if let Some(lines) = self.lines.as_ref() {
+                while let Ok(line) = lines.recv_timeout(Duration::from_millis(50)) {
+                    received.push(line);
+                }
+            }
+        }
+        for line in received {
+            self.ingest(&line, now_ns);
+        }
+        if let Some(status) = exited {
+            self.exit_code = status.code();
+            self.running = None;
+        }
+    }
+
+    fn send(&mut self, request: ControlRequest) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let payload = format!("{{\"request\":\"{}\"}}\n", request.code());
+        let written = running
+            .stdin
+            .write_all(payload.as_bytes())
+            .and_then(|()| running.stdin.flush());
+        if let Err(error) = written {
+            self.fault = Some(format!("{} control write: {error}", request.code()));
+        }
+    }
+
+    fn field(&self, name: &str) -> Option<&Value> {
+        self.snapshot.as_ref().and_then(|s| s.get(name))
+    }
+
+    fn lifecycle_state(&self) -> Option<&str> {
+        self.field("lifecycle_state").and_then(Value::as_str)
+    }
+
+    fn execution_connected(&self) -> bool {
+        self.field("execution_connected") == Some(&Value::Bool(true))
+    }
+
+    /// Whether the child reports no pending order, no capital reservation and
+    /// no unacknowledged frame — `ARCHITECTURE.md` §9-4's "graceful shutdown 이
+    /// pending order/capital reservation 을 깨뜨리지 않음".
+    fn settled(&self) -> bool {
+        if self.running.is_none() {
+            return true;
+        }
+        let clear = |name: &str| self.field(name).and_then(Value::as_u64) == Some(0);
+        let pending = self.field("pending");
+        pending
+            .and_then(|p| p.get("pending_orders"))
+            .and_then(Value::as_u64)
+            == Some(0)
+            && pending
+                .and_then(|p| p.get("capital_reservations"))
+                .and_then(Value::as_u64)
+                == Some(0)
+            && clear("unacked_frames")
+    }
+
+    /// The child is serving and has not begun to shut down.
+    fn serving(&self) -> bool {
+        self.running.is_some()
+            && matches!(
+                self.lifecycle_state(),
+                Some("STARTING" | "RECOVERING" | "READY" | "DEGRADED")
+            )
+    }
+
+    fn record(&self, supervisor_pid: u32) -> Option<std::result::Result<ChildRecordWire, String>> {
+        let pid = self.pid?;
+        let start_time_ns = self.start_time_ns?;
+        let heartbeat_ns = self
+            .last_snapshot_ns
+            .unwrap_or(start_time_ns)
+            .max(start_time_ns);
+        let built = (|| -> Result<ChildRecordWire> {
+            Ok(ChildRecord::new(
+                self.kind,
+                Pid::new(pid)?,
+                start_time_ns,
+                LeaseId::new(format!("stockctl-{supervisor_pid}-{}", self.kind.code()))?,
+                heartbeat_ns,
+                CommandHash::new(self.command_hash.clone())?,
+            )?
+            .into())
+        })();
+        Some(built.map_err(|error| error.to_string()))
+    }
+
+    fn meta(&self, supervisor_pid: u32, now_ns: i64, stale_after_ms: u64) -> ChildMeta {
+        let stale = match self.last_snapshot_ns {
+            Some(seen) => {
+                now_ns.saturating_sub(seen)
+                    > i64::try_from(stale_after_ms).unwrap_or(i64::MAX) * 1_000_000
+            }
+            None => self.running.is_some(),
+        };
+        ChildMeta {
+            supervisor_pid,
+            pid: self.pid,
+            start_time_ns: self.start_time_ns,
+            started_at_ns: self.started_at_ns,
+            last_snapshot_ns: self.last_snapshot_ns,
+            observed_at_ns: now_ns,
+            running: self.running.is_some(),
+            restarts: self.restarts,
+            health_stale: stale,
+            drain_observed: self.drain_observed,
+            unrecognised_output: self.unrecognised_output,
+            exit_code: self.exit_code,
+            fault: self.fault.clone(),
+        }
+    }
+}
+
+/// The supervisor.
+pub struct Supervisor {
+    state_dir: PathBuf,
+    config: Config,
+    lock: Option<Lock>,
+    services: Vec<Managed>,
+    phase: Phase,
+    started_at_ns: i64,
+    legacy: LegacyScan,
+    legacy_scanned: Instant,
+    rejected: Vec<RejectedMarker>,
+    fault: Option<String>,
+    boot_report: Vec<String>,
+    published: BTreeMap<String, (String, Instant)>,
+    children_written: Option<Instant>,
+    stop_sent: bool,
+    shutdown_deadline: Option<Instant>,
+    relink_deadline: Option<Instant>,
+    interrupt: Arc<AtomicBool>,
+}
+
+/// Re-publishes an unchanged document at least this often, so `observed_at_ns`
+/// and the file mtime stay a usable liveness signal.
+const REPUBLISH: Duration = Duration::from_secs(1);
+
+impl Supervisor {
+    /// Takes ownership of `state_dir` and prepares both services.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::Lock`] when another supervisor owns the directory, and
+    /// the OS error for anything else.
+    pub fn new(state_dir: &Path, config: Config) -> Result<Supervisor> {
+        let started_at_ns = now_ns()?;
+        let (lock, reaped) = Lock::acquire(state_dir, started_at_ns)?;
+        let runtime_exe = match &config.runtime_exe {
+            Some(path) => path.clone(),
+            None => sibling_exe(exe_name(ServiceKind::Runtime))?,
+        };
+        let execd_exe = match &config.execd_exe {
+            Some(path) => path.clone(),
+            None => sibling_exe(exe_name(ServiceKind::Execd))?,
+        };
+        let services = vec![
+            Managed::new(
+                ServiceKind::Runtime,
+                runtime_exe,
+                config.runtime_args.clone(),
+            ),
+            Managed::new(ServiceKind::Execd, execd_exe, config.execd_args.clone()),
+        ];
+        Ok(Supervisor {
+            state_dir: state_dir.to_path_buf(),
+            config,
+            lock: Some(lock),
+            services,
+            phase: Phase::Starting,
+            started_at_ns,
+            legacy: LegacyScan::default(),
+            legacy_scanned: Instant::now(),
+            rejected: Vec::new(),
+            fault: None,
+            boot_report: reaped,
+            published: BTreeMap::new(),
+            children_written: None,
+            stop_sent: false,
+            shutdown_deadline: None,
+            relink_deadline: None,
+            interrupt: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    /// Lines describing what the orphan reaper decided during boot.
+    pub fn boot_report(&self) -> &[String] {
+        &self.boot_report
+    }
+
+    fn runtime(&mut self) -> &mut Managed {
+        &mut self.services[0]
+    }
+
+    fn execd(&mut self) -> &mut Managed {
+        &mut self.services[1]
+    }
+
+    /// Installs the Ctrl-C handler, which is treated exactly like a `STOP`
+    /// marker: an operator interrupting the foreground supervisor gets the same
+    /// audited drain as one running `stockctl stop`.
+    fn watch_interrupt(&self) {
+        let flag = Arc::clone(&self.interrupt);
+        std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            if runtime.block_on(tokio::signal::ctrl_c()).is_ok() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+
+    /// Runs the legacy scan and refuses the boot when it fails.
+    fn scan_legacy(&mut self) {
+        self.legacy = legacy::scan(&self.config);
+        self.legacy_scanned = Instant::now();
+    }
+
+    /// Brings both services up in dependency order.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::Refused`] when a retired daemon is present, a service
+    /// fails to start, or a gate is not met inside `start_timeout_ms`.
+    pub fn boot(&mut self) -> Result<()> {
+        self.watch_interrupt();
+        self.scan_legacy();
+        if self.legacy.is_fail() {
+            let refusal = self.legacy.refusal();
+            self.fault = Some(refusal.clone());
+            self.phase = Phase::Failed;
+            self.publish(true);
+            return Err(SupervisorError::Refused(refusal));
+        }
+        let deadline = Instant::now() + Duration::from_millis(self.config.start_timeout_ms);
+        let state_dir = self.state_dir.clone();
+        let now = now_ns()?;
+        self.runtime().spawn(&state_dir, now)?;
+        self.wait_until(deadline, "the runtime did not start serving", |s| {
+            s.services[0].serving()
+        })?;
+        let now = now_ns()?;
+        self.execd().spawn(&state_dir, now)?;
+        self.wait_until(
+            deadline,
+            "the runtime and execd did not complete the execution handshake",
+            |s| {
+                s.services
+                    .iter()
+                    .all(|service| service.execution_connected())
+            },
+        )?;
+        self.phase = Phase::Serving;
+        self.publish(true);
+        Ok(())
+    }
+
+    /// Pumps children and health until `condition` holds or `deadline` passes.
+    fn wait_until(
+        &mut self,
+        deadline: Instant,
+        failure: &str,
+        condition: impl Fn(&Supervisor) -> bool,
+    ) -> Result<()> {
+        loop {
+            let now = now_ns()?;
+            for service in &mut self.services {
+                service.pump(now);
+            }
+            self.request_health();
+            self.publish(false);
+            if condition(self) {
+                return Ok(());
+            }
+            if let Some(service) = self
+                .services
+                .iter()
+                .find(|s| s.started_at_ns.is_some() && s.running.is_none())
+            {
+                let message = format!(
+                    "{} exited with code {:?} during boot",
+                    service.kind.code(),
+                    service.exit_code
+                );
+                self.fault = Some(message.clone());
+                return Err(SupervisorError::Refused(message));
+            }
+            if Instant::now() >= deadline {
+                let states: Vec<String> = self
+                    .services
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{}={} execution_connected={}",
+                            s.kind.code(),
+                            s.lifecycle_state().unwrap_or("NO_SNAPSHOT"),
+                            s.execution_connected()
+                        )
+                    })
+                    .collect();
+                let message = format!(
+                    "{failure} within {}ms [{}]",
+                    self.config.start_timeout_ms,
+                    states.join("; ")
+                );
+                self.fault = Some(message.clone());
+                return Err(SupervisorError::Refused(message));
+            }
+            std::thread::sleep(Duration::from_millis(self.config.tick_ms));
+        }
+    }
+
+    /// Issues a `HEALTH` request to each child whose turn has come.
+    ///
+    /// The child only prints a snapshot when it changes or when asked, so this
+    /// is also the child heartbeat: a service that stops answering becomes
+    /// `health_stale` after `health_stale_after_ms`.
+    fn request_health(&mut self) {
+        let interval = Duration::from_millis(self.config.health_interval_ms);
+        for service in &mut self.services {
+            if service.running.is_none() {
+                continue;
+            }
+            if service
+                .last_health
+                .is_none_or(|at| at.elapsed() >= interval)
+            {
+                service.last_health = Some(Instant::now());
+                service.send(ControlRequest::Health);
+            }
+        }
+    }
+
+    /// Serves until a drain/stop finishes or the supervisor fails.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::Refused`] when a child could not be kept running or a
+    /// shutdown exceeded `stop_timeout_ms`.
+    pub fn serve(&mut self) -> Result<()> {
+        loop {
+            let now = now_ns()?;
+            for service in &mut self.services {
+                service.pump(now);
+            }
+            if self.interrupt.swap(false, Ordering::SeqCst) {
+                self.begin_stop();
+            }
+            self.poll_control();
+            self.rescan_legacy();
+            self.supervise_children()?;
+            self.advance_shutdown()?;
+            self.request_health();
+            self.publish(false);
+            if matches!(self.phase, Phase::Draining | Phase::Stopping)
+                && self.services.iter().all(|s| s.running.is_none())
+            {
+                self.phase = Phase::Stopped;
+                self.publish(true);
+                return Ok(());
+            }
+            if self.phase == Phase::Failed {
+                return Err(SupervisorError::Refused(
+                    self.fault
+                        .clone()
+                        .unwrap_or_else(|| "supervisor failed".to_string()),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(self.config.tick_ms));
+        }
+    }
+
+    fn poll_control(&mut self) {
+        let (markers, rejected) = match control::poll(&self.state_dir) {
+            Ok(result) => result,
+            Err(error) => {
+                self.rejected.push(RejectedMarker {
+                    name: "<control directory>".to_string(),
+                    error: error.to_string(),
+                });
+                return;
+            }
+        };
+        self.rejected.extend(rejected);
+        // Bounded: an operator scripting a loop cannot grow the document forever.
+        let overflow = self.rejected.len().saturating_sub(32);
+        self.rejected.drain(..overflow);
+        for marker in markers {
+            match marker.request {
+                ControlRequest::Health => self.publish(true),
+                ControlRequest::Drain => self.begin_drain(),
+                ControlRequest::Stop => self.begin_stop(),
+            }
+        }
+    }
+
+    fn rescan_legacy(&mut self) {
+        if self.legacy_scanned.elapsed()
+            < Duration::from_millis(self.config.legacy_scan_interval_ms)
+        {
+            return;
+        }
+        self.scan_legacy();
+        if self.legacy.is_fail() {
+            // Health FAIL, not an automatic shutdown: tearing a running platform
+            // down would itself break the pending work §9-4 protects. The
+            // refusal is published and `stockctl health` exits non-zero.
+            self.fault = Some(self.legacy.refusal());
+            self.publish(true);
+        }
+    }
+
+    /// Restarts a child that died while serving, up to `restart_limit`.
+    fn supervise_children(&mut self) -> Result<()> {
+        if self.phase != Phase::Serving {
+            return Ok(());
+        }
+        let limit = self.config.restart_limit;
+        let backoff = Duration::from_millis(self.config.restart_backoff_ms);
+        let mut restart = Vec::new();
+        for (index, service) in self.services.iter_mut().enumerate() {
+            if service.running.is_some() {
+                continue;
+            }
+            match service.restart_at {
+                Some(at) if Instant::now() >= at => {
+                    service.restart_at = None;
+                    service.restarts += 1;
+                    restart.push(index);
+                }
+                Some(_) => {}
+                None => {
+                    if service.restarts >= limit {
+                        let message = format!(
+                            "{} exited with code {:?} after {} restart(s); limit is {limit}",
+                            service.kind.code(),
+                            service.exit_code,
+                            service.restarts
+                        );
+                        service.fault = Some(message.clone());
+                        self.fault = Some(message);
+                        self.phase = Phase::Failed;
+                        return Ok(());
+                    }
+                    service.restart_at = Some(Instant::now() + backoff);
+                }
+            }
+        }
+        for index in restart {
+            let now = now_ns()?;
+            let state_dir = self.state_dir.clone();
+            self.services[index].spawn(&state_dir, now)?;
+            // A restarted child must re-establish the execution handshake inside
+            // the same budget the cold boot had, or the platform is not linked.
+            self.relink_deadline =
+                Some(Instant::now() + Duration::from_millis(self.config.start_timeout_ms));
+        }
+        if let Some(deadline) = self.relink_deadline {
+            if self.services.iter().all(Managed::execution_connected) {
+                self.relink_deadline = None;
+            } else if Instant::now() >= deadline {
+                let message = format!(
+                    "the execution handshake was not re-established within {}ms of a restart",
+                    self.config.start_timeout_ms
+                );
+                self.fault = Some(message);
+                self.phase = Phase::Failed;
+            }
+        }
+        Ok(())
+    }
+
+    fn begin_drain(&mut self) {
+        if !matches!(self.phase, Phase::Starting | Phase::Serving) {
+            return;
+        }
+        self.phase = Phase::Draining;
+        self.shutdown_deadline =
+            Some(Instant::now() + Duration::from_millis(self.config.stop_timeout_ms));
+        // Runtime first: it is the decision producer, so no new intent reaches
+        // execd while execd is still able to settle what it already holds.
+        self.runtime().send(ControlRequest::Drain);
+        self.execd().send(ControlRequest::Drain);
+        self.publish(true);
+    }
+
+    fn begin_stop(&mut self) {
+        if matches!(self.phase, Phase::Stopping | Phase::Stopped | Phase::Failed) {
+            return;
+        }
+        if self.phase != Phase::Draining {
+            self.runtime().send(ControlRequest::Drain);
+            self.execd().send(ControlRequest::Drain);
+        }
+        self.phase = Phase::Stopping;
+        self.stop_sent = false;
+        self.shutdown_deadline =
+            Some(Instant::now() + Duration::from_millis(self.config.stop_timeout_ms));
+        self.publish(true);
+    }
+
+    /// Sends `STOP` once the drained children have settled, then enforces the
+    /// shutdown deadline.
+    fn advance_shutdown(&mut self) -> Result<()> {
+        let Some(deadline) = self.shutdown_deadline else {
+            return Ok(());
+        };
+        let expired = Instant::now() >= deadline;
+        if self.phase == Phase::Stopping && !self.stop_sent {
+            let settled = self.services.iter().all(Managed::settled);
+            if settled || expired {
+                if !settled {
+                    self.fault = Some(format!(
+                        "pending work did not settle within {}ms; STOP issued and the services \
+                         keep refusing to release until it does",
+                        self.config.stop_timeout_ms
+                    ));
+                }
+                // execd first: it owns the broker-facing side, so it finishes
+                // before the producer that could hand it more work.
+                self.execd().send(ControlRequest::Stop);
+                self.runtime().send(ControlRequest::Stop);
+                self.stop_sent = true;
+                self.shutdown_deadline =
+                    Some(Instant::now() + Duration::from_millis(self.config.stop_timeout_ms));
+            }
+            return Ok(());
+        }
+        if expired && self.services.iter().any(|s| s.running.is_some()) {
+            let stuck: Vec<&str> = self
+                .services
+                .iter()
+                .filter(|s| s.running.is_some())
+                .map(|s| s.kind.code())
+                .collect();
+            let message = format!(
+                "{} did not exit within {}ms of STOP",
+                stuck.join(", "),
+                self.config.stop_timeout_ms
+            );
+            self.fault = Some(message);
+            self.phase = Phase::Failed;
+        }
+        Ok(())
+    }
+
+    /// Orphan reaper for this supervisor's own children: `STOP`, wait, and only
+    /// then terminate the exact recorded process.
+    pub fn shutdown(&mut self) {
+        if self.services.iter().all(|s| s.running.is_none()) {
+            return;
+        }
+        for index in [1, 0] {
+            self.services[index].send(ControlRequest::Stop);
+        }
+        let deadline = Instant::now() + Duration::from_millis(self.config.stop_timeout_ms);
+        while Instant::now() < deadline {
+            let now = now_ns().unwrap_or(self.started_at_ns);
+            for service in &mut self.services {
+                service.pump(now);
+            }
+            if self.services.iter().all(|s| s.running.is_none()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(self.config.tick_ms));
+        }
+        let budget = self.config.stop_timeout_ms;
+        for service in &mut self.services {
+            if service.running.is_none() {
+                continue;
+            }
+            let (Some(pid), Some(start_time_ns)) = (service.pid, service.start_time_ns) else {
+                service.fault = Some(
+                    "child identity was never readable, so it cannot be terminated safely"
+                        .to_string(),
+                );
+                continue;
+            };
+            // Identity is re-checked inside terminate: a recycled pid is never
+            // signalled just because a record still names it.
+            match os::terminate(pid, start_time_ns) {
+                Ok(true) => {
+                    service.fault = Some(format!(
+                        "did not exit within {budget}ms of STOP and was terminated"
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => service.fault = Some(format!("terminate: {error}")),
+            }
+            if let Some(running) = service.running.as_mut() {
+                match running.child.wait() {
+                    Ok(status) => service.exit_code = status.code(),
+                    Err(error) => service.fault = Some(format!("wait: {error}")),
+                }
+            }
+            service.running = None;
+        }
+    }
+
+    /// Releases directory ownership. The lock record is left behind so a reader
+    /// can tell "stopped cleanly" from "never ran".
+    pub fn release(&mut self) {
+        let Some(lock) = self.lock.take() else {
+            return;
+        };
+        let path = lock.path().display().to_string();
+        if let Err(error) = lock.release() {
+            self.fault = Some(format!("release {path}: {error}"));
+        }
+    }
+
+    /// Writes the health documents and the child record, atomically.
+    ///
+    /// Publication never fails the supervisor: a failure is recorded in the
+    /// next document it manages to write, and in the operator's stderr.
+    pub fn publish(&mut self, force: bool) {
+        let Ok(now) = now_ns() else {
+            return;
+        };
+        let supervisor_pid = self.lock.as_ref().map_or(0, |lock| lock.record().pid);
+        let stale_after = self.config.health_stale_after_ms;
+        let mut documents: Vec<(String, String, String)> = Vec::new();
+        for service in &self.services {
+            let document = ChildHealth {
+                service: service.kind.code().to_string(),
+                supervisor: service.meta(supervisor_pid, now, stale_after),
+                snapshot: service.snapshot.clone(),
+            };
+            match serde_json::to_string_pretty(&document) {
+                Ok(body) => documents.push((
+                    health::file_name(service.kind).to_string(),
+                    signature(&body, "observed_at_ns"),
+                    body,
+                )),
+                Err(error) => eprintln!("health {}: {error}", service.kind.code()),
+            }
+        }
+        let overview = SupervisorHealth {
+            pid: supervisor_pid,
+            start_time_ns: self.lock.as_ref().map_or(0, |l| l.record().start_time_ns),
+            started_at_ns: self.started_at_ns,
+            observed_at_ns: now,
+            phase: self.phase,
+            state_dir: self.state_dir.clone(),
+            health_stale_after_ms: stale_after,
+            legacy_daemon_detected: !self.legacy.daemons.is_empty(),
+            legacy_autostart_detected: !self.legacy.autostart.is_empty(),
+            legacy_scan_incomplete: !self.legacy.candidates.is_empty()
+                || !self.legacy.errors.is_empty(),
+            legacy: self.legacy.clone(),
+            services: self
+                .services
+                .iter()
+                .map(|s| s.kind.code().to_string())
+                .collect(),
+            rejected_controls: self.rejected.clone(),
+            fault: self.fault.clone(),
+        };
+        match serde_json::to_string_pretty(&overview) {
+            Ok(body) => documents.push((
+                "stockctl.json".to_string(),
+                signature(&body, "observed_at_ns"),
+                body,
+            )),
+            Err(error) => eprintln!("health stockctl: {error}"),
+        }
+        for (name, signature, body) in documents {
+            let stale = self
+                .published
+                .get(&name)
+                .is_none_or(|(seen, at)| force || *seen != signature || at.elapsed() >= REPUBLISH);
+            if !stale {
+                continue;
+            }
+            match health::publish(&self.state_dir, &name, body.as_bytes()) {
+                Ok(()) => {
+                    self.published.insert(name, (signature, Instant::now()));
+                }
+                Err(error) => eprintln!("health {name}: {error}"),
+            }
+        }
+        self.write_children(supervisor_pid, force);
+    }
+
+    fn write_children(&mut self, supervisor_pid: u32, force: bool) {
+        if !force
+            && self
+                .children_written
+                .is_some_and(|at| at.elapsed() < REPUBLISH)
+        {
+            return;
+        }
+        let mut wires = Vec::new();
+        for service in &self.services {
+            match service.record(supervisor_pid) {
+                Some(Ok(wire)) => wires.push(wire),
+                Some(Err(error)) => eprintln!("child record {}: {error}", service.kind.code()),
+                None => {}
+            }
+        }
+        match lock::write_children(&self.state_dir, &wires) {
+            Ok(()) => self.children_written = Some(Instant::now()),
+            Err(error) => eprintln!("child record: {error}"),
+        }
+    }
+}
+
+/// A document's content with one volatile field blanked, so an unchanged
+/// document is not rewritten every tick.
+fn signature(body: &str, volatile: &str) -> String {
+    body.lines()
+        .filter(|line| !line.trim_start().starts_with(&format!("\"{volatile}\"")))
+        .collect()
+}
+
+/// Runs a foreground supervisor until it drains, stops or fails.
+///
+/// # Errors
+///
+/// Everything [`Supervisor::boot`] and [`Supervisor::serve`] refuse. The
+/// children are always stopped and the directory always released first.
+pub fn run(state_dir: &Path, config: Config) -> Result<()> {
+    let mut supervisor = Supervisor::new(state_dir, config)?;
+    for line in supervisor.boot_report() {
+        eprintln!("orphan reaper: {line}");
+    }
+    let result = supervisor.boot().and_then(|()| supervisor.serve());
+    if let Err(error) = &result {
+        supervisor.fault = Some(error.to_string());
+        supervisor.phase = Phase::Failed;
+    }
+    supervisor.shutdown();
+    supervisor.publish(true);
+    supervisor.release();
+    result
+}

@@ -231,7 +231,7 @@ impl Deployment {
                 });
             }
         }
-        let autostart = self.autostart_references_legacy(Some(&legacy_root))?;
+        let autostart = self.autostart_references_legacy(&legacy_root)?;
         Ok(ColdBootInventory {
             observed_at_ns: now_unix_ns,
             complete: true,
@@ -240,11 +240,7 @@ impl Deployment {
         })
     }
 
-    fn autostart_references_legacy(&self, legacy_root: Option<&Path>) -> Result<bool> {
-        let Some(legacy_root) = legacy_root else {
-            // The declared legacy root does not exist, so nothing can point at it.
-            return Ok(false);
-        };
+    fn autostart_references_legacy(&self, legacy_root: &Path) -> Result<bool> {
         for directory in startup_directories() {
             if directory_references(&directory, legacy_root)? {
                 return Ok(true);
@@ -275,7 +271,16 @@ pub fn legacy_open_positions(authority_root: &Path) -> Result<u64> {
         };
         let state: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|_| HostError::Contract("legacy runtime_state.json is unparsable"))?;
-        for field in ["positions", "open_buys"] {
+        // Holdings and every in-flight order marker the legacy runner persists right
+        // before a broker call: a marker with no position is exactly the order whose
+        // fate nobody would own after a cutover.
+        for field in [
+            "positions",
+            "open_buys",
+            "pyramid_add_markers",
+            "ladder_leg2_markers",
+            "ladder_triggers",
+        ] {
             match state.get(field) {
                 None => {}
                 Some(serde_json::Value::Object(map)) => open += map.len() as u64,

@@ -59,19 +59,6 @@ impl DurableExecution {
             .read(|conn| store::samples_since(conn, run_id, from_ns))?)
     }
 
-    /// The highest-sequence sample of `run_id`, for resuming a run after a
-    /// restart without restarting its sequence.
-    ///
-    /// # Errors
-    ///
-    /// As [`DurableExecution::samples_since`].
-    pub fn latest_sample(&self, run_id: &str) -> Result<Option<SoakSample>> {
-        self.runtime_only()?;
-        Ok(self
-            .writer
-            .read(|conn| store::latest_sample(conn, run_id))?)
-    }
-
     /// Deletes samples older than `before_ns` wall time; reports how many.
     ///
     /// The retention path of `OPS-17`. `UPDATE` is refused by the table's own

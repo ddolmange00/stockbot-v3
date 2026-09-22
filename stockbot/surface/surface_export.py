@@ -2595,7 +2595,7 @@ def build_system_section(
     kill_path = (Path(state_root) / "kill_switch.json").resolve()
     # Display-only legacy reading (fail-SAFE ACTIVE on a damaged switch); after cutover the
     # dashboard keeps showing the legacy control and never mistakes it for a Rust fact.
-    kill_active = read_legacy_kill(kill_path).active
+    kill_active = read_legacy_kill(kill_path, now=now).active
     kill_reason: str | None = None
     if kill_active:
         # Best-effort reason lookup — a corrupt kill file still trips ACTIVE above, so the reason read

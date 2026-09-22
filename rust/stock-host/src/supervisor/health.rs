@@ -1,0 +1,177 @@
+//! Published health: what `stockctl health` reads and what an operator or a
+//! later acceptance runner can diff.
+//!
+//! The child snapshot is republished **verbatim**. `HostService::snapshot()` is
+//! the service's own statement about itself; a supervisor that re-derived
+//! `lifecycle_state` or dropped fields it did not recognise would become a
+//! second, disagreeing authority. Everything the supervisor knows and the child
+//! cannot — its pid, when it started, when it was last heard from, how many
+//! times it was restarted, whether a retired daemon is on the machine — goes in
+//! a sibling `supervisor` object.
+//!
+//! Absence is never health. A child that has published nothing has
+//! `snapshot: null` and `stockctl health` prints `MISSING`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use stock_runtime::lifecycle::ServiceKind;
+
+use super::legacy::LegacyScan;
+
+/// Where the supervisor is in its own lifecycle.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Phase {
+    /// Bringing the services up in dependency order.
+    Starting,
+    /// Both services started and the boot gate was met.
+    Serving,
+    /// A drain was requested; the services are shutting down.
+    Draining,
+    /// A stop was requested; the supervisor exits when the children have gone.
+    Stopping,
+    /// Everything stopped cleanly.
+    Stopped,
+    /// The supervisor gave up. Exit code is non-zero.
+    Failed,
+}
+
+impl Phase {
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Phase::Starting => "STARTING",
+            Phase::Serving => "SERVING",
+            Phase::Draining => "DRAINING",
+            Phase::Stopping => "STOPPING",
+            Phase::Stopped => "STOPPED",
+            Phase::Failed => "FAILED",
+        }
+    }
+}
+
+/// What the supervisor knows about one child.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct ChildMeta {
+    /// Supervisor process id.
+    pub supervisor_pid: u32,
+    /// Child process id, last known. Retained after an exit so the record the
+    /// orphan reaper judges keeps naming the same process.
+    pub pid: Option<u32>,
+    /// Child process creation time, Unix nanoseconds.
+    pub start_time_ns: Option<i64>,
+    /// When the supervisor started it, Unix nanoseconds.
+    pub started_at_ns: Option<i64>,
+    /// When the last snapshot arrived, Unix nanoseconds.
+    pub last_snapshot_ns: Option<i64>,
+    /// When this document was written, Unix nanoseconds.
+    pub observed_at_ns: i64,
+    /// Whether the child process is running now.
+    pub running: bool,
+    /// How many times the supervisor restarted it.
+    pub restarts: u32,
+    /// Whether the last snapshot is older than `health_stale_after_ms`.
+    pub health_stale: bool,
+    /// Whether a `DRAINING` or `STOPPED` snapshot was ever observed.
+    pub drain_observed: bool,
+    /// Lines the child printed that were not health snapshots. Published rather
+    /// than counted in silence: a rising count means the supervisor and the
+    /// service disagree about what stdout carries.
+    pub unrecognised_output: u64,
+    /// Process exit code, once it has exited.
+    pub exit_code: Option<i32>,
+    /// Why the supervisor considers this child failed.
+    pub fault: Option<String>,
+}
+
+/// `<state-dir>/health/<service>.json`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ChildHealth {
+    /// Service contract string, e.g. `STOCK_RUNTIME`.
+    pub service: String,
+    /// Supervisor-owned metadata.
+    pub supervisor: ChildMeta,
+    /// The child's own last snapshot, unmodified. `null` means never heard from.
+    pub snapshot: Option<serde_json::Value>,
+}
+
+/// `<state-dir>/health/stockctl.json`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SupervisorHealth {
+    /// Supervisor process id.
+    pub pid: u32,
+    /// Supervisor process creation time, Unix nanoseconds.
+    pub start_time_ns: i64,
+    /// When the supervisor booted, Unix nanoseconds.
+    pub started_at_ns: i64,
+    /// When this document was written, Unix nanoseconds.
+    pub observed_at_ns: i64,
+    /// Supervisor phase.
+    pub phase: Phase,
+    /// State directory it owns.
+    pub state_dir: PathBuf,
+    /// Staleness budget `stockctl health` must apply to every document.
+    pub health_stale_after_ms: u64,
+    /// A retired Python trading daemon is running. FAIL.
+    pub legacy_daemon_detected: bool,
+    /// An autostart entry would bring one back. FAIL.
+    pub legacy_autostart_detected: bool,
+    /// An interpreter refused inspection, so the scan is incomplete. WARN.
+    pub legacy_scan_incomplete: bool,
+    /// The scan itself, including the reasons it was incomplete.
+    pub legacy: LegacyScan,
+    /// Services this supervisor manages, in start order.
+    pub services: Vec<String>,
+    /// Control markers refused since boot.
+    pub rejected_controls: Vec<super::control::RejectedMarker>,
+    /// Why the supervisor failed, when it did.
+    pub fault: Option<String>,
+}
+
+/// `<state-dir>/health`.
+pub fn directory(state_dir: &Path) -> PathBuf {
+    state_dir.join("health")
+}
+
+/// File name a service publishes under.
+pub const fn file_name(kind: ServiceKind) -> &'static str {
+    match kind {
+        ServiceKind::Runtime => "stock-runtime.json",
+        ServiceKind::Execd => "stock-execd.json",
+        ServiceKind::Surface => "stock-surface.json",
+    }
+}
+
+/// Writes `bytes` to `<health>/<name>` with a temp file and a rename.
+///
+/// A reader that opens the file between two publications sees the previous
+/// complete document, never a half-written one.
+///
+/// # Errors
+///
+/// The OS error from creating, writing, syncing or renaming.
+pub fn publish(state_dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let directory = directory(state_dir);
+    std::fs::create_dir_all(&directory)?;
+    let staging = directory.join(format!(".{name}.tmp-{}", std::process::id()));
+    {
+        let mut file = std::fs::File::create(&staging)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&staging, directory.join(name))
+}
+
+/// Reads a published document.
+///
+/// # Errors
+///
+/// The OS error, including [`io::ErrorKind::NotFound`] when the supervisor has
+/// never published. Callers must report that as MISSING, not as healthy.
+pub fn read(state_dir: &Path, name: &str) -> io::Result<serde_json::Value> {
+    let bytes = std::fs::read(directory(state_dir).join(name))?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}

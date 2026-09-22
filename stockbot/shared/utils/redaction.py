@@ -92,12 +92,16 @@ def secret_key(key: str) -> bool:
     return _KEY.search(normalized) is not None
 
 
-_JSON_PAIR = re.compile(r'"([^"\\]{1,64})"(\s*:\s*)"((?:[^"\\]|\\.)*)"')
+# A JSON pair whose value is a string, number, boolean or null; the key is judged with the
+# same whole-token vocabulary as a mapping key.
+_JSON_PAIR = re.compile(
+    r'"([^"\\]{1,64})"(\s*:\s*)("(?:[^"\\]|\\.)*"|-?\d[^\s,}\]]*|true|false|null)'
+)
 
 
 def _redact_json_pair(match: re.Match[str]) -> str:
     key, separator, value = match[1], match[2], match[3]
-    if secret_key(key) and value:
+    if secret_key(key) and value not in ('""', 'null'):
         return f'"{key}"{separator}"{REDACTED}"'
     return match[0]
 

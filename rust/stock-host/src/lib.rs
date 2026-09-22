@@ -9,3 +9,4 @@ pub mod observability;
 pub mod recovery;
 pub mod safety;
 pub mod service;
+pub mod supervisor;

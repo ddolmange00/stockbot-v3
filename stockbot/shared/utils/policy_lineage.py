@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -33,6 +34,17 @@ class PolicyLineageError(RuntimeError):
     """An existing policy identity is corrupt or a new identity is unsafe."""
 
 
+# Directories that are never policy source: vendored/installed dependencies and
+# build output. They are pruned *before* descent — the desk's ``node_modules``
+# alone holds hundreds of thousands of ``.js``/``.json`` files, and walking it
+# turned every fingerprint into a quarter-hour of I/O.
+_FINGERPRINT_PRUNE = frozenset({
+    "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target",
+    ".svelte-kit", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+})
+_FINGERPRINT_SUFFIXES = frozenset({".py", ".json", ".yaml", ".yml", ".html", ".js", ".css"})
+
+
 def current_code_fingerprint(root: str | Path | None = None) -> str:
     repo_root = Path(root).resolve() if root is not None else Path(__file__).resolve().parents[3]
     digest = hashlib.sha256()
@@ -41,23 +53,23 @@ def current_code_fingerprint(root: str | Path | None = None) -> str:
         source_root = repo_root / relative_root
         if not source_root.exists():
             continue
-        for path in sorted(source_root.rglob("*")):
-            if (
-                not path.is_file()
-                or path.suffix not in {".py", ".json", ".yaml", ".yml", ".html", ".js", ".css"}
-                or "__pycache__" in path.parts
-            ):
-                continue
-            try:
-                payload = path.read_bytes()
-            except OSError as exc:
-                raise PolicyLineageError(f"cannot fingerprint source file {path}") from exc
-            relative = path.relative_to(repo_root).as_posix().encode("utf-8")
-            digest.update(len(relative).to_bytes(4, "big"))
-            digest.update(relative)
-            digest.update(len(payload).to_bytes(8, "big"))
-            digest.update(payload)
-            seen += 1
+        for directory, dirnames, filenames in os.walk(source_root):
+            # Deterministic order and no descent into pruned trees.
+            dirnames[:] = sorted(name for name in dirnames if name not in _FINGERPRINT_PRUNE)
+            for filename in sorted(filenames):
+                path = Path(directory) / filename
+                if path.suffix not in _FINGERPRINT_SUFFIXES or not path.is_file():
+                    continue
+                try:
+                    payload = path.read_bytes()
+                except OSError as exc:
+                    raise PolicyLineageError(f"cannot fingerprint source file {path}") from exc
+                relative = path.relative_to(repo_root).as_posix().encode("utf-8")
+                digest.update(len(relative).to_bytes(4, "big"))
+                digest.update(relative)
+                digest.update(len(payload).to_bytes(8, "big"))
+                digest.update(payload)
+                seen += 1
     if seen == 0:
         raise PolicyLineageError(f"no policy source files found under {repo_root}")
     return f"source-v1-{digest.hexdigest()}"

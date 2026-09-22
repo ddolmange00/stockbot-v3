@@ -1,0 +1,58 @@
+# stockctl.toml — `stockctl start <state-dir> --config stockctl.toml`.
+#
+# Every key is optional; the values below are the compiled defaults except for
+# the service argument lists, which have no default because they name this
+# machine's Windows identities. Unknown keys are refused (IN-0044).
+
+# Executables. Default = the sibling of the running stockctl.
+# runtime_exe = "C:/pt/stockbot/bin/stock-runtime.exe"
+# execd_exe   = "C:/pt/stockbot/bin/stock-execd.exe"
+# human_exe   = "C:/pt/stockbot/bin/stock-human.exe"
+
+# Pass-through arguments, appended after the state directory. stockctl does not
+# parse them: `--session`, `--pipe`, `--runtime-sid`, `--execd-sid`,
+# `--human-pipe`, `--human-sid`, `--human-account`, `--boot`, `--boot-sha256`
+# and any option a service grows later belong to the service.
+runtime_args = [
+    "--session", "stock-host.execution.v1",
+    "--pipe", "stockbot-execution",
+    "--runtime-sid", "S-1-5-21-0-0-0-1000",
+    "--execd-sid", "S-1-5-80-0-0-0-0-0",
+    "--human-pipe", "stockbot-human",
+    "--human-sid", "S-1-5-21-0-0-0-1000",
+    "--human-account", "KR",
+]
+execd_args = [
+    "--session", "stock-host.execution.v1",
+    "--pipe", "stockbot-execution",
+    "--runtime-sid", "S-1-5-21-0-0-0-1000",
+    "--execd-sid", "S-1-5-80-0-0-0-0-0",
+]
+
+# Supervisor loop and child heartbeat.
+tick_ms = 100
+health_interval_ms = 500
+health_stale_after_ms = 5000
+
+# Boot gate and shutdown budgets.
+start_timeout_ms = 30000
+stop_timeout_ms = 30000
+
+# A child that dies while serving is restarted this many times, then FAIL.
+# The backoff must outlast the 30s SQLite writer lease TTL: a crashed child did
+# not release its lease, and a claim against a live lease held by a dead pid is
+# refused, so a shorter backoff would spend the restart budget on a sure failure.
+restart_limit = 1
+restart_backoff_ms = 31000
+
+# Retired-daemon scan. A match refuses the boot (ARCHITECTURE.md §9-1 #4).
+legacy_scan_interval_ms = 5000
+legacy_process_images = ["python", "py.exe"]
+legacy_markers = [
+    "stockbot.app.runner",
+    "stock_analysis_worker",
+    "us_shadow_runner",
+    "us_order_runner",
+]
+# Empty = %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup.
+legacy_autostart_dirs = []

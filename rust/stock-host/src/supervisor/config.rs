@@ -1,0 +1,189 @@
+//! `stockctl.toml`: everything the supervisor needs that is not a fact about
+//! the machine it is running on.
+//!
+//! Service arguments are a pass-through list, never a vocabulary this module
+//! understands. `--session`, `--pipe`, `--runtime-sid`, `--execd-sid`,
+//! `--human-pipe`, `--boot`, and the `--release-bundle`/`--authority-root`
+//! flags that are still to come belong to `local.rs`; a supervisor that parsed
+//! them would have to be edited every time a service grows an option.
+//!
+//! Unknown keys are refused (`IN-0044`): a typo in an operating configuration
+//! must fail the boot, not be silently ignored.
+
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+/// Image-name prefixes scanned for a retired Python daemon.
+fn default_process_images() -> Vec<String> {
+    vec!["python".to_string(), "py.exe".to_string()]
+}
+
+/// Command-line fragments that name a retired Python trading daemon.
+///
+/// `PLAN.md` OPS-17 and `ARCHITECTURE.md` §9-1 condition 4: a reboot that brings
+/// one of these back is a FAIL, not a warning. `stock_desk.py` is deliberately
+/// absent — the desk boot shortcut is not a trading daemon.
+fn default_markers() -> Vec<String> {
+    vec![
+        "stockbot.app.runner".to_string(),
+        "stock_analysis_worker".to_string(),
+        "us_shadow_runner".to_string(),
+        "us_order_runner".to_string(),
+    ]
+}
+
+const fn default_tick_ms() -> u64 {
+    100
+}
+const fn default_health_interval_ms() -> u64 {
+    500
+}
+const fn default_health_stale_after_ms() -> u64 {
+    5_000
+}
+const fn default_start_timeout_ms() -> u64 {
+    30_000
+}
+const fn default_stop_timeout_ms() -> u64 {
+    30_000
+}
+const fn default_restart_limit() -> u32 {
+    1
+}
+/// Longer than `stock_domain::sqlite::LEASE_TTL_NS` (30.000s) on purpose.
+///
+/// A child that crashed did not release its SQLite writer lease, and
+/// `claim_locked` refuses a live lease held by another pid. Restarting before
+/// the TTL expires is therefore guaranteed to fail with `LeaseHeld`, so the
+/// backoff waits the lease out instead of burning the restart budget.
+const fn default_restart_backoff_ms() -> u64 {
+    31_000
+}
+const fn default_legacy_scan_interval_ms() -> u64 {
+    5_000
+}
+
+/// Parsed `stockctl.toml`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// `stock-runtime.exe`. Defaults to the sibling of the running `stockctl`.
+    #[serde(default)]
+    pub runtime_exe: Option<PathBuf>,
+    /// `stock-execd.exe`. Defaults to the sibling of the running `stockctl`.
+    #[serde(default)]
+    pub execd_exe: Option<PathBuf>,
+    /// `stock-human.exe`, used by `stockctl reconcile`. Defaults to the sibling.
+    #[serde(default)]
+    pub human_exe: Option<PathBuf>,
+    /// Arguments appended after the state directory when starting the runtime.
+    #[serde(default)]
+    pub runtime_args: Vec<String>,
+    /// Arguments appended after the state directory when starting execd.
+    #[serde(default)]
+    pub execd_args: Vec<String>,
+    /// Supervisor loop period.
+    #[serde(default = "default_tick_ms")]
+    pub tick_ms: u64,
+    /// How often a `HEALTH` request is issued to each child.
+    #[serde(default = "default_health_interval_ms")]
+    pub health_interval_ms: u64,
+    /// A child with no snapshot for this long is reported `health_stale`.
+    #[serde(default = "default_health_stale_after_ms")]
+    pub health_stale_after_ms: u64,
+    /// Upper bound on the whole boot dependency order.
+    #[serde(default = "default_start_timeout_ms")]
+    pub start_timeout_ms: u64,
+    /// Upper bound on drain + stop.
+    #[serde(default = "default_stop_timeout_ms")]
+    pub stop_timeout_ms: u64,
+    /// Restarts allowed per child before the supervisor fails.
+    #[serde(default = "default_restart_limit")]
+    pub restart_limit: u32,
+    /// Delay between observing a child exit and restarting it. Must outlast the
+    /// writer lease TTL, or a crashed child cannot reclaim its own database.
+    #[serde(default = "default_restart_backoff_ms")]
+    pub restart_backoff_ms: u64,
+    /// How often the legacy-daemon scan repeats while serving.
+    #[serde(default = "default_legacy_scan_interval_ms")]
+    pub legacy_scan_interval_ms: u64,
+    /// Image-name prefixes (case-insensitive) whose command line is inspected.
+    #[serde(default = "default_process_images")]
+    pub legacy_process_images: Vec<String>,
+    /// Command-line fragments that identify a retired daemon.
+    #[serde(default = "default_markers")]
+    pub legacy_markers: Vec<String>,
+    /// Autostart directories to scan. Empty means the per-user Startup folder.
+    #[serde(default)]
+    pub legacy_autostart_dirs: Vec<PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            runtime_exe: None,
+            execd_exe: None,
+            human_exe: None,
+            runtime_args: Vec::new(),
+            execd_args: Vec::new(),
+            tick_ms: default_tick_ms(),
+            health_interval_ms: default_health_interval_ms(),
+            health_stale_after_ms: default_health_stale_after_ms(),
+            start_timeout_ms: default_start_timeout_ms(),
+            stop_timeout_ms: default_stop_timeout_ms(),
+            restart_limit: default_restart_limit(),
+            restart_backoff_ms: default_restart_backoff_ms(),
+            legacy_scan_interval_ms: default_legacy_scan_interval_ms(),
+            legacy_process_images: default_process_images(),
+            legacy_markers: default_markers(),
+            legacy_autostart_dirs: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Parses `stockctl.toml`.
+    ///
+    /// # Errors
+    ///
+    /// The parse error, naming the offending key. Unknown keys are refused.
+    pub fn parse(text: &str) -> Result<Config, String> {
+        let config: Config = toml::from_str(text).map_err(|error| error.to_string())?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("tick_ms", self.tick_ms),
+            ("health_interval_ms", self.health_interval_ms),
+            ("health_stale_after_ms", self.health_stale_after_ms),
+            ("start_timeout_ms", self.start_timeout_ms),
+            ("stop_timeout_ms", self.stop_timeout_ms),
+            ("legacy_scan_interval_ms", self.legacy_scan_interval_ms),
+        ] {
+            if value == 0 {
+                return Err(format!("{name} must be greater than zero"));
+            }
+        }
+        if self.health_stale_after_ms <= self.health_interval_ms {
+            return Err(
+                "health_stale_after_ms must exceed health_interval_ms; a child would be \
+                 reported stale between two healthy answers"
+                    .to_string(),
+            );
+        }
+        if self.legacy_markers.iter().any(|m| m.trim().is_empty()) {
+            return Err("legacy_markers must not contain a blank fragment".to_string());
+        }
+        if self
+            .legacy_process_images
+            .iter()
+            .any(|m| m.trim().is_empty())
+        {
+            return Err("legacy_process_images must not contain a blank prefix".to_string());
+        }
+        Ok(())
+    }
+}

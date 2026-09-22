@@ -6,7 +6,7 @@
 ## 5. OPS — 운영·표면
 
 - [ ] OPS-7 `[100·C]` kill 파일 경로 split-brain 봉쇄(절대경로 또는 `KILL_SWITCH_PATH`) → 목표 = `state/runtime.sqlite` `kill_switch` 계좌별 행(single writer = stock-runtime, ARCH §5), 파일은 이관 전까지만.
-- [ ] OPS-15 `[100·C]` 런타임 SLA 계측(`ARCHITECTURE.md` §2-b): 관리 틱이 풀스캔에 막히는지 POSITION/REACTION/THROUGHPUT 지연 → 우선순위·세션 엔진 입력. IN-0011 §18 = RSS/private commit/24h drift·events/sec·decision latency·scan latency·Arrow bytes·Parquet write volume·5일 선형 증가 없음.
+- [ ] OPS-15 `[100·C]` 런타임 SLA 계측(`ARCHITECTURE.md` §2-b) — **생산자 실재(2026-09-22)**: `stock-host::observability` sampler → runtime.sqlite 세대 6 `soak_samples`/`alerts` → `health/sla.json`; `stock-runtime::sla` 예산은 문서가 고정한 0 축만, 나머지 NOT_FIXED(판정 NOT_MEASURED). 잔여 = 벤치마크 수치·알림 sink·execd 축·arrow/parquet/provider 카운터: 관리 틱이 풀스캔에 막히는지 POSITION/REACTION/THROUGHPUT 지연 → 우선순위·세션 엔진 입력. IN-0011 §18 = RSS/private commit/24h drift·events/sec·decision latency·scan latency·Arrow bytes·Parquet write volume·5일 선형 증가 없음.
   - bounded backpressure(IN-0014 P0-4): 모든 channel/queue 에 max messages 또는 max bytes · overload 정책 = P0 SAFETY/P1 EXECUTION/P2 POSITION drop 금지, scanner/research 는 coalesce/defer/drop · 같은 symbol market delta 는 최신값 coalesce · PM/execution 은 독립 queue·자원 풀 · queue depth/high-water/drop/coalesce 지표 · burst/flood fault test + RSS 상한 acceptance(90).
   - (IN-0021) 스케줄러 결정론: P4/P5 starvation budget = 최대 지연을 계측·표시(P0~P2 안전성 침해 금지), 병렬 실행이 매매 의미를 바꾸지 않음(같은 Tape·ABI·seed = 같은 intent 순서, STRATEGY §3-5 숨은 결합 5).
   - (IN-0042) 자원 저하 사다리: NORMAL → PRESSURE(research·full scan·optional enrichment 축소, HOT·PM·execution 유지) → CRITICAL(신규 위험 중단·보호/reconcile 최우선), OOM/저용량 직전 durable flush 1회.
@@ -19,7 +19,7 @@
   - (GPT-0011·0014, a4) 디스크 위생: `stock-migrate` 인벤토리·보존 계획이 E-4b 로 실재(retention 규칙 R1 SEC 세대 최신1+직전1·R2 dart TTL·R3 고아 tmp·R4 surface 중복; apply = 대표님 승인 파일 + 전체 preflight + journal/resume). 잔여 = R5 패키지 캐시(Cargo registry·uv·pnpm) 크기 상한·age 규칙 + `--min-free-gb` 경고 + 리포트에 free/target/temp/cache bytes(런타임 텔레메트리 배선은 OPS-15/17) · 비활성 `target` 트리 수명 정책(공용 `rust/target` 55G 는 여유 30GB 미만 시 cargo clean 합의) · 대표님 결정 3(apply 승인·SEC "최신 1만"·dart TTL).
   - (IN-0047) 보존·사용권 경계: data class 별 owner/provider·entitlement·retention·surface scope registry + 삭제 tombstone/retention job(백업에도 적용) · 연구 export 가 entitlement 다른 원천을 섞지 못하게 guard.
 - [ ] OPS-17 `[100·C]` 운영 완성 목록(ARCH §9-4, IN-0013 §9) — 100 전 명시적으로 닫는다:
-  - Process Supervisor + child lease/heartbeat + orphan reaper(재부팅 뒤 구 daemon 자동 기동 = FAIL, `~/.claude/hooks/reap-orphans` 류는 개발 환경용이지 production 이 아님).
+  - Process Supervisor + child lease/heartbeat + orphan reaper — **`stockctl` 실재(2026-09-22)**: start/health/drain/stop, OS lock+고아 회수, 레거시 daemon/autostart 감지 FAIL; Task Scheduler 는 비관리자 미관측(재부팅 뒤 구 daemon 자동 기동 = FAIL, `~/.claude/hooks/reap-orphans` 류는 개발 환경용이지 production 이 아님).
   - config/schema migration + rollback(`PRAGMA user_version` 1→2 마이그레이션 러너, S8 D).
   - secrets/credential 소유·회전 실패 동작(`stock-execd` 단독 소유).
   - (IN-0094) 회전 절차 = stage new → health check → atomic active ref 교체 → old revoke, credential id/version 과 secret 값 분리(secret 은 log/config snapshot 금지) · 실패 시 신규 위험 차단 범위와 read-only fallback 정의, 재기동 필요 여부 runbook 명시, redaction test 에 old/new 패턴 모두.

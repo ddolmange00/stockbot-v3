@@ -328,7 +328,7 @@ impl RuntimeComposition {
             {
                 let status = lane.health.capability_status(&binding.route)?;
                 quality = status.state;
-                if status.transient.is_some() || status.recovering {
+                if status.recovering {
                     quality = worse_of(quality, Quality::Degraded);
                 }
                 if let Some(provider) = status.serving.provider()

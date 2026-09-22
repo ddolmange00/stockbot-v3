@@ -46,8 +46,9 @@ impl DurableExecution {
     ) -> std::result::Result<(), DomainError> {
         match (kind, wire) {
             (ServiceKind::Execd, Wire::Reconcile { .. }) => Ok(()),
-            // Human handoffs are recorded as idempotent evidence by `record`; execd
-            // consumes them from `human_execution_handoffs`, never as a live submit.
+            // Human handoffs are durable evidence only: `record` classifies them in
+            // execd's idempotency_keys (dry handoff / expired). A protective or
+            // reconcile adapter that acts on them is the remaining execd slice.
             (ServiceKind::Execd, Wire::HumanHandoff { .. }) => Ok(()),
             (ServiceKind::Execd, Wire::Intent { handoff }) => {
                 chain::accept(tx, handoff, now.unix_ns)
@@ -551,6 +552,7 @@ impl DurableExecution {
             let settled = record.state().is_terminal()
                 && record.unattributed_filled().raw() == 0
                 && record.pending_attribution().is_empty()
+                && record.order_id() == Some(&observed.broker_order_id)
                 && observed.state == record.state()
                 && observed.cumulative_filled == record.cumulative_filled()
                 && observed.cancelled == record.cancelled();
@@ -618,9 +620,13 @@ impl DurableExecution {
                 }
             }
             let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
+            // The classifier's verdict is part of "clean": a restated order whose
+            // identity or fill decomposition disagrees is a divergence even when
+            // the reducer had nothing left to replay.
             let clean = record.state() == observed.state
                 && record.unattributed_filled().raw() == 0
-                && record.pending_attribution().is_empty();
+                && record.pending_attribution().is_empty()
+                && classified.state == stock_domain::reconcile::ReconcileState::Matched;
             matched &= clean;
             expected_qty = expected_qty
                 .checked_add(if request.order.side() == stock_position::Side::Buy {

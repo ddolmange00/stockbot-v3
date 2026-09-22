@@ -1350,7 +1350,10 @@ fn neither_service_consumes_the_other_sides_execution_messages() {
             .runtime()
             .receive_frame(frame, now)
             .expect_err("the runtime consumed a reconcile request or an intent");
-        assert!(format!("{error}").contains("cannot consume"), "{error}");
+        assert!(
+            format!("{error}").contains("addressed to the other service"),
+            "{error}"
+        );
         assert_eq!(
             world.count(K::Runtime, "SELECT count(*) FROM execution_intents"),
             0
@@ -1367,7 +1370,10 @@ fn neither_service_consumes_the_other_sides_execution_messages() {
             .execd()
             .receive_frame(frame, now)
             .expect_err("execd consumed an execution update or broker truth");
-        assert!(format!("{error}").contains("cannot consume"), "{error}");
+        assert!(
+            format!("{error}").contains("addressed to the other service"),
+            "{error}"
+        );
         assert_eq!(
             world.count(K::Execd, "SELECT count(*) FROM execution_events"),
             0

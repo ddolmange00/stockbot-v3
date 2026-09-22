@@ -285,12 +285,6 @@ impl HostService {
     ) -> Result<Vec<stock_runtime::soak::SoakSample>> {
         self.durable.samples_since(run_id, from_ns)
     }
-    pub fn latest_soak_sample(
-        &self,
-        run_id: &str,
-    ) -> Result<Option<stock_runtime::soak::SoakSample>> {
-        self.durable.latest_sample(run_id)
-    }
     pub fn prune_soak_samples_before(&mut self, before_ns: i64) -> Result<usize> {
         let result = self.durable.prune_samples_before(before_ns);
         self.storage_result(result)
@@ -605,7 +599,7 @@ impl HostService {
                 ) != (self.fsm.kind() == ServiceKind::Execd)
                 {
                     return Err(HostError::Contract(
-                        "runtime cannot consume reconcile requests",
+                        "execution wire addressed to the other service",
                     ));
                 }
                 let result = self.durable.receive(frame, now);

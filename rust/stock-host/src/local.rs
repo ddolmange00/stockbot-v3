@@ -360,20 +360,23 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // OPS-15: only the runtime writer owns telemetry. The collector resumes its
     // sequence from the last durable sample of this session and restores alert
     // dedup state, so a restart continues the evidence instead of restarting it.
+    // OPS-15: only the runtime writer owns telemetry. Every process boot is its own
+    // sample series (`session:boot`): the soak reducer requires one boot with
+    // sequence numbers from zero, monotonic time restarts with the process, and a
+    // release upgrade or host move must never refuse a boot. Alert dedup state is
+    // durable and restored across boots.
     let mut telemetry = match kind {
         ServiceKind::Runtime => {
             let release = deployment.compatibility().release_identity;
-            let mut sampler = crate::observability::Sampler::new(
+            let boot_id = format!("{}-{}", std::process::id(), now.unix_ns);
+            let sampler = crate::observability::Sampler::new(
                 &options.directory,
-                &options.session,
+                &format!("{}:{boot_id}", options.session),
                 &release,
                 &host_fingerprint()?,
-                &format!("{}-{}", std::process::id(), now.unix_ns),
+                &boot_id,
                 SAMPLE_INTERVAL_NS,
             )?;
-            if let Some(last) = host.latest_soak_sample(&options.session)? {
-                sampler.resume(&last)?;
-            }
             let mut alerter = crate::observability::SlaAlerter::new(SAMPLE_INTERVAL_NS as i64)?;
             alerter.restore(&host.alerts()?)?;
             Some((sampler, alerter, now.unix_ns))
@@ -402,28 +405,34 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let step_elapsed_ns =
                 u64::try_from(step_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             if let Some(sample) = sampler.observe(now, &snapshot, step_elapsed_ns) {
-                host.record_soak_sample(&sample)?;
-                // Only this boot's samples form a window: monotonic time restarts
-                // with the process, and `evaluate` refuses mixed boots by design.
-                let mut window =
-                    host.soak_samples_since(sampler.run_id(), now.unix_ns - SLA_WINDOW_NS)?;
-                window.retain(|s| s.boot_id == sample.boot_id);
-                let report = stock_runtime::sla::evaluate(
-                    &window,
-                    &stock_runtime::sla::SlaBudget::v1(),
-                    &sampler.measured(),
-                    now.unix_ns,
-                )
-                .map_err(|e| HostError::Composition(e.to_string()))?;
-                for record in alerter.raise(&report, now.unix_ns)? {
-                    host.record_alert(&record)?;
-                }
-                sampler.publish(&options.directory, &report)?;
-                if now.unix_ns - *last_prune_ns >= SLA_WINDOW_NS {
-                    host.prune_soak_samples_before(
-                        now.unix_ns - crate::observability::SAMPLE_RETENTION_NS,
-                    )?;
-                    *last_prune_ns = now.unix_ns;
+                // Observation never stops trading: a failed sample is dropped and the
+                // next interval retries. A durable-state failure has already fenced
+                // the writer through `storage_result` and shows in the snapshot.
+                let outcome: Result<()> = (|| {
+                    host.record_soak_sample(&sample)?;
+                    let window =
+                        host.soak_samples_since(sampler.run_id(), now.unix_ns - SLA_WINDOW_NS)?;
+                    let report = stock_runtime::sla::evaluate(
+                        &window,
+                        &stock_runtime::sla::SlaBudget::v1(),
+                        &sampler.measured(),
+                        now.unix_ns,
+                    )
+                    .map_err(|e| HostError::Composition(e.to_string()))?;
+                    for record in alerter.raise(&report, now.unix_ns)? {
+                        host.record_alert(&record)?;
+                    }
+                    sampler.publish(&options.directory, &report)?;
+                    if now.unix_ns - *last_prune_ns >= SLA_WINDOW_NS {
+                        host.prune_soak_samples_before(
+                            now.unix_ns - crate::observability::SAMPLE_RETENTION_NS,
+                        )?;
+                        *last_prune_ns = now.unix_ns;
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = outcome {
+                    eprintln!("telemetry sample dropped: {}", code(&error));
                 }
             }
         }

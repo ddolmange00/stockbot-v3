@@ -933,7 +933,7 @@
       "source": "ARCH",
       "section": "§6",
       "crate": "stock-lake",
-      "quote": "Parquet(ZSTD, market/tf/date[/bucket] 파티션",
+      "quote": "Parquet(ZSTD, 파티션 = intraday `market/tf/date[/bucket]`",
       "status": "IMPLEMENTED",
       "symbols": [
         {

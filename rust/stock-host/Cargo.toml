@@ -24,6 +24,11 @@ path = "src/bin/stock-human.rs"
 name = "verify_platform_100"
 path = "src/bin/verify_platform_100.rs"
 
+# Operator entry point: process supervisor + cold boot/health/drain/stop.
+[[bin]]
+name = "stockctl"
+path = "src/bin/stockctl.rs"
+
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-runtime = { path = "../stock-runtime" }
@@ -43,23 +48,22 @@ tokio = { workspace = true, features = ["io-std", "io-util"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-
-[dev-dependencies]
-# Offline IMP-90 fault/soak/restore compositions exercise the semantic owners
-# together; stock-host is the composition crate, so they live here.
-stock-provider = { path = "../stock-provider" }
+toml = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 # ProcessStatus = working set / private commit, Diagnostics_ToolHelp = the
-# process's own thread count and the cutover process inventory, Registry =
-# Run/RunOnce autostart residue, Storage_FileSystem = atomic no-replace rename
-# and free-space read. All read-only queries; only feature gates on the
-# windows-sys the workspace already pins.
+# process's own thread count, the cutover process inventory and the supervisor's
+# process enumeration, Wdk_System_Threading = NtQueryInformationProcess
+# (ProcessCommandLineInformation) so the supervisor reads a command line without
+# shelling out, Registry = Run/RunOnce autostart residue, Storage_FileSystem =
+# atomic no-replace rename and free-space read. All read-only queries; only
+# feature gates on the windows-sys the workspace already pins.
 windows-sys = { workspace = true, features = [
   "Win32_Storage_FileSystem",
   "Win32_System_ProcessStatus",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Registry",
+  "Wdk_System_Threading",
 ] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]

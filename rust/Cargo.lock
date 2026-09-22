@@ -2302,6 +2302,7 @@ dependencies = [
  "stock-surface",
  "thiserror",
  "tokio",
+ "toml",
  "windows-sys 0.61.2",
 ]
 
