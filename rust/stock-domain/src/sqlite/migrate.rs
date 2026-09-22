@@ -273,6 +273,110 @@ CREATE INDEX IF NOT EXISTS ix_capital_reservations_class
   ON capital_reservations (reservation_class, account_id, state);
 ";
 
+/// `migrations/runtime_execution.sql` **as generation 5 wrote it**.
+///
+/// A migration step has to produce the generation it names. The step below that
+/// splits the single `fees_raw` column apart reads `fees_raw`, so if the 4 → 5
+/// step kept pointing at the live [`super::RUNTIME_EXECUTION_DDL`] constant, a
+/// generation-1 file would arrive at generation 6 already carrying the
+/// generation-7 shape and the 6 → 7 step would fail on a column that is not
+/// there. The live constant belongs to bootstrap (generation 7 today); this
+/// frozen copy belongs to the path.
+const RUNTIME_EXECUTION_5: &str = "\
+CREATE TABLE IF NOT EXISTS execution_accounts (
+  account_id TEXT NOT NULL PRIMARY KEY,
+  market TEXT NOT NULL CHECK(market IN ('KR','US')),
+  currency TEXT NOT NULL CHECK(currency IN ('KRW','USD')),
+  scale INTEGER NOT NULL CHECK(scale BETWEEN 0 AND 18),
+  opening_raw INTEGER NOT NULL CHECK(opening_raw >= 0),
+  cash_raw INTEGER NOT NULL,
+  reserved_raw INTEGER NOT NULL CHECK(reserved_raw >= 0),
+  deployed_raw INTEGER NOT NULL CHECK(deployed_raw >= 0),
+  fees_raw INTEGER NOT NULL CHECK(fees_raw >= 0),
+  realized_pnl_raw INTEGER NOT NULL,
+  revision INTEGER NOT NULL CHECK(revision >= 0),
+  CHECK(opening_raw = cash_raw + reserved_raw + deployed_raw + fees_raw - realized_pnl_raw)
+) STRICT;
+CREATE TABLE IF NOT EXISTS execution_reservations (
+  intent_id TEXT NOT NULL PRIMARY KEY REFERENCES execution_intents(intent_id),
+  reservation_json TEXT NOT NULL CHECK(json_valid(reservation_json)),
+  fee_reserved_raw INTEGER NOT NULL CHECK(fee_reserved_raw >= 0)
+) STRICT;
+CREATE TABLE IF NOT EXISTS execution_lot_events (
+  causal_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL,
+  instrument_id TEXT NOT NULL,
+  fill_id TEXT NOT NULL,
+  allocator_json TEXT NOT NULL CHECK(json_valid(allocator_json)),
+  price_raw INTEGER NOT NULL,
+  price_scale INTEGER NOT NULL,
+  UNIQUE(account_id, fill_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_execution_lot_events_book
+  ON execution_lot_events(account_id, instrument_id, causal_seq);
+";
+
+/// `open_positions` gains the monotone `state_revision`
+/// (`GPT-AUTO-CHECK-0056` P0-3).
+///
+/// Purely additive, so `ALTER TABLE ... ADD COLUMN` carries the rows: every
+/// existing position starts at revision 1 and its next authoritative mutation
+/// moves it to 2. The `open_positions_revision_is_monotone` trigger is created
+/// by `migrations/runtime.sql`, which [`super::open_with_wal_at`] applies after
+/// this migration commits.
+const RUNTIME_POSITION_REVISION_6_TO_7: &str = "\
+ALTER TABLE open_positions
+  ADD COLUMN state_revision INTEGER NOT NULL DEFAULT 1 CHECK (state_revision > 0);
+";
+
+/// `execution_accounts.fees_raw` splits into `open_fee_basis_raw` (conservation)
+/// and `accrued_fee_raw` (reporting) — `GPT-AUTO-CHECK-0056` P1-1.
+///
+/// Generation 6 carried one column and spent it twice: `revalue_account` added
+/// `lot.realized_pnl()`, which `reduce_lot` had already computed net of the
+/// released entry fee and the exit fee, and then subtracted the cumulative
+/// `lot.accrued_fee()` from cash again. Both meanings are recovered here:
+///
+/// | generation 6 | generation 7 | why |
+/// |---|---|---|
+/// | `fees_raw` | `accrued_fee_raw` | the stored value *is* the cumulative total; this is exact for every row |
+/// | `fees_raw` | `open_fee_basis_raw` | exact for an account that has never reduced a lot, and an over-statement for one that has |
+///
+/// The over-statement is the safe direction and it does not survive: cash is
+/// read only to refuse new risk (`reserve`), so an over-stated fee basis
+/// under-states cash and can only refuse more; and the first execution event on
+/// the account recomputes all four derived columns from
+/// `execution_lot_events`, which is the authority for both fee terms. Carrying
+/// `cash_raw` verbatim is what makes the row satisfy the new identity the
+/// moment it is written, because the identity has the same shape.
+const RUNTIME_ACCOUNT_FEES_6_TO_7: &str = "\
+CREATE TABLE execution_accounts_migrated (
+  account_id TEXT NOT NULL PRIMARY KEY,
+  market TEXT NOT NULL CHECK(market IN ('KR','US')),
+  currency TEXT NOT NULL CHECK(currency IN ('KRW','USD')),
+  scale INTEGER NOT NULL CHECK(scale BETWEEN 0 AND 18),
+  opening_raw INTEGER NOT NULL CHECK(opening_raw >= 0),
+  cash_raw INTEGER NOT NULL,
+  reserved_raw INTEGER NOT NULL CHECK(reserved_raw >= 0),
+  deployed_raw INTEGER NOT NULL CHECK(deployed_raw >= 0),
+  open_fee_basis_raw INTEGER NOT NULL CHECK(open_fee_basis_raw >= 0),
+  accrued_fee_raw INTEGER NOT NULL CHECK(accrued_fee_raw >= 0),
+  realized_pnl_raw INTEGER NOT NULL,
+  revision INTEGER NOT NULL CHECK(revision >= 0),
+  CHECK(open_fee_basis_raw <= accrued_fee_raw),
+  CHECK(opening_raw = cash_raw + reserved_raw + deployed_raw + open_fee_basis_raw
+                      - realized_pnl_raw)
+) STRICT;
+INSERT INTO execution_accounts_migrated
+  (account_id, market, currency, scale, opening_raw, cash_raw, reserved_raw,
+   deployed_raw, open_fee_basis_raw, accrued_fee_raw, realized_pnl_raw, revision)
+  SELECT account_id, market, currency, scale, opening_raw, cash_raw, reserved_raw,
+         deployed_raw, fees_raw, fees_raw, realized_pnl_raw, revision
+  FROM execution_accounts;
+DROP TABLE execution_accounts;
+ALTER TABLE execution_accounts_migrated RENAME TO execution_accounts;
+";
+
 /// `orders.state` gains `PENDING_CANCEL` (owner decision GPT-REPLY-8c-0002
 /// Decision 1).
 ///
@@ -354,7 +458,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 5,
         steps: &[
             super::EXECUTION_CHAIN_DDL,
-            super::RUNTIME_EXECUTION_DDL,
+            RUNTIME_EXECUTION_5,
             super::RUNTIME_CONTROL_DDL,
         ],
     },
@@ -362,6 +466,17 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         from: 5,
         to: 6,
         steps: &[super::OBSERVABILITY_DDL],
+    },
+    Migration {
+        from: 6,
+        to: 7,
+        steps: &[
+            RUNTIME_POSITION_REVISION_6_TO_7,
+            RUNTIME_ACCOUNT_FEES_6_TO_7,
+            // Additive, `IF NOT EXISTS` throughout: the terminal-resolution
+            // table joins the control schema the generation-5 step installed.
+            super::RUNTIME_CONTROL_DDL,
+        ],
     },
 ];
 

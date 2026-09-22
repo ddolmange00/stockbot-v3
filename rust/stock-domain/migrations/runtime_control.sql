@@ -31,3 +31,42 @@ CREATE TRIGGER IF NOT EXISTS human_handoff_identity BEFORE UPDATE ON human_execu
   BEGIN SELECT RAISE(ABORT, 'human_execution_handoffs is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS human_handoff_no_delete BEFORE DELETE ON human_execution_handoffs
   BEGIN SELECT RAISE(ABORT, 'human_execution_handoffs is immutable'); END;
+-- How a handoff stopped being a live claim on a lot.
+--
+-- `human_execution_handoffs` is append-only history and says only whether the
+-- row reached the transport. Without a separate terminal fact, "this position
+-- already has a handoff" is true forever and the first protective command a lot
+-- ever receives is the last one it can receive. That is the opposite of the
+-- protection invariant, so the terminal fact is durable, keyed by the command
+-- that created the handoff, and append-only in its own right.
+--
+-- `resolution` is the fact that ended the claim, never a status the operator
+-- set:
+--   FILL      an execution fill reduced the named lot to (at or below) the
+--             quantity the command asked to be left standing;
+--   RECONCILE a matched broker observation confirmed that same reduction;
+--   EXPIRY    the command's own `expires_at_ns` passed, so the handoff can no
+--             longer be acted on by anyone.
+-- A cancel is deliberately absent: a protective attempt that is cancelled with
+-- the lot still held has not protected anything, so it keeps its claim until it
+-- expires. It becomes a resolution the day a protect handoff produces a real
+-- exit order (physical submission is locked).
+--
+-- `cause` names the fact: the fill id, the observation id, or the command id
+-- whose TTL elapsed.
+CREATE TABLE IF NOT EXISTS human_handoff_resolutions (
+  command_id TEXT PRIMARY KEY REFERENCES human_execution_handoffs(command_id),
+  account_id TEXT NOT NULL,
+  position_id TEXT NOT NULL,
+  resolution TEXT NOT NULL CHECK(resolution IN ('FILL','RECONCILE','EXPIRY')),
+  cause TEXT NOT NULL,
+  resolved_at_ns INTEGER NOT NULL CHECK(resolved_at_ns > 0)
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_human_handoff_resolutions_account
+  ON human_handoff_resolutions(account_id, position_id);
+CREATE TRIGGER IF NOT EXISTS human_handoff_resolution_no_update
+  BEFORE UPDATE ON human_handoff_resolutions
+  BEGIN SELECT RAISE(ABORT, 'human_handoff_resolutions is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS human_handoff_resolution_no_delete
+  BEFORE DELETE ON human_handoff_resolutions
+  BEGIN SELECT RAISE(ABORT, 'human_handoff_resolutions is immutable'); END;

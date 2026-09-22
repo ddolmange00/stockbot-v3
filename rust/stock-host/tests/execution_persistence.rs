@@ -22,6 +22,7 @@ use stock_domain::execution::OrderState;
 use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
 use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::package::PositionPin;
 use stock_domain::quality::Quality;
@@ -40,8 +41,10 @@ use stock_host::service::{HostError, HostService, Request, Time};
 use stock_position::OrderId;
 use stock_position::{FillId, KillState, Purpose, Side};
 use stock_runtime::event::EventId;
+use stock_runtime::human::{HumanHandoff, PositionControl};
 use stock_runtime::lifecycle::ServiceKind as K;
 use stock_runtime::tape::{DecisionStep, StepItem, StepKind};
+use stock_surface::{AccountId, CommandId};
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -207,13 +210,19 @@ impl ScriptAdapter {
 
     /// A single full fill of the whole order.
     fn filling(fill: &str) -> Self {
+        Self::filling_at(fill, PRICE, FEE)
+    }
+
+    /// The same, at a stated price and fee — what an exit needs to state so the
+    /// realized outcome is something other than zero.
+    fn filling_at(fill: &str, at: i64, fee: i64) -> Self {
         Self::new(vec![Ok(vec![
             OrderEvent::Ack,
             OrderEvent::Fill {
                 fill_id: FillId::new(fill).unwrap(),
                 qty: qty(0),
-                price: price(PRICE),
-                fee: money(FEE),
+                price: price(at),
+                fee: money(fee),
             },
         ])])
     }
@@ -632,6 +641,43 @@ impl World {
         id
     }
 
+    /// The whole happy path for one SELL of a lot this account owns. It
+    /// reconciles first for the same reason `buy` does: preflight refuses any
+    /// broker order whose position ownership was never classified.
+    #[allow(clippy::too_many_arguments)]
+    fn sell(
+        &mut self,
+        strategy: &str,
+        intent: &str,
+        lot: &str,
+        shares: i64,
+        purpose: Purpose,
+        adapter: &mut ScriptAdapter,
+        seq: u64,
+    ) -> String {
+        let held = self.local_qty();
+        let orders = self.mirror();
+        self.reconcile(ACCOUNT_KR, held, orders);
+        let revision = self.account_revision(ACCOUNT_KR);
+        let plan = plan(
+            strategy,
+            intent,
+            lot,
+            &kr(),
+            Side::Sell,
+            shares,
+            purpose,
+            revision,
+            adapter.position_revision,
+            seq,
+        );
+        let id = self.submit(plan).unwrap();
+        self.pump();
+        self.drive(&id, adapter).unwrap();
+        self.pump();
+        id
+    }
+
     fn local_qty(&self) -> i64 {
         self.db(K::Runtime)
             .query_row(
@@ -646,7 +692,8 @@ impl World {
     fn account(&self, account: &str) -> Accounting {
         self.db(K::Runtime)
             .query_row(
-                "SELECT opening_raw,cash_raw,reserved_raw,deployed_raw,fees_raw,realized_pnl_raw \
+                "SELECT opening_raw,cash_raw,reserved_raw,deployed_raw,open_fee_basis_raw,\
+                 accrued_fee_raw,realized_pnl_raw \
                  FROM execution_accounts WHERE account_id=?1",
                 [account],
                 |r| {
@@ -655,8 +702,9 @@ impl World {
                         cash: r.get(1)?,
                         reserved: r.get(2)?,
                         deployed: r.get(3)?,
-                        fees: r.get(4)?,
-                        realized_pnl: r.get(5)?,
+                        open_fee_basis: r.get(4)?,
+                        accrued_fee: r.get(5)?,
+                        realized_pnl: r.get(6)?,
                     })
                 },
             )
@@ -810,14 +858,26 @@ struct Accounting {
     cash: i64,
     reserved: i64,
     deployed: i64,
-    fees: i64,
+    /// Entry fee still attached to open inventory: the one fee term that is
+    /// still a claim on cash.
+    open_fee_basis: i64,
+    /// Every fee ever attributed to this account's lots, entry and exit.
+    /// Reporting evidence; the settled part is already inside `realized_pnl`.
+    accrued_fee: i64,
     realized_pnl: i64,
 }
 
 impl Accounting {
     /// `IMP-40` §8: nothing is created or destroyed by an execution event.
     fn conserved(&self) -> bool {
-        self.opening == self.cash + self.reserved + self.deployed + self.fees - self.realized_pnl
+        self.opening
+            == self.cash + self.reserved + self.deployed + self.open_fee_basis - self.realized_pnl
+    }
+
+    /// What a broker statement would show: opening cash plus every settled
+    /// outcome, with open inventory and its entry-fee basis still deducted.
+    fn broker_cash(&self) -> i64 {
+        self.opening + self.realized_pnl - self.deployed - self.reserved - self.open_fee_basis
     }
 }
 
@@ -840,7 +900,8 @@ fn reserve_fill_and_release_conserve_account_capital_end_to_end() {
     // Ten shares at 1_000 with a 50 fee budget: the deployed cost basis and the
     // accrued fee are exactly what left cash, and nothing stays reserved.
     assert_eq!(after.deployed, 10 * PRICE);
-    assert_eq!(after.fees, FEE);
+    assert_eq!(after.open_fee_basis, FEE);
+    assert_eq!(after.accrued_fee, FEE);
     assert_eq!(after.reserved, 0);
     assert_eq!(after.cash, OPENING - 10 * PRICE - FEE);
 
@@ -1539,9 +1600,214 @@ fn a_cancel_request_releases_nothing_until_the_broker_confirms_it() {
     let settled = world.account(ACCOUNT_KR);
     assert_eq!(settled.reserved, 0);
     assert_eq!(settled.deployed, 4 * PRICE);
-    assert_eq!(settled.fees, 20);
+    assert_eq!(settled.open_fee_basis, 20);
+    assert_eq!(settled.accrued_fee, 20);
     assert_eq!(settled.cash, OPENING - 4 * PRICE - 20);
     assert!(settled.conserved(), "{settled:?}");
+}
+
+/// `IMP-40` §8 / `GPT-AUTO-CHECK-0056` P1-1: a settled fee is charged against
+/// cash exactly once.
+///
+/// `LotLedger::reduce_lot` computes realized P&L net of the released entry fee
+/// and the exit fee, so an account that adds realized P&L to cash and then also
+/// subtracts the cumulative accrued fee deducts every settled fee twice. The
+/// four shapes below each state what a broker statement would show, which is
+/// the same arithmetic a human does by hand.
+#[test]
+fn closed_position_cash_does_not_double_subtract_fees() {
+    const EXIT: i64 = 1_100;
+
+    // ① one exit closes the lot: terminal cash is opening plus net realized.
+    let mut world = World::new();
+    world.initialize(&kr());
+    let mut entry = ScriptAdapter::filling("F-IN");
+    world.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
+    let open = world.account(ACCOUNT_KR);
+    assert_eq!(open.cash, OPENING - 10 * PRICE - FEE);
+    assert_eq!(open.cash, open.broker_cash(), "{open:?}");
+
+    let mut exit = ScriptAdapter::filling_at("F-OUT", EXIT, 60);
+    world.sell("W01", "i-exit", "lot-1", 10, Purpose::Exit, &mut exit, 20);
+    let closed = world.account(ACCOUNT_KR);
+    // 11_000 proceeds − 10_000 cost − 50 entry fee − 60 exit fee.
+    assert_eq!(closed.realized_pnl, 890);
+    assert_eq!(closed.deployed, 0);
+    assert_eq!(closed.open_fee_basis, 0, "a closed lot holds no fee basis");
+    assert_eq!(closed.accrued_fee, FEE + 60, "the total is still evidence");
+    assert_eq!(
+        closed.cash,
+        OPENING + closed.realized_pnl,
+        "terminal cash is opening plus net realized P&L: {closed:?}"
+    );
+    assert_eq!(closed.cash, OPENING - 10 * PRICE - FEE + 11_000 - 60);
+    assert!(closed.conserved(), "{closed:?}");
+
+    // ② the same exit taken in two halves ends at the same cash.
+    let mut split = World::new();
+    split.initialize(&kr());
+    let mut entry = ScriptAdapter::filling("F-IN");
+    split.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
+    let mut first = ScriptAdapter::filling_at("F-OUT-1", EXIT, 30);
+    split.sell(
+        "W01",
+        "i-exit-1",
+        "lot-1",
+        5,
+        Purpose::Reduce,
+        &mut first,
+        20,
+    );
+    let mut second = ScriptAdapter::filling_at("F-OUT-2", EXIT, 30);
+    split.sell(
+        "W01",
+        "i-exit-2",
+        "lot-1",
+        5,
+        Purpose::Exit,
+        &mut second,
+        30,
+    );
+    let halved = split.account(ACCOUNT_KR);
+    assert_eq!(
+        halved.cash, closed.cash,
+        "split exits must equal one exit: {halved:?} vs {closed:?}"
+    );
+    assert_eq!(halved.realized_pnl, closed.realized_pnl);
+    assert_eq!(halved.open_fee_basis, 0);
+    assert!(halved.conserved(), "{halved:?}");
+
+    // ③ inventory still open keeps the entry fee that is still attached to it,
+    //    and nothing more.
+    let mut partial = World::new();
+    partial.initialize(&kr());
+    let mut entry = ScriptAdapter::filling("F-IN");
+    partial.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
+    let mut trim = ScriptAdapter::filling_at("F-TRIM", EXIT, 24);
+    partial.sell("W01", "i-trim", "lot-1", 4, Purpose::Reduce, &mut trim, 20);
+    let held = partial.account(ACCOUNT_KR);
+    // 4_400 proceeds − 4_000 cost − 20 released entry fee − 24 exit fee.
+    assert_eq!(held.realized_pnl, 356);
+    assert_eq!(held.deployed, 6 * PRICE);
+    assert_eq!(held.open_fee_basis, 30, "six of ten shares still carry 30");
+    assert_eq!(held.accrued_fee, FEE + 24);
+    assert_eq!(held.cash, OPENING - 10 * PRICE - FEE + 4_400 - 24);
+    assert_eq!(held.cash, held.broker_cash(), "{held:?}");
+    assert!(held.conserved(), "{held:?}");
+
+    // ④ a restart and a broker reconcile change none of it.
+    partial.restart_runtime();
+    let after_restart = partial.account(ACCOUNT_KR);
+    assert_eq!(after_restart, held, "a restart reads back the same book");
+    let orders = partial.mirror();
+    let local = partial.local_qty();
+    partial.reconcile(ACCOUNT_KR, local, orders);
+    let after_reconcile = partial.account(ACCOUNT_KR);
+    assert_eq!(
+        after_reconcile, held,
+        "reconcile restates, never re-charges"
+    );
+}
+
+/// `IN-0060` / `GPT-AUTO-CHECK-0056` P0-2, execution half: the fill that
+/// carries out a protective handoff is what ends its claim on the lot.
+///
+/// The handoff is seeded directly because a protective command is a dry
+/// handoff today — execd records it and physical submission stays locked — so
+/// there is no order to drive. What is under test is the consumer: the
+/// runtime's own fill path must write the terminal fact, keyed by the command,
+/// naming the fill, and must not write a second one.
+#[test]
+fn a_fill_that_discharges_a_protective_handoff_releases_its_claim() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let mut entry = ScriptAdapter::filling("F-IN");
+    world.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
+
+    let position_id = format!("{ACCOUNT_KR}:lot-1");
+    let (held, scale, revision): (i64, u8, i64) = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT qty_raw,qty_scale,state_revision FROM open_positions WHERE position_id=?1",
+            [&position_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(held, 10);
+    let handoff = HumanHandoff::Protect {
+        command_id: CommandId::new("cmd-protect").unwrap(),
+        account: AccountId::new(ACCOUNT_KR).unwrap(),
+        position: PositionControl {
+            position_id: position_id.clone(),
+            account: AccountId::new(ACCOUNT_KR).unwrap(),
+            instrument_id: instrument().as_str().to_string(),
+            quantity: Fixed::new(held, scale).unwrap(),
+            revision: u64::try_from(revision).unwrap(),
+            management_owner: "W01".into(),
+            entry_decision_id: "dec-W01".into(),
+        },
+        quantity: Fixed::new(4, scale).unwrap(),
+        expires_at_ns: i64::MAX,
+    };
+    {
+        let db = world.db(K::Runtime);
+        db.execute(
+            "INSERT INTO human_runtime_receipts VALUES ('cmd-protect',?1,'{}','{}')",
+            [ACCOUNT_KR],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO human_execution_handoffs(command_id,account_id,handoff_json) \
+             VALUES ('cmd-protect',?1,?2)",
+            rusqlite::params![ACCOUNT_KR, serde_json::to_string(&handoff).unwrap()],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        world.count(K::Runtime, "SELECT count(*) FROM human_handoff_resolutions"),
+        0,
+        "an unresolved handoff holds the lot"
+    );
+
+    // The reduction the command asked for happens.
+    let mut trim = ScriptAdapter::filling_at("F-TRIM", PRICE, 24);
+    world.sell("W01", "i-trim", "lot-1", 4, Purpose::Reduce, &mut trim, 20);
+    assert_eq!(world.local_qty(), 6);
+
+    let (command, position, resolution, cause): (String, String, String, String) = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT command_id,position_id,resolution,cause FROM human_handoff_resolutions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(command, "cmd-protect");
+    assert_eq!(position, position_id);
+    assert_eq!(resolution, "FILL");
+    assert_eq!(cause, "F-TRIM", "the fill that discharged it is named");
+
+    // A later fill on the same lot adds no second terminal fact, and the
+    // handoff history itself is untouched.
+    let mut more = ScriptAdapter::filling_at("F-TRIM-2", PRICE, 12);
+    world.sell(
+        "W01",
+        "i-trim-2",
+        "lot-1",
+        2,
+        Purpose::Reduce,
+        &mut more,
+        30,
+    );
+    assert_eq!(world.local_qty(), 4);
+    assert_eq!(
+        world.count(K::Runtime, "SELECT count(*) FROM human_handoff_resolutions"),
+        1
+    );
+    assert_eq!(
+        world.count(K::Runtime, "SELECT count(*) FROM human_execution_handoffs"),
+        1
+    );
 }
 
 // ── §17 kill and staleness ──────────────────────────────────────────────────

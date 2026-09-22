@@ -627,12 +627,28 @@ fn an_open_position_pin_is_frozen_while_its_quantity_is_not() {
         }
     }
 
-    // The lot still moves. A partial fill and a re-average are ordinary writes.
+    // A write that leaves `state_revision` where it was would publish two
+    // distinct position states under one identity, so it is refused exactly as
+    // a pin rewrite is — the counter is not optional bookkeeping.
+    match db.write_transaction(|tx| {
+        tx.execute(
+            "UPDATE open_positions SET qty_raw = 25 WHERE position_id = 'POS-1'",
+            [],
+        )?;
+        Ok(())
+    }) {
+        Err(DomainError::ImmutableRecord { table }) => assert_eq!(table, "open_positions"),
+        other => panic!("a mutation that reuses a revision must be refused, got {other:?}"),
+    }
+
+    // The lot still moves. A partial fill and a re-average are ordinary writes,
+    // as long as they advance the revision with the state they publish.
     db.write_transaction(|tx| {
         tx.execute(
             "UPDATE open_positions
                 SET qty_raw = 25, avg_price_raw = 72_100,
-                    updated_at_ns = 1_700_000_500_000_000_000
+                    updated_at_ns = 1_700_000_500_000_000_000,
+                    state_revision = state_revision + 1
               WHERE position_id = 'POS-1'",
             [],
         )?;

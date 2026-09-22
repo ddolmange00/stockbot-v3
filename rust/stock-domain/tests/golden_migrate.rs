@@ -944,7 +944,13 @@ fn the_declared_paths_match_the_committed_generations() {
         .collect();
     assert_eq!(
         runtime,
-        vec![(1, 3), (3, 4), (4, 5), (5, sqlite::RUNTIME_SCHEMA_VERSION)]
+        vec![
+            (1, 3),
+            (3, 4),
+            (4, 5),
+            (5, 6),
+            (6, sqlite::RUNTIME_SCHEMA_VERSION)
+        ]
     );
 
     let execution: Vec<(i64, i64)> = migrate::EXECUTION_MIGRATIONS

@@ -1,5 +1,20 @@
 -- Runtime-only capital accounting. Opening is explicit, never inferred from a
 -- broker balance difference. Revisions fence competing admission decisions.
+--
+-- Two fee columns, because a fee is charged against cash exactly once and then
+-- becomes history (IMP-40 §8):
+--
+--   open_fee_basis_raw = the entry fee still attached to inventory that is
+--     still open. It left cash and has not been released into realized P&L
+--     yet, so it is the only fee term the conservation identity may carry.
+--   accrued_fee_raw    = every fee ever attributed to this account's lots,
+--     entry and exit. Reporting evidence. `LotLedger::reduce_lot` already
+--     subtracts the released entry fee and the exit fee when it computes
+--     realized P&L, so charging this total against cash again would deduct
+--     every settled fee twice.
+--
+-- The invariant between them is structural: an exit releases basis and adds to
+-- the total, so the basis can never exceed the total.
 CREATE TABLE IF NOT EXISTS execution_accounts (
   account_id TEXT NOT NULL PRIMARY KEY,
   market TEXT NOT NULL CHECK(market IN ('KR','US')),
@@ -9,10 +24,13 @@ CREATE TABLE IF NOT EXISTS execution_accounts (
   cash_raw INTEGER NOT NULL,
   reserved_raw INTEGER NOT NULL CHECK(reserved_raw >= 0),
   deployed_raw INTEGER NOT NULL CHECK(deployed_raw >= 0),
-  fees_raw INTEGER NOT NULL CHECK(fees_raw >= 0),
+  open_fee_basis_raw INTEGER NOT NULL CHECK(open_fee_basis_raw >= 0),
+  accrued_fee_raw INTEGER NOT NULL CHECK(accrued_fee_raw >= 0),
   realized_pnl_raw INTEGER NOT NULL,
   revision INTEGER NOT NULL CHECK(revision >= 0),
-  CHECK(opening_raw = cash_raw + reserved_raw + deployed_raw + fees_raw - realized_pnl_raw)
+  CHECK(open_fee_basis_raw <= accrued_fee_raw),
+  CHECK(opening_raw = cash_raw + reserved_raw + deployed_raw + open_fee_basis_raw
+                      - realized_pnl_raw)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS execution_reservations (

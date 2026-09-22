@@ -543,9 +543,13 @@ fn human_intake_rollback_and_append_only_audit_are_enforced() {
 }
 
 fn seed_position(conn: &Connection) {
-    conn.execute("INSERT INTO open_positions VALUES ('lot','KR','KR','005930',10,0,100,0,'owner','pkg','hash','v1','scenario',1,'policy','entry',1,7)",[]).unwrap();
+    conn.execute("INSERT INTO open_positions VALUES ('lot','KR','KR','005930',10,0,100,0,'owner','pkg','hash','v1','scenario',1,'policy','entry',1,7,1)",[]).unwrap();
 }
 fn protective(id: &str, kind: RiskReducing, qty: i64) -> HumanRequest {
+    protective_until(id, kind, qty, 100)
+}
+/// Same protective command with a stated TTL, so a test can let one lapse.
+fn protective_until(id: &str, kind: RiskReducing, qty: i64, expires: i64) -> HumanRequest {
     let mut req = request(id, "KR", reducing(kind), 1);
     let payload = if kind == RiskReducing::Reduce {
         HumanPayload::new(
@@ -566,7 +570,7 @@ fn protective(id: &str, kind: RiskReducing, qty: i64) -> HumanRequest {
         EntityRef::new(EntityKind::Position, EntityId::new("lot").unwrap()).unwrap(),
         1,
         now(1).unix_ns,
-        now(100).unix_ns,
+        now(expires).unix_ns,
         payload,
     )
     .unwrap();
@@ -647,6 +651,141 @@ fn stale_reduce_exit_are_bounded_and_handed_to_dry_execution_once() {
             10
         );
     }
+}
+
+/// `IN-0060` / `GPT-AUTO-CHECK-0056` P0-2: a lot that has ever been protected
+/// can be protected again.
+///
+/// The handoff history is append-only and stays that way. What decides whether
+/// a lot is already spoken for is the *terminal* fact beside it: while the
+/// first handoff can still be acted on, a second reduction is refused; once it
+/// can no longer be acted on, the next protective command is judged on its own
+/// merits. This exercise uses the TTL, which is the resolution the runtime can
+/// establish without the broker; the execution side is covered by
+/// `a_fill_that_discharges_a_protective_handoff_releases_its_claim`.
+#[test]
+fn protect_after_prior_protect_terminal_resolution_is_allowed() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    seed_position(&temp.db("runtime.sqlite"));
+
+    // A is accepted and takes the lot.
+    let first = protective_until("protect-a", RiskReducing::Reduce, 3, 50);
+    persist(&mut surface, &first);
+    let first = dispatch(&mut surface, &first, 2);
+    let accepted = runtime.apply_human(&first, &auth(), now(3)).unwrap();
+    assert!(accepted.result.is_ok(), "{accepted:?}");
+
+    // B, while A can still be acted on, is refused — unchanged behaviour.
+    let second = protective_until("protect-b", RiskReducing::Reduce, 3, 200);
+    persist(&mut surface, &second);
+    let second = dispatch(&mut surface, &second, 4);
+    let refused = runtime.apply_human(&second, &auth(), now(5)).unwrap();
+    assert!(refused.result.is_err(), "an unresolved handoff still holds");
+
+    // Past A's TTL nobody can act on it, so C is judged on its own merits.
+    let third = protective_until("protect-c", RiskReducing::Reduce, 3, 200);
+    persist(&mut surface, &third);
+    let third = dispatch(&mut surface, &third, 60);
+    let reopened = runtime.apply_human(&third, &auth(), now(60)).unwrap();
+    assert!(
+        reopened.result.is_ok(),
+        "a resolved handoff must not refuse the next protection: {reopened:?}"
+    );
+
+    let conn = temp.db("runtime.sqlite");
+    assert_eq!(count(&conn, "human_execution_handoffs"), 2, "A and C");
+    let (command, resolution, cause): (String, String, String) = conn
+        .query_row(
+            "SELECT command_id,resolution,cause FROM human_handoff_resolutions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (command.as_str(), resolution.as_str()),
+        ("protect-a", "EXPIRY")
+    );
+    assert_eq!(cause, "protect-a", "the fact names what ended the claim");
+
+    // Replaying A returns the identical receipt and writes nothing new.
+    let replay = runtime.apply_human(&first, &auth(), now(61)).unwrap();
+    assert_eq!(replay, accepted);
+    assert_eq!(count(&conn, "human_execution_handoffs"), 2);
+    assert_eq!(count(&conn, "human_handoff_resolutions"), 1);
+
+    // And the terminal fact is not editable by anyone.
+    assert!(
+        conn.execute("UPDATE human_handoff_resolutions SET resolution='FILL'", [])
+            .is_err()
+    );
+    assert!(
+        conn.execute("DELETE FROM human_handoff_resolutions", [])
+            .is_err()
+    );
+}
+
+/// `GPT-AUTO-CHECK-0056` P0-3: the position revision is a counter, not a clock.
+///
+/// Two states written inside the same nanosecond, and a state written after the
+/// wall clock stepped backwards, must not be able to quote the same — or an
+/// earlier — revision than the state they replaced. Reusing one is refused by
+/// the storage layer, not by the writer's good manners.
+#[test]
+fn position_revision_does_not_alias_equal_or_backward_wall_time() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let conn = temp.db("runtime.sqlite");
+    seed_position(&conn);
+
+    let req = protective("read-revision", RiskReducing::Reduce, 1);
+    persist(&mut surface, &req);
+    let req = dispatch(&mut surface, &req, 2);
+    let first = runtime.human_revision(&req, now(3)).unwrap();
+
+    // Same `updated_at_ns` as the state it replaces.
+    conn.execute(
+        "UPDATE open_positions SET qty_raw=9,updated_at_ns=7,state_revision=state_revision+1 \
+         WHERE position_id='lot'",
+        [],
+    )
+    .unwrap();
+    let second = runtime.human_revision(&req, now(4)).unwrap();
+    assert_eq!(second, first + 1, "an equal instant is still a new state");
+
+    // And now the wall clock runs backwards.
+    conn.execute(
+        "UPDATE open_positions SET qty_raw=8,updated_at_ns=3,state_revision=state_revision+1 \
+         WHERE position_id='lot'",
+        [],
+    )
+    .unwrap();
+    let third = runtime.human_revision(&req, now(5)).unwrap();
+    assert!(third > second, "{third} must follow {second}");
+    let stamp: i64 = conn
+        .query_row("SELECT updated_at_ns FROM open_positions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stamp, 3, "the clock really did go backwards");
+
+    // A mutation that leaves the revision alone publishes two states under one
+    // identity, so it is refused.
+    assert!(
+        conn.execute(
+            "UPDATE open_positions SET qty_raw=7 WHERE position_id='lot'",
+            []
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "UPDATE open_positions SET qty_raw=7,state_revision=1 WHERE position_id='lot'",
+            []
+        )
+        .is_err(),
+        "a revision may not go backwards either"
+    );
 }
 
 #[test]

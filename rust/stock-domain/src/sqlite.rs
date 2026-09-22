@@ -193,7 +193,16 @@ pub const RUNTIME_DDL: &str = concat!(
 /// the append-only IMP-90 soak sample series with its retention key, and the
 /// durable alert ledger `plan/OPS.md` OPS-17 requires before any sink is
 /// attempted. Purely additive, so the migration is the DDL itself.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 6;
+///
+/// Generation 7 closes two identity defects (`GPT-AUTO-CHECK-0056`):
+/// `open_positions` gains the monotone `state_revision` that replaces wall
+/// time as the position's optimistic-concurrency identity (P0-3);
+/// `execution_accounts.fees_raw` splits into `open_fee_basis_raw`, the only fee
+/// term the capital identity may carry, and `accrued_fee_raw`, the cumulative
+/// reporting total that was being charged against cash a second time (P1-1).
+/// The same generation adds `human_handoff_resolutions`, the durable terminal
+/// fact that stops a protective handoff from claiming its lot forever (P0-2).
+pub const RUNTIME_SCHEMA_VERSION: i64 = 7;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

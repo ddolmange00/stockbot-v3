@@ -32,7 +32,17 @@ CREATE TABLE IF NOT EXISTS open_positions (
   position_policy_version       TEXT    NOT NULL,
   entry_decision_id             TEXT    NOT NULL,
   opened_at_ns                  INTEGER NOT NULL,
-  updated_at_ns                 INTEGER NOT NULL
+  updated_at_ns                 INTEGER NOT NULL,
+  -- Optimistic-concurrency identity of the position state, advanced by the
+  -- writer inside the same transaction as the mutation it describes.
+  --
+  -- It is a counter and not a timestamp because `updated_at_ns` is wall time:
+  -- two mutations inside the same nanosecond, a repeated instant or an NTP step
+  -- backwards all make a newer state quote an old-or-equal `updated_at_ns`, and
+  -- an operator card holding that value would then look current again. The
+  -- counter has no such alias; `updated_at_ns` stays metadata (when, for a
+  -- human reading the row), never identity.
+  state_revision                INTEGER NOT NULL DEFAULT 1 CHECK (state_revision > 0)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_open_positions_account
   ON open_positions (account_id, instrument_id);
@@ -63,6 +73,16 @@ CREATE TRIGGER IF NOT EXISTS open_positions_pin_is_immutable
     OR NEW.originating_scenario_revision IS NOT OLD.originating_scenario_revision
     OR NEW.position_policy_version       IS NOT OLD.position_policy_version
     OR NEW.entry_decision_id             IS NOT OLD.entry_decision_id
+  BEGIN SELECT RAISE(ABORT, 'open_positions is immutable'); END;
+
+-- A published revision is spent. Every UPDATE has to advance `state_revision`,
+-- so "the writer forgot to bump it" is a refused write rather than two distinct
+-- states sharing one identity. Reusing an already-published revision is the
+-- same class of rewrite as re-pointing a pin, so it carries the same message
+-- and lands as DomainError::ImmutableRecord.
+CREATE TRIGGER IF NOT EXISTS open_positions_revision_is_monotone
+  BEFORE UPDATE ON open_positions
+  WHEN NEW.state_revision <= OLD.state_revision
   BEGIN SELECT RAISE(ABORT, 'open_positions is immutable'); END;
 
 -- Runtime's view of in-flight orders. Broker truth lives in execution.sqlite;

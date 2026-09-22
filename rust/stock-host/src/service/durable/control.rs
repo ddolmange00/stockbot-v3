@@ -8,6 +8,7 @@ use stock_runtime::lifecycle::ServiceKind;
 use stock_surface::{AccountId, ActorAuth, EntityKind};
 
 use super::DurableExecution;
+use crate::execution::{Resolution, resolve_protect_handoffs};
 use crate::human::{invalid, json, parse};
 use crate::service::{HostError, Result, Time, Wire};
 
@@ -80,6 +81,13 @@ fn account(
     Ok(Some(result))
 }
 
+/// The lot a protective command targets, at the revision it is being judged
+/// against.
+///
+/// `revision` is `state_revision`, the counter the writer advances with every
+/// authoritative mutation — not `updated_at_ns`. Wall time repeats and steps
+/// backwards, and an operator card holding a repeated or superseded instant
+/// would read as current again (`GPT-AUTO-CHECK-0056` P0-3).
 fn position(
     conn: &Connection,
     request: &HumanRequest,
@@ -87,7 +95,7 @@ fn position(
     if request.command.target().kind() != EntityKind::Position {
         return Ok(None);
     }
-    let row:Option<(String,String,i64,u8,i64,String,String)>=conn.query_row("SELECT account_id,instrument_id,qty_raw,qty_scale,updated_at_ns,management_owner_strategy,entry_decision_id FROM open_positions WHERE position_id=?1",[request.command.target().id().as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?;
+    let row:Option<(String,String,i64,u8,i64,String,String)>=conn.query_row("SELECT account_id,instrument_id,qty_raw,qty_scale,state_revision,management_owner_strategy,entry_decision_id FROM open_positions WHERE position_id=?1",[request.command.target().id().as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?;
     row.map(
         |(account, instrument_id, raw, scale, revision, management_owner, entry_decision_id)| {
             Ok(PositionControl {
@@ -161,11 +169,20 @@ impl DurableExecution {
             let revision=if request.command.target().kind()==EntityKind::Position {target.as_ref().map_or(0,|p|p.revision)} else {existing.as_ref().map_or(0,|s|s.revision)};
             let mut receipt=evaluate(request,peer,now.unix_ns,revision,target.as_ref()).map_err(invalid)?;
             if let Ok(HumanEffect::Handoff(HumanHandoff::Protect {position,..}))=&receipt.result {
-                // No second reduction may reserve the same still-open lot.
-                // Reconciliation/fills, not an IPC ACK, must resolve its first handoff.
-                let mut stmt=tx.prepare("SELECT handoff_json FROM human_execution_handoffs WHERE account_id=?1")?;
-                for row in stmt.query_map([request.account.as_str()],|r|r.get::<_,String>(0))? {
-                    if let HumanHandoff::Protect {position:old,..}=parse(&row?)? && old.position_id==position.position_id {
+                // A handoff whose TTL has run out can no longer be acted on by
+                // anyone, so it stops holding its lot here, in this
+                // transaction, as a durable terminal fact.
+                resolve_protect_handoffs(tx,request.account.as_str(),Resolution::Expiry,now.unix_ns)?;
+                // No second reduction may reserve the same *still-open* lot.
+                // Fills and reconciliation, not an IPC ACK, resolve the first
+                // handoff; history alone never refuses a later protection
+                // (GPT-AUTO-CHECK-0056 P0-2).
+                let unresolved:Vec<String>={
+                    let mut stmt=tx.prepare("SELECT h.handoff_json FROM human_execution_handoffs h LEFT JOIN human_handoff_resolutions r ON r.command_id=h.command_id WHERE h.account_id=?1 AND r.command_id IS NULL")?;
+                    stmt.query_map([request.account.as_str()],|r|r.get::<_,String>(0))?.collect::<std::result::Result<_,_>>()?
+                };
+                for row in unresolved {
+                    if let HumanHandoff::Protect {position:old,..}=parse(&row)? && old.position_id==position.position_id {
                         receipt.result=Err(refusal("position already has a controlled handoff awaiting reconciliation").map_err(invalid)?);
                         break;
                     }

@@ -1,11 +1,14 @@
 use super::*;
 use crate::execution::ObservationScope;
+use crate::human::parse;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeMap;
+use stock_domain::error::DomainError;
 use stock_domain::numeric::Qty;
 use stock_execution::{ExecutionEffect, FillAllocator, LotLedger};
 use stock_position::capital::{Reservation, ReservationClass, SagaState};
 use stock_position::{FillId, Side};
+use stock_runtime::human::HumanHandoff;
 
 pub(crate) fn initialize_account(
     tx: &Transaction<'_>,
@@ -35,7 +38,7 @@ pub(crate) fn initialize_account(
         return Ok(());
     }
     tx.execute(
-        "INSERT INTO execution_accounts VALUES (?1,?2,?3,?4,?5,?5,0,0,0,0,0)",
+        "INSERT INTO execution_accounts VALUES (?1,?2,?3,?4,?5,?5,0,0,0,0,0,0)",
         params![
             account.account_id(),
             account.market().code(),
@@ -197,6 +200,121 @@ fn apply_lots(
     Ok(())
 }
 
+/// The fact that ends a protective handoff's claim on its lot.
+///
+/// A claim is not ended by an acknowledgement, a status or an elapsed retry: it
+/// ends when the reduction the operator asked for has happened, or when the
+/// command can no longer be acted on at all.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Resolution<'a> {
+    /// An execution fill reduced the lot to the quantity the command asked to
+    /// be left standing. Carries the broker fill id.
+    Fill(&'a str),
+    /// A matched broker observation confirmed that same reduction. Carries the
+    /// observation id.
+    Reconcile(&'a str),
+    /// The command's own `expires_at_ns` passed, so nobody can act on the
+    /// handoff any more. Caused by the command itself.
+    Expiry,
+}
+
+impl Resolution<'_> {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Fill(_) => "FILL",
+            Self::Reconcile(_) => "RECONCILE",
+            Self::Expiry => "EXPIRY",
+        }
+    }
+}
+
+/// Writes the terminal fact for every unresolved protective handoff of
+/// `account` that `resolution` has just ended.
+///
+/// `human_execution_handoffs` is append-only history and records only whether a
+/// row reached the transport, so on its own "this lot already has a handoff" is
+/// true for the rest of the file's life and the first protective command a lot
+/// receives is the last one it can receive (`GPT-AUTO-CHECK-0056` P0-2). This
+/// is the missing half: the handoff stays in history, and the fact that ended
+/// it is recorded once, immutably, beside it.
+///
+/// The target is the quantity the command asked to leave standing —
+/// `position.quantity − quantity`, which is zero for an exit. A lot at or below
+/// it has been protected; a lot that is simply gone counts as well. A scale
+/// that no longer matches the snapshot is left unresolved: the claim is only
+/// released by a comparison that is actually decidable.
+pub(crate) fn resolve_protect_handoffs(
+    tx: &Transaction<'_>,
+    account: &str,
+    resolution: Resolution<'_>,
+    at: i64,
+) -> std::result::Result<(), DomainError> {
+    let pending: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT h.command_id,h.handoff_json FROM human_execution_handoffs h \
+             LEFT JOIN human_handoff_resolutions r ON r.command_id=h.command_id \
+             WHERE h.account_id=?1 AND r.command_id IS NULL ORDER BY h.rowid",
+        )?;
+        stmt.query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?
+    };
+    for (command_id, stored) in pending {
+        let HumanHandoff::Protect {
+            position,
+            quantity,
+            expires_at_ns,
+            ..
+        } = parse::<HumanHandoff>(&stored)?
+        else {
+            // A reconcile handoff serializes nothing, so there is nothing to
+            // release.
+            continue;
+        };
+        let ended = match resolution {
+            Resolution::Expiry => at > expires_at_ns,
+            Resolution::Fill(_) | Resolution::Reconcile(_) => {
+                let held: Option<(i64, u8)> = tx
+                    .query_row(
+                        "SELECT qty_raw,qty_scale FROM open_positions WHERE position_id=?1",
+                        [position.position_id.as_str()],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let target = position
+                    .quantity
+                    .raw()
+                    .checked_sub(quantity.raw())
+                    .ok_or_else(|| invalid("protective target underflow"))?;
+                match held {
+                    None => true,
+                    Some((raw, scale)) => scale == position.quantity.scale() && raw <= target,
+                }
+            }
+        };
+        if !ended {
+            continue;
+        }
+        let cause = match resolution {
+            Resolution::Fill(id) | Resolution::Reconcile(id) => id,
+            Resolution::Expiry => command_id.as_str(),
+        };
+        tx.execute(
+            "INSERT INTO human_handoff_resolutions \
+             (command_id,account_id,position_id,resolution,cause,resolved_at_ns) \
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                command_id,
+                account,
+                position.position_id,
+                resolution.code(),
+                cause,
+                at
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> Result<()> {
     let Some(applied) = apply_event(tx, update)? else {
         return Ok(());
@@ -227,7 +345,12 @@ pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> R
         for lot in ledger.lots() {
             let pin = lot.management_owner();
             let id = format!("{}:{}", order.account_id(), lot.lot_id().as_str());
-            tx.execute("INSERT INTO open_positions VALUES (?1,?2,?3,?4,?5,0,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16) ON CONFLICT(position_id) DO UPDATE SET qty_raw=excluded.qty_raw,avg_price_raw=excluded.avg_price_raw,updated_at_ns=excluded.updated_at_ns",
+            // `state_revision` advances in the same statement as the state it
+            // names, so no two positions states share an identity even when
+            // they carry the same `updated_at_ns` or the wall clock steps back
+            // (`GPT-AUTO-CHECK-0056` P0-3). The unqualified name on the right
+            // of the upsert is the stored row; `excluded` is the new one.
+            tx.execute("INSERT INTO open_positions VALUES (?1,?2,?3,?4,?5,0,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16,1) ON CONFLICT(position_id) DO UPDATE SET qty_raw=excluded.qty_raw,avg_price_raw=excluded.avg_price_raw,updated_at_ns=excluded.updated_at_ns,state_revision=open_positions.state_revision+1",
                 params![id,order.account_id(),request.account().market().code(),order.instrument_id().as_str(),lot.qty().raw(),lot.avg_cost().raw(),lot.avg_cost().scale(),pin.management_owner_strategy(),pin.strategy_package_id(),pin.package_hash(),pin.package_version(),pin.scenario_id(),pin.originating_scenario_revision(),pin.position_policy_version(),pin.entry_decision_id(),update.occurred_at_ns])?;
             tx.execute("INSERT INTO strategy_instance_ownership VALUES (?1,?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(lot_id) DO NOTHING",params![id,order.account_id(),order.instrument_id().as_str(),pin.management_owner_strategy(),pin.scenario_id(),pin.originating_scenario_revision(),update.occurred_at_ns])?;
         }
@@ -247,6 +370,18 @@ pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> R
         "DELETE FROM pending_buys WHERE intent_id=?1",
         [order.intent_id()],
     )?;
+    // A lot only shrinks on a fill, so a fill is the only execution event that
+    // can discharge a protective handoff. The handoff that asked for this
+    // reduction stops holding the lot before any later protective command is
+    // judged (`GPT-AUTO-CHECK-0056` P0-2).
+    if let OrderEvent::Fill { fill_id, .. } = &update.event {
+        resolve_protect_handoffs(
+            tx,
+            order.account_id(),
+            Resolution::Fill(fill_id.as_str()),
+            update.occurred_at_ns,
+        )?;
+    }
     revalue_account(tx, order.account_id())?;
     invalidate_truth(tx, order.account_id(), order.instrument_id().as_str())
 }
@@ -343,9 +478,21 @@ fn update_reservation(tx: &Transaction<'_>, applied: &Applied) -> Result<()> {
     Ok(())
 }
 
+/// Recomputes the account's derived capital columns from the lot journal.
+///
+/// The conservation identity is
+/// `cash = opening + realized_net_pnl − deployed − reserved − open_fee_basis`
+/// (`IMP-40` §8). The fee term is the entry fee still attached to open
+/// inventory and nothing else: `LotLedger::reduce_lot` subtracts the released
+/// entry fee and the exit fee when it computes realized P&L, so the fees of
+/// settled exits are already inside `realized_pnl` and charging the cumulative
+/// `accrued_fee` here would deduct every one of them twice
+/// (`GPT-AUTO-CHECK-0056` P1-1). The cumulative total is still written, as
+/// reporting evidence, to a column the identity does not read.
 fn revalue_account(tx: &Transaction<'_>, account: &str) -> Result<()> {
     let mut deployed = 0_i64;
-    let mut fees = 0_i64;
+    let mut open_fee_basis = 0_i64;
+    let mut accrued_fee = 0_i64;
     let mut pnl = 0_i64;
     let mut stmt =
         tx.prepare("SELECT DISTINCT instrument_id FROM execution_intents WHERE account_id=?1")?;
@@ -364,10 +511,12 @@ fn revalue_account(tx: &Transaction<'_>, account: &str) -> Result<()> {
                 deployed = deployed
                     .checked_add(lot.cost_basis().raw())
                     .ok_or_else(|| invalid("deployed overflow"))?;
-                fees = fees
+                open_fee_basis = open_fee_basis
+                    .checked_add(lot.entry_fee_basis().raw())
+                    .ok_or_else(|| invalid("fee basis overflow"))?;
+                accrued_fee = accrued_fee
                     .checked_add(lot.accrued_fee().raw())
                     .ok_or_else(|| invalid("fee overflow"))?;
-                // Lot realized P&L is net of fees; account keeps fees separately.
                 pnl = pnl
                     .checked_add(lot.realized_pnl().raw())
                     .ok_or_else(|| invalid("pnl overflow"))?;
@@ -375,7 +524,7 @@ fn revalue_account(tx: &Transaction<'_>, account: &str) -> Result<()> {
         }
     }
     let reserved:i64=tx.query_row("SELECT COALESCE(sum(amount_raw),0) FROM capital_reservations WHERE account_id=?1 AND state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED')",[account],|r|r.get(0))?;
-    tx.execute("UPDATE execution_accounts SET cash_raw=opening_raw+?4-?2-?3-?5,deployed_raw=?2,reserved_raw=?3,realized_pnl_raw=?4,fees_raw=?5,revision=revision+1 WHERE account_id=?1",params![account,deployed,reserved,pnl,fees])?;
+    tx.execute("UPDATE execution_accounts SET cash_raw=opening_raw+?4-?2-?3-?5,deployed_raw=?2,reserved_raw=?3,realized_pnl_raw=?4,open_fee_basis_raw=?5,accrued_fee_raw=?6,revision=revision+1 WHERE account_id=?1",params![account,deployed,reserved,pnl,open_fee_basis,accrued_fee])?;
     Ok(())
 }
 
@@ -428,5 +577,17 @@ pub(crate) fn runtime_truth(
         .orders
         .iter()
         .all(|o| ids.contains(&o.intent_id));
+    // Broker truth that agrees with the local book is the second way a
+    // protective handoff can be discharged: the reduction it asked for is
+    // confirmed by the counterparty, not only by our own journal. A
+    // disagreeing observation resolves nothing.
+    if matched {
+        resolve_protect_handoffs(
+            tx,
+            &observation.account_id,
+            Resolution::Reconcile(&observation.observation_id),
+            observation.observed_at_ns,
+        )?;
+    }
     store_truth(tx, observation, matched)
 }

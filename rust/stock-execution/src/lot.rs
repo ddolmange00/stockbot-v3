@@ -285,9 +285,24 @@ impl PositionLot {
         self.avg_cost
     }
 
-    /// Fees attributed to this lot, never folded into [`Self::avg_cost`].
+    /// Every fee attributed to this lot, entry and exit, never folded into
+    /// [`Self::avg_cost`].
+    ///
+    /// Reporting evidence. The part of it that settled exits is already inside
+    /// [`Self::realized_pnl`], so an account that adds realized P&L to cash must
+    /// not subtract this total as well — it uses [`Self::entry_fee_basis`].
     pub const fn accrued_fee(&self) -> Money {
         self.accrued_fee
+    }
+
+    /// Entry fee still attached to the shares this lot is still holding.
+    ///
+    /// Charged against cash when the shares were bought and not yet released:
+    /// `reduce_lot` releases it share-for-share into realized P&L as the lot is
+    /// sold down, and the final exit releases the exact residual. Zero once the
+    /// lot is closed.
+    pub const fn entry_fee_basis(&self) -> Money {
+        self.entry_fee_basis
     }
 
     /// The pin fixed at open. There is no setter (`IMP-40` 금지: no auto-migrate).
