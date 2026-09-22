@@ -244,11 +244,49 @@ there is no forced-success timeout. An unreleased lease marks a dirty restart.
 An abrupt process death leaves its SQLite lease to expire under the existing
 policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
 
+## Shadow execution adapter (`execution/shadow_adapter.rs`, IMP-80)
+
+`ShadowExecutionAdapter` is the first non-test `ExecutionAdapter`. It answers the
+three seam questions and nothing else: `preflight` projects one injected
+`MarketSnapshot` into the four `PreflightInput` observations (a `STALE`/`MISSING`
+lane and a quote-less continuous point travel through unchanged, so the gate
+denies rather than the adapter guessing); `build_payload` emits the KIS
+`order-cash` request — envelope `path`/`method`/`tr_id` plus the six-field body
+`CANO`/`ACNT_PRDT_CD`/`PDNO`/`ORD_DVSN`/`ORD_QTY`/`ORD_UNPR`, the only order
+payload canon in this repository (`stockbot/execution/brokers/kis_order_client.py`,
+whose own header states those names are documentation-sourced and not
+live-confirmed, so they are `[U]`); `simulate` runs all three `IMP-80` §9 arms on
+one `MarketPath` and returns the REALISTIC arm as `OrderEvent`s (`Ack`, `Fill`
+per simulated fill, `CancelRequested`+`CancelAck` for a TIF/session expiry, since
+`OrderState` has no `EXPIRED`). `observe()` produces the venue's own
+`ReconcileObservation` at `ObservationScope::AllOrders` from execd's record
+replayed through the same `reduce_order`, so no second state machine exists.
+
+Declared, unmeasured parameters (`STRATEGY.md` §15, all `[U]`): the caller states
+the `StressProfile`, both latencies, the session end, the broker lot size and the
+`StaleThresholds`; the arms inherit `QUEUE_SHARE_PPM` 25% and `MAX_CARRY_POINTS`
+5 from `stock-execution`; per-fill fees are rounded **up** to the account's money
+scale, a stated convention until §15 U7 measures the real one. No arm result is
+`calibrated` before `IMP-80` §8.
+
+Gaps this slice does not close: the two non-headline arms live only in memory
+(`ShadowExecutionAdapter::arms`) because no durable table holds an `IMP-80` §13
+`ShadowTradeResult` and `OrderEvent` carries no arm; `build_payload` refuses a
+non-KR order (the overseas body needs an `OVRS_EXCG_CD` nothing here supplies)
+and a non-`DAY` TIF (the KR body has no TIF field and `ORD_DVSN` has no sourced
+IOC/FOK code); every observation — market tape, capital snapshot, venue symbol —
+is injected and has no production producer yet.
+
 ## Validation and remaining integration
 
 `tests/service.rs` exercises injected startup permutations, crash/ACK windows,
 logical deduplication, rollback, protocol/partial-frame isolation, lease fencing,
 clock jumps, ownership, pending shutdown, telemetry isolation and absent peers.
+`tests/shadow_adapter.rs` drives the Shadow adapter end to end through
+`HostService`: realistic-cost market fill with three diverging arms, limit
+no-touch/queue-share partial with lot attribution, auction/halt/VI/closed denies,
+session-end expiry, payload-and-event determinism, `ALL_ORDERS` reconciliation
+against execd's book, and stale/quote-less/unobserved refusals.
 `tests/process_service.rs` runs the exact built binaries with temporary DBs and
 temporary pipe namespaces, including real Windows reconnect, controlled stop,
 stdin EOF and blocked health output. `tests/research.rs` records a trial and its

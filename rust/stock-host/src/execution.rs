@@ -2,6 +2,7 @@
 //! storage functions. Adapters supply observations, never connections or SQL.
 mod execd;
 mod runtime;
+mod shadow_adapter;
 mod storage;
 
 use rusqlite::{Connection, OptionalExtension};
@@ -19,6 +20,10 @@ use stock_runtime::tape::{DecisionStep, StepKind};
 
 pub(crate) use execd::*;
 pub(crate) use runtime::*;
+pub use shadow_adapter::{
+    AccountObservation, ArmResults, KIS_ORD_DVSN_LIMIT, KIS_ORD_DVSN_MARKET, KIS_ORDER_CASH_PATH,
+    KrOrderRouting, MarketSnapshot, ShadowExecutionAdapter, ShadowVenue,
+};
 pub(crate) use storage::*;
 
 pub(crate) type Result<T> = std::result::Result<T, DomainError>;

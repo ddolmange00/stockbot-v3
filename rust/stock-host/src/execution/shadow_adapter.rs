@@ -1,0 +1,1015 @@
+//! The Shadow execution adapter — the first non-test implementation of
+//! [`ExecutionAdapter`] (`plan/impl/IMP-80-SHADOW.md` §2, §3, §9, §10).
+//!
+//! `IMP-80` §2 requires Shadow to travel the *same* path as live and to replace
+//! only the physical boundary. [`ExecutionAdapter`] has no submit method at all,
+//! so there is nothing here to gate: this adapter observes, builds the payload a
+//! live adapter would send, and prices the order against a counterfactual book.
+//! [`DurableExecution::drive`](crate::service::HostService::drive_execution)
+//! persists the would-submit row before `simulate` is ever reached and returns
+//! early in [`ExecutionMode::LiveDryRun`](stock_domain::exec_mode::ExecutionMode),
+//! so the payload and the fill are separately observable.
+//!
+//! # The three methods
+//!
+//! | method | input it is given | what it produces |
+//! |---|---|---|
+//! | `preflight` | the handoff and the host's instant | the four [`PreflightInput`] observations, projected from one [`MarketSnapshot`] |
+//! | `build_payload` | the [`OrderIntent`] | the KIS `order-cash` request, field for field |
+//! | `simulate` | execd's [`OrderRecord`] | the REALISTIC arm as [`OrderEvent`]s, with all three arms kept as [`ArmResults`] |
+//!
+//! # One observation, two projections
+//!
+//! Preflight and the fill model need different views of the same instant: a
+//! [`PreflightQuote`] with an as-of clock and a quality, and a [`MarketPoint`]
+//! with displayed sizes, a session phase and the impact hints. A
+//! [`MarketSnapshot`] is the single datum both are derived from, so the gate and
+//! the fill can never be told two different stories about one instant
+//! (`IMP-CODE-RULES.md` §5: an adapter normalizes, it does not decide).
+//!
+//! Nothing is filled in. A tape with no point at or before the host's instant is
+//! a refusal, not an empty book; a `STALE` or `MISSING` quality travels into
+//! [`MarketState`] unchanged and preflight denies on it
+//! (`DenyReason::MARKET_QUALITY_NOT_HEALTHY`), which is the deny this adapter
+//! exists to produce rather than to paper over.
+//!
+//! # Determinism
+//!
+//! No clock, no randomness, no interior mutability beyond the recorded
+//! observations. Every instant comes from the host (`preflight`'s `now_ns`,
+//! recorded once per intent and reused by `simulate` on every retry) or from the
+//! tape. A fill identity is
+//! `sha256(intent_id, arm, sequence)` under length framing, so the same inputs
+//! produce byte-identical events and one payload hash.
+//!
+//! # What is still a gap
+//!
+//! * **Three-arm persistence.** `IMP-80` §13 states the [`ShadowTradeResult`]
+//!   schema, but no durable table holds one: `execution_would_submits`,
+//!   `orders` and `fills` are the only execd rows, and `OrderEvent` carries no
+//!   arm. The two non-headline arms are therefore held in memory on
+//!   [`ShadowExecutionAdapter::arms`] and are lost on restart. Writing the
+//!   headline arm's fills through `OrderEvent` is the whole of what the current
+//!   contract can carry.
+//! * **US routing.** [`build_payload`](ShadowExecutionAdapter::build_payload)
+//!   refuses a non-KR order: the overseas `order` body needs `OVRS_EXCG_CD`,
+//!   which no value in this workspace supplies.
+//! * **TIF.** The KR `order-cash` body has no time-in-force field and the
+//!   `ORD_DVSN` canon maps only LIMIT and MARKET, so a non-`DAY` order is
+//!   refused rather than mapped to a code that cannot be sourced.
+//! * **Producers.** Every observation below is injected. The market tape, the
+//!   capital snapshot and the venue symbol are all later slices' work.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use stock_domain::error::DomainError;
+use stock_domain::execution::OrderState;
+use stock_domain::instrument::{InstrumentId, VenueSymbol};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Money, Price, Qty, RoundMode};
+use stock_domain::quality::Quality;
+use stock_execution::{
+    Arm, BrokerSnapshot, CapitalAccountSnapshot, FeeSchedule, FillContext, FillIntent, FillModel,
+    FillOutcome, IdealFillModel, InstrumentStatus, MarketPath, MarketPoint, MarketState,
+    ModelVersions, OrderEvent, OrderIntent, OrderKind, OrderRecord, PreflightQuote,
+    RealisticFillModel, Remainder, SessionPhase, ShadowTradeResult, StaleThresholds, StressProfile,
+    StressedFillModel, TimeInForce, reduce_order,
+};
+use stock_position::{FillId, KillState, Side};
+
+use super::{
+    ExecutionAdapter, IntentHandoff, ObservationScope, ObservedFill, ObservedOrder, PreflightInput,
+    ReconcileObservation,
+};
+
+/// The KR `order-cash` endpoint this adapter builds a body for.
+///
+/// Sourced from `stockbot/execution/brokers/kis_order_client.py` `_ORDER_CASH_PATH`,
+/// which is the only order payload canon in this repository. That module states
+/// its own field names are documentation-sourced and not live-confirmed, so
+/// every name below is `[U]` until one real order confirms the shapes.
+pub const KIS_ORDER_CASH_PATH: &str = "/uapi/domestic-stock/v1/trading/order-cash";
+
+/// `ORD_DVSN` for a limit order (`kis_order_client.py` `_ORD_DVSN`).
+pub const KIS_ORD_DVSN_LIMIT: &str = "00";
+
+/// `ORD_DVSN` for a market order (`kis_order_client.py` `_ORD_DVSN`).
+pub const KIS_ORD_DVSN_MARKET: &str = "01";
+
+/// `ORD_UNPR` a market order carries (`kis_order_client.py`: "market order:
+/// price field is `0`").
+const KIS_MARKET_PRICE: &str = "0";
+
+/// The most events one simulated order may produce.
+///
+/// `DurableExecution::drive` refuses an adapter response longer than sixteen,
+/// so the adapter refuses first and says which order it was rather than letting
+/// the chain report an anonymous overflow.
+const MAX_EVENTS: usize = 16;
+
+fn refuse(field: &str, reason: impl Into<String>) -> DomainError {
+    DomainError::InvalidField {
+        field: field.to_string(),
+        reason: reason.into(),
+    }
+}
+
+// ────────────────────────────────────────────────────────────── observations
+
+/// One instant of market evidence, as the shadow venue was handed it.
+///
+/// Wraps a [`MarketPoint`] rather than restating bid/ask/last/volume/session:
+/// the fill models already own that vocabulary, and a second copy would let the
+/// gate and the fill disagree about one instant. The extra axis is the
+/// **observation quality** — the quality of the market-data lane as a whole,
+/// which [`MarketState`] reads and which a quote's own
+/// [`Quality`](stock_domain::quality::Quality) does not answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarketSnapshot {
+    point: MarketPoint,
+    quality: Quality,
+}
+
+impl MarketSnapshot {
+    /// Records one observation.
+    pub const fn new(point: MarketPoint, quality: Quality) -> MarketSnapshot {
+        MarketSnapshot { point, quality }
+    }
+
+    /// The evidence, in the fill models' own vocabulary.
+    pub const fn point(&self) -> MarketPoint {
+        self.point
+    }
+
+    /// Quality of the market-data lane at this instant.
+    pub const fn quality(&self) -> Quality {
+        self.quality
+    }
+
+    /// When this evidence was observed (ns since unix epoch).
+    pub const fn at_ns(&self) -> i64 {
+        self.point.at_ns()
+    }
+}
+
+/// What the broker last said about one account.
+///
+/// The capital figures and the quality of the answer travel together: a
+/// snapshot whose provenance is `STALE` is still the snapshot, and preflight,
+/// not this adapter, decides what that costs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountObservation {
+    snapshot: CapitalAccountSnapshot,
+    truth: Quality,
+}
+
+impl AccountObservation {
+    /// Records the broker's answer and how good it was.
+    pub const fn new(snapshot: CapitalAccountSnapshot, truth: Quality) -> AccountObservation {
+        AccountObservation { snapshot, truth }
+    }
+
+    /// The capital figures.
+    pub const fn snapshot(&self) -> &CapitalAccountSnapshot {
+        &self.snapshot
+    }
+
+    /// Quality of the broker's account truth.
+    pub const fn truth(&self) -> Quality {
+        self.truth
+    }
+}
+
+/// The account axes of the KR `order-cash` body that no [`OrderIntent`] carries.
+///
+/// `CANO` and `ACNT_PRDT_CD` are broker account identity. This adapter never
+/// derives them from the domain `account_id`, and a Shadow deployment states
+/// the non-secret shadow book identity here: the live adapter is where a real
+/// account number belongs (`.claude/rules/security.md`, "비밀 출력 금지").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KrOrderRouting {
+    cano: String,
+    account_product_code: String,
+    tr_id_buy: String,
+    tr_id_sell: String,
+}
+
+impl KrOrderRouting {
+    /// Builds the routing, refusing a blank field.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a blank value: a payload keyed by a
+    /// blank account is not a payload a live run could be compared against.
+    pub fn new(
+        cano: impl Into<String>,
+        account_product_code: impl Into<String>,
+        tr_id_buy: impl Into<String>,
+        tr_id_sell: impl Into<String>,
+    ) -> Result<KrOrderRouting, DomainError> {
+        let routing = KrOrderRouting {
+            cano: cano.into(),
+            account_product_code: account_product_code.into(),
+            tr_id_buy: tr_id_buy.into(),
+            tr_id_sell: tr_id_sell.into(),
+        };
+        for (field, value) in [
+            ("routing.cano", &routing.cano),
+            (
+                "routing.account_product_code",
+                &routing.account_product_code,
+            ),
+            ("routing.tr_id_buy", &routing.tr_id_buy),
+            ("routing.tr_id_sell", &routing.tr_id_sell),
+        ] {
+            if value.trim().is_empty() {
+                return Err(refuse(field, "must not be blank"));
+            }
+        }
+        Ok(routing)
+    }
+
+    /// `tr_id` header for this side.
+    fn tr_id(&self, side: Side) -> &str {
+        match side {
+            Side::Buy => &self.tr_id_buy,
+            Side::Sell => &self.tr_id_sell,
+        }
+    }
+}
+
+// ────────────────────────────────────────────────────────────── venue profile
+
+/// Everything about the simulated venue that is a declared input.
+///
+/// No field has a default. `STRATEGY.md` §15 forbids adopting an unverified
+/// number, and a compiled-in latency or stress level would become the figure
+/// every promotion decision was silently made against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShadowVenue {
+    fees: FeeSchedule,
+    stress: StressProfile,
+    versions: ModelVersions,
+    stale: StaleThresholds,
+    routing: KrOrderRouting,
+    decision_latency_ns: i64,
+    submit_latency_ns: i64,
+    session_end_ns: i64,
+    lot_size: i64,
+}
+
+impl ShadowVenue {
+    /// Declares the venue.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a negative latency or a lot size below
+    /// one share — the broker lot grid has no default, exactly as
+    /// [`BrokerSnapshot::new`] states.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        fees: FeeSchedule,
+        stress: StressProfile,
+        versions: ModelVersions,
+        stale: StaleThresholds,
+        routing: KrOrderRouting,
+        decision_latency_ns: i64,
+        submit_latency_ns: i64,
+        session_end_ns: i64,
+        lot_size: i64,
+    ) -> Result<ShadowVenue, DomainError> {
+        for (field, value) in [
+            ("venue.decision_latency_ns", decision_latency_ns),
+            ("venue.submit_latency_ns", submit_latency_ns),
+        ] {
+            if value < 0 {
+                return Err(refuse(field, format!("must be >= 0, got {value}")));
+            }
+        }
+        if lot_size < 1 {
+            return Err(refuse(
+                "venue.lot_size",
+                format!("must be >= 1 share, got {lot_size}"),
+            ));
+        }
+        Ok(ShadowVenue {
+            fees,
+            stress,
+            versions,
+            stale,
+            routing,
+            decision_latency_ns,
+            submit_latency_ns,
+            session_end_ns,
+            lot_size,
+        })
+    }
+
+    /// Market whose cost schedule and tick grid this venue runs.
+    pub const fn market(&self) -> MarketId {
+        self.fees.market()
+    }
+}
+
+// ────────────────────────────────────────────────────────────── arm results
+
+/// The `IMP-80` §9 triple for one order.
+///
+/// All three are produced or none is: a Shadow result missing an arm is not a
+/// three-arm result, and `STRATEGY.md` §11 separates decision quality from
+/// execution quality by reading them together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArmResults {
+    ideal: ShadowTradeResult,
+    realistic: ShadowTradeResult,
+    stressed: ShadowTradeResult,
+}
+
+impl ArmResults {
+    /// The result of one arm.
+    pub const fn get(&self, arm: Arm) -> &ShadowTradeResult {
+        match arm {
+            Arm::Ideal => &self.ideal,
+            Arm::Realistic => &self.realistic,
+            Arm::Stressed => &self.stressed,
+        }
+    }
+
+    /// The arm whose fills became [`OrderEvent`]s (`IMP-80` §9: the promotion
+    /// headline is REALISTIC together with STRESSED, and REALISTIC is the one a
+    /// position can be booked from).
+    pub const fn headline(&self) -> &ShadowTradeResult {
+        &self.realistic
+    }
+
+    /// All three, in [`Arm::ALL`] order.
+    pub const fn all(&self) -> [&ShadowTradeResult; 3] {
+        [&self.ideal, &self.realistic, &self.stressed]
+    }
+}
+
+/// The venue's own mirror of one order: execd's record replayed through the
+/// same reducer, plus the fills this adapter said happened.
+#[derive(Clone, Debug)]
+struct SimulatedOrder {
+    account_id: String,
+    instrument: InstrumentId,
+    record: OrderRecord,
+    fills: Vec<ObservedFill>,
+}
+
+// ────────────────────────────────────────────────────────────── the adapter
+
+/// A counterfactual venue that answers the three [`ExecutionAdapter`] questions.
+pub struct ShadowExecutionAdapter {
+    venue: ShadowVenue,
+    kill: KillState,
+    accounts: BTreeMap<String, AccountObservation>,
+    symbols: BTreeMap<String, VenueSymbol>,
+    tapes: BTreeMap<String, Vec<MarketSnapshot>>,
+    submissions: BTreeMap<String, i64>,
+    arms: BTreeMap<String, ArmResults>,
+    book: BTreeMap<String, SimulatedOrder>,
+    observations: u32,
+}
+
+impl ShadowExecutionAdapter {
+    /// Builds the adapter around a declared venue. It starts with no market
+    /// evidence, no account answer and no symbol: every one of them is observed.
+    pub fn new(venue: ShadowVenue) -> ShadowExecutionAdapter {
+        ShadowExecutionAdapter {
+            venue,
+            kill: KillState::Clear,
+            accounts: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            tapes: BTreeMap::new(),
+            submissions: BTreeMap::new(),
+            arms: BTreeMap::new(),
+            book: BTreeMap::new(),
+            observations: 0,
+        }
+    }
+
+    /// Latches the kill switch this venue answers under. The latch itself is
+    /// the host's, not the adapter's; this is how it is handed over.
+    pub const fn set_kill(&mut self, kill: KillState) {
+        self.kill = kill;
+    }
+
+    /// Records the broker's answer for one account.
+    pub fn observe_account(&mut self, observation: AccountObservation) {
+        self.accounts
+            .insert(observation.snapshot().account_id().to_string(), observation);
+    }
+
+    /// Declares the venue ticker one instrument trades under.
+    ///
+    /// [`InstrumentId`] is an opaque canonical id by contract, so `PDNO` is
+    /// never parsed out of it.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] when the symbol's market is not the
+    /// venue's.
+    pub fn declare_symbol(
+        &mut self,
+        instrument: &InstrumentId,
+        symbol: VenueSymbol,
+    ) -> Result<(), DomainError> {
+        if symbol.market() != self.venue.market() {
+            return Err(refuse(
+                "symbol.market",
+                format!(
+                    "{} is a {} symbol; this venue trades {}",
+                    symbol.symbol(),
+                    symbol.market().code(),
+                    self.venue.market().code()
+                ),
+            ));
+        }
+        self.symbols.insert(instrument.as_str().to_string(), symbol);
+        Ok(())
+    }
+
+    /// Appends one market observation for `instrument`.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] when the instant does not advance: a tape
+    /// that repeats or goes backwards makes the fill order depend on insertion
+    /// order, which [`MarketPath`] refuses for the same reason.
+    pub fn observe_market(
+        &mut self,
+        instrument: &InstrumentId,
+        snapshot: MarketSnapshot,
+    ) -> Result<(), DomainError> {
+        let tape = self
+            .tapes
+            .entry(instrument.as_str().to_string())
+            .or_default();
+        if let Some(last) = tape.last()
+            && last.at_ns() >= snapshot.at_ns()
+        {
+            return Err(refuse(
+                "market_snapshot.at_ns",
+                format!("{} does not advance on {}", snapshot.at_ns(), last.at_ns()),
+            ));
+        }
+        tape.push(snapshot);
+        Ok(())
+    }
+
+    /// The three arms of one simulated order, while this process holds them.
+    ///
+    /// [`None`] before `simulate` ran, and after any restart: see the module
+    /// docs on three-arm persistence.
+    pub fn arms(&self, intent_id: &str) -> Option<&ArmResults> {
+        self.arms.get(intent_id)
+    }
+
+    /// The instant this adapter recorded as the order's submission.
+    pub fn submitted_at_ns(&self, intent_id: &str) -> Option<i64> {
+        self.submissions.get(intent_id).copied()
+    }
+
+    /// Broker truth for one account and instrument, as this venue knows it.
+    ///
+    /// The scope is always [`ObservationScope::AllOrders`]: the simulated ledger
+    /// *is* the whole truth for this instrument, so an order absent from this
+    /// listing is genuinely absent from the book, and the chain is entitled to
+    /// judge absence as divergence rather than as an open-order listing's
+    /// ordinary silence.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a negative validity window or an
+    /// unrepresentable net quantity.
+    pub fn observe(
+        &mut self,
+        account_id: &str,
+        instrument: &InstrumentId,
+        observed_at_ns: i64,
+        valid_for_ns: i64,
+    ) -> Result<ReconcileObservation, DomainError> {
+        if valid_for_ns < 0 {
+            return Err(refuse(
+                "observation.valid_for_ns",
+                format!("must be >= 0, got {valid_for_ns}"),
+            ));
+        }
+        let valid_until_ns = observed_at_ns
+            .checked_add(valid_for_ns)
+            .ok_or_else(|| refuse("observation.valid_until_ns", "instant left i64"))?;
+
+        let mut orders = Vec::new();
+        let mut net = 0_i64;
+        for simulated in self.book.values() {
+            if simulated.account_id != account_id || &simulated.instrument != instrument {
+                continue;
+            }
+            let record = &simulated.record;
+            net = match record.intent().side() {
+                Side::Buy => net.checked_add(record.cumulative_filled().raw()),
+                Side::Sell => net.checked_sub(record.cumulative_filled().raw()),
+            }
+            .ok_or_else(|| refuse("observation.position_qty", "net quantity left i64"))?;
+            // Before submission the broker knows nothing about the order, so it
+            // is not part of what the listing enumerates.
+            if matches!(record.state(), OrderState::Intent | OrderState::Preflight) {
+                continue;
+            }
+            let broker_order_id = record.order_id().cloned().ok_or_else(|| {
+                refuse("observation.broker_order_id", "submitted order has no id")
+            })?;
+            orders.push(ObservedOrder {
+                intent_id: record.intent().intent_id().to_string(),
+                broker_order_id,
+                state: record.state(),
+                cumulative_filled: record.cumulative_filled(),
+                cancelled: record.cancelled(),
+                avg_fill_price: record.avg_fill_price(),
+                fills: simulated.fills.clone(),
+            });
+        }
+
+        self.observations = self
+            .observations
+            .checked_add(1)
+            .ok_or_else(|| refuse("observation.observation_id", "counter exhausted"))?;
+        Ok(ReconcileObservation {
+            observation_id: format!(
+                "shadow-obs:{account_id}:{}:{:04}",
+                instrument.as_str(),
+                self.observations
+            ),
+            account_id: account_id.to_string(),
+            instrument_id: instrument.clone(),
+            observed_at_ns,
+            valid_until_ns,
+            position_qty: Some(Qty::new(net, 0)?),
+            orders,
+            scope: ObservationScope::AllOrders,
+        })
+    }
+
+    /// The latest observation at or before `now_ns`, or a refusal.
+    fn snapshot_at(
+        &self,
+        instrument: &InstrumentId,
+        now_ns: i64,
+    ) -> Result<MarketSnapshot, DomainError> {
+        self.tapes
+            .get(instrument.as_str())
+            .and_then(|tape| {
+                tape.iter()
+                    .rev()
+                    .find(|snapshot| snapshot.at_ns() <= now_ns)
+                    .copied()
+            })
+            .ok_or_else(|| {
+                refuse(
+                    "market_snapshot",
+                    format!(
+                        "no observation at or before {now_ns} for {}",
+                        instrument.as_str()
+                    ),
+                )
+            })
+    }
+
+    /// The whole tape for `instrument`, as a [`MarketPath`].
+    fn path(&self, instrument: &InstrumentId) -> Result<MarketPath, DomainError> {
+        let points: Vec<MarketPoint> = self
+            .tapes
+            .get(instrument.as_str())
+            .map(|tape| tape.iter().map(MarketSnapshot::point).collect())
+            .unwrap_or_default();
+        MarketPath::new(points).map_err(|error| refuse("market_path", error.to_string()))
+    }
+
+    /// The account answer this order is priced against.
+    fn account(&self, account_id: &str) -> Result<&AccountObservation, DomainError> {
+        self.accounts.get(account_id).ok_or_else(|| {
+            refuse(
+                "account_observation",
+                format!("no capital snapshot for {account_id}"),
+            )
+        })
+    }
+}
+
+/// What a session phase means to the broker gate.
+///
+/// Two axes, because preflight asks two questions and they are not the same
+/// one. `session_open` is "is the continuous book matching": a pre-open, an
+/// auction call and a closed market all answer no, and check 6 denies with
+/// `SESSION_CLOSED`. `instrument_status` is "has the exchange suspended this
+/// name": a halt, a KRX 변동성완화장치 interruption and a price-limit lock all
+/// answer yes, and check 7 denies with `INSTRUMENT_HALTED`.
+const fn broker_view(session: SessionPhase) -> (bool, InstrumentStatus) {
+    if session.is_suspended() {
+        return (true, InstrumentStatus::Halted);
+    }
+    (session.is_continuous(), InstrumentStatus::Tradable)
+}
+
+/// `sha256` over length-framed parts, so no two different tuples can produce
+/// one identity by concatenation.
+fn framed_digest(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.len().to_string().as_bytes());
+        hasher.update(b":");
+        hasher.update(part.as_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Re-expresses `value` at `scale`, rounding **up** when digits must be dropped.
+///
+/// The durable account arithmetic (`execution_accounts`, `open_positions`) adds
+/// raw fee integers at the account's own money scale, while
+/// [`FeeSchedule::fill_fee`] returns the exact fee at the wider rate scale.
+/// Rounding up is the conservative direction — a Shadow P&L is never flattered
+/// by a truncated fee — and the exact figure is what [`ShadowTradeResult`]
+/// keeps. The real per-fill rounding a broker applies is `STRATEGY.md` §15 U7,
+/// unmeasured: this is a stated convention, not a measurement.
+fn fee_at_scale(value: Money, scale: u8) -> Result<Money, DomainError> {
+    if value.scale() <= scale {
+        return value.normalize_to(scale);
+    }
+    let factor = 10_i64
+        .checked_pow(u32::from(value.scale() - scale))
+        .ok_or(DomainError::NumericOverflow)?;
+    value
+        .round_to_tick(factor, RoundMode::Up)?
+        .normalize_to(scale)
+}
+
+/// Renders a fixed-point price the way the KIS body states it.
+///
+/// KR order prices are whole 원, so a fractional scale is refused rather than
+/// rounded: a payload that quietly re-priced the order is not the payload a
+/// live run would be compared against.
+fn kis_price(price: Price) -> Result<String, DomainError> {
+    if price.scale() != 0 {
+        return Err(refuse(
+            "payload.ORD_UNPR",
+            format!(
+                "KR order price must be whole 원, got scale {}",
+                price.scale()
+            ),
+        ));
+    }
+    Ok(price.raw().to_string())
+}
+
+impl ShadowExecutionAdapter {
+    /// Prices `order` on all three arms and records them.
+    fn evaluate_arms(
+        &mut self,
+        order: &OrderRecord,
+        submitted_at_ns: i64,
+    ) -> Result<FillOutcome, DomainError> {
+        let intent = order.intent();
+        let instrument = intent.instrument_id();
+        let path = self.path(instrument)?;
+        let fill_intent = FillIntent::from((intent, submitted_at_ns));
+        // `OrderIntent` carries no strategy deadline, so the DAY session end is
+        // the only deadline this contract can state (`IMP-80` §7).
+        let ctx = FillContext::new(
+            self.venue.decision_latency_ns,
+            self.venue.submit_latency_ns,
+            self.venue.fees.clone(),
+            self.venue.session_end_ns,
+            None,
+        )
+        .map_err(|error| refuse("fill_context", error.to_string()))?;
+
+        let ideal = IdealFillModel::new().evaluate(&fill_intent, &path, &ctx);
+        let realistic = RealisticFillModel::new().evaluate(&fill_intent, &path, &ctx);
+        let stressed =
+            StressedFillModel::new(self.venue.stress).evaluate(&fill_intent, &path, &ctx);
+
+        let evidence = vec![
+            format!(
+                "market_path:{}:{}..{}:{}",
+                instrument.as_str(),
+                path.points().first().map_or(0, |point| point.at_ns()),
+                path.last_at_ns(),
+                path.points().len()
+            ),
+            format!("order:{}", intent.intent_id()),
+        ];
+        let mut results = Vec::with_capacity(3);
+        let mut headline = None;
+        for outcome in [ideal, realistic, stressed] {
+            let outcome = outcome.map_err(|error| refuse("fill_model", error.to_string()))?;
+            let result = ShadowTradeResult::from_outcome(
+                &outcome,
+                &fill_intent,
+                intent.entry_decision_id(),
+                intent.intent_id(),
+                &self.venue.versions,
+                &path,
+                evidence.clone(),
+            )
+            .map_err(|error| refuse("shadow_result", error.to_string()))?;
+            if result.arm() == Arm::Realistic {
+                headline = Some(outcome);
+            }
+            results.push(result);
+        }
+        let mut results = results.into_iter();
+        let (Some(ideal), Some(realistic), Some(stressed), Some(headline)) =
+            (results.next(), results.next(), results.next(), headline)
+        else {
+            return Err(refuse("shadow_result", "three arms did not all report"));
+        };
+        self.arms.insert(
+            intent.intent_id().to_string(),
+            ArmResults {
+                ideal,
+                realistic,
+                stressed,
+            },
+        );
+        Ok(headline)
+    }
+
+    /// Turns the headline outcome into the events execd will apply.
+    fn events_for(
+        &self,
+        order: &OrderRecord,
+        outcome: &FillOutcome,
+    ) -> Result<Vec<OrderEvent>, DomainError> {
+        let intent = order.intent();
+        let money_scale = self
+            .account(intent.account_id())?
+            .snapshot()
+            .cash_available()
+            .scale();
+
+        let mut events = Vec::new();
+        if order.state() == OrderState::Submitted {
+            events.push(OrderEvent::Ack);
+        }
+        let mut filled = 0_i64;
+        for (sequence, fill) in outcome.fills().iter().enumerate() {
+            filled = filled
+                .checked_add(fill.qty().raw())
+                .ok_or_else(|| refuse("simulated_fill.qty", "quantity left i64"))?;
+            let fill_id = FillId::new(framed_digest(&[
+                intent.intent_id(),
+                Arm::Realistic.code(),
+                &sequence.to_string(),
+            ]))
+            .map_err(|error| refuse("simulated_fill.fill_id", error.to_string()))?;
+            events.push(OrderEvent::Fill {
+                fill_id,
+                qty: fill.qty(),
+                price: fill.price(),
+                fee: fee_at_scale(fill.fee(), money_scale)?,
+            });
+        }
+
+        // `OrderState` has no `EXPIRED`: an expiry is the venue killing the
+        // remainder, which the ledger states as a cancel. The cause travels on
+        // the arm result's `Remainder`, not on the order event.
+        if let Remainder::Cancelled(_) = outcome.remainder() {
+            let remaining = order
+                .remaining()
+                .raw()
+                .checked_sub(filled)
+                .ok_or_else(|| refuse("cancel.cancelled_qty", "remainder left i64"))?;
+            events.push(OrderEvent::CancelRequested);
+            events.push(OrderEvent::CancelAck {
+                cancelled_qty: Qty::new(remaining, 0)?,
+            });
+        }
+
+        if events.len() > MAX_EVENTS {
+            return Err(refuse(
+                "simulated_events",
+                format!(
+                    "{} produced {} events, more than the bounded batch of {MAX_EVENTS}",
+                    intent.intent_id(),
+                    events.len()
+                ),
+            ));
+        }
+        Ok(events)
+    }
+
+    /// Replays the emitted events onto the venue's own mirror of the order, so
+    /// [`ShadowExecutionAdapter::observe`] answers from the same reducer execd
+    /// runs rather than from a second, hand-written state machine.
+    fn mirror(&mut self, order: &OrderRecord, events: &[OrderEvent]) -> Result<(), DomainError> {
+        let mut record = order.clone();
+        let mut fills = Vec::new();
+        for event in events {
+            if let OrderEvent::Fill {
+                fill_id,
+                qty,
+                price,
+                fee,
+            } = event
+            {
+                fills.push(ObservedFill {
+                    fill_id: fill_id.clone(),
+                    qty: *qty,
+                    price: *price,
+                    fee: *fee,
+                });
+            }
+            record = reduce_order(&record, event)
+                .map_err(|error| refuse("simulated_order", error.to_string()))?
+                .next;
+        }
+        let intent = record.intent();
+        self.book.insert(
+            intent.intent_id().to_string(),
+            SimulatedOrder {
+                account_id: intent.account_id().to_string(),
+                instrument: intent.instrument_id().clone(),
+                record,
+                fills,
+            },
+        );
+        Ok(())
+    }
+}
+
+impl ExecutionAdapter for ShadowExecutionAdapter {
+    fn preflight(
+        &mut self,
+        handoff: &IntentHandoff,
+        now_ns: i64,
+    ) -> std::result::Result<PreflightInput, String> {
+        let order = &handoff.order;
+        let market = handoff.account().market();
+        if market != self.venue.market() {
+            return Err(refuse(
+                "venue.market",
+                format!(
+                    "order is {} and this venue trades {}",
+                    market.code(),
+                    self.venue.market().code()
+                ),
+            )
+            .to_string());
+        }
+        let observed = self
+            .account(order.account_id())
+            .map_err(|error| error.to_string())?
+            .clone();
+        let snapshot = self
+            .snapshot_at(order.instrument_id(), now_ns)
+            .map_err(|error| error.to_string())?;
+        let (session_open, instrument_status) = broker_view(snapshot.point().session());
+
+        let broker = BrokerSnapshot::new(
+            observed.truth(),
+            session_open,
+            // The simulated venue has no outage of its own; a broker that cannot
+            // take orders is a live-adapter observation.
+            true,
+            instrument_status,
+            self.venue.lot_size,
+            snapshot.at_ns(),
+        )
+        .map_err(|deny| deny.to_string())?;
+        let quote = match snapshot.point().quote() {
+            None => None,
+            Some(book) => Some(
+                PreflightQuote::new(
+                    book.bid(),
+                    book.ask(),
+                    book.bid_size(),
+                    book.ask_size(),
+                    snapshot.at_ns(),
+                    book.quality(),
+                )
+                .map_err(|deny| deny.to_string())?,
+            ),
+        };
+
+        // The first instant this order was handed to the venue is the one every
+        // later retry prices against: a resubmission after a crash must produce
+        // the same fills, not fills against a later book.
+        self.submissions
+            .entry(order.intent_id().to_string())
+            .or_insert(now_ns);
+
+        Ok(PreflightInput {
+            broker,
+            market: MarketState::new(
+                snapshot.quality(),
+                snapshot.at_ns(),
+                self.kill,
+                self.venue.stale,
+            ),
+            quote,
+            account: observed.snapshot().clone(),
+        })
+    }
+
+    fn build_payload(&mut self, order: &OrderIntent) -> std::result::Result<Value, String> {
+        let build = || -> Result<Value, DomainError> {
+            if self.venue.market() != MarketId::Kr {
+                return Err(refuse(
+                    "payload.market",
+                    "only the KR order-cash body has a field canon in this repository; \
+                     the overseas body needs an OVRS_EXCG_CD no value here supplies",
+                ));
+            }
+            if order.tif() != TimeInForce::Day {
+                return Err(refuse(
+                    "payload.tif",
+                    format!(
+                        "the KR order-cash body carries no time-in-force field and ORD_DVSN \
+                         has no sourced code for {}",
+                        order.tif().code()
+                    ),
+                ));
+            }
+            let at_ns = self
+                .submissions
+                .get(order.intent_id())
+                .copied()
+                .ok_or_else(|| {
+                    refuse(
+                        "payload.submitted_at_ns",
+                        format!("{} was never preflighted", order.intent_id()),
+                    )
+                })?;
+            let symbol = self
+                .symbols
+                .get(order.instrument_id().as_str())
+                .ok_or_else(|| {
+                    refuse(
+                        "payload.PDNO",
+                        format!("no venue symbol for {}", order.instrument_id().as_str()),
+                    )
+                })?;
+            if !symbol.is_valid_at(at_ns) {
+                return Err(refuse(
+                    "payload.PDNO",
+                    format!("{} is not the ticker at {at_ns}", symbol.symbol()),
+                ));
+            }
+            if order.qty().scale() != 0 {
+                return Err(refuse(
+                    "payload.ORD_QTY",
+                    format!("must be whole shares, got scale {}", order.qty().scale()),
+                ));
+            }
+            let (division, price) = match (order.kind(), order.limit_price()) {
+                (OrderKind::Limit, Some(limit)) => (KIS_ORD_DVSN_LIMIT, kis_price(limit)?),
+                (OrderKind::Limit, None) => {
+                    return Err(refuse(
+                        "payload.ORD_UNPR",
+                        "a LIMIT order has no limit price",
+                    ));
+                }
+                (OrderKind::Market, _) => (KIS_ORD_DVSN_MARKET, KIS_MARKET_PRICE.to_string()),
+            };
+            Ok(json!({
+                "path": KIS_ORDER_CASH_PATH,
+                "method": "POST",
+                "tr_id": self.venue.routing.tr_id(order.side()),
+                "body": {
+                    "CANO": self.venue.routing.cano,
+                    "ACNT_PRDT_CD": self.venue.routing.account_product_code,
+                    "PDNO": symbol.symbol(),
+                    "ORD_DVSN": division,
+                    "ORD_QTY": order.qty().raw().to_string(),
+                    "ORD_UNPR": price,
+                },
+            }))
+        };
+        build().map_err(|error| error.to_string())
+    }
+
+    fn simulate(&mut self, order: &OrderRecord) -> std::result::Result<Vec<OrderEvent>, String> {
+        let mut run = || -> Result<Vec<OrderEvent>, DomainError> {
+            let submitted_at_ns = self
+                .submissions
+                .get(order.intent().intent_id())
+                .copied()
+                .ok_or_else(|| {
+                    refuse(
+                        "simulate.submitted_at_ns",
+                        format!("{} was never preflighted", order.intent().intent_id()),
+                    )
+                })?;
+            let headline = self.evaluate_arms(order, submitted_at_ns)?;
+            let events = self.events_for(order, &headline)?;
+            self.mirror(order, &events)?;
+            Ok(events)
+        };
+        run().map_err(|error| error.to_string())
+    }
+}
