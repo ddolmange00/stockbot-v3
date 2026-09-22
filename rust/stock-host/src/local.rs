@@ -8,6 +8,7 @@ use stock_runtime::lifecycle::{ConditionStatement, ServiceKind, ServiceState};
 use tokio::sync::mpsc;
 
 use crate::composition::{BootInputs, RuntimeComposition, RuntimeInput};
+use crate::cutover::Deployment;
 use crate::service::{
     Clock, HostError, HostService, ReadinessSource, Request, Result, StopSource, Time,
 };
@@ -65,8 +66,15 @@ enum DataCommand {
     Data { input: RuntimeInput },
 }
 
+const USAGE: &str = "usage: <service> <state-directory> --deployment MANIFEST [--authority-root PATH] [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID]";
+
 struct Options {
     directory: PathBuf,
+    /// Python fence SSOT (`stockbot/shared/paths.py` `DATA_STATE_DIR`). Defaults to the state
+    /// directory; an explicit value is what lets the SQLite home live somewhere else without
+    /// leaving the legacy boundary open.
+    authority_root: PathBuf,
+    deployment: PathBuf,
     session: String,
     pipe: Option<PipeOptions>,
     #[cfg(windows)]
@@ -81,7 +89,7 @@ struct PipeOptions {
 
 fn options() -> Result<Options> {
     let mut args = std::env::args().skip(1);
-    let directory = args.next().ok_or(HostError::Contract("usage: <service> <state-directory> [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID]"))?;
+    let directory = PathBuf::from(args.next().ok_or(HostError::Contract(USAGE))?);
     let mut session = "stock-host.execution.v1".to_string();
     let mut namespace = None;
     let mut runtime_sid = None;
@@ -91,6 +99,8 @@ fn options() -> Result<Options> {
     let mut human_account = None;
     let mut boot_path = None;
     let mut boot_hash = None;
+    let mut deployment = None;
+    let mut authority_root = None;
     while let Some(flag) = args.next() {
         let value = args
             .next()
@@ -108,6 +118,8 @@ fn options() -> Result<Options> {
             "--human-account" => &mut human_account,
             "--boot" => &mut boot_path,
             "--boot-sha256" => &mut boot_hash,
+            "--deployment" => &mut deployment,
+            "--authority-root" => &mut authority_root,
             _ => return Err(HostError::Contract("unknown service option")),
         };
         if slot.replace(value).is_some() {
@@ -157,8 +169,15 @@ fn options() -> Result<Options> {
             ));
         }
     };
+    // Fail-closed rather than starting a service whose host-owned readiness can never be met:
+    // without a deployment manifest there is no selected ReleaseBundle and no cutover gate.
+    let deployment = deployment.ok_or(HostError::Contract(
+        "--deployment MANIFEST is required; a service without it can never reach READY",
+    ))?;
     Ok(Options {
-        directory: directory.into(),
+        authority_root: authority_root.map_or_else(|| directory.clone(), PathBuf::from),
+        directory,
+        deployment: deployment.into(),
         session,
         pipe,
         #[cfg(windows)]
@@ -185,9 +204,31 @@ pub fn main_for(kind: ServiceKind) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            // A refusal must name its own reason: one fixed sentence for every failure hid
+            // cutover, bundle and lease faults behind the same line. `Contract` messages are
+            // fixed host-authored strings with no input echo, so they print verbatim; parser,
+            // SQLite and I/O errors can embed hostile field values and stay a typed code.
+            eprintln!(
+                "host startup/runtime refused; no Python fallback: {}",
+                code(&error)
+            );
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Secret-free refusal code. Only `Contract` carries a host-authored literal.
+fn code(error: &HostError) -> &'static str {
+    match error {
+        HostError::Contract(reason) => reason,
+        HostError::Domain(_) => "DURABLE_STATE_FAILED",
+        HostError::Ipc(_) => "EXECUTION_TRANSPORT_FAILED",
+        HostError::Lifecycle(_) => "LIFECYCLE_REFUSED",
+        HostError::Io(_) => "HOST_IO_FAILED",
+        HostError::Json(_) => "HOST_DOCUMENT_INVALID",
+        HostError::Surface(_) => "HUMAN_COMMAND_KERNEL_REFUSED",
+        HostError::Composition(_) => "RUNTIME_COMPOSITION_REFUSED",
+        HostError::Fenced => "HOST_WRITER_FENCED",
     }
 }
 
@@ -250,6 +291,17 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     };
     let mut clock = OsClock(Instant::now());
     let now = clock.sample()?;
+    let deployment = Deployment::load(
+        &options.directory,
+        &options.authority_root,
+        &options.deployment,
+        kind,
+    )?;
+    deployment.verify_rollback()?;
+    // THE cutover step, before any SQLite file exists: a live legacy daemon, an autostart
+    // residue or an unflat legacy book refuses the boot instead of latching the Python fence
+    // out from under a running old runner. Already cut over = the marker matches = no-op.
+    deployment.cutover(now.unix_ns)?;
     let mut host = HostService::open(
         &options.directory,
         kind,
@@ -258,6 +310,13 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         LeasePolicy::DEFAULT,
         IPC_TIMEOUT_NS,
     )?;
+    host.select_release(deployment.compatibility())?;
+    // A failing first sample is NOT a startup failure: an absent execd or a shrinking disk must
+    // leave the service running, read-only and not READY, with the reason in the snapshot.
+    let mut observed_at = now.monotonic_ns;
+    let _ = observe(&mut host, &deployment, now);
+    let mut observed_connected = host.snapshot().execution_connected;
+    let resample_ns = (deployment.max_age_ns() / 4).max(TICK.as_nanos() as i64);
     let mut input = commands();
     let mut evidence = BootEvidence(
         boot.map(|boot| RuntimeComposition::new(boot, now))
@@ -298,6 +357,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             if let Ok(incoming) = server.incoming.try_recv() {
                 server.handle(incoming, &mut host, now)?;
             }
+        }
+        // Host evidence EXPIRES (`observation_max_age_ns`). Re-sampling well inside that window
+        // keeps a stale inventory from passing as current; re-sampling the moment the execution
+        // peer connects or drops is what makes the runtime's execution health a live fact rather
+        // than whatever it happened to be at boot. A refused sample only withdraws evidence.
+        let connected = host.snapshot().execution_connected;
+        if now.monotonic_ns - observed_at >= resample_ns || connected != observed_connected {
+            observed_at = now.monotonic_ns;
+            observed_connected = connected;
+            let _ = observe(&mut host, &deployment, now);
         }
         // At most one local command per tick; a control flood cannot starve lease/IPC.
         if let Ok(command) = input.try_recv() {
@@ -389,6 +458,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             previous = encoded;
         }
     }
+}
+
+/// One complete host sample: the schema/integrity read, the live peer state and the OS
+/// inventory. `observe_host` withdraws the previous PASS when this one fails, so a refused
+/// sample can only lose readiness, never keep a stale one.
+fn observe(host: &mut HostService, deployment: &Deployment, now: Time) -> Result<()> {
+    let storage_verified = host.verify_storage().is_ok();
+    let connected = host.snapshot().execution_connected;
+    let observation = deployment.observe(now.unix_ns, connected, storage_verified)?;
+    host.observe_host(observation, now, deployment.max_age_ns())
 }
 
 // An absent/slow/broken health consumer cannot backpressure the execution loop.

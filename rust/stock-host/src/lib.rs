@@ -1,8 +1,11 @@
 //! Offline-capable process composition. No broker client or submit capability.
 pub mod composition;
+pub mod cutover;
 pub mod execution;
 pub mod human;
 pub mod human_ipc;
 pub mod local;
 pub mod observability;
+pub mod recovery;
+pub mod safety;
 pub mod service;

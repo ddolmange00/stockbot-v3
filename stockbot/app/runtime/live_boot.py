@@ -193,6 +193,8 @@ def build_live_runtime(
     resolves from KIS_ENV (paper read-only | prod live); mode only changes the run_id stamp, the
     write partition, and the broker label. flow/10/plan/03 D0-S1.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     config = from_settings(settings)                 # paper (shadow) | prod (live), fail-closed on env/URL
 
     run_id = make_run_id(mode, _compact_stamp(now_iso), nonce)

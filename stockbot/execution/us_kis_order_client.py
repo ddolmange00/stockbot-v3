@@ -109,6 +109,8 @@ class UsKisOrderClient:
         )
 
     def _assert_can_trade(self) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if self._config.env != "prod":
             raise UsOrderGateError(
                 f"US order client refuses non-prod env {self._config.env!r} "

@@ -235,6 +235,8 @@ class RiskEngine:
         rr_ratio = (tp1_target - entry) / (entry - stop_loss). Caller computes this.
         Pass None to skip the R:R check; RiskResult.rr_checked will be False.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         block = self._check_hard_blocks(ctx, portfolio, rr_ratio)
         if block is not None:
             code, reason = block

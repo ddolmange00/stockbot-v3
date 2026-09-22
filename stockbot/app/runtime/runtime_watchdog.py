@@ -194,6 +194,8 @@ def run_watchdog_once(
     restart_window_sec: float = 300.0,
 ) -> WatchdogResult:
     """Evaluate the active runtime and restart only a proven-dead expected process."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     manifest = read_runtime_manifest(state_root)
     if manifest is None:
         return WatchdogResult("manifest_unknown", "active runtime manifest missing or corrupt")
@@ -270,6 +272,8 @@ def _restart_runtime_and_verify(
     verify_interval_sec: float = 0.25,
 ) -> bool:
     """Start the runner and prove that a new OS process survives before reporting success."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     root_path = Path(root).resolve()
     previous = manifest_reader(state_root)
     previous_boot_id = previous.boot_id if previous is not None else None
@@ -367,6 +371,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     args = _parse_args(argv)
     settings = load_env(args.env_file)
     configure_logging(

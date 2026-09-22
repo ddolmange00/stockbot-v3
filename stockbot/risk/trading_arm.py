@@ -58,6 +58,8 @@ def read_trading_arm(state_path: Path, now: datetime) -> bool:
     # a narrow catch that let UnicodeDecodeError / huge-int ValueError / RecursionError / exists()
     # OSError ESCAPE). This runs EACH tick BEFORE order_tick (the protective-exit section), so it must
     # never propagate — a disarmed false-negative is strictly safer than crashing the protective SELL.
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     state = read_json_state(state_path)
     if state is JsonStateRead.MISSING:
         return False  # not armed yet — the normal "no arm" state (silent, no per-tick log spam)
@@ -88,6 +90,8 @@ def read_trading_arm(state_path: Path, now: datetime) -> bool:
 def write_trading_arm(state_path: Path, armed_until: datetime) -> None:
     """Atomically arm trading until ``armed_until`` (atomic write: a reader sees old-or-complete,
     never a truncated arm). The operator runs this via ``--arm-minutes`` at boot for one session."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     write_json(state_path, {"armed_until_utc": _coerce_utc(armed_until).isoformat()})
     log.warning("trading_armed", extra={"armed_until_utc": _coerce_utc(armed_until).isoformat()})
 
@@ -97,6 +101,8 @@ def arm_for_minutes(state_path: Path, minutes: float, now: datetime) -> datetime
     written. minutes must be > 0 (the caller only arms on a positive --arm-minutes). Clamping is
     toward the SAFE direction (a shorter window can only make entries pause earlier, never enable
     multi-day unattended trading); a clamp is logged so the operator sees their value was capped."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     effective = min(minutes, MAX_ARM_MINUTES)
     if effective < minutes:
         log.warning(

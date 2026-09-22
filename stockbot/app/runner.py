@@ -1804,6 +1804,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     args = _parse_args(argv)
     settings = load_env(args.env_file)
     try:

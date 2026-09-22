@@ -127,6 +127,8 @@ log = get_logger(__name__)
 
 class PositionManager:
     def __init__(self, params: ManageParams | None = None) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._p = params or ManageParams()
         #: 보유 상한 분기가 캘린더 미상으로 못 돈 포지션 키(경고 1회 억제 — 상태가 풀리면 제거).
         self._holding_limit_unknown: set[str] = set()
@@ -152,6 +154,8 @@ class PositionManager:
         return replace(self._p, **dict(spec.manage))
 
     def manage(self, position: Position, ctx: ManageContext) -> ManageResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         p = self._params_for(position)
         r = position.per_share_risk
         entry = position.entry_price

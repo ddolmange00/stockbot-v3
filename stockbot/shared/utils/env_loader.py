@@ -270,6 +270,8 @@ class TraderEnvGuard:
 
     @staticmethod
     def check(settings: Settings) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority(settings)
         kis_env = settings.get("KIS_ENV", "").strip().upper()
         if kis_env not in ("PAPER", "PROD"):
             raise BootGuardError(

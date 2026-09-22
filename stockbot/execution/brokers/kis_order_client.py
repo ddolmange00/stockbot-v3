@@ -109,6 +109,8 @@ class KisOrderClient:
     def _assert_can_trade(self) -> None:
         # Three independent live gates — each raises its OWN error (no relaxation,
         # no combined short-circuit) so the log names the exact gate that closed.
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if self._config.env != "prod":
             raise OrderGateError(
                 f"order client refuses non-prod env {self._config.env!r} "

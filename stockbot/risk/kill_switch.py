@@ -61,11 +61,15 @@ class KillSwitch:
     """``now`` = 자동 해제 판정 기준 **시각**(aware datetime). None = 지금(UTC)."""
 
     def __init__(self, state_path: Path, *, now: datetime | None = None) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._path = state_path
         self._now = now if now is not None else utc_now()
         self._active = self._load()
 
     def is_active(self) -> bool:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._active
 
     def activate(self, reason: str, *, auto_release_at: str | None = None) -> None:
@@ -76,6 +80,10 @@ class KillSwitch:
         그대로다. 시각이 **미상**이면(캘린더 판정 불가) 호출부가 None 을 넘겨 무기한으로 잠근다 —
         모르는 시각을 날조해 조기 해제하지 않는다.
         """
+        from stockbot.shared.legacy_retirement import (
+            require_legacy_authority_for_protective_write,
+        )
+        require_legacy_authority_for_protective_write()
         if self._active:
             return
         self._active = True
@@ -98,6 +106,10 @@ class KillSwitch:
 
     def deactivate(self) -> None:
         """Manual reset. Prior activation reason is logged for audit."""
+        from stockbot.shared.legacy_retirement import (
+            require_legacy_authority_for_protective_write,
+        )
+        require_legacy_authority_for_protective_write()
         prior_reason = self._read_reason()
         self._active = False
         # atomic + parent mkdir(write_json) — 기존 write_text는 mkdir이 없어 부모 디렉토리 부재 시
@@ -228,6 +240,11 @@ def read_active(state_path: Path, *, now: datetime | None = None) -> bool:
     unforeseen error in KillSwitch construction must still fail SAFE (ACTIVE = block entries, log,
     never crash the loop) rather than skip the protective/synthetic-stop SELL.
     """
+    # 권위 게이트는 backstop **밖**이다: 컷오버 뒤 이 판독은 "kill ACTIVE" 가 아니라 **거부**여야
+    # 하고(tests/unit/test_legacy_retirement.py::test_cached_kill_and_position_writer_refuse_before_io),
+    # ACTIVE 로 강등하면 구 러너가 Rust 컷오버를 "운영자가 걸어둔 정지"로 오인한다.
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     try:
         return KillSwitch(state_path, now=now).is_active()
     except Exception:  # backstop: a kill-switch read must NEVER crash the protective-exit tick
@@ -281,6 +298,9 @@ def read_pause_active(state_path: Path) -> bool:
     컨트롤 → **True(진입 동결·보수)** — 열림(fail-open)으로 무시하면 운영자가 걸어둔 정지가
     조용히 풀리는 방향이라 잠김이 안전하다. 손상 상태는 대시보드 표면(entry_paused)에 드러난다.
     """
+    # kill 의 read_active 와 동형 — 권위 게이트는 backstop 밖(컷오버는 pause 가 아니라 거부다).
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     try:
         state = read_json_state(state_path)
         if state is JsonStateRead.MISSING:

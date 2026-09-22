@@ -682,6 +682,8 @@ class UsShadowBook:
         band_transition_sink: BandTransitionSink | None = None,
         event_window_stamp: EventWindowStampFn | None = None,
     ) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._path = Path(path)
         # 관리 판정 SSOT — KR 과 **같은 decider**. 시장 파라미터는 조립 루트가 주입한다(기본값
         # 없음: 조용한 기본이 들어오면 US 가 집행할 수 없는 제안[ADD/승격/재시나리오]이 켜진 채로
@@ -760,6 +762,8 @@ class UsShadowBook:
         ``nav_basis_flatten_pending``) — 등록이 정리 청산보다 앞서 도는 틱에 새 기준 계획이
         등록되고 그 계획이 폐기·영구 소비되던 경로의 수리다(safety S2-1).
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self.nav_basis_flatten is not None
 
     def _flatten_owns_symbol(self, symbol: str) -> bool:
@@ -934,6 +938,10 @@ class UsShadowBook:
         )
 
     def persist(self) -> None:
+        from stockbot.shared.legacy_retirement import (
+            require_legacy_authority_for_protective_write,
+        )
+        require_legacy_authority_for_protective_write()
         write_json(
             self._path,
             {
@@ -1037,6 +1045,8 @@ class UsShadowBook:
         ``per_share_risk``)보다 더 많은 신규 등록을 허용한다 — 단일 장부 한 판정식이 시장마다
         다른 뜻이 되는 자리였다. 대기 leg 은 아직 진입 전이라 계획 스톱 기준 그대로다.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         open_risk = sum(
             p.qty * max(0.0, p.per_share_risk()) for p in self.positions.values()
         )
@@ -1092,6 +1102,8 @@ class UsShadowBook:
 
         ``gate=None`` = 거버너 inert(호출자가 분모를 조립하지 못한 경우 — 러너는 그때 등록 자체를
         skip 하므로 이 경로는 테스트/도구 전용이다)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         added = 0
         event_window: dict[str, Any] | None = None
         window_resolved = False
@@ -1193,6 +1205,8 @@ class UsShadowBook:
 
     # ── 세션 경계 정리: 지난 거래일의 pending 은 reap(후보 D-day 유효 계약) ────────────
     def reap_expired_pending(self, current_trading_date: str) -> list[str]:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         reaped = [p.symbol for p in self.pending if p.trading_date != current_trading_date]
         if reaped:
             self.pending = [
@@ -1265,6 +1279,8 @@ class UsShadowBook:
         NAV 가 비유한/<=0 이면 **아무것도 갱신하지 않고** 현재 값을 그대로 돌려준다(날조 금지 —
         판정 불가는 호출측이 ``None`` 으로 읽는다).
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         peak_restated = self._peak_restated_krw(fx_rate)
         if math.isfinite(nav_krw) and nav_krw > 0.0:
             if self.session_anchor_nav_krw is None:
@@ -1287,6 +1303,8 @@ class UsShadowBook:
 
         ``None`` 입력(= KR 항 미확인)은 동결하지 않는다 — 없는 사실을 0 으로 굳히지 않는다.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if self.kr_realized_today_krw_at_anchor is None and kr_realized_today_krw is not None:
             self.kr_realized_today_krw_at_anchor = kr_realized_today_krw
             self._dirty = True
@@ -1315,6 +1333,8 @@ class UsShadowBook:
         ``last_price`` 가 0 인 포지션(진입 후 무관측)의 폴백 ``avg_price`` 는 정규장 체결가다 —
         진입 fill 자체가 REGULAR 에서만 일어나므로(fills ⊂ manage 창) 이 폴백은 규칙과 정합한다.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         report = UsStaleCloseReport()
         with self._transaction():   # 강제청산도 원장을 내므로 같은 emit-after-persist 경계
             for pos in list(self.positions.values()):
@@ -1386,6 +1406,8 @@ class UsShadowBook:
         일손실 앵커 재시딩). 따라서 재기동을 몇 번 하든, 첫 틱이 장외였든, 일부 종목의 시세 폴이
         실패했든 남은 종목은 계속 시도된다.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         report = UsNavBasisFlattenReport()
         request = self.nav_basis_flatten
         if request is None:
@@ -1514,6 +1536,8 @@ class UsShadowBook:
         shadow_lifecycle.py:4385-4400 payload 동형). 미제공(외부 수동 호출) = 이벤트 없이 상태만
         변경 — TradeEvent 는 ts 가 필수라 시각 없이 사건을 날조하지 않는다.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         pos = self.positions.get(symbol)
         if pos is None or not (math.isfinite(new_stop) and new_stop > 0):
             return False
@@ -1625,6 +1649,8 @@ class UsShadowBook:
         **원자성(S2-1)**: 이 심볼의 변이는 메서드 끝에서 한 번에 확정된다 — 상태를 먼저 영속하고
         그 다음에 원장을 낸다(:meth:`_commit`). 러너의 tick 말 persist 를 기다리지 않으므로 tick
         중간 크래시가 "원장에만 있는 청산"을 남기지 못한다."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         report = UsTickReport()
         if not (math.isfinite(last) and last > 0):
             return report  # 쓰레기 가격에 행동 금지(날조 fill/청산 차단)

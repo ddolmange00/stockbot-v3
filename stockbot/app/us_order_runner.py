@@ -247,6 +247,8 @@ class UsLiveClients:
 def build_us_order_clients(settings: Settings, *, http: httpx.Client | None = None) -> UsLiveClients:
     """account-capable prod read client + gated order client 조립(토큰·config 공유). 게이트 미충족은
     UsKisOrderClient 구성이 fail-closed(UsOrderGateError) — 러너 main 이 명시 로그 후 exit≠0."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     config = from_settings(settings)  # paper|prod, fail-closed on env/URL
     client = http if http is not None else httpx.Client(timeout=10.0)
     state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
@@ -752,6 +754,8 @@ def us_order_tick(
     cost_model: UsCostModel | None = None,
 ) -> dict:
     """1 tick: reconcile → assess → manage/exit(always) → entry(gated). breach 플래그 반환(루프가 kill)."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     cost_model = cost_model or UsCostModel()
     trading_date = market_trading_date("US", now)
     local_yyyymmdd = trading_date.replace("-", "")
@@ -840,6 +844,8 @@ def run_us_order_loop(
     거래일 개장 시각**에 자동 해제되는 스탬프를 싣는다(KR 과 같은 계약 — 구 코드는 스탬프가 없어
     US 일손실 트립만 무기한이었다). 누적 DD 는 진입을 막지도 kill 하지도 않고 경고 + 회고 의제
     원장으로만 나간다(safety-audit S2-2)."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     poll_sec = env_float(settings, "US_LIVE_POLL_SEC", 10.0)
     auto_kill = settings.get_bool("US_LIVE_AUTO_KILL", default=True)  # 무인 방어 = 기본 ON(§6-5)
     agenda = ReviewAgendaLedger(_us_live_log_dir(settings))  # 에피소드 dedup 은 루프 수명과 같다
@@ -880,6 +886,8 @@ def run_us_order_loop(
 
 
 def main(argv: list[str] | None = None) -> int:
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     args = argv if argv is not None else sys.argv[1:]
     loop = "--loop" in args
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

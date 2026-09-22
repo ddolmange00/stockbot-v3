@@ -614,6 +614,10 @@ class RuntimeStateStore:
 
     def save(self, state: RuntimeState) -> None:
         """Atomically persist the current managed positions + external declarations + daily P&L."""
+        from stockbot.shared.legacy_retirement import (
+            require_legacy_authority_for_protective_write,
+        )
+        require_legacy_authority_for_protective_write()
         write_json(
             self._path,
             {
@@ -667,6 +671,8 @@ class RuntimeStateStore:
         boot (no positions yet); a corrupt or wrong-version file is NOT a cold boot and
         must not be silently treated as 'no positions' (that abandons real inventory).
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         try:
             data = read_json_or_none(self._path)
         except json.JSONDecodeError as exc:

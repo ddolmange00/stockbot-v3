@@ -74,6 +74,10 @@ class UsCashLedger:
         return led
 
     def persist(self) -> None:
+        from stockbot.shared.legacy_retirement import (
+            require_legacy_authority_for_protective_write,
+        )
+        require_legacy_authority_for_protective_write()
         write_json(self.path, {
             "schema_version": "us_cash_ledger.v1",
             "cash_usd": self.cash_usd,
@@ -97,6 +101,8 @@ class UsCashLedger:
 
     def on_buy_fill(self, symbol: str, qty: int, price: float, cost: float) -> None:
         """매수 체결 = 현금 차감(브로커 진실이라 무조건 반영·과커밋은 warn). 코스트베이시스 갱신."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         sym = symbol.upper()
         self.cash_usd -= qty * price + cost
         if self.cash_usd < -_EPS:
@@ -111,6 +117,8 @@ class UsCashLedger:
 
     def on_sell_fill(self, symbol: str, qty: int, price: float, cost: float) -> None:
         """매도 체결 = 현금 증가. 포지션 수량 감소(전량 시 제거·avg 는 코스트베이시스 유지)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         sym = symbol.upper()
         self.cash_usd += qty * price - cost
         pos = self.positions.get(sym)

@@ -153,6 +153,8 @@ class OrderSidecarRegistry:
     """
 
     def __init__(self) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._lock = threading.Lock()
         self._by_id: dict[str, OrderSidecar] = {}
         self._id_by_odno: dict[str, str] = {}
@@ -181,6 +183,8 @@ class OrderSidecarRegistry:
 
         Raises on a duplicate order_id (wiring bug — mirrors the OSM's duplicate guard).
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         sidecar = OrderSidecar(
             osm_order_id=order_id,
             symbol=symbol,
@@ -212,6 +216,8 @@ class OrderSidecarRegistry:
         order — the order client already fails closed on this, mirrored here), or an ODNO
         that collides with a DIFFERENT local order.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if not broker_order_no.strip() or not org_no.strip():
             raise OrderSidecarError(
                 f"attach_ack for {order_id!r} needs a non-empty ODNO + org_no"
@@ -237,11 +243,15 @@ class OrderSidecarRegistry:
         return updated
 
     def get(self, order_id: str) -> OrderSidecar | None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             return self._by_id.get(order_id)
 
     def by_broker_order_no(self, odno: str) -> OrderSidecar | None:
         """Resolve a broker ODNO back to its local sidecar (orphan/reconcile lookups)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             oid = self._id_by_odno.get(odno)
             return self._by_id.get(oid) if oid is not None else None
@@ -252,6 +262,8 @@ class OrderSidecarRegistry:
         Fail-closed: an un-acked order has no broker ids to cancel/replace with; the
         caller must reconcile rather than guess.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             sidecar = self._by_id.get(order_id)
         if sidecar is None:
@@ -267,6 +279,8 @@ class OrderSidecarRegistry:
         caller-sourced ``fill_price`` (output2 / snapshot / exit-trigger — NEVER the
         balance row, CRITICAL #2). Raises if the order is unknown or not a SELL.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             sidecar = self._by_id.get(order_id)
         if sidecar is None:
@@ -279,5 +293,7 @@ class OrderSidecarRegistry:
 
     def all_sidecars(self) -> tuple[OrderSidecar, ...]:
         """Read-only snapshot (for logging / the future durable persist at S7)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             return tuple(self._by_id.values())

@@ -2,6 +2,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
+    Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
     mpsc,
 };
@@ -10,10 +11,23 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
+#[path = "support/deployment.rs"]
+mod support;
+
 const RUNTIME: &str = env!("CARGO_BIN_EXE_stock-runtime");
 const EXECD: &str = env!("CARGO_BIN_EXE_stock-execd");
 #[cfg(windows)]
 const HUMAN: &str = env!("CARGO_BIN_EXE_stock-human");
+
+/// The cutover inventory observes the OS, so two services of THIS installation running at once
+/// is a real duplicate-authority condition. These tests therefore run one deployment at a time
+/// (`real_named_pipe_...` holds a single guard for its runtime+execd pair).
+fn serial() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 struct Temp(PathBuf);
 impl Temp {
@@ -26,6 +40,20 @@ impl Temp {
         ));
         std::fs::create_dir(&path).unwrap();
         Self(path)
+    }
+
+    /// The deployment inputs live under `.deploy/` so the state directory itself still only
+    /// receives what the services create.
+    fn deployment(&self, digests: (String, String), rollback: Option<u64>) -> PathBuf {
+        let configuration = self.0.join(".deploy");
+        std::fs::create_dir_all(&configuration).unwrap();
+        let legacy = support::empty_legacy_root(&configuration);
+        let bundle = support::write_release_bundle(&configuration, digests);
+        support::write_deployment(&configuration, &bundle, &legacy, rollback)
+    }
+
+    fn deployed(&self) -> PathBuf {
+        self.deployment(("1".repeat(64), "2".repeat(64)), None)
     }
 }
 impl Drop for Temp {
@@ -40,9 +68,11 @@ struct Process {
     snapshots: mpsc::Receiver<Value>,
 }
 impl Process {
-    fn start(binary: &str, root: &Path, args: &[&str]) -> Self {
+    fn start(binary: &str, root: &Path, deployment: &Path, args: &[&str]) -> Self {
         let mut child = Command::new(binary)
             .arg(root)
+            .arg("--deployment")
+            .arg(deployment)
             .args(args)
             .current_dir(root)
             .stdin(Stdio::piped())
@@ -116,21 +146,30 @@ fn db(root: &Path, filename: &str) -> Connection {
 
 #[test]
 fn binaries_stay_running_fail_closed_then_drain_and_restart() {
-    for (binary, filename, other) in [
-        (RUNTIME, "runtime.sqlite", "execution.sqlite"),
-        (EXECD, "execution.sqlite", "runtime.sqlite"),
+    let _serial = serial();
+    for (binary, filename, other, host_verified) in [
+        (RUNTIME, "runtime.sqlite", "execution.sqlite", false),
+        (EXECD, "execution.sqlite", "runtime.sqlite", true),
     ] {
         let temp = Temp::new();
+        let deployment = temp.deployed();
         for token in 1..=2 {
-            let mut process = Process::start(binary, &temp.0, &[]);
+            let mut process = Process::start(binary, &temp.0, &deployment, &[]);
             let value = process.health(|_| true);
             assert_ne!(value["lifecycle_state"], "READY");
             assert_eq!(value["broker_write_capable"], false);
             assert_eq!(value["new_risk_blocked"], true);
             assert_eq!(value["dirty_restart"], false);
             assert_eq!(value["lease_token"], token);
+            // The deployment adapter really ran: a bundle is selected, and the host sample is
+            // verified for the service whose execution health it can actually observe. The
+            // runtime's execution service is its absent execd peer, so it stays unverified.
+            assert_eq!(value["release_identity"].as_str().map(str::len), Some(64));
+            let verified = process.health(|s| s["host_safety_verified"] == host_verified);
+            assert_eq!(verified["host_safety_verified"], host_verified);
             assert!(process.child.try_wait().unwrap().is_none());
             assert!(!temp.0.join(other).exists());
+            assert!(temp.0.join("rust-authority.v1").exists(), "cutover marker");
             process.stop();
             let conn = db(&temp.0, filename);
             let pid: i64 = conn
@@ -141,18 +180,84 @@ fn binaries_stay_running_fail_closed_then_drain_and_restart() {
     }
 }
 
+/// The cutover gate is part of startup: legacy holdings that were never handed over refuse the
+/// boot, and the refusal leaves no marker and no SQLite file behind.
+#[test]
+fn a_refused_cutover_never_starts_the_service_or_latches_the_python_fence() {
+    let _serial = serial();
+    let temp = Temp::new();
+    let deployment = temp.deployed();
+    std::fs::write(
+        temp.0.join("runtime_state.json"),
+        br#"{"version":3,"positions":{"005930|S04_TREND_PULLBACK":{"qty":10}}}"#,
+    )
+    .unwrap();
+    for binary in [RUNTIME, EXECD] {
+        let output = Command::new(binary)
+            .arg(&temp.0)
+            .arg("--deployment")
+            .arg(&deployment)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("legacy holdings are not flat"), "{stderr}");
+        assert!(!temp.0.join("rust-authority.v1").exists());
+        assert!(!temp.0.join("runtime.sqlite").exists());
+        assert!(!temp.0.join("execution.sqlite").exists());
+    }
+}
+
+/// A rollback boot may only serve the previous bundle's own binaries. The checksum is taken
+/// from what the installer actually left on disk, so a mismatched bundle refuses.
+#[test]
+fn rollback_boot_requires_the_previous_bundles_own_service_binaries() {
+    let _serial = serial();
+    let temp = Temp::new();
+    let mismatched = temp.deployment(("1".repeat(64), "2".repeat(64)), Some(7));
+    let output = Command::new(RUNTIME)
+        .arg(&temp.0)
+        .arg("--deployment")
+        .arg(&mismatched)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("rollback artifact missing or checksum mismatch"),
+        "{stderr}"
+    );
+    assert!(!temp.0.join("rust-authority.v1").exists());
+
+    let installed = Temp::new();
+    let digests = (
+        support::sha256_of(Path::new(RUNTIME)),
+        support::sha256_of(Path::new(EXECD)),
+    );
+    let matching = installed.deployment(digests, Some(7));
+    let mut process = Process::start(RUNTIME, &installed.0, &matching, &[]);
+    process.health(|s| s["release_identity"].as_str().map(str::len) == Some(64));
+    process.stop();
+}
+
 #[test]
 fn missing_or_closed_surface_and_stdin_eof_do_not_stop_core() {
+    let _serial = serial();
     let temp = Temp::new();
-    let mut process = Process::start(EXECD, &temp.0, &[]);
+    let deployment = temp.deployed();
+    let mut process = Process::start(EXECD, &temp.0, &deployment, &[]);
     process.health(|_| true);
     process.child.stdin.take(); // EOF is not a shutdown request
     std::thread::sleep(Duration::from_millis(250));
     assert!(process.child.try_wait().unwrap().is_none());
     drop(process);
     let other = Temp::new();
+    let other_deployment = other.deployed();
     let child = Command::new(RUNTIME)
         .arg(&other.0)
+        .arg("--deployment")
+        .arg(&other_deployment)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -170,21 +275,37 @@ fn missing_or_closed_surface_and_stdin_eof_do_not_stop_core() {
 
 #[test]
 fn second_process_cannot_take_over_owned_service_directory() {
+    let _serial = serial();
     let temp = Temp::new();
-    let mut owner = Process::start(RUNTIME, &temp.0, &[]);
+    let deployment = temp.deployed();
+    let mut owner = Process::start(RUNTIME, &temp.0, &deployment, &[]);
     owner.health(|_| true);
-    let output = Command::new(RUNTIME).arg(&temp.0).output().unwrap();
+    // A live second instance of this installation is now refused by the cutover inventory,
+    // one gate earlier than the exclusive directory lock (which tests/service.rs still covers
+    // directly at `HostService::open`). Either way the owner keeps its lease unfenced.
+    let output = Command::new(RUNTIME)
+        .arg(&temp.0)
+        .arg("--deployment")
+        .arg(&deployment)
+        .output()
+        .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("duplicate trading authority"), "{stderr}");
     owner.health(|s| s["fenced"] == false);
     owner.stop();
 }
 
 #[test]
 fn unread_health_pipe_cannot_block_core_or_controlled_exit() {
+    let _serial = serial();
     let temp = Temp::new();
+    let deployment = temp.deployed();
     let child = Command::new(RUNTIME)
         .arg(&temp.0)
+        .arg("--deployment")
+        .arg(&deployment)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -207,24 +328,50 @@ fn unread_health_pipe_cannot_block_core_or_controlled_exit() {
 
 #[test]
 fn invalid_cli_and_incomplete_acl_fail_before_state_creation() {
+    let _serial = serial();
     let temp = Temp::new();
+    let deployment = temp.deployed();
     let target = temp.0.join("not-created");
     for binary in [RUNTIME, EXECD] {
         let absent = Command::new(binary).output().unwrap();
         assert!(!absent.status.success());
-        for args in [
-            vec!["unexpected"],
-            vec!["--pipe", "missing-identities"],
-            vec!["--unknown", "x"],
+        for (args, reason) in [
+            // No deployment manifest: refuse instead of running a service whose host-owned
+            // readiness can never be met.
+            (vec![], "--deployment MANIFEST is required"),
+            (vec!["unexpected"], "option requires value"),
+            (vec!["--deployment"], "option requires value"),
+            (vec!["--pipe", "missing-identities"], "pipe requires"),
+            (vec!["--unknown", "x"], "unknown service option"),
+            (
+                vec!["--deployment", "absent-manifest.json"],
+                "HOST_IO_FAILED",
+            ),
         ] {
             let output = Command::new(binary)
                 .arg(&target)
-                .args(args)
+                .args(&args)
                 .output()
                 .unwrap();
-            assert!(!output.status.success());
+            assert!(!output.status.success(), "{args:?}");
             assert!(output.stdout.is_empty());
+            // S2-7: each refusal names itself instead of one fixed sentence for everything.
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(reason), "{args:?}: {stderr}");
         }
+        // A complete CLI with an incomplete ACL still fails before state creation.
+        let output = Command::new(binary)
+            .arg(&target)
+            .arg("--deployment")
+            .arg(&deployment)
+            .args(["--pipe", "namespace-without-identities"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("pipe requires"),
+            "incomplete ACL"
+        );
     }
     assert!(!target.exists());
 }
@@ -291,7 +438,9 @@ fn human_reconcile(root: &Path, namespace: &str, sid: &str) {
 #[cfg(windows)]
 #[test]
 fn real_named_pipe_services_reconnect_and_persist_reconcile_receipt() {
+    let _serial = serial();
     let temp = Temp::new();
+    let deployment = temp.deployed();
     let namespace = temp.0.file_name().unwrap().to_str().unwrap();
     let sid = windows::current_user_sid().unwrap();
     // Simulate a crashed runtime with the maximum durable backlog. Its old
@@ -320,6 +469,9 @@ fn real_named_pipe_services_reconnect_and_persist_reconcile_receipt() {
             Wire::Hello {
                 service: ServiceKind::Execd,
                 handshake: Handshake::new(namespace, 0, PROTOCOL_VERSION).unwrap(),
+                // The seeding host never selected a release, so the fake peer
+                // carries no compatibility claim either: None matches None.
+                compatibility: None,
             }
             .control_frame()
             .unwrap(),
@@ -357,11 +509,26 @@ fn real_named_pipe_services_reconnect_and_persist_reconcile_receipt() {
     ];
     let runtime_args: Vec<&str> = args.iter().chain(human_args.iter()).copied().collect();
     // Runtime starts first; it must keep serving health while execd is absent.
-    let mut runtime = Process::start(RUNTIME, &temp.0, &runtime_args);
+    let mut runtime = Process::start(RUNTIME, &temp.0, &deployment, &runtime_args);
     runtime.health(|s| s["execution_connected"] == false);
-    let mut execd = Process::start(EXECD, &temp.0, &args);
+    let mut execd = Process::start(EXECD, &temp.0, &deployment, &args);
     runtime.health(|s| s["execution_connected"] == true);
     execd.health(|s| s["execution_connected"] == true);
+    // With both services up the host sample verifies and SCHEMA_MIGRATION_DONE stops being
+    // missing — the host half of READY is no longer structurally unreachable. What remains
+    // missing (CALENDAR_LOADED / COMMON_TRUTH_HEALTH, and execd's broker conditions) has no
+    // producer in this slice, so the process still refuses READY rather than faking evidence.
+    let verified = runtime.health(|s| s["host_safety_verified"] == true);
+    let missing: Vec<&str> = verified["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["condition"].as_str().unwrap())
+        .collect();
+    assert!(!missing.contains(&"SCHEMA_MIGRATION_DONE"), "{missing:?}");
+    assert!(missing.contains(&"CALENDAR_LOADED"), "{missing:?}");
+    assert_ne!(verified["lifecycle_state"], "READY");
+    execd.health(|s| s["host_safety_verified"] == true);
     // 64 reconcile requests were seeded before boot; the outbox drains them all.
     execd.health(|s| s["reconcile_requests"] == 64);
     // A raw console RECONCILE is refused; reconcile is an audited HumanCommand.
@@ -372,7 +539,7 @@ fn real_named_pipe_services_reconnect_and_persist_reconcile_receipt() {
     execd.stop();
     runtime.health(|s| s["execution_connected"] == false && s["broker_truth_healthy"] == false);
     drop(execd);
-    let mut execd = Process::start(EXECD, &temp.0, &args);
+    let mut execd = Process::start(EXECD, &temp.0, &deployment, &args);
     execd.health(|s| s["execution_connected"] == true && s["reconcile_requests"] == 65);
     runtime.health(|s| s["execution_connected"] == true && s["unacked_frames"] == 0);
     runtime.stop();

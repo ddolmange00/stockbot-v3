@@ -630,6 +630,11 @@ def run_core_rebalance_once(
     # 그것이 try 밖에 있으면 never-raises 계약이 그 한 줄에서 깨진다(러너 틱으로 전파).
     trade_date = "UNKNOWN"
     try:
+        # ⚠️ 권위 게이트도 try 안이다: 컷오버 뒤 ``LegacyAuthorityRetired`` 가 try 밖에서 올라가면
+        # never-raises 계약이 깨져 러너 틱 전체가 죽는다. 안에 두면 STATUS_FAILED + 영수증으로
+        # 사유가 남고 집행은 하지 않는다(거부는 그대로).
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if mode != RunMode.COUNTERFACTUAL.value:
             # 🔴 이 집행기는 **반사실 파티션 전용**이다: 남기는 것이 shadow 체결이고, live 파티션의
             # 회계 소스(RuntimeStateStore)는 입력 계약 자체가 다르다. 다른 mode 로 부르는 것은

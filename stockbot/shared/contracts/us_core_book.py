@@ -565,6 +565,8 @@ def append_us_core_fill(fill: UsCoreFill, *, ledger_dir: str | Path) -> Path:
     건다: 겹친 append 가 한 줄을 반으로 가르면 그 저널은 "파일 중간 손상"으로 전량 신뢰 불가가 되고
     집행·회계가 함께 멈춘다.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     if not isinstance(fill, UsCoreFill):
         raise UsCoreBookError("append_us_core_fill requires a UsCoreFill")
     _validate_leg_cost(fill)
@@ -673,6 +675,8 @@ def save_us_core_book(book: UsCoreBook, *, ledger_dir: str | Path) -> Path:
     혼입), 조용히 덮어쓰면 어느 쪽이 진실인지 영원히 알 수 없다.
     ⚠️ 비교에서 ``asof_utc`` 는 제외한다 — 재생 시각은 값이 아니라 관측 스탬프다.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     if not isinstance(book, UsCoreBook):
         raise UsCoreBookError("save_us_core_book requires a UsCoreBook")
     existing = load_us_core_book(mode=book.mode, ledger_dir=ledger_dir)

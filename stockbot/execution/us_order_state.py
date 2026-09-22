@@ -147,10 +147,14 @@ class UsOrderStateMachine:
     """order_id 별 상태·누적체결 추적. thread-safe(단일 Lock). 순수(I/O 없음)."""
 
     def __init__(self) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._lock = threading.Lock()
         self._orders: dict[str, _OrderRec] = {}
 
     def create(self, order_id: str, symbol: str, target_qty: int) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if target_qty < 1:
             raise UsOrderStateError(f"target_qty must be >= 1, got {target_qty}")
         with self._lock:
@@ -160,16 +164,22 @@ class UsOrderStateMachine:
                                                UsOrderState.CREATED)
 
     def state_of(self, order_id: str) -> UsOrderState:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             return self._get(order_id).state
 
     def cum_filled(self, order_id: str) -> int:
         """현재 누적 체결수량(SSOT — reconciler 델타 계산의 기준). 미지 order_id = fail-loud."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             return self._get(order_id).cum_filled_qty
 
     def blocks_new_entries(self) -> bool:
         """어느 주문이라도 BLOCKING 상태면 신규 진입 동결(order-path floor)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             return any(r.state in BLOCKING_STATES for r in self._orders.values())
 
@@ -209,6 +219,8 @@ class UsOrderStateMachine:
     ) -> UsOrderTransition:
         """(order_id,event) 적용. 불법 (state,event)면 accepted=False 전이(예외 아님·상태 불변).
         배선 버그(미지 id·overfill·인자 누락)만 UsOrderStateError."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             rec = self._get(order_id)
             frm = rec.state
@@ -239,6 +251,8 @@ class UsOrderStateMachine:
         UNKNOWN 상태에서만·resolve_to 는 concrete broker fate(_RESOLVABLE_TARGETS)만·overfill fail-loud.
         반환 ``fill_qty`` = 이번에 새로 반영된 체결(broker 누적 - 기존 cum·>0 일 때) — 러너가 원장/포지션
         갱신 시 참조(체결가는 ccnl 진실에서 러너가 별도 소싱)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._lock:
             rec = self._get(order_id)
             if rec.state is not UsOrderState.UNKNOWN:

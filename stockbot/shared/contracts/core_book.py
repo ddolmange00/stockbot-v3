@@ -539,6 +539,8 @@ def append_core_fill(fill: CoreFill, *, ledger_dir: str | Path | None = None) ->
 
     **비용 검증**: :func:`_validate_leg_cost` 로 ``cost_krw`` 가 현행 모델과 맞는지 확인한다.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     if not isinstance(fill, CoreFill):
         raise CoreBookError("append_core_fill requires a CoreFill")
     _validate_leg_cost(fill)
@@ -655,6 +657,8 @@ def save_core_book(book: CoreBook, *, ledger_dir: str | Path | None = None) -> P
     ⚠️ 비교에서 ``asof_utc`` 는 제외한다 — 재생 시각은 값이 아니라 관측 스탬프라, 그것까지 비교하면
     결정적 재생이 매번 "다른 내용"이 된다.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     if not isinstance(book, CoreBook):
         raise CoreBookError("save_core_book requires a CoreBook")
     existing = load_core_book(mode=book.mode, ledger_dir=ledger_dir)

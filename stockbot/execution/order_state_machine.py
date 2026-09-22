@@ -236,6 +236,8 @@ class OrderStateMachine:
     def __init__(
         self, *, transition_sink: Callable[[dict[str, Any]], None] | None = None
     ) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._orders: dict[str, OrderRecord] = {}
         self._sink = transition_sink
         self._registry_lock = threading.Lock()       # guards _orders + _symbol_locks maps
@@ -255,6 +257,8 @@ class OrderStateMachine:
         limit_price: float | None = None,
     ) -> OrderRecord:
         """Create a new order in CREATED. Raises on a duplicate order_id or non-positive qty."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if order_qty < 1:
             raise OrderStateError(f"order_qty must be >= 1, got {order_qty}")
         if order_type is OrderType.LIMIT and limit_price is None:
@@ -280,22 +284,30 @@ class OrderStateMachine:
     # --------------------------- queries ---------------------------
 
     def get(self, order_id: str) -> OrderRecord | None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._registry_lock:
             return self._orders.get(order_id)
 
     def orders_for_symbol(self, symbol: str) -> tuple[OrderRecord, ...]:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._registry_lock:
             return tuple(r for r in self._orders.values() if r.symbol == symbol)
 
     def all_orders(self) -> tuple[OrderRecord, ...]:
         """Consistent snapshot of every tracked order. Used by the reconciler (5C) to sweep the
         full local book against a broker poll. Read-only; takes the registry lock."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._registry_lock:
             return tuple(self._orders.values())
 
     def symbols_blocking_new_orders(self) -> frozenset[str]:
         """Symbols with an order in a fate-uncertain or halted state (UNKNOWN / FAILED_SAFE).
         The ProtectiveOrderManager/Reconciler (5C) gates new entries on this set."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         with self._registry_lock:
             return frozenset(
                 r.symbol for r in self._orders.values() if r.state in BLOCKING_STATES
@@ -306,14 +318,20 @@ class OrderStateMachine:
     # message, then delegates to the single validated _apply. This is the API 5C/5D call.
 
     def submit(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.SUBMIT, detail=detail)
 
     def acknowledge(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.ACK, detail=detail)
 
     def record_fill(
         self, order_id: str, *, fill_qty: int, fill_price: float, detail: str = ""
     ) -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if fill_qty < 1:
             raise OrderStateError(f"fill_qty must be >= 1, got {fill_qty}")
         if not (fill_price > 0):
@@ -323,35 +341,55 @@ class OrderStateMachine:
         )
 
     def reject(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.REJECT, detail=detail)
 
     def request_cancel(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.REQUEST_CANCEL, detail=detail)
 
     def confirm_cancel(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.CONFIRM_CANCEL, detail=detail)
 
     def cancel_rejected(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.CANCEL_REJECTED, detail=detail)
 
     def request_replace(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.REQUEST_REPLACE, detail=detail)
 
     def confirm_replace(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.CONFIRM_REPLACE, detail=detail)
 
     def replace_rejected(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.REPLACE_REJECTED, detail=detail)
 
     def expire(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.EXPIRE, detail=detail)
 
     def mark_unknown(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.MARK_UNKNOWN, detail=detail)
 
     def resolve_unknown(
         self, order_id: str, *, resolve_to: OrderState, detail: str = ""
     ) -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if resolve_to not in _RESOLVABLE_TARGETS:
             raise OrderStateError(
                 f"resolve target must be one of {sorted(s.value for s in _RESOLVABLE_TARGETS)}, "
@@ -360,6 +398,8 @@ class OrderStateMachine:
         return self._apply(order_id, OrderEvent.RESOLVE, resolve_to=resolve_to, detail=detail)
 
     def fail_safe(self, order_id: str, *, detail: str = "") -> TransitionResult:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._apply(order_id, OrderEvent.FAIL_SAFE, detail=detail)
 
     # --------------------------- the single validated transition ---------------------------

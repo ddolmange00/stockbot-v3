@@ -18,6 +18,7 @@ use crate::execution::{
     CrashPoint, ExecutionAdapter, ExecutionPlan, ExecutionUpdate, IntentHandoff,
     ReconcileObservation,
 };
+use crate::safety::{Compatibility, HostObservation};
 use durable::DurableExecution;
 
 #[derive(Debug, thiserror::Error)]
@@ -87,6 +88,7 @@ pub enum Wire {
     Hello {
         service: ServiceKind,
         handshake: Handshake,
+        compatibility: Option<Compatibility>,
     },
     Ack {
         session_id: String,
@@ -150,6 +152,8 @@ pub struct Snapshot {
     pub execution_connected: bool,
     pub broker_truth_healthy: bool,
     pub dirty_restart: bool,
+    pub host_safety_verified: bool,
+    pub release_identity: Option<String>,
     pub lease_token: u64,
     pub next_shutdown_step: Option<ShutdownStep>,
     pub pending: PendingWork,
@@ -177,9 +181,16 @@ pub struct HostService {
     pending: PendingWork,
     unacked_frames: u64,
     reconcile_requests: u64,
+    selected: Option<Compatibility>,
+    host_observation: Option<(HostObservation, i64)>,
 }
 
 impl HostService {
+    /// Opens the owned service directory. This does NOT write the Rust authority marker and
+    /// does not by itself make READY reachable: the deployment adapter (`crate::cutover`,
+    /// driven by `crate::local::main_for`) performs the cutover, then supplies
+    /// `select_release` and `observe_host`. Without those two, host-owned readiness stays
+    /// NotMet forever, by design.
     pub fn open(
         directory: &Path,
         kind: ServiceKind,
@@ -204,6 +215,9 @@ impl HostService {
             .map_err(|_| HostError::Contract("service directory is already owned"))?;
         let (durable, dirty_restart) =
             DurableExecution::open(directory, kind, session_id, now, policy)?;
+        // SCHEMA_MIGRATION_DONE must rest on an executed schema/integrity read, not on the
+        // fact that a file opened. This is the read; `observe_host` repeats it per sample.
+        durable.verify_storage()?;
         let mut host = Self {
             directory: directory.to_path_buf(),
             _process_lock: lock,
@@ -222,10 +236,65 @@ impl HostService {
             pending: PendingWork::NONE,
             unacked_frames: 0,
             reconcile_requests: 0,
+            selected: None,
+            host_observation: None,
         };
         host.refresh_counts()?;
         host.observe(Vec::new(), now)?;
         Ok(host)
+    }
+
+    /// The deployment adapter supplies the selected immutable ReleaseBundle.
+    /// Rebinding an already-open process is forbidden; restart selects a bundle.
+    pub fn select_release(&mut self, selected: Compatibility) -> Result<()> {
+        selected.verify(&selected)?;
+        if self.selected.is_some() {
+            return Err(HostError::Contract(
+                "release already selected; restart required",
+            ));
+        }
+        self.selected = Some(selected);
+        Ok(())
+    }
+
+    /// The schema/integrity read behind SCHEMA_MIGRATION_DONE, exposed so the deployment
+    /// adapter can fill `HostObservation::database_integrity_ok` from an executed check
+    /// instead of a declaration. A `DomainError` fences the writer.
+    pub fn verify_storage(&mut self) -> Result<()> {
+        let result = self.durable.verify_storage();
+        self.storage_result(result)
+    }
+
+    /// Replace the current host sample; a failed observation WITHDRAWS earlier
+    /// evidence. Callers cannot retain a previous PASS through a failed probe.
+    pub fn observe_host(
+        &mut self,
+        observation: HostObservation,
+        now: Time,
+        max_age_ns: i64,
+    ) -> Result<()> {
+        self.host_observation = None;
+        let storage = self.durable.verify_storage();
+        self.storage_result(storage)?;
+        let result = self
+            .selected
+            .as_ref()
+            .ok_or(HostError::Contract("ReleaseBundle not selected"))
+            .and_then(|selected| observation.verify(selected, now.unix_ns, max_age_ns));
+        if result.is_ok() {
+            self.host_observation = Some((observation, max_age_ns));
+        }
+        self.observe(Vec::new(), now)?;
+        result
+    }
+
+    fn host_verified(&self, now: Time) -> bool {
+        match (&self.selected, &self.host_observation) {
+            (Some(selected), Some((observation, max_age))) => {
+                observation.verify(selected, now.unix_ns, *max_age).is_ok()
+            }
+            _ => false,
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -251,6 +320,8 @@ impl HostService {
                 })
                 && (self.fsm.kind() != ServiceKind::Execd || self.met(ReadyCondition::Reconcile)),
             dirty_restart: self.dirty_restart,
+            host_safety_verified: self.host_verified(self.last_time),
+            release_identity: self.selected.as_ref().map(|s| s.release_identity.clone()),
             lease_token: self.durable.token(),
             next_shutdown_step: self.fsm.plan().and_then(|p| p.next_step()),
             pending: self.pending,
@@ -391,6 +462,7 @@ impl HostService {
         Wire::Hello {
             service: self.fsm.kind(),
             handshake: self.durable.handshake(),
+            compatibility: self.selected.clone(),
         }
         .control_frame()
     }
@@ -446,9 +518,18 @@ impl HostService {
         }
         let wire: Wire = serde_json::from_slice(frame.payload())?;
         let reply = match wire {
-            Wire::Hello { service, handshake } => {
+            Wire::Hello {
+                service,
+                handshake,
+                compatibility,
+            } => {
                 if service == self.fsm.kind() || service == ServiceKind::Surface {
                     return Err(HostError::Contract("wrong execution peer role"));
+                }
+                if compatibility != self.selected {
+                    return Err(HostError::Contract(
+                        "execution peer ReleaseBundle/schema mismatch",
+                    ));
                 }
                 let result = self.durable.connect(&handshake, now);
                 self.storage_result(result)?;
@@ -648,8 +729,8 @@ impl HostService {
         if self.fsm.kind() == ServiceKind::Runtime {
             evidence.record(statement(
                 ReadyCondition::SchemaMigrationDone,
-                true,
-                "SQLite migrated and quick_check ok",
+                self.host_verified(now),
+                "user_version+quick_check read; host inventory, compatibility, health required",
                 now,
             )?)?;
             // Empty local domain state is fully recovered by reading it; existing
@@ -676,6 +757,14 @@ impl HostService {
                     now,
                 )?)?;
             }
+        }
+        if self.fsm.kind() == ServiceKind::Execd && !self.host_verified(now) {
+            evidence.record(statement(
+                ReadyCondition::CredentialHealth,
+                false,
+                "host inventory, compatibility and credential ownership unverified",
+                now,
+            )?)?;
         }
         self.evidence = evidence;
         if self.fsm.state().accepts_readiness_observation() {
@@ -712,6 +801,19 @@ impl HostService {
             self.last_heartbeat_mono = now.monotonic_ns;
         }
         self.last_time = now;
+        if !self.host_verified(now) && self.fsm.state().accepts_readiness_observation() {
+            self.evidence.record(statement(
+                if self.fsm.kind() == ServiceKind::Runtime {
+                    ReadyCondition::SchemaMigrationDone
+                } else {
+                    ReadyCondition::CredentialHealth
+                },
+                false,
+                "host safety evidence absent or expired",
+                now,
+            )?)?;
+            self.fsm.observe(&self.evidence, now.monotonic_ns)?;
+        }
         Ok(())
     }
 

@@ -694,6 +694,8 @@ def build_order_runtime(
     ``indicators_factory`` is honoured for back-compat. With ``--no-live-indicators`` (or any
     non-prod construction) the feed stays NullIndicatorFeed and entries are a structural 0.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     observe = build_observe_runtime(
         runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth,
         activation_params=activation_params,  # P3-1/P3-2: env-tuned activation gate thresholds
@@ -899,6 +901,8 @@ def boot_rehydrate_or_halt(
     Position) for operator triage. Both clamp + surplus stay in ``blocked_symbols`` (no new entries)
     and are alerted at boot by ``run_order_loop``.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     state = rt.position_store.load()  # StateStoreError on corrupt/wrong-version (fail-loud)
     live_holdings = holdings if holdings is not None else tuple(rt.observe.client.get_balance())
     # Resolve crash-window scale-ins from the exact ODNO row before the position-level rehydrate
@@ -7376,6 +7380,8 @@ def order_tick(
     submit transport — AFTER durable state is written — is NOT fail-loud: the submit wrappers fold
     it into the graceful UNKNOWN + reconcile contract, deep-review #5.)
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     ledger = ledger if ledger is not None else LoopLedger()
     stale_params = stale_protection if stale_protection is not None else StaleProtectionParams()
     ant_p = anticipatory_params if anticipatory_params is not None else AnticipatoryParams()
@@ -7836,6 +7842,8 @@ def run_order_loop(
     The remaining half of MAJOR-2 — a LIVE equity denominator (vs the static injected one) — lands
     with the equity-sourcing slice; until then the daily-loss gate stays advisory (warned each run).
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     managed = dict(boot.managed)
     # S5-4 step4 boot reconcile: ENTERED_* 큐 레코드를 boot 실보유(managed)와 대조 — 일치=handoff(evict),
     # 불일치(fired인데 포지션 없음)=경보+수동검토(재발주 금지). 실포지션 안전(naked/무보호)은 위
@@ -8292,6 +8300,8 @@ def run_supervised_order_loop(
     hidden — and harmless while equity sourcing keeps the MTM inert (account_equity defaults 0).
     """
 
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     def _build() -> OrderRuntime:
         if build_runtime is not None:
             return build_runtime()
@@ -8459,6 +8469,8 @@ def main(argv: list[str] | None = None) -> None:
     ENABLE_TRADING AND CONFIRM_LIVE_TRADING gate, so a non-trading env fails loudly rather than
     running a loop that silently cannot trade.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     args = _parse_args(argv)
     settings = load_env(args.env_file)
     try:

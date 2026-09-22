@@ -128,6 +128,23 @@ impl DurableExecution {
     pub fn token(&self) -> u64 {
         self.writer.token()
     }
+
+    pub fn verify_storage(&self) -> Result<()> {
+        self.writer.read(|conn| {
+            let expected = if self.kind == ServiceKind::Runtime {
+                sqlite::RUNTIME_SCHEMA_VERSION
+            } else {
+                sqlite::EXECUTION_SCHEMA_VERSION
+            };
+            let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if version != expected || check != "ok" {
+                return Err(invalid("host SQLite schema/integrity changed"));
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
     pub fn policy(&self) -> LeasePolicy {
         self.writer.policy()
     }

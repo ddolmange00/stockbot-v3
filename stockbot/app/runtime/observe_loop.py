@@ -953,6 +953,8 @@ def build_observe_runtime(
     KospiRegimeFeed, but only to surface the BULL/SIDEWAYS/BEAR cohort LABEL (measurement axis),
     never to gate an entry.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     client = KisReadOnlyClient(
         runtime.config,
         runtime.token_manager,
@@ -1332,6 +1334,8 @@ def observe_once(
     ageing, never a fabricated fresh timestamp). ``shadow_book is None`` = no manage step = no
     re-fetch (zero extra calls).
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
     comparison_books = tuple(shadow_comparison_books)
     comparison_arms = [item.arm for item in comparison_books]
@@ -3462,6 +3466,8 @@ def run_observe_loop(
     kill/pause/청산 마커 반응성은 절전 tick 안에서 그대로 보장된다. ``None`` = 현행 케이던스
     (byte-identical).
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     reports: list[ObserveReport] = []
     cache = _ShowAllCache()
     start_mono = mono_fn()
@@ -4663,6 +4669,8 @@ def main(argv: list[str] | None = None) -> None:
     Boot guard runs FIRST (TraderEnvGuard), then build_live_runtime secures the mode
     partition before anything writes. The token is probed on the first pass (fail-fast).
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     args = _parse_args(argv)
     settings = load_env(args.env_file)
     try:

@@ -850,6 +850,8 @@ def run_tick(
 
     ``fx_quote`` = USD/KRW 판독 seam(미주입 = ``night_market.usdkrw_quote`` · TTL 캐시 Yahoo 판독).
     테스트는 이 seam 으로 네트워크 없이 환율 3상(정상·부재·낡음)을 태운다."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     trading_date = market_trading_date("US", now)
     phase = us_phase(now, calendar)
     # 세션 판정 SSOT 는 이 한 줄이다(phase 산출 = us_market_clock.us_phase 1지점). 진입 체결
@@ -1480,6 +1482,8 @@ def _core_quote(client, symbol: str) -> float | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     args = argv if argv is not None else sys.argv[1:]
     loop = "--loop" in args
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -1512,6 +1516,8 @@ def run_loop(
     문서는 KR state root(``data/state/external_context_bundles.json``)에 있고 그 루트는
     ``resolve_state_dir(settings)`` 로 얻는다(US 러너도 같은 settings 를 받는다). 미주입 = inert.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     client = build_us_quote_client(settings)
     calendar = UsTradingCalendar()
 

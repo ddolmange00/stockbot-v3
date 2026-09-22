@@ -82,6 +82,8 @@ fn snapshot(execution_connected: bool, pending_orders: u32, unacked: u64) -> Sna
         execution_connected,
         broker_truth_healthy: true,
         dirty_restart: false,
+        host_safety_verified: true,
+        release_identity: None,
         lease_token: 1,
         next_shutdown_step: None,
         pending: PendingWork::new(pending_orders, 2),

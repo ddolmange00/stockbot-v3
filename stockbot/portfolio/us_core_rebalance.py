@@ -500,6 +500,10 @@ def run_us_core_lane(
     (EXIT-always 와 같은 방향 — 진입 게이트가 보유 정리를 막지 않는다).
     """
     try:
+        # ⚠️ 권위 게이트도 try 안이다: try 밖이면 컷오버 뒤 ``LegacyAuthorityRetired`` 가 러너
+        # 스레드로 전파해 never-raises 계약이 깨진다. 안에서는 FAILED + 사유로만 나온다.
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return _run_once(
             ledger_dir=ledger_dir, observe_dir=observe_dir, mode=mode,
             trading_date=trading_date, now_iso=now_iso, quote_fn=quote_fn,

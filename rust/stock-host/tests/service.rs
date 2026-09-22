@@ -3,6 +3,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::Connection;
 use stock_domain::sqlite::LeasePolicy;
+use stock_host::safety::{
+    AuthorityProcess, AuthorityRole, ColdBootInventory, Compatibility, CredentialOwnership,
+    HostObservation,
+};
 use stock_host::service::{
     Clock, HostService, ReadinessSource, Request, StopSource, Time, Wire, may_reap,
 };
@@ -26,8 +30,16 @@ impl Temp {
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
+    /// A fully deployed service: the cutover marker is written by the deployment step (never by
+    /// `HostService::open`), then the bundle and the host sample are supplied.
     fn open(&self, kind: K, time: i64) -> HostService {
-        HostService::open(&self.0, kind, "test-session", now(time), policy(), 80).unwrap()
+        stock_host::safety::select_rust(&self.0, &self.0).unwrap();
+        let mut host =
+            HostService::open(&self.0, kind, "test-session", now(time), policy(), 80).unwrap();
+        host.select_release(compatibility()).unwrap();
+        host.observe_host(host_observation(time), now(time), 10_000)
+            .unwrap();
+        host
     }
     fn db(&self, kind: K) -> Connection {
         Connection::open(self.0.join(if kind == K::Runtime {
@@ -36,6 +48,44 @@ impl Temp {
             "execution.sqlite"
         }))
         .unwrap()
+    }
+}
+fn compatibility() -> Compatibility {
+    Compatibility {
+        release_identity: "a".repeat(64),
+        runtime_schema: stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+        execution_schema: stock_domain::sqlite::EXECUTION_SCHEMA_VERSION,
+        protocol: PROTOCOL_VERSION,
+    }
+}
+fn host_observation(time: i64) -> HostObservation {
+    HostObservation {
+        inventory: ColdBootInventory {
+            observed_at_ns: now(time).unix_ns,
+            complete: true,
+            old_autostart_enabled: Some(false),
+            processes: vec![
+                AuthorityProcess {
+                    pid: 101,
+                    role: AuthorityRole::Runtime,
+                },
+                AuthorityProcess {
+                    pid: 102,
+                    role: AuthorityRole::Execd,
+                },
+            ],
+        },
+        compatibility: compatibility(),
+        credentials: CredentialOwnership {
+            broker_owner: K::Execd,
+            runtime_has_broker_credentials: false,
+            surface_has_broker_credentials: false,
+            isolated_service_identity: true,
+        },
+        available_disk_bytes: Some(2_000),
+        minimum_disk_bytes: 1_000,
+        database_integrity_ok: true,
+        execution_service_healthy: true,
     }
 }
 impl Drop for Temp {
@@ -205,6 +255,7 @@ fn protocol_session_and_role_mismatches_isolate_until_new_connection() {
         let mut host = dir.open(K::Runtime, 0);
         host.begin_connection(now(1)).unwrap();
         let hello = Wire::Hello {
+            compatibility: Some(compatibility()),
             service: if case == 2 { K::Runtime } else { K::Execd },
             handshake: Handshake::new(
                 if case == 1 { "wrong" } else { "test-session" },
@@ -222,6 +273,7 @@ fn protocol_session_and_role_mismatches_isolate_until_new_connection() {
         assert!(host.receive_bytes(&bytes, now(2)).is_err());
         assert!(!host.snapshot().execution_connected);
         let valid = Wire::Hello {
+            compatibility: Some(compatibility()),
             service: K::Execd,
             handshake: Handshake::new("test-session", 0, PROTOCOL_VERSION).unwrap(),
         }
@@ -651,6 +703,7 @@ fn handshake_deadline_is_enforced_even_when_peer_never_sends_any_bytes() {
     assert!(!snapshot.execution_connected);
     assert_eq!(snapshot.fault, Some("EXECUTION_PEER_TIMEOUT"));
     let hello = Wire::Hello {
+        compatibility: Some(compatibility()),
         service: K::Execd,
         handshake: Handshake::new("test-session", 0, PROTOCOL_VERSION).unwrap(),
     }
@@ -670,4 +723,195 @@ fn clean_shutdown_restarts_without_dirty_marker() {
         assert!(!host.snapshot().dirty_restart);
         assert_eq!(host.snapshot().lease_token, 2);
     }
+}
+
+#[test]
+fn legacy_duplicate_autostart_missing_inventory_and_host_faults_refuse_ready() {
+    for fault in 0..13 {
+        let dir = Temp::new();
+        let mut host = dir.open(K::Execd, 0);
+        let mut observation = host_observation(1);
+        match fault {
+            0 => observation.inventory.processes.push(AuthorityProcess {
+                pid: 103,
+                role: AuthorityRole::LegacyTrading,
+            }),
+            1 => observation.inventory.processes.push(AuthorityProcess {
+                pid: 103,
+                role: AuthorityRole::Runtime,
+            }),
+            2 => observation.inventory.old_autostart_enabled = Some(true),
+            3 => observation.inventory.complete = false,
+            4 => observation.available_disk_bytes = Some(999),
+            5 => observation.available_disk_bytes = None,
+            6 => observation.database_integrity_ok = false,
+            7 => observation.execution_service_healthy = false,
+            8 => observation.compatibility.runtime_schema += 1,
+            9 => observation.compatibility.protocol += 1,
+            10 => observation.compatibility.release_identity = "b".repeat(64),
+            11 => observation.credentials.runtime_has_broker_credentials = true,
+            _ => observation.inventory.old_autostart_enabled = None,
+        }
+        assert!(host.observe_host(observation, now(1), 100).is_err());
+        let snapshot = host
+            .tick(
+                now(2),
+                evidence(
+                    &[
+                        C::CredentialHealth,
+                        C::BrokerRead,
+                        C::Reconcile,
+                        C::ExecutionModeLoaded,
+                    ],
+                    2,
+                ),
+                false,
+            )
+            .unwrap();
+        assert_ne!(snapshot.lifecycle_state, S::Ready, "fault {fault}");
+        assert!(!snapshot.host_safety_verified);
+        assert!(snapshot.new_risk_blocked);
+        // Safety traffic remains usable; a receipt is not broker reconciliation.
+        assert!(host.request(Request::Health, now(3)).is_ok());
+        enqueue(&mut host, "fault-reconcile", 4);
+        assert_eq!(host.snapshot().reconcile_requests, 1);
+    }
+}
+
+#[test]
+fn missing_host_evidence_and_expiry_cannot_be_overridden_by_ready_flags() {
+    let dir = Temp::new();
+    let mut host =
+        HostService::open(&dir.0, K::Execd, "test-session", now(0), policy(), 80).unwrap();
+    let all = [
+        C::CredentialHealth,
+        C::BrokerRead,
+        C::Reconcile,
+        C::ExecutionModeLoaded,
+    ];
+    assert_ne!(
+        host.tick(now(1), evidence(&all, 1), false)
+            .unwrap()
+            .lifecycle_state,
+        S::Ready
+    );
+    host.select_release(compatibility()).unwrap();
+    host.observe_host(host_observation(2), now(2), 10).unwrap();
+    assert_eq!(
+        host.tick(now(3), evidence(&all, 3), false)
+            .unwrap()
+            .lifecycle_state,
+        S::Ready
+    );
+    assert_ne!(
+        host.tick(now(13), evidence(&all, 13), false)
+            .unwrap()
+            .lifecycle_state,
+        S::Ready
+    );
+}
+
+#[test]
+fn peer_bundle_mismatch_and_legacy_kill_cannot_override_rust_state() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Runtime, 0);
+    let before = host.snapshot();
+    std::fs::write(dir.0.join("kill_switch.json"), br#"{"active":false}"#).unwrap();
+    std::fs::write(dir.0.join("runtime_state.json"), br#"{"ready":true}"#).unwrap();
+    host.begin_connection(now(1)).unwrap();
+    let mut peer = compatibility();
+    peer.release_identity = "b".repeat(64);
+    let hello = Wire::Hello {
+        service: K::Execd,
+        handshake: Handshake::new("test-session", 0, PROTOCOL_VERSION).unwrap(),
+        compatibility: Some(peer),
+    }
+    .control_frame()
+    .unwrap();
+    assert!(host.receive_frame(hello, now(2)).is_err());
+    assert!(!host.snapshot().execution_connected);
+    assert_eq!(host.snapshot().lease_token, before.lease_token);
+    assert!(dir.0.join(stock_host::safety::RUST_MARKER).exists());
+    assert!(host.snapshot().new_risk_blocked);
+}
+
+#[test]
+fn database_schema_tamper_fences_without_file_repair() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Runtime, 0);
+    dir.db(K::Runtime)
+        .pragma_update(None, "user_version", 999)
+        .unwrap();
+    assert!(host.observe_host(host_observation(1), now(1), 100).is_err());
+    assert!(host.snapshot().fenced);
+    assert!(host.snapshot().new_risk_blocked);
+    assert!(!host.snapshot().broker_write_capable);
+}
+
+/// `HostService::open` alone is not a deployed service. Without `select_release` AND
+/// `observe_host` the host-owned condition stays NotMet for every tick, no matter how much
+/// external readiness evidence arrives — the deployment adapter is not optional.
+#[test]
+fn raw_open_without_release_and_host_sample_can_never_reach_ready() {
+    for (kind, conditions) in [
+        (
+            K::Runtime,
+            &[C::StateRecovered, C::CalendarLoaded, C::CommonTruthHealth][..],
+        ),
+        (
+            K::Execd,
+            &[
+                C::CredentialHealth,
+                C::BrokerRead,
+                C::Reconcile,
+                C::ExecutionModeLoaded,
+            ][..],
+        ),
+    ] {
+        let dir = Temp::new();
+        let mut host =
+            HostService::open(&dir.0, kind, "test-session", now(0), policy(), 80).unwrap();
+        assert!(
+            !dir.0.join(stock_host::safety::RUST_MARKER).exists(),
+            "open must not cut over"
+        );
+        for time in 1..=6 {
+            let snapshot = host
+                .tick(now(time), evidence(conditions, time), false)
+                .unwrap();
+            assert_ne!(snapshot.lifecycle_state, S::Ready, "{kind:?} at {time}");
+            assert!(!snapshot.host_safety_verified);
+            assert!(snapshot.release_identity.is_none());
+            assert!(snapshot.new_risk_blocked);
+            assert!(!snapshot.broker_write_capable);
+        }
+        let missing: Vec<_> = host
+            .snapshot()
+            .missing
+            .iter()
+            .map(|m| m.condition)
+            .collect();
+        assert!(missing.contains(&if kind == K::Runtime {
+            C::SchemaMigrationDone
+        } else {
+            C::CredentialHealth
+        }));
+    }
+}
+
+/// The marker binds one authority root to one SQLite home. A second service directory cannot
+/// quietly share the root the Python fence watches.
+#[test]
+fn authority_marker_binds_a_single_state_directory() {
+    let dir = Temp::new();
+    let other = dir.0.join("second-service");
+    std::fs::create_dir(&other).unwrap();
+    stock_host::safety::select_rust(&dir.0, &dir.0).unwrap();
+    stock_host::safety::select_rust(&dir.0, &dir.0).expect("same deployment is idempotent");
+    assert!(stock_host::safety::select_rust(&dir.0, &other).is_err());
+    assert!(
+        std::fs::read_to_string(dir.0.join(stock_host::safety::RUST_MARKER))
+            .unwrap()
+            .contains("NO_PYTHON_FALLBACK")
+    );
 }

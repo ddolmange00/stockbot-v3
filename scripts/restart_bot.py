@@ -119,6 +119,8 @@ def _rotate_log(logf: Path) -> None:
 
 def start_one(name: str) -> int:
     """Start one daemon. Return 0 on ok/skip, 1 on immediate death."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     if name not in _MODULES:
         print(f"❌ unknown daemon: {name}")
         return 2

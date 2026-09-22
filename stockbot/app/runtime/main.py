@@ -108,6 +108,8 @@ def run_once(
     The active (non-terminal) records are the trader's live watch set; scenario-less candidates were
     honest-skipped at intake and are absent (진입 대상 제외). Never submits an order.
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     records = store.active_records()
     summary = QueueIntakeSummary(
         reloaded_at_utc=utc_now_iso(),
@@ -144,6 +146,8 @@ def _boot(env_file: str, force_log_json: bool) -> Settings:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     args = _parse_args(argv)
     settings = _boot(args.env_file, args.log_json)
 

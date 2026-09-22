@@ -37,6 +37,8 @@ def apply_fills(
     - 델타 = ccnl 누적 - OSM 누적. <=0 이면 무동작(재폴링 멱등). OSM 이 모르는 ODNO 는 skip(호출자가
       추적 안 하는 주문 — reconcile_open_orders 가 별도로 유령 탐지).
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     by_odno: dict[str, int] = {}
     for f in fills:  # 같은 ODNO 여러 행이면 최대 누적 채택(ccnl 은 누적/부분 혼재 가능)
         by_odno[f.odno] = max(by_odno.get(f.odno, 0), f.ccld_qty)
@@ -78,6 +80,8 @@ def reconcile_open_orders(
     - 브로커 nccs 에 있는데 OSM 이 모르는 ODNO = 유령 주문(수동/타세션/유실) → 로그 경고(호출자가
       HALT 판단 — 여기선 OSM 을 만들지 않는다: 추적 안 하는 주문에 상태를 날조하지 않음).
     """
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     broker_open = {o.odno for o in open_orders}
     out: list[UsOrderTransition] = []
     working = {UsOrderState.ACKNOWLEDGED, UsOrderState.PARTIALLY_FILLED,

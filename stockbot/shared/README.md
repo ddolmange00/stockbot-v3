@@ -47,6 +47,30 @@
 
 ## 계약·불변식
 
+- `legacy_retirement.py`: `STOCKBOT_TRADING_AUTHORITY=rust` 또는 **권위 루트 한 곳**의
+  `rust-authority.v1`/`runtime.sqlite`/`execution.sqlite`가 구 Python 실행을 차단한다.
+  권위 루트 = `authority_root()` = `paths.DATA_STATE_DIR`(env `DATA_STATE_DIR`, 상대값은
+  저장소 루트 기준) **하나뿐**이다 — env 목록·cwd 폴백 없음. Rust host 의 state-directory 가
+  다른 곳이면 `stock-runtime.exe --authority-root <그 루트>` 로 같은 곳에 마커를 쓴다.
+  선택은 프로세스에서 되돌릴 수 없고, 마커 판독은 1초 TTL(래치 전에만) 이다.
+  `RETIRED_MODULES`는 실행 import 목록이고 runner/tick/broker/position/kill 쓰기는 cached
+  객체에서도 재검사한다 — 주문·결정 경계는 `require_legacy_authority`, 보호 청산·durable
+  persist 경계는 `require_legacy_authority_for_protective_write`(판독 1회 재시도 뒤 거부).
+  루트를 읽을 수 없으면 `AuthorityProbeError`(= 컷오버 주장 아님, 그래도 거부)다.
+  `read_legacy_kill` 결과는 `legacy_only=true`, `runtime_authority=false`인 호환 표시뿐이다.
+  검증: `tests/unit/test_legacy_retirement.py`(별도 인터프리터·임시 루트, 실제 비밀/주문 없음).
+
+- `utils/redaction.py`: 로그·스냅샷 직렬화에서 **값**만 지운다(키는 보존 — 키를 지우면 서로
+  다른 항목이 한 칸으로 합쳐져 진단이 사라진다). 자격 어휘는 **정규화 키 전체 일치**라
+  `account_equity_krw`·`claim_token`·`decision_token`·`canonical_path` 같은 운영값은 남는다.
+  `SecretValue`는 진단 payload 안에 이미 불투명 비밀을 들고 있는 호출자용 **opt-in 래퍼**이며
+  현재 KIS 자격 보유자는 이것을 생산하지 않는다 — `kis/config.py`의 `KisConfig`/
+  `KisQuoteOnlyConfig`가 `repr=False` + 자체 `redacted()`로 같은 결과를 내고 `Settings`는
+  `_values`를 렌더링하지 않는다. 라벨 없는 임의 문자열은 휴리스틱으로 식별할 수 없으므로
+  그런 비밀을 쥔 새 코드는 여기서 감싼다. `logging.RedactionFilter`가 루트 핸들러 전체에
+  붙어 JSON·평문 두 경로와 traceback(`exc_text`)까지 검열한다.
+  검증: `tests/unit/test_redaction.py`.
+
 - **상위 의존 0** — 프로젝트 내 상위 레이어를 import 하지 않는다(third-party 는 허용).
 - 새 영속 경로는 `paths.py` 에서만 정의한다(개별 아티팩트용 env 키 신설 금지).
 - env 는 `load_env(명시 경로)` 만 쓴다. 자동 탐색 금지, 한 프로세스에 거래 가능 키 1종.

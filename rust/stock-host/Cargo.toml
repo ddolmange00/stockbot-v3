@@ -38,7 +38,7 @@ stock-position = { path = "../stock-position" }
 chrono = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, features = ["backup"] }
 tokio = { workspace = true, features = ["io-std", "io-util"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -51,13 +51,15 @@ stock-provider = { path = "../stock-provider" }
 
 [target.'cfg(windows)'.dependencies]
 # ProcessStatus = working set / private commit, Diagnostics_ToolHelp = the
-# process's own thread count. Both are read-only process queries used by the
-# OPS-15 sampler; no new package enters Cargo.lock, only feature gates on the
+# process's own thread count and the cutover process inventory, Registry =
+# Run/RunOnce autostart residue, Storage_FileSystem = atomic no-replace rename
+# and free-space read. All read-only queries; only feature gates on the
 # windows-sys the workspace already pins.
 windows-sys = { workspace = true, features = [
   "Win32_Storage_FileSystem",
   "Win32_System_ProcessStatus",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Registry",
 ] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]

@@ -79,6 +79,8 @@ def supervise(
     alert: Callable[[str], None] | None = None,
 ) -> SupervisorReport:
     """Run ``target`` under crash-restart supervision. See module docstring for the contract."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     p = params or SupervisorParams()
     crash_times: list[float] = []
     runs = 0

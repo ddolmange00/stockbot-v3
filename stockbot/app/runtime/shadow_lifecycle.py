@@ -760,6 +760,8 @@ class ShadowBook:
         external_context_stamp: Callable[[str], dict[str, object] | None] | None = None,
         event_window_stamp: Callable[[], dict[str, object] | None] | None = None,
     ) -> None:
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
         if not (math.isfinite(limit_timeout_sec) and limit_timeout_sec >= 0.0):
@@ -1041,6 +1043,8 @@ class ShadowBook:
         사다리 어느 하나)에 있나. ③-a 는 symbol 단위였으나(종목당 1) ③-b 는 공존 개방 — 같은 종목이 서로
         다른 strategy setup 으로 별개 포지션을 가질 수 있고, **차단은 같은 (symbol, strategy) 중복만**이다
         (§7 종목 충돌=공존). 복합키가 곧 정체성이므로 key 존재 여부로 판정."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         key = make_position_key(symbol, strategy_id)
         return key in self.positions or key in self.pending_limits or key in self.plans
 
@@ -1048,6 +1052,8 @@ class ShadowBook:
         """symbol-단위 존재: 이 종목이 book(포지션·무장 resting·진행 사다리 어느 하나)에 하나라도 있나.
         ③-b 후 dedup 은 setup 단위(``has_setup``)로 이관 — ``has_symbol`` 은 이제 **존재 질의**(observe
         보유 심볼 관리/news prune)에만 쓰인다(dedup 아님). 복합키에서 symbol 축을 추출해 판정."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return (
             any(_symbol_of(k) == symbol for k in self.positions)
             or any(_symbol_of(k) == symbol for k in self.pending_limits)
@@ -1381,6 +1387,8 @@ class ShadowBook:
         유지되고, 다음 패스 재산출이 그것을 확정/해소한다. 누적 DD 는 여기 포함되지 않는다
         (STR-5 경고 축 — 회수 대상이 아니다).
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return "daily_loss" in self._capital_halt_active
 
     @property
@@ -1392,6 +1400,8 @@ class ShadowBook:
         equity 미소싱(legacy sizer-less)·peak 미상 = ``None``(중립·부재를 벌점으로 날조하지 않음),
         고점에 있으면 0.0(live ``cumulative_drawdown_pct`` 의 "0 = at peak" 규약과 동형).
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         eq_base = self._nominal_equity
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None
@@ -1455,6 +1465,8 @@ class ShadowBook:
 
         ``None`` 입력(= US 당일 실현 미확인)은 동결하지 않는다 — 없는 사실을 0 으로 굳히지 않는다.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if (
             session_settled
             and self._us_realized_today_usd_frozen is None
@@ -1498,6 +1510,8 @@ class ShadowBook:
         ``session_settled`` = 그 ET 날짜의 정규장 종료 여부(판정 소유자 = ``observe_loop`` 의 US
         판독 seam). :meth:`freeze_us_realized_today` 참조.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._rotate_partition(now)   # KR 거래일이 바뀌었으면 동결값부터 푼다
         if untrusted_reason is not None:
             self._us_side = us_side_untrusted_overlay(untrusted_reason)
@@ -1532,6 +1546,8 @@ class ShadowBook:
         core 슬리브도 포함하지 않는다(게이트가 ``_core_committed_krw`` 로 따로 가산).
         ``None`` = equity 기반 부재(legacy sizer-less) = 게이트 inert 와 같은 상태.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         eq_base = self._nominal_equity
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None
@@ -1637,6 +1653,8 @@ class ShadowBook:
         손상 북(BROKEN·persist degraded)은 회계 축을 새로 쓰지 않고 마지막 판정을 유지한다
         (진입 게이트의 조기 반환과 같은 규약 — 미상을 정상으로 강등하지 않는다).
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if self.measurement_tracking_status == "BROKEN" or self._still_persist_degraded():
             return self.daily_loss_halted
         self._refresh_capital_halt_axes()
@@ -1651,6 +1669,8 @@ class ShadowBook:
         `STRATEGY.md` §11 net-R cohort 의 setup 축 n=0). kill 회수는 이 게이트와 무관하다 —
         kill 은 모드와 상관없이 실제 사건이다.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         return self._capital_halt_mode == "enforce"
 
     def _entry_risk_gate_blocked(
@@ -2063,6 +2083,8 @@ class ShadowBook:
         종목 합산 cap 초과 / cap 만점(committed) / 미등록 setup(strategy None) / 관측가 비유한 / stop 산출
         실패(sizer no_entry 또는 scenario_stop 부재·stop>=price) / qty<1 / Position 계약 위반.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._rotate_partition(now)  # D4: trade_events 를 이 패스의 KST trading_date 파티션으로 회전
         if would_trigger and intent is TriggerIntent.PULLBACK_LIMIT:
             return self.consider_arm_limit(
@@ -2233,6 +2255,8 @@ class ShadowBook:
         liquidity_meta: Mapping[str, object] | None = None,
     ) -> bool:
         """Loose IMMEDIATE 1차와 남은 수량을 기존 ShadowPlan에 함께 등록한다."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._rotate_partition(now)
         sym = candidate.symbol
         primary = (
@@ -2452,6 +2476,8 @@ class ShadowBook:
         이미 보유·무장 / 종목 합산 cap 초과 / cap 만점(committed) / 미등록 setup(strategy None) / stop 산출
         실패(sizer no_entry 또는 scenario_stop 부재·anchor<=stop) / qty<1.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         sym = candidate.symbol
         # R2 이월(R1 검수 S3-1): strategy 게이트를 ARM(약정) 시점에 미러 — _open 과 동일한 None 거부.
         # 등록 playbook 없는 setup 이 pending ARM 으로 committed 슬롯을 점유한 뒤 체결(_open)에서야 거부되면
@@ -2571,6 +2597,8 @@ class ShadowBook:
     ) -> None:
         """③-b symbol 어댑터: 이 symbol 의 유일 무장 resting-limit 을 1틱 평가(단일 조회·테스트/단일 setup).
         복수 setup 공존 순회는 observe_loop 이 ``consider_pending_key`` 로 pending_keys 를 돈다."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         key = self._pending_key_for_symbol(symbol)
         if key is None:
             return
@@ -2602,6 +2630,8 @@ class ShadowBook:
         틱가로 체결하면 look-back 낙관). ``snapshot`` =None/비유한 price 면 체결은 보류(가격 필요)하되 **가격 무관
         reap(stale·volume)은 평가**(영구 가격결손[상폐] pending 이 슬롯을 영원히 점유하지 않게). submitted_at 손상/미래
         (clock-skew)로 decide_stale_timeout 이 raise 하면 그 pending 은 corrupt 로 간주해 reap(self-heal)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._rotate_partition(now)  # D4: 체결 emit 이 이 패스의 KST trading_date 파티션에 닿게
         pl = self.pending_limits.get(key)
         if pl is None:
@@ -2793,6 +2823,8 @@ class ShadowBook:
         ``avg_daily_turnover_krw`` (2026-09-07): 참여율 상한 분모 — order_loop 사다리와 **같은 인자**라
         shadow 총 수량도 같은 clip 을 받는다(여기만 빠지면 저유동 종목 cohort 가 낙관 편향). NaN/None =
         ADV 미가용(상한 미적용·구 동작)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         sym = candidate.symbol
         primary = (
             setup_playbook if setup_playbook is not None
@@ -2897,6 +2929,8 @@ class ShadowBook:
         게이트는 consider_plan_entry 와 동형(book-full·disclosure·liquidity·strategy·equity·stop-width·min-RR·
         entry-risk)로 _finalize_ladder_plan 이 공유한다(이원화 0). primary playbook 집합만 다르다(breakout).
         ``avg_daily_turnover_krw``: 눌림 사다리와 동일한 참여율 상한 분모(order_loop parity)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if not self._breakout_ladder_enabled:
             return False
         # X-A 파티션 SSOT 재검(defense-in-depth — 라우팅 플래그는 호출부 산출이라 여기서도 검증).
@@ -3125,6 +3159,8 @@ class ShadowBook:
     ) -> None:
         """③-b symbol 어댑터: 이 symbol 의 유일 진행 사다리를 1틱 평가(단일 조회·테스트/단일 setup·
         _finalize_ladder_plan 자기 호출). 공존 순회는 observe_loop 이 ``consider_plan_key`` 로 순회."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         key = self._plan_key_for_symbol(symbol)
         if key is None:
             return
@@ -3175,6 +3211,8 @@ class ShadowBook:
         앞당김(전부 AND·C4a 일반화): leg1 filled ∧ 다음 pending leg 존재 ∧ INITIAL_RISK ∧ p∈(다음 pending,
         최저 FILLED 계획가) ∧ zone 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=early_rvol_min → p 체결(qty 재계산·
         <1주 skip). 2-leg 에선 구 (leg2, leg1) band 와 byte-동형."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._rotate_partition(now)
         sp_plan = self.plans.get(key)
         if sp_plan is None:
@@ -3474,6 +3512,8 @@ class ShadowBook:
         **보유 포지션·청산 경로는 건드리지 않는다**(kill 은 진입만 얼린다). 반환 = 회수한 복합키
         (결정론 정렬). 회수가 0 이면 마커도 남기지 않는다(무사건 기록 금지).
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         reaped = sorted(set(self.pending_limits) | {
             key for key, sp_plan in self.plans.items() if sp_plan.plan.pending_legs()
         })
@@ -4944,6 +4984,8 @@ class ShadowBook:
     ) -> None:
         """③-b symbol 어댑터: 이 symbol 의 유일 position 을 1틱 관리(단일 조회·테스트/단일 setup).
         공존 순회는 observe_loop 이 ``consider_manage_key`` 로 position_keys 를 돈다(V-3 숙제 해소)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         key = self._pos_key_for_symbol(symbol)
         if key is None:
             return
@@ -4983,6 +5025,8 @@ class ShadowBook:
         close_confirm/pending/plan/operator 등)는 호출자 게이트만 의지한다 — 새 호출자를 만들면
         관리 창 게이트를 함께 통과시켜라.
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if not is_kr_manage_session(now, calendar=self._trading_calendar):
             return
         self._rotate_partition(now)  # D4: trade_events 를 이 패스의 KST trading_date 파티션으로 회전
@@ -5611,6 +5655,8 @@ class ShadowBook:
     def consider_stale(self, symbol: str, *, now: datetime) -> None:
         """③-b symbol 어댑터: 이 symbol 의 유일 position 을 stale 처리(단일 조회·테스트/단일 setup).
         공존 순회는 observe_loop 이 ``consider_stale_key`` 로 position_keys 를 돈다."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         key = self._pos_key_for_symbol(symbol)
         if key is None:
             return
@@ -5629,6 +5675,8 @@ class ShadowBook:
         부재)은 held(order_loop 도 alert-only·강제청산 안 함) — far-from-stop blind 의 영구 OPEN 은 order_loop 과 동일.
 
         priced 틱이 오면 consider_manage 가 staleness=0·last_seen_price 갱신(여기 카운터는 리셋됨)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         sp = self.positions.get(key)
         if sp is None:
             return  # 이번 패스 중 다른 경로가 이미 청산 — no-op
@@ -5670,6 +5718,8 @@ class ShadowBook:
         상태에서 직전 세션 종가로 DATA_STALE_FORCED_EXIT 를 날조한다 — 전이 시 에피소드 시작점을
         지금으로 옮겨 **세션 내 경과만** 판정에 들어가게 한다(grace 는 세션 시간 기준으로 보존).
         prev None(재시작 직후)도 전이로 취급 = 재시작 후 fresh grace(보수 방향·D7 blind_since 영속과 정합)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         prev = self._manage_window_was_open
         self._manage_window_was_open = is_open
         if not is_open or prev is True:
@@ -5693,6 +5743,8 @@ class ShadowBook:
         1차 체결 ②계획 사다리 NEW activity(leg 체결·앞당김) ③pyramid ADD. **EXIT/스톱/트레일/관리
         판정은 무접촉**(evaluate_gate EXIT 불변식과 동형 — pause 는 노출을 늘리는 행위만 막는다).
         보류 = 상태 유지(계획·pending 소멸 없음) — 재개 시 다음 패스부터 정상 평가."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         self._entry_paused = bool(paused)
 
     # ------------------------------------------------------------------ 조작 레이어 B-4: 운영자 수동 청산
@@ -5709,6 +5761,8 @@ class ShadowBook:
           shadow 반사실 체결이고 측정 제외 reason 이라 정직). 둘 다 없으면 그 leg 스킵(날조 금지)
           + 로그 — 운영자는 대시보드 pending 소멸/보유 잔존으로 미집행을 본다(재요청 가능).
         - EXIT_SIGNAL payload 에 ``operator_reason`` 기록(감사 원장 — 마커의 reason 승계)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         keys = [k for k in list(self.positions.keys()) if _symbol_of(k) == symbol]
         if not keys:
             log.warning("shadow_operator_exit_no_position", extra={"symbol": symbol})
@@ -5767,6 +5821,8 @@ class ShadowBook:
         여기서 정당). 대기주문 판정가는 fresh 관측가만(last_seen 부재) → priced 없으면 미평가.
 
         **per-symbol 격리**(Q2/EOD 선례): 한 종목의 청산/reap 예외가 나머지 sweep 을 막지 않게 개별 try."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if not close_confirm_window_due(now, self._close_confirm_params):
             return
         buf = self._close_confirm_params.break_buffer_pct
@@ -5880,6 +5936,8 @@ class ShadowBook:
     ) -> None:
         """③-b symbol 어댑터: 이 symbol 의 유일 position 에 선제 손절 판정(단일 조회·테스트/단일 setup).
         공존 순회는 observe_loop 이 ``consider_anticipatory_key`` 로 position_keys 를 돈다."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         key = self._pos_key_for_symbol(symbol)
         if key is None:
             return
@@ -5897,6 +5955,8 @@ class ShadowBook:
         **측정(counterfactual)**: 별도 스탬프 불요 — cohort 가 ANTICIPATORY_STOP net-R vs
         PROTECTIVE_STOP_HIT net-R 를 exit 사유로 분리 집계, saved-R 은 (exit_price - initial_stop)/psr
         로 기존 기록(ENTRY_SNAPSHOT stop + exit FILL)에서 재구성(중복 데이터 0·honest)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         sp = self.positions.get(key)
         if sp is None:
             return  # 이번 패스 중 다른 경로가 이미 청산 — no-op
@@ -5931,6 +5991,8 @@ class ShadowBook:
         (⚠️ F-1: monitor.check 는 심볼당 interval-gate 라 같은 틱 재호출은 None — 공존 setup 에 동일
         assessment 를 주려면 caller 가 **패스당 심볼당 1회 폴 후 캐시를 공유**해야 한다. observe_loop
         _check_news_once 가 그 계약의 집행자·이 어댑터는 단일 setup 경로만 담당.)"""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         key = self._pos_key_for_symbol(symbol)
         if key is None:
             return
@@ -5953,6 +6015,8 @@ class ShadowBook:
         EXIT_SIGNAL payload 에 악재 news_categories 기록(trade_events). **unpriced 발동**(공시 체크는
         시세 무관이나 청산 집행은 priced 필요) → ``news_exit_pending`` durable 마커만 세우고 다음
         priced 패스가 flush(재시작 생존 — 악재는 사라지지 않음). 미발동 = no-op."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         sp = self.positions.get(key)
         if sp is None:
             return  # 이번 패스 중 다른 경로가 이미 청산 — no-op

@@ -240,6 +240,8 @@ class PaperBroker:
         Optional ``spread_bps``/``notional``/``adv``/``sigma_daily_bps`` feed the spread-/size-aware
         slippage of the MARKET path (defaults -> flat ``slippage_bps``, backward-compatible).
         """
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if not decision.is_entering:
             raise PaperBrokerError(
                 f"fill_entry requires an entering action, got {decision.action.value}"
@@ -297,6 +299,8 @@ class PaperBroker:
 
         Optional ``spread_bps``/``notional``/``adv``/``sigma_daily_bps`` feed the spread-/size-aware
         slippage of the MARKET path (defaults -> flat ``slippage_bps``, backward-compatible)."""
+        from stockbot.shared.legacy_retirement import require_legacy_authority
+        require_legacy_authority()
         if qty < 1:
             raise PaperBrokerError(f"fill_exit requires qty >= 1, got {qty}")
         if order_type == OrderType.LIMIT:

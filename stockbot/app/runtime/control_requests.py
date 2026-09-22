@@ -382,6 +382,8 @@ def consume_runtime_control_requests(
     stop_runtime: Callable[[object], tuple[bool, str]] | None = None,
 ) -> int:
     """Single supervisor-side consumer. It never signals a PID or invokes a script."""
+    from stockbot.shared.legacy_retirement import require_legacy_authority
+    require_legacy_authority()
     from stockbot.app.runtime.runtime_manifest import (
         DESIRED_MANAGE_ONLY,
         DESIRED_RUNNING,
