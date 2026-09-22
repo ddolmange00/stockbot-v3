@@ -1717,6 +1717,23 @@ fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
         1,
         "the absence is recorded as an expected, resolved match"
     );
+    // Both ledgers must agree on the aggregate truth (GPT-0055): execd's
+    // account-level verdict and the runtime's stored truth are one answer.
+    assert_eq!(
+        world.count(
+            K::Execd,
+            "SELECT count(*) FROM execution_reconcile WHERE order_id IS NULL AND state='DIVERGED_UNKNOWN'"
+        ),
+        0,
+        "execd must not call the broker position divergent when the sealed fill explains it"
+    );
+    assert_eq!(
+        world.count(
+            K::Runtime,
+            "SELECT count(*) FROM execution_truth WHERE state='MATCHED'"
+        ),
+        1
+    );
     let revision = world.account_revision(ACCOUNT_KR);
     world
         .submit(plan(
@@ -1738,6 +1755,14 @@ fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
     let held = world.local_qty();
     world.restart_runtime();
     world.reconcile_scoped(ACCOUNT_KR, held, vec![], ObservationScope::AllOrders);
+    assert_eq!(
+        world.count(
+            K::Runtime,
+            "SELECT count(*) FROM execution_truth WHERE state='MATCHED'"
+        ),
+        0,
+        "a complete listing that forgets a sealed order diverges in the runtime too"
+    );
     let revision = world.account_revision(ACCOUNT_KR);
     let error = world
         .submit(plan(

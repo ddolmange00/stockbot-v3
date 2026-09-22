@@ -485,6 +485,16 @@ impl DurableExecution {
                     && record.unattributed_filled().raw() == 0
                     && record.pending_attribution().is_empty();
                 if sealed && observation.scope == ObservationScope::OpenOrders {
+                    // Its durable fills are still part of what the broker's position
+                    // must add up to (GPT-0055): absence from the listing is not
+                    // absence from the book.
+                    expected_qty = expected_qty
+                        .checked_add(if request.order.side() == stock_position::Side::Buy {
+                            record.cumulative_filled().raw()
+                        } else {
+                            -record.cumulative_filled().raw()
+                        })
+                        .ok_or(HostError::Contract("position overflow"))?;
                     let prefix = format!("{}:{id}", observation.observation_id);
                     self.writer.write_transaction(|tx| {
                         chain::finding(

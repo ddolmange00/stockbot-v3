@@ -221,23 +221,42 @@ pub fn main_for(kind: ServiceKind) -> ExitCode {
     }
 }
 
-/// Collector host identity for soak samples: the OS-assigned computer name plus
-/// target OS/arch. Measured, never defaulted — a host without a name cannot
-/// produce attributable evidence, so the runtime refuses to boot instead.
-fn host_fingerprint() -> Result<String> {
-    let name = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .map_err(|_| HostError::Contract("host name unavailable for the soak fingerprint"))?;
-    if name.trim().is_empty() {
-        return Err(HostError::Contract(
-            "host name unavailable for the soak fingerprint",
-        ));
+/// OS-assigned machine name, asked of the OS itself (GPT-0054): a shell
+/// environment variable is not a frozen IN-0045 fingerprint field and must not
+/// be a boot gate.
+#[cfg(windows)]
+fn os_host_name() -> Option<String> {
+    use windows_sys::Win32::System::WindowsProgramming::GetComputerNameW;
+
+    let mut buffer = [0_u16; 256];
+    let mut length = u32::try_from(buffer.len()).ok()?;
+    // SAFETY: `buffer` is writable for `length` UTF-16 units and `length` is a
+    // live in/out pointer, as GetComputerNameW requires.
+    let ok = unsafe { GetComputerNameW(buffer.as_mut_ptr(), &mut length) };
+    if ok == 0 || length == 0 {
+        return None;
     }
-    Ok(format!(
-        "{name}:{}-{}",
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    ))
+    String::from_utf16(&buffer[..usize::try_from(length).ok()?])
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+}
+
+#[cfg(not(windows))]
+fn os_host_name() -> Option<String> {
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// Collector host identity for soak samples. The compiled target is always
+/// present; the OS machine name enriches attribution when the OS answers and is
+/// never a boot gate. The sampler still refuses an empty fingerprint.
+fn host_fingerprint() -> String {
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    match os_host_name() {
+        Some(name) => format!("{name}:{platform}"),
+        None => platform,
+    }
 }
 
 /// Secret-free refusal code. Only `Contract` carries a host-authored literal.
@@ -373,7 +392,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 &options.directory,
                 &format!("{}:{boot_id}", options.session),
                 &release,
-                &host_fingerprint()?,
+                &host_fingerprint(),
                 &boot_id,
                 SAMPLE_INTERVAL_NS,
             )?;
