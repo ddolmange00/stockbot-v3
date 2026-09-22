@@ -71,9 +71,9 @@ fn v1_fixes_only_the_four_zero_tolerance_counts() {
     }
 }
 
-/// Every metric belongs to exactly one axis, and all five axes are covered.
+/// Every metric belongs to exactly one axis, and all six axes are covered.
 #[test]
-fn every_metric_maps_to_one_of_the_five_axes() {
+fn every_metric_maps_to_one_of_the_six_axes() {
     let mut seen: Vec<SlaAxis> = SlaMetric::ALL.into_iter().map(SlaMetric::axis).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -83,6 +83,7 @@ fn every_metric_maps_to_one_of_the_five_axes() {
             SlaAxis::Position,
             SlaAxis::Reaction,
             SlaAxis::Throughput,
+            SlaAxis::Host,
             SlaAxis::Memory,
             SlaAxis::Durability,
         ]
@@ -196,6 +197,7 @@ fn four_passing_counts_do_not_summarise_as_pass() {
         SlaAxis::Position,
         SlaAxis::Reaction,
         SlaAxis::Throughput,
+        SlaAxis::Host,
         SlaAxis::Memory,
         SlaAxis::Durability,
     ] {
@@ -258,22 +260,22 @@ fn a_gauge_at_its_budget_passes_and_one_over_does_not() {
         sample.gauges.decision_p99_ns = 5_000;
     }
     let at = SlaBudget {
-        max_decision_p95_ns: Some(5_000),
+        max_host_step_p95_ns: Some(5_000),
         ..SlaBudget::v1()
     };
     let report = evaluate(&samples, &at, &MeasuredMetrics::all(), 1).unwrap();
-    let verdict = find(&report, SlaMetric::DecisionP95Ns);
+    let verdict = find(&report, SlaMetric::HostStepP95Ns);
     assert_eq!(verdict.status, SlaStatus::Pass);
     assert_eq!(verdict.observed, Some(5_000));
     assert_eq!(verdict.budget, Some(5_000));
 
     let under = SlaBudget {
-        max_decision_p95_ns: Some(4_999),
+        max_host_step_p95_ns: Some(4_999),
         ..SlaBudget::v1()
     };
     let report = evaluate(&samples, &under, &MeasuredMetrics::all(), 1).unwrap();
     assert_eq!(
-        find(&report, SlaMetric::DecisionP95Ns).status,
+        find(&report, SlaMetric::HostStepP95Ns).status,
         SlaStatus::Fail,
         "every sample is over the budget, so the p95 is too"
     );
@@ -301,7 +303,12 @@ fn a_transient_gauge_breach_warns_and_a_sustained_one_fails() {
         Some("soak-sample:sla-window:7"),
         "the evidence is the sample that produced the peak"
     );
-    assert_eq!(report.axis_status(SlaAxis::Throughput), SlaStatus::Warn);
+    assert_eq!(report.axis_status(SlaAxis::Host), SlaStatus::Warn);
+    assert_eq!(
+        report.axis_status(SlaAxis::Throughput),
+        SlaStatus::NotMeasured,
+        "queue depth is the host's own backlog, never whole-universe throughput"
+    );
 
     for sample in &mut samples {
         sample.gauges.queue_depth = 900;
@@ -504,7 +511,9 @@ fn the_published_shape_is_the_documented_contract() {
         ],
     );
     assert_eq!(value["verdicts"][0]["axis"], "POSITION");
-    assert_eq!(value["verdicts"][0]["metric"], "DECISION_P95_NS");
+    assert_eq!(value["verdicts"][0]["metric"], "POSITION_INTENT_LATENCY_NS");
+    assert_eq!(value["verdicts"][0]["status"], "NOT_MEASURED");
+    assert_eq!(value["verdicts"][0]["gap"], "NO_PRODUCER");
 }
 
 /// Asserts that `keys` appear in this order in the serialized bytes.
@@ -526,7 +535,7 @@ fn the_report_is_deterministic_and_round_trips() {
     let samples = window(30);
     let budget = SlaBudget {
         max_rss_bytes: Some(120 * MIB),
-        max_decision_p95_ns: Some(1),
+        max_host_step_p95_ns: Some(1),
         ..SlaBudget::v1()
     };
     let once = evaluate(&samples, &budget, &MeasuredMetrics::all(), 5).unwrap();
@@ -594,6 +603,88 @@ fn not_measured_outranks_pass_and_fail_outranks_everything() {
     }
 }
 
+// ------------------------------------------- §2-b axes are three workloads
+
+/// `ARCHITECTURE.md` §2-b names three causal workloads, and a percentile of the
+/// host's own service loop is none of them.
+///
+/// The golden holds the whole rule at once: each of POSITION, REACTION and
+/// THROUGHPUT has its own metric, none of those metrics shares a series with
+/// another, and none can be talked into a `PASS` — not by declaring it measured,
+/// not by a full window, not by a host loop that is comfortably inside its own
+/// budget. The host loop reports separately, under its own axis, and says so.
+#[test]
+fn semantic_sla_axes_are_independent_and_unwired_is_not_measured() {
+    let mut samples = window(20);
+    for sample in &mut samples {
+        // A host loop well inside the v2 budget: 0.1 ms p95, 0.2 ms p99, empty
+        // queue. None of this is evidence about the three workloads.
+        sample.gauges.decision_p95_ns = 100_000;
+        sample.gauges.decision_p99_ns = 200_000;
+        sample.gauges.queue_depth = 0;
+    }
+
+    // `all()` is the most generous input there is: every metric declared
+    // measured by the collector.
+    let report = evaluate(&samples, &SlaBudget::v2(), &MeasuredMetrics::all(), 1).unwrap();
+
+    let semantic = [
+        (SlaAxis::Position, SlaMetric::PositionIntentLatencyNs),
+        (SlaAxis::Reaction, SlaMetric::ReactionLatencyNs),
+        (SlaAxis::Throughput, SlaMetric::UniverseScanLatencyNs),
+    ];
+    for (axis, metric) in semantic {
+        let verdict = find(&report, metric);
+        assert_eq!(verdict.axis, axis, "{}", metric.code());
+        assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
+        assert_eq!(verdict.gap, Some(SlaGap::NoProducer), "{verdict:?}");
+        assert_eq!(verdict.observed, None, "nothing observed it");
+        assert_eq!(verdict.budget, None, "nothing can be budgeted either");
+        assert_eq!(
+            report.axis_status(axis),
+            SlaStatus::NotMeasured,
+            "{} is carried by exactly one metric, and it is unmeasured",
+            axis.code()
+        );
+        assert_eq!(
+            report.verdicts.iter().filter(|v| v.axis == axis).count(),
+            1,
+            "{} must not collect a metric from another workload",
+            axis.code()
+        );
+    }
+
+    // The host loop is measured, passes, and is on its own axis.
+    for metric in [
+        SlaMetric::HostStepP95Ns,
+        SlaMetric::HostStepP99Ns,
+        SlaMetric::QueueDepth,
+    ] {
+        let verdict = find(&report, metric);
+        assert_eq!(verdict.axis, SlaAxis::Host, "{}", metric.code());
+        assert_eq!(verdict.status, SlaStatus::Pass, "{verdict:?}");
+    }
+    assert_eq!(report.axis_status(SlaAxis::Host), SlaStatus::Pass);
+
+    // And the whole report still refuses to summarise as PASS while three of its
+    // six axes were never observed.
+    assert_eq!(report.status(), SlaStatus::NotMeasured);
+
+    // The three share no series with any other metric: giving the host loop a
+    // catastrophic reading moves the HOST axis and leaves the three untouched.
+    for sample in &mut samples {
+        sample.gauges.decision_p95_ns = 10 * 60 * 1_000_000_000;
+        sample.gauges.decision_p99_ns = 10 * 60 * 1_000_000_000;
+        sample.gauges.queue_depth = 4_096;
+    }
+    let broken = evaluate(&samples, &SlaBudget::v2(), &MeasuredMetrics::all(), 1).unwrap();
+    assert_eq!(broken.axis_status(SlaAxis::Host), SlaStatus::Fail);
+    for (axis, metric) in semantic {
+        assert_eq!(find(&broken, metric).status, SlaStatus::NotMeasured);
+        assert_eq!(broken.axis_status(axis), SlaStatus::NotMeasured);
+    }
+}
+
 // ------------------------------------------------ v2: the measured budget
 
 const IDLE_BASELINE: &str = include_str!("fixtures/sla_idle_baseline_2026-09-22.json");
@@ -603,8 +694,8 @@ const IDLE_BASELINE: &str = include_str!("fixtures/sla_idle_baseline_2026-09-22.
 /// gauges, no deadline-miss producers yet).
 fn host_measured() -> MeasuredMetrics {
     MeasuredMetrics::none()
-        .with(SlaMetric::DecisionP95Ns)
-        .with(SlaMetric::DecisionP99Ns)
+        .with(SlaMetric::HostStepP95Ns)
+        .with(SlaMetric::HostStepP99Ns)
         .with(SlaMetric::QueueDepth)
         .with(SlaMetric::WalBytes)
         .with(SlaMetric::Restarts)
@@ -619,8 +710,8 @@ fn host_measured() -> MeasuredMetrics {
 #[test]
 fn v2_pins_the_idle_baseline_budget_and_leaves_day_scale_axes_unfixed() {
     let budget = SlaBudget::v2();
-    assert_eq!(budget.max_decision_p95_ns, Some(10_000_000));
-    assert_eq!(budget.max_decision_p99_ns, Some(25_000_000));
+    assert_eq!(budget.max_host_step_p95_ns, Some(10_000_000));
+    assert_eq!(budget.max_host_step_p99_ns, Some(25_000_000));
     assert_eq!(budget.max_queue_depth, Some(64));
     assert_eq!(budget.max_rss_bytes, Some(512 * 1024 * 1024));
     assert_eq!(budget.max_private_commit_bytes, Some(512 * 1024 * 1024));
@@ -649,8 +740,8 @@ fn the_idle_baseline_run_passes_v2_on_every_measured_axis() {
     let last = samples.last().unwrap().wall_time_ns;
     let report = evaluate(&samples, &SlaBudget::v2(), &host_measured(), last).unwrap();
     for metric in [
-        SlaMetric::DecisionP95Ns,
-        SlaMetric::DecisionP99Ns,
+        SlaMetric::HostStepP95Ns,
+        SlaMetric::HostStepP99Ns,
         SlaMetric::QueueDepth,
         SlaMetric::RssBytes,
         SlaMetric::PrivateCommitBytes,

@@ -333,6 +333,163 @@ fn an_operator_cannot_walk_back_out_of_resolved() {
     assert_eq!(ledger.get(&id).expect("row").state(), AlertState::Resolved);
 }
 
+/// A restart re-admits the stored rows and changes nothing about them.
+///
+/// The four operator states and an incident binding go through a serialized
+/// round trip into a fresh ledger. `IN-0038` makes ack, mute and resolve
+/// separate recorded states and `OPS-17` makes the alert lifecycle durable, so
+/// a process restart that re-derived those rows from their sighting count —
+/// every row back to `OPEN`, every incident binding dropped, a single-sighting
+/// row taking the replay instant as its own first sighting — would be editing
+/// the operator's evidence.
+#[test]
+fn alert_restart_preserves_state_incident_and_count_exactly() {
+    let mut ledger = AlertLedger::new();
+    let bound = incident("INC-2026-09-22-01");
+    let mut expected = Vec::new();
+
+    for (index, state) in AlertState::ALL.into_iter().enumerate() {
+        let cause = fingerprint(&format!("sla.MEMORY.RSS_BYTES.{}", state.code()));
+        let id = ledger
+            .raise(
+                &cause,
+                Severity::Critical,
+                &[evidence(&format!("soak-sample:run:{index}"))],
+                SECOND,
+            )
+            .expect("raise")
+            .alert_id;
+        // A second sighting, so `count` and the two instants are all distinct.
+        ledger
+            .raise(
+                &cause,
+                Severity::Paging,
+                &[evidence(&format!("soak-sample:run:{index}-again"))],
+                (2 + index as i64) * SECOND,
+            )
+            .expect("recurrence");
+        if state != AlertState::Open {
+            ledger.transition(&id, state).expect("operator decision");
+        }
+        // Two of the four are bound to an incident; two are not, so the restore
+        // cannot pass by binding everything or nothing.
+        if index % 2 == 0 {
+            ledger.bind_incident(&id, &bound).expect("bind");
+        }
+        expected.push(ledger.get(&id).expect("row").clone());
+    }
+    // One single-sighting row: `first_seen_ns` and `last_seen_ns` are equal and
+    // must both survive, and it is the row the count-replay restore corrupted.
+    let single = ledger
+        .raise(
+            &fingerprint("sla.HOST.QUEUE_DEPTH"),
+            Severity::Warn,
+            &[evidence("soak-sample:run:single")],
+            9 * SECOND,
+        )
+        .expect("raise")
+        .alert_id;
+    expected.push(ledger.get(&single).expect("row").clone());
+
+    // Through the durable representation, exactly as the store reads it back.
+    let stored: Vec<AlertRecord> = expected
+        .iter()
+        .map(|record| {
+            serde_json::from_str(&serde_json::to_string(record).expect("serialize"))
+                .expect("deserialize")
+        })
+        .collect();
+    assert_eq!(stored, expected, "the wire form is lossless");
+
+    let mut restored = AlertLedger::new();
+    for record in &stored {
+        restored.admit(record.clone()).expect("re-admitted");
+    }
+
+    let after: Vec<AlertRecord> = restored.records().cloned().collect();
+    let mut before = expected.clone();
+    before.sort_by(|a, b| a.alert_id().as_str().cmp(b.alert_id().as_str()));
+    assert_eq!(
+        after, before,
+        "every axis of every row survives the restart"
+    );
+    assert_eq!(restored.len(), 5);
+    for state in AlertState::ALL {
+        assert_eq!(
+            after.iter().filter(|r| r.state() == state).count(),
+            if state == AlertState::Open { 2 } else { 1 },
+            "{state} did not survive"
+        );
+    }
+    assert_eq!(
+        restored.of_incident(&bound).count(),
+        2,
+        "the incident binding is part of the row, not of the replay"
+    );
+    for record in &after {
+        assert_eq!(record.severity(), expected_severity(record));
+        assert!(record.count() == 1 || record.count() == 2);
+    }
+
+    // Re-admitting over a live row is refused rather than silently merged.
+    let refused = restored
+        .admit(stored[0].clone())
+        .expect_err("a restore cannot overwrite a live row");
+    assert!(
+        refused
+            .to_string()
+            .contains("the ledger already holds this alert"),
+        "{refused}"
+    );
+
+    // The restored row is live state, not a frozen copy: a recurrence still
+    // reopens a RESOLVED row and still advances the count from where it was.
+    let resolved = after
+        .iter()
+        .find(|r| r.state() == AlertState::Resolved)
+        .expect("one resolved row");
+    let outcome = restored
+        .raise(resolved.fingerprint(), Severity::Warn, &[], 100 * SECOND)
+        .expect("recurrence after restart");
+    assert!(outcome.reopened);
+    assert_eq!(outcome.count, resolved.count() + 1);
+    assert_eq!(
+        outcome.severity,
+        resolved.severity(),
+        "severity never falls"
+    );
+}
+
+/// The severity every row in the restore golden carries: the highest raised.
+fn expected_severity(record: &AlertRecord) -> Severity {
+    if record.count() == 1 {
+        Severity::Warn
+    } else {
+        Severity::Paging
+    }
+}
+
+/// A stored row that contradicts itself is refused at the restore door too, not
+/// only at the serde one.
+#[test]
+fn admitting_a_self_contradicting_row_is_refused() {
+    let id = AlertId::derive(&fingerprint("cause")).as_str().to_string();
+    let row = |first: i64, last: i64, count: u64, fp: &str| -> Result<AlertRecord, _> {
+        serde_json::from_str::<AlertRecord>(&format!(
+            r#"{{"alert_id":"{id}","fingerprint":"{fp}","severity":"WARN","incident_id":null,"first_seen_ns":{first},"last_seen_ns":{last},"count":{count},"state":"OPEN","evidence_refs":[]}}"#
+        ))
+    };
+    // serde is the first door and refuses all three.
+    assert!(row(5, 4, 1, "cause").is_err());
+    assert!(row(1, 2, 0, "cause").is_err());
+    assert!(row(1, 2, 1, "other.cause").is_err());
+    // A row that is well formed is admitted once and only once.
+    let valid = row(1, 2, 3, "cause").expect("well formed");
+    let mut ledger = AlertLedger::new();
+    ledger.admit(valid.clone()).expect("first admit");
+    assert!(ledger.admit(valid).is_err());
+}
+
 #[test]
 fn transitioning_an_unknown_alert_is_refused() {
     let mut ledger = AlertLedger::new();

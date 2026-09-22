@@ -769,6 +769,62 @@ impl AlertLedger {
         })
     }
 
+    /// Re-admits a durable row exactly as it was stored.
+    ///
+    /// This is the restart path, and it is deliberately not [`raise`]: rebuilding
+    /// a row by replaying `count` sightings re-derives it from scratch, and a
+    /// re-derived row is not the stored one. `raise` creates every row `OPEN`
+    /// with no incident, so an `ACKED`, `MUTED` or `RESOLVED` row came back
+    /// unacknowledged, an alert bound to an incident lost the binding, and a
+    /// single-sighting row took the replay instant as its own `first_seen_ns`.
+    /// An operator's standing decision is evidence; a restart may not edit it.
+    ///
+    /// Every axis of the row — state, incident binding, severity, count,
+    /// `first_seen_ns`, `last_seen_ns` and the evidence references — is the one
+    /// that was read back. Nothing is manufactured and no sighting is added.
+    ///
+    /// [`raise`]: AlertLedger::raise
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::InvalidField`] when the ledger already holds this row —
+    /// admitting over a live row would discard one of the two — or when the row
+    /// contradicts itself (an id the fingerprint does not derive, a `count` of
+    /// zero, a negative instant or a window that ends before it starts). The
+    /// last four cannot come from [`AlertRecord`]'s own constructors and are
+    /// checked here anyway, because this is the door a stored byte string comes
+    /// through.
+    pub fn admit(&mut self, record: AlertRecord) -> Result<(), RuntimeError> {
+        if self.records.contains_key(&record.alert_id) {
+            return Err(RuntimeError::invalid(
+                "AlertLedger.admit",
+                "the ledger already holds this alert; a restore cannot overwrite a live row",
+            ));
+        }
+        if record.alert_id != AlertId::derive(&record.fingerprint) {
+            return Err(RuntimeError::invalid(
+                "AlertRecord.alert_id",
+                "must be the id the fingerprint derives",
+            ));
+        }
+        if record.count == 0 {
+            return Err(RuntimeError::invalid(
+                "AlertRecord.count",
+                "must be at least 1: the row exists because it was raised",
+            ));
+        }
+        let first_seen_ns = unix_ns("AlertRecord.first_seen_ns", record.first_seen_ns)?;
+        let last_seen_ns = unix_ns("AlertRecord.last_seen_ns", record.last_seen_ns)?;
+        if last_seen_ns < first_seen_ns {
+            return Err(RuntimeError::invalid(
+                "AlertRecord.last_seen_ns",
+                "must not be before first_seen_ns",
+            ));
+        }
+        self.records.insert(record.alert_id.clone(), record);
+        Ok(())
+    }
+
     /// Records that a delivery attempt failed. The row is untouched.
     ///
     /// # Errors

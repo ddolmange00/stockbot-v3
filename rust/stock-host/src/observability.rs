@@ -16,18 +16,26 @@
 //! | `cpu_ppm` | `GetProcessTimes` kernel+user delta ÷ wall delta ÷ logical CPUs |
 //! | `wal_bytes` | `<state-dir>/*.sqlite-wal` file sizes, summed |
 //! | `queue_depth` | [`Snapshot::pending`] + [`Snapshot::unacked_frames`] |
-//! | `decision_p95_ns` / `decision_p99_ns` | nearest-rank over a fixed tick ring |
+//! | `decision_p95_ns` / `decision_p99_ns` | nearest-rank over a fixed ring of **host service-loop step** durations |
+//! | `clock_healthy` | [`Snapshot::clock`] — the host's own OPS-17 wall/monotonic skew verdict |
 //! | everything else | **not measured** — see below |
 //!
+//! The two percentiles are the host loop and nothing else. They are published
+//! under `stock_runtime::sla::SlaAxis::Host`, never as §2-b's POSITION,
+//! REACTION or THROUGHPUT: those are three different causal workloads
+//! (position change → intent, market change → candidate re-evaluation,
+//! whole-universe processing), none of which this process observes yet. Their
+//! metrics exist and report `NOT_MEASURED` with `NO_PRODUCER`.
+//!
 //! `arrow_bytes`, `cache_bytes`, `parquet_bytes`, `provider_requests`,
-//! `websocket_subscriptions` and `orphan_count` have no producer in this
-//! process yet. They are reported as zero because [`ResourceGauges`] has no
-//! optional field — and that zero is never left silent: the first sample of a
-//! run records one [`SoakIncident`] per unmeasured axis
-//! ([`SoakIncidentKind::ExplainedOperational`], so it does not reset the soak
-//! window), and [`Sampler::measured`] leaves those metrics out of the set
-//! [`stock_runtime::sla::evaluate`] is willing to compare. A gauge nobody
-//! produces reports `NOT_MEASURED`, not `PASS`.
+//! `websocket_subscriptions`, `orphan_count` and the three §2-b workload
+//! latencies have no producer in this process yet. The gauges are reported as
+//! zero because [`ResourceGauges`] has no optional field — and that zero is
+//! never left silent: the first sample of a run records one [`SoakIncident`]
+//! per unmeasured axis ([`SoakIncidentKind::ExplainedOperational`], so it does
+//! not reset the soak window), and [`Sampler::measured`] leaves those metrics
+//! out of the set [`stock_runtime::sla::evaluate`] is willing to compare. An
+//! axis nobody produces reports `NOT_MEASURED`, not `PASS`.
 //!
 //! A *failed* reading is treated the same way and separately: when
 //! `K32GetProcessMemoryInfo` returns `FALSE`, the sample carries
@@ -49,7 +57,7 @@
 //!
 //! ```json
 //! {
-//!   "schema": "sla_report.v1",
+//!   "schema": "sla_report.v2",
 //!   "generated_at_ns": 1750000000000000000,
 //!   "verdicts": [ { "axis": "MEMORY", "metric": "RSS_BYTES", "status": "PASS",
 //!                   "observed": 104857600, "budget": 209715200,
@@ -61,9 +69,10 @@
 //! }
 //! ```
 //!
-//! `stockctl health` reads that file. `status` is never absent and never
-//! inferred: a metric that was not compared says `NOT_MEASURED` with a named
-//! `gap`.
+//! The file is the published health evidence for an operator or a later
+//! surface; no binary in this workspace reads it back today. `status` is never
+//! absent and never inferred: a metric that was not compared says
+//! `NOT_MEASURED` with a named `gap`.
 //!
 //! # Wiring
 //!
@@ -327,15 +336,25 @@ mod other_probe {
     }
 }
 
-/// The axes [`ResourceGauges`] carries that nothing in this process produces
-/// yet, with the incident id suffix each reports itself under.
-const UNWIRED_AXES: [&str; 6] = [
+/// The axes nothing in this process produces yet, with the incident id suffix
+/// each reports itself under.
+///
+/// The first six are [`ResourceGauges`] fields that are structurally zero. The
+/// last three are `ARCHITECTURE.md` §2-b's causal workloads: they have no
+/// gauge at all, and they are on this list so that every sample carries the
+/// evidence that POSITION, REACTION and THROUGHPUT were **not observed** — the
+/// alternative being that a reader assumes the host loop's percentiles stood in
+/// for them, which is exactly what they must never do.
+const UNWIRED_AXES: [&str; 9] = [
     "arrow_bytes",
     "cache_bytes",
     "parquet_bytes",
     "provider_requests",
     "websocket_subscriptions",
     "orphan_count",
+    "position_intent_latency",
+    "reaction_latency",
+    "universe_scan_latency",
 ];
 
 /// The OPS-15 collector: one per process, driven by the executable's tick.
@@ -456,10 +475,17 @@ impl Sampler {
     /// nobody wrote. `RESTARTS` is in the set because [`Sampler::resume`]
     /// counts them; the other five counters are not, because nothing in this
     /// slice increments them.
+    ///
+    /// The three §2-b workload latencies are not in the set either, and cannot
+    /// be: `POSITION_INTENT_LATENCY_NS`, `REACTION_LATENCY_NS` and
+    /// `UNIVERSE_SCAN_LATENCY_NS` have no series in [`SoakSample`] at all, so
+    /// they stay `NOT_MEASURED` even against a `MeasuredMetrics::all()`. The
+    /// host loop's own percentiles are `HOST_STEP_*`, on `SlaAxis::Host`, and
+    /// are never offered as a substitute for one of the three.
     pub fn measured(&self) -> MeasuredMetrics {
         let mut measured = MeasuredMetrics::none()
-            .with(SlaMetric::DecisionP95Ns)
-            .with(SlaMetric::DecisionP99Ns)
+            .with(SlaMetric::HostStepP95Ns)
+            .with(SlaMetric::HostStepP99Ns)
             .with(SlaMetric::QueueDepth)
             .with(SlaMetric::WalBytes)
             .with(SlaMetric::Restarts);
@@ -583,10 +609,11 @@ impl Sampler {
             sequence: self.sequence,
             monotonic_ns: u64::try_from(now.monotonic_ns).unwrap_or(0),
             wall_time_ns: now.unix_ns,
-            // Durations use the monotonic clock, so a wall-clock reading that
-            // is not ahead of the previous sample is metadata worth flagging,
-            // not a reason to distrust the elapsed time.
-            clock_healthy: now.unix_ns > 0,
+            // The host's own OPS-17 verdict, not a sign test: `unix_ns > 0`
+            // called a badly skewed positive clock healthy. `Snapshot::clock`
+            // is the wall reading compared with the monotonic projection of the
+            // lease anchor, and it is the same fact that blocks new risk.
+            clock_healthy: snapshot.clock.healthy,
             rss_bytes: memory.value().map_or(0, |m| m.rss_bytes),
             private_commit_bytes: memory.value().map_or(0, |m| m.private_commit_bytes),
             gauges: ResourceGauges {
@@ -600,6 +627,9 @@ impl Sampler {
                 websocket_subscriptions: 0,
                 wal_bytes: wal.value().unwrap_or(0),
                 parquet_bytes: 0,
+                // The `ResourceGauges` field names predate the axis split; what
+                // the ring holds is the host service-loop step, which is what
+                // `SlaMetric::HostStepP95Ns`/`HostStepP99Ns` compare.
                 decision_p95_ns: p95,
                 decision_p99_ns: p99,
             },
@@ -820,28 +850,25 @@ impl SlaAlerter {
         Ok(raised)
     }
 
-    /// Restores rows read back from `alerts`, so a restart does not start the
-    /// dedup count over.
+    /// Restores rows read back from `alerts` exactly as they were stored, so a
+    /// restart continues the operator's evidence instead of re-deriving it.
+    ///
+    /// Each row is handed to [`AlertLedger::admit`], which takes the stored
+    /// state, incident binding, severity, count, first/last sighting and
+    /// evidence as they are. Replaying `count` sightings through
+    /// `AlertLedger::raise` — what this used to do — manufactured sightings and
+    /// lost exactly the axes an operator acts on: every row came back `OPEN`
+    /// with no incident, and a single-sighting row took the last instant as its
+    /// first. The cooldown clock resumes from `last_seen_ns`, so a cause that is
+    /// still failing is not re-raised the moment the process comes back.
     ///
     /// # Errors
     ///
-    /// [`HostError::Lifecycle`] when a row cannot be re-admitted by the kernel.
+    /// [`HostError::Lifecycle`] when a row cannot be re-admitted by the kernel —
+    /// a duplicate row in the read-back set, or one that contradicts itself.
     pub fn restore(&mut self, records: &[AlertRecord]) -> Result<()> {
         for record in records {
-            let count = record.count();
-            for index in 0..count {
-                let outcome = self.ledger.raise(
-                    record.fingerprint(),
-                    record.severity(),
-                    record.evidence_refs(),
-                    if index + 1 == count {
-                        record.last_seen_ns()
-                    } else {
-                        record.first_seen_ns()
-                    },
-                )?;
-                debug_assert_eq!(&outcome.alert_id, record.alert_id());
-            }
+            self.ledger.admit(record.clone())?;
             self.last_raised.insert(
                 record.fingerprint().as_str().to_string(),
                 record.last_seen_ns(),

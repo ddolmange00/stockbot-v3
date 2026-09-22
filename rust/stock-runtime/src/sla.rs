@@ -27,11 +27,17 @@
 //!   takes a [`MeasuredMetrics`] set from the collector. A counter that is
 //!   structurally zero because nothing increments it reports `NOT_MEASURED`,
 //!   never a clean `PASS` against a zero budget.
+//! * **One workload, one axis.** §2-b's THROUGHPUT, REACTION and POSITION are
+//!   three different causal workloads — whole-universe processing, market
+//!   change → candidate re-evaluation, position change → intent. No percentile
+//!   of the host's own service loop is any of them, so that loop has its own
+//!   axis ([`SlaAxis::Host`]) and each semantic axis carries its own metric,
+//!   which stays [`SlaStatus::NotMeasured`] until a producer exists for it.
 //!
 //! Purity is the crate's: no clock, no I/O. `generated_at_ns` arrives as an
 //! argument, the same way every other instant in this crate does.
 //!
-//! The published shape is `sla_report.v1`; its file contract lives with the
+//! The published shape is `sla_report.v2`; its file contract lives with the
 //! host collector that writes it (`stock_host::observability`).
 
 use std::collections::BTreeSet;
@@ -39,18 +45,29 @@ use std::collections::BTreeSet;
 use crate::soak::{MemorySummary, SoakError, SoakSample};
 
 /// Schema tag of the published report. Changing any field changes this string.
-pub const SLA_REPORT_SCHEMA: &str = "sla_report.v1";
+///
+/// `v2` is the correction of the axis semantics: the three metrics that used to
+/// be published under POSITION, REACTION and THROUGHPUT are host service-loop
+/// measurements and are published under [`SlaAxis::Host`], while the three
+/// semantic axes carry their own metrics. A reader of a `v1` file would take
+/// `DECISION_P95_NS`/`POSITION` as a statement about position handling, which it
+/// never was.
+pub const SLA_REPORT_SCHEMA: &str = "sla_report.v2";
 
 /// Hours a daily drift projection covers.
 const HOURS_PER_DAY: i64 = 24;
 /// One mebibyte, the unit [`MemorySummary::slope_mib_per_hour`] is stated in.
 const MIB: f64 = 1_048_576.0;
 
-/// The three §2-b service axes plus the two resource axes they run on.
+/// The three §2-b service axes, the host loop they run on, and the two resource
+/// axes underneath.
 ///
 /// `ARCHITECTURE.md` §2-b names THROUGHPUT, REACTION and POSITION. `IN-0011`
 /// §18 adds the two that decide whether those three keep holding for five days:
-/// memory and durable state.
+/// memory and durable state. [`SlaAxis::Host`] is the sixth and is not a §2-b
+/// axis at all: it is the service loop the other five are observed from, and it
+/// exists so that loop's latency is never reported as one of the three causal
+/// workloads.
 #[derive(
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -64,6 +81,10 @@ pub enum SlaAxis {
     /// Whole-universe processing (§2-b).
     #[serde(rename = "THROUGHPUT")]
     Throughput,
+    /// The host service loop itself: how long one `HostService::step` takes and
+    /// how much work it is holding. Infrastructure, not a §2-b workload.
+    #[serde(rename = "HOST")]
+    Host,
     /// RSS, private commit and their drift (`IN-0011` §18, `IMP-90` §12).
     #[serde(rename = "MEMORY")]
     Memory,
@@ -79,6 +100,7 @@ impl SlaAxis {
             SlaAxis::Position => "POSITION",
             SlaAxis::Reaction => "REACTION",
             SlaAxis::Throughput => "THROUGHPUT",
+            SlaAxis::Host => "HOST",
             SlaAxis::Memory => "MEMORY",
             SlaAxis::Durability => "DURABILITY",
         }
@@ -104,13 +126,31 @@ enum MetricKind {
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
 pub enum SlaMetric {
-    /// Nearest-rank p95 of the per-sample decision p95, nanoseconds.
-    #[serde(rename = "DECISION_P95_NS")]
-    DecisionP95Ns,
-    /// Nearest-rank p95 of the per-sample decision p99, nanoseconds.
-    #[serde(rename = "DECISION_P99_NS")]
-    DecisionP99Ns,
-    /// Pending engine work at the sampling instant, events.
+    /// Position change → intent latency, nanoseconds (§2-b POSITION).
+    ///
+    /// No [`SlaMetric::series`], because [`SoakSample`] carries no such
+    /// observation: the workload that would produce it — a position change
+    /// arriving, a management intent leaving — has no collector yet. It is
+    /// declared so the axis reports `NOT_MEASURED` with a named gap instead of
+    /// borrowing a number from another workload.
+    #[serde(rename = "POSITION_INTENT_LATENCY_NS")]
+    PositionIntentLatencyNs,
+    /// Market change → candidate re-evaluation latency, nanoseconds (§2-b
+    /// REACTION). No producer; see [`SlaMetric::PositionIntentLatencyNs`].
+    #[serde(rename = "REACTION_LATENCY_NS")]
+    ReactionLatencyNs,
+    /// Whole-universe processing time, nanoseconds (§2-b THROUGHPUT). No
+    /// producer; see [`SlaMetric::PositionIntentLatencyNs`].
+    #[serde(rename = "UNIVERSE_SCAN_LATENCY_NS")]
+    UniverseScanLatencyNs,
+    /// Nearest-rank p95 of the per-sample host service-loop step, nanoseconds.
+    #[serde(rename = "HOST_STEP_P95_NS")]
+    HostStepP95Ns,
+    /// Nearest-rank p95 of the per-sample host service-loop p99, nanoseconds.
+    #[serde(rename = "HOST_STEP_P99_NS")]
+    HostStepP99Ns,
+    /// Pending host work at the sampling instant (broker-side orders, capital
+    /// reservations, unacknowledged frames), events.
     #[serde(rename = "QUEUE_DEPTH")]
     QueueDepth,
     /// Resident working set, bytes.
@@ -156,9 +196,12 @@ pub enum SlaMetric {
 
 impl SlaMetric {
     /// Every metric, in report order. The order is the JSON order.
-    pub const ALL: [SlaMetric; 16] = [
-        SlaMetric::DecisionP95Ns,
-        SlaMetric::DecisionP99Ns,
+    pub const ALL: [SlaMetric; 19] = [
+        SlaMetric::PositionIntentLatencyNs,
+        SlaMetric::ReactionLatencyNs,
+        SlaMetric::UniverseScanLatencyNs,
+        SlaMetric::HostStepP95Ns,
+        SlaMetric::HostStepP99Ns,
         SlaMetric::QueueDepth,
         SlaMetric::RssBytes,
         SlaMetric::PrivateCommitBytes,
@@ -175,12 +218,15 @@ impl SlaMetric {
         SlaMetric::ExecutionDeadlineMisses,
     ];
 
-    /// Which §2-b axis this metric belongs to.
+    /// Which axis this metric belongs to.
     pub const fn axis(self) -> SlaAxis {
         match self {
-            SlaMetric::DecisionP95Ns => SlaAxis::Position,
-            SlaMetric::DecisionP99Ns => SlaAxis::Reaction,
-            SlaMetric::QueueDepth => SlaAxis::Throughput,
+            SlaMetric::PositionIntentLatencyNs => SlaAxis::Position,
+            SlaMetric::ReactionLatencyNs => SlaAxis::Reaction,
+            SlaMetric::UniverseScanLatencyNs => SlaAxis::Throughput,
+            SlaMetric::HostStepP95Ns | SlaMetric::HostStepP99Ns | SlaMetric::QueueDepth => {
+                SlaAxis::Host
+            }
             SlaMetric::RssBytes
             | SlaMetric::PrivateCommitBytes
             | SlaMetric::RssSlopeBytesPerHour
@@ -200,8 +246,11 @@ impl SlaMetric {
     /// Stable contract string.
     pub const fn code(self) -> &'static str {
         match self {
-            SlaMetric::DecisionP95Ns => "DECISION_P95_NS",
-            SlaMetric::DecisionP99Ns => "DECISION_P99_NS",
+            SlaMetric::PositionIntentLatencyNs => "POSITION_INTENT_LATENCY_NS",
+            SlaMetric::ReactionLatencyNs => "REACTION_LATENCY_NS",
+            SlaMetric::UniverseScanLatencyNs => "UNIVERSE_SCAN_LATENCY_NS",
+            SlaMetric::HostStepP95Ns => "HOST_STEP_P95_NS",
+            SlaMetric::HostStepP99Ns => "HOST_STEP_P99_NS",
             SlaMetric::QueueDepth => "QUEUE_DEPTH",
             SlaMetric::RssBytes => "RSS_BYTES",
             SlaMetric::PrivateCommitBytes => "PRIVATE_COMMIT_BYTES",
@@ -221,8 +270,11 @@ impl SlaMetric {
 
     const fn kind(self) -> MetricKind {
         match self {
-            SlaMetric::DecisionP95Ns
-            | SlaMetric::DecisionP99Ns
+            SlaMetric::PositionIntentLatencyNs
+            | SlaMetric::ReactionLatencyNs
+            | SlaMetric::UniverseScanLatencyNs
+            | SlaMetric::HostStepP95Ns
+            | SlaMetric::HostStepP99Ns
             | SlaMetric::QueueDepth
             | SlaMetric::RssBytes
             | SlaMetric::PrivateCommitBytes
@@ -240,12 +292,18 @@ impl SlaMetric {
         }
     }
 
-    /// The series this metric reduces, or `None` for a derived one (slope,
-    /// drift), which is computed from the series it is derived from.
+    /// The series this metric reduces, or `None` when there is none.
+    ///
+    /// `None` has two causes and the verdict names both: a derived metric
+    /// (slope, drift) is computed from the series it derives from, and a metric
+    /// with no producer — the three §2-b workload latencies — has no series at
+    /// all and reports [`SlaGap::NoProducer`]. The second case is why this is
+    /// not an exhaustive match: a metric can only pass once a real observation
+    /// carries it.
     fn series(self) -> Option<fn(&SoakSample) -> u64> {
         Some(match self {
-            SlaMetric::DecisionP95Ns => |s: &SoakSample| s.gauges.decision_p95_ns,
-            SlaMetric::DecisionP99Ns => |s: &SoakSample| s.gauges.decision_p99_ns,
+            SlaMetric::HostStepP95Ns => |s: &SoakSample| s.gauges.decision_p95_ns,
+            SlaMetric::HostStepP99Ns => |s: &SoakSample| s.gauges.decision_p99_ns,
             SlaMetric::QueueDepth => |s: &SoakSample| s.gauges.queue_depth,
             SlaMetric::RssBytes => |s: &SoakSample| s.rss_bytes,
             SlaMetric::PrivateCommitBytes => |s: &SoakSample| s.private_commit_bytes,
@@ -374,11 +432,11 @@ impl MeasuredMetrics {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlaBudget {
-    /// POSITION: decision latency p95, nanoseconds.
-    pub max_decision_p95_ns: Option<u64>,
-    /// REACTION: decision latency p99, nanoseconds.
-    pub max_decision_p99_ns: Option<u64>,
-    /// THROUGHPUT: pending engine work, events.
+    /// HOST: service-loop step p95, nanoseconds.
+    pub max_host_step_p95_ns: Option<u64>,
+    /// HOST: service-loop step p99, nanoseconds.
+    pub max_host_step_p99_ns: Option<u64>,
+    /// HOST: pending host work, events.
     pub max_queue_depth: Option<u64>,
     /// MEMORY: resident working set, bytes.
     pub max_rss_bytes: Option<u64>,
@@ -421,8 +479,9 @@ impl SlaBudget {
     ///   `IN-0011` §18 lists RSS, private commit and 24h drift as things to
     ///   measure and fixes no ceiling. §19's 2.1 GB is a measurement of the
     ///   *legacy Python runner*, not a budget for this one.
-    /// * `max_decision_p95_ns`, `max_decision_p99_ns`, `max_queue_depth` —
-    ///   `ARCHITECTURE.md` §2-b: "SLA 3축 … 숫자는 벤치마크 뒤 확정".
+    /// * `max_host_step_p95_ns`, `max_host_step_p99_ns`, `max_queue_depth` —
+    ///   the host loop had not been benchmarked when `v1` was written; `v2`
+    ///   fixes them from a measured idle baseline.
     /// * `max_memory_slope_bytes_per_hour`, `max_24h_drift_bytes` — `IMP-90`
     ///   §12 forbids "linear unbounded growth" while explicitly allowing a
     ///   bounded cache sawtooth, which is a shape, not a number.
@@ -435,8 +494,8 @@ impl SlaBudget {
     /// closes with real benchmark numbers.
     pub const fn v1() -> SlaBudget {
         SlaBudget {
-            max_decision_p95_ns: None,
-            max_decision_p99_ns: None,
+            max_host_step_p95_ns: None,
+            max_host_step_p99_ns: None,
             max_queue_depth: None,
             max_rss_bytes: None,
             max_private_commit_bytes: None,
@@ -470,8 +529,8 @@ impl SlaBudget {
     /// are fixed only by a ≥24 h run. The four zero-tolerance counts are canon.
     pub const fn v2() -> SlaBudget {
         SlaBudget {
-            max_decision_p95_ns: Some(10_000_000),
-            max_decision_p99_ns: Some(25_000_000),
+            max_host_step_p95_ns: Some(10_000_000),
+            max_host_step_p99_ns: Some(25_000_000),
             max_queue_depth: Some(64),
             max_rss_bytes: Some(512 * 1024 * 1024),
             max_private_commit_bytes: Some(512 * 1024 * 1024),
@@ -495,8 +554,14 @@ impl SlaBudget {
     pub fn limit(&self, metric: SlaMetric) -> Option<i64> {
         let unsigned = |value: Option<u64>| value.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
         match metric {
-            SlaMetric::DecisionP95Ns => unsigned(self.max_decision_p95_ns),
-            SlaMetric::DecisionP99Ns => unsigned(self.max_decision_p99_ns),
+            // The three §2-b workloads have no field: a budget is a number
+            // compared against an observation, and until each workload has a
+            // producer there is nothing to compare. They report NO_PRODUCER.
+            SlaMetric::PositionIntentLatencyNs
+            | SlaMetric::ReactionLatencyNs
+            | SlaMetric::UniverseScanLatencyNs => None,
+            SlaMetric::HostStepP95Ns => unsigned(self.max_host_step_p95_ns),
+            SlaMetric::HostStepP99Ns => unsigned(self.max_host_step_p99_ns),
             SlaMetric::QueueDepth => unsigned(self.max_queue_depth),
             SlaMetric::RssBytes => unsigned(self.max_rss_bytes),
             SlaMetric::PrivateCommitBytes => unsigned(self.max_private_commit_bytes),

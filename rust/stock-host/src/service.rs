@@ -57,6 +57,45 @@ pub trait Clock {
     fn sample(&mut self) -> Result<Time>;
 }
 
+/// What this process knows about the operating system's wall clock right now
+/// (`plan/OPS.md` OPS-17 "clock health", `IN-0014` P0-6).
+///
+/// OPS-17 splits the two clocks and this type is that split made observable:
+/// *durations, deadlines and retries are monotonic*, while *the four PIT
+/// instants are wall time recorded together with clock health*. The host
+/// therefore never asks the wall clock how much time has passed; it asks it
+/// what time it is, and compares the answer with the monotonic projection of
+/// the instant this process claimed its lease.
+///
+/// The consequence of an unhealthy verdict is bounded on purpose: it blocks
+/// **new risk** ([`ClockHealth::blocks_new_risk`]) and leaves protective and
+/// reconcile work callable. A skewed OS clock is not evidence that this writer
+/// lost its lease, and treating it as such used to fence the writer — which
+/// disconnects durable execution and drains the service, i.e. removes the exits
+/// exactly when the host is degraded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClockHealth {
+    /// Wall reading minus the monotonic projection of the boot anchor,
+    /// nanoseconds. Positive = the OS clock jumped forward, negative = back.
+    pub offset_ns: i64,
+    /// Largest absolute offset still called healthy.
+    pub budget_ns: i64,
+    /// Whether `offset_ns` is inside `budget_ns`.
+    pub healthy: bool,
+}
+
+impl ClockHealth {
+    /// Whether the host must refuse to take on new risk.
+    ///
+    /// Risk reduction is never blocked: `stock_position::Purpose::is_new_risk`
+    /// is the classifier, and everything else — protective exit, reduce,
+    /// discretionary exit, reconcile, kill, drain — stays callable.
+    pub const fn blocks_new_risk(&self) -> bool {
+        !self.healthy
+    }
+}
+
 /// Complete current snapshot, not accumulated flags. Producers must withdraw
 /// expired evidence. Host-owned schema/handshake statements cannot be injected.
 pub trait ReadinessSource {
@@ -162,6 +201,9 @@ pub struct Snapshot {
     pub fault: Option<&'static str>,
     pub broker_write_capable: bool,
     pub new_risk_blocked: bool,
+    /// OPS-17 clock health at the last accepted sample. Recorded beside every
+    /// wall-clock instant this host publishes, never inferred from one.
+    pub clock: ClockHealth,
     pub execution_connected: bool,
     pub broker_truth_healthy: bool,
     pub dirty_restart: bool,
@@ -185,6 +227,11 @@ pub struct HostService {
     decoder: FrameDecoder<Execution>,
     timeout_ns: i64,
     last_time: Time,
+    /// The wall/monotonic pair this process claimed its lease at. Every lease
+    /// and deadline instant is projected from it, so an OS clock step moves
+    /// [`HostService::clock`] and nothing else.
+    anchor: Time,
+    clock: ClockHealth,
     last_heartbeat_mono: i64,
     peer_seen_mono: Option<i64>,
     connection_open: bool,
@@ -243,6 +290,12 @@ impl HostService {
             decoder,
             timeout_ns,
             last_time: now,
+            anchor: now,
+            clock: ClockHealth {
+                offset_ns: 0,
+                budget_ns: policy.heartbeat_ns(),
+                healthy: true,
+            },
             last_heartbeat_mono: now.monotonic_ns,
             peer_seen_mono: None,
             connection_open: false,
@@ -359,6 +412,7 @@ impl HostService {
             fault: self.fault,
             broker_write_capable: false,
             new_risk_blocked: true,
+            clock: self.clock,
             execution_connected: !self.fenced && self.durable.connected(),
             broker_truth_healthy: !self.fenced
                 && self.durable.connected()
@@ -645,7 +699,7 @@ impl HostService {
                 ReadyCondition::ExecdHandshake,
                 true,
                 "authenticated execution session",
-                now,
+                self.host_instant(now),
             )?)?;
             self.fsm.observe(&self.evidence, now.monotonic_ns)?;
         }
@@ -673,6 +727,14 @@ impl HostService {
     }
 
     /// Production runtime producer seam; reservation and outbox commit together.
+    ///
+    /// This is the admission point for new risk, so it is where degraded clock
+    /// health stops: a plan whose `purpose` adds risk is refused while the OS
+    /// clock is outside its skew budget (OPS-17), and a protective exit, reduce
+    /// or discretionary exit is not. The block is at admission rather than at
+    /// `drive_execution`, because an intent that is already durably committed
+    /// and capital-reserved has to be driven to a terminal state; refusing to
+    /// drive it would strand it.
     pub fn submit_execution_plan(
         &mut self,
         plan: ExecutionPlan,
@@ -683,6 +745,11 @@ impl HostService {
         self.guard(now)?;
         if self.fsm.state() == ServiceState::Draining {
             return Err(HostError::Contract("service is draining"));
+        }
+        if plan.purpose.is_new_risk() && self.clock.blocks_new_risk() {
+            return Err(HostError::Contract(
+                "clock health degraded: new risk is blocked",
+            ));
         }
         let result = self.durable.submit_plan(plan, mode, now, fault);
         let id = self.storage_result(result)?;
@@ -743,13 +810,13 @@ impl HostService {
                 ReadyCondition::ExecdHandshake,
                 false,
                 "execution peer unavailable",
-                now,
+                self.host_instant(now),
             )?)?;
             self.evidence.record(statement(
                 ReadyCondition::CommonTruthHealth,
                 false,
                 "broker truth unavailable",
-                now,
+                self.host_instant(now),
             )?)?;
         }
         if self.fsm.state().accepts_readiness_observation() {
@@ -777,12 +844,26 @@ impl HostService {
             if matches!(
                 observation.condition(),
                 ReadyCondition::SchemaMigrationDone | ReadyCondition::ExecdHandshake
-            ) || observation.observed_at_ns() > now.unix_ns
-            {
+            ) {
                 self.fence("INVALID_READINESS_EVIDENCE");
                 return Err(HostError::Contract(
                     "invalid or host-owned readiness condition",
                 ));
+            }
+            if observation.observed_at_ns() > now.unix_ns {
+                // Evidence stamped after the current wall reading. Against a
+                // healthy clock that instant cannot exist, so it is a fabricated
+                // observation and fences. Against a degraded one the jump itself
+                // explains it, and the answer is to refuse the evidence, not the
+                // writer: an unusable statement is an absent statement, which
+                // leaves the condition NotMet and the service short of READY.
+                if self.clock.healthy {
+                    self.fence("INVALID_READINESS_EVIDENCE");
+                    return Err(HostError::Contract(
+                        "invalid or host-owned readiness condition",
+                    ));
+                }
+                continue;
             }
             evidence.record(observation)?;
         }
@@ -791,7 +872,7 @@ impl HostService {
                 ReadyCondition::SchemaMigrationDone,
                 self.host_verified(now),
                 "user_version+quick_check read; host inventory, compatibility, health required",
-                now,
+                self.host_instant(now),
             )?)?;
             // Empty local domain state is fully recovered by reading it; existing
             // positions/orders require a real recovery producer's assertion.
@@ -800,21 +881,21 @@ impl HostService {
                     ReadyCondition::StateRecovered,
                     true,
                     "empty domain; durable IPC checkpoint restored",
-                    now,
+                    self.host_instant(now),
                 )?)?;
             }
             evidence.record(statement(
                 ReadyCondition::ExecdHandshake,
                 self.durable.connected(),
                 "execution session health",
-                now,
+                self.host_instant(now),
             )?)?;
             if !self.durable.connected() {
                 evidence.record(statement(
                     ReadyCondition::CommonTruthHealth,
                     false,
                     "execd unavailable",
-                    now,
+                    self.host_instant(now),
                 )?)?;
             }
         }
@@ -823,7 +904,7 @@ impl HostService {
                 ReadyCondition::CredentialHealth,
                 false,
                 "host inventory, compatibility and credential ownership unverified",
-                now,
+                self.host_instant(now),
             )?)?;
         }
         self.evidence = evidence;
@@ -833,6 +914,71 @@ impl HostService {
         Ok(())
     }
 
+    /// The unix instant the lease clock is at, projected from the boot anchor
+    /// over monotonic time.
+    ///
+    /// The `writer_lease` row stores a unix instant because a contender in
+    /// another process has to compare it with its own clock. What the row must
+    /// *not* inherit is this host's OS clock steps: a lease is an elapsed-time
+    /// contract, and OPS-17 puts elapsed time on the monotonic clock. Projecting
+    /// keeps the row advancing at the true rate through an NTP step, so a jump
+    /// can no longer age a lease this process is in fact still renewing.
+    ///
+    /// Fencing is untouched by this. Ownership, role, pid and token are compared
+    /// exactly as before, a row that no longer names us is still `LeaseLost`, and
+    /// a contender still judges liveness on its own clock: if our anchor is the
+    /// wrong one, the takeover happens and our next renewal fails closed.
+    fn lease_time(&self, now: Time) -> Time {
+        Time {
+            monotonic_ns: now.monotonic_ns,
+            // Saturating: the anchor is a real unix instant and the elapsed
+            // monotonic time added to it overflows i64 no earlier than year
+            // 2262, which no process reaches.
+            unix_ns: now
+                .monotonic_ns
+                .checked_sub(self.anchor.monotonic_ns)
+                .and_then(|elapsed| self.anchor.unix_ns.checked_add(elapsed))
+                .unwrap_or(i64::MAX),
+        }
+    }
+
+    /// The instant host-authored readiness evidence is stamped with.
+    ///
+    /// The same monotonic projection the lease uses, for the same reason: these
+    /// statements live in one accumulating [`ReadyEvidence`], which refuses an
+    /// observation older than the one it replaces. Stamping them with the raw
+    /// wall reading made a backwards OS step refuse the host's own evidence and
+    /// fence the service — a clock incident turned into a lifecycle failure.
+    /// Evidence supplied by a producer keeps the producer's own instant.
+    fn host_instant(&self, now: Time) -> Time {
+        self.lease_time(now)
+    }
+
+    /// Compares the OS wall reading with the monotonic projection of the anchor.
+    ///
+    /// The budget is the lease heartbeat interval, derived rather than chosen:
+    /// the heartbeat is the time scale on which this host's durable authority is
+    /// judged, so a wall/monotonic divergence of a whole heartbeat is exactly the
+    /// size of skew that can flip another process's liveness verdict about us.
+    ///
+    /// The offset is cumulative from the anchor, so it does not self-heal: an
+    /// NTP correction larger than the budget keeps new risk blocked until the
+    /// service is restarted and re-anchored. That is the fail-safe direction
+    /// OPS-17 asks for ("허용 skew 예산 · 초과 시 신규 위험노출 fail-safe"), and a
+    /// restart is a deliberate operator act, not a silent re-baseline.
+    fn clock_health(&self, now: Time) -> ClockHealth {
+        let budget_ns = self.durable.policy().heartbeat_ns();
+        let offset_ns = now
+            .unix_ns
+            .checked_sub(self.lease_time(now).unix_ns)
+            .unwrap_or(i64::MAX);
+        ClockHealth {
+            offset_ns,
+            budget_ns,
+            healthy: offset_ns.saturating_abs() <= budget_ns,
+        }
+    }
+
     fn guard(&mut self, now: Time) -> Result<()> {
         if self.fenced {
             return Err(HostError::Fenced);
@@ -840,13 +986,23 @@ impl HostService {
         if self.fsm.state() == ServiceState::Stopped {
             return Err(HostError::Contract("service stopped"));
         }
-        if now.monotonic_ns < self.last_time.monotonic_ns || now.unix_ns < self.last_time.unix_ns {
-            self.fence("CLOCK_REGRESSION");
+        // The monotonic clock is the one every duration, deadline and lease age
+        // is measured on. A regression there means the duration source itself is
+        // broken and no elapsed time can be trusted: still a hard fence.
+        if now.monotonic_ns < self.last_time.monotonic_ns {
+            self.fence("MONOTONIC_REGRESSION");
             return Err(HostError::Fenced);
         }
+        // A wall-clock step (NTP correction, operator edit, resume from sleep)
+        // is an OS clock incident, not a loss of writer authority. It degrades
+        // clock health and blocks new risk; protective and reconcile paths stay
+        // callable, which is what the fault contract requires and what fencing
+        // on a backwards `unix_ns` used to take away.
+        self.clock = self.clock_health(now);
+        let lease_now = self.lease_time(now);
         let policy = self.durable.policy();
         let monotonic_health = policy.health(self.last_heartbeat_mono, now.monotonic_ns)?;
-        let health = self.durable.lease_health(now);
+        let health = self.durable.lease_health(lease_now);
         if monotonic_health.self_fence_recommended()
             || !matches!(health, Ok(h) if !h.self_fence_recommended())
         {
@@ -854,7 +1010,7 @@ impl HostService {
             return Err(HostError::Fenced);
         }
         if monotonic_health.age_ns >= policy.heartbeat_ns() {
-            if self.durable.heartbeat(now).is_err() {
+            if self.durable.heartbeat(lease_now).is_err() {
                 self.fence("LEASE_HEARTBEAT_FAILED");
                 return Err(HostError::Fenced);
             }
@@ -870,7 +1026,7 @@ impl HostService {
                 },
                 false,
                 "host safety evidence absent or expired",
-                now,
+                self.host_instant(now),
             )?)?;
             self.fsm.observe(&self.evidence, now.monotonic_ns)?;
         }

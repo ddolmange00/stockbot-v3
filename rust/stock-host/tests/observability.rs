@@ -14,7 +14,7 @@ use stock_host::observability::{
     HEALTH_DIR, Measured, OsProbe, ProcessMemory, ProcessProbe, SAMPLE_RETENTION_NS, SLA_FILE,
     Sampler, SlaAlerter, store,
 };
-use stock_host::service::{Snapshot, Time};
+use stock_host::service::{ClockHealth, Snapshot, Time};
 use stock_runtime::alert::AlertState;
 use stock_runtime::lifecycle::{PendingWork, ServiceKind, ServiceState};
 use stock_runtime::sla::{
@@ -69,6 +69,15 @@ impl Drop for Scratch {
     }
 }
 
+/// One second of tolerated wall/monotonic divergence, healthy or not.
+fn clock(healthy: bool) -> ClockHealth {
+    ClockHealth {
+        offset_ns: if healthy { 250 } else { 4_000_000_000 },
+        budget_ns: 1_000_000_000,
+        healthy,
+    }
+}
+
 fn snapshot(execution_connected: bool, pending_orders: u32, unacked: u64) -> Snapshot {
     Snapshot {
         service: ServiceKind::Runtime,
@@ -79,6 +88,7 @@ fn snapshot(execution_connected: bool, pending_orders: u32, unacked: u64) -> Sna
         fault: None,
         broker_write_capable: false,
         new_risk_blocked: false,
+        clock: clock(true),
         execution_connected,
         broker_truth_healthy: true,
         dirty_restart: false,
@@ -256,6 +266,38 @@ fn the_os_probe_answers_every_query() {
     assert!(OsProbe.logical_cpus().value().is_some_and(|v| v > 0));
 }
 
+/// `clock_healthy` is the host's OPS-17 verdict, not a sign test.
+///
+/// The sample used to write `now.unix_ns > 0`, which calls any positive
+/// instant healthy — including a clock that is hours out of step with the
+/// monotonic one. The host measures the skew and blocks new risk on it, and the
+/// soak row records that same fact so a five-day window cannot be certified as
+/// having run on a clock nobody checked.
+#[test]
+fn a_skewed_clock_is_recorded_as_unhealthy_however_positive_it_is() {
+    let scratch = Scratch::new("clock");
+    let mut sampler = sampler(&scratch, MINUTE_NS);
+    let at = |monotonic_ns: i64| Time {
+        monotonic_ns,
+        unix_ns: 1_700_000_000_000_000_000 + monotonic_ns,
+    };
+    let mut degraded = snapshot(true, 0, 0);
+    degraded.clock = clock(false);
+    let sample = sampler
+        .observe(at(0), &degraded, 100)
+        .expect("first sample");
+    assert!(sample.wall_time_ns > 0, "the instant itself is positive");
+    assert!(
+        !sample.clock_healthy,
+        "a positive but skewed clock is not a healthy clock"
+    );
+
+    let healthy = sampler
+        .observe(at(MINUTE_NS as i64), &snapshot(true, 0, 0), 100)
+        .expect("second sample");
+    assert!(healthy.clock_healthy);
+}
+
 /// A tick inside the interval feeds the latency ring and produces no sample.
 #[test]
 fn an_observation_inside_the_interval_produces_no_sample() {
@@ -388,6 +430,11 @@ fn an_unwired_axis_reports_itself_once_per_run() {
         "provider_requests",
         "websocket_subscriptions",
         "orphan_count",
+        // The three §2-b workloads have no gauge at all; the gap is the whole
+        // evidence that POSITION, REACTION and THROUGHPUT were not observed.
+        "position_intent_latency",
+        "reaction_latency",
+        "universe_scan_latency",
     ] {
         assert!(
             first.incidents.iter().any(|i| i.id.contains(axis)),
@@ -399,6 +446,17 @@ fn an_unwired_axis_reports_itself_once_per_run() {
                 .code()
                 .eq_ignore_ascii_case(&axis.to_ascii_uppercase())),
             "{axis} is not in the measured set"
+        );
+    }
+    for metric in [
+        SlaMetric::PositionIntentLatencyNs,
+        SlaMetric::ReactionLatencyNs,
+        SlaMetric::UniverseScanLatencyNs,
+    ] {
+        assert!(
+            !sampler.measured().contains(metric),
+            "{} has no producer in this process",
+            metric.code()
         );
     }
     let second = sampler
@@ -655,14 +713,53 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
     assert_eq!(stored[0].count(), 2);
     assert_eq!(stored[0], again[0], "the row round trips");
 
-    // A restart resumes the count instead of starting over.
+    // An operator acknowledges the row, and that decision is durable.
+    let acknowledged = {
+        let mut ledger = stock_runtime::alert::AlertLedger::new();
+        ledger
+            .admit(stored[0].clone())
+            .expect("load the stored row");
+        ledger
+            .transition(stored[0].alert_id(), AlertState::Acked)
+            .expect("ack");
+        ledger
+            .bind_incident(
+                stored[0].alert_id(),
+                &stock_runtime::alert::IncidentId::new("INC-2026-09-22-01").expect("incident"),
+            )
+            .expect("bind");
+        ledger.get(stored[0].alert_id()).expect("row").clone()
+    };
+    writer
+        .write_transaction(|tx| store::record_alert(tx, &acknowledged))
+        .expect("durable operator state");
+    let stored = writer.read(store::alerts).expect("read back");
+    assert_eq!(stored, vec![acknowledged.clone()]);
+
+    // A restart restores the row exactly: count, state and incident binding.
     let mut resumed = SlaAlerter::new(cooldown_ns).unwrap();
     resumed.restore(&stored).expect("rows are re-admitted");
     assert_eq!(resumed.records().count(), 1);
+    let row = resumed.records().next().expect("a row").clone();
+    assert_eq!(row, acknowledged, "the restored row is the stored row");
+    assert_eq!(row.count(), 2, "the count survives the restart");
     assert_eq!(
-        resumed.records().next().expect("a row").count(),
-        2,
-        "the count survives the restart"
+        row.state(),
+        AlertState::Acked,
+        "an acknowledged alert does not come back unacknowledged"
+    );
+    assert_eq!(
+        row.incident_id().map(|id| id.as_str()),
+        Some("INC-2026-09-22-01"),
+        "the incident binding survives the restart"
+    );
+    // The cooldown resumes from the stored sighting: the same still-failing
+    // report does not manufacture a raise the moment the process comes back.
+    assert!(
+        resumed
+            .raise(&report, row.last_seen_ns() + cooldown_ns - 1)
+            .expect("inside the resumed cooldown")
+            .is_empty()
     );
 
     // Deleting an alert is refused: a failed delivery has nowhere to turn into a

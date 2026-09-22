@@ -2,7 +2,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::Connection;
+use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
+use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Money, Price, Qty};
+use stock_domain::package::PositionPin;
 use stock_domain::sqlite::LeasePolicy;
+use stock_domain::time::OrderingKey;
+use stock_execution::{AccountKey, IntentId, LotId, StrategyId, StrategyIntent, TimeInForce};
+use stock_host::execution::{CrashPoint, ExecutionPlan};
 use stock_host::safety::{
     AuthorityProcess, AuthorityRole, ColdBootInventory, Compatibility, CredentialOwnership,
     HostObservation,
@@ -11,12 +19,15 @@ use stock_host::service::{
     Clock, HostService, ReadinessSource, Request, StopSource, Time, Wire, may_reap,
 };
 use stock_ipc::{Handshake, PROTOCOL_VERSION, encode};
+use stock_position::{Purpose, Side};
 use stock_runtime::alert::EvidenceRef;
+use stock_runtime::event::EventId;
 use stock_runtime::lifecycle::{
     ConditionStatement, ConditionStatus, ReadyCondition as C, ServiceKind as K, ServiceState as S,
     ShutdownStep,
 };
 use stock_runtime::reaper::{ChildRecord, CommandHash, LeaseId, Pid};
+use stock_runtime::tape::{DecisionStep, StepItem, StepKind};
 
 struct Temp(PathBuf);
 impl Temp {
@@ -144,6 +155,83 @@ fn stop(host: &mut HostService, start: i64) {
 fn lease_pid(db: &Connection) -> i64 {
     db.query_row("SELECT pid FROM writer_lease", [], |r| r.get(0))
         .unwrap()
+}
+
+fn account() -> AccountKey {
+    AccountKey::new("KR-ACCT-1", MarketId::Kr).unwrap()
+}
+
+fn money(raw: i64) -> Money {
+    Money::new(raw, 0).unwrap()
+}
+
+/// One strategy intent and the decision prefix it must carry. Whether the plan
+/// is admitted is decided downstream; what these tests need is a plan that is
+/// structurally valid, so the only thing that can refuse it is a gate.
+fn execution_plan(side: Side, purpose: Purpose, intent_id: &str) -> ExecutionPlan {
+    let pin = PositionPin::new(
+        "pkg-S01".to_string(),
+        "b".repeat(64),
+        "1.0.0".to_string(),
+        "scn-S01".to_string(),
+        3,
+        "pm.v1".to_string(),
+        "dec-S01".to_string(),
+        "S01".to_string(),
+    )
+    .unwrap();
+    let ordering = |seq: u64| OrderingKey {
+        engine_delivery_seq: seq,
+        priority_class: 0,
+        source_seq: seq,
+        stable_id: format!("evt-{seq:04}"),
+    };
+    let intent = StrategyIntent::new(
+        IntentId::new(intent_id).unwrap(),
+        StrategyId::new("S01").unwrap(),
+        pin,
+        Some(LotId::new("lot-1").unwrap()),
+        account(),
+        InstrumentId::new("KR:005930").unwrap(),
+        side,
+        Qty::new(1, 0).unwrap(),
+        None,
+        ordering(1),
+    )
+    .unwrap()
+    .with_provenance(ActionProvenance {
+        book: EconomicBook::Shadow,
+        actor: ActionActor::Auto,
+    });
+    let item = |kind: StepKind, seq: u64| {
+        StepItem::new(
+            kind,
+            format!("{intent_id}-{}", kind.code()),
+            "c".repeat(64),
+            ordering(seq),
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    ExecutionPlan {
+        intents: vec![intent],
+        intent_revision: 1,
+        expected_account_revision: 0,
+        expected_position_revision: 0,
+        purpose,
+        tif: TimeInForce::Day,
+        reservation_price: Price::new(1_000, 0).unwrap(),
+        fee_budget: money(50),
+        decision: DecisionStep::new(
+            vec![EventId::new(format!("fact-{intent_id}")).unwrap()],
+            vec![
+                item(StepKind::CandidateTransition, 1),
+                item(StepKind::ScenarioRevision, 2),
+                item(StepKind::EntryPmIntent, 3),
+            ],
+        )
+        .unwrap(),
+    }
 }
 
 #[test]
@@ -426,9 +514,13 @@ fn heartbeat_cadence_and_missed_heartbeat_permanently_fence_before_renewal() {
     assert_ne!(lease_pid(&db), 0);
 }
 
+/// Losing the lease row, the role, or the token is a loss of writer authority
+/// and stays a hard fence. So does a monotonic clock that goes backwards: every
+/// duration, deadline and lease age in the host is measured on it, so a
+/// regression there means no elapsed time can be trusted.
 #[test]
-fn writer_owner_or_token_loss_and_clock_jumps_fail_closed() {
-    for case in 0..4 {
+fn writer_ownership_loss_and_monotonic_regression_fail_closed() {
+    for case in 0..3 {
         let dir = Temp::new();
         let mut host = dir.open(K::Runtime, 10);
         let db = dir.db(K::Runtime);
@@ -443,18 +535,133 @@ fn writer_owner_or_token_loss_and_clock_jumps_fail_closed() {
                     .unwrap();
                 now(11)
             }
-            2 => Time {
-                monotonic_ns: 11,
-                unix_ns: now(9).unix_ns,
-            },
+            // Monotonic time before the last accepted sample.
             _ => Time {
-                monotonic_ns: 11,
-                unix_ns: now(1_500).unix_ns,
+                monotonic_ns: 9,
+                unix_ns: now(11).unix_ns,
             },
         };
         assert!(host.tick(time, Vec::new(), false).is_err());
         assert!(host.snapshot().fenced);
+        assert_eq!(
+            host.snapshot().fault,
+            Some(if case == 2 {
+                "MONOTONIC_REGRESSION"
+            } else {
+                "LEASE_HEALTH_FAILED"
+            })
+        );
     }
+}
+
+/// `plan/OPS.md` OPS-17 clock health, `IN-0014` P0-6: an OS wall-clock step is
+/// a clock incident, not a loss of writer authority.
+///
+/// Both directions are exercised, and the four things the fault contract asks
+/// for are each asserted: the writer is not fenced, clock health carries the
+/// measured offset, new risk is refused while protective work is not, and the
+/// lease keeps its deadlines on monotonic time — the renewed heartbeat carries
+/// the monotonic projection, not the jumped wall reading, which is what used to
+/// age the lease past its TTL and fence the service.
+#[test]
+fn wall_clock_jump_blocks_new_risk_but_keeps_protect_and_reconcile() {
+    // The skew budget is the lease heartbeat interval: 100 ns under `policy()`.
+    for jump_ns in [1_489_i64, -660] {
+        let dir = Temp::new();
+        let mut host = dir.open(K::Runtime, 0);
+        let mut execd = dir.open(K::Execd, 0);
+        connect(&mut host, &mut execd, 1);
+        let db = dir.db(K::Runtime);
+        host.initialize_execution_account(&account(), money(1_000_000), now(1))
+            .expect("the runtime owns capital");
+        assert!(host.snapshot().clock.healthy);
+        assert_eq!(host.snapshot().clock.offset_ns, 0);
+        assert_eq!(host.snapshot().clock.budget_ns, 100);
+
+        // The OS clock steps. Monotonic time keeps its own pace.
+        let jumped = |monotonic_ns: i64| Time {
+            monotonic_ns,
+            unix_ns: now(monotonic_ns).unix_ns + jump_ns,
+        };
+        host.tick(jumped(11), Vec::new(), false)
+            .expect("a wall-clock step does not stop the service");
+        let snapshot = host.snapshot();
+        assert!(!snapshot.fenced, "{snapshot:?}");
+        assert!(!snapshot.clock.healthy);
+        assert_eq!(snapshot.clock.offset_ns, jump_ns);
+        assert!(snapshot.clock.blocks_new_risk());
+
+        // Reconcile: still accepted, still durably enqueued.
+        host.request(
+            Request::Reconcile {
+                request_id: "after-jump".into(),
+            },
+            jumped(12),
+        )
+        .expect("reconcile stays callable through a degraded clock");
+        assert_eq!(host.snapshot().reconcile_requests, 1);
+
+        // New risk: refused by the clock gate, before any durable write, so the
+        // refusal costs neither the lease nor the writer.
+        let refused = host
+            .submit_execution_plan(
+                execution_plan(Side::Buy, Purpose::Add, "i-add"),
+                stock_domain::exec_mode::ExecutionMode::Shadow,
+                jumped(13),
+                CrashPoint::None,
+            )
+            .expect_err("an ADD is new risk");
+        assert_eq!(
+            refused.to_string(),
+            "host contract: clock health degraded: new risk is blocked"
+        );
+        assert!(!host.snapshot().fenced);
+
+        // The lease heartbeat is due on the monotonic clock (100 ns) and is
+        // written in the monotonic projection, not in the jumped wall frame.
+        host.tick(jumped(150), Vec::new(), false)
+            .expect("the lease is renewed across the jump");
+        let heartbeat: i64 = db
+            .query_row("SELECT heartbeat_ns FROM writer_lease", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(heartbeat, now(150).unix_ns);
+        assert!(!host.snapshot().fenced);
+    }
+}
+
+/// The other half of the same contract: risk reduction is never what the clock
+/// gate stops. A protective exit reaches the durable layer and is refused there
+/// for its own reason — the same reason, byte for byte, with a healthy clock
+/// and with a degraded one.
+#[test]
+fn a_protective_exit_reaches_the_durable_layer_whatever_the_wall_clock_says() {
+    let mut reasons = Vec::new();
+    for offset_ns in [0_i64, 1_489] {
+        let dir = Temp::new();
+        let mut host = dir.open(K::Runtime, 0);
+        host.initialize_execution_account(&account(), money(1_000_000), now(1))
+            .expect("the runtime owns capital");
+        let at = Time {
+            monotonic_ns: 11,
+            unix_ns: now(11).unix_ns + offset_ns,
+        };
+        host.tick(at, Vec::new(), false).expect("still running");
+        assert_eq!(host.snapshot().clock.healthy, offset_ns == 0);
+        let error = host
+            .submit_execution_plan(
+                execution_plan(Side::Sell, Purpose::ProtectiveExit, "i-exit"),
+                stock_domain::exec_mode::ExecutionMode::Shadow,
+                at,
+                CrashPoint::None,
+            )
+            .expect_err("this account holds no lot to exit");
+        reasons.push(error.to_string());
+    }
+    assert!(
+        reasons[0].contains("sell without owned position"),
+        "{reasons:?}"
+    );
+    assert_eq!(reasons[0], reasons[1], "the clock gate never saw the exit");
 }
 
 #[test]
