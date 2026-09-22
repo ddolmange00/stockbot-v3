@@ -12,6 +12,17 @@
 - 회귀 수정: `tests/support/fault_soak.rs` taxonomy `Result` 호출(e7f3b2a0). 문서: OPS-17 ClockHealth 정책·Task Scheduler 관측 현행화, `plan/S8.md` IN-0038·lake_pins 잔여 문구, `rust/README.md` 세대 8·stock-ipc 드리프트 정정.
 - 도구: cargo-audit 0.22.2·pip-audit 2.10.1 설치(대표님 승인). cargo audit 실측 = pyo3 0.27.2 권고 2건(RUSTSEC-2026-0176/0177, ≥0.29 수정)·`paste` unmaintained → 결정 대기.
 
+## 2026-09-23 — S8 코드 보완 2차 배치(대표님 "나머지 전부 승인") + GPT 재감사 0058~0064 종결 + Shadow 러너 첫 부품
+
+- **외부 시계 건강(41af5f25, GPT-0058/0059 P0-1)**: `stock-host::clock_sync` RFC 4330 SNTP 클라이언트(std UDP, 거부 코드 15종) → `ClockHealth` 외부 축 `HEALTHY|UNKNOWN|SKEWED|STALE`, 측정 전·편차·노후 = 신규 위험 차단(보호/reconcile/drain/kill 유지), 매니페스트 `clock_sync`(skew 예산 1s `[U]`). 테스트는 루프백 응답기만.
+- **레거시 스캔 우회 종결(762522b1, GPT-0059 P0-2)**: `legacy_autostart_dirs` 는 Startup 폴더 위치만 바꾸고 Task 저장소는 항상 관측, `legacy-attest` 는 어떤 설정에서도 봉인.
+- **롤백 7단 증거 결속(b544b469, GPT-0059 P1)**: `rollback_step_evidence.v1` 내용 주소 객체가 각 단계의 정본 durable 기록(human 영수증·호환성 재파생·아티팩트·active pointer·supervisor lock·reconcile 관측·health 발행자)을 가리키고 검증기가 재파생 digest 로 대조; 위조 영수증 거부.
+- **lake-pin 권위(633e949e, GPT-0062)**: 보존 정책 = 모든 참조 trial 의 capsule 이 복원 증거를 가질 때만 해제, `stock-host::research` 생산 writer + `stockcore.record_trial/record_capsule`, GC 는 `lake_gc_from_authority` 한 트랜잭션(`BEGIN IMMEDIATE`).
+- **6→7 복원 원자성(4d72a7f5, GPT-0063 P0-2)**: 마이그레이션 트랜잭션 안 repair 훅(`open_with_wal_repairing`), 크래시 시 이전 세대로 롤백·재시도. **verify_report 타입(b544b469, GPT-0063 P0-1)**: 신규 판정은 `--verify-report` 미전달, `--prior-acceptance` 로만; 실바이너리 상호운용 테스트.
+- **Shadow 러너 부품**: `ShadowExecutionAdapter`(e1e605a2) = 첫 실어댑터, 3 arm 동시 체결 시뮬(헤드라인 REALISTIC), KIS order-cash 모양 payload(필드 `[U]`), 결정론 fill id; `BarStore`·`LakeReplaySource`(edfafd64) = 확정봉 이력(registry 유도 용량, PIT-4 보존, 리비전 감사)·고정 세대 replay(가용 시각 순, `IngestClock` 명시). 설계 조사 = 슬라이스 10개·결정 8곳 권장안 채택.
+- **승인 결정 집행**: pyo3 0.29.2(b9788069, RUSTSEC-2026-0176/0177 종결) · `uv.lock` + `[tool.uv].environments` 생산 인터프리터 고정(8c0f8354) · stage 7 권고 존재 = FAIL(762522b1, GPT-0064 PASS) · `stock-surface.exe` + proto/package_set 트리 유도 축(39111507; `config_schema_hash` 정본 부재) · mypy 상위 5파일 0건(2c8e4c07, 1,625→1,251) · Toss 폴러 thin(폐포 375→30, import 4.7s→0.5s) + 무키 소비자 + 실프로세스 교체(03af4000) · 프로세스 골든 머신 전역 named mutex(c90681f4).
+- 도구·문서: cargo-audit·pip-audit 설치, GPT 0057~0064 Resolution 기록, OPS-17 ClockHealth 정책.
+
 ## 2026-09-22 — S8 WIP 통합(Astra 워크트리 4개 병합) + 95단 cold boot + OPS-15 생산자
 
 - **S8 D 실행 영속 조합(8d0e2fc7)**: `stock-host/execution`(런타임 자본 예약·intent 핸드오프·execd persist-before-adapter·fill/lot 소비자·reconcile truth) + `execution_chain/runtime_execution/execd_execution.sql`; IMP-40 acceptance 골든 11(`tests/execution_persistence.rs`, 6adfd784) — 봉인 주문 재진술이 execd 를 fence 하던 결함 수정.
