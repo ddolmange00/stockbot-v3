@@ -15,7 +15,7 @@ use stock_host::observability::{
     Sampler, SlaAlerter, store,
 };
 use stock_host::service::{ClockHealth, Snapshot, Time};
-use stock_runtime::alert::AlertState;
+use stock_runtime::alert::{AlertState, Delivery, SuppressionReason};
 use stock_runtime::lifecycle::{PendingWork, ServiceKind, ServiceState};
 use stock_runtime::sla::{
     MeasuredMetrics, SlaBudget, SlaGap, SlaMetric, SlaReport, SlaStatus, evaluate,
@@ -686,19 +686,44 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
         "one row per fingerprint"
     );
 
-    // Inside the cooldown: nothing is raised and nothing is written.
+    // Inside the cooldown: nothing is delivered, but the sighting is counted
+    // and written. `IN-0038` accumulates the count through the dedup window —
+    // "how many samples saw this?" is not "how many times did we mention it".
     let suppressed = alerter
         .raise(&report, 1_000 + cooldown_ns - 1)
         .expect("still inside the cooldown");
-    assert!(suppressed.is_empty(), "dedup suppressed the re-raise");
-    assert_eq!(writer.read(store::alerts).unwrap().len(), 1);
+    assert_eq!(suppressed.len(), 1, "the row moved and must be persisted");
+    assert_eq!(suppressed[0].count(), 2, "the sighting is counted");
+    assert_eq!(
+        alerter
+            .deliveries()
+            .iter()
+            .map(|outcome| outcome.delivery.clone())
+            .collect::<Vec<Delivery>>(),
+        vec![Delivery::Suppressed(SuppressionReason::WithinCooldown)],
+        "dedup suppressed the re-delivery"
+    );
+    for record in &suppressed {
+        writer
+            .write_transaction(|tx| store::record_alert(tx, record))
+            .expect("durable before any sink");
+    }
+    assert_eq!(
+        writer.read(store::alerts).unwrap().len(),
+        1,
+        "one row per fingerprint"
+    );
 
-    // Outside the cooldown: the same row, one more sighting.
+    // Outside the cooldown: the same row, one more sighting, delivered again.
     let again = alerter
         .raise(&report, 1_000 + cooldown_ns)
         .expect("outside the cooldown");
     assert_eq!(again.len(), 1);
-    assert_eq!(again[0].count(), 2);
+    assert_eq!(again[0].count(), 3);
+    assert!(
+        alerter.deliveries()[0].delivery.is_delivered(),
+        "the cooldown window has passed"
+    );
     assert_eq!(again[0].alert_id(), raised[0].alert_id());
     assert_eq!(
         again[0].first_seen_ns(),
@@ -710,7 +735,7 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
         .expect("advance the row");
     let stored = writer.read(store::alerts).expect("read back");
     assert_eq!(stored.len(), 1, "a storm is one row");
-    assert_eq!(stored[0].count(), 2);
+    assert_eq!(stored[0].count(), 3);
     assert_eq!(stored[0], again[0], "the row round trips");
 
     // An operator acknowledges the row, and that decision is durable.
@@ -742,7 +767,7 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
     assert_eq!(resumed.records().count(), 1);
     let row = resumed.records().next().expect("a row").clone();
     assert_eq!(row, acknowledged, "the restored row is the stored row");
-    assert_eq!(row.count(), 2, "the count survives the restart");
+    assert_eq!(row.count(), 3, "the count survives the restart");
     assert_eq!(
         row.state(),
         AlertState::Acked,
@@ -753,13 +778,17 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
         Some("INC-2026-09-22-01"),
         "the incident binding survives the restart"
     );
-    // The cooldown resumes from the stored sighting: the same still-failing
-    // report does not manufacture a raise the moment the process comes back.
-    assert!(
-        resumed
-            .raise(&report, row.last_seen_ns() + cooldown_ns - 1)
-            .expect("inside the resumed cooldown")
-            .is_empty()
+    // The cooldown resumes from the stored row: the same still-failing report
+    // is counted but not re-delivered the moment the process comes back.
+    let resumed_rows = resumed
+        .raise(&report, row.last_seen_ns() + cooldown_ns - 1)
+        .expect("inside the resumed cooldown");
+    assert_eq!(resumed_rows.len(), 1);
+    assert_eq!(resumed_rows[0].count(), 4);
+    assert_eq!(
+        resumed.deliveries()[0].delivery,
+        Delivery::Suppressed(SuppressionReason::WithinCooldown),
+        "a restart does not manufacture a delivery"
     );
 
     // Deleting an alert is refused: a failed delivery has nowhere to turn into a

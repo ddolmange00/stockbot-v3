@@ -89,7 +89,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use stock_domain::error::DomainError;
 use stock_runtime::alert::{
-    AlertLedger, AlertRecord, EvidenceRef, Fingerprint, RaiseOutcome, Severity,
+    AlertLedger, AlertPolicy, AlertRecord, Delivery, EvidenceRef, Fingerprint, RaiseOutcome,
+    Severity,
 };
 use stock_runtime::sla::{MeasuredMetrics, SlaMetric, SlaReport, SlaStatus, SlaVerdict};
 use stock_runtime::soak::{
@@ -759,39 +760,53 @@ fn queue_depth(snapshot: &Snapshot) -> u64 {
         .saturating_add(snapshot.unacked_frames)
 }
 
-/// Raises durable alerts for failing SLA verdicts, with a cooldown.
+/// Raises durable alerts for failing SLA verdicts, under the kernel's
+/// `IN-0038` policy.
 ///
-/// `stock_runtime::alert::AlertLedger` already gives one row per root-cause
-/// fingerprint with an accumulating `count` and no delete. What it has no
-/// opinion about is *how often* a still-failing budget should be re-raised, and
-/// bumping the count on every tick would make the count a tick counter rather
-/// than a count of how many times the cause came back. The cooldown is
-/// therefore here, and its natural value is the sampling interval: one sighting
-/// per fingerprint per sample.
+/// `stock_runtime::alert::AlertLedger` gives one row per root-cause fingerprint
+/// with an accumulating `count` and no delete, and
+/// `stock_runtime::alert::AlertPolicy` decides what is *delivered* about each
+/// sighting — cooldown, escalation step and storm budget. This type owns
+/// neither: it turns a failing `SlaVerdict` into a fingerprint and an evidence
+/// reference, hands it to the kernel and hands the touched rows back for the
+/// caller to persist.
+///
+/// It used to keep a `last_raised` map of its own and skip the raise entirely
+/// inside the cooldown. That suppressed the *count* along with the message, and
+/// `IN-0038` asks for the opposite ("cooldown 으로 dedup 하고 count 를 누적"):
+/// the answer to "how many samples saw this budget breached?" must not be "how
+/// many times did we mention it". The cooldown now lives in the kernel, every
+/// sighting lands on the row, and `SlaAlerter::deliveries` carries what the
+/// policy says to send.
 ///
 /// There is no sink. `plan/OPS.md` OPS-17 is explicit that Telegram is a sink
 /// and that a delivery failure may not delete the row, so this type produces
 /// the rows and the executable delivers them afterwards.
 pub struct SlaAlerter {
     ledger: AlertLedger,
-    cooldown_ns: i64,
-    last_raised: std::collections::BTreeMap<String, i64>,
+    deliveries: Vec<RaiseOutcome>,
 }
 
 impl SlaAlerter {
-    /// A ledger with the given cooldown, normally `Sampler::interval_ns`.
+    /// A ledger whose cooldown is `cooldown_ns`, normally
+    /// `Sampler::interval_ns`, and whose escalation timeout and storm budget
+    /// are the kernel's v1 priors (`AlertPolicy::v1`, both unmeasured).
     ///
     /// # Errors
     ///
-    /// [`HostError::Contract`] for a negative cooldown.
+    /// [`HostError::Contract`] for a negative cooldown;
+    /// [`HostError::Lifecycle`] when the kernel refuses the policy.
     pub fn new(cooldown_ns: i64) -> Result<SlaAlerter> {
         if cooldown_ns < 0 {
             return Err(HostError::Contract("alert cooldown cannot be negative"));
         }
         Ok(SlaAlerter {
-            ledger: AlertLedger::new(),
-            cooldown_ns,
-            last_raised: std::collections::BTreeMap::new(),
+            ledger: AlertLedger::with_policy(AlertPolicy::new(
+                cooldown_ns,
+                stock_runtime::alert::ESCALATION_TIMEOUT_NS_V1,
+                stock_runtime::alert::STORM_BUDGET_V1,
+            )?),
+            deliveries: Vec::new(),
         })
     }
 
@@ -804,15 +819,19 @@ impl SlaAlerter {
         format!("sla.{}.{}", verdict.axis.code(), verdict.metric.code())
     }
 
-    /// Raises every failing verdict that is outside its cooldown.
+    /// Raises every failing verdict.
     ///
     /// Severity is `CRITICAL`: a breached SLA budget on the trading host is a
     /// live correctness concern (`IN-0038`'s "trading correctness or safety is
     /// affected now"), and `PAGING` is reserved for the operator-waking classes
-    /// this module cannot judge.
+    /// this module cannot judge — the policy still escalates *into* it when a
+    /// breach will not clear.
     ///
-    /// Returns the rows that were touched, for the caller to persist **before**
-    /// attempting any delivery.
+    /// Returns every row the call touched, for the caller to persist **before**
+    /// attempting any delivery: the verdict's own row, whose count moved even
+    /// when the policy suppressed the message, and the storm summary row when a
+    /// delivery collapsed into it. What should actually be sent is
+    /// [`SlaAlerter::deliveries`].
     ///
     /// # Errors
     ///
@@ -820,13 +839,9 @@ impl SlaAlerter {
     /// instant is refused by the kernel.
     pub fn raise(&mut self, report: &SlaReport, now_ns: i64) -> Result<Vec<AlertRecord>> {
         let mut raised = Vec::new();
+        self.deliveries.clear();
         for verdict in report.failures() {
             let fingerprint = SlaAlerter::fingerprint(verdict);
-            if let Some(previous) = self.last_raised.get(&fingerprint)
-                && now_ns.saturating_sub(*previous) < self.cooldown_ns
-            {
-                continue;
-            }
             let mut evidence = vec![EvidenceRef::new(format!(
                 "sla:{}:observed={}:budget={}",
                 verdict.metric.code(),
@@ -837,17 +852,37 @@ impl SlaAlerter {
                 evidence.push(EvidenceRef::new(reference.clone())?);
             }
             let outcome: RaiseOutcome = self.ledger.raise(
-                &Fingerprint::new(fingerprint.clone())?,
+                &Fingerprint::new(fingerprint)?,
                 Severity::Critical,
                 &evidence,
                 now_ns,
             )?;
-            self.last_raised.insert(fingerprint, now_ns);
             if let Some(record) = self.ledger.get(&outcome.alert_id) {
                 raised.push(record.clone());
             }
+            if let Delivery::Storm {
+                summary_alert_id, ..
+            } = &outcome.delivery
+                && let Some(summary) = self.ledger.get(summary_alert_id)
+            {
+                let summary = summary.clone();
+                if !raised.contains(&summary) {
+                    raised.push(summary);
+                }
+            }
+            self.deliveries.push(outcome);
         }
         Ok(raised)
+    }
+
+    /// What the policy says should be sent about the most recent
+    /// [`SlaAlerter::raise`], in the order the verdicts were read.
+    ///
+    /// The sink that reads it is not in this slice (`IN-0038`: "Telegram 은
+    /// sink"), and the split is the point: the rows are already durable by the
+    /// time anyone looks at this.
+    pub fn deliveries(&self) -> &[RaiseOutcome] {
+        &self.deliveries
     }
 
     /// Restores rows read back from `alerts` exactly as they were stored, so a
@@ -859,8 +894,13 @@ impl SlaAlerter {
     /// `AlertLedger::raise` — what this used to do — manufactured sightings and
     /// lost exactly the axes an operator acts on: every row came back `OPEN`
     /// with no incident, and a single-sighting row took the last instant as its
-    /// first. The cooldown clock resumes from `last_seen_ns`, so a cause that is
-    /// still failing is not re-raised the moment the process comes back.
+    /// first.
+    ///
+    /// The cooldown, escalation and storm state come back with the rows,
+    /// because `AlertPolicy` derives all three from `first_seen_ns`,
+    /// `last_seen_ns` and the set of rows itself: a cause that is still failing
+    /// is not re-delivered the moment the process comes back, and one that has
+    /// been failing for an hour comes back at the step it had reached.
     ///
     /// # Errors
     ///
@@ -869,10 +909,6 @@ impl SlaAlerter {
     pub fn restore(&mut self, records: &[AlertRecord]) -> Result<()> {
         for record in records {
             self.ledger.admit(record.clone())?;
-            self.last_raised.insert(
-                record.fingerprint().as_str().to_string(),
-                record.last_seen_ns(),
-            );
         }
         Ok(())
     }

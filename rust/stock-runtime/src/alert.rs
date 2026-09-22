@@ -17,6 +17,15 @@
 //!   (`IMP-60` Acceptance "alert storm dedup"), not a thousand rows and not one
 //!   row that replaced the last.
 //!
+//! `IN-0038`'s other three axes — "fingerprint + cooldown 으로 dedup",
+//! "escalation timeout" and "alert storm budget" — are [`AlertPolicy`], and
+//! they are deliberately **derived from the nine axes §12 already stores**
+//! rather than added beside them. A row's cooldown window is counted from its
+//! own `first_seen_ns`, its escalation step from `last_seen_ns - first_seen_ns`,
+//! and the storm budget from how many rows were born in the current window, so
+//! [`AlertLedger::admit`] restores the policy state exactly by restoring the
+//! rows. There is no second durable thing to keep in step with the first.
+//!
 //! §13's incident is the other half: [`IncidentFsm`] walks
 //! `Detected → Contained → Recovering → Resolved → Reviewed`, and the last step
 //! is the one that cannot be taken by asserting it. [`ReviewGate`] must carry
@@ -648,6 +657,295 @@ pub struct SinkFailure {
     pub at_ns: i64,
 }
 
+/// Fingerprint of the one row a storm collapses into.
+///
+/// Reserved: [`AlertLedger::raise`] refuses it from a producer, because a
+/// summary that a caller can also raise directly stops being a statement about
+/// this ledger's own suppression.
+pub const STORM_FINGERPRINT: &str = "alert.storm";
+
+/// Prefix of the evidence reference the storm summary carries per collapsed
+/// cause. The suffix is the collapsed [`Fingerprint`], so the summary's
+/// evidence union *is* the list of fingerprints it is standing in for.
+pub const STORM_SUPPRESSED_PREFIX: &str = "storm:suppressed:";
+
+/// Cooldown window of [`AlertPolicy::v1`] — 60 s.
+///
+/// Not a new number. It is the interval the host already samples its SLA at
+/// (`stock-host/src/local.rs` `SAMPLE_INTERVAL_NS = 60_000_000_000`), which is
+/// the value its own ad-hoc cooldown was constructed with before this policy
+/// existed: one delivery per fingerprint per sample.
+///
+/// `IN-0038` names the axis ("fingerprint + cooldown 으로 dedup") and gives no
+/// number, so this is a **prior, not a measurement** — unmeasured `[U]`.
+/// Calibrate it against a recorded provider-outage storm (`IMP-90` §13 fault
+/// soak) before anything calls it measured.
+pub const COOLDOWN_NS_V1: i64 = 60 * 1_000_000_000;
+
+/// Escalation timeout of [`AlertPolicy::v1`] — 30 min.
+///
+/// Also not a new number: `IMP-40` §17 fixes "30m operator escalation" as the
+/// tier at which a condition that has not cleared becomes an operator's
+/// problem, and `stock_execution::preflight::ESCALATE_TIER_NS` is the same
+/// 30 minutes for stale market data. `IN-0038` requires an "escalation
+/// timeout" without naming one, so this is a **prior, not a measurement** —
+/// unmeasured `[U]`.
+pub const ESCALATION_TIMEOUT_NS_V1: i64 = 30 * 60 * 1_000_000_000;
+
+/// Storm budget of [`AlertPolicy::v1`] — 10 new causes per cooldown window.
+///
+/// This one has no prior anywhere in the repository or in `IN-0038`, which
+/// requires "alert storm budget" and names no number. Ten is the point past
+/// which this ledger stops trying to hand an operator distinct causes one by
+/// one inside a single window; it is **invented for v1 and unmeasured** `[U]`,
+/// and the acceptance that would measure it — `IN-0038`'s "provider
+/// outage/reconnect storm 에서 수천 건 이벤트가 한 incident 로 집약" — is a
+/// recorded storm, not a unit test. Nothing may call it calibrated until then.
+pub const STORM_BUDGET_V1: u32 = 10;
+
+/// Highest escalation step. Step *k* floors the severity at
+/// [`ESCALATION_LADDER`]`[k]`, and the ladder ends at [`Severity::Paging`]
+/// because there is nothing above waking the operator.
+pub const MAX_ESCALATION_STEP: u32 = 3;
+
+/// Severity floor per escalation step — the severity order itself.
+///
+/// Step 0 floors at [`Severity::Info`], which floors nothing: a cause that has
+/// only just appeared keeps exactly the severity its producer raised it at.
+pub const ESCALATION_LADDER: [Severity; 4] = Severity::ALL;
+
+/// `IN-0038`'s three delivery rules as numbers: cooldown window, escalation
+/// timeout, storm budget.
+///
+/// Every field is a duration or a count, never a clock or a callback, so a
+/// policy is a value a test can write down and a run can be replayed against.
+/// What it deliberately does **not** hold is per-row state: the window a row is
+/// in and the step it has reached are computed from the row's own
+/// `first_seen_ns` and `last_seen_ns` ([`AlertPolicy::window_index`],
+/// [`AlertPolicy::escalation_step`]), which is why a restart that restores the
+/// rows has restored the policy state with them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AlertPolicy {
+    cooldown_ns: i64,
+    escalation_timeout_ns: i64,
+    storm_budget: u32,
+}
+
+impl AlertPolicy {
+    /// The v1 constants: [`COOLDOWN_NS_V1`], [`ESCALATION_TIMEOUT_NS_V1`],
+    /// [`STORM_BUDGET_V1`]. All three are unmeasured priors `[U]`; see each
+    /// constant for what would measure it.
+    pub const fn v1() -> AlertPolicy {
+        AlertPolicy {
+            cooldown_ns: COOLDOWN_NS_V1,
+            escalation_timeout_ns: ESCALATION_TIMEOUT_NS_V1,
+            storm_budget: STORM_BUDGET_V1,
+        }
+    }
+
+    /// Builds a policy, refusing the three shapes that would make it mean
+    /// nothing.
+    ///
+    /// * A **storm budget of zero** would collapse every alert into the summary
+    ///   and deliver no cause individually, ever.
+    /// * An **escalation timeout shorter than the cooldown** would escalate on
+    ///   sightings the same policy is suppressing — the step would count
+    ///   suppressed repeats rather than a cause that would not clear.
+    /// * A **negative** duration is not a duration.
+    ///
+    /// Zero is allowed for both durations and means "off": a zero cooldown
+    /// makes every distinct instant its own window (nothing is suppressed for
+    /// being too soon), and a zero escalation timeout holds every row at step 0.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::InvalidField`] for any of the three.
+    pub fn new(
+        cooldown_ns: i64,
+        escalation_timeout_ns: i64,
+        storm_budget: u32,
+    ) -> Result<AlertPolicy, RuntimeError> {
+        if cooldown_ns < 0 {
+            return Err(RuntimeError::invalid(
+                "AlertPolicy.cooldown_ns",
+                "must not be negative",
+            ));
+        }
+        if escalation_timeout_ns < 0 {
+            return Err(RuntimeError::invalid(
+                "AlertPolicy.escalation_timeout_ns",
+                "must not be negative",
+            ));
+        }
+        if storm_budget == 0 {
+            return Err(RuntimeError::invalid(
+                "AlertPolicy.storm_budget",
+                "must be at least 1: a budget of zero collapses every alert into the summary",
+            ));
+        }
+        if escalation_timeout_ns > 0 && escalation_timeout_ns < cooldown_ns {
+            return Err(RuntimeError::invalid(
+                "AlertPolicy.escalation_timeout_ns",
+                "must not be shorter than the cooldown: a step would count suppressed repeats",
+            ));
+        }
+        Ok(AlertPolicy {
+            cooldown_ns,
+            escalation_timeout_ns,
+            storm_budget,
+        })
+    }
+
+    /// How long one cooldown window lasts.
+    pub const fn cooldown_ns(&self) -> i64 {
+        self.cooldown_ns
+    }
+
+    /// How long a cause must keep recurring to take one escalation step.
+    pub const fn escalation_timeout_ns(&self) -> i64 {
+        self.escalation_timeout_ns
+    }
+
+    /// How many new causes one window delivers before the rest collapse.
+    pub const fn storm_budget(&self) -> u32 {
+        self.storm_budget
+    }
+
+    /// Which cooldown window an instant `elapsed_ns` after a row's
+    /// `first_seen_ns` falls in.
+    ///
+    /// Anchored at the row's own first sighting rather than at the epoch: a
+    /// cooldown is "this row has been delivered recently", and a shared grid
+    /// would suppress a brand-new row for a window it was not alive for.
+    pub const fn window_index(&self, elapsed_ns: i64) -> i64 {
+        if self.cooldown_ns <= 0 {
+            return elapsed_ns;
+        }
+        elapsed_ns / self.cooldown_ns
+    }
+
+    /// The escalation step of a cause that has been recurring for `age_ns`,
+    /// capped at [`MAX_ESCALATION_STEP`].
+    pub fn escalation_step(&self, age_ns: i64) -> u32 {
+        if self.escalation_timeout_ns <= 0 || age_ns <= 0 {
+            return 0;
+        }
+        let steps = age_ns / self.escalation_timeout_ns;
+        u32::try_from(steps)
+            .unwrap_or(MAX_ESCALATION_STEP)
+            .min(MAX_ESCALATION_STEP)
+    }
+
+    /// The severity step `step` floors a row at.
+    pub fn severity_floor(step: u32) -> Severity {
+        ESCALATION_LADDER[step.min(MAX_ESCALATION_STEP) as usize]
+    }
+
+    /// Which storm window an absolute instant falls in.
+    ///
+    /// Anchored at the epoch, because this one *is* shared: "how many new
+    /// causes appeared at the same time" is a question about rows that have no
+    /// first sighting in common.
+    const fn storm_window(&self, now_ns: i64) -> i64 {
+        if self.cooldown_ns <= 0 {
+            return now_ns;
+        }
+        now_ns / self.cooldown_ns
+    }
+}
+
+impl Default for AlertPolicy {
+    fn default() -> AlertPolicy {
+        AlertPolicy::v1()
+    }
+}
+
+/// Why the policy delivered a sighting.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DeliveryReason {
+    /// This cause had never been seen.
+    First,
+    /// A resolved row was reopened by this recurrence — the operator believed
+    /// the cause was gone.
+    Reopened,
+    /// The cause is still recurring and took an escalation step
+    /// ([`AlertPolicy::escalation_step`]).
+    Escalated,
+    /// The cooldown window the last delivery fell in has passed.
+    CooldownElapsed,
+}
+
+impl DeliveryReason {
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            DeliveryReason::First => "FIRST",
+            DeliveryReason::Reopened => "REOPENED",
+            DeliveryReason::Escalated => "ESCALATED",
+            DeliveryReason::CooldownElapsed => "COOLDOWN_ELAPSED",
+        }
+    }
+}
+
+/// Why the policy delivered nothing. The row moved either way.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SuppressionReason {
+    /// Still inside the cooldown window of the last delivery.
+    WithinCooldown,
+    /// An operator muted the row. Notification is what mute suppresses;
+    /// severity, count and every safety ladder are untouched.
+    Muted,
+}
+
+impl SuppressionReason {
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            SuppressionReason::WithinCooldown => "WITHIN_COOLDOWN",
+            SuppressionReason::Muted => "MUTED",
+        }
+    }
+}
+
+/// What the policy says should be *sent* about one sighting.
+///
+/// A decision, never a send: this kernel has no sink (`IN-0038` "Telegram 은
+/// sink"), and the row is durable before anything reads this.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// Deliver this row now.
+    Deliver(DeliveryReason),
+    /// Deliver nothing. The row still took the sighting.
+    Suppressed(SuppressionReason),
+    /// The window is over budget, so this row's delivery was collapsed into the
+    /// one storm summary row. The row itself is in the ledger, unchanged and
+    /// undelivered — `IN-0038`'s storm 집약 is about *delivery*, and no
+    /// information leaves the ledger.
+    Storm {
+        /// Row the summary lives on ([`STORM_FINGERPRINT`]).
+        summary_alert_id: AlertId,
+        /// How many deliveries the summary has now stood in for — its own
+        /// `count`.
+        suppressed_count: u64,
+    },
+}
+
+impl Delivery {
+    /// Stable contract string.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Delivery::Deliver(_) => "DELIVER",
+            Delivery::Suppressed(_) => "SUPPRESSED",
+            Delivery::Storm { .. } => "STORM",
+        }
+    }
+
+    /// Whether a sink should send anything about this sighting.
+    pub const fn is_delivered(&self) -> bool {
+        matches!(self, Delivery::Deliver(_))
+    }
+}
+
 /// What one [`AlertLedger::raise`] call did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RaiseOutcome {
@@ -657,60 +955,94 @@ pub struct RaiseOutcome {
     pub first: bool,
     /// How many times the cause has now been raised.
     pub count: u64,
-    /// Severity the row carries after the call — the highest ever raised.
+    /// Severity the row carries after the call — the highest of every severity
+    /// it was raised at and the floor its escalation step imposes.
     pub severity: Severity,
     /// `true` when a resolved row was reopened by this recurrence.
     pub reopened: bool,
+    /// Escalation step the row stands at after this sighting.
+    pub escalation_step: u32,
+    /// What the policy says should be sent about it.
+    pub delivery: Delivery,
+}
+
+/// What one sighting did to a row, before the delivery decision is taken.
+struct Sighting {
+    first: bool,
+    count: u64,
+    severity: Severity,
+    reopened: bool,
+    state: AlertState,
+    window_before: i64,
+    window_after: i64,
+    step_before: u32,
+    step_after: u32,
 }
 
 /// The durable alert ledger: one row per fingerprint, no delete.
 ///
 /// `BTreeMap` rather than a hash map so iteration order is the id order on every
 /// run — a storm report that reorders itself between two runs is not evidence.
+///
+/// `new_in_window` is not a second truth: it is exactly
+/// `#{ row | policy.storm_window(row.first_seen_ns) == window }` over the rows
+/// below, kept incrementally so a raise costs a lookup instead of a scan, and
+/// rebuilt by [`AlertLedger::admit`] from the rows it restores.
 #[derive(Clone, Debug, Default)]
 pub struct AlertLedger {
+    policy: AlertPolicy,
     records: BTreeMap<AlertId, AlertRecord>,
     sink_failures: BTreeMap<AlertId, Vec<SinkFailure>>,
+    new_in_window: BTreeMap<i64, u32>,
 }
 
 impl AlertLedger {
-    /// An empty ledger.
+    /// An empty ledger under [`AlertPolicy::v1`].
     pub fn new() -> AlertLedger {
         AlertLedger::default()
     }
 
-    /// Raises a cause: a new row, or one more sighting of a row that exists.
-    ///
-    /// Dedup is §12's rule and `IMP-60`'s "alert storm dedup" acceptance: the
-    /// same fingerprint bumps `count` and `last_seen_ns` and leaves
-    /// `first_seen_ns` where it was. Three further rules, each because the
-    /// alternative loses information:
-    ///
-    /// * **Severity escalates, never falls.** A `CRITICAL` cause that repeats as
-    ///   `INFO` stays `CRITICAL` (`IN-0038` "CRITICAL 유실 0").
-    /// * **Evidence is a union.** New references are appended, references
-    ///   already present are not repeated, so a thousand identical events do not
-    ///   grow the row a thousand times.
-    /// * **A recurrence reopens.** Raising a `RESOLVED` row puts it back to
-    ///   `OPEN`; `ACKED` and `MUTED` are left alone, because they are an
-    ///   operator's standing decision about a cause that was already known to be
-    ///   repeating.
-    ///
-    /// # Errors
-    ///
-    /// [`RuntimeError::InvalidField`] for a negative `now_ns`;
-    /// [`RuntimeError::ClockRegression`] when `now_ns` is before the row's
-    /// `last_seen_ns`. Both leave the ledger unchanged — a sighting recorded at
-    /// an instant that precedes the last one would make the row's own window
-    /// impossible.
-    pub fn raise(
+    /// An empty ledger under an explicit policy.
+    pub fn with_policy(policy: AlertPolicy) -> AlertLedger {
+        AlertLedger {
+            policy,
+            ..AlertLedger::default()
+        }
+    }
+
+    /// The policy this ledger applies.
+    pub const fn policy(&self) -> &AlertPolicy {
+        &self.policy
+    }
+
+    /// How many causes were first seen inside the storm window `now_ns` falls
+    /// in. The summary row is not one of them.
+    pub fn new_in_window(&self, now_ns: i64) -> u32 {
+        self.new_in_window
+            .get(&self.policy.storm_window(now_ns))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Counts a newly created row towards its storm window.
+    fn note_new_row(&mut self, fingerprint: &Fingerprint, first_seen_ns: i64) {
+        if fingerprint.as_str() == STORM_FINGERPRINT {
+            return;
+        }
+        let window = self.policy.storm_window(first_seen_ns);
+        let counted = self.new_in_window.entry(window).or_insert(0);
+        *counted = counted.saturating_add(1);
+    }
+
+    /// Applies one sighting to the row a fingerprint owns, creating it if it is
+    /// new. Refuses before it mutates anything.
+    fn sight(
         &mut self,
         fingerprint: &Fingerprint,
         severity: Severity,
         evidence: &[EvidenceRef],
         now_ns: i64,
-    ) -> Result<RaiseOutcome, RuntimeError> {
-        let now_ns = unix_ns("AlertLedger.raise.now_ns", now_ns)?;
+    ) -> Result<Sighting, RuntimeError> {
         let alert_id = AlertId::derive(fingerprint);
         let Some(existing) = self.records.get_mut(&alert_id) else {
             let mut evidence_refs: Vec<EvidenceRef> = Vec::new();
@@ -730,13 +1062,18 @@ impl AlertLedger {
                 state: AlertState::Open,
                 evidence_refs,
             };
-            self.records.insert(alert_id.clone(), record);
-            return Ok(RaiseOutcome {
-                alert_id,
+            self.records.insert(alert_id, record);
+            self.note_new_row(fingerprint, now_ns);
+            return Ok(Sighting {
                 first: true,
                 count: 1,
                 severity,
                 reopened: false,
+                state: AlertState::Open,
+                window_before: 0,
+                window_after: 0,
+                step_before: 0,
+                step_after: 0,
             });
         };
         if now_ns < existing.last_seen_ns {
@@ -746,10 +1083,23 @@ impl AlertLedger {
                 previous_ns: existing.last_seen_ns,
             });
         }
+        let window_before = self
+            .policy
+            .window_index(existing.last_seen_ns - existing.first_seen_ns);
+        let step_before = self
+            .policy
+            .escalation_step(existing.last_seen_ns - existing.first_seen_ns);
+        let age_ns = now_ns - existing.first_seen_ns;
+        let window_after = self.policy.window_index(age_ns);
+        let step_after = self.policy.escalation_step(age_ns);
         existing.last_seen_ns = now_ns;
         existing.count = existing.count.saturating_add(1);
         if severity > existing.severity {
             existing.severity = severity;
+        }
+        let floor = AlertPolicy::severity_floor(step_after);
+        if floor > existing.severity {
+            existing.severity = floor;
         }
         for reference in evidence {
             if !existing.evidence_refs.contains(reference) {
@@ -760,12 +1110,137 @@ impl AlertLedger {
         if reopened {
             existing.state = AlertState::Open;
         }
-        Ok(RaiseOutcome {
-            alert_id,
+        Ok(Sighting {
             first: false,
             count: existing.count,
             severity: existing.severity,
             reopened,
+            state: existing.state,
+            window_before,
+            window_after,
+            step_before,
+            step_after,
+        })
+    }
+
+    /// Records one collapsed delivery on the single storm summary row.
+    ///
+    /// The summary carries the collapsed cause's fingerprint as an evidence
+    /// reference (a union, so a cause that storms twice is named once) and the
+    /// highest severity it has swallowed, so "what did I stop telling you
+    /// about?" is answerable from the row.
+    fn summarize_storm(
+        &mut self,
+        collapsed: &Fingerprint,
+        severity: Severity,
+        now_ns: i64,
+    ) -> Result<(AlertId, u64), RuntimeError> {
+        let summary = Fingerprint::new(STORM_FINGERPRINT)?;
+        let marker = EvidenceRef::new(format!("{STORM_SUPPRESSED_PREFIX}{collapsed}"))?;
+        let sighting = self.sight(&summary, severity, &[marker], now_ns)?;
+        Ok((AlertId::derive(&summary), sighting.count))
+    }
+
+    /// Raises a cause: a new row, or one more sighting of a row that exists.
+    ///
+    /// Dedup is §12's rule and `IMP-60`'s "alert storm dedup" acceptance: the
+    /// same fingerprint bumps `count` and `last_seen_ns` and leaves
+    /// `first_seen_ns` where it was. Three further rules, each because the
+    /// alternative loses information:
+    ///
+    /// * **Severity escalates, never falls.** A `CRITICAL` cause that repeats as
+    ///   `INFO` stays `CRITICAL` (`IN-0038` "CRITICAL 유실 0").
+    /// * **Evidence is a union.** New references are appended, references
+    ///   already present are not repeated, so a thousand identical events do not
+    ///   grow the row a thousand times.
+    /// * **A recurrence reopens.** Raising a `RESOLVED` row puts it back to
+    ///   `OPEN`; `ACKED` and `MUTED` are left alone, because they are an
+    ///   operator's standing decision about a cause that was already known to be
+    ///   repeating.
+    ///
+    /// On top of that the call decides what should be *sent*
+    /// ([`RaiseOutcome::delivery`]), which is the rest of `IN-0038` and the
+    /// reason the count above may move without anyone being told:
+    ///
+    /// * **Inside the cooldown window, nothing is delivered.** The row still
+    ///   takes the sighting — "count 를 누적" is the requirement, and a policy
+    ///   that suppressed the count as well as the message would answer "how
+    ///   many times did this happen?" with "how many times did we mention it".
+    /// * **A cause that will not clear escalates.** Every
+    ///   [`AlertPolicy::escalation_timeout_ns`] of continued recurrence raises
+    ///   the step and, with it, the severity floor
+    ///   ([`AlertPolicy::severity_floor`]) — monotonically, because severity
+    ///   here only ever rises. An escalation step is always delivered, mute
+    ///   included: mute is a decision about the cause as it stood, and "it got
+    ///   worse" is new.
+    /// * **Past the storm budget, deliveries collapse into one row.** When more
+    ///   than [`AlertPolicy::storm_budget`] causes are first seen inside one
+    ///   window, the ones over budget are recorded exactly as any other alert
+    ///   and their *delivery* is replaced by a sighting on the single
+    ///   [`STORM_FINGERPRINT`] row. No row is dropped, merged or rewritten.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::InvalidField`] for a negative `now_ns` or for
+    /// [`STORM_FINGERPRINT`], which only the policy may raise;
+    /// [`RuntimeError::ClockRegression`] when `now_ns` is before the row's
+    /// `last_seen_ns` or before the summary row's. All three leave the ledger
+    /// unchanged — a sighting recorded at an instant that precedes the last one
+    /// would make the row's own window impossible.
+    pub fn raise(
+        &mut self,
+        fingerprint: &Fingerprint,
+        severity: Severity,
+        evidence: &[EvidenceRef],
+        now_ns: i64,
+    ) -> Result<RaiseOutcome, RuntimeError> {
+        let now_ns = unix_ns("AlertLedger.raise.now_ns", now_ns)?;
+        if fingerprint.as_str() == STORM_FINGERPRINT {
+            return Err(RuntimeError::invalid(
+                "AlertLedger.raise.fingerprint",
+                "the storm summary row is raised by the policy, not by a producer",
+            ));
+        }
+        let alert_id = AlertId::derive(fingerprint);
+        // Decided, and the summary sighted, before the new row exists: the
+        // budget counts the causes the window already had, and a summary that
+        // refuses the instant must refuse the whole call rather than leave a
+        // row behind that nobody was told about and nothing summarized.
+        let storm = if self.records.contains_key(&alert_id)
+            || self.new_in_window(now_ns) < self.policy.storm_budget
+        {
+            None
+        } else {
+            Some(self.summarize_storm(fingerprint, severity, now_ns)?)
+        };
+        let sighting = self.sight(fingerprint, severity, evidence, now_ns)?;
+        let delivery = match storm {
+            Some((summary_alert_id, suppressed_count)) => Delivery::Storm {
+                summary_alert_id,
+                suppressed_count,
+            },
+            None if sighting.first => Delivery::Deliver(DeliveryReason::First),
+            None if sighting.reopened => Delivery::Deliver(DeliveryReason::Reopened),
+            None if sighting.step_after > sighting.step_before => {
+                Delivery::Deliver(DeliveryReason::Escalated)
+            }
+            None if sighting.window_after > sighting.window_before => {
+                if sighting.state == AlertState::Muted {
+                    Delivery::Suppressed(SuppressionReason::Muted)
+                } else {
+                    Delivery::Deliver(DeliveryReason::CooldownElapsed)
+                }
+            }
+            None => Delivery::Suppressed(SuppressionReason::WithinCooldown),
+        };
+        Ok(RaiseOutcome {
+            alert_id,
+            first: sighting.first,
+            count: sighting.count,
+            severity: sighting.severity,
+            reopened: sighting.reopened,
+            escalation_step: sighting.step_after,
+            delivery,
         })
     }
 
@@ -782,6 +1257,12 @@ impl AlertLedger {
     /// Every axis of the row — state, incident binding, severity, count,
     /// `first_seen_ns`, `last_seen_ns` and the evidence references — is the one
     /// that was read back. Nothing is manufactured and no sighting is added.
+    ///
+    /// That is also the whole of the policy restore. The cooldown window, the
+    /// escalation step and the storm budget are functions of those same axes
+    /// ([`AlertPolicy`]), so a ledger that has re-admitted its rows is a ledger
+    /// whose next [`raise`] suppresses, escalates and collapses exactly where
+    /// the process that died would have.
     ///
     /// [`raise`]: AlertLedger::raise
     ///
@@ -821,6 +1302,7 @@ impl AlertLedger {
                 "must not be before first_seen_ns",
             ));
         }
+        self.note_new_row(&record.fingerprint, record.first_seen_ns);
         self.records.insert(record.alert_id.clone(), record);
         Ok(())
     }
