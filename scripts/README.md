@@ -14,7 +14,8 @@
 |---|---|---|
 | `ops/stock_analysis_worker.py` | 데스크 분석 워커 — 라이브 종목분석 + 요청 드레인 + 자동 스캔/EOD 배치 슬롯 전체. US 스캔은 INTRADAY/CLOSE 만 소유하고 PREMARKET 은 러너 `us_premarket` 슬롯(21:00 KST) 소유 — 워커는 21:45 KST 이후에도 그날 산출이 없을 때만 폴백으로 띄운다(산출 뒤 관심종목 수명주기 정리는 누가 띄웠든 워커가 승계) | 상주(앱 기동 시 `stock_desk.py` 가 보장) |
 | `ops/stock_desk.py` | 앱 백엔드 보장 기동 — `stockbot.surface.dashboard.app`(:9101) + 분석 워커 | 수동/네이티브 앱 |
-| `ops/toss_position_poller.py` | 토스 보유 폴러(이 프로세스만 토스 자격증명 소유) · STR-1 자본 스냅샷(`capital_snapshot.v1`)·입금 사건(`CAPITAL_DEPOSIT`) 영속 | 상주 |
+| `ops/toss_position_poller.py` | 토스 보유 폴러 — **자격증명만 소유하는 thin 프로세스**. 토스 GET → 가명화 스냅샷·영수증(`sync_toss_positions.py`) → 후속 마커 1건(`data/state/toss_followup_requests`). 원장·자본·표면은 건드리지 않는다 | 상주 |
+| `ops/toss_snapshot_consumer.py` | 위 마커의 **무키** 소비자 — 진입 리뷰·일별 P&L·STR-1 자본 스냅샷(`capital_snapshot.v1`)·입금 사건(`CAPITAL_DEPOSIT`)·매수점수 동결·데스크 표면 재생성 | 상주 |
 | `ops/repair_shadow_book_realized.py` | ShadowBook 실현 누적 과소계상 정정(저널 재계산) | 수동(`--apply` 는 러너 정지 상태에서만) |
 | `restart_bot.py` / `restart_bot.sh` | 봇 런처 SSOT — start/stop/restart/status/sweep/scan | 수동 · 데스크 ON/OFF 토글 위임 · launchd(boot) |
 
@@ -44,8 +45,8 @@
 | `analyze_stock.py` | 종목 1건 durable 분석(KR/US) 생성 | 워커가 자식으로 반복 호출 · 수동 |
 | `evaluate_scenarios.py` | 저장된 `EVALUATE_SCENARIOS` 요청 1건 처리 | 워커(in-process 스레드) · 수동 |
 | `run_stock_lab.py` | 영속된 LAB 요청 1건을 전용 워커 프로세스에서 실행 | 수동 |
-| `refresh_stock_desk.py` | 자격증명 없이 데스크 표면 스냅샷 재생성 | 수동 · toss 폴러가 호출 |
-| `sync_toss_positions.py` | 토스 보유 one-shot producer | toss 폴러가 호출 · 수동 |
+| `refresh_stock_desk.py` | 자격증명 없이 데스크 표면 스냅샷 재생성 | 수동 · toss 소비자가 호출 |
+| `sync_toss_positions.py` | 토스 보유 one-shot producer(자격증명 사용 지점) | toss 폴러가 호출 · 수동 |
 
 ## 데이터 수집·백필
 
@@ -114,6 +115,15 @@
 `com.stockbot.v3.boot` (부팅 시 `restart_bot.sh start`) · `.discord.bot` · `.heartbeat`(60s, `stockbot.app.runtime.runtime_watchdog`) · `.digest` · `.discord.verdict` · `.trader.cohort` · `.trader.improvement` · `.trader.retention`.
 
 plist 안의 경로는 macOS 절대경로다. 현재 Windows 환경에서 이 배치들은 분석 워커의 `desk-eod-batches` 슬롯이 대신 돌린다. **launchd 활성화는 대표님 명시 승인 사항이다.**
+
+## 토스 폴러 ↔ 소비자 교체 런북
+
+자격증명 프로세스를 thin 으로 분리한 뒤의 교체 순서(러너·대시보드 무접촉, 실주문 0):
+
+1. 구 폴러 정지 — `.venv/Scripts/python.exe scripts/ops/stock_desk.py --stop` 또는 구 폴러 PID 만 정지(신원 = cmdline 에 `scripts/ops/toss_position_poller.py` + cwd = 이 저장소).
+2. 신 폴러 기동 — `scripts/ops/stock_desk.py --ensure` (키 파일 `env/toss.env`·`env/toss.salt` 가 있을 때만 뜬다).
+3. 소비자 기동 — 같은 `--ensure` 가 `ops/toss_snapshot_consumer.py` 를 함께 띄운다(키 인자 없음). 수동 확인 = `scripts/ops/toss_snapshot_consumer.py --once`.
+4. 확인 — `data/state/external_broker_snapshot.json` mtime 갱신 · `data/state/toss_followup_requests/` 가 비어 있음(소비 완료) · 대시보드 `/api/capital` 의 `nav_krw` 와 `/desk` 표면 갱신.
 
 ## 계약·불변식
 

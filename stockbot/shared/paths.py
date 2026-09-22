@@ -106,6 +106,7 @@ __all__ = [
     "SURFACE_COMMAND_RECEIPTS_DIRNAME",
     "SURFACE_SNAPSHOT_FILENAME",
     "TOSS_ENTRY_REVIEWS_DIRNAME",
+    "TOSS_FOLLOWUP_REQUESTS_DIRNAME",
     "TOSS_ORDERS_DIRNAME",
     "TOSS_PNL_SAMPLES_DIRNAME",
     "TOSS_REFRESH_REQUESTS_DIRNAME",
@@ -243,6 +244,7 @@ __all__ = [
     "surface_command_receipts_dir",
     "surface_snapshot_path",
     "toss_entry_reviews_dir",
+    "toss_followup_requests_dir",
     "toss_orders_dir",
     "toss_pnl_samples_dir",
     "toss_refresh_requests_dir",
@@ -413,6 +415,10 @@ SCAN_REQUESTS_DIRNAME = "scan_requests"
 # 아니라 운영자 상태 파일 직접 write(kill_switch.json·entry_pause.json — 즉시성·러너 재시작 무관).
 CONTROL_REQUESTS_DIRNAME = "control_requests"
 TOSS_REFRESH_REQUESTS_DIRNAME = "toss_refresh_requests"
+# 토스 폴러(자격증명 보유) → keyless 후속 소비자(scripts/ops/toss_snapshot_consumer.py) 핸드오프
+# 마커. 폴러는 GET·스냅샷·영수증까지만 하고 원장/자본/표면 재생성은 이 마커를 소비하는 무키
+# 프로세스가 한다 — 같은 write/consume 계약(stockbot/surface/surface_requests.py)을 쓴다.
+TOSS_FOLLOWUP_REQUESTS_DIRNAME = "toss_followup_requests"
 # STR-1 실계좌 자본 SSOT. ``capital_samples`` = 토스 GET 스냅샷 1일 1파일(NAV = 예수금 + 보유
 # 평가, 원화 환산), ``capital_flows`` = 매매 외 현금 증감(CAPITAL_DEPOSIT/CAPITAL_WITHDRAWAL)
 # append-only 원장. 둘 다 learning 계층인 이유 = ``toss_pnl_samples`` 와 **같은 계열의 계좌 관측
@@ -1781,6 +1787,11 @@ def control_requests_dir(state_dir: str | Path | None = None) -> Path:
 def toss_refresh_requests_dir(state_dir: str | Path | None = None) -> Path:
     """Desk → isolated Toss poller refresh markers. No credentials travel with the file."""
     return _under(state_dir, DATA_STATE_DIR, TOSS_REFRESH_REQUESTS_DIRNAME)
+
+
+def toss_followup_requests_dir(state_dir: str | Path | None = None) -> Path:
+    """Credentialed Toss poller → keyless follow-up consumer markers (sync_id only, no secret)."""
+    return _under(state_dir, DATA_STATE_DIR, TOSS_FOLLOWUP_REQUESTS_DIRNAME)
 
 
 def holding_events_path(state_dir: str | Path | None = None) -> Path:

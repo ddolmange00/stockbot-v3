@@ -1967,8 +1967,9 @@ def create_app(
     def capital_state() -> JSONResponse:
         """STR-1 실계좌 자본: 토스 NAV(예수금+보유평가, 원화 환산) vs 명목자본 괴리 + 입금 원장.
 
-        producer = 토스 폴러(``scripts/ops/toss_position_poller.py`` — 유일한 토스 자격증명
-        보유 프로세스). 명목자본은 자본곡선 원장의 ``equity_base_krw`` 직독이고, 이 라우트는
+        producer = 토스 후속 소비자(``scripts/ops/toss_snapshot_consumer.py`` — 무키. 토스 GET 은
+        폴러가 하고 자본 스냅샷·입금 사건 영속은 이 소비자가 한다). 명목자본은 자본곡선 원장의
+        ``equity_base_krw`` 직독이고, 이 라우트는
         **섀도우 사이징 분모를 바꾸지 않는다**(대표님 결정: 분모 = 명목자본 유지).
         스냅샷 부재 = OFFLINE·NAV 미산출 = 사유 그대로(0 위장 금지).
         """

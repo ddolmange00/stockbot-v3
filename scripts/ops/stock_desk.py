@@ -87,24 +87,37 @@ _WORKER_LOG = _REPO / "data" / "observe" / "stock_analysis_worker.log"
 # 워커가 로그를 소유하기 **전**(import 실패·즉시 크래시)의 흔적만 받는 자리. 정상 가동에서는
 # 기동 배너 몇 줄로 끝나고, 그래도 무한히 자라지 않게 기동 때 크기 회전한다.
 _WORKER_SPAWN_LOG = _REPO / "data" / "observe" / "stock_analysis_worker.spawn.log"
-# 런처가 소유하는 로그(서버·워커 spawn·토스 폴러)의 회전 임계. 넘으면 ``<name>.1`` 로 밀고
+# 런처가 소유하는 로그(서버·워커 spawn·토스 폴러·토스 소비자)의 회전 임계. 넘으면 ``<name>.1`` 로 밀고
 # 새 파일로 시작한다 — 지우지 않는다(직전 세대는 항상 남는다).
 _LAUNCHER_LOG_MAX_BYTES = 50 * 1024 * 1024
 _WORKER_SCRIPT = "scripts/ops/stock_analysis_worker.py"
 _TOSS_POLLER_SCRIPT = "scripts/ops/toss_position_poller.py"
 _TOSS_POLLER_LOG = _REPO / "data" / "observe" / "toss_position_poller.log"
+# 폴러의 후속(원장·자본·표면 재생성)을 도는 무키 소비자. 폴러가 자격증명만 소유하도록
+# 분리했기 때문에 이 둘은 **항상 같이** 떠야 한다 — 소비자가 없으면 스냅샷은 갱신되는데
+# 자본 원장·데스크 표면이 멈춘다(마커는 durable 하므로 늦게 떠도 밀린 것부터 처리한다).
+_TOSS_CONSUMER_SCRIPT = "scripts/ops/toss_snapshot_consumer.py"
+_TOSS_CONSUMER_LOG = _REPO / "data" / "observe" / "toss_snapshot_consumer.log"
 _DEFAULT_TOSS_ENV = _REPO / "env" / "toss.env"
 _DEFAULT_TOSS_SALT = _REPO / "env" / "toss.salt"
 _WORKER_HEALTH_WAIT_S = 2.0
 _WORKER_STOP_TIMEOUT_S = 5.0
 _TOSS_POLLER_STOP_TIMEOUT_S = 5.0
 _WORKER_CODE_ROOTS = ("stockbot",)
+# 폴러가 실제로 import 하는 것만(thin): 동기화 producer + 마커·경로 계약. 표면 writer 는
+# 더 이상 폴러 프로세스에 없다 — 그쪽 소스 변경은 아래 소비자 roots 가 stale 로 잡는다.
 _TOSS_POLLER_CODE_ROOTS = (
     _TOSS_POLLER_SCRIPT,
-    "scripts/refresh_stock_desk.py",
     "scripts/sync_toss_positions.py",
-    "trade",
-    "us_trade",
+    "stockbot/integrations",
+    "stockbot/shared",
+    "stockbot/surface/surface_requests.py",
+)
+# 소비자는 표면 writer·원장·분석 그래프를 통째로 쓴다 → 워커와 같은 범위로 신선도를 본다.
+_TOSS_CONSUMER_CODE_ROOTS = (
+    _TOSS_CONSUMER_SCRIPT,
+    "scripts/refresh_stock_desk.py",
+    "stockbot",
 )
 _DASHBOARD_CODE_ROOTS = ("stockbot",)
 _TRADE_ENV = _REPO / "env" / "trade.env"  # 분석 워커·러너 자격증명 — 값 미접근(경로만 전달)
@@ -535,16 +548,29 @@ def _ensure_worker(*, force: bool = False) -> bool:
     return True
 
 
-def _toss_poller_identity_tokens() -> tuple[str, ...]:
+def _script_identity_tokens(script: str) -> tuple[str, ...]:
+    """cmdline 신원 토큰(플랫폼별 경로 구분자 변형 포함) — 토스 폴러·소비자 공통."""
     return tuple(dict.fromkeys((
-        _TOSS_POLLER_SCRIPT,
-        _TOSS_POLLER_SCRIPT.replace("\\", "/"),
-        _TOSS_POLLER_SCRIPT.replace("/", "\\"),
+        script,
+        script.replace("\\", "/"),
+        script.replace("/", "\\"),
     )))
 
 
+def _script_running(script: str) -> bool:
+    return any(any_cmdline_contains(token) for token in _script_identity_tokens(script))
+
+
+def _toss_poller_identity_tokens() -> tuple[str, ...]:
+    return _script_identity_tokens(_TOSS_POLLER_SCRIPT)
+
+
 def _toss_poller_running() -> bool:
-    return any(any_cmdline_contains(token) for token in _toss_poller_identity_tokens())
+    return _script_running(_TOSS_POLLER_SCRIPT)
+
+
+def _toss_consumer_running() -> bool:
+    return _script_running(_TOSS_CONSUMER_SCRIPT)
 
 
 def _toss_credentials_ready() -> bool:
@@ -553,7 +579,7 @@ def _toss_credentials_ready() -> bool:
 
 @dataclass(frozen=True)
 class TossPollerRuntimeStatus:
-    """Exact checkout ownership and source freshness for the long-lived Toss poller."""
+    """Exact checkout ownership and source freshness for a long-lived Toss child process."""
 
     running: bool
     pids: tuple[int, ...] = ()
@@ -563,15 +589,25 @@ class TossPollerRuntimeStatus:
 
 
 def _newest_toss_poller_source() -> tuple[float | None, str | None]:
-    """Newest Python source imported by the poller, including the surface writer."""
+    """Newest Python source imported by the credentialed poller (thin graph — no surface writer)."""
     return _newest_source(_TOSS_POLLER_CODE_ROOTS, suffixes=(".py",))
 
 
-def _toss_poller_runtime_status() -> TossPollerRuntimeStatus:
-    """Identify this checkout's poller and compare its start time with imported source mtimes."""
+def _newest_toss_consumer_source() -> tuple[float | None, str | None]:
+    """Newest Python source imported by the keyless follow-up consumer, incl. the surface writer."""
+    return _newest_source(_TOSS_CONSUMER_CODE_ROOTS, suffixes=(".py",))
+
+
+def _script_runtime_status(
+    script: str,
+    newest_source: Callable[[], tuple[float | None, str | None]],
+    *,
+    label: str,
+) -> TossPollerRuntimeStatus:
+    """Identify this checkout's child and compare its start time with imported source mtimes."""
     candidates = sorted({
         pid
-        for token in _toss_poller_identity_tokens()
+        for token in _script_identity_tokens(script)
         for pid in pids_with_token(token)
     })
     if not candidates:
@@ -580,7 +616,7 @@ def _toss_poller_runtime_status() -> TossPollerRuntimeStatus:
     if not owned:
         return TossPollerRuntimeStatus(
             True, tuple(candidates), None, False,
-            "토스 폴러 명령은 보이지만 이 저장소 소유권을 확인하지 못했습니다.",
+            f"{label} 명령은 보이지만 이 저장소 소유권을 확인하지 못했습니다.",
         )
     started_epochs: list[float] = []
     for pid in owned:
@@ -591,19 +627,33 @@ def _toss_poller_runtime_status() -> TossPollerRuntimeStatus:
             started_epochs.append(datetime.fromisoformat(raw).timestamp())
         except ValueError:
             continue
-    newest_mtime, newest_file = _newest_toss_poller_source()
+    newest_mtime, newest_file = newest_source()
     if not started_epochs or newest_mtime is None:
         return TossPollerRuntimeStatus(
             True, owned, None, True,
-            "토스 폴러 기동시각 또는 소스 수정시각을 확인하지 못했습니다.",
+            f"{label} 기동시각 또는 소스 수정시각을 확인하지 못했습니다.",
         )
     stale = newest_mtime > min(started_epochs)
     reason = f"기동 후 {newest_file} 소스가 바뀌었습니다." if stale else None
     return TossPollerRuntimeStatus(True, owned, stale, True, reason)
 
 
-def _stop_stale_toss_poller(status: TossPollerRuntimeStatus, *, force: bool = False) -> bool:
-    """Stop only a stale poller chain proven to belong to this checkout.
+def _toss_poller_runtime_status() -> TossPollerRuntimeStatus:
+    return _script_runtime_status(
+        _TOSS_POLLER_SCRIPT, _newest_toss_poller_source, label="토스 폴러",
+    )
+
+
+def _toss_consumer_runtime_status() -> TossPollerRuntimeStatus:
+    return _script_runtime_status(
+        _TOSS_CONSUMER_SCRIPT, _newest_toss_consumer_source, label="토스 소비자",
+    )
+
+
+def _stop_stale_script(
+    script: str, status: TossPollerRuntimeStatus, *, label: str, force: bool = False,
+) -> bool:
+    """Stop only a stale chain proven to belong to this checkout.
 
     ``force=True``(``--stop``): staleness 게이트만 우회 — 신원 검사(스크립트 토큰·cwd)는 불변.
     """
@@ -612,18 +662,18 @@ def _stop_stale_toss_poller(status: TossPollerRuntimeStatus, *, force: bool = Fa
         or (status.stale is not True and not force)
     ):
         return False
-    script_token = _TOSS_POLLER_SCRIPT.replace("\\", "/")
+    script_token = script.replace("\\", "/")
     targets: list[int] = []
     for pid in status.pids:
         command = (process_cmdline(pid) or "").replace("\\", "/")
         if script_token not in command or _process_cwd(pid) != _REPO.resolve():
             print(
-                f"stale Toss poller PID {pid} identity mismatch — no signal",
+                f"stale {label} PID {pid} identity mismatch — no signal",
                 file=sys.stderr,
             )
             return False
         targets.append(pid)
-    print(f"stale toss poller detected (PID={','.join(map(str, targets))}) — loading current code")
+    print(f"stale {label} detected (PID={','.join(map(str, targets))}) — loading current code")
     for pid in targets:
         terminate_pid(pid, force=False)
     deadline = time.monotonic() + _TOSS_POLLER_STOP_TIMEOUT_S
@@ -643,50 +693,93 @@ def _stop_stale_toss_poller(status: TossPollerRuntimeStatus, *, force: bool = Fa
     return False
 
 
-def _ensure_toss_poller() -> bool:
-    """Start the isolated Toss poller only when dedicated 0600 files already exist."""
-    if not _toss_credentials_ready():
-        print("toss poller: env/toss.env 또는 salt 없음 → 내 계좌는 NOT_WIRED")
-        return True
-    if _toss_poller_running():
-        runtime = _toss_poller_runtime_status()
+def _stop_stale_toss_poller(status: TossPollerRuntimeStatus, *, force: bool = False) -> bool:
+    return _stop_stale_script(_TOSS_POLLER_SCRIPT, status, label="toss poller", force=force)
+
+
+def _stop_stale_toss_consumer(status: TossPollerRuntimeStatus, *, force: bool = False) -> bool:
+    return _stop_stale_script(_TOSS_CONSUMER_SCRIPT, status, label="toss consumer", force=force)
+
+
+def _ensure_toss_child(
+    *,
+    label: str,
+    argv: list[str],
+    log_path: Path,
+    running: Callable[[], bool],
+    status: Callable[[], TossPollerRuntimeStatus],
+    stop: Callable[[TossPollerRuntimeStatus], bool],
+    ready_message: str,
+) -> bool:
+    """Boot one long-lived Toss child, replacing only a proven-stale instance of this checkout."""
+    if running():
+        runtime = status()
         if not runtime.running:
-            pass
+            pass  # 선검사 직후 종료된 경합 — 아래에서 새로 기동한다.
         elif runtime.stale is True:
-            if not _stop_stale_toss_poller(runtime):
+            if not stop(runtime):
                 print(
-                    "stale Toss poller could not be safely stopped — see app System status",
+                    f"stale {label} could not be safely stopped — see app System status",
                     file=sys.stderr,
                 )
                 return False
         else:
             suffix = f" — {runtime.reason}" if runtime.stale is None and runtime.reason else ""
-            print(f"toss poller already running{suffix}")
+            print(f"{label} already running{suffix}")
             return True
-    _TOSS_POLLER_LOG.parent.mkdir(parents=True, exist_ok=True)
-    _rotate_oversize_log(_TOSS_POLLER_LOG)
-    log = _TOSS_POLLER_LOG.open("ab")
-    log.write(f"\n=== toss poller start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
-    proc = spawn_detached(
-        [
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    _rotate_oversize_log(log_path)
+    log = log_path.open("ab")
+    log.write(f"\n=== {label} start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
+    proc = spawn_detached(argv, cwd=str(_REPO), stdout=log, stderr=log)
+    time.sleep(0.4)
+    if proc.poll() is not None:
+        print(
+            f"{label} exited during startup (exit={proc.returncode}) — see {log_path}",
+            file=sys.stderr,
+        )
+        return False
+    print(ready_message)
+    return True
+
+
+def _ensure_toss_poller() -> bool:
+    """Start the isolated Toss poller only when dedicated 0600 files already exist."""
+    if not _toss_credentials_ready():
+        print("toss poller: env/toss.env 또는 salt 없음 → 내 계좌는 NOT_WIRED")
+        return True
+    return _ensure_toss_child(
+        label="toss poller",
+        argv=[
             _python(), str(_REPO / _TOSS_POLLER_SCRIPT),
             "--env-file", str(_DEFAULT_TOSS_ENV),
             "--salt-file", str(_DEFAULT_TOSS_SALT),
             "--account-seq", "1",
         ],
-        cwd=str(_REPO),
-        stdout=log,
-        stderr=log,
+        log_path=_TOSS_POLLER_LOG,
+        running=_toss_poller_running,
+        status=_toss_poller_runtime_status,
+        stop=_stop_stale_toss_poller,
+        ready_message="toss poller started (GET-only holdings · no order)",
     )
-    time.sleep(0.4)
-    if proc.poll() is not None:
-        print(
-            f"toss poller exited during startup (exit={proc.returncode}) — see {_TOSS_POLLER_LOG}",
-            file=sys.stderr,
-        )
-        return False
-    print("toss poller started (GET-only holdings · no order)")
-    return True
+
+
+def _ensure_toss_consumer() -> bool:
+    """Start the keyless follow-up consumer alongside the poller (same credential gate, no key).
+
+    자격증명이 없으면 스냅샷 자체가 생기지 않으므로 소비자도 띄우지 않는다 — 둘은 한 쌍이다.
+    """
+    if not _toss_credentials_ready():
+        return True
+    return _ensure_toss_child(
+        label="toss consumer",
+        argv=[_python(), str(_REPO / _TOSS_CONSUMER_SCRIPT)],
+        log_path=_TOSS_CONSUMER_LOG,
+        running=_toss_consumer_running,
+        status=_toss_consumer_runtime_status,
+        stop=_stop_stale_toss_consumer,
+        ready_message="toss consumer started (keyless · ledger·capital·desk refresh)",
+    )
 
 
 # ── 데이터 봇(트레이드 러너) opt-in 기동 ──────────────────────────────────────────
@@ -930,13 +1023,14 @@ def ensure(port: int, *, with_runner: bool = False, force_restart: bool = False)
         print(f"ready: http://{_HOST}:{port}/desk")
     if not _ensure_worker(force=force_restart):  # 연구 기능(분석) — 계정없는 quote + DART
         return 1
-    _ensure_toss_poller()  # 토스 조회 폴러 — 키 파일 없으면 no-op
+    _ensure_toss_poller()  # 토스 조회 폴러(자격증명 단독 소유) — 키 파일 없으면 no-op
+    _ensure_toss_consumer()  # 그 스냅샷의 무키 후속(원장·자본·표면) — 폴러와 한 쌍
     _ensure_runner(enabled=with_runner)  # 데이터 봇 — 기본 미기동(화면 ON 토글이 소유)
     return 0
 
 
 def stop(port: int) -> int:
-    """데스크 백엔드(대시보드 서버·분석 워커·토스 폴러)를 내린다 — ``--ensure`` 가 띄우는 것의 역.
+    """데스크 백엔드(대시보드 서버·분석 워커·토스 폴러·토스 소비자)를 내린다 — ``--ensure`` 의 역.
 
     커맨더센터 '대시보드 끄기' 위임 경로(2026-09-05). 종료 대상은 ``--restart`` 와 같은 안전
     신원 식별(저장소 소유·cmdline·cwd)을 통과한 프로세스뿐이고, **러너(자동매매)는 어떤 경우에도
@@ -979,6 +1073,17 @@ def stop(port: int) -> int:
             rc = 1
     else:
         print("toss poller not running")
+    if _toss_consumer_running():
+        consumer = _toss_consumer_runtime_status()
+        if not consumer.running:
+            print("toss consumer already gone")
+        elif _stop_stale_toss_consumer(consumer, force=True):
+            print("toss consumer stopped")
+        else:
+            print(f"toss consumer 신원 미확정 — 건드리지 않음 ({consumer.reason})", file=sys.stderr)
+            rc = 1
+    else:
+        print("toss consumer not running")
     print("runner untouched — 자동매매 수명은 /api/control/bot 토글이 소유합니다")
     return rc
 

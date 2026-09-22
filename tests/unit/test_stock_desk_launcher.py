@@ -321,6 +321,7 @@ def test_app_entry_path_does_not_start_the_runner_by_default(desk, monkeypatch):
     worker_calls = []
     monkeypatch.setattr(desk, "_ensure_worker", lambda force=False: worker_calls.append(True) or True)
     monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_toss_consumer", lambda: True)
     seen = []
     monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: seen.append(enabled))
     assert desk.ensure(9101) == 0
@@ -343,6 +344,7 @@ def test_ensure_restarts_only_a_self_reported_stale_dashboard(desk, monkeypatch)
     monkeypatch.setattr(desk, "_wait_ready", lambda port: True)
     monkeypatch.setattr(desk, "_ensure_worker", lambda force=False: True)
     monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_toss_consumer", lambda: True)
     monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: None)
 
     assert desk.ensure(9101) == 0
@@ -372,6 +374,7 @@ def test_restart_flag_replaces_a_fresh_dashboard_and_worker_but_never_a_foreign_
     monkeypatch.setattr(desk, "_ensure_worker",
                         lambda force=False: worker_forces.append(force) or True)
     monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_toss_consumer", lambda: True)
     runner_seen = []
     monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: runner_seen.append(enabled))
 
@@ -451,6 +454,7 @@ def test_unknown_or_foreign_dashboard_is_never_signalled(desk, monkeypatch):
     )
     monkeypatch.setattr(desk, "_ensure_worker", lambda force=False: True)
     monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_toss_consumer", lambda: True)
     monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: None)
 
     assert desk.ensure(9101) == 0
@@ -555,9 +559,14 @@ def test_ensure_worker_replaces_only_a_proven_stale_worker(
     )
 
 
-def test_toss_poller_runtime_status_marks_surface_writer_change_as_stale(
+def test_toss_poller_runtime_status_marks_sync_producer_change_as_stale(
     desk, monkeypatch, tmp_path,
 ):
+    """폴러의 신선도 기준 = **폴러가 실제로 import 하는 것**(동기화 producer·마커 계약).
+
+    표면 writer 는 2026-09-23 분리로 폴러 프로세스에서 빠졌다 — 그쪽 변경은 아래 소비자 가드가
+    잡는다. 기준이 어긋나면 "코드는 바뀌었는데 프로세스는 옛 코드"가 조용히 유지된다.
+    """
     monkeypatch.setattr(desk, "_REPO", tmp_path)
     monkeypatch.setattr(desk, "pids_with_token", lambda _token: [9876])
     monkeypatch.setattr(desk, "_process_cwd", lambda _pid: tmp_path.resolve())
@@ -567,14 +576,79 @@ def test_toss_poller_runtime_status_marks_surface_writer_change_as_stale(
     monkeypatch.setattr(
         desk,
         "_newest_toss_poller_source",
-        lambda: (2_000_000_000.0, "stockbot/surface/surface_export.py"),
+        lambda: (2_000_000_000.0, "scripts/sync_toss_positions.py"),
     )
 
     status = desk._toss_poller_runtime_status()
 
     assert status.running is True and status.owned_root is True
     assert status.pids == (9876,) and status.stale is True
+    assert "sync_toss_positions.py" in status.reason
+    assert "scripts/refresh_stock_desk.py" not in desk._TOSS_POLLER_CODE_ROOTS
+
+
+def test_toss_consumer_runtime_status_marks_surface_writer_change_as_stale(
+    desk, monkeypatch, tmp_path,
+):
+    """표면 writer 를 소유하는 쪽은 소비자다 — 그 소스 변경이 소비자를 stale 로 만든다."""
+    monkeypatch.setattr(desk, "_REPO", tmp_path)
+    monkeypatch.setattr(desk, "pids_with_token", lambda _token: [4321])
+    monkeypatch.setattr(desk, "_process_cwd", lambda _pid: tmp_path.resolve())
+    monkeypatch.setattr(
+        desk, "process_started_at_utc", lambda _pid: "2026-08-20T01:00:00+00:00",
+    )
+    monkeypatch.setattr(
+        desk,
+        "_newest_toss_consumer_source",
+        lambda: (2_000_000_000.0, "stockbot/surface/surface_export.py"),
+    )
+
+    status = desk._toss_consumer_runtime_status()
+
+    assert status.running is True and status.owned_root is True
+    assert status.pids == (4321,) and status.stale is True
     assert "surface_export.py" in status.reason
+
+
+def test_ensure_toss_consumer_boots_the_keyless_follow_up_without_credential_arguments(
+    desk, monkeypatch, tmp_path,
+):
+    """소비자는 폴러와 같은 게이트(키 파일 존재)로 뜨지만 **키 인자를 받지 않는다**."""
+    toss_env = tmp_path / "toss.env"
+    toss_salt = tmp_path / "toss.salt"
+    toss_env.write_text("present", encoding="utf-8")
+    toss_salt.write_text("present", encoding="utf-8")
+    monkeypatch.setattr(desk, "_REPO", tmp_path)
+    monkeypatch.setattr(desk, "_TOSS_CONSUMER_LOG", tmp_path / "toss-consumer.log")
+    monkeypatch.setattr(desk, "_DEFAULT_TOSS_ENV", toss_env)
+    monkeypatch.setattr(desk, "_DEFAULT_TOSS_SALT", toss_salt)
+    monkeypatch.setattr(desk.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(desk, "_toss_consumer_running", lambda: False)
+    captured = {}
+    alive = type("AliveProcess", (), {"returncode": None, "poll": lambda self: None})()
+
+    def _spawn(argv, **kwargs):
+        captured["argv"] = argv
+        return alive
+
+    monkeypatch.setattr(desk, "spawn_detached", _spawn)
+
+    assert desk._ensure_toss_consumer() is True
+    assert captured["argv"][1].replace("\\", "/").endswith(
+        "scripts/ops/toss_snapshot_consumer.py"
+    )
+    assert len(captured["argv"]) == 2, f"소비자에 자격증명 인자가 붙었다: {captured['argv']}"
+
+
+def test_ensure_toss_consumer_is_a_no_op_without_toss_key_files(desk, monkeypatch, tmp_path):
+    """키가 없으면 스냅샷 자체가 없다 → 소비자도 띄우지 않는다(빈 프로세스 상주 금지)."""
+    monkeypatch.setattr(desk, "_DEFAULT_TOSS_ENV", tmp_path / "absent.env")
+    monkeypatch.setattr(desk, "_DEFAULT_TOSS_SALT", tmp_path / "absent.salt")
+    monkeypatch.setattr(
+        desk, "spawn_detached", lambda *a, **k: pytest.fail("키 없이 소비자를 띄웠다"),
+    )
+
+    assert desk._ensure_toss_consumer() is True
 
 
 def test_ensure_toss_poller_replaces_only_a_proven_stale_poller(
