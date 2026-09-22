@@ -17,12 +17,17 @@ name = "stock-execd"
 path = "src/bin/stock-execd.rs"
 
 [[bin]]
+name = "stock-human"
+path = "src/bin/stock-human.rs"
+
+[[bin]]
 name = "verify_platform_100"
 path = "src/bin/verify_platform_100.rs"
 
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-runtime = { path = "../stock-runtime" }
+stock-surface = { path = "../stock-surface" }
 stock-ipc = { path = "../stock-ipc" }
 stock-execution = { path = "../stock-execution" }
 stock-position = { path = "../stock-position" }

@@ -33,6 +33,7 @@ impl DurableExecution {
             Wire::Intent { handoff } => format!("intent:{}", handoff.order.intent_id()),
             Wire::ExecutionUpdate { update } => format!("event:{}", update.event_id),
             Wire::ExecutionTruth { observation } => format!("truth:{}", observation.observation_id),
+            Wire::HumanHandoff { handoff } => format!("human:{}", handoff.command_id()),
             _ => return Err(HostError::Contract("not a durable execution message")),
         })
     }
@@ -45,6 +46,9 @@ impl DurableExecution {
     ) -> std::result::Result<(), DomainError> {
         match (kind, wire) {
             (ServiceKind::Execd, Wire::Reconcile { .. }) => Ok(()),
+            // Human handoffs are recorded as idempotent evidence by `record`; execd
+            // consumes them from `human_execution_handoffs`, never as a live submit.
+            (ServiceKind::Execd, Wire::HumanHandoff { .. }) => Ok(()),
             (ServiceKind::Execd, Wire::Intent { handoff }) => {
                 chain::accept(tx, handoff, now.unix_ns)
             }

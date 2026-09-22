@@ -1448,7 +1448,8 @@ fn stale_stage_codes_are_stable() {
 #[test]
 fn reject_reason_codes_are_stable() {
     // The class-aware stale handling added no reason: a waived command is not
-    // refused, and a refused one still says STALE_COMMAND.
+    // refused, and a refused one still says STALE_COMMAND. RUNTIME_REFUSED is
+    // the runtime's apply-time refusal of an otherwise valid command.
     let codes: Vec<&str> = RejectReason::ALL
         .iter()
         .map(|reason| reason.code())
@@ -1468,6 +1469,7 @@ fn reject_reason_codes_are_stable() {
             "MISSING_APPROVAL",
             "FUTURE_EVIDENCE",
             "EVIDENCE_PRECEDES_COMMAND",
+            "RUNTIME_REFUSED",
         ]
     );
     for reason in RejectReason::ALL {

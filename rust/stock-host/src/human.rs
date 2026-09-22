@@ -1,0 +1,364 @@
+//! Non-UI durable HumanCommand adapter. All semantic transitions are replayed
+//! through stock-surface; SQLite commits precede dispatch and acknowledgements.
+use std::fs::{File, OpenOptions};
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use stock_domain::error::DomainError;
+use stock_domain::human::HumanCommandState as State;
+use stock_domain::sqlite::{self, LeasePolicy, WriterConnection, WriterId};
+use stock_runtime::human::{HumanReceipt, HumanRequest, bind_peer};
+use stock_surface::{
+    AccountId, ActorAuth, CommandId, CommandLedger, CommandRecord, HumanCommand,
+    HumanDecisionEvent, HumanDecisionRow, IntakeVerdict, RiskApproval,
+};
+
+use crate::service::{HostError, Result};
+
+pub(crate) fn invalid(error: impl std::fmt::Display) -> DomainError {
+    DomainError::InvalidField {
+        field: "human control persistence".into(),
+        reason: error.to_string(),
+    }
+}
+pub(crate) fn json<T: Serialize>(value: &T) -> std::result::Result<String, DomainError> {
+    serde_json::to_string(value).map_err(invalid)
+}
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(
+    value: &str,
+) -> std::result::Result<T, DomainError> {
+    serde_json::from_str(value).map_err(invalid)
+}
+
+/// Read-only proof at the runtime boundary. Even an authenticated local client
+/// cannot skip human.sqlite and submit an unaudited raw Apply packet.
+pub fn read_dispatched(path: &Path, request: &HumanRequest) -> Result<()> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(DomainError::from)?;
+    let (stored, kernel) = load(&conn, request.command.command_id())?.ok_or(
+        HostError::Contract("human command was not durably received"),
+    )?;
+    if stored != *request
+        || kernel
+            .record(request.command.command_id())
+            .is_none_or(|r| r.state() != State::Dispatched)
+    {
+        return Err(HostError::Contract(
+            "human command lacks matching durable DISPATCHED evidence",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "operation", deny_unknown_fields)]
+enum Operation {
+    Intake { request: HumanRequest },
+    Dispatch { at_ns: i64, revision: u64 },
+    Finish { receipt: Box<HumanReceipt> },
+}
+
+fn replay(
+    kernel: &mut CommandLedger,
+    request: &HumanRequest,
+    operation: &Operation,
+) -> std::result::Result<(), DomainError> {
+    let id = request.command.command_id();
+    match operation {
+        Operation::Intake { request: stored } => {
+            if stored != request || !kernel.is_empty() {
+                return Err(invalid("invalid initial journal operation"));
+            }
+            kernel
+                .intake(
+                    request.command.clone(),
+                    request.received_at_ns,
+                    request.intake_revision,
+                )
+                .map_err(invalid)?;
+        }
+        Operation::Dispatch { at_ns, revision } => {
+            if *at_ns < request.received_at_ns {
+                return Err(invalid("dispatch predates durable intake"));
+            }
+            kernel
+                .dispatch(id, &request.evidence, *at_ns, *revision)
+                .map_err(invalid)?;
+        }
+        Operation::Finish { receipt } => {
+            if receipt.request != *request {
+                return Err(invalid("receipt belongs to a different request"));
+            }
+            match &receipt.result {
+                Ok(_) => kernel.apply(id, receipt.evaluated_at_ns).map_err(invalid)?,
+                Err(reason) => kernel
+                    .reject(id, reason.clone(), receipt.evaluated_at_ns)
+                    .map_err(invalid)?,
+            }
+        }
+    }
+    Ok(())
+}
+
+fn load(
+    conn: &Connection,
+    id: &CommandId,
+) -> std::result::Result<Option<(HumanRequest, CommandLedger)>, DomainError> {
+    let row: Option<(String,String,String,String,Option<String>,i64,Option<i64>)> = conn.query_row(
+        "SELECT payload_json,kind,issued_by,state,reject_reason,issued_at_ns,applied_at_ns FROM human_commands WHERE command_id=?1", [id.as_str()],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?;
+    let Some((payload, kind, actor, state, reason, issued, applied)) = row else {
+        return Ok(None);
+    };
+    let request: HumanRequest = parse(&payload)?;
+    if request.command.command_id() != id {
+        return Err(invalid("command row identity conflict"));
+    }
+    let mut kernel = CommandLedger::new();
+    let mut stmt = conn.prepare("SELECT operation_json,entry_json FROM human_command_journal WHERE command_id=?1 ORDER BY sequence")?;
+    let rows = stmt.query_map([id.as_str()], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (operation, entry) = row?;
+        let operation: Operation = parse(&operation)?;
+        let before = kernel.entries().len();
+        replay(&mut kernel, &request, &operation)?;
+        if kernel.entries().len() != before + 1 || json(&kernel.entries()[before])? != entry {
+            return Err(invalid("journal entry contradicts stock-surface replay"));
+        }
+    }
+    let record = kernel
+        .record(id)
+        .ok_or_else(|| invalid("command has no durable provenance/journal"))?;
+    if kind != request.command.kind().code()
+        || actor != request.command.actor().as_str()
+        || state != record.state().code()
+        || reason.as_deref() != record.rejection().map(|r| r.reason().code())
+        || issued != request.command.issued_at_ns()
+        || applied != record.applied_at_ns()
+    {
+        return Err(invalid("human_commands projection contradicts journal"));
+    }
+    Ok(Some((request, kernel)))
+}
+
+fn append(
+    tx: &Transaction<'_>,
+    request: &HumanRequest,
+    kernel: &CommandLedger,
+    operation: &Operation,
+) -> std::result::Result<(), DomainError> {
+    let id = request.command.command_id();
+    let record = kernel
+        .record(id)
+        .ok_or_else(|| invalid("missing kernel record"))?;
+    tx.execute(
+        "UPDATE human_commands SET state=?2,reject_reason=?3,applied_at_ns=?4 WHERE command_id=?1",
+        params![
+            id.as_str(),
+            record.state().code(),
+            record.rejection().map(|r| r.reason().code()),
+            record.applied_at_ns()
+        ],
+    )?;
+    let entry = kernel
+        .entries()
+        .last()
+        .ok_or_else(|| invalid("missing kernel transition"))?;
+    tx.execute(
+        "INSERT INTO human_command_journal(command_id,operation_json,entry_json) VALUES (?1,?2,?3)",
+        params![id.as_str(), json(operation)?, json(entry)?],
+    )?;
+    Ok(())
+}
+
+/// Only this adapter holds the STOCK_SURFACE lease. Runtime and execution DBs
+/// are never opened for writing here. Reconnects reuse the stored provenance.
+pub struct HumanStore {
+    writer: WriterConnection,
+    _lock: File,
+}
+impl HumanStore {
+    pub fn open(directory: &Path, now_ns: i64, policy: LeasePolicy) -> Result<Self> {
+        std::fs::create_dir_all(directory)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join("STOCK_SURFACE.lock"))?;
+        lock.try_lock()
+            .map_err(|_| HostError::Contract("human store already owned"))?;
+        let writer = sqlite::open_with_wal_at(
+            &directory.join("human.sqlite"),
+            WriterId::StockSurface,
+            sqlite::HUMAN_DDL,
+            sqlite::HUMAN_SCHEMA_VERSION,
+            sqlite::Durability::Full,
+            now_ns,
+            policy,
+        )?;
+        writer.read(|conn| {
+            let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if check != "ok" {
+                return Err(invalid("human SQLite quick_check failed"));
+            }
+            let mut stmt = conn.prepare("SELECT command_id FROM human_commands")?;
+            for id in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                load(conn, &CommandId::new(id?).map_err(invalid)?)?;
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            writer,
+            _lock: lock,
+        })
+    }
+    pub fn renew(&self, now_ns: i64) -> Result<()> {
+        Ok(self.writer.renew_lease_at(now_ns)?)
+    }
+    pub fn release(&mut self) -> Result<()> {
+        Ok(self.writer.release_lease()?)
+    }
+
+    pub fn receive(
+        &mut self,
+        request: HumanRequest,
+        peer: &ActorAuth,
+        now_ns: i64,
+    ) -> Result<IntakeVerdict> {
+        // Evidence may claim an actor different from the command: preserve that
+        // claim and let the kernel durably reject it at dispatch.
+        if !bind_peer(&request, peer) {
+            return Err(HostError::Contract("unverified human provenance"));
+        }
+        Ok(self.writer.write_transaction(|tx| {
+            if let Some((old, mut kernel)) = load(tx, request.command.command_id())? {
+                if old.account != request.account || old.evidence != request.evidence { return Err(invalid("command provenance conflict")); }
+                return kernel.intake(request.command, now_ns, request.intake_revision).map_err(invalid);
+            }
+            if request.received_at_ns != now_ns { return Err(invalid("intake time must be the host observation")); }
+            let mut kernel = CommandLedger::new();
+            let verdict = kernel.intake(request.command.clone(), now_ns, request.intake_revision).map_err(invalid)?;
+            tx.execute("INSERT INTO human_commands(command_id,kind,issued_by,payload_json,state,reject_reason,issued_at_ns) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![request.command.command_id().as_str(),request.command.kind().code(),request.command.actor().as_str(),json(&request)?,verdict.state().code(),verdict.outcome().rejection().map(|r|r.reason().code()),request.command.issued_at_ns()])?;
+            append(tx,&request,&kernel,&Operation::Intake{request:request.clone()})?;
+            Ok(verdict)
+        })?)
+    }
+
+    /// Commits DISPATCHED before returning any bytes eligible for IPC. A
+    /// recovered DISPATCHED command is resent verbatim, even after its TTL;
+    /// runtime receipts distinguish an old action from an unperformed expiry.
+    pub fn prepare(
+        &mut self,
+        id: &CommandId,
+        now_ns: i64,
+        revision: u64,
+    ) -> Result<Option<HumanRequest>> {
+        Ok(self.writer.write_transaction(|tx| {
+            let (request, mut kernel) = load(tx, id)?.ok_or_else(|| invalid("unknown command"))?;
+            match kernel
+                .record(id)
+                .ok_or_else(|| invalid("missing command"))?
+                .state()
+            {
+                State::Received => {
+                    let operation = Operation::Dispatch {
+                        at_ns: now_ns,
+                        revision,
+                    };
+                    replay(&mut kernel, &request, &operation)?;
+                    append(tx, &request, &kernel, &operation)?;
+                }
+                State::Dispatched => {}
+                State::Applied | State::Rejected => return Ok(None),
+            }
+            Ok((kernel
+                .record(id)
+                .ok_or_else(|| invalid("missing command"))?
+                .state()
+                == State::Dispatched)
+                .then_some(request))
+        })?)
+    }
+    pub fn finish(&mut self, receipt: &HumanReceipt) -> Result<()> {
+        Ok(self.writer.write_transaction(|tx| {
+            let id = receipt.request.command.command_id();
+            let (request,mut kernel) = load(tx,id)?.ok_or_else(||invalid("unknown receipt"))?;
+            if matches!(kernel.record(id).ok_or_else(||invalid("missing record"))?.state(), State::Applied | State::Rejected) {
+                let previous: String = tx.query_row("SELECT operation_json FROM human_command_journal WHERE command_id=?1 ORDER BY sequence DESC LIMIT 1",[id.as_str()],|r|r.get(0))?;
+                if previous != json(&Operation::Finish {receipt:Box::new(receipt.clone())})? { return Err(invalid("terminal receipt conflict")); }
+                return Ok(());
+            }
+            let operation=Operation::Finish { receipt:Box::new(receipt.clone()) };
+            replay(&mut kernel,&request,&operation)?;
+            append(tx,&request,&kernel,&operation)
+        })?)
+    }
+    pub fn record(&self, id: &CommandId) -> Result<Option<CommandRecord>> {
+        Ok(self
+            .writer
+            .read(|conn| Ok(load(conn, id)?.and_then(|(_, k)| k.record(id).cloned())))?)
+    }
+    pub fn request(&self, id: &CommandId) -> Result<Option<HumanRequest>> {
+        Ok(self
+            .writer
+            .read(|conn| Ok(load(conn, id)?.map(|(r, _)| r)))?)
+    }
+    pub fn pending(&self) -> Result<Vec<CommandId>> {
+        Ok(self.writer.read(|conn|{
+            let mut stmt=conn.prepare("SELECT command_id FROM human_commands WHERE state IN ('RECEIVED','DISPATCHED') ORDER BY issued_at_ns,command_id LIMIT 64")?;
+            stmt.query_map([],|r|r.get::<_,String>(0))?.map(|r|CommandId::new(r?).map_err(invalid)).collect()
+        })?)
+    }
+    pub fn audit(&self, id: &CommandId) -> Result<Vec<serde_json::Value>> {
+        Ok(self.writer.read(|conn|{
+            load(conn,id)?;
+            let mut stmt=conn.prepare("SELECT operation_json FROM human_command_journal WHERE command_id=?1 ORDER BY sequence")?;
+            stmt.query_map([id.as_str()],|r|r.get::<_,String>(0))?.map(|r|parse(&r?)).collect()
+        })?)
+    }
+    pub fn append_decision(&mut self, event: &HumanDecisionEvent) -> Result<bool> {
+        Ok(self.writer.write_transaction(|tx|{
+            if let Some(old)=read_decision(tx,event.event_id().as_str())? {
+                if old!=*event { return Err(invalid("decision id conflict")); }
+                return Ok(false);
+            }
+            let r=event.to_row();
+            tx.execute("INSERT INTO human_decision_events VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",params![r.event_id,r.account_id,r.instrument_id,r.human_action.code(),r.brain_intent.code(),r.divergence,r.qty_raw,r.qty_scale,r.price_raw,r.price_scale,r.scenario_id,r.scenario_revision,r.brain_context_json,r.note,r.occurred_at_ns,r.ingested_at_ns])?;
+            Ok(true)
+        })?)
+    }
+    pub fn decision(&self, id: &str) -> Result<Option<HumanDecisionEvent>> {
+        Ok(self.writer.read(|conn| read_decision(conn, id))?)
+    }
+}
+
+fn read_decision(
+    conn: &Connection,
+    id: &str,
+) -> std::result::Result<Option<HumanDecisionEvent>, DomainError> {
+    let row=conn.query_row("SELECT event_id,account_id,instrument_id,human_action,brain_intent,divergence,qty_raw,qty_scale,price_raw,price_scale,scenario_id,scenario_revision,brain_context_json,note,occurred_at_ns,ingested_at_ns FROM human_decision_events WHERE event_id=?1",[id],|r| {
+        Ok((r.get::<_,String>(3)?,r.get::<_,String>(4)?,HumanDecisionRow {
+            event_id:r.get(0)?,account_id:r.get(1)?,instrument_id:r.get(2)?,human_action:stock_surface::HumanAction::Override,brain_intent:stock_surface::BrainIntent::Hold,divergence:r.get(5)?,qty_raw:r.get(6)?,qty_scale:r.get(7)?,price_raw:r.get(8)?,price_scale:r.get(9)?,scenario_id:r.get(10)?,scenario_revision:r.get(11)?,brain_context_json:r.get(12)?,note:r.get(13)?,occurred_at_ns:r.get(14)?,ingested_at_ns:r.get(15)?,
+        }))
+    }).optional()?;
+    row.map(|(action, intent, mut row)| {
+        row.human_action = stock_surface::HumanAction::from_code(&action).map_err(invalid)?;
+        row.brain_intent = stock_surface::BrainIntent::from_code(&intent).map_err(invalid)?;
+        HumanDecisionEvent::from_row(row).map_err(invalid)
+    })
+    .transpose()
+}
+
+/// Console/API request excludes actor_auth: only the OS boundary creates it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanSubmission {
+    pub account: AccountId,
+    pub command: HumanCommand,
+    pub approval: RiskApproval,
+}

@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 stock-domain = { path = "../stock-domain" }
+stock-surface = { path = "../stock-surface" }
 stock-ipc = { path = "../stock-ipc", default-features = false }
 serde = { workspace = true }
 thiserror = { workspace = true }

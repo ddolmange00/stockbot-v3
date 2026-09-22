@@ -1,4 +1,5 @@
 use std::path::Path;
+mod control;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
@@ -286,7 +287,7 @@ impl DurableExecution {
                 ServiceKind::Surface => return Err(invalid("unsupported service")),
             };
             let unacked: u32 = conn.query_row("SELECT count(*) FROM ipc_outbox WHERE channel='EXECUTION' AND acked_at_ns IS NULL", [], |r| r.get(0))?;
-            let requests: u32 = conn.query_row("SELECT count(*) FROM idempotency_keys WHERE scope=?1", [SCOPE], |r| r.get(0))?;
+            let requests: u32 = conn.query_row("SELECT count(*) FROM idempotency_keys WHERE scope=?1 AND outcome='RECONCILE_REQUESTED'", [SCOPE], |r| r.get(0))?;
             Ok((PendingWork::new(orders, reservations), u64::from(unacked), u64::from(requests)))
         })?)
     }
@@ -371,10 +372,46 @@ fn record(
     now: i64,
 ) -> std::result::Result<(), DomainError> {
     if !already_recorded(tx, id, body)? {
+        let wire: Wire = serde_json::from_slice(body).map_err(crate::human::invalid)?;
+        let outcome = match wire {
+            Wire::Reconcile { .. }
+            | Wire::HumanHandoff {
+                handoff: stock_runtime::human::HumanHandoff::Reconcile { .. },
+            } => "RECONCILE_REQUESTED",
+            Wire::HumanHandoff {
+                handoff:
+                    stock_runtime::human::HumanHandoff::Protect {
+                        account,
+                        position,
+                        quantity,
+                        expires_at_ns,
+                        ..
+                    },
+            } => {
+                if account != position.account
+                    || quantity.raw() <= 0
+                    || quantity.scale() != position.quantity.scale()
+                    || quantity.raw() > position.quantity.raw()
+                {
+                    return Err(invalid("invalid controlled protective handoff"));
+                }
+                if now > expires_at_ns {
+                    "HUMAN_PROTECTION_EXPIRED"
+                } else {
+                    "HUMAN_PROTECTION_DRY_HANDOFF"
+                }
+            }
+            // Execution chain messages carry their semantic receipt in the chain
+            // tables (`consume_wire`); the idempotency row only names the class.
+            Wire::Intent { .. } => "EXECUTION_INTENT",
+            Wire::ExecutionUpdate { .. } => "EXECUTION_EVENT",
+            Wire::ExecutionTruth { .. } => "EXECUTION_TRUTH",
+            _ => return Err(invalid("unsupported durable operation")),
+        };
         // A durable request is not a successful broker read/reconcile. No
         // settled timestamp is invented; the health surface exposes the queue.
-        tx.execute("INSERT INTO idempotency_keys (idempotency_key,scope,request_hash,outcome,created_at_ns) VALUES (?1,?2,?3,'RECONCILE_REQUESTED',?4)",
-            params![key(id), SCOPE, hex::encode(Sha256::digest(body)), now])?;
+        tx.execute("INSERT INTO idempotency_keys (idempotency_key,scope,request_hash,outcome,created_at_ns) VALUES (?1,?2,?3,?4,?5)",
+            params![key(id), SCOPE, hex::encode(Sha256::digest(body)), outcome, now])?;
     }
     Ok(())
 }

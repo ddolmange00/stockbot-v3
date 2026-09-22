@@ -620,6 +620,8 @@ code_enum! {
         /// operator read, the confirmation they clicked — is stamped before the
         /// command was issued, so it was gathered for something else.
         EvidencePrecedesCommand => "EVIDENCE_PRECEDES_COMMAND",
+        /// The host cannot safely perform this command in its current mode.
+        RuntimeRefused => "RUNTIME_REFUSED",
     }
 }
 

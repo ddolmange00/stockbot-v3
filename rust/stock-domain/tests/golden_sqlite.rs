@@ -187,8 +187,7 @@ fn writer_lease_columns_match_the_declared_contract() {
     assert_eq!(actual, sqlite::WRITER_LEASE_COLUMNS);
 }
 
-/// Losing an order or fill commit to a power cut costs a broker reconciliation;
-/// losing a runtime heartbeat costs nothing. The setting follows that asymmetry.
+/// Commands, kill state and execution receipts must all survive power loss.
 #[test]
 fn execution_is_opened_with_full_durability() {
     assert_eq!(
@@ -197,11 +196,11 @@ fn execution_is_opened_with_full_durability() {
     );
     assert_eq!(
         sqlite::durability_for(WriterId::StockRuntime),
-        Durability::Normal
+        Durability::Full
     );
     assert_eq!(
         sqlite::durability_for(WriterId::StockSurface),
-        Durability::Normal
+        Durability::Full
     );
 
     let cases = [
@@ -213,11 +212,11 @@ fn execution_is_opened_with_full_durability() {
             2_i64, // FULL
         ),
         (
-            "durnormal",
+            "runtime-full",
             WriterId::StockRuntime,
             sqlite::RUNTIME_DDL,
             sqlite::RUNTIME_SCHEMA_VERSION,
-            1_i64, // NORMAL
+            2_i64, // FULL
         ),
     ];
     for (tag, writer, ddl, version, expected) in cases {
@@ -520,7 +519,7 @@ fn an_unreleased_runtime_generation_is_refused_not_translated() {
     assert_eq!(
         sqlite::RUNTIME_SCHEMA_VERSION,
         5,
-        "generation 5 adds the composed execution journal and capital/lot consumer"
+        "generation 5 adds the execution journal, capital/lot consumer and human control receipts"
     );
 
     let scratch = Scratch::new("gen2");

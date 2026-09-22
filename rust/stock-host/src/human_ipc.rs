@@ -1,0 +1,261 @@
+//! Dedicated local human control pipe, separate from execution and telemetry.
+//! Frames provide bounds/CRC; OS peer SID verification provides authentication.
+use serde::{Deserialize, Serialize};
+use stock_runtime::human::{HumanReceipt, HumanRequest};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", deny_unknown_fields)]
+pub enum HumanMessage {
+    Inspect { request: HumanRequest },
+    Apply { request: HumanRequest },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "response", deny_unknown_fields)]
+pub enum HumanResponse {
+    Revision { revision: u64 },
+    Receipt { receipt: Box<HumanReceipt> },
+    Refused,
+}
+
+#[cfg(windows)]
+pub mod windows {
+    use super::{HumanMessage, HumanResponse};
+    use crate::service::{HostError, HostService, Result, Time};
+    use std::time::Duration;
+    use stock_ipc::windows::{Client, Endpoint, PipeIdentities};
+    use stock_ipc::{Channel, DecodeEvent, Execution, Frame};
+    use stock_surface::{AccountId, ActorAuth, ActorId, AuthMethod};
+    use tokio::sync::{mpsc, oneshot};
+    use tokio::time::timeout;
+
+    const DEADLINE: Duration = Duration::from_secs(2);
+    const TIMEOUT_NS: i64 = 2_000_000_000;
+    #[derive(Clone)]
+    pub struct HumanPipeOptions {
+        pub namespace: String,
+        pub runtime_sid: String,
+        pub operator_sid: String,
+        pub account: AccountId,
+    }
+    pub struct Incoming {
+        message: HumanMessage,
+        principal: String,
+        reply: oneshot::Sender<HumanResponse>,
+    }
+    pub struct HumanServer {
+        pub incoming: mpsc::Receiver<Incoming>,
+        account: AccountId,
+    }
+    impl HumanServer {
+        /// Bind before opening databases. The configured account is an OS-host
+        /// permission, not a scope a request is allowed to choose for itself.
+        pub fn start(options: HumanPipeOptions) -> Result<Self> {
+            let endpoint = Endpoint::<Execution>::new(&format!("{}-human", options.namespace))?;
+            let identities =
+                PipeIdentities::for_human_control(&options.runtime_sid, &options.operator_sid)?;
+            if stock_ipc::windows::process_user_sid(None)? != options.runtime_sid {
+                return Err(HostError::Contract(
+                    "runtime process SID does not match human endpoint configuration",
+                ));
+            }
+            let mut listener = endpoint
+                .bind(&identities, TIMEOUT_NS)
+                .map_err(|_| HostError::Contract("human pipe bind failed"))?;
+            let (send, incoming) = mpsc::channel::<Incoming>(16);
+            tokio::spawn(async move {
+                loop {
+                    if let Err(error) = listener.connect().await {
+                        eprintln!("human pipe listener stopped: {error}");
+                        break;
+                    }
+                    if let Ok(principal) = listener.peer_user_sid()
+                        && principal == options.operator_sid
+                    {
+                        loop {
+                            let decoded = match timeout(DEADLINE, listener.read()).await {
+                                Ok(Ok(events)) => events,
+                                _ => break,
+                            };
+                            let mut failed = false;
+                            for event in decoded {
+                                let DecodeEvent::Frame(frame) = event else {
+                                    failed = true;
+                                    break;
+                                };
+                                let message = match serde_json::from_slice(frame.payload()) {
+                                    Ok(message) => message,
+                                    Err(_) => {
+                                        failed = true;
+                                        break;
+                                    }
+                                };
+                                let (reply, result) = oneshot::channel();
+                                if send
+                                    .try_send(Incoming {
+                                        message,
+                                        principal: principal.clone(),
+                                        reply,
+                                    })
+                                    .is_err()
+                                {
+                                    failed = true;
+                                    break;
+                                }
+                                let response = match timeout(DEADLINE, result).await {
+                                    Ok(Ok(response)) => response,
+                                    _ => {
+                                        failed = true;
+                                        break;
+                                    }
+                                };
+                                let reply = serde_json::to_vec(&response).ok().and_then(|bytes| {
+                                    Frame::new(Channel::Execution, frame.header().seq, &bytes).ok()
+                                });
+                                let Some(reply) = reply else {
+                                    failed = true;
+                                    break;
+                                };
+                                if !matches!(
+                                    timeout(DEADLINE, listener.write_frame(&reply)).await,
+                                    Ok(Ok(()))
+                                ) {
+                                    failed = true;
+                                    break;
+                                }
+                            }
+                            if failed {
+                                break;
+                            }
+                        }
+                    }
+                    drop(listener);
+                    if send.is_closed() {
+                        break;
+                    }
+                    // mio closes the previous instance asynchronously; with max_instances(1)
+                    // the OS answers ERROR_PIPE_BUSY until it is gone. Retry per tick like the
+                    // execution pipe worker instead of letting the human endpoint die.
+                    listener = loop {
+                        match endpoint.bind(&identities, TIMEOUT_NS) {
+                            Ok(pipe) => break pipe,
+                            Err(error) => {
+                                if send.is_closed() {
+                                    eprintln!("human pipe rebind abandoned: {error}");
+                                    return;
+                                }
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                        }
+                    };
+                }
+            });
+            Ok(Self {
+                incoming,
+                account: options.account,
+            })
+        }
+        pub fn handle(&self, incoming: Incoming, host: &mut HostService, now: Time) -> Result<()> {
+            let auth = ActorAuth::new(
+                ActorId::new(&incoming.principal)?,
+                AuthMethod::WindowsSid,
+                &incoming.principal,
+                now.unix_ns,
+            )?;
+            let request = match &incoming.message {
+                HumanMessage::Inspect { request } | HumanMessage::Apply { request } => request,
+            };
+            let response = if request.account != self.account
+                || !stock_runtime::human::bind_peer(request, &auth)
+            {
+                HumanResponse::Refused
+            } else {
+                match &incoming.message {
+                    HumanMessage::Inspect { request } => match host.human_revision(request, now) {
+                        Ok(revision) => HumanResponse::Revision { revision },
+                        Err(_) => HumanResponse::Refused,
+                    },
+                    HumanMessage::Apply { request } => {
+                        match host.apply_human(request, &auth, now) {
+                            Ok(receipt) => HumanResponse::Receipt {
+                                receipt: Box::new(receipt),
+                            },
+                            Err(_) => HumanResponse::Refused,
+                        }
+                    }
+                }
+            };
+            // A dropped response leaves a durable DISPATCHED command to retry.
+            let _ = incoming.reply.send(response);
+            Ok(())
+        }
+    }
+
+    pub struct HumanClient {
+        pipe: Client<Execution>,
+        sequence: u64,
+    }
+    impl HumanClient {
+        pub async fn connect(namespace: &str, runtime_sid: &str) -> Result<Self> {
+            let endpoint = Endpoint::<Execution>::new(&format!("{namespace}-human"))?;
+            // The server owns one instance and re-binds after each client. Between a
+            // client hang-up and that re-bind the OS answers ERROR_PIPE_BUSY (231) or
+            // ERROR_FILE_NOT_FOUND (2); both are transient and are waited out, as the
+            // Win32 WaitNamedPipe contract requires. Anything else, or the deadline, fails.
+            let deadline = tokio::time::Instant::now() + DEADLINE;
+            let pipe = loop {
+                match endpoint.open(TIMEOUT_NS) {
+                    Ok(pipe) => break pipe,
+                    Err(stock_ipc::windows::PipeError::Io(error))
+                        if matches!(error.raw_os_error(), Some(231 | 2))
+                            && tokio::time::Instant::now() < deadline =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(20)).await
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "human runtime pipe {} unavailable: {error}",
+                            endpoint.name()
+                        );
+                        return Err(HostError::Contract("human runtime pipe unavailable"));
+                    }
+                }
+            };
+            if pipe.peer_user_sid()? != runtime_sid {
+                return Err(HostError::Contract("human pipe server SID mismatch"));
+            }
+            Ok(Self { pipe, sequence: 0 })
+        }
+        pub async fn exchange(&mut self, message: &HumanMessage) -> Result<HumanResponse> {
+            self.sequence = self
+                .sequence
+                .checked_add(1)
+                .ok_or(HostError::Contract("human IPC sequence overflow"))?;
+            let frame = Frame::new(
+                Channel::Execution,
+                self.sequence,
+                &serde_json::to_vec(message)?,
+            )?;
+            let result = timeout(DEADLINE, async {
+                self.pipe.write_frame(&frame).await.map_err(|_| {
+                    HostError::Contract("human dispatch failed; retry durable command")
+                })?;
+                loop {
+                    for event in self.pipe.read().await.map_err(|_| {
+                        HostError::Contract("human reply lost; retry durable command")
+                    })? {
+                        match event {
+                            DecodeEvent::Frame(reply) if reply.header().seq == self.sequence => {
+                                return Ok(serde_json::from_slice(reply.payload())?);
+                            }
+                            _ => return Err(HostError::Contract("invalid human IPC response")),
+                        }
+                    }
+                }
+            })
+            .await;
+            result.map_err(|_| {
+                HostError::Contract("human IPC timeout; command remains recoverable")
+            })?
+        }
+    }
+}

@@ -905,7 +905,7 @@ fn a_generation_one_human_file_is_migrated_in_place() {
     .expect("a generation-1 human file migrates and opens");
     db.read(|conn| {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        assert_eq!(version, 2);
+        assert_eq!(version, sqlite::HUMAN_SCHEMA_VERSION);
         assert_eq!(count(conn, "human_commands"), 1);
         assert_eq!(count(conn, "human_decision_events"), 1);
         Ok(())
@@ -916,16 +916,16 @@ fn a_generation_one_human_file_is_migrated_in_place() {
 /// `human.sqlite` declares the lease generation and nothing else: a target it has
 /// no path to is refused rather than approximated by the path it does have.
 #[test]
-fn human_declares_only_the_lease_generation_and_invents_nothing() {
+fn human_declares_lease_and_journal_generations_and_invents_nothing() {
     assert_eq!(
         migrate::HUMAN_MIGRATIONS
             .iter()
             .map(|m| (m.from, m.to))
             .collect::<Vec<_>>(),
-        vec![(1, sqlite::HUMAN_SCHEMA_VERSION)]
+        vec![(1, 2), (2, sqlite::HUMAN_SCHEMA_VERSION)]
     );
     let mut conn = Connection::open_in_memory().expect("open");
-    match migrate::migrate(&mut conn, DbKind::Human, 1, 3) {
+    match migrate::migrate(&mut conn, DbKind::Human, 1, 4) {
         Err(DomainError::SchemaMigrationUnavailable { reason, .. }) => {
             assert!(reason.contains("no migration"), "{reason}");
         }
@@ -960,7 +960,7 @@ fn the_declared_paths_match_the_committed_generations() {
         .iter()
         .map(|m| (m.from, m.to))
         .collect();
-    assert_eq!(human, vec![(1, sqlite::HUMAN_SCHEMA_VERSION)]);
+    assert_eq!(human, vec![(1, 2), (2, sqlite::HUMAN_SCHEMA_VERSION)]);
 
     // The fixtures are the generation-1 files, not the current DDL renamed: the
     // lease columns are the ones this migration exists to convert.
