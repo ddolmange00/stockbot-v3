@@ -2283,18 +2283,22 @@ dependencies = [
 name = "stock-host"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "hex",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "stock-data",
  "stock-domain",
  "stock-execution",
  "stock-ipc",
  "stock-position",
  "stock-provider",
  "stock-runtime",
+ "stock-strategy",
+ "stock-stream",
  "stock-surface",
  "thiserror",
  "tokio",

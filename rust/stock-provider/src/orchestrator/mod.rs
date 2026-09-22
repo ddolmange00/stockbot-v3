@@ -132,6 +132,8 @@ pub struct CapabilityStatus {
     pub state: Quality,
     /// Runtime transient of the serving provider, on its own axis.
     pub transient: Option<RuntimeTransient>,
+    /// The serving provider is still proving its stream after a gap/resync.
+    pub recovering: bool,
     /// Who is answering.
     pub serving: Serving,
 }
@@ -367,6 +369,7 @@ impl Orchestrator {
                 class: route.class,
                 state: Quality::Conflicted,
                 transient: primary.transient(),
+                recovering: primary.recovering(),
                 serving: Serving::Primary(route.primary.clone()),
             });
         }
@@ -385,6 +388,7 @@ impl Orchestrator {
                 class: route.class,
                 state: floor,
                 transient: primary.transient(),
+                recovering: primary.recovering(),
                 serving: Serving::Primary(route.primary.clone()),
             });
         }
@@ -409,6 +413,7 @@ impl Orchestrator {
                 class: route.class,
                 state: worse_of(state, floor),
                 transient: fsm.transient(),
+                recovering: fsm.recovering(),
                 serving: Serving::Fallback {
                     provider: candidate.clone(),
                     equivalence: route.semantic_equivalence,
@@ -422,6 +427,7 @@ impl Orchestrator {
             class: route.class,
             state,
             transient: primary.transient(),
+            recovering: primary.recovering(),
             serving: if primary.state() == Quality::Missing
                 || primary.state() == Quality::Unsupported
             {

@@ -298,6 +298,20 @@ impl ProviderRegistry {
         self.routes.values()
     }
 
+    /// Restrict health tracking to one route. The caller must retain the parent
+    /// orchestrator for shared call budgets; this projection is for pushed facts.
+    pub fn health_route(&self, capability: &str) -> Result<Self, ProviderError> {
+        let route = self.route(capability)?.clone();
+        let budgets = std::iter::once(&route.primary)
+            .chain(route.fallback.iter())
+            .map(|p| Ok((p.clone(), *self.budget(p)?)))
+            .collect::<Result<_, ProviderError>>()?;
+        Ok(Self {
+            routes: BTreeMap::from([(route.capability.clone(), route)]),
+            budgets,
+        })
+    }
+
     /// Budget for `provider`, or [`ProviderError::UnknownProvider`].
     pub fn budget(&self, provider: &ProviderId) -> Result<&Budget, ProviderError> {
         self.budgets

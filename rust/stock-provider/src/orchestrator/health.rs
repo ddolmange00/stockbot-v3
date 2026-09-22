@@ -91,6 +91,9 @@ pub struct ProviderHealthFsm {
     freshness_sla_ns: i64,
     last_good_at_ns: Option<i64>,
     watermark_ns: Option<i64>,
+    /// A resync closed the gap but no clean streak has proven the stream since.
+    /// Bookkeeping on the transient axis: the canonical state is untouched.
+    resynced_unproven: bool,
 }
 
 impl ProviderHealthFsm {
@@ -120,6 +123,7 @@ impl ProviderHealthFsm {
             freshness_sla_ns,
             last_good_at_ns: None,
             watermark_ns: None,
+            resynced_unproven: false,
             provider,
         })
     }
@@ -229,8 +233,17 @@ impl ProviderHealthFsm {
             .ok_or(ProviderError::Overflow("clean streak"))?;
         if self.clean_streak >= self.hysteresis_n {
             self.state = Quality::Healthy;
+            self.resynced_unproven = false;
         }
         Ok(self.state)
+    }
+
+    /// Whether the stream is still recovering: a gap or resync is in flight, or
+    /// a resync completed and `hysteresis_n` clean results have not yet proven
+    /// it. Consumers treat a recovering provider as below contract without the
+    /// canonical state having to change (IMP-50 §10 keeps the two axes apart).
+    pub fn recovering(&self) -> bool {
+        self.transient.is_some() || self.resynced_unproven
     }
 
     /// Clears a `CONFLICTED` state after the disagreement has been resolved
@@ -267,6 +280,7 @@ impl ProviderHealthFsm {
         self.advance(now_ns)?;
         self.transient = None;
         self.clean_streak = 0;
+        self.resynced_unproven = true;
         Ok(())
     }
 

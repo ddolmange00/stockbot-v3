@@ -7,6 +7,7 @@ use stock_domain::sqlite::LeasePolicy;
 use stock_runtime::lifecycle::{ConditionStatement, ServiceKind, ServiceState};
 use tokio::sync::mpsc;
 
+use crate::composition::{BootInputs, RuntimeComposition, RuntimeInput};
 use crate::service::{
     Clock, HostError, HostService, ReadinessSource, Request, Result, StopSource, Time,
 };
@@ -31,10 +32,13 @@ impl Clock for OsClock {
     }
 }
 
-struct NoEvidence;
-impl ReadinessSource for NoEvidence {
-    fn observe(&mut self, _: ServiceKind, _: Time) -> Result<Vec<ConditionStatement>> {
-        Ok(Vec::new())
+struct BootEvidence(Option<RuntimeComposition>);
+impl ReadinessSource for BootEvidence {
+    fn observe(&mut self, kind: ServiceKind, now: Time) -> Result<Vec<ConditionStatement>> {
+        match &mut self.0 {
+            Some(runtime) => runtime.observe(kind, now),
+            None => Ok(Vec::new()), // absent config cannot satisfy readiness
+        }
     }
 }
 struct Stop(bool);
@@ -44,12 +48,30 @@ impl StopSource for Stop {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Command {
+    Control(Request),
+    Data(DataCommand),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "request",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+enum DataCommand {
+    Data { input: RuntimeInput },
+}
+
 struct Options {
     directory: PathBuf,
     session: String,
     pipe: Option<PipeOptions>,
     #[cfg(windows)]
     human: Option<crate::human_ipc::windows::HumanPipeOptions>,
+    boot: Option<(PathBuf, String)>,
 }
 struct PipeOptions {
     namespace: String,
@@ -67,6 +89,8 @@ fn options() -> Result<Options> {
     let mut human_namespace = None;
     let mut human_sid = None;
     let mut human_account = None;
+    let mut boot_path = None;
+    let mut boot_hash = None;
     while let Some(flag) = args.next() {
         let value = args
             .next()
@@ -82,6 +106,8 @@ fn options() -> Result<Options> {
             "--human-pipe" => &mut human_namespace,
             "--human-sid" => &mut human_sid,
             "--human-account" => &mut human_account,
+            "--boot" => &mut boot_path,
+            "--boot-sha256" => &mut boot_hash,
             _ => return Err(HostError::Contract("unknown service option")),
         };
         if slot.replace(value).is_some() {
@@ -137,6 +163,15 @@ fn options() -> Result<Options> {
         pipe,
         #[cfg(windows)]
         human,
+        boot: match (boot_path, boot_hash) {
+            (None, None) => None,
+            (Some(path), Some(hash)) => Some((path.into(), hash)),
+            _ => {
+                return Err(HostError::Contract(
+                    "boot path and sha256 are both required",
+                ));
+            }
+        },
     })
 }
 
@@ -158,21 +193,21 @@ pub fn main_for(kind: ServiceKind) -> ExitCode {
 
 // Detached stdin thread cannot hold up Ctrl-C shutdown waiting on Tokio's
 // blocking stdin pool. Input and delivery are bounded; EOF is not a stop signal.
-fn commands() -> mpsc::Receiver<Request> {
+fn commands() -> mpsc::Receiver<Command> {
     let (send, receive) = mpsc::channel(16);
     std::thread::spawn(move || {
         use std::io::{BufRead, Read};
         let mut stdin = std::io::stdin().lock();
         loop {
             let mut line = Vec::new();
-            let result = stdin.by_ref().take(1025).read_until(b'\n', &mut line);
+            let result = stdin.by_ref().take(1_048_577).read_until(b'\n', &mut line);
             match result {
                 Ok(0) | Err(_) => break,
-                Ok(_) if line.len() > 1024 => {
-                    eprintln!("control request exceeds 1024 bytes");
+                Ok(_) if line.len() > 1_048_576 => {
+                    eprintln!("request exceeds 1048576 bytes");
                     break;
                 }
-                Ok(_) => match serde_json::from_slice::<Request>(&line) {
+                Ok(_) => match serde_json::from_slice::<Command>(&line) {
                     Ok(request) => {
                         if send.blocking_send(request).is_err() {
                             break;
@@ -195,6 +230,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         Some(_) => return Err(HostError::Contract("human commands belong to runtime")),
         None => None,
     };
+    // Load and verify every input before opening databases or any transport.
+    let boot = match options.boot {
+        Some((path, hash)) => {
+            if kind != ServiceKind::Runtime {
+                return Err(HostError::Contract("boot inputs belong to runtime"));
+            }
+            Some(
+                BootInputs::load(&std::fs::read(path)?, &hash)
+                    .map_err(|e| HostError::Composition(e.to_string()))?,
+            )
+        }
+        None => None,
+    };
     // Validate ACL/endpoints before creating state or claiming ownership.
     let transport = match options.pipe {
         Some(pipe) => Some(pipe_worker(kind, pipe)?),
@@ -211,7 +259,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         IPC_TIMEOUT_NS,
     )?;
     let mut input = commands();
-    let mut evidence = NoEvidence;
+    let mut evidence = BootEvidence(
+        boot.map(|boot| RuntimeComposition::new(boot, now))
+            .transpose()
+            .map_err(|e| HostError::Composition(e.to_string()))?,
+    );
     let mut stop = Stop(false);
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -248,14 +300,33 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             }
         }
         // At most one local command per tick; a control flood cannot starve lease/IPC.
-        if let Ok(request) = input.try_recv() {
-            if matches!(request, Request::Reconcile { .. }) {
-                eprintln!("use stock-human HumanCommand for audited reconciliation");
-                continue;
-            }
-            match host.request(request, now) {
-                Ok(snapshot) => output.publish(serde_json::to_string(&snapshot)?),
-                Err(_) => eprintln!("control request refused"),
+        if let Ok(command) = input.try_recv() {
+            match command {
+                Command::Control(Request::Reconcile { .. }) => {
+                    eprintln!("use stock-human HumanCommand for audited reconciliation");
+                }
+                Command::Control(request) => match host.request(request, now) {
+                    Ok(snapshot) => output.publish(serde_json::to_string(&snapshot)?),
+                    Err(_) => eprintln!("control request refused"),
+                },
+                Command::Data(DataCommand::Data { input }) => {
+                    if let Some(runtime) = &mut evidence.0 {
+                        let refused = runtime
+                            .apply(input, now)
+                            .map_err(|e| HostError::Composition(e.to_string()))?;
+                        // The process consumes exactly the same common-truth
+                        // path as StrategyDispatch; no surface-specific state.
+                        let views = runtime
+                            .drain(now)
+                            .map_err(|e| HostError::Composition(e.to_string()))?;
+                        output.publish(serde_json::to_string(&serde_json::json!({
+                            "type":"COMMON_TRUTH", "config_hash":runtime.config_hash().map_err(|e| HostError::Composition(e.to_string()))?,
+                            "views":views,"backpressured":refused
+                        }))?);
+                    } else {
+                        eprintln!("data refused: pinned runtime boot inputs are required");
+                    }
+                }
             }
         }
         if let Some(transport) = transport.as_mut() {

@@ -117,6 +117,85 @@ impl CapabilityRegistry {
     pub fn is_platform_forbidden(id: &CapabilityId) -> bool {
         FORBIDDEN_CAPABILITIES.contains(&id.as_str())
     }
+
+    /// Bind a runtime observation to an existing producer. Unknown capabilities
+    /// and broker-write grants cannot be smuggled in through health updates.
+    pub fn runtime_state(
+        &self,
+        id: &CapabilityId,
+        quality: stock_domain::quality::Quality,
+        observed_at_ns: i64,
+        revision: String,
+        observations: u32,
+    ) -> Result<RuntimeCapability, String> {
+        let spec = self
+            .get(id)
+            .ok_or_else(|| format!("unknown capability: {id}"))?;
+        if spec.grants_broker_write
+            || Self::is_platform_forbidden(id)
+            || observed_at_ns < 0
+            || revision.trim().is_empty()
+        {
+            return Err(format!("invalid runtime capability: {id}"));
+        }
+        Ok(RuntimeCapability {
+            id: id.clone(),
+            quality,
+            observed_at_ns,
+            revision,
+            observations,
+        })
+    }
+}
+
+/// Runtime evidence is separate from the compiler's static producer catalog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RuntimeCapability {
+    pub id: CapabilityId,
+    pub quality: stock_domain::quality::Quality,
+    pub observed_at_ns: i64,
+    pub revision: String,
+    pub observations: u32,
+}
+
+/// Per-consumer gate. Optional degradation is evidence, never a global stop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CapabilityGate {
+    pub blocked: Vec<CapabilityId>,
+    pub degraded_optional: Vec<CapabilityId>,
+}
+
+impl CapabilityGate {
+    /// Evaluate the very same requirement contract used by the compiler.
+    pub fn evaluate(
+        contract: &crate::ir::NormalizedDataContract,
+        states: &BTreeMap<CapabilityId, RuntimeCapability>,
+        now_ns: i64,
+    ) -> Self {
+        let unavailable = |r: &&crate::ir::NormalizedCapabilityRequirement| {
+            !states.get(&r.capability).is_some_and(|s| {
+                s.quality == stock_domain::quality::Quality::Healthy
+                    && s.observations >= r.warmup_bars
+                    && now_ns >= s.observed_at_ns
+                    && i128::from(now_ns) - i128::from(s.observed_at_ns)
+                        <= i128::from(r.max_staleness_ms) * 1_000_000
+            })
+        };
+        Self {
+            blocked: contract
+                .required
+                .iter()
+                .filter(unavailable)
+                .map(|r| r.capability.clone())
+                .collect(),
+            degraded_optional: contract
+                .optional
+                .iter()
+                .filter(unavailable)
+                .map(|r| r.capability.clone())
+                .collect(),
+        }
+    }
 }
 
 /// `(feature id, min_observations)` of every spec in
