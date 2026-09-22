@@ -70,6 +70,7 @@ impl DryExecution {
         mode: ExecutionMode,
         input: ExecutionInputs,
         quality: Quality,
+        last_market_event_ns: i64,
     ) -> Result<ExecutionEvidence> {
         if !matches!(
             mode,
@@ -102,13 +103,7 @@ impl DryExecution {
             input.broker.observed_at_ns(),
         )
         .map_err(|e| contract(e.to_string()))?;
-        let last_event = view
-            .facts
-            .values()
-            .map(|f| f.occurred_at_ns)
-            .min()
-            .unwrap_or(view.decision_at_ns);
-        let market = MarketState::new(quality, last_event, input.kill, input.stale);
+        let market = MarketState::new(quality, last_market_event_ns, input.kill, input.stale);
         let permit = match preflight(
             &narrow,
             &broker,
@@ -235,6 +230,24 @@ impl StrategyDispatch {
                 let mut executions = Vec::new();
                 let protection = kernel.protection_only();
                 let package_hash = package.package_hash.clone();
+                // Execution-critical = what this package declared it requires.
+                // An optional capability going stale is evidence, not a reason
+                // to age the market data the order actually depends on.
+                let critical: BTreeSet<_> = package
+                    .frozen
+                    .ir
+                    .data_contract
+                    .required
+                    .iter()
+                    .map(|requirement| requirement.capability.clone())
+                    .collect();
+                // No declared-critical observation at all: the capability gate
+                // is the authority there (it reports MISSING, which preflight
+                // denies on for anything that adds risk), so the age axis stays
+                // out of it rather than inventing one.
+                let last_market_event_ns = view
+                    .execution_market_event_ns(&critical)
+                    .unwrap_or(view.decision_at_ns);
                 if view.clock_healthy
                     && view.session.is_some()
                     && (protection
@@ -265,6 +278,7 @@ impl StrategyDispatch {
                             } else {
                                 Quality::Missing
                             },
+                            last_market_event_ns,
                         )?);
                     }
                 }

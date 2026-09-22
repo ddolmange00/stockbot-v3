@@ -4,6 +4,7 @@ use chrono::DateTime;
 use serde_json::json;
 use stock_domain::{
     exec_mode::ExecutionMode as Mode, market::MarketId as Market, numeric::Fixed, quality::Quality,
+    time::Clock,
 };
 use stock_host::{composition::*, service::Time};
 use stock_provider::orchestrator::{
@@ -65,6 +66,7 @@ fn document(mode: Mode) -> BootDocument {
         capability: capability.into(),
         market,
         freshness_ns: 10 * NS,
+        freshness_clock: Clock::Event,
         conflict_tolerance: Fixed::new(0, 0).unwrap(),
     };
     BootDocument {
@@ -107,11 +109,88 @@ fn fact(route: &str, source: &str, t: i64, price: i64) -> NormalizedFact {
         market: Market::Kr,
         occurred_at_ns: start() + t,
         available_at_ns: start() + t,
+        ingested_at_ns: start() + t,
         revision: 0,
         quality: Quality::Healthy,
         values: BTreeMap::from([("close".into(), Fixed::new(price, 0).unwrap())]),
     }
 }
+/// One fact whose three source clocks are stated separately, so a test can say
+/// "published late" or "delivered late" instead of collapsing both into `t`.
+fn pit_fact(
+    route: &str,
+    source: &str,
+    occurred: i64,
+    available: i64,
+    ingested: i64,
+    price: i64,
+    revision: u32,
+) -> NormalizedFact {
+    NormalizedFact {
+        provider: provider(source),
+        route: route.into(),
+        instrument: "KRX:005930".into(),
+        market: Market::Kr,
+        occurred_at_ns: start() + occurred,
+        available_at_ns: start() + available,
+        ingested_at_ns: start() + ingested,
+        revision,
+        quality: Quality::Healthy,
+        values: BTreeMap::from([("close".into(), Fixed::new(price, 0).unwrap())]),
+    }
+}
+
+/// The same boot document, with the optional disclosure-style route aged on
+/// `sector_clock` instead of event time.
+fn document_with(sector_clock: Clock) -> BootDocument {
+    let mut doc = document(Mode::LiveDryRun);
+    for binding in &mut doc.runtime.bindings {
+        if binding.route == "kr-sector" {
+            binding.freshness_clock = sector_clock;
+        }
+    }
+    doc
+}
+
+/// Replays a recorded input journal on a fresh composition and returns the
+/// evidence it produced: every drained view, plus the lane view as of each
+/// record so that inputs which drain nothing (a conflict resolution) are still
+/// compared.
+fn replay(doc: &BootDocument, journal: &[RecordedInput]) -> Vec<String> {
+    let mut rt = RuntimeComposition::new(boot(doc), now(0)).unwrap();
+    let mut evidence = Vec::new();
+    for record in journal {
+        rt.apply(record.input.clone(), record.now).unwrap();
+        for view in rt.drain(record.now).unwrap() {
+            evidence.push(view.semantic_fingerprint().unwrap());
+        }
+        evidence.push(
+            rt.view(Market::Kr, "KRX:005930", 0, record.now.unix_ns)
+                .unwrap()
+                .semantic_fingerprint()
+                .unwrap(),
+        );
+    }
+    evidence
+}
+
+fn recorded(input: RuntimeInput, t: i64) -> RecordedInput {
+    RecordedInput { now: now(t), input }
+}
+
+/// Applies one input to a live composition and appends it to the journal, so
+/// the journal is exactly what that run consumed rather than a second script.
+fn play(
+    rt: &mut RuntimeComposition,
+    journal: &mut Vec<RecordedInput>,
+    input: RuntimeInput,
+    t: i64,
+) {
+    rt.apply(input.clone(), now(t)).unwrap();
+    rt.drain(now(t)).unwrap();
+    journal.push(recorded(input, t));
+}
+
 fn send(rt: &mut RuntimeComposition, f: NormalizedFact, t: i64) {
     assert!(matches!(rt.enqueue(f, now(t)).unwrap(), Admission::Queued));
     rt.drain(now(t)).unwrap();
@@ -300,4 +379,306 @@ fn calendar_identity_boundaries_dst_and_clock_fail_closed() {
             .iter()
             .all(|s| s.status() == stock_runtime::lifecycle::ConditionStatus::NotMet)
     );
+}
+
+// ------------------------------------------- GPT-0056 P0-5: PIT four clocks
+
+/// A source that publishes late and a link that delivers late are two different
+/// failures, and neither is the age of the event being reported. The binding
+/// says which clock bounds the capability, all three survive serialization, and
+/// a recorded journal replays to the same evidence byte for byte
+/// (`STRATEGY.md` §3-6 `DELIVERY_REPLAY`).
+#[test]
+fn delayed_publication_and_ingestion_preserve_pit4_and_replay_parity() {
+    // (a) Delayed publication: a disclosure about an hour-old event, released
+    //     at +19s/+20s and received immediately. Aged from publication it is
+    //     current; aged from the event it never can be.
+    for (clock, healthy) in [(Clock::Knowledge, true), (Clock::Event, false)] {
+        let mut rt = RuntimeComposition::new(boot(&document_with(clock)), now(0)).unwrap();
+        send(
+            &mut rt,
+            pit_fact("kr-sector", "SEC_EDGAR", -3600 * NS, 19 * NS, 19 * NS, 1, 0),
+            19 * NS,
+        );
+        send(
+            &mut rt,
+            pit_fact(
+                "kr-sector",
+                "SEC_EDGAR",
+                -3600 * NS + NS,
+                20 * NS,
+                20 * NS,
+                1,
+                0,
+            ),
+            20 * NS,
+        );
+        assert_eq!(
+            quality(&rt, "SECTOR_RS.MAP", 20 * NS) == Quality::Healthy,
+            healthy,
+            "{clock} clock on a late publication"
+        );
+    }
+
+    // (b) Delayed delivery: published at +1s/+2s but only received at +19s/+20s.
+    //     Knowledge time says it is long past its budget; ingest time says the
+    //     link is current. Neither answer can be derived from the other, which
+    //     is why `available_at_ns` alone was not enough.
+    for (clock, healthy) in [(Clock::Engine, true), (Clock::Knowledge, false)] {
+        let mut rt = RuntimeComposition::new(boot(&document_with(clock)), now(0)).unwrap();
+        send(
+            &mut rt,
+            pit_fact("kr-sector", "SEC_EDGAR", NS, NS, 19 * NS, 1, 0),
+            19 * NS,
+        );
+        send(
+            &mut rt,
+            pit_fact("kr-sector", "SEC_EDGAR", 2 * NS, 2 * NS, 20 * NS, 1, 0),
+            20 * NS,
+        );
+        assert_eq!(
+            quality(&rt, "SECTOR_RS.MAP", 20 * NS) == Quality::Healthy,
+            healthy,
+            "{clock} clock on a late delivery"
+        );
+    }
+
+    // (c) `occurred <= available <= ingested <= decision` is refused, not
+    //     clamped: each violation is look-ahead in a different disguise.
+    let mut rt = RuntimeComposition::new(boot(&document_with(Clock::Knowledge)), now(0)).unwrap();
+    for (occurred, available, ingested, label) in [
+        (5 * NS, 4 * NS, 6 * NS, "published before it happened"),
+        (2 * NS, 6 * NS, 5 * NS, "received before it was published"),
+        (2 * NS, 3 * NS, 11 * NS, "received after the decision"),
+    ] {
+        assert!(
+            rt.enqueue(
+                pit_fact(
+                    "kr-sector",
+                    "SEC_EDGAR",
+                    occurred,
+                    available,
+                    ingested,
+                    1,
+                    0
+                ),
+                now(10 * NS),
+            )
+            .is_err(),
+            "{label}"
+        );
+    }
+
+    // (d) The journal carries all three clocks through JSON and replays to the
+    //     same evidence. A run whose delivery differs must not land on the same
+    //     fingerprints, or the replay would not be reproducing delivery at all.
+    let doc = document_with(Clock::Engine);
+    let journal: Vec<RecordedInput> = [
+        (pit_fact("kr-bars", "KIS_WS", NS, NS, NS, 100, 0), NS),
+        (
+            pit_fact("kr-sector", "SEC_EDGAR", -60 * NS, 2 * NS, 3 * NS, 1, 0),
+            3 * NS,
+        ),
+        (
+            pit_fact("kr-bars", "KIS_WS", 2 * NS, 2 * NS, 4 * NS, 101, 0),
+            4 * NS,
+        ),
+        (
+            pit_fact("kr-sector", "SEC_EDGAR", -30 * NS, 4 * NS, 5 * NS, 1, 0),
+            5 * NS,
+        ),
+    ]
+    .into_iter()
+    .map(|(fact, t)| recorded(RuntimeInput::Fact { fact }, t))
+    .collect();
+    let bytes = serde_json::to_vec(&journal).unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert_eq!(text.matches("ingested_at_ns").count(), journal.len());
+    let restored: Vec<RecordedInput> = serde_json::from_slice(&bytes).unwrap();
+    let continuous = replay(&doc, &journal);
+    assert!(!continuous.is_empty());
+    assert_eq!(
+        replay(&doc, &restored),
+        continuous,
+        "DELIVERY_REPLAY parity"
+    );
+
+    let mut later = journal.clone();
+    later[2] = recorded(
+        RuntimeInput::Fact {
+            fact: pit_fact("kr-bars", "KIS_WS", 2 * NS, 2 * NS, 4 * NS - 1, 101, 0),
+        },
+        4 * NS,
+    );
+    assert_ne!(
+        replay(&doc, &later),
+        continuous,
+        "a one-nanosecond delivery difference must be visible in the evidence"
+    );
+}
+
+/// Execution freshness is a property of the data an order depends on. An
+/// optional lane going quiet is evidence about that lane, not a reason to call
+/// the required bar feed stale and deny a ready order.
+#[test]
+fn stale_optional_fact_cannot_age_execution_required_market_fact() {
+    let mut rt = runtime();
+    // The optional sector map is observed, then goes quiet for eighteen seconds.
+    for t in [1, 2] {
+        send(&mut rt, fact("kr-sector", "SEC_EDGAR", t, 1), t);
+    }
+    // The required bar lane keeps producing right up to the decision.
+    for t in [19 * NS, 20 * NS] {
+        send(&mut rt, fact("kr-bars", "KIS_WS", t, 100), t);
+    }
+    let view = rt
+        .view(Market::Kr, "KRX:005930", 0, start() + 20 * NS)
+        .unwrap();
+    let required = BTreeSet::from([CapabilityId("OHLCV.S1".into())]);
+    let optional = BTreeSet::from([CapabilityId("SECTOR_RS.MAP".into())]);
+
+    assert_eq!(
+        view.execution_market_event_ns(&required),
+        Some(start() + 20 * NS),
+        "the declared execution-critical lane is current"
+    );
+    assert_eq!(
+        view.execution_market_event_ns(&optional),
+        Some(start() + 2),
+        "the optional lane is eighteen seconds behind"
+    );
+    // The whole-bundle minimum — what execution used to age itself from — is
+    // the quiet optional lane, not the data any order here reads.
+    assert_eq!(
+        view.facts.values().map(|f| f.occurred_at_ns).min(),
+        Some(start() + 2)
+    );
+    assert_eq!(quality(&rt, "OHLCV.S1", 20 * NS), Quality::Healthy);
+    assert_ne!(quality(&rt, "SECTOR_RS.MAP", 20 * NS), Quality::Healthy);
+    // Declaring nothing critical yields no age at all rather than a fresh one;
+    // the caller states what that means, this view does not guess.
+    assert_eq!(view.execution_market_event_ns(&BTreeSet::new()), None);
+    let unobserved = BTreeSet::from([CapabilityId("FEATURE.atr_14".into())]);
+    assert_eq!(view.execution_market_event_ns(&unobserved), None);
+}
+
+/// A latched disagreement is cleared by a correction that names the revision
+/// which settled it — never by the next poll that happens to succeed — and the
+/// correction replays like any other input.
+#[test]
+fn explicit_revisioned_conflict_resolution_replays_identically() {
+    const RESOLUTION: &str = "KRX-CORRECTION-2026-09-22-0001";
+    let doc = document(Mode::LiveDryRun);
+    let mut rt = RuntimeComposition::new(boot(&doc), now(0)).unwrap();
+    let mut journal: Vec<RecordedInput> = Vec::new();
+    let bars = |source: &str, occurred: i64, price: i64, revision: u32| RuntimeInput::Fact {
+        fact: pit_fact(
+            "kr-bars", source, occurred, occurred, occurred, price, revision,
+        ),
+    };
+
+    for t in [NS, 2 * NS] {
+        play(&mut rt, &mut journal, bars("KIS_WS", t, 100, 0), t);
+    }
+    play(
+        &mut rt,
+        &mut journal,
+        bars("KIS_REST", 6 * NS, 100, 0),
+        6 * NS,
+    );
+    // Primary and fallback report different closes for the same revision of the
+    // same instant. Nothing here may pick a winner.
+    play(
+        &mut rt,
+        &mut journal,
+        bars("KIS_REST", 7 * NS, 101, 0),
+        7 * NS,
+    );
+    play(
+        &mut rt,
+        &mut journal,
+        bars("KIS_WS", 7 * NS, 100, 0),
+        7 * NS,
+    );
+    assert_eq!(quality(&rt, "OHLCV.S1", 7 * NS), Quality::Conflicted);
+
+    // The source corrects itself: revision 1 of the same instant, both sides
+    // agreeing. Ordinary success must not be allowed to clear the latch.
+    play(
+        &mut rt,
+        &mut journal,
+        bars("KIS_WS", 7 * NS, 100, 1),
+        8 * NS,
+    );
+    play(
+        &mut rt,
+        &mut journal,
+        bars("KIS_REST", 7 * NS, 100, 1),
+        9 * NS,
+    );
+    assert_eq!(
+        quality(&rt, "OHLCV.S1", 9 * NS),
+        Quality::Conflicted,
+        "agreement is not a resolution"
+    );
+
+    // A resolution must supersede the disputed revision, name data that was
+    // actually ingested, carry provenance, and address a real lane.
+    for (revision, id, instrument, label) in [
+        (0, RESOLUTION, "KRX:005930", "does not supersede revision 0"),
+        (1, RESOLUTION, "KRX:000660", "wrong instrument lane"),
+        (2, RESOLUTION, "KRX:005930", "revision never ingested"),
+        (1, "   ", "KRX:005930", "no provenance"),
+    ] {
+        assert!(
+            rt.resolve_conflict("kr-bars", instrument, revision, id, now(10 * NS))
+                .is_err(),
+            "{label}"
+        );
+    }
+    assert_eq!(quality(&rt, "OHLCV.S1", 10 * NS), Quality::Conflicted);
+
+    play(
+        &mut rt,
+        &mut journal,
+        RuntimeInput::ConflictResolved {
+            route: "kr-bars".into(),
+            instrument: "KRX:005930".into(),
+            resolved_revision: 1,
+            resolution_id: RESOLUTION.into(),
+        },
+        11 * NS,
+    );
+    assert_ne!(quality(&rt, "OHLCV.S1", 11 * NS), Quality::Conflicted);
+    // The latch is consumed: the same resolution cannot be replayed as a
+    // licence to clear a future disagreement.
+    assert!(
+        rt.resolve_conflict("kr-bars", "KRX:005930", 1, RESOLUTION, now(12 * NS))
+            .is_err()
+    );
+
+    let bytes = serde_json::to_vec(&journal).unwrap();
+    assert!(
+        String::from_utf8(bytes.clone())
+            .unwrap()
+            .contains(RESOLUTION)
+    );
+    let restored: Vec<RecordedInput> = serde_json::from_slice(&bytes).unwrap();
+    let evidence = replay(&doc, &journal);
+    assert_eq!(replay(&doc, &restored), evidence);
+    // Replacing the resolution with an ordinary tick at the same instant —
+    // same journal length, same clock, no correction — leaves the lane
+    // conflicted. The resolution is what changed the run, not the passage of
+    // time or the agreeing revision that preceded it.
+    let without: Vec<RecordedInput> = journal
+        .iter()
+        .map(|record| match record.input {
+            RuntimeInput::ConflictResolved { .. } => recorded(RuntimeInput::Tick, 11 * NS),
+            _ => record.clone(),
+        })
+        .collect();
+    let ticked = replay(&doc, &without);
+    assert_eq!(ticked.len(), evidence.len());
+    assert_ne!(ticked, evidence);
+    assert_eq!(ticked[..evidence.len() - 1], evidence[..evidence.len() - 1]);
 }

@@ -2,7 +2,12 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use stock_domain::{market::MarketId, numeric::Fixed, quality::Quality};
+use stock_domain::{
+    market::MarketId,
+    numeric::Fixed,
+    quality::Quality,
+    time::{Clock, Pit4},
+};
 use stock_provider::orchestrator::registry::ProviderId;
 
 /// A source revision, before common truth selects a serving provider.
@@ -21,6 +26,11 @@ pub struct NormalizedFact {
     pub occurred_at_ns: i64,
     /// First availability; a replay must not move this earlier.
     pub available_at_ns: i64,
+    /// Instant this process received the datum. Distinct from
+    /// [`NormalizedFact::available_at_ns`]: a source can publish on time and
+    /// still reach us late, and only this clock reproduces that delay
+    /// (`STRATEGY.md` §3-6 `DELIVERY_REPLAY`).
+    pub ingested_at_ns: i64,
     /// Monotone correction revision within an event timestamp.
     pub revision: u32,
     /// Datum quality, distinct from transport health.
@@ -31,14 +41,17 @@ pub struct NormalizedFact {
 
 impl NormalizedFact {
     /// Validate even typed/injected inputs before admitting them to truth.
-    pub fn validate(&self, now_ns: i64) -> Result<(), String> {
+    ///
+    /// `decision_at_ns` is the instant the caller is deciding at; the four PIT
+    /// clocks must satisfy `occurred <= available <= ingested <= decision`
+    /// ([`Pit4`]), so no path can admit a datum from the future or one whose
+    /// publication is claimed to precede the event it reports.
+    pub fn validate(&self, decision_at_ns: i64) -> Result<(), String> {
         if self.route.trim().is_empty()
             || self.instrument.trim().is_empty()
             || self.route.len() > 256
             || self.instrument.len() > 256
             || self.occurred_at_ns < 0
-            || self.available_at_ns < self.occurred_at_ns
-            || self.available_at_ns > now_ns
             || self.values.is_empty()
             || self.values.len() > 128
             || self
@@ -46,17 +59,77 @@ impl NormalizedFact {
                 .keys()
                 .any(|key| key.trim().is_empty() || key.len() > 128)
         {
-            return Err("invalid normalized fact or PIT clocks".into());
+            return Err("invalid normalized fact".into());
         }
+        Pit4::new(
+            self.occurred_at_ns,
+            self.available_at_ns,
+            self.ingested_at_ns,
+            decision_at_ns,
+        )
+        .map_err(|error| format!("invalid PIT clocks: {error}"))?;
         Ok(())
+    }
+
+    /// The instant this fact is aged from on `clock`.
+    ///
+    /// Which clock applies is a property of the source, declared by the
+    /// capability binding — not a single formula: a disclosure feed reports
+    /// events that are hours old the moment they are published, and a stream
+    /// whose risk is our own delivery lag is aged from ingest.
+    pub const fn clock_ns(&self, clock: Clock) -> i64 {
+        match clock {
+            Clock::Event => self.occurred_at_ns,
+            Clock::Knowledge => self.available_at_ns,
+            Clock::Engine => self.ingested_at_ns,
+        }
+    }
+
+    /// Whether two facts are the same datum.
+    ///
+    /// Everything except [`NormalizedFact::ingested_at_ns`], which records
+    /// **when we received it**: re-receiving one datum after a reconnect or in
+    /// a replay is a duplicate, not a disagreement. Same rule as
+    /// `stock_feed::DedupStore`, whose fingerprint also excludes the ingest
+    /// clock, and `BarRow::same_bar`.
+    ///
+    /// Destructured so that a field added later fails to compile here instead
+    /// of silently dropping out of the comparison.
+    pub fn same_datum(&self, other: &Self) -> bool {
+        let Self {
+            provider,
+            route,
+            instrument,
+            market,
+            occurred_at_ns,
+            available_at_ns,
+            ingested_at_ns: _,
+            revision,
+            quality,
+            values,
+        } = self;
+        provider == &other.provider
+            && route == &other.route
+            && instrument == &other.instrument
+            && market == &other.market
+            && occurred_at_ns == &other.occurred_at_ns
+            && available_at_ns == &other.available_at_ns
+            && revision == &other.revision
+            && quality == &other.quality
+            && values == &other.values
     }
 
     /// Consume exactly the bar rows produced by `Pipeline::take_ready`.
     /// No second parser, resampler or dashboard data path exists here.
+    ///
+    /// `ingested_at_ns` is the instant this process admitted the row, supplied
+    /// by the caller's clock rather than read here, so a replay that feeds the
+    /// recorded frame with its recorded instant reproduces the same delivery.
     pub fn from_bar(
         row: &crate::pipeline::BarRow,
         provider: ProviderId,
         route: String,
+        ingested_at_ns: i64,
     ) -> Result<Self, String> {
         let fixed = |raw| Fixed::new(raw, row.price_scale).map_err(|e| e.to_string());
         let mut values = BTreeMap::from([
@@ -82,11 +155,12 @@ impl NormalizedFact {
                 .checked_add(1_000_000_000)
                 .ok_or("bar end overflow")?,
             available_at_ns: row.pit_available_at_ns,
+            ingested_at_ns,
             revision: row.revision,
             quality: Quality::from_code(&row.quality).map_err(|e| e.to_string())?,
             values,
         };
-        fact.validate(row.pit_available_at_ns)?;
+        fact.validate(ingested_at_ns)?;
         Ok(fact)
     }
 }

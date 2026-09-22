@@ -21,11 +21,24 @@ use crate::service::{HostError, ReadinessSource, Time};
 
 type Key = (String, String); // route, instrument
 
+/// The disputed source revision a `MaterialConflict` latched on.
+///
+/// Kept so that clearing the latch has to name the correction that resolved it
+/// (`IN-0031` / `IN-0091`): without it the only options are a human flag with
+/// no provenance, or auto-clearing on the next ordinary success, which is
+/// exactly the silent winner-picking the capability contract forbids.
+#[derive(Clone, Copy, Debug)]
+struct ConflictLatch {
+    occurred_at_ns: i64,
+    revision: u32,
+}
+
 struct Lane {
     health: Orchestrator,
     samples: BTreeMap<ProviderId, NormalizedFact>,
     pressure_after: Option<u64>,
     observations: BTreeMap<ProviderId, u32>,
+    conflict: Option<ConflictLatch>,
 }
 
 /// Authoritative state has one writer: `RuntimeComposition`.
@@ -53,6 +66,32 @@ pub struct TruthView {
 impl TruthView {
     pub fn semantic_fingerprint(&self) -> Result<String> {
         Ok(digest(&serde_json::to_vec(self)?))
+    }
+
+    /// Instant the execution-critical market data behind this view was last
+    /// observed, on each capability's declared freshness clock.
+    ///
+    /// Only the capabilities `critical` names are read. Ageing execution from
+    /// the whole truth bundle lets one optional lane that nobody trades on —
+    /// a sector map, a slow fundamentals route — deny an order whose own
+    /// inputs are current.
+    ///
+    /// `None` means not one of them has been observed yet. That is not "fresh":
+    /// the same absence makes [`CapabilityGate`] block the requirement and this
+    /// view report the capability as `MISSING`, which is what preflight denies
+    /// on. The age axis has nothing to say about a datum that never arrived.
+    ///
+    /// [`CapabilityGate`]: stock_strategy::registry::capability::CapabilityGate
+    pub fn execution_market_event_ns(
+        &self,
+        critical: &std::collections::BTreeSet<CapabilityId>,
+    ) -> Option<i64> {
+        critical
+            .iter()
+            .filter(|id| self.facts.contains_key(*id))
+            .filter_map(|id| self.capabilities.get(id))
+            .map(|capability| capability.observed_at_ns)
+            .min()
     }
 }
 
@@ -122,6 +161,7 @@ impl RuntimeComposition {
                     samples: BTreeMap::new(),
                     pressure_after: None,
                     observations: BTreeMap::new(),
+                    conflict: None,
                 },
             );
         }
@@ -153,7 +193,7 @@ impl RuntimeComposition {
                 .find(|b| b.route == *route)
                 .ok_or_else(|| contract("lost binding"))?;
             for (provider, sample) in &lane.samples {
-                if now.unix_ns - sample.occurred_at_ns > binding.freshness_ns
+                if now.unix_ns - sample.clock_ns(binding.freshness_clock) > binding.freshness_ns
                     && lane.health.health(provider)?.state() == Quality::Healthy
                 {
                     lane.health.health_mut(provider)?.on_fault(
@@ -224,17 +264,25 @@ impl RuntimeComposition {
             if let Some(old) = lane.samples.get(&fact.provider) {
                 let old_key = (old.occurred_at_ns, old.revision);
                 let new_key = (fact.occurred_at_ns, fact.revision);
-                if new_key < old_key || old == &fact {
+                // Datum identity excludes the ingest clock: a datum re-delivered
+                // after a reconnect is a duplicate, and keeping the stored copy
+                // keeps first receipt as its ingest time.
+                if new_key < old_key || old.same_datum(&fact) {
                     continue;
                 }
                 if new_key == old_key {
                     lane.health
                         .record_comparison(&fact.route, ComparisonOutcome::MaterialConflict)?;
+                    lane.conflict = Some(ConflictLatch {
+                        occurred_at_ns: fact.occurred_at_ns,
+                        revision: fact.revision,
+                    });
                     views.push(self.view(fact.market, &fact.instrument, seq, now.unix_ns)?);
                     continue;
                 }
             }
-            let fresh = now.unix_ns - fact.occurred_at_ns <= binding.freshness_ns;
+            let fresh =
+                now.unix_ns - fact.clock_ns(binding.freshness_clock) <= binding.freshness_ns;
             if lane.pressure_after.is_none_or(|after| seq >= after) {
                 lane.health.health_mut(&fact.provider)?.on_success(
                     &self.boot.profile,
@@ -269,6 +317,12 @@ impl RuntimeComposition {
                         }
                     }
                     lane.health.record_comparison(&fact.route, outcome)?;
+                    if outcome == ComparisonOutcome::MaterialConflict {
+                        lane.conflict = Some(ConflictLatch {
+                            occurred_at_ns: fact.occurred_at_ns,
+                            revision: fact.revision,
+                        });
+                    }
                 }
             }
             let market = fact.market;
@@ -335,9 +389,15 @@ impl RuntimeComposition {
                     && let Some(fact) = lane.samples.get(provider)
                 {
                     quality = worse_of(quality, fact.quality);
-                    observed = fact.occurred_at_ns;
+                    // Age is measured on the clock this binding declares, so a
+                    // late-published fact is not reported as stale for being
+                    // about an old event, and a promptly published one is not
+                    // reported as fresh when it reached us far too late.
+                    observed = fact.clock_ns(binding.freshness_clock);
                     observations = lane.observations.get(provider).copied().unwrap_or(0);
-                    if now_ns < fact.available_at_ns || now_ns < observed {
+                    // `ingested` is the latest of the three source clocks, so
+                    // this one comparison rejects every future-dated datum.
+                    if now_ns < fact.ingested_at_ns {
                         quality = Quality::Missing;
                     } else if now_ns - observed > binding.freshness_ns {
                         quality = worse_of(quality, Quality::Stale);
@@ -359,6 +419,55 @@ impl RuntimeComposition {
             view.capabilities.insert(id, state);
         }
         Ok(view)
+    }
+
+    /// Clears a latched `CONFLICTED` capability with an explicit correction.
+    ///
+    /// A material disagreement is a latch precisely because no automatic winner
+    /// may be picked, so the next ordinary success must not clear it. What does
+    /// clear it is a correction that (1) names a source revision strictly later
+    /// than the disputed one, and (2) has actually been ingested for the same
+    /// event — both checked here, so the resolution carries provenance a replay
+    /// can reproduce instead of an operator's bare say-so.
+    ///
+    /// `resolution_id` is that provenance (correction notice, operator record);
+    /// it is recorded in the input journal with the rest of the event.
+    pub fn resolve_conflict(
+        &mut self,
+        route: &str,
+        instrument: &str,
+        resolved_revision: u32,
+        resolution_id: &str,
+        now: Time,
+    ) -> Result<()> {
+        self.tick(now)?;
+        self.binding(route)?;
+        if resolution_id.trim().is_empty() || resolution_id.len() > 256 {
+            return Err(contract("conflict resolution needs a provenance id"));
+        }
+        let lane = self
+            .truth
+            .lanes
+            .get_mut(&(route.to_string(), instrument.to_string()))
+            .ok_or_else(|| contract("unknown truth lane"))?;
+        let latch = lane
+            .conflict
+            .ok_or_else(|| contract("no latched conflict to resolve"))?;
+        if resolved_revision <= latch.revision {
+            return Err(contract(
+                "resolution revision does not supersede the disputed revision",
+            ));
+        }
+        if !lane.samples.values().any(|sample| {
+            sample.occurred_at_ns == latch.occurred_at_ns && sample.revision == resolved_revision
+        }) {
+            return Err(contract(
+                "resolution revision has not been ingested for the disputed event",
+            ));
+        }
+        lane.health.clear_conflict(route, now.unix_ns)?;
+        lane.conflict = None;
+        Ok(())
     }
 
     /// Transport faults reach only routes actually served by this provider.
@@ -483,8 +592,12 @@ impl RuntimeComposition {
         }
         rows.iter()
             .map(|row| {
-                let fact = NormalizedFact::from_bar(row, provider.clone(), route.to_string())
-                    .map_err(contract)?;
+                // Ingest time is the instant this process admitted the row, so
+                // a journal replay that carries the recorded instant rebuilds
+                // the same delivery lag rather than a fresh one.
+                let fact =
+                    NormalizedFact::from_bar(row, provider.clone(), route.to_string(), now.unix_ns)
+                        .map_err(contract)?;
                 self.enqueue(fact, now)
             })
             .collect()

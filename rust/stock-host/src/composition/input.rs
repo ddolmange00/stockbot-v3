@@ -27,6 +27,22 @@ pub enum RuntimeInput {
     ResyncComplete {
         provider: ProviderId,
     },
+    /// Explicit resolution of a latched `CONFLICTED` capability.
+    ///
+    /// Journalled like every other input so the correction — and the moment it
+    /// was accepted — replays. There is deliberately no path that derives this
+    /// from a successful poll: recovering from a disagreement requires someone
+    /// to state which revision settled it.
+    ConflictResolved {
+        /// Provider registry route whose comparison disagreed.
+        route: String,
+        /// Instrument lane holding the latch.
+        instrument: String,
+        /// Source revision of the correction that settled the disagreement.
+        resolved_revision: u32,
+        /// Provenance of the resolution (correction notice, operator record).
+        resolution_id: String,
+    },
     Tick,
 }
 
@@ -60,6 +76,15 @@ impl RuntimeComposition {
             }
             RuntimeInput::ResyncComplete { provider } => {
                 self.resync_complete(&provider, now)?;
+                Vec::new()
+            }
+            RuntimeInput::ConflictResolved {
+                route,
+                instrument,
+                resolved_revision,
+                resolution_id,
+            } => {
+                self.resolve_conflict(&route, &instrument, resolved_revision, &resolution_id, now)?;
                 Vec::new()
             }
             RuntimeInput::Tick => {

@@ -3,12 +3,12 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use stock_domain::{exec_mode::ExecutionMode, market::MarketId};
+use stock_domain::{exec_mode::ExecutionMode, market::MarketId, time::Clock};
 
 use crate::RuntimeError;
 
 /// Version of the boot contract (no authoring defaults).
-pub const CONFIG_SCHEMA: &str = "runtime-config.v1";
+pub const CONFIG_SCHEMA: &str = "runtime-config.v2";
 
 /// One provider route bound to a strategy capability in one market.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,8 +20,22 @@ pub struct CapabilityBinding {
     pub route: String,
     /// Market whose calendar governs this input.
     pub market: MarketId,
-    /// Maximum event age, not time since the last HTTP success.
+    /// Maximum age on [`CapabilityBinding::freshness_clock`], not time since
+    /// the last HTTP success.
     pub freshness_ns: i64,
+    /// Which PIT clock this capability's age is measured on, declared by the
+    /// binding instead of assumed to be event time.
+    ///
+    /// * `EVENT` — the market event itself must be recent (bars, quotes).
+    /// * `KNOWLEDGE` — recency is publication: a disclosure reports an event
+    ///   that is already hours old when it is released, so ageing it from
+    ///   `occurred` would report a correctly delivered fact as stale.
+    /// * `ENGINE` — the risk being bounded is our own delivery lag, so the
+    ///   age is measured from ingest.
+    ///
+    /// One global event-time formula cannot express all three, and picking the
+    /// wrong one either denies a ready order or serves a stale one.
+    pub freshness_clock: Clock,
     /// Absolute tolerance for primary/fallback numeric comparisons.
     pub conflict_tolerance: stock_domain::numeric::Fixed,
 }
