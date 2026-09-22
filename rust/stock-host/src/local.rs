@@ -15,8 +15,10 @@ use crate::service::{
 
 const TICK: Duration = Duration::from_millis(50);
 const IPC_TIMEOUT_NS: i64 = 2_000_000_000;
-/// IMP-90 §11: soak metrics every 1~5 minutes; the lower bound is taken.
-const SAMPLE_INTERVAL_NS: u64 = 60_000_000_000;
+/// IMP-90 §11: soak metrics every 1~5 minutes; the lower bound is taken. The
+/// external clock measurement runs on the same cadence
+/// (`clock_sync::MEASUREMENT_INTERVAL_NS`).
+const SAMPLE_INTERVAL_NS: u64 = crate::clock_sync::MEASUREMENT_INTERVAL_NS.unsigned_abs();
 /// IN-0011 §18 names a 24h drift; the SLA window and the prune cadence follow it.
 const SLA_WINDOW_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
 
@@ -332,7 +334,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         Some(pipe) => Some(pipe_worker(kind, pipe)?),
         None => None,
     };
-    let mut clock = OsClock(Instant::now());
+    // The origin of this process's monotonic frame. The clock-sync worker dates
+    // its measurements from the same origin, so their age is comparable with the
+    // `Time` the service ticks on.
+    let origin = Instant::now();
+    let mut clock = OsClock(origin);
     let now = clock.sample()?;
     let deployment = Deployment::load(
         &options.directory,
@@ -357,6 +363,25 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // A failing first sample is NOT a startup failure: an absent execd, a shrinking disk or a
     // rollback whose procedure is unproven must leave the service running, read-only and not
     // READY. The refusal code is on the snapshot (`fault`), which is why it is not returned.
+    // OPS-17 / IN-0014 P0-6: the authoritative time source. It runs on its own
+    // thread from the boot onward — the first measurement is taken immediately
+    // and then once per sample interval — because a blocking socket read must
+    // never be on the tick that renews the lease and that OPS-15 measures. Until
+    // the first answer arrives the clock is UNKNOWN and new risk is blocked;
+    // that is the boot-with-stable-skew gate and it is deliberately fail-closed.
+    //
+    // Only the runtime runs it: `submit_execution_plan` is the one admission
+    // point for new risk and it belongs to the runtime. Execd drives intents
+    // that are already durably admitted and reserved, so gating it would strand
+    // them, which is exactly what the admission-point block exists to avoid.
+    let clock_sync = deployment.clock_sync().clone();
+    let clock_sync_worker = match kind {
+        ServiceKind::Runtime => Some(crate::clock_sync::ClockSyncWorker::spawn(
+            crate::clock_sync::ClockSyncProbe::new(clock_sync.clone()),
+            origin,
+        )),
+        ServiceKind::Execd | ServiceKind::Surface => None,
+    };
     let mut observed_at = now.monotonic_ns;
     let _ = observe(&mut host, &deployment, now);
     let mut observed_connected = host.snapshot().execution_connected;
@@ -422,6 +447,17 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             return Ok(());
         }
         let now = clock.sample()?;
+        // Consume whatever the SNTP thread produced since the last tick. A
+        // failure carries its reason code onto the health document; it does not
+        // discard the held measurement, which ages into STALE by itself.
+        if let Some(worker) = clock_sync_worker.as_ref()
+            && let Some(sample) = worker.latest()
+        {
+            if let Err(reason) = &sample {
+                eprintln!("clock sync unavailable: {reason}");
+            }
+            host.note_clock_sync(sample, &clock_sync, now);
+        }
         if let Some((sampler, alerter, last_prune_ns)) = telemetry.as_mut() {
             let step_elapsed_ns =
                 u64::try_from(step_started.elapsed().as_nanos()).unwrap_or(u64::MAX);

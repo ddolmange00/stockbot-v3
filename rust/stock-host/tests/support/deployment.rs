@@ -64,11 +64,35 @@ pub fn write_deployment(
         },
         "minimum_disk_bytes": 1_024,
         "observation_max_age_ns": 60_000_000_000_i64,
+        // A test must never reach a real time server: the answer would depend on
+        // this machine's network and on the internet. The declared source is a
+        // loopback address nothing is listening on, so the host measures nothing,
+        // reports `clock.status = UNKNOWN` and fail-closes new risk — which is
+        // what every fixture here already asserts through `new_risk_blocked`. A
+        // golden that wants a healthy clock starts its own responder and
+        // rewrites this field.
+        "clock_sync": {
+            "servers": [unanswered_address()],
+            "timeout_ns": 200_000_000,
+            "max_rtt_ns": 250_000_000,
+            "skew_budget_ns": 1_000_000_000_i64,
+            "max_age_ns": 300_000_000_000_i64
+        },
         "rollback_from_revision": rollback_from_revision
     });
     let path = root.join("deployment.json");
     fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
     path
+}
+
+/// A loopback `host:port` nothing is bound to. The socket is opened only to
+/// learn a free port and is closed again, so a datagram sent there is refused
+/// instead of answered.
+pub fn unanswered_address() -> String {
+    std::net::UdpSocket::bind(("127.0.0.1", 0))
+        .and_then(|socket| socket.local_addr())
+        .expect("a loopback UDP port")
+        .to_string()
 }
 
 /// An isolated, enumerable and empty scheduled-task store.

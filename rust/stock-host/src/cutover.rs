@@ -81,6 +81,12 @@ pub struct DeploymentManifest {
     /// deployment whichever path it points at.
     #[serde(default)]
     pub legacy_task_store: Option<PathBuf>,
+    /// Where authoritative time comes from and what counts as agreement with it
+    /// (OPS-17, IN-0014 P0-6). Absent means the defaults in
+    /// [`crate::clock_sync::ClockSyncPolicy`]; it can never mean "do not check",
+    /// because an unmeasured clock blocks new risk.
+    #[serde(default)]
+    pub clock_sync: crate::clock_sync::ClockSyncPolicy,
     pub minimum_disk_bytes: u64,
     pub observation_max_age_ns: i64,
     /// Set only for a rollback boot: the revision being restored. The running binaries are
@@ -137,6 +143,7 @@ impl Deployment {
                 "deployment manifest fields out of contract",
             ));
         }
+        manifest.clock_sync.verify()?;
         let release = ReleaseBundle::try_from(
             decode::<ReleaseBundleDraft>(&fs::read(&manifest.release_bundle)?)
                 .map_err(|_| HostError::Contract("release bundle manifest is not decodable"))?,
@@ -165,6 +172,12 @@ impl Deployment {
 
     pub fn max_age_ns(&self) -> i64 {
         self.manifest.observation_max_age_ns
+    }
+
+    /// The declared authoritative time source. `local.rs` runs the SNTP producer
+    /// from it and `HostService` judges every measurement against it.
+    pub fn clock_sync(&self) -> &crate::clock_sync::ClockSyncPolicy {
+        &self.manifest.clock_sync
     }
 
     pub fn compatibility(&self) -> Compatibility {

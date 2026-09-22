@@ -14,7 +14,7 @@ use stock_host::observability::{
     HEALTH_DIR, Measured, OsProbe, ProcessMemory, ProcessProbe, SAMPLE_RETENTION_NS, SLA_FILE,
     Sampler, SlaAlerter, store,
 };
-use stock_host::service::{ClockHealth, Snapshot, Time};
+use stock_host::service::{ClockHealth, ClockSyncStatus, ExternalClock, Snapshot, Time};
 use stock_runtime::alert::{AlertState, Delivery, SuppressionReason};
 use stock_runtime::lifecycle::{PendingWork, ServiceKind, ServiceState};
 use stock_runtime::sla::{
@@ -69,11 +69,23 @@ impl Drop for Scratch {
     }
 }
 
-/// One second of tolerated wall/monotonic divergence, healthy or not.
+/// One second of tolerated wall/monotonic divergence and an authoritative time
+/// source that agrees, healthy or not.
 fn clock(healthy: bool) -> ClockHealth {
     ClockHealth {
         offset_ns: if healthy { 250 } else { 4_000_000_000 },
         budget_ns: 1_000_000_000,
+        local_healthy: healthy,
+        status: ClockSyncStatus::Healthy,
+        external: Some(ExternalClock {
+            source: "127.0.0.1:123".to_string(),
+            offset_ns: 120,
+            rtt_ns: 900_000,
+            age_ns: 1_000_000,
+        }),
+        skew_budget_ns: 1_000_000_000,
+        max_age_ns: 300_000_000_000,
+        sync_fault: None,
         healthy,
     }
 }

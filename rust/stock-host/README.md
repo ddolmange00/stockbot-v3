@@ -119,6 +119,71 @@ and no file anywhere in the state directory can drain or stop the platform.
 They therefore need the runtime's human pipe arguments:
 `stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <id>`.
 
+## Clock health (OPS-17, IN-0014 P0-6)
+
+Durations, deadlines, retries and lease ages are on the monotonic clock. The
+wall clock is read only to say what time it is, and every instant the host
+publishes carries a clock-health verdict taken from **two** axes, both of which
+must pass:
+
+1. **Local self-consistency** — the wall reading against the monotonic
+   projection of this process's lease anchor. Budget = the lease heartbeat
+   interval. This catches a *step*: an NTP correction, an operator edit, a
+   resume from sleep.
+2. **External agreement** — the offset an authoritative time source measured.
+   `src/clock_sync.rs` is an RFC 4330 SNTP client (plain UDP, 48-octet message,
+   `offset = ((t2-t1)+(t3-t4))/2`, `delay = (t4-t1)-(t3-t2)`). It runs on its own
+   thread, once at boot and then once per sample interval, so a slow or absent
+   time server never delays the tick that renews the lease. All declared servers
+   are asked and the lowest round trip wins. A reply is refused — never averaged
+   in, never rounded to zero — when it is shorter than 48 octets, is not mode 4,
+   is not version 3/4, carries LI = 3 (server unsynchronised), stratum 0
+   (kiss-o'-death) or a reserved stratum, does not echo the exact originate
+   timestamp that was sent, carries a zero transmit timestamp, or travelled
+   longer than `max_rtt_ns`.
+
+Axis 1 alone provably cannot see a machine that came up wrong: its wall and
+monotonic clocks then advance together and the measured offset is zero forever.
+That is why axis 2 exists and why no local comparison substitutes for it.
+
+| `clock.status` | meaning | new risk | protect / reduce / exit / reconcile / drain / kill |
+|---|---|---|---|
+| `HEALTHY` | measured, inside `skew_budget_ns` and `max_age_ns` | admitted | callable |
+| `UNKNOWN` | no measurement has ever been accepted | **refused** | callable |
+| `SKEWED` | measured outside `skew_budget_ns` | **refused** | callable |
+| `STALE` | newest measurement older than `max_age_ns` | **refused** | callable |
+
+`clock.healthy` = axis 1 AND `status == HEALTHY`, and it is the single fact
+`submit_execution_plan` and the OPS-15 `clock_healthy` gauge read. A failed
+measurement does **not** discard the held one: it records `clock.sync_fault`
+(`CLOCK_SYNC_NO_REPLY`, `CLOCK_SYNC_KISS_OF_DEATH`, …) and the held measurement
+ages into `STALE` on its own, so ordinary packet loss does not stop trading and
+a source that has genuinely gone away does. A skewed or unmeasured clock never
+fences the writer and never takes away an exit.
+
+Manifest field (`host_deployment.v1`, all defaults apply when `clock_sync` is
+absent; an empty server list or a non-positive deadline refuses the boot):
+
+```json
+"clock_sync": {
+  "servers": ["time.windows.com:123", "time.nist.gov:123"],
+  "timeout_ns": 2000000000,
+  "max_rtt_ns": 250000000,
+  "skew_budget_ns": 1000000000,
+  "max_age_ns": 300000000000
+}
+```
+
+`skew_budget_ns` = 1 s is **`[U]` — unmeasured**. IN-0014 P0-6 requires an
+allowed skew budget and names no number, and this repository holds no prior for
+one; 1 s is the declared starting value and fixing it after measurement is a
+manifest edit, not a code change. `max_age_ns` = five sample intervals, derived
+from `MEASUREMENT_INTERVAL_NS`, not measured. On a domain-joined machine declare
+the domain controller; on an isolated host declare the local time appliance.
+Only `stock-runtime` runs the producer: it owns the one admission point for new
+risk. `stock-execd` drives intents that are already durably admitted and
+capital-reserved, and gating those would strand them.
+
 ## Composition and authority
 
 - `service.rs`: `HostService` composes the existing `ServiceFsm`/`ShutdownPlan`.
@@ -128,7 +193,10 @@ They therefore need the runtime's human pipe arguments:
   `enqueue`, `acknowledge_peer`, `persist_inbound`, `load_unacked`; existing
   `Session<Execution>` checkpoint/ambiguity rules. Semantic receipts reuse
   `idempotency_keys` under a host reconcile scope. No second IPC store/schema.
-- `local.rs`: clock sampling, local pipe task and bounded control/health I/O.
+- `clock_sync.rs`: the RFC 4330 SNTP client above. No dependency on the rest of
+  the host; `interpret` is pure and takes the two local instants as inputs.
+- `local.rs`: clock sampling, the clock-sync worker thread, local pipe task and
+  bounded control/health I/O.
   Execution uses its own task/queues; telemetry/surface is not in its dependency
   path. Partial writes retain the stock-ipc connection-poisoning behavior.
 

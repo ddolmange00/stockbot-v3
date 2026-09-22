@@ -33,11 +33,12 @@ use stock_execution::{
     InstrumentStatus, IntentId, LotId, MarketState, OrderEvent, OrderIntent, OrderRecord,
     PreflightQuote, StaleThresholds, StrategyId, StrategyIntent, TimeInForce, WARN_TIER_NS,
 };
+use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::execution::{
     CrashPoint, ExecutionAdapter, ExecutionPlan, IntentHandoff, ObservationScope, ObservedFill,
     ObservedOrder, PreflightInput, ReconcileObservation,
 };
-use stock_host::service::{HostError, HostService, Request, Time};
+use stock_host::service::{ClockSyncStatus, HostError, HostService, Request, Time};
 use stock_position::OrderId;
 use stock_position::{FillId, KillState, Purpose, Side};
 use stock_runtime::event::EventId;
@@ -59,6 +60,29 @@ fn at(step: i64) -> Time {
     Time {
         monotonic_ns: step,
         unix_ns: BASE_NS + step,
+    }
+}
+
+/// The world's declared time source. No address is ever dialled: the verdict is
+/// supplied directly, which is what `HostService` consumes in production too.
+fn clock_policy() -> ClockSyncPolicy {
+    ClockSyncPolicy {
+        servers: vec!["127.0.0.1:123".to_string()],
+        timeout_ns: 1_000_000,
+        max_rtt_ns: 1_000_000,
+        skew_budget_ns: 1_000,
+        max_age_ns: i64::MAX,
+    }
+}
+
+/// An external measurement taken now, agreeing with this host.
+fn synchronized(now: Time) -> ClockSyncVerdict {
+    ClockSyncVerdict {
+        source: "127.0.0.1:123".to_string(),
+        offset_ns: 0,
+        rtt_ns: 1,
+        measured_mono_ns: now.monotonic_ns,
+        measured_unix_ns: now.unix_ns,
     }
 }
 
@@ -383,17 +407,21 @@ impl World {
     fn open_runtime(&mut self) {
         assert!(self.runtime.is_none());
         let now = self.tick();
-        self.runtime = Some(
-            HostService::open(
-                &self.dir.0,
-                K::Runtime,
-                "exec-session",
-                now,
-                policy(),
-                8_000,
-            )
-            .unwrap(),
-        );
+        let mut runtime = HostService::open(
+            &self.dir.0,
+            K::Runtime,
+            "exec-session",
+            now,
+            policy(),
+            8_000,
+        )
+        .unwrap();
+        // OPS-17: new risk is admitted only while an authoritative time source
+        // says this host's wall clock is right. This world runs a deployed
+        // runtime, so it has one; `service.rs` owns the goldens for what happens
+        // when it does not.
+        runtime.note_clock_sync(Ok(synchronized(now)), &clock_policy(), now);
+        self.runtime = Some(runtime);
     }
 
     fn open_execd(&mut self) {
@@ -1922,6 +1950,77 @@ fn a_fill_that_discharges_a_protective_handoff_releases_its_claim() {
         world.count(K::Runtime, "SELECT count(*) FROM human_execution_handoffs"),
         1
     );
+}
+
+// ────────────────────────────────────────────────── OPS-17 clock health
+
+/// `IN-0014` P0-6 on a runtime that really can admit new risk.
+///
+/// `service.rs` owns the four external clock verdicts and what each one refuses.
+/// What this proves is the other half of the same gate: on a world that is
+/// fully reconciled, kill disengaged and holding capital, the authoritative
+/// clock verdict is the *only* thing that differs between the plan this runtime
+/// refuses and the byte-identical plan it admits.
+#[test]
+fn an_unmeasured_clock_refuses_the_identical_plan_a_measured_one_admits() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let held = world.local_qty();
+    let orders = world.mirror();
+    world.reconcile(ACCOUNT_KR, held, orders);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let request = plan(
+        "W01",
+        "i-clock",
+        "lot-1",
+        &kr(),
+        Side::Buy,
+        10,
+        Purpose::Add,
+        revision,
+        0,
+        10,
+    );
+
+    // The time source stops answering and the held measurement is past its age
+    // limit. Nothing else about the world changes, and no number is invented:
+    // the last measured offset is still on the snapshot beside the reason it is
+    // not being refreshed.
+    let tight = ClockSyncPolicy {
+        max_age_ns: 1,
+        ..clock_policy()
+    };
+    let now = world.now();
+    world
+        .runtime()
+        .note_clock_sync(Err("CLOCK_SYNC_NO_REPLY"), &tight, now);
+    let clock = world.runtime().snapshot().clock;
+    assert_eq!(clock.status, ClockSyncStatus::Stale);
+    assert_eq!(clock.sync_fault, Some("CLOCK_SYNC_NO_REPLY"));
+    assert_eq!(clock.external.map(|e| e.offset_ns), Some(0));
+    let refused = world.submit(request.clone()).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "host contract: clock health degraded: new risk is blocked"
+    );
+    assert!(
+        !world.runtime().snapshot().fenced,
+        "the refusal is before any durable write"
+    );
+
+    // The source answers again. The identical plan is admitted.
+    let now = world.now();
+    world
+        .runtime()
+        .note_clock_sync(Ok(synchronized(now)), &clock_policy(), now);
+    assert_eq!(
+        world.runtime().snapshot().clock.status,
+        ClockSyncStatus::Healthy
+    );
+    let id = world
+        .submit(request)
+        .expect("a measured clock admits new risk");
+    assert_eq!(id, "i-clock");
 }
 
 // ── §17 kill and staleness ──────────────────────────────────────────────────

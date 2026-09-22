@@ -17,7 +17,7 @@
 //! | `wal_bytes` | `<state-dir>/*.sqlite-wal` file sizes, summed |
 //! | `queue_depth` | [`Snapshot::pending`] + [`Snapshot::unacked_frames`] |
 //! | `decision_p95_ns` / `decision_p99_ns` | nearest-rank over a fixed ring of **host service-loop step** durations |
-//! | `clock_healthy` | [`Snapshot::clock`] — the host's own OPS-17 wall/monotonic skew verdict |
+//! | `clock_healthy` | [`Snapshot::clock`] — the OPS-17 verdict: local wall/monotonic self-consistency AND an in-budget, current authoritative (SNTP) offset |
 //! | everything else | **not measured** — see below |
 //!
 //! The two percentiles are the host loop and nothing else. They are published
@@ -612,8 +612,12 @@ impl Sampler {
             wall_time_ns: now.unix_ns,
             // The host's own OPS-17 verdict, not a sign test: `unix_ns > 0`
             // called a badly skewed positive clock healthy. `Snapshot::clock`
-            // is the wall reading compared with the monotonic projection of the
-            // lease anchor, and it is the same fact that blocks new risk.
+            // conjoins two axes — the wall reading against the monotonic
+            // projection of the lease anchor, and the offset an authoritative
+            // time source measured — and it is the same fact that blocks new
+            // risk. An unmeasured or stale external source records as unhealthy
+            // here, which is what makes a stably wrong machine visible in the
+            // soak evidence instead of certifying itself.
             clock_healthy: snapshot.clock.healthy,
             rss_bytes: memory.value().map_or(0, |m| m.rss_bytes),
             private_commit_bytes: memory.value().map_or(0, |m| m.private_commit_bytes),

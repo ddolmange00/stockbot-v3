@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
+#[path = "support/clock_source.rs"]
+mod clock_source;
 #[path = "support/deployment.rs"]
 mod support;
 
@@ -61,6 +63,16 @@ impl Temp {
         let path = self.deployed();
         let mut document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         document["legacy_task_store"] = json!(store);
+        std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+        path
+    }
+
+    /// The standard deployment pointed at a time source that actually answers.
+    /// The fixture's default is a loopback address nothing is bound to.
+    fn deployment_with_time_source(&self, server: &str) -> PathBuf {
+        let path = self.deployed();
+        let mut document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        document["clock_sync"]["servers"] = json!([server]);
         std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
         path
     }
@@ -260,6 +272,60 @@ fn hand_started_runtime_refuses_without_task_store_observation() {
     runtime.health(|_| true);
     assert!(temp.0.join("rust-authority.v1").exists(), "cutover marker");
     runtime.stop();
+}
+
+/// `GPT-AUTO-CHECK-0058`/`0059` P0-1 end to end, in the real binary: OPS-17
+/// clock health is only as good as the time source that answers.
+///
+/// This is the hand-start hole for the clock. The service composes its own SNTP
+/// producer from the deployment manifest, off the tick thread, and until that
+/// producer has an answer the health document says `UNKNOWN` and refuses new
+/// risk. No local comparison can substitute: the process's wall and monotonic
+/// clocks agree with each other perfectly the whole time (`local_healthy` is
+/// true in both halves below), which is exactly the state an initially skewed
+/// machine is in.
+///
+/// Neither half reaches the network. The refusing half names a loopback address
+/// nothing is bound to; the healthy half starts a loopback SNTP responder inside
+/// this test process.
+#[test]
+fn a_hand_started_runtime_reports_unknown_clock_when_no_time_source_answers() {
+    let _serial = serial();
+    let temp = Temp::new();
+    let mut process = Process::start(RUNTIME, &temp.0, &temp.deployed(), &[]);
+    let value = process.health(|s| s["clock"]["sync_fault"].is_string());
+    assert_eq!(value["clock"]["status"], "UNKNOWN");
+    assert_eq!(value["clock"]["healthy"], false);
+    assert_eq!(
+        value["clock"]["local_healthy"], true,
+        "the local axis is self-consistent and says nothing about the truth"
+    );
+    assert_eq!(
+        value["clock"]["external"],
+        Value::Null,
+        "no number invented"
+    );
+    assert_eq!(value["new_risk_blocked"], true);
+    process.stop();
+
+    // The same binary, the same state directory, one field changed: a time
+    // source that answers makes the clock healthy and names itself.
+    let source = clock_source::TimeSource::start(clock_source::Answer::SYNCHRONIZED);
+    let deployment = temp.deployment_with_time_source(source.address());
+    let mut synced = Process::start(RUNTIME, &temp.0, &deployment, &[]);
+    let value = synced.health(|s| s["clock"]["status"] == "HEALTHY");
+    assert_eq!(value["clock"]["healthy"], true);
+    assert_eq!(value["clock"]["sync_fault"], Value::Null);
+    assert_eq!(value["clock"]["external"]["source"], source.address());
+    assert!(
+        value["clock"]["external"]["offset_ns"]
+            .as_i64()
+            .expect("a measured offset")
+            .abs()
+            < 1_000_000_000,
+        "the responder agrees with this machine: {value}"
+    );
+    synced.stop();
 }
 
 /// A rollback boot may only serve the previous bundle's own binaries. The checksum is taken

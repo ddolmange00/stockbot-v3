@@ -1,4 +1,5 @@
 //! Offline-capable process composition. No broker client or submit capability.
+pub mod clock_sync;
 pub mod composition;
 pub mod cutover;
 pub mod execution;

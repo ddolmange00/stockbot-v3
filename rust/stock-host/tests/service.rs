@@ -10,13 +10,16 @@ use stock_domain::package::PositionPin;
 use stock_domain::sqlite::LeasePolicy;
 use stock_domain::time::OrderingKey;
 use stock_execution::{AccountKey, IntentId, LotId, StrategyId, StrategyIntent, TimeInForce};
+use stock_host::clock_sync::{
+    ClockSyncPolicy, ClockSyncProbe, ClockSyncVerdict, SntpRequest, interpret,
+};
 use stock_host::execution::{CrashPoint, ExecutionPlan};
 use stock_host::safety::{
     AuthorityProcess, AuthorityRole, ColdBootInventory, Compatibility, CredentialOwnership,
     HostObservation,
 };
 use stock_host::service::{
-    Clock, HostService, ReadinessSource, Request, StopSource, Time, Wire, may_reap,
+    Clock, ClockSyncStatus, HostService, ReadinessSource, Request, StopSource, Time, Wire, may_reap,
 };
 use stock_ipc::{Handshake, PROTOCOL_VERSION, encode};
 use stock_position::{Purpose, Side};
@@ -28,6 +31,9 @@ use stock_runtime::lifecycle::{
 };
 use stock_runtime::reaper::{ChildRecord, CommandHash, LeaseId, Pid};
 use stock_runtime::tape::{DecisionStep, StepItem, StepKind};
+
+#[path = "support/clock_source.rs"]
+mod clock_source;
 
 struct Temp(PathBuf);
 impl Temp {
@@ -43,7 +49,17 @@ impl Temp {
     }
     /// A fully deployed service: the cutover marker is written by the deployment step (never by
     /// `HostService::open`), then the bundle and the host sample are supplied.
+    ///
+    /// A deployed service also has an authoritative time source answering it. Without one the
+    /// clock is UNKNOWN and new risk is blocked, which is the production default and what
+    /// `a_stably_skewed_boot_clock_blocks_new_risk_until_external_sync_is_healthy` asserts.
     fn open(&self, kind: K, time: i64) -> HostService {
+        let mut host = self.open_unsynced(kind, time);
+        host.note_clock_sync(Ok(synchronized(time)), &clock_policy(), now(time));
+        host
+    }
+    /// The same service before any external clock measurement reaches it.
+    fn open_unsynced(&self, kind: K, time: i64) -> HostService {
         stock_host::safety::select_rust(&self.0, &self.0).unwrap();
         let mut host =
             HostService::open(&self.0, kind, "test-session", now(time), policy(), 80).unwrap();
@@ -107,6 +123,28 @@ impl Drop for Temp {
 }
 fn policy() -> LeasePolicy {
     LeasePolicy::new(1_000, 100, 10).unwrap()
+}
+/// The fixture's declared time source. The address is never dialled here: the
+/// verdicts below are supplied directly, and the goldens that do dial one start
+/// a loopback responder.
+fn clock_policy() -> ClockSyncPolicy {
+    ClockSyncPolicy {
+        servers: vec!["127.0.0.1:123".to_string()],
+        timeout_ns: 1_000_000,
+        max_rtt_ns: 1_000_000,
+        skew_budget_ns: 1_000,
+        max_age_ns: 10_000,
+    }
+}
+/// An external measurement taken at `time`, agreeing with this host.
+fn synchronized(time: i64) -> ClockSyncVerdict {
+    ClockSyncVerdict {
+        source: "127.0.0.1:123".to_string(),
+        offset_ns: 0,
+        rtt_ns: 1,
+        measured_mono_ns: now(time).monotonic_ns,
+        measured_unix_ns: now(time).unix_ns,
+    }
 }
 fn now(n: i64) -> Time {
     Time {
@@ -631,14 +669,24 @@ fn wall_clock_jump_blocks_new_risk_but_keeps_protect_and_reconcile() {
 
 /// The other half of the same contract: risk reduction is never what the clock
 /// gate stops. A protective exit reaches the durable layer and is refused there
-/// for its own reason — the same reason, byte for byte, with a healthy clock
-/// and with a degraded one.
+/// for its own reason — the same reason, byte for byte, with a healthy clock,
+/// with a locally stepped one, and with one no authoritative source has ever
+/// measured.
+///
+/// The third case is the one the external axis makes possible: adding
+/// Windows Time/NTP health to the verdict could have taken the exits away from
+/// every host that cannot reach a time server, which is the opposite of
+/// fail-safe. It blocks new risk and nothing else.
 #[test]
 fn a_protective_exit_reaches_the_durable_layer_whatever_the_wall_clock_says() {
     let mut reasons = Vec::new();
-    for offset_ns in [0_i64, 1_489] {
+    for (offset_ns, measured) in [(0_i64, true), (1_489, true), (0, false)] {
         let dir = Temp::new();
-        let mut host = dir.open(K::Runtime, 0);
+        let mut host = if measured {
+            dir.open(K::Runtime, 0)
+        } else {
+            dir.open_unsynced(K::Runtime, 0)
+        };
         host.initialize_execution_account(&account(), money(1_000_000), now(1))
             .expect("the runtime owns capital");
         let at = Time {
@@ -646,7 +694,16 @@ fn a_protective_exit_reaches_the_durable_layer_whatever_the_wall_clock_says() {
             unix_ns: now(11).unix_ns + offset_ns,
         };
         host.tick(at, Vec::new(), false).expect("still running");
-        assert_eq!(host.snapshot().clock.healthy, offset_ns == 0);
+        let clock = host.snapshot().clock;
+        assert_eq!(clock.healthy, measured && offset_ns == 0, "{clock:?}");
+        assert_eq!(
+            clock.status,
+            if measured {
+                ClockSyncStatus::Healthy
+            } else {
+                ClockSyncStatus::Unknown
+            }
+        );
         let error = host
             .submit_execution_plan(
                 execution_plan(Side::Sell, Purpose::ProtectiveExit, "i-exit"),
@@ -662,6 +719,301 @@ fn a_protective_exit_reaches_the_durable_layer_whatever_the_wall_clock_says() {
         "{reasons:?}"
     );
     assert_eq!(reasons[0], reasons[1], "the clock gate never saw the exit");
+    assert_eq!(
+        reasons[0], reasons[2],
+        "an unmeasured clock does not take the exits away either"
+    );
+}
+
+/// `GPT-AUTO-CHECK-0058`/`0059` P0-1, `IN-0014` P0-6, `plan/OPS.md` OPS-17: a
+/// machine whose wall clock has been wrong since boot.
+///
+/// The local axis provably cannot see this. The host's wall clock and its
+/// monotonic clock advance together here, exactly as they do on a desk that came
+/// up ten minutes wrong and then ran normally, so the wall-versus-anchor offset
+/// is zero at every instant below. Before this golden that zero *was* clock
+/// health, and an initially skewed machine admitted new risk forever.
+///
+/// What decides now is an authoritative source, measured over a real SNTP
+/// exchange with a loopback server this test owns. All four of its verdicts are
+/// exercised and only one of them opens the gate:
+///
+/// | `clock.status` | new risk | reconcile |
+/// |---|---|---|
+/// | `UNKNOWN` (never measured) | refused | callable |
+/// | `SKEWED` (outside the budget) | refused | callable |
+/// | `STALE` (older than the age limit) | refused | callable |
+/// | `HEALTHY` | admitted | callable |
+#[test]
+fn a_stably_skewed_boot_clock_blocks_new_risk_until_external_sync_is_healthy() {
+    let dir = Temp::new();
+    let mut host = dir.open_unsynced(K::Runtime, 0);
+    let mut execd = dir.open_unsynced(K::Execd, 0);
+    connect(&mut host, &mut execd, 1);
+    host.initialize_execution_account(&account(), money(1_000_000), now(2))
+        .expect("the runtime owns capital");
+
+    // ---- UNKNOWN: nothing external has answered yet.
+    let clock = host.snapshot().clock;
+    assert_eq!(
+        (clock.offset_ns, clock.local_healthy),
+        (0, true),
+        "the local axis is self-consistent and therefore blind: {clock:?}"
+    );
+    assert_eq!(clock.status, ClockSyncStatus::Unknown);
+    assert_eq!(clock.external, None);
+    assert!(
+        !clock.healthy && clock.blocks_new_risk(),
+        "an unmeasured clock is not a healthy clock: {clock:?}"
+    );
+    refuses_new_risk_and_keeps_reconcile(&mut host, 3, "i-unknown");
+
+    // ---- SKEWED: a real exchange with a server that is ten minutes ahead.
+    let ahead = clock_source::TimeSource::start(clock_source::Answer::skewed_by(600_000_000_000));
+    let policy = dialled(ahead.address(), 10_000);
+    let verdict = ClockSyncProbe::new(policy.clone())
+        .measure(now(5).monotonic_ns)
+        .expect("the loopback time source answers");
+    assert!(
+        (verdict.offset_ns - 600_000_000_000).abs() < 1_000_000_000,
+        "the measured offset is the server's own error: {verdict:?}"
+    );
+    assert_eq!(verdict.source, ahead.address());
+    host.note_clock_sync(Ok(verdict), &policy, now(5));
+    let clock = host.snapshot().clock;
+    assert_eq!(clock.status, ClockSyncStatus::Skewed);
+    assert!(clock.local_healthy && !clock.healthy, "{clock:?}");
+    assert_eq!(clock.sync_fault, None, "the measurement itself succeeded");
+    refuses_new_risk_and_keeps_reconcile(&mut host, 6, "i-skewed");
+
+    // ---- STALE: an agreeing measurement that is older than the age limit.
+    let source = clock_source::TimeSource::start(clock_source::Answer::SYNCHRONIZED);
+    let agreed = ClockSyncProbe::new(dialled(source.address(), 10_000))
+        .measure(now(9).monotonic_ns)
+        .expect("the loopback time source answers");
+    assert!(
+        agreed.offset_ns.abs() < 1_000_000_000,
+        "a server that agrees measures no skew: {agreed:?}"
+    );
+    host.note_clock_sync(Ok(agreed.clone()), &dialled(source.address(), 1), now(11));
+    let clock = host.snapshot().clock;
+    assert_eq!(clock.status, ClockSyncStatus::Stale);
+    assert_eq!(
+        clock.external.as_ref().map(|e| e.age_ns),
+        Some(2),
+        "the age is measured on the monotonic clock: {clock:?}"
+    );
+    assert!(!clock.healthy, "{clock:?}");
+    refuses_new_risk_and_keeps_reconcile(&mut host, 12, "i-stale");
+
+    // ---- A failed measurement does not discard the held one and does not
+    // invent a number: the reason reaches the health document and the held
+    // measurement keeps ageing on its own.
+    host.note_clock_sync(
+        Err("CLOCK_SYNC_NO_REPLY"),
+        &dialled(source.address(), 1),
+        now(13),
+    );
+    let clock = host.snapshot().clock;
+    assert_eq!(clock.sync_fault, Some("CLOCK_SYNC_NO_REPLY"));
+    assert_eq!(
+        clock.external.as_ref().map(|e| e.offset_ns),
+        Some(agreed.offset_ns),
+        "a failure is not an offset: {clock:?}"
+    );
+    assert_eq!(clock.status, ClockSyncStatus::Stale);
+
+    // ---- HEALTHY: the same source inside both budgets admits new risk.
+    let fresh = ClockSyncProbe::new(dialled(source.address(), 10_000))
+        .measure(now(14).monotonic_ns)
+        .expect("the loopback time source answers");
+    host.note_clock_sync(Ok(fresh), &dialled(source.address(), 10_000), now(14));
+    let clock = host.snapshot().clock;
+    assert_eq!(clock.status, ClockSyncStatus::Healthy);
+    assert_eq!(clock.sync_fault, None);
+    assert!(clock.healthy && !clock.blocks_new_risk(), "{clock:?}");
+    // The gate is open: the very plan the three degraded states refused now
+    // reaches the durable layer and is judged there, on the broker truth this
+    // fixture deliberately never supplies. The refusal is no longer the clock's.
+    // That the same plan is *admitted* once that truth exists is
+    // `execution_persistence.rs`
+    // `an_unmeasured_clock_refuses_the_identical_plan_a_measured_one_admits`.
+    let durable = host
+        .submit_execution_plan(
+            execution_plan(Side::Buy, Purpose::Add, "i-admitted"),
+            stock_domain::exec_mode::ExecutionMode::Shadow,
+            now(15),
+            CrashPoint::None,
+        )
+        .expect_err("this fixture never reconciled with a broker");
+    assert!(
+        durable
+            .to_string()
+            .contains("new risk requires fresh reconcile and disengaged kill"),
+        "the clock gate let it through: {durable}"
+    );
+}
+
+/// The invariant every degraded clock state shares: an ADD is refused by the
+/// clock gate before any durable write, reconcile is still accepted and durably
+/// enqueued, and the writer keeps its lease.
+///
+/// What a protective exit does under a degraded clock is the neighbouring
+/// golden, `a_protective_exit_reaches_the_durable_layer_whatever_the_wall_clock_says`.
+/// It needs a host of its own because the durable layer fences a writer that
+/// hands it an impossible sell, and the point being proven is that the exit got
+/// that far.
+fn refuses_new_risk_and_keeps_reconcile(host: &mut HostService, time: i64, intent: &str) {
+    let refused = host
+        .submit_execution_plan(
+            execution_plan(Side::Buy, Purpose::Add, intent),
+            stock_domain::exec_mode::ExecutionMode::Shadow,
+            now(time),
+            CrashPoint::None,
+        )
+        .expect_err("an ADD is new risk");
+    assert_eq!(
+        refused.to_string(),
+        "host contract: clock health degraded: new risk is blocked"
+    );
+    let before = host.snapshot().reconcile_requests;
+    host.request(
+        Request::Reconcile {
+            request_id: format!("{intent}-reconcile"),
+        },
+        now(time),
+    )
+    .expect("reconcile stays callable through a degraded clock");
+    assert_eq!(host.snapshot().reconcile_requests, before + 1);
+    assert!(
+        !host.snapshot().fenced,
+        "a refused admission costs neither the lease nor the writer"
+    );
+}
+
+/// A policy that really dials `server`.
+fn dialled(server: &str, max_age_ns: i64) -> ClockSyncPolicy {
+    ClockSyncPolicy {
+        servers: vec![server.to_string()],
+        timeout_ns: 2_000_000_000,
+        max_rtt_ns: 1_000_000_000,
+        skew_budget_ns: 1_000_000_000,
+        max_age_ns,
+    }
+}
+
+/// RFC 4330 section 5 arithmetic and the reply-rejection rules, with no socket
+/// at all.
+///
+/// The offset must come from **all four** timestamps: a client that used only
+/// `t3 - t4` would report the server's error plus half the round trip, and a
+/// client that trusted a reply it never asked for could be walked anywhere by an
+/// off-path forgery.
+///
+/// The tolerances below are 4 ns, which is the NTP wire format's own quantum:
+/// the 32-bit binary fraction resolves ~0.233 ns and the offset averages two
+/// converted timestamps. They are not a slack budget; every assertion is on a
+/// quantity measured in milliseconds or seconds.
+#[test]
+fn sntp_offset_is_computed_from_all_four_timestamps_and_rejects_bad_replies() {
+    const T1: i64 = 1_700_000_000_000_000_000;
+    // A server whose clock reads one second ahead, answering 20 ms into a 40 ms
+    // round trip and taking 2 ms to turn the packet around.
+    const T2: i64 = T1 + 20_000_000 + 1_000_000_000;
+    const T3: i64 = T2 + 2_000_000;
+    const T4: i64 = T1 + 40_000_000;
+    const QUANTUM_NS: i64 = 4;
+    let request = SntpRequest::new(T1).expect("a representable originate instant");
+
+    let measured = interpret(&reply(&request, T2, T3), &request, T4, 250_000_000)
+        .expect("a well formed stratum-2 reply");
+    assert!(
+        (measured.offset_ns - ((T2 - T1) + (T3 - T4)) / 2).abs() <= QUANTUM_NS,
+        "offset = ((t2-t1)+(t3-t4))/2: {measured:?}"
+    );
+    assert!(
+        (measured.rtt_ns - ((T4 - T1) - (T3 - T2))).abs() <= QUANTUM_NS,
+        "delay = (t4-t1)-(t3-t2): {measured:?}"
+    );
+    assert!(
+        (measured.offset_ns - 1_001_000_000).abs() <= QUANTUM_NS,
+        "the server's real error, not its error plus half the trip: {measured:?}"
+    );
+
+    // Each pair moves what it should. Shifting the server's two timestamps moves
+    // the offset and leaves the delay alone; shifting the local t4 lengthens the
+    // delay and takes half of that off the offset.
+    let later = interpret(
+        &reply(&request, T2 + 500_000_000, T3 + 500_000_000),
+        &request,
+        T4,
+        250_000_000,
+    )
+    .expect("a well formed reply");
+    assert!((later.offset_ns - measured.offset_ns - 500_000_000).abs() <= QUANTUM_NS);
+    assert!((later.rtt_ns - measured.rtt_ns).abs() <= QUANTUM_NS);
+    let slower = interpret(
+        &reply(&request, T2, T3),
+        &request,
+        T4 + 10_000_000,
+        250_000_000,
+    )
+    .expect("a well formed reply");
+    assert!((slower.rtt_ns - measured.rtt_ns - 10_000_000).abs() <= QUANTUM_NS);
+    assert!((slower.offset_ns - measured.offset_ns + 5_000_000).abs() <= QUANTUM_NS);
+
+    // Every refusal names itself, and none of them yields a number.
+    let good = reply(&request, T2, T3);
+    let mut kiss_of_death = good;
+    kiss_of_death[1] = 0;
+    let mut reserved = good;
+    reserved[1] = 16;
+    let mut unsynchronized = good;
+    unsynchronized[0] |= 0b1100_0000;
+    let mut client_mode = good;
+    client_mode[0] = 0b00_100_011;
+    let mut forged = good;
+    forged[24..32].copy_from_slice(&[0; 8]);
+    let mut no_transmit = good;
+    no_transmit[40..48].copy_from_slice(&[0; 8]);
+    for (bytes, expected) in [
+        (&good[..47], "CLOCK_SYNC_SHORT_REPLY"),
+        (&kiss_of_death[..], "CLOCK_SYNC_KISS_OF_DEATH"),
+        (&reserved[..], "CLOCK_SYNC_STRATUM_RESERVED"),
+        (&unsynchronized[..], "CLOCK_SYNC_UNSYNCHRONIZED"),
+        (&client_mode[..], "CLOCK_SYNC_NOT_A_SERVER_REPLY"),
+        (&forged[..], "CLOCK_SYNC_BOGUS_ORIGIN"),
+        (&no_transmit[..], "CLOCK_SYNC_NO_TRANSMIT_TIMESTAMP"),
+    ] {
+        assert_eq!(
+            interpret(bytes, &request, T4, 250_000_000).expect_err(expected),
+            expected
+        );
+    }
+    // A round trip wider than the budget carries an offset estimate worse than
+    // the budget it would be judged against, and a reply that arrived before it
+    // was sent is not a measurement at all.
+    assert_eq!(
+        interpret(&good, &request, T4, 1_000).expect_err("40 ms exceeds 1 us"),
+        "CLOCK_SYNC_ROUND_TRIP_TOO_LONG"
+    );
+    assert_eq!(
+        interpret(&good, &request, T1 - 1_000_000, 250_000_000).expect_err("t4 precedes t1"),
+        "CLOCK_SYNC_NEGATIVE_ROUND_TRIP"
+    );
+}
+
+/// A stratum-2 server reply to `request` carrying the given receive/transmit
+/// instants. The NTP encoding is written here, independently of the client's own
+/// conversion, so agreement between them is evidence rather than tautology.
+fn reply(request: &SntpRequest, t2_unix_ns: i64, t3_unix_ns: i64) -> [u8; 48] {
+    let mut packet = [0_u8; 48];
+    packet[0] = 0b00_100_100; // LI = 0, VN = 4, Mode = 4 (server)
+    packet[1] = 2;
+    packet[24..32].copy_from_slice(&request.packet()[40..48]);
+    packet[32..40].copy_from_slice(&clock_source::ntp(t2_unix_ns).to_be_bytes());
+    packet[40..48].copy_from_slice(&clock_source::ntp(t3_unix_ns).to_be_bytes());
+    packet
 }
 
 #[test]

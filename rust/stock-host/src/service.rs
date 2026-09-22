@@ -64,8 +64,25 @@ pub trait Clock {
 /// *durations, deadlines and retries are monotonic*, while *the four PIT
 /// instants are wall time recorded together with clock health*. The host
 /// therefore never asks the wall clock how much time has passed; it asks it
-/// what time it is, and compares the answer with the monotonic projection of
-/// the instant this process claimed its lease.
+/// what time it is.
+///
+/// It asks two different things, and both have to answer before the clock is
+/// healthy:
+///
+/// 1. **Local self-consistency** — the wall reading compared with the monotonic
+///    projection of the instant this process claimed its lease. This catches a
+///    *step*: an NTP correction, an operator edit, a resume from sleep.
+/// 2. **External agreement** ([`ClockSyncStatus`]) — the offset an authoritative
+///    time source measured (`crate::clock_sync`, RFC 4330 SNTP), judged against
+///    the deployment's declared skew budget and age limit. This catches what
+///    axis 1 provably cannot: a host that boots stably ten minutes wrong and
+///    then advances both of its clocks together reports a local offset of
+///    exactly zero forever, which is how a wrong clock used to certify itself.
+///
+/// The second axis is fail-closed, never fail-quiet: `UNKNOWN` (never measured),
+/// `STALE` (measured too long ago) and `SKEWED` (measured outside the budget)
+/// all block new risk exactly as an unhealthy local offset does. An absent time
+/// source is not permission to trade.
 ///
 /// The consequence of an unhealthy verdict is bounded on purpose: it blocks
 /// **new risk** ([`ClockHealth::blocks_new_risk`]) and leaves protective and
@@ -73,16 +90,65 @@ pub trait Clock {
 /// lost its lease, and treating it as such used to fence the writer — which
 /// disconnects durable execution and drains the service, i.e. removes the exits
 /// exactly when the host is degraded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClockHealth {
     /// Wall reading minus the monotonic projection of the boot anchor,
     /// nanoseconds. Positive = the OS clock jumped forward, negative = back.
     pub offset_ns: i64,
-    /// Largest absolute offset still called healthy.
+    /// Largest absolute `offset_ns` still called self-consistent.
     pub budget_ns: i64,
-    /// Whether `offset_ns` is inside `budget_ns`.
+    /// Whether `offset_ns` is inside `budget_ns`. **Necessary, not sufficient**:
+    /// this axis is blind to an error the machine has carried since boot.
+    pub local_healthy: bool,
+    /// The authoritative time source's verdict.
+    pub status: ClockSyncStatus,
+    /// The last accepted external measurement. Absent only while `status` is
+    /// `UNKNOWN`, i.e. before the first one ever arrives.
+    pub external: Option<ExternalClock>,
+    /// Largest absolute external offset still called `HEALTHY` (`[U]` — declared
+    /// in the deployment manifest, not measured). Zero before any policy is
+    /// supplied, which is itself `UNKNOWN`.
+    pub skew_budget_ns: i64,
+    /// Oldest external measurement still called current.
+    pub max_age_ns: i64,
+    /// Why the last measurement attempt failed, when one did. A held
+    /// measurement stays current through a transient failure and ages into
+    /// `STALE` on its own; the code says why it is not being refreshed.
+    pub sync_fault: Option<&'static str>,
+    /// `local_healthy` AND `status == HEALTHY`. The single fact every consumer
+    /// reads (`observability.rs` `clock_healthy`, `Snapshot::clock`).
     pub healthy: bool,
+}
+
+/// The authoritative time source axis of [`ClockHealth`]. Three of the four
+/// values block new risk; only `Healthy` does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ClockSyncStatus {
+    /// Measured inside both the skew budget and the age limit.
+    Healthy,
+    /// No external measurement has ever been accepted by this process.
+    Unknown,
+    /// Measured outside the declared skew budget.
+    Skewed,
+    /// The newest accepted measurement is older than the age limit.
+    Stale,
+}
+
+/// One accepted external measurement as the health document publishes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalClock {
+    /// The time server that answered, as the deployment declared it.
+    pub source: String,
+    /// Authoritative time minus this host's wall clock. Positive = this host is
+    /// behind.
+    pub offset_ns: i64,
+    /// Round-trip delay of the exchange that produced `offset_ns`.
+    pub rtt_ns: i64,
+    /// How long ago the measurement was taken, on the monotonic clock.
+    pub age_ns: i64,
 }
 
 impl ClockHealth {
@@ -232,6 +298,13 @@ pub struct HostService {
     /// [`HostService::clock`] and nothing else.
     anchor: Time,
     clock: ClockHealth,
+    /// The newest accepted external measurement and the policy it is judged
+    /// under. Both absent until the deployment's clock-sync producer delivers
+    /// one, which is why a fresh process starts at `UNKNOWN` and refuses new
+    /// risk until an authoritative source has actually answered.
+    clock_sync: Option<crate::clock_sync::ClockSyncVerdict>,
+    clock_sync_policy: Option<crate::clock_sync::ClockSyncPolicy>,
+    clock_sync_fault: Option<&'static str>,
     last_heartbeat_mono: i64,
     peer_seen_mono: Option<i64>,
     connection_open: bool,
@@ -295,11 +368,24 @@ impl HostService {
             timeout_ns,
             last_time: now,
             anchor: now,
+            // A fresh process has measured nothing external yet, so it starts
+            // UNKNOWN and therefore unhealthy. This is the boot-with-stable-skew
+            // gate: the wall clock is not certified by the fact that a process
+            // just read it.
             clock: ClockHealth {
                 offset_ns: 0,
                 budget_ns: policy.heartbeat_ns(),
-                healthy: true,
+                local_healthy: true,
+                status: ClockSyncStatus::Unknown,
+                external: None,
+                skew_budget_ns: 0,
+                max_age_ns: 0,
+                sync_fault: None,
+                healthy: false,
             },
+            clock_sync: None,
+            clock_sync_policy: None,
+            clock_sync_fault: None,
             last_heartbeat_mono: now.monotonic_ns,
             peer_seen_mono: None,
             connection_open: false,
@@ -437,7 +523,7 @@ impl HostService {
             fault: self.fault,
             broker_write_capable: false,
             new_risk_blocked: true,
-            clock: self.clock,
+            clock: self.clock.clone(),
             execution_connected: !self.fenced && self.durable.connected(),
             broker_truth_healthy: !self.fenced
                 && self.durable.connected()
@@ -979,28 +1065,104 @@ impl HostService {
         self.lease_time(now)
     }
 
-    /// Compares the OS wall reading with the monotonic projection of the anchor.
+    /// Publishes one external clock measurement (`crate::clock_sync`).
     ///
-    /// The budget is the lease heartbeat interval, derived rather than chosen:
-    /// the heartbeat is the time scale on which this host's durable authority is
-    /// judged, so a wall/monotonic divergence of a whole heartbeat is exactly the
-    /// size of skew that can flip another process's liveness verdict about us.
+    /// This is the producer seam IN-0014 P0-6 asks for. The local axis of
+    /// [`ClockHealth`] cannot supply it: it is anchored on the very clock it
+    /// judges, so it certifies a machine that has been stably wrong since boot.
     ///
-    /// The offset is cumulative from the anchor, so it does not self-heal: an
-    /// NTP correction larger than the budget keeps new risk blocked until the
-    /// service is restarted and re-anchored. That is the fail-safe direction
-    /// OPS-17 asks for ("허용 skew 예산 · 초과 시 신규 위험노출 fail-safe"), and a
-    /// restart is a deliberate operator act, not a silent re-baseline.
+    /// A failed attempt does **not** discard the held measurement. Ordinary
+    /// packet loss must not block trading, and the age limit — five sample
+    /// intervals — is exactly that tolerance: a source that has genuinely gone
+    /// away ages its last answer into `STALE` and blocks new risk on its own,
+    /// while the fault code says why nothing newer arrived. A measurement older
+    /// than the one already held is not an update; out-of-order delivery may not
+    /// rewind freshness.
+    pub fn note_clock_sync(
+        &mut self,
+        sample: std::result::Result<crate::clock_sync::ClockSyncVerdict, &'static str>,
+        policy: &crate::clock_sync::ClockSyncPolicy,
+        now: Time,
+    ) {
+        self.clock_sync_policy = Some(policy.clone());
+        match sample {
+            Ok(verdict) => {
+                if self
+                    .clock_sync
+                    .as_ref()
+                    .is_none_or(|held| verdict.measured_mono_ns >= held.measured_mono_ns)
+                {
+                    self.clock_sync = Some(verdict);
+                }
+                self.clock_sync_fault = None;
+            }
+            Err(code) => self.clock_sync_fault = Some(code),
+        }
+        self.clock = self.clock_health(now);
+    }
+
+    /// The two-axis OPS-17 verdict.
+    ///
+    /// **Local axis.** The OS wall reading compared with the monotonic
+    /// projection of the anchor. The budget is the lease heartbeat interval,
+    /// derived rather than chosen: the heartbeat is the time scale on which this
+    /// host's durable authority is judged, so a wall/monotonic divergence of a
+    /// whole heartbeat is exactly the size of skew that can flip another
+    /// process's liveness verdict about us. The offset is cumulative from the
+    /// anchor, so it does not self-heal: an NTP correction larger than the
+    /// budget keeps new risk blocked until the service is restarted and
+    /// re-anchored — a deliberate operator act, not a silent re-baseline.
+    ///
+    /// **External axis.** The authoritative offset, judged against the declared
+    /// skew budget and age limit. Freshness is decided first: a measurement that
+    /// is too old says nothing about the clock *now*, whatever it said then.
+    ///
+    /// Both must pass. That conjunction is the whole of `GPT-AUTO-CHECK-0058`
+    /// P0-1: local self-consistency is not evidence of Windows Time/NTP health
+    /// and is never allowed to stand in for it.
     fn clock_health(&self, now: Time) -> ClockHealth {
         let budget_ns = self.durable.policy().heartbeat_ns();
         let offset_ns = now
             .unix_ns
             .checked_sub(self.lease_time(now).unix_ns)
             .unwrap_or(i64::MAX);
+        let local_healthy = offset_ns.saturating_abs() <= budget_ns;
+        let (skew_budget_ns, max_age_ns) = self
+            .clock_sync_policy
+            .as_ref()
+            .map_or((0, 0), |policy| (policy.skew_budget_ns, policy.max_age_ns));
+        let (status, external) = match &self.clock_sync {
+            None => (ClockSyncStatus::Unknown, None),
+            Some(verdict) => {
+                let age_ns = now.monotonic_ns.saturating_sub(verdict.measured_mono_ns);
+                let status = if age_ns > max_age_ns {
+                    ClockSyncStatus::Stale
+                } else if verdict.offset_ns.saturating_abs() > skew_budget_ns {
+                    ClockSyncStatus::Skewed
+                } else {
+                    ClockSyncStatus::Healthy
+                };
+                (
+                    status,
+                    Some(ExternalClock {
+                        source: verdict.source.clone(),
+                        offset_ns: verdict.offset_ns,
+                        rtt_ns: verdict.rtt_ns,
+                        age_ns,
+                    }),
+                )
+            }
+        };
         ClockHealth {
             offset_ns,
             budget_ns,
-            healthy: offset_ns.saturating_abs() <= budget_ns,
+            local_healthy,
+            status,
+            external,
+            skew_budget_ns,
+            max_age_ns,
+            sync_fault: self.clock_sync_fault,
+            healthy: local_healthy && matches!(status, ClockSyncStatus::Healthy),
         }
     }
 
