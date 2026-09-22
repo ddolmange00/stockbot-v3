@@ -852,6 +852,120 @@ fn the_desk_boot_shortcut_is_not_a_legacy_daemon_but_a_runner_autostart_is() {
     );
 }
 
+/// `GPT-AUTO-CHECK-0056` P0-6: an autostart store that could not be enumerated is unknown,
+/// not empty. The scan publishes `legacy_scan_incomplete`, the supervisor records the refusal
+/// and `stockctl health` refuses — a platform may not report `SERVING` with zero exit while
+/// the one question stage 95 asks has no answer.
+#[test]
+fn legacy_scan_unknown_is_not_serving() {
+    let _serial = serial();
+    let setup = Setup::isolated("stockctl-scan-unknown");
+    // The scanned store lives under this platform's own directory so the test owns when it
+    // stops being readable.
+    let store = setup.path().join("scan-autostart");
+    std::fs::create_dir(&store).unwrap();
+    let body = std::fs::read_to_string(&setup.config).unwrap();
+    let patched = body.replace(
+        &format!(
+            "legacy_autostart_dirs = ['{}']",
+            setup.autostart.path().display()
+        ),
+        &format!("legacy_autostart_dirs = ['{}']", store.display()),
+    );
+    assert_ne!(patched, body, "the scanned store must be the patched one");
+    std::fs::write(&setup.config, patched).unwrap();
+
+    let mut started = Started::spawn(&setup);
+    let overview = serving(&setup, &mut started);
+    assert_eq!(overview["legacy_scan_incomplete"], false, "{overview:#}");
+    let healthy = setup.run("health", &["--json"]);
+    assert!(healthy.status.success(), "{healthy:?}");
+
+    // The store stops being enumerable. Nothing about the machine changed except that the
+    // scan can no longer answer, which is exactly the condition under test.
+    std::fs::remove_dir(&store).unwrap();
+    std::fs::write(&store, b"this is not a directory").unwrap();
+
+    let overview = started.wait(&setup, 30, |document| {
+        document["legacy_scan_incomplete"] == true
+    });
+    // Still serving, and still not green: the platform is not torn down for an unreadable
+    // store, but it cannot claim the scan passed either.
+    assert_eq!(overview["phase"], "SERVING", "{overview:#}");
+    assert_eq!(overview["legacy_daemon_detected"], false, "{overview:#}");
+    assert_eq!(overview["legacy_autostart_detected"], false, "{overview:#}");
+    assert!(
+        !overview["legacy"]["errors"].as_array().unwrap().is_empty(),
+        "{overview:#}"
+    );
+    assert!(
+        overview["fault"]
+            .as_str()
+            .is_some_and(|fault| fault.contains("unresolved")),
+        "{overview:#}"
+    );
+
+    let health = setup.run("health", &["--json"]);
+    assert!(
+        !health.status.success(),
+        "unknown legacy evidence must exit non-zero: {health:?}"
+    );
+    let report: Value = serde_json::from_slice(&health.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report:#}");
+    assert_eq!(report["rows"][0]["status"], "LEGACY_UNKNOWN", "{report:#}");
+    assert!(
+        report["rows"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("legacy_scan_incomplete=true"),
+        "{report:#}"
+    );
+
+    // The stop still applies and the platform still leaves cleanly; `stockctl` reports the
+    // unresolved scan as a non-zero exit rather than swallowing it, which is the point.
+    let stop = setup.control("stop");
+    assert!(
+        String::from_utf8_lossy(&stop.stdout).contains("APPLIED"),
+        "{stop:?}"
+    );
+    assert!(!stop.status.success(), "{stop:?}");
+    assert_eq!(started.wait_exit(90), 0);
+}
+
+/// A health document that does not publish `legacy_scan_incomplete` is read as incomplete:
+/// a missing field is not evidence that a scan completed.
+#[test]
+fn health_reads_an_absent_legacy_scan_field_as_unknown() {
+    let _serial = serial();
+    let setup = Setup::isolated("stockctl-scan-field");
+    let mut started = Started::spawn(&setup);
+    serving(&setup, &mut started);
+    assert!(setup.control("stop").status.success());
+    assert_eq!(started.wait_exit(90), 0);
+
+    // The supervisor is gone, so its last published document stays put. Strip the field the
+    // way an older or foreign writer would leave it out.
+    let path = setup.path().join("health").join("stockctl.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(document["legacy_scan_incomplete"].is_boolean());
+    document
+        .as_object_mut()
+        .unwrap()
+        .remove("legacy_scan_incomplete");
+    std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+
+    let health = setup.run("health", &["--json"]);
+    assert!(!health.status.success(), "{health:?}");
+    let report: Value = serde_json::from_slice(&health.stdout).unwrap();
+    assert!(
+        report["rows"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("legacy_scan_incomplete=true"),
+        "{report:#}"
+    );
+}
+
 #[test]
 fn health_reports_missing_documents_instead_of_calling_them_healthy() {
     let _serial = serial();

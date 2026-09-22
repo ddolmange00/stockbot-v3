@@ -920,8 +920,7 @@ impl Supervisor {
             health_stale_after_ms: stale_after,
             legacy_daemon_detected: !self.legacy.daemons.is_empty(),
             legacy_autostart_detected: !self.legacy.autostart.is_empty(),
-            legacy_scan_incomplete: !self.legacy.candidates.is_empty()
-                || !self.legacy.errors.is_empty(),
+            legacy_scan_incomplete: self.legacy.is_incomplete(),
             legacy: self.legacy.clone(),
             services: self
                 .services

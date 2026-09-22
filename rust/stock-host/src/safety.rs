@@ -81,8 +81,15 @@ pub struct ColdBootInventory {
 
 impl ColdBootInventory {
     pub fn verify(&self, now_ns: i64, max_age_ns: i64) -> Result<()> {
-        if !self.complete
-            || self.old_autostart_enabled != Some(false)
+        // Separated from the rest so an operator can tell "this machine was not fully
+        // observed" from "this machine was observed and is wrong": the first needs a scan
+        // that can run, the second needs an autostart entry removed.
+        if !self.complete {
+            return Err(HostError::Contract(
+                "cold boot inventory is incomplete; part of this machine went unobserved",
+            ));
+        }
+        if self.old_autostart_enabled != Some(false)
             || max_age_ns <= 0
             || self.observed_at_ns < 0
             || now_ns < self.observed_at_ns

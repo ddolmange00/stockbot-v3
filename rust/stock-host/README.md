@@ -75,13 +75,40 @@ proves it. Do not reorder.
 | # | Step | Enforced by / proven by |
 |---|---|---|
 | 0 | **Legacy book is flat.** Every `data/state/**/runtime_state.json` has zero `positions`, `open_buys`, `pyramid_add_markers`, `ladder_leg2_markers`, `ladder_triggers`. | `stock-runtime` refuses the boot otherwise (`legacy holdings must be zero`). Pre-check: `.venv\Scripts\python.exe -c "import json,glob;[print(p,{k:len(v) for k,v in json.load(open(p,encoding='utf-8')).items() if isinstance(v,dict)}) for p in glob.glob('data/state/**/runtime_state.json',recursive=True)]"` |
-| 1 | **Legacy daemons are stopped**: no process whose command line names `stockbot.app.runner`, `stock_analysis_worker`, `us_shadow_runner`, `us_order_runner`. | `stockctl start` refuses (`legacy_daemon_detected`); `stockctl health` shows the scan result. |
+| 1 | **Legacy daemons are stopped**: no process whose command line names `stockbot.app.runner`, `stock_analysis_worker`, `us_shadow_runner`, `us_order_runner`, and **no interpreter that refused inspection**. | `stockctl start` refuses on either (`legacy_daemon_detected`, or `legacy_scan_incomplete` with the pid in `legacy.candidates`); `stockctl health` shows the scan result. Unknown is not a pass: resolve it by stopping the process, by running the supervisor with rights that can read its command line, or by narrowing `legacy_process_images`. |
 | 2 | **Read-only Python consumers** (dashboard 9101, Toss read-only poller) keep running only from an interpreter **outside** the legacy tree (system Python or a separate venv). They import fenced modules read-only and write nothing (`surface_export` reads kill/pause through the display readers). | The cutover inventory counts interpreters inside `legacy_root` as legacy; `stockctl health` → `legacy_daemon=false`. |
-| 3 | **Autostart residue is gone**: Startup folders and `Run`/`RunOnce` are scanned and refuse the boot. **Task Scheduler is a manual check** (not observable without administrator rights): `schtasks /query /fo LIST /v | findstr /i stockbot` must print nothing. | Automatic: folders and registry. Manual: Task Scheduler (follow-up = OPS-17 automatic observation). |
+| 3 | **Autostart residue is gone**: the Startup folder, `Run`/`RunOnce` and the **Task Scheduler store** (`%SystemRoot%\System32\Tasks`, walked recursively) are all scanned, and a marker in any of them refuses the boot. A store that cannot be enumerated refuses too — on a default installation the task store is readable only with administrator rights, so `stockctl start` must run with rights that can read it. | `stockctl start` refuses (`legacy_autostart_detected`, or `legacy_scan_incomplete` with the reason in `legacy.errors`); the registry walk refuses an unreadable hive, an over-long value and an enumeration that ends early. A manual `schtasks /query /fo LIST /v \| findstr /i stockbot` is development evidence only — it is not completion authority for stage 95. Declaring `legacy_autostart_dirs` in `stockctl.toml` **replaces** these default stores, so a production configuration that declares any must declare the task store too. |
 | 4 | **Deployment manifest** (`host_deployment.v1`): `release_bundle` with the real `stock-runtime.exe`/`stock-execd.exe` digests, `legacy_root` = the repository that owns the retired Python deployment (must resolve), credential ownership as installed. Pass `--authority-root <repo>/data/state` so the marker lands where the fence reads. | `Deployment::load` refuses an unresolvable `legacy_root`, a dirty bundle or a credential contract violation. |
 | 5 | `stockctl start <state-dir> --config stockctl.toml` — runtime boots first (verify rollback → inventory → cutover → open → verify_storage → select_release → observe_host), then execd. | Marker exists: `<authority-root>\rust-authority.v1`. Fence latched: `.venv\Scripts\python.exe -c "from stockbot.shared.legacy_retirement import rust_selected; print(rust_selected())"` → `True`; `python -m stockbot.app.runner` → `LegacyAuthorityRetired`. |
-| 6 | `stockctl health` — `stockctl.json` SERVING, both services RUNNING with `host_safety_verified=true`. `READY` is **not** reachable in this slice (`CALENDAR_LOADED`, `COMMON_TRUTH_HEALTH`, execd broker conditions have no producer yet) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy). |
+| 6 | `stockctl health` — `stockctl.json` SERVING with `legacy_scan_incomplete=false`, both services RUNNING with `host_safety_verified=true`. `READY` is **not** reachable in this slice (`CALENDAR_LOADED`, `COMMON_TRUTH_HEALTH`, execd broker conditions have no producer yet) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy, and on `LEGACY_UNKNOWN` — a document that does not publish `legacy_scan_incomplete` is read as incomplete). |
 | 7 | **Rollback** = `stockctl stop`. Reviving the Python authority is an owner decision, never automatic: the fence stays latched while any of `rust-authority.v1`, `runtime.sqlite`, `execution.sqlite` exists in the state root. | `legacy_retirement.py` (`_AUTHORITY_ARTIFACTS`). |
+
+### Rolling back to a previous ReleaseBundle
+
+`IMP-95-100-RELEASE.md` §3's rollback is a seven-step procedure —
+`NEW_RISK_DRAIN → COMPATIBILITY_RECONCILE → ARTIFACT_CHECKSUM →
+ACTIVE_POINTER_SWAP → SERVICE_RESTART_IF_REQUIRED → BROKER_RECONCILE → READY` —
+and it spans a drain, a pointer swap, a restart and a broker reconcile, so no
+booting process can perform it for itself. A rollback deployment therefore
+carries both halves:
+
+- `rollback_from_revision` — the deployment revision being restored. The boot
+  checksums the installed `stock-runtime.exe`/`stock-execd.exe` against that
+  revision's bundle and refuses to start on a mismatch.
+- `rollback_receipt` — `{ "path": ..., "sha256": ... }`, a content-addressed
+  reference to a `host_rollback_receipt.v1` document. Its `steps` are replayed
+  through `stock_runtime::release::RollbackPlan`, so a missing, partial,
+  duplicated or reordered sequence, an artifact from another bundle, disagreeing
+  digests, or a receipt that does not name this revision and both the previous
+  and superseded bundle ids all refuse. Each step carries `evidence_sha256`; the
+  `ARTIFACT_CHECKSUM` step additionally carries `artifact`,
+  `release_bundle_id`, `expected_sha256` and `observed_sha256`, and its
+  `expected_sha256` must be the digest the previous bundle recorded.
+
+An unproven rollback does **not** kill the service — it produces no host sample,
+so `host_safety_verified` stays false, `READY` is unreachable and `stockctl
+health` exits non-zero, while health, drain and reconcile stay available to
+finish the procedure.
 
 `stockctl reconcile`, `stockctl drain` and `stockctl stop` are all the same
 audited path — a `HumanCommand` through `stock-human` and the authenticated

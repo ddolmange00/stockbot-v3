@@ -84,6 +84,215 @@ impl Fixture {
     }
 }
 
+/// The bundle `support::write_release_bundle` names.
+const PREVIOUS_BUNDLE: &str = "rb-host-deployment";
+/// The revision a rollback fixture restores.
+const ROLLBACK_REVISION: u64 = 7;
+
+impl Fixture {
+    /// Loads this deployment with `receipt` attached, addressed by its own digest.
+    fn with_receipt(&self, tag: &str, receipt: &serde_json::Value) -> Deployment {
+        let path = self.temp.0.join(format!("rollback-receipt-{tag}.json"));
+        fs::write(&path, serde_json::to_vec_pretty(receipt).unwrap()).unwrap();
+        self.attach(
+            tag,
+            Some(serde_json::json!({
+                "path": path, "sha256": support::sha256_of(&path)
+            })),
+        )
+    }
+
+    /// Loads this deployment with an arbitrary `rollback_receipt` value (or none).
+    fn attach(&self, tag: &str, reference: Option<serde_json::Value>) -> Deployment {
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&self.deployment).unwrap()).unwrap();
+        if let Some(reference) = reference {
+            document["rollback_receipt"] = reference;
+        }
+        let path = self.temp.0.join(format!("deployment-{tag}.json"));
+        fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+        Deployment::load(&self.temp.0, &self.temp.0, &path, K::Runtime).unwrap()
+    }
+}
+
+/// §3's seven steps in order, each with the evidence digest it produced.
+fn seven_steps() -> Vec<serde_json::Value> {
+    let evidence = "a".repeat(64);
+    // `support::write_release_bundle` records `stock-runtime` as this digest.
+    let digest = "1".repeat(64);
+    vec![
+        serde_json::json!({"step": "NEW_RISK_DRAIN", "evidence_sha256": evidence}),
+        serde_json::json!({"step": "COMPATIBILITY_RECONCILE", "evidence_sha256": evidence}),
+        serde_json::json!({"step": "ARTIFACT_CHECKSUM", "evidence_sha256": evidence,
+            "artifact": "stock-runtime", "release_bundle_id": PREVIOUS_BUNDLE,
+            "expected_sha256": digest, "observed_sha256": digest}),
+        serde_json::json!({"step": "ACTIVE_POINTER_SWAP", "evidence_sha256": evidence}),
+        serde_json::json!({"step": "SERVICE_RESTART_IF_REQUIRED", "evidence_sha256": evidence}),
+        serde_json::json!({"step": "BROKER_RECONCILE", "evidence_sha256": evidence}),
+        serde_json::json!({"step": "READY", "evidence_sha256": evidence}),
+    ]
+}
+
+fn receipt_of(steps: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "host_rollback_receipt.v1",
+        "previous_revision": ROLLBACK_REVISION,
+        "previous_release_bundle_id": PREVIOUS_BUNDLE,
+        "superseded_release_bundle_id": "rb-host-deployment-2",
+        "steps": steps,
+    })
+}
+
+/// `GPT-AUTO-CHECK-0056` P1-4: selecting the previous artifact is one line of
+/// `IMP-95-100-RELEASE.md` §3, not the procedure. A rollback boot is host-verified only when a
+/// content-addressed receipt replays all seven steps, in order, bound to this revision and to
+/// the previous and superseded bundles; anything less leaves the service running and NOT READY.
+#[test]
+fn rollback_ready_requires_all_seven_existing_steps() {
+    let _serial = serial();
+    let fixture = Fixture::new(Some(ROLLBACK_REVISION));
+
+    // No receipt at all: the artifact selection says nothing about the procedure.
+    let refusal = fixture
+        .attach("absent", None)
+        .observe(NOW_NS, true, true)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        refusal,
+        "host contract: rollback receipt is absent; the seven-step rollback procedure is unproven"
+    );
+
+    // The complete receipt is the only one that verifies.
+    let proven = fixture.with_receipt("complete", &receipt_of(seven_steps()));
+    proven
+        .observe(NOW_NS, true, true)
+        .unwrap()
+        .verify(&proven.compatibility(), NOW_NS, 60_000_000_000)
+        .unwrap();
+
+    // Partial, reordered, duplicated and truncated sequences are all refused by the frozen
+    // plan's own ordering rule — there is no second state machine here.
+    let mut without_ready = seven_steps();
+    without_ready.pop();
+    let mut without_reconcile = seven_steps();
+    without_reconcile.remove(1);
+    let mut duplicated = seven_steps();
+    duplicated.insert(1, seven_steps()[0].clone());
+    let mut reordered = seven_steps();
+    reordered.swap(3, 4);
+    let mut foreign = seven_steps();
+    foreign[2]["release_bundle_id"] = serde_json::json!("rb-freshly-built");
+    let mut mismatched = seven_steps();
+    mismatched[2]["observed_sha256"] = serde_json::json!("2".repeat(64));
+    let mut invented = seven_steps();
+    invented[2]["expected_sha256"] = serde_json::json!("3".repeat(64));
+    invented[2]["observed_sha256"] = serde_json::json!("3".repeat(64));
+    let mut unknown_step = seven_steps();
+    unknown_step[5]["step"] = serde_json::json!("BROKER_RECONCILE_AGAIN");
+    let mut no_evidence = seven_steps();
+    no_evidence[4]["evidence_sha256"] = serde_json::json!("not-a-digest");
+    let mut wrong_artifact = seven_steps();
+    wrong_artifact[2]["artifact"] = serde_json::json!("stock-surface");
+
+    for (tag, steps, reason) in [
+        ("empty", Vec::new(), "does not complete"),
+        ("without-ready", without_ready, "does not complete"),
+        ("without-reconcile", without_reconcile, "out of §3's order"),
+        ("duplicated", duplicated, "out of §3's order"),
+        ("reordered", reordered, "out of §3's order"),
+        ("foreign", foreign, "artifact of another ReleaseBundle"),
+        ("mismatched", mismatched, "artifact digests disagree"),
+        ("invented", invented, "artifact of the previous bundle"),
+        (
+            "wrong-artifact",
+            wrong_artifact,
+            "artifact of the previous bundle",
+        ),
+        ("unknown-step", unknown_step, "outside the frozen procedure"),
+        ("no-evidence", no_evidence, "content-addressed evidence"),
+    ] {
+        let error = fixture
+            .with_receipt(tag, &receipt_of(steps))
+            .observe(NOW_NS, true, true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{tag}: {error}");
+    }
+
+    // The binding: revision, previous bundle, and a superseded bundle that is a different one.
+    for (tag, field, value) in [
+        ("other-revision", "previous_revision", serde_json::json!(8)),
+        (
+            "other-bundle",
+            "previous_release_bundle_id",
+            serde_json::json!("rb-other"),
+        ),
+        (
+            "self-supersede",
+            "superseded_release_bundle_id",
+            serde_json::json!(PREVIOUS_BUNDLE),
+        ),
+        (
+            "blank-supersede",
+            "superseded_release_bundle_id",
+            serde_json::json!("  "),
+        ),
+        (
+            "other-schema",
+            "schema",
+            serde_json::json!("host_rollback_receipt.v2"),
+        ),
+    ] {
+        let mut document = receipt_of(seven_steps());
+        document[field] = value;
+        let error = fixture
+            .with_receipt(tag, &document)
+            .observe(NOW_NS, true, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("does not bind this deployment"),
+            "{tag}: {error}"
+        );
+    }
+
+    // Content addressing: the deployment names one exact document.
+    let swapped = fixture.temp.0.join("rollback-receipt-swapped.json");
+    fs::write(
+        &swapped,
+        serde_json::to_vec_pretty(&receipt_of(seven_steps())).unwrap(),
+    )
+    .unwrap();
+    let error = fixture
+        .attach(
+            "tampered",
+            Some(serde_json::json!({"path": swapped, "sha256": "b".repeat(64)})),
+        )
+        .observe(NOW_NS, true, true)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("not the document this deployment addresses"),
+        "{error}"
+    );
+    let error = fixture
+        .attach(
+            "missing-file",
+            Some(serde_json::json!({
+                "path": fixture.temp.0.join("never-written.json"), "sha256": "c".repeat(64)
+            })),
+        )
+        .observe(NOW_NS, true, true)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("could not be read"), "{error}");
+
+    // A deployment that is not a rollback needs no receipt at all.
+    let forward = Fixture::new(None);
+    forward.load().observe(NOW_NS, true, true).unwrap();
+}
+
 /// The legacy tree is the needle of every cutover gate. A manifest whose `legacy_root`
 /// does not resolve must be refused at load: with a missing needle every gate would pass
 /// and the marker would land on top of a live legacy daemon.

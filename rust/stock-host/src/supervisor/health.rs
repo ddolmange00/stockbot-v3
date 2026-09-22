@@ -119,7 +119,9 @@ pub struct SupervisorHealth {
     pub legacy_daemon_detected: bool,
     /// An autostart entry would bring one back. FAIL.
     pub legacy_autostart_detected: bool,
-    /// An interpreter refused inspection, so the scan is incomplete. WARN.
+    /// An interpreter refused inspection or an autostart store could not be
+    /// enumerated, so the scan cannot say a retired daemon is absent. Unknown
+    /// is not green: `stockctl health` refuses while this is true.
     pub legacy_scan_incomplete: bool,
     /// The scan itself, including the reasons it was incomplete.
     pub legacy: LegacyScan,

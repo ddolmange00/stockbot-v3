@@ -284,6 +284,10 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
     let stale = age.is_none_or(|age| age > i64::try_from(stale_after).unwrap_or(i64::MAX));
     let legacy_daemon = body.get("legacy_daemon_detected") == Some(&Value::Bool(true));
     let legacy_autostart = body.get("legacy_autostart_detected") == Some(&Value::Bool(true));
+    // Absence of a field is not evidence that the scan completed: a document
+    // written by something that does not publish `legacy_scan_incomplete` is
+    // read as incomplete, never as clean (GPT-AUTO-CHECK-0056 P0-6).
+    let legacy_unknown = body.get("legacy_scan_incomplete") != Some(&Value::Bool(false));
     let fault = body
         .get("fault")
         .and_then(Value::as_str)
@@ -291,16 +295,23 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
         .unwrap_or_default();
     let detail = format!(
         "pid {} {} phase={phase} age={}ms legacy_daemon={legacy_daemon} \
-         legacy_autostart={legacy_autostart}{fault}",
+         legacy_autostart={legacy_autostart} legacy_scan_incomplete={legacy_unknown}{fault}",
         record.pid,
         if live { "alive" } else { "GONE" },
         age.map_or_else(|| "?".to_string(), |age| age.to_string()),
     );
-    let ok = live && !stale && !legacy_daemon && !legacy_autostart && phase == "SERVING";
+    let ok = live
+        && !stale
+        && !legacy_daemon
+        && !legacy_autostart
+        && !legacy_unknown
+        && phase == "SERVING";
     let status = if !live {
         "NOT_RUNNING"
     } else if legacy_daemon || legacy_autostart {
         "LEGACY_DAEMON"
+    } else if legacy_unknown {
+        "LEGACY_UNKNOWN"
     } else if stale {
         "STALE"
     } else if ok {
@@ -422,10 +433,10 @@ fn report_health(state_dir: &Path, as_json: bool, config: &Config) -> Result<Exi
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         let width = rows.iter().map(|r| r.document.len()).max().unwrap_or(0);
-        println!("{:<width$}  {:<13}  DETAIL", "DOCUMENT", "STATUS");
+        println!("{:<width$}  {:<14}  DETAIL", "DOCUMENT", "STATUS");
         for row in &rows {
             println!(
-                "{:<width$}  {:<13}  {}",
+                "{:<width$}  {:<14}  {}",
                 row.document, row.status, row.detail
             );
         }

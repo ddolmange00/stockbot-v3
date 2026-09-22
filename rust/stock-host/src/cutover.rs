@@ -12,17 +12,32 @@
 //! (`stockbot/shared/legacy_retirement.py`), so it must never be written while a legacy
 //! trading daemon is still alive — that window kills both authorities at once.
 //!
-//! NOT observed, and therefore still the operator's step before a real cutover: Task Scheduler
-//! registrations. `%SystemRoot%\System32\Tasks` and the HKLM `TaskCache` are both denied to a
-//! normal user, and this host does not spawn `schtasks`/PowerShell to ask.
+//! Scheduled-task registrations are NOT part of this inventory: they are observed by the
+//! supervisor's legacy scan (`crate::supervisor::legacy`), which walks
+//! `%SystemRoot%\System32\Tasks` and refuses to start the platform when that store cannot be
+//! enumerated. `stockctl start` therefore answers the question before this step runs; a
+//! service started by hand, without the supervisor, has not had it answered. Neither path
+//! spawns `schtasks`/PowerShell, and a manual query is development evidence, never the
+//! completion authority stage 95 asks for.
+//!
+//! Every enumeration here refuses rather than reads short: a Startup folder that cannot be
+//! listed, a registry hive that cannot be opened, a value that does not fit the inspection
+//! bound and an enumeration that ends with anything other than "no more items" are all
+//! errors, because an autostart entry that was never read is not an autostart entry that is
+//! absent.
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use stock_runtime::error::ReleaseError;
 use stock_runtime::lifecycle::ServiceKind;
+use stock_runtime::promotion::ReleaseBundleId;
 use stock_runtime::release::verification::decode;
-use stock_runtime::release::{DeploymentRevision, ReleaseBundle, ReleaseBundleDraft, RollbackPlan};
+use stock_runtime::release::{
+    ArtifactEvidence, ArtifactName, DeploymentRevision, ReleaseBundle, ReleaseBundleDraft,
+    RollbackAction, RollbackPlan, RollbackStep,
+};
 
 use crate::safety::{
     self, AuthorityProcess, AuthorityRole, ColdBootInventory, Compatibility, CredentialOwnership,
@@ -64,6 +79,24 @@ pub struct DeploymentManifest {
     /// then checksummed against the previous bundle before anything is selected.
     #[serde(default)]
     pub rollback_from_revision: Option<u64>,
+    /// The receipt proving `IMP-95-100-RELEASE.md` §3's seven steps ran for that revision.
+    /// Required whenever `rollback_from_revision` is set; meaningless otherwise.
+    #[serde(default)]
+    pub rollback_receipt: Option<RollbackReceiptRef>,
+}
+
+/// Where the rollback receipt is and what its bytes must hash to.
+///
+/// The digest is what makes the receipt content-addressed: a deployment names one exact
+/// document, so substituting a more agreeable one after the fact changes the hash and the
+/// rollback stops being proven.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollbackReceiptRef {
+    /// Path to the `host_rollback_receipt.v1` document.
+    pub path: PathBuf,
+    /// Lower-case SHA-256 of that document's bytes.
+    pub sha256: String,
 }
 
 /// One loaded, path-resolved deployment. Construction performs no cutover and no write.
@@ -73,6 +106,10 @@ pub struct Deployment {
     authority_root: PathBuf,
     state_directory: PathBuf,
     kind: ServiceKind,
+    /// Why this rollback boot is not proven, when it is not. Judged once, at load: the
+    /// receipt is an immutable document, so re-reading it every host sample would only
+    /// create a window in which the answer could change.
+    rollback_fault: Option<&'static str>,
 }
 
 impl Deployment {
@@ -107,12 +144,14 @@ impl Deployment {
         fs::canonicalize(&manifest.legacy_root).map_err(|_| {
             HostError::Contract("deployment legacy_root does not resolve; cutover cannot inventory")
         })?;
+        let rollback_fault = unproven_rollback(&manifest, &release);
         Ok(Self {
             manifest,
             release,
             authority_root: authority_root.to_path_buf(),
             state_directory: state_directory.to_path_buf(),
             kind,
+            rollback_fault,
         })
     }
 
@@ -127,6 +166,10 @@ impl Deployment {
     /// A rollback boot may only serve the previous bundle's OWN binaries. The artifacts are
     /// this process's image and its sibling service image — what the installer actually left
     /// on disk — not a declared digest.
+    ///
+    /// This is §3's *old artifact 존재/checksum* line and nothing more. Whether the other six
+    /// steps ran is `unproven_rollback`'s question, answered at load and enforced by
+    /// [`Deployment::observe`].
     pub fn verify_rollback(&self) -> Result<()> {
         let Some(revision) = self.manifest.rollback_from_revision else {
             return Ok(());
@@ -166,12 +209,22 @@ impl Deployment {
 
     /// Complete current sample. `execution_connected` is the live peer state this tick and
     /// `storage_verified` is the result of the caller's `verify_storage` — neither is declared.
+    ///
+    /// A rollback boot whose receipt does not replay §3's seven steps produces no sample at
+    /// all: `host_safety_verified` stays false, the service keeps serving read-only and
+    /// `READY` is unreachable (`GPT-AUTO-CHECK-0056` P1-4). Refusing READY rather than the
+    /// process is the point — a rollback that has not finished its procedure is exactly the
+    /// state an operator still has to drive, and killing the service would take away the
+    /// health, drain and reconcile it is driven with.
     pub fn observe(
         &self,
         now_unix_ns: i64,
         execution_connected: bool,
         storage_verified: bool,
     ) -> Result<HostObservation> {
+        if let Some(fault) = self.rollback_fault {
+            return Err(HostError::Contract(fault));
+        }
         Ok(HostObservation {
             inventory: self.inventory(now_unix_ns)?,
             compatibility: self.compatibility(),
@@ -234,6 +287,9 @@ impl Deployment {
         let autostart = self.autostart_references_legacy(&legacy_root)?;
         Ok(ColdBootInventory {
             observed_at_ns: now_unix_ns,
+            // Every store this inventory reads either answered or refused: an unreadable
+            // process, Startup folder, registry hive or enumeration is an `Err` above, not a
+            // quiet zero. The scheduled-task store is the supervisor's scan (module docs).
             complete: true,
             processes: roles,
             old_autostart_enabled: Some(autostart),
@@ -248,6 +304,163 @@ impl Deployment {
         }
         registry_autostart_references(legacy_root)
     }
+}
+
+const ROLLBACK_RECEIPT_SCHEMA: &str = "host_rollback_receipt.v1";
+
+/// The durable record of one executed rollback.
+///
+/// It is not a second state machine: every ordering, identity and checksum rule below is
+/// `stock_runtime::release::RollbackPlan`'s, replayed step by step. The receipt only carries
+/// what the procedure produced, because the seven steps span a drain, a pointer swap, a
+/// restart and a broker reconcile — nothing a booting process can perform for itself.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RollbackReceipt {
+    schema: String,
+    /// The deployment revision restored (§2 `revision`, §3's only input).
+    previous_revision: u64,
+    /// The bundle that revision shipped, which is the bundle this boot serves.
+    previous_release_bundle_id: String,
+    /// The bundle rolled back FROM. Restoring the bundle already running is not a rollback.
+    superseded_release_bundle_id: String,
+    /// §3's steps, in the order they were completed.
+    steps: Vec<RollbackReceiptStep>,
+}
+
+/// One completed step and the evidence it produced.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RollbackReceiptStep {
+    /// A `RollbackStep` contract string.
+    step: String,
+    /// Digest of what this step left behind (drain record, swap log, reconcile report).
+    evidence_sha256: String,
+    /// `ARTIFACT_CHECKSUM` only: which artifact was checked, under which bundle, and the two
+    /// digests that had to agree.
+    #[serde(default)]
+    artifact: Option<String>,
+    #[serde(default)]
+    release_bundle_id: Option<String>,
+    #[serde(default)]
+    expected_sha256: Option<String>,
+    #[serde(default)]
+    observed_sha256: Option<String>,
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The artifact evidence `ARTIFACT_CHECKSUM` carries, refused unless it names one of the
+/// previous bundle's own service artifacts with the digest that bundle recorded.
+fn receipt_artifact(
+    entry: &RollbackReceiptStep,
+    previous: &ReleaseBundle,
+) -> Option<ArtifactEvidence> {
+    let name = entry.artifact.as_deref()?;
+    let recorded = match name {
+        "stock-runtime" => previous.rust().stock_runtime_sha256(),
+        "stock-execd" => previous.rust().stock_execd_sha256(),
+        _ => return None,
+    };
+    let expected = entry.expected_sha256.as_deref()?;
+    let observed = entry.observed_sha256.as_deref()?;
+    // A receipt that supplies its own "expected" digest would be checking itself.
+    if expected != recorded {
+        return None;
+    }
+    ArtifactEvidence::new(
+        ArtifactName::new(name).ok()?,
+        ReleaseBundleId::new(entry.release_bundle_id.clone()?).ok()?,
+        expected,
+        observed,
+    )
+    .ok()
+}
+
+/// Why this rollback boot is unproven, or `None` when it is proven — or is not a rollback.
+///
+/// `IMP-95-100-RELEASE.md` §3 and `IN-0074`: a rollback is the seven-step procedure, not the
+/// selection of an older artifact. `Deployment::verify_rollback` proves the selection; this
+/// proves the procedure, by replaying the receipt through the frozen plan. Missing, partial,
+/// duplicated, reordered, foreign-bundle and mismatched-digest receipts all refuse, each
+/// through the rule `RollbackPlan` already owns.
+fn unproven_rollback(
+    manifest: &DeploymentManifest,
+    release: &ReleaseBundle,
+) -> Option<&'static str> {
+    use sha2::{Digest, Sha256};
+    let revision = manifest.rollback_from_revision?;
+    let Some(reference) = &manifest.rollback_receipt else {
+        return Some("rollback receipt is absent; the seven-step rollback procedure is unproven");
+    };
+    let Ok(bytes) = fs::read(&reference.path) else {
+        return Some("rollback receipt could not be read");
+    };
+    if !is_sha256(&reference.sha256) || hex::encode(Sha256::digest(&bytes)) != reference.sha256 {
+        return Some("rollback receipt is not the document this deployment addresses");
+    }
+    let Ok(receipt) = decode::<RollbackReceipt>(&bytes) else {
+        return Some("rollback receipt is not host_rollback_receipt.v1");
+    };
+    if receipt.schema != ROLLBACK_RECEIPT_SCHEMA
+        || receipt.previous_revision != revision
+        || receipt.previous_release_bundle_id != release.release_bundle_id().as_str()
+        || receipt.superseded_release_bundle_id.trim().is_empty()
+        || receipt.superseded_release_bundle_id == receipt.previous_release_bundle_id
+    {
+        return Some("rollback receipt does not bind this deployment revision and ReleaseBundle");
+    }
+    let Ok(bundle) = ReleaseBundleId::new(receipt.previous_release_bundle_id.clone()) else {
+        return Some("rollback receipt does not bind this deployment revision and ReleaseBundle");
+    };
+    let mut plan = RollbackPlan::new(DeploymentRevision::new(revision), bundle);
+    for entry in &receipt.steps {
+        let Ok(step) = RollbackStep::from_code(&entry.step) else {
+            return Some("rollback receipt names a step outside the frozen procedure");
+        };
+        if !is_sha256(&entry.evidence_sha256) {
+            return Some("rollback receipt step carries no content-addressed evidence");
+        }
+        let action = match step {
+            RollbackStep::NewRiskDrain => RollbackAction::NewRiskDrain,
+            RollbackStep::CompatibilityReconcile => RollbackAction::CompatibilityReconcile,
+            RollbackStep::ArtifactChecksum => match receipt_artifact(entry, release) {
+                Some(evidence) => RollbackAction::ArtifactChecksum(evidence),
+                None => {
+                    return Some(
+                        "rollback receipt does not checksum an artifact of the previous bundle",
+                    );
+                }
+            },
+            RollbackStep::ActivePointerSwap => RollbackAction::ActivePointerSwap,
+            RollbackStep::ServiceRestartIfRequired => RollbackAction::ServiceRestartIfRequired,
+            RollbackStep::BrokerReconcile => RollbackAction::BrokerReconcile,
+            RollbackStep::Ready => RollbackAction::Ready,
+        };
+        // Each refusal keeps the plan's own reason: "this step is not next" and "this artifact
+        // belongs to another bundle" are different failures for an operator to act on.
+        match plan.complete(action) {
+            Ok(_) => {}
+            Err(ReleaseError::ForeignBundle { .. }) => {
+                return Some("rollback receipt checksums an artifact of another ReleaseBundle");
+            }
+            Err(ReleaseError::ChecksumMismatch { .. }) => {
+                return Some("rollback receipt artifact digests disagree");
+            }
+            Err(_) => {
+                return Some("rollback receipt steps are missing, duplicated or out of §3's order");
+            }
+        }
+    }
+    if !plan.is_ready() {
+        return Some("rollback receipt does not complete §3's seven-step procedure");
+    }
+    None
 }
 
 /// Legacy `RuntimeStateStore` holdings under the authority root and under each mode partition.
@@ -603,7 +816,9 @@ fn image_path(pid: u32) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn registry_autostart_references(legacy_root: &Path) -> Result<bool> {
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+    };
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumValueW,
         RegOpenKeyExW,
@@ -657,8 +872,18 @@ fn registry_autostart_references(legacy_root: &Path) -> Result<bool> {
                         "autostart registry value exceeds the inspection bound",
                     ));
                 }
-                if status != ERROR_SUCCESS {
+                // Only "there are no more values" ends a clean walk. Any other
+                // status is the enumeration failing part way through, which would
+                // otherwise be indistinguishable from a hive that carried nothing.
+                if status == ERROR_NO_MORE_ITEMS {
                     break;
+                }
+                if status != ERROR_SUCCESS {
+                    // SAFETY: `key` came from RegOpenKeyExW above.
+                    unsafe { RegCloseKey(key) };
+                    return Err(HostError::Contract(
+                        "autostart registry enumeration failed before it ended",
+                    ));
                 }
                 let read = usize::try_from(data_length).unwrap_or(0).min(data.len());
                 if bytes_reference(&data[..read], legacy_root) {
