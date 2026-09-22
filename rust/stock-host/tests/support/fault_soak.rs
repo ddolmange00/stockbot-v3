@@ -24,7 +24,9 @@ pub fn release() -> ReleaseBundle {
         "python": { "version": "3.12", "uv_lock_sha256": h, "stockcore_wheel_sha256": h },
         "ui": { "pnpm_lock_sha256": h, "asset_manifest_sha256": h },
         "schemas": { "semantic_abi_sha256": h, "strategy_package_schema_sha256": h, "proto_sha256": h },
-        "broker_error_taxonomy_identity": stock_execution::current_broker_error_taxonomy_identity().as_str(),
+        "broker_error_taxonomy_identity": stock_execution::current_broker_error_taxonomy_identity()
+            .expect("the kernel renders a canonical taxonomy identity")
+            .as_str(),
         "supply_chain": null, "package_set_hash": h, "config_schema_hash": h,
         "built_at_ns": 1, "target": "offline-fixture"
     })).unwrap();
