@@ -140,6 +140,25 @@ impl Fixture {
         ]
     }
 
+    /// Commits everything in the worktree, so a test can change what the tree
+    /// holds and produce a second manifest from the same fixture.
+    fn commit(&self, message: &str) {
+        git(&self.repo, &["add", "-A"]);
+        git(
+            &self.repo,
+            &[
+                "-c",
+                "user.email=release@example.invalid",
+                "-c",
+                "user.name=release",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        );
+    }
+
     fn run(&self, arguments: &[String]) -> Output {
         Command::new(BIN).args(arguments).output().unwrap()
     }
@@ -182,14 +201,11 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// Dropping one argument must refuse, name the axis, and leave no file.
-fn refuses_without(dropped: &str, expected: &str) {
-    let fixture = Fixture::new(true);
-    let out = fixture.root.join("manifest.json");
-    let full = fixture.arguments(&out);
+/// Every argument except the given flag and its values.
+fn without(arguments: Vec<String>, dropped: &str) -> Vec<String> {
     let mut trimmed = Vec::new();
     let mut skip = false;
-    for argument in full {
+    for argument in arguments {
         if skip {
             skip = false;
             continue;
@@ -200,6 +216,14 @@ fn refuses_without(dropped: &str, expected: &str) {
         }
         trimmed.push(argument);
     }
+    trimmed
+}
+
+/// Dropping one argument must refuse, name the axis, and leave no file.
+fn refuses_without(dropped: &str, expected: &str) {
+    let fixture = Fixture::new(true);
+    let out = fixture.root.join("manifest.json");
+    let trimmed = without(fixture.arguments(&out), dropped);
     let output = fixture.run(&trimmed);
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     let message = stderr(&output);
@@ -294,13 +318,133 @@ fn a_missing_lock_is_refused_by_path() {
 
 #[test]
 fn axes_without_a_producer_are_refused_by_name() {
-    refuses_without("--proto", "schemas.proto_sha256");
-    refuses_without("--package-set", "package_set_hash");
     refuses_without("--config-schema", "config_schema_hash");
     refuses_without("--stockcore-wheel", "python.stockcore_wheel_sha256");
     refuses_without("--asset-manifest", "ui.asset_manifest_sha256");
     refuses_without("--python-version", "--python-version");
     refuses_without("--artifact-dir", "rust.stock_runtime_sha256");
+}
+
+/// The two tree-derived axes are functions of the checkout, not of the flags:
+/// a member's bytes, and the set of members itself, are what move them.
+#[test]
+fn the_tree_derived_axes_follow_the_committed_tree() {
+    let fixture = Fixture::new(true);
+    let first = fixture.root.join("first.json");
+    assert_eq!(fixture.produce(&first).status.code(), Some(0));
+    let before: Value = serde_json::from_slice(&fs::read(&first).unwrap()).unwrap();
+
+    // One byte of one proto: the proto axis moves, the package axis does not.
+    write(
+        &fixture
+            .repo
+            .join("rust/stock-domain/proto/stock_ipc.v1.proto"),
+        b"package stock.ipc.v1;
+// one comment
+",
+    );
+    fixture.commit("edit a proto");
+    let second = fixture.root.join("second.json");
+    assert_eq!(fixture.produce(&second).status.code(), Some(0));
+    let edited: Value = serde_json::from_slice(&fs::read(&second).unwrap()).unwrap();
+    assert_ne!(
+        edited.pointer("/schemas/proto_sha256"),
+        before.pointer("/schemas/proto_sha256")
+    );
+    assert_eq!(edited["package_set_hash"], before["package_set_hash"]);
+
+    // A second strategy package joins the set without any new flag.
+    write(
+        &fixture
+            .repo
+            .join("strategies/packages/ACC/1.0.0/strategy.toml"),
+        b"id = \"ACC\"
+",
+    );
+    fixture.commit("add a package");
+    let third = fixture.root.join("third.json");
+    // No new flag: the declaration is dropped and the tree supplies the set.
+    let grown_arguments = without(fixture.arguments(&third), "--package-set");
+    let output = fixture.run(&grown_arguments);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let grown: Value = serde_json::from_slice(&fs::read(&third).unwrap()).unwrap();
+    assert_ne!(grown["package_set_hash"], edited["package_set_hash"]);
+    assert_eq!(
+        grown.pointer("/schemas/proto_sha256"),
+        edited.pointer("/schemas/proto_sha256")
+    );
+    for manifest in [&before, &edited, &grown] {
+        for pointer in ["/schemas/proto_sha256", "/package_set_hash"] {
+            assert_eq!(
+                manifest.pointer(pointer).unwrap().as_str().map(str::len),
+                Some(64)
+            );
+        }
+    }
+}
+
+/// The set flags are assertions about the checkout. Declaring a set the tree
+/// does not hold means the operator and the checkout disagree about what this
+/// release contains, and the manifest is refused rather than quietly produced
+/// from the tree's own membership.
+#[test]
+fn a_membership_assertion_that_disagrees_with_the_tree_is_refused() {
+    let fixture = Fixture::new(true);
+    let out = fixture.root.join("manifest.json");
+
+    // One member left out of the declaration.
+    let full = fixture.arguments(&out);
+    let dropped = fixture
+        .repo
+        .join("rust/stock-strategy/proto/stock_strategy.v1.proto");
+    let mut trimmed = Vec::new();
+    let mut index = 0;
+    while index < full.len() {
+        if full[index] == "--proto" && full[index + 1] == dropped.display().to_string() {
+            index += 2;
+            continue;
+        }
+        trimmed.push(full[index].clone());
+        index += 1;
+    }
+    let output = fixture.run(&trimmed);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.contains("schemas.proto_sha256"), "{message}");
+    assert!(message.contains("--proto declared"), "{message}");
+    assert!(!out.exists());
+
+    // One member too many.
+    let mut extra = fixture.arguments(&out);
+    extra.push("--package-set".into());
+    extra.push(fixture.repo.join("uv.lock").display().to_string());
+    let output = fixture.run(&extra);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("package_set_hash"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists());
+
+    // A declared member that is not in the checkout at all.
+    let mut outside = fixture.arguments(&out);
+    outside.push("--proto".into());
+    outside.push(
+        fixture
+            .artifacts
+            .join("stock-runtime.exe")
+            .display()
+            .to_string(),
+    );
+    let output = fixture.run(&outside);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("outside --repo"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists());
 }
 
 #[test]

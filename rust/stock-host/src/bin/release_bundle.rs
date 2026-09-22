@@ -21,12 +21,47 @@
 //! | `ui.pnpm_lock_sha256` | `stockbot/surface/dashboard/v2/pnpm-lock.yaml` |
 //! | `schemas.semantic_abi_sha256` | `strategies/schema/semantic_abi.v1.json` |
 //! | `schemas.strategy_package_schema_sha256` | `strategies/schema/strategy_package.v1.json` |
+//! | `schemas.proto_sha256` | every tracked `*.proto` ([`PROTO_SET`]) |
+//! | `package_set_hash` | every tracked file under `strategies/packages` ([`PACKAGE_SET`]) |
 //! | `broker_error_taxonomy_identity` | `stock_execution::current_broker_error_taxonomy_identity` |
 //!
 //! The three lock digests are the **raw file digests** on purpose:
 //! `stock_runtime::supply_chain` compares each of them against the digest of
 //! the very bytes the supply-chain inventory was taken from, so any other
 //! encoding would make every manifest NOT_VERIFIED.
+//!
+//! # The two tree-derived sets
+//!
+//! §1 names `proto_sha256` and `package_set_hash` and defines neither, so the
+//! rule is derived from where those contracts actually live rather than
+//! invented:
+//!
+//! * `schemas.proto_sha256` sits beside `semantic_abi_sha256` and
+//!   `strategy_package_schema_sha256`, and both of those are the digest of a
+//!   schema *file*. The proto axis is the same thing for the schema that has
+//!   two files: `rust/stock-domain/proto/stock_ipc.v1.proto` and
+//!   `rust/stock-strategy/proto/stock_strategy.v1.proto`. §1 never says
+//!   "descriptor set", and producing one would need `protoc`, which this
+//!   repository's build does not have as an input.
+//! * `package_set_hash` is the identity of the strategy packages a release
+//!   carries. Their canonical form in this tree is the authoring source under
+//!   `strategies/packages/<ID>/<VERSION>/`. The compiled `package_hash`
+//!   (`stock_domain::package::package_hash`) would be the stronger identity,
+//!   but it is a function of `compiler_version`, and no file in this tree
+//!   declares one — every call site takes it as an argument — so deriving it
+//!   here would mean inventing that version.
+//!
+//! Both fold **path and bytes**, unlike [`file_set_digest`]: the members are
+//! repository paths, and a proto moved to another package or a package
+//! published under a different id/version is a different contract set even when
+//! the bytes are identical. `file_set_digest` excludes paths for the opposite
+//! reason — its inputs are operator-declared absolute paths, which differ per
+//! machine.
+//!
+//! `--proto` and `--package-set` remain accepted, as **membership assertions**:
+//! the declared files must be exactly the set the tree holds, so a proto added
+//! or removed without the operator noticing refuses the manifest instead of
+//! silently changing the axis.
 //!
 //! Supplied by the operator, because this repository contains no canonical
 //! producer for them and guessing one would be exactly the *"대충 다 됨"* §1
@@ -35,24 +70,26 @@
 //! - `rust.stock_runtime_sha256`, `rust.stock_execd_sha256`,
 //!   `rust.stock_surface_sha256` — build outputs, not tree contents
 //!   (`--stock-runtime` / `--stock-execd` / `--stock-surface`, or
-//!   `--artifact-dir` holding all three). `stock-surface` has no `[[bin]]` in
-//!   this workspace at all, so it has no default even when the others do.
+//!   `--artifact-dir` holding all three). All three services now have a
+//!   `[[bin]]` in `stock-host`, so one `--artifact-dir` covers them.
 //! - `python.version`, `python.stockcore_wheel_sha256` — `pyproject.toml` pins
 //!   a range (`>=3.11`), not a version, and the `stockcore` wheel is a maturin
 //!   output.
 //! - `ui.asset_manifest_sha256` — the desk build is `vite-plugin-singlefile`
 //!   and emits no asset manifest.
-//! - `schemas.proto_sha256` — two proto contracts exist
-//!   (`stock-domain/proto/stock_ipc.v1.proto`,
-//!   `stock-strategy/proto/stock_strategy.v1.proto`) and no rule anywhere says
-//!   how one digest covers both, so the operator declares the membership.
-//! - `package_set_hash`, `config_schema_hash` — no file or function in the tree
-//!   produces either.
+//! - `config_schema_hash` — IN-0044's configuration schema exists only as Rust
+//!   types (`stock_runtime::config::RuntimeConfigSnapshot`, whose contract
+//!   string is `CONFIG_SCHEMA = "runtime-config.v2"`). No schema document is
+//!   produced anywhere in the tree, so there is nothing to digest and this
+//!   binary refuses the axis by name instead of digesting a source file whose
+//!   comments would move the hash, or hashing a version string nobody declared
+//!   as this axis. The files under `config/` are policy *data*, not that
+//!   schema.
 //!
-//! A file-set axis given exactly one path is that file's digest. Given several,
-//! it is a domain-separated fold over the bytes in the declared order
-//! ([`file_set_digest`]) — never over path names, so the digest does not depend
-//! on where the operator keeps the inputs.
+//! An operator-declared axis given exactly one path is that file's digest.
+//! Given several, it is a domain-separated fold over the bytes in the declared
+//! order ([`file_set_digest`]) — never over path names, so the digest does not
+//! depend on where the operator keeps the inputs.
 //!
 //! # What this binary deliberately does not decide
 //!
@@ -80,12 +117,42 @@ const USAGE: &str = concat!(
     "  [--release-id ID] [--built-at-ns NS] [--supply-chain JSON]\n",
     "  [--artifact-dir DIR] [--stock-runtime FILE] [--stock-execd FILE] [--stock-surface FILE]\n",
     "  --python-version VERSION --stockcore-wheel FILE --asset-manifest FILE\n",
-    "  --proto FILE... --package-set FILE... --config-schema FILE...\n",
+    "  --config-schema FILE...\n",
+    "  [--proto FILE...] [--package-set FILE...]  (assert the tree's membership)\n",
     "Exit 0: manifest written; 2: refused (nothing written)."
 );
 
 /// Domain separator of the multi-input file-set encoding.
 const FILE_SET_DOMAIN: &[u8] = b"stockbot.release-bundle.file-set.v1\0";
+
+/// A manifest axis derived from every tracked file matching one pathspec.
+struct TreeSet {
+    /// Manifest field this produces.
+    axis: &'static str,
+    /// Flag that asserts its membership.
+    flag: &'static str,
+    /// `git ls-files` pathspec naming the members.
+    pathspec: &'static str,
+    /// Domain separator of this axis's encoding. Distinct per axis, so the same
+    /// bytes under two axes never produce the same digest.
+    domain: &'static [u8],
+}
+
+/// Both proto contracts of the workspace.
+const PROTO_SET: TreeSet = TreeSet {
+    axis: "schemas.proto_sha256",
+    flag: "--proto",
+    pathspec: "*.proto",
+    domain: b"stockbot.release-bundle.proto-set.v1\0",
+};
+
+/// The authoring source of every strategy package the release carries.
+const PACKAGE_SET: TreeSet = TreeSet {
+    axis: "package_set_hash",
+    flag: "--package-set",
+    pathspec: "strategies/packages",
+    domain: b"stockbot.release-bundle.package-set.v1\0",
+};
 
 /// `[toolchain] channel` lives here; `rust.toolchain` is that string.
 const TOOLCHAIN: &str = "rust/rust-toolchain.toml";
@@ -123,8 +190,11 @@ struct Args {
     python_version: Option<String>,
     stockcore_wheel: Option<PathBuf>,
     asset_manifest: Option<PathBuf>,
+    /// Membership assertion for [`PROTO_SET`]; the digest is the tree's.
     proto: Vec<PathBuf>,
+    /// Membership assertion for [`PACKAGE_SET`]; the digest is the tree's.
     package_set: Vec<PathBuf>,
+    /// The one axis this repository has no producer for at all.
     config_schema: Vec<PathBuf>,
 }
 
@@ -190,9 +260,11 @@ fn read(path: &Path, axis: &str) -> Result<Vec<u8>> {
     fs::read(path).map_err(|error| format!("{axis}: {}: {error}", path.display()).into())
 }
 
-/// One declared input is its own digest; several are folded, length-prefixed,
-/// in the declared order. Path names are excluded so the same bytes produce the
-/// same axis on any machine.
+/// An operator-declared axis (`config_schema_hash`): one declared input is its
+/// own digest; several are folded, length-prefixed, in the declared order. Path
+/// names are excluded so the same bytes produce the same axis on any machine —
+/// the opposite choice from [`tree_set_digest`], whose members are repository
+/// paths rather than wherever the operator keeps a file.
 fn file_set_digest(paths: &[PathBuf], axis: &str, flag: &str) -> Result<String> {
     let [first, rest @ ..] = paths else {
         return Err(format!(
@@ -209,6 +281,90 @@ fn file_set_digest(paths: &[PathBuf], axis: &str, flag: &str) -> Result<String> 
     hash.update((paths.len() as u64).to_be_bytes());
     for bytes in std::iter::once(Ok(first)).chain(rest.iter().map(|path| read(path, axis))) {
         let bytes = bytes?;
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(&bytes);
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
+/// The members of a tree-derived set, repository-relative and sorted.
+///
+/// `git ls-files` is the membership, so an untracked file cannot enter an axis
+/// and a tracked one cannot be left out of it by forgetting a flag.
+fn members(repo: &Path, set: &TreeSet) -> Result<Vec<String>> {
+    let listed = git(repo, &["ls-files", "-z", "--", set.pathspec])?;
+    let mut members: Vec<String> = listed
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect();
+    members.sort();
+    if members.is_empty() {
+        return Err(format!(
+            "{}: no tracked file matches {} in {}",
+            set.axis,
+            set.pathspec,
+            repo.display()
+        )
+        .into());
+    }
+    Ok(members)
+}
+
+/// Refuses unless the operator declared exactly the set the tree holds.
+///
+/// The flags are assertions, not inputs: the digest is the tree's either way,
+/// so a declaration that disagrees means the operator and the checkout disagree
+/// about what this release contains, and that is the moment to stop.
+fn assert_membership(
+    repo: &Path,
+    set: &TreeSet,
+    declared: &[PathBuf],
+    tree: &[String],
+) -> Result<()> {
+    let root = fs::canonicalize(repo).map_err(|error| format!("{}: {error}", set.axis))?;
+    let mut given = Vec::new();
+    for path in declared {
+        let resolved = fs::canonicalize(path)
+            .map_err(|error| format!("{}: {}: {error}", set.axis, path.display()))?;
+        let relative = resolved.strip_prefix(&root).map_err(|_| {
+            format!(
+                "{}: {} is outside --repo; this axis is derived from the tree",
+                set.axis,
+                path.display()
+            )
+        })?;
+        given.push(relative.to_string_lossy().replace('\\', "/"));
+    }
+    given.sort();
+    if given != tree {
+        return Err(format!(
+            "{}: {} declared {given:?}, but {} holds {tree:?}",
+            set.axis, set.flag, set.pathspec
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// A tree-derived axis: a domain-separated fold over every member's repository
+/// path and bytes, both length-prefixed, in sorted path order.
+///
+/// The path is inside the digest because it is the member's identity: a proto
+/// moved into another package, or a package published under a different
+/// id/version, is a different contract set even with identical bytes.
+fn tree_set_digest(repo: &Path, set: &TreeSet, declared: &[PathBuf]) -> Result<String> {
+    let tree = members(repo, set)?;
+    if !declared.is_empty() {
+        assert_membership(repo, set, declared, &tree)?;
+    }
+    let mut hash = Sha256::new();
+    hash.update(set.domain);
+    hash.update((tree.len() as u64).to_be_bytes());
+    for member in &tree {
+        let bytes = read(&repo.join(member), set.axis)?;
+        hash.update((member.len() as u64).to_be_bytes());
+        hash.update(member.as_bytes());
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(&bytes);
     }
@@ -417,15 +573,14 @@ fn run() -> Result<u8> {
         "schemas": {
             "semantic_abi_sha256": repo_digest(&repo, SEMANTIC_ABI)?,
             "strategy_package_schema_sha256": repo_digest(&repo, PACKAGE_SCHEMA)?,
-            "proto_sha256": file_set_digest(&args.proto, "schemas.proto_sha256", "--proto")?,
+            "proto_sha256": tree_set_digest(&repo, &PROTO_SET, &args.proto)?,
         },
         "broker_error_taxonomy_identity": taxonomy.as_str(),
         "supply_chain": match args.supply_chain.as_deref() {
             Some(path) => supply_chain(path)?,
             None => Value::Null,
         },
-        "package_set_hash": file_set_digest(
-            &args.package_set, "package_set_hash", "--package-set")?,
+        "package_set_hash": tree_set_digest(&repo, &PACKAGE_SET, &args.package_set)?,
         "config_schema_hash": file_set_digest(
             &args.config_schema, "config_schema_hash", "--config-schema")?,
         "built_at_ns": built_at_ns,
@@ -483,11 +638,11 @@ mod tests {
 
     #[test]
     fn an_undeclared_file_set_names_its_axis_and_flag() {
-        let error = file_set_digest(&[], "package_set_hash", "--package-set")
+        let error = file_set_digest(&[], "config_schema_hash", "--config-schema")
             .expect_err("no producer exists");
         let message = error.to_string();
-        assert!(message.contains("package_set_hash"), "{message}");
-        assert!(message.contains("--package-set"), "{message}");
+        assert!(message.contains("config_schema_hash"), "{message}");
+        assert!(message.contains("--config-schema"), "{message}");
     }
 
     #[test]

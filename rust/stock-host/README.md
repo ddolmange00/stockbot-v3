@@ -5,6 +5,8 @@ hosts. They own only their respective `runtime.sqlite` / `execution.sqlite`.
 No provider/broker calls, credential loading, live enable, kill changes or order
 submission are wired. This is an IMP-60 host composition slice, not PLATFORM-100
 completion or a Windows Service Control Manager installer.
+`stock-surface` is the third IMP-60 service and owns no database at all — see
+[stock-surface](#stock-surface--the-read-model-process).
 
 Run either binary with an explicit state directory. No environment file is read:
 
@@ -63,6 +65,46 @@ Runtime-only flags: `--human-pipe <namespace> --human-sid <operator SID>
 <human-state-directory> <namespace> <runtime-sid>` is the client);
 `--boot <runtime boot inputs> --boot-sha256 <hash>` pin the provider/capability
 composition. Execd refuses both groups.
+
+## stock-surface — the read model process
+
+```text
+stock-surface <state-directory> --deployment <host_deployment.v1>
+```
+
+The third service of IMP-60 §1. It serves one deployment **read-only** and is
+the producer of the `rust.stock_surface_sha256` axis of
+`IMP-95-100-RELEASE.md` §1.
+
+What it does: loads and verifies the deployment manifest, then publishes one
+JSON document per change on stdout (`service`, `lifecycle_state`,
+`readiness_declared`, `release_identity`, `broker_write_capable`,
+`execution_connected`, `read_model_endpoint`, `next_shutdown_step`,
+`observed_at_ns`) and answers the same `HEALTH`/`DRAIN`/`STOP` stdin contract.
+`DRAIN`/`STOP`/Ctrl-C run its two-step §10 plan (`RELEASE_LEASE`, `STOP`).
+
+What it does not do, each of them a refusal rather than an omission:
+
+- **No database and no lease.** `DurableExecution` has no file for this service,
+  so the state directory is untouched — no `*.sqlite`, no marker. The
+  `RELEASE_LEASE` step therefore has nothing to release yet; it gains content
+  when the `human.sqlite` writer is wired.
+- **No cutover.** Latching the Python fence is the authority write of the
+  services that own the databases. This process never writes it.
+- **No order capability.** `--pipe` is refused (`no execution transport`), so no
+  execution frame can be addressed to it, and `Deployment::load` already refuses
+  a manifest that grants the surface broker credentials.
+- **Never READY.** IMP-60 §8 declares no readiness conditions for the surface,
+  and the lifecycle kernel refuses to answer readiness for a service nobody
+  wrote conditions for, so the state stays `STARTING`. A process that is up is
+  not a service that is ready.
+- **No HTTP/WS read model yet.** `read_model_endpoint` is `null` and there is no
+  `--listen`: the `stock-surface` *crate* is a pure kernel with no server
+  dependency, and an unknown option refuses the boot rather than being ignored.
+  Wiring the read model is the UI slice, not this one.
+
+`stockctl` does not supervise it yet (`supervisor::Supervisor` manages the
+runtime and execd pair); start it directly.
 
 ## Cutover runbook — one order, every step verifiable (S8 H, PLAN 95)
 

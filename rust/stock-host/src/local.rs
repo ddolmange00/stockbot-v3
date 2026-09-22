@@ -4,7 +4,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use stock_domain::sqlite::LeasePolicy;
-use stock_runtime::lifecycle::{ConditionStatement, ServiceKind, ServiceState};
+use stock_runtime::lifecycle::{
+    ConditionStatement, PendingWork, ServiceFsm, ServiceKind, ServiceState, ShutdownStep,
+};
 use tokio::sync::mpsc;
 
 use crate::composition::{BootInputs, RuntimeComposition, RuntimeInput};
@@ -308,6 +310,12 @@ fn commands() -> mpsc::Receiver<Command> {
 }
 
 async fn run(kind: ServiceKind, options: Options) -> Result<()> {
+    // The read model owns no database, no lease and no transport, so it shares
+    // none of the machinery below: `HostService::open` refuses this service
+    // outright (`crate::service`) because `DurableExecution` has no file for it.
+    if kind == ServiceKind::Surface {
+        return surface(options).await;
+    }
     #[cfg(windows)]
     let mut human = match options.human {
         Some(config) if kind == ServiceKind::Runtime => {
@@ -599,6 +607,163 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         if encoded != previous {
             output.publish(encoded.clone());
             previous = encoded;
+        }
+    }
+}
+
+/// What `stock-surface.exe` publishes, one JSON document per line, on change
+/// and on every `HEALTH` request.
+///
+/// It carries no timestamp of its own: the document would then change on every
+/// tick and "on change" would mean "twenty times a second". When the document
+/// was seen is the reader's fact, and `crate::supervisor` already stamps it
+/// (`ChildMeta::last_snapshot_ns`).
+///
+/// Deliberately NOT [`crate::service::Snapshot`]: that document's fields are
+/// statements about a durable writer, an execution peer, a lease token and a
+/// readiness set this process has none of. Publishing them as `false`/`0` would
+/// describe machinery that is absent as machinery that is idle.
+#[derive(serde::Serialize)]
+struct SurfaceSnapshot {
+    /// Always `STOCK_SURFACE`.
+    service: ServiceKind,
+    /// §8 state. Never `READY` — see [`surface`].
+    lifecycle_state: ServiceState,
+    /// Whether §8 declares readiness conditions for this service. Read from
+    /// [`ServiceKind::required_conditions`] rather than asserted, so wiring
+    /// conditions for the surface changes this document by itself.
+    readiness_declared: bool,
+    /// Identity of the `ReleaseBundle` this process serves.
+    release_identity: String,
+    /// No broker client is constructed here, and [`Deployment::load`] runs
+    /// `CredentialOwnership::verify`, which refuses a manifest that grants this
+    /// service broker credentials.
+    broker_write_capable: bool,
+    /// No execution transport exists for this service: `--pipe` is refused, so
+    /// no `crate::service::Wire` frame can reach this process at all.
+    execution_connected: bool,
+    /// Address of the HTTP/WS read model, or `null` when none is served. Always
+    /// `null` in this slice: no server is wired yet, and saying so is the point
+    /// of the field.
+    read_model_endpoint: Option<String>,
+    /// The §10 step this process owes next, once it is draining.
+    next_shutdown_step: Option<ShutdownStep>,
+}
+
+/// `stock-surface.exe`: the human read model process (`IMP-60` §1).
+///
+/// It serves one deployment read-only, holds the §10 surface lifecycle
+/// ([`ServiceKind::shutdown_steps`]) and publishes one document per change on
+/// stdout — the same stdout/stdin contract the other two services use, so
+/// `crate::supervisor`'s existing reader consumes it unchanged.
+///
+/// # What it is not, and why each is a refusal rather than an omission
+///
+/// * **No durable writer.** `DurableExecution::open` has no file for this
+///   service and `HostService::open` refuses it, so no SQLite database is
+///   opened and no writer lease is taken. The §10 `RELEASE_LEASE` step
+///   therefore completes with nothing to release; when the `human.sqlite`
+///   writer is wired, that step gains its content.
+/// * **No execution transport.** `--pipe` is refused here, so no execution
+///   frame can be addressed to this process.
+/// * **No broker capability.** [`Deployment::load`] verifies the manifest's
+///   `CredentialOwnership`, which refuses `surface_has_broker_credentials`.
+/// * **No cutover.** Latching the Python fence is the authority write of the
+///   services that own the databases; a read model must never perform it. This
+///   process writes nothing under the authority root.
+/// * **No HTTP/WS read model.** The `stock-surface` crate is a pure kernel with
+///   no server dependency, so there is no endpoint to bind and
+///   [`SurfaceSnapshot::read_model_endpoint`] is `null`. An unknown option —
+///   `--listen` included — is refused by [`options`], so asking for a server
+///   that does not exist fails the boot instead of being ignored.
+///
+/// READY is unreachable by construction: §8 declares no readiness conditions
+/// for this service and `ServiceFsm::observe` refuses to answer for it, so the
+/// state stays `STARTING` until an operator drains it. "프로세스 떴음을 Ready
+/// 로 간주 금지" is exactly what that refusal exists to enforce.
+///
+/// Unlike [`run`], the document is written synchronously: the reason the health
+/// sink may drop documents there is that a slow reader must never backpressure
+/// the tick that renews a lease and drives execution. This process has neither,
+/// so nothing here is worth losing a document for.
+async fn surface(options: Options) -> Result<()> {
+    #[cfg(windows)]
+    if options.human.is_some() {
+        return Err(HostError::Contract("human commands belong to runtime"));
+    }
+    if options.boot.is_some() {
+        return Err(HostError::Contract("boot inputs belong to runtime"));
+    }
+    if options.pipe.is_some() {
+        return Err(HostError::Contract(
+            "the read model has no execution transport",
+        ));
+    }
+    let mut clock = OsClock(Instant::now());
+    // Load and verify the deployment, then stop: no cutover, no marker, no file.
+    let deployment = Deployment::load(
+        &options.directory,
+        &options.authority_root,
+        &options.deployment,
+        ServiceKind::Surface,
+    )?;
+    deployment.verify_rollback()?;
+    let release_identity = deployment.compatibility().release_identity;
+    let readiness_declared = !ServiceKind::Surface.required_conditions().is_empty();
+    let mut fsm = ServiceFsm::new(ServiceKind::Surface);
+    let mut input = commands();
+    let mut interval = tokio::time::interval(TICK);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let signal = tokio::signal::ctrl_c();
+    tokio::pin!(signal);
+    let mut stopping = false;
+    let mut previous = String::new();
+    loop {
+        let mut asked = false;
+        tokio::select! {
+            result = &mut signal, if !stopping => { result?; stopping = true; },
+            _ = interval.tick() => {},
+        }
+        let now = clock.sample()?;
+        // At most one command per tick, as in every other service loop.
+        if let Ok(command) = input.try_recv() {
+            match command {
+                Command::Control(Request::Health) => asked = true,
+                Command::Control(Request::Drain | Request::Stop) => stopping = true,
+                Command::Control(Request::Reconcile { .. }) => {
+                    eprintln!("the read model reconciles nothing");
+                }
+                Command::Data(_) => eprintln!("the read model consumes no runtime input"),
+            }
+        }
+        if stopping {
+            if fsm.state() != ServiceState::Draining {
+                fsm.begin_drain(now.monotonic_ns)?;
+            }
+            // One §10 step per tick, in the plan's order; the last one stops.
+            if let Some(step) = fsm.plan().and_then(|plan| plan.next_step()) {
+                fsm.complete_step(step, PendingWork::NONE, now.monotonic_ns)?;
+            }
+        }
+        let document = serde_json::to_string(&SurfaceSnapshot {
+            service: ServiceKind::Surface,
+            lifecycle_state: fsm.state(),
+            readiness_declared,
+            release_identity: release_identity.clone(),
+            broker_write_capable: false,
+            execution_connected: false,
+            read_model_endpoint: None,
+            next_shutdown_step: fsm.plan().and_then(|plan| plan.next_step()),
+        })?;
+        if asked || document != previous {
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "{document}")?;
+            stdout.flush()?;
+            previous = document;
+        }
+        if fsm.state() == ServiceState::Stopped {
+            return Ok(());
         }
     }
 }

@@ -20,6 +20,11 @@ path = "src/bin/stock-execd.rs"
 name = "stock-human"
 path = "src/bin/stock-human.rs"
 
+# The read model. No database, no lease, no transport: `local::surface`.
+[[bin]]
+name = "stock-surface"
+path = "src/bin/stock-surface.rs"
+
 # §1 manifest producer; verify_platform_100 is its only consumer.
 [[bin]]
 name = "release_bundle"

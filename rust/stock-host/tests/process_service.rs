@@ -17,6 +17,7 @@ mod support;
 
 const RUNTIME: &str = env!("CARGO_BIN_EXE_stock-runtime");
 const EXECD: &str = env!("CARGO_BIN_EXE_stock-execd");
+const SURFACE: &str = env!("CARGO_BIN_EXE_stock-surface");
 #[cfg(windows)]
 const HUMAN: &str = env!("CARGO_BIN_EXE_stock-human");
 
@@ -200,6 +201,94 @@ fn binaries_stay_running_fail_closed_then_drain_and_restart() {
             assert_eq!(pid, 0);
         }
     }
+}
+
+/// `IMP-95-100-RELEASE` §1 names `rust.stock_surface_sha256`, so `stock-surface.exe` has to
+/// exist — and a binary that only exists to be checksummed is not a service. This is what
+/// the process actually is in this slice, asserted through its own stdout contract:
+///
+/// * it serves one deployment read-only — no SQLite file, no cutover marker, nothing written
+///   into the state directory at all;
+/// * it never reaches READY, because §8 declares no readiness conditions for the surface and
+///   the kernel refuses to answer a question nobody wrote conditions for;
+/// * it carries no order capability: no broker client, no execution transport, and `--pipe`
+///   (the only way an execution frame could arrive) is refused outright;
+/// * STOP drives the two §10 surface steps — `RELEASE_LEASE`, then `STOP` — in that order.
+#[test]
+fn the_surface_service_serves_one_deployment_read_only_and_stops() {
+    let _serial = serial();
+    let temp = Temp::new();
+    let deployment = temp.deployed();
+    let refused = Command::new(SURFACE)
+        .arg(&temp.0)
+        .arg("--deployment")
+        .arg(&deployment)
+        .args([
+            "--pipe",
+            "surface",
+            "--runtime-sid",
+            "S-1-5-18",
+            "--execd-sid",
+            "S-1-5-18",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("no execution transport"),
+        "{refused:?}"
+    );
+
+    let mut process = Process::start(SURFACE, &temp.0, &deployment, &[]);
+    let value = process.health(|_| true);
+    assert_eq!(value["service"], "STOCK_SURFACE");
+    assert_eq!(value["lifecycle_state"], "STARTING");
+    assert_eq!(value["readiness_declared"], false);
+    assert_eq!(value["broker_write_capable"], false);
+    assert_eq!(value["execution_connected"], false);
+    assert_eq!(
+        value["read_model_endpoint"],
+        Value::Null,
+        "no server is wired"
+    );
+    assert_eq!(
+        value["release_identity"].as_str().map(str::len),
+        Some(64),
+        "the deployment adapter really ran"
+    );
+    for name in [
+        "runtime.sqlite",
+        "execution.sqlite",
+        "human.sqlite",
+        "rust-authority.v1",
+    ] {
+        assert!(!temp.0.join(name).exists(), "{name} must not be created");
+    }
+
+    process.stop();
+    // Everything the process published after STOP, read to the end of its stdout.
+    let mut documents = Vec::new();
+    while let Ok(value) = process.snapshots.recv_timeout(Duration::from_secs(2)) {
+        documents.push(value);
+    }
+    let states: Vec<&str> = documents
+        .iter()
+        .filter_map(|value| value["lifecycle_state"].as_str())
+        .collect();
+    assert_eq!(states.last(), Some(&"STOPPED"), "{documents:?}");
+    let draining = documents
+        .iter()
+        .find(|value| value["lifecycle_state"] == "DRAINING")
+        .expect("a DRAINING document precedes STOPPED");
+    assert_eq!(
+        draining["next_shutdown_step"], "STOP",
+        "RELEASE_LEASE completed first"
+    );
+    assert_eq!(
+        documents.last().unwrap()["next_shutdown_step"],
+        Value::Null,
+        "the plan is finished"
+    );
 }
 
 /// The cutover gate is part of startup: legacy holdings that were never handed over refuse the
