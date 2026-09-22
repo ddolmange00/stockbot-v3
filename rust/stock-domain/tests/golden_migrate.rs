@@ -933,9 +933,9 @@ fn human_declares_lease_and_journal_generations_and_invents_nothing() {
     }
 }
 
-/// The declared paths are runtime 1 → 3 → 4 (generation 2 was
-/// never released) and execution 1 → 2 → 3. A table edited without a fixture to
-/// match it fails here first.
+/// The declared paths run from generation 1 to the current generation of each
+/// file, with runtime skipping the never-released generation 2. A table edited
+/// without a fixture to match it fails here first.
 #[test]
 fn the_declared_paths_match_the_committed_generations() {
     let runtime: Vec<(i64, i64)> = migrate::RUNTIME_MIGRATIONS
@@ -944,7 +944,7 @@ fn the_declared_paths_match_the_committed_generations() {
         .collect();
     assert_eq!(
         runtime,
-        vec![(1, 3), (3, 4), (4, sqlite::RUNTIME_SCHEMA_VERSION)]
+        vec![(1, 3), (3, 4), (4, 5), (5, sqlite::RUNTIME_SCHEMA_VERSION)]
     );
 
     let execution: Vec<(i64, i64)> = migrate::EXECUTION_MIGRATIONS

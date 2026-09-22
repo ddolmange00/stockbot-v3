@@ -156,6 +156,8 @@ pub const EXECUTION_CHAIN_DDL: &str = include_str!("../migrations/execution_chai
 pub const RUNTIME_EXECUTION_DDL: &str = include_str!("../migrations/runtime_execution.sql");
 /// Execd persist-before-adapter evidence; physical submission remains disabled.
 pub const EXECD_EXECUTION_DDL: &str = include_str!("../migrations/execd_execution.sql");
+/// Runtime observability: the IMP-90 soak sample series and the alert ledger.
+pub const OBSERVABILITY_DDL: &str = include_str!("../migrations/observability.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -165,6 +167,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/execution_chain.sql"),
     include_str!("../migrations/runtime_execution.sql"),
     include_str!("../migrations/runtime_control.sql"),
+    include_str!("../migrations/observability.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -186,7 +189,11 @@ pub const RUNTIME_DDL: &str = concat!(
 /// Generation 4 adds the local IPC checkpoint and transactional outbox.
 /// Generation 5 adds the composed execution journal, the capital/lot consumer
 /// and the atomic human control receipts.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 5;
+/// Generation 6 adds the runtime observability tables ([`OBSERVABILITY_DDL`]):
+/// the append-only IMP-90 soak sample series with its retention key, and the
+/// durable alert ledger `plan/OPS.md` OPS-17 requires before any sink is
+/// attempted. Purely additive, so the migration is the DDL itself.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 6;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

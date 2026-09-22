@@ -225,6 +225,53 @@ pub struct MemorySummary {
     pub slope_mib_per_hour: f64,
 }
 
+impl MemorySummary {
+    /// Peak, nearest-rank p95 and least-squares slope of one `u64` series.
+    ///
+    /// The series is chosen by `bytes`, so the same reduction serves RSS,
+    /// private commit and every other [`ResourceGauges`] axis
+    /// ([`crate::sla`] reads latency, queue depth and WAL bytes through it
+    /// rather than writing a second p95).
+    ///
+    /// `None` when the window cannot carry a regression at all: fewer than two
+    /// samples, or two or more samples that all share one instant. Both leave
+    /// the slope's denominator at zero, and a `NaN` slope reported as a number
+    /// is exactly the silent-zero this crate refuses. Callers turn it into a
+    /// refusal ([`SoakReport::reduce`]) or a `NOT_MEASURED` verdict
+    /// ([`crate::sla::evaluate`]).
+    pub fn over(samples: &[SoakSample], bytes: impl Fn(&SoakSample) -> u64) -> Option<Self> {
+        if samples.len() < 2 {
+            return None;
+        }
+        let mut sorted: Vec<_> = samples.iter().map(&bytes).collect();
+        sorted.sort_unstable();
+        let n = samples.len() as f64;
+        // Subtract the u64 epoch BEFORE conversion; long uptime cannot erase small intervals.
+        let x = |s: &SoakSample| {
+            (s.monotonic_ns - samples[0].monotonic_ns) as f64 / 3_600_000_000_000.0
+        };
+        let mean_x = samples.iter().map(x).sum::<f64>() / n;
+        let mean_y = samples
+            .iter()
+            .map(|s| bytes(s) as f64 / 1_048_576.0)
+            .sum::<f64>()
+            / n;
+        let numerator: f64 = samples
+            .iter()
+            .map(|s| (x(s) - mean_x) * (bytes(s) as f64 / 1_048_576.0 - mean_y))
+            .sum();
+        let denominator: f64 = samples.iter().map(|s| (x(s) - mean_x).powi(2)).sum();
+        if denominator == 0.0 {
+            return None;
+        }
+        Some(MemorySummary {
+            peak_bytes: sorted[sorted.len() - 1],
+            p95_bytes: sorted[sorted.len() - sorted.len() / 20 - 1],
+            slope_mib_per_hour: numerator / denominator,
+        })
+    }
+}
+
 /// Failed acceptance axes, including reset-causing incidents.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum SoakFailure {
@@ -376,8 +423,13 @@ impl SoakReport {
         let first = &samples[0];
         let last = &samples[samples.len() - 1];
         let elapsed_ns = last.monotonic_ns - first.monotonic_ns;
-        let rss = memory_summary(samples, |s| s.rss_bytes);
-        let private_commit = memory_summary(samples, |s| s.private_commit_bytes);
+        let summary = |bytes: fn(&SoakSample) -> u64| {
+            MemorySummary::over(samples, bytes).ok_or_else(|| {
+                SoakError::Invalid("memory regression needs two distinct instants".into())
+            })
+        };
+        let rss = summary(|s| s.rss_bytes)?;
+        let private_commit = summary(|s| s.private_commit_bytes)?;
         let max_orphan_count = samples.iter().map(|s| s.orphan_count).fold(0, u64::max);
         let mut failures: Vec<_> = incidents
             .iter()
@@ -504,29 +556,4 @@ fn collect_refs(values: &[String], refs: &mut BTreeSet<EvidenceRef>) -> Result<(
         refs.insert(EvidenceRef::new(value).map_err(|e| SoakError::Invalid(e.to_string()))?);
     }
     Ok(())
-}
-
-fn memory_summary(samples: &[SoakSample], bytes: impl Fn(&SoakSample) -> u64) -> MemorySummary {
-    let mut sorted: Vec<_> = samples.iter().map(&bytes).collect();
-    sorted.sort_unstable();
-    let n = samples.len() as f64;
-    // Subtract the u64 epoch BEFORE conversion; long uptime cannot erase small intervals.
-    let x =
-        |s: &SoakSample| (s.monotonic_ns - samples[0].monotonic_ns) as f64 / 3_600_000_000_000.0;
-    let mean_x = samples.iter().map(x).sum::<f64>() / n;
-    let mean_y = samples
-        .iter()
-        .map(|s| bytes(s) as f64 / 1_048_576.0)
-        .sum::<f64>()
-        / n;
-    let numerator: f64 = samples
-        .iter()
-        .map(|s| (x(s) - mean_x) * (bytes(s) as f64 / 1_048_576.0 - mean_y))
-        .sum();
-    let denominator: f64 = samples.iter().map(|s| (x(s) - mean_x).powi(2)).sum();
-    MemorySummary {
-        peak_bytes: sorted[sorted.len() - 1],
-        p95_bytes: sorted[sorted.len() - sorted.len() / 20 - 1],
-        slope_mib_per_hour: numerator / denominator,
-    }
 }

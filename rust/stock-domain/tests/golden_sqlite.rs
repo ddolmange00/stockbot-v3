@@ -516,10 +516,13 @@ fn a_file_written_by_another_schema_version_is_refused() {
 /// vocabulary those migrations must not invent is the next golden below.
 #[test]
 fn an_unreleased_runtime_generation_is_refused_not_translated() {
-    assert_eq!(
-        sqlite::RUNTIME_SCHEMA_VERSION,
-        5,
-        "generation 5 adds the execution journal, capital/lot consumer and human control receipts"
+    // Asserted against the migration table rather than a literal generation
+    // number: what makes generation 2 a refusal is that no path starts at it.
+    assert!(
+        !sqlite::migrate::RUNTIME_MIGRATIONS
+            .iter()
+            .any(|migration| migration.from == 2),
+        "generation 2 was never released, so this build writes no path out of it"
     );
 
     let scratch = Scratch::new("gen2");

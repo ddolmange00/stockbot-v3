@@ -13,6 +13,7 @@ use stock_runtime::lifecycle::{PendingWork, ServiceKind};
 
 use super::{HostError, Result, Time, Wire};
 mod chain;
+mod telemetry;
 
 const CHANNEL: ipc::Channel = ipc::Channel::Execution;
 const SCOPE: &str = "stock-host.reconcile.v1";

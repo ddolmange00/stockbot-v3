@@ -31,6 +31,8 @@
 //!   §11's three counterfactual classes, the evidence a refusal preserves and
 //!   the one-shot forward outcome
 //! - [`alert`]    — durable alert rows with fingerprint dedup, and the incident review gate
+//! - [`soak`]     — IMP-90 five-day window reduction, memory regression, incident reset rule
+//! - [`sla`]      — OPS-15 runtime SLA budgets and per-axis verdicts over those samples
 //! - [`release`]  — §1 release bundle identity, §3 rollback, §6~§9 traceability
 //!   and platform-100 acceptance, §10/§11/§14 gates
 //! - [`error`]    — the refusal types: `RuntimeError` for the live kernel,
@@ -69,6 +71,7 @@ pub mod release;
 pub mod replay;
 pub mod restore;
 pub mod schedule;
+pub mod sla;
 pub mod soak;
 pub mod supply_chain;
 pub mod tape;

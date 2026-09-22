@@ -50,7 +50,15 @@ hex = { workspace = true }
 stock-provider = { path = "../stock-provider" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+# ProcessStatus = working set / private commit, Diagnostics_ToolHelp = the
+# process's own thread count. Both are read-only process queries used by the
+# OPS-15 sampler; no new package enters Cargo.lock, only feature gates on the
+# windows-sys the workspace already pins.
+windows-sys = { workspace = true, features = [
+  "Win32_Storage_FileSystem",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Diagnostics_ToolHelp",
+] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
 # Already locked in this workspace; supplies atomic directory rename without replacement.

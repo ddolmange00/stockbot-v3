@@ -34,8 +34,11 @@ use crate::error::DomainError;
 code_enum! {
     /// Which state database a migration path belongs to.
     ///
-    /// One kind per file, because the three files version independently:
-    /// Runtime, execution and human are at generations 4, 3 and 2 respectively.
+    /// One kind per file, because the three files version independently. The
+    /// current generation of each is [`super::RUNTIME_SCHEMA_VERSION`],
+    /// [`super::EXECUTION_SCHEMA_VERSION`] and
+    /// [`super::HUMAN_SCHEMA_VERSION`]; quoting the numbers here would be a
+    /// second place to forget to bump.
     pub enum DbKind {
         /// `data/state/runtime.sqlite` ([`super::RUNTIME_DDL`]).
         Runtime => "RUNTIME",
@@ -354,6 +357,11 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
             super::RUNTIME_EXECUTION_DDL,
             super::RUNTIME_CONTROL_DDL,
         ],
+    },
+    Migration {
+        from: 5,
+        to: 6,
+        steps: &[super::OBSERVABILITY_DDL],
     },
 ];
 
