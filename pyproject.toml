@@ -104,6 +104,13 @@ quote-style = "double"
 indent-style = "space"
 
 # ── Mypy ────────────────────────────────────────────────────────────────────
+[tool.uv]
+# The production host is one interpreter on one platform (Windows, CPython 3.12 —
+# the ReleaseBundle `python.version` axis). Restricting the resolution forks keeps
+# uv.lock a single inventory, which is what pip-audit (`-r`, one version per name)
+# and the supply-chain evidence bind against.
+environments = ["python_version >= '3.12' and sys_platform == 'win32'"]
+
 [tool.mypy]
 python_version = "3.11"
 strict = false
