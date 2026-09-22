@@ -32,6 +32,7 @@
 //! both services must report `execution_connected == true`. Exceeding
 //! `start_timeout_ms` at either gate terminates the children and exits non-zero.
 
+pub mod attestation;
 pub mod config;
 pub mod health;
 pub mod legacy;
@@ -485,7 +486,7 @@ impl Supervisor {
 
     /// Runs the legacy scan and refuses the boot when it fails.
     fn scan_legacy(&mut self) {
-        self.legacy = legacy::scan(&self.config);
+        self.legacy = legacy::scan(&self.config, &self.state_dir);
         self.legacy_scanned = Instant::now();
     }
 

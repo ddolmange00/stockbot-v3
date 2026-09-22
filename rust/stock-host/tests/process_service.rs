@@ -55,6 +55,15 @@ impl Temp {
     fn deployed(&self) -> PathBuf {
         self.deployment(("1".repeat(64), "2".repeat(64)), None)
     }
+
+    /// The standard deployment with its scheduled-task store pointed elsewhere.
+    fn deployment_with_task_store(&self, store: &Path) -> PathBuf {
+        let path = self.deployed();
+        let mut document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        document["legacy_task_store"] = json!(store);
+        std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+        path
+    }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -207,6 +216,50 @@ fn a_refused_cutover_never_starts_the_service_or_latches_the_python_fence() {
         assert!(!temp.0.join("runtime.sqlite").exists());
         assert!(!temp.0.join("execution.sqlite").exists());
     }
+}
+
+/// `GPT-AUTO-CHECK-0056` P0-6, the hand-start hole: `stockctl start` answers the
+/// scheduled-task question before it spawns anything, but a service an operator starts
+/// himself has no supervisor to have asked it. The cold-boot inventory therefore observes
+/// the store itself, through the same function the supervisor's scan uses, and refuses
+/// when it cannot — before the marker that latches the Python fence is written.
+///
+/// A store that will not enumerate is the strongest form of the condition: no administrator
+/// seal covers it, because enumerating the store IS the observation.
+#[test]
+fn hand_started_runtime_refuses_without_task_store_observation() {
+    let _serial = serial();
+    let temp = Temp::new();
+    // The declared store is a regular file, so `read_dir` refuses it. Nothing else about the
+    // deployment changes: the same fixture boots in every other test in this file.
+    let unobservable = temp.0.join(".deploy").join("not-a-task-store");
+    let deployment = temp.deployment_with_task_store(&unobservable);
+    std::fs::write(&unobservable, b"this is not a directory").unwrap();
+    for binary in [RUNTIME, EXECD] {
+        let output = Command::new(binary)
+            .arg(&temp.0)
+            .arg("--deployment")
+            .arg(&deployment)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("cold boot inventory is incomplete"),
+            "{stderr}"
+        );
+        assert!(!temp.0.join("rust-authority.v1").exists(), "cutover marker");
+        assert!(!temp.0.join("runtime.sqlite").exists());
+        assert!(!temp.0.join("execution.sqlite").exists());
+    }
+    // The same deployment against an enumerable store boots and writes the marker, so the
+    // refusal above is the store observation and not the fixture.
+    std::fs::remove_file(&unobservable).unwrap();
+    std::fs::create_dir(&unobservable).unwrap();
+    let mut runtime = Process::start(RUNTIME, &temp.0, &deployment, &[]);
+    runtime.health(|_| true);
+    assert!(temp.0.join("rust-authority.v1").exists(), "cutover marker");
+    runtime.stop();
 }
 
 /// A rollback boot may only serve the previous bundle's own binaries. The checksum is taken

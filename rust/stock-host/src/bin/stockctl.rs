@@ -4,6 +4,7 @@
 //! ```text
 //! stockctl start <state-dir> [--config stockctl.toml]   foreground supervisor: cold boot in dependency order
 //! stockctl health <state-dir> [--json] [--config ...]   read published health; MISSING/STALE/legacy = exit 1
+//! stockctl legacy-attest <state-dir> [--config ...]     administrator, once: seal the scheduled-task store
 //! stockctl drain <state-dir> --namespace N --runtime-sid S --account KR
 //! stockctl stop <state-dir> --namespace N --runtime-sid S --account KR
 //! stockctl reconcile <state-dir> --namespace N --runtime-sid S --account KR
@@ -34,6 +35,7 @@ type Result<T> = std::result::Result<T, SupervisorError>;
 const USAGE: &str = "usage:
   stockctl start <state-dir> [--config <stockctl.toml>]
   stockctl health <state-dir> [--json] [--config <stockctl.toml>]
+  stockctl legacy-attest <state-dir> [--config <stockctl.toml>]
   stockctl drain <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>] [--timeout-ms <n>]
   stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>] [--timeout-ms <n>]
   stockctl reconcile <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>]
@@ -176,6 +178,12 @@ fn run() -> Result<ExitCode> {
             let config = load_config(args.value("--config")?)?;
             report_health(&args.state_dir, args.flag("--json"), &config)
         }
+        "legacy-attest" => {
+            let args = Args::parse(input, &[])?;
+            args.reject_unknown(&["--config"])?;
+            let config = load_config(args.value("--config")?)?;
+            legacy_attest(&args.state_dir, &config)
+        }
         "drain" | "stop" | "reconcile" => {
             let audited = match verb.as_str() {
                 "drain" => Audited::Drain,
@@ -196,6 +204,63 @@ fn run() -> Result<ExitCode> {
     }
 }
 
+/// Seals the scheduled-task store, or refuses and writes nothing.
+///
+/// Task Scheduler puts a per-task DACL on every definition it registers, so on
+/// a default installation an ordinary account can enumerate the store and still
+/// be refused some definitions — and no grant on the folder changes that,
+/// because the scheduler re-applies the DACL. The alternative this project does
+/// NOT take is an allow list that stops asking about those definitions. Instead
+/// an administrator runs this verb once: it reads **every** definition or fails,
+/// and seals what it read. An ordinary scan may then treat a refused definition
+/// as observed only while the seal still accounts for exactly it — same path,
+/// same size, same last-write time — so a Windows Update that services one of
+/// those tasks puts the platform back to `legacy_scan_incomplete` and the
+/// answer is to seal again, never to skip more.
+fn legacy_attest(state_dir: &Path, config: &Config) -> Result<ExitCode> {
+    if !config.legacy_autostart_dirs.is_empty() {
+        return Err(refused(
+            "this configuration declares legacy_autostart_dirs, which REPLACES the default \
+             stores including the scheduled-task store; a seal would never be consulted",
+        ));
+    }
+    let store = supervisor::legacy::task_store_path(config).ok_or_else(|| {
+        refused("SystemRoot is not set, so the scheduled-task store was not located")
+    })?;
+    let now = supervisor::now_ns()?;
+    let document = supervisor::legacy::seal_task_store(&store, &config.legacy_markers, now)
+        .map_err(refused)?;
+    let path = supervisor::attestation::write(state_dir, &document)?;
+    let carried: Vec<&str> = document
+        .files
+        .iter()
+        .filter_map(|file| file.marker.as_deref())
+        .collect();
+    println!(
+        "sealed {} definition(s) under {} into {}",
+        document.files.len(),
+        store.display(),
+        path.display()
+    );
+    if carried.is_empty() {
+        println!("no definition carries a retired-daemon marker");
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Sealed, because the seal must state what was read; reported as the
+    // refusal it is, because these entries would bring a retired daemon back.
+    for file in &document.files {
+        if let Some(marker) = &file.marker {
+            eprintln!("{} matches {marker}", file.path.display());
+        }
+    }
+    eprintln!(
+        "{} definition(s) carry a retired-daemon marker; remove the registrations and seal \
+         again before starting the platform",
+        carried.len()
+    );
+    Ok(ExitCode::FAILURE)
+}
+
 /// One line of the `health` table.
 struct Row {
     document: String,
@@ -210,6 +275,29 @@ fn age_ms(document: &Value, now_ns: i64) -> Option<i64> {
         .or_else(|| document.pointer("/supervisor/observed_at_ns"))
         .and_then(Value::as_i64)?;
     Some(now_ns.saturating_sub(observed) / 1_000_000)
+}
+
+/// How the administrator's seal was judged in the scan this document carries.
+///
+/// A document that does not publish the verdict is read as `unknown`, for the
+/// same reason a missing `legacy_scan_incomplete` is read as incomplete: an
+/// absent field is not evidence.
+fn attestation_detail(body: &Value) -> String {
+    let attested = body.pointer("/legacy/attested");
+    let files = attested
+        .and_then(|a| a.get("files"))
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    match attested
+        .and_then(|a| a.get("status"))
+        .and_then(Value::as_str)
+    {
+        Some("NOT_NEEDED") => "not_needed".to_string(),
+        Some("MATCHED") => format!("matched({files})"),
+        Some("ABSENT") => format!("absent({files} unread)"),
+        Some("MISMATCH") => "mismatch".to_string(),
+        _ => "unknown".to_string(),
+    }
 }
 
 fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Option<Value>, bool) {
@@ -293,9 +381,11 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
         .and_then(Value::as_str)
         .map(|f| format!(" fault={f}"))
         .unwrap_or_default();
+    let attestation = attestation_detail(&body);
     let detail = format!(
         "pid {} {} phase={phase} age={}ms legacy_daemon={legacy_daemon} \
-         legacy_autostart={legacy_autostart} legacy_scan_incomplete={legacy_unknown}{fault}",
+         legacy_autostart={legacy_autostart} legacy_scan_incomplete={legacy_unknown} \
+         legacy_attestation={attestation}{fault}",
         record.pid,
         if live { "alive" } else { "GONE" },
         age.map_or_else(|| "?".to_string(), |age| age.to_string()),

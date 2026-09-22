@@ -248,10 +248,11 @@ fn os_host_name() -> Option<String> {
         .filter(|name| !name.trim().is_empty())
 }
 
-/// Collector host identity for soak samples. The compiled target is always
+/// Collector host identity for soak samples, and the host a legacy attestation
+/// is sealed to (`supervisor::attestation`). The compiled target is always
 /// present; the OS machine name enriches attribution when the OS answers and is
 /// never a boot gate. The sampler still refuses an empty fingerprint.
-fn host_fingerprint() -> String {
+pub(crate) fn host_fingerprint() -> String {
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     match os_host_name() {
         Some(name) => format!("{name}:{platform}"),

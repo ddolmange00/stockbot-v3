@@ -12,13 +12,14 @@
 //! (`stockbot/shared/legacy_retirement.py`), so it must never be written while a legacy
 //! trading daemon is still alive — that window kills both authorities at once.
 //!
-//! Scheduled-task registrations are NOT part of this inventory: they are observed by the
-//! supervisor's legacy scan (`crate::supervisor::legacy`), which walks
-//! `%SystemRoot%\System32\Tasks` and refuses to start the platform when that store cannot be
-//! enumerated. `stockctl start` therefore answers the question before this step runs; a
-//! service started by hand, without the supervisor, has not had it answered. Neither path
-//! spawns `schtasks`/PowerShell, and a manual query is development evidence, never the
-//! completion authority stage 95 asks for.
+//! Scheduled-task registrations ARE part of this inventory, through the same function the
+//! supervisor's legacy scan calls (`crate::supervisor::legacy::observe_task_store`), which
+//! walks `%SystemRoot%\System32\Tasks` as a store. A service started by hand, without
+//! `stockctl`, is therefore asked the same question as one the supervisor started, and a
+//! store that could not be observed — with no administrator seal accounting for what was
+//! refused — makes this inventory incomplete and refuses the boot. Neither path spawns
+//! `schtasks`/PowerShell, and a manual query is development evidence, never the completion
+//! authority stage 95 asks for.
 //!
 //! Every enumeration here refuses rather than reads short: a Startup folder that cannot be
 //! listed, a registry hive that cannot be opened, a value that does not fit the inspection
@@ -44,6 +45,7 @@ use crate::safety::{
     HostObservation,
 };
 use crate::service::{HostError, Result};
+use crate::supervisor::{config, legacy};
 
 /// This release's service images. A process running one of them is a Rust authority, never a
 /// legacy candidate, even when the binary lives inside the legacy deployment tree.
@@ -73,6 +75,12 @@ pub struct DeploymentManifest {
     /// Root of the legacy Python deployment (the repository that owns `.venv` and `data/`).
     pub legacy_root: PathBuf,
     pub credentials: CredentialOwnership,
+    /// Task Scheduler's definition store. Absent means this machine's own
+    /// `%SystemRoot%\System32\Tasks`. It names where the store is, never what
+    /// is looked for or what may be skipped: an unobserved store refuses this
+    /// deployment whichever path it points at.
+    #[serde(default)]
+    pub legacy_task_store: Option<PathBuf>,
     pub minimum_disk_bytes: u64,
     pub observation_max_age_ns: i64,
     /// Set only for a rollback boot: the revision being restored. The running binaries are
@@ -285,15 +293,37 @@ impl Deployment {
             }
         }
         let autostart = self.autostart_references_legacy(&legacy_root)?;
+        // The scheduled-task store, through the SAME function the supervisor's scan uses
+        // (`GPT-AUTO-CHECK-0056` P0-6): a service started by hand, without `stockctl`, must
+        // not be asked a weaker question than one the supervisor started. A store that could
+        // not be observed — and that no administrator seal accounts for — leaves this
+        // inventory incomplete, which `ColdBootInventory::verify` refuses.
+        let tasks = legacy::observe_task_store(
+            &self.task_store()?,
+            &config::default_markers(),
+            &self.state_directory,
+        );
         Ok(ColdBootInventory {
             observed_at_ns: now_unix_ns,
-            // Every store this inventory reads either answered or refused: an unreadable
-            // process, Startup folder, registry hive or enumeration is an `Err` above, not a
-            // quiet zero. The scheduled-task store is the supervisor's scan (module docs).
-            complete: true,
+            // Every other store this inventory reads either answered or refused: an
+            // unreadable process, Startup folder, registry hive or enumeration is an `Err`
+            // above, not a quiet zero.
+            complete: tasks.errors.is_empty(),
             processes: roles,
-            old_autostart_enabled: Some(autostart),
+            old_autostart_enabled: Some(autostart || !tasks.autostart.is_empty()),
         })
+    }
+
+    /// Where Task Scheduler keeps its definitions for this deployment.
+    fn task_store(&self) -> Result<PathBuf> {
+        match &self.manifest.legacy_task_store {
+            Some(path) => Ok(path.clone()),
+            None => std::env::var_os("SystemRoot")
+                .map(|root| PathBuf::from(root).join("System32").join("Tasks"))
+                .ok_or(HostError::Contract(
+                    "SystemRoot is not set, so the scheduled-task store cannot be located",
+                )),
+        }
     }
 
     fn autostart_references_legacy(&self, legacy_root: &Path) -> Result<bool> {

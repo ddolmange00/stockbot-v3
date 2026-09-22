@@ -24,7 +24,7 @@ fn default_process_images() -> Vec<String> {
 /// `PLAN.md` OPS-17 and `ARCHITECTURE.md` §9-1 condition 4: a reboot that brings
 /// one of these back is a FAIL, not a warning. `stock_desk.py` is deliberately
 /// absent — the desk boot shortcut is not a trading daemon.
-fn default_markers() -> Vec<String> {
+pub fn default_markers() -> Vec<String> {
     vec![
         "stockbot.app.runner".to_string(),
         "stock_analysis_worker".to_string(),
@@ -117,6 +117,12 @@ pub struct Config {
     /// Autostart directories to scan. Empty means the per-user Startup folder.
     #[serde(default)]
     pub legacy_autostart_dirs: Vec<PathBuf>,
+    /// Task Scheduler's definition store. Absent means this machine's own
+    /// `%SystemRoot%\System32\Tasks`. Declaring it is for a test platform or an
+    /// installation that keeps the store elsewhere; it does not narrow what is
+    /// looked for, only where.
+    #[serde(default)]
+    pub legacy_task_store: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -138,6 +144,7 @@ impl Default for Config {
             legacy_process_images: default_process_images(),
             legacy_markers: default_markers(),
             legacy_autostart_dirs: Vec::new(),
+            legacy_task_store: None,
         }
     }
 }

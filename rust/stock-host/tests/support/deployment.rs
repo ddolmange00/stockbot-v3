@@ -39,16 +39,23 @@ pub fn sha256_of(path: &Path) -> String {
 
 /// A clean deployment document: an empty legacy root (no live daemon, no autostart residue,
 /// no legacy holdings) and the credential ownership an installer attests to.
+///
+/// `legacy_task_store` names an empty directory under `root`. The cold-boot inventory walks
+/// the scheduled-task store, and a test must not read this machine's real
+/// `%SystemRoot%\System32\Tasks` — its result would depend on whatever Windows happens to
+/// have registered, and on whether the test runner is an administrator.
 pub fn write_deployment(
     root: &Path,
     release_bundle: &Path,
     legacy_root: &Path,
     rollback_from_revision: Option<u64>,
 ) -> PathBuf {
+    let task_store = empty_task_store(root);
     let document = json!({
         "schema": "host_deployment.v1",
         "release_bundle": release_bundle,
         "legacy_root": legacy_root,
+        "legacy_task_store": task_store,
         "credentials": {
             "broker_owner": "STOCK_EXECD",
             "runtime_has_broker_credentials": false,
@@ -62,6 +69,13 @@ pub fn write_deployment(
     let path = root.join("deployment.json");
     fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
     path
+}
+
+/// An isolated, enumerable and empty scheduled-task store.
+pub fn empty_task_store(root: &Path) -> PathBuf {
+    let store = root.join("task-store");
+    fs::create_dir_all(&store).unwrap();
+    store
 }
 
 /// An empty legacy Python deployment tree: it exists (so the observation is meaningful) and

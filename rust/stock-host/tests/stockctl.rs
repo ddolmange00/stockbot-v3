@@ -913,11 +913,13 @@ fn legacy_scan_unknown_is_not_serving() {
     let report: Value = serde_json::from_slice(&health.stdout).unwrap();
     assert_eq!(report["ok"], false, "{report:#}");
     assert_eq!(report["rows"][0]["status"], "LEGACY_UNKNOWN", "{report:#}");
+    let detail = report["rows"][0]["detail"].as_str().unwrap();
+    assert!(detail.contains("legacy_scan_incomplete=true"), "{report:#}");
+    // This platform declares `legacy_autostart_dirs`, which replaces the default stores, so
+    // no definition went unread and no seal was consulted. The verdict is published anyway:
+    // a document that does not state it is read as `unknown`, never as clean.
     assert!(
-        report["rows"][0]["detail"]
-            .as_str()
-            .unwrap()
-            .contains("legacy_scan_incomplete=true"),
+        detail.contains("legacy_attestation=not_needed"),
         "{report:#}"
     );
 
@@ -1175,4 +1177,108 @@ fn a_health_document_is_written_atomically_and_is_never_half_read() {
         .filter(|name| name.contains(".tmp-"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// `stockctl legacy-attest`, the owner's decision of 2026-09-23 in operator form.
+///
+/// Task Scheduler writes a per-task DACL onto every definition it registers, so on this
+/// machine 63 of 296 definitions stay unreadable even after the store folder was granted
+/// read. The answer is not a hidden allow list: an administrator seals the store once, and
+/// an ordinary scan may treat a refused definition as observed only while the seal still
+/// accounts for exactly it. This test drives the verb over a store of its own — the real
+/// `%SystemRoot%\System32\Tasks` is never touched — and holds one definition open with no
+/// sharing, which is a read refusal on a file the enumeration still describes.
+#[test]
+fn legacy_attest_refuses_when_any_file_is_unreadable() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let state = Temp::new("stockctl-attest-state");
+    let store = Temp::new("stockctl-attest-store");
+    std::fs::write(store.path().join("Readable"), b"<Task/>").unwrap();
+    std::fs::write(store.path().join("Held"), b"<Task/>").unwrap();
+    let config = state.path().join("stockctl.toml");
+    std::fs::write(
+        &config,
+        format!("legacy_task_store = '{}'\n", store.path().display()),
+    )
+    .unwrap();
+    let attest = |state: &Temp| {
+        Command::new(STOCKCTL)
+            .arg("legacy-attest")
+            .arg(state.path())
+            .arg("--config")
+            .arg(&config)
+            .output()
+            .unwrap()
+    };
+    let seal = state.path().join("legacy_attestation.v1.json");
+
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(store.path().join("Held"))
+        .unwrap();
+    let refused = attest(&state);
+    assert!(!refused.status.success(), "{refused:?}");
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(message.contains("1 of 2 definition(s)"), "{message}");
+    assert!(message.contains("Held"), "{message}");
+    assert!(message.contains("administrator"), "{message}");
+    assert!(!seal.exists(), "a partial account must not be sealed");
+
+    // With every definition readable — which is what running as an administrator buys — the
+    // seal is written, and it accounts for the whole store rather than a chosen subset.
+    drop(held);
+    let sealed = attest(&state);
+    assert!(sealed.status.success(), "{sealed:?}");
+    assert!(
+        String::from_utf8_lossy(&sealed.stdout).contains("sealed 2 definition(s)"),
+        "{sealed:?}"
+    );
+    let document: Value = serde_json::from_slice(&std::fs::read(&seal).unwrap()).unwrap();
+    assert_eq!(document["schema"], "legacy_attestation.v1", "{document:#}");
+    assert_eq!(
+        document["files"].as_array().unwrap().len(),
+        2,
+        "{document:#}"
+    );
+    assert_eq!(
+        document["sealed_sha256"].as_str().map(str::len),
+        Some(64),
+        "{document:#}"
+    );
+    assert_eq!(document["task_store"], json!(store.path()), "{document:#}");
+
+    // A definition that carries a retired-daemon marker is sealed with that verdict AND
+    // reported as the refusal it is: the bytes were read, so the answer is known.
+    std::fs::write(
+        store.path().join("Held"),
+        b"<Task><Arguments>-m stockbot.app.runner</Arguments></Task>",
+    )
+    .unwrap();
+    let carrying = attest(&state);
+    assert!(!carrying.status.success(), "{carrying:?}");
+    let message = String::from_utf8_lossy(&carrying.stderr);
+    assert!(message.contains("stockbot.app.runner"), "{message}");
+
+    // A configuration that declares `legacy_autostart_dirs` replaces the default stores, so
+    // its seal would never be consulted and the verb says so instead of writing one.
+    let replaced = state.path().join("replaced.toml");
+    std::fs::write(
+        &replaced,
+        format!("legacy_autostart_dirs = ['{}']\n", store.path().display()),
+    )
+    .unwrap();
+    let output = Command::new(STOCKCTL)
+        .arg("legacy-attest")
+        .arg(state.path())
+        .arg("--config")
+        .arg(&replaced)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("legacy_autostart_dirs"),
+        "{output:?}"
+    );
 }
