@@ -156,7 +156,25 @@ pub struct ReconcileObservation {
     pub valid_until_ns: i64,
     pub position_qty: Option<stock_domain::numeric::Qty>,
     pub orders: Vec<ObservedOrder>,
-    pub complete: bool,
+    /// What the broker enumerated; absence is judged per scope, never by guess.
+    pub scope: ObservationScope,
+}
+
+/// What a broker answer enumerated. A missing local order means something
+/// different under each scope, so the adapter states the scope and the chain
+/// judges absence against it instead of treating every listing the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ObservationScope {
+    /// Every order the broker knows for this account/instrument, sealed ones
+    /// included: any local order absent here diverges.
+    AllOrders,
+    /// Only working orders — the routine KIS open-order listing. A sealed local
+    /// order (terminal, every fill attributed) is expected to be absent and is
+    /// recorded MATCHED by absence; a working local order absent here diverges.
+    OpenOrders,
+    /// Truncated, paginated short or partially failed: nothing is judged matched.
+    Partial,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

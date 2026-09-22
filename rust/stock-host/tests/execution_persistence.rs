@@ -33,8 +33,8 @@ use stock_execution::{
     PreflightQuote, StaleThresholds, StrategyId, StrategyIntent, TimeInForce, WARN_TIER_NS,
 };
 use stock_host::execution::{
-    CrashPoint, ExecutionAdapter, ExecutionPlan, IntentHandoff, ObservedFill, ObservedOrder,
-    PreflightInput, ReconcileObservation,
+    CrashPoint, ExecutionAdapter, ExecutionPlan, IntentHandoff, ObservationScope, ObservedFill,
+    ObservedOrder, PreflightInput, ReconcileObservation,
 };
 use stock_host::service::{HostError, HostService, Request, Time};
 use stock_position::OrderId;
@@ -481,14 +481,26 @@ impl World {
             valid_until_ns: now.unix_ns + 1_000_000_000,
             position_qty: Some(qty(held)),
             orders,
-            complete: true,
+            scope: ObservationScope::AllOrders,
         }
     }
 
     /// Reconciles, then hands the resulting truth to the runtime — the only way
     /// a new-risk reservation ever becomes admissible.
     fn reconcile(&mut self, account: &str, held: i64, orders: Vec<ObservedOrder>) {
-        let observation = self.observation(account, held, orders);
+        self.reconcile_scoped(account, held, orders, ObservationScope::AllOrders);
+    }
+
+    /// Same handoff, with the broker stating what its listing enumerated.
+    fn reconcile_scoped(
+        &mut self,
+        account: &str,
+        held: i64,
+        orders: Vec<ObservedOrder>,
+        scope: ObservationScope,
+    ) {
+        let mut observation = self.observation(account, held, orders);
+        observation.scope = scope;
         let now = self.tick();
         self.execd().reconcile_execution(observation, now).unwrap();
         self.pump();
@@ -1676,4 +1688,97 @@ fn a_broker_answer_that_contradicts_a_settled_order_is_never_adopted() {
     );
     assert_eq!(world.account(ACCOUNT_KR), before);
     assert_eq!(world.local_qty(), 10);
+}
+
+// ── observation scope: absence is judged by what the broker enumerated ──────
+
+/// A routine KIS open-order listing never shows a filled order again. Under
+/// `OpenOrders` that absence is the expected truth and new risk stays
+/// admissible; under `AllOrders` the same absence is the broker forgetting an
+/// order and blocks new risk; under `Partial` nothing is ever judged matched.
+#[test]
+fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let mut adapter = ScriptAdapter::filling("F-1");
+    world.buy("W01", "i-open", "lot-1", 10, &mut adapter, 10);
+    assert_eq!(world.local_qty(), 10);
+    let held = world.local_qty();
+
+    // The broker lists working orders only: the sealed fill is absent, and that
+    // is exactly what a sealed order looks like there.
+    world.restart_runtime();
+    world.reconcile_scoped(ACCOUNT_KR, held, vec![], ObservationScope::OpenOrders);
+    assert_eq!(
+        world.count(
+            K::Execd,
+            "SELECT count(*) FROM execution_reconcile WHERE state='MATCHED' AND resolved_at_ns IS NOT NULL AND detail LIKE '%absent from an open-order listing%'"
+        ),
+        1,
+        "the absence is recorded as an expected, resolved match"
+    );
+    let revision = world.account_revision(ACCOUNT_KR);
+    world
+        .submit(plan(
+            "W01",
+            "i-next",
+            "lot-2",
+            &kr(),
+            Side::Buy,
+            1,
+            Purpose::Add,
+            revision,
+            adapter.position_revision,
+            20,
+        ))
+        .expect("fresh truth from an open-order listing admits new risk");
+
+    // A listing that claims to be complete and still omits the sealed order is
+    // a divergence: the broker forgot an order the book has settled.
+    let held = world.local_qty();
+    world.restart_runtime();
+    world.reconcile_scoped(ACCOUNT_KR, held, vec![], ObservationScope::AllOrders);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let error = world
+        .submit(plan(
+            "W01",
+            "i-blocked",
+            "lot-3",
+            &kr(),
+            Side::Buy,
+            1,
+            Purpose::Add,
+            revision,
+            0,
+            30,
+        ))
+        .unwrap_err();
+    assert!(
+        format!("{error}").contains("new risk requires fresh reconcile and disengaged kill"),
+        "{error}"
+    );
+
+    // A partial listing, even one that restates every order, proves nothing.
+    let orders = world.mirror();
+    world.restart_runtime();
+    world.reconcile_scoped(ACCOUNT_KR, held, orders, ObservationScope::Partial);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let error = world
+        .submit(plan(
+            "W01",
+            "i-partial",
+            "lot-4",
+            &kr(),
+            Side::Buy,
+            1,
+            Purpose::Add,
+            revision,
+            0,
+            40,
+        ))
+        .unwrap_err();
+    assert!(
+        format!("{error}").contains("new risk requires fresh reconcile and disengaged kill"),
+        "{error}"
+    );
 }

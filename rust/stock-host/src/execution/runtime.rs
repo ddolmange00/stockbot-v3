@@ -1,4 +1,5 @@
 use super::*;
+use crate::execution::ObservationScope;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeMap;
 use stock_domain::numeric::Qty;
@@ -385,7 +386,7 @@ pub(crate) fn runtime_truth(
 ) -> Result<()> {
     validate_truth(observation, now)?;
     let local:i64=tx.query_row("SELECT COALESCE(sum(qty_raw),0) FROM open_positions WHERE account_id=?1 AND instrument_id=?2",params![observation.account_id,observation.instrument_id.as_str()],|r|r.get(0))?;
-    let mut matched = observation.complete
+    let mut matched = observation.scope != ObservationScope::Partial
         && observation
             .position_qty
             .is_some_and(|q| q.scale() == 0 && q.raw() == local);
@@ -408,13 +409,19 @@ pub(crate) fn runtime_truth(
             stock_domain::execution::OrderState::Intent
                 | stock_domain::execution::OrderState::Preflight
         ) {
-            matched &= observation.orders.iter().any(|o| {
+            let present = observation.orders.iter().any(|o| {
                 o.intent_id == *id
                     && Some(&o.broker_order_id) == record.order_id()
                     && o.cumulative_filled == record.cumulative_filled()
                     && o.state == record.state()
                     && o.cancelled == record.cancelled()
             });
+            // Same rule as execd: a sealed order is expected to be absent from an
+            // open-order listing and only from that listing.
+            let sealed = record.state().is_terminal()
+                && record.unattributed_filled().raw() == 0
+                && record.pending_attribution().is_empty();
+            matched &= present || (sealed && observation.scope == ObservationScope::OpenOrders);
         }
     }
     matched &= observation

@@ -1,7 +1,7 @@
 use super::*;
 use crate::execution::{
     self as chain, CrashPoint, ExecutionAdapter, ExecutionPlan, ExecutionUpdate, IntentHandoff,
-    ReconcileObservation,
+    ObservationScope, ReconcileObservation,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use stock_domain::{
@@ -458,7 +458,7 @@ impl DurableExecution {
             let mut stmt=conn.prepare("SELECT intent_id FROM execution_intents WHERE account_id=?1 AND instrument_id=?2 ORDER BY intent_id")?;
             Ok(stmt.query_map(params![observation.account_id,observation.instrument_id.as_str()],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?)
         })?;
-        let mut matched = observation.complete
+        let mut matched = observation.scope != ObservationScope::Partial
             && observation.valid_until_ns >= now.unix_ns
             && observation.position_qty.is_some();
         let mut expected_qty = 0_i64;
@@ -478,6 +478,29 @@ impl DurableExecution {
                 continue;
             }
             let Some(observed) = observed else {
+                // A sealed order is expected to be absent from an open-order listing;
+                // its absence from a complete listing, or any working order's absence,
+                // is the broker disagreeing with the book.
+                let sealed = record.state().is_terminal()
+                    && record.unattributed_filled().raw() == 0
+                    && record.pending_attribution().is_empty();
+                if sealed && observation.scope == ObservationScope::OpenOrders {
+                    let prefix = format!("{}:{id}", observation.observation_id);
+                    self.writer.write_transaction(|tx| {
+                        chain::finding(
+                            tx,
+                            &prefix,
+                            &request,
+                            &record,
+                            None,
+                            "MATCHED",
+                            "sealed order absent from an open-order listing, as expected",
+                            now.unix_ns,
+                            true,
+                        )
+                    })?;
+                    continue;
+                }
                 self.writer.write_transaction(|tx| {
                     chain::missing_order(tx, &request, &record, &observation)
                 })?;
