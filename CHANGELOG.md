@@ -2,6 +2,16 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-23 — S8 코드 보완 1차 배치(대표님 승인 "전부 승인, 권장대로") · GPT-0056 Resolution 기록(재감사 0059/0062 잔여는 진행 중, UI GO NOT READY)
+
+- **GPT-0056 잔여 P0-6 완결(c858ee23)**: `stockctl legacy-attest`(관리자 1회) 가 Task Scheduler 저장소 전 파일을 `legacy_attestation.v1`(경로·size·mtime·sha256·마커 판정, 호스트 지문·마커 digest 결속, 자기 봉인) 로 봉인하고, 비관리자 스캔은 미판독 파일이 봉인과 동일할 때만 관측 완료로 인정(집합 증가·변경·마커·훼손 = incomplete). `Deployment::inventory` 가 같은 `observe_task_store` 를 호출해 손기동 runtime 의 `complete=true` 구멍 종결. 실측: 폴더 ACL 부여 뒤 296 중 233 판독, 63 = 시스템 작업 자체 DACL.
+- **IN-0038 alert 정책(90d43741)**: `AlertPolicy{cooldown, escalation_timeout, storm_budget}` 를 원장 9축에서 유도(스키마 무변경, `admit` 왕복 정확) — 쿨다운은 전달만 억제하고 count 누적, 지속 재발은 severity 사다리로 단조 승격, storm 초과는 `alert.storm` 요약 1행(원 행 보존). 호스트 임시 쿨다운 제거. 상수 3종 `[U]` 미측정.
+- **lake_pins 생산자 영속(f03532a2)**: runtime.sqlite 세대 **8** `trial_registry`/`trial_lake_pin`/`repro_capsules`(append-only, 핀은 선언 세대에서만) + `stock_domain::sqlite::research` writer/exporter + `stockcore.lake_pin_authority` → `run_partition_gc(--pin-authority-db)`; fixture 는 골든 입력으로만. 잔여 = 연구 실행의 `record_trial` 호출 지점.
+- **ReleaseBundle 생산 도구(3d351242)**: `release_bundle` bin(git 신원·toolchain·lock 3종·스키마·taxonomy identity; 생산자 없는 축은 운영자 플래그, dirty 거부, 검증 통과 바이트만 기록) + verify_repo 형제 문서 `<report>.release.json`(`verify_repo_release.v1`, overall 무관) → `verify_platform_100` 최초 실행(FAIL·전 항목 NOT_RUN = 정상 baseline). 확정 사실: `uv.lock` 부재·`stock-surface` bin 부재.
+- **거부 샘플 사유 표면화 + cash 재계산(5f5a59e6)**: `note_host_sample` 이 계약 사유를 `Snapshot.fault` 로 게시(다음 정상 샘플이 자기 코드만 지움, `stockctl health` fallback); `DurableExecution::open` 이 세대<7 runtime 파일을 열 때 계정별 1회 `revalue_account`(revision +1) 로 6→7 과대계상 즉시 복원.
+- 회귀 수정: `tests/support/fault_soak.rs` taxonomy `Result` 호출(e7f3b2a0). 문서: OPS-17 ClockHealth 정책·Task Scheduler 관측 현행화, `plan/S8.md` IN-0038·lake_pins 잔여 문구, `rust/README.md` 세대 8·stock-ipc 드리프트 정정.
+- 도구: cargo-audit 0.22.2·pip-audit 2.10.1 설치(대표님 승인). cargo audit 실측 = pyo3 0.27.2 권고 2건(RUSTSEC-2026-0176/0177, ≥0.29 수정)·`paste` unmaintained → 결정 대기.
+
 ## 2026-09-22 — S8 WIP 통합(Astra 워크트리 4개 병합) + 95단 cold boot + OPS-15 생산자
 
 - **S8 D 실행 영속 조합(8d0e2fc7)**: `stock-host/execution`(런타임 자본 예약·intent 핸드오프·execd persist-before-adapter·fill/lot 소비자·reconcile truth) + `execution_chain/runtime_execution/execd_execution.sql`; IMP-40 acceptance 골든 11(`tests/execution_persistence.rs`, 6adfd784) — 봉인 주문 재진술이 execd 를 fence 하던 결함 수정.
