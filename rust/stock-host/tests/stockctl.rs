@@ -948,14 +948,15 @@ fn a_health_document_is_written_atomically_and_is_never_half_read() {
         reads > 50,
         "only {reads} reads; the loop did not exercise this"
     );
-    // Staging files never survive a publication.
+    assert!(setup.run("stop", &[]).status.success());
+    assert_eq!(started.wait_exit(90), 0);
+    // Staging files never survive a publication. Judged once publishing has
+    // stopped: while the supervisor runs, a `.tmp-` file legitimately exists for
+    // the instant between its creation and the atomic rename.
     let leftovers: Vec<_> = std::fs::read_dir(setup.path().join("health"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains(".tmp-"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
-
-    assert!(setup.run("stop", &[]).status.success());
-    assert_eq!(started.wait_exit(90), 0);
 }
