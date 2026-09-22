@@ -294,6 +294,41 @@ fn rollback_boot_requires_the_previous_bundles_own_service_binaries() {
     process.stop();
 }
 
+/// `GPT-AUTO-CHECK-0056` residue: a rollback that passes the artifact checksum but carries no
+/// receipt keeps the service alive and unverified — that is the policy and it does not change
+/// here. What it may not do is keep the reason to itself. The deployment's refusal is what the
+/// operator has to act on, so it is published on the snapshot the service already writes, and
+/// `stockctl health` prints it verbatim.
+#[test]
+fn an_unproven_rollback_names_its_reason_in_the_health_document() {
+    let _serial = serial();
+    let installed = Temp::new();
+    // The installed binaries ARE the previous bundle's, so `verify_rollback` passes and the
+    // boot gets as far as sampling. Nothing supplies a `rollback_receipt`.
+    let digests = (
+        support::sha256_of(Path::new(RUNTIME)),
+        support::sha256_of(Path::new(EXECD)),
+    );
+    let deployment = installed.deployment(digests, Some(7));
+    let mut process = Process::start(RUNTIME, &installed.0, &deployment, &[]);
+
+    let value = process.health(|s| s["fault"].is_string());
+    assert_eq!(
+        value["fault"],
+        "rollback receipt is absent; the seven-step rollback procedure is unproven"
+    );
+    // Policy unchanged: no host sample, no READY, and the process is still serving.
+    assert_eq!(value["host_safety_verified"], false);
+    assert_ne!(value["lifecycle_state"], "READY");
+    assert_eq!(value["new_risk_blocked"], true);
+    assert!(process.child.try_wait().unwrap().is_none());
+    // The fault survives the ticks between host samples: an operator polling health at any
+    // moment reads the reason, not an empty field between re-samples.
+    let later = process.health(|s| s["fault"].is_string());
+    assert_eq!(later["fault"], value["fault"]);
+    process.stop();
+}
+
 #[test]
 fn missing_or_closed_surface_and_stdin_eof_do_not_stop_core() {
     let _serial = serial();

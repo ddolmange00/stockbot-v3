@@ -459,9 +459,13 @@ fn child_row(state_dir: &Path, name: &str, now_ns: i64) -> (Row, Option<Value>, 
         .pointer("/supervisor/restarts")
         .and_then(Value::as_u64)
         .unwrap_or_default();
+    // Two different authors: the supervisor's verdict about the child, and the child's own
+    // fault code. A running service that refuses its host sample — an unproven rollback, an
+    // incomplete inventory — has only the latter, and it is the one an operator acts on.
     let fault = body
         .pointer("/supervisor/fault")
         .and_then(Value::as_str)
+        .or_else(|| body.pointer("/snapshot/fault").and_then(Value::as_str))
         .map(|f| format!(" fault={f}"))
         .unwrap_or_default();
     let detail = format!(

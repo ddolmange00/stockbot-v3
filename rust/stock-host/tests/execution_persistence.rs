@@ -1709,6 +1709,120 @@ fn closed_position_cash_does_not_double_subtract_fees() {
     );
 }
 
+/// `runtime.sqlite` as generation 6 held it: `execution_accounts` carries one `fees_raw`
+/// column for both fee meanings and `open_positions` has no `state_revision`.
+///
+/// `cash_raw` is what generation 6's own `revalue_account` stored — `opening + realized −
+/// deployed − reserved − cumulative fees` — which is the generation-7 value less every fee
+/// already settled inside realized P&L. Writing the defect rather than asserting around it
+/// is what makes the golden a migration test and not a restatement of the fix.
+fn downgrade_runtime_to_generation_six(conn: &Connection) {
+    conn.execute_batch(
+        "PRAGMA foreign_keys=OFF;
+         DROP TRIGGER IF EXISTS open_positions_revision_is_monotone;
+         ALTER TABLE open_positions DROP COLUMN state_revision;
+         CREATE TABLE execution_accounts_6 (
+           account_id TEXT NOT NULL PRIMARY KEY,
+           market TEXT NOT NULL CHECK(market IN ('KR','US')),
+           currency TEXT NOT NULL CHECK(currency IN ('KRW','USD')),
+           scale INTEGER NOT NULL CHECK(scale BETWEEN 0 AND 18),
+           opening_raw INTEGER NOT NULL CHECK(opening_raw >= 0),
+           cash_raw INTEGER NOT NULL,
+           reserved_raw INTEGER NOT NULL CHECK(reserved_raw >= 0),
+           deployed_raw INTEGER NOT NULL CHECK(deployed_raw >= 0),
+           fees_raw INTEGER NOT NULL CHECK(fees_raw >= 0),
+           realized_pnl_raw INTEGER NOT NULL,
+           revision INTEGER NOT NULL CHECK(revision >= 0),
+           CHECK(opening_raw = cash_raw + reserved_raw + deployed_raw + fees_raw
+                               - realized_pnl_raw)
+         ) STRICT;
+         INSERT INTO execution_accounts_6
+           SELECT account_id, market, currency, scale, opening_raw,
+                  cash_raw - (accrued_fee_raw - open_fee_basis_raw),
+                  reserved_raw, deployed_raw, accrued_fee_raw, realized_pnl_raw, revision
+           FROM execution_accounts;
+         DROP TABLE execution_accounts;
+         ALTER TABLE execution_accounts_6 RENAME TO execution_accounts;
+         PRAGMA user_version=6;",
+    )
+    .unwrap();
+}
+
+/// `GPT-AUTO-CHECK-0056` P1-1, the upgrade half: the 6 → 7 step has only generation 6's
+/// single `fees_raw` to put into both generation-7 fee terms, so `open_fee_basis_raw`
+/// arrives holding the cumulative total. For an account that has already reduced a lot that
+/// over-states the basis — and under-states cash — by exactly the fees realized P&L has
+/// already charged.
+///
+/// `execution_lot_events` crosses the migration intact and is the authority for both terms,
+/// so the open that performs the migration restates every account from it. The book is true
+/// before the service consumes anything: reaching it must not require an execution event.
+#[test]
+fn opening_a_generation_six_ledger_recomputes_cash_before_any_event() {
+    // Six of ten shares still held, four sold at 1_100 with a 24 exit fee.
+    let mut world = World::new();
+    world.initialize(&kr());
+    let mut entry = ScriptAdapter::filling("F-IN");
+    world.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
+    let mut trim = ScriptAdapter::filling_at("F-TRIM", 1_100, 24);
+    world.sell("W01", "i-trim", "lot-1", 4, Purpose::Reduce, &mut trim, 20);
+    let truth = world.account(ACCOUNT_KR);
+    assert_eq!(truth.open_fee_basis, 30, "six of ten shares still carry 30");
+    assert_eq!(
+        truth.accrued_fee,
+        FEE + 24,
+        "50 entry and 24 exit ever paid"
+    );
+    assert!(truth.conserved(), "{truth:?}");
+    let double_charged = truth.accrued_fee - truth.open_fee_basis;
+
+    // Release runtime.sqlite, write it back as generation 6, and state what that file holds.
+    drop(world.runtime.take());
+    downgrade_runtime_to_generation_six(&world.db(K::Runtime));
+    let old = world.db(K::Runtime);
+    let generation: i64 = old
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    let (cash, fees): (i64, i64) = old
+        .query_row(
+            "SELECT cash_raw, fees_raw FROM execution_accounts WHERE account_id=?1",
+            [ACCOUNT_KR],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    drop(old);
+    assert_eq!(generation, 6);
+    assert_eq!(fees, truth.accrued_fee, "one column, the cumulative total");
+    assert_eq!(
+        cash,
+        truth.cash - double_charged,
+        "the 20 released entry fee and the 24 exit fee are charged a second time"
+    );
+
+    // Open it. The migration runs, and so does the restatement that follows it.
+    world.open_runtime();
+    world.connect();
+    let repaired = world.account(ACCOUNT_KR);
+    assert_eq!(
+        repaired, truth,
+        "the migrated book is the one the lot journal states"
+    );
+    assert_eq!(repaired.open_fee_basis, 30, "no invented fee basis remains");
+    assert_eq!(repaired.cash, repaired.broker_cash(), "{repaired:?}");
+    assert!(repaired.conserved(), "{repaired:?}");
+
+    // The restatement is an authoritative write, so it advances the account revision once
+    // and no further: a second open of an already-current file must change nothing.
+    let restated = world.account_revision(ACCOUNT_KR);
+    world.restart_runtime();
+    assert_eq!(world.account(ACCOUNT_KR), truth);
+    assert_eq!(
+        world.account_revision(ACCOUNT_KR),
+        restated,
+        "an open that migrates nothing must not restate anything"
+    );
+}
+
 /// `IN-0060` / `GPT-AUTO-CHECK-0056` P0-2, execution half: the fill that
 /// carries out a protective handoff is what ends its claim on the lot.
 ///

@@ -237,6 +237,10 @@ pub struct HostService {
     connection_open: bool,
     fenced: bool,
     fault: Option<&'static str>,
+    /// The refusal reason of the last host sample, or `None` when it was accepted.
+    /// Tracked apart from [`Self::fault`] so an accepted sample clears only the code
+    /// it published and never an unrelated incident's.
+    host_sample_fault: Option<&'static str>,
     dirty_restart: bool,
     pending: PendingWork,
     unacked_frames: u64,
@@ -301,6 +305,7 @@ impl HostService {
             connection_open: false,
             fenced: false,
             fault: None,
+            host_sample_fault: None,
             dirty_restart,
             pending: PendingWork::NONE,
             unacked_frames: 0,
@@ -388,6 +393,26 @@ impl HostService {
         }
         self.observe(Vec::new(), now)?;
         result
+    }
+
+    /// Publish the outcome of one complete host sample, refusal reason included.
+    ///
+    /// The policy is unchanged: a refused sample only withdraws evidence, the service
+    /// keeps running read-only and READY stays unreachable. What changes is that the
+    /// reason reaches the health document instead of being dropped at the call site —
+    /// an unproven rollback, a shrinking disk or an inventory that would not complete
+    /// each name themselves. The next accepted sample clears the code it published,
+    /// and a fence's own fault outranks it and is never overwritten or cleared here.
+    pub fn note_host_sample(&mut self, refusal: Option<&'static str>) {
+        if self.fenced {
+            return;
+        }
+        // Clear only what this channel published: an execution disconnect or a failed
+        // readiness source may have written a different, still-current code since.
+        if refusal.is_some() || self.fault == self.host_sample_fault {
+            self.fault = refusal;
+        }
+        self.host_sample_fault = refusal;
     }
 
     fn host_verified(&self, now: Time) -> bool {

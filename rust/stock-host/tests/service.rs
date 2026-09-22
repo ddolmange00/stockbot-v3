@@ -1042,6 +1042,62 @@ fn peer_bundle_mismatch_and_legacy_kill_cannot_override_rust_state() {
     assert!(host.snapshot().new_risk_blocked);
 }
 
+/// `GPT-AUTO-CHECK-0056` residue: a refused host sample withdraws evidence and leaves the
+/// service running read-only — unchanged — and now also says why, on the one document an
+/// operator reads. The reason is a channel of its own: an accepted sample clears the code it
+/// published and nothing else, so an incident another channel recorded in between survives.
+#[test]
+fn a_rejected_host_sample_reason_clears_on_the_next_accepted_sample() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    let clean = host.tick(now(1), Vec::new(), false).unwrap();
+    assert_eq!(clean.fault, None);
+    assert!(clean.host_safety_verified);
+
+    // A refused sample publishes the deployment's own refusal literal — the same value the
+    // OS loop's `code()` lifts out of `HostError::Contract`.
+    let mut incomplete = host_observation(2);
+    incomplete.inventory.complete = false;
+    let stock_host::service::HostError::Contract(reason) =
+        host.observe_host(incomplete, now(2), 10_000).unwrap_err()
+    else {
+        panic!("a refused host sample is a contract refusal");
+    };
+    assert_eq!(
+        reason,
+        "cold boot inventory is incomplete; part of this machine went unobserved"
+    );
+    host.note_host_sample(Some(reason));
+    let refused = host.tick(now(3), Vec::new(), false).unwrap();
+    assert_eq!(refused.fault, Some(reason));
+    assert!(!refused.host_safety_verified);
+    assert!(
+        !refused.fenced,
+        "a refused sample withdraws, it does not fence"
+    );
+    assert_ne!(refused.lifecycle_state, S::Ready);
+
+    // The next accepted sample clears it.
+    host.observe_host(host_observation(4), now(4), 10_000)
+        .unwrap();
+    host.note_host_sample(None);
+    let accepted = host.tick(now(5), Vec::new(), false).unwrap();
+    assert_eq!(accepted.fault, None);
+    assert!(accepted.host_safety_verified);
+
+    // A fault another channel raised is not this channel's to clear.
+    host.disconnect(now(6), "EXECUTION_PEER_TIMEOUT").unwrap();
+    host.observe_host(host_observation(7), now(7), 10_000)
+        .unwrap();
+    host.note_host_sample(None);
+    let disconnected = host.tick(now(8), Vec::new(), false).unwrap();
+    assert_eq!(disconnected.fault, Some("EXECUTION_PEER_TIMEOUT"));
+    assert!(
+        disconnected.host_safety_verified,
+        "the host sample itself was accepted"
+    );
+}
+
 #[test]
 fn database_schema_tamper_fences_without_file_repair() {
     let dir = Temp::new();

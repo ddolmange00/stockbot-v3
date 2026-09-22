@@ -528,6 +528,30 @@ fn revalue_account(tx: &Transaction<'_>, account: &str) -> Result<()> {
     Ok(())
 }
 
+/// Restates every account's derived capital columns from the lot journal.
+///
+/// The generation-7 fee split (`stock_domain::sqlite::migrate`'s
+/// `RUNTIME_ACCOUNT_FEES_6_TO_7`) has only the single generation-6 `fees_raw` to carry
+/// into both fee terms, so it over-states `open_fee_basis_raw` — and therefore
+/// under-states `cash_raw` — for every account that has already reduced a lot.
+/// `execution_lot_events` is the authority for both terms, so the migrated rows are
+/// recomputed from it by `DurableExecution::open` before the chain replays and before
+/// any execution event is consumed.
+///
+/// Accounts with no lots restate to their own values, minus the fee basis a migration
+/// invented; the revision advances exactly once, as for any other authoritative write.
+pub(crate) fn revalue_migrated_accounts(tx: &Transaction<'_>) -> Result<()> {
+    let accounts = {
+        let mut stmt = tx.prepare("SELECT account_id FROM execution_accounts")?;
+        stmt.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for account in &accounts {
+        revalue_account(tx, account)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn runtime_truth(
     tx: &Transaction<'_>,
     observation: &ReconcileObservation,

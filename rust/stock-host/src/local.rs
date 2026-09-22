@@ -354,8 +354,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         IPC_TIMEOUT_NS,
     )?;
     host.select_release(deployment.compatibility())?;
-    // A failing first sample is NOT a startup failure: an absent execd or a shrinking disk must
-    // leave the service running, read-only and not READY, with the reason in the snapshot.
+    // A failing first sample is NOT a startup failure: an absent execd, a shrinking disk or a
+    // rollback whose procedure is unproven must leave the service running, read-only and not
+    // READY. The refusal code is on the snapshot (`fault`), which is why it is not returned.
     let mut observed_at = now.monotonic_ns;
     let _ = observe(&mut host, &deployment, now);
     let mut observed_connected = host.snapshot().execution_connected;
@@ -466,7 +467,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         // Host evidence EXPIRES (`observation_max_age_ns`). Re-sampling well inside that window
         // keeps a stale inventory from passing as current; re-sampling the moment the execution
         // peer connects or drops is what makes the runtime's execution health a live fact rather
-        // than whatever it happened to be at boot. A refused sample only withdraws evidence.
+        // than whatever it happened to be at boot. A refused sample only withdraws evidence
+        // and publishes why on the snapshot; the next accepted one clears that code.
         let connected = host.snapshot().execution_connected;
         if now.monotonic_ns - observed_at >= resample_ns || connected != observed_connected {
             observed_at = now.monotonic_ns;
@@ -568,11 +570,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
 /// One complete host sample: the schema/integrity read, the live peer state and the OS
 /// inventory. `observe_host` withdraws the previous PASS when this one fails, so a refused
 /// sample can only lose readiness, never keep a stale one.
+///
+/// Both refusal points — the deployment's own (an unproven rollback, an inventory that
+/// would not complete) and the host's verification of the sample — are reported through
+/// `note_host_sample`, so the reason lands on the snapshot the operator reads instead of
+/// only in the `Result` the caller discards.
 fn observe(host: &mut HostService, deployment: &Deployment, now: Time) -> Result<()> {
     let storage_verified = host.verify_storage().is_ok();
     let connected = host.snapshot().execution_connected;
-    let observation = deployment.observe(now.unix_ns, connected, storage_verified)?;
-    host.observe_host(observation, now, deployment.max_age_ns())
+    let sample = deployment
+        .observe(now.unix_ns, connected, storage_verified)
+        .and_then(|observation| host.observe_host(observation, now, deployment.max_age_ns()));
+    host.note_host_sample(sample.as_ref().err().map(code));
+    sample
 }
 
 // An absent/slow/broken health consumer cannot backpressure the execution loop.

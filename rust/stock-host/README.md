@@ -108,7 +108,9 @@ carries both halves:
 An unproven rollback does **not** kill the service — it produces no host sample,
 so `host_safety_verified` stays false, `READY` is unreachable and `stockctl
 health` exits non-zero, while health, drain and reconcile stay available to
-finish the procedure.
+finish the procedure. Every refused host sample names itself: the refusal code
+is published on the snapshot as `fault` (`stockctl health` prints it as
+`fault=<reason>`), and the next accepted sample clears it.
 
 `stockctl reconcile`, `stockctl drain` and `stockctl stop` are all the same
 audited path — a `HumanCommand` through `stock-human` and the authenticated

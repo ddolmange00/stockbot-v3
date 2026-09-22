@@ -342,13 +342,14 @@ ALTER TABLE open_positions
 /// | `fees_raw` | `accrued_fee_raw` | the stored value *is* the cumulative total; this is exact for every row |
 /// | `fees_raw` | `open_fee_basis_raw` | exact for an account that has never reduced a lot, and an over-statement for one that has |
 ///
-/// The over-statement is the safe direction and it does not survive: cash is
-/// read only to refuse new risk (`reserve`), so an over-stated fee basis
-/// under-states cash and can only refuse more; and the first execution event on
-/// the account recomputes all four derived columns from
-/// `execution_lot_events`, which is the authority for both fee terms. Carrying
-/// `cash_raw` verbatim is what makes the row satisfy the new identity the
-/// moment it is written, because the identity has the same shape.
+/// The over-statement is the safe direction — an over-stated fee basis
+/// under-states cash, and cash is read to refuse new risk (`reserve`), so it can
+/// only refuse more — and it does not outlive the open that performs this step:
+/// `stock_host`'s `DurableExecution::open` restates every account's derived
+/// columns from `execution_lot_events`, the authority for both fee terms, in its
+/// own transaction before the chain replays or any execution event is consumed.
+/// Carrying `cash_raw` verbatim is what makes the row satisfy the new identity
+/// the moment it is written, because the identity has the same shape.
 const RUNTIME_ACCOUNT_FEES_6_TO_7: &str = "\
 CREATE TABLE execution_accounts_migrated (
   account_id TEXT NOT NULL PRIMARY KEY,
