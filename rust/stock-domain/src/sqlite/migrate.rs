@@ -7,7 +7,8 @@
 //! 1. `BEGIN IMMEDIATE`;
 //! 2. re-read `PRAGMA user_version` **inside** the transaction and refuse if it
 //!    is no longer the generation the plan was built for;
-//! 3. run every step of every migration on the path, in order;
+//! 3. run every step of every migration on the path, in order, each followed by
+//!    the caller's [`MigrationRepair`] for that generation step;
 //! 4. `PRAGMA foreign_key_check`;
 //! 5. `PRAGMA user_version = <target>`;
 //! 6. `COMMIT`.
@@ -26,8 +27,20 @@
 //! IPC tables are explicit additive migration steps: their creation and the
 //! version bump commit together. The historical generation-1 rewrites retain
 //! their original behavior; subsequent open still applies the idempotent DDL.
+//!
+//! **A step whose SQL cannot carry a value repairs it in the same transaction.**
+//! Some translations are only decidable from a journal the migration does not
+//! interpret (`RUNTIME_ACCOUNT_FEES_6_TO_7` splits one fee column into two and
+//! over-states one of them until the lot journal is read). The owner of that
+//! journal supplies a [`MigrationRepair`], which runs between that step and the
+//! `user_version` write, so the repaired rows and the generation that needs them
+//! commit together. A repair that fails rolls the generation back with
+//! everything else: the next open finds the old generation and runs the step —
+//! and the repair — again. There is no window in which the file claims the new
+//! generation while still holding a value the step could only guess
+//! (GPT-AUTO-CHECK-0063 P0-2, IN-0023 restart parity).
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::DomainError;
 
@@ -344,12 +357,16 @@ ALTER TABLE open_positions
 ///
 /// The over-statement is the safe direction — an over-stated fee basis
 /// under-states cash, and cash is read to refuse new risk (`reserve`), so it can
-/// only refuse more — and it does not outlive the open that performs this step:
-/// `stock_host`'s `DurableExecution::open` restates every account's derived
-/// columns from `execution_lot_events`, the authority for both fee terms, in its
-/// own transaction before the chain replays or any execution event is consumed.
-/// Carrying `cash_raw` verbatim is what makes the row satisfy the new identity
-/// the moment it is written, because the identity has the same shape.
+/// only refuse more — and **it never reaches a committed generation-7 file**:
+/// `stock_host`'s `DurableExecution::open` passes a [`MigrationRepair`] that
+/// restates every account's derived columns from `execution_lot_events`, the
+/// authority for both fee terms, and [`apply`] runs it after this step and
+/// before `PRAGMA user_version = 7`. The restated rows and the generation that
+/// requires them therefore commit together, so no crash can leave the guessed
+/// basis behind a version number that says the repair already happened
+/// (GPT-AUTO-CHECK-0063 P0-2). Carrying `cash_raw` verbatim is what makes the
+/// row satisfy the new identity the moment it is written, because the identity
+/// has the same shape.
 const RUNTIME_ACCOUNT_FEES_6_TO_7: &str = "\
 CREATE TABLE execution_accounts_migrated (
   account_id TEXT NOT NULL PRIMARY KEY,
@@ -570,6 +587,30 @@ fn refusal_reason(kind: DbKind, found: i64, target: i64) -> String {
     }
 }
 
+/// A restatement that must become visible with the generation that needs it.
+///
+/// Called once per [`Migration`] on the path, **inside** the migration
+/// transaction: after that migration's steps have run and before
+/// `PRAGMA user_version` is written. The arguments are the migration
+/// transaction, the generation the step read (`from`) and the generation it
+/// wrote (`to`), so one closure can serve a whole path and act only on the step
+/// it owns.
+///
+/// Returning `Err` aborts the migration exactly as a failing step does: schema,
+/// rows and `user_version` all stay at the old generation and the next open
+/// tries again. That is what makes a repair crash-safe — a process that dies
+/// mid-repair leaves an uncommitted transaction, which is the same outcome.
+///
+/// The transaction is handed over as a borrow and must not be committed,
+/// rolled back or reused after the call: it belongs to [`apply`].
+pub type MigrationRepair<'a> =
+    &'a mut dyn FnMut(&Transaction<'_>, i64, i64) -> Result<(), DomainError>;
+
+/// A path whose steps need no data the SQL cannot carry.
+fn no_repair(_tx: &Transaction<'_>, _from: i64, _to: i64) -> Result<(), DomainError> {
+    Ok(())
+}
+
 /// Migrates an open state database from `found` to `target`, atomically.
 ///
 /// `found` is the `PRAGMA user_version` the caller read. It is re-read inside the
@@ -595,6 +636,23 @@ pub fn migrate(
     found: i64,
     target: i64,
 ) -> Result<MigrationReport, DomainError> {
+    migrate_repairing(conn, kind, found, target, &mut no_repair)
+}
+
+/// [`migrate`] with a [`MigrationRepair`] the caller runs inside the migration
+/// transaction.
+///
+/// The repair is what a migration step cannot express in SQL: a value that is
+/// only decidable from a journal this crate does not interpret. Running it here
+/// rather than after the open is the whole point — the generation number and the
+/// rows it describes commit once, together or not at all.
+pub fn migrate_repairing(
+    conn: &mut Connection,
+    kind: DbKind,
+    found: i64,
+    target: i64,
+    repair: MigrationRepair<'_>,
+) -> Result<MigrationReport, DomainError> {
     if found == target {
         return Ok(MigrationReport {
             from: found,
@@ -611,7 +669,7 @@ pub fn migrate(
             reason: refusal_reason(kind, found, target),
         })?;
 
-    apply_plan(conn, &plan, found, target)
+    apply_plan_repairing(conn, &plan, found, target, repair)
 }
 
 /// Applies an explicitly supplied plan, with the atomicity [`migrate`] promises.
@@ -628,8 +686,20 @@ pub fn apply_plan(
     found: i64,
     target: i64,
 ) -> Result<MigrationReport, DomainError> {
+    apply_plan_repairing(conn, plan, found, target, &mut no_repair)
+}
+
+/// [`apply_plan`] with a [`MigrationRepair`], as [`migrate_repairing`] is to
+/// [`migrate`].
+pub fn apply_plan_repairing(
+    conn: &mut Connection,
+    plan: &[&Migration],
+    found: i64,
+    target: i64,
+    repair: MigrationRepair<'_>,
+) -> Result<MigrationReport, DomainError> {
     conn.pragma_update(None, "foreign_keys", "OFF")?;
-    let outcome = apply(conn, found, target, plan);
+    let outcome = apply(conn, found, target, plan, repair);
     let restored = conn.pragma_update(None, "foreign_keys", "ON");
     // A failed migration is the more important fact; the restore error is only
     // reported when there is nothing else to report.
@@ -638,12 +708,14 @@ pub fn apply_plan(
     Ok(report)
 }
 
-/// Body of [`apply_plan`], with foreign-key enforcement already disabled.
+/// Body of [`apply_plan_repairing`], with foreign-key enforcement already
+/// disabled.
 fn apply(
     conn: &mut Connection,
     found: i64,
     target: i64,
     plan: &[&Migration],
+    repair: MigrationRepair<'_>,
 ) -> Result<MigrationReport, DomainError> {
     let before = conn.total_changes();
 
@@ -665,6 +737,9 @@ fn apply(
                 tx.execute_batch(step)?;
                 applied += 1;
             }
+            // Inside the transaction, before the version moves: whatever this
+            // step could not carry is restated now or not at all.
+            repair(&tx, migration.from, migration.to)?;
         }
 
         let violations: i64 =

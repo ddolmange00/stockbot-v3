@@ -534,9 +534,14 @@ fn revalue_account(tx: &Transaction<'_>, account: &str) -> Result<()> {
 /// `RUNTIME_ACCOUNT_FEES_6_TO_7`) has only the single generation-6 `fees_raw` to carry
 /// into both fee terms, so it over-states `open_fee_basis_raw` — and therefore
 /// under-states `cash_raw` — for every account that has already reduced a lot.
-/// `execution_lot_events` is the authority for both terms, so the migrated rows are
-/// recomputed from it by `DurableExecution::open` before the chain replays and before
-/// any execution event is consumed.
+/// `execution_lot_events` crosses that step intact and is the authority for both terms,
+/// so `DurableExecution::open` hands this function to the migration as its
+/// `stock_domain::sqlite::migrate::MigrationRepair`: it runs inside the migration
+/// transaction, after the fee-split step and before `PRAGMA user_version = 7`. The
+/// restated rows and the generation that needs them therefore commit once — an
+/// interrupted boot rolls both back and the next one repeats both, so no run can find a
+/// current file still holding the basis the migration guessed (GPT-AUTO-CHECK-0063 P0-2,
+/// IN-0023 restart parity).
 ///
 /// Accounts with no lots restate to their own values, minus the fee basis a migration
 /// invented; the revision advances exactly once, as for any other authoritative write.

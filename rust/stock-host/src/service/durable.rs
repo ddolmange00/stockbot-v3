@@ -22,10 +22,11 @@ const SCOPE: &str = "stock-host.reconcile.v1";
 const MAX_UNACKED: u64 = 64;
 /// The `runtime.sqlite` generation whose migration split `execution_accounts.fees_raw`
 /// into `open_fee_basis_raw` and `accrued_fee_raw`
-/// (`stock_domain::sqlite::migrate`'s `RUNTIME_ACCOUNT_FEES_6_TO_7`). A file found
-/// OLDER than this one crosses that step and arrives with `open_fee_basis_raw` set to
-/// the cumulative total — the only value generation 6 kept — which over-states the fee
-/// basis of every account that has already reduced a lot.
+/// (`stock_domain::sqlite::migrate`'s `RUNTIME_ACCOUNT_FEES_6_TO_7`). The step that
+/// writes this generation sets `open_fee_basis_raw` to the cumulative total — the only
+/// value generation 6 kept — which over-states the fee basis of every account that has
+/// already reduced a lot, so that step is the one whose repair restates the accounts
+/// from the lot journal.
 const FEE_BASIS_SPLIT_GENERATION: i64 = 7;
 
 pub(super) struct DurableExecution {
@@ -56,15 +57,8 @@ impl DurableExecution {
             ServiceKind::Surface => return Err(HostError::Contract("unsupported host")),
         };
         let path = directory.join(filename);
-        // The generation on disk before `open_with_wal_at` migrates it. Read through the
-        // read-only probe that is already open, because the answer is needed after the
-        // writer has taken over and the file no longer says where it came from.
-        let mut found = 0_i64;
         let dirty = if path.exists() {
             let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(DomainError::from)?;
-            found = conn
-                .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .map_err(DomainError::from)?;
             let has_lease: bool = conn
                 .query_row(
@@ -102,7 +96,23 @@ impl DurableExecution {
         } else {
             false
         };
-        let mut writer = sqlite::open_with_wal_at(
+        // A migration can only carry what the old generation stored, and generation 6
+        // stored one fee column for two meanings. The lot journal crosses the step
+        // intact and is the authority for both, so the accounts are restated from it
+        // *inside the migration transaction*: generation 7 and the restated rows commit
+        // together. Anything else — a second transaction after the open, a boot-time
+        // guard on the version found on disk — leaves a window where a crash publishes
+        // the generation without the repair and the next boot sees a current file with
+        // a fee basis the migration guessed (GPT-AUTO-CHECK-0063 P0-2, IN-0023).
+        // `revalue_account` advances the account revision, which is why this is keyed to
+        // the step actually crossed and not run on every open.
+        let mut repair = |tx: &Transaction<'_>, _from: i64, to: i64| {
+            if kind == ServiceKind::Runtime && to == FEE_BASIS_SPLIT_GENERATION {
+                crate::execution::revalue_migrated_accounts(tx)?;
+            }
+            Ok(())
+        };
+        let mut writer = sqlite::open_with_wal_repairing(
             &path,
             kind.writer_id(),
             ddl,
@@ -110,6 +120,7 @@ impl DurableExecution {
             sqlite::durability_for(kind.writer_id()),
             now.unix_ns,
             policy,
+            &mut repair,
         )?;
         writer.read(|conn| {
             let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -118,16 +129,6 @@ impl DurableExecution {
             }
             Ok(())
         })?;
-        // A migration can only carry what the old generation stored, and generation 6
-        // stored one fee column for two meanings. The lot journal survived the migration
-        // intact and is the authority for both, so the accounts are restated from it in
-        // the writer's own transaction — before the chain replays, before any execution
-        // event, and therefore before anything reads the capital the migration guessed.
-        // Gated on the generation actually crossed: `revalue_account` advances the account
-        // revision, which is an authoritative fact and not something a boot may invent.
-        if kind == ServiceKind::Runtime && found != 0 && found < FEE_BASIS_SPLIT_GENERATION {
-            writer.write_transaction(crate::execution::revalue_migrated_accounts)?;
-        }
         let state = writer.write_transaction(|tx| ipc::initialize(tx, CHANNEL, id, now.unix_ns))?;
         let session = Session::restore(SessionCheckpoint::new(
             Channel::Execution,

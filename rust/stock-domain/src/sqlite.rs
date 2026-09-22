@@ -17,7 +17,8 @@
 //!    ([`DomainError::SchemaMigrationUnavailable`]);
 //! 2. a known older generation is migrated in one transaction
 //!    ([`migrate::migrate`]): schema, rows and `user_version` move together or
-//!    not at all;
+//!    not at all — together with the caller's [`migrate::MigrationRepair`], if
+//!    it opened through [`open_with_wal_repairing`];
 //! 3. prepare [`LEASE_DDL`] and the caller's DDL/version in one transaction;
 //! 4. only after schema preparation, claim the lease in that same transaction;
 //! 5. commit schema and ownership together, or roll both back on failure.
@@ -708,6 +709,46 @@ pub fn open_with_wal_at(
     now_ns: i64,
     policy: LeasePolicy,
 ) -> Result<WriterConnection, DomainError> {
+    open_with_wal_repairing(
+        path,
+        writer,
+        ddl,
+        schema_version,
+        durability,
+        now_ns,
+        policy,
+        &mut |_tx, _from, _to| Ok(()),
+    )
+}
+
+/// [`open_with_wal_at`] with a [`migrate::MigrationRepair`] that runs inside the
+/// migration transaction.
+///
+/// For the caller that owns the journal a migration step cannot read. The repair
+/// sees the file after that step's SQL and before `PRAGMA user_version`, so the
+/// restated rows and the generation that needs them commit once: a crash — or a
+/// failing repair — leaves the old generation, and the next open performs both
+/// again. Doing the same work after this function returns would publish the new
+/// generation first and make the repair skippable forever
+/// (GPT-AUTO-CHECK-0063 P0-2).
+///
+/// The repair runs only on a file that is actually migrated. A file already at
+/// `schema_version`, and a file being bootstrapped (`user_version` 0), have no
+/// step to repair.
+// Eight arguments, because this is `open_with_wal_at` plus the repair; bundling
+// them into a struct would give every existing caller a shape to fill in for a
+// parameter it does not use.
+#[allow(clippy::too_many_arguments)]
+pub fn open_with_wal_repairing(
+    path: &Path,
+    writer: WriterId,
+    ddl: &str,
+    schema_version: i64,
+    durability: Durability,
+    now_ns: i64,
+    policy: LeasePolicy,
+    repair: migrate::MigrationRepair<'_>,
+) -> Result<WriterConnection, DomainError> {
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_millis(policy.busy_timeout_ms()))?;
 
@@ -729,7 +770,13 @@ pub fn open_with_wal_at(
     // what a generation-1 file has in the wrong shape — see the module header.
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if found != 0 && found != schema_version {
-        migrate::migrate(&mut conn, DbKind::for_writer(writer), found, schema_version)?;
+        migrate::migrate_repairing(
+            &mut conn,
+            DbKind::for_writer(writer),
+            found,
+            schema_version,
+            repair,
+        )?;
     }
 
     // Bootstrap is a migration too. Never publish writer ownership for a

@@ -14,6 +14,10 @@
 //! * a failure anywhere in the plan leaves schema, rows **and** `user_version` at
 //!   the old generation — the property SQLite's `user_version` page does not
 //!   itself promise, pinned on this rusqlite / SQLite build;
+//! * a caller's `MigrationRepair` — the restatement a step's SQL cannot express —
+//!   commits with the generation that needs it and rolls back with it, so an
+//!   interrupted boot cannot publish a generation whose repair never ran
+//!   (GPT-AUTO-CHECK-0063 P0-2);
 //! * an unreleased or newer generation is still refused, untouched.
 
 use std::path::{Path, PathBuf};
@@ -1178,4 +1182,272 @@ fn runtime_generation_7_to_8_carries_every_row() {
     )
     .expect("the migrated file opens");
     drop(db);
+}
+
+// ---------------------------------------------------------------------------
+// ③ repairs that must commit with the generation that needs them
+// ---------------------------------------------------------------------------
+
+/// A generation-5/6 `execution_accounts` row: one `fees_raw` column carrying the
+/// cumulative total, and `cash_raw` already reduced by all of it.
+///
+/// The numbers are a book with inventory still open: 60_000 deployed, 74 in fees
+/// ever paid, of which 30 is the entry fee still attached to what is held. A
+/// generation-6 file cannot tell those two apart, which is the whole reason the
+/// 6 → 7 step needs a repair.
+const GENERATION_SIX_ACCOUNT: &str = "
+INSERT INTO execution_accounts
+  (account_id, market, currency, scale, opening_raw, cash_raw, reserved_raw, deployed_raw,
+   fees_raw, realized_pnl_raw, revision)
+VALUES ('KR-CASH', 'KR', 'KRW', 0, 1000000, 939926, 0, 60000, 74, 0, 3);
+";
+
+/// What the lot journal says, and therefore what a repair must write: the fee
+/// basis is the 30 still attached to open inventory, and cash is the identity's
+/// `opening + realized − deployed − reserved − open_fee_basis` (`IMP-40` §8).
+const OPEN_FEE_BASIS: i64 = 30;
+const REPAIRED_CASH: i64 = 939_970;
+/// `cash_raw` and `fees_raw` as generation 6 stored them, before any repair.
+const GENERATION_SIX_CASH: i64 = 939_926;
+const CUMULATIVE_FEE: i64 = 74;
+
+/// A `runtime.sqlite` at `generation`, with the account row that makes the 6 → 7
+/// fee split observable.
+fn write_runtime_generation(path: &Path, generation: i64) {
+    write_generation_one(path, RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(path).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, generation).expect("reach the generation");
+    conn.execute_batch(GENERATION_SIX_ACCOUNT)
+        .expect("seed the account");
+    assert_eq!(user_version(path), generation);
+}
+
+/// The restatement a repair performs, in the shape the 6 → 7 step leaves behind.
+fn restate(tx: &rusqlite::Transaction<'_>) -> Result<(), DomainError> {
+    tx.execute(
+        "UPDATE execution_accounts
+            SET open_fee_basis_raw = ?1, cash_raw = ?2, revision = revision + 1
+          WHERE account_id = 'KR-CASH'",
+        [OPEN_FEE_BASIS, REPAIRED_CASH],
+    )?;
+    Ok(())
+}
+
+/// The generation-7 account row: cash, both fee terms and the revision.
+fn account(conn: &Connection) -> (i64, i64, i64, i64) {
+    conn.query_row(
+        "SELECT cash_raw, open_fee_basis_raw, accrued_fee_raw, revision
+           FROM execution_accounts WHERE account_id = 'KR-CASH'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .expect("the generation-7 account row")
+}
+
+/// GPT-AUTO-CHECK-0063 P0-2: the repair and the `user_version` it belongs to are
+/// one commit, so no reader — and no next boot — can see one without the other.
+///
+/// The observation is taken from a second connection *while the migration
+/// transaction is open*, which is the only vantage point from which the two
+/// facts could be seen apart. It sees generation 6 and the single `fees_raw`
+/// column: not the new version, not the restated cash, not the split columns.
+#[test]
+fn repair_and_generation_bump_share_one_transaction() {
+    let scratch = Scratch::new("repair-atomic");
+    write_runtime_generation(scratch.path(), 6);
+
+    let mut observed = Vec::new();
+    let mut repair = |tx: &rusqlite::Transaction<'_>, _from: i64, to: i64| {
+        if to != 7 {
+            return Ok(());
+        }
+        // Everything the 6 -> 7 step writes is already in this transaction.
+        let staged: i64 = tx.query_row(
+            "SELECT open_fee_basis_raw FROM execution_accounts WHERE account_id = 'KR-CASH'",
+            [],
+            |row| row.get(0),
+        )?;
+        let outside = Connection::open(scratch.path())?;
+        let version: i64 = outside.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let (cash, fees): (i64, i64) = outside.query_row(
+            "SELECT cash_raw, fees_raw FROM execution_accounts WHERE account_id = 'KR-CASH'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        observed.push((staged, version, cash, fees));
+        restate(tx)
+    };
+
+    let db = sqlite::open_with_wal_repairing(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+        now_ns(),
+        LeasePolicy::DEFAULT,
+        &mut repair,
+    )
+    .expect("a generation-6 runtime file migrates, repairs and opens");
+    drop(db);
+
+    assert_eq!(
+        observed,
+        vec![(CUMULATIVE_FEE, 6, GENERATION_SIX_CASH, CUMULATIVE_FEE)],
+        "mid-migration the file is still generation 6 with one fee column, while the \
+         transaction already holds the step's over-stated basis"
+    );
+
+    // After the commit both facts are there, and only then.
+    let conn = Connection::open(scratch.path()).expect("open");
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    assert_eq!(
+        account(&conn),
+        (REPAIRED_CASH, OPEN_FEE_BASIS, CUMULATIVE_FEE, 4)
+    );
+}
+
+/// A repair that does not finish — the crash boundary GPT-AUTO-CHECK-0063 P0-2
+/// names — leaves the file at generation 6, so the next open performs the step
+/// **and** the repair again.
+///
+/// An `Err` is the faithful surrogate: a process killed mid-repair also leaves
+/// an uncommitted transaction (in WAL there is no commit frame for it), and both
+/// end in the same rollback. What must never exist is the third outcome — a file
+/// stamped generation 7 whose fee basis is still the one the SQL guessed.
+#[test]
+fn crash_between_migration_and_repair_cannot_skip_the_repair() {
+    let scratch = Scratch::new("repair-crash");
+    write_runtime_generation(scratch.path(), 6);
+
+    // The repair writes, and only then dies: the rollback has real work to undo.
+    let mut crash = |tx: &rusqlite::Transaction<'_>, _from: i64, to: i64| {
+        if to != 7 {
+            return Ok(());
+        }
+        restate(tx)?;
+        Err(DomainError::Sqlite("the repair was interrupted".to_owned()))
+    };
+    let failed = sqlite::open_with_wal_repairing(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+        now_ns(),
+        LeasePolicy::DEFAULT,
+        &mut crash,
+    );
+    assert!(
+        matches!(&failed, Err(DomainError::Sqlite(reason)) if reason.contains("interrupted")),
+        "the interrupted repair must fail the open, got {failed:?}"
+    );
+
+    // Generation, schema and rows are all exactly as generation 6 held them.
+    let conn = Connection::open(scratch.path()).expect("open");
+    assert_eq!(user_version(scratch.path()), 6);
+    assert_eq!(
+        columns(&conn, "execution_accounts")
+            .into_iter()
+            .filter(|column| column.contains("fee"))
+            .collect::<Vec<_>>(),
+        vec!["fees_raw".to_owned()],
+        "the fee split must be undone"
+    );
+    assert!(
+        !columns(&conn, "open_positions").contains(&"state_revision".to_owned()),
+        "the other 6 -> 7 step must be undone too"
+    );
+    let (cash, fees, revision): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT cash_raw, fees_raw, revision FROM execution_accounts
+              WHERE account_id = 'KR-CASH'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the generation-6 account row");
+    assert_eq!(
+        (cash, fees, revision),
+        (GENERATION_SIX_CASH, CUMULATIVE_FEE, 3),
+        "a rolled-back repair leaves no half-restated account"
+    );
+    drop(conn);
+
+    // The next open finds generation 6 — not 7 — and therefore repairs.
+    let mut repair = |tx: &rusqlite::Transaction<'_>, _from: i64, to: i64| {
+        if to == 7 { restate(tx) } else { Ok(()) }
+    };
+    let db = sqlite::open_with_wal_repairing(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+        now_ns(),
+        LeasePolicy::DEFAULT,
+        &mut repair,
+    )
+    .expect("the retry migrates and repairs");
+    drop(db);
+    let conn = Connection::open(scratch.path()).expect("open");
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    assert_eq!(
+        account(&conn),
+        (REPAIRED_CASH, OPEN_FEE_BASIS, CUMULATIVE_FEE, 4),
+        "the restatement happens exactly once, on the boot that migrates"
+    );
+}
+
+/// A file that starts further back still repairs at the one step that needs it:
+/// 5 → 6 → 7 → 8 offers the repair every step, and only the 6 → 7 call finds
+/// anything to restate.
+///
+/// The whole path is one transaction, so the file stays generation 5 until all
+/// three steps and the repair commit together.
+#[test]
+fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
+    let scratch = Scratch::new("repair-from-5");
+    write_runtime_generation(scratch.path(), 5);
+
+    let mut steps = Vec::new();
+    let mut outside_versions = Vec::new();
+    let mut repair = |tx: &rusqlite::Transaction<'_>, from: i64, to: i64| {
+        steps.push((from, to));
+        let outside = Connection::open(scratch.path())?;
+        outside_versions
+            .push(outside.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?);
+        if to == 7 { restate(tx) } else { Ok(()) }
+    };
+
+    let db = sqlite::open_with_wal_repairing(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+        now_ns(),
+        LeasePolicy::DEFAULT,
+        &mut repair,
+    )
+    .expect("a generation-5 runtime file migrates, repairs and opens");
+    drop(db);
+
+    assert_eq!(
+        steps,
+        vec![(5, 6), (6, 7), (7, sqlite::RUNTIME_SCHEMA_VERSION)],
+        "the repair is offered every step of the path, named by generation"
+    );
+    assert_eq!(
+        outside_versions,
+        vec![5, 5, 5],
+        "nothing is published until the whole path commits"
+    );
+
+    let conn = Connection::open(scratch.path()).expect("open");
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    assert_eq!(
+        account(&conn),
+        (REPAIRED_CASH, OPEN_FEE_BASIS, CUMULATIVE_FEE, 4)
+    );
+    assert_eq!(count(&conn, "open_positions"), 1, "rows crossed intact");
 }

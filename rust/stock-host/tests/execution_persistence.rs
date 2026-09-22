@@ -1851,6 +1851,117 @@ fn opening_a_generation_six_ledger_recomputes_cash_before_any_event() {
     );
 }
 
+/// Cash, the single fee column and the revision, as a generation-6 file holds
+/// them. Reading it through the old column names is the assertion: at
+/// generation 7 the query itself would fail.
+fn generation_six_account(conn: &Connection) -> (i64, i64, i64) {
+    conn.query_row(
+        "SELECT cash_raw, fees_raw, revision FROM execution_accounts WHERE account_id=?1",
+        [ACCOUNT_KR],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap()
+}
+
+/// `GPT-AUTO-CHECK-0063` P0-2: the restatement belongs to the migration
+/// transaction, so a boot that cannot finish it publishes no generation at all.
+///
+/// The interruption is a restatement that fails — the lot journal it reads is
+/// made undecodable — which ends in the uncommitted transaction a crash at that
+/// same point would leave. The outcome under refusal is the one the audit named:
+/// a file stamped generation 7 or 8 whose `open_fee_basis_raw` is still the
+/// cumulative total the migration SQL could only guess. Every later boot would
+/// find a current file, skip the repair, and keep `cash_raw` below journal truth
+/// forever — across exactly the restart boundary `IN-0023` requires to be
+/// invariant-safe.
+#[test]
+fn a_crash_during_the_generation_six_repair_cannot_skip_it() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let mut entry = ScriptAdapter::filling("F-IN");
+    world.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
+    let mut trim = ScriptAdapter::filling_at("F-TRIM", 1_100, 24);
+    world.sell("W01", "i-trim", "lot-1", 4, Purpose::Reduce, &mut trim, 20);
+    let truth = world.account(ACCOUNT_KR);
+
+    drop(world.runtime.take());
+    downgrade_runtime_to_generation_six(&world.db(K::Runtime));
+
+    // Break the restatement where it reads: valid JSON that is not a
+    // `FillAllocator`, so `books` refuses the lot journal.
+    let db = world.db(K::Runtime);
+    let (seq, allocator): (i64, String) = db
+        .query_row(
+            "SELECT causal_seq, allocator_json FROM execution_lot_events \
+             ORDER BY causal_seq LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    db.execute(
+        "UPDATE execution_lot_events SET allocator_json='{}' WHERE causal_seq=?1",
+        [seq],
+    )
+    .unwrap();
+    let before = generation_six_account(&db);
+    drop(db);
+
+    let now = world.tick();
+    let opened = HostService::open(
+        &world.dir.0,
+        K::Runtime,
+        "exec-session",
+        now,
+        policy(),
+        8_000,
+    );
+    let Err(failed) = opened else {
+        panic!("a restatement that cannot read the journal must fail the open");
+    };
+    assert!(
+        failed.to_string().contains("durable execution"),
+        "the failure must be the restatement, got {failed}"
+    );
+
+    // Nothing was published. The file is still the generation whose repair is
+    // owed, with one fee column and the cash generation 6 stored.
+    let db = world.db(K::Runtime);
+    let generation: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        generation, 6,
+        "a generation whose repair did not commit must not be published"
+    );
+    assert_eq!(
+        generation_six_account(&db),
+        before,
+        "a rolled-back repair leaves no half-restated account"
+    );
+
+    // Boot again with the journal readable: the file still says 6, so the
+    // migration and the restatement both run, and the book is journal truth.
+    db.execute(
+        "UPDATE execution_lot_events SET allocator_json=?2 WHERE causal_seq=?1",
+        rusqlite::params![seq, allocator],
+    )
+    .unwrap();
+    drop(db);
+    world.open_runtime();
+    world.connect();
+    let repaired = world.account(ACCOUNT_KR);
+    assert_eq!(
+        repaired, truth,
+        "the boot after the interrupted one states the book the lot journal states"
+    );
+    assert!(repaired.conserved(), "{repaired:?}");
+    assert_eq!(
+        world.account_revision(ACCOUNT_KR),
+        u64::try_from(before.2).unwrap() + 1,
+        "the interrupted boot advanced nothing; the one that migrated restated once"
+    );
+}
+
 /// `IN-0060` / `GPT-AUTO-CHECK-0056` P0-2, execution half: the fill that
 /// carries out a protective handoff is what ends its claim on the lot.
 ///
