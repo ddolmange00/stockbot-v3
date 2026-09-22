@@ -58,8 +58,15 @@ def read_trading_arm(state_path: Path, now: datetime) -> bool:
     # a narrow catch that let UnicodeDecodeError / huge-int ValueError / RecursionError / exists()
     # OSError ESCAPE). This runs EACH tick BEFORE order_tick (the protective-exit section), so it must
     # never propagate — a disarmed false-negative is strictly safer than crashing the protective SELL.
-    from stockbot.shared.legacy_retirement import require_legacy_authority
-    require_legacy_authority()
+    from stockbot.shared.legacy_retirement import (
+        AuthorityProbeError,
+        require_legacy_authority_for_protective_write,
+    )
+    try:
+        require_legacy_authority_for_protective_write()
+    except AuthorityProbeError:
+        # Unverifiable authority = disarmed (the strictly safer false-negative), never a crash.
+        return False
     state = read_json_state(state_path)
     if state is JsonStateRead.MISSING:
         return False  # not armed yet — the normal "no arm" state (silent, no per-tick log spam)

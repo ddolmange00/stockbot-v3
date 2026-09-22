@@ -101,6 +101,12 @@ impl Deployment {
             return Err(HostError::Contract("a dirty ReleaseBundle is never served"));
         }
         manifest.credentials.verify()?;
+        // The legacy tree is the needle of every cutover gate (interpreters under it,
+        // autostart entries naming it). A root that does not resolve would silently turn
+        // every gate into a pass, which is the exact hole the cutover exists to close.
+        fs::canonicalize(&manifest.legacy_root).map_err(|_| {
+            HostError::Contract("deployment legacy_root does not resolve; cutover cannot inventory")
+        })?;
         Ok(Self {
             manifest,
             release,
@@ -194,13 +200,15 @@ impl Deployment {
     }
 
     fn inventory(&self, now_unix_ns: i64) -> Result<ColdBootInventory> {
-        let legacy_root = canonical(&self.manifest.legacy_root);
+        let legacy_root = canonical(&self.manifest.legacy_root).ok_or(HostError::Contract(
+            "deployment legacy_root no longer resolves; refusing to inventory blind",
+        ))?;
         let installation = installation_directory();
         let processes = snapshot_processes()?;
         let mut roles: Vec<AuthorityProcess> = Vec::new();
         let mut seen = BTreeSet::new();
         for process in &processes {
-            if let Some(role) = role_of(process, legacy_root.as_deref(), installation.as_deref())
+            if let Some(role) = role_of(process, Some(&legacy_root), installation.as_deref())
                 && seen.insert(process.pid)
             {
                 roles.push(AuthorityProcess {
@@ -223,7 +231,7 @@ impl Deployment {
                 });
             }
         }
-        let autostart = self.autostart_references_legacy(legacy_root.as_deref())?;
+        let autostart = self.autostart_references_legacy(Some(&legacy_root))?;
         Ok(ColdBootInventory {
             observed_at_ns: now_unix_ns,
             complete: true,
@@ -284,20 +292,31 @@ pub fn legacy_open_positions(authority_root: &Path) -> Result<u64> {
 
 /// True when any regular file directly inside `directory` contains the legacy root path, in
 /// ASCII or UTF-16LE. A Windows shortcut stores its target path verbatim in one of the two.
+/// Largest startup entry this inventory will read; a shortcut or launcher script is
+/// kilobytes, and an unbounded read on the tick thread is the wrong place to find out.
+pub const STARTUP_ENTRY_BOUND: u64 = 1 << 20;
+
 pub fn directory_references(directory: &Path, legacy_root: &Path) -> Result<bool> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        // An absent or unreadable startup folder cannot carry a reference this host can act on.
-        Err(_) => return Ok(false),
+        // Only an absent startup folder carries nothing. One this account cannot read may
+        // still hold a shortcut that runs at logon, so it is refused, never read as empty.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(HostError::Io(error)),
     };
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_file() {
+        let metadata = entry.metadata()?;
+        if !metadata.is_file() {
             continue;
         }
-        if let Ok(bytes) = fs::read(entry.path())
-            && bytes_reference(&bytes, legacy_root)
-        {
+        if metadata.len() > STARTUP_ENTRY_BOUND {
+            return Err(HostError::Contract(
+                "startup entry exceeds the autostart inspection bound",
+            ));
+        }
+        let bytes = fs::read(entry.path())?;
+        if bytes_reference(&bytes, legacy_root) {
             return Ok(true);
         }
     }
@@ -376,6 +395,8 @@ fn role_of(
         // An interpreter inside the deployment being replaced is a legacy candidate. There is
         // no allow list: a read-only poller of that deployment must be stopped for cutover too.
         (Some(image), Some(root)) if image.starts_with(root) => Some(AuthorityRole::LegacyTrading),
+        // Exited since the snapshot: neither readable nor running, so it does not count.
+        (None, _) if process.gone => None,
         // An unreadable interpreter cannot be ruled out, so it counts.
         (None, _) => Some(AuthorityRole::LegacyTrading),
         _ => None,
@@ -413,6 +434,9 @@ struct ObservedProcess {
     pid: u32,
     name: String,
     image: Option<PathBuf>,
+    /// The PID no longer named a process when its image was queried: it exited between
+    /// the snapshot and the query, so it is nothing this inventory can count.
+    gone: bool,
 }
 
 #[cfg(not(windows))]
@@ -503,10 +527,13 @@ fn snapshot_processes() -> Result<Vec<ObservedProcess>> {
             .iter()
             .position(|unit| *unit == 0)
             .unwrap_or(entry.szExeFile.len());
+        let image = image_path(entry.th32ProcessID);
+        let gone = image.is_none() && process_gone(entry.th32ProcessID);
         observed.push(ObservedProcess {
             pid: entry.th32ProcessID,
             name: String::from_utf16_lossy(&entry.szExeFile[..length]),
-            image: image_path(entry.th32ProcessID),
+            image,
+            gone,
         });
         // SAFETY: same live entry; the snapshot handle is still open.
         more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
@@ -517,6 +544,27 @@ fn snapshot_processes() -> Result<Vec<ObservedProcess>> {
         return Err(HostError::Contract("process inventory came back empty"));
     }
     Ok(observed)
+}
+
+/// True only when the OS says the PID names no process at all (ERROR_INVALID_PARAMETER).
+/// Access denied means it exists and stays counted; any other answer also stays counted.
+#[cfg(windows)]
+fn process_gone(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: a query-only handle for one PID; a null handle carries the reason in GetLastError.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        // SAFETY: reads the calling thread's last-error value.
+        return unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
+    }
+    // SAFETY: the handle came from OpenProcess above and is not used afterwards.
+    unsafe { CloseHandle(process) };
+    false
 }
 
 #[cfg(windows)]
@@ -550,7 +598,7 @@ fn image_path(pid: u32) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn registry_autostart_references(legacy_root: &Path) -> Result<bool> {
-    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumValueW,
         RegOpenKeyExW,
@@ -566,9 +614,14 @@ fn registry_autostart_references(legacy_root: &Path) -> Result<bool> {
             let mut key: HKEY = std::ptr::null_mut();
             // SAFETY: `path` is NUL-terminated; `key` is a valid out pointer.
             let opened = unsafe { RegOpenKeyExW(hive, path.as_ptr(), 0, KEY_READ, &mut key) };
-            if opened != ERROR_SUCCESS {
-                // A hive this account cannot read carries no autostart it could act on.
+            if opened == ERROR_FILE_NOT_FOUND {
                 continue;
+            }
+            if opened != ERROR_SUCCESS {
+                // Run/RunOnce are world-readable; an unreadable one is refused, not read as empty.
+                return Err(HostError::Contract(
+                    "autostart registry hive is not readable",
+                ));
             }
             let mut index = 0_u32;
             loop {
@@ -591,7 +644,15 @@ fn registry_autostart_references(legacy_root: &Path) -> Result<bool> {
                         &mut data_length,
                     )
                 };
-                if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
+                if status == ERROR_MORE_DATA {
+                    // A truncated value cannot be judged; refusing beats matching half of it.
+                    // SAFETY: `key` came from RegOpenKeyExW above.
+                    unsafe { RegCloseKey(key) };
+                    return Err(HostError::Contract(
+                        "autostart registry value exceeds the inspection bound",
+                    ));
+                }
+                if status != ERROR_SUCCESS {
                     break;
                 }
                 let read = usize::try_from(data_length).unwrap_or(0).min(data.len());

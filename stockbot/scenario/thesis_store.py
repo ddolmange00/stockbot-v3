@@ -238,6 +238,9 @@ class WatchlistStore:
 
     def save(self, records: dict[str, ThesisRecord]) -> None:
         """Atomically persist the thesis map. Key MUST equal record.symbol (caught on load too)."""
+        # S8-H persist boundary: refused after cutover; a transient probe error retries once.
+        from stockbot.shared.legacy_retirement import require_legacy_authority_for_protective_write
+        require_legacy_authority_for_protective_write()
         write_json(
             self._path,
             {

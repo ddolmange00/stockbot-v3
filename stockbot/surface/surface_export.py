@@ -137,8 +137,6 @@ from stockbot.portfolio.toss_account_ledger import (
 )
 from stockbot.position.models import Position, PositionState
 from stockbot.position.position_store import RuntimeStateStore, StateStoreError
-from stockbot.risk.kill_switch import read_active as read_kill_active
-from stockbot.risk.kill_switch import read_pause_active
 from stockbot.scenario.preentry_rescenario import PreEntryAction, decide_preentry_rescenario
 from stockbot.scenario.scenario_intake import SCENARIO_INTAKE_SUMMARY_SCHEMA
 from stockbot.scenario.scenario_queue import ScenarioQueueStore, ScenarioStoreError
@@ -172,6 +170,7 @@ from stockbot.shared.contracts.scenario_match import (
     ScenarioMatchContractError,
     parse_scenario_match_set,
 )
+from stockbot.shared.legacy_retirement import read_legacy_kill, read_legacy_pause
 from stockbot.shared.market_freshness import MARK_STALE_AFTER_SECONDS
 from stockbot.shared.paths import (
     DATA_LEDGER_DIR,
@@ -2594,7 +2593,9 @@ def build_system_section(
             "pid": hb.get("pid") if isinstance(hb, dict) else None,
         }
     kill_path = (Path(state_root) / "kill_switch.json").resolve()
-    kill_active = read_kill_active(kill_path)  # fail-SAFE ACTIVE on a damaged switch (total)
+    # Display-only legacy reading (fail-SAFE ACTIVE on a damaged switch); after cutover the
+    # dashboard keeps showing the legacy control and never mistakes it for a Rust fact.
+    kill_active = read_legacy_kill(kill_path).active
     kill_reason: str | None = None
     if kill_active:
         # Best-effort reason lookup — a corrupt kill file still trips ACTIVE above, so the reason read
@@ -2663,7 +2664,7 @@ def build_system_section(
         "kill_switch_active": kill_active,
         "kill_switch_reason": kill_reason,
         # B-2(2026-07-19): 운영자 진입 pause 상태(kill 형제 파일·fail-safe 리더 — 손상=paused 표시).
-        "entry_paused": read_pause_active(Path(state_root) / "entry_pause.json"),
+        "entry_paused": read_legacy_pause(Path(state_root) / "entry_pause.json").active,
         "entry_pause_reason": _pause_reason(Path(state_root) / "entry_pause.json"),
         "order_capability": order_capability or {
             "status": "UNKNOWN", "reason": "NOT_PROJECTED",

@@ -84,6 +84,28 @@ impl Fixture {
     }
 }
 
+/// The legacy tree is the needle of every cutover gate. A manifest whose `legacy_root`
+/// does not resolve must be refused at load: with a missing needle every gate would pass
+/// and the marker would land on top of a live legacy daemon.
+#[test]
+fn a_manifest_whose_legacy_root_does_not_resolve_is_refused_before_any_gate() {
+    let _serial = serial();
+    let temp = Temp::new();
+    let bundle = support::write_release_bundle(&temp.0, ("1".repeat(64), "2".repeat(64)));
+    let missing = temp.0.join("legacy-that-was-never-mounted");
+    let deployment = support::write_deployment(&temp.0, &bundle, &missing, None);
+    let refused = Deployment::load(&temp.0, &temp.0, &deployment, K::Runtime)
+        .err()
+        .map(|error| error.to_string());
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|reason| reason.contains("legacy_root")),
+        "{refused:?}"
+    );
+    assert!(!temp.0.join(RUST_MARKER).exists());
+}
+
 #[test]
 fn clean_deployment_cuts_over_once_and_repeats_without_rewriting() {
     let _serial = serial();

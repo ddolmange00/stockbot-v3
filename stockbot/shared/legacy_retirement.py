@@ -35,14 +35,15 @@ _RETIRED = "Python trading authority retired; use Rust runtime.sqlite and stock-
 # a positive observation latches permanently and is never re-probed.
 _PROBE_TTL_SEC = 1.0
 
-# Executable authority, not pure models/calculations or read-only broker queries.
+# Executable authority whose *import* is refused after cutover: process entry points,
+# trading loops and broker order clients. Nothing read-only lives in these modules, so
+# no surface, measurement or research path loses an import by their retirement.
 RETIRED_MODULES = frozenset({
     "stockbot.app.runner",
     "stockbot.app.runtime.main",
     "stockbot.app.runtime.live_boot",
     "stockbot.app.runtime.order_loop",
     "stockbot.app.runtime.observe_loop",
-    "stockbot.app.runtime.shadow_lifecycle",
     "stockbot.app.runtime.runtime_watchdog",
     "stockbot.app.runtime.supervisor",
     "stockbot.app.runtime.control_requests",
@@ -53,12 +54,23 @@ RETIRED_MODULES = frozenset({
     "stockbot.execution.brokers.kis_order_client",
     "stockbot.execution.us_kis_order_client",
     "stockbot.execution.brokers.shadow_broker",
-    "stockbot.execution.order_state_machine",
-    "stockbot.execution.us_order_state",
     "stockbot.execution.order_sidecar",
     "stockbot.execution.order_reconciler",
-    "stockbot.execution.position_ownership",
     "stockbot.execution.us_order_churn",
+    "stockbot.portfolio.core_rebalance",
+    "stockbot.portfolio.us_core_rebalance",
+})
+
+# Modules that carry both read-only accessors (dashboard export, measurement, research)
+# and write/decision boundaries. They stay importable; every writing or deciding function
+# in them calls :func:`require_legacy_authority` (or the protective variant) itself, which
+# ``tests/unit/test_legacy_retirement.py`` proves by AST scan. Listed so the two halves of
+# the boundary are one inventory, not a convention.
+FENCED_MODULES = frozenset({
+    "stockbot.app.runtime.shadow_lifecycle",
+    "stockbot.execution.order_state_machine",
+    "stockbot.execution.us_order_state",
+    "stockbot.execution.position_ownership",
     "stockbot.execution.us_shadow_book",
     "stockbot.execution.us_fill_reconcile",
     "stockbot.position.position_manager",
@@ -66,8 +78,6 @@ RETIRED_MODULES = frozenset({
     "stockbot.risk.risk_engine",
     "stockbot.risk.kill_switch",
     "stockbot.risk.trading_arm",
-    "stockbot.portfolio.core_rebalance",
-    "stockbot.portfolio.us_core_rebalance",
     "stockbot.portfolio.us_cash_ledger",
     "stockbot.scenario.scenario_queue",
     "stockbot.scenario.scenario_intake",
@@ -209,3 +219,20 @@ def read_legacy_kill(path: Path, *, now=None) -> LegacyKillSnapshot:
     return LegacyKillSnapshot(kill_active_from_state(
         raw, file_exists=raw is not JsonStateRead.MISSING, now=now,
     ))
+
+
+def read_legacy_pause(path: Path) -> LegacyKillSnapshot:
+    """Display-only mirror of ``kill_switch.read_pause_active`` without the authority gate.
+
+    Same fail-safe reading (missing = not paused; unreadable/damaged = paused) so a
+    dashboard shows the legacy control as the legacy runner saw it, never as a Rust fact.
+    """
+    from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state
+
+    state = read_json_state(path)
+    if state is JsonStateRead.MISSING:
+        return LegacyKillSnapshot(False)
+    if state is JsonStateRead.UNREADABLE or not isinstance(state, dict):
+        return LegacyKillSnapshot(True)
+    active = state.get("active")
+    return LegacyKillSnapshot(active if isinstance(active, bool) else True)

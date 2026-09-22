@@ -92,9 +92,22 @@ def secret_key(key: str) -> bool:
     return _KEY.search(normalized) is not None
 
 
+_JSON_PAIR = re.compile(r'"([^"\\]{1,64})"(\s*:\s*)"((?:[^"\\]|\\.)*)"')
+
+
+def _redact_json_pair(match: re.Match[str]) -> str:
+    key, separator, value = match[1], match[2], match[3]
+    if secret_key(key) and value:
+        return f'"{key}"{separator}"{REDACTED}"'
+    return match[0]
+
+
 def redact_text(value: str) -> str:
-    value = _ASSIGNMENT.sub(lambda match: match[1] + REDACTED, value)
+    # Headers first: the assignment pass would otherwise eat the `Bearer` anchor and leave
+    # the token itself in place. JSON-form pairs next, before the free-text assignment pass.
     value = _AUTH.sub(REDACTED, value)
+    value = _JSON_PAIR.sub(_redact_json_pair, value)
+    value = _ASSIGNMENT.sub(lambda match: match[1] + REDACTED, value)
     value = _TELEGRAM.sub(lambda match: match[1] + REDACTED, value)
     return _URL_USER.sub(lambda match: match[1] + REDACTED + "@", value)
 

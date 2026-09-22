@@ -471,6 +471,9 @@ def _write_intake_summary(payload: dict[str, Any], observe_dir: str | Path) -> N
 
     surface_export 가 이 파일을 읽어 대시보드 전환 퍼널에 투영한다(관측 전용·trade-inert·주문 0). 디스크
     오류/직렬화 실패는 삼키고 로그만 남긴다(candidate 산출·큐 적재는 이미 끝난 뒤 호출되므로 무영향)."""
+    # S8-H persist boundary: refused after cutover; a transient probe error retries once.
+    from stockbot.shared.legacy_retirement import require_legacy_authority_for_protective_write
+    require_legacy_authority_for_protective_write()
     try:
         write_json(intake_summary_path(observe_dir), payload)
     except (OSError, ValueError, TypeError):

@@ -1265,6 +1265,9 @@ class ScenarioQueueStore:
         ``_read`` 뒤에 온다). 승계된 앵커는 살아있는 쿨다운 키로 잘라 만료맵과 항상 동형을 유지한다 —
         쿨다운을 건드리지 않는 write 가 앵커만 유실시키는 비대칭을 구조로 차단한다.
         """
+        # S8-H persist boundary: refused after cutover; a transient probe error retries once.
+        from stockbot.shared.legacy_retirement import require_legacy_authority_for_protective_write
+        require_legacy_authority_for_protective_write()
         src = self._last_read_anchors if anchors is None else anchors
         kept = {k: v for k, v in src.items() if k in cooldowns}
         payload = {

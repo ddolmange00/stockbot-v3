@@ -183,6 +183,9 @@ pub struct HostService {
     reconcile_requests: u64,
     selected: Option<Compatibility>,
     host_observation: Option<(HostObservation, i64)>,
+    /// `verify_storage` ran since the last `observe_host`; the sample reuses that check
+    /// instead of running `quick_check` twice on the tick thread.
+    storage_checked: bool,
 }
 
 impl HostService {
@@ -238,6 +241,7 @@ impl HostService {
             reconcile_requests: 0,
             selected: None,
             host_observation: None,
+            storage_checked: false,
         };
         host.refresh_counts()?;
         host.observe(Vec::new(), now)?;
@@ -262,7 +266,9 @@ impl HostService {
     /// instead of a declaration. A `DomainError` fences the writer.
     pub fn verify_storage(&mut self) -> Result<()> {
         let result = self.durable.verify_storage();
-        self.storage_result(result)
+        self.storage_result(result)?;
+        self.storage_checked = true;
+        Ok(())
     }
 
     /// OPS-15 telemetry, runtime writer only: soak samples and SLA alerts are
@@ -306,8 +312,12 @@ impl HostService {
         max_age_ns: i64,
     ) -> Result<()> {
         self.host_observation = None;
-        let storage = self.durable.verify_storage();
-        self.storage_result(storage)?;
+        // The executed check behind SCHEMA_MIGRATION_DONE: run here unless the caller just
+        // ran it for this very sample (the deployment adapter does, once per sample).
+        if !std::mem::take(&mut self.storage_checked) {
+            let storage = self.durable.verify_storage();
+            self.storage_result(storage)?;
+        }
         let result = self
             .selected
             .as_ref()

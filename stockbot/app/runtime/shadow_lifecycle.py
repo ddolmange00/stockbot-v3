@@ -4319,6 +4319,9 @@ class ShadowBook:
 
     def _persist(self) -> None:
         """진행 중 book 을 counterfactual 파티션에 atomic 저장. fail-soft(저장 실패가 관찰/반사실을 죽이지 않음)."""
+        # S8-H persist boundary: refused after cutover; a transient probe error retries once.
+        from stockbot.shared.legacy_retirement import require_legacy_authority_for_protective_write
+        require_legacy_authority_for_protective_write()
         try:
             # F2: JSON 키 = (symbol, strategy_id) 복합키(``make_position_key``·dict 키 그대로). version 2 =
             # 복합키 포맷 마커(구 version 1 = symbol-단독 키 — _restore 가 구분자 유무로 하위호환 복원).
@@ -4477,6 +4480,9 @@ class ShadowBook:
         return self._book_path.with_name("shadow_book.persist_degraded.json")
 
     def _write_degraded_sidecar(self) -> None:
+        # S8-H persist boundary: refused after cutover; a transient probe error retries once.
+        from stockbot.shared.legacy_retirement import require_legacy_authority_for_protective_write
+        require_legacy_authority_for_protective_write()
         try:
             write_json(self._degraded_sidecar_path(), {
                 "consecutive_failures": self.book_persist_consecutive_failures,
@@ -4492,6 +4498,9 @@ class ShadowBook:
         unlink 는 실패하면 낡은 streak 가 남아 **정상 부팅을 오차단**한다(3차 검수 HIGH). write 는
         book 저장이 방금 성공한 직후라 같은 디렉터리에서 성공할 개연이 높고, 실패해도 다음 성공에서
         다시 시도된다(streak>0 일 때만 승계하므로 0 갱신이 곧 해소)."""
+        # S8-H persist boundary: refused after cutover; a transient probe error retries once.
+        from stockbot.shared.legacy_retirement import require_legacy_authority_for_protective_write
+        require_legacy_authority_for_protective_write()
         try:
             write_json(self._degraded_sidecar_path(), {
                 "consecutive_failures": 0,

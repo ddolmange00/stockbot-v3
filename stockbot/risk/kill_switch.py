@@ -243,8 +243,17 @@ def read_active(state_path: Path, *, now: datetime | None = None) -> bool:
     # 권위 게이트는 backstop **밖**이다: 컷오버 뒤 이 판독은 "kill ACTIVE" 가 아니라 **거부**여야
     # 하고(tests/unit/test_legacy_retirement.py::test_cached_kill_and_position_writer_refuse_before_io),
     # ACTIVE 로 강등하면 구 러너가 Rust 컷오버를 "운영자가 걸어둔 정지"로 오인한다.
-    from stockbot.shared.legacy_retirement import require_legacy_authority
-    require_legacy_authority()
+    from stockbot.shared.legacy_retirement import (
+        AuthorityProbeError,
+        require_legacy_authority_for_protective_write,
+    )
+    try:
+        require_legacy_authority_for_protective_write()
+    except AuthorityProbeError:
+        # An unverifiable authority root is not a cutover: the protective tick keeps
+        # running on the fail-safe answer (ACTIVE) instead of dying on a transient lstat.
+        log.error("kill_switch_authority_probe_failed", extra={"action": "failing_safe_active"})
+        return True
     try:
         return KillSwitch(state_path, now=now).is_active()
     except Exception:  # backstop: a kill-switch read must NEVER crash the protective-exit tick
@@ -299,8 +308,15 @@ def read_pause_active(state_path: Path) -> bool:
     조용히 풀리는 방향이라 잠김이 안전하다. 손상 상태는 대시보드 표면(entry_paused)에 드러난다.
     """
     # kill 의 read_active 와 동형 — 권위 게이트는 backstop 밖(컷오버는 pause 가 아니라 거부다).
-    from stockbot.shared.legacy_retirement import require_legacy_authority
-    require_legacy_authority()
+    from stockbot.shared.legacy_retirement import (
+        AuthorityProbeError,
+        require_legacy_authority_for_protective_write,
+    )
+    try:
+        require_legacy_authority_for_protective_write()
+    except AuthorityProbeError:
+        log.error("entry_pause_authority_probe_failed", extra={"action": "failing_safe_paused"})
+        return True
     try:
         state = read_json_state(state_path)
         if state is JsonStateRead.MISSING:
