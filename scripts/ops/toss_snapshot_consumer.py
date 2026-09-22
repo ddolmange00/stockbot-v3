@@ -58,6 +58,10 @@ from stockbot.surface.surface_export import SurfaceWriterActiveError  # noqa: E4
 from stockbot.surface.surface_requests import consume_requests  # noqa: E402
 
 _POLL_INTERVAL_SEC = 5.0
+#: Analysis-job provenance for entry reviews this process opens (``toss_account_ledger``).  This
+#: process — not the credentialed poller — is the one calling ``apply_position_events`` now that
+#: the follow-up split out (ARCHITECTURE.md §2).
+_ACTOR = "toss-snapshot-consumer"
 
 
 def _usdkrw_or_none(snapshot: ExternalBrokerSnapshot) -> tuple[Decimal | None, str | None]:
@@ -161,6 +165,7 @@ def run_followup(
             _events_from_receipts(event_receipts_dir, sync_ids),
             state_dir=state_dir,
             observed_at=snapshot.observed_at,
+            actor=_ACTOR,
         )
         write_daily_pnl_sample(
             snapshot, learning_dir=learning_dir, observed_at=snapshot.observed_at,

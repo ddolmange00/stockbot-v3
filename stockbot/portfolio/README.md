@@ -26,7 +26,7 @@
 |---|---|---|
 | `manual_positions.py` | `ManualPositionStore`·`ManualPosition`·`normalize_symbol()` | surface·analysis |
 | `external_position_annotations.py` | `ExternalPositionAnnotationStore` | surface·analysis |
-| `toss_account_ledger.py` | `apply_position_events()`·`write_daily_pnl_sample()`·`load_entry_reviews()`·`upsert_toss_orders()`·`summarize_pnl_windows()`·`advisory_action_band()` · **STR-1 자본**: `build_capital_snapshot()`·`write_capital_snapshot()`·`detect_capital_flow()`·`record_capital_flow()`·`build_capital_view()` | scripts(토스 폴러)·surface(`/api/capital`)·`learning.measurement.weekly_review` |
+| `toss_account_ledger.py` | `apply_position_events()`(호출자가 `actor` 를 명시 — 기본값 없음, 진입 리뷰가 여는 분석 job 의 생산자 표기)·`write_daily_pnl_sample()`·`load_entry_reviews()`·`upsert_toss_orders()`·`summarize_pnl_windows()`·`advisory_action_band()` · **STR-1 자본**: `build_capital_snapshot()`·`write_capital_snapshot()`·`detect_capital_flow()`·`record_capital_flow()`·`build_capital_view()` | scripts(`ops/toss_snapshot_consumer.py`, `actor="toss-snapshot-consumer"`)·surface(`/api/capital`)·`learning.measurement.weekly_review` |
 
 ## 4. US 레인 (`us_*` 규약)
 

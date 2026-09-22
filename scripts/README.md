@@ -15,7 +15,7 @@
 | `ops/stock_analysis_worker.py` | 데스크 분석 워커 — 라이브 종목분석 + 요청 드레인 + 자동 스캔/EOD 배치 슬롯 전체. US 스캔은 INTRADAY/CLOSE 만 소유하고 PREMARKET 은 러너 `us_premarket` 슬롯(21:00 KST) 소유 — 워커는 21:45 KST 이후에도 그날 산출이 없을 때만 폴백으로 띄운다(산출 뒤 관심종목 수명주기 정리는 누가 띄웠든 워커가 승계) | 상주(앱 기동 시 `stock_desk.py` 가 보장) |
 | `ops/stock_desk.py` | 앱 백엔드 보장 기동 — `stockbot.surface.dashboard.app`(:9101) + 분석 워커 | 수동/네이티브 앱 |
 | `ops/toss_position_poller.py` | 토스 보유 폴러 — **자격증명만 소유하는 thin 프로세스**. 토스 GET → 가명화 스냅샷·영수증(`sync_toss_positions.py`) → 후속 마커 1건(`data/state/toss_followup_requests`). 원장·자본·표면은 건드리지 않는다 | 상주 |
-| `ops/toss_snapshot_consumer.py` | 위 마커의 **무키** 소비자 — 진입 리뷰·일별 P&L·STR-1 자본 스냅샷(`capital_snapshot.v1`)·입금 사건(`CAPITAL_DEPOSIT`)·매수점수 동결·데스크 표면 재생성 | 상주 |
+| `ops/toss_snapshot_consumer.py` | 위 마커의 **무키** 소비자 — 진입 리뷰·일별 P&L·STR-1 자본 스냅샷(`capital_snapshot.v1`)·입금 사건(`CAPITAL_DEPOSIT`)·매수점수 동결·데스크 표면 재생성. 진입 리뷰가 여는 분석 job 의 `actor="toss-snapshot-consumer"`(이 프로세스가 실제 호출자 — 폴러는 원장을 쓰지 않는다) | 상주 |
 | `ops/repair_shadow_book_realized.py` | ShadowBook 실현 누적 과소계상 정정(저널 재계산) | 수동(`--apply` 는 러너 정지 상태에서만) |
 | `restart_bot.py` / `restart_bot.sh` | 봇 런처 SSOT — start/stop/restart/status/sweep/scan | 수동 · 데스크 ON/OFF 토글 위임 · launchd(boot) |
 

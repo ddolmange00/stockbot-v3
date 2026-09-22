@@ -50,8 +50,13 @@ def apply_position_events(
     *,
     state_dir: str | Path,
     observed_at: str,
+    actor: str,
 ) -> list[dict[str, Any]]:
-    """Record first-seen buy receipts and scale-in counts. Queue analysis for new names."""
+    """Record first-seen buy receipts and scale-in counts. Queue analysis for new names.
+
+    ``actor`` names the process writing this row (analysis-job provenance) — no default: a quiet
+    fallback here would silently mislabel whichever process happens to call this next.
+    """
     updated: list[dict[str, Any]] = []
     for event in events:
         event_type = getattr(event, "event_type", None) or (
@@ -67,16 +72,18 @@ def apply_position_events(
             continue
         if event_type == _NEW:
             updated.append(_open_review(
-                state_dir, event, observed_at=observed_at,
+                state_dir, event, observed_at=observed_at, actor=actor,
             ))
         elif event_type == _SCALE_IN:
             updated.append(_mark_scale_in(
-                state_dir, event, observed_at=observed_at,
+                state_dir, event, observed_at=observed_at, actor=actor,
             ))
     return [row for row in updated if row]
 
 
-def _open_review(state_dir: str | Path, event: Any, *, observed_at: str) -> dict[str, Any]:
+def _open_review(
+    state_dir: str | Path, event: Any, *, observed_at: str, actor: str,
+) -> dict[str, Any]:
     position_id = event.position_id if hasattr(event, "position_id") else event["position_id"]
     symbol = event.symbol if hasattr(event, "symbol") else event["symbol"]
     path = entry_review_path(state_dir, position_id)
@@ -110,7 +117,7 @@ def _open_review(state_dir: str | Path, event: Any, *, observed_at: str) -> dict
             state_dir,
             symbol=symbol,
             fallback_name=symbol,
-            actor="toss-poller",
+            actor=actor,
             market=market,
         )
     except (AnalyzeSymbolJobError, OSError, ValueError):
@@ -119,12 +126,14 @@ def _open_review(state_dir: str | Path, event: Any, *, observed_at: str) -> dict
     return receipt
 
 
-def _mark_scale_in(state_dir: str | Path, event: Any, *, observed_at: str) -> dict[str, Any]:
+def _mark_scale_in(
+    state_dir: str | Path, event: Any, *, observed_at: str, actor: str,
+) -> dict[str, Any]:
     position_id = event.position_id if hasattr(event, "position_id") else event["position_id"]
     path = entry_review_path(state_dir, position_id)
     current = read_json_or_none(path)
     if not isinstance(current, dict):
-        return _open_review(state_dir, event, observed_at=observed_at)
+        return _open_review(state_dir, event, observed_at=observed_at, actor=actor)
     current["scale_in_count"] = int(current.get("scale_in_count") or 0) + 1
     current["last_scale_in_at"] = observed_at
     after_qty = (

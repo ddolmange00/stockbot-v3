@@ -34,12 +34,59 @@ def test_new_event_opens_review_and_scale_in_increments(tmp_path) -> None:
         before_quantity="10", after_quantity="15",
         before_avg_entry="70000", after_avg_entry="69000",
     )
-    apply_position_events((new,), state_dir=tmp_path, observed_at="2026-08-14T01:00:00+00:00")
-    apply_position_events((scale,), state_dir=tmp_path, observed_at="2026-08-14T02:00:00+00:00")
-    rows = apply_position_events((scale,), state_dir=tmp_path, observed_at="2026-08-14T03:00:00+00:00")
+    apply_position_events(
+        (new,), state_dir=tmp_path, observed_at="2026-08-14T01:00:00+00:00",
+        actor="toss-snapshot-consumer",
+    )
+    apply_position_events(
+        (scale,), state_dir=tmp_path, observed_at="2026-08-14T02:00:00+00:00",
+        actor="toss-snapshot-consumer",
+    )
+    rows = apply_position_events(
+        (scale,), state_dir=tmp_path, observed_at="2026-08-14T03:00:00+00:00",
+        actor="toss-snapshot-consumer",
+    )
     assert rows[0]["scale_in_count"] == 2
     assert rows[0]["buy_score_status"] == "PENDING_ANALYSIS"
     assert rows[0]["execution_authority"] == "ADVISORY_ONLY"
+
+
+def test_ledger_rows_name_the_process_that_wrote_them(tmp_path) -> None:
+    """entry-review analysis job actor = the calling process, not a fixed 'toss-poller' string.
+
+    The follow-up split (ARCHITECTURE.md §2) moved ``apply_position_events`` from the credentialed
+    poller into the keyless consumer — the analysis-job provenance it submits must say so, and a
+    reader consuming an old job file written before the split (``actor='toss-poller'``) must still
+    load it (job actor is a free display string, not a validated enum — ``AnalyzeSymbolJob``
+    only requires it non-empty).
+    """
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
+
+    new = ExternalPositionEvent(
+        event_id="e1", event_type="NEW", position_id="pos-consumer", symbol="005930",
+        before_quantity=None, after_quantity="10",
+        before_avg_entry=None, after_avg_entry="70000",
+    )
+    apply_position_events(
+        (new,), state_dir=tmp_path, observed_at="2026-08-14T01:00:00+00:00",
+        actor="toss-snapshot-consumer",
+    )
+    store = AnalyzeSymbolJobStore(tmp_path)
+    jobs = store.load_all().jobs
+    assert len(jobs) == 1
+    assert jobs[0].actor == "toss-snapshot-consumer"
+
+    # A job file persisted before the split still loads (actor is unvalidated display text).
+    request_id = jobs[0].request_id
+    legacy = store.load(request_id)
+    assert legacy is not None
+    legacy_dict = legacy.to_dict()
+    legacy_dict["actor"] = "toss-poller"
+    from stockbot.shared.paths import analysis_job_path
+    from stockbot.shared.utils.atomic_json import write_json
+    write_json(analysis_job_path(tmp_path, request_id), legacy_dict)
+    reloaded = store.load(request_id)
+    assert reloaded is not None and reloaded.actor == "toss-poller"
 
 
 def test_action_band_splits_loss_and_gain() -> None:
