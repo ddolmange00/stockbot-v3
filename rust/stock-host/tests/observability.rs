@@ -439,11 +439,20 @@ fn resume_continues_the_run_and_refuses_a_foreign_one() {
     assert_eq!(sampler.counters().duplicate_orders, 2, "history is kept");
     assert_eq!(sampler.counters().restarts, 1, "resuming is the restart");
 
+    // A different boot is the restart itself: sequence and cumulative counters
+    // continue (uniqueness, history), while the evidence window is the tick's
+    // job to cut — `evaluate` refuses samples of mixed boots.
     let mut rebooted = synthetic("observability-run", 41, 100 * MIB);
     rebooted.boot_id = "after-reboot".into();
-    assert!(
-        sampler.resume(&rebooted).is_err(),
-        "a sample from before the reboot cannot continue this window"
+    rebooted.counters.restarts = 3;
+    sampler
+        .resume(&rebooted)
+        .expect("the same run continues its sequence across a reboot");
+    assert_eq!(sampler.sequence(), 42);
+    assert_eq!(
+        sampler.counters().restarts,
+        4,
+        "the reboot is one more restart"
     );
     let mut foreign = synthetic("another-run", 41, 100 * MIB);
     foreign.host_fingerprint = "test-host".into();

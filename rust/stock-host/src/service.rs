@@ -265,6 +265,38 @@ impl HostService {
         self.storage_result(result)
     }
 
+    /// OPS-15 telemetry, runtime writer only: soak samples and SLA alerts are
+    /// durable rows in runtime.sqlite (durable-before-notify), never a second
+    /// writer. Execd refuses them by contract.
+    pub fn record_soak_sample(&mut self, sample: &stock_runtime::soak::SoakSample) -> Result<()> {
+        let result = self.durable.record_sample(sample);
+        self.storage_result(result)
+    }
+    pub fn soak_samples_since(
+        &self,
+        run_id: &str,
+        from_ns: i64,
+    ) -> Result<Vec<stock_runtime::soak::SoakSample>> {
+        self.durable.samples_since(run_id, from_ns)
+    }
+    pub fn latest_soak_sample(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<stock_runtime::soak::SoakSample>> {
+        self.durable.latest_sample(run_id)
+    }
+    pub fn prune_soak_samples_before(&mut self, before_ns: i64) -> Result<usize> {
+        let result = self.durable.prune_samples_before(before_ns);
+        self.storage_result(result)
+    }
+    pub fn record_alert(&mut self, record: &stock_runtime::alert::AlertRecord) -> Result<()> {
+        let result = self.durable.record_alert(record);
+        self.storage_result(result)
+    }
+    pub fn alerts(&self) -> Result<Vec<stock_runtime::alert::AlertRecord>> {
+        self.durable.alerts()
+    }
+
     /// Replace the current host sample; a failed observation WITHDRAWS earlier
     /// evidence. Callers cannot retain a previous PASS through a failed probe.
     pub fn observe_host(

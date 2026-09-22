@@ -25,14 +25,7 @@ use super::DurableExecution;
 use crate::observability::store;
 use crate::service::{HostError, Result};
 
-// The tick that calls these lives in `local.rs`, which another slice owns; this
-// slice may not edit it. `expect` rather than `allow` so the suppression removes
-// itself: the moment the wiring lands, the expectation is unfulfilled and the
-// build says so instead of leaving a stale directive behind.
-#[expect(
-    dead_code,
-    reason = "OPS-15 sampler tick is wired in local.rs after this slice merges"
-)]
+// Called from the runtime tick in `local.rs` through `HostService` delegations.
 impl DurableExecution {
     /// Appends one measurement row inside the writer's own transaction.
     ///

@@ -444,16 +444,18 @@ impl Sampler {
     /// # Errors
     ///
     /// [`HostError::Contract`] when the stored sample belongs to another run,
-    /// release, host or boot. A reboot changes `boot_id` and ends the window;
-    /// silently continuing across it would report a slope over a gap.
+    /// release or host. A different `boot_id` is the restart itself: the
+    /// sequence and the cumulative counters continue so `(run_id, sequence)`
+    /// stays unique, but the evidence window does not — `sla::evaluate`
+    /// refuses mixed boots, and the tick only feeds it samples of its own
+    /// boot, so no slope is ever reported over a gap.
     pub fn resume(&mut self, last: &SoakSample) -> Result<()> {
         if last.run_id != self.run_id
             || last.release_identity != self.release_identity
             || last.host_fingerprint != self.host_fingerprint
-            || last.boot_id != self.boot_id
         {
             return Err(HostError::Contract(
-                "stored sample belongs to another run, release, host or boot",
+                "stored sample belongs to another run, release or host",
             ));
         }
         self.sequence = last.sequence + 1;

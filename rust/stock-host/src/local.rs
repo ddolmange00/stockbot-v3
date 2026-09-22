@@ -15,6 +15,10 @@ use crate::service::{
 
 const TICK: Duration = Duration::from_millis(50);
 const IPC_TIMEOUT_NS: i64 = 2_000_000_000;
+/// IMP-90 §11: soak metrics every 1~5 minutes; the lower bound is taken.
+const SAMPLE_INTERVAL_NS: u64 = 60_000_000_000;
+/// IN-0011 §18 names a 24h drift; the SLA window and the prune cadence follow it.
+const SLA_WINDOW_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
 
 struct OsClock(Instant);
 impl Clock for OsClock {
@@ -217,6 +221,25 @@ pub fn main_for(kind: ServiceKind) -> ExitCode {
     }
 }
 
+/// Collector host identity for soak samples: the OS-assigned computer name plus
+/// target OS/arch. Measured, never defaulted — a host without a name cannot
+/// produce attributable evidence, so the runtime refuses to boot instead.
+fn host_fingerprint() -> Result<String> {
+    let name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .map_err(|_| HostError::Contract("host name unavailable for the soak fingerprint"))?;
+    if name.trim().is_empty() {
+        return Err(HostError::Contract(
+            "host name unavailable for the soak fingerprint",
+        ));
+    }
+    Ok(format!(
+        "{name}:{}-{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ))
+}
+
 /// Secret-free refusal code. Only `Contract` carries a host-authored literal.
 fn code(error: &HostError) -> &'static str {
     match error {
@@ -334,11 +357,35 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut last_ping = now.monotonic_ns;
     let mut previous = String::new();
     let output = health_output();
+    // OPS-15: only the runtime writer owns telemetry. The collector resumes its
+    // sequence from the last durable sample of this session and restores alert
+    // dedup state, so a restart continues the evidence instead of restarting it.
+    let mut telemetry = match kind {
+        ServiceKind::Runtime => {
+            let release = deployment.compatibility().release_identity;
+            let mut sampler = crate::observability::Sampler::new(
+                &options.directory,
+                &options.session,
+                &release,
+                &host_fingerprint()?,
+                &format!("{}-{}", std::process::id(), now.unix_ns),
+                SAMPLE_INTERVAL_NS,
+            )?;
+            if let Some(last) = host.latest_soak_sample(&options.session)? {
+                sampler.resume(&last)?;
+            }
+            let mut alerter = crate::observability::SlaAlerter::new(SAMPLE_INTERVAL_NS as i64)?;
+            alerter.restore(&host.alerts()?)?;
+            Some((sampler, alerter, now.unix_ns))
+        }
+        ServiceKind::Execd | ServiceKind::Surface => None,
+    };
     loop {
         tokio::select! {
             result = &mut signal, if !stop.0 => { result?; stop.0 = true; },
             _ = interval.tick() => {},
         }
+        let step_started = Instant::now();
         let snapshot = match host.step(&mut clock, &mut stop, &mut evidence) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -351,6 +398,35 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             return Ok(());
         }
         let now = clock.sample()?;
+        if let Some((sampler, alerter, last_prune_ns)) = telemetry.as_mut() {
+            let step_elapsed_ns =
+                u64::try_from(step_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            if let Some(sample) = sampler.observe(now, &snapshot, step_elapsed_ns) {
+                host.record_soak_sample(&sample)?;
+                // Only this boot's samples form a window: monotonic time restarts
+                // with the process, and `evaluate` refuses mixed boots by design.
+                let mut window =
+                    host.soak_samples_since(sampler.run_id(), now.unix_ns - SLA_WINDOW_NS)?;
+                window.retain(|s| s.boot_id == sample.boot_id);
+                let report = stock_runtime::sla::evaluate(
+                    &window,
+                    &stock_runtime::sla::SlaBudget::v1(),
+                    &sampler.measured(),
+                    now.unix_ns,
+                )
+                .map_err(|e| HostError::Composition(e.to_string()))?;
+                for record in alerter.raise(&report, now.unix_ns)? {
+                    host.record_alert(&record)?;
+                }
+                sampler.publish(&options.directory, &report)?;
+                if now.unix_ns - *last_prune_ns >= SLA_WINDOW_NS {
+                    host.prune_soak_samples_before(
+                        now.unix_ns - crate::observability::SAMPLE_RETENTION_NS,
+                    )?;
+                    *last_prune_ns = now.unix_ns;
+                }
+            }
+        }
         #[cfg(windows)]
         if let Some(server) = human.as_mut() {
             // At most one command per tick: console load cannot starve leases.
