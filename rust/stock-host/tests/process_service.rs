@@ -294,6 +294,48 @@ fn real_named_pipe_services_reconnect_and_persist_reconcile_receipt() {
     let temp = Temp::new();
     let namespace = temp.0.file_name().unwrap().to_str().unwrap();
     let sid = windows::current_user_sid().unwrap();
+    // Simulate a crashed runtime with the maximum durable backlog. Its old
+    // Unix-epoch lease is expired when the real process starts. This catches
+    // relays which send eight frames per tick but drain only one, filling the
+    // bounded pipe queue and exiting before replay completes.
+    {
+        use stock_host::service::{HostService, Request, Time, Wire};
+        use stock_ipc::{Handshake, PROTOCOL_VERSION};
+        use stock_runtime::lifecycle::ServiceKind;
+        let time = Time {
+            monotonic_ns: 0,
+            unix_ns: 0,
+        };
+        let mut seed = HostService::open(
+            &temp.0,
+            ServiceKind::Runtime,
+            namespace,
+            time,
+            stock_domain::sqlite::LeasePolicy::DEFAULT,
+            2_000_000_000,
+        )
+        .unwrap();
+        seed.begin_connection(time).unwrap();
+        seed.receive_frame(
+            Wire::Hello {
+                service: ServiceKind::Execd,
+                handshake: Handshake::new(namespace, 0, PROTOCOL_VERSION).unwrap(),
+            }
+            .control_frame()
+            .unwrap(),
+            time,
+        )
+        .unwrap();
+        for index in 0..64 {
+            seed.request(
+                Request::Reconcile {
+                    request_id: format!("restart-{index}"),
+                },
+                time,
+            )
+            .unwrap();
+        }
+    }
     let args = [
         "--pipe",
         namespace,
@@ -320,16 +362,18 @@ fn real_named_pipe_services_reconnect_and_persist_reconcile_receipt() {
     let mut execd = Process::start(EXECD, &temp.0, &args);
     runtime.health(|s| s["execution_connected"] == true);
     execd.health(|s| s["execution_connected"] == true);
+    // 64 reconcile requests were seeded before boot; the outbox drains them all.
+    execd.health(|s| s["reconcile_requests"] == 64);
     // A raw console RECONCILE is refused; reconcile is an audited HumanCommand.
     runtime.request(json!({"request":"RECONCILE","request_id":"process-reconcile"}));
     human_reconcile(&temp.0, namespace, &sid);
-    execd.health(|s| s["reconcile_requests"] == 1);
-    runtime.health(|s| s["unacked_frames"] == 0 && s["reconcile_requests"] == 1);
+    execd.health(|s| s["reconcile_requests"] == 65);
+    runtime.health(|s| s["unacked_frames"] == 0 && s["reconcile_requests"] == 65);
     execd.stop();
     runtime.health(|s| s["execution_connected"] == false && s["broker_truth_healthy"] == false);
     drop(execd);
     let mut execd = Process::start(EXECD, &temp.0, &args);
-    execd.health(|s| s["execution_connected"] == true && s["reconcile_requests"] == 1);
+    execd.health(|s| s["execution_connected"] == true && s["reconcile_requests"] == 65);
     runtime.health(|s| s["execution_connected"] == true && s["unacked_frames"] == 0);
     runtime.stop();
     execd.stop();
@@ -340,5 +384,5 @@ fn real_named_pipe_services_reconnect_and_persist_reconcile_receipt() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(count, 65);
 }

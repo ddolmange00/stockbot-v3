@@ -23,6 +23,10 @@
 
 ## PLATFORM-100 verification CLI
 
+The long-running, broker-write-incapable `stock-runtime` / `stock-execd` host
+composition, local control contract and remaining integration gaps are documented
+in [`stock-host/README.md`](stock-host/README.md).
+
 `stock-host` owns the offline `verify_platform_100` executable. All evaluation
 lives in `stock-runtime::release` and `release::verification`; the host only
 reads inputs, hashes bytes, formats reports and publishes files. It does not

@@ -366,7 +366,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         .replay(now)?
                         .into_iter()
                         .filter(|f| f.header().seq > sent_through)
-                        .take(8)
+                        .take(transport.commands.capacity().saturating_sub(2).min(8))
                         .collect::<Vec<_>>()
                     {
                         let seq = frame.header().seq;
@@ -516,28 +516,22 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     loop {
         // Never cancel a partial write to service a tick/read. Deadline failure
         // drops the whole connection; durable outbox drives the next replay.
-        if let Ok(command) = commands.try_recv() {
-            match command {
-                PipeCommand::Close(id) if id == epoch => break,
-                PipeCommand::Send(id, frame)
-                    if id == epoch
-                        && !matches!(
-                            timeout(
-                                Duration::from_nanos(IPC_TIMEOUT_NS as u64),
-                                pipe.write_frame(&frame)
-                            )
-                            .await,
-                            Ok(Ok(()))
-                        ) =>
-                {
-                    break;
-                }
-                _ => {}
-            }
-        }
-        // Pipe::read retains decoder/partial deadlines across cancellation.
-        match timeout(TICK, pipe.read()).await {
-            Ok(Ok(decoded)) => {
+        // Waiting for reads must not impose a tick delay on every write. This
+        // select cancels reads safely; writes run to completion or timeout.
+        tokio::select! {
+            command = commands.recv() => match command {
+                Some(PipeCommand::Close(id)) if id == epoch => break,
+                Some(PipeCommand::Send(id, frame)) if id == epoch => {
+                    match timeout(Duration::from_nanos(IPC_TIMEOUT_NS as u64), pipe.write_frame(&frame)).await {
+                        Ok(Ok(())) => {},
+                        _ => break,
+                    }
+                },
+                None => break,
+                _ => {},
+            },
+            decoded = pipe.read() => {
+                let Ok(decoded) = decoded else { break; };
                 let mut rejected = false;
                 for event in decoded {
                     match event {
@@ -555,9 +549,7 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 if rejected {
                     break;
                 }
-            }
-            Ok(Err(_)) => break,
-            Err(_) => {}
+            },
         }
         if events.is_closed() {
             return;

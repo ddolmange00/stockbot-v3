@@ -432,7 +432,9 @@ impl HostService {
             self.durable.disconnected(now.monotonic_ns);
             self.peer_seen_mono = None;
             self.connection_open = false;
-            self.fault = Some("EXECUTION_PROTOCOL_REJECTED");
+            if !self.fenced {
+                self.fault = Some("EXECUTION_PROTOCOL_REJECTED");
+            }
             self.withdraw_peer(now)?;
         }
         result
@@ -450,6 +452,7 @@ impl HostService {
                 }
                 let result = self.durable.connect(&handshake, now);
                 self.storage_result(result)?;
+                self.fault = None;
                 None
             }
             Wire::Ack { session_id, seq } => {

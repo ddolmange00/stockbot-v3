@@ -46,6 +46,44 @@ fn failed_bootstrap_rolls_back_schema_and_never_claims_writer_lease() {
     )
     .unwrap();
     assert_eq!(writer.token(), 1);
+    // A foreign live owner must also roll back the caller's prepared DDL.
+    writer
+        .write_transaction(|tx| {
+            tx.execute(
+                "UPDATE writer_lease SET pid=?1",
+                [i64::from(std::process::id()) + 1],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let refused = sqlite::open_with_wal_at(
+        &file,
+        WriterId::StockRuntime,
+        "CREATE TABLE forbidden_bootstrap(value TEXT);",
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+        3,
+        LeasePolicy::DEFAULT,
+    );
+    assert!(matches!(
+        refused,
+        Err(stock_domain::error::DomainError::LeaseHeld)
+    ));
+    let conn = rusqlite::Connection::open(&file).unwrap();
+    let forbidden: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='forbidden_bootstrap'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(forbidden, 0);
+    conn.execute(
+        "UPDATE writer_lease SET pid=?1",
+        [i64::from(std::process::id())],
+    )
+    .unwrap();
+    drop(conn);
     writer.release_lease().unwrap();
     drop(writer);
     assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));

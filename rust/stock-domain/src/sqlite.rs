@@ -1,4 +1,4 @@
-//! SQLite WAL mutable runtime state (`ARCHITECTURE.md` ?6, `IN-0011.md` ?12,
+//! SQLite WAL mutable runtime state (`ARCHITECTURE.md` §6, `IN-0011.md` §12,
 //! IN-0012 P0-5).
 //!
 //! Three files, one writer each: `runtime.sqlite` = `stock-runtime`,
@@ -12,22 +12,22 @@
 //! Open sequence, in this order for a reason:
 //!
 //! 1. open the file and read `PRAGMA user_version`. A generation this build has
-//!    no migration for ? unreleased, or newer than this build ? is refused
+//!    no migration for — unreleased, or newer than this build — is refused
 //!    before anything touches the file
 //!    ([`DomainError::SchemaMigrationUnavailable`]);
 //! 2. a known older generation is migrated in one transaction
 //!    ([`migrate::migrate`]): schema, rows and `user_version` move together or
 //!    not at all;
-//! 3. apply [`LEASE_DDL`] (the lease table only);
-//! 4. claim the lease;
-//! 5. only then apply the caller's DDL.
+//! 3. prepare [`LEASE_DDL`] and the caller's DDL/version in one transaction;
+//! 4. only after schema preparation, claim the lease in that same transaction;
+//! 5. commit schema and ownership together, or roll both back on failure.
 //!
-//! A process that loses the lease race therefore never applies DDL to tables it
-//! does not own.
+//! A process that loses the lease race therefore never commits DDL to tables it
+//! does not own; failed bootstrap cannot leave an authoritative lease behind.
 //!
 //! **Why the migration precedes the lease.** Claiming the lease means reading
 //! `writer_lease.heartbeat_ns`, and generation 1 of `migrations/lease.sql` named
-//! that column `heartbeat_unix_s` ? so on an unmigrated generation-1 file the
+//! that column `heartbeat_unix_s` — so on an unmigrated generation-1 file the
 //! lease cannot be read at all, and converting it is the first step of every
 //! generation-1 migration ([`migrate::RUNTIME_MIGRATIONS`]). Exclusion during the
 //! migration comes from `BEGIN IMMEDIATE`, which SQLite grants to one connection
@@ -49,7 +49,7 @@
 //! rather than depending on it to remember to call
 //! [`WriterConnection::renew_lease`] first.
 //!
-//! **The clock is an input, not an ambient fact** (IMP-CODE-RULES ?12). Every
+//! **The clock is an input, not an ambient fact** (IMP-CODE-RULES §12). Every
 //! expiry decision is made by a function that was handed `now_ns`:
 //! [`open_with_wal_at`], [`WriterConnection::renew_lease_at`],
 //! [`WriterConnection::lease_health_at`] and [`LeasePolicy::is_live`]. The single
@@ -110,7 +110,7 @@ pub const LEASE_DDL: &str = include_str!("../migrations/lease.sql");
 
 /// Columns of `writer_lease`, in declaration order.
 ///
-/// Exported so the schema document and the DDL cannot drift apart unnoticed ?
+/// Exported so the schema document and the DDL cannot drift apart unnoticed —
 /// `lease_token` was present in one and missing from the other (IN-0012 P0-5).
 pub const WRITER_LEASE_COLUMNS: [&str; 6] = [
     "lease_id",
@@ -126,7 +126,7 @@ pub const WRITER_LEASE_COLUMNS: [&str; 6] = [
 /// The `PositionPin` axes: which package entered the lot, which scenario
 /// originated it, which position policy manages it, which decision opened it,
 /// and the one strategy allowed to manage it. Exported for the same reason as
-/// [`WRITER_LEASE_COLUMNS`] ? a column added to the pin and forgotten in the
+/// [`WRITER_LEASE_COLUMNS`] — a column added to the pin and forgotten in the
 /// trigger is a silently mutable pin, so the test drives its `UPDATE` attempts
 /// off this array rather than restating the list.
 pub const OPEN_POSITION_PIN_COLUMNS: [&str; 8] = [
@@ -174,11 +174,11 @@ pub const RUNTIME_DDL: &str = concat!(
 /// generation 2 is refused, and the refusal says why.
 ///
 /// Generation 3 is the capital-reservation split and `PENDING_CANCEL` (owner
-/// decision GPT-REPLY-8c-0002, `plan/S8.md` ?D): `capital_reservations` gains a
+/// decision GPT-REPLY-8c-0002, `plan/S8.md` §D): `capital_reservations` gains a
 /// `reservation_class` column and its `state` vocabulary is replaced, and
 /// `open_orders.state` accepts `PENDING_CANCEL`.
 ///
-/// Generation 1 ? 3 is migrated in place, atomically, and refuses the one value
+/// Generation 1 → 3 is migrated in place, atomically, and refuses the one value
 /// it cannot decide (`capital_reservations.state = 'RESERVED'`) instead of
 /// translating it. The mapping table is in
 /// [`migrate::RUNTIME_MIGRATIONS`] and the rule is written out in
@@ -218,7 +218,7 @@ pub const HUMAN_DDL: &str = concat!(
 );
 /// Schema generation of [`HUMAN_DDL`].
 ///
-/// Generation 2 is the lease column rename alone ? `migrations/human.sql` itself
+/// Generation 2 is the lease column rename alone — `migrations/human.sql` itself
 /// is byte-identical to generation 1. [`LEASE_DDL`] is applied to all three files
 /// and has no version constant of its own, so a file's lease shape is the
 /// generation of the file it lives in; when `acquired_at_unix_s` /
@@ -249,8 +249,8 @@ pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 
 /// Missed heartbeats after which a writer should stop taking on new risk.
 ///
-/// Advisory, not a transfer of the lease: at 3 ? 5s the lease still has 15s of
-/// TTL left and the row still names us (GPT-PROPOSAL-8c-0002 ?1 rec. 4).
+/// Advisory, not a transfer of the lease: at 3 × 5s the lease still has 15s of
+/// TTL left and the row still names us (GPT-PROPOSAL-8c-0002 §1 rec. 4).
 pub const SELF_FENCE_MISSED_HEARTBEATS: i64 = 3;
 
 const LEASE_ID: &str = "singleton";
@@ -263,7 +263,7 @@ const RELEASED_PID: i64 = 0;
 /// at. Production uses [`SystemClock`]; nothing else in this crate reads a clock.
 pub trait LeaseClock {
     /// Unix nanoseconds, or [`DomainError::SystemClock`] if the host clock is
-    /// unusable. It never substitutes a default ? a lease decision made on a
+    /// unusable. It never substitutes a default — a lease decision made on a
     /// fabricated instant is worse than no decision.
     fn now_ns(&self) -> Result<i64, DomainError>;
 }
@@ -271,7 +271,7 @@ pub trait LeaseClock {
 /// The one place in `stock-domain` that reads the host clock.
 ///
 /// Every other lease function takes `now_ns` as an argument, so this adapter is
-/// the whole surface a clock fault can enter through (IMP-CODE-RULES ?12).
+/// the whole surface a clock fault can enter through (IMP-CODE-RULES §12).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SystemClock;
 
@@ -289,7 +289,7 @@ impl LeaseClock for SystemClock {
 /// how long a contender waits on a locked file.
 ///
 /// A struct rather than three loose constants because the three are only correct
-/// relative to each other ? a heartbeat interval at or above the TTL evicts the
+/// relative to each other — a heartbeat interval at or above the TTL evicts the
 /// live writer every time, and a zero of either disables the mechanism. [`new`]
 /// refuses those combinations instead of documenting them.
 ///
@@ -309,7 +309,7 @@ impl Default for LeasePolicy {
 
 impl LeasePolicy {
     /// TTL 30.000s, heartbeat 5s, busy timeout 5s (owner decision, `plan/S8.md`
-    /// ?D). What [`open_with_wal`] uses.
+    /// §D). What [`open_with_wal`] uses.
     pub const DEFAULT: Self = Self {
         ttl_ns: LEASE_TTL_NS,
         heartbeat_ns: LEASE_HEARTBEAT_NS,
@@ -361,7 +361,7 @@ impl LeasePolicy {
     /// `now_ns` earlier than the stored heartbeat means the host clock moved
     /// backwards (or the row was written by a host whose clock is ahead). That is
     /// a clock incident, not a negative age and never evidence for a takeover
-    /// (GPT-PROPOSAL-8c-0002 ?1 rows 18?19).
+    /// (GPT-PROPOSAL-8c-0002 §1 rows 18–19).
     pub fn age_ns(self, heartbeat_ns: i64, now_ns: i64) -> Result<i64, DomainError> {
         if now_ns < 0 {
             return Err(DomainError::SystemClock(format!(
@@ -387,7 +387,7 @@ impl LeasePolicy {
     ///
     /// Live **iff** `now_ns - heartbeat_ns <= ttl_ns`. The boundary belongs here
     /// and nowhere else, so claim and health can never disagree about it
-    /// (GPT-PROPOSAL-8c-0002 ?1 rec. 1).
+    /// (GPT-PROPOSAL-8c-0002 §1 rec. 1).
     pub fn is_live(self, heartbeat_ns: i64, now_ns: i64) -> Result<bool, DomainError> {
         Ok(self.age_ns(heartbeat_ns, now_ns)? <= self.ttl_ns)
     }
@@ -408,7 +408,7 @@ impl LeasePolicy {
 /// Reported, not enforced. `stock-domain` cannot tell a protective exit from a
 /// new entry, and the two must not be blocked alike: a self-fenced runtime stops
 /// taking on new risk while its protective and reconcile paths keep writing
-/// (GPT-PROPOSAL-8c-0002 ?1 rows 15/22). Classifying a write is the runtime's
+/// (GPT-PROPOSAL-8c-0002 §1 rows 15/22). Classifying a write is the runtime's
 /// job; supplying the fact is this one's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeaseHealth {
@@ -538,7 +538,7 @@ impl WriterConnection {
     /// TTL**. The last case is the one that keeps a delayed heartbeat from
     /// reviving authority: a writer that went quiet for longer than the TTL was
     /// evictable while it slept, so it re-opens (and takes a new token) rather
-    /// than backdating its way out of the gap ? even if nobody happened to take
+    /// than backdating its way out of the gap — even if nobody happened to take
     /// the lease in the meantime.
     ///
     /// A `now_ns` before the stored heartbeat is [`DomainError::SystemClock`],
@@ -572,7 +572,7 @@ impl WriterConnection {
 
     /// How healthy our own lease is at `now_ns`.
     ///
-    /// Returns [`DomainError::LeaseLost`] if the row no longer names us ? there
+    /// Returns [`DomainError::LeaseLost`] if the row no longer names us — there
     /// is no health to report about a lease we do not hold.
     pub fn lease_health_at(&self, now_ns: i64) -> Result<LeaseHealth, DomainError> {
         let held = read_lease(&self.conn)?.ok_or(DomainError::LeaseLost)?;
@@ -627,15 +627,15 @@ fn lease_is_ours(conn: &Connection, writer: WriterId, token: u64) -> Result<bool
 
 /// Opens a state database in WAL mode, claims the writer lease, and applies `ddl`.
 ///
-/// * `journal_mode = WAL` ? readers never block the writer.
+/// * `journal_mode = WAL` — readers never block the writer.
 /// * `synchronous` follows `durability`; use [`durability_for`] unless you have a
 ///   measured reason not to.
 /// * `schema_version` must be the constant that belongs to `ddl`
 ///   ([`RUNTIME_SCHEMA_VERSION`] with [`RUNTIME_DDL`], and so on), and `writer`
-///   the role that owns that file ? the migration path is chosen by
+///   the role that owns that file — the migration path is chosen by
 ///   [`DbKind::for_writer`], so a mismatched pair migrates the wrong file.
-/// * a live lease held by **any other process** ? including another instance of
-///   the same role ? is [`DomainError::LeaseHeld`];
+/// * a live lease held by **any other process** — including another instance of
+///   the same role — is [`DomainError::LeaseHeld`];
 /// * the same role in the same process re-acquires (a reconnect), which bumps the
 ///   fencing token and makes the older [`WriterConnection`] unable to write.
 ///
@@ -668,9 +668,9 @@ pub fn open_with_wal(
 ///
 /// `SQLITE_BUSY` (another connection holds the write lock past
 /// [`LeasePolicy::busy_timeout_ms`]) surfaces as [`DomainError::Sqlite`] and
-/// leaves the lease row untouched. It is a failure to claim, never a takeover ?
+/// leaves the lease row untouched. It is a failure to claim, never a takeover —
 /// an expired TTL does not preempt a live `BEGIN IMMEDIATE`
-/// (GPT-PROPOSAL-8c-0001 ?4.1).
+/// (GPT-PROPOSAL-8c-0001 §4.1).
 pub fn open_with_wal_at(
     path: &Path,
     writer: WriterId,
@@ -698,7 +698,7 @@ pub fn open_with_wal_at(
     // build that does not know what the file holds.
     //
     // The migration precedes the lease because the lease row itself is part of
-    // what a generation-1 file has in the wrong shape ? see the module header.
+    // what a generation-1 file has in the wrong shape — see the module header.
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if found != 0 && found != schema_version {
         migrate::migrate(&mut conn, DbKind::for_writer(writer), found, schema_version)?;
@@ -706,7 +706,7 @@ pub fn open_with_wal_at(
 
     // Bootstrap is a migration too. Never publish writer ownership for a
     // partially installed schema (including when a DDL statement fails).
-    {
+    let token = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let expected = if found == 0 { 0 } else { schema_version };
         let current = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
@@ -721,9 +721,10 @@ pub fn open_with_wal_at(
         if found == 0 {
             tx.pragma_update(None, "user_version", schema_version)?;
         }
+        let token = claim_locked(&tx, writer, now_ns, policy)?;
         tx.commit()?;
-    }
-    let token = claim_lease_at(&conn, writer, now_ns, policy)?;
+        token
+    };
 
     Ok(WriterConnection {
         conn,
@@ -733,32 +734,8 @@ pub fn open_with_wal_at(
     })
 }
 
-/// Takes the lease at `now_ns` and returns the new fencing token.
-///
-/// The read of the current row and the write of the new one share one
-/// `BEGIN IMMEDIATE`, so two contenders cannot both pass the liveness check:
-/// SQLite admits one write transaction at a time, and the loser re-reads a row
-/// that already names the winner.
-fn claim_lease_at(
-    conn: &Connection,
-    writer: WriterId,
-    now_ns: i64,
-    policy: LeasePolicy,
-) -> Result<u64, DomainError> {
-    conn.execute_batch("BEGIN IMMEDIATE")?;
-    match claim_locked(conn, writer, now_ns, policy) {
-        Ok(token) => {
-            conn.execute_batch("COMMIT")?;
-            Ok(token)
-        }
-        Err(err) => {
-            conn.execute_batch("ROLLBACK")?;
-            Err(err)
-        }
-    }
-}
-
-/// Body of [`claim_lease_at`], inside the write lock.
+/// Claim after schema preparation, inside the same BEGIN IMMEDIATE. Contenders
+/// re-read ownership under the write lock; failed claims roll schema back too.
 fn claim_locked(
     conn: &Connection,
     writer: WriterId,

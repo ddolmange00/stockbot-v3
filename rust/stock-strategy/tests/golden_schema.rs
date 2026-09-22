@@ -243,8 +243,11 @@ fn each_of_the_ten_sections_is_reported_missing_by_name() {
 
 #[test]
 fn closed_sections_reject_unknown_keys_and_open_sections_carry_them() {
+    // Git may check fixtures out with CRLF on Windows. The mutation must still
+    // inject its unknown key; otherwise this test validates the untouched input.
+    let normalized = S04.replace("\r\n", "\n");
     for section in CLOSED_SECTIONS {
-        let source = S04.replacen(
+        let source = normalized.replacen(
             &format!("[{section}]\n"),
             &format!("[{section}]\nzz_unknown = \"x\"\n"),
             1,
@@ -258,7 +261,7 @@ fn closed_sections_reject_unknown_keys_and_open_sections_carry_them() {
         );
     }
     for section in OPEN_SECTIONS {
-        let source = S04.replacen(
+        let source = normalized.replacen(
             &format!("[{section}]\n"),
             &format!("[{section}]\nzz_unknown = \"x\"\n"),
             1,
