@@ -13,6 +13,42 @@ use stock_runtime::release::{ReleaseBundle, ReleaseBundleDraft};
 const BIN: &str = env!("CARGO_BIN_EXE_verify_platform_100");
 const REPO: &str = "P100.PLATFORM_100.VERIFY_REPO_PASS";
 const DRY: &str = "P100.PLATFORM_100.LIVE_READY_DRY_PASS";
+const P0_ZERO: &str = "P100.PLATFORM_100.CANONICAL_P0_UNRESOLVED_ZERO";
+const TRACE: &str = "P100.PLATFORM_100.TRACEABILITY_COMPLETE";
+const PREFLIGHT: &str = "P100.LIVE_READY_DRY.PREFLIGHT";
+
+/// `scripts/verify_repo.py::STEPS` — the id and name the only canonical
+/// producer emits, with one command shape that producer actually records.
+const STEPS: [(u8, &str, &str); 8] = [
+    (1, "git diff/check + dirty policy", "git diff --check"),
+    (
+        2,
+        "Rust build/test/clippy/fmt",
+        "cargo test --workspace --all-targets",
+    ),
+    (
+        3,
+        "Python pytest/ruff/mypy",
+        ".venv/Scripts/python.exe -m pytest tests -q",
+    ),
+    (
+        4,
+        "schema/proto/DDL conformance",
+        ".venv/Scripts/python.exe scripts/check_contracts.py",
+    ),
+    (5, "UI typecheck/build", "pnpm run check"),
+    (
+        6,
+        "doc/state validation",
+        ".venv/Scripts/python.exe scripts/aibrain/validate_state.py",
+    ),
+    (7, "dependency vulnerability scan", "cargo audit --json"),
+    (
+        8,
+        "impl-guide static checks",
+        "static-scan stock-domain (src/*.rs)",
+    ),
+];
 
 struct Fixture {
     root: PathBuf,
@@ -49,7 +85,8 @@ impl Fixture {
             serde_json::from_value::<ReleaseBundleDraft>(bundle.clone()).unwrap(),
         )
         .unwrap();
-        let registry = serde_json::to_value(registry_template(&release)).unwrap();
+        let registry =
+            serde_json::to_value(registry_template(&release).expect("registry template")).unwrap();
         let objects = data["objects"]
             .as_object()
             .unwrap()
@@ -80,12 +117,19 @@ impl Fixture {
             .unwrap()
     }
 
+    /// A report shaped exactly like `scripts/verify_repo.py` writes one.
     fn report(&self) -> Value {
+        self.report_with(
+            STEPS.map(|(id, name, command)| (id, name.to_owned(), vec![command.to_owned()])),
+        )
+    }
+
+    fn report_with(&self, steps: [(u8, String, Vec<String>); 8]) -> Value {
         json!({
             "schema": "verify_repo.v1", "git_commit": self.bundle["source"]["git_commit"],
             "dirty": false, "started_at": "2026-09-22T00:00:00+00:00", "overall": "PASS",
             "supply_chain": self.bundle["supply_chain"],
-            "steps": (1..=8).map(|id| json!({"id": id, "name": "fixture command", "status": "PASS", "duration_s": 0.125, "command": ["fixture"], "stdout_tail": "", "stderr_tail": "", "reason": null})).collect::<Vec<_>>()
+            "steps": steps.iter().map(|(id, name, command)| json!({"id": id, "name": name, "status": "PASS", "duration_s": 0.125, "command": command, "stdout_tail": "", "stderr_tail": "", "reason": null})).collect::<Vec<_>>()
         })
     }
 
@@ -116,7 +160,6 @@ impl Fixture {
             let row = self.row(&id);
             row["status"] = "PASS".into();
             row["owner"] = "test-only-producer".into();
-            row["test_ids"] = json!(["fixture-observation"]);
             row["last_verified_at_ns"] = 20.into();
             self.attest(
                 &id,
@@ -190,6 +233,25 @@ impl Fixture {
             .find(|row| row["check_id"] == row_id)
             .unwrap();
         assert_eq!(row["status"], status);
+    }
+
+    /// The published row for `id`, by check id.
+    fn acceptance_row(&self, name: &str, id: &str) -> Value {
+        self.acceptance(name)["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["check_id"] == id)
+            .unwrap()
+            .clone()
+    }
+
+    /// An input refused before any acceptance document exists.
+    fn assert_refused(&self, output: &Output, needle: &str) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(needle), "{stderr}");
+        assert!(!self.root.join("out").exists());
     }
 
     fn mutate_attestation(&mut self, id: &str, change: impl FnOnce(&mut Value)) {
@@ -551,6 +613,9 @@ fn missing_supply_chain_and_unknown_report_fields_cannot_pass() {
     );
 }
 
+/// Emptied or unassigned traceability is not a row that merely fails: it is a
+/// registry that no longer restates the canonical graph, and the run is refused
+/// before anything is published.
 #[test]
 fn pass_requires_real_traceability_links() {
     for variant in 0..3 {
@@ -561,7 +626,10 @@ fn pass_requires_real_traceability_links() {
             1 => fixture.row(REPO)["test_ids"] = json!([]),
             _ => fixture.row(REPO)["test_ids"] = json!(["external:unassigned"]),
         }
-        fixture.assert_fail(&fixture.run("out", &[]), REPO, "FAIL");
+        fixture.assert_refused(
+            &fixture.run("out", &[]),
+            "differs from the canonical requirement graph",
+        );
     }
 }
 
@@ -580,4 +648,102 @@ fn invalidation_preserves_stale_original_pass_observation() {
         .find(|row| row["check_id"] == REPO)
         .unwrap();
     assert_eq!(row["evidence"], evidence);
+}
+
+/// P0-1. The document under judgement must not be able to state its own
+/// traceability, add a check the frozen graph does not contain, or declare
+/// §14's terminal meta-checks passed over a requirement nobody observed.
+#[test]
+fn platform_100_rejects_self_declared_traceability_without_canonical_graph() {
+    for variant in 0..4 {
+        let mut fixture = Fixture::new();
+        fixture.pass();
+        match variant {
+            0 => fixture.row(REPO)["requirement_refs"] = json!(["self-declared: all done"]),
+            1 => {
+                fixture.row(REPO)["implementation_paths"] =
+                    json!(["rust/stock-runtime/src/release.rs"]);
+            }
+            2 => fixture.row(REPO)["test_ids"] = json!(["stock-host::platform_100_extra"]),
+            _ => {
+                let mut extra = fixture.row(REPO).clone();
+                extra["check_id"] = "P100.PLATFORM_100.OWNER_SAYS_READY".into();
+                extra["evidence_refs"] = json!([]);
+                extra["status"] = "NOT_RUN".into();
+                fixture.registry["checks"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(extra);
+            }
+        }
+        fixture.assert_refused(
+            &fixture.run("out", &[]),
+            if variant == 3 {
+                "outside the canonical requirement graph"
+            } else {
+                "differs from the canonical requirement graph"
+            },
+        );
+    }
+
+    // Terminal meta-checks come from graph coverage, never from the operator's
+    // own attestation: one unobserved canonical requirement takes them down
+    // even though their evidence is present, well formed and bundle-bound.
+    let mut fixture = Fixture::new();
+    fixture.pass();
+    fixture.row(PREFLIGHT)["status"] = "NOT_RUN".into();
+    fixture.row(PREFLIGHT)["evidence_refs"] = json!([]);
+    let output = fixture.run("out", &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fixture.acceptance("out")["status"], "FAIL");
+    for id in [P0_ZERO, TRACE] {
+        let row = fixture.acceptance_row("out", id);
+        assert_eq!(row["status"], "NOT_RUN", "{id} was self-certified");
+        assert_eq!(row["evidence"], json!([]), "{id} kept invented evidence");
+    }
+    let human = fs::read_to_string(fixture.root.join("out/platform_acceptance.txt")).unwrap();
+    assert!(
+        human.contains("derived from canonical requirement graph coverage"),
+        "{human}"
+    );
+}
+
+/// P0-1. `verify_repo.v1` evidence is bound to the canonical eight
+/// `scripts/verify_repo.py::STEPS` — ids **and** names, in producer order —
+/// and an observed step must carry a command the repository actually ran.
+#[test]
+fn platform_100_rejects_fake_verify_repo_names_and_commands() {
+    for variant in 0..5 {
+        let mut fixture = Fixture::new();
+        fixture.pass();
+        let mut steps =
+            STEPS.map(|(id, name, command)| (id, name.to_owned(), vec![command.to_owned()]));
+        match variant {
+            // The pre-P0-1 positive fixture: eight well-formed rows naming no
+            // step this repository runs.
+            0 => {
+                for step in &mut steps {
+                    step.1 = "fixture command".to_owned();
+                    step.2 = vec!["fixture".to_owned()];
+                }
+            }
+            1 => steps[4].1 = "UI typecheck/build (skipped)".to_owned(),
+            2 => {
+                let first = steps[0].1.clone();
+                steps[0].1 = steps[1].1.clone();
+                steps[1].1 = first;
+            }
+            3 => steps[7].2 = vec!["fixture".to_owned()],
+            _ => steps[2].2 = vec![String::new()],
+        }
+        let report = fixture.report_with(steps);
+        let reference = fixture.put(&report);
+        fixture.attest(REPO, reference);
+        fixture.assert_fail(&fixture.run("out", &[]), REPO, "FAIL");
+    }
 }

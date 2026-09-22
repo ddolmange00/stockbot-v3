@@ -12,6 +12,9 @@
 
 use stock_runtime::error::ReleaseError;
 use stock_runtime::promotion::ReleaseBundleId;
+use stock_runtime::release::verification::{
+    RequirementGraph, VERIFY_REPO_STEPS, registry_template,
+};
 use stock_runtime::release::{
     AcceptanceStatus, ArtifactEvidence, ArtifactName, ChangeKind, CheckId, CheckOutcome,
     CheckRecord, CheckRecordDraft, CheckRegistry, CheckStatus, DeploymentRevision, EvidenceRef,
@@ -2437,4 +2440,168 @@ fn gate_codes_round_trip() {
         Platform100Item::from_code("ALMOST_DONE"),
         Err(ReleaseError::UnknownCode("ALMOST_DONE".to_string()))
     );
+}
+
+// ── canonical requirement graph (§7 / §14) ───────────────────────────────────
+
+/// The graph is the authority a candidate registry is judged against, so it
+/// must be exactly §9/§10/§11/§14's checks — once each, in document order —
+/// and no requirement sentence may be claimed by two checks.
+#[test]
+fn canonical_requirement_graph_is_the_frozen_check_set() {
+    let graph = RequirementGraph::canonical().expect("frozen requirement graph");
+    let ids: Vec<String> = graph
+        .rows()
+        .map(|row| row.check_id().as_str().to_owned())
+        .collect();
+    let mut expected: Vec<String> = LadderStage::ALL
+        .iter()
+        .map(|stage| format!("P100.GROUP.{}", stage.code()))
+        .collect();
+    expected.extend(
+        LiveReadyDryItem::ALL
+            .iter()
+            .map(|item| format!("P100.LIVE_READY_DRY.{item}")),
+    );
+    expected.extend(
+        ShadowCompleteItem::ALL
+            .iter()
+            .map(|item| format!("P100.SHADOW_COMPLETE.{item}")),
+    );
+    expected.extend(
+        Platform100Item::ALL
+            .iter()
+            .map(|item| format!("P100.PLATFORM_100.{item}")),
+    );
+    assert_eq!(ids, expected);
+    assert_eq!(ids.len(), 44);
+
+    let mut requirements = std::collections::BTreeSet::new();
+    for row in graph.rows() {
+        assert!(!row.requirement_refs().is_empty(), "{}", row.check_id());
+        assert!(!row.implementation_paths().is_empty(), "{}", row.check_id());
+        assert!(!row.test_ids().is_empty(), "{}", row.check_id());
+        for reference in row.requirement_refs() {
+            assert!(
+                requirements.insert(reference.as_str().to_owned()),
+                "{} repeats {reference}",
+                row.check_id()
+            );
+        }
+    }
+
+    let derived: Vec<String> = graph
+        .rows()
+        .filter(|row| row.is_derived())
+        .map(|row| row.check_id().as_str().to_owned())
+        .collect();
+    assert_eq!(
+        derived,
+        [
+            "P100.PLATFORM_100.CANONICAL_P0_UNRESOLVED_ZERO",
+            "P100.PLATFORM_100.REQUIRED_P1_POLICY_SATISFIED",
+            "P100.PLATFORM_100.TRACEABILITY_COMPLETE",
+        ]
+    );
+}
+
+/// A traceability graph that names files and tests which do not exist traces
+/// nothing. Every declared implementation path and `<crate>::<target>` test id
+/// is resolved against this working tree.
+#[test]
+fn canonical_requirement_graph_points_at_real_implementations_and_tests() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("repository root")
+        .to_path_buf();
+    let graph = RequirementGraph::canonical().expect("frozen requirement graph");
+    for row in graph.rows() {
+        for implementation in row.implementation_paths() {
+            assert!(
+                root.join(implementation.as_str()).exists(),
+                "{} declares missing implementation {implementation}",
+                row.check_id()
+            );
+        }
+        for test in row.test_ids() {
+            let (crate_name, target) = test
+                .as_str()
+                .split_once("::")
+                .unwrap_or_else(|| panic!("{} test id is not <crate>::<target>", row.check_id()));
+            let file = root
+                .join("rust")
+                .join(crate_name)
+                .join("tests")
+                .join(format!("{target}.rs"));
+            assert!(
+                file.exists(),
+                "{} declares missing test {test}",
+                row.check_id()
+            );
+        }
+    }
+}
+
+/// `--init-registry` hands the operator the canonical traceability already
+/// filled in, so the only thing left to supply is evidence.
+#[test]
+fn registry_template_restates_the_canonical_graph_verbatim() {
+    let release = release("rb-template");
+    let document = registry_template(&release).expect("registry template");
+    let graph = RequirementGraph::canonical().expect("frozen requirement graph");
+    assert_eq!(document.schema, "platform_check_registry.v1");
+    assert_eq!(document.checks.len(), graph.rows().count());
+    for (declared, canonical) in document.checks.iter().zip(graph.rows()) {
+        assert_eq!(declared.check_id, canonical.check_id().as_str());
+        assert_eq!(declared.ladder_stage, canonical.ladder_stage().code());
+        let refs: Vec<&str> = canonical
+            .requirement_refs()
+            .iter()
+            .map(|value| value.as_str())
+            .collect();
+        assert_eq!(declared.requirement_refs, refs);
+        let paths: Vec<&str> = canonical
+            .implementation_paths()
+            .iter()
+            .map(|value| value.as_str())
+            .collect();
+        assert_eq!(declared.implementation_paths, paths);
+        let tests: Vec<&str> = canonical
+            .test_ids()
+            .iter()
+            .map(|value| value.as_str())
+            .collect();
+        assert_eq!(declared.test_ids, tests);
+        assert!(declared.required);
+        assert_eq!(declared.status, CheckStatus::NotRun.code());
+        assert!(declared.evidence_refs.is_empty());
+    }
+}
+
+/// The `verify_repo.v1` name contract is a mirror of a producer this pure
+/// crate cannot read. Pin the mirror to the producer so the two cannot drift
+/// into a verifier that accepts step names nothing emits.
+#[test]
+fn verify_repo_step_contract_mirrors_the_producer() {
+    let producer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("repository root")
+        .join("scripts/verify_repo.py");
+    let source = std::fs::read_to_string(&producer).expect("scripts/verify_repo.py");
+    let declared: Vec<(u8, String)> = source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("StepSpec("))
+        .filter_map(|rest| {
+            let (id, rest) = rest.split_once(", ")?;
+            let name = rest.strip_prefix('"')?.split('"').next()?;
+            Some((id.parse().ok()?, name.to_owned()))
+        })
+        .collect();
+    let mirrored: Vec<(u8, String)> = VERIFY_REPO_STEPS
+        .iter()
+        .map(|(id, name)| (*id, (*name).to_owned()))
+        .collect();
+    assert_eq!(declared, mirrored);
 }

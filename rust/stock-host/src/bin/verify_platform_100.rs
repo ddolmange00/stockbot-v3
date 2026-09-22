@@ -179,7 +179,7 @@ fn run() -> Result<u8> {
         if args.len() != 1 {
             return Err("--init-registry accepts only --bundle".into());
         }
-        serde_json::to_writer_pretty(io::stdout().lock(), &registry_template(&release))?;
+        serde_json::to_writer_pretty(io::stdout().lock(), &registry_template(&release)?)?;
         println!();
         return Ok(0);
     }

@@ -1,0 +1,364 @@
+{
+  "schema": "platform_requirement_graph.v1",
+  "document": "plan/impl/IMP-95-100-RELEASE.md",
+  "requirements": [
+    {
+      "check_id": "P100.GROUP.10_CONTRACT",
+      "ladder_stage": "10_CONTRACT",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 10 Contract"],
+      "implementation_paths": ["rust/stock-domain/src"],
+      "test_ids": ["stock-domain::golden_contract", "stock-domain::golden_canonical"]
+    },
+    {
+      "check_id": "P100.GROUP.20_KERNEL",
+      "ladder_stage": "20_KERNEL",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 20 Kernel"],
+      "implementation_paths": ["rust/stock-data/src"],
+      "test_ids": ["stock-data::golden_quant_core", "stock-data::golden_indicators"]
+    },
+    {
+      "check_id": "P100.GROUP.30_STRATEGY",
+      "ladder_stage": "30_STRATEGY",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 30 Strategy"],
+      "implementation_paths": ["rust/stock-strategy/src"],
+      "test_ids": ["stock-strategy::golden_lower", "stock-strategy::golden_typecheck"]
+    },
+    {
+      "check_id": "P100.GROUP.40_LIFECYCLE",
+      "ladder_stage": "40_LIFECYCLE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 40 Lifecycle"],
+      "implementation_paths": ["rust/stock-execution/src", "rust/stock-position/src"],
+      "test_ids": ["stock-execution::golden_order_fsm", "stock-position::golden_reducer"]
+    },
+    {
+      "check_id": "P100.GROUP.50_DATA",
+      "ladder_stage": "50_DATA",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 50 Data"],
+      "implementation_paths": ["rust/stock-lake/src", "rust/stock-stream/src"],
+      "test_ids": ["stock-lake::golden_manifest", "stock-stream::golden_pipeline"]
+    },
+    {
+      "check_id": "P100.GROUP.60_HUMAN_OPS",
+      "ladder_stage": "60_HUMAN_OPS",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 60 Human/Ops"],
+      "implementation_paths": ["rust/stock-surface/src", "rust/stock-host/src/human.rs"],
+      "test_ids": ["stock-surface::golden_human_ledger", "stock-host::human_control"]
+    },
+    {
+      "check_id": "P100.GROUP.70_VALIDATION",
+      "ladder_stage": "70_VALIDATION",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 70 Validation"],
+      "implementation_paths": ["rust/stock-runtime/src/trial.rs", "rust/stock-runtime/src/holdout.rs"],
+      "test_ids": ["stock-runtime::golden_trial", "stock-runtime::golden_holdout"]
+    },
+    {
+      "check_id": "P100.GROUP.80_SHADOW",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 80 Shadow"],
+      "implementation_paths": ["rust/stock-execution/src/shadow.rs"],
+      "test_ids": ["stock-execution::golden_shadow"]
+    },
+    {
+      "check_id": "P100.GROUP.90_FAULT_SOAK",
+      "ladder_stage": "90_FAULT_SOAK",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 90 Fault/Soak"],
+      "implementation_paths": ["rust/stock-runtime/src/fault.rs", "rust/stock-runtime/src/soak.rs"],
+      "test_ids": ["stock-host::golden_fault", "stock-host::golden_soak_restore"]
+    },
+    {
+      "check_id": "P100.GROUP.95_LEGACY_RELEASE",
+      "ladder_stage": "95_LEGACY_RELEASE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 95 Legacy/Release"],
+      "implementation_paths": ["rust/stock-host/src/cutover.rs", "rust/stock-host/src/supervisor/legacy.rs"],
+      "test_ids": ["stock-host::cutover"]
+    },
+    {
+      "check_id": "P100.GROUP.100_COMPOSITE",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §9 · 100 Composite"],
+      "implementation_paths": ["rust/stock-runtime/src/release.rs", "rust/stock-runtime/src/release/verification.rs"],
+      "test_ids": ["stock-runtime::golden_release", "stock-host::platform_100"]
+    },
+
+    {
+      "check_id": "P100.LIVE_READY_DRY.BROKER_AUTH_READ",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · broker auth/read"],
+      "implementation_paths": ["rust/stock-provider/src/kis"],
+      "test_ids": ["stock-provider::golden_frame"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.BALANCES",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · balances"],
+      "implementation_paths": ["rust/stock-host/src/execution/runtime.rs"],
+      "test_ids": ["stock-host::execution_persistence"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.BUYING_POWER",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · buying power"],
+      "implementation_paths": ["rust/stock-position/src/capital.rs"],
+      "test_ids": ["stock-position::golden_capital_saga"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.ORDERS_FILLS_CANCEL_READ",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · orders/fills/cancel read"],
+      "implementation_paths": ["rust/stock-execution/src/order.rs", "rust/stock-execution/src/fill.rs"],
+      "test_ids": ["stock-execution::golden_order_fsm"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.PREFLIGHT",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · preflight"],
+      "implementation_paths": ["rust/stock-execution/src/preflight.rs"],
+      "test_ids": ["stock-execution::golden_preflight"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.WOULD_SUBMIT_PAYLOAD",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · would-submit payload"],
+      "implementation_paths": ["rust/stock-execution/src/bridge.rs"],
+      "test_ids": ["stock-execution::golden_bridge"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.RECONCILE",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · reconcile"],
+      "implementation_paths": ["rust/stock-execution/src/reconcile.rs"],
+      "test_ids": ["stock-execution::golden_reconcile"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.EXECUTION_MODE_APPROVAL_GUARD",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · execution mode/approval guard"],
+      "implementation_paths": ["rust/stock-domain/src/exec_mode.rs", "rust/stock-host/src/safety.rs"],
+      "test_ids": ["stock-domain::golden_execution", "stock-host::service"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.PROTECTIVE_POLICY",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · protective policy"],
+      "implementation_paths": ["rust/stock-position/src/policies/protective.rs"],
+      "test_ids": ["stock-position::golden_policies"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.BROKER_ERROR_TAXONOMY",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · broker error taxonomy"],
+      "implementation_paths": ["rust/stock-execution/src/broker_error.rs"],
+      "test_ids": ["stock-execution::golden_order_fsm"]
+    },
+    {
+      "check_id": "P100.LIVE_READY_DRY.MARKET_SESSION_MATRIX",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §10 · market/session matrix"],
+      "implementation_paths": ["rust/stock-data/src/calendar"],
+      "test_ids": ["stock-data::golden_calendar"]
+    },
+
+    {
+      "check_id": "P100.SHADOW_COMPLETE.KR_E2E",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · KR E2E"],
+      "implementation_paths": ["rust/stock-execution/src/shadow.rs"],
+      "test_ids": ["stock-execution::golden_lifecycle_e2e"]
+    },
+    {
+      "check_id": "P100.SHADOW_COMPLETE.US_E2E",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · US E2E"],
+      "implementation_paths": ["rust/stock-data/src/calendar/us_rules.rs"],
+      "test_ids": ["stock-data::golden_calendar"]
+    },
+    {
+      "check_id": "P100.SHADOW_COMPLETE.RESTART",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · restart"],
+      "implementation_paths": ["rust/stock-host/src/recovery.rs"],
+      "test_ids": ["stock-host::recovery"]
+    },
+    {
+      "check_id": "P100.SHADOW_COMPLETE.DUPLICATE",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · duplicate"],
+      "implementation_paths": ["rust/stock-execution/src/idempotency.rs"],
+      "test_ids": ["stock-execution::golden_lifecycle_e2e"]
+    },
+    {
+      "check_id": "P100.SHADOW_COMPLETE.PACKAGE_INSTALL",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · package install"],
+      "implementation_paths": ["rust/stock-strategy/src/registry/store.rs"],
+      "test_ids": ["stock-strategy::golden_registry_activation"]
+    },
+    {
+      "check_id": "P100.SHADOW_COMPLETE.PACKAGE_DISABLE",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · package disable"],
+      "implementation_paths": ["rust/stock-strategy/src/registry/policy.rs"],
+      "test_ids": ["stock-strategy::golden_policy_resolve"]
+    },
+    {
+      "check_id": "P100.SHADOW_COMPLETE.OLD_POSITION_PIN",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · old position pin"],
+      "implementation_paths": ["rust/stock-position/src/state.rs"],
+      "test_ids": ["stock-position::golden_state_wire"]
+    },
+    {
+      "check_id": "P100.SHADOW_COMPLETE.CAPABILITY_MISSING_ISOLATION",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · capability missing isolation"],
+      "implementation_paths": ["rust/stock-strategy/src/capability.rs"],
+      "test_ids": ["stock-strategy::golden_capability"]
+    },
+    {
+      "check_id": "P100.SHADOW_COMPLETE.WHY_NOT_PROVENANCE_SURFACE",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · why-not/provenance surface"],
+      "implementation_paths": ["rust/stock-runtime/src/no_trade.rs", "rust/stock-surface/src/card.rs"],
+      "test_ids": ["stock-runtime::golden_no_trade", "stock-surface::golden_card"]
+    },
+    {
+      "check_id": "P100.SHADOW_COMPLETE.REALISTIC_STRESSED_FILL",
+      "ladder_stage": "80_SHADOW",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §11 · realistic/stressed fill"],
+      "implementation_paths": ["rust/stock-execution/src/fill_model"],
+      "test_ids": ["stock-execution::golden_fill_model"]
+    },
+
+    {
+      "check_id": "P100.PLATFORM_100.CANONICAL_P0_UNRESOLVED_ZERO",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "derivation": "P0_UNRESOLVED_ZERO",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · canonical P0 unresolved 0"],
+      "implementation_paths": ["rust/stock-runtime/src/release/verification.rs"],
+      "test_ids": ["stock-host::platform_100"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.REQUIRED_P1_POLICY_SATISFIED",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "derivation": "REQUIRED_P1_POLICY",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · required P1 policy satisfied"],
+      "implementation_paths": ["rust/stock-runtime/src/release/verification.rs"],
+      "test_ids": ["stock-host::platform_100"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.VERIFY_REPO_PASS",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · verify_repo PASS"],
+      "implementation_paths": ["scripts/verify_repo.py"],
+      "test_ids": ["stock-host::platform_100"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.RELEASE_BUNDLE_FIXED",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · ReleaseBundle fixed"],
+      "implementation_paths": ["rust/stock-runtime/src/release.rs"],
+      "test_ids": ["stock-runtime::golden_release"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.TRACEABILITY_COMPLETE",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "derivation": "TRACEABILITY",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · traceability complete"],
+      "implementation_paths": ["rust/stock-runtime/src/release/verification.rs"],
+      "test_ids": ["stock-runtime::golden_release"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.FIVE_DAY_SOAK_PASS",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · 5-day soak PASS"],
+      "implementation_paths": ["rust/stock-runtime/src/soak.rs"],
+      "test_ids": ["stock-host::golden_soak_restore"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.SHADOW_COMPLETE_PASS",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · SHADOW_COMPLETE PASS"],
+      "implementation_paths": ["rust/stock-runtime/src/release.rs"],
+      "test_ids": ["stock-runtime::golden_release"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.LIVE_READY_DRY_PASS",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · LIVE_READY_DRY PASS"],
+      "implementation_paths": ["rust/stock-runtime/src/release.rs"],
+      "test_ids": ["stock-runtime::golden_release"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.LEGACY_PATH_AUTHORITY_ZERO",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · legacy path authority 0"],
+      "implementation_paths": ["rust/stock-host/src/supervisor/legacy.rs"],
+      "test_ids": ["stock-host::cutover"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.REQUIRED_CAPABILITY_READY",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · required capability READY"],
+      "implementation_paths": ["rust/stock-runtime/src/availability.rs"],
+      "test_ids": ["stock-runtime::golden_availability"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.S0_S1_S2_DEFECTS_ZERO",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · S0/S1/S2 defects 0"],
+      "implementation_paths": ["rust/stock-runtime/src/release.rs"],
+      "test_ids": ["stock-runtime::golden_release"]
+    },
+    {
+      "check_id": "P100.PLATFORM_100.BROKER_WRITE_PHYSICALLY_LOCKED",
+      "ladder_stage": "100_COMPOSITE",
+      "severity": "P0",
+      "requirement_refs": ["plan/impl/IMP-95-100-RELEASE.md §14 · broker write still physically locked"],
+      "implementation_paths": ["rust/stock-host/src/safety.rs"],
+      "test_ids": ["stock-host::service"]
+    }
+  ]
+}
