@@ -20,6 +20,11 @@ path = "src/bin/stock-execd.rs"
 name = "stock-human"
 path = "src/bin/stock-human.rs"
 
+# §1 manifest producer; verify_platform_100 is its only consumer.
+[[bin]]
+name = "release_bundle"
+path = "src/bin/release_bundle.rs"
+
 [[bin]]
 name = "verify_platform_100"
 path = "src/bin/verify_platform_100.rs"

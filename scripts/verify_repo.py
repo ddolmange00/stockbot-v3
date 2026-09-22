@@ -24,6 +24,11 @@
 
 종료 코드: `0` = 전 단계 PASS · `1` = FAIL 하나 이상 · `2` = FAIL 없고 NOT_RUN 하나 이상.
 (`2` 는 argparse 사용법 오류와도 겹치지만, 그 경우 보고서를 쓰지 않으므로 소비자가 구분한다.)
+
+보고서를 쓴 **뒤** §1 매니페스트(`release_bundle`)를 만들고 §6 판정(`verify_platform_100`)을
+돌려 형제 문서 `<report>.release.json` 에 적는다. 이 두 항목은 §5 의 여덟 단계가 아니고
+`overall` 에도 들어가지 않는다 — 근거는 `release_document` 위 주석(§14 순환). 저장소에 정본
+생산자가 없는 매니페스트 축은 `--release-arg` 로만 들어온다.
 """
 
 from __future__ import annotations
@@ -53,6 +58,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SCHEMA = "verify_repo.v1"
 
+# §1 매니페스트 생산 + §6 판정 실행 기록. `verify_repo.v1` 보고서 **밖**의 형제 문서다 —
+# `stock_runtime::release::verification::RepoReport` 가 `deny_unknown_fields` 라
+# 보고서에 키를 하나 더하면 §5 증거 자체가 해독 불가가 된다.
+RELEASE_SCHEMA = "verify_repo_release.v1"
+
 PASS = "PASS"
 FAIL = "FAIL"
 NOT_RUN = "NOT_RUN"
@@ -75,6 +85,7 @@ TIMEOUT_CONFORMANCE = 1800.0
 TIMEOUT_PNPM = 1800.0
 TIMEOUT_DOC = 600.0
 TIMEOUT_AUDIT = 900.0
+TIMEOUT_RELEASE = 900.0
 
 # 단계 5 대상 = 데스크 v2 프런트엔드(`package.json` scripts: check = svelte-check, build = vite).
 UI_DIR = "stockbot/surface/dashboard/v2"
@@ -186,6 +197,9 @@ class ToolPaths:
     pnpm: str | None = None
     cargo_audit: str | None = None
     pip_audit: str | None = None
+    # §1·§6 도구 = 이 저장소가 빌드하는 실행 파일. 미빌드면 NOT_RUN.
+    release_bundle: str | None = None
+    verify_platform_100: str | None = None
 
     @classmethod
     def detect(cls, root: Path) -> ToolPaths:
@@ -196,6 +210,13 @@ class ToolPaths:
             candidate = bin_dir / f"{name}{suffix}"
             return str(candidate) if candidate.is_file() else None
 
+        def rust_bin(name: str) -> str | None:
+            for profile in ("release", "debug"):
+                candidate = root / "rust/target" / profile / f"{name}{suffix}"
+                if candidate.is_file():
+                    return str(candidate)
+            return None
+
         return cls(
             python=venv_tool("python"),
             ruff=venv_tool("ruff"),
@@ -204,6 +225,8 @@ class ToolPaths:
             pnpm=shutil.which("pnpm.cmd") or shutil.which("pnpm"),
             cargo_audit=shutil.which("cargo-audit"),
             pip_audit=venv_tool("pip-audit") or shutil.which("pip-audit"),
+            release_bundle=rust_bin("release_bundle"),
+            verify_platform_100=rust_bin("verify_platform_100"),
         )
 
 
@@ -768,6 +791,166 @@ STEPS: tuple[StepSpec, ...] = (
 )
 
 
+# ── §1 ReleaseBundle 생산 · §6 PLATFORM-100 판정 기록 ────────────────────────
+#
+# §5 의 단계는 여덟 개로 **고정**이다(`VERIFY_REPO_STEPS`, verification.rs:32 —
+# id 와 이름까지 대조한다). 그래서 여기 두 항목은 단계가 아니라 형제 문서
+# `<report>.release.json` 에 적고 `overall` 을 건드리지 않는다.
+#
+# `overall` 에서 뺀 근거는 §14 다: PLATFORM-100 PASS 의 **입력**이 "verify_repo
+# PASS" 이고, 동시에 5일 soak·SHADOW_COMPLETE·LIVE_READY_DRY 가 전부 PASS 여야
+# 한다. 아직 돌지 않은 그 장기 증거 때문에 §6 판정은 지금 FAIL 이 정상이며,
+# 그것을 `overall` 에 반영하면 verify_repo 는 PLATFORM-100 이 통과하기 전까지
+# 영원히 PASS 할 수 없다 — 순환이다. 여기 기록하는 것은 "판정을 만들어 남겼다"
+# 이고, 판정 자체는 `acceptance` 필드에 원문 그대로 둔다.
+
+
+def _release_outcome(outcome: CommandOutcome) -> CommandOutcome:
+    """두 도구의 종료 코드 `2` = 입력 부족·거부 → 실행되지 않음(NOT_RUN)."""
+    if outcome.status == FAIL and outcome.returncode == 2:
+        return CommandOutcome(
+            outcome.command, NOT_RUN, outcome.reason, outcome.stdout, outcome.stderr,
+            outcome.returncode,
+        )
+    return outcome
+
+
+def _record(outcome: CommandOutcome, **extra: object) -> dict:
+    return {
+        "command": outcome.command,
+        "status": outcome.status,
+        "reason": outcome.reason,
+        "stdout_tail": _tail(outcome.stdout),
+        "stderr_tail": _tail(outcome.stderr),
+        **extra,
+    }
+
+
+def _host_triple(ctx: Context) -> tuple[str | None, str]:
+    """`cargo -vV` 의 `host:` — 매니페스트 `target` 의 유일한 정본 생산자."""
+    if ctx.tools.cargo is None:
+        return None, "cargo 미발견 — target triple 미확인"
+    outcome = ctx.execute([ctx.tools.cargo, "-vV"], timeout=TIMEOUT_GIT, full_stdout=True)
+    if outcome.status != PASS:
+        return None, f"cargo -vV 실패: {outcome.reason}"
+    for line in outcome.stdout.splitlines():
+        if line.startswith("host: "):
+            return line[len("host: "):].strip(), ""
+    return None, "cargo -vV 출력에 host: 줄 없음"
+
+
+def produce_release_bundle(
+    ctx: Context, report_path: Path, run_dir: Path, extra: Sequence[str]
+) -> tuple[dict, Path | None]:
+    """§1 매니페스트를 만든다. 산출 경로는 성공했을 때만 돌려준다."""
+    bundle = run_dir / "release-bundle.json"
+    argv = [
+        ctx.tools.release_bundle or "release_bundle",
+        "--repo", str(ctx.root), "--target", "<host>", "--out", str(bundle),
+        "--supply-chain", str(report_path), *extra,
+    ]
+    if ctx.dry_run:
+        return _record(ctx.skipped(argv, "--dry-run: 계획만 출력"), path=None), None
+    if ctx.tools.release_bundle is None:
+        return _record(ctx.skipped(
+            argv, "release_bundle 미빌드 — ReleaseBundle 매니페스트 미생산"
+            " (cargo build -p stock-host --bin release_bundle)",
+        ), path=None), None
+    triple, reason = _host_triple(ctx)
+    if triple is None:
+        return _record(ctx.skipped(argv, reason), path=None), None
+    argv[argv.index("<host>")] = triple
+    # `latest` 보고서와 같은 수명의 파생물이라 직전 산출을 치우고 다시 만든다.
+    # 승격 대상 매니페스트는 `--out` 을 직접 주는 별도 호출로 만든다(덮어쓰기 불가).
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        bundle.unlink(missing_ok=True)
+    except OSError as exc:
+        return _record(CommandOutcome(
+            _render(argv), NOT_RUN, f"{run_dir} 준비 실패: {type(exc).__name__}: {exc}",
+        ), path=None), None
+    outcome = _release_outcome(ctx.execute(argv, timeout=TIMEOUT_RELEASE))
+    return _record(outcome, path=str(bundle) if outcome.status == PASS else None), (
+        bundle if outcome.status == PASS else None
+    )
+
+
+def judge_platform_100(
+    ctx: Context, report_path: Path, run_dir: Path, bundle: Path | None, stamp: str
+) -> dict:
+    """§6 판정 문서를 만든다. `status` 는 **판정을 생성했는가**이고,
+    판정 자체는 `acceptance`(`PASS`/`FAIL`) 다."""
+    output_dir = run_dir / f"acceptance-{stamp}"
+    registry = run_dir / "registry.json"
+    tool = ctx.tools.verify_platform_100
+    argv = [
+        tool or "verify_platform_100", "--release", "<id>", "--bundle", str(bundle or "<bundle>"),
+        "--registry", str(registry), "--evidence-root", str(ctx.root / sc.DIRECTORY),
+        "--output-dir", str(output_dir), "--verify-report", str(report_path),
+    ]
+    if ctx.dry_run:
+        return _record(ctx.skipped(argv, "--dry-run: 계획만 출력"), acceptance=None, report=None)
+    if tool is None:
+        return _record(ctx.skipped(
+            argv, "verify_platform_100 미빌드 — PLATFORM-100 판정 미생성",
+        ), acceptance=None, report=None)
+    if bundle is None:
+        return _record(ctx.skipped(
+            argv, "ReleaseBundle 매니페스트 없음 — 판정 입력 부재",
+        ), acceptance=None, report=None)
+    try:
+        release_id = json.loads(bundle.read_text(encoding="utf-8"))["release_bundle_id"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return _record(CommandOutcome(
+            _render(argv), NOT_RUN, f"매니페스트 판독 실패: {type(exc).__name__}: {exc}",
+        ), acceptance=None, report=None)
+    argv[argv.index("<id>")] = release_id
+    # 등록부는 정본 requirement graph 의 템플릿이다. 모든 행이 NOT_RUN 으로
+    # 시작하므로 이 판정은 "증거가 아직 없다"를 기계가 읽는 형태로 남긴다.
+    template = ctx.execute(
+        [tool, "--bundle", str(bundle), "--init-registry"],
+        timeout=TIMEOUT_RELEASE, full_stdout=True,
+    )
+    if template.status != PASS:
+        return _record(_release_outcome(template), acceptance=None, report=None)
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        registry.write_text(template.stdout, encoding="utf-8")
+        # 보고서 자체가 §6 의 증거 후보다 — 내용 주소로 증거 저장소에 넣는다.
+        sc.Objects(ctx.root / sc.DIRECTORY).put(report_path.read_bytes())
+    except (OSError, ValueError) as exc:
+        return _record(CommandOutcome(
+            _render(argv), NOT_RUN, f"증거·등록부 준비 실패: {type(exc).__name__}: {exc}",
+        ), acceptance=None, report=None)
+    outcome = ctx.execute(argv, timeout=TIMEOUT_RELEASE)
+    if outcome.returncode in (0, 1):
+        # 판정 문서가 공표됐다. 0 = PASS, 1 = FAIL 이며 둘 다 "판정 생성 성공"이다.
+        acceptance = PASS if outcome.returncode == 0 else FAIL
+        return _record(
+            CommandOutcome(outcome.command, PASS, f"판정 {acceptance} 공표", outcome.stdout,
+                           outcome.stderr, outcome.returncode),
+            acceptance=acceptance,
+            report=str(output_dir / "platform_acceptance.v1.json"),
+        )
+    return _record(_release_outcome(outcome), acceptance=None, report=None)
+
+
+def release_document(
+    ctx: Context, report_path: Path, overall: str, stamp: str, extra: Sequence[str]
+) -> dict:
+    run_dir = report_path.parent / f"{report_path.stem}.release"
+    bundle_record, bundle = produce_release_bundle(ctx, report_path, run_dir, extra)
+    return {
+        "schema": RELEASE_SCHEMA,
+        "verify_repo_report": str(report_path),
+        "verify_repo_overall": overall,
+        # §14 의 순환 때문에 이 두 항목은 `overall` 에 들어가지 않는다(위 주석).
+        "affects_overall": False,
+        "release_bundle": bundle_record,
+        "platform_100": judge_platform_100(ctx, report_path, run_dir, bundle, stamp),
+    }
+
+
 # ── 집계·보고서 ──────────────────────────────────────────────────────────────
 
 
@@ -893,6 +1076,16 @@ def main(
         action="store_true",
         help="dirty 트리를 단계 1 FAIL 로 보지 않는다(그래도 promotion 불가)",
     )
+    parser.add_argument(
+        "--release-arg",
+        action="append",
+        default=[],
+        metavar="ARG",
+        help="release_bundle 에 그대로 넘길 인자(반복). 저장소에 정본 생산자가 없는 축"
+        "(--proto/--package-set/--config-schema/--artifact-dir/--python-version/"
+        "--stockcore-wheel/--asset-manifest)은 여기로만 들어온다. 값이 `-` 로 시작하면"
+        " `--release-arg=--proto` 처럼 `=` 로 붙인다",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
@@ -931,12 +1124,26 @@ def main(
         report_path = repo_root / report_path
     write_report(report_path, report)
 
+    # 보고서가 §6 의 입력이라 반드시 그 뒤에 돈다. `overall` 은 건드리지 않는다.
+    stamp = re.sub(r"[^0-9]", "", started_at)
+    release = release_document(ctx, report_path, overall, stamp, args.release_arg)
+    release_path = report_path.with_name(f"{report_path.stem}.release.json")
+    write_report(release_path, release)
+
     for step in steps:
         line = f"[{step['status']:<7}] {step['id']} {step['name']} ({step['duration_s']:.1f}s)"
         _write_console(line + "\n", sys.stdout)
         if step["reason"]:
             _write_console(f"          {step['reason']}\n", sys.stdout)
-    _write_console(f"overall={overall}  report={report_path}\n", sys.stdout)
+    for name in ("release_bundle", "platform_100"):
+        entry = release[name]
+        note = entry["reason"] or ""
+        if name == "platform_100" and entry["acceptance"]:
+            note = f"acceptance={entry['acceptance']} · {note}"
+        _write_console(f"[{entry['status']:<7}] {name} (overall 무관) {note}\n", sys.stdout)
+    _write_console(
+        f"overall={overall}  report={report_path}  release={release_path}\n", sys.stdout
+    )
     return exit_code(overall)
 
 
