@@ -12,7 +12,7 @@
 //! case here also runs under the writer lease that fences them.
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use stock_domain::error::DomainError;
 use stock_domain::sqlite::research::{self, CapsuleRow, LakePinRow, Recorded, TrialRow};
@@ -432,13 +432,14 @@ fn exported_evidence_is_complete_and_deterministic() {
     );
 }
 
-/// A retention job reads the authority without touching it: a second, read-only
-/// connection while the runtime holds the lease. A file of another generation is
-/// refused rather than read as an empty registry — generation 7 has no
+/// A retention job reads the authority beside the live writer, under the write
+/// lock it will need again to register anything — and without taking the lease,
+/// which stays with the runtime. A missing file or a file of another generation
+/// is refused rather than read as an empty registry: generation 7 has no
 /// `trial_registry`, and "no trials" would be produced as "nothing is pinned".
 #[test]
 fn evidence_is_readable_beside_the_live_writer_and_only_at_this_generation() {
-    let scratch = Scratch::new("read-only");
+    let scratch = Scratch::new("retention-lock");
     let mut writer = scratch.open();
     let row = trial(
         "trial-1",
@@ -447,28 +448,59 @@ fn evidence_is_readable_beside_the_live_writer_and_only_at_this_generation() {
     );
     record(&mut writer, &row).unwrap();
 
-    let reader = research::open_evidence_read_only(scratch.path()).expect("read-only open");
-    let evidence = research::export_lake_pin_evidence(&reader).expect("export");
+    let evidence = research::with_retention_lock(
+        scratch.path(),
+        Duration::from_millis(sqlite::BUSY_TIMEOUT_MS),
+        |rows| Ok::<_, DomainError>(rows.clone()),
+    )
+    .expect("the lock is granted beside the live writer")
+    .expect("the decision");
     assert_eq!(evidence.trials, vec![row.spec_json.clone()]);
     assert!(evidence.capsules.is_empty());
-    // Read-only means read-only, lease or no lease.
-    assert!(reader.execute("DELETE FROM trial_registry", []).is_err());
-    // And the live writer still owns the file.
+    // The lease did not move: the runtime's writer still owns the file, and the
+    // retention job never claimed it.
+    let token = writer.token();
     assert_eq!(
         record(&mut writer, &row).unwrap(),
         Recorded::AlreadyRecorded
     );
-    drop(reader);
+    assert_eq!(writer.token(), token, "the retention job took no lease");
+
+    // A decision that refuses rolls back and still releases the lock.
+    let refused = research::with_retention_lock(
+        scratch.path(),
+        Duration::from_millis(sqlite::BUSY_TIMEOUT_MS),
+        |_| Err::<(), &str>("no"),
+    )
+    .expect("the lock is granted");
+    assert_eq!(refused, Err("no"));
+    assert_eq!(count(&writer, "trial_registry"), 1);
 
     let stale = Scratch::new("stale-generation");
     let conn = rusqlite::Connection::open(stale.path()).expect("create");
     conn.execute_batch("PRAGMA user_version = 7")
         .expect("stamp");
     drop(conn);
-    match research::open_evidence_read_only(stale.path()) {
+    match research::with_retention_lock(
+        stale.path(),
+        Duration::from_millis(sqlite::BUSY_TIMEOUT_MS),
+        |_| Ok::<(), DomainError>(()),
+    ) {
         Err(DomainError::SchemaVersionMismatch { found, expected }) => {
             assert_eq!((found, expected), (7, sqlite::RUNTIME_SCHEMA_VERSION));
         }
         other => panic!("expected a refused generation, got {other:?}"),
     }
+
+    // A file the retention job would have to create is not an authority.
+    let absent = Scratch::new("absent-authority");
+    assert!(
+        research::with_retention_lock(
+            absent.path(),
+            Duration::from_millis(sqlite::BUSY_TIMEOUT_MS),
+            |_| Ok::<(), DomainError>(()),
+        )
+        .is_err()
+    );
+    assert!(!absent.path().exists());
 }

@@ -19,6 +19,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use arrow::array::{
     Array, ArrayRef, Date32Array, FixedSizeBinaryArray, Int32Array, Int64Array, RecordBatch,
@@ -758,42 +759,196 @@ fn lake_pins(root: &str, evidence_json: &str) -> PyResult<(String, String)> {
     ))
 }
 
-/// 권위 데이터베이스(`runtime.sqlite`)에서 직접 pin 증거를 만든다 (IMP-70 §1·§12).
+/// 권위 데이터베이스(`runtime.sqlite`)를 읽어 **한 호출 안에서** 판정하고 수거한다
+/// (IMP-70 §1·§12, IN-0098).
 ///
-/// 반환 = `(lake_pin_evidence.v1 JSON, root-bound SHA-256)` — 그대로 [`lake_gc`] 의
-/// `evidence_json`·`binding_sha256` 에 넣는다. `lake_pins.v1` 문서는 돌려주지 않는다: 같은
-/// 읽기에서 나온 export 를 `exported_json` 으로 되먹이면 자기 자신과 대조하는 셈이고, pin 은
-/// 어차피 `lake_gc` 안에서 이 증거로부터 다시 생산된다.
+/// 이 함수가 하나인 이유가 계약이다. 증거를 읽어 돌려주고 호출자가 다음 줄에서 [`lake_gc`] 를
+/// 부르면, 그 사이에 등록된 trial 의 pin 은 스냅샷에 없고 그 trial 이 읽은 세대는 지워질 수
+/// 있다. 운영자에게 "GC 동안 등록을 멈추라"고 요구하는 것은 `plan/OPS.md` OPS-17 의 hidden
+/// manual step 0 계약에 정면으로 어긋난다. 그래서 **증거 읽기 → pin 생산 → 수거 판정 → 파일
+/// 삭제**가 `runtime.sqlite` 의 `BEGIN IMMEDIATE` 하나 안에서 끝난다
+/// (`stock_domain::sqlite::research::with_retention_lock`). 같은 잠금을 필요로 하는
+/// `record_trial` 은 `busy_timeout`(5s) 만큼 기다렸다가 이 호출이 끝난 뒤 커밋한다 — 등록이
+/// 먼저면 스냅샷에 들어오고, 판정이 먼저면 등록이 기다린다. 세 번째 순서는 없다.
 ///
-/// `lake_pins` 와의 차이는 **증거의 출처 하나**다. 그쪽은 호출자가 건네준 문서를 그대로 믿고
-/// (운영자가 쓴 파일이든 무엇이든) pin 을 계산하지만, 이 함수는 runtime writer 가 소유한 파일의
-/// `trial_registry`·`repro_capsules` 를 **읽기 전용**으로 열어 전량을 읽는다. lease 를 잡지
-/// 않으므로 살아 있는 러너를 밀어내지 않고, 다른 세대의 파일은 읽지 않고 거부한다 — 세대 7 에는
-/// `trial_registry` 자체가 없어서 "trial 0" 이 "pin 0" 으로 생산되기 때문이다.
+/// lease 는 잡지 않는다. 보존 job 은 러너가 아니고, lease 를 잡으면 살아 있는 러너 앞에서
+/// 거부되거나(`LeaseHeld`) TTL 이 지난 뒤 fencing token 을 올려 느린 writer 를 끊는다. 필요한
+/// 것은 소유권이 아니라 판정 한 번 동안의 배타성이고, 그게 위의 잠금이다. 이 경로는
+/// 데이터베이스에 쓰지 않는다.
 ///
-/// 남는 위험 두 가지는 그대로다(둘 다 호출자 소관):
-///
-/// * **배타성** — 스냅샷을 읽은 뒤 GC 가 끝나기 전에 새 trial 이 등록되면 그 trial 의 pin 은
-///   이 문서에 없다. 권위 소유자가 GC 구간 동안 등록을 배제해야 한다.
-/// * **binding** — 증거와 digest 가 같은 읽기에서 나오므로, 이 조합에서 binding 은 "독립 채널
-///   확인"이 아니라 "같은 스냅샷을 GC 까지 들고 간다"는 결속이다. 파일 기반 경로의 독립 채널
-///   의미는 그쪽에 그대로 남아 있다.
+/// 반환은 [`lake_gc`] 와 같은 `GcReport` dict + 검증된 `pinned`·`pin_binding_sha256`,
+/// 파티션이 권위에 없으면 `{"skipped": "no_pin_entry"}`(보존). 오류는 두 갈래 그대로다 —
+/// 증거·인자 문제 = `ValueError`, 파일을 열 수 없거나 잠금을 못 잡거나 lake 가 거부 =
+/// `RuntimeError`. 어느 쪽이든 삭제는 일어나지 않는다.
 #[pyfunction]
-fn lake_pin_authority(py: Python<'_>, root: &str, runtime_db: &str) -> PyResult<(String, String)> {
-    let path = Path::new(runtime_db).to_owned();
-    let rows = py
+#[pyo3(signature = (
+    root,
+    dataset,
+    partition,
+    *,
+    runtime_db,
+    grace_ns,
+    quarantine_grace_ns,
+    now_ns,
+))]
+// `lake_gc` 와 같은 이유의 키워드 인자 계약이다.
+#[allow(clippy::too_many_arguments)]
+fn lake_gc_from_authority(
+    py: Python<'_>,
+    root: &str,
+    dataset: &str,
+    partition: &str,
+    runtime_db: &str,
+    grace_ns: i64,
+    quarantine_grace_ns: i64,
+    now_ns: i64,
+) -> PyResult<Py<PyDict>> {
+    let canonical_root = canonical_pin_root(root)?;
+    let db = Path::new(runtime_db).to_owned();
+    let decided = py
         .detach(|| {
-            stock_domain::sqlite::research::open_evidence_read_only(&path)
-                .and_then(|conn| stock_domain::sqlite::research::export_lake_pin_evidence(&conn))
+            stock_domain::sqlite::research::with_retention_lock(
+                &db,
+                Duration::from_millis(stock_domain::sqlite::BUSY_TIMEOUT_MS),
+                |rows| {
+                    let evidence = stock_runtime::lake_pins::LakePinEvidence::from_rows(rows)
+                        .map_err(RetentionError::Pins)?;
+                    let pins = evidence.produce().map_err(RetentionError::Pins)?;
+                    let binding = pins
+                        .binding_for_root(&canonical_root)
+                        .map_err(RetentionError::Pins)?;
+                    let Some(pinned) = pins.pinned(dataset, partition) else {
+                        return Ok(None);
+                    };
+                    let request = GcRequest {
+                        root: Path::new(&canonical_root),
+                        dataset,
+                        partition,
+                        grace_ns,
+                        min_grace_ns: DEFAULT_MIN_GRACE_NS,
+                        quarantine_grace_ns,
+                        now_ns,
+                        pinned,
+                    };
+                    let report = stock_lake::gc(&request).map_err(RetentionError::Lake)?;
+                    Ok(Some((report, pinned.to_vec(), binding)))
+                },
+            )
         })
         .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
-    let evidence = stock_runtime::lake_pins::LakePinEvidence::from_rows(&rows).map_err(arg_err)?;
-    let pins = evidence.produce().map_err(arg_err)?;
-    let root = canonical_pin_root(root)?;
-    Ok((
-        serde_json::to_string(&evidence).map_err(arg_err)?,
-        pins.binding_for_root(&root).map_err(arg_err)?,
-    ))
+    match decided {
+        Err(RetentionError::Pins(err)) => Err(arg_err(err)),
+        Err(RetentionError::Lake(err)) => Err(lake_arg_err(err)),
+        Ok(None) => {
+            let skipped = PyDict::new(py);
+            skipped.set_item("skipped", "no_pin_entry")?;
+            Ok(skipped.unbind())
+        }
+        Ok(Some((report, pinned, binding))) => {
+            let result = gc_dict(py, &report)?;
+            result.bind(py).set_item("pinned", pinned)?;
+            result.bind(py).set_item("pin_binding_sha256", binding)?;
+            Ok(result)
+        }
+    }
+}
+
+/// 보존 판정 한 번이 실패하는 두 가지 이유. 둘 다 "아무것도 지우지 않았다"이고, 파이썬
+/// 쪽에서 갈라지는 예외 종류가 달라서 합치지 않는다.
+enum RetentionError {
+    /// 증거를 pin 으로 만들 수 없다(문서 무효·스키마·빈 권위).
+    Pins(stock_runtime::lake_pins::LakePinsError),
+    /// lake 가 수거를 거부했다(파티션 잠김·손상·인자 바닥).
+    Lake(LakeError),
+}
+
+/// 등록된 trial 하나를 권위 데이터베이스에 남긴다 (STRATEGY §11 — 등록되지 않은 실행은
+/// 존재하지 않는다).
+///
+/// `spec_json` 은 `stock_runtime::trial::TrialSpec` 문서 그대로다. 해시·실행 신원·lake 주소는
+/// 여기서 지어내지 않고 커널이 그 문서에서 유도한다(`lake_pins::trial_row`).
+///
+/// **러너가 쥐고 있으면 거부한다.** 파일을 여는 규약은 런타임과 같은
+/// `stock_domain::sqlite::open_with_wal` 이고, 살아 있는 다른 프로세스의 lease 가 있으면
+/// `LeaseHeld` = `RuntimeError` 다. 연구 루프가 러너 뒤에서 같은 파일에 쓰는 일은 없다.
+/// 커밋 뒤에는 lease 를 **명시적으로 반납한다** — 한 번의 등록이 러너의 다음 기동을 TTL(30s)
+/// 동안 막으면 안 된다. 반납 실패는 그대로 올라오고, 재등록은 멱등이다.
+///
+/// 반환 = `"INSERTED"` 또는 `"ALREADY_RECORDED"`(같은 명세 재등록은 행을 늘리지 않는다).
+#[pyfunction]
+#[pyo3(signature = (runtime_db, spec_json, *, recorded_at_ns))]
+fn record_trial(
+    py: Python<'_>,
+    runtime_db: &str,
+    spec_json: &str,
+    recorded_at_ns: i64,
+) -> PyResult<&'static str> {
+    let spec: stock_runtime::TrialSpec = serde_json::from_str(spec_json).map_err(arg_err)?;
+    let row = stock_runtime::lake_pins::trial_row(&spec, recorded_at_ns).map_err(arg_err)?;
+    let db = Path::new(runtime_db).to_owned();
+    let recorded = py
+        .detach(|| {
+            let mut writer = runtime_writer(&db)?;
+            let recorded = writer
+                .write_transaction(|tx| stock_domain::sqlite::research::record_trial(tx, &row))?;
+            writer.release_lease()?;
+            Ok::<_, stock_domain::error::DomainError>(recorded)
+        })
+        .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+    Ok(recorded_code(recorded))
+}
+
+/// 재현 capsule 하나를 권위 데이터베이스에 남긴다 (IN-0098 · IMP-70 §12).
+///
+/// `capsule_json` 은 `stock_runtime::replay::ReproCapsule` 문서 그대로다. trial 이 먼저
+/// 등록돼 있어야 하고(외래키), `(trial_spec_hash, replay_mode)` 가 같은 다른 capsule 은
+/// 거부된다. lease 규약은 [`record_trial`] 과 같다.
+///
+/// `dataset_restores` 가 들어오는 곳이 여기다 — 아카이브 검증이 끝난 세대만 그 참조를 얻고,
+/// 그 세대만 [`lake_gc_from_authority`] 의 pin 에서 빠진다.
+#[pyfunction]
+#[pyo3(signature = (runtime_db, capsule_json, *, recorded_at_ns))]
+fn record_capsule(
+    py: Python<'_>,
+    runtime_db: &str,
+    capsule_json: &str,
+    recorded_at_ns: i64,
+) -> PyResult<&'static str> {
+    let capsule: stock_runtime::ReproCapsule =
+        serde_json::from_str(capsule_json).map_err(arg_err)?;
+    let row = stock_runtime::lake_pins::capsule_row(&capsule, recorded_at_ns).map_err(arg_err)?;
+    let db = Path::new(runtime_db).to_owned();
+    let recorded = py
+        .detach(|| {
+            let mut writer = runtime_writer(&db)?;
+            let recorded = writer
+                .write_transaction(|tx| stock_domain::sqlite::research::record_capsule(tx, &row))?;
+            writer.release_lease()?;
+            Ok::<_, stock_domain::error::DomainError>(recorded)
+        })
+        .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+    Ok(recorded_code(recorded))
+}
+
+/// `runtime.sqlite` 를 런타임과 **같은 규약**으로 연다: WAL·FULL·마이그레이션·lease 청구.
+/// 살아 있는 러너가 있으면 여기서 `LeaseHeld` 로 멈춘다.
+fn runtime_writer(
+    path: &Path,
+) -> Result<stock_domain::sqlite::WriterConnection, stock_domain::error::DomainError> {
+    stock_domain::sqlite::open_with_wal(
+        path,
+        stock_domain::sqlite::WriterId::StockRuntime,
+        stock_domain::sqlite::RUNTIME_DDL,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+        stock_domain::sqlite::durability_for(stock_domain::sqlite::WriterId::StockRuntime),
+    )
+}
+
+fn recorded_code(recorded: stock_domain::sqlite::research::Recorded) -> &'static str {
+    match recorded {
+        stock_domain::sqlite::research::Recorded::Inserted => "INSERTED",
+        stock_domain::sqlite::research::Recorded::AlreadyRecorded => "ALREADY_RECORDED",
+    }
 }
 
 fn canonical_pin_root(root: &str) -> PyResult<String> {
@@ -824,8 +979,10 @@ fn canonical_pin_root(root: &str) -> PyResult<String> {
 /// * `evidence_json` / `binding_sha256` — complete current trial/capsule evidence
 ///   and the root-bound checkpoint received independently from its authority
 ///   owner. Rust re-derives pins and verifies the checkpoint before any GC I/O.
-///   The owner must exclude registrations through this call. There is no raw
-///   `pinned=[]` escape hatch. Unknown partitions are preserved.
+///   Whether that document is still current is the supplying owner's problem on
+///   this path; [`lake_gc_from_authority`] is the one that answers it with a
+///   lock instead of a rule. There is no raw `pinned=[]` escape hatch. Unknown
+///   partitions are preserved.
 /// * `exported_json` — optional `lake_pins.v1` export, compared exactly with the
 ///   trusted producer result. Never used as an independent pin authority.
 /// * `quarantine_grace_ns` — `_quarantine/*` 은 사건 증거다. 제 유예를 넘긴 것만, 그리고
@@ -1484,7 +1641,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_recover, m)?)?;
     m.add_function(wrap_pyfunction!(lake_gc, m)?)?;
     m.add_function(wrap_pyfunction!(lake_pins, m)?)?;
-    m.add_function(wrap_pyfunction!(lake_pin_authority, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_gc_from_authority, m)?)?;
+    m.add_function(wrap_pyfunction!(record_trial, m)?)?;
+    m.add_function(wrap_pyfunction!(record_capsule, m)?)?;
     m.add_function(wrap_pyfunction!(symbol_resolve, m)?)?;
     Ok(())
 }

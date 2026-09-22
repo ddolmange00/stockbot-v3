@@ -42,11 +42,11 @@ KRX_OPENAPI_KEY=<키> .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_bars \
 GC의 pin 증거는 두 출처 중 **하나**에서만 온다. 둘을 동시에 주면 어느 쪽이 현재인지 알 수
 없으므로 `{"skipped": "pin_authority_conflict"}`로 보존한다.
 
-1. `--pin-authority-db <runtime.sqlite>` — 권위 데이터베이스 직독. `stockcore.lake_pin_authority`
-   가 `trial_registry`·`repro_capsules` 전량을 **읽기 전용**으로 읽어(lease를 잡지 않으므로 살아
-   있는 러너를 밀어내지 않는다) `lake_pin_evidence.v1`과 root-bound digest를 함께 만든다. 다른
-   스키마 세대의 파일은 읽지 않고 거부한다 — 세대 7에는 `trial_registry` 자체가 없어 "trial 0"이
-   "pin 0"으로 생산되기 때문이다.
+1. `--pin-authority-db <runtime.sqlite>` — 권위 데이터베이스 직독. `stockcore.lake_gc_from_authority`
+   가 그 파일의 쓰기 잠금(`BEGIN IMMEDIATE`) 아래에서 `trial_registry`·`repro_capsules` 전량을
+   읽고 pin을 생산해 **수거까지 한 호출 안에서** 끝낸다. lease는 잡지 않으므로 살아 있는 러너를
+   밀어내지 않는다. 다른 스키마 세대의 파일은 읽지 않고 거부한다 — 세대 7에는 `trial_registry`
+   자체가 없어 "trial 0"이 "pin 0"으로 생산되기 때문이다.
 2. `--pin-evidence` + **권위 소유자가 별도로 전달한 현재 `--pin-binding-sha256`** — 파일 경로.
    `stockcore.lake_pins(root, evidence_json)`이 같은 생산자의 JSON과 digest를 만든다.
    `--pin-registry`는 그 출력의 선택적 검증용 파일이다.
@@ -54,10 +54,11 @@ GC의 pin 증거는 두 출처 중 **하나**에서만 온다. 둘을 동시에 
 어느 쪽이든 pin 판정·검증은 Rust `stock_runtime::lake_pins` 한 곳에서 하고, 운영자가 쓴 pin
 목록이나 파일 자체의 해시로는 GC를 허용하지 않는다.
 
-권위 소유자는 snapshot 생성부터 GC 종료까지 trial 등록을 배제해야 한다 — 스냅샷 이후 등록된
-trial의 pin은 그 문서에 없다. 파일 경로에서 digest는 서명이나 최신성 서비스가 아니며, 데이터
-베이스 경로에서는 증거와 digest가 같은 읽기에서 나오므로 "독립 채널 확인"이 아니라 "같은
-스냅샷을 GC까지 들고 간다"는 결속이다.
+데이터베이스 경로에서는 스냅샷과 삭제 사이에 파이썬 줄이 없다. 같은 잠금을 필요로 하는
+`record_trial`은 기다렸다가 그 호출이 끝난 뒤 커밋하므로, 등록이 먼저면 스냅샷에 들어오고
+판정이 먼저면 등록이 기다린다 — 운영자가 GC 동안 등록을 멈춰 둘 필요는 없다(`plan/OPS.md`
+OPS-17 hidden manual step 0). 파일 경로에서 digest는 서명이나 최신성 서비스가 아니고, 그
+경로의 배타성은 여전히 증거를 건네준 쪽 책임이다.
 
 출력 형식은 기존 `lake_pins.v1` 그대로다:
 
@@ -77,8 +78,8 @@ trial의 pin은 그 문서에 없다. 파일 경로에서 digest는 서명이나
 | evidence·export·권위 DB 모두 미지정 | `{"skipped": "no_pin_registry"}` | 보존 |
 | evidence 또는 별도 trusted binding 누락 | `{"skipped": "no_pin_authority"}` | 수동 빈 pin 목록도 보존 |
 | 권위 DB와 파일 증거를 동시에 지정 | `{"skipped": "pin_authority_conflict"}` | 보존 |
-| 설치된 `stockcore`에 `lake_pin_authority` 없음 | `{"skipped": "pin_authority_unavailable"}` | 다른 출처로 물러서지 않고 보존 |
-| 권위 DB를 열 수 없음·다른 스키마 세대 | `{"skipped": "pin_authority_unreadable", "error": …}` | 보존 |
+| 설치된 `stockcore`에 `lake_gc_from_authority` 없음 | `{"skipped": "pin_authority_unavailable"}` | 다른 출처로 물러서지 않고 보존 |
+| 권위 DB를 열 수 없음·잠금 실패·다른 스키마 세대·lake 거부 | `{"error": …}` | 삭제 없음, 종료코드 0 |
 | 해당 dataset+partition 항목 없음 | `{"skipped": "no_pin_entry"}` | pin 상태 불명 = 보존 |
 | stale·foreign root·변조·미지 schema/field·상충 증거 | `{"skipped": "registry_invalid", "error": …}` | 보존 |
 | 현재 binding 검증 성공 | `GcReport` + `pinned` + `pin_binding_sha256` | Rust가 생산한 pin으로 GC |

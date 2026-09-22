@@ -24,12 +24,17 @@
 //! [`WriterConnection::write_transaction`](super::WriterConnection::write_transaction)
 //! and [`WriterConnection::read`](super::WriterConnection::read), so a write is
 //! fenced by the writer lease without this module doing anything. The one
-//! exception is [`open_evidence_read_only`], which opens a *second*, read-only
-//! connection for a reader that must not take the lease from the runtime.
+//! exception is [`with_retention_lock`], which opens a *second* connection for
+//! the retention job — not to write, but to hold the same write lock a
+//! registration would need, so the snapshot it reads cannot grow a trial while
+//! the deletion it justifies is being carried out.
 
 use std::path::Path;
+use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 use crate::error::DomainError;
 
@@ -333,31 +338,67 @@ pub fn export_lake_pin_evidence(conn: &Connection) -> Result<EvidenceRows, Domai
     Ok(EvidenceRows { trials, capsules })
 }
 
-/// Opens `runtime.sqlite` read-only, for a reader that must not take the lease.
+/// Holds the authority's write lock while a retention decision is made on it.
 ///
-/// The pin authority is the runtime's own file, and the reader that needs it —
-/// a retention job — is not the runtime. It therefore opens a second connection
-/// with `SQLITE_OPEN_READ_ONLY`: no DDL, no lease claim, no migration, and no
-/// possibility of evicting the live writer. A file of another generation is
-/// refused rather than read: generation 7 has no `trial_registry` at all, and
-/// reading "no trials" out of a file that cannot hold one would be produced as
-/// "nothing is pinned".
+/// This is the whole answer to "a trial registered between the snapshot and the
+/// deletion". Reading the evidence and deciding what to delete used to be two
+/// calls with nothing between them but an instruction to the operator to stop
+/// registering trials; `plan/OPS.md` OPS-17 (hidden manual step 0) does not
+/// allow a manual step to be the mechanism. So the read and the decision share
+/// one `BEGIN IMMEDIATE` on `runtime.sqlite`:
+///
+/// * `decide` sees rows that no concurrent writer can add to, because
+///   [`WriterConnection::write_transaction`](super::WriterConnection::write_transaction)
+///   opens its transaction the same way and SQLite grants that lock to one
+///   connection at a time;
+/// * a [`record_trial`] running in the runtime waits on `busy_timeout` and
+///   commits after this call releases — never inside the window it was not
+///   counted in. Registration first ⇒ the trial is in the snapshot; decision
+///   first ⇒ the registration waits. There is no third interleaving.
+///
+/// It deliberately does **not** claim the writer lease. A retention job is not
+/// the runtime, and claiming would either be refused while the runtime is alive
+/// ([`DomainError::LeaseHeld`]) or, after a TTL lapse, bump the fencing token
+/// and cut off a writer that is merely slow. The lock above is exclusion for the
+/// duration of one decision; the lease is ownership of the file, and only the
+/// runtime holds it. Nothing here writes to the database.
+///
+/// A file of another generation is refused rather than read: generation 7 has no
+/// `trial_registry` at all, and reading "no trials" out of a file that cannot
+/// hold one would be produced as "nothing is pinned". The file must exist —
+/// `SQLITE_OPEN_READ_WRITE` without `CREATE`, because an empty database created
+/// by the retention job is exactly that same empty authority.
+///
+/// The decision's own verdict (`E`) is returned as-is; `Err` from `decide`
+/// rolls the transaction back and `Ok` commits it. Both release the lock.
 ///
 /// # Errors
 ///
-/// [`DomainError::Sqlite`] when the file cannot be opened;
-/// [`DomainError::SchemaVersionMismatch`] when it is not
-/// [`super::RUNTIME_SCHEMA_VERSION`].
-pub fn open_evidence_read_only(path: &Path) -> Result<Connection, DomainError> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+/// [`DomainError::Sqlite`] when the file cannot be opened or the lock cannot be
+/// taken within `busy_timeout`; [`DomainError::SchemaVersionMismatch`] when the
+/// file is not [`super::RUNTIME_SCHEMA_VERSION`].
+pub fn with_retention_lock<T, E>(
+    path: &Path,
+    busy_timeout: Duration,
+    decide: impl FnOnce(&EvidenceRows) -> Result<T, E>,
+) -> Result<Result<T, E>, DomainError> {
+    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.busy_timeout(busy_timeout)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if found != super::RUNTIME_SCHEMA_VERSION {
         return Err(DomainError::SchemaVersionMismatch {
             found,
             expected: super::RUNTIME_SCHEMA_VERSION,
         });
     }
-    Ok(conn)
+    let outcome = decide(&export_lake_pin_evidence(&tx)?);
+    if outcome.is_ok() {
+        tx.commit()?;
+    } else {
+        tx.rollback()?;
+    }
+    Ok(outcome)
 }
 
 /// The registered trial with this hash, its pins ordered by `generation_id`.

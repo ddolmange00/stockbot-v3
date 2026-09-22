@@ -195,6 +195,15 @@ capital-reserved, and gating those would strand them.
   `idempotency_keys` under a host reconcile scope. No second IPC store/schema.
 - `clock_sync.rs`: the RFC 4330 SNTP client above. No dependency on the rest of
   the host; `interpret` is pure and takes the two local instants as inputs.
+- `research.rs`: `TrialSpec`/`ReproCapsule` registration on the same leased
+  `runtime.sqlite` writer (`STRATEGY.md` §11, IN-0098). The kernel projects the
+  rows (`stock_runtime::lake_pins`), `stock_domain::sqlite::research` stores
+  them, and this module is the composition of the two; a writer of another role
+  is refused. It is what makes the generation-8 authority that lake GC reads its
+  pins from non-empty. No caller inside `HostService` yet — the runtime does not
+  run trials; the offline research loop writes through
+  `stockcore.{record_trial,record_capsule}`, which opens the same file under the
+  same lease rules and is refused while this host holds it.
 - `local.rs`: clock sampling, the clock-sync worker thread, local pipe task and
   bounded control/health I/O.
   Execution uses its own task/queues; telemetry/surface is not in its dependency
@@ -242,7 +251,10 @@ logical deduplication, rollback, protocol/partial-frame isolation, lease fencing
 clock jumps, ownership, pending shutdown, telemetry isolation and absent peers.
 `tests/process_service.rs` runs the exact built binaries with temporary DBs and
 temporary pipe namespaces, including real Windows reconnect, controlled stop,
-stdin EOF and blocked health output. The SQLite bootstrap regression is
+stdin EOF and blocked health output. `tests/research.rs` records a trial and its
+capsule through the leased writer, restarts the connection and checks that the
+pins produced from disk equal the pins produced from the in-memory
+`TrialRegistry`. The SQLite bootstrap regression is
 `stock-domain/tests/bootstrap_lease.rs`.
 
 Offline validation (set `PROTOC` to the supplied local executable):

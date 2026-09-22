@@ -15,6 +15,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_ROOT / "python"))
 
 from stockbot_io.manifest import (  # noqa: E402
+    QUARANTINE_RETAIN_NS,
     add_gc_arguments,
     run_partition_gc,
 )
@@ -232,12 +233,15 @@ def test_missing_partition_does_not_create_a_directory(lake, evidence):
 
 
 def test_authority_db_replaces_the_operator_file_and_never_merges_with_it(lake, evidence, tmp_path, monkeypatch):
-    """`--pin-authority-db` 경로: Rust 가 runtime.sqlite 에서 증거·binding 을 만든다.
+    """`--pin-authority-db` 경로: Rust 가 **한 호출**로 판정·수거까지 끝낸다.
 
-    `stockcore.lake_pin_authority` 는 설치된 확장에 아직 없을 수 있다(maturin 재빌드 전).
-    여기서는 그 함수 자리에 **runtime.sqlite 를 읽었다고 가정한 반환값**을 놓아 Python 게이트
-    배선만 검증한다 — 실제 읽기·생산은 Rust 골든(`golden_research_sqlite`·`golden_lake_pins`)이
-    소유한다.
+    `stockcore.lake_gc_from_authority` 는 설치된 확장에 아직 없을 수 있다(maturin 재빌드 전).
+    여기서는 그 자리에 **runtime.sqlite 를 잠그고 읽었다고 가정한 대역**을 놓되, 수거 자체는
+    진짜 `stockcore.lake_gc` 에 넘겨 Python 게이트 배선과 반환 계약을 검증한다 — 잠금·스냅샷·
+    pin 생산은 Rust 골든(`golden_research_sqlite`·`golden_lake_pins`)이 소유한다.
+
+    Python 이 증거·binding 을 더는 손에 쥐지 않는다는 점이 이 경로의 계약이다: 인자는
+    데이터베이스 경로 하나이고, 스냅샷과 삭제 사이에 파이썬 줄이 없다.
     """
 
     db = tmp_path / "runtime.sqlite"
@@ -245,11 +249,20 @@ def test_authority_db_replaces_the_operator_file_and_never_merges_with_it(lake, 
     encoded = json.dumps(evidence)
     calls = []
 
-    def authority(root, runtime_db):
-        calls.append((root, runtime_db))
-        return encoded, checkpoint(Path(root), evidence)
+    def authority(root, dataset, partition, *, runtime_db, grace_ns, quarantine_grace_ns, now_ns):
+        calls.append((root, dataset, partition, runtime_db, grace_ns, quarantine_grace_ns))
+        return stockcore.lake_gc(
+            root,
+            dataset,
+            partition,
+            grace_ns=grace_ns,
+            quarantine_grace_ns=quarantine_grace_ns,
+            now_ns=now_ns,
+            evidence_json=encoded,
+            binding_sha256=checkpoint(Path(root), evidence),
+        )
 
-    monkeypatch.setattr(stockcore, "lake_pin_authority", authority, raising=False)
+    monkeypatch.setattr(stockcore, "lake_gc_from_authority", authority, raising=False)
     report = run_partition_gc(
         lake,
         "bars",
@@ -260,7 +273,9 @@ def test_authority_db_replaces_the_operator_file_and_never_merges_with_it(lake, 
         pin_registry=None,
         pin_authority_db=db,
     )
-    assert calls == [(str(lake), str(db))]
+    assert calls == [
+        (str(lake), "bars", PARTITION, str(db), 60 * 10**9, QUARANTINE_RETAIN_NS)
+    ]
     assert report["retained_pinned"] == [1]
     assert report["collected"] == [2]
     assert generations(lake) == ["gen-1", "gen-3"]
@@ -286,13 +301,18 @@ def test_authority_db_replaces_the_operator_file_and_never_merges_with_it(lake, 
 
 @pytest.mark.parametrize(
     "failure, expected",
-    [(ValueError("bad evidence"), "registry_invalid"), (RuntimeError("no such file"), "pin_authority_unreadable")],
+    [
+        # 증거가 pin 이 되지 않는다(문서 무효·빈 권위) = 보존하고 이유를 남긴다.
+        (ValueError("bad evidence"), {"skipped": "registry_invalid"}),
+        # 파일을 못 열었거나 잠금을 못 잡았거나 lake 가 거부했다 = 커밋은 그대로 두고 기록만.
+        (RuntimeError("no such file"), {"error": "RuntimeError: no such file"}),
+    ],
 )
 def test_authority_db_failures_preserve_every_generation(lake, tmp_path, monkeypatch, failure, expected):
-    def authority(root, runtime_db):
+    def authority(root, dataset, partition, **kwargs):
         raise failure
 
-    monkeypatch.setattr(stockcore, "lake_pin_authority", authority, raising=False)
+    monkeypatch.setattr(stockcore, "lake_gc_from_authority", authority, raising=False)
     report = run_partition_gc(
         lake,
         "bars",
@@ -303,8 +323,9 @@ def test_authority_db_failures_preserve_every_generation(lake, tmp_path, monkeyp
         pin_registry=None,
         pin_authority_db=tmp_path / "runtime.sqlite",
     )
-    assert report["skipped"] == expected
-    assert report["error"]
+    for key, value in expected.items():
+        assert report[key] == value
+    assert report.get("error")
     assert generations(lake) == ["gen-1", "gen-2", "gen-3"]
 
 
@@ -328,8 +349,18 @@ def test_gc_gate_refuses_when_evidence_is_absent(lake, tmp_path, monkeypatch):
         )
 
     assert gate(pin_registry=None) == {"skipped": "no_pin_registry"}
+    # 권위가 그 partition 을 모르면 수거 0 이고, 그 사실이 보존 이유로 올라온다.
+    monkeypatch.setattr(
+        stockcore,
+        "lake_gc_from_authority",
+        lambda *args, **kwargs: {"skipped": "no_pin_entry"},
+        raising=False,
+    )
+    assert gate(pin_registry=None, pin_authority_db=tmp_path / "runtime.sqlite") == {
+        "skipped": "no_pin_entry"
+    }
     # 확장이 아직 이 함수를 갖고 있지 않으면 다른 pin 출처로 물러서지 않고 멈춘다.
-    monkeypatch.delattr(stockcore, "lake_pin_authority", raising=False)
+    monkeypatch.delattr(stockcore, "lake_gc_from_authority", raising=False)
     assert gate(pin_registry=None, pin_authority_db=tmp_path / "runtime.sqlite") == {
         "skipped": "pin_authority_unavailable"
     }

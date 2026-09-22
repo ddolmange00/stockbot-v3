@@ -122,10 +122,22 @@ reference and restore ordering does not change the binding. Trial hashing is unc
 
 `LakePins` cannot be deserialized from a pin list. Its existing-schema export and full
 evidence digest are checked by `stock-py::lake_gc`, which requires an independent
-current checkpoint bound to the host's canonical lake root. The authority owner must
-exclude registrations from snapshot capture through GC and supply the checkpoint
-through a trusted channel. A self-hash proves neither completeness nor freshness;
-there is no automatic authoritative registry store hookup in the ingest CLI.
-Unknown partitions, absent authority, foreign/stale/tampered evidence preserve data.
-Restore metadata alone never releases a pin. Tests use synthetic evidence and temporary
-lake roots; no live data or configuration is required.
+current checkpoint bound to the host's canonical lake root, supplied through a trusted
+channel. A self-hash proves neither completeness nor freshness. Unknown partitions,
+absent authority, foreign/stale/tampered evidence preserve data.
+
+A generation leaves the pin set only when every trial that read it is covered by
+capsules carrying a `dataset_restores` location and checksum for it
+(`ReproCapsule::retention_may_delete`, IN-0098 / `ARCHITECTURE.md` §6 ⓔ). One
+unrestored reader keeps it pinned; a partition whose generations are all archived is
+emitted as an explicit empty entry, which is not the same fact as an absent one.
+
+The durable authority is `runtime.sqlite` generation 8. `stock-host/src/research.rs`
+registers `TrialSpec`/`ReproCapsule` through the host's leased writer, and
+`stockcore.{record_trial,record_capsule}` does the same for an offline research loop,
+refusing while a live runner holds the lease. `stockcore.lake_gc_from_authority` reads
+that registry, produces pins and collects files inside one `BEGIN IMMEDIATE` on the
+same file (`stock_domain::sqlite::research::with_retention_lock`), so a registration
+either precedes the snapshot or waits for the decision — no operator quiesce step.
+Tests use synthetic evidence and temporary lake roots and databases; no live data or
+configuration is required.

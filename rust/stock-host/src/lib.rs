@@ -8,6 +8,7 @@ pub mod human_ipc;
 pub mod local;
 pub mod observability;
 pub mod recovery;
+pub mod research;
 pub mod safety;
 pub mod service;
 pub mod supervisor;

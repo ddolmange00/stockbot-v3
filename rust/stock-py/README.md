@@ -77,7 +77,9 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 | `lake_recover(root, dataset, partition, stale_lock_after_ns)` | 재기동 후 `CURRENT` 가 도달할 수 없게 된 것 (`RecoveryReport` dict) |
 | `lake_gc(root, dataset, partition, *, grace_ns, quarantine_grace_ns, now_ns, evidence_json, binding_sha256, exported_json=None)` | 이제 아무도 도달할 수 없는 generation·격리물을 지워라 (`GcReport` dict 1:1: `current·collected·retained_in_grace·retained_pinned·skipped_uncommitted·skipped_corrupt·collected_quarantine·retained_quarantine` + `pinned·pin_binding_sha256`) |
 | `lake_pins(root, evidence_json)` | 이 증거 문서가 pin 하는 세대는 무엇인가 (`(lake_pins.v1 JSON, root-bound SHA-256)`) |
-| `lake_pin_authority(root, runtime_db)` | 권위 데이터베이스가 지금 pin 하는 세대는 무엇인가 — `runtime.sqlite` 의 `trial_registry`·`repro_capsules` 전량을 읽기 전용으로 읽어 `(lake_pin_evidence.v1 JSON, root-bound SHA-256)` 생산 (lease 미취득, 다른 스키마 세대 거부) |
+| `lake_gc_from_authority(root, dataset, partition, *, runtime_db, grace_ns, quarantine_grace_ns, now_ns)` | 권위 데이터베이스가 지금 pin 하는 세대만 남기고 지워라 — `runtime.sqlite` 의 쓰기 잠금 아래에서 `trial_registry`·`repro_capsules` 전량 읽기 → pin 생산 → 수거를 한 트랜잭션·한 호출로 (반환 = `lake_gc` 와 같은 dict, lease 미취득, 다른 스키마 세대 거부) |
+| `record_trial(runtime_db, spec_json, *, recorded_at_ns)` | 이 `TrialSpec` 을 권위에 등록해라 (`"INSERTED"`\|`"ALREADY_RECORDED"`, 러너가 lease 를 쥐고 있으면 `RuntimeError`) |
+| `record_capsule(runtime_db, capsule_json, *, recorded_at_ns)` | 이 `ReproCapsule` 을 등록된 trial 에 붙여라 (같은 반환·같은 lease 규약, 미등록 trial 은 거부) |
 | `symbol_resolve(root, market, symbols, *, provider, at_ns, venue=None)` | 이 provider 심볼들은 그 시각에 어느 종목인가 (입력 순서 리스트, 각 `{symbol, status(RESOLVED\|AMBIGUOUS\|UNKNOWN), instrument_id, candidates[], reason}`) — UNKNOWN·AMBIGUOUS 는 오류가 아니라 판정이고 발급은 하지 않는다 |
 
 - `rows` 의 dict 키는 `bars_schema` 14 열과 **정확히** 같다. 누락·타입 불일치(bool 포함)·미지 키·
@@ -91,9 +93,15 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
   담은 거부), 읽기는 `bucket_of`(instrument_id)로 그 종목이 있는 버킷을 찾는다.
 - `lake_gc` 에 **raw `pinned=[]` 탈출구는 없다**. pin 은 `evidence_json`(전체 `TrialSpec` ·
   `ReproCapsule` 스냅샷)에서 Rust 가 다시 생산하고, 권위 소유자가 준 `binding_sha256` 을
-  검증한 뒤에만 I/O 가 일어난다. 증거의 출처는 운영자 파일(`lake_pins`)이거나 권위 데이터
-  베이스(`lake_pin_authority`)이고, 어느 쪽이든 알 수 없는 partition 은 `{"skipped":
-  "no_pin_entry"}` 로 보존된다 — "pin 없음"으로 읽지 않는다.
+  검증한 뒤에만 I/O 가 일어난다. 증거의 출처는 운영자 파일(`lake_pins` + `lake_gc`)이거나 권위
+  데이터베이스(`lake_gc_from_authority` 단일 호출)이고, 어느 쪽이든 알 수 없는 partition 은
+  `{"skipped": "no_pin_entry"}` 로 보존된다 — "pin 없음"으로 읽지 않는다. 반대로 빈 pin 목록이
+  **있는** partition 은 판정이다: 그 세대를 읽은 모든 trial 의 capsule 이 복원 위치·checksum 을
+  들고 있다는 뜻이고(`IN-0098`), 그때만 로컬 원본이 수거 대상이 된다.
+- 권위 경로가 두 호출이 아닌 이유: 증거를 돌려받아 다음 줄에서 GC 를 부르면 그 사이에 등록된
+  trial 의 pin 이 스냅샷에 없다. `lake_gc_from_authority` 는 읽기·판정·삭제를 같은
+  `BEGIN IMMEDIATE` 안에 두고, 같은 잠금을 쓰는 `record_trial` 은 기다렸다가 그 뒤에 커밋한다
+  (`plan/OPS.md` OPS-17 — 운영자 수동 정지를 전제하지 않는다).
 - `lake_gc` 의 reader-safety 바닥은 `stock_lake::DEFAULT_MIN_GRACE_NS`(60s) **고정**이고 호출자가
   낮출 수 없다 — 그 아래 `grace_ns` 는 `ValueError`. 세대 수거 조건 네 가지(`CURRENT` 아님 ·
   `CURRENT` 보다 오래됨 · grace 경과 · `pinned` 아님)와 tombstone-then-delete 순서는 전부

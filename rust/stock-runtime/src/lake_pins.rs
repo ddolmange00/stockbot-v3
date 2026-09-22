@@ -6,10 +6,17 @@
 //! hash without changing historical trial identities. Unmapped legacy ids fail.
 //!
 //! The caller supplies a complete, current registry for ONE lake root and its
-//! capsules, under the same exclusion as trial registration/GC. A digest binds
-//! the snapshot; it is not a signature or proof of freshness/completeness.
-//! Restore locations alone do not prove a restore drill, so even archived refs
-//! remain pinned. This producer never emits an explicit empty partition entry.
+//! capsules. Exclusion between registration and the retention decision is the
+//! storage layer's (`stock_domain::sqlite::research::with_retention_lock`), not
+//! an operator's; this producer is pure and re-derives pins inside that lock. A
+//! digest binds the snapshot; it is not a signature or proof of freshness.
+//!
+//! A generation leaves the local pin set only when every trial that read it is
+//! covered by capsules whose `dataset_restores` carry a restore location and
+//! checksum for it (`IN-0098`, `ARCHITECTURE.md` §6 ⓒ/ⓔ: local deletion follows
+//! verified archive evidence). One unrestored reader keeps it pinned, so a
+//! partition whose generations are all archived is emitted as an explicit empty
+//! entry — that is a decision, and it is not the same fact as an absent entry.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -239,9 +246,8 @@ impl LakePins {
     }
 
     /// Binds the snapshot to the host's canonical lake root. The authority
-    /// owner must deliver this checkpoint independently of untrusted exports,
-    /// while excluding trial registration through GC. A self-supplied digest
-    /// cannot establish freshness or completeness.
+    /// owner must deliver this checkpoint independently of untrusted exports.
+    /// A self-supplied digest cannot establish freshness or completeness.
     ///
     /// # Errors
     /// Refuses a missing root identity.
@@ -293,8 +299,10 @@ impl LakePins {
         Ok(())
     }
 
-    /// Pins for exactly one partition. `None` means unknown; never treat it as
-    /// an empty pin list or permission to GC another partition.
+    /// Pins for exactly one partition. `None` means unknown — no registered
+    /// trial named this partition — and is never permission to collect it or
+    /// another one. `Some([])` is the opposite: the partition is accounted for
+    /// and every generation a trial read is archived with a restore reference.
     pub fn pinned(&self, dataset: &str, partition: &str) -> Option<&[u64]> {
         self.registry
             .entries
@@ -304,10 +312,19 @@ impl LakePins {
     }
 }
 
-/// The sole pin semantics: all registered trial references, checked against
-/// every supplied capsule. Registration order and duplicate identical refs or
-/// capsules do not affect the output. Distinct generations of one partition
-/// are all retained; the same number in different partitions is independent.
+/// The pin semantics: every generation a registered trial read stays pinned
+/// until the archive can give it back. Registration order and duplicate
+/// identical refs or capsules do not affect the output. Distinct generations of
+/// one partition are judged separately; the same number in different partitions
+/// is independent.
+///
+/// Release is the narrow case and it is a conjunction, not a vote: a generation
+/// is dropped from the pin set only when **every** trial that read it has at
+/// least one capsule and **all** of that trial's capsules answer
+/// [`ReproCapsule::retention_may_delete`] with a restore location and checksum
+/// for that generation. A trial with no capsule, or one capsule out of two
+/// missing the reference, keeps the generation pinned — the fail-closed
+/// direction, because the cost of a wrong release is data a replay still needs.
 ///
 /// # Errors
 /// Fails closed on empty authority, unmapped refs, foreign/stale capsules,
@@ -321,7 +338,11 @@ pub fn produce_lake_pins(
             "empty trial registry is not evidence of unpinned partitions",
         ));
     }
-    let mut pins: BTreeMap<(String, String), BTreeSet<u64>> = BTreeMap::new();
+    // Generation id → the address it decodes to, and the trials that read it.
+    // Both keep every referenced partition addressable after the release step,
+    // so a partition that loses its last pinned generation is still reported.
+    let mut addresses: BTreeMap<String, (String, String, u64)> = BTreeMap::new();
+    let mut readers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut portable_paths = BTreeMap::new();
     let mut trial_evidence = Vec::new();
     let mut trial_ids = BTreeMap::new();
@@ -342,12 +363,25 @@ pub fn produce_lake_pins(
             {
                 return Err(refuse("conflicting case aliases for one lake partition"));
             }
-            pins.entry((reference.dataset, reference.partition))
+            addresses.insert(
+                id.as_str().to_owned(),
+                (
+                    reference.dataset,
+                    reference.partition,
+                    reference.generation.get(),
+                ),
+            );
+            readers
+                .entry(id.as_str().to_owned())
                 .or_default()
-                .insert(reference.generation.get());
+                .insert(hash.as_str().to_owned());
         }
         trial_evidence.push((hash.as_str(), trial));
     }
+    // Trial → the generations *all* of its capsules can restore. Intersected
+    // per capsule, so a second capsule that has not been archived yet takes the
+    // generation back out; a trial absent from this map has no capsule at all.
+    let mut restorable: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut capsule_evidence = BTreeMap::new();
     for capsule in capsules {
         let hash = TrialSpecHash::parse(capsule.trial_spec_hash())
@@ -386,6 +420,19 @@ pub fn produce_lake_pins(
         {
             return Err(refuse("capsule shared replay axes conflict with trial"));
         }
+        // What this capsule proves can be restored, intersected with what the
+        // trial's other capsules prove. `retention_may_delete` is the gate; it
+        // is an error exactly when there is no location/checksum to restore
+        // from, which is the reason retention must keep the local copy.
+        let proven: BTreeSet<String> = capsule_refs
+            .iter()
+            .filter(|id| capsule.retention_may_delete(id).is_ok())
+            .map(|id| (*id).to_owned())
+            .collect();
+        restorable
+            .entry(capsule.trial_spec_hash().to_owned())
+            .and_modify(|seen| seen.retain(|id| proven.contains(id)))
+            .or_insert(proven);
         // The entire capsule (including restore evidence, release, config and
         // both tape hashes) participates, even axes not present in TrialSpec.
         // Reference/restore order is not capsule identity. Keep every other
@@ -401,6 +448,18 @@ pub fn produce_lake_pins(
             && previous != encoded
         {
             return Err(refuse("conflicting capsules for one trial and replay mode"));
+        }
+    }
+    let mut pins: BTreeMap<(String, String), BTreeSet<u64>> = BTreeMap::new();
+    for (id, (dataset, partition, generation)) in addresses {
+        let archived = readers.get(&id).is_some_and(|trials| {
+            trials
+                .iter()
+                .all(|trial| archive_covers(&restorable, trial, &id))
+        });
+        let entry = pins.entry((dataset, partition)).or_default();
+        if !archived {
+            entry.insert(generation);
         }
     }
     let document = PinRegistry {
@@ -424,6 +483,24 @@ pub fn produce_lake_pins(
         registry: document,
         binding_sha256: hex::encode(Sha256::digest(binding)),
     })
+}
+
+/// Whether one trial's capsules all carry restore evidence for one generation.
+///
+/// A trial absent from `restorable` has no capsule at all, which is `false`:
+/// "nobody said it cannot be restored" is not evidence that it can be. The
+/// local original may only be deleted after the archive is verified
+/// (`ARCHITECTURE.md` §6 ⓔ), and the capsule's `dataset_restores` — an
+/// immutable location plus the SHA-256 of the archived artifact — is the
+/// durable form that verification currently takes.
+fn archive_covers(
+    restorable: &BTreeMap<String, BTreeSet<String>>,
+    trial_spec_hash: &str,
+    generation_id: &str,
+) -> bool {
+    restorable
+        .get(trial_spec_hash)
+        .is_some_and(|proven| proven.contains(generation_id))
 }
 
 // ── durable projection ───────────────────────────────────────────────────────
