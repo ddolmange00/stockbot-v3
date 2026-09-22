@@ -1,0 +1,31 @@
+//! Single non-UI data/strategy/execution composition. Inject adapters at the
+//! boundary; health and decisions are always derived from common truth.
+mod boot;
+mod dispatch;
+mod input;
+mod truth;
+pub use boot::{BootDocument, BootInputs, CalendarInput, KrCalendarInput, session_revision};
+pub use dispatch::{
+    DecisionEvidence, DryExecution, ExecutionEvidence, ExecutionInputs, ExecutionReadAdapter,
+    PlannedOrder, RunEvidence, StrategyDispatch, StrategyKernel, verify_parity,
+};
+pub use input::{RecordedInput, RuntimeInput};
+pub use truth::{Admission, CommonTruth, RuntimeComposition, TruthView};
+
+#[derive(Debug, thiserror::Error)]
+pub enum CompositionError {
+    #[error("composition: {0}")]
+    Contract(String),
+    #[error(transparent)]
+    Provider(#[from] stock_provider::error::ProviderError),
+    #[error(transparent)]
+    Runtime(#[from] stock_runtime::RuntimeError),
+    #[error(transparent)]
+    Calendar(#[from] stock_data::error::KernelError),
+    #[error(transparent)]
+    Stream(#[from] stock_stream::error::StreamError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+pub type Result<T> = std::result::Result<T, CompositionError>;

@@ -56,6 +56,7 @@
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod facts;
 pub mod hot;
 pub mod pipeline;
 pub mod session;

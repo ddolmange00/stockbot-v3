@@ -30,6 +30,8 @@ pub enum HostError {
     Json(#[from] serde_json::Error),
     #[error("host contract: {0}")]
     Contract(&'static str),
+    #[error("runtime composition: {0}")]
+    Composition(String),
     #[error("host writer is permanently fenced")]
     Fenced,
 }
@@ -37,7 +39,8 @@ pub enum HostError {
 pub type Result<T> = std::result::Result<T, HostError>;
 
 /// One OS-boundary sample. Durations use monotonic time, SQLite uses Unix time.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Time {
     pub monotonic_ns: i64,
     pub unix_ns: i64,
@@ -114,6 +117,7 @@ pub struct Snapshot {
     pub service: ServiceKind,
     pub lifecycle_state: ServiceState,
     pub missing: Vec<MissingCondition>,
+    pub readiness: Vec<ConditionStatement>,
     pub fenced: bool,
     pub fault: Option<&'static str>,
     pub broker_write_capable: bool,
@@ -202,6 +206,10 @@ impl HostService {
             service: self.fsm.kind(),
             lifecycle_state: self.fsm.state(),
             missing: self.evidence.missing(),
+            readiness: ReadyCondition::ALL
+                .iter()
+                .filter_map(|c| self.evidence.statement(*c).cloned())
+                .collect(),
             fenced: self.fenced,
             fault: self.fault,
             broker_write_capable: false,

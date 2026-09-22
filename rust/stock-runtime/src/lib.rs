@@ -52,6 +52,7 @@
 
 pub mod alert;
 pub mod availability;
+pub mod config;
 pub mod error;
 pub mod event;
 pub mod fault;
