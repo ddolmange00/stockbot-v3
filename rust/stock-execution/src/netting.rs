@@ -86,9 +86,16 @@ use crate::lot::LotId;
 macro_rules! string_id {
     ($(#[$meta:meta])* $name:ident, $field:literal) => {
         $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
-        #[serde(transparent)]
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+        #[serde(try_from = "String")]
         pub struct $name(String);
+
+        impl TryFrom<String> for $name {
+            type Error = NettingError;
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                Self::new(value)
+            }
+        }
 
         impl $name {
             /// Rejects a blank id — attribution by a blank string is no
@@ -134,10 +141,25 @@ string_id!(
 /// with separate capital, and `IMP-40-LIFECYCLE.md` Acceptance requires
 /// "KR/US account cross-reference 0". Two intents that disagree on either axis
 /// are refused rather than silently merged.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "AccountKeyWire")]
 pub struct AccountKey {
     account_id: String,
     market: MarketId,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountKeyWire {
+    account_id: String,
+    market: MarketId,
+}
+
+impl TryFrom<AccountKeyWire> for AccountKey {
+    type Error = NettingError;
+    fn try_from(wire: AccountKeyWire) -> Result<Self, Self::Error> {
+        Self::new(wire.account_id, wire.market)
+    }
 }
 
 impl AccountKey {
@@ -180,7 +202,8 @@ impl AccountKey {
 /// [`StrategyIntent::new`] is the only way in, which is what makes
 /// `strategy_id == pin.management_owner_strategy` an invariant rather than a
 /// convention (`IMP-CODE-RULES` §2).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "StrategyIntentWire")]
 pub struct StrategyIntent {
     provenance: Option<ActionProvenance>,
     intent_id: IntentId,
@@ -193,6 +216,42 @@ pub struct StrategyIntent {
     qty: Qty,
     limit: Option<Price>,
     ordering: OrderingKey,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrategyIntentWire {
+    provenance: Option<ActionProvenance>,
+    intent_id: IntentId,
+    strategy_id: StrategyId,
+    pin: PositionPin,
+    lot_id: Option<LotId>,
+    account: AccountKey,
+    instrument_id: InstrumentId,
+    side: Side,
+    qty: Qty,
+    limit: Option<Price>,
+    ordering: OrderingKey,
+}
+
+impl TryFrom<StrategyIntentWire> for StrategyIntent {
+    type Error = NettingError;
+    fn try_from(wire: StrategyIntentWire) -> Result<Self, Self::Error> {
+        let mut intent = Self::new(
+            wire.intent_id,
+            wire.strategy_id,
+            wire.pin,
+            wire.lot_id,
+            wire.account,
+            wire.instrument_id,
+            wire.side,
+            wire.qty,
+            wire.limit,
+            wire.ordering,
+        )?;
+        intent.provenance = wire.provenance;
+        Ok(intent)
+    }
 }
 
 impl StrategyIntent {

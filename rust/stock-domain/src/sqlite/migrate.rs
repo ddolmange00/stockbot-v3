@@ -346,6 +346,11 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 4,
         steps: &[super::IPC_DDL],
     },
+    Migration {
+        from: 4,
+        to: 5,
+        steps: &[super::EXECUTION_CHAIN_DDL, super::RUNTIME_EXECUTION_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 2 → 3.
@@ -359,6 +364,11 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
         from: 2,
         to: 3,
         steps: &[super::IPC_DDL],
+    },
+    Migration {
+        from: 3,
+        to: 4,
+        steps: &[super::EXECUTION_CHAIN_DDL, super::EXECD_EXECUTION_DDL],
     },
 ];
 

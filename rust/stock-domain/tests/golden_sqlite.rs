@@ -519,8 +519,8 @@ fn a_file_written_by_another_schema_version_is_refused() {
 fn an_unreleased_runtime_generation_is_refused_not_translated() {
     assert_eq!(
         sqlite::RUNTIME_SCHEMA_VERSION,
-        4,
-        "the IPC checkpoint and outbox are generation 4"
+        5,
+        "generation 5 adds the composed execution journal and capital/lot consumer"
     );
 
     let scratch = Scratch::new("gen2");
@@ -541,7 +541,11 @@ fn an_unreleased_runtime_generation_is_refused_not_translated() {
             reason,
         }) => {
             assert_eq!(found, 2, "the file on disk claims generation 2");
-            assert_eq!(expected, 4, "this build is generation 4");
+            assert_eq!(
+                expected,
+                sqlite::RUNTIME_SCHEMA_VERSION,
+                "this build is the current generation"
+            );
             assert!(reason.contains("unreleased"), "{reason}");
         }
         other => panic!("expected SchemaMigrationUnavailable, got {other:?}"),

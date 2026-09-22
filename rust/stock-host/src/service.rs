@@ -14,6 +14,10 @@ use stock_runtime::lifecycle::{
     ReadyEvidence, ServiceFsm, ServiceKind, ServiceState, ShutdownStep,
 };
 
+use crate::execution::{
+    CrashPoint, ExecutionAdapter, ExecutionPlan, ExecutionUpdate, IntentHandoff,
+    ReconcileObservation,
+};
 use durable::DurableExecution;
 
 #[derive(Debug, thiserror::Error)]
@@ -92,13 +96,28 @@ pub enum Wire {
     Reconcile {
         request_id: String,
     },
+    Intent {
+        handoff: Box<IntentHandoff>,
+    },
+    ExecutionUpdate {
+        update: Box<ExecutionUpdate>,
+    },
+    ExecutionTruth {
+        observation: Box<ReconcileObservation>,
+    },
 }
 
 impl Wire {
     /// Control frames do not consume durable data sequences. Their envelope
     /// distinguishes them before Session::receive; data goes through the session.
     pub fn control_frame(&self) -> Result<Frame> {
-        if matches!(self, Self::Reconcile { .. }) {
+        if matches!(
+            self,
+            Self::Reconcile { .. }
+                | Self::Intent { .. }
+                | Self::ExecutionUpdate { .. }
+                | Self::ExecutionTruth { .. }
+        ) {
             return Err(HostError::Contract("data must be durably enqueued"));
         }
         Ok(Frame::new(
@@ -394,8 +413,13 @@ impl HostService {
                 self.check_peer(&session_id)?;
                 None
             }
-            Wire::Reconcile { .. } => {
-                if self.fsm.kind() != ServiceKind::Execd {
+            Wire::Reconcile { .. }
+            | Wire::Intent { .. }
+            | Wire::ExecutionUpdate { .. }
+            | Wire::ExecutionTruth { .. } => {
+                if matches!(wire, Wire::Reconcile { .. } | Wire::Intent { .. })
+                    != (self.fsm.kind() == ServiceKind::Execd)
+                {
                     return Err(HostError::Contract(
                         "runtime cannot consume reconcile requests",
                     ));
@@ -432,6 +456,75 @@ impl HostService {
         self.guard(now)?;
         let result = self.durable.replay();
         self.storage_result(result)
+    }
+
+    /// Runtime owner only. Opening cash is immutable and explicitly supplied.
+    pub fn initialize_execution_account(
+        &mut self,
+        account: &stock_execution::AccountKey,
+        opening: stock_domain::numeric::Money,
+        now: Time,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self.durable.initialize_account(account, opening);
+        self.storage_result(result)
+    }
+
+    /// Production runtime producer seam; reservation and outbox commit together.
+    pub fn submit_execution_plan(
+        &mut self,
+        plan: ExecutionPlan,
+        mode: stock_domain::exec_mode::ExecutionMode,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<String> {
+        self.guard(now)?;
+        if self.fsm.state() == ServiceState::Draining {
+            return Err(HostError::Contract("service is draining"));
+        }
+        let result = self.durable.submit_plan(plan, mode, now, fault);
+        let id = self.storage_result(result)?;
+        self.refresh_counts_or_fence()?;
+        Ok(id)
+    }
+
+    /// Execd-only adapter driver. This interface has no physical submit method.
+    pub fn drive_execution(
+        &mut self,
+        intent_id: &str,
+        adapter: &mut impl ExecutionAdapter,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self.durable.drive(intent_id, adapter, now, fault);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
+    }
+
+    pub fn intake_execution(
+        &mut self,
+        event_id: &str,
+        intent_id: &str,
+        event: stock_execution::OrderEvent,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self.durable.intake(event_id, intent_id, event, now, fault);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
+    }
+
+    pub fn reconcile_execution(
+        &mut self,
+        observation: ReconcileObservation,
+        now: Time,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self.durable.reconcile_observation(observation, now);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
     }
 
     pub fn disconnect(&mut self, now: Time, reason: &'static str) -> Result<()> {

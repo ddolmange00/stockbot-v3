@@ -11,6 +11,7 @@ use stock_ipc::{
 use stock_runtime::lifecycle::{PendingWork, ServiceKind};
 
 use super::{HostError, Result, Time, Wire};
+mod chain;
 
 const CHANNEL: ipc::Channel = ipc::Channel::Execution;
 const SCOPE: &str = "stock-host.reconcile.v1";
@@ -110,11 +111,12 @@ impl DurableExecution {
             state.peer_last_acked(),
             state.last_received_seq(),
         )?)?;
-        let host = Self {
+        let mut host = Self {
             writer,
             session,
             kind,
         };
+        host.recover_chain(now)?;
         if host.counts()?.1 > MAX_UNACKED {
             return Err(HostError::Contract("recovered outbox exceeds host bound"));
         }
@@ -219,13 +221,9 @@ impl DurableExecution {
 
     pub fn receive(&mut self, frame: Frame, now: Time) -> Result<u64> {
         let body = frame.payload().to_vec();
-        let Wire::Reconcile { request_id } = serde_json::from_slice(&body)? else {
-            return Err(HostError::Contract("unsupported execution operation"));
-        };
-        validate_id(&request_id)?;
-        let canonical = serde_json::to_vec(&Wire::Reconcile {
-            request_id: request_id.clone(),
-        })?;
+        let wire: Wire = serde_json::from_slice(&body)?;
+        let request_id = Self::wire_identity(&wire)?;
+        let canonical = serde_json::to_vec(&wire)?;
         let seq = frame.header().seq;
         let mut staged = self.session.clone();
         if let SessionEvent::Reject(reason) = staged.receive(frame) {
@@ -252,6 +250,7 @@ impl DurableExecution {
                 return Err(invalid("replayed sequence changed its logical identity"));
             }
             record(tx, &request_id, &canonical, now.unix_ns)?;
+            Self::consume_wire(tx, self.kind, &wire, now)?;
             ipc::persist_inbound(tx, &checkpoint)
         })?;
         self.session = staged;

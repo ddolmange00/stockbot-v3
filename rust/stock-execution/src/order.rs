@@ -660,7 +660,8 @@ fn non_blank(field: &'static str, value: impl Into<String>) -> Result<String, Ex
 ///
 /// Each variant carries exactly what the transition needs, so a `Fill` without
 /// a price or a `CancelAck` without a cancelled quantity cannot be constructed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum OrderEvent {
     /// Execution-side safety revalidation passed.
     PreflightPassed,

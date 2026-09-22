@@ -258,7 +258,7 @@ fn a_generation_one_runtime_file_is_migrated_in_place() {
 
     db.read(|conn| {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        assert_eq!(version, 4, "the file is generation 4 now");
+        assert_eq!(version, sqlite::RUNTIME_SCHEMA_VERSION);
         assert_eq!(count(conn, "ipc_session_state"), 0);
         assert_eq!(count(conn, "ipc_outbox"), 0);
 
@@ -404,7 +404,7 @@ fn a_generation_one_execution_file_is_migrated_in_place() {
 
     db.read(|conn| {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        assert_eq!(version, 3);
+        assert_eq!(version, sqlite::EXECUTION_SCHEMA_VERSION);
         assert_eq!(count(conn, "ipc_session_state"), 0);
         assert_eq!(count(conn, "ipc_outbox"), 0);
         assert_eq!(count(conn, "orders"), 2);
@@ -942,7 +942,10 @@ fn the_declared_paths_match_the_committed_generations() {
         .iter()
         .map(|m| (m.from, m.to))
         .collect();
-    assert_eq!(runtime, vec![(1, 3), (3, sqlite::RUNTIME_SCHEMA_VERSION)]);
+    assert_eq!(
+        runtime,
+        vec![(1, 3), (3, 4), (4, sqlite::RUNTIME_SCHEMA_VERSION)]
+    );
 
     let execution: Vec<(i64, i64)> = migrate::EXECUTION_MIGRATIONS
         .iter()
@@ -950,7 +953,7 @@ fn the_declared_paths_match_the_committed_generations() {
         .collect();
     assert_eq!(
         execution,
-        vec![(1, 2), (2, sqlite::EXECUTION_SCHEMA_VERSION)]
+        vec![(1, 2), (2, 3), (3, sqlite::EXECUTION_SCHEMA_VERSION)]
     );
 
     let human: Vec<(i64, i64)> = migrate::HUMAN_MIGRATIONS

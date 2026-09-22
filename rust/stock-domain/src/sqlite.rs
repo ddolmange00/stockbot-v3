@@ -154,11 +154,20 @@ pub const REGISTRY_DDL: &str = include_str!("../migrations/registry.sql");
 /// Transport checkpoint and outbox schema shared by both IPC peers.
 pub const IPC_DDL: &str = include_str!("../migrations/ipc.sql");
 
+/// Durable semantic execution journal shared by the two single-writer peers.
+pub const EXECUTION_CHAIN_DDL: &str = include_str!("../migrations/execution_chain.sql");
+/// Runtime capital and lot-consumer persistence.
+pub const RUNTIME_EXECUTION_DDL: &str = include_str!("../migrations/runtime_execution.sql");
+/// Execd persist-before-adapter evidence; physical submission remains disabled.
+pub const EXECD_EXECUTION_DDL: &str = include_str!("../migrations/execd_execution.sql");
+
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime.sql"),
     include_str!("../migrations/registry.sql"),
     include_str!("../migrations/ipc.sql"),
+    include_str!("../migrations/execution_chain.sql"),
+    include_str!("../migrations/runtime_execution.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -178,12 +187,15 @@ pub const RUNTIME_DDL: &str = concat!(
 /// [`migrate::RUNTIME_MIGRATIONS`] and the rule is written out in
 /// `migrations/runtime.sql`.
 /// Generation 4 adds the local IPC checkpoint and transactional outbox.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 4;
+/// Generation 5 adds the composed execution journal and capital/lot consumer.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 5;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(
     include_str!("../migrations/execution.sql"),
     include_str!("../migrations/ipc.sql"),
+    include_str!("../migrations/execution_chain.sql"),
+    include_str!("../migrations/execd_execution.sql"),
 );
 /// Schema generation of [`EXECUTION_DDL`].
 ///
@@ -194,7 +206,8 @@ pub const EXECUTION_DDL: &str = concat!(
 /// [`migrate::EXECUTION_MIGRATIONS`] copies the rows unchanged and only the
 /// `CHECK` moves.
 /// Generation 3 adds the local IPC checkpoint and transactional outbox.
-pub const EXECUTION_SCHEMA_VERSION: i64 = 3;
+/// Generation 4 adds the composed execution journal and would-submit evidence.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 4;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_DDL: &str = include_str!("../migrations/human.sql");

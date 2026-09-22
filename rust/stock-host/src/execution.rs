@@ -1,0 +1,243 @@
+//! Durable execution composition. Only HostService's fenced writer calls the
+//! storage functions. Adapters supply observations, never connections or SQL.
+mod execd;
+mod runtime;
+mod storage;
+
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use stock_domain::{
+    error::DomainError,
+    exec_mode::ExecutionMode,
+    numeric::{Money, Price},
+};
+use stock_execution::{
+    OrderEvent, OrderIntent, OrderRecord, StrategyIntent, TimeInForce, net_intents,
+};
+use stock_position::Purpose;
+use stock_runtime::tape::{DecisionStep, StepKind};
+
+pub(crate) use execd::*;
+pub(crate) use runtime::*;
+pub(crate) use storage::*;
+
+pub(crate) type Result<T> = std::result::Result<T, DomainError>;
+
+pub(crate) fn invalid(error: impl std::fmt::Display) -> DomainError {
+    DomainError::InvalidField {
+        field: "durable execution".into(),
+        reason: error.to_string(),
+    }
+}
+pub(crate) fn json<T: Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(invalid)
+}
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
+    serde_json::from_str(value).map_err(invalid)
+}
+pub(crate) fn digest(value: &impl Serialize) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(hex::encode(Sha256::digest(json(value)?.as_bytes())))
+}
+
+/// Runtime-produced strategy decisions. Mode is deliberately not a strategy
+/// input: HostService supplies its immutable non-live execution profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionPlan {
+    pub intents: Vec<StrategyIntent>,
+    pub intent_revision: u32,
+    pub expected_account_revision: u64,
+    pub expected_position_revision: u64,
+    pub purpose: Purpose,
+    pub tif: TimeInForce,
+    pub reservation_price: Price,
+    pub fee_budget: Money,
+    /// The real upstream decision prefix (facts, candidate, scenario, intent).
+    pub decision: DecisionStep,
+}
+
+impl ExecutionPlan {
+    pub(crate) fn order(&self) -> Result<OrderIntent> {
+        let first = self
+            .intents
+            .first()
+            .ok_or_else(|| invalid("empty intent batch"))?;
+        if self.intents.len() > 64
+            || self.reservation_price.raw() <= 0
+            || self.fee_budget.raw() < 0
+            || self.fee_budget.scale() != self.reservation_price.scale()
+            || self.decision.item(StepKind::EntryPmIntent).is_none()
+            || self.decision.item(StepKind::CapitalDecision).is_some()
+            || self.decision.item(StepKind::OrderIntent).is_some()
+        {
+            return Err(invalid("invalid intent batch or decision prefix"));
+        }
+        for intent in &self.intents {
+            if intent.lot_id().is_none() || intent.provenance().is_none() {
+                return Err(invalid("lot and economic provenance are required"));
+            }
+        }
+        let net =
+            net_intents(first.account(), first.instrument_id(), &self.intents).map_err(invalid)?;
+        let delta = net
+            .broker_delta()
+            .ok_or_else(|| invalid("no external delta"))?;
+        let order = OrderIntent::from_broker_order(
+            delta,
+            &net,
+            net.submit_identity()
+                .ok_or_else(|| invalid("missing submit identity"))?,
+            self.intent_revision,
+            self.expected_position_revision,
+            self.tif,
+        )
+        .map_err(invalid)?;
+        if order.side() == stock_position::Side::Buy && !self.purpose.is_new_risk()
+            || order.side() == stock_position::Side::Sell && self.purpose.is_new_risk()
+            || order.limit_price().is_some_and(|p| {
+                p.scale() != self.reservation_price.scale()
+                    || order.side() == stock_position::Side::Buy
+                        && p.raw() > self.reservation_price.raw()
+            })
+        {
+            return Err(invalid("purpose or reservation bound disagrees with order"));
+        }
+        Ok(order)
+    }
+}
+
+/// Immutable, validated runtime-to-execd handoff.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntentHandoff {
+    pub plan: ExecutionPlan,
+    pub order: OrderIntent,
+    pub mode: ExecutionMode,
+}
+impl IntentHandoff {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.plan.order()? != self.order
+            || !matches!(
+                self.mode,
+                ExecutionMode::Replay | ExecutionMode::Shadow | ExecutionMode::LiveDryRun
+            )
+        {
+            return Err(invalid("handoff mismatch or broker write mode disabled"));
+        }
+        Ok(())
+    }
+    pub(crate) fn account(&self) -> &stock_execution::AccountKey {
+        self.plan.intents[0].account()
+    }
+}
+
+/// Execd-produced, causally ordered event. Runtime replays the same reducer;
+/// event identity and expected revision fence duplicate/out-of-order delivery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionUpdate {
+    pub event_id: String,
+    pub intent_id: String,
+    pub expected_revision: u64,
+    pub event: OrderEvent,
+    pub occurred_at_ns: i64,
+}
+
+/// Adapter-supplied account/instrument truth. No missing observation is ever
+/// converted to an empty account. Full fill identities are needed for recovery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReconcileObservation {
+    pub observation_id: String,
+    pub account_id: String,
+    pub instrument_id: stock_domain::instrument::InstrumentId,
+    pub observed_at_ns: i64,
+    pub valid_until_ns: i64,
+    pub position_qty: Option<stock_domain::numeric::Qty>,
+    pub orders: Vec<ObservedOrder>,
+    pub complete: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObservedOrder {
+    pub intent_id: String,
+    pub broker_order_id: stock_position::OrderId,
+    pub state: stock_domain::execution::OrderState,
+    pub cumulative_filled: stock_domain::numeric::Qty,
+    pub cancelled: stock_domain::numeric::Qty,
+    pub avg_fill_price: Option<Price>,
+    pub fills: Vec<ObservedFill>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObservedFill {
+    pub fill_id: stock_position::FillId,
+    pub qty: stock_domain::numeric::Qty,
+    pub price: Price,
+    pub fee: Money,
+}
+
+/// Non-network seam: physical submit is not a method on this interface.
+/// Shadow/replay/backtest adapters can evaluate a fill model; live-dry only
+/// builds the payload and never calls simulate. Broker observations enter via
+/// the same intake/reconcile methods, with explicit evidence origins.
+pub trait ExecutionAdapter {
+    fn preflight(
+        &mut self,
+        handoff: &IntentHandoff,
+        now_ns: i64,
+    ) -> std::result::Result<PreflightInput, String>;
+    fn build_payload(
+        &mut self,
+        order: &OrderIntent,
+    ) -> std::result::Result<serde_json::Value, String>;
+    fn simulate(&mut self, order: &OrderRecord) -> std::result::Result<Vec<OrderEvent>, String>;
+}
+pub struct PreflightInput {
+    pub broker: stock_execution::BrokerSnapshot,
+    pub market: stock_execution::MarketState,
+    pub quote: Option<stock_execution::PreflightQuote>,
+    pub account: stock_execution::CapitalAccountSnapshot,
+}
+
+/// Injected deterministic crash points. BeforeCommit rolls back the whole
+/// reservation/handoff or fill/ACK transaction; other boundaries keep exactly
+/// the already-committed prefix. No test-only shortcut performs domain effects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CrashPoint {
+    #[default]
+    None,
+    BeforeCommit,
+    AfterReservation,
+    AfterIntent,
+    BeforeAdapter,
+    AfterAdapter,
+    AfterEvent,
+}
+pub(crate) fn crash(at: CrashPoint, expected: CrashPoint) -> Result<()> {
+    if at == expected {
+        Err(invalid(format!("injected crash: {at:?}")))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn load(conn: &Connection, id: &str) -> Result<(IntentHandoff, OrderRecord)> {
+    let (request, record): (String, String) = conn.query_row(
+        "SELECT request_json, record_json FROM execution_intents WHERE intent_id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let handoff: IntentHandoff = decode(&request)?;
+    handoff.validate()?;
+    let record: OrderRecord = decode(&record)?;
+    if record.intent() != &handoff.order {
+        return Err(invalid("record/handoff mismatch"));
+    }
+    Ok((handoff, record))
+}
+pub(crate) fn fresh(conn: &Connection, account: &str, instrument: &str, now: i64) -> Result<bool> {
+    Ok(conn.query_row("SELECT state='MATCHED' AND observed_at_ns <= ?3 AND valid_until_ns >= ?3 FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+        rusqlite::params![account,instrument,now], |r| r.get(0)).optional()?.unwrap_or(false))
+}

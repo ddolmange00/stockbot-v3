@@ -28,6 +28,28 @@ use stock_position::{FillId, OrderId, Side};
 
 const SCALE: u8 = 2;
 
+#[test]
+fn durable_strategy_intent_restores_through_validated_constructors() {
+    let original = intent("durable-1", "W01", Side::Buy, 20, Some(price(100)), 1);
+    let value = serde_json::to_value(&original).unwrap();
+    let restored: StrategyIntent = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(original, restored);
+    for (field, replacement) in [
+        ("strategy_id", json!("foreign-owner")),
+        ("intent_id", json!("")),
+        ("lot_id", json!("")),
+        ("account", json!({"account_id":"", "market":"KR"})),
+        ("qty", json!({"raw":0, "scale":0})),
+    ] {
+        let mut bad = value.clone();
+        bad[field] = replacement;
+        assert!(
+            serde_json::from_value::<StrategyIntent>(bad).is_err(),
+            "{field}"
+        );
+    }
+}
+
 // ── fixture helpers ──────────────────────────────────────────────────────────
 
 fn price(raw: i64) -> Price {

@@ -107,9 +107,18 @@ use crate::shadow::ModelVersions;
 ///
 /// A lot is the attribution unit: `VIRTUAL_FILL_ALLOCATION.lot_id`
 /// (`STRATEGY.md` §14) points here.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
-#[serde(transparent)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String")]
 pub struct LotId(String);
+
+impl TryFrom<String> for LotId {
+    type Error = LotError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
 
 impl LotId {
     /// Rejects a blank id — a lot attributed to a blank string is unattributed.
