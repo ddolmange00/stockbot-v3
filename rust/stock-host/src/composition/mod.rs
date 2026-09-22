@@ -1,15 +1,25 @@
 //! Single non-UI data/strategy/execution composition. Inject adapters at the
 //! boundary; health and decisions are always derived from common truth.
+mod bars;
 mod boot;
 mod dispatch;
 mod input;
+mod source;
 mod truth;
+pub use bars::{
+    Admitted, BarProvenance, BarRejected, BarStore, BarsUnavailable, CompletedBar, RevisionRecord,
+    WarmupState, bar_timeframe, interval_ns,
+};
 pub use boot::{BootDocument, BootInputs, CalendarInput, KrCalendarInput, session_revision};
 pub use dispatch::{
     DecisionEvidence, DryExecution, ExecutionEvidence, ExecutionInputs, ExecutionReadAdapter,
     PlannedOrder, RunEvidence, StrategyDispatch, StrategyKernel, verify_parity,
 };
 pub use input::{RecordedInput, RuntimeInput};
+pub use source::{
+    IngestClock, LakeReplaySource, MarketSource, SourceDrain, SourceError, SourceProvenance,
+    drain_source,
+};
 pub use truth::{Admission, CommonTruth, RuntimeComposition, TruthView};
 
 #[derive(Debug, thiserror::Error)]

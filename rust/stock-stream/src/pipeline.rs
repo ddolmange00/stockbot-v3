@@ -1315,6 +1315,70 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<BarRow>, StreamError> {
     Ok(rows)
 }
 
+/// One committed generation of a bars partition, decoded.
+///
+/// Everything a consumer needs to say *which* bytes it read: the generation
+/// `CURRENT` pointed at, the instant that generation was committed, the schema
+/// version it was written under, and the upstream revisions that produced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommittedBars {
+    /// Generation `CURRENT` named when the partition was opened.
+    pub generation: u64,
+    /// Instant the generation manifest was committed.
+    pub committed_at_ns: i64,
+    /// Schema version the files were written under.
+    pub schema_version: String,
+    /// Upstream provenance recorded in the manifest, in manifest order.
+    pub source_revisions: Vec<String>,
+    /// Rows of every file that verified, in manifest order.
+    pub rows: Vec<BarRow>,
+    /// `path: reason` of every file that did not verify.
+    ///
+    /// Reported rather than hidden: the rows are missing either way, and a
+    /// consumer that cannot tell a short partition from a complete one will
+    /// treat a corrupt file as an absence of trades.
+    pub quarantined: Vec<String>,
+}
+
+/// Reads the committed generation of a bars partition.
+///
+/// `Ok(None)` means the partition has no `CURRENT` — nothing is committed, so
+/// there is no generation and no commit instant to speak of. That is a
+/// different answer from an error and from an empty generation, and a caller
+/// that collapses the three cannot report which one it hit.
+///
+/// Unlike [`LakeWriter`]'s own resume path this does **not** refuse a partition
+/// with quarantined files: a writer must not commit on top of rows it could not
+/// read, while a reader can degrade the capability and say why. The decode is
+/// the same [`BarRow`] decode either way.
+pub fn read_committed_bars(
+    root: &Path,
+    partition: &str,
+) -> Result<Option<CommittedBars>, StreamError> {
+    let partition_dir = layout::partition_dir(root, BARS_DATASET, partition)?;
+    let Some(generation) = layout::read_current(&partition_dir)? else {
+        return Ok(None);
+    };
+    let outcome = read_partition(root, BARS_DATASET, partition, Verify::Sha256)?;
+    let manifest = stock_lake::reader::read_manifest_at(root, BARS_DATASET, partition, generation)?;
+    let mut rows = Vec::new();
+    for batch in &outcome.batches {
+        rows.append(&mut batch_to_rows(batch)?);
+    }
+    Ok(Some(CommittedBars {
+        generation: outcome.generation,
+        committed_at_ns: manifest.committed_at_ns(),
+        schema_version: manifest.schema_version().to_string(),
+        source_revisions: manifest.source_revisions().to_vec(),
+        rows,
+        quarantined: outcome
+            .quarantined
+            .iter()
+            .map(|file| format!("{}: {}", file.path, file.reason))
+            .collect(),
+    }))
+}
+
 /// What the writer knows about one partition.
 #[derive(Debug, Default)]
 struct PartitionState {
