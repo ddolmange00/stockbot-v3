@@ -13,6 +13,8 @@
 - **경계 골든 복구(08827034)**: stock-runtime 의 stock-execution/provider dev-dep 제거, IMP-90 조합 테스트를 stock-host 로 이관 → stock-execution e2e 16 GREEN.
 - **lease 부트스트랩 원자화(b9a50008)**: DDL+lease 한 트랜잭션, 경합 패자 무커밋; sqlite.rs mojibake 복구; stock-host README.
 - 워크스페이스 clippy `-D warnings` 0(bc8569fc).
+- **대표님 결정 7건 반영(8207b9e9)**: 가드 범위 승인 · 컷오버 runbook(`rust/stock-host/README.md`) · `SlaBudget::v2`(idle 벤치 `docs/research/2026-09-22-sla-idle-baseline/`) · `ObservationScope`(e531f36f) · Task Scheduler 수동+후속 · reaper 세션 한정 · UI 워크트리 차이 분석.
+- **GPT 감사 3건 종결**: 0055 OPEN_ORDERS 봉인-부재 시 execd/runtime 진실 갈림(a452df08, 교차 원장 골든) · 0054 호스트명 셸 env 의존 → `GetComputerNameW`(a452df08) · 0052 `stockctl drain/stop` 마커 우회 → 감사된 `HumanCommand DRAIN/STOP` + 감독자 lifecycle 추종(05c3da21).
 
 ## 2026-09-20 — OWN-10·OWN-11 결정 + 코덱스 아스트라 계획 감사 반영 (문서만)
 
