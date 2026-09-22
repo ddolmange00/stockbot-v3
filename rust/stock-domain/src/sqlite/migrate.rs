@@ -478,6 +478,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
             super::RUNTIME_CONTROL_DDL,
         ],
     },
+    // Additive: the research evidence tables have no generation-7 predecessor
+    // to translate, so the step is the DDL that names generation 8 itself.
+    Migration {
+        from: 7,
+        to: 8,
+        steps: &[super::RESEARCH_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 2 → 3.

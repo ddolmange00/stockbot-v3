@@ -16,7 +16,9 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use stock_domain::sqlite::research::{CapsuleRow, EvidenceRows, LakePinRow, TrialRow};
 
+use crate::replay::InputSnapshot;
 use crate::{ReproCapsule, TrialRegistry, TrialSpec, TrialSpecHash};
 
 /// Existing consumer schema. No evidence fields may be added to this document.
@@ -152,6 +154,33 @@ impl LakePinEvidence {
             trials: registry.iter().map(|(_, spec)| spec.clone()).collect(),
             capsules,
         }
+    }
+
+    /// Reads a complete snapshot back out of the durable registry
+    /// (`stock_domain::sqlite::research::export_lake_pin_evidence`).
+    ///
+    /// Every stored document is re-validated through the same conversion a
+    /// fresh value goes through, so a row this build can no longer parse is a
+    /// refusal for the whole snapshot. Skipping it would silently unpin the
+    /// generations that trial read, which is how pinned data gets collected.
+    ///
+    /// # Errors
+    /// Rejects any trial or capsule document that is not a valid current
+    /// [`TrialSpec`] / [`ReproCapsule`].
+    pub fn from_rows(rows: &EvidenceRows) -> Result<LakePinEvidence, LakePinsError> {
+        let mut trials = Vec::with_capacity(rows.trials.len());
+        for document in &rows.trials {
+            trials.push(serde_json::from_str::<TrialSpec>(document)?);
+        }
+        let mut capsules = Vec::with_capacity(rows.capsules.len());
+        for document in &rows.capsules {
+            capsules.push(serde_json::from_str::<ReproCapsule>(document)?);
+        }
+        Ok(LakePinEvidence {
+            schema_version: LAKE_PIN_EVIDENCE_SCHEMA.into(),
+            trials,
+            capsules,
+        })
     }
 
     /// Reconstitutes the registry and calls the canonical typed producer.
@@ -395,4 +424,84 @@ pub fn produce_lake_pins(
         registry: document,
         binding_sha256: hex::encode(Sha256::digest(binding)),
     })
+}
+
+// ── durable projection ───────────────────────────────────────────────────────
+
+/// A trial as `stock_domain::sqlite::research::record_trial` stores it.
+///
+/// The registry this producer reads was in-process memory: nothing outlived the
+/// run that registered a trial, so the only pin evidence a retention job could
+/// be handed was a file an operator wrote. This projection is the other half of
+/// closing that — the kernel derives the identity and the lake addresses, the
+/// storage layer keeps them, and [`LakePinEvidence::from_rows`] validates them
+/// back into the values produced here.
+///
+/// The address columns are derived from the spec's own `data_generations`, not
+/// supplied alongside them, so a stored pin cannot name a generation the trial
+/// never read.
+///
+/// # Errors
+/// Rejects an unmapped/legacy generation id, a negative `recorded_at_ns`, and
+/// propagates serialization errors.
+pub fn trial_row(spec: &TrialSpec, recorded_at_ns: i64) -> Result<TrialRow, LakePinsError> {
+    let mut pins = Vec::with_capacity(spec.data_generations().len());
+    for id in spec.data_generations() {
+        let reference = LakeGenerationRef::parse(id.as_str())?.0;
+        pins.push(LakePinRow {
+            generation_id: id.as_str().to_owned(),
+            dataset: reference.dataset,
+            partition_key: reference.partition,
+            generation: reference.generation.get(),
+        });
+    }
+    Ok(TrialRow {
+        trial_spec_hash: TrialSpecHash::derive(spec).as_str().to_owned(),
+        execution_spec_hash: spec.execution_hash().as_str().to_owned(),
+        trial_id: spec.trial_id().as_str().to_owned(),
+        holdout_id: spec.holdout_id().map(|id| id.as_str().to_owned()),
+        label_generator_version: spec.label_generator_version().as_str().to_owned(),
+        label_price_basis: spec.label_price_basis().code().to_owned(),
+        recorded_at_ns: recorded_instant(recorded_at_ns)?,
+        spec_json: serde_json::to_string(spec)?,
+        pins,
+    })
+}
+
+/// A capsule as `stock_domain::sqlite::research::record_capsule` stores it.
+///
+/// The row carries the replay mode, the input-snapshot verdict and both tape
+/// hashes as columns so a promotion query can refuse a `LIVE_PROVIDER` run
+/// without parsing every capsule; the document remains the authority.
+///
+/// # Errors
+/// Rejects a negative `recorded_at_ns` and propagates serialization errors.
+pub fn capsule_row(
+    capsule: &ReproCapsule,
+    recorded_at_ns: i64,
+) -> Result<CapsuleRow, LakePinsError> {
+    Ok(CapsuleRow {
+        trial_spec_hash: capsule.trial_spec_hash().to_owned(),
+        replay_mode: capsule.replay_mode().code().to_owned(),
+        release_bundle_id: capsule.release_bundle_id().to_owned(),
+        input_snapshot: match capsule.input_snapshot() {
+            // The two `InputSnapshot` contract strings, mirrored by the DDL
+            // CHECK. `LIVE_PROVIDER` is stored, not dropped: IN-0098 makes it
+            // the reason a run may not be called reproducible.
+            InputSnapshot::Fixed => "FIXED".to_owned(),
+            InputSnapshot::LiveProvider => "LIVE_PROVIDER".to_owned(),
+        },
+        decision_tape_hash: capsule.decision_tape_hash().to_owned(),
+        terminal_accounting_hash: capsule.terminal_accounting_hash().to_owned(),
+        recorded_at_ns: recorded_instant(recorded_at_ns)?,
+        capsule_json: serde_json::to_string(capsule)?,
+    })
+}
+
+/// The caller's clock reading, refused rather than clamped when it is not one.
+fn recorded_instant(recorded_at_ns: i64) -> Result<i64, LakePinsError> {
+    if recorded_at_ns < 0 {
+        return Err(refuse("recorded_at_ns must be a unix instant"));
+    }
+    Ok(recorded_at_ns)
 }

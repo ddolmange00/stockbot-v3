@@ -949,7 +949,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (3, 4),
             (4, 5),
             (5, 6),
-            (6, sqlite::RUNTIME_SCHEMA_VERSION)
+            (6, 7),
+            (7, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1068,4 +1069,113 @@ fn ipc_migrations_commit_tables_and_version_together_preserving_domain_rows() {
             0
         );
     }
+}
+
+/// Generation 7 → 8 adds the research evidence tables and nothing else: every
+/// row of every older table is still there, the new tables are empty rather
+/// than pre-seeded, and a failure after the real DDL leaves the file at
+/// generation 7 with no half-created registry.
+///
+/// Empty is the point. `stock_runtime::lake_pins::produce_lake_pins` refuses an
+/// empty registry, so a freshly migrated file pins nothing and GC skips — a
+/// migration that invented a trial row would instead permit collecting data
+/// nobody can account for.
+#[test]
+fn runtime_generation_7_to_8_carries_every_row() {
+    let scratch = Scratch::new("runtime-7-to-8");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 7).expect("reach generation 7");
+
+    let before: Vec<(String, i64, String)> = [
+        "open_positions",
+        "open_orders",
+        "capital_reservations",
+        "pending_buys",
+        "idempotency_keys",
+        "kill_switch",
+    ]
+    .into_iter()
+    .map(|table| {
+        (
+            table.to_owned(),
+            count(&conn, table),
+            table_sql(&conn, table),
+        )
+    })
+    .collect();
+    assert!(before.iter().all(|(_, rows, _)| *rows > 0));
+
+    let step = DbKind::Runtime
+        .migrations()
+        .iter()
+        .find(|migration| migration.from == 7)
+        .expect("the 7 -> 8 step is declared");
+    let fail = Migration {
+        from: 8,
+        to: 8,
+        steps: &["INSERT INTO missing_research_migration_table VALUES (1)"],
+    };
+    assert!(migrate::apply_plan(&mut conn, &[step, &fail], 7, 8).is_err());
+    assert_eq!(user_version(scratch.path()), 7);
+    let planted: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master
+              WHERE name IN ('trial_registry', 'trial_lake_pin', 'repro_capsules')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("query");
+    assert_eq!(
+        planted, 0,
+        "a rolled-back migration leaves no tables behind"
+    );
+
+    let report = migrate::migrate(
+        &mut conn,
+        DbKind::Runtime,
+        7,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+    )
+    .expect("generation 7 migrates");
+    assert_eq!(
+        (
+            report.from,
+            report.to,
+            report.steps_applied,
+            report.rows_rewritten
+        ),
+        (7, sqlite::RUNTIME_SCHEMA_VERSION, 1, 0)
+    );
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    for (table, rows, sql) in &before {
+        assert_eq!(count(&conn, table), *rows, "{table} lost rows");
+        assert_eq!(&table_sql(&conn, table), sql, "{table} was rewritten");
+    }
+    for table in ["trial_registry", "trial_lake_pin", "repro_capsules"] {
+        assert_eq!(count(&conn, table), 0, "{table} must start empty");
+    }
+    assert_eq!(
+        migrate::migrate(
+            &mut conn,
+            DbKind::Runtime,
+            sqlite::RUNTIME_SCHEMA_VERSION,
+            sqlite::RUNTIME_SCHEMA_VERSION
+        )
+        .expect("a current file")
+        .steps_applied,
+        0
+    );
+
+    // And the migrated file opens as the writer's own, DDL and lease included.
+    drop(conn);
+    let db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+    )
+    .expect("the migrated file opens");
+    drop(db);
 }

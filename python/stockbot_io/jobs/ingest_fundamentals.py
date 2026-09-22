@@ -246,6 +246,9 @@ def main(
                 pin_registry=Path(args.pin_registry) if args.pin_registry else None,
                 pin_evidence=Path(args.pin_evidence) if args.pin_evidence else None,
                 pin_binding_sha256=args.pin_binding_sha256,
+                pin_authority_db=(
+                    Path(args.pin_authority_db) if args.pin_authority_db else None
+                ),
             )
         )
         return finish(EXIT_OK, generation=int(summary["generation"]), gc=gc_report)

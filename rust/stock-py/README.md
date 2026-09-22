@@ -64,7 +64,7 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 한다. 모듈 이름이 `lake` 가 아닌 것은 `src/lib.rs` 가 계약 쪽 `stock_domain::lake` 를 같은
 이름으로 쓰기 때문이다.
 
-함수(9):
+함수(11):
 
 | 함수 | 답하는 질문 |
 |---|---|
@@ -75,7 +75,9 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 | `canonical_partition(dataset, date_iso, *, market=None)` | 그 3종의 파티션 경로 (`market=None` = 시장 전체 공지, `events` 전용) |
 | `lake_current_generation(root, dataset, partition)` | 이 파티션에 커밋된 generation (없으면 `None`) |
 | `lake_recover(root, dataset, partition, stale_lock_after_ns)` | 재기동 후 `CURRENT` 가 도달할 수 없게 된 것 (`RecoveryReport` dict) |
-| `lake_gc(root, dataset, partition, *, grace_ns, quarantine_grace_ns, now_ns, pinned)` | 이제 아무도 도달할 수 없는 generation·격리물을 지워라 (`GcReport` dict 1:1: `current·collected·retained_in_grace·retained_pinned·skipped_uncommitted·skipped_corrupt·collected_quarantine·retained_quarantine`) |
+| `lake_gc(root, dataset, partition, *, grace_ns, quarantine_grace_ns, now_ns, evidence_json, binding_sha256, exported_json=None)` | 이제 아무도 도달할 수 없는 generation·격리물을 지워라 (`GcReport` dict 1:1: `current·collected·retained_in_grace·retained_pinned·skipped_uncommitted·skipped_corrupt·collected_quarantine·retained_quarantine` + `pinned·pin_binding_sha256`) |
+| `lake_pins(root, evidence_json)` | 이 증거 문서가 pin 하는 세대는 무엇인가 (`(lake_pins.v1 JSON, root-bound SHA-256)`) |
+| `lake_pin_authority(root, runtime_db)` | 권위 데이터베이스가 지금 pin 하는 세대는 무엇인가 — `runtime.sqlite` 의 `trial_registry`·`repro_capsules` 전량을 읽기 전용으로 읽어 `(lake_pin_evidence.v1 JSON, root-bound SHA-256)` 생산 (lease 미취득, 다른 스키마 세대 거부) |
 | `symbol_resolve(root, market, symbols, *, provider, at_ns, venue=None)` | 이 provider 심볼들은 그 시각에 어느 종목인가 (입력 순서 리스트, 각 `{symbol, status(RESOLVED\|AMBIGUOUS\|UNKNOWN), instrument_id, candidates[], reason}`) — UNKNOWN·AMBIGUOUS 는 오류가 아니라 판정이고 발급은 하지 않는다 |
 
 - `rows` 의 dict 키는 `bars_schema` 14 열과 **정확히** 같다. 누락·타입 불일치(bool 포함)·미지 키·
@@ -87,10 +89,11 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 - 파티션은 `stock_domain::lake::bars_partition`/`bars_partition_bucketed` 가 정한다. `buckets` 는
   버킷 **개수**이며 커밋 하나는 파티션 하나이므로 모든 행이 같은 버킷이어야 하고(아니면 위치를
   담은 거부), 읽기는 `bucket_of`(instrument_id)로 그 종목이 있는 버킷을 찾는다.
-- `lake_gc` 의 `pinned` 은 **기본값이 없다**(생략 = `TypeError`). replay·trial 이 이름한 세대
-  (`TrialSpec.data_generations` · `ReproCapsule.dataset_generation_ids`)를 조회하지 않고 부르면
-  재생 중인 세대가 수거된다. 빈 리스트 `[]` 는 "pin 이 없음을 확인했다"는 **명시 선언**이고
-  생략과 다르다.
+- `lake_gc` 에 **raw `pinned=[]` 탈출구는 없다**. pin 은 `evidence_json`(전체 `TrialSpec` ·
+  `ReproCapsule` 스냅샷)에서 Rust 가 다시 생산하고, 권위 소유자가 준 `binding_sha256` 을
+  검증한 뒤에만 I/O 가 일어난다. 증거의 출처는 운영자 파일(`lake_pins`)이거나 권위 데이터
+  베이스(`lake_pin_authority`)이고, 어느 쪽이든 알 수 없는 partition 은 `{"skipped":
+  "no_pin_entry"}` 로 보존된다 — "pin 없음"으로 읽지 않는다.
 - `lake_gc` 의 reader-safety 바닥은 `stock_lake::DEFAULT_MIN_GRACE_NS`(60s) **고정**이고 호출자가
   낮출 수 없다 — 그 아래 `grace_ns` 는 `ValueError`. 세대 수거 조건 네 가지(`CURRENT` 아님 ·
   `CURRENT` 보다 오래됨 · grace 경과 · `pinned` 아님)와 tombstone-then-delete 순서는 전부

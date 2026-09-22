@@ -32,22 +32,32 @@ manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 
 KRX_OPENAPI_KEY=<키> .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_bars \
   --provider krx --market KR --date 2026-09-19 --lake-root data/lake/canonical [--dry-run] \
   [--symbols 005930,000660] [--api-key-env KRX_OPENAPI_KEY] [--allow-empty]   [--symbol-master data/lake/canonical] [--symbol-provider kis] \
+  [--pin-authority-db <data/state/runtime.sqlite>] \
   [--pin-evidence <current-evidence.json> --pin-binding-sha256 <trusted-current-digest>] \
   [--pin-registry <producer-export.json>] [--gc-grace-hours 24] [--no-gc]
 ```
 
 ### pin 레지스트리 (`lake_pins.v1`)
 
-GC는 `--pin-evidence`와 **권위 소유자가 별도로 전달한 현재 `--pin-binding-sha256`**가
-모두 있어야 실행된다. Rust `stock_runtime::lake_pins`가 `TrialRegistry` 전체와
-`ReproCapsule`을 검증해 생산하며, `stockcore.lake_pins(root, evidence_json)`은 같은 생산자의
-JSON과 canonical root에 결합된 digest를 전달한다. `--pin-registry`는 그 출력의 선택적 검증용
-파일이다. 운영자가 쓴 pin 목록이나 파일 자체의 해시로는 GC를 허용하지 않는다.
+GC의 pin 증거는 두 출처 중 **하나**에서만 온다. 둘을 동시에 주면 어느 쪽이 현재인지 알 수
+없으므로 `{"skipped": "pin_authority_conflict"}`로 보존한다.
 
-권위 소유자는 snapshot 생성부터 GC 종료까지 trial 등록을 배제하고, 전체·최신 snapshot의
-binding을 신뢰 경로로 전달해야 한다. digest는 서명이나 최신성 서비스가 아니다. 현재 ingest
-CLI에는 권위 저장소를 자동 조회하는 배선이 없으므로 이 계약을 충족하지 못하면 GC를 끈다.
-Python은 파일 전달·보고만 하며 pin 판정과 검증은 Rust 한 곳에서 한다.
+1. `--pin-authority-db <runtime.sqlite>` — 권위 데이터베이스 직독. `stockcore.lake_pin_authority`
+   가 `trial_registry`·`repro_capsules` 전량을 **읽기 전용**으로 읽어(lease를 잡지 않으므로 살아
+   있는 러너를 밀어내지 않는다) `lake_pin_evidence.v1`과 root-bound digest를 함께 만든다. 다른
+   스키마 세대의 파일은 읽지 않고 거부한다 — 세대 7에는 `trial_registry` 자체가 없어 "trial 0"이
+   "pin 0"으로 생산되기 때문이다.
+2. `--pin-evidence` + **권위 소유자가 별도로 전달한 현재 `--pin-binding-sha256`** — 파일 경로.
+   `stockcore.lake_pins(root, evidence_json)`이 같은 생산자의 JSON과 digest를 만든다.
+   `--pin-registry`는 그 출력의 선택적 검증용 파일이다.
+
+어느 쪽이든 pin 판정·검증은 Rust `stock_runtime::lake_pins` 한 곳에서 하고, 운영자가 쓴 pin
+목록이나 파일 자체의 해시로는 GC를 허용하지 않는다.
+
+권위 소유자는 snapshot 생성부터 GC 종료까지 trial 등록을 배제해야 한다 — 스냅샷 이후 등록된
+trial의 pin은 그 문서에 없다. 파일 경로에서 digest는 서명이나 최신성 서비스가 아니며, 데이터
+베이스 경로에서는 증거와 digest가 같은 읽기에서 나오므로 "독립 채널 확인"이 아니라 "같은
+스냅샷을 GC까지 들고 간다"는 결속이다.
 
 출력 형식은 기존 `lake_pins.v1` 그대로다:
 
@@ -64,8 +74,11 @@ Python은 파일 전달·보고만 하며 pin 판정과 검증은 Rust 한 곳�
 
 | 상태 | manifest `gc` | 결과 |
 |---|---|---|
-| evidence·export 모두 미지정 | `{"skipped": "no_pin_registry"}` | 보존 |
+| evidence·export·권위 DB 모두 미지정 | `{"skipped": "no_pin_registry"}` | 보존 |
 | evidence 또는 별도 trusted binding 누락 | `{"skipped": "no_pin_authority"}` | 수동 빈 pin 목록도 보존 |
+| 권위 DB와 파일 증거를 동시에 지정 | `{"skipped": "pin_authority_conflict"}` | 보존 |
+| 설치된 `stockcore`에 `lake_pin_authority` 없음 | `{"skipped": "pin_authority_unavailable"}` | 다른 출처로 물러서지 않고 보존 |
+| 권위 DB를 열 수 없음·다른 스키마 세대 | `{"skipped": "pin_authority_unreadable", "error": …}` | 보존 |
 | 해당 dataset+partition 항목 없음 | `{"skipped": "no_pin_entry"}` | pin 상태 불명 = 보존 |
 | stale·foreign root·변조·미지 schema/field·상충 증거 | `{"skipped": "registry_invalid", "error": …}` | 보존 |
 | 현재 binding 검증 성공 | `GcReport` + `pinned` + `pin_binding_sha256` | Rust가 생산한 pin으로 GC |

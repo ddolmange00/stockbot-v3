@@ -69,6 +69,7 @@ use crate::error::DomainError;
 pub mod ipc;
 pub mod migrate;
 pub mod registry;
+pub mod research;
 
 use migrate::DbKind;
 
@@ -158,6 +159,9 @@ pub const RUNTIME_EXECUTION_DDL: &str = include_str!("../migrations/runtime_exec
 pub const EXECD_EXECUTION_DDL: &str = include_str!("../migrations/execd_execution.sql");
 /// Runtime observability: the IMP-90 soak sample series and the alert ledger.
 pub const OBSERVABILITY_DDL: &str = include_str!("../migrations/observability.sql");
+/// Research evidence: the IMP-70 §1 trial registry, its lake pins and the §12
+/// reproducibility capsules — the input `lake_pins.v1` is produced from.
+pub const RESEARCH_DDL: &str = include_str!("../migrations/research.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -168,6 +172,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime_execution.sql"),
     include_str!("../migrations/runtime_control.sql"),
     include_str!("../migrations/observability.sql"),
+    include_str!("../migrations/research.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -202,7 +207,14 @@ pub const RUNTIME_DDL: &str = concat!(
 /// reporting total that was being charged against cash a second time (P1-1).
 /// The same generation adds `human_handoff_resolutions`, the durable terminal
 /// fact that stops a protective handoff from claiming its lot forever (P0-2).
-pub const RUNTIME_SCHEMA_VERSION: i64 = 7;
+///
+/// Generation 8 adds the research evidence tables ([`RESEARCH_DDL`]): the
+/// IMP-70 §1 trial registry, the lake addresses each trial read, and the §12
+/// reproducibility capsules. They are what
+/// `stock_runtime::lake_pins::produce_lake_pins` consumes, so before this
+/// generation the only input to the lake-GC pin gate was an operator-authored
+/// evidence file. Purely additive, so the migration is the DDL itself.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 8;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

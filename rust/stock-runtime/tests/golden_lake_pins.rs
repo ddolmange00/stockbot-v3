@@ -2,7 +2,8 @@
 //! through stockcore and the existing Python job input path.
 
 use serde_json::{Value, json};
-use stock_runtime::lake_pins::{LakeGenerationRef, LakePinEvidence, produce_lake_pins};
+use stock_domain::sqlite::research::EvidenceRows;
+use stock_runtime::lake_pins::{self, LakeGenerationRef, LakePinEvidence, produce_lake_pins};
 use stock_runtime::{ReproCapsule, TrialRegistry, TrialSpec, TrialSpecHash};
 
 const PARTITION: &str = "market=KR/tf=D1/period=2026-09";
@@ -400,4 +401,115 @@ fn root_bound_checkpoint_rejects_foreign_stale_and_incomplete_evidence() {
         old.canonical_json().unwrap(),
         current.canonical_json().unwrap()
     );
+}
+
+/// The durable projection and the file fixture are the same evidence.
+///
+/// This is the seam the producer was missing: `trial_row` / `capsule_row`
+/// decompose exactly what the kernel already validated, `from_rows` reads the
+/// stored documents back, and the pins that come out are the fixture's pins,
+/// byte for byte and digest for digest. A projection that dropped or widened an
+/// axis would move the binding even when the generation list happened to match.
+#[test]
+fn exported_lake_pin_evidence_matches_the_fixture_shape_and_is_deterministic() {
+    let body = fixture();
+    let spec: TrialSpec = serde_json::from_value(body["trials"][0].clone()).unwrap();
+    let repro: ReproCapsule = serde_json::from_value(capsule(&body["trials"][0])).unwrap();
+    let trial = lake_pins::trial_row(&spec, 1_700_000_000_000_000_000).unwrap();
+    let stored = lake_pins::capsule_row(&repro, 1_700_000_000_000_000_000).unwrap();
+
+    assert_eq!(trial.trial_spec_hash, TrialSpecHash::derive(&spec).as_str());
+    assert_eq!(trial.execution_spec_hash, spec.execution_hash().as_str());
+    assert_eq!(trial.trial_id, "trial-pins-1");
+    assert_eq!(trial.holdout_id, None);
+    assert_eq!(trial.label_generator_version, "label-pins.v1");
+    assert_eq!(trial.label_price_basis, "ADJUSTED");
+    assert_eq!(trial.pins.len(), 1);
+    assert_eq!(trial.pins[0].generation_id, reference("bars", PARTITION, 1));
+    assert_eq!(trial.pins[0].dataset, "bars");
+    assert_eq!(trial.pins[0].partition_key, PARTITION);
+    assert_eq!(trial.pins[0].generation, 1);
+    assert_eq!(stored.trial_spec_hash, trial.trial_spec_hash);
+    assert_eq!(stored.replay_mode, "SHADOW_REPLAY");
+    assert_eq!(stored.input_snapshot, "FIXED");
+    assert_eq!(stored.decision_tape_hash, "d".repeat(64));
+    assert_eq!(stored.terminal_accounting_hash, "e".repeat(64));
+
+    let rows = EvidenceRows {
+        trials: vec![trial.spec_json.clone()],
+        capsules: vec![stored.capsule_json.clone()],
+    };
+    let from_storage = LakePinEvidence::from_rows(&rows)
+        .unwrap()
+        .produce()
+        .unwrap();
+    let from_file = produce_lake_pins(&registry(&body["trials"]), &[repro]).unwrap();
+    assert_eq!(
+        from_storage.canonical_json().unwrap(),
+        from_file.canonical_json().unwrap()
+    );
+    assert_eq!(from_storage.binding_sha256(), from_file.binding_sha256());
+    assert_eq!(from_storage.pinned("bars", PARTITION), Some([1].as_slice()));
+    // Deterministic: the same rows produce the same bytes and the same binding.
+    let again = LakePinEvidence::from_rows(&rows)
+        .unwrap()
+        .produce()
+        .unwrap();
+    assert_eq!(again.binding_sha256(), from_storage.binding_sha256());
+    // And the stored documents are the values themselves, not a summary.
+    assert_eq!(
+        serde_json::from_str::<TrialSpec>(&trial.spec_json).unwrap(),
+        spec
+    );
+}
+
+/// A stored row this build can no longer parse refuses the whole snapshot, and
+/// an empty ledger is refused by the producer rather than read as "nothing is
+/// pinned". Both are the difference between skipping a trial and deleting the
+/// data it ran on.
+#[test]
+fn stored_rows_that_no_longer_parse_refuse_the_whole_snapshot() {
+    let body = fixture();
+    let spec: TrialSpec = serde_json::from_value(body["trials"][0].clone()).unwrap();
+    let trial = lake_pins::trial_row(&spec, 0).unwrap();
+    let repro: ReproCapsule = serde_json::from_value(capsule(&body["trials"][0])).unwrap();
+    let stored = lake_pins::capsule_row(&repro, 0).unwrap();
+
+    assert!(
+        LakePinEvidence::from_rows(&EvidenceRows::default())
+            .unwrap()
+            .produce()
+            .is_err(),
+        "an empty registry is not evidence that nothing is pinned"
+    );
+    for document in [
+        trial
+            .spec_json
+            .replace("\"variants_tested\":1", "\"variants_tested\":0"),
+        trial
+            .spec_json
+            .replace("\"trial_id\"", "\"trial_identifier\""),
+        trial
+            .spec_json
+            .replace("\"random_seed\":42", "\"random_seed\":null"),
+        "{".to_owned(),
+    ] {
+        let rows = EvidenceRows {
+            trials: vec![document, trial.spec_json.clone()],
+            capsules: Vec::new(),
+        };
+        assert!(
+            LakePinEvidence::from_rows(&rows).is_err(),
+            "a row that no longer validates must not be skipped"
+        );
+    }
+    let rows = EvidenceRows {
+        trials: vec![trial.spec_json.clone()],
+        capsules: vec![stored.capsule_json.replace("SHADOW_REPLAY", "LIVE")],
+    };
+    assert!(LakePinEvidence::from_rows(&rows).is_err());
+
+    // A clock reading that is not an instant is refused, not clamped.
+    assert!(lake_pins::trial_row(&spec, -1).is_err());
+    assert!(lake_pins::capsule_row(&repro, -1).is_err());
 }

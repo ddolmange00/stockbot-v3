@@ -114,6 +114,14 @@ def add_gc_arguments(parser: argparse.ArgumentParser) -> None:
         help="권위 소유자가 별도로 전달한 현재 root-bound digest. 파일 자체의 해시는 권위가 아니다",
     )
     parser.add_argument(
+        "--pin-authority-db",
+        default=None,
+        help=(
+            "권위 데이터베이스(runtime.sqlite) 경로. 주면 Rust 가 trial_registry/repro_capsules "
+            "전량을 읽기 전용으로 읽어 증거·binding 을 직접 만든다(파일 인자와 동시 사용 불가)"
+        ),
+    )
+    parser.add_argument(
         "--gc-grace-hours",
         type=float,
         default=None,
@@ -148,14 +156,21 @@ def run_partition_gc(
     pin_registry: Path | None,
     pin_evidence: Path | None = None,
     pin_binding_sha256: str | None = None,
+    pin_authority_db: Path | None = None,
 ) -> dict[str, Any]:
     """Rust가 현재 권위 binding을 검증한 뒤 GC한 결과를 기록한다.
 
-    Python은 evidence/export 파일을 전달하고 실패를 보고할 뿐, pin을 해석하지 않는다.
-    권위 소유자는 전체 현재 TrialRegistry/capsule snapshot의 root-bound digest를
-    별도로 전달하고, GC 종료까지 trial 등록을 배제해야 한다. 이 계약이 없으면 GC 금지.
-    증거/binding 없는 수동 pin 목록, 미지 partition, 낡거나 변조된 자료는 보존한다.
-    GC 실패는 이미 durable한 커밋의 종료코드를 바꾸지 않는다.
+    증거의 출처는 둘 중 하나이고, 섞지 않는다:
+
+    * `pin_authority_db` — runtime writer가 소유한 `runtime.sqlite`. Rust가
+      `trial_registry`/`repro_capsules` 전량을 읽기 전용으로 읽어 증거와 binding을 직접
+      만든다(lease를 잡지 않으므로 살아 있는 러너를 밀어내지 않는다). 권위 소유자는 여전히
+      GC 종료까지 trial 등록을 배제해야 한다 — 스냅샷 이후 등록된 trial의 pin은 이 문서에 없다.
+    * `pin_evidence` + `pin_binding_sha256` — 권위 소유자가 파일과 digest를 각각 전달하는 경로.
+
+    Python은 어느 쪽에서도 pin을 해석하지 않는다. 증거/binding 없는 수동 pin 목록, 미지
+    partition, 낡거나 변조된 자료는 보존한다. GC 실패는 이미 durable한 커밋의 종료코드를
+    바꾸지 않는다.
     """
 
     import stockcore  # 지연 import — 이 모듈의 나머지는 확장 없이도 읽힌다
@@ -164,21 +179,41 @@ def run_partition_gc(
         print(f"[{label}] lake gc 건너뜀({reason}): {detail}", file=sys.stderr)
         return {"skipped": reason, **extra}
 
-    if pin_registry is None and pin_evidence is None:
+    if pin_authority_db is not None:
+        if pin_registry is not None or pin_evidence is not None or pin_binding_sha256 is not None:
+            return skip(
+                "pin_authority_conflict",
+                "권위 데이터베이스와 파일 증거를 동시에 받았다 — 어느 쪽이 현재인지 알 수 없어 보존한다",
+            )
+        producer = getattr(stockcore, "lake_pin_authority", None)
+        if producer is None:
+            return skip(
+                "pin_authority_unavailable",
+                "설치된 stockcore 에 lake_pin_authority 가 없다(확장 재빌드 필요) — 보존한다",
+            )
+        exported = None  # 같은 읽기에서 나온 export 는 자기 대조라 되먹이지 않는다
+        try:
+            evidence, pin_binding_sha256 = producer(str(lake_root), str(pin_authority_db))
+        except ValueError as exc:
+            return skip("registry_invalid", str(exc), error=str(exc))
+        except (RuntimeError, OSError) as exc:
+            return skip("pin_authority_unreadable", str(exc), error=str(exc))
+    elif pin_registry is None and pin_evidence is None:
         return skip(
             "no_pin_registry",
             f"pin 증거가 없다 — {dataset} {partition} 의 세대를 그대로 둔다",
         )
-    if pin_evidence is None or pin_binding_sha256 is None:
+    elif pin_evidence is None or pin_binding_sha256 is None:
         return skip(
             "no_pin_authority",
             "현재 전체 evidence와 권위 소유자가 전달한 binding이 필요하다 — 보존한다",
         )
-    try:
-        evidence = pin_evidence.read_text(encoding="utf-8")
-        exported = pin_registry.read_text(encoding="utf-8") if pin_registry is not None else None
-    except (OSError, UnicodeError) as exc:
-        return skip("registry_invalid", str(exc), error=str(exc))
+    else:
+        try:
+            evidence = pin_evidence.read_text(encoding="utf-8")
+            exported = pin_registry.read_text(encoding="utf-8") if pin_registry is not None else None
+        except (OSError, UnicodeError) as exc:
+            return skip("registry_invalid", str(exc), error=str(exc))
 
     try:
         report = stockcore.lake_gc(

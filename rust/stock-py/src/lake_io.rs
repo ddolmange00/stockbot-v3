@@ -758,6 +758,44 @@ fn lake_pins(root: &str, evidence_json: &str) -> PyResult<(String, String)> {
     ))
 }
 
+/// 권위 데이터베이스(`runtime.sqlite`)에서 직접 pin 증거를 만든다 (IMP-70 §1·§12).
+///
+/// 반환 = `(lake_pin_evidence.v1 JSON, root-bound SHA-256)` — 그대로 [`lake_gc`] 의
+/// `evidence_json`·`binding_sha256` 에 넣는다. `lake_pins.v1` 문서는 돌려주지 않는다: 같은
+/// 읽기에서 나온 export 를 `exported_json` 으로 되먹이면 자기 자신과 대조하는 셈이고, pin 은
+/// 어차피 `lake_gc` 안에서 이 증거로부터 다시 생산된다.
+///
+/// `lake_pins` 와의 차이는 **증거의 출처 하나**다. 그쪽은 호출자가 건네준 문서를 그대로 믿고
+/// (운영자가 쓴 파일이든 무엇이든) pin 을 계산하지만, 이 함수는 runtime writer 가 소유한 파일의
+/// `trial_registry`·`repro_capsules` 를 **읽기 전용**으로 열어 전량을 읽는다. lease 를 잡지
+/// 않으므로 살아 있는 러너를 밀어내지 않고, 다른 세대의 파일은 읽지 않고 거부한다 — 세대 7 에는
+/// `trial_registry` 자체가 없어서 "trial 0" 이 "pin 0" 으로 생산되기 때문이다.
+///
+/// 남는 위험 두 가지는 그대로다(둘 다 호출자 소관):
+///
+/// * **배타성** — 스냅샷을 읽은 뒤 GC 가 끝나기 전에 새 trial 이 등록되면 그 trial 의 pin 은
+///   이 문서에 없다. 권위 소유자가 GC 구간 동안 등록을 배제해야 한다.
+/// * **binding** — 증거와 digest 가 같은 읽기에서 나오므로, 이 조합에서 binding 은 "독립 채널
+///   확인"이 아니라 "같은 스냅샷을 GC 까지 들고 간다"는 결속이다. 파일 기반 경로의 독립 채널
+///   의미는 그쪽에 그대로 남아 있다.
+#[pyfunction]
+fn lake_pin_authority(py: Python<'_>, root: &str, runtime_db: &str) -> PyResult<(String, String)> {
+    let path = Path::new(runtime_db).to_owned();
+    let rows = py
+        .detach(|| {
+            stock_domain::sqlite::research::open_evidence_read_only(&path)
+                .and_then(|conn| stock_domain::sqlite::research::export_lake_pin_evidence(&conn))
+        })
+        .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+    let evidence = stock_runtime::lake_pins::LakePinEvidence::from_rows(&rows).map_err(arg_err)?;
+    let pins = evidence.produce().map_err(arg_err)?;
+    let root = canonical_pin_root(root)?;
+    Ok((
+        serde_json::to_string(&evidence).map_err(arg_err)?,
+        pins.binding_for_root(&root).map_err(arg_err)?,
+    ))
+}
+
 fn canonical_pin_root(root: &str) -> PyResult<String> {
     let root = Path::new(root).canonicalize().map_err(arg_err)?;
     if !root.is_dir() {
@@ -1446,6 +1484,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_recover, m)?)?;
     m.add_function(wrap_pyfunction!(lake_gc, m)?)?;
     m.add_function(wrap_pyfunction!(lake_pins, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_pin_authority, m)?)?;
     m.add_function(wrap_pyfunction!(symbol_resolve, m)?)?;
     Ok(())
 }
