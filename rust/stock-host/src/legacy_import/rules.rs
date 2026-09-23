@@ -2,7 +2,12 @@
 //! plus the few rules `plan/UI.md` §14 adds on top of them.
 //!
 //! One function per rule; every threshold, message and ordering of a ported
-//! rule is the Python one. The §14 additions are marked as such.
+//! rule is the Python one. The §14 additions are marked as such; their
+//! sentences name an absolute KST time, never "N분 전" (plan/UI.md §15 — a
+//! published sentence must not change every minute). A ported Python sentence
+//! that carries an age (`data_freshness`, `vix_facts`) keeps it here, so the
+//! parity tests compare it word for word; the publication layer
+//! (`surface_http::models`) rewrites it before it is served.
 //!
 //! | Rust | Source |
 //! |---|---|
@@ -26,8 +31,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::py::{
-    finite_lenient, or, parse_iso_or_none, parse_iso_text, parse_iso_vix, py_clip, py_fixed,
-    py_float_repr, py_round, py_str, py_strip, rfc3339_micros, truthy, truthy_opt,
+    finite_lenient, kst_text, or, parse_iso_or_none, parse_iso_text, parse_iso_vix, py_clip,
+    py_fixed, py_float_repr, py_round, py_str, py_strip, rfc3339_micros, truthy, truthy_opt,
 };
 use super::surface::{RowsDigest, SurfaceDigest};
 use super::{FileMeta, LedgerTail, Outcome, PidFile, QuoteSession, SourceId};
@@ -664,8 +669,8 @@ pub fn watchdog_stale(watchdog: &Watchdog, now_us: i64) -> Option<String> {
     let age_sec = (now_us - checked_us) as f64 / MICROS;
     (age_sec > 3.0 * interval).then(|| {
         format!(
-            "워치독 점검 {}분 전 — 낡음(점검 주기 {}초의 3배 초과)",
-            (age_sec / 60.0).floor() as i64,
+            "워치독 점검 {} — 낡음(점검 주기 {}초의 3배 초과)",
+            kst_text(checked_us).unwrap_or_else(|| checked.to_string()),
             interval.round() as i64
         )
     })
@@ -816,12 +821,12 @@ pub fn market_session(
     };
     let age_sec = (now_us - written_us) / MICROS_PER_SECOND;
     if age_sec > LIVE_STALE_AFTER_SEC {
+        let written = kst_text(written_us).unwrap_or_else(|| as_of.clone().unwrap_or_default());
         return MarketSession::blank(
             "STALE",
             as_of,
             format!(
-                "quote_poll 세션 {}분 전 — 낡음(워커 갱신 멈춤)",
-                age_sec / 60
+                "quote_poll 세션 {written} 이후 갱신 없음 — 낡음(5분 기준 초과 · 워커 갱신 멈춤)"
             ),
         );
     }
@@ -1310,10 +1315,10 @@ mod tests {
             watchdog_stale(&watchdog(Some("2026-09-23T02:46:00Z"), Some(300.0)), now),
             None
         );
-        // 16 minutes > 15
+        // 16 minutes > 15; the sentence names the check's KST time, not its age.
         assert_eq!(
             watchdog_stale(&watchdog(Some("2026-09-23T02:44:00Z"), Some(300.0)), now).as_deref(),
-            Some("워치독 점검 16분 전 — 낡음(점검 주기 300초의 3배 초과)")
+            Some("워치독 점검 2026-09-23 11:44:00 KST — 낡음(점검 주기 300초의 3배 초과)")
         );
         // no interval in the stamp → the worker's 300 s
         assert!(watchdog_stale(&watchdog(Some("2026-09-23T02:44:00Z"), None), now).is_some());
@@ -1363,7 +1368,9 @@ mod tests {
         );
         assert_eq!(
             stale.blank_reason.as_deref(),
-            Some("quote_poll 세션 10분 전 — 낡음(워커 갱신 멈춤)")
+            Some(
+                "quote_poll 세션 2026-09-23 11:50:00 KST 이후 갱신 없음 — 낡음(5분 기준 초과 · 워커 갱신 멈춤)"
+            )
         );
         assert!(!stale.fresh());
         assert_eq!(

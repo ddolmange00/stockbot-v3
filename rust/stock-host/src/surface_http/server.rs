@@ -1,4 +1,4 @@
-//! Axum routes of `stock-surface serve` (`plan/UI.md` §14).
+//! Axum routes of `stock-surface serve` (`plan/UI.md` §14, §15).
 //!
 //! | route | answer |
 //! |---|---|
@@ -7,11 +7,27 @@
 //! | `GET /api/v1/index-strip` | `ui.index_strip.v1` |
 //! | `GET /api/v1/symbols/search?q=&limit=` | `ui.symbol_search.v1` |
 //! | `GET /api/v1/symbols/dictionary` | `ui.symbol_dictionary.v1` |
+//! | `GET /api/v1/briefing` | `ui.briefing.v1` |
+//! | `GET /api/v1/sector-flow` | `ui.sector_flow.v1` |
+//! | `GET /api/v1/calendar` | `ui.calendar.v1` |
+//! | `GET /api/v1/events` | `ui.event_radar.v1` |
+//! | `GET /api/v1/automation/summary` | `ui.automation.v1` |
+//! | `GET /api/v1/candidates?view=top5\|full` | `ui.candidate_row.v1` (default `top5`; another view `422`) |
+//! | `GET /api/v1/briefing/reports` | `ui.session_report_index.v1` |
+//! | `GET /api/v1/briefing/report?date=&kind=[&sequence=]` | `ui.session_report.v1` (default = the last sequence); built on request or ahead by the importer, the last eight kept ([`super::materializer::ReportCache`]) |
+//! | `GET /api/v1/briefing/report/facts?date=&kind=[&sequence=]&section=&label=[&offset=0][&limit=50]` | `ui.session_report_facts.v1`, `limit` 1–200 |
 //! | `GET /ws/v1` | `hello` then `invalidate` messages |
 //! | any method on any other `/api/*` or `/ws/*` path | `404` JSON |
 //! | another method on a route above | `405` |
 //! | everything else, `GET`/`HEAD` | `ui/desk/dist`: an existing file; `/assets/*` strictly (`404` when missing); other paths fall back to `index.html`; `503` JSON while the directory is missing |
 //! | everything else, another method | `405` JSON |
+//!
+//! A report request with a malformed parameter — `date` must be a calendar
+//! date — is `422`; a brief, section or list fact that does not exist is
+//! `404`; a brief whose body breaks the contract is `200` with `data: null`
+//! and the reason on its `source.files` entry (`UNREADABLE`); a brief that
+//! cannot be read right now (contention, a vanished file) is `503` with
+//! `Retry-After` — not a verdict, nothing is kept.
 //!
 //! There is no write route. Every request must name a loopback `Host`
 //! (DNS-rebinding guard) and a WebSocket upgrade from a browser must come
@@ -41,17 +57,20 @@ use axum::response::Response;
 use axum::routing::get;
 use serde_json::{Value, json};
 
-use super::envelope::{Effort, Encoded, Published};
+use super::briefing;
+use super::envelope::{Effort, Encoded, Published, SourceFile};
 use super::hub::Hub;
-use super::materializer::{Store, now_us};
+use super::materializer::{Model, Store, now_us};
 use super::models;
-use crate::legacy_import::py::rfc3339_micros;
+use crate::legacy_import::SourceStatus;
+use crate::legacy_import::py::{kst_text, normalized_date, rfc3339_micros};
+use crate::legacy_import::reports::{self, FACT_PAGE_MAX, KINDS, LIST_CAP, PageError, ReadError};
 use crate::legacy_import::universe::{self, DEFAULT_LIMIT};
 
 /// Shared by every handler.
 #[derive(Clone)]
 pub struct AppState {
-    /// Published read models.
+    /// Published read models (and the session-report bodies kept).
     pub store: Arc<Store>,
     /// WebSocket fan-out.
     pub hub: Arc<Hub>,
@@ -67,6 +86,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/index-strip", get(index_strip))
         .route("/api/v1/symbols/search", get(search))
         .route("/api/v1/symbols/dictionary", get(dictionary))
+        .route("/api/v1/briefing", get(briefing_model))
+        .route("/api/v1/sector-flow", get(sector_flow))
+        .route("/api/v1/calendar", get(calendar))
+        .route("/api/v1/events", get(events))
+        .route("/api/v1/automation/summary", get(automation))
+        .route("/api/v1/candidates", get(candidates))
+        .route("/api/v1/briefing/reports", get(report_index))
+        .route("/api/v1/briefing/report", get(report))
+        .route("/api/v1/briefing/report/facts", get(report_facts))
         .route("/ws/v1", get(websocket))
         .fallback(fallback)
         .layer(middleware::from_fn(loopback_host))
@@ -212,6 +240,19 @@ fn respond(published: &Published, headers: &HeaderMap) -> Response {
     response
 }
 
+/// Why `importer.alive` is `false` — the last completed tick named by its
+/// absolute KST time: a published sentence never says "N초 전" (§15).
+fn importer_blank(alive: bool, last_tick_us: Option<i64>) -> Option<String> {
+    match (alive, last_tick_us) {
+        (true, _) => None,
+        (false, None) => Some("임포터가 아직 한 번도 틱을 마치지 못함".to_string()),
+        (false, Some(at)) => Some(format!(
+            "임포터 멈춤 — 마지막 완료 틱 {}(게시된 스냅샷은 그 시점에 동결)",
+            kst_text(at).unwrap_or_else(|| "시각 미상".to_string())
+        )),
+    }
+}
+
 /// `ui.health.v1`: the importer's part plus what only the request time
 /// knows — whether the importer is still ticking, and the WebSocket counters.
 async fn health(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -220,14 +261,7 @@ async fn health(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let mut data = core.data.clone();
     let (alive, last_tick_us) = state.store.importer_status(now);
     let stats = state.hub.stats();
-    let importer_blank = match (alive, last_tick_us) {
-        (true, _) => None,
-        (false, None) => Some("임포터가 아직 한 번도 틱을 마치지 못함".to_string()),
-        (false, Some(at)) => Some(format!(
-            "임포터 멈춤 — 마지막 완료 틱 {}초 전(게시된 스냅샷은 그 시점에 동결)",
-            (now - at) / 1_000_000
-        )),
-    };
+    let importer_blank = importer_blank(alive, last_tick_us);
     if let Value::Object(map) = &mut data {
         map.insert(
             "ws".to_string(),
@@ -265,6 +299,295 @@ async fn dictionary(State(state): State<AppState>, headers: HeaderMap) -> Respon
     respond(&state.store.dictionary(), &headers)
 }
 
+async fn briefing_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::Briefing), &headers)
+}
+
+async fn sector_flow(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::SectorFlow), &headers)
+}
+
+async fn calendar(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::Calendar), &headers)
+}
+
+async fn events(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::EventRadar), &headers)
+}
+
+async fn automation(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::Automation), &headers)
+}
+
+async fn report_index(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::SessionReports), &headers)
+}
+
+type QueryPairs = Result<Query<Vec<(String, String)>>, QueryRejection>;
+
+/// A request refused before anything is read: the JSON error it answers with.
+struct Refusal {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl Refusal {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Refusal {
+        Refusal {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn unprocessable(code: &'static str, message: impl Into<String>) -> Refusal {
+        Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, code, message)
+    }
+
+    fn response(self) -> Response {
+        json_error(self.status, self.code, &self.message)
+    }
+}
+
+/// The query as form pairs (a query that is not form-encoded is `400`).
+fn query_pairs(query: QueryPairs) -> Result<Vec<(String, String)>, Refusal> {
+    match query {
+        Ok(Query(pairs)) => Ok(pairs),
+        Err(_) => Err(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_QUERY",
+            "query string is not form-encoded",
+        )),
+    }
+}
+
+/// Starlette keeps the last value of a repeated parameter.
+fn last<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .rev()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
+}
+
+async fn candidates(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let model = match last(&pairs, "view") {
+        None | Some("top5") => Model::CandidatesTop5,
+        Some("full") => Model::CandidatesFull,
+        Some(_) => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_VIEW",
+                "view must be top5 or full",
+            );
+        }
+    };
+    respond(&state.store.model(model), &headers)
+}
+
+/// A decimal integer ≥ `minimum` (digits only).
+fn parse_count(raw: &str, minimum: u64) -> Option<u64> {
+    let raw = raw.trim();
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u64>().ok().filter(|value| *value >= minimum)
+}
+
+/// `date`, `kind` and the optional `sequence` of a report request.
+struct ReportQuery {
+    date: String,
+    kind: String,
+    sequence: Option<i64>,
+}
+
+fn report_query(pairs: &[(String, String)]) -> Result<ReportQuery, Refusal> {
+    let date = last(pairs, "date")
+        .and_then(|raw| normalized_date(Some(&Value::String(raw.to_string()))))
+        // The shape is not enough: `2026-02-30` is no date.
+        .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok())
+        .ok_or_else(|| {
+            Refusal::unprocessable("INVALID_DATE", "date must be a calendar date YYYY-MM-DD")
+        })?;
+    let kind = last(pairs, "kind")
+        .filter(|kind| KINDS.contains(kind))
+        .ok_or_else(|| {
+            Refusal::unprocessable(
+                "INVALID_KIND",
+                "kind must be PREMARKET, INTRADAY or POSTMARKET",
+            )
+        })?
+        .to_string();
+    let sequence = match last(pairs, "sequence") {
+        None => None,
+        Some(raw) => Some(
+            parse_count(raw, 1)
+                .and_then(|value| i64::try_from(value).ok())
+                .ok_or_else(|| {
+                    Refusal::unprocessable("INVALID_SEQUENCE", "sequence must be an integer >= 1")
+                })?,
+        ),
+    };
+    Ok(ReportQuery {
+        date,
+        kind,
+        sequence,
+    })
+}
+
+/// The brief a request names, or `404`.
+fn resolve_report(state: &AppState, query: &ReportQuery) -> Result<reports::ReportEntry, Refusal> {
+    let catalog = state.store.reports();
+    let Some(catalog) = catalog.as_ref() else {
+        return Err(Refusal::new(
+            StatusCode::NOT_FOUND,
+            "REPORTS_UNAVAILABLE",
+            "세션 리포트 원장이 없거나 읽을 수 없음",
+        ));
+    };
+    catalog
+        .find(&query.date, &query.kind, query.sequence)
+        .cloned()
+        .ok_or_else(|| {
+            Refusal::new(
+                StatusCode::NOT_FOUND,
+                "REPORT_NOT_FOUND",
+                "no session report for that date, kind and sequence",
+            )
+        })
+}
+
+/// A facts-page request: the brief, the section, the label, the offset and
+/// the limit. Every parameter is checked (`422`) before the brief is looked up.
+type FactsRequest = (reports::ReportEntry, String, String, usize, usize);
+
+fn facts_request(state: &AppState, query: QueryPairs) -> Result<FactsRequest, Refusal> {
+    let pairs = query_pairs(query)?;
+    let report = report_query(&pairs)?;
+    let section = last(&pairs, "section")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Refusal::unprocessable("INVALID_SECTION", "section is required"))?;
+    let label = last(&pairs, "label")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Refusal::unprocessable("INVALID_LABEL", "label is required"))?;
+    let offset = match last(&pairs, "offset") {
+        None => 0,
+        Some(raw) => parse_count(raw, 0)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| {
+                Refusal::unprocessable("INVALID_OFFSET", "offset must be an integer >= 0")
+            })?,
+    };
+    let limit = match last(&pairs, "limit") {
+        None => LIST_CAP,
+        Some(raw) => parse_count(raw, 1)
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|value| *value <= FACT_PAGE_MAX)
+            .ok_or_else(|| {
+                Refusal::unprocessable(
+                    "INVALID_LIMIT",
+                    format!("limit must be an integer 1..={FACT_PAGE_MAX}"),
+                )
+            })?,
+    };
+    let entry = resolve_report(state, &report)?;
+    Ok((entry, section.to_string(), label.to_string(), offset, limit))
+}
+
+/// A brief that could not be read this time — contention with its writer, a
+/// file that vanished between the index and the request. Not a verdict on
+/// the brief: `503` with `Retry-After`, and nothing is kept.
+fn read_again(reason: &str) -> Response {
+    let mut response = json_error(StatusCode::SERVICE_UNAVAILABLE, "REPORT_READ_RETRY", reason);
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    response
+}
+
+async fn report(State(state): State<AppState>, query: QueryPairs, headers: HeaderMap) -> Response {
+    let resolved = query_pairs(query)
+        .and_then(|pairs| report_query(&pairs))
+        .and_then(|report| resolve_report(&state, &report));
+    let entry = match resolved {
+        Ok(entry) => entry,
+        Err(refusal) => return refusal.response(),
+    };
+    if let Some(kept) = state.store.cached_report(&entry) {
+        return respond(&kept, &headers);
+    }
+    let store = Arc::clone(&state.store);
+    match tokio::task::spawn_blocking(move || store.report(&entry)).await {
+        Ok(Ok(published)) => respond(&published, &headers),
+        Ok(Err(reason)) => read_again(&reason),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "REPORT_TASK_FAILED",
+            "session report task failed",
+        ),
+    }
+}
+
+async fn report_facts(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let (entry, section, label, offset, limit) = match facts_request(&state, query) {
+        Ok(request) => request,
+        Err(refusal) => return refusal.response(),
+    };
+    let task = tokio::task::spawn_blocking(move || {
+        let page = briefing::report_facts(&entry, &section, &label, offset, limit);
+        (entry, page)
+    })
+    .await;
+    let (entry, page) = match task {
+        Ok(result) => result,
+        Err(_) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "REPORT_TASK_FAILED",
+                "session report task failed",
+            );
+        }
+    };
+    let (data, files): (Value, Vec<SourceFile>) = match page {
+        Ok(page) => page,
+        Err(PageError::NotFound(message)) => {
+            return json_error(StatusCode::NOT_FOUND, "FACT_NOT_FOUND", &message);
+        }
+        Err(PageError::Refused(ReadError::Transient(reason))) => return read_again(&reason),
+        // The body check refuses the brief: no values from it.
+        Err(PageError::Refused(ReadError::Invalid(reason))) => (
+            Value::Null,
+            vec![briefing::report_file(
+                &entry,
+                SourceStatus::Unreadable,
+                Some(reason),
+            )],
+        ),
+    };
+    let published = Published::build(
+        briefing::SESSION_REPORT_FACTS,
+        &data,
+        &files,
+        now_us(),
+        String::new(),
+        Effort::Dynamic,
+    );
+    respond(&published, &headers)
+}
+
 /// FastAPI `limit: int`: an integer literal (surrounding whitespace allowed);
 /// out-of-range values saturate before the `[1, 50]` clamp.
 fn parse_limit(raw: &str) -> Option<i64> {
@@ -285,27 +608,12 @@ fn parse_limit(raw: &str) -> Option<i64> {
     })
 }
 
-async fn search(
-    State(state): State<AppState>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    headers: HeaderMap,
-) -> Response {
-    let Ok(Query(pairs)) = query else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_QUERY",
-            "query string is not form-encoded",
-        );
+async fn search(State(state): State<AppState>, query: QueryPairs, headers: HeaderMap) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
     };
-    // Starlette keeps the last value of a repeated parameter.
-    let last = |key: &str| {
-        pairs
-            .iter()
-            .rev()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.as_str())
-    };
-    let limit = match last("limit") {
+    let limit = match last(&pairs, "limit") {
         None => DEFAULT_LIMIT,
         Some(raw) => match parse_limit(raw) {
             Some(limit) => limit,
@@ -319,7 +627,12 @@ async fn search(
         },
     };
     let universe = state.store.universe();
-    let result = universe::search(&universe.kr, &universe.us, last("q").unwrap_or(""), limit);
+    let result = universe::search(
+        &universe.kr,
+        &universe.us,
+        last(&pairs, "q").unwrap_or(""),
+        limit,
+    );
     let published = Published::build(
         models::SYMBOL_SEARCH,
         &models::search_data(&result),
@@ -781,6 +1094,51 @@ mod tests {
         assert!(loopback_origin("http://127.0.0.1:5173"));
         assert!(!loopback_origin("http://evil.example"));
         assert!(!loopback_origin("null"));
+    }
+
+    /// §15 review: a stopped importer is named by the absolute time of its
+    /// last completed tick, not by an age that changes every second.
+    #[test]
+    fn a_stopped_importer_names_its_last_tick_in_kst() {
+        assert_eq!(importer_blank(true, Some(1)), None);
+        assert_eq!(
+            importer_blank(false, None).as_deref(),
+            Some("임포터가 아직 한 번도 틱을 마치지 못함")
+        );
+        // 2026-09-23T03:00:00Z = 12:00:00 KST.
+        assert_eq!(
+            importer_blank(false, Some(1_790_132_400_000_000)).as_deref(),
+            Some(
+                "임포터 멈춤 — 마지막 완료 틱 2026-09-23 12:00:00 KST(게시된 스냅샷은 그 시점에 동결)"
+            )
+        );
+    }
+
+    #[test]
+    fn counts_and_dates_are_checked() {
+        assert_eq!(parse_count("007", 1), Some(7));
+        assert_eq!(parse_count("0", 1), None);
+        assert_eq!(parse_count("-1", 0), None);
+        assert_eq!(parse_count("1.5", 0), None);
+        let pairs = |date: &str| {
+            vec![
+                ("date".to_string(), date.to_string()),
+                ("kind".to_string(), "INTRADAY".to_string()),
+            ]
+        };
+        assert_eq!(
+            report_query(&pairs("20260923")).ok().map(|q| q.date),
+            Some("2026-09-23".to_string())
+        );
+        // §15 review: the shape of a date is not enough.
+        for refused in ["2026-02-30", "2026-13-01", "20260230", "2026-9-23"] {
+            let refusal = report_query(&pairs(refused)).err().expect(refused);
+            assert_eq!(
+                (refusal.status, refusal.code),
+                (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_DATE"),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

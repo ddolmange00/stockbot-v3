@@ -1,0 +1,430 @@
+{
+  "data": {
+    "markets": {
+      "KR": {
+        "blank_reason": "후보 파일 만료(expires_at 경과)",
+        "funnel": {
+          "blank_reason": null,
+          "candidate_count": 7,
+          "converted": 3,
+          "filtered_count": 812,
+          "intake_rate": 0.4286,
+          "scenario_attempts": 7,
+          "scout_count": 240,
+          "skipped_by_reason": {
+            "EXPIRED": 1,
+            "NO_TEMPLATE": 3
+          },
+          "skipped_total": 4,
+          "universe_count": 2470
+        },
+        "rows": [
+          {
+            "blank_reason": null,
+            "board": "KOSPI",
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP",
+                "SCREENER_HIT"
+              ],
+              "axes_missing": [
+                "SUPPORT_CONFLUENCE"
+              ],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B",
+              "measurement_contract": {
+                "horizon_days": 21,
+                "metric": "rank_ic_spearman"
+              }
+            },
+            "context_score": 88.2,
+            "current_price": 70500.0,
+            "current_price_asof": "2026-09-23T02:59:40.000000Z",
+            "current_price_stale": false,
+            "display_rank": 1,
+            "entry_strategy": "SWING_PULLBACK",
+            "name": "삼성전자",
+            "rank": 1,
+            "scan_strategy": "PULLBACK_TREND",
+            "scenario_match_status": "VALID",
+            "sector_rs_flag": "LEADING",
+            "style": "SWING",
+            "symbol": "005930"
+          },
+          {
+            "blank_reason": null,
+            "board": "KOSPI",
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP",
+                "SCREENER_HIT"
+              ],
+              "axes_missing": [
+                "SUPPORT_CONFLUENCE"
+              ],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B",
+              "measurement_contract": {
+                "horizon_days": 21,
+                "metric": "rank_ic_spearman"
+              }
+            },
+            "context_score": 80.1,
+            "current_price": 70500.0,
+            "current_price_asof": "2026-09-23T02:59:40.000000Z",
+            "current_price_stale": false,
+            "display_rank": 2,
+            "entry_strategy": "SWING_PULLBACK",
+            "name": "SK하이닉스",
+            "rank": 4,
+            "scan_strategy": "PULLBACK_TREND",
+            "scenario_match_status": "UNSUPPORTED",
+            "sector_rs_flag": null,
+            "style": "SWING",
+            "symbol": "000660"
+          },
+          {
+            "blank_reason": null,
+            "board": "KOSPI",
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP",
+                "SCREENER_HIT"
+              ],
+              "axes_missing": [
+                "SUPPORT_CONFLUENCE"
+              ],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B",
+              "measurement_contract": {
+                "horizon_days": 21,
+                "metric": "rank_ic_spearman"
+              }
+            },
+            "context_score": 71.5,
+            "current_price": 70500.0,
+            "current_price_asof": "2026-09-23T02:59:40.000000Z",
+            "current_price_stale": false,
+            "display_rank": 3,
+            "entry_strategy": "SWING_PULLBACK",
+            "name": "유한양행",
+            "rank": 7,
+            "scan_strategy": "PULLBACK_TREND",
+            "scenario_match_status": "VALID",
+            "sector_rs_flag": null,
+            "style": "SWING",
+            "symbol": "000100"
+          },
+          {
+            "blank_reason": "종목명 사전에 123456 없음 · 현재가 마크 없음",
+            "board": "KOSPI",
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP",
+                "SCREENER_HIT"
+              ],
+              "axes_missing": [
+                "SUPPORT_CONFLUENCE"
+              ],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B",
+              "measurement_contract": {
+                "horizon_days": 21,
+                "metric": "rank_ic_spearman"
+              }
+            },
+            "context_score": 69.9,
+            "current_price": null,
+            "current_price_asof": null,
+            "current_price_stale": null,
+            "display_rank": 4,
+            "entry_strategy": "SWING_PULLBACK",
+            "name": null,
+            "rank": 8,
+            "scan_strategy": "PULLBACK_TREND",
+            "scenario_match_status": "VALID",
+            "sector_rs_flag": null,
+            "style": "SWING",
+            "symbol": "123456"
+          },
+          {
+            "blank_reason": "등급 없음 — 등급 블록 없음(구 파일)",
+            "board": "KOSDAQ",
+            "candidate_grade": null,
+            "context_score": 66.0,
+            "current_price": 70500.0,
+            "current_price_asof": "2026-09-23T02:59:40.000000Z",
+            "current_price_stale": false,
+            "display_rank": 5,
+            "entry_strategy": "SWING_PULLBACK",
+            "name": "카카오",
+            "rank": 9,
+            "scan_strategy": "PULLBACK_TREND",
+            "scenario_match_status": "VALID",
+            "sector_rs_flag": null,
+            "style": "SWING",
+            "symbol": "035720"
+          },
+          {
+            "blank_reason": null,
+            "board": "KOSDAQ",
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP",
+                "SCREENER_HIT"
+              ],
+              "axes_missing": [
+                "SUPPORT_CONFLUENCE"
+              ],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B",
+              "measurement_contract": {
+                "horizon_days": 21,
+                "metric": "rank_ic_spearman"
+              }
+            },
+            "context_score": 61.3,
+            "current_price": 70500.0,
+            "current_price_asof": "2026-09-23T02:59:40.000000Z",
+            "current_price_stale": false,
+            "display_rank": 6,
+            "entry_strategy": "SWING_PULLBACK",
+            "name": "카카오게임즈",
+            "rank": 12,
+            "scan_strategy": "PULLBACK_TREND",
+            "scenario_match_status": "VALID",
+            "sector_rs_flag": "LAGGING",
+            "style": "SWING",
+            "symbol": "293490"
+          },
+          {
+            "blank_reason": null,
+            "board": "KOSPI",
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP",
+                "SCREENER_HIT"
+              ],
+              "axes_missing": [
+                "SUPPORT_CONFLUENCE"
+              ],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B",
+              "measurement_contract": {
+                "horizon_days": 21,
+                "metric": "rank_ic_spearman"
+              }
+            },
+            "context_score": 58.0,
+            "current_price": 70500.0,
+            "current_price_asof": "2026-09-23T02:59:40.000000Z",
+            "current_price_stale": false,
+            "display_rank": 7,
+            "entry_strategy": "SWING_PULLBACK",
+            "name": "삼성전자우",
+            "rank": 15,
+            "scan_strategy": "PULLBACK_TREND",
+            "scenario_match_status": "VALID",
+            "sector_rs_flag": null,
+            "style": "SWING",
+            "symbol": "005935"
+          }
+        ],
+        "scan": {
+          "before_session": false,
+          "blank_reason": "국장 export 에 관측일(observed_trading_date) 없음",
+          "count": 7,
+          "created_at": "2026-09-23T01:40:00.000000Z",
+          "expired": true,
+          "expires_at": "2026-09-23T07:00:00.000000Z",
+          "freshness": "recent",
+          "health": "LIVE",
+          "latest_file": "KR_INTRADAY_2026-09-23.json",
+          "observed_trading_date": null,
+          "scan_mode": "INTRADAY",
+          "trading_date": "2026-09-23"
+        }
+      },
+      "US": {
+        "blank_reason": "후보 파일 만료(expires_at 경과)",
+        "funnel": {
+          "blank_reason": "시나리오 전환(적재·건너뜀)은 국장 전용 — 미장 퍼널은 스캔 근거만",
+          "candidate_count": 6,
+          "converted": null,
+          "filtered_count": 2505,
+          "intake_rate": null,
+          "scenario_attempts": null,
+          "scout_count": 800,
+          "skipped_by_reason": null,
+          "skipped_total": null,
+          "universe_count": 6177
+        },
+        "rows": [
+          {
+            "blank_reason": "미장 후보 행 = rank·symbol·context_score·candidate_grade 만(UsObserveReader 투영) — 표시 순위·전략·보드·섹터·시나리오 매칭·현재가 없음",
+            "board": null,
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP"
+              ],
+              "axes_missing": [],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B"
+            },
+            "context_score": 91.0,
+            "current_price": null,
+            "current_price_asof": null,
+            "current_price_stale": null,
+            "display_rank": null,
+            "entry_strategy": null,
+            "name": "애플",
+            "rank": 1,
+            "scan_strategy": null,
+            "scenario_match_status": null,
+            "sector_rs_flag": null,
+            "style": null,
+            "symbol": "AAPL"
+          },
+          {
+            "blank_reason": "종목명 사전에 NVDA 없음 · 미장 후보 행 = rank·symbol·context_score·candidate_grade 만(UsObserveReader 투영) — 표시 순위·전략·보드·섹터·시나리오 매칭·현재가 없음",
+            "board": null,
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP"
+              ],
+              "axes_missing": [],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B"
+            },
+            "context_score": 88.5,
+            "current_price": null,
+            "current_price_asof": null,
+            "current_price_stale": null,
+            "display_rank": null,
+            "entry_strategy": null,
+            "name": null,
+            "rank": 2,
+            "scan_strategy": null,
+            "scenario_match_status": null,
+            "sector_rs_flag": null,
+            "style": null,
+            "symbol": "NVDA"
+          },
+          {
+            "blank_reason": "미장 후보 행 = rank·symbol·context_score·candidate_grade 만(UsObserveReader 투영) — 표시 순위·전략·보드·섹터·시나리오 매칭·현재가 없음",
+            "board": null,
+            "candidate_grade": null,
+            "context_score": 84.0,
+            "current_price": null,
+            "current_price_asof": null,
+            "current_price_stale": null,
+            "display_rank": null,
+            "entry_strategy": null,
+            "name": "마이크로소프트",
+            "rank": 3,
+            "scan_strategy": null,
+            "scenario_match_status": null,
+            "sector_rs_flag": null,
+            "style": null,
+            "symbol": "MSFT"
+          },
+          {
+            "blank_reason": "미장 후보 행 = rank·symbol·context_score·candidate_grade 만(UsObserveReader 투영) — 표시 순위·전략·보드·섹터·시나리오 매칭·현재가 없음",
+            "board": null,
+            "candidate_grade": null,
+            "context_score": 80.2,
+            "current_price": null,
+            "current_price_asof": null,
+            "current_price_stale": null,
+            "display_rank": null,
+            "entry_strategy": null,
+            "name": "Amazon.com, Inc.",
+            "rank": 4,
+            "scan_strategy": null,
+            "scenario_match_status": null,
+            "sector_rs_flag": null,
+            "style": null,
+            "symbol": "AMZN"
+          },
+          {
+            "blank_reason": "미장 후보 행 = rank·symbol·context_score·candidate_grade 만(UsObserveReader 투영) — 표시 순위·전략·보드·섹터·시나리오 매칭·현재가 없음",
+            "board": null,
+            "candidate_grade": null,
+            "context_score": 77.7,
+            "current_price": null,
+            "current_price_asof": null,
+            "current_price_stale": null,
+            "display_rank": null,
+            "entry_strategy": null,
+            "name": "버크셔 해서웨이 B",
+            "rank": 5,
+            "scan_strategy": null,
+            "scenario_match_status": null,
+            "sector_rs_flag": null,
+            "style": null,
+            "symbol": "BRK.B"
+          },
+          {
+            "blank_reason": "종목명 사전에 WBD 없음 · 미장 후보 행 = rank·symbol·context_score·candidate_grade 만(UsObserveReader 투영) — 표시 순위·전략·보드·섹터·시나리오 매칭·현재가 없음",
+            "board": null,
+            "candidate_grade": null,
+            "context_score": 70.1,
+            "current_price": null,
+            "current_price_asof": null,
+            "current_price_stale": null,
+            "display_rank": null,
+            "entry_strategy": null,
+            "name": null,
+            "rank": 6,
+            "scan_strategy": null,
+            "scenario_match_status": null,
+            "sector_rs_flag": null,
+            "style": null,
+            "symbol": "WBD"
+          }
+        ],
+        "scan": {
+          "before_session": null,
+          "blank_reason": "미장 후보는 export 구획이 아님(파일 직독 — health 없음) · 미장 후보에는 생산자 신선도 규칙 없음(freshness 판정 없음) · 브리핑 세션 기준일은 국장 세션이라 미장 before_session 판정 없음",
+          "count": 6,
+          "created_at": "2026-09-22T20:13:16.000000Z",
+          "expired": true,
+          "expires_at": "2026-09-24T00:00:00.000000Z",
+          "freshness": null,
+          "health": null,
+          "latest_file": "US_CLOSE_2026-09-22.json",
+          "observed_trading_date": "2026-09-22",
+          "scan_mode": "CLOSE",
+          "trading_date": "2026-09-23"
+        }
+      }
+    },
+    "view": "full"
+  },
+  "files": [
+    {
+      "blank_reason": "마지막 export 2026-09-23 12:00:00 KST — 화면의 값은 전부 그 시점의 기록이다(실시간 아님). (아직 켜지지 않은 축 1개: open_gap_forecast)",
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "STALE"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_candidates",
+      "path": "data/us/observe/candidates/US_CLOSE_2026-09-22.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    }
+  ]
+}

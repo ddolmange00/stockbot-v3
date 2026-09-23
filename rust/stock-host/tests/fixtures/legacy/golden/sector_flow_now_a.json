@@ -1,0 +1,215 @@
+{
+  "data": {
+    "analysis": {
+      "authority": "CONTEXT_ONLY",
+      "data_date": null,
+      "flow_date": "2026-09-19",
+      "price_date": "2026-09-22",
+      "rows": [],
+      "state": {
+        "as_of": "2026-09-23T03:00:00.250000Z",
+        "as_of_basis": "EXPORT_CUTOFF",
+        "as_of_date": null,
+        "blank_reason": "섹터 가격은 2026-09-22, 투자자 수급은 2026-09-19 기준이라 같은 세션의 강세·괴리로 해석하지 않습니다.",
+        "error_code": "SECTION_SOURCE_DATE_MISMATCH",
+        "health": "PARTIAL",
+        "status": "SOURCE_DATE_MISMATCH"
+      }
+    },
+    "flows": {
+      "as_of_session": "2026-09-22",
+      "blank_reason": null,
+      "boards": [
+        {
+          "board": "KOSPI",
+          "flow_asof_session": "2026-09-22",
+          "foreign_cum20_krw": 153239.0,
+          "foreign_cum5_krw": 61529.0,
+          "foreign_net_z20": 1.25,
+          "inst_net_z20": -0.4,
+          "market": "KR",
+          "source": "kis",
+          "state": "FOREIGN_BUY",
+          "unit": "SHARES",
+          "unit_basis": "PRODUCER_DOC kis_market_investor_flow.py",
+          "unit_verified": false,
+          "unit_verified_reason": "생산자 문서상 주식수 — KIS 원 명세(FHPTJ04040000) 미대조, 1주 또는 1천주"
+        },
+        {
+          "board": "KOSDAQ",
+          "flow_asof_session": "2026-09-22",
+          "foreign_cum20_krw": 113523.0,
+          "foreign_cum5_krw": -26437.0,
+          "foreign_net_z20": -0.3,
+          "inst_net_z20": 0.2,
+          "market": "KR",
+          "source": "kis",
+          "state": "MIXED",
+          "unit": "SHARES",
+          "unit_basis": "PRODUCER_DOC kis_market_investor_flow.py",
+          "unit_verified": false,
+          "unit_verified_reason": "생산자 문서상 주식수 — KIS 원 명세(FHPTJ04040000) 미대조, 1주 또는 1천주"
+        }
+      ],
+      "computed_at": "2026-09-23T01:39:00.000000Z",
+      "freshness": "fresh",
+      "source": "KOSPI:kis,KOSDAQ:kis",
+      "source_contract": "kis_market_investor(FHPTJ04040000)",
+      "state": {
+        "as_of": null,
+        "as_of_basis": "SECTION",
+        "as_of_date": "2026-09-22",
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "VALID"
+      }
+    },
+    "kr_rs": {
+      "asof": "2026-09-22T07:10:00.000000Z",
+      "blank_reason": null,
+      "freshness": "fresh",
+      "ref_date": "2026-09-22",
+      "sectors": [
+        {
+          "cap_weighted_return_pct": 2.1,
+          "is_lagging": false,
+          "is_leading": true,
+          "market": "KR",
+          "market_return_pct": 0.4,
+          "member_count": 38,
+          "rank": 1,
+          "rs_pct": 92.0,
+          "sector": "반도체"
+        },
+        {
+          "cap_weighted_return_pct": -1.8,
+          "is_lagging": true,
+          "is_leading": false,
+          "market": "KR",
+          "market_return_pct": 0.4,
+          "member_count": 21,
+          "rank": 25,
+          "rs_pct": 12.0,
+          "sector": "2차전지"
+        }
+      ],
+      "state": {
+        "as_of": "2026-09-22T07:10:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": null
+      }
+    },
+    "sector_flows": {
+      "asof": "2026-09-19T08:00:00.000000Z",
+      "blank_reason": null,
+      "covered_count": 2470,
+      "data_date": "2026-09-19",
+      "freshness": "stale",
+      "sectors": [
+        {
+          "coverage": 1.0,
+          "covered_count": 38,
+          "foreign_net": 152300.0,
+          "institution_net": -21000.0,
+          "market": "KR",
+          "sector": "반도체",
+          "sector_code": "0013",
+          "symbol_count": 38,
+          "total_net": 131300.0
+        },
+        {
+          "coverage": 1.0,
+          "covered_count": 21,
+          "foreign_net": -8000.0,
+          "institution_net": 1200.0,
+          "market": "KR",
+          "sector": "2차전지",
+          "sector_code": "0021",
+          "symbol_count": 21,
+          "total_net": -6800.0
+        }
+      ],
+      "source_unit": "KIS_TR_PBMN",
+      "state": {
+        "as_of": "2026-09-19T08:00:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "STALE",
+        "status": "VALID"
+      },
+      "universe_count": 2470
+    },
+    "us_flows": null,
+    "us_flows_blank_reason": "미장 투자자 수급 원천 없음",
+    "us_sectors": {
+      "daily": {
+        "blank_reason": null,
+        "fetched_at": "2026-09-22T15:00:56.000000Z",
+        "kst_date": "2026-09-23",
+        "rows": [
+          {
+            "change_pct": 0.8,
+            "label": "기술",
+            "market": "US",
+            "symbol": "XLK"
+          },
+          {
+            "change_pct": -1.1,
+            "label": "에너지",
+            "market": "US",
+            "symbol": "XLE"
+          }
+        ]
+      },
+      "live": {
+        "blank_reason": null,
+        "fetched_at": "2026-09-23T02:59:00.000000Z",
+        "rows": [
+          {
+            "change": 1.6,
+            "change_pct": 0.7,
+            "current": 230.5,
+            "label": "기술",
+            "market": "US",
+            "prev_close": 228.9,
+            "symbol": "XLK"
+          },
+          {
+            "change": -0.9,
+            "change_pct": -1.01,
+            "current": 88.1,
+            "label": "에너지",
+            "market": "US",
+            "prev_close": 89.0,
+            "symbol": "XLE"
+          }
+        ],
+        "source": "kis"
+      },
+      "state": {
+        "as_of": "2026-09-23T02:59:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": null
+      }
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    }
+  ]
+}

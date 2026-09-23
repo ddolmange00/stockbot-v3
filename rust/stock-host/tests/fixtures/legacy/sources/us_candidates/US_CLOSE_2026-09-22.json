@@ -1,0 +1,116 @@
+{
+  "schema_version": "candidate.v1",
+  "trading_date": "2026-09-23",
+  "observed_trading_date": "2026-09-22",
+  "market": "US",
+  "scan_mode": "CLOSE",
+  "scan_profile": "us_scan_v1",
+  "created_at_utc": "2026-09-22T20:13:16+00:00",
+  "expires_at": "2026-09-23T20:00:00-04:00",
+  "data_quality": {
+    "status": "WARN",
+    "provider": "yfinance",
+    "stale_symbols": [
+      "ZZZ"
+    ]
+  },
+  "provenance": {
+    "run_id": "us-run-1",
+    "generator": "stockbot.strategies.us_scan",
+    "git_sha": "synthetic"
+  },
+  "scan_run_evidence": {
+    "schema_version": "scan_run_evidence.v1",
+    "scan_run_id": "us-run-1",
+    "market": "US",
+    "scan_profile": "us_scan_v1",
+    "pit_cutoff": "2026-09-22T20:01:25+00:00",
+    "started_at": "2026-09-22T20:01:25+00:00",
+    "completed_at": "2026-09-22T20:02:00+00:00",
+    "generator_revision": "git:synthetic",
+    "universe_count": 6177,
+    "filtered_count": 2505,
+    "scout_count": 800,
+    "candidate_count": 6,
+    "providers": [],
+    "rejects": []
+  },
+  "candidates": [
+    {
+      "rank": 1,
+      "symbol": "AAPL",
+      "context_score": 91.0,
+      "intraday_potential_score": 40.0,
+      "swing_context_score": 80.0,
+      "candidate_types": [
+        "SWING_TREND"
+      ],
+      "candidate_grade": {
+        "grade": "B",
+        "axes_hit": [
+          "LEADERSHIP"
+        ],
+        "axes_missing": [],
+        "basis": "UNMEASURED_PRIOR"
+      }
+    },
+    {
+      "rank": 2,
+      "symbol": "NVDA",
+      "context_score": 88.5,
+      "intraday_potential_score": 40.0,
+      "swing_context_score": 80.0,
+      "candidate_types": [
+        "SWING_TREND"
+      ],
+      "candidate_grade": {
+        "grade": "B",
+        "axes_hit": [
+          "LEADERSHIP"
+        ],
+        "axes_missing": [],
+        "basis": "UNMEASURED_PRIOR"
+      }
+    },
+    {
+      "rank": 3,
+      "symbol": "MSFT",
+      "context_score": 84.0,
+      "intraday_potential_score": 40.0,
+      "swing_context_score": 80.0,
+      "candidate_types": [
+        "SWING_TREND"
+      ]
+    },
+    {
+      "rank": 4,
+      "symbol": "AMZN",
+      "context_score": 80.2,
+      "intraday_potential_score": 40.0,
+      "swing_context_score": 80.0,
+      "candidate_types": [
+        "SWING_TREND"
+      ]
+    },
+    {
+      "rank": 5,
+      "symbol": "BRK.B",
+      "context_score": 77.7,
+      "intraday_potential_score": 40.0,
+      "swing_context_score": 80.0,
+      "candidate_types": [
+        "SWING_TREND"
+      ]
+    },
+    {
+      "rank": 6,
+      "symbol": "WBD",
+      "context_score": 70.1,
+      "intraday_potential_score": 40.0,
+      "swing_context_score": 80.0,
+      "candidate_types": [
+        "SWING_TREND"
+      ]
+    }
+  ]
+}

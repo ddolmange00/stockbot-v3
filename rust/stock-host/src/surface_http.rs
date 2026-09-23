@@ -1,5 +1,5 @@
-//! `stock-surface serve` — the §14 HTTP/WS read-model server (`plan/UI.md` §13
-//! stage 0, §14).
+//! `stock-surface serve` — the HTTP/WS read-model server (`plan/UI.md` §13
+//! stages 0–1, §14 rules, §15 briefing read models).
 //!
 //! ```text
 //! stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000]
@@ -22,8 +22,12 @@
 //! * **Materialised.** A dedicated thread polls the files (default 1 s),
 //!   re-imports only changed ones, rebuilds the read models and publishes a
 //!   new snapshot — compressed once, br and gzip — only when content changed;
-//!   requests serve those bytes.
+//!   requests serve those bytes. The one exception is a session-report body
+//!   (6–10 MB files): the importer builds the latest of each kind when the
+//!   index changes, any other is read when requested, off the async threads,
+//!   and the last eight bodies are kept.
 
+pub mod briefing;
 pub mod envelope;
 pub mod hub;
 pub mod materializer;

@@ -1,0 +1,636 @@
+{
+  "data": {
+    "ai_notes": {
+      "blank_reason": null,
+      "generated_at": "2026-09-22T23:30:00.000000Z",
+      "kr_news_notes": [
+        {
+          "implication": "외국인 수급 개선 신호",
+          "title": "코스피, 외국인 매수에 2650선 회복"
+        }
+      ],
+      "model": "gemma3:12b",
+      "news_notes": [
+        {
+          "headline": "Fed holds rates, signals patience",
+          "kr_impact": "원화 강세 요인",
+          "why_matters": "금리 동결로 위험자산 부담 완화"
+        }
+      ],
+      "ownership_summary": "삼성전자 임원 매수 1건."
+    },
+    "items": [
+      {
+        "ai_note": {
+          "basis": "TITLE_ONLY",
+          "generated_at": "2026-09-22T23:30:00.000000Z",
+          "kr_impact": "원화 강세 요인",
+          "model": "gemma3:12b",
+          "text": "금리 동결로 위험자산 부담 완화"
+        },
+        "at": "2026-09-23T08:00:00.000000Z",
+        "blank_reason": "기사 본문 미수집 — 제목·링크만(원문 기반 해석 없음) · 생산자 중요도 없음 · 처음 본 시각 없음",
+        "classification": null,
+        "date": "2026-09-23",
+        "filed_date": null,
+        "id": "NEWS:3faa1e902cfc9964",
+        "importance": null,
+        "interpretation": null,
+        "market": "US",
+        "provider_text": "The Federal Reserve left rates unchanged.",
+        "reaction": null,
+        "seen_at": null,
+        "source": {
+          "name": "Reuters",
+          "url": "https://example.com/fed-holds"
+        },
+        "symbols": [],
+        "title": "Fed holds rates, signals patience",
+        "type": "NEWS"
+      },
+      {
+        "ai_note": null,
+        "at": "2026-09-23T07:00:00.000000Z",
+        "blank_reason": "기사 본문 미수집 — 제목·링크만(원문 기반 해석 없음) · https 아닌 원문 URL 은 싣지 않음 · 생산자 중요도 없음 · 처음 본 시각 없음 · 이 기사의 AI 메모 없음",
+        "classification": null,
+        "date": "2026-09-23",
+        "filed_date": null,
+        "id": "NEWS:61949c4835cbaf3e",
+        "importance": null,
+        "interpretation": null,
+        "market": "US",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": null,
+        "source": {
+          "name": "Bloomberg",
+          "url": null
+        },
+        "symbols": [],
+        "title": "Chipmakers rally on AI demand",
+        "type": "NEWS"
+      },
+      {
+        "ai_note": {
+          "basis": "TITLE_ONLY",
+          "generated_at": "2026-09-22T23:30:00.000000Z",
+          "model": "gemma3:12b",
+          "text": "외국인 수급 개선 신호"
+        },
+        "at": "2026-09-23T02:20:00.000000Z",
+        "blank_reason": "기사 본문 미수집 — 제목·링크만(원문 기반 해석 없음) · 생산자 중요도 없음 · 처음 본 시각 없음",
+        "classification": {
+          "category_label": "코스피",
+          "form_label": null,
+          "risk_level": null
+        },
+        "date": "2026-09-23",
+        "filed_date": null,
+        "id": "NEWS:0e688f1ee79500ab",
+        "importance": null,
+        "interpretation": null,
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": null,
+        "source": {
+          "name": "Naver News Search",
+          "url": "https://news.example.com/a1"
+        },
+        "symbols": [],
+        "title": "코스피, 외국인 매수에 2650선 회복",
+        "type": "NEWS"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만)",
+        "classification": {
+          "category_label": "증자",
+          "form_label": "주요사항보고서",
+          "risk_level": "HIGH"
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-23",
+        "id": "DART:20260923000222",
+        "importance": "CRITICAL",
+        "interpretation": {
+          "blank_reason": "원문 추출 사실 없음(문서 상태 NOT_FETCHED) · 원문 AI 요약 없음(NOT_READY) · 방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "direction_risk": null,
+          "document_status": "NOT_FETCHED",
+          "key_changes": null,
+          "meaning": null,
+          "status": "NOT_READY",
+          "what": "유상증자결정"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-23T02:10:00.000000Z",
+        "source": {
+          "name": "OpenDART",
+          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000222"
+        },
+        "symbols": [
+          {
+            "code": "000660",
+            "market": "KR",
+            "name": "SK하이닉스"
+          }
+        ],
+        "title": "유상증자결정",
+        "type": "DISCLOSURE"
+      },
+      {
+        "ai_note": null,
+        "at": "2026-09-23T01:15:00.000000Z",
+        "blank_reason": "인물 원문은 시장 귀속 없음(생산자 필드 없음) · 종목명 사전에 ZZZZ 없음",
+        "classification": {
+          "category_label": "TRADE_POLICY",
+          "form_label": "Truth Social",
+          "risk_level": null
+        },
+        "date": "2026-09-23",
+        "filed_date": null,
+        "id": "FIGURE:p-high",
+        "importance": "HIGH",
+        "interpretation": {
+          "blank_reason": null,
+          "direction_risk": {
+            "confirmation": null,
+            "stance": "판단 불가",
+            "stance_evidence": "관세 발언 — 통화정책 톤을 판정할 원문 근거가 없음"
+          },
+          "document_status": null,
+          "key_changes": [
+            {
+              "point": "관세 25%",
+              "topic": "물가"
+            },
+            {
+              "point": "시행일 미정",
+              "topic": "기타"
+            }
+          ],
+          "meaning": {
+            "basis": "DOCUMENT",
+            "generated_at": "2026-09-23T01:30:00.000000Z",
+            "model": "gemma3:12b",
+            "source_read_url": "https://truthsocial.com/p/1",
+            "source_truncated": false,
+            "text": "반도체 관세 언급(원문 실독)."
+          },
+          "status": "PRODUCED",
+          "what": "Tariffs on chips"
+        },
+        "market": null,
+        "provider_text": "We will...",
+        "reaction": null,
+        "seen_at": "2026-09-23T01:20:00.000000Z",
+        "source": {
+          "name": "Donald Trump",
+          "url": "https://truthsocial.com/p/1"
+        },
+        "symbols": [
+          {
+            "code": "005930",
+            "market": "KR",
+            "name": "삼성전자"
+          },
+          {
+            "code": "AAPL",
+            "market": "US",
+            "name": "애플"
+          },
+          {
+            "code": "ZZZZ",
+            "market": null,
+            "name": null
+          }
+        ],
+        "title": "Tariffs on chips",
+        "type": "FIGURE"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만)",
+        "classification": {
+          "category_label": "자사주",
+          "form_label": "주요사항보고서",
+          "risk_level": "LOW"
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-23",
+        "id": "DART:20260923000111",
+        "importance": "HIGH",
+        "interpretation": {
+          "blank_reason": "방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "direction_risk": null,
+          "document_status": "PARSED",
+          "key_changes": [
+            {
+              "category": "AMOUNT",
+              "evidence_basis": "DOCUMENT",
+              "finding_id": "f1",
+              "importance": "HIGH",
+              "source_locator": "표 2",
+              "text": "취득 예정 금액 3조원"
+            }
+          ],
+          "meaning": {
+            "basis": "DOCUMENT",
+            "cited_finding_ids": [
+              "f1"
+            ],
+            "generated_at": "2026-09-23T01:20:00.000000Z",
+            "keywords": [
+              "자사주",
+              "3조원"
+            ],
+            "model": "gemma3:12b",
+            "text": "삼성전자가 3조원 규모 자사주 취득을 결정했다(원문 실독)."
+          },
+          "status": "PRODUCED",
+          "what": "주요사항보고서(자기주식취득결정)"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-23T01:05:00.000000Z",
+        "source": {
+          "name": "OpenDART",
+          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000111"
+        },
+        "symbols": [
+          {
+            "code": "005930",
+            "market": "KR",
+            "name": "삼성전자"
+          }
+        ],
+        "title": "주요사항보고서(자기주식취득결정)",
+        "type": "DISCLOSURE"
+      },
+      {
+        "ai_note": null,
+        "at": "2026-09-23T00:30:00.000000Z",
+        "blank_reason": "인물 원문은 시장 귀속 없음(생산자 필드 없음)",
+        "classification": {
+          "category_label": "MONETARY_POLICY",
+          "form_label": "Federal Reserve",
+          "risk_level": null
+        },
+        "date": "2026-09-23",
+        "filed_date": null,
+        "id": "FIGURE:p-medium",
+        "importance": "MEDIUM",
+        "interpretation": {
+          "blank_reason": "원문 AI 해석 PENDING — 원문 AI 해석 대기 — 분석 워커의 로컬 LLM 슬롯이 아직 생산하지 않았습니다",
+          "direction_risk": {
+            "confirmation": "POSITIVE_CONFIRMED",
+            "stance": null,
+            "stance_evidence": null
+          },
+          "document_status": null,
+          "key_changes": null,
+          "meaning": null,
+          "status": "PENDING",
+          "what": "Speech on inflation"
+        },
+        "market": null,
+        "provider_text": "Inflation...",
+        "reaction": {
+          "as_of": "2026-09-23T01:10:00.000000Z",
+          "axis_rows": [
+            {
+              "axis": "US2Y",
+              "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+              "gap": null,
+              "label_ko": "미국 2년물",
+              "p30": -0.0305,
+              "p5": -0.0102
+            },
+            {
+              "axis": "DXY",
+              "basis": "달러지수 %변화",
+              "gap": null,
+              "label_ko": "달러지수",
+              "p30": -0.041,
+              "p5": -0.012
+            },
+            {
+              "axis": "NQ",
+              "basis": "나스닥100 선물 %변화",
+              "gap": null,
+              "label_ko": "나스닥",
+              "p30": 0.21,
+              "p5": 0.08
+            },
+            {
+              "axis": "USDKRW",
+              "basis": "원/달러 환율 %변화(상승=원화 약세)",
+              "gap": "확인 창(+30분)을 커버하는 봉 없음",
+              "label_ko": "원/달러",
+              "p30": null,
+              "p5": null
+            }
+          ],
+          "confirmation": "POSITIVE_CONFIRMED",
+          "intraday_status": "PARTIAL",
+          "kr_next_session": {
+            "basis": "발표 후 첫 완결 KRX 정규장 종가 vs 직전 정규장 종가",
+            "reason": null,
+            "rows": [],
+            "status": "PENDING_SESSION"
+          },
+          "policy_version": "figure-reaction.v1"
+        },
+        "seen_at": "2026-09-23T00:40:00.000000Z",
+        "source": {
+          "name": "Jerome Powell",
+          "url": "https://www.federalreserve.gov/x"
+        },
+        "symbols": [],
+        "title": "Speech on inflation",
+        "type": "FIGURE"
+      },
+      {
+        "ai_note": null,
+        "at": "2026-09-22T20:05:00.000000Z",
+        "blank_reason": null,
+        "classification": {
+          "category_label": "기타",
+          "form_label": "수시공시",
+          "risk_level": "MEDIUM"
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-23",
+        "id": "SEC:AAPL:0000320193-26-000100",
+        "importance": "MEDIUM",
+        "interpretation": {
+          "blank_reason": "원문 추출 사실 없음(문서 상태 PARSED) · 원문 AI 요약 없음(PENDING) · 방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "direction_risk": null,
+          "document_status": "PARSED",
+          "key_changes": null,
+          "meaning": null,
+          "status": "PENDING",
+          "what": "8-K Current report"
+        },
+        "market": "US",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-22T20:10:00.000000Z",
+        "source": {
+          "name": "SEC",
+          "url": "https://www.sec.gov/ix?doc=/x.htm"
+        },
+        "symbols": [
+          {
+            "code": "AAPL",
+            "market": "US",
+            "name": "애플"
+          }
+        ],
+        "title": "8-K Current report",
+        "type": "DISCLOSURE"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "지분 공시는 제출일만(시각 없음) · 생산자 중요도 없음",
+        "classification": {
+          "category_label": "DART_INSIDER",
+          "form_label": null,
+          "risk_level": null
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-23",
+        "id": "OWN:005930:20260923900001:DART_INSIDER",
+        "importance": null,
+        "interpretation": {
+          "blank_reason": "지분 해석 생산자 없음 — 사실 행만",
+          "direction_risk": null,
+          "document_status": null,
+          "key_changes": {
+            "delta_ratio_pp": null,
+            "delta_shares": 1000,
+            "effective_date": null,
+            "lag_days": 2,
+            "reported_ratio": null,
+            "reported_shares": null,
+            "shares_after": 21000,
+            "trade_date": "2026-09-21"
+          },
+          "meaning": null,
+          "status": null,
+          "what": "DART_INSIDER — 홍길동"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": null,
+        "source": {
+          "name": "DART",
+          "url": null
+        },
+        "symbols": [
+          {
+            "code": "005930",
+            "market": "KR",
+            "name": "삼성전자"
+          }
+        ],
+        "title": "DART_INSIDER — 홍길동",
+        "type": "OWNERSHIP"
+      },
+      {
+        "ai_note": null,
+        "at": "2026-09-22T07:05:00.000000Z",
+        "blank_reason": "기사 본문 미수집 — 제목·링크만(원문 기반 해석 없음) · 생산자 중요도 없음 · 처음 본 시각 없음 · 이 기사의 AI 메모 없음",
+        "classification": {
+          "category_label": "환율",
+          "form_label": null,
+          "risk_level": null
+        },
+        "date": "2026-09-22",
+        "filed_date": null,
+        "id": "NEWS:a76d6681bc3256d5",
+        "importance": null,
+        "interpretation": null,
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": null,
+        "source": {
+          "name": "Naver News Search",
+          "url": "https://news.example.com/a2"
+        },
+        "symbols": [],
+        "title": "원달러 환율 1350원대 등락",
+        "type": "NEWS"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만)",
+        "classification": {
+          "category_label": "수주",
+          "form_label": "주요사항보고서",
+          "risk_level": "LOW"
+        },
+        "date": "2026-09-22",
+        "filed_date": "2026-09-22",
+        "id": "DART:20260922000444",
+        "importance": "HIGH",
+        "interpretation": {
+          "blank_reason": "원문 추출 사실 없음(문서 상태 PARSED) · 원문 AI 요약 없음(PENDING) · 방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "direction_risk": null,
+          "document_status": "PARSED",
+          "key_changes": null,
+          "meaning": null,
+          "status": "PENDING",
+          "what": "단일판매ㆍ공급계약체결"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-22T07:00:00.000000Z",
+        "source": {
+          "name": "OpenDART",
+          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260922000444"
+        },
+        "symbols": [
+          {
+            "code": "000100",
+            "market": "KR",
+            "name": "유한양행"
+          }
+        ],
+        "title": "단일판매ㆍ공급계약체결",
+        "type": "DISCLOSURE"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만) · https 아닌 원문 URL 은 싣지 않음",
+        "classification": {
+          "category_label": "IR",
+          "form_label": "공정공시",
+          "risk_level": "LOW"
+        },
+        "date": "2026-09-22",
+        "filed_date": "2026-09-22",
+        "id": "DART:20260922000333",
+        "importance": "INFO",
+        "interpretation": {
+          "blank_reason": "원문 추출 사실 없음(문서 상태 PARSED) · 원문 AI 요약 없음(PENDING) · 방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "direction_risk": null,
+          "document_status": "PARSED",
+          "key_changes": null,
+          "meaning": null,
+          "status": "PENDING",
+          "what": "기업설명회(IR)개최"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-22T06:00:00.000000Z",
+        "source": {
+          "name": "OpenDART",
+          "url": null
+        },
+        "symbols": [
+          {
+            "code": "035720",
+            "market": "KR",
+            "name": "카카오"
+          }
+        ],
+        "title": "기업설명회(IR)개최",
+        "type": "DISCLOSURE"
+      }
+    ],
+    "ownership": {
+      "blank_reason": null,
+      "latest_day_count": 1,
+      "latest_filed_date": "2026-09-23",
+      "today_count": 1
+    },
+    "sources": {
+      "kr_market_news": {
+        "as_of": "2026-09-23T03:00:00.250000Z",
+        "as_of_basis": "EXPORT_CUTOFF",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OK"
+      },
+      "public_figure_posts": {
+        "as_of": "2026-09-23T02:40:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OBSERVED"
+      },
+      "stock_ownership_radar": {
+        "as_of": null,
+        "as_of_basis": "SECTION",
+        "as_of_date": "2026-09-23",
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OBSERVED"
+      },
+      "us_market": {
+        "as_of": "2026-09-23T02:59:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": null
+      },
+      "watchlist_disclosures": {
+        "as_of": "2026-09-23T02:55:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OBSERVED"
+      }
+    },
+    "today_kst": "2026-09-23",
+    "top5": [
+      "DART:20260923000222",
+      "FIGURE:p-high",
+      "DART:20260923000111",
+      "FIGURE:p-medium",
+      "SEC:AAPL:0000320193-26-000100"
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    }
+  ]
+}

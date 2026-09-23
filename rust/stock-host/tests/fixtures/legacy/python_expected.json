@@ -676,6 +676,366 @@
       "universe_count": 22
     }
   ],
+  "stage1": {
+    "briefs": {
+      "briefs": [
+        {
+          "briefing_id": "brief_20260922_postmarket_1",
+          "data_cutoff": "2026-09-22T07:40:00+00:00",
+          "kind": "POSTMARKET",
+          "sequence": 1,
+          "session_date": "2026-09-22"
+        },
+        {
+          "briefing_id": "brief_20260923_premarket_1",
+          "data_cutoff": "2026-09-22T23:20:00+00:00",
+          "kind": "PREMARKET",
+          "sequence": 1,
+          "session_date": "2026-09-23"
+        },
+        {
+          "briefing_id": "brief_20260923_intraday_1",
+          "data_cutoff": "2026-09-23T01:30:00+00:00",
+          "kind": "INTRADAY",
+          "sequence": 1,
+          "session_date": "2026-09-23"
+        },
+        {
+          "briefing_id": "brief_20260923_intraday_2",
+          "data_cutoff": "2026-09-23T02:30:00+00:00",
+          "kind": "INTRADAY",
+          "sequence": 2,
+          "session_date": "2026-09-23"
+        }
+      ],
+      "errors": [
+        {
+          "error": "corrupt market brief: data_cutoff must include timezone",
+          "file": "2026-09-23/INTRADAY/0003_brief_naive.json"
+        },
+        {
+          "error": "corrupt market brief: fact references an undeclared source snapshot",
+          "file": "2026-09-23/PREMARKET/0002_brief_undeclared.json"
+        }
+      ]
+    },
+    "investor_flow_contract": "kis_market_investor(FHPTJ04040000)",
+    "kr_holding_count": 2,
+    "kr_lanes": [
+      {
+        "count": 0,
+        "lane": "REQUESTED",
+        "missing_capability": null,
+        "status": "SUPPORTED"
+      },
+      {
+        "count": 2,
+        "lane": "WATCHING",
+        "missing_capability": null,
+        "status": "SUPPORTED"
+      },
+      {
+        "count": 1,
+        "lane": "READY",
+        "missing_capability": null,
+        "status": "SUPPORTED"
+      },
+      {
+        "count": 1,
+        "lane": "ENTERED",
+        "missing_capability": null,
+        "status": "SUPPORTED"
+      },
+      {
+        "count": 1,
+        "lane": "EXPIRED",
+        "missing_capability": null,
+        "status": "SUPPORTED"
+      },
+      {
+        "count": 0,
+        "lane": "INVALIDATED",
+        "missing_capability": "INVALIDATION_FEED",
+        "status": "UNSUPPORTED"
+      }
+    ],
+    "partitions": {
+      "kr_trade_events/trade_events-2026-09-22.jsonl": {
+        "error": null,
+        "fills": 1,
+        "malformed": 0,
+        "rows": 1
+      },
+      "kr_trade_events/trade_events-2026-09-23.jsonl": {
+        "error": null,
+        "fills": 3,
+        "malformed": 2,
+        "rows": 5
+      },
+      "us_trade_events/trade_events-2026-09-22.jsonl": {
+        "error": null,
+        "fills": 1,
+        "malformed": 0,
+        "rows": 1
+      }
+    },
+    "scan_freshness": [
+      {
+        "age_minutes": 2.0,
+        "asof": "2026-09-23T03:00:00+00:00",
+        "freshness": "fresh",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": 1562.0,
+        "asof": "2026-09-22T01:00:00Z",
+        "freshness": "recent",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": 1560.0,
+        "asof": "2026-09-22T01:02:00+00:00",
+        "freshness": "fresh",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": 1560.0,
+        "asof": "2026-09-22T01:01:57+00:00",
+        "freshness": "fresh",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": 1560.1,
+        "asof": "2026-09-22T01:01:56+00:00",
+        "freshness": "recent",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": 5400.0,
+        "asof": "2026-09-19T09:02:00+00:00",
+        "freshness": "recent",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": 5400.1,
+        "asof": "2026-09-19T09:01:56+00:00",
+        "freshness": "stale",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": 5462.0,
+        "asof": "2026-09-19T08:00:00",
+        "freshness": "stale",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": 2.0,
+        "asof": "2026-09-23T12:00:00+09:00",
+        "freshness": "fresh",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": -1258.0,
+        "asof": "2026-09-24T00:00:00+00:00",
+        "freshness": "fresh",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": null,
+        "asof": null,
+        "freshness": "unknown",
+        "now": "2026-09-23T03:02:00+00:00"
+      },
+      {
+        "age_minutes": null,
+        "asof": "garbage",
+        "freshness": "unknown",
+        "now": "2026-09-23T03:02:00+00:00"
+      }
+    ],
+    "section_freshness": {
+      "A": {
+        "candidates": "fresh",
+        "candidates_expired": false,
+        "sector_flow": "stale",
+        "sector_rs": "fresh"
+      },
+      "B": {
+        "candidates": "recent",
+        "candidates_expired": true,
+        "sector_flow": "stale",
+        "sector_rs": "recent"
+      }
+    },
+    "trading_date": {
+      "A": {
+        "KR": "2026-09-23",
+        "US": "2026-09-22"
+      },
+      "B": {
+        "KR": "2026-09-25",
+        "US": "2026-09-24"
+      },
+      "US_DST_EDGE": {
+        "US": "2026-11-01",
+        "US_BEFORE": "2026-10-31"
+      }
+    },
+    "us_book": {
+      "band_states": {
+        "ARMED": 2,
+        "UNKNOWN": 1,
+        "WAITING_BAND": 1
+      },
+      "book_status": "LOADED",
+      "open_positions": 2,
+      "pending": 4
+    },
+    "us_observe": {
+      "A": {
+        "available": true,
+        "blank_reason": null,
+        "count": 6,
+        "created_at_utc": "2026-09-22T20:13:16+00:00",
+        "error": null,
+        "evidence": {
+          "candidate_count": 6,
+          "filtered_count": 2505,
+          "scout_count": 800,
+          "universe_count": 6177
+        },
+        "expired": false,
+        "expires_at": "2026-09-23T20:00:00-04:00",
+        "items": [
+          {
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP"
+              ],
+              "axes_missing": [],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B"
+            },
+            "context_score": 91.0,
+            "rank": 1,
+            "symbol": "AAPL"
+          },
+          {
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP"
+              ],
+              "axes_missing": [],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B"
+            },
+            "context_score": 88.5,
+            "rank": 2,
+            "symbol": "NVDA"
+          },
+          {
+            "candidate_grade": null,
+            "context_score": 84.0,
+            "rank": 3,
+            "symbol": "MSFT"
+          },
+          {
+            "candidate_grade": null,
+            "context_score": 80.2,
+            "rank": 4,
+            "symbol": "AMZN"
+          },
+          {
+            "candidate_grade": null,
+            "context_score": 77.7,
+            "rank": 5,
+            "symbol": "BRK.B"
+          },
+          {
+            "candidate_grade": null,
+            "context_score": 70.1,
+            "rank": 6,
+            "symbol": "WBD"
+          }
+        ],
+        "latest_file": "US_CLOSE_2026-09-22.json",
+        "observed_trading_date": "2026-09-22",
+        "scan_mode": "CLOSE",
+        "trading_date": "2026-09-23"
+      },
+      "B": {
+        "available": false,
+        "blank_reason": "최신 US 후보가 2026-09-23T20:00:00-04:00에 만료됨 — 자동 스캔 갱신 대기.",
+        "count": 6,
+        "created_at_utc": "2026-09-22T20:13:16+00:00",
+        "error": null,
+        "evidence": {
+          "candidate_count": 6,
+          "filtered_count": 2505,
+          "scout_count": 800,
+          "universe_count": 6177
+        },
+        "expired": true,
+        "expires_at": "2026-09-23T20:00:00-04:00",
+        "items": [
+          {
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP"
+              ],
+              "axes_missing": [],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B"
+            },
+            "context_score": 91.0,
+            "rank": 1,
+            "symbol": "AAPL"
+          },
+          {
+            "candidate_grade": {
+              "axes_hit": [
+                "LEADERSHIP"
+              ],
+              "axes_missing": [],
+              "basis": "UNMEASURED_PRIOR",
+              "grade": "B"
+            },
+            "context_score": 88.5,
+            "rank": 2,
+            "symbol": "NVDA"
+          },
+          {
+            "candidate_grade": null,
+            "context_score": 84.0,
+            "rank": 3,
+            "symbol": "MSFT"
+          },
+          {
+            "candidate_grade": null,
+            "context_score": 80.2,
+            "rank": 4,
+            "symbol": "AMZN"
+          },
+          {
+            "candidate_grade": null,
+            "context_score": 77.7,
+            "rank": 5,
+            "symbol": "BRK.B"
+          },
+          {
+            "candidate_grade": null,
+            "context_score": 70.1,
+            "rank": 6,
+            "symbol": "WBD"
+          }
+        ],
+        "latest_file": "US_CLOSE_2026-09-22.json",
+        "observed_trading_date": "2026-09-22",
+        "scan_mode": "CLOSE",
+        "trading_date": "2026-09-23"
+      }
+    }
+  },
   "surface": {
     "A": {
       "alerts": [

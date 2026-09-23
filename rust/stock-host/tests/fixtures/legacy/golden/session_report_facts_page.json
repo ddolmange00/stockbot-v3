@@ -1,0 +1,123 @@
+{
+  "data": {
+    "briefing_id": "brief_20260923_intraday_2",
+    "kind": "INTRADAY",
+    "label": "scenario_transition_events",
+    "limit": 50,
+    "offset": 100,
+    "section": "scenario_changes",
+    "sequence": 2,
+    "session_date": "2026-09-23",
+    "total_count": 120,
+    "values": [
+      {
+        "event": "ARMED",
+        "n": 100,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 101,
+        "symbol": "005930"
+      },
+      {
+        "event": "ARMED",
+        "n": 102,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 103,
+        "symbol": "005930"
+      },
+      {
+        "event": "ARMED",
+        "n": 104,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 105,
+        "symbol": "005930"
+      },
+      {
+        "event": "ARMED",
+        "n": 106,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 107,
+        "symbol": "005930"
+      },
+      {
+        "event": "ARMED",
+        "n": 108,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 109,
+        "symbol": "005930"
+      },
+      {
+        "event": "ARMED",
+        "n": 110,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 111,
+        "symbol": "005930"
+      },
+      {
+        "event": "ARMED",
+        "n": 112,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 113,
+        "symbol": "005930"
+      },
+      {
+        "event": "ARMED",
+        "n": 114,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 115,
+        "symbol": "005930"
+      },
+      {
+        "event": "ARMED",
+        "n": 116,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 117,
+        "symbol": "005930"
+      },
+      {
+        "event": "ARMED",
+        "n": 118,
+        "symbol": "000660"
+      },
+      {
+        "event": "ARMED",
+        "n": 119,
+        "symbol": "005930"
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "market_briefs",
+      "path": "data/state/market_briefs/2026-09-23/INTRADAY/0002_brief_20260923_intraday_2.json",
+      "status": "OK"
+    }
+  ]
+}

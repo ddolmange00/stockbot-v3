@@ -17,11 +17,15 @@
 //! A body over [`COMPRESS_MIN_BYTES`] is compressed once when it is built —
 //! brotli and gzip, through the `brotli`/`flate2` crates already in the
 //! dependency tree — and the handler picks the variant `Accept-Encoding` asks for.
+//!
+//! No envelope is larger than [`MAX_BODY_BYTES`] (§15: one response ≤ 1 MB,
+//! uncompressed): a larger `data` has its largest lists cut ([`fit`]), and
+//! the `snapshot_id` is the hash of what is served.
 
 use std::io::Write as _;
 
 use axum::body::Bytes;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::legacy_import::{FileState, SourceStatus, py::rfc3339_micros};
@@ -31,6 +35,9 @@ pub const SOURCE_KIND: &str = "LEGACY_IMPORT";
 
 /// §14: bodies larger than this are served compressed when the client accepts it.
 pub const COMPRESS_MIN_BYTES: usize = 1024;
+
+/// §15: the largest envelope (identity encoding) one response carries.
+pub const MAX_BODY_BYTES: usize = 1 << 20;
 
 /// Brotli quality of a published snapshot (compressed once, served many
 /// times). Measured on the real 659 KB dictionary: quality 10 is 0.9 % larger
@@ -58,8 +65,9 @@ fn brotli_lgwin(len: usize) -> u32 {
 pub struct SourceFile {
     /// Source name.
     pub name: &'static str,
-    /// Repository-relative path.
-    pub path: &'static str,
+    /// Repository-relative path of the file (or directory) actually read —
+    /// today's partition, the latest candidate file.
+    pub path: String,
     /// Modification time of the imported version, RFC 3339 UTC.
     pub mtime: Option<String>,
     /// `OK|MISSING|UNREADABLE|STALE`.
@@ -86,7 +94,7 @@ impl SourceFile {
         };
         SourceFile {
             name: state.source.name(),
-            path: state.source.rel_path(),
+            path: state.path.clone(),
             mtime: state
                 .meta
                 .and_then(|meta| meta.modified_us)
@@ -178,6 +186,108 @@ pub fn canonical_json(value: &Value) -> String {
     let mut out = String::new();
     push_canonical(value, &mut out);
     out
+}
+
+/// The length of `text` as [`push_json_string`] writes it.
+fn json_string_len(text: &str) -> usize {
+    2 + text
+        .chars()
+        .map(|ch| match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum::<usize>()
+}
+
+/// A list [`fit`] can cut: the JSON pointer of the object holding it, its
+/// key, its length and its canonical size.
+struct Cuttable {
+    parent: String,
+    key: String,
+    len: usize,
+    bytes: usize,
+}
+
+/// The canonical size of `value`, and the largest non-empty list held by an
+/// object key anywhere inside it.
+fn measure(value: &Value, pointer: &mut String, largest: &mut Option<Cuttable>) -> usize {
+    match value {
+        Value::Null | Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(number) => number.to_string().len(),
+        Value::String(text) => json_string_len(text),
+        Value::Array(items) => {
+            let mut size = 2 + items.len().saturating_sub(1);
+            for (index, item) in items.iter().enumerate() {
+                let mark = pointer.len();
+                pointer.push('/');
+                pointer.push_str(&index.to_string());
+                size += measure(item, pointer, largest);
+                pointer.truncate(mark);
+            }
+            size
+        }
+        Value::Object(map) => {
+            let mut size = 2 + map.len().saturating_sub(1);
+            for (key, item) in map {
+                let mark = pointer.len();
+                pointer.push('/');
+                pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                let item_size = measure(item, pointer, largest);
+                pointer.truncate(mark);
+                size += json_string_len(key) + 1 + item_size;
+                if let Value::Array(list) = item
+                    && !list.is_empty()
+                    && largest.as_ref().is_none_or(|known| item_size > known.bytes)
+                {
+                    *largest = Some(Cuttable {
+                        parent: pointer.clone(),
+                        key: key.clone(),
+                        len: list.len(),
+                        bytes: item_size,
+                    });
+                }
+            }
+            size
+        }
+    }
+}
+
+/// Cuts the largest lists of `data` from their end until its canonical JSON
+/// is at most `budget` bytes (§15: a response over 1 MB has its lists cut,
+/// with `total_count`·`truncated`): the object holding a cut list gets
+/// `<key>_total_count` (the length before any cut) and `<key>_truncated:
+/// true`. Returns whether it fits (`false` when no list is left to cut).
+pub fn fit(data: &mut Value, budget: usize) -> bool {
+    loop {
+        let mut largest = None;
+        let size = measure(data, &mut String::new(), &mut largest);
+        if size <= budget {
+            return true;
+        }
+        let Some(cut) = largest else {
+            return false;
+        };
+        let Some(Value::Object(parent)) = data.pointer_mut(&cut.parent) else {
+            return false;
+        };
+        let Some(Value::Array(list)) = parent.get_mut(&cut.key) else {
+            return false;
+        };
+        // Enough elements, at the list's average size, to cover the excess.
+        let average = (cut.bytes / cut.len).max(1);
+        let dropped = ((size - budget) / average + 1).min(list.len());
+        list.truncate(cut.len - dropped);
+        mark_cut(parent, &cut.key, cut.len);
+    }
+}
+
+fn mark_cut(parent: &mut Map<String, Value>, key: &str, len: usize) {
+    parent
+        .entry(format!("{key}_total_count"))
+        .or_insert_with(|| Value::from(len));
+    parent.insert(format!("{key}_truncated"), Value::Bool(true));
 }
 
 /// First 16 hex digits of the SHA-256 of `canonical`.
@@ -291,7 +401,9 @@ pub struct Published {
 }
 
 impl Published {
-    /// Serializes (and compresses) one envelope.
+    /// Serializes (and compresses) one envelope; a `data` that would make it
+    /// larger than [`MAX_BODY_BYTES`] is served [`fit`] (its id is the hash of
+    /// the served data).
     pub fn build(
         schema: &'static str,
         data: &Value,
@@ -300,25 +412,38 @@ impl Published {
         stable_key: String,
         effort: Effort,
     ) -> Published {
-        let data_json = canonical_json(data);
-        let snapshot_id = content_id(data, files);
         let generated_at = rfc3339_micros(generated_at_us).unwrap_or_default();
-        let source = serde_json::json!({
+        let source = canonical_json(&serde_json::json!({
             "kind": SOURCE_KIND,
             "files": files.iter().map(SourceFile::to_value).collect::<Vec<_>>(),
+        }));
+        let envelope = |snapshot_id: &str, data_json: &str| {
+            let mut body = String::with_capacity(data_json.len() + source.len() + 256);
+            body.push_str("{\"schema\":");
+            push_json_string(schema, &mut body);
+            body.push_str(",\"snapshot_id\":");
+            push_json_string(snapshot_id, &mut body);
+            body.push_str(",\"generated_at\":");
+            push_json_string(&generated_at, &mut body);
+            body.push_str(",\"source\":");
+            body.push_str(&source);
+            body.push_str(",\"data\":");
+            body.push_str(data_json);
+            body.push('}');
+            body
+        };
+        let mut data_json = canonical_json(data);
+        // A snapshot id is always 16 hex digits.
+        let overhead = envelope("0000000000000000", "").len();
+        let fitted = (overhead + data_json.len() > MAX_BODY_BYTES).then(|| {
+            let mut served = data.clone();
+            fit(&mut served, MAX_BODY_BYTES.saturating_sub(overhead));
+            data_json = canonical_json(&served);
+            served
         });
-        let mut body = String::with_capacity(data_json.len() + 512);
-        body.push_str("{\"schema\":");
-        push_json_string(schema, &mut body);
-        body.push_str(",\"snapshot_id\":");
-        push_json_string(&snapshot_id, &mut body);
-        body.push_str(",\"generated_at\":");
-        push_json_string(&generated_at, &mut body);
-        body.push_str(",\"source\":");
-        body.push_str(&canonical_json(&source));
-        body.push_str(",\"data\":");
-        body.push_str(&data_json);
-        body.push('}');
+        let data = fitted.as_ref().unwrap_or(data);
+        let snapshot_id = content_id(data, files);
+        let body = envelope(&snapshot_id, &data_json);
         let encoded = Encoded::of(body.as_bytes(), effort);
         Published {
             schema,
@@ -357,7 +482,7 @@ mod tests {
     fn entry(status: SourceStatus, mtime: Option<&str>, reason: Option<&str>) -> SourceFile {
         SourceFile {
             name: SourceId::KillSwitch.name(),
-            path: SourceId::KillSwitch.rel_path(),
+            path: SourceId::KillSwitch.rel_path().to_string(),
             mtime: mtime.map(str::to_string),
             status,
             blank_reason: reason.map(str::to_string),
@@ -408,6 +533,81 @@ mod tests {
         let mut unpacked = Vec::new();
         brotli::BrotliDecompress(&mut &br[..], &mut unpacked).unwrap();
         assert_eq!(unpacked, body);
+    }
+
+    #[test]
+    fn measure_matches_the_canonical_length() {
+        for value in [
+            json!(null),
+            json!(true),
+            json!(false),
+            json!(1.5),
+            json!(-3),
+            json!("a\"b\\c\n\u{1}\u{8}가"),
+            json!([]),
+            json!({}),
+            json!({"b": [1, {"c": "d"}, []], "a~/": null}),
+        ] {
+            let mut largest = None;
+            assert_eq!(
+                measure(&value, &mut String::new(), &mut largest),
+                canonical_json(&value).len(),
+                "{value}"
+            );
+        }
+        // The largest list is named by its parent's pointer (keys escaped).
+        let value = json!({"a~/": {"list": [1, 2, 3]}, "b": [1]});
+        let mut largest = None;
+        measure(&value, &mut String::new(), &mut largest);
+        let cut = largest.unwrap();
+        assert_eq!(
+            (cut.parent.as_str(), cut.key.as_str(), cut.len),
+            ("/a~0~1", "list", 3)
+        );
+    }
+
+    /// §15 review: no envelope is larger than 1 MB — the largest lists are
+    /// cut from their end and say so; the id is the hash of what is served.
+    #[test]
+    fn a_body_over_one_megabyte_has_its_largest_lists_cut() {
+        let row = |n: usize| json!({"n": n, "text": "가".repeat(200)});
+        let data = json!({
+            "rows": (0..3000).map(row).collect::<Vec<_>>(),
+            "nested": {"items": (0..400).map(row).collect::<Vec<_>>()},
+            "small": [1, 2, 3],
+        });
+        assert!(canonical_json(&data).len() > MAX_BODY_BYTES);
+        let published = Published::build("x", &data, &[], 0, String::new(), Effort::Dynamic);
+        assert!(published.body.len() <= MAX_BODY_BYTES);
+        let body: Value = serde_json::from_slice(&published.body).unwrap();
+        let served = &body["data"];
+        assert_eq!(served["rows_total_count"], 3000);
+        assert_eq!(served["rows_truncated"], true);
+        let kept = served["rows"].as_array().unwrap().len();
+        assert!(kept > 0 && kept < 3000, "{kept}");
+        assert_eq!(served["rows"][0], row(0), "cut from the end");
+        assert_eq!(served["small"], json!([1, 2, 3]));
+        assert_eq!(published.snapshot_id, content_id(served, &[]));
+        // Under the limit nothing is touched.
+        let small = Published::build(
+            "x",
+            &json!({"rows": [1, 2]}),
+            &[],
+            0,
+            String::new(),
+            Effort::Dynamic,
+        );
+        let body: Value = serde_json::from_slice(&small.body).unwrap();
+        assert_eq!(body["data"], json!({"rows": [1, 2]}));
+        // A nested list is cut where it is.
+        let mut nested = json!({"a": {"items": (0..100).map(row).collect::<Vec<_>>()}});
+        assert!(fit(&mut nested, 10_000));
+        assert!(canonical_json(&nested).len() <= 10_000);
+        assert_eq!(nested["a"]["items_total_count"], 100);
+        assert_eq!(nested["a"]["items_truncated"], true);
+        // Nothing left to cut: it says so.
+        let mut text = json!({"text": "x".repeat(100)});
+        assert!(!fit(&mut text, 10));
     }
 
     #[test]

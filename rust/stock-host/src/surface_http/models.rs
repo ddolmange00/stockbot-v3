@@ -23,14 +23,38 @@
 //! it their `change`/`change_pct` are withheld. `session` is a backend value
 //! only: the row's `session_state`, or the worker's phase from a fresh
 //! `market_session` for a live KIS row.
+//!
+//! # Published sentences (plan/UI.md §15)
+//!
+//! A reason names an absolute KST time, never an age: the ported Python
+//! freshness sentence ("마지막 export 로부터 N분 경과 …") and the VIX sentence
+//! ("관측이 N시간 전이다 …") are rewritten here ([`published_freshness`],
+//! [`published_vix_reason`]); the ages stay in structured fields and the
+//! screen computes "N분 전" from `as_of`.
+//!
+//! # Alert occurrences (plan/UI.md §15 D12)
+//!
+//! Every alert carries `id` = the first 16 hex of SHA-256 of `code|onset`,
+//! `onset` (RFC 3339) and `onset_basis`. An alert that began on an earlier
+//! tick keeps that onset while it lasts ([`OnsetMemory`]) — a released kill
+//! switch the export still reports, or one re-armed while on, is the same
+//! occurrence. A new alert's onset is a producer fact when one exists —
+//! `PRODUCER`: the kill switch's `activated_at` and the pause's `at`, each only
+//! while that file says `active: true`, and a stale export's
+//! `generated_at_utc` + 5 minutes. Otherwise it is `FIRST_SEEN`: the export in
+//! which the importer first saw it, or the tick for an alert about the export
+//! itself (absent, damaged). An alert is forgotten when a readable export no
+//! longer shows it; a tick without a readable export forgets nothing the
+//! export reports. A restart begins new `FIRST_SEEN` occurrences (accepted).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::envelope::SourceFile;
-use crate::legacy_import::py::{py_round, rfc3339_micros, truthy_opt};
+use crate::legacy_import::py::{kst_text, parse_iso_vix, py_round, rfc3339_micros, truthy_opt};
 use crate::legacy_import::rules::{
     self, Freshness, IndexClose, MarketSession, ProcessQuery, RunnerProcess, Snapshot, text,
 };
@@ -73,6 +97,24 @@ pub struct ModelOutput {
     pub volatile: &'static [&'static str],
 }
 
+/// When one alert began, and on what that rests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Onset {
+    /// µs since the Unix epoch.
+    pub at_us: i64,
+    /// `PRODUCER` (a producer fact) or `FIRST_SEEN` (the importer's memory).
+    pub basis: &'static str,
+}
+
+/// The onset of every alert still in force, carried from tick to tick.
+pub type OnsetMemory = BTreeMap<String, Onset>;
+
+/// Alerts about the export itself (its absence, damage or age) — every other
+/// alert is a fact the export reports, unknown while there is no readable export.
+fn about_the_export(code: &str) -> bool {
+    code.starts_with("DATA_")
+}
+
 /// Everything one tick's models are built from.
 pub struct Context<'a> {
     /// The imported sources.
@@ -81,20 +123,44 @@ pub struct Context<'a> {
     pub snapshot: Snapshot<'a>,
     /// Its `data_freshness`.
     pub freshness: Freshness,
+    /// `freshness.reason` as published (absolute time — [`published_freshness`]).
+    pub freshness_text: String,
     /// The worker's session phases.
     pub session: MarketSession,
     /// The PID file and the process table.
     pub runner: RunnerProcess,
     /// The state directory read here (canonical when it exists).
     pub state_dir: PathBuf,
+    /// §14 path check: why the kill switch, pause and requests read here are
+    /// not the export producer's (`None` = the same installation).
+    pub state_mismatch: Option<String>,
+    /// `derive_alerts` of this tick.
+    pub alerts: Vec<rules::Alert>,
+    /// Each alert's onset, by code.
+    pub onsets: BTreeMap<String, Onset>,
+    /// What the next tick continues from: this tick's onsets, plus — when
+    /// this tick had no readable export — the remembered onsets of the alerts
+    /// the export reports.
+    pub memory: OnsetMemory,
     /// Wall clock, µs since the Unix epoch.
     pub now_us: i64,
 }
 
 impl<'a> Context<'a> {
-    /// Classifies the export, evaluates the freshness rules and asks the OS
-    /// (read-only) about the runner PID.
+    /// [`Context::with_memory`] without a previous tick.
     pub fn new(importer: &'a Importer, query: &dyn ProcessQuery, now_us: i64) -> Context<'a> {
+        Context::with_memory(importer, query, now_us, &OnsetMemory::new())
+    }
+
+    /// Classifies the export, evaluates the freshness rules, asks the OS
+    /// (read-only) about the runner PID and dates every alert; `previous` is
+    /// the last tick's [`Context::memory`].
+    pub fn with_memory(
+        importer: &'a Importer,
+        query: &dyn ProcessQuery,
+        now_us: i64,
+        previous: &OnsetMemory,
+    ) -> Context<'a> {
         let snapshot = Snapshot::classify(&importer.sources.surface.outcome);
         let freshness = rules::data_freshness(&snapshot, now_us);
         let session = rules::market_session(
@@ -105,16 +171,132 @@ impl<'a> Context<'a> {
         let runner = rules::runner_process(&importer.sources.runner_pid.outcome, query);
         let state_dir = importer.state_dir();
         let state_dir = std::fs::canonicalize(&state_dir).unwrap_or(state_dir);
+        let state_mismatch = snapshot.live().and_then(|digest| {
+            rules::state_dir_mismatch(
+                digest.field("producer_roots", "state_dir_resolved"),
+                &state_dir,
+            )
+        });
+        let alerts = rules::derive_alerts(&snapshot, &freshness);
+        let mut onsets = BTreeMap::new();
+        for alert in &alerts {
+            let onset = match previous.get(&alert.code) {
+                // An alert that is still in force keeps the onset it began with.
+                Some(onset) => *onset,
+                None => match producer_onset(importer, &alert.code, &freshness, &state_mismatch) {
+                    Some(at_us) => Onset {
+                        at_us,
+                        basis: "PRODUCER",
+                    },
+                    None => Onset {
+                        // The export in which it was first seen; an alert about
+                        // the export itself (absent, damaged) begins at this tick.
+                        at_us: match &snapshot {
+                            Snapshot::Live(_) => freshness.generated_at_us.unwrap_or(now_us),
+                            Snapshot::Offline | Snapshot::Broken(_) => now_us,
+                        },
+                        basis: "FIRST_SEEN",
+                    },
+                },
+            };
+            onsets.insert(alert.code.clone(), onset);
+        }
+        let mut memory = onsets.clone();
+        if snapshot.live().is_none() {
+            // Without a readable export nothing it reports is known to have cleared.
+            for (code, onset) in previous {
+                if !about_the_export(code) {
+                    memory.entry(code.clone()).or_insert(*onset);
+                }
+            }
+        }
         Context {
             importer,
+            freshness_text: published_freshness(&freshness),
             snapshot,
             freshness,
             session,
             runner,
             state_dir,
+            state_mismatch,
+            alerts,
+            onsets,
+            memory,
             now_us,
         }
     }
+}
+
+/// The producer fact a new alert began at, when one exists (plan/UI.md §15
+/// D12): a control file's time only while that file says `active: true`
+/// (after a release its time belongs to a past activation); a stale export
+/// became stale 5 minutes after it was written.
+fn producer_onset(
+    importer: &Importer,
+    code: &str,
+    freshness: &Freshness,
+    state_mismatch: &Option<String>,
+) -> Option<i64> {
+    let s = &importer.sources;
+    let control = |outcome: &Outcome<Value>, key: &str| {
+        if state_mismatch.is_some() {
+            return None;
+        }
+        outcome
+            .loaded()
+            .filter(|raw| raw.get("active") == Some(&Value::Bool(true)))
+            .and_then(|raw| raw.get(key))
+            .and_then(|value| crate::legacy_import::py::parse_iso_or_none(Some(value)))
+    };
+    match code {
+        "KILL_SWITCH_ON" => control(&s.kill_switch.outcome, "activated_at"),
+        "ENTRY_PAUSED" => control(&s.entry_pause.outcome, "at"),
+        "DATA_STALE" => freshness
+            .generated_at_us
+            .map(|at| at + (rules::SNAPSHOT_STALE_AFTER_MIN * 60.0) as i64 * MICROS_PER_SECOND),
+        _ => None,
+    }
+}
+
+/// `sha256("{code}|{onset}")[:16]`.
+pub fn alert_id(code: &str, onset: &str) -> String {
+    hex::encode(Sha256::digest(format!("{code}|{onset}").as_bytes()))[..16].to_string()
+}
+
+/// `freshness.reason` with its age replaced by the export's absolute KST time:
+/// the `LIVE` and age-`STALE` sentences are the only ones that carry an age.
+pub fn published_freshness(freshness: &Freshness) -> String {
+    let Some(at) = freshness.generated_at_us.and_then(kst_text) else {
+        return freshness.reason.clone();
+    };
+    let mut text = match freshness.level {
+        "STALE" if freshness.age_minutes.is_some() => {
+            format!("마지막 export {at} — 화면의 값은 전부 그 시점의 기록이다(실시간 아님).")
+        }
+        "LIVE" => format!("마지막 export {at} — 전 구획 정상 관측."),
+        _ => return freshness.reason.clone(),
+    };
+    if !freshness.unsupported_sections.is_empty() {
+        text.push_str(&format!(
+            " (아직 켜지지 않은 축 {}개: {})",
+            freshness.unsupported_sections.len(),
+            freshness.unsupported_sections.join(", ")
+        ));
+    }
+    text
+}
+
+/// The VIX reason as published: a stale observation named by its KST time.
+pub fn published_vix_reason(facts: &rules::VixFacts) -> Option<String> {
+    if !facts.stale {
+        return facts.blank_reason.clone();
+    }
+    let observed = parse_iso_vix(facts.as_of.as_ref()).and_then(kst_text);
+    Some(format!(
+        "관측 {} — {}시간 기준 초과(현재 상태로 읽지 말 것).",
+        observed.unwrap_or_else(|| "시각 미상".to_string()),
+        rules::FACTS_STALE_AFTER_HOURS as i64
+    ))
 }
 
 fn join(reasons: &[String]) -> Option<String> {
@@ -124,23 +306,19 @@ fn join(reasons: &[String]) -> Option<String> {
 /// `source.files[]` entry of the export, with the reader's verdicts applied:
 /// an unusable document is `UNREADABLE` with `SurfaceReader`'s reason, a live
 /// one past the 5-minute rule is `STALE`.
-pub fn surface_file(
-    importer: &Importer,
-    snapshot: &Snapshot<'_>,
-    freshness: &Freshness,
-) -> SourceFile {
-    let state = importer.file_state(SourceId::SurfaceSnapshot);
-    let overrule = match snapshot {
+pub fn surface_file(ctx: &Context<'_>) -> SourceFile {
+    let state = ctx.importer.file_state(SourceId::SurfaceSnapshot);
+    let overrule = match &ctx.snapshot {
         Snapshot::Broken(reason) => Some((SourceStatus::Unreadable, reason.clone())),
-        Snapshot::Live(_) if freshness.level == "STALE" => {
-            Some((SourceStatus::Stale, freshness.reason.clone()))
+        Snapshot::Live(_) if ctx.freshness.level == "STALE" => {
+            Some((SourceStatus::Stale, ctx.freshness_text.clone()))
         }
         Snapshot::Live(_) | Snapshot::Offline => None,
     };
     SourceFile::of(&state, overrule, "표면 스냅샷 없음(정상 — 봇 export 전).")
 }
 
-fn file(importer: &Importer, source: SourceId, missing: &str) -> SourceFile {
+pub(super) fn file(importer: &Importer, source: SourceId, missing: &str) -> SourceFile {
     SourceFile::of(&importer.file_state(source), None, missing)
 }
 
@@ -228,7 +406,7 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
     let system = |key: &str| live.and_then(|digest| digest.field("system", key));
     let mut top_reasons = Vec::new();
     if freshness.level == "STALE" {
-        top_reasons.push(format!("표면 스냅샷 낡음 — {}", freshness.reason));
+        top_reasons.push(format!("표면 스냅샷 낡음 — {}", ctx.freshness_text));
     }
 
     let capability = system("order_capability").and_then(Value::as_object);
@@ -247,20 +425,14 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
     if !unknown.is_empty() {
         let cause = match snapshot {
             Snapshot::Live(_) => "표면 스냅샷 system 구획에 값이 없다".to_string(),
-            Snapshot::Offline | Snapshot::Broken(_) => freshness.reason.clone(),
+            Snapshot::Offline | Snapshot::Broken(_) => ctx.freshness_text.clone(),
         };
         top_reasons.push(format!("{} 미상 — {cause}", unknown.join("·")));
     }
 
     // The kill switch, the pause and the requests are only this installation's
     // when the export's producer resolved the same state directory.
-    let mismatch = live.and_then(|digest| {
-        rules::state_dir_mismatch(
-            digest.field("producer_roots", "state_dir_resolved"),
-            &ctx.state_dir,
-        )
-    });
-    let (kill, entry, pending) = match &mismatch {
+    let (kill, entry, pending) = match &ctx.state_mismatch {
         Some(reason) => {
             top_reasons.push(format!("pending_control_requests 미상 — {reason}"));
             (
@@ -329,18 +501,32 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
 
     let owner = rules::owner_requests(&s.owner_requests.outcome);
     let export_as_of = freshness.generated_at_us.and_then(rfc3339_micros);
-    let alerts: Vec<Value> = rules::derive_alerts(snapshot, freshness)
-        .into_iter()
+    let alerts: Vec<Value> = ctx
+        .alerts
+        .iter()
         .map(|alert| {
+            let onset = ctx.onsets.get(&alert.code);
+            let onset_at = onset.and_then(|onset| rfc3339_micros(onset.at_us));
+            let detail = if alert.code.starts_with("DATA_") {
+                // `derive_alerts` prints the freshness sentence; publish it with the absolute time.
+                ctx.freshness_text.clone()
+            } else {
+                alert.detail.clone()
+            };
             json!({
-                "code": alert.code, "severity": alert.severity, "detail": alert.detail,
+                "id": onset_at.as_deref().map(|at| alert_id(&alert.code, at)),
+                "code": alert.code,
+                "severity": alert.severity,
+                "detail": detail,
+                "onset": onset_at,
+                "onset_basis": onset.map(|onset| onset.basis),
                 "as_of": export_as_of,
             })
         })
         .collect();
     let age_sec = freshness.age_seconds.map(|seconds| py_round(seconds, 1));
     let surface_blank =
-        (export_as_of.is_none() || freshness.level != "LIVE").then(|| freshness.reason.clone());
+        (export_as_of.is_none() || freshness.level != "LIVE").then(|| ctx.freshness_text.clone());
     let session = &ctx.session;
 
     let data = json!({
@@ -380,7 +566,7 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
     ModelOutput {
         data,
         files: vec![
-            surface_file(importer, snapshot, freshness),
+            surface_file(ctx),
             file(
                 importer,
                 SourceId::KillSwitch,
@@ -586,7 +772,7 @@ fn section_time(fields: Option<&BTreeMap<String, Value>>) -> Option<&Value> {
 }
 
 /// Epoch seconds (a provider's `ts_epoch`) as an RFC 3339 string value.
-fn epoch_time(value: Option<&Value>) -> Option<Value> {
+pub(super) fn epoch_time(value: Option<&Value>) -> Option<Value> {
     let seconds = value?.as_f64().filter(|seconds| seconds.is_finite())?;
     let micros = (seconds * 1_000_000.0).round();
     if micros.abs() > 9.0e15 {
@@ -608,6 +794,7 @@ fn provider(block: Option<&Value>) -> String {
 struct Strip<'a> {
     digest: Option<&'a SurfaceDigest>,
     freshness: &'a Freshness,
+    freshness_text: &'a str,
     session: &'a MarketSession,
     now_us: i64,
 }
@@ -622,7 +809,7 @@ impl Strip<'_> {
         self.digest.is_none().then(|| {
             format!(
                 "표면 스냅샷 {} — {}",
-                self.freshness.level, self.freshness.reason
+                self.freshness.level, self.freshness_text
             )
         })
     }
@@ -665,7 +852,7 @@ impl Strip<'_> {
             Class::Live(section) => {
                 let mut stale: Vec<String> = Vec::new();
                 if self.freshness.level == "STALE" {
-                    stale.push(format!("표면 스냅샷 낡음 — {}", self.freshness.reason));
+                    stale.push(format!("표면 스냅샷 낡음 — {}", self.freshness_text));
                 }
                 if self
                     .section_field("section_health", section)
@@ -680,8 +867,8 @@ impl Strip<'_> {
                         let age_sec = (self.now_us - at) / MICROS_PER_SECOND;
                         if age_sec > rules::LIVE_STALE_AFTER_SEC {
                             stale.push(format!(
-                                "기준시각 {}분 전 — 실시간 값 5분 기준 초과",
-                                age_sec / 60
+                                "기준시각 {} — 실시간 값 5분 기준 초과",
+                                kst_text(at).unwrap_or_else(|| "미상".to_string())
                             ));
                         }
                     }
@@ -1049,18 +1236,15 @@ impl Strip<'_> {
         );
         item.value = number(facts.vix.as_ref());
         item.change_pct = number(facts.change_pct.as_ref());
+        let reason = published_vix_reason(facts);
         if item.value.is_none() {
-            item.reasons.push(
-                facts
-                    .blank_reason
-                    .clone()
-                    .unwrap_or_else(|| "VIX 값 없음(levels 에 vix 행 없음)".to_string()),
-            );
+            item.reasons
+                .push(reason.unwrap_or_else(|| "VIX 값 없음(levels 에 vix 행 없음)".to_string()));
             return self.finish(item, Class::Vix(facts.stale));
         }
         item.observed(facts.as_of.as_ref());
         if facts.stale {
-            item.reasons.extend(facts.blank_reason.clone());
+            item.reasons.extend(reason);
         }
         item.note_missing_moves(
             "전일대비 절대값 미제공(기간구조 원천은 수준·등락률만)",
@@ -1079,6 +1263,7 @@ pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
     let strip = Strip {
         digest: ctx.snapshot.live(),
         freshness: &ctx.freshness,
+        freshness_text: &ctx.freshness_text,
         session: &ctx.session,
         now_us: ctx.now_us,
     };
@@ -1125,7 +1310,7 @@ pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
     let vix_overrule = facts.stale.then(|| {
         (
             SourceStatus::Stale,
-            facts.blank_reason.clone().unwrap_or_default(),
+            published_vix_reason(&facts).unwrap_or_default(),
         )
     });
     ModelOutput {
@@ -1133,7 +1318,7 @@ pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
             "items": items.iter().map(Item::to_value).collect::<Vec<_>>(),
         }),
         files: vec![
-            surface_file(importer, &ctx.snapshot, &ctx.freshness),
+            surface_file(ctx),
             file(
                 importer,
                 SourceId::KospiIndexHistory,

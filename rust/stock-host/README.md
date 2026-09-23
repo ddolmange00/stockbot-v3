@@ -126,7 +126,8 @@ transport, so `false` there is absent machinery, not a broken link.
 stock-surface serve --repo-root <repo> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000]
 ```
 
-The HTTP/WS server of `plan/UI.md` §14 (`src/surface_http*`). It is selected
+The HTTP/WS server of `plan/UI.md` §14 and the briefing read models of §15
+(`src/surface_http*`). It is selected
 only when the first argument is `serve` **and** `--repo-root` is given; every
 other invocation — `stock-surface serve` alone included (a state directory
 named `serve`) — is the supervised service above, unchanged. It prints one JSON
@@ -140,7 +141,16 @@ ready line (`endpoint`, `pid`) and stops on Ctrl-C. `--assets` defaults to
 | `GET /api/v1/index-strip` | `ui.index_strip.v1` (12 items) |
 | `GET /api/v1/symbols/search?q=&limit=` | `ui.symbol_search.v1` — same rows, same order as `/api/universe/search` |
 | `GET /api/v1/symbols/dictionary` | `ui.symbol_dictionary.v1` — `columns` (`code`, `name`, `name_en`, `market`, `analysis_market`, `name_ko`) and `rows[[…]]`, every searchable row in index order; `name_ko` only where it differs from `name` |
-| `GET /ws/v1` | `{"type":"hello","seq","topics"}`, then `{"type":"invalidate","topic","snapshot_id","seq"}` for `safety`/`index_strip`/`symbols` |
+| `GET /api/v1/briefing` | `ui.briefing.v1` (§15) |
+| `GET /api/v1/sector-flow` | `ui.sector_flow.v1` |
+| `GET /api/v1/calendar` | `ui.calendar.v1` |
+| `GET /api/v1/events` | `ui.event_radar.v1` |
+| `GET /api/v1/automation/summary` | `ui.automation.v1` (summary) |
+| `GET /api/v1/candidates?view=top5\|full` | `ui.candidate_row.v1` — default `top5`; another `view` is `422` |
+| `GET /api/v1/briefing/reports` | `ui.session_report_index.v1` |
+| `GET /api/v1/briefing/report?date=&kind=[&sequence=]` | `ui.session_report.v1` — the last sequence by default; `422` for a malformed parameter (`date` must be a calendar date), `404` for no such brief; a body that breaks the contract is `200` with `data: null` and the reason on its file entry; a brief that cannot be read right now (contention, a vanished file) is `503` with `Retry-After: 1` |
+| `GET /api/v1/briefing/report/facts?date=&kind=[&sequence=]&section=&label=[&offset=0][&limit=50]` | `ui.session_report_facts.v1` — `limit` 1–200; the brief must pass the body's checks (else `200`, `data: null`, the reason on its file entry); a missing section/label or a fact that is not a list is `404`; a failed read `503` |
+| `GET /ws/v1` | `{"type":"hello","seq","topics"}`, then `{"type":"invalidate","topic","snapshot_id","seq"}` for `safety`/`index_strip`/`symbols`/`briefing`/`sector_flow`/`calendar`/`event_radar`/`automation`/`candidates_top5`/`candidates_full`/`session_reports` |
 | any method on another `/api/*` or `/ws/*` path | `404` JSON |
 | another method on a route above or on a static path | `405` |
 | anything else | `ui/desk/dist`: an existing file; `/assets/*` strictly (missing = `404`); other paths fall back to `index.html`; `503` JSON while the directory is missing |
@@ -153,7 +163,19 @@ re-hash it from the envelope; a rewrite with the same content (a new mtime) is
 not a new snapshot, a source turning `STALE` is. `ETag` is `W/"<snapshot_id>"`;
 `If-None-Match` (weak or strong, listed or `*`) answers `304`. A value nobody
 produces is `null` with `blank_reason` in the same object; every time field is
-RFC 3339 UTC.
+RFC 3339 UTC — in a producer row or block passed through as written too: a
+string under a time key (`*_at`, `*_utc`, `*_asof`, `as_of`, `asof`, `at`) is
+re-spelled, one without an offset (ambiguous) or unparseable is `null` with the
+reason in that object's `blank_reason`, and a date-only value stays a date. No
+envelope is larger than 1 MB uncompressed: a larger `data` has its largest
+lists cut from the end, the object holding a cut list gets `<key>_total_count`
+and `<key>_truncated: true`, and `snapshot_id` is the hash of what is served.
+A published reason names an absolute KST time — "마지막 export
+2026-09-23 12:00:00 KST — …", "기준시각 〈KST〉 — 실시간 값 5분 기준 초과", "관측 〈KST〉 —
+36시간 기준 초과" — never "N분 전", so a snapshot changes when a threshold is
+crossed, not every minute; the ages stay in structured fields. The ported Python
+sentences keep their own wording inside `legacy_import::rules` (the parity tests
+compare them) and are rewritten when published.
 
 **Compression.** A published body over 1 KB is compressed once when its
 snapshot is built (brotli quality 10 with a window sized to the body, and gzip
@@ -180,15 +202,30 @@ publishes a new snapshot only when content changed; requests serve the
 published bytes. The models are re-evaluated every tick even without a file
 change because several rules are clocks — the export's 5-minute staleness, a
 live value's and the worker session's 5-minute age, the watchdog check's age,
-VIX's 36 hours and a kill switch's `auto_release_at` — and the runner's
-liveness is a process-table fact. `safety.surface_snapshot.age_sec` alone does
-not republish: it is the age at `generated_at`. Each tick runs under
-`catch_unwind`; `importer.alive` turns `false` when no tick has finished within
-three poll intervals (at least 5 s). The large export is walked with typed
-`serde` visitors that keep only the projected fields and skip the rest with
-`IgnoredAny` — never a whole-document `Value`. A Windows sharing violation
-keeps the previous import and retries; five consecutive denials make the source
-`UNREADABLE` with one fixed reason, so a lasting denial does not republish.
+VIX's 36 hours, a kill switch's `auto_release_at`, a scan's `scan_freshness`,
+a candidate file's `expires_at` and the KST date (today's trade-event
+partition, `today_kst`) — and the runner's liveness is a process-table fact.
+`safety.surface_snapshot.age_sec` alone does not republish: it is the age at
+`generated_at`. Each tick runs under `catch_unwind`; `importer.alive` turns
+`false` when no tick has finished within three poll intervals (at least 5 s),
+the finish being the wall clock at the tick's end (a long import does not age
+it), and a stopped importer's reason names that time in KST.
+No file is parsed while it is open (§15 D11 correction: a handle held through
+the export's 0.6 s parse makes the producer's `os.replace` fail on Windows,
+`WinError 5`): every file — the 150 MB export, a brief head, body or facts page
+— is read whole (a brief head: its first 64 KiB) and closed, then parsed from
+memory, the buffer released as soon as the parse returns. The export goes
+through typed `serde` visitors that keep only the projected fields, reduce the
+large lists as they pass (counts, the rows a model shows, the latest filing
+day) and skip the rest with `IgnoredAny`; the length/mtime recorded are the
+opened file's own. A Windows sharing violation keeps the previous import and
+retries; five consecutive denials make the source `UNREADABLE` with one fixed
+reason, so a lasting denial does not republish. The session-report bodies are
+the one read made at request time (off the async threads); when the index or
+the AI commentary date changes, the tick builds the latest brief of each kind
+ahead, before its invalidations go out. The last eight bodies that were read
+and passed are kept in an LRU keyed by (path, length, mtime, AI date); a
+refused body is served but not kept, and a failed read is `503`.
 
 **WebSocket.** Each client has a bounded queue of 64; the importer thread only
 `try_send`s, so a full queue drops that client alone (the producer never waits)
@@ -203,7 +240,7 @@ client that sees a gap refetches every GET.
   PID file or a process that cannot be read = `null` + reason. The watchdog
   verdict and heartbeat age describe its last check: older than three check
   intervals (the stamp's `check_interval_sec`, else 300 s) both are `null` with
-  "워치독 점검 N분 전 — 낡음".
+  "워치독 점검 〈KST〉 — 낡음(점검 주기 N초의 3배 초과)".
 - Path check: when the export's `producer_roots.state_dir_resolved` is not the
   state directory read here, `kill.active`, `entry.paused` and
   `pending_control_requests` are `null` with "경로 불일치 — 생산자 〈a〉 ≠ 표면 〈b〉".
@@ -212,6 +249,17 @@ client that sees a gap refetches every GET.
   `quote_poll.json`; written more than 5 minutes ago → phases `null`, `STALE`.
 - A stale export also sets the top-level `blank_reason`; each alert carries the
   export's time as `as_of`; an unknown `order_capability` is `null` + reason.
+- Alert occurrences (§15 D12): `id` = first 16 hex of SHA-256 of
+  `code|onset`, with `onset` (RFC 3339) and `onset_basis`. An alert that stays
+  keeps the onset it began with (a re-armed kill switch is the same
+  occurrence); one that clears is forgotten. A new alert is `PRODUCER` when a
+  producer fact in force dates it — the kill switch's `activated_at` and the
+  pause's `at` only while that file says `active: true`, a stale export's
+  `generated_at_utc` + 5 min; otherwise `FIRST_SEEN` — a damaged export
+  (`DATA_BROKEN`) the tick it was first seen, any other the first export that
+  showed it. While the export is unreadable, the onsets of the alerts it
+  reported are remembered (not shown). A restart begins a new `FIRST_SEEN`
+  occurrence (accepted limit). The id does not change with `detail`.
 
 **Sources** (repo-relative, read-only; the Python rule each port reproduces):
 
@@ -227,7 +275,11 @@ client that sees a gap refetches every GET.
 | `kospi_index_history`, `kosdaq_index_history` | `data/state/{kospi,kosdaq}_index_history.json` | `/api/indices` (latest completed close) | value is `CLOSE` |
 | `vix_term_structure` | `data/observe/vix_term_structure.json` | `load_term_structure` + `project_for_facts` | 36 h on `as_of` → `STALE` |
 | `quote_poll` | `data/state/quote_poll.json` (`session`, `generated_at_utc` only) | worker session phases → `safety.market_session` | 5 min → `STALE` |
-| `kis_sector_master`, `us_universe_master` | `data/state/kis_sector_master.json`, `us_universe_master.json` | `UniverseReader` (index order, ranking, blank reasons) | — |
+| `kis_sector_master`, `us_universe_master` | `data/state/kis_sector_master.json`, `us_universe_master.json` | `UniverseReader` (index order, ranking, blank reasons); the §15 name dictionary | — |
+| `us_shadow_book` | `data/us/state/us_shadow_book.json` | `UsEntryDenyReader._book` (pending legs, `band_state` counts), `UsShadowPerfReader._open_rows` (open positions) | — |
+| `us_candidates` | the newest `data/us/observe/candidates/US_*.json` by mtime | `UsObserveReader.state` (file-level `parse_candidate_file` rules and messages, `US_<scan_mode>_<observed date>.json` identity, `is_expired`); the per-item contract is not re-checked | `expires_at` → `expired` |
+| `kr_trade_events`, `us_trade_events` | `data/{,us/}ledger/counterfactual/trade_events-<KST date>.jsonl` (today's partition) | `_iter_jsonl` + `AutoDeskReader._trade_event` (`FILL`/`PARTIAL_FILL`) | — |
+| `market_briefs` | `data/state/market_briefs/**/*.json` | `MarketBriefStore.catalog` / `parse_market_brief` (head rules and messages at index time; section rules when a body is read) | — |
 
 `ui.index_strip.v1` items: KOSPI, KOSDAQ (`kr_index_live` first rows, else the
 daily-cache close), KOSPI200 night futures, KOSPI200 perp, USD/KRW (`kr_night_live`),
@@ -246,19 +298,126 @@ a backend value only: the row's `session_state` (night futures, perp) or, for a
 live KIS row, the worker's phase while `market_session` is fresh; everything
 else is `null` with a reason.
 
+**§15 briefing read models** (`src/surface_http/briefing.rs`). Both markets
+in one response (every row carries `market`; the screen filters). A block read
+from one export section carries `state{status, health, error_code, as_of,
+as_of_date, as_of_basis, blank_reason}` — the producer's `status`, the export
+envelope's `health`/`error_code`/`as_of`; `as_of_basis` is `EXPORT_CUTOFF` when
+the section's `as_of` is the export's `generated_at_utc` (the producer filled it
+from the cutoff), else `SECTION`; a date-only `as_of` goes to `as_of_date`.
+Staleness is only what a producer declares: the export's 5 minutes, a section
+`health == STALE`, `scan_freshness` re-evaluated from the section's own time
+(≤ 26 h fresh, ≤ 90 h recent), a candidate file's `expires_at`, and two
+comparisons of producer dates: `session_summary.status = STALE` when the
+interpretation's `kst_date` precedes the briefing `session_date`, and
+`scan.before_session` when the scan's `trading_date` does. Names come from the
+two universe masters (the producer's own name when the dictionary has none);
+otherwise `name: null` and the row says why. URLs are carried only when
+`https://`. No response carries a rule sentence — text a producer's rule
+composes from the codes and numbers beside it (D4): a public-figure reaction's
+`confirmation_ko` (for a reading that is no verdict — `PENDING`, `INCOMPLETE`,
+`UNAVAILABLE`, `NOT_COLLECTED` — the text says why and becomes the block's
+`blank_reason`), the calendar interpretation's `summary` and fixed
+`counter_case`, the flow analysis's `headline`, `highlights` and each row's
+`interpretation`; the codes and numbers they restate are carried, as are
+producer disclaimers, status reasons, measurement-basis labels, source text
+and AI output marked as such. `ui.briefing.v1`: header (`briefing_session`), gap forecast,
+session summary (`interpretation`, marked AI), report status
+(`market_briefs`, no bodies), research-only externals (tokenized products KR
+underlying + backed spot, position consensus without `top_positions`/
+`recent_trades`, context signals: the six scores farthest from 50).
+`ui.sector_flow.v1`: KR sector RS, US sectors live and daily kept apart, board
+flows (`as_of_session`), sector flows, the producer's price/flow analysis;
+`us_flows: null` with `us_flows_blank_reason`; every sector, board and
+analysis row carries `market`. Each board also carries the unit of its
+cumulative flows, which the producer names `foreign_cum5_krw` /
+`foreign_cum20_krw` although, for its KIS investor-flow source, they are not
+won: `kis_market_investor_flow.py` (module notes, lines 24–31) says the TR
+`FHPTJ04040000` returns net-bought share counts and that these two metrics
+hold share counts ("라벨과 단위 불일치"). So when `flows.source_contract` (the
+export's `market_context.data_sources.investor_flow`) is
+`kis_market_investor(FHPTJ04040000)` — the string `build_market_context`
+writes for that source — a board has `unit: "SHARES"` and
+`unit_basis: "PRODUCER_DOC kis_market_investor_flow.py"`; with any other or no
+source contract it has `unit: null` and "필드명은 krw 이나 단위 미상 — …". No
+unit is verified: every board has `unit_verified: false` and
+`unit_verified_reason` — for `SHARES` "생산자 문서상 주식수 — KIS 원 명세
+(FHPTJ04040000) 미대조, 1주 또는 1천주" (the scale rests on the producer's note
+alone; a market-wide five-day sum of −61,529 is small for single shares),
+otherwise the unknown-unit reason. The names and values stay the producer's. `ui.calendar.v1`: US and KR
+releases, both markets' earnings (`{KR|US}:EARN:{symbol}:{date}`), the foreign
+schedule; `date` is the KST date of `at` (the producer's date when there is no
+time); ordered by date, then time; `today_kst`. `ui.event_radar.v1`:
+disclosures, KR/US news, public-figure posts (LOW excluded) and today's
+ownership filings, newest first by instant (`at`, else `seen_at`, else the KST
+midnight of `date`); `date` is the KST date of `at` (a filing without a time:
+its filing date), the producer's filing date is `filed_date`; interpretation
+from sources only (findings, the identity-matched document digest, the post
+digest, stance and the reaction's `confirmation` code), never the template
+sentences; title-based AI memos as `ai_note`; a post's shapes are fixed
+(other keys pass; another shape is `null` with the reason): `key_changes` =
+the digest's `key_points[]`, `{topic, point}` (`public_figure_digest._validate`:
+`topic` one of the digest topics, `point` ≤ 300 characters), and
+`reaction.axis_rows[]` = `{axis, label_ko, basis, p5, p30, gap}` from
+`interpret_post_reactions` — `p5`/`p30` are the axis's percentage change
+(percent, rounded to 4 places — not percentage points, not basis points) from
+the close of the last 5-minute bar completed at or before the release instant
+to the close of the latest 5-minute bar ending in the five minutes up to
+release + 5 / + 30 minutes (`macro_reaction_collector.compute_reaction_points`;
+`null` when no such bar); `US2Y` is the sign-inverted change of the 2-year note futures
+price `ZT=F`, a yield-direction proxy, not basis points; `USDKRW` up = won
+weaker; `p30` is the verdict window; `basis` names the series and `gap` says
+why an axis has no value (no completed pre-release bar, or no bar covering
++30 minutes), else `null`;
+`top5` = today's CRITICAL/HIGH disclosures and HIGH posts by importance then
+time, topped up with MEDIUM. `ui.automation.v1`: holdings, waiting entries (KR
+WATCHING + READY, US pending legs), `lane_counts{lane: count}` with the
+producer's `lane_status{lane: {status, missing_capability}}` — a lane the
+producer declares `UNSUPPORTED`, or one without an item list, counts `null`,
+and `waiting_count` is `null` unless both waiting lanes are counted — today's
+fills (`fill_partition_date`; a missing partition is 0 with the newest
+partition named, an unreadable one or an unlistable ledger directory `null`),
+and `as_of` with `as_of_basis` (KR `EXPORT_CUTOFF`, US `FILE_MTIME` — the book
+has no write time). `ui.candidate_row.v1`: KR rows by `display_rank`, US rows
+in file order (four columns); top 5 or all, published as two topics; the US
+scan has no producer freshness rule (`freshness: null` + reason), and a US file
+that fails the `data_quality`, scan-evidence or run-id checks shows
+`funnel: null` with the reason (its rows stay). Session reports: the index
+reads each brief only up to its `sections` key and keeps one brief per (date,
+kind, sequence) — a body that passes, then the later `data_cutoff`, then the
+later path; a body cuts list facts at 50 (`total_count`, `truncated`), carries
+`ai{available, kst_date, blank_reason}` — `true` when the export's
+interpretation `kst_date` is the report's `session_date`, `false` with
+"해석 브리핑은 〈kst_date〉 것 — 이 리포트 날짜의 해설 이력 없음" otherwise, `null` with the
+reason when there is no interpretation or no `kst_date` — and the facts page
+returns the rest after the same checks.
+
 Tests: `tests/surface_read_models.rs` (Python parity against
 `tests/fixtures/legacy/python_expected.json`, goldens in
 `tests/fixtures/legacy/golden/`, one reproduction per adopted review finding,
-missing/corrupt/stale/empty inputs) and `tests/surface_http.rs` (envelope and
-re-hash, weak `ETag`/`304`, br/gzip/identity negotiation and `Vary`, `404`/`405`,
-`Host`/`Origin` guards, static files, `503` and immutable compressed assets, WS
+missing/corrupt/stale/empty inputs), `tests/surface_briefing.rs` (§15: Python
+parity for `scan_freshness`, the lane/holding/fill/US-book counts, the US
+candidate reader and the brief catalog; goldens of every model; the top-5 rule,
+the two date comparisons, the report cap and facts page, identity and damage
+of the candidate file, alert occurrence ids; one reproduction per adopted
+finding of the stage-1 review — onsets in force, unknown lane counts, an
+unlistable ledger, the US funnel and freshness, passed-through times and
+markets, event dates, the report `ai` block, briefs built ahead and only good
+ones kept, rule sentences in no response, the unit of the board flows, the
+shapes of a post) and `tests/surface_http.rs`
+(envelope and re-hash, weak `ETag`/`304`, br/gzip/identity negotiation and
+`Vary`, `404`/`405`/`422` (a non-calendar date), `503` + `Retry-After` for a
+brief that cannot be read now, a refused brief's facts page, `Host`/`Origin`
+guards, static files, `503` and immutable compressed assets, WS
 hello/invalidate, a non-reading WS client dropped over a real socket, bind
-refusal and the supervised path of `serve` alone). The fixture
-sources under `tests/fixtures/legacy/sources/` are synthetic. Regenerate the
-Python expectations with
+refusal and the supervised path of `serve` alone). The fixture sources under `tests/fixtures/legacy/sources/` are
+synthetic; the §15 part is rebuilt by
+`.venv/bin/python rust/stock-host/tests/fixtures/legacy/gen_stage1_sources.py`
+(the producer's own section builders on synthetic inputs, then its
+`_finalize_surface_snapshot`). Regenerate the Python expectations with
 `.venv/bin/python rust/stock-host/tests/fixtures/legacy/gen_python_expected.py`
 (it calls the real dashboard functions) and the goldens with
-`STOCK_HOST_UPDATE_GOLDEN=1 cargo test -p stock-host --test surface_read_models`
+`STOCK_HOST_UPDATE_GOLDEN=1 cargo test -p stock-host --test surface_read_models --test surface_briefing`
 (review the diff).
 
 The importer is transitional: it retires at S8 H, when the same read models

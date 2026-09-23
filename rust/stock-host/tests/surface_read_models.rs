@@ -17,6 +17,7 @@ use stock_host::legacy_import::py::{parse_iso_text, rfc3339_micros};
 use stock_host::legacy_import::rules::{self, Snapshot, data_freshness, derive_alerts};
 use stock_host::legacy_import::universe::{self, UniverseItem};
 use stock_host::legacy_import::{Changed, Importer, Outcome, SourceId};
+use stock_host::surface_http::briefing::{self, NameIndex, View};
 use stock_host::surface_http::envelope::SourceFile;
 use stock_host::surface_http::models::{self, Context, HealthFacts, ModelOutput};
 
@@ -27,7 +28,7 @@ fn python() -> Value {
 
 fn imported(repo: &LegacyRepo) -> Importer {
     let mut importer = Importer::new(repo.root());
-    importer.poll();
+    importer.poll_at(now_a());
     importer
 }
 
@@ -310,7 +311,17 @@ fn read_models_match_their_goldens() {
 
     // Health: process facts pinned; sizes, parse times and mtimes vary by checkout.
     let symbol_files = models::symbol_files(&importer);
-    let files = models::health_files(&[&safety.files, &strip.files, &symbol_files]);
+    let ctx = Context::new(&importer, &FixedProcess::gone(), now_a());
+    let names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
+    let view = View::new(&ctx, &names);
+    let stage1 = [
+        briefing::automation(&view),
+        briefing::candidates(&view, Some(briefing::TOP_CANDIDATES)),
+        briefing::report_index(&view),
+    ];
+    let mut groups: Vec<&[SourceFile]> = vec![&safety.files, &strip.files, &symbol_files];
+    groups.extend(stage1.iter().map(|output| &output.files[..]));
+    let files = models::health_files(&groups);
     assert_eq!(files.len(), SourceId::ALL.len());
     let facts = HealthFacts {
         bind: "127.0.0.1:9120",
@@ -376,9 +387,27 @@ fn safety_projects_the_status_block_faithfully() {
         data["surface_snapshot"]["as_of"],
         "2026-09-23T03:00:00.250000Z"
     );
-    // Every alert comes from the export and carries its time (S3).
+    // Every alert comes from the export and carries its time (S3), and an
+    // occurrence id (§15 D12): the kill switch's own activation time, the
+    // first export that showed a broken section or a fallback.
     for alert in data["alerts"].as_array().unwrap() {
         assert_eq!(alert["as_of"], "2026-09-23T03:00:00.250000Z");
+        let onset = alert["onset"].as_str().unwrap();
+        assert_eq!(
+            alert["id"],
+            models::alert_id(alert["code"].as_str().unwrap(), onset)
+        );
+        let expected = if alert["code"] == "KILL_SWITCH_ON" {
+            ("PRODUCER", "2026-09-23T02:00:00.000000Z")
+        } else {
+            ("FIRST_SEEN", "2026-09-23T03:00:00.250000Z")
+        };
+        assert_eq!(
+            (alert["onset_basis"].as_str().unwrap(), onset),
+            expected,
+            "{}",
+            alert["code"]
+        );
     }
     assert_eq!(data["market_session"]["status"], "LIVE");
     assert_eq!(data["market_session"]["kr_phase"], "REGULAR");
@@ -456,7 +485,12 @@ fn index_strip_items_follow_the_documented_rules() {
     assert_eq!(item(&later, "KOSPI")["session"], Value::Null, "S2-3");
     assert_eq!(item(&later, "KR_NIGHT_FUTURES")["status"], "CLOSE");
     assert_eq!(item(&later, "VIX")["status"], "STALE");
-    assert!(reason(item(&later, "VIX")).contains("51.7시간"));
+    // §15: the published sentence names the observation's KST time, not its age.
+    assert!(
+        reason(item(&later, "VIX"))
+            .contains("관측 2026-09-23 05:15:01 KST — 36시간 기준 초과(현재 상태로 읽지 말 것).")
+    );
+    assert!(!reason(item(&later, "VIX")).contains("시간 전"));
 }
 
 // ------------------------------------------------------ adopted findings
@@ -497,7 +531,10 @@ fn s1_a_stale_watchdog_check_is_not_shown_as_current() {
     assert_eq!(runner["watchdog_verdict"], Value::Null);
     assert_eq!(runner["heartbeat_age_sec"], Value::Null);
     assert_eq!(runner["last_check_at"], "2026-09-23T02:58:00.000000Z");
-    assert!(reason(runner).contains("워치독 점검 22분 전 — 낡음"));
+    assert!(reason(runner).contains("워치독 점검 2026-09-23 11:58:00 KST — 낡음"));
+    // The sentence does not change while the check stays stale (§15: no "N분 전").
+    let (later, _) = built(&importer, at("2026-09-23T03:40:00Z"));
+    assert_eq!(later.data["runner"]["blank_reason"], runner["blank_reason"]);
 }
 
 /// S2-1: a live value without a time cannot be called live.
@@ -537,7 +574,7 @@ fn s2_2_status_order_close_values_and_the_five_minute_rule() {
     let (_, strip) = built(&imported(&repo), now_a());
     let kospi = item(&strip, "KOSPI");
     assert_eq!(kospi["status"], "STALE");
-    assert!(reason(kospi).contains("기준시각 10분 전"));
+    assert!(reason(kospi).contains("기준시각 2026-09-23 11:52:00 KST — 실시간 값 5분 기준 초과"));
     let kosdaq = item(&strip, "KOSDAQ");
     assert_eq!(kosdaq["status"], "CLOSE");
     assert_eq!(kosdaq["trade_date"], "2026-09-22");
@@ -597,7 +634,7 @@ fn s2_3_a_stale_market_session_is_not_attached() {
     assert_eq!(session["status"], "STALE");
     assert_eq!(session["kr_phase"], Value::Null);
     assert_eq!(session["as_of"], "2026-09-23T02:59:50.000000Z");
-    assert!(reason(session).starts_with("quote_poll 세션 5분 전"));
+    assert!(reason(session).starts_with("quote_poll 세션 2026-09-23 11:59:50 KST 이후 갱신 없음"));
     let kospi = item(&strip, "KOSPI");
     assert_eq!(kospi["status"], "LIVE");
     assert_eq!(kospi["session"], Value::Null);
@@ -721,6 +758,9 @@ fn every_source_missing_is_honest_blank_not_zero() {
     assert_eq!(data["surface_snapshot"]["status"], "OFFLINE");
     assert_eq!(data["alerts"][0]["code"], "DATA_OFFLINE");
     assert_eq!(data["alerts"][0]["as_of"], Value::Null);
+    // No export, no producer fact: the occurrence begins when the importer first saw it.
+    assert_eq!(data["alerts"][0]["onset"], "2026-09-23T03:02:00.000000Z");
+    assert_eq!(data["alerts"][0]["onset_basis"], "FIRST_SEEN");
     assert_eq!(data["market_session"]["status"], "MISSING");
     for entry in &safety.files {
         assert_eq!(entry.status.code(), "MISSING", "{}", entry.name);

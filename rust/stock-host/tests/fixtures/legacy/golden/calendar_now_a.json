@@ -1,0 +1,482 @@
+{
+  "data": {
+    "rows": [
+      {
+        "actual": 0.3,
+        "at": "2026-09-11T12:30:00.000000Z",
+        "blank_reason": "생산자 중요도 미제공",
+        "code": "CPI",
+        "date": "2026-09-11",
+        "earnings": null,
+        "expected": {
+          "consensus_captured_at": "2026-09-10T00:00:00.000000Z",
+          "consensus_source": "investing",
+          "model_nowcast": null,
+          "model_nowcast_as_of": null,
+          "model_nowcast_source": null,
+          "survey_consensus": 0.2
+        },
+        "id": "US:BLS:CPI:2026-09-11",
+        "importance": null,
+        "interpretation": {
+          "confirmation": "CONFIRMED",
+          "policy_version": "macro_interp.v2",
+          "reaction_quality": "OBSERVED",
+          "revision": 0.1,
+          "surprise": 0.1,
+          "what_changed": "ACTUAL_ABOVE_CONSENSUS"
+        },
+        "kind": "MACRO",
+        "label": null,
+        "market": "US",
+        "previous": {
+          "initial": 0.2,
+          "revised": 0.3,
+          "value": 0.2
+        },
+        "reaction": {
+          "basis": {
+            "us2y": "futures"
+          },
+          "captured_at": "2026-09-11T13:01:00.000000Z",
+          "gaps": [],
+          "timeline": {
+            "us2y": {
+              "30": 0.08,
+              "5": 0.05
+            }
+          },
+          "windows_min": [
+            5,
+            30
+          ]
+        },
+        "released_at": "2026-09-11T12:30:02.000000Z",
+        "source": {
+          "attribution": null,
+          "quality": "OFFICIAL",
+          "status": "OK",
+          "url": "https://www.bls.gov/cpi/"
+        },
+        "title": "CPI",
+        "unit": "%"
+      },
+      {
+        "actual": null,
+        "at": null,
+        "blank_reason": "종목명 사전에 NOPE 없음 · 실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
+        "code": "NOPE",
+        "date": "2026-09-23",
+        "earnings": {
+          "eps_estimate": null,
+          "eps_prior_year_actual": null,
+          "eps_prior_year_period": null,
+          "eps_yoy_delta": null,
+          "eps_yoy_pct": null,
+          "eps_yoy_reason": null,
+          "eps_yoy_status": "UNAVAILABLE",
+          "hour": "bmo",
+          "quarter": null,
+          "revenue_estimate": null,
+          "year": null
+        },
+        "expected": null,
+        "id": "US:EARN:NOPE:2026-09-23",
+        "importance": null,
+        "interpretation": null,
+        "kind": "EARNINGS",
+        "label": null,
+        "market": "US",
+        "previous": null,
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": null,
+          "quality": null,
+          "status": null,
+          "url": null
+        },
+        "title": null,
+        "unit": null
+      },
+      {
+        "actual": null,
+        "at": null,
+        "blank_reason": "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
+        "code": "AAPL",
+        "date": "2026-09-24",
+        "earnings": {
+          "eps_estimate": 1.62,
+          "eps_prior_year_actual": 1.46,
+          "eps_prior_year_period": "2025Q4",
+          "eps_yoy_delta": 0.16,
+          "eps_yoy_pct": 10.96,
+          "eps_yoy_reason": null,
+          "eps_yoy_status": "OK",
+          "hour": "amc",
+          "quarter": 4,
+          "revenue_estimate": 94000000000.0,
+          "year": 2026
+        },
+        "expected": null,
+        "id": "US:EARN:AAPL:2026-09-24",
+        "importance": null,
+        "interpretation": null,
+        "kind": "EARNINGS",
+        "label": null,
+        "market": "US",
+        "previous": null,
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": null,
+          "quality": null,
+          "status": null,
+          "url": null
+        },
+        "title": "애플",
+        "unit": null
+      },
+      {
+        "actual": null,
+        "at": "2026-09-23T18:00:00.000000Z",
+        "blank_reason": "생산자 중요도 미제공 · 발표 해석 없음(macro_release_analysis 에 이 일정의 해석 행 없음)",
+        "code": "FOMC",
+        "date": "2026-09-24",
+        "earnings": null,
+        "expected": {
+          "consensus_captured_at": "2026-09-22T12:00:00.000000Z",
+          "consensus_source": "cme_fedwatch",
+          "model_nowcast": null,
+          "model_nowcast_as_of": "2026-09-22T12:00:00.000000Z",
+          "model_nowcast_source": "fedwatch_implied",
+          "survey_consensus": null
+        },
+        "id": "US:FED:FOMC:2026-09-23",
+        "importance": null,
+        "interpretation": null,
+        "kind": "MACRO",
+        "label": null,
+        "market": "US",
+        "previous": {
+          "initial": null,
+          "revised": null,
+          "value": null
+        },
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": null,
+          "quality": "OFFICIAL",
+          "status": null,
+          "url": "https://www.federalreserve.gov/"
+        },
+        "title": "FOMC",
+        "unit": "%"
+      },
+      {
+        "actual": null,
+        "at": "2026-09-24T12:15:00.000000Z",
+        "blank_reason": "생산자 중요도 미제공(원문 importance_raw 만) · 예상 숫자 없음(비-US 일정)",
+        "code": "ecb-rate",
+        "date": "2026-09-24",
+        "earnings": null,
+        "expected": null,
+        "id": "EUR:ECB:RATE:2026-09-24",
+        "importance": null,
+        "importance_raw": "high",
+        "interpretation": null,
+        "kind": "MACRO",
+        "label": null,
+        "market": "EUR",
+        "previous": {
+          "initial": null,
+          "revised": null,
+          "value": "2.15%"
+        },
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": "investing",
+          "quality": null,
+          "status": null,
+          "url": null
+        },
+        "title": "ECB Interest Rate Decision",
+        "unit": null
+      },
+      {
+        "actual": null,
+        "at": null,
+        "blank_reason": "생산자 중요도 미제공 · 발표 해석 없음(macro_release_analysis 에 이 일정의 해석 행 없음)",
+        "code": "PCE",
+        "date": "2026-09-25",
+        "earnings": null,
+        "expected": {
+          "consensus_captured_at": null,
+          "consensus_source": null,
+          "model_nowcast": null,
+          "model_nowcast_as_of": null,
+          "model_nowcast_source": null,
+          "survey_consensus": null
+        },
+        "id": "US:ECON:PCE:2026-09-25",
+        "importance": null,
+        "interpretation": null,
+        "kind": "MACRO",
+        "label": null,
+        "market": "US",
+        "previous": {
+          "initial": null,
+          "revised": null,
+          "value": null
+        },
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": null,
+          "quality": null,
+          "status": null,
+          "url": null
+        },
+        "title": "PCE",
+        "unit": null
+      },
+      {
+        "actual": null,
+        "at": "2026-10-01T23:00:00.000000Z",
+        "blank_reason": "생산자 중요도 미제공 · 예상치 없음(공식 일정만)",
+        "code": "CPI",
+        "date": "2026-10-02",
+        "earnings": null,
+        "expected": null,
+        "id": "KR:KOSTAT:CPI:2026-10-02",
+        "importance": null,
+        "interpretation": null,
+        "kind": "MACRO",
+        "label": "소비자물가",
+        "market": "KR",
+        "previous": null,
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": "출처: 통계청 국가통계포털(KOSIS) 발표일정",
+          "quality": "OFFICIAL",
+          "status": null,
+          "url": "https://kostat.go.kr/"
+        },
+        "title": "9월 소비자물가동향",
+        "unit": null
+      },
+      {
+        "actual": null,
+        "at": null,
+        "blank_reason": "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
+        "code": "005930",
+        "date": "2026-10-08",
+        "earnings": {
+          "basis": "statutory",
+          "deadline": null,
+          "estimated": null,
+          "n_samples": null
+        },
+        "expected": null,
+        "id": "KR:EARN:005930:2026-10-08",
+        "importance": null,
+        "interpretation": null,
+        "kind": "EARNINGS",
+        "label": null,
+        "market": "KR",
+        "previous": null,
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": null,
+          "quality": null,
+          "status": null,
+          "url": null
+        },
+        "title": "삼성전자",
+        "unit": null
+      },
+      {
+        "actual": null,
+        "at": "2026-10-15T01:00:00.000000Z",
+        "blank_reason": "생산자 중요도 미제공 · 예상치 없음(공식 일정만)",
+        "code": "BOK_RATE",
+        "date": "2026-10-15",
+        "earnings": null,
+        "expected": null,
+        "id": "KR:BOK:RATE:2026-10-15",
+        "importance": null,
+        "interpretation": null,
+        "kind": "MACRO",
+        "label": "기준금리",
+        "market": "KR",
+        "previous": null,
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": "출처: 통계청 국가통계포털(KOSIS) 발표일정",
+          "quality": "OFFICIAL",
+          "status": null,
+          "url": "https://www.bok.or.kr/"
+        },
+        "title": "한국은행 기준금리 결정",
+        "unit": null
+      },
+      {
+        "actual": null,
+        "at": null,
+        "blank_reason": "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
+        "code": "000660",
+        "date": "2026-10-23",
+        "earnings": {
+          "basis": "pattern",
+          "deadline": "2026-11-14",
+          "estimated": true,
+          "n_samples": 8
+        },
+        "expected": null,
+        "id": "KR:EARN:000660:2026-10-23",
+        "importance": null,
+        "interpretation": null,
+        "kind": "EARNINGS",
+        "label": null,
+        "market": "KR",
+        "previous": null,
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": null,
+          "quality": null,
+          "status": null,
+          "url": null
+        },
+        "title": "SK하이닉스",
+        "unit": null
+      },
+      {
+        "actual": null,
+        "at": null,
+        "blank_reason": "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
+        "code": "035720",
+        "date": "2026-11-06",
+        "earnings": {
+          "basis": null,
+          "deadline": null,
+          "estimated": null,
+          "n_samples": null
+        },
+        "expected": null,
+        "id": "KR:EARN:035720:2026-11-06",
+        "importance": null,
+        "interpretation": null,
+        "kind": "EARNINGS",
+        "label": null,
+        "market": "KR",
+        "previous": null,
+        "reaction": null,
+        "released_at": null,
+        "source": {
+          "attribution": null,
+          "quality": null,
+          "status": null,
+          "url": null
+        },
+        "title": "카카오",
+        "unit": null
+      }
+    ],
+    "sources": {
+      "kr_earnings": {
+        "kst_date": "2026-09-23",
+        "source": "DART+pattern",
+        "state": {
+          "as_of": "2026-09-23T03:00:00.250000Z",
+          "as_of_basis": "EXPORT_CUTOFF",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": null
+        }
+      },
+      "kr_macro": {
+        "attribution": "출처: 통계청 국가통계포털(KOSIS) 발표일정",
+        "state": {
+          "as_of": "2026-09-23T03:00:00.250000Z",
+          "as_of_basis": "EXPORT_CUTOFF",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": "OK"
+        }
+      },
+      "macro_analysis": {
+        "foreign_note": "비-US 일정은 제목 원문·중요도만 보존합니다(추적 kind·예상 숫자 없음).",
+        "observed_count": 1,
+        "reaction_history": {
+          "cpi": {
+            "axes": {
+              "us2y": {
+                "max_pct": 0.08,
+                "median_pct": 0.08,
+                "min_pct": 0.08,
+                "n": 1
+              }
+            },
+            "n": 1
+          }
+        },
+        "reaction_history_basis": "관측된 발표의 +30분 확인창 % 변화 — 예측이 아니라 표본 분포",
+        "state": {
+          "as_of": "2026-09-11T12:31:00.000000Z",
+          "as_of_basis": "SECTION",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": "OBSERVED"
+        },
+        "unobserved_count": 0
+      },
+      "us": {
+        "blank_reason": null,
+        "fetched_at": "2026-09-22T15:00:56.000000Z",
+        "kst_date": "2026-09-23",
+        "state": {
+          "as_of": "2026-09-23T02:59:00.000000Z",
+          "as_of_basis": "SECTION",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": null
+        }
+      }
+    },
+    "today_kst": "2026-09-23"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    }
+  ]
+}

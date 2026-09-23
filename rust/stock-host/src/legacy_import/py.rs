@@ -487,6 +487,65 @@ pub fn rfc3339_micros(micros: i64) -> Option<String> {
     Some(moment.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string())
 }
 
+/// `datetime.fromisoformat(text.replace("Z", "+00:00"))` — every `Z`
+/// replaced, nothing stripped (`fromisoformat` refuses spaces): the instant
+/// (a naive time read as UTC) and whether the text carried an offset
+/// (`MarketBrief._aware_iso`, the candidate contract's `_validate_iso_datetime`).
+pub fn fromisoformat_utc(text: &str) -> Option<(i64, bool)> {
+    let replaced = text.replace('Z', "+00:00");
+    let (local_us, offset_us) = fromisoformat(&replaced)?;
+    Some((
+        local_us.checked_sub(offset_us.unwrap_or(0))?,
+        offset_us.is_some(),
+    ))
+}
+
+/// The producers' `normalized(value)` date rule (`build_briefing_session_section`,
+/// `build_market_flow_analysis`): `str(value or "").strip()`, then `YYYYMMDD` →
+/// `YYYY-MM-DD`, a full `YYYY-MM-DD` as-is, anything else `None`.
+pub fn normalized_date(value: Option<&Value>) -> Option<String> {
+    let raw = match value {
+        Some(value) if truthy(value) => py_str(value),
+        _ => return None,
+    };
+    let raw = py_strip(&raw);
+    let bytes = raw.as_bytes();
+    if bytes.len() == 8 && bytes.iter().all(u8::is_ascii_digit) {
+        return Some(format!("{}-{}-{}", &raw[0..4], &raw[4..6], &raw[6..8]));
+    }
+    let dashed = bytes.len() == 10
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    dashed.then(|| raw.to_string())
+}
+
+/// `time_utils.is_expired(expires_at, now)`: `now > expires_at` (a naive stamp
+/// read as UTC), and an unparseable stamp is expired (the fail-safe direction).
+pub fn is_expired(expires_at: &str, now_us: i64) -> bool {
+    fromisoformat_utc(expires_at).is_none_or(|(expiry, _)| now_us > expiry)
+}
+
+/// Korea Standard Time (UTC+9, no daylight saving) of an instant.
+fn kst(micros: i64) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let moment = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(micros)?;
+    Some(moment.with_timezone(&chrono::FixedOffset::east_opt(9 * 3600)?))
+}
+
+/// The KST calendar date of an instant (`YYYY-MM-DD`) — the partition key of
+/// the dated ledgers and `today_kst` of the §15 models.
+pub fn kst_date(micros: i64) -> Option<String> {
+    Some(kst(micros)?.format("%Y-%m-%d").to_string())
+}
+
+/// An instant as an absolute KST wall time for reason sentences
+/// (`2026-09-23 18:33:05 KST`) — a published sentence never says "N분 전",
+/// which would change every minute (plan/UI.md §15).
+pub fn kst_text(micros: i64) -> Option<String> {
+    Some(kst(micros)?.format("%Y-%m-%d %H:%M:%S KST").to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,5 +663,47 @@ mod tests {
             rfc3339_micros(base + 219_509).as_deref(),
             Some("2026-09-23T03:12:20.219509Z")
         );
+    }
+
+    #[test]
+    fn contract_time_and_date_rules() {
+        let base = parse_iso_text("2026-09-23T03:12:20+00:00").unwrap();
+        assert_eq!(
+            fromisoformat_utc("2026-09-23T12:12:20+09:00"),
+            Some((base, true))
+        );
+        assert_eq!(
+            fromisoformat_utc("2026-09-23T03:12:20Z"),
+            Some((base, true))
+        );
+        assert_eq!(
+            fromisoformat_utc("2026-09-23T03:12:20"),
+            Some((base, false))
+        );
+        // fromisoformat does not strip.
+        assert_eq!(fromisoformat_utc(" 2026-09-23T03:12:20Z"), None);
+        assert!(is_expired("2026-09-23T03:12:19Z", base));
+        assert!(
+            !is_expired("2026-09-23T03:12:20Z", base),
+            "now > expiry, not >="
+        );
+        assert!(is_expired("garbage", base), "unparseable = expired");
+        assert_eq!(
+            normalized_date(Some(&json!("20260922"))).as_deref(),
+            Some("2026-09-22")
+        );
+        assert_eq!(
+            normalized_date(Some(&json!(" 2026-09-22 "))).as_deref(),
+            Some("2026-09-22")
+        );
+        assert_eq!(
+            normalized_date(Some(&json!(20260922))).as_deref(),
+            Some("2026-09-22")
+        );
+        assert_eq!(normalized_date(Some(&json!("2026-09-22T00:00:00Z"))), None);
+        assert_eq!(normalized_date(Some(&json!(""))), None);
+        assert_eq!(normalized_date(None), None);
+        assert_eq!(kst_date(base).as_deref(), Some("2026-09-23"));
+        assert_eq!(kst_text(base).as_deref(), Some("2026-09-23 12:12:20 KST"));
     }
 }

@@ -1,0 +1,36 @@
+{
+  "schema_version": "us_shadow_book.v2",
+  "pending": [
+    {
+      "symbol": "AAPL",
+      "band_state": "ARMED"
+    },
+    {
+      "symbol": "MSFT",
+      "band_state": "ARMED"
+    },
+    {
+      "symbol": "NVDA",
+      "band_state": "WAITING_BAND"
+    },
+    {
+      "symbol": "AMZN",
+      "band_state": null
+    },
+    "junk"
+  ],
+  "positions": {
+    "TSLA": {
+      "symbol": "TSLA",
+      "qty": 3
+    },
+    "BRK.B": {
+      "symbol": "BRK.B",
+      "qty": 1
+    },
+    "X": {
+      "symbol": ""
+    },
+    "Y": "junk"
+  }
+}

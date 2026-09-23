@@ -16,8 +16,21 @@ use tokio::sync::{Notify, mpsc};
 /// Per-client outbound queue bound (§14).
 pub const CLIENT_QUEUE: usize = 64;
 
-/// Invalidation topics, in `hello` order.
-pub const TOPICS: [&str; 3] = ["safety", "index_strip", "symbols"];
+/// Invalidation topics, in `hello` order (§14, then §15 — the two candidate
+/// views are separate topics).
+pub const TOPICS: [&str; 11] = [
+    "safety",
+    "index_strip",
+    "symbols",
+    "briefing",
+    "sector_flow",
+    "calendar",
+    "event_radar",
+    "automation",
+    "candidates_top5",
+    "candidates_full",
+    "session_reports",
+];
 
 struct Client {
     id: u64,

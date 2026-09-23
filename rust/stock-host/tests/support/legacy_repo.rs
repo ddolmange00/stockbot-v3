@@ -9,19 +9,48 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use stock_host::legacy_import::SourceId;
+use stock_host::legacy_import::{KR_LEDGER_DIR, SourceId, US_CANDIDATES_DIR, US_LEDGER_DIR};
 
 /// `tests/fixtures/legacy`.
 pub fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy")
 }
 
-/// The fixture file behind each source (the control-request source is a directory).
+/// The fixture file behind each source; the control requests, the candidate
+/// files, the dated ledgers and the report store are directories.
 pub fn fixture_name(source: SourceId) -> &'static str {
     match source {
         SourceId::ControlRequests => "control_requests",
         SourceId::RunnerPid => "trade_runner.pid",
+        SourceId::UsCandidates => "us_candidates",
+        SourceId::KrTradeEvents => "kr_trade_events",
+        SourceId::UsTradeEvents => "us_trade_events",
+        SourceId::MarketBriefs => "market_briefs",
         other => other.file_name(),
+    }
+}
+
+/// Where a directory-backed source's files go (`None` for a single file).
+pub fn directory_of(source: SourceId) -> Option<&'static str> {
+    match source {
+        SourceId::ControlRequests | SourceId::MarketBriefs => Some(source.rel_path()),
+        SourceId::UsCandidates => Some(US_CANDIDATES_DIR),
+        SourceId::KrTradeEvents => Some(KR_LEDGER_DIR),
+        SourceId::UsTradeEvents => Some(US_LEDGER_DIR),
+        _ => None,
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
     }
 }
 
@@ -58,11 +87,7 @@ impl LegacyRepo {
         let to = self.path(source);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         if from.is_dir() {
-            std::fs::create_dir_all(&to).unwrap();
-            for entry in std::fs::read_dir(&from).unwrap() {
-                let entry = entry.unwrap();
-                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
-            }
+            copy_tree(&from, &to);
         } else if source == SourceId::SurfaceSnapshot {
             let text = std::fs::read_to_string(&from).unwrap();
             let mut document: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -107,9 +132,11 @@ impl LegacyRepo {
         }
     }
 
-    /// Where `source` lives under this root.
+    /// Where `source` lives under this root (the directory of a
+    /// directory-backed source).
     pub fn path(&self, source: SourceId) -> PathBuf {
-        self.0.join(source.rel_path())
+        self.0
+            .join(directory_of(source).unwrap_or(source.rel_path()))
     }
 
     /// The root.

@@ -1,37 +1,52 @@
 //! The importer thread: poll the legacy files, rebuild the read models,
 //! publish a new snapshot only when its content changed, and invalidate.
 //!
-//! Requests never parse anything: they read the last [`Published`] bytes from
-//! the [`Store`]. The thread re-evaluates the models on every tick even when no
+//! Requests never parse the export: they read the last [`Published`] bytes
+//! from the [`Store`]. (A session-report body is the one read made at request
+//! time — [`Store::report`] builds it and keeps the last eight in an LRU; when
+//! the index or the AI commentary date changes, the tick builds the latest
+//! brief of each kind ahead, so the first request after a new brief is served
+//! from memory.) The thread re-evaluates the models on every tick even when no
 //! file changed, because several rules are clocks, not files — the export's
 //! 5-minute staleness, a live value's 5-minute age, the worker session's age,
-//! the watchdog check's age, VIX's 36 hours and a kill switch's
-//! `auto_release_at` — and the runner's liveness is a process-table fact. A
-//! tick that only moves a clock-only field (`ModelOutput::volatile`, i.e.
+//! the watchdog check's age, VIX's 36 hours, a kill switch's
+//! `auto_release_at`, a scan's `scan_freshness`, a candidate file's
+//! `expires_at`, the KST date (today's trade-event partition, the calendar's
+//! `today_kst`) — and the runner's liveness is a process-table fact. A tick
+//! that only moves a clock-only field (`ModelOutput::volatile`, i.e.
 //! `surface_snapshot.age_sec`) publishes nothing, so `age_sec` is the age *at*
 //! `generated_at` and the ETag stays put until something a reader acts on
 //! changes.
 //!
+//! The thread also keeps the alert onset memory (`models::Context::memory`)
+//! and the symbol dictionary index ([`NameIndex`], rebuilt when a master changes).
+//!
 //! Every tick runs under `catch_unwind`, and the thread records when it last
-//! finished one ([`ImporterStatus`]); the health handler reads that at request
-//! time, so a stopped importer is reported even though it can no longer
-//! publish anything itself.
+//! finished one ([`ImporterStatus`], the wall clock at the tick's end — a long
+//! import does not age the last completed tick); the health handler reads that
+//! at request time, so a stopped importer is reported even though it can no
+//! longer publish anything itself.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
+use super::briefing::{self, AiDate, NameIndex, View};
 use super::envelope::{Effort, Published, SourceFile, stable_key};
 use super::hub::Hub;
-use super::models::{self, Context, HealthFacts, ModelOutput};
+use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
+use crate::legacy_import::reports::{Catalog, ReportEntry};
 use crate::legacy_import::rules::OsProcessQuery;
 use crate::legacy_import::universe::UniverseItem;
-use crate::legacy_import::{Importer, Outcome, SourceId, system_time_us};
+use crate::legacy_import::{FileMeta, Importer, Outcome, SourceId, system_time_us};
+
+/// Session-report bodies kept built (plan/UI.md §15: LRU 8).
+pub const REPORT_CACHE: usize = 8;
 
 /// Wall clock, µs since the Unix epoch (0 if the clock is before 1970).
 pub fn now_us() -> i64 {
@@ -89,14 +104,156 @@ impl Drop for RunningGuard<'_> {
     }
 }
 
+/// One published read model: its schema and its last snapshot.
+#[derive(Debug)]
+struct Slot {
+    schema: &'static str,
+    published: RwLock<Arc<Published>>,
+}
+
+/// Which read model (the order of `Store::models`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Model {
+    /// `ui.safety.v1`.
+    Safety,
+    /// `ui.index_strip.v1`.
+    IndexStrip,
+    /// `ui.symbol_dictionary.v1`.
+    Dictionary,
+    /// `ui.briefing.v1`.
+    Briefing,
+    /// `ui.sector_flow.v1`.
+    SectorFlow,
+    /// `ui.calendar.v1`.
+    Calendar,
+    /// `ui.event_radar.v1`.
+    EventRadar,
+    /// `ui.automation.v1`.
+    Automation,
+    /// `ui.candidate_row.v1`, `view=top5`.
+    CandidatesTop5,
+    /// `ui.candidate_row.v1`, `view=full`.
+    CandidatesFull,
+    /// `ui.session_report_index.v1`.
+    SessionReports,
+}
+
+impl Model {
+    const ALL: [Model; 11] = [
+        Model::Safety,
+        Model::IndexStrip,
+        Model::Dictionary,
+        Model::Briefing,
+        Model::SectorFlow,
+        Model::Calendar,
+        Model::EventRadar,
+        Model::Automation,
+        Model::CandidatesTop5,
+        Model::CandidatesFull,
+        Model::SessionReports,
+    ];
+
+    /// `(invalidation topic, schema)`. The two candidate views are separate
+    /// topics (§15 review): a change to the full list alone does not make the
+    /// board refetch its top five.
+    const fn identity(self) -> (&'static str, &'static str) {
+        match self {
+            Model::Safety => ("safety", models::SAFETY),
+            Model::IndexStrip => ("index_strip", models::INDEX_STRIP),
+            Model::Dictionary => ("symbols", models::SYMBOL_DICTIONARY),
+            Model::Briefing => ("briefing", briefing::BRIEFING),
+            Model::SectorFlow => ("sector_flow", briefing::SECTOR_FLOW),
+            Model::Calendar => ("calendar", briefing::CALENDAR),
+            Model::EventRadar => ("event_radar", briefing::EVENT_RADAR),
+            Model::Automation => ("automation", briefing::AUTOMATION),
+            Model::CandidatesTop5 => ("candidates_top5", briefing::CANDIDATE_ROW),
+            Model::CandidatesFull => ("candidates_full", briefing::CANDIDATE_ROW),
+            Model::SessionReports => ("session_reports", briefing::SESSION_REPORT_INDEX),
+        }
+    }
+}
+
+/// A built body's key: the brief file's path, length and mtime, and the AI
+/// commentary date its `ai` block was judged against.
+pub type ReportKey = (PathBuf, FileMeta, AiDate);
+
+/// The built bodies, most recent first.
+type ReportEntries = Vec<(ReportKey, Arc<Published>)>;
+
+/// The last [`REPORT_CACHE`] session-report bodies built, most recent first,
+/// keyed by [`ReportKey`]: a rewritten file, or a new AI commentary date, is
+/// a new key. Only a body that was read and passed its checks is kept — a
+/// refused body and a read that failed are built again on the next request.
+#[derive(Debug, Default)]
+pub struct ReportCache {
+    entries: Mutex<ReportEntries>,
+}
+
+impl ReportCache {
+    fn lock(&self) -> MutexGuard<'_, ReportEntries> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The cached body, moved to the front.
+    pub fn get(&self, key: &ReportKey) -> Option<Arc<Published>> {
+        let mut entries = self.lock();
+        let index = entries.iter().position(|(known, _)| known == key)?;
+        let entry = entries.remove(index);
+        let published = Arc::clone(&entry.1);
+        entries.insert(0, entry);
+        Some(published)
+    }
+
+    /// Caches a body, evicting the least recently used past [`REPORT_CACHE`].
+    pub fn put(&self, key: ReportKey, published: Arc<Published>) {
+        let mut entries = self.lock();
+        entries.retain(|(known, _)| *known != key);
+        entries.insert(0, (key, published));
+        entries.truncate(REPORT_CACHE);
+    }
+
+    /// Cached bodies.
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Whether nothing is cached.
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+}
+
+/// Builds one `ui.session_report.v1` envelope: `Ok((envelope, keep))` —
+/// `keep` when the body was read and passed (a refused body is served with
+/// `data: null` but not kept) — or `Err` for a read that failed.
+pub fn build_report(
+    entry: &ReportEntry,
+    ai: &AiDate,
+    now_us: i64,
+) -> Result<(Published, bool), String> {
+    let (data, files) = briefing::report_body(entry, ai)?;
+    let keep = !data.is_null();
+    let published = Published::build(
+        briefing::SESSION_REPORT,
+        &data,
+        &files,
+        now_us,
+        String::new(),
+        Effort::Published,
+    );
+    Ok((published, keep))
+}
+
 /// The published read models every request reads.
 #[derive(Debug)]
 pub struct Store {
-    safety: RwLock<Arc<Published>>,
-    index_strip: RwLock<Arc<Published>>,
-    dictionary: RwLock<Arc<Published>>,
+    models: Vec<Slot>,
     health: RwLock<Arc<HealthCore>>,
     universe: RwLock<Arc<Universe>>,
+    reports: RwLock<Arc<Option<Catalog>>>,
+    /// The AI commentary date of the last tick's export.
+    ai: RwLock<Arc<AiDate>>,
+    bodies: ReportCache,
     status: ImporterStatus,
     poll: Duration,
 }
@@ -109,24 +266,27 @@ fn write<T>(slot: &RwLock<Arc<T>>, value: T) {
     *slot.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(value);
 }
 
-fn empty(schema: &'static str) -> RwLock<Arc<Published>> {
-    // Replaced by the first tick, which runs before the socket accepts.
-    RwLock::new(Arc::new(Published::build(
-        schema,
-        &Value::Null,
-        &[],
-        0,
-        String::new(),
-        Effort::Dynamic,
-    )))
-}
-
 impl Store {
     fn new(poll: Duration) -> Store {
         Store {
-            safety: empty(models::SAFETY),
-            index_strip: empty(models::INDEX_STRIP),
-            dictionary: empty(models::SYMBOL_DICTIONARY),
+            models: Model::ALL
+                .into_iter()
+                .map(|model| {
+                    let (_, schema) = model.identity();
+                    // Replaced by the first tick, which runs before the socket accepts.
+                    Slot {
+                        schema,
+                        published: RwLock::new(Arc::new(Published::build(
+                            schema,
+                            &Value::Null,
+                            &[],
+                            0,
+                            String::new(),
+                            Effort::Dynamic,
+                        ))),
+                    }
+                })
+                .collect(),
             health: RwLock::new(Arc::new(HealthCore {
                 data: Value::Null,
                 files: Vec::new(),
@@ -136,24 +296,43 @@ impl Store {
                 us: Outcome::Missing,
                 files: Vec::new(),
             })),
+            reports: RwLock::new(Arc::new(None)),
+            ai: RwLock::new(Arc::new(AiDate::Unknown(
+                "임포터가 아직 한 번도 틱을 마치지 못함".to_string(),
+            ))),
+            bodies: ReportCache::default(),
             status: ImporterStatus::default(),
             poll,
         }
     }
 
+    fn slot(&self, model: Model) -> &Slot {
+        // `models` is built from `Model::ALL`, in that order.
+        let index = Model::ALL
+            .iter()
+            .position(|known| *known == model)
+            .unwrap_or_default();
+        &self.models[index]
+    }
+
+    /// The last published snapshot of `model`.
+    pub fn model(&self, model: Model) -> Arc<Published> {
+        read(&self.slot(model).published)
+    }
+
     /// `ui.safety.v1`.
     pub fn safety(&self) -> Arc<Published> {
-        read(&self.safety)
+        self.model(Model::Safety)
     }
 
     /// `ui.index_strip.v1`.
     pub fn index_strip(&self) -> Arc<Published> {
-        read(&self.index_strip)
+        self.model(Model::IndexStrip)
     }
 
     /// `ui.symbol_dictionary.v1`.
     pub fn dictionary(&self) -> Arc<Published> {
-        read(&self.dictionary)
+        self.model(Model::Dictionary)
     }
 
     /// The health model's importer-built part.
@@ -164,6 +343,46 @@ impl Store {
     /// The universe the search reads.
     pub fn universe(&self) -> Arc<Universe> {
         read(&self.universe)
+    }
+
+    /// The session-report index a report request resolves against (`None`
+    /// while the store is missing or unreadable).
+    pub fn reports(&self) -> Arc<Option<Catalog>> {
+        read(&self.reports)
+    }
+
+    /// The AI commentary date a report body is judged against.
+    pub fn ai_date(&self) -> Arc<AiDate> {
+        read(&self.ai)
+    }
+
+    fn report_key(&self, entry: &ReportEntry) -> ReportKey {
+        (entry.path.clone(), entry.meta, (*self.ai_date()).clone())
+    }
+
+    /// The kept body of `entry`, when there is one for the current AI date.
+    pub fn cached_report(&self, entry: &ReportEntry) -> Option<Arc<Published>> {
+        self.bodies.get(&self.report_key(entry))
+    }
+
+    /// The body of `entry`: kept, or built now (and kept when it passed).
+    /// `Err` is a read that failed — contention, a vanished file — not kept.
+    pub fn report(&self, entry: &ReportEntry) -> Result<Arc<Published>, String> {
+        let key = self.report_key(entry);
+        if let Some(kept) = self.bodies.get(&key) {
+            return Ok(kept);
+        }
+        let (published, keep) = build_report(entry, &key.2, now_us())?;
+        let published = Arc::new(published);
+        if keep {
+            self.bodies.put(key, Arc::clone(&published));
+        }
+        Ok(published)
+    }
+
+    /// The kept bodies (diagnostics and tests).
+    pub fn report_cache(&self) -> &ReportCache {
+        &self.bodies
     }
 
     /// `importer{alive, last_tick_at}`: alive while the thread runs and has
@@ -204,6 +423,8 @@ pub struct Materializer {
     store: Arc<Store>,
     hub: Arc<Hub>,
     facts: ProcessFacts,
+    names: NameIndex,
+    onsets: OnsetMemory,
     first: bool,
 }
 
@@ -217,6 +438,8 @@ impl Materializer {
             store: Arc::new(Store::new(facts.poll)),
             hub,
             facts,
+            names: NameIndex::default(),
+            onsets: OnsetMemory::new(),
             first: true,
         }
     }
@@ -226,19 +449,16 @@ impl Materializer {
         Arc::clone(&self.store)
     }
 
-    /// Publishes `output` when its stable content changed; returns the new id.
-    fn publish(
-        slot: &RwLock<Arc<Published>>,
-        schema: &'static str,
-        output: &ModelOutput,
-        now_us: i64,
-    ) -> Option<String> {
+    /// Publishes `output` as `model` when its stable content changed; returns
+    /// the new id.
+    fn publish(&self, model: Model, output: &ModelOutput, now_us: i64) -> Option<String> {
+        let slot = self.store.slot(model);
         let key = stable_key(&output.data, &output.files, output.volatile);
-        if read(slot).stable_key == key {
+        if read(&slot.published).stable_key == key {
             return None;
         }
         let published = Published::build(
-            schema,
+            slot.schema,
             &output.data,
             &output.files,
             now_us,
@@ -246,31 +466,68 @@ impl Materializer {
             Effort::Published,
         );
         let id = published.snapshot_id.clone();
-        write(slot, published);
+        write(&slot.published, published);
         Some(id)
     }
 
     /// One poll: re-import changed files, rebuild, publish, invalidate.
     pub fn tick(&mut self, now_us: i64) -> TickReport {
-        let changed = self.importer.poll();
+        let changed = self.importer.poll_at(now_us);
         let mut report = TickReport::default();
-        let (safety, strip) = {
-            let ctx = Context::new(&self.importer, &OsProcessQuery, now_us);
-            (models::safety(&ctx), models::index_strip(&ctx))
-        };
-        if let Some(id) = Self::publish(&self.store.safety, models::SAFETY, &safety, now_us) {
-            report.invalidated.push(("safety", id));
+        let masters_changed = self.first
+            || changed.contains(SourceId::KisSectorMaster)
+            || changed.contains(SourceId::UsUniverseMaster);
+        if masters_changed {
+            let s = &self.importer.sources;
+            self.names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
         }
-        if let Some(id) =
-            Self::publish(&self.store.index_strip, models::INDEX_STRIP, &strip, now_us)
-        {
-            report.invalidated.push(("index_strip", id));
+        let index_changed = self.first || changed.contains(SourceId::MarketBriefs);
+        if index_changed {
+            write(
+                &self.store.reports,
+                self.importer
+                    .sources
+                    .market_briefs
+                    .outcome
+                    .loaded()
+                    .cloned(),
+            );
+        }
+        let (built, onsets, ai) = {
+            let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
+            let view = View::new(&ctx, &self.names);
+            let built: Vec<(Model, ModelOutput)> = vec![
+                (Model::Safety, models::safety(&ctx)),
+                (Model::IndexStrip, models::index_strip(&ctx)),
+                (Model::Briefing, briefing::briefing(&view)),
+                (Model::SectorFlow, briefing::sector_flow(&view)),
+                (Model::Calendar, briefing::calendar(&view)),
+                (Model::EventRadar, briefing::event_radar(&view)),
+                (Model::Automation, briefing::automation(&view)),
+                (
+                    Model::CandidatesTop5,
+                    briefing::candidates(&view, Some(briefing::TOP_CANDIDATES)),
+                ),
+                (Model::CandidatesFull, briefing::candidates(&view, None)),
+                (Model::SessionReports, briefing::report_index(&view)),
+            ];
+            (built, ctx.memory.clone(), briefing::ai_date(&view))
+        };
+        self.onsets = onsets;
+        for (model, output) in &built {
+            if let Some(id) = self.publish(*model, output, now_us) {
+                report.invalidated.push((model.identity().0, id));
+            }
+        }
+        let ai_changed = *self.store.ai_date() != ai;
+        if ai_changed {
+            write(&self.store.ai, ai);
+        }
+        if index_changed || ai_changed {
+            self.prebuild_reports();
         }
         let symbol_files = models::symbol_files(&self.importer);
-        if self.first
-            || changed.contains(SourceId::KisSectorMaster)
-            || changed.contains(SourceId::UsUniverseMaster)
-        {
+        if masters_changed {
             let s = &self.importer.sources;
             let universe = Universe {
                 kr: s.kr_master.outcome.clone(),
@@ -283,30 +540,30 @@ impl Materializer {
                 volatile: &[],
             };
             write(&self.store.universe, universe);
-            if let Some(id) = Self::publish(
-                &self.store.dictionary,
-                models::SYMBOL_DICTIONARY,
-                &dictionary,
-                now_us,
-            ) {
+            if let Some(id) = self.publish(Model::Dictionary, &dictionary, now_us) {
                 report.invalidated.push(("symbols", id));
             }
         }
-        let files = models::health_files(&[&safety.files, &strip.files, &symbol_files]);
-        let published = [
-            self.store.safety(),
-            self.store.index_strip(),
-            self.store.dictionary(),
-        ];
+        let mut groups: Vec<&[SourceFile]> =
+            built.iter().map(|(_, output)| &output.files[..]).collect();
+        groups.push(&symbol_files);
+        let files = models::health_files(&groups);
         let facts = HealthFacts {
             bind: &self.facts.bind,
             started_at_us: self.facts.started_at_us,
             pid: std::process::id(),
             poll_interval_ms: u64::try_from(self.facts.poll.as_millis()).unwrap_or(u64::MAX),
             assets: &self.facts.assets,
-            read_models: published
+            read_models: Model::ALL
                 .iter()
-                .map(|p| (p.schema, p.snapshot_id.clone(), p.generated_at.clone()))
+                .map(|model| {
+                    let published = self.store.model(*model);
+                    (
+                        published.schema,
+                        published.snapshot_id.clone(),
+                        published.generated_at.clone(),
+                    )
+                })
                 .collect(),
         };
         let health = models::health(&self.importer, &files, &facts);
@@ -321,8 +578,25 @@ impl Materializer {
         for (topic, id) in &report.invalidated {
             self.hub.broadcast(topic, id);
         }
-        self.store.status.ticked(now_us);
+        // The wall clock at the end: `now_us` is when the tick began (or a
+        // test's clock), and a long import must not age the last completed tick.
+        self.store.status.ticked(self::now_us());
         report
+    }
+
+    /// Builds the latest brief of each kind for the current AI date (§15
+    /// review: a first request measured 72.6 ms at p95), before the tick's
+    /// invalidations go out — the client that refetches the index then finds
+    /// the new brief built. A brief that cannot be read now is left to the
+    /// request, which answers it as temporary.
+    fn prebuild_reports(&self) {
+        let catalog = self.store.reports();
+        let Some(catalog) = catalog.as_ref() else {
+            return;
+        };
+        for entry in catalog.latest_by_kind() {
+            let _built = self.store.report(entry);
+        }
     }
 
     /// Runs the first tick now, so nothing is served unpublished, and marks
@@ -360,5 +634,61 @@ impl Materializer {
                     }
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_report_cache_keeps_the_eight_most_recent() {
+        let cache = ReportCache::default();
+        let published = |n: u64| {
+            Arc::new(Published::build(
+                "x",
+                &serde_json::json!(n),
+                &[],
+                0,
+                String::new(),
+                Effort::Dynamic,
+            ))
+        };
+        let today = AiDate::Known("2026-09-23".to_string());
+        let key = |n: u64| {
+            (
+                PathBuf::from(format!("r{n}.json")),
+                FileMeta {
+                    len: n,
+                    modified_us: Some(1),
+                },
+                today.clone(),
+            )
+        };
+        for n in 0..8 {
+            cache.put(key(n), published(n));
+        }
+        assert_eq!(cache.len(), 8);
+        assert!(cache.get(&key(0)).is_some(), "0 is now the most recent");
+        cache.put(key(8), published(8));
+        assert_eq!(cache.len(), REPORT_CACHE);
+        assert!(cache.get(&key(1)).is_none(), "the least recent is evicted");
+        assert!(cache.get(&key(0)).is_some());
+        // A rewritten file (another length or mtime) is another key, and so
+        // is another AI commentary date.
+        let (path, _, ai) = key(2);
+        let rewritten = (
+            path.clone(),
+            FileMeta {
+                len: 99,
+                modified_us: Some(1),
+            },
+            ai,
+        );
+        assert!(cache.get(&rewritten).is_none());
+        let (_, meta, _) = key(2);
+        let redated = (path, meta, AiDate::Known("2026-09-24".to_string()));
+        assert!(cache.get(&redated).is_none());
+        assert!(cache.get(&key(2)).is_some());
     }
 }

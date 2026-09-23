@@ -1,0 +1,153 @@
+{
+  "schema_version": "market_brief.v1",
+  "briefing_id": "brief_20260923_intraday_1",
+  "kind": "INTRADAY",
+  "market": "KR",
+  "session_date": "2026-09-23",
+  "sequence": 1,
+  "data_cutoff": "2026-09-23T01:30:00+00:00",
+  "source_snapshot_ids": [
+    "surface:synthetic",
+    "candidate:kr-run-1"
+  ],
+  "previous_brief_id": "brief_20260923_premarket_1",
+  "supersedes_brief_id": null,
+  "sections": [
+    {
+      "name": "breadth",
+      "health": "VALID",
+      "facts": [
+        {
+          "label": "market_context",
+          "value": {
+            "asof_session": "2026-09-22",
+            "advance_ratio": 0.54
+          },
+          "source_snapshot_id": "surface:synthetic"
+        }
+      ],
+      "missing_capabilities": []
+    },
+    {
+      "name": "scenario_changes",
+      "health": "VALID",
+      "facts": [
+        {
+          "label": "scenario_transition_events",
+          "value": [
+            {
+              "n": 0,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 1,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 2,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 3,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 4,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 5,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 6,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 7,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 8,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 9,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 10,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 11,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 12,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 13,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 14,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 15,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 16,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 17,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 18,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 19,
+              "symbol": "005930",
+              "event": "ARMED"
+            }
+          ],
+          "source_snapshot_id": "candidate:kr-run-1"
+        }
+      ],
+      "missing_capabilities": []
+    },
+    {
+      "name": "flows",
+      "health": "UNSUPPORTED",
+      "facts": [],
+      "missing_capabilities": [
+        "KR_INVESTOR_FLOW_INTRADAY"
+      ]
+    }
+  ]
+}

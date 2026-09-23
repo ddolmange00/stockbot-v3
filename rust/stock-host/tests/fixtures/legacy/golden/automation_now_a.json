@@ -1,0 +1,105 @@
+{
+  "data": {
+    "markets": {
+      "KR": {
+        "as_of": "2026-09-23T03:00:00.250000Z",
+        "as_of_basis": "EXPORT_CUTOFF",
+        "blank_reason": "체결 원장 2행 판독 불가 — 체결 수에서 제외",
+        "fill_partition_date": "2026-09-23",
+        "holding_count": 2,
+        "lane_counts": {
+          "ENTERED": 1,
+          "EXPIRED": 1,
+          "INVALIDATED": null,
+          "READY": 1,
+          "REQUESTED": 0,
+          "WATCHING": 2
+        },
+        "lane_status": {
+          "ENTERED": {
+            "missing_capability": null,
+            "status": "SUPPORTED"
+          },
+          "EXPIRED": {
+            "missing_capability": null,
+            "status": "SUPPORTED"
+          },
+          "INVALIDATED": {
+            "missing_capability": "INVALIDATION_FEED",
+            "status": "UNSUPPORTED"
+          },
+          "READY": {
+            "missing_capability": null,
+            "status": "SUPPORTED"
+          },
+          "REQUESTED": {
+            "missing_capability": null,
+            "status": "SUPPORTED"
+          },
+          "WATCHING": {
+            "missing_capability": null,
+            "status": "SUPPORTED"
+          }
+        },
+        "today_fill_count": 3,
+        "trading_date": "2026-09-23",
+        "waiting_count": 3
+      },
+      "US": {
+        "as_of": "<book mtime>",
+        "as_of_basis": "FILE_MTIME",
+        "blank_reason": "2026-09-23 체결 원장 파티션 없음 — 체결 0건(마지막 파티션 2026-09-22)",
+        "fill_partition_date": "2026-09-23",
+        "holding_count": 2,
+        "lane_counts": {
+          "ARMED": 2,
+          "UNKNOWN": 1,
+          "WAITING_BAND": 1
+        },
+        "lane_status": {
+          "ARMED": {
+            "missing_capability": null,
+            "status": "SUPPORTED"
+          },
+          "UNKNOWN": {
+            "missing_capability": null,
+            "status": "SUPPORTED"
+          },
+          "WAITING_BAND": {
+            "missing_capability": null,
+            "status": "SUPPORTED"
+          }
+        },
+        "today_fill_count": 0,
+        "trading_date": "2026-09-22",
+        "waiting_count": 4
+      }
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_shadow_book",
+      "path": "data/us/state/us_shadow_book.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_trade_events",
+      "path": "data/ledger/counterfactual/trade_events-2026-09-23.jsonl",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "오늘(KST) 체결 원장 파티션 없음 — 체결 0건(생산자 규칙)",
+      "name": "us_trade_events",
+      "path": "data/us/ledger/counterfactual/trade_events-2026-09-23.jsonl",
+      "status": "MISSING"
+    }
+  ]
+}

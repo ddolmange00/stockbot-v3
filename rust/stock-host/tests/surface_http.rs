@@ -15,7 +15,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use legacy_repo::LegacyRepo;
+use legacy_repo::{LegacyRepo, fixtures};
 use serde_json::{Value, json};
 use stock_host::legacy_import::SourceId;
 use stock_host::surface_http::envelope::{canonical_json, snapshot_id};
@@ -231,7 +231,8 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     let health = get(addr, "/api/v1/health").await.json();
     assert_eq!(health["schema"], "ui.health.v1");
     assert_eq!(health["data"]["bind"], addr.to_string());
-    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 14);
+    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 19);
+    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 11);
     assert_eq!(health["data"]["assets"]["status"], "MISSING");
     assert_eq!(health["data"]["importer"]["alive"], true);
     assert_eq!(health["data"]["importer"]["blank_reason"], Value::Null);
@@ -295,6 +296,198 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     assert_eq!(blank["data"]["query"], "");
     assert_eq!(blank["data"]["results"], json!([]));
 
+    running.stop().await.unwrap();
+}
+
+/// §15: every briefing read model is served with the §14 envelope and ETag;
+/// the report routes validate their parameters (`422`), answer an unknown
+/// brief with `404`, cap list facts in the body and page the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn briefing_routes_serve_their_read_models() {
+    let repo = LegacyRepo::full("http-briefing");
+    let running = serve(&repo).await;
+    let addr = running.addr;
+    for (path, schema) in [
+        ("/api/v1/briefing", "ui.briefing.v1"),
+        ("/api/v1/sector-flow", "ui.sector_flow.v1"),
+        ("/api/v1/calendar", "ui.calendar.v1"),
+        ("/api/v1/events", "ui.event_radar.v1"),
+        ("/api/v1/automation/summary", "ui.automation.v1"),
+        ("/api/v1/candidates", "ui.candidate_row.v1"),
+        ("/api/v1/candidates?view=full", "ui.candidate_row.v1"),
+        ("/api/v1/briefing/reports", "ui.session_report_index.v1"),
+    ] {
+        let reply = get_with(addr, path, &[("Accept-Encoding", "br")]).await;
+        assert_eq!(reply.status, 200, "{path}");
+        let body = reply.json();
+        assert_eq!(body["schema"], schema, "{path}");
+        assert_eq!(rehash(&body), body["snapshot_id"], "{path}");
+        let tag = reply.header("etag").unwrap().to_string();
+        let cached = get_with(addr, path, &[("If-None-Match", &tag)]).await;
+        assert_eq!(cached.status, 304, "{path}");
+    }
+    assert_eq!(
+        get(addr, "/api/v1/candidates").await.json()["data"]["view"],
+        "top5"
+    );
+    assert_eq!(
+        get(addr, "/api/v1/candidates?view=full").await.json()["data"]["view"],
+        "full"
+    );
+    let bad = get(addr, "/api/v1/candidates?view=all").await;
+    assert_eq!(bad.status, 422);
+    assert_eq!(bad.json()["error_code"], "INVALID_VIEW");
+
+    // The latest INTRADAY brief by default, list facts capped.
+    let path = "/api/v1/briefing/report?date=2026-09-23&kind=INTRADAY";
+    let report = get_with(addr, path, &[("Accept-Encoding", "br")]).await;
+    assert_eq!(report.status, 200);
+    let body = report.json();
+    assert_eq!(body["schema"], "ui.session_report.v1");
+    assert_eq!(body["data"]["sequence"], 2);
+    assert_eq!(body["data"]["sections"][1]["facts"][0]["truncated"], true);
+    // Whether the AI commentary belongs beside it is the server's verdict (§15 review).
+    assert_eq!(body["data"]["ai"]["kst_date"], "2026-09-23");
+    assert_eq!(body["data"]["ai"]["available"], true);
+    assert_eq!(
+        body["source"]["files"][0]["path"],
+        "data/state/market_briefs/2026-09-23/INTRADAY/0002_brief_20260923_intraday_2.json"
+    );
+    assert_eq!(rehash(&body), body["snapshot_id"]);
+    let tag = report.header("etag").unwrap().to_string();
+    assert_eq!(
+        get_with(addr, path, &[("If-None-Match", &tag)])
+            .await
+            .status,
+        304,
+        "the cached body keeps its id"
+    );
+    let first = get(
+        addr,
+        "/api/v1/briefing/report?date=20260923&kind=INTRADAY&sequence=1",
+    )
+    .await
+    .json();
+    assert_eq!(first["data"]["sequence"], 1);
+    // A defect only the body shows: 200, data null, the reason on the file entry.
+    let defect = get(
+        addr,
+        "/api/v1/briefing/report?date=2026-09-23&kind=PREMARKET&sequence=2",
+    )
+    .await
+    .json();
+    assert_eq!(defect["data"], Value::Null);
+    assert_eq!(defect["source"]["files"][0]["status"], "UNREADABLE");
+    // Its facts page runs the same checks: no values from a refused brief.
+    let defect_page = get(
+        addr,
+        "/api/v1/briefing/report/facts?date=2026-09-23&kind=PREMARKET&sequence=2&section=scenario_changes&label=scenario_transition_events",
+    )
+    .await;
+    assert_eq!(defect_page.status, 200);
+    let defect_page = defect_page.json();
+    assert_eq!(defect_page["data"], Value::Null);
+    assert_eq!(defect_page["source"]["files"][0]["status"], "UNREADABLE");
+    assert_eq!(
+        defect_page["source"]["files"][0]["blank_reason"],
+        "corrupt market brief: fact references an undeclared source snapshot"
+    );
+    // The rest of a capped list.
+    let page = get(
+        addr,
+        "/api/v1/briefing/report/facts?date=2026-09-23&kind=INTRADAY&section=scenario_changes&label=scenario_transition_events&offset=100&limit=50",
+    )
+    .await;
+    assert_eq!(page.status, 200);
+    let page = page.json();
+    assert_eq!(page["schema"], "ui.session_report_facts.v1");
+    assert_eq!(page["data"]["total_count"], 120);
+    assert_eq!(page["data"]["values"].as_array().unwrap().len(), 20);
+    assert_eq!(page["data"]["values"][0]["n"], 100);
+    for (path, status, code) in [
+        ("/api/v1/briefing/report?kind=INTRADAY", 422, "INVALID_DATE"),
+        (
+            "/api/v1/briefing/report?date=2026-9-23&kind=INTRADAY",
+            422,
+            "INVALID_DATE",
+        ),
+        // The shape of a date is not enough (§15 review).
+        (
+            "/api/v1/briefing/report?date=2026-02-30&kind=INTRADAY",
+            422,
+            "INVALID_DATE",
+        ),
+        (
+            "/api/v1/briefing/report?date=2026-09-23&kind=intraday",
+            422,
+            "INVALID_KIND",
+        ),
+        (
+            "/api/v1/briefing/report?date=2026-09-23&kind=INTRADAY&sequence=0",
+            422,
+            "INVALID_SEQUENCE",
+        ),
+        (
+            "/api/v1/briefing/report?date=2026-09-21&kind=INTRADAY",
+            404,
+            "REPORT_NOT_FOUND",
+        ),
+        (
+            "/api/v1/briefing/report/facts?date=2026-09-23&kind=INTRADAY&label=x",
+            422,
+            "INVALID_SECTION",
+        ),
+        (
+            "/api/v1/briefing/report/facts?date=2026-09-23&kind=INTRADAY&section=x",
+            422,
+            "INVALID_LABEL",
+        ),
+        (
+            "/api/v1/briefing/report/facts?date=2026-09-23&kind=INTRADAY&section=a&label=b&limit=201",
+            422,
+            "INVALID_LIMIT",
+        ),
+        (
+            "/api/v1/briefing/report/facts?date=2026-09-23&kind=INTRADAY&section=a&label=b&offset=-1",
+            422,
+            "INVALID_OFFSET",
+        ),
+        (
+            "/api/v1/briefing/report/facts?date=2026-09-23&kind=INTRADAY&section=breadth&label=market_context",
+            404,
+            "FACT_NOT_FOUND",
+        ),
+    ] {
+        let reply = get(addr, path).await;
+        assert_eq!(reply.status, status, "{path}");
+        assert_eq!(reply.json()["error_code"], code, "{path}");
+    }
+    running.stop().await.unwrap();
+}
+
+/// §15 review: a brief that cannot be read right now is `503` with
+/// `Retry-After` — not a verdict on the brief, and nothing is kept: once it
+/// reads again it is served.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_brief_that_cannot_be_read_now_is_503_and_not_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = LegacyRepo::full("http-report-retry");
+    let running = serve(&repo).await;
+    let addr = running.addr;
+    let path = repo
+        .root()
+        .join("data/state/market_briefs/2026-09-23/INTRADAY/0001_brief_20260923_intraday_1.json");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let url = "/api/v1/briefing/report?date=2026-09-23&kind=INTRADAY&sequence=1";
+    let refused = get(addr, url).await;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(refused.status, 503);
+    assert_eq!(refused.header("retry-after"), Some("1"));
+    assert_eq!(refused.json()["error_code"], "REPORT_READ_RETRY");
+    let served = get(addr, url).await;
+    assert_eq!(served.status, 200);
+    assert_eq!(served.json()["data"]["sequence"], 1);
     running.stop().await.unwrap();
 }
 
@@ -366,6 +559,10 @@ async fn there_is_no_write_route_and_unknown_routes_are_404() {
         ("PUT", "/api/v1/index-strip"),
         ("DELETE", "/api/v1/health"),
         ("POST", "/api/v1/symbols/search"),
+        ("POST", "/api/v1/briefing"),
+        ("PUT", "/api/v1/candidates"),
+        ("DELETE", "/api/v1/briefing/report"),
+        ("POST", "/api/v1/briefing/report/facts"),
     ] {
         assert_eq!(
             http(addr, &host, method, path, &[]).await.status,
@@ -553,7 +750,22 @@ async fn websocket_says_hello_then_invalidates_on_change() {
         .unwrap();
     let hello = next_text(&mut socket).await;
     assert_eq!(hello["type"], "hello");
-    assert_eq!(hello["topics"], json!(["safety", "index_strip", "symbols"]));
+    assert_eq!(
+        hello["topics"],
+        json!([
+            "safety",
+            "index_strip",
+            "symbols",
+            "briefing",
+            "sector_flow",
+            "calendar",
+            "event_radar",
+            "automation",
+            "candidates_top5",
+            "candidates_full",
+            "session_reports"
+        ])
+    );
     let seq = hello["seq"].as_u64().unwrap();
 
     // The operator re-arms the kill switch with a new reason: the safety read
@@ -602,6 +814,34 @@ async fn websocket_says_hello_then_invalidates_on_change() {
     let dictionary = get(addr, "/api/v1/symbols/dictionary").await.json();
     assert_eq!(dictionary["snapshot_id"], symbols["snapshot_id"]);
     assert_eq!(dictionary["data"]["universe_count"], 13);
+
+    // A new session report lands in the store: the index is invalidated.
+    let fixture = fixtures()
+        .join("sources/market_briefs/2026-09-23/PREMARKET/0001_brief_20260923_premarket_1.json");
+    let mut brief: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+    brief["session_date"] = json!("2026-09-24");
+    brief["briefing_id"] = json!("brief_20260924_premarket_1");
+    let dir = repo
+        .root()
+        .join("data/state/market_briefs/2026-09-24/PREMARKET");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("0001_brief_20260924_premarket_1.json"),
+        brief.to_string(),
+    )
+    .unwrap();
+    let reports = loop {
+        let message = next_text(&mut socket).await;
+        assert_eq!(message["seq"].as_u64().unwrap(), last_seq + 1);
+        last_seq += 1;
+        if message["topic"] == "session_reports" {
+            break message;
+        }
+    };
+    let index = get(addr, "/api/v1/briefing/reports").await.json();
+    assert_eq!(index["snapshot_id"], reports["snapshot_id"]);
+    assert_eq!(index["data"]["dates"].as_array().unwrap().len(), 3);
 
     running.stop().await.unwrap();
     // Stopping closes the socket.

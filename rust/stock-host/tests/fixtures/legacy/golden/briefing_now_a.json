@@ -1,0 +1,345 @@
+{
+  "data": {
+    "external": {
+      "context_signals": {
+        "authority": "SHADOW_DECISION",
+        "by_judgment": {
+          "ABSTAINED": 1,
+          "APPLIED": 3,
+          "PENDING": 4
+        },
+        "by_quality": {
+          "INSUFFICIENT_COVERAGE": 3,
+          "USABLE": 5
+        },
+        "durable_status": "WRITTEN",
+        "policy_version": "ctx.v3",
+        "row_count": 8,
+        "state": {
+          "as_of": "2026-09-23T02:59:00.000000Z",
+          "as_of_basis": "SECTION",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": "OBSERVED"
+        },
+        "top": [
+          {
+            "aggregate_score": 80.5,
+            "blank_reason": null,
+            "coverage": 0.8,
+            "judged_delta": null,
+            "judgment_reason": null,
+            "judgment_status": "PENDING",
+            "market": "KR",
+            "name": "유한양행",
+            "quality_status": "USABLE",
+            "symbol": "000100"
+          },
+          {
+            "aggregate_score": 21.5,
+            "blank_reason": null,
+            "coverage": 0.8,
+            "judged_delta": 1.0,
+            "judgment_reason": null,
+            "judgment_status": "APPLIED",
+            "market": "KR",
+            "name": "카카오게임즈",
+            "quality_status": "USABLE",
+            "symbol": "293490"
+          },
+          {
+            "aggregate_score": 71.0,
+            "blank_reason": null,
+            "coverage": 0.8,
+            "judged_delta": 2.0,
+            "judgment_reason": null,
+            "judgment_status": "APPLIED",
+            "market": "KR",
+            "name": "삼성전자",
+            "quality_status": "USABLE",
+            "symbol": "005930"
+          },
+          {
+            "aggregate_score": 64.0,
+            "blank_reason": null,
+            "coverage": 0.8,
+            "judged_delta": -1.0,
+            "judgment_reason": null,
+            "judgment_status": "APPLIED",
+            "market": "US",
+            "name": "애플",
+            "quality_status": "USABLE",
+            "symbol": "AAPL"
+          },
+          {
+            "aggregate_score": 38.0,
+            "blank_reason": null,
+            "coverage": 0.8,
+            "judged_delta": null,
+            "judgment_reason": null,
+            "judgment_status": "ABSTAINED",
+            "market": "KR",
+            "name": "SK하이닉스",
+            "quality_status": "USABLE",
+            "symbol": "000660"
+          },
+          {
+            "aggregate_score": 55.0,
+            "blank_reason": "종목명 사전에 999999 없음",
+            "coverage": 0.8,
+            "judged_delta": null,
+            "judgment_reason": null,
+            "judgment_status": "PENDING",
+            "market": "KR",
+            "name": null,
+            "quality_status": "INSUFFICIENT_COVERAGE",
+            "symbol": "999999"
+          }
+        ]
+      },
+      "night_products": {
+        "gdr": [],
+        "source": "binance+hyperliquid+yahoo+kis",
+        "state": {
+          "as_of": "2026-09-23T02:58:10.000000Z",
+          "as_of_basis": "SECTION",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": "OBSERVED"
+        },
+        "tokenized": [
+          {
+            "perp_krw": 71000.0,
+            "symbol": "005930"
+          }
+        ]
+      },
+      "position_consensus": {
+        "disclaimer": "주식 연동 perp 포지션 프록시이며 원주 주주 거래가 아닙니다.",
+        "registered_count": 2,
+        "rows": [
+          {
+            "blank_reason": null,
+            "disclaimer": "주식 연동 perp 포지션 프록시",
+            "net_side": "LONG",
+            "status": "OBSERVED",
+            "symbol": "AAPL",
+            "wallet_count": 4
+          }
+        ],
+        "source": "Hyperliquid public leaderboard + xyz clearinghouseState",
+        "source_type": "HL_HIP3_PERP",
+        "state": {
+          "as_of": "2026-09-23T02:57:00.000000Z",
+          "as_of_basis": "SECTION",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": "OBSERVED"
+        },
+        "unmapped_count": 1
+      },
+      "products_ai": {
+        "blank_reason": null,
+        "external_products_summary": "토큰화 삼성전자 perp 가 현물 대비 소폭 프리미엄.",
+        "generated_at": "2026-09-22T23:30:00.000000Z",
+        "model": "gemma3:12b"
+      },
+      "tokenized_markets": {
+        "backed_spot": [
+          {
+            "disclaimer": "담보 토큰",
+            "display_name": "Apple xStock",
+            "fetched_at_utc": "2026-09-23T02:58:30.000000Z",
+            "last_price": 230.8,
+            "product_kind": "BACKED_EQUITY_TOKEN_SPOT",
+            "source_type": "BYBIT_XSTOCK_SPOT",
+            "status": "OBSERVED",
+            "symbol": "AAPLXUSDT",
+            "underlying_market": "US"
+          }
+        ],
+        "counts": {
+          "BYBIT_TRADFI_PERP": 2,
+          "BYBIT_XSTOCK_SPOT": 1
+        },
+        "kr_underlying": [
+          {
+            "change_24h_pct": 0.8,
+            "disclaimer": "주주권 없음",
+            "display_name": "Samsung perp",
+            "fetched_at_utc": "2026-09-23T02:58:30.000000Z",
+            "last_price": 52.1,
+            "mark_price": 52.0,
+            "product_kind": "EQUITY_PERPETUAL",
+            "quote_coin": "USDT",
+            "shareholder_rights": false,
+            "source_type": "BYBIT_TRADFI_PERP",
+            "status": "OBSERVED",
+            "symbol": "SAMSUNGUSDT",
+            "underlying_equivalent_price": 70600.0,
+            "underlying_market": "KR"
+          }
+        ],
+        "source": "Bybit public market API",
+        "state": {
+          "as_of": "2026-09-23T02:58:30.000000Z",
+          "as_of_basis": "SECTION",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": "OBSERVED"
+        }
+      }
+    },
+    "gap_forecast": {
+      "authority": "OBSERVE_ONLY",
+      "direction_hit_rate": null,
+      "excluded_inputs": {
+        "kr_night_futures": "야간선물 세션 종료"
+      },
+      "forecast_pct": null,
+      "inputs_used": {
+        "us_futures": {
+          "age_s": 120,
+          "quality": "LIVE",
+          "return_pct": 0.2,
+          "weight": 0.5
+        }
+      },
+      "interval_high": null,
+      "interval_low": null,
+      "model_version": null,
+      "n_train": null,
+      "prob_gap_up": null,
+      "state": {
+        "as_of": "2026-09-22T23:00:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다.",
+        "error_code": "SECTION_UNSUPPORTED",
+        "health": "UNSUPPORTED",
+        "status": "UNAVAILABLE_NO_APPROVED_MODEL"
+      },
+      "training_end_session": null,
+      "walk_forward_mae": null
+    },
+    "header": {
+      "anchor_dates": {
+        "market_context": "2026-09-22",
+        "market_flows": "2026-09-22",
+        "sector_flow": "2026-09-19",
+        "sector_rs": "2026-09-22"
+      },
+      "basis": "LATEST_COMPLETED_KR_SESSION",
+      "blank_reason": null,
+      "export_as_of": "2026-09-23T03:00:00.250000Z",
+      "session_date": "2026-09-22",
+      "stale_sources": [
+        {
+          "section": "sector_flow",
+          "session_date": "2026-09-22",
+          "source_date": "2026-09-19"
+        }
+      ],
+      "state": {
+        "as_of": "2026-09-23T03:00:00.250000Z",
+        "as_of_basis": "EXPORT_CUTOFF",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OBSERVED"
+      },
+      "status": "OBSERVED"
+    },
+    "reports": {
+      "available_dates": [
+        "2026-09-22",
+        "2026-09-23"
+      ],
+      "blank_reason": null,
+      "error_count": 0,
+      "kinds": {
+        "INTRADAY": {
+          "item_count": 2,
+          "last_successful_at": "2026-09-23T02:30:00.000000Z",
+          "last_successful_session_date": "2026-09-23",
+          "status": "PRODUCED"
+        },
+        "POSTMARKET": {
+          "item_count": 0,
+          "last_successful_at": "2026-09-22T07:40:00.000000Z",
+          "last_successful_session_date": "2026-09-22",
+          "status": "NOT_PRODUCED"
+        },
+        "PREMARKET": {
+          "item_count": 1,
+          "last_successful_at": "2026-09-22T23:20:00.000000Z",
+          "last_successful_session_date": "2026-09-23",
+          "status": "PRODUCED"
+        }
+      },
+      "non_trading_dates": [],
+      "session_date": "2026-09-23",
+      "state": {
+        "as_of": "2026-09-23T03:00:00.250000Z",
+        "as_of_basis": "EXPORT_CUTOFF",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "VALID"
+      },
+      "status": "VALID"
+    },
+    "session_summary": {
+      "ai": {
+        "generated_at": "2026-09-22T23:30:00.000000Z",
+        "kst_date": "2026-09-23",
+        "model": "gemma3:12b"
+      },
+      "blank_reason": null,
+      "caveats": "야간선물 세션 종료로 개장 전 신호 제한.",
+      "flow_summary": "외국인 5일 누적 순매수.",
+      "market_thesis": "반도체 주도 속 외국인 순매수 지속.",
+      "state": {
+        "as_of": "2026-09-23T03:00:00.250000Z",
+        "as_of_basis": "EXPORT_CUTOFF",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": null
+      },
+      "status": "LIVE",
+      "us_impact_on_kr": "미 기술주 강세가 국내 반도체에 우호적."
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    }
+  ]
+}

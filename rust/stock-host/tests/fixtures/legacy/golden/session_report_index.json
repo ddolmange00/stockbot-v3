@@ -1,0 +1,75 @@
+{
+  "data": {
+    "blank_reason": null,
+    "dates": [
+      {
+        "kinds": {
+          "POSTMARKET": [
+            {
+              "briefing_id": "brief_20260922_postmarket_1",
+              "bytes": "<file size>",
+              "data_cutoff": "2026-09-22T07:40:00.000000Z",
+              "sequence": 1
+            }
+          ]
+        },
+        "non_trading": false,
+        "session_date": "2026-09-22"
+      },
+      {
+        "kinds": {
+          "INTRADAY": [
+            {
+              "briefing_id": "brief_20260923_intraday_1",
+              "bytes": "<file size>",
+              "data_cutoff": "2026-09-23T01:30:00.000000Z",
+              "sequence": 1
+            },
+            {
+              "briefing_id": "brief_20260923_intraday_2",
+              "bytes": "<file size>",
+              "data_cutoff": "2026-09-23T02:30:00.000000Z",
+              "sequence": 2
+            }
+          ],
+          "PREMARKET": [
+            {
+              "briefing_id": "brief_20260923_premarket_1",
+              "bytes": "<file size>",
+              "data_cutoff": "2026-09-22T23:20:00.000000Z",
+              "sequence": 1
+            },
+            {
+              "briefing_id": "brief_undeclared",
+              "bytes": "<file size>",
+              "data_cutoff": "2026-09-22T23:20:00.000000Z",
+              "sequence": 2
+            }
+          ]
+        },
+        "non_trading": false,
+        "session_date": "2026-09-23"
+      }
+    ],
+    "errors": [
+      {
+        "error": "corrupt market brief: data_cutoff must include timezone",
+        "file": "2026-09-23/INTRADAY/0003_brief_naive.json"
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "market_briefs",
+      "path": "data/state/market_briefs",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    }
+  ]
+}
