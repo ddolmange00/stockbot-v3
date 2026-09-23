@@ -2,6 +2,12 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-24 — Shadow 러너 3차 S-4a Candidate/Scenario/Entry 커널 + 스캔 조립(대표님 '권장대로 진행하고 마무리까지')
+
+- **S-4 재브리핑(2026-09-23)**: 원설계 전제가 실물과 달랐다(정본 S04 는 컴파일 단계 결정론 거부 · lake replay 는 S1 파티션만·BarStore 는 D1/W1 거부 · 발견 술어·시나리오 팩토리·Family 분류기 Rust 부재) → S-4a(커널 + 조립, 신호·좌표·Family 는 주입) / S-4b(생산자, E 뒤) 분할 + 결정 6건 권장 → 대표님 '권장대로'.
+- **S-4a(bd7a144c)**: `stock_strategy::lifecycle`(`CandidateRegistry`·`on_candidate_ready`·`step_entry`, `LifecycleError` 24 코드, 순수) + `stock_host::composition::scan`(`ScanRuntime`: 패키지 상태·`CapabilityGate` 필수 capability·Family 게이트·TTL·why_not dedupe·§15 4종 `NoTradeRecord`/`EntryIntentDraft`(DecisionStep 전치부·PositionPin)/`CandidateClosed`·read set 증거·결정 표식·seq 규칙·`on_timer`·`on_views`·snapshot/restore). 골든 26 + 24(+lib 5); 맥 stock-strategy 213·stock-host 비프로세스 대상 전부 통과·clippy 새 파일 0·fmt clean·돌연변이 8/8 검출. 검수 = code-reviewer(opus) S1 3·S2 6·S3 7 → 17 항목 처리, codex 핑 무응답(cross-model 미실행). 결정 ①~⑥·lead 채택 7·잔여(S-4b) = `plan/S8.md` S8 C.
+- **맥 전체 회귀(bd7a144c)**: cargo `--workspace --exclude stock-host` 실패 = `golden_ipc_persistence` 2건(플레이크: `Scratch::new` pid+nanos 파일명, 재실행·직렬 통과) · stock-host lib 1건(`SystemRoot` 전제, 비-Windows) — 둘 다 범위 밖 기존 테스트, 미수정 · clippy ws 0 · fmt clean · pytest 전수 19,984 passed·16 skipped·실패 0(6분 22초, 실 `data/` 쓰기 0).
+
 ## 2026-09-23 — 데스크 단계 0 · 훅 인터프리터 · 테스트 맥 이전(d2)
 
 - **데스크 단계 0(61dc833a·567e6daa)**: `plan/UI.md` §14 계약 — Rust `stock-surface serve --repo-root`(읽기 전용 legacy 임포터 → health·safety·index-strip·검색·사전 + `/ws/v1`, 127.0.0.1·GET 전용, 약한 ETag·br/gzip 사전 압축, WS 큐 64) · `ui/desk` Svelte 5 + TS 셸(스플래시·상단 바·주의 띠·레일·오버레이, 7페이지 31서브탭 자리) · RewampUI 3종(부제 해독·테이프 속도 결합·검색 캡슐) · `scripts/perf-gate.mjs`(§11 예산, `switch-background-v1`). 맥 실데이터 게이트 1440/390 88/88, Rust 대상 70·워크스페이스 2,810·UI 69·Python 472 통과, 독립 검수 opus(서버 S1 1·S2 6, 화면 S1 3·S2 11 반영; codex 중계 불통). 잔여 = `plan/UI.md` §13.
