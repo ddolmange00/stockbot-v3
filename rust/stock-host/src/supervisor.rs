@@ -326,7 +326,15 @@ impl Managed {
             .write_all(payload.as_bytes())
             .and_then(|()| running.stdin.flush());
         if let Err(error) = written {
-            self.fault = Some(format!("{} control write: {error}", request.code()));
+            // A STOP that finds the pipe already closing (ERROR_NO_DATA 232 /
+            // broken pipe) has nothing left to do: the child is leaving, which
+            // is what was asked. Any other request, or any other error, is a
+            // control channel failure and is recorded.
+            let closing =
+                error.kind() == std::io::ErrorKind::BrokenPipe || error.raw_os_error() == Some(232);
+            if !(matches!(request, Request::Stop) && closing) {
+                self.fault = Some(format!("{} control write: {error}", request.code()));
+            }
         }
     }
 

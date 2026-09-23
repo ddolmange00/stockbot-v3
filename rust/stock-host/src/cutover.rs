@@ -1509,11 +1509,27 @@ fn snapshot_processes() -> Result<Vec<ObservedProcess>> {
             .iter()
             .position(|unit| *unit == 0)
             .unwrap_or(entry.szExeFile.len());
-        let image = image_path(entry.th32ProcessID);
-        let gone = image.is_none() && process_gone(entry.th32ProcessID);
+        let name = String::from_utf16_lossy(&entry.szExeFile[..length]);
+        let mut image = image_path(entry.th32ProcessID);
+        let mut gone = image.is_none() && process_gone(entry.th32ProcessID);
+        // An interpreter that is exiting sits for a few milliseconds where its
+        // image can no longer be queried but the PID is not yet released. That
+        // window is an exit, not a refusal to be inspected, so it is re-asked a
+        // bounded number of times before it is allowed to count as a legacy
+        // daemon. A process that stays unreadable and alive still counts.
+        if image.is_none() && !gone && INTERPRETERS.iter().any(|i| name.eq_ignore_ascii_case(i)) {
+            for _ in 0..EXIT_RACE_REQUERIES {
+                std::thread::sleep(EXIT_RACE_PAUSE);
+                image = image_path(entry.th32ProcessID);
+                gone = image.is_none() && process_gone(entry.th32ProcessID);
+                if image.is_some() || gone {
+                    break;
+                }
+            }
+        }
         observed.push(ObservedProcess {
             pid: entry.th32ProcessID,
-            name: String::from_utf16_lossy(&entry.szExeFile[..length]),
+            name,
             image,
             gone,
         });
@@ -1527,6 +1543,11 @@ fn snapshot_processes() -> Result<Vec<ObservedProcess>> {
     }
     Ok(observed)
 }
+
+/// How many times an unreadable, still-present interpreter is re-asked before it counts.
+const EXIT_RACE_REQUERIES: u32 = 3;
+/// Pause between those re-queries; three of them cover a process teardown, not a hang.
+const EXIT_RACE_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// True only when the OS says the PID names no process at all (ERROR_INVALID_PARAMETER).
 /// Access denied means it exists and stays counted; any other answer also stays counted.
