@@ -100,10 +100,11 @@ What it does not do, each of them a refusal rather than an omission:
   and the lifecycle kernel refuses to answer readiness for a service nobody
   wrote conditions for, so the state stays `STARTING`. A process that is up is
   not a service that is ready.
-- **No HTTP/WS read model yet.** `read_model_endpoint` is `null` and there is no
-  `--listen`: the `stock-surface` *crate* is a pure kernel with no server
-  dependency, and an unknown option refuses the boot rather than being ignored.
-  Wiring the read model is the UI slice, not this one.
+- **No HTTP/WS endpoint in the supervised service.** `read_model_endpoint` is
+  `null` and there is no `--listen` (an unknown option refuses the boot rather
+  than being ignored). The §14 read models are served by the standalone
+  [`stock-surface serve`](#stock-surface-serve--14-read-models-over-the-legacy-importer)
+  mode; the `stock-surface` *crate* stays a pure kernel with no server dependency.
 
 `stockctl` supervises it as the third service: `stockctl start` brings it up
 **after** the execution pair and its boot gate is that it is *serving*, never
@@ -118,6 +119,150 @@ happens. `surface_args` in `stockctl.toml` is the same pass-through list as
 being READY; `MISSING`, `UNREADABLE`, `EXITED`, `STALE` and an unparseable state
 all do. The one axis not asked of it is `execution_connected`: it has no
 transport, so `false` there is absent machinery, not a broken link.
+
+### `stock-surface serve` — §14 read models over the legacy importer
+
+```text
+stock-surface serve --repo-root <repo> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000]
+```
+
+The HTTP/WS server of `plan/UI.md` §14 (`src/surface_http*`). It is selected
+only when the first argument is `serve` **and** `--repo-root` is given; every
+other invocation — `stock-surface serve` alone included (a state directory
+named `serve`) — is the supervised service above, unchanged. It prints one JSON
+ready line (`endpoint`, `pid`) and stops on Ctrl-C. `--assets` defaults to
+`<repo>/ui/desk/dist`.
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/health` | `ui.health.v1` — service, build, bind, start time, pid, every source's status/mtime/bytes/parse time, published snapshot ids; per request `importer{alive, last_tick_at}` and `ws{clients, sent, dropped}` |
+| `GET /api/v1/safety` | `ui.safety.v1` |
+| `GET /api/v1/index-strip` | `ui.index_strip.v1` (12 items) |
+| `GET /api/v1/symbols/search?q=&limit=` | `ui.symbol_search.v1` — same rows, same order as `/api/universe/search` |
+| `GET /api/v1/symbols/dictionary` | `ui.symbol_dictionary.v1` — `columns` (`code`, `name`, `name_en`, `market`, `analysis_market`, `name_ko`) and `rows[[…]]`, every searchable row in index order; `name_ko` only where it differs from `name` |
+| `GET /ws/v1` | `{"type":"hello","seq","topics"}`, then `{"type":"invalidate","topic","snapshot_id","seq"}` for `safety`/`index_strip`/`symbols` |
+| any method on another `/api/*` or `/ws/*` path | `404` JSON |
+| another method on a route above or on a static path | `405` |
+| anything else | `ui/desk/dist`: an existing file; `/assets/*` strictly (missing = `404`); other paths fall back to `index.html`; `503` JSON while the directory is missing |
+
+Every GET answers the §14 envelope (`schema`, `snapshot_id`, `generated_at`,
+`source{kind:"LEGACY_IMPORT", files[]}`, `data`). `snapshot_id` = first 16 hex of
+SHA-256 over the canonical JSON (keys sorted at every depth, no whitespace) of
+`{"data": …, "files": [{name, path, status, blank_reason}, …]}` — a client can
+re-hash it from the envelope; a rewrite with the same content (a new mtime) is
+not a new snapshot, a source turning `STALE` is. `ETag` is `W/"<snapshot_id>"`;
+`If-None-Match` (weak or strong, listed or `*`) answers `304`. A value nobody
+produces is `null` with `blank_reason` in the same object; every time field is
+RFC 3339 UTC.
+
+**Compression.** A published body over 1 KB is compressed once when its
+snapshot is built (brotli quality 10 with a window sized to the body, and gzip
+level 9), and each request gets the variant its `Accept-Encoding` prefers;
+every read model answers `Vary: Accept-Encoding`. Search and health bodies are
+compressed per request (brotli quality 4, gzip level 6). A static file in a text format over 1 KB is compressed once
+when read (`/assets/*` at start); `/assets/*` are `Cache-Control: public,
+max-age=31536000, immutable`, `index.html` and the other root files `no-cache`.
+The codecs are the `brotli` and `flate2` (`zlib-rs` backend) crates already in
+the lock file.
+
+Boundaries: the bind must be `127.0.0.1:<port>` (anything else refuses the
+start); every request must name a loopback `Host` (`127.0.0.1`, `localhost`,
+`[::1]`, any port) and a browser WebSocket a loopback `Origin`. No provider,
+broker or network call, no write anywhere, no SQLite file opened. The one read
+that is not a file is the runner liveness check: two read-only OS queries
+through `supervisor::os` (the PID's identity and its command line) — no process
+is created, signalled or terminated. Where those queries are unsupported the
+answer is `null` + reason, never `false`.
+
+**Materialisation.** A dedicated thread polls every source (`--poll-ms`),
+re-reads only files whose `(length, mtime)` changed, rebuilds the models and
+publishes a new snapshot only when content changed; requests serve the
+published bytes. The models are re-evaluated every tick even without a file
+change because several rules are clocks — the export's 5-minute staleness, a
+live value's and the worker session's 5-minute age, the watchdog check's age,
+VIX's 36 hours and a kill switch's `auto_release_at` — and the runner's
+liveness is a process-table fact. `safety.surface_snapshot.age_sec` alone does
+not republish: it is the age at `generated_at`. Each tick runs under
+`catch_unwind`; `importer.alive` turns `false` when no tick has finished within
+three poll intervals (at least 5 s). The large export is walked with typed
+`serde` visitors that keep only the projected fields and skip the rest with
+`IgnoredAny` — never a whole-document `Value`. A Windows sharing violation
+keeps the previous import and retries; five consecutive denials make the source
+`UNREADABLE` with one fixed reason, so a lasting denial does not republish.
+
+**WebSocket.** Each client has a bounded queue of 64; the importer thread only
+`try_send`s, so a full queue drops that client alone (the producer never waits)
+and its socket is closed, even mid-write. `seq` rises by one per broadcast; a
+client that sees a gap refetches every GET.
+
+**`ui.safety.v1`** adds to the Python projections:
+
+- `runner{alive, pid, last_check_at, heartbeat_age_sec, watchdog_verdict}`:
+  `alive` = the PID file's process exists **and** its command line contains
+  `stockbot.app.runner` (`DevStatusReader._proc_row`); no PID file = `false`; a
+  PID file or a process that cannot be read = `null` + reason. The watchdog
+  verdict and heartbeat age describe its last check: older than three check
+  intervals (the stamp's `check_interval_sec`, else 300 s) both are `null` with
+  "워치독 점검 N분 전 — 낡음".
+- Path check: when the export's `producer_roots.state_dir_resolved` is not the
+  state directory read here, `kill.active`, `entry.paused` and
+  `pending_control_requests` are `null` with "경로 불일치 — 생산자 〈a〉 ≠ 표면 〈b〉".
+  No env file is read to decide it.
+- `market_session{kr_phase, us_phase, as_of, status, blank_reason}` from
+  `quote_poll.json`; written more than 5 minutes ago → phases `null`, `STALE`.
+- A stale export also sets the top-level `blank_reason`; each alert carries the
+  export's time as `as_of`; an unknown `order_capability` is `null` + reason.
+
+**Sources** (repo-relative, read-only; the Python rule each port reproduces):
+
+| Source | File | Python rule | Staleness |
+|---|---|---|---|
+| `surface_snapshot` | `data/observe/surface_snapshot.json` | `SurfaceReader._build_state`, `_data_freshness`, `derive_alerts`, `AutoDeskReader._status_block` | 5 min on `generated_at_utc` → `STALE` |
+| `kill_switch` | `data/state/kill_switch.json` | `kill_active_from_state` (absent = off, damaged = on) | `auto_release_at` |
+| `entry_pause` | `data/state/entry_pause.json` | `risk/kill_switch.read_pause_active` (absent = off, damaged = on; no auto release) | — |
+| `control_requests` | `data/state/control_requests/*.json` | `_control_state` `pending_control_requests` | — |
+| `runner_pid` | `.run/trade_runner.pid` | `DevStatusReader._proc_row`: no PID file → not alive; otherwise the process table (read-only) | — |
+| `runner_watchdog_stamp`, `runner_watchdog_ledger` | `data/observe/runner_watchdog_refresh.json`, `runner_watchdog.jsonl` | `OpsReader._runner_watchdog` (verdict, heartbeat age at the last check) | 3 × `check_interval_sec` → verdict `null` |
+| `owner_requests` | `data/observe/owner_requests.json` | `load_owner_requests` + `project_owner_requests` | — |
+| `kospi_index_history`, `kosdaq_index_history` | `data/state/{kospi,kosdaq}_index_history.json` | `/api/indices` (latest completed close) | value is `CLOSE` |
+| `vix_term_structure` | `data/observe/vix_term_structure.json` | `load_term_structure` + `project_for_facts` | 36 h on `as_of` → `STALE` |
+| `quote_poll` | `data/state/quote_poll.json` (`session`, `generated_at_utc` only) | worker session phases → `safety.market_session` | 5 min → `STALE` |
+| `kis_sector_master`, `us_universe_master` | `data/state/kis_sector_master.json`, `us_universe_master.json` | `UniverseReader` (index order, ranking, blank reasons) | — |
+
+`ui.index_strip.v1` items: KOSPI, KOSDAQ (`kr_index_live` first rows, else the
+daily-cache close), KOSPI200 night futures, KOSPI200 perp, USD/KRW (`kr_night_live`),
+SPY/QQQ/DIA (`us_market.index_live`, else `quotes`), ES=F/NQ=F
+(`us_market.futures_live`), VIX, fear & greed. Status, in this order:
+`MISSING` = no value (including a suspect row); `CLOSE` = a finished session's
+value (`kr_index_live` blocks with `basis` `COMPLETED_DAILY_BAR` or
+`LAST_MEANINGFUL_CAPTURE`, the daily-cache fallback, `us_market.quotes` — the
+previous session's confirmed close, timed by its `ts_epoch` — and night futures
+with `session_state == CLOSED`); `STALE` = a live value whose export or section
+is `STALE`, whose time is missing or more than 5 minutes old, or VIX past 36 h;
+`LIVE` otherwise. A value known only by its date carries `trade_date` and
+`as_of: null` ("일봉 종가 — 시각 없음"). Night futures and the perp carry their own
+`change_basis`; without it their `change`/`change_pct` are `null`. `session` is
+a backend value only: the row's `session_state` (night futures, perp) or, for a
+live KIS row, the worker's phase while `market_session` is fresh; everything
+else is `null` with a reason.
+
+Tests: `tests/surface_read_models.rs` (Python parity against
+`tests/fixtures/legacy/python_expected.json`, goldens in
+`tests/fixtures/legacy/golden/`, one reproduction per adopted review finding,
+missing/corrupt/stale/empty inputs) and `tests/surface_http.rs` (envelope and
+re-hash, weak `ETag`/`304`, br/gzip/identity negotiation and `Vary`, `404`/`405`,
+`Host`/`Origin` guards, static files, `503` and immutable compressed assets, WS
+hello/invalidate, a non-reading WS client dropped over a real socket, bind
+refusal and the supervised path of `serve` alone). The fixture
+sources under `tests/fixtures/legacy/sources/` are synthetic. Regenerate the
+Python expectations with
+`.venv/bin/python rust/stock-host/tests/fixtures/legacy/gen_python_expected.py`
+(it calls the real dashboard functions) and the goldens with
+`STOCK_HOST_UPDATE_GOLDEN=1 cargo test -p stock-host --test surface_read_models`
+(review the diff).
+
+The importer is transitional: it retires at S8 H, when the same read models
+switch to the Rust runtime's own source.
 
 ## Cutover runbook — one order, every step verifiable (S8 H, PLAN 95)
 
@@ -404,7 +549,8 @@ git diff --check
 
 Remaining: production recovery/calendar/common-truth producers; credential and
 broker read/reconcile adapters; real order/feedback domain consumers; SCM
-identity/deployment/recovery; the read model's HTTP/WS server and `human.sqlite`
-writer; HumanCommand audit/stockctl integration; retention/compaction of historical IPC and reconcile receipts;
+identity/deployment/recovery; the supervised read model's own endpoint (the §14
+HTTP/WS server exists only as the standalone `serve` mode over the legacy
+importer) and its `human.sqlite` writer; HumanCommand audit/stockctl integration; retention/compaction of historical IPC and reconcile receipts;
 operational soak/restore/live-dry evidence. No PLATFORM-100 gate is
 declared complete merely because these host tests pass.

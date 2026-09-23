@@ -1,0 +1,1333 @@
+//! The §14 read models, composed from the importer and the ported rules.
+//!
+//! Every builder is a pure function of a [`Context`] — the imported sources,
+//! the runner process answer and an explicit `now_us` — so a golden pins it.
+//! Field names are `plan/UI.md` §14's; a value nobody produces is `null` with
+//! the reason in the same object's `blank_reason` (never `0`, `false`, `""`
+//! or `"UNKNOWN"`). Every time field is RFC 3339 UTC or `null` + reason.
+//!
+//! # `ui.index_strip.v1` item rules (§14 판정 순서)
+//!
+//! 1. `MISSING` — no value (a suspect row included).
+//! 2. `CLOSE` — a finished session's value: `kr_index_live` blocks with
+//!    `basis` `COMPLETED_DAILY_BAR` or `LAST_MEANINGFUL_CAPTURE`, the
+//!    `/api/indices` daily-cache fallback, `us_market.quotes` (the producer
+//!    documents them as the previous session's confirmed close) and night
+//!    futures with `session_state == CLOSED`.
+//! 3. `STALE` — a live value whose export or section is `STALE`, whose time is
+//!    missing, or whose time is more than 5 minutes old; VIX past 36 hours.
+//! 4. `LIVE` — otherwise.
+//!
+//! A value known only by its date (a daily close) carries `trade_date` and
+//! `as_of: null`. `change_basis` is the night futures'/perp's own basis; without
+//! it their `change`/`change_pct` are withheld. `session` is a backend value
+//! only: the row's `session_state`, or the worker's phase from a fresh
+//! `market_session` for a live KIS row.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+use super::envelope::SourceFile;
+use crate::legacy_import::py::{py_round, rfc3339_micros, truthy_opt};
+use crate::legacy_import::rules::{
+    self, Freshness, IndexClose, MarketSession, ProcessQuery, RunnerProcess, Snapshot, text,
+};
+use crate::legacy_import::surface::SurfaceDigest;
+use crate::legacy_import::universe::{self, SearchResult, UniverseItem};
+use crate::legacy_import::{Importer, Outcome, SourceId, SourceStatus};
+
+/// `ui.health.v1`.
+pub const HEALTH: &str = "ui.health.v1";
+/// `ui.safety.v1`.
+pub const SAFETY: &str = "ui.safety.v1";
+/// `ui.index_strip.v1`.
+pub const INDEX_STRIP: &str = "ui.index_strip.v1";
+/// `ui.symbol_search.v1`.
+pub const SYMBOL_SEARCH: &str = "ui.symbol_search.v1";
+/// `ui.symbol_dictionary.v1`.
+pub const SYMBOL_DICTIONARY: &str = "ui.symbol_dictionary.v1";
+
+/// `ui.symbol_dictionary.v1` column order.
+pub const DICTIONARY_COLUMNS: [&str; 6] = [
+    "code",
+    "name",
+    "name_en",
+    "market",
+    "analysis_market",
+    "name_ko",
+];
+
+const MICROS_PER_SECOND: i64 = 1_000_000;
+
+/// One built model: its `data`, its `source.files` and the JSON pointers that
+/// change with the clock alone (excluded from the publish decision).
+#[derive(Clone, Debug)]
+pub struct ModelOutput {
+    /// `data`.
+    pub data: Value,
+    /// `source.files`.
+    pub files: Vec<SourceFile>,
+    /// Clock-only fields (`/surface_snapshot/age_sec`).
+    pub volatile: &'static [&'static str],
+}
+
+/// Everything one tick's models are built from.
+pub struct Context<'a> {
+    /// The imported sources.
+    pub importer: &'a Importer,
+    /// The export as `SurfaceReader` classifies it.
+    pub snapshot: Snapshot<'a>,
+    /// Its `data_freshness`.
+    pub freshness: Freshness,
+    /// The worker's session phases.
+    pub session: MarketSession,
+    /// The PID file and the process table.
+    pub runner: RunnerProcess,
+    /// The state directory read here (canonical when it exists).
+    pub state_dir: PathBuf,
+    /// Wall clock, µs since the Unix epoch.
+    pub now_us: i64,
+}
+
+impl<'a> Context<'a> {
+    /// Classifies the export, evaluates the freshness rules and asks the OS
+    /// (read-only) about the runner PID.
+    pub fn new(importer: &'a Importer, query: &dyn ProcessQuery, now_us: i64) -> Context<'a> {
+        let snapshot = Snapshot::classify(&importer.sources.surface.outcome);
+        let freshness = rules::data_freshness(&snapshot, now_us);
+        let session = rules::market_session(
+            &importer.sources.quote_poll.outcome,
+            importer.file_state(SourceId::QuotePoll).meta,
+            now_us,
+        );
+        let runner = rules::runner_process(&importer.sources.runner_pid.outcome, query);
+        let state_dir = importer.state_dir();
+        let state_dir = std::fs::canonicalize(&state_dir).unwrap_or(state_dir);
+        Context {
+            importer,
+            snapshot,
+            freshness,
+            session,
+            runner,
+            state_dir,
+            now_us,
+        }
+    }
+}
+
+fn join(reasons: &[String]) -> Option<String> {
+    (!reasons.is_empty()).then(|| reasons.join(" · "))
+}
+
+/// `source.files[]` entry of the export, with the reader's verdicts applied:
+/// an unusable document is `UNREADABLE` with `SurfaceReader`'s reason, a live
+/// one past the 5-minute rule is `STALE`.
+pub fn surface_file(
+    importer: &Importer,
+    snapshot: &Snapshot<'_>,
+    freshness: &Freshness,
+) -> SourceFile {
+    let state = importer.file_state(SourceId::SurfaceSnapshot);
+    let overrule = match snapshot {
+        Snapshot::Broken(reason) => Some((SourceStatus::Unreadable, reason.clone())),
+        Snapshot::Live(_) if freshness.level == "STALE" => {
+            Some((SourceStatus::Stale, freshness.reason.clone()))
+        }
+        Snapshot::Live(_) | Snapshot::Offline => None,
+    };
+    SourceFile::of(&state, overrule, "표면 스냅샷 없음(정상 — 봇 export 전).")
+}
+
+fn file(importer: &Importer, source: SourceId, missing: &str) -> SourceFile {
+    SourceFile::of(&importer.file_state(source), None, missing)
+}
+
+fn quote_poll_file(ctx: &Context<'_>) -> SourceFile {
+    let state = ctx.importer.file_state(SourceId::QuotePoll);
+    let overrule = (ctx.session.status == "STALE").then(|| {
+        (
+            SourceStatus::Stale,
+            ctx.session.blank_reason.clone().unwrap_or_default(),
+        )
+    });
+    SourceFile::of(&state, overrule, "quote_poll.json 없음 — 워커 세션 값 미상")
+}
+
+// ------------------------------------------------------------------ safety
+
+/// What a `blank_reason` says about a kill/pause control file.
+fn control_blank(
+    file_name: &str,
+    outcome: &Outcome<Value>,
+    active: bool,
+    missing_reason: bool,
+    what: &str,
+) -> Option<String> {
+    match outcome {
+        Outcome::Unreadable(error) => Some(format!(
+            "{file_name} 판독 불가 — 손상 파일은 {what}(으)로 본다(fail-safe): {error}"
+        )),
+        Outcome::Loaded(raw) if !raw.get("active").is_some_and(Value::is_boolean) => Some(format!(
+            "{file_name} 형식 불일치(active 가 bool 아님) — {what}(으)로 본다(fail-safe)"
+        )),
+        _ if active && missing_reason => Some(format!("{file_name} 에 사유 없음")),
+        _ => None,
+    }
+}
+
+fn runner_block(ctx: &Context<'_>) -> Value {
+    let s = &ctx.importer.sources;
+    let watchdog = rules::runner_watchdog(&s.watchdog_stamp.outcome, &s.watchdog_ledger.outcome);
+    let stale = rules::watchdog_stale(&watchdog, ctx.now_us);
+    let checked = watchdog.last_check_at.clone().map(Value::String);
+    let (last_check_at, check_why) = rules::iso(checked.as_ref(), "워치독 점검 시각");
+    let mut reasons: Vec<String> = ctx.runner.reason.iter().cloned().collect();
+    if let Some(reason) = &watchdog.blank_reason {
+        reasons.push(format!("watchdog: {reason}"));
+    }
+    let (verdict, heartbeat_age_sec) = match &stale {
+        Some(reason) => {
+            reasons.push(reason.clone());
+            (None, None)
+        }
+        None => {
+            if watchdog.available && watchdog.verdict.is_none() {
+                reasons.push("watchdog 판정 행에 action 없음".to_string());
+            }
+            if watchdog.available && watchdog.heartbeat_age_sec.is_none() {
+                reasons.push("watchdog 판정 행에 heartbeat_age_sec 없음".to_string());
+            }
+            (watchdog.verdict.clone(), watchdog.heartbeat_age_sec)
+        }
+    };
+    if stale.is_none()
+        && let Some(why) = check_why
+    {
+        reasons.push(why);
+    }
+    json!({
+        "alive": ctx.runner.alive,
+        "pid": ctx.runner.pid,
+        "last_check_at": last_check_at,
+        "heartbeat_age_sec": heartbeat_age_sec,
+        "watchdog_verdict": verdict,
+        "blank_reason": join(&reasons),
+    })
+}
+
+/// `ui.safety.v1` — `AutoDeskReader._status_block` + `_control_state` +
+/// `derive_alerts` + `project_owner_requests` + `data_freshness`, with the
+/// §14 additions (runner liveness and watchdog age, path check, session).
+pub fn safety(ctx: &Context<'_>) -> ModelOutput {
+    let importer = ctx.importer;
+    let s = &importer.sources;
+    let (snapshot, freshness) = (&ctx.snapshot, &ctx.freshness);
+    let live = snapshot.live();
+    let system = |key: &str| live.and_then(|digest| digest.field("system", key));
+    let mut top_reasons = Vec::new();
+    if freshness.level == "STALE" {
+        top_reasons.push(format!("표면 스냅샷 낡음 — {}", freshness.reason));
+    }
+
+    let capability = system("order_capability").and_then(Value::as_object);
+    let (mode, env) = (text(system("mode")), text(system("env")));
+    let capability_status = capability.and_then(|c| text(c.get("status")));
+    let capability_reason = capability.and_then(|c| text(c.get("reason")));
+    let unknown: Vec<&str> = [
+        ("mode", mode.is_none()),
+        ("env", env.is_none()),
+        ("order_capability", capability_status.is_none()),
+        ("order_capability_reason", capability_reason.is_none()),
+    ]
+    .into_iter()
+    .filter_map(|(name, blank)| blank.then_some(name))
+    .collect();
+    if !unknown.is_empty() {
+        let cause = match snapshot {
+            Snapshot::Live(_) => "표면 스냅샷 system 구획에 값이 없다".to_string(),
+            Snapshot::Offline | Snapshot::Broken(_) => freshness.reason.clone(),
+        };
+        top_reasons.push(format!("{} 미상 — {cause}", unknown.join("·")));
+    }
+
+    // The kill switch, the pause and the requests are only this installation's
+    // when the export's producer resolved the same state directory.
+    let mismatch = live.and_then(|digest| {
+        rules::state_dir_mismatch(
+            digest.field("producer_roots", "state_dir_resolved"),
+            &ctx.state_dir,
+        )
+    });
+    let (kill, entry, pending) = match &mismatch {
+        Some(reason) => {
+            top_reasons.push(format!("pending_control_requests 미상 — {reason}"));
+            (
+                json!({"active": null, "reason": null, "blank_reason": reason}),
+                json!({"paused": null, "reason": null, "since": null, "blank_reason": reason}),
+                Value::Null,
+            )
+        }
+        None => {
+            let kill_active = rules::kill_active(&s.kill_switch.outcome, ctx.now_us);
+            let kill_reason = text(rules::control_field(
+                &s.kill_switch.outcome,
+                kill_active,
+                "reason",
+            ));
+            let kill_blank = control_blank(
+                "kill_switch.json",
+                &s.kill_switch.outcome,
+                kill_active,
+                kill_reason.is_none(),
+                "kill 활성",
+            );
+            let paused = rules::pause_active(&s.entry_pause.outcome);
+            let pause_reason = text(rules::control_field(
+                &s.entry_pause.outcome,
+                paused,
+                "reason",
+            ));
+            let (since, since_why) = rules::iso(
+                rules::control_field(&s.entry_pause.outcome, paused, "at"),
+                "entry_pause.json at",
+            );
+            let mut entry_reasons: Vec<String> = control_blank(
+                "entry_pause.json",
+                &s.entry_pause.outcome,
+                paused,
+                pause_reason.is_none(),
+                "진입 정지",
+            )
+            .into_iter()
+            .collect();
+            if paused && since.is_none() && matches!(s.entry_pause.outcome, Outcome::Loaded(_)) {
+                entry_reasons.push(
+                    since_why
+                        .unwrap_or_else(|| "entry_pause.json 에 시작 시각(at) 없음".to_string()),
+                );
+            }
+            let pending = match &s.control_requests.outcome {
+                Outcome::Loaded(names) => json!(names),
+                Outcome::Missing => json!([]),
+                Outcome::Unreadable(reason) => {
+                    top_reasons.push(format!("pending_control_requests 미상 — {reason}"));
+                    Value::Null
+                }
+            };
+            (
+                json!({"active": kill_active, "reason": kill_reason, "blank_reason": kill_blank}),
+                json!({
+                    "paused": paused, "reason": pause_reason, "since": since,
+                    "blank_reason": join(&entry_reasons),
+                }),
+                pending,
+            )
+        }
+    };
+
+    let owner = rules::owner_requests(&s.owner_requests.outcome);
+    let export_as_of = freshness.generated_at_us.and_then(rfc3339_micros);
+    let alerts: Vec<Value> = rules::derive_alerts(snapshot, freshness)
+        .into_iter()
+        .map(|alert| {
+            json!({
+                "code": alert.code, "severity": alert.severity, "detail": alert.detail,
+                "as_of": export_as_of,
+            })
+        })
+        .collect();
+    let age_sec = freshness.age_seconds.map(|seconds| py_round(seconds, 1));
+    let surface_blank =
+        (export_as_of.is_none() || freshness.level != "LIVE").then(|| freshness.reason.clone());
+    let session = &ctx.session;
+
+    let data = json!({
+        "mode": mode,
+        "env": env,
+        "order_capability": capability_status,
+        "order_capability_reason": capability_reason,
+        "runner": runner_block(ctx),
+        "entry": entry,
+        "kill": kill,
+        "pending_control_requests": pending,
+        "owner_requests": {
+            "status": owner.status,
+            "open": owner.open,
+            "attention": owner.attention,
+            "items": owner.items.iter().map(|item| json!({
+                "id": item.id, "title": item.title, "severity": item.severity, "since": item.since,
+            })).collect::<Vec<_>>(),
+            "blank_reason": owner.blank_reason,
+        },
+        "alerts": alerts,
+        "surface_snapshot": {
+            "as_of": export_as_of,
+            "age_sec": age_sec,
+            "status": freshness.level,
+            "blank_reason": surface_blank,
+        },
+        "market_session": {
+            "kr_phase": session.kr_phase,
+            "us_phase": session.us_phase,
+            "as_of": session.as_of,
+            "status": session.status,
+            "blank_reason": session.blank_reason,
+        },
+        "blank_reason": join(&top_reasons),
+    });
+    ModelOutput {
+        data,
+        files: vec![
+            surface_file(importer, snapshot, freshness),
+            file(
+                importer,
+                SourceId::KillSwitch,
+                "파일 없음 = kill 비활성(정상 상태).",
+            ),
+            file(
+                importer,
+                SourceId::EntryPause,
+                "파일 없음 = 진입 정지 아님(정상 상태).",
+            ),
+            file(
+                importer,
+                SourceId::ControlRequests,
+                "디렉터리 없음 = 대기 중인 제어 요청 0건(대시보드가 첫 요청 때 만든다).",
+            ),
+            file(
+                importer,
+                SourceId::RunnerPid,
+                "PID 파일 없음 = 러너 미기동으로 판정(DevStatusReader 규칙).",
+            ),
+            file(
+                importer,
+                SourceId::RunnerWatchdogStamp,
+                "워커 watchdog 슬롯 미가동 또는 첫 검사 전.",
+            ),
+            file(
+                importer,
+                SourceId::RunnerWatchdogLedger,
+                "watchdog 사건 원장 없음(기록된 사건 0건).",
+            ),
+            file(
+                importer,
+                SourceId::OwnerRequests,
+                "owner 요청 원장이 아직 없습니다(분석 워커 요청 슬롯 미가동).",
+            ),
+            quote_poll_file(ctx),
+        ],
+        volatile: &["/surface_snapshot/age_sec"],
+    }
+}
+
+// ------------------------------------------------------------- index strip
+
+/// How an item's status is decided once it has a value.
+enum Class {
+    /// A finished session's value: `CLOSE`.
+    Close,
+    /// A live value from an export section: `STALE` when the export or the
+    /// section is stale, the time is missing or older than 5 minutes.
+    Live(&'static str),
+    /// VIX: `STALE` past 36 hours or without a time.
+    Vix(bool),
+}
+
+struct Item {
+    key: &'static str,
+    label: &'static str,
+    market: &'static str,
+    kind: &'static str,
+    value: Option<Value>,
+    change: Option<Value>,
+    change_pct: Option<Value>,
+    change_basis: Option<String>,
+    as_of: Option<String>,
+    as_of_us: Option<i64>,
+    trade_date: Option<String>,
+    session: Option<String>,
+    status: &'static str,
+    reasons: Vec<String>,
+    source: String,
+}
+
+impl Item {
+    fn new(
+        key: &'static str,
+        label: &'static str,
+        market: &'static str,
+        kind: &'static str,
+    ) -> Item {
+        Item {
+            key,
+            label,
+            market,
+            kind,
+            value: None,
+            change: None,
+            change_pct: None,
+            change_basis: None,
+            as_of: None,
+            as_of_us: None,
+            trade_date: None,
+            session: None,
+            status: "MISSING",
+            reasons: Vec::new(),
+            source: String::new(),
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "key": self.key,
+            "label": self.label,
+            "market": self.market,
+            "kind": self.kind,
+            "value": self.value,
+            "change": self.change,
+            "change_pct": self.change_pct,
+            "change_basis": self.change_basis,
+            "as_of": self.as_of,
+            "trade_date": self.trade_date,
+            "session": self.session,
+            "status": self.status,
+            "blank_reason": join(&self.reasons),
+            "source": self.source,
+        })
+    }
+
+    /// Records why `change`/`change_pct` are null when the value is present.
+    fn note_missing_moves(&mut self, change: &str, change_pct: &str) {
+        if self.value.is_some() && self.change.is_none() {
+            self.reasons.push(change.to_string());
+        }
+        if self.value.is_some() && self.change_pct.is_none() {
+            self.reasons.push(change_pct.to_string());
+        }
+    }
+
+    /// A producer time → `as_of` (RFC 3339) and its instant.
+    fn observed(&mut self, value: Option<&Value>) {
+        let (stamp, why) = rules::iso(value, "기준시각");
+        self.as_of_us = stamp
+            .as_deref()
+            .and_then(crate::legacy_import::py::parse_iso_text);
+        self.as_of = stamp;
+        self.reasons.extend(why);
+    }
+
+    /// A value known only by its trading date.
+    fn daily(&mut self, date: Option<&str>) {
+        self.as_of = None;
+        self.as_of_us = None;
+        match date.filter(|date| is_iso_date(date)) {
+            Some(date) => {
+                self.trade_date = Some(date.to_string());
+                self.reasons.push("일봉 종가 — 시각 없음".to_string());
+            }
+            None => self
+                .reasons
+                .push("일봉 종가 — 시각·기준일 모두 없음".to_string()),
+        }
+    }
+}
+
+fn is_iso_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, b)| index == 4 || index == 7 || b.is_ascii_digit())
+}
+
+/// A JSON number, passed through unchanged (int stays int).
+fn number(value: Option<&Value>) -> Option<Value> {
+    value.filter(|value| value.is_number()).cloned()
+}
+
+/// JS `row.current != null ? row.current : row.price`.
+fn price_of(row: &Map<String, Value>) -> Option<Value> {
+    match row.get("current") {
+        Some(Value::Null) | None => number(row.get("price")),
+        current => number(current),
+    }
+}
+
+/// The desk's `sourceTimeOf(block)` keys, in precedence order.
+const TIME_KEYS: [&str; 5] = [
+    "market_data_at_utc",
+    "observed_at_utc",
+    "fetched_at_utc",
+    "as_of",
+    "asof",
+];
+
+/// `sourceTimeOf(block)`: the first truthy of the five time keys.
+fn source_time(block: Option<&Value>) -> Option<&Value> {
+    let block = block?;
+    TIME_KEYS
+        .into_iter()
+        .filter_map(|key| block.get(key))
+        .find(|value| truthy_opt(Some(value)))
+}
+
+/// `sourceTimeOf(section)` over a digest section's kept fields.
+fn section_time(fields: Option<&BTreeMap<String, Value>>) -> Option<&Value> {
+    let fields = fields?;
+    TIME_KEYS
+        .into_iter()
+        .filter_map(|key| fields.get(key))
+        .find(|value| truthy_opt(Some(value)))
+}
+
+/// Epoch seconds (a provider's `ts_epoch`) as an RFC 3339 string value.
+fn epoch_time(value: Option<&Value>) -> Option<Value> {
+    let seconds = value?.as_f64().filter(|seconds| seconds.is_finite())?;
+    let micros = (seconds * 1_000_000.0).round();
+    if micros.abs() > 9.0e15 {
+        return None;
+    }
+    rfc3339_micros(micros as i64).map(Value::String)
+}
+
+fn provider(block: Option<&Value>) -> String {
+    match block
+        .and_then(|block| block.get("source"))
+        .and_then(Value::as_str)
+    {
+        Some(source) if !source.is_empty() => format!(" · {source}"),
+        _ => String::new(),
+    }
+}
+
+struct Strip<'a> {
+    digest: Option<&'a SurfaceDigest>,
+    freshness: &'a Freshness,
+    session: &'a MarketSession,
+    now_us: i64,
+}
+
+impl Strip<'_> {
+    fn section_field(&self, section: &str, key: &str) -> Option<&Value> {
+        self.digest.and_then(|digest| digest.field(section, key))
+    }
+
+    /// Why a snapshot-sourced value is absent when the export itself is.
+    fn no_snapshot(&self) -> Option<String> {
+        self.digest.is_none().then(|| {
+            format!(
+                "표면 스냅샷 {} — {}",
+                self.freshness.level, self.freshness.reason
+            )
+        })
+    }
+
+    /// The worker's phase, only while `market_session` is fresh.
+    fn attach_session(&self, item: &mut Item, us: bool) {
+        if !self.session.fresh() {
+            item.reasons.push(format!(
+                "세션 값 없음 — market_session {}{}",
+                self.session.status,
+                self.session
+                    .blank_reason
+                    .as_ref()
+                    .map(|reason| format!(": {reason}"))
+                    .unwrap_or_default()
+            ));
+            return;
+        }
+        let (phase, key) = if us {
+            (&self.session.us_phase, "us_phase")
+        } else {
+            (&self.session.kr_phase, "kr_phase")
+        };
+        match phase {
+            Some(phase) => item.session = Some(phase.clone()),
+            None => item
+                .reasons
+                .push(format!("market_session 에 {key} 없음 — 세션 값 미상")),
+        }
+    }
+
+    /// §14 status order for an item that has (or lacks) a value.
+    fn finish(&self, mut item: Item, class: Class) -> Item {
+        if item.value.is_none() {
+            item.status = "MISSING";
+            return item;
+        }
+        item.status = match class {
+            Class::Close => "CLOSE",
+            Class::Live(section) => {
+                let mut stale: Vec<String> = Vec::new();
+                if self.freshness.level == "STALE" {
+                    stale.push(format!("표면 스냅샷 낡음 — {}", self.freshness.reason));
+                }
+                if self
+                    .section_field("section_health", section)
+                    .and_then(Value::as_str)
+                    == Some("STALE")
+                {
+                    stale.push(format!("{section} 구획 section_health = STALE"));
+                }
+                match item.as_of_us {
+                    None => stale.push("기준시각 없음 — 실시간 여부를 판정할 수 없음".to_string()),
+                    Some(at) => {
+                        let age_sec = (self.now_us - at) / MICROS_PER_SECOND;
+                        if age_sec > rules::LIVE_STALE_AFTER_SEC {
+                            stale.push(format!(
+                                "기준시각 {}분 전 — 실시간 값 5분 기준 초과",
+                                age_sec / 60
+                            ));
+                        }
+                    }
+                }
+                if stale.is_empty() {
+                    "LIVE"
+                } else {
+                    item.reasons.extend(stale);
+                    "STALE"
+                }
+            }
+            Class::Vix(stale) => {
+                if item.as_of_us.is_none() {
+                    item.reasons
+                        .push("기준시각 없음 — 36시간 판정을 할 수 없음".to_string());
+                    "STALE"
+                } else if stale {
+                    "STALE"
+                } else {
+                    "LIVE"
+                }
+            }
+        };
+        item
+    }
+
+    fn kr_index(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        block_name: &str,
+        daily: &IndexClose,
+        daily_source: SourceId,
+    ) -> Item {
+        let mut item = Item::new(key, label, "KR", "INDEX");
+        let block = self.section_field("kr_index_live", block_name);
+        let row = block
+            .and_then(|block| block.get("rows"))
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.first())
+            .and_then(Value::as_object);
+        if let Some(row) = row {
+            item.source = format!(
+                "surface_snapshot:kr_index_live.{block_name}{}",
+                provider(block)
+            );
+            if truthy_opt(row.get("suspect")) {
+                // atlasIndexRow: a suspect row shows "검증 실패" + reason instead of the number.
+                let why = text(row.get("suspect_reason"))
+                    .filter(|reason| !reason.is_empty())
+                    .unwrap_or_else(|| "등락률 타당성 검증 실패(사유 미상).".to_string());
+                item.reasons.push(format!("검증 실패 — {why}"));
+                return self.finish(item, Class::Close);
+            }
+            item.value = price_of(row);
+            item.change = number(row.get("change"));
+            item.change_pct = number(row.get("change_pct"));
+            if item.value.is_none() {
+                item.reasons
+                    .push(format!("kr_index_live.{block_name}.rows[0] 에 값 없음"));
+                return self.finish(item, Class::Close);
+            }
+            item.note_missing_moves(
+                "전일대비 없음(원천 행에 change 없음)",
+                "등락률 없음(원천 행에 change_pct 없음)",
+            );
+            let basis = block
+                .and_then(|block| block.get("basis"))
+                .and_then(Value::as_str);
+            return match basis {
+                Some("COMPLETED_DAILY_BAR") => {
+                    item.daily(
+                        block
+                            .and_then(|block| block.get("data_date"))
+                            .and_then(Value::as_str),
+                    );
+                    item.reasons
+                        .push("완료 일봉 종가 — 관측 세션 값 없음".to_string());
+                    self.finish(item, Class::Close)
+                }
+                Some("LAST_MEANINGFUL_CAPTURE") => {
+                    item.observed(source_time(block));
+                    item.reasons
+                        .push("장마감 후 마지막 유의미 포착값 — 관측 세션 값 없음".to_string());
+                    self.finish(item, Class::Close)
+                }
+                _ => {
+                    item.observed(source_time(block));
+                    self.attach_session(&mut item, false);
+                    self.finish(item, Class::Live("kr_index_live"))
+                }
+            };
+        }
+        // No live row: the `/api/indices` completed daily close, as the desk falls back.
+        let block_reason = block
+            .and_then(|block| block.get("blank_reason"))
+            .and_then(|reason| text(Some(reason)))
+            .or_else(|| self.no_snapshot());
+        if let Some(close) = daily.close {
+            item.value = Some(json!(close));
+            item.change_pct = daily.change_pct.map(|pct| json!(pct));
+            item.source = format!("{} (kis_index_daily_cache)", daily_source.rel_path());
+            item.reasons.push(format!(
+                "실시간 지수 없음 — 완료 일봉 종가 폴백{}",
+                block_reason
+                    .map(|reason| format!("({reason})"))
+                    .unwrap_or_default()
+            ));
+            item.note_missing_moves(
+                "전일대비 절대값 미제공(일봉 캐시 폴백은 종가·등락률만)",
+                "직전 유효 봉 없음 — 등락률 미상",
+            );
+            item.daily(daily.date.as_deref());
+            item.reasons
+                .push("완료 일봉 종가 — 관측 세션 값 없음".to_string());
+            return self.finish(item, Class::Close);
+        }
+        item.source = format!(
+            "surface_snapshot:kr_index_live.{block_name} · {}",
+            daily_source.rel_path()
+        );
+        item.reasons.extend(block_reason);
+        item.reasons.extend(daily.blank_reason.clone());
+        if item.reasons.is_empty() {
+            item.reasons.push("지수 데이터 없음".to_string());
+        }
+        self.finish(item, Class::Close)
+    }
+
+    fn night_row(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        field: &str,
+        missing: &str,
+    ) -> Item {
+        let mut item = Item::new(key, label, "KR", "FUTURES");
+        item.source = format!("surface_snapshot:kr_night_live.{field}");
+        let row = self.section_field("kr_night_live", field);
+        let Some(row) = row.and_then(Value::as_object) else {
+            item.reasons
+                .push(self.no_snapshot().unwrap_or_else(|| missing.to_string()));
+            return self.finish(item, Class::Close);
+        };
+        item.value = number(row.get("price"));
+        if item.value.is_none() {
+            item.reasons.push(
+                text(row.get("blank_reason"))
+                    .filter(|reason| !reason.is_empty())
+                    .unwrap_or_else(|| missing.to_string()),
+            );
+            return self.finish(item, Class::Close);
+        }
+        item.change_basis = text(row.get("change_basis")).filter(|basis| !basis.is_empty());
+        if item.change_basis.is_some() {
+            item.change = number(row.get("change"));
+            item.change_pct = number(row.get("change_pct"));
+            item.note_missing_moves(
+                "등락 없음(원천 행에 change 없음)",
+                "등락률 없음(원천 행에 change_pct 없음)",
+            );
+        } else {
+            item.reasons
+                .push("등락 기준(change_basis) 없음 — 기준 없는 등락은 싣지 않는다".to_string());
+        }
+        item.observed(row.get("observed_at_utc"));
+        item.session = text(row.get("session_state"));
+        if item.session.is_none() {
+            item.reasons
+                .push(format!("kr_night_live.{field} 에 session_state 없음"));
+        }
+        let closed = row.get("session_state").and_then(Value::as_str) == Some("CLOSED");
+        let class = if closed {
+            Class::Close
+        } else {
+            Class::Live("kr_night_live")
+        };
+        self.finish(item, class)
+    }
+
+    fn night_scalar(&self, key: &'static str, label: &'static str, kind: &'static str) -> Item {
+        let mut item = Item::new(key, label, "KR", kind);
+        let section = self
+            .digest
+            .and_then(|digest| digest.section("kr_night_live"));
+        let block = section.map(|section| &section.fields);
+        let (value, blank) = match key {
+            "USDKRW" => (
+                block.and_then(|fields| fields.get("usdkrw")),
+                block
+                    .and_then(|fields| text(fields.get("usdkrw_blank_reason")))
+                    .unwrap_or_else(|| "USD/KRW 미수집".to_string()),
+            ),
+            _ => {
+                let gauge = block.and_then(|fields| fields.get("fear_greed"));
+                (
+                    gauge.and_then(|gauge| gauge.get("score")),
+                    gauge
+                        .and_then(|gauge| text(gauge.get("blank_reason")))
+                        .unwrap_or_else(|| "공포·탐욕 판정불가".to_string()),
+                )
+            }
+        };
+        item.source = match key {
+            "USDKRW" => "surface_snapshot:kr_night_live.usdkrw".to_string(),
+            _ => "surface_snapshot:kr_night_live.fear_greed".to_string(),
+        };
+        item.value = number(value);
+        if item.value.is_none() {
+            item.reasons.push(self.no_snapshot().unwrap_or(blank));
+            return self.finish(item, Class::Live("kr_night_live"));
+        }
+        item.observed(section_time(block));
+        match key {
+            "USDKRW" => item.note_missing_moves(
+                "전일대비 미제공 — kr_night_live 는 환율 수준만 싣는다",
+                "등락률 미제공 — kr_night_live 는 환율 수준만 싣는다",
+            ),
+            _ => item.note_missing_moves(
+                "합성 점수(0~100) — 전일대비 없음",
+                "합성 점수(0~100) — 등락률 없음",
+            ),
+        }
+        item.reasons
+            .push("세션 값 없음 — 원천이 세션을 싣지 않는 축".to_string());
+        self.finish(item, Class::Live("kr_night_live"))
+    }
+
+    fn us_index(&self, key: &'static str, label: &'static str, symbol: &str) -> Item {
+        let mut item = Item::new(key, label, "US", "INDEX");
+        let market = self.digest.and_then(|digest| digest.section("us_market"));
+        let fields = market.map(|section| &section.fields);
+        let index_live = fields.and_then(|fields| fields.get("index_live"));
+        let live_rows = index_live
+            .and_then(|block| block.get("rows"))
+            .and_then(Value::as_array)
+            .filter(|rows| !rows.is_empty());
+        let (rows, live) = match live_rows {
+            Some(rows) => (Some(rows), true),
+            None => (
+                fields
+                    .and_then(|f| f.get("quotes"))
+                    .and_then(Value::as_array),
+                false,
+            ),
+        };
+        // `by[String(r.symbol||r.code||'')] = r` — the last row with the symbol wins.
+        let row = rows.and_then(|rows| {
+            rows.iter().rev().filter_map(Value::as_object).find(|row| {
+                let id = crate::legacy_import::py::or(row.get("symbol"), row.get("code"));
+                id.is_some_and(|id| {
+                    truthy_opt(Some(id)) && crate::legacy_import::py::py_str(id) == symbol
+                })
+            })
+        });
+        item.source = if live {
+            format!(
+                "surface_snapshot:us_market.index_live{}",
+                provider(index_live)
+            )
+        } else {
+            "surface_snapshot:us_market.quotes".to_string()
+        };
+        let Some(row) = row else {
+            let reason = if live {
+                format!("us_market.index_live 에 {symbol} 행 없음")
+            } else {
+                index_live
+                    .and_then(|block| text(block.get("blank_reason")))
+                    .or_else(|| market.and_then(|section| text(section.blank_reason.as_ref())))
+                    .or_else(|| self.no_snapshot())
+                    .unwrap_or_else(|| format!("미국 지수 행 없음({symbol})"))
+            };
+            item.reasons.push(reason);
+            return self.finish(item, Class::Close);
+        };
+        item.value = price_of(row);
+        item.change = number(row.get("change"));
+        item.change_pct = number(row.get("change_pct"));
+        if item.value.is_none() {
+            item.reasons.push("원천 행에 값 없음".to_string());
+            return self.finish(item, Class::Close);
+        }
+        item.note_missing_moves(
+            "전일대비 절대값 없음(원천 행에 change 없음)",
+            "등락률 없음(원천 행에 change_pct 없음)",
+        );
+        if live {
+            item.observed(source_time(index_live));
+            self.attach_session(&mut item, true);
+            return self.finish(item, Class::Live("us_market"));
+        }
+        // `us_market.quotes` = the previous session's confirmed close (the
+        // producer's own docstring); its provider timestamp is its time.
+        item.reasons
+            .push("실시간 지수 없음 — us_market.quotes(전일 확정 종가) 폴백".to_string());
+        let stamp = epoch_time(row.get("ts_epoch"));
+        match stamp.as_ref() {
+            Some(stamp) => item.observed(Some(stamp)),
+            None => item.observed(section_time(fields)),
+        }
+        item.reasons
+            .push("전일 확정 종가 — 관측 세션 값 없음".to_string());
+        self.finish(item, Class::Close)
+    }
+
+    fn us_future(&self, key: &'static str, label: &'static str, symbol: &str) -> Item {
+        let mut item = Item::new(key, label, "US", "FUTURES");
+        let futures = self.section_field("us_market", "futures_live");
+        item.source = format!(
+            "surface_snapshot:us_market.futures_live{}",
+            provider(futures)
+        );
+        let row = futures
+            .and_then(|block| block.get("rows"))
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter()
+                    .rev()
+                    .filter_map(Value::as_object)
+                    .find(|row| row.get("symbol").and_then(Value::as_str) == Some(symbol))
+            });
+        let Some(row) = row else {
+            item.reasons.push(
+                futures
+                    .and_then(|block| text(block.get("blank_reason")))
+                    .or_else(|| self.no_snapshot())
+                    .unwrap_or_else(|| "선물 미수집".to_string()),
+            );
+            return self.finish(item, Class::Live("us_market"));
+        };
+        item.value = price_of(row);
+        item.change = number(row.get("change"));
+        item.change_pct = number(row.get("change_pct"));
+        if item.value.is_none() {
+            item.reasons.push("원천 행에 값 없음".to_string());
+            return self.finish(item, Class::Live("us_market"));
+        }
+        item.note_missing_moves(
+            "전일대비 절대값 없음(원천 행에 change 없음)",
+            "등락률 없음(원천 행에 change_pct 없음)",
+        );
+        // `_us_futures_change_marks`: the row's market_time_utc, else the section's fetched_at_utc.
+        let observed = if truthy_opt(row.get("market_time_utc")) {
+            row.get("market_time_utc")
+        } else {
+            futures.and_then(|block| block.get("fetched_at_utc"))
+        };
+        item.observed(observed);
+        // Index futures trade their own hours; the KIS stock-session phase does not describe them.
+        item.reasons.push("지수 선물 행에 세션 값 없음".to_string());
+        self.finish(item, Class::Live("us_market"))
+    }
+
+    fn vix(&self, facts: &rules::VixFacts) -> Item {
+        let mut item = Item::new("VIX", "VIX", "US", "VOLATILITY");
+        item.source = format!(
+            "{}{}",
+            SourceId::VixTermStructure.rel_path(),
+            facts
+                .source
+                .as_ref()
+                .map(|source| format!(" · {source}"))
+                .unwrap_or_default()
+        );
+        item.value = number(facts.vix.as_ref());
+        item.change_pct = number(facts.change_pct.as_ref());
+        if item.value.is_none() {
+            item.reasons.push(
+                facts
+                    .blank_reason
+                    .clone()
+                    .unwrap_or_else(|| "VIX 값 없음(levels 에 vix 행 없음)".to_string()),
+            );
+            return self.finish(item, Class::Vix(facts.stale));
+        }
+        item.observed(facts.as_of.as_ref());
+        if facts.stale {
+            item.reasons.extend(facts.blank_reason.clone());
+        }
+        item.note_missing_moves(
+            "전일대비 절대값 미제공(기간구조 원천은 수준·등락률만)",
+            "등락률 없음(vix 행에 change_pct 없음)",
+        );
+        item.reasons
+            .push("일 단위 관측(DAY_LEVEL) — 관측 세션 값 없음".to_string());
+        self.finish(item, Class::Vix(facts.stale))
+    }
+}
+
+/// `ui.index_strip.v1` — see the module documentation for the rules.
+pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
+    let importer = ctx.importer;
+    let s = &importer.sources;
+    let strip = Strip {
+        digest: ctx.snapshot.live(),
+        freshness: &ctx.freshness,
+        session: &ctx.session,
+        now_us: ctx.now_us,
+    };
+    let kospi = rules::index_close(&s.kospi_history.outcome);
+    let kosdaq = rules::index_close(&s.kosdaq_history.outcome);
+    let facts = rules::vix_facts(&s.vix.outcome, ctx.now_us);
+    let items = [
+        strip.kr_index(
+            "KOSPI",
+            "KOSPI",
+            "index",
+            &kospi,
+            SourceId::KospiIndexHistory,
+        ),
+        strip.kr_index(
+            "KOSDAQ",
+            "KOSDAQ",
+            "kosdaq",
+            &kosdaq,
+            SourceId::KosdaqIndexHistory,
+        ),
+        strip.night_row(
+            "KR_NIGHT_FUTURES",
+            "KOSPI200 야간선물",
+            "night_futures",
+            "KOSPI200 야간선물 미수집",
+        ),
+        strip.night_row(
+            "KR200_PERP",
+            "KOSPI200 perp(역외)",
+            "index_perp",
+            "지수 perp 없음 — kr_night_live.index_perp 가 비어 있고 원천이 사유를 싣지 않았다",
+        ),
+        strip.night_scalar("USDKRW", "USD/KRW", "FX"),
+        strip.us_index("US_SPY", "S&P 500 (SPY)", "SPY"),
+        strip.us_index("US_QQQ", "NASDAQ 100 (QQQ)", "QQQ"),
+        strip.us_index("US_DIA", "DOW (DIA)", "DIA"),
+        strip.us_future("US_ES", "S&P 500 선물 (ES=F)", "ES=F"),
+        strip.us_future("US_NQ", "NASDAQ 100 선물 (NQ=F)", "NQ=F"),
+        strip.vix(&facts),
+        strip.night_scalar("KR_FEAR_GREED", "공포·탐욕", "SENTIMENT"),
+    ];
+    let vix_state = importer.file_state(SourceId::VixTermStructure);
+    let vix_overrule = facts.stale.then(|| {
+        (
+            SourceStatus::Stale,
+            facts.blank_reason.clone().unwrap_or_default(),
+        )
+    });
+    ModelOutput {
+        data: json!({
+            "items": items.iter().map(Item::to_value).collect::<Vec<_>>(),
+        }),
+        files: vec![
+            surface_file(importer, &ctx.snapshot, &ctx.freshness),
+            file(
+                importer,
+                SourceId::KospiIndexHistory,
+                "지수 캐시 없음(warmup_regime_index 미실행)",
+            ),
+            file(
+                importer,
+                SourceId::KosdaqIndexHistory,
+                "지수 캐시 없음(warmup_regime_index 미실행)",
+            ),
+            SourceFile::of(
+                &vix_state,
+                vix_overrule,
+                "변동성 기간구조 관측 파일이 없다(수집 슬롯 미가동).",
+            ),
+            quote_poll_file(ctx),
+        ],
+        volatile: &[],
+    }
+}
+
+// ------------------------------------------------------------------ symbols
+
+/// `source.files` of the two universe masters, with `UniverseReader`'s reasons.
+pub fn symbol_files(importer: &Importer) -> Vec<SourceFile> {
+    let s = &importer.sources;
+    let entry = |source: SourceId, reason: Option<String>| {
+        let state = importer.file_state(source);
+        let overrule = match state.status {
+            SourceStatus::Unreadable => reason.clone().map(|r| (SourceStatus::Unreadable, r)),
+            _ => None,
+        };
+        SourceFile::of(&state, overrule, reason.as_deref().unwrap_or_default())
+    };
+    vec![
+        entry(
+            SourceId::KisSectorMaster,
+            universe::kr_blank_reason(&s.kr_master.outcome),
+        ),
+        entry(
+            SourceId::UsUniverseMaster,
+            universe::us_blank_reason(&s.us_master.outcome),
+        ),
+    ]
+}
+
+fn text_or_null(value: Option<&String>) -> Value {
+    match value {
+        Some(text) if !text.is_empty() => json!(text),
+        _ => Value::Null,
+    }
+}
+
+/// `ui.symbol_dictionary.v1` — every index row, KR then US, in index order,
+/// as rows of [`DICTIONARY_COLUMNS`]. `name_en` is the US English name;
+/// `name_ko` is kept only where it differs from `name` (for the US master it
+/// is `name` whenever present, so it is almost always `null`). With `name`
+/// these are the whole input of the search rule.
+pub fn dictionary(kr: &Outcome<Vec<UniverseItem>>, us: &Outcome<Vec<UniverseItem>>) -> Value {
+    let rows: Vec<Value> = [kr, us]
+        .into_iter()
+        .filter_map(Outcome::loaded)
+        .flatten()
+        .map(|item| {
+            let name_ko = item
+                .name_ko
+                .as_ref()
+                .filter(|ko| !ko.is_empty() && **ko != item.name);
+            json!([
+                item.code,
+                item.name,
+                text_or_null(item.name_en.as_ref()),
+                item.market,
+                item.analysis_market,
+                text_or_null(name_ko),
+            ])
+        })
+        .collect();
+    let reasons: Vec<String> = [universe::kr_blank_reason(kr), universe::us_blank_reason(us)]
+        .into_iter()
+        .flatten()
+        .collect();
+    json!({
+        "columns": DICTIONARY_COLUMNS,
+        "universe_count": rows.len(),
+        "rows": rows,
+        "blank_reason": (!reasons.is_empty()).then(|| reasons.join("; ")),
+    })
+}
+
+/// `ui.symbol_search.v1` data for one search.
+pub fn search_data(result: &SearchResult<'_>) -> Value {
+    json!({
+        "query": result.query,
+        "results": result.results.iter().map(|item| json!({
+            "code": item.code,
+            "name": item.name,
+            "market": item.market,
+            "analysis_market": item.analysis_market,
+        })).collect::<Vec<_>>(),
+        "universe_count": result.universe_count,
+        "blank_reason": result.blank_reason,
+    })
+}
+
+// ------------------------------------------------------------------- health
+
+/// Process facts the health model reports beside the sources.
+#[derive(Clone, Debug)]
+pub struct HealthFacts<'a> {
+    /// Bound address.
+    pub bind: &'a str,
+    /// Process start, µs since epoch.
+    pub started_at_us: i64,
+    /// OS process id.
+    pub pid: u32,
+    /// Importer poll interval.
+    pub poll_interval_ms: u64,
+    /// `ui/desk/dist` directory served as static files.
+    pub assets: &'a Path,
+    /// `(schema, snapshot_id, generated_at)` of the published read models.
+    pub read_models: Vec<(&'static str, String, String)>,
+}
+
+/// Every source's effective `source.files` entry, once, in [`SourceId::ALL`]
+/// order: the first entry one of `groups` (the models' `files`) holds for it,
+/// so the health model shows the same verdicts (`STALE`, a schema refusal) the
+/// read models applied.
+pub fn health_files(groups: &[&[SourceFile]]) -> Vec<SourceFile> {
+    SourceId::ALL
+        .into_iter()
+        .filter_map(|source| {
+            groups
+                .iter()
+                .flat_map(|files| files.iter())
+                .find(|file| file.name == source.name())
+                .cloned()
+        })
+        .collect()
+}
+
+/// `ui.health.v1` as the importer publishes it: service, build, bind, start
+/// time and every source's state. `ws` and `importer{alive, last_tick_at}`
+/// are added by the request handler, because an importer that has stopped
+/// cannot report that it stopped. `files` come from [`health_files`].
+pub fn health(importer: &Importer, files: &[SourceFile], facts: &HealthFacts<'_>) -> ModelOutput {
+    let sources: Vec<Value> = files
+        .iter()
+        .map(|file| {
+            let state = SourceId::ALL
+                .into_iter()
+                .find(|source| source.name() == file.name)
+                .map(|source| importer.file_state(source));
+            let mut row = file.to_value();
+            if let Value::Object(map) = &mut row {
+                map.insert(
+                    "bytes".to_string(),
+                    json!(state.as_ref().and_then(|s| s.meta).map(|meta| meta.len)),
+                );
+                map.insert(
+                    "parse_ms".to_string(),
+                    json!(state.and_then(|s| s.parse_ms).map(|ms| py_round(ms, 1))),
+                );
+            }
+            row
+        })
+        .collect();
+    let assets_present = facts.assets.is_dir();
+    let data = json!({
+        "service": "stock-surface",
+        "process_mode": "STANDALONE_SERVE",
+        "build": {
+            "package": env!("CARGO_PKG_NAME"),
+            "version": env!("CARGO_PKG_VERSION"),
+            "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        },
+        "bind": facts.bind,
+        "started_at": rfc3339_micros(facts.started_at_us),
+        "pid": facts.pid,
+        "poll_interval_ms": facts.poll_interval_ms,
+        "source_kind": super::envelope::SOURCE_KIND,
+        "assets": {
+            "path": facts.assets.display().to_string(),
+            "status": if assets_present { "OK" } else { "MISSING" },
+            "blank_reason": (!assets_present).then_some("ui/desk/dist 없음 — UI 빌드 전(정적 요청은 503)"),
+        },
+        "sources": sources,
+        "read_models": facts.read_models.iter().map(|(schema, id, at)| json!({
+            "schema": schema, "snapshot_id": id, "generated_at": at,
+        })).collect::<Vec<_>>(),
+    });
+    ModelOutput {
+        data,
+        files: files.to_vec(),
+        volatile: &[],
+    }
+}

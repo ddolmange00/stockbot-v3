@@ -643,8 +643,9 @@ struct SurfaceSnapshot {
     /// no `crate::service::Wire` frame can reach this process at all.
     execution_connected: bool,
     /// Address of the HTTP/WS read model, or `null` when none is served. Always
-    /// `null` in this slice: no server is wired yet, and saying so is the point
-    /// of the field.
+    /// `null` for the supervised service: the §14 server runs only as the
+    /// standalone `stock-surface serve` mode (`crate::surface_http`), and saying
+    /// so is the point of the field.
     read_model_endpoint: Option<String>,
     /// The §10 step this process owes next, once it is draining.
     next_shutdown_step: Option<ShutdownStep>,
@@ -671,11 +672,12 @@ struct SurfaceSnapshot {
 /// * **No cutover.** Latching the Python fence is the authority write of the
 ///   services that own the databases; a read model must never perform it. This
 ///   process writes nothing under the authority root.
-/// * **No HTTP/WS read model.** The `stock-surface` crate is a pure kernel with
-///   no server dependency, so there is no endpoint to bind and
-///   [`SurfaceSnapshot::read_model_endpoint`] is `null`. An unknown option —
-///   `--listen` included — is refused by [`options`], so asking for a server
-///   that does not exist fails the boot instead of being ignored.
+/// * **No HTTP/WS read model here.** The §14 server is the standalone
+///   `stock-surface serve` mode (`crate::surface_http`, selected by the first
+///   argument in `bin/stock-surface.rs`); this supervised service binds no
+///   endpoint and [`SurfaceSnapshot::read_model_endpoint`] is `null`. An
+///   unknown option — `--listen` included — is refused by [`options`], so
+///   asking this service for a server fails the boot instead of being ignored.
 ///
 /// READY is unreachable by construction: §8 declares no readiness conditions
 /// for this service and `ServiceFsm::observe` refuses to answer for it, so the

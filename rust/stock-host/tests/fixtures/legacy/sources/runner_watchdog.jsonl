@@ -1,0 +1,3 @@
+{"schema_version": "runner_watchdog.v1", "at_utc": "2026-09-22T11:22:27+00:00", "window": "US", "runner_alive": false, "heartbeat_age_sec": 135201.8, "action": "restarted", "reason": "dead runtime restart attempted"}
+{"schema_version": "runner_watchdog.v1", "at_utc": "2026-09-22T11:28:13+00:00", "window": "US", "runner_alive": true, "heartbeat_age_sec": 11.28, "action": "healthy", "reason": "러너 정상(heartbeat 11s)"}
+

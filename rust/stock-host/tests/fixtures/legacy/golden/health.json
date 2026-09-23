@@ -1,0 +1,112 @@
+{
+  "assets": {
+    "blank_reason": "ui/desk/dist 없음 — UI 빌드 전(정적 요청은 503)",
+    "path": "ui/desk/dist-absent-in-test",
+    "status": "MISSING"
+  },
+  "bind": "127.0.0.1:9120",
+  "build": {
+    "package": "stock-host",
+    "profile": "<profile>",
+    "version": "0.1.0"
+  },
+  "pid": 4242,
+  "poll_interval_ms": 1000,
+  "process_mode": "STANDALONE_SERVE",
+  "read_models": [
+    {
+      "generated_at": "2026-09-23T03:02:00.000000Z",
+      "schema": "ui.safety.v1",
+      "snapshot_id": "0123456789abcdef"
+    }
+  ],
+  "service": "stock-surface",
+  "source_kind": "LEGACY_IMPORT",
+  "sources": [
+    {
+      "blank_reason": "마지막 export 로부터 45.0시간 경과 — 화면의 값은 전부 그 시점의 기록이다(실시간 아님). (아직 켜지지 않은 축 1개: open_gap_forecast)",
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "STALE"
+    },
+    {
+      "blank_reason": null,
+      "name": "kill_switch",
+      "path": "data/state/kill_switch.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "entry_pause",
+      "path": "data/state/entry_pause.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "control_requests",
+      "path": "data/state/control_requests",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runner_pid",
+      "path": ".run/trade_runner.pid",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runner_watchdog_stamp",
+      "path": "data/observe/runner_watchdog_refresh.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runner_watchdog_ledger",
+      "path": "data/observe/runner_watchdog.jsonl",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "owner_requests",
+      "path": "data/observe/owner_requests.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kospi_index_history",
+      "path": "data/state/kospi_index_history.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kosdaq_index_history",
+      "path": "data/state/kosdaq_index_history.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "관측이 51.7시간 전이다(기준 36.0h) — 현재 상태로 읽지 말 것.",
+      "name": "vix_term_structure",
+      "path": "data/observe/vix_term_structure.json",
+      "status": "STALE"
+    },
+    {
+      "blank_reason": "quote_poll 세션 2700분 전 — 낡음(워커 갱신 멈춤)",
+      "name": "quote_poll",
+      "path": "data/state/quote_poll.json",
+      "status": "STALE"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    }
+  ],
+  "started_at": "2026-09-23T03:02:00.000000Z"
+}

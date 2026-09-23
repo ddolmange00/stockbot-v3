@@ -1,0 +1,12 @@
+{
+  "schema_version": "quote_poll.v1",
+  "generated_at_utc": "2026-09-23T02:59:50+00:00",
+  "producer": "stock_analysis_worker",
+  "session": {"kr_open": true, "kr_phase": "REGULAR", "kr_quote_active": true, "us_open": false, "us_phase": "DAY", "us_quote_active": true},
+  "poll": {"attempted": 2, "fetched": 2},
+  "quotes": {
+    "KR_005930": {"symbol": "005930", "market": "KR", "price": 70000.0, "session": "REGULAR", "status": "LIVE"},
+    "US_AAPL": {"symbol": "AAPL", "market": "US", "price": 228.7, "session": "DAY", "status": "LIVE"}
+  },
+  "failures": {}
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "owner_requests.v1",
+  "generated_at_utc": "2026-09-23T02:30:00+00:00",
+  "requests": [
+    {"request_id": "aaii_terms", "kind": "aaii_terms", "key": "", "title": "AAII 약관 확인", "reason": "약관 확인 필요", "how_to": ["사이트 확인"], "severity": "INFO", "source": "worker", "since_utc": "2026-09-20T00:00:00+00:00", "last_seen_utc": "2026-09-23T00:00:00+00:00", "resolved_utc": null, "notified_utc": null},
+    {"request_id": "krx_mdc:short_balance", "kind": "krx_mdc", "key": "short_balance", "title": "공매도 잔고 CSV 재수집", "reason": "로그인 세션 필요", "how_to": ["MDC 로그인", "CSV 저장"], "severity": "ACTION", "source": "worker", "since_utc": "2026-09-22T00:00:00+00:00", "resolved_utc": null},
+    {"request_id": "kis_key", "kind": "kis_key", "title": "KIS 키 만료 임박", "reason": "만료 3일 전", "how_to": ["키 재발급"], "severity": "URGENT", "since_utc": "2026-09-21T00:00:00+00:00"},
+    {"request_id": "old", "kind": "old", "title": "해소된 요청", "reason": "끝남", "how_to": ["없음"], "severity": "URGENT", "since_utc": "2026-09-01T00:00:00+00:00", "resolved_utc": "2026-09-02T00:00:00+00:00"},
+    {"request_id": "dart_quota", "kind": "dart_quota", "title": "DART 한도", "reason": "한도 도달", "how_to": ["내일 재시도"], "severity": "ACTION", "since_utc": "2026-09-19T00:00:00+00:00", "resolved_utc": null},
+    "not a row"
+  ]
+}

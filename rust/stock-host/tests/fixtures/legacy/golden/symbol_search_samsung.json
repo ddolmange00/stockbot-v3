@@ -1,0 +1,31 @@
+{
+  "blank_reason": null,
+  "query": "삼성",
+  "results": [
+    {
+      "analysis_market": "KR",
+      "code": "005930",
+      "market": "KOSPI",
+      "name": "삼성전자"
+    },
+    {
+      "analysis_market": "KR",
+      "code": "005935",
+      "market": "KOSPI",
+      "name": "삼성전자우"
+    },
+    {
+      "analysis_market": "KR",
+      "code": "005930",
+      "market": "KOSDAQ",
+      "name": "삼성 코스닥 동명"
+    },
+    {
+      "analysis_market": "US",
+      "code": "SAMS",
+      "market": "NYSE",
+      "name": "삼성 프록시"
+    }
+  ],
+  "universe_count": 22
+}

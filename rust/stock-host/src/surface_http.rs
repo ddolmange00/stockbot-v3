@@ -1,0 +1,338 @@
+//! `stock-surface serve` — the §14 HTTP/WS read-model server (`plan/UI.md` §13
+//! stage 0, §14).
+//!
+//! ```text
+//! stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000]
+//! ```
+//!
+//! A standalone mode of the `stock-surface` executable. The supervised service
+//! (`stock-surface <state-directory> --deployment …`, `local.rs::surface`) is
+//! unchanged: this mode is selected only when the first argument is `serve`
+//! **and** `--repo-root` is given ([`is_serve_invocation`]) — a state directory
+//! that happens to be named `serve` still reaches the supervised path. It runs
+//! no lifecycle FSM, opens no database and publishes no health document on
+//! stdout beyond one ready line.
+//!
+//! * **Loopback only.** The bind address must be `127.0.0.1:<port>`; anything
+//!   else refuses the start. Requests must also name a loopback `Host`.
+//! * **Read only.** The data comes from [`crate::legacy_import`] (files the
+//!   Python dashboard already reads, plus two read-only process queries for
+//!   the runner PID); no route writes (see `server` for the 404/405 split).
+//!   No provider, broker or network call exists here.
+//! * **Materialised.** A dedicated thread polls the files (default 1 s),
+//!   re-imports only changed ones, rebuilds the read models and publishes a
+//!   new snapshot — compressed once, br and gzip — only when content changed;
+//!   requests serve those bytes.
+
+pub mod envelope;
+pub mod hub;
+pub mod materializer;
+pub mod models;
+pub mod server;
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use tokio::sync::oneshot;
+
+use self::hub::Hub;
+use self::materializer::{Materializer, ProcessFacts, now_us};
+use self::server::AppState;
+
+/// Default bind address (§14).
+pub const DEFAULT_BIND: &str = "127.0.0.1:9120";
+/// Default importer poll interval.
+pub const DEFAULT_POLL_MS: u64 = 1000;
+
+const USAGE: &str = "usage: stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000]";
+
+/// Why `serve` refused to start or stopped.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    /// Bad arguments.
+    #[error("{0}")]
+    Usage(String),
+    /// The bind address is not loopback, or the socket could not be bound.
+    #[error("bind refused: {0}")]
+    Bind(String),
+    /// I/O while starting or stopping.
+    #[error("i/o: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Validated `serve` options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServeConfig {
+    /// `127.0.0.1:<port>` (port 0 = OS-assigned).
+    pub bind: SocketAddr,
+    /// Repository root whose `data/`, `.run/` the importer reads.
+    pub repo_root: PathBuf,
+    /// Static asset directory (default `<repo-root>/ui/desk/dist`).
+    pub assets: PathBuf,
+    /// Importer poll interval.
+    pub poll: Duration,
+}
+
+/// `127.0.0.1:<port>` only — `0.0.0.0`, `::1`, other loopback addresses and
+/// host names are refused (§14: "바인딩 127.0.0.1 만").
+pub fn parse_bind(text: &str) -> Result<SocketAddr, ServeError> {
+    let address: SocketAddr = text
+        .parse()
+        .map_err(|_| ServeError::Usage(format!("--bind {text}: expected 127.0.0.1:<port>")))?;
+    match address {
+        SocketAddr::V4(v4) if *v4.ip() == Ipv4Addr::LOCALHOST => Ok(address),
+        _ => Err(ServeError::Bind(format!(
+            "{text} is not 127.0.0.1 — the read model binds loopback only"
+        ))),
+    }
+}
+
+impl ServeConfig {
+    /// Parses the arguments after `serve`.
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<ServeConfig, ServeError> {
+        let mut args = args.into_iter();
+        let (mut bind, mut repo_root, mut assets, mut poll) = (None, None, None, None);
+        while let Some(flag) = args.next() {
+            let value = args
+                .next()
+                .ok_or_else(|| ServeError::Usage(format!("{flag} requires a value; {USAGE}")))?;
+            let slot = match flag.as_str() {
+                "--bind" => &mut bind,
+                "--repo-root" => &mut repo_root,
+                "--assets" => &mut assets,
+                "--poll-ms" => &mut poll,
+                _ => return Err(ServeError::Usage(format!("unknown option {flag}; {USAGE}"))),
+            };
+            if slot.replace(value).is_some() {
+                return Err(ServeError::Usage(format!("duplicate option {flag}")));
+            }
+        }
+        let repo_root = PathBuf::from(
+            repo_root
+                .ok_or_else(|| ServeError::Usage(format!("--repo-root is required; {USAGE}")))?,
+        );
+        if !repo_root.is_dir() {
+            return Err(ServeError::Usage(format!(
+                "--repo-root {} is not a directory",
+                repo_root.display()
+            )));
+        }
+        let poll_ms = match poll {
+            None => DEFAULT_POLL_MS,
+            Some(text) => text
+                .parse::<u64>()
+                .ok()
+                .filter(|ms| (100..=60_000).contains(ms))
+                .ok_or_else(|| ServeError::Usage(format!("--poll-ms {text}: 100..=60000")))?,
+        };
+        Ok(ServeConfig {
+            bind: parse_bind(bind.as_deref().unwrap_or(DEFAULT_BIND))?,
+            assets: assets.map_or_else(
+                || repo_root.join("ui").join("desk").join("dist"),
+                PathBuf::from,
+            ),
+            repo_root,
+            poll: Duration::from_millis(poll_ms),
+        })
+    }
+}
+
+/// Whether a command line (the arguments after the program name) selects
+/// `stock-surface serve`: first argument `serve` and a `--repo-root` flag.
+/// Anything else is the supervised service.
+pub fn is_serve_invocation(args: &[String]) -> bool {
+    args.first().is_some_and(|first| first == "serve")
+        && args.iter().skip(1).any(|arg| arg == "--repo-root")
+}
+
+/// A running server.
+pub struct Running {
+    /// The bound address.
+    pub addr: SocketAddr,
+    hub: Arc<Hub>,
+    shutdown: Option<oneshot::Sender<()>>,
+    server: tokio::task::JoinHandle<std::io::Result<()>>,
+    stop: Arc<AtomicBool>,
+    importer: Option<JoinHandle<()>>,
+}
+
+/// Binds, imports once, then serves. The first import finishes before the
+/// first request is answered, so no request ever sees an unpublished model.
+/// `/assets/*` compression starts in the background; a request that arrives
+/// first compresses its file itself.
+pub async fn start(config: ServeConfig) -> Result<Running, ServeError> {
+    let bind = parse_bind(&config.bind.to_string())?;
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .map_err(|error| ServeError::Bind(format!("{bind}: {error}")))?;
+    let addr = listener.local_addr()?;
+    let hub = Arc::new(Hub::default());
+    let facts = ProcessFacts {
+        bind: addr.to_string(),
+        started_at_us: now_us(),
+        poll: config.poll,
+        assets: config.assets.clone(),
+    };
+    let mut materializer = Materializer::new(&config.repo_root, Arc::clone(&hub), facts);
+    let materializer = tokio::task::spawn_blocking(move || {
+        materializer.prime();
+        materializer
+    })
+    .await
+    .map_err(|error| ServeError::Io(std::io::Error::other(error.to_string())))?;
+    let store = materializer.store();
+    let stop = Arc::new(AtomicBool::new(false));
+    let importer = materializer.spawn(Arc::clone(&stop))?;
+    let assets = Arc::new(server::Assets::new(config.assets));
+    let warming = Arc::clone(&assets);
+    std::thread::Builder::new()
+        .name("surface-assets".to_string())
+        .spawn(move || {
+            warming.warm();
+        })?;
+    let app = server::router(AppState {
+        store,
+        hub: Arc::clone(&hub),
+        assets,
+    });
+    let (shutdown, signal) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = signal.await;
+            })
+            .await
+    });
+    Ok(Running {
+        addr,
+        hub,
+        shutdown: Some(shutdown),
+        server,
+        stop,
+        importer: Some(importer),
+    })
+}
+
+impl Running {
+    /// The WebSocket fan-out (diagnostics and tests).
+    pub fn hub(&self) -> &Arc<Hub> {
+        &self.hub
+    }
+
+    /// Closes every WebSocket, drains HTTP, stops the importer thread.
+    pub async fn stop(mut self) -> Result<(), ServeError> {
+        self.hub.close();
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        let served = (&mut self.server)
+            .await
+            .map_err(|error| ServeError::Io(std::io::Error::other(error.to_string())))?;
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(importer) = self.importer.take() {
+            tokio::task::spawn_blocking(move || importer.join())
+                .await
+                .map_err(|error| ServeError::Io(std::io::Error::other(error.to_string())))?
+                .map_err(|_| ServeError::Io(std::io::Error::other("importer thread panicked")))?;
+        }
+        served.map_err(ServeError::from)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.hub.close();
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+    }
+}
+
+/// Entry point of `stock-surface serve <args…>` (the arguments after `serve`).
+pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
+    let result = ServeConfig::from_args(args).and_then(|config| {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        runtime.block_on(async move {
+            let repo_root = config.repo_root.display().to_string();
+            let running = start(config).await?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "service": "stock-surface",
+                    "mode": "serve",
+                    "endpoint": format!("http://{}", running.addr),
+                    "pid": std::process::id(),
+                    "repo_root": repo_root,
+                    "source_kind": envelope::SOURCE_KIND,
+                })
+            );
+            tokio::signal::ctrl_c().await?;
+            running.stop().await
+        })
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("stock-surface serve refused: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_is_loopback_v4_only() {
+        assert!(parse_bind("127.0.0.1:9120").is_ok());
+        assert!(parse_bind("127.0.0.1:0").is_ok());
+        for refused in [
+            "0.0.0.0:9120",
+            "[::1]:9120",
+            "127.0.0.2:9120",
+            "192.168.0.2:9120",
+        ] {
+            assert!(
+                matches!(parse_bind(refused), Err(ServeError::Bind(_))),
+                "{refused}"
+            );
+        }
+        assert!(matches!(
+            parse_bind("localhost:9120"),
+            Err(ServeError::Usage(_))
+        ));
+    }
+
+    /// S3: `serve` alone is still the supervised service (a state directory
+    /// may be named `serve`); `serve` + `--repo-root` is the HTTP mode.
+    #[test]
+    fn serve_mode_needs_the_repo_root_flag() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert!(is_serve_invocation(&args(&["serve", "--repo-root", "x"])));
+        assert!(is_serve_invocation(&args(&[
+            "serve",
+            "--bind",
+            "127.0.0.1:1",
+            "--repo-root",
+            "x"
+        ])));
+        assert!(!is_serve_invocation(&args(&["serve"])));
+        assert!(!is_serve_invocation(&args(&[
+            "serve",
+            "--deployment",
+            "m.json"
+        ])));
+        assert!(!is_serve_invocation(&args(&["state", "--repo-root", "x"])));
+        assert!(!is_serve_invocation(&args(&[])));
+    }
+}

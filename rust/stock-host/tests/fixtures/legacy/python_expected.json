@@ -1,0 +1,860 @@
+{
+  "controls": {
+    "A": {
+      "entry_paused": false,
+      "kill_active": true
+    },
+    "B": {
+      "entry_paused": false,
+      "kill_active": false
+    }
+  },
+  "generator": "rust/stock-host/tests/fixtures/legacy/gen_python_expected.py",
+  "now": {
+    "A": "2026-09-23T03:02:00+00:00",
+    "B": "2026-09-25T00:00:00+00:00"
+  },
+  "owner_requests": {
+    "attention_count": 3,
+    "blank_reason": null,
+    "generated_at_utc": "2026-09-23T02:30:00+00:00",
+    "open_count": 4,
+    "requests": [
+      {
+        "how_to": [
+          "키 재발급"
+        ],
+        "kind": "kis_key",
+        "reason": "만료 3일 전",
+        "request_id": "kis_key",
+        "severity": "URGENT",
+        "since_utc": "2026-09-21T00:00:00+00:00",
+        "title": "KIS 키 만료 임박"
+      },
+      {
+        "how_to": [
+          "내일 재시도"
+        ],
+        "kind": "dart_quota",
+        "reason": "한도 도달",
+        "request_id": "dart_quota",
+        "resolved_utc": null,
+        "severity": "ACTION",
+        "since_utc": "2026-09-19T00:00:00+00:00",
+        "title": "DART 한도"
+      },
+      {
+        "how_to": [
+          "MDC 로그인",
+          "CSV 저장"
+        ],
+        "key": "short_balance",
+        "kind": "krx_mdc",
+        "reason": "로그인 세션 필요",
+        "request_id": "krx_mdc:short_balance",
+        "resolved_utc": null,
+        "severity": "ACTION",
+        "since_utc": "2026-09-22T00:00:00+00:00",
+        "source": "worker",
+        "title": "공매도 잔고 CSV 재수집"
+      },
+      {
+        "how_to": [
+          "사이트 확인"
+        ],
+        "key": "",
+        "kind": "aaii_terms",
+        "last_seen_utc": "2026-09-23T00:00:00+00:00",
+        "notified_utc": null,
+        "reason": "약관 확인 필요",
+        "request_id": "aaii_terms",
+        "resolved_utc": null,
+        "severity": "INFO",
+        "since_utc": "2026-09-20T00:00:00+00:00",
+        "source": "worker",
+        "title": "AAII 약관 확인"
+      }
+    ],
+    "resolved": [
+      {
+        "how_to": [
+          "없음"
+        ],
+        "kind": "old",
+        "reason": "끝남",
+        "request_id": "old",
+        "resolved_utc": "2026-09-02T00:00:00+00:00",
+        "severity": "URGENT",
+        "since_utc": "2026-09-01T00:00:00+00:00",
+        "title": "해소된 요청"
+      }
+    ],
+    "status": "OK"
+  },
+  "search": [
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "",
+      "query": "",
+      "results": [],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "   ",
+      "query": "",
+      "results": [],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "005930",
+      "query": "005930",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "005930",
+          "market": "KOSPI",
+          "name": "삼성전자"
+        },
+        {
+          "analysis_market": "KR",
+          "code": "005930",
+          "market": "KOSDAQ",
+          "name": "삼성 코스닥 동명"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "0059",
+      "query": "0059",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "005930",
+          "market": "KOSPI",
+          "name": "삼성전자"
+        },
+        {
+          "analysis_market": "KR",
+          "code": "005935",
+          "market": "KOSPI",
+          "name": "삼성전자우"
+        },
+        {
+          "analysis_market": "KR",
+          "code": "005930",
+          "market": "KOSDAQ",
+          "name": "삼성 코스닥 동명"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "삼성",
+      "query": "삼성",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "005930",
+          "market": "KOSPI",
+          "name": "삼성전자"
+        },
+        {
+          "analysis_market": "KR",
+          "code": "005935",
+          "market": "KOSPI",
+          "name": "삼성전자우"
+        },
+        {
+          "analysis_market": "KR",
+          "code": "005930",
+          "market": "KOSDAQ",
+          "name": "삼성 코스닥 동명"
+        },
+        {
+          "analysis_market": "US",
+          "code": "SAMS",
+          "market": "NYSE",
+          "name": "삼성 프록시"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 1,
+      "q": "삼성",
+      "query": "삼성",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "005930",
+          "market": "KOSPI",
+          "name": "삼성전자"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "kr",
+      "query": "kr",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "000040",
+          "market": "KOSPI",
+          "name": "KR모터스"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "KR모",
+      "query": "KR모",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "000040",
+          "market": "KOSPI",
+          "name": "KR모터스"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "123",
+      "query": "123",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "999992",
+          "market": "KOSPI",
+          "name": "123"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "['x']",
+      "query": "['x']",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "999993",
+          "market": "KOSPI",
+          "name": "['x']"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "카카오",
+      "query": "카카오",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "035720",
+          "market": "KOSDAQ",
+          "name": "카카오"
+        },
+        {
+          "analysis_market": "KR",
+          "code": "293490",
+          "market": "KOSDAQ",
+          "name": "카카오게임즈"
+        },
+        {
+          "analysis_market": "US",
+          "code": "KAKAO",
+          "market": "OTC",
+          "name": "카카오 ADR"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "aapl",
+      "query": "aapl",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "AAPL",
+          "market": "NASDAQ",
+          "name": "애플"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "AAPL",
+      "query": "AAPL",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "AAPL",
+          "market": "NASDAQ",
+          "name": "애플"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "apple",
+      "query": "apple",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "AAPL",
+          "market": "NASDAQ",
+          "name": "애플"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "애플",
+      "query": "애플",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "AAPL",
+          "market": "NASDAQ",
+          "name": "애플"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "a",
+      "query": "a",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "AAPL",
+          "market": "NASDAQ",
+          "name": "애플"
+        },
+        {
+          "analysis_market": "US",
+          "code": "AMZN",
+          "market": "NASDAQ",
+          "name": "Amazon.com, Inc."
+        },
+        {
+          "analysis_market": "US",
+          "code": "BRK.B",
+          "market": "NYSE",
+          "name": "버크셔 해서웨이 B"
+        },
+        {
+          "analysis_market": "US",
+          "code": "SSO",
+          "market": "NYSE ARCA",
+          "name": "ProShares Ultra S&P500"
+        },
+        {
+          "analysis_market": "US",
+          "code": "ISTB",
+          "market": "NASDAQ",
+          "name": "İSTANBUL TEST HOLDING"
+        },
+        {
+          "analysis_market": "US",
+          "code": "STRS",
+          "market": "NASDAQ",
+          "name": "Straße Industries"
+        },
+        {
+          "analysis_market": "US",
+          "code": "KAKAO",
+          "market": "OTC",
+          "name": "카카오 ADR"
+        },
+        {
+          "analysis_market": "US",
+          "code": "SAMS",
+          "market": "NYSE",
+          "name": "삼성 프록시"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 0,
+      "q": "a",
+      "query": "a",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "AAPL",
+          "market": "NASDAQ",
+          "name": "애플"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 100,
+      "q": "a",
+      "query": "a",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "AAPL",
+          "market": "NASDAQ",
+          "name": "애플"
+        },
+        {
+          "analysis_market": "US",
+          "code": "AMZN",
+          "market": "NASDAQ",
+          "name": "Amazon.com, Inc."
+        },
+        {
+          "analysis_market": "US",
+          "code": "BRK.B",
+          "market": "NYSE",
+          "name": "버크셔 해서웨이 B"
+        },
+        {
+          "analysis_market": "US",
+          "code": "SSO",
+          "market": "NYSE ARCA",
+          "name": "ProShares Ultra S&P500"
+        },
+        {
+          "analysis_market": "US",
+          "code": "ISTB",
+          "market": "NASDAQ",
+          "name": "İSTANBUL TEST HOLDING"
+        },
+        {
+          "analysis_market": "US",
+          "code": "STRS",
+          "market": "NASDAQ",
+          "name": "Straße Industries"
+        },
+        {
+          "analysis_market": "US",
+          "code": "KAKAO",
+          "market": "OTC",
+          "name": "카카오 ADR"
+        },
+        {
+          "analysis_market": "US",
+          "code": "SAMS",
+          "market": "NYSE",
+          "name": "삼성 프록시"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": -5,
+      "q": "a",
+      "query": "a",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "AAPL",
+          "market": "NASDAQ",
+          "name": "애플"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": "'zzz' 일치 종목 없음",
+      "limit": 30,
+      "q": "zzz",
+      "query": "zzz",
+      "results": [],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "brk.b",
+      "query": "brk.b",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "BRK.B",
+          "market": "NYSE",
+          "name": "버크셔 해서웨이 B"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": " msft ",
+      "query": "msft",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "MSFT",
+          "market": "US",
+          "name": "마이크로소프트"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "ß",
+      "query": "ß",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "SSO",
+          "market": "NYSE ARCA",
+          "name": "ProShares Ultra S&P500"
+        },
+        {
+          "analysis_market": "US",
+          "code": "STRS",
+          "market": "NASDAQ",
+          "name": "Straße Industries"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "i̇st",
+      "query": "i̇st",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "ISTB",
+          "market": "NASDAQ",
+          "name": "İSTANBUL TEST HOLDING"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": "'istanbul' 일치 종목 없음",
+      "limit": 30,
+      "q": "istanbul",
+      "query": "istanbul",
+      "results": [],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": "'strasse' 일치 종목 없음",
+      "limit": 30,
+      "q": "strasse",
+      "query": "strasse",
+      "results": [],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "straße",
+      "query": "straße",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "STRS",
+          "market": "NASDAQ",
+          "name": "Straße Industries"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "42",
+      "query": "42",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "42",
+          "market": "NASDAQ",
+          "name": "numeric symbol"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "00088k",
+      "query": "00088k",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "00088K",
+          "market": "KOSPI",
+          "name": "한화3우B"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "s&p",
+      "query": "s&p",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "SSO",
+          "market": "NYSE ARCA",
+          "name": "ProShares Ultra S&P500"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "hathaway",
+      "query": "hathaway",
+      "results": [
+        {
+          "analysis_market": "US",
+          "code": "BRK.B",
+          "market": "NYSE",
+          "name": "버크셔 해서웨이 B"
+        }
+      ],
+      "universe_count": 22
+    },
+    {
+      "blank_reason": null,
+      "limit": 30,
+      "q": "동화",
+      "query": "동화",
+      "results": [
+        {
+          "analysis_market": "KR",
+          "code": "000020",
+          "market": "KOSPI",
+          "name": "동화약품(갱신)"
+        }
+      ],
+      "universe_count": 22
+    }
+  ],
+  "surface": {
+    "A": {
+      "alerts": [
+        {
+          "code": "KILL_SWITCH_ON",
+          "detail": "operator:dashboard — 점검",
+          "severity": "critical"
+        },
+        {
+          "code": "SECTION_BROKEN:instrument_workspaces",
+          "detail": "005930 timeout 외 1건",
+          "severity": "warning"
+        },
+        {
+          "code": "FALLBACK_IN_USE:kr_earnings",
+          "detail": "실적일 2건이 법정 공시가 아니라 과거 패턴 추정",
+          "severity": "info"
+        },
+        {
+          "code": "FALLBACK_IN_USE:benchmark_race",
+          "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
+          "severity": "info"
+        },
+        {
+          "code": "FALLBACK_IN_USE:watchlist",
+          "detail": "관심종목 1종목의 '현재가'가 실시간이 아니라 마지막 관측값",
+          "severity": "info"
+        }
+      ],
+      "freshness": {
+        "age_minutes": 2.0,
+        "broken_sections": [
+          "instrument_workspaces"
+        ],
+        "fallbacks": [
+          {
+            "detail": "실적일 2건이 법정 공시가 아니라 과거 패턴 추정",
+            "section": "kr_earnings"
+          },
+          {
+            "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
+            "section": "benchmark_race"
+          },
+          {
+            "detail": "관심종목 1종목의 '현재가'가 실시간이 아니라 마지막 관측값",
+            "section": "watchlist"
+          }
+        ],
+        "level": "DEGRADED",
+        "reason": "손상 구획 instrument_workspaces · 낡은 구획 sector_flow — 나머지 구획은 정상 관측 중. (아직 켜지지 않은 축 1개: open_gap_forecast)",
+        "stale_after_minutes": 5.0,
+        "stale_sections": [
+          "sector_flow"
+        ],
+        "unsupported_sections": [
+          "open_gap_forecast"
+        ]
+      }
+    },
+    "B": {
+      "alerts": [
+        {
+          "code": "KILL_SWITCH_ON",
+          "detail": "operator:dashboard — 점검",
+          "severity": "critical"
+        },
+        {
+          "code": "DATA_STALE",
+          "detail": "마지막 export 로부터 45.0시간 경과 — 화면의 값은 전부 그 시점의 기록이다(실시간 아님). (아직 켜지지 않은 축 1개: open_gap_forecast)",
+          "severity": "warning"
+        },
+        {
+          "code": "SECTION_BROKEN:instrument_workspaces",
+          "detail": "005930 timeout 외 1건",
+          "severity": "warning"
+        },
+        {
+          "code": "FALLBACK_IN_USE:kr_earnings",
+          "detail": "실적일 2건이 법정 공시가 아니라 과거 패턴 추정",
+          "severity": "info"
+        },
+        {
+          "code": "FALLBACK_IN_USE:benchmark_race",
+          "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
+          "severity": "info"
+        },
+        {
+          "code": "FALLBACK_IN_USE:watchlist",
+          "detail": "관심종목 1종목의 '현재가'가 실시간이 아니라 마지막 관측값",
+          "severity": "info"
+        }
+      ],
+      "freshness": {
+        "age_minutes": 2700.0,
+        "broken_sections": [
+          "instrument_workspaces"
+        ],
+        "fallbacks": [
+          {
+            "detail": "실적일 2건이 법정 공시가 아니라 과거 패턴 추정",
+            "section": "kr_earnings"
+          },
+          {
+            "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
+            "section": "benchmark_race"
+          },
+          {
+            "detail": "관심종목 1종목의 '현재가'가 실시간이 아니라 마지막 관측값",
+            "section": "watchlist"
+          }
+        ],
+        "level": "STALE",
+        "reason": "마지막 export 로부터 45.0시간 경과 — 화면의 값은 전부 그 시점의 기록이다(실시간 아님). (아직 켜지지 않은 축 1개: open_gap_forecast)",
+        "stale_after_minutes": 5.0,
+        "stale_sections": [
+          "sector_flow"
+        ],
+        "unsupported_sections": [
+          "open_gap_forecast"
+        ]
+      }
+    },
+    "offline": {
+      "alerts": [
+        {
+          "code": "DATA_OFFLINE",
+          "detail": "표면 스냅샷 없음(정상 — 봇 export 전).",
+          "severity": "warning"
+        }
+      ],
+      "freshness": {
+        "age_minutes": null,
+        "broken_sections": [],
+        "fallbacks": [],
+        "level": "OFFLINE",
+        "reason": "표면 스냅샷 없음(정상 — 봇 export 전).",
+        "stale_after_minutes": 5.0,
+        "stale_sections": [],
+        "unsupported_sections": []
+      }
+    }
+  },
+  "vix": {
+    "A": {
+      "analysis_unit": "DAY_LEVEL",
+      "as_of": "2026-09-22T20:15:01+00:00",
+      "blank_reason": null,
+      "decision_weight": 0.0,
+      "note": "시장 전체 축(DAY_LEVEL)이며 종목별 신호가 아니다. 가중 0 — 진입·사이징에 쓰지 않는다.",
+      "skew": null,
+      "status": "OBSERVED",
+      "term_state": "CONTANGO",
+      "vix": 14.21,
+      "vix3m": 17.61,
+      "vix_vix3m": 0.807,
+      "vvix_vix": null
+    },
+    "B": {
+      "analysis_unit": "DAY_LEVEL",
+      "as_of": "2026-09-22T20:15:01+00:00",
+      "blank_reason": "관측이 51.7시간 전이다(기준 36.0h) — 현재 상태로 읽지 말 것.",
+      "decision_weight": 0.0,
+      "note": "시장 전체 축(DAY_LEVEL)이며 종목별 신호가 아니다. 가중 0 — 진입·사이징에 쓰지 않는다.",
+      "skew": null,
+      "status": "STALE",
+      "term_state": "CONTANGO",
+      "vix": 14.21,
+      "vix3m": 17.61,
+      "vix_vix3m": 0.807,
+      "vvix_vix": null
+    }
+  },
+  "watchdog": {
+    "available": true,
+    "blank_reason": null,
+    "heartbeat_age_sec": 42.5,
+    "last_check_at": "2026-09-23T02:58:00+00:00",
+    "runner_alive": true,
+    "source": "refresh_stamp",
+    "verdict": "healthy"
+  }
+}

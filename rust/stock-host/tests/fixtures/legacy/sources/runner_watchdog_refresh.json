@@ -1,0 +1,13 @@
+{
+  "schema_version": "runner_watchdog_refresh.v1",
+  "at_utc": "2026-09-23T02:58:00+00:00",
+  "window": "KR",
+  "runner_alive": true,
+  "heartbeat_age_sec": 42.5,
+  "stale_after_sec": 900.0,
+  "kill_active": true,
+  "action": "healthy",
+  "reason": "러너 정상(heartbeat 43s)",
+  "checked_at_utc": "2026-09-23T02:58:00+00:00",
+  "check_interval_sec": 300.0
+}

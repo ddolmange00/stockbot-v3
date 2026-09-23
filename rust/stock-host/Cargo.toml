@@ -20,7 +20,9 @@ path = "src/bin/stock-execd.rs"
 name = "stock-human"
 path = "src/bin/stock-human.rs"
 
-# The read model. No database, no lease, no transport: `local::surface`.
+# The read model. Supervised (`local::surface`): no database, no lease, no
+# transport. `stock-surface serve --repo-root …`: the loopback HTTP/WS server of
+# plan/UI.md §14 (`surface_http`), still without a database or a lease.
 [[bin]]
 name = "stock-surface"
 path = "src/bin/stock-surface.rs"
@@ -59,6 +61,16 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 toml = { workspace = true }
+# `stock-surface serve` (plan/UI.md §14): GET-only read models + `/ws/v1`, loopback only,
+# bodies compressed once (br/gzip) when a snapshot is published.
+axum = { workspace = true }
+brotli = { workspace = true }
+flate2 = { workspace = true }
+
+[dev-dependencies]
+# WebSocket client for the `/ws/v1` tests; both are already workspace dependencies.
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 # ProcessStatus = working set / private commit, Diagnostics_ToolHelp = the

@@ -1,0 +1,22 @@
+{
+  "schema": "vix_term_structure.v1",
+  "status": "OBSERVED",
+  "source": "yahoo v8 chart (caret index symbols)",
+  "analysis_unit": "DAY_LEVEL",
+  "decision_weight": 0.0,
+  "levels": [
+    {"key": "vix9d", "symbol": "^VIX9D", "label": "VIX 9일", "tenor_days": 9, "value": 12.13, "prev_close": 13.14, "change_pct": -7.69, "market_time_utc": "2026-09-22T20:15:01+00:00", "status": "OK", "blank_reason": null},
+    {"key": "vix", "symbol": "^VIX", "label": "VIX 30일", "tenor_days": 30, "value": 14.21, "prev_close": 14.87, "change_pct": -4.44, "market_time_utc": "2026-09-22T20:15:01+00:00", "status": "OK", "blank_reason": null},
+    {"key": "vix3m", "symbol": "^VIX3M", "label": "VIX 3개월", "tenor_days": 93, "value": 17.61, "prev_close": 18.08, "change_pct": -2.6, "market_time_utc": "2026-09-22T20:15:01+00:00", "status": "OK", "blank_reason": null}
+  ],
+  "ratios": {"vix_vix3m": {"value": 0.807, "basis": "VIX ÷ VIX3M", "blank_reason": null}},
+  "term_state": "CONTANGO",
+  "term_state_reason": null,
+  "available_count": 3,
+  "leg_count": 7,
+  "fetched_at_utc": "2026-09-22T20:20:00Z",
+  "as_of": "2026-09-22T20:15:01+00:00",
+  "observed_at_utc": "2026-09-22T20:15:01+00:00",
+  "blank_reason": null,
+  "history": [{"trading_date": "2026-09-22", "vix": 14.21}]
+}

@@ -1,0 +1,206 @@
+{
+  "data": {
+    "blank_reason": null,
+    "columns": [
+      "code",
+      "name",
+      "name_en",
+      "market",
+      "analysis_market",
+      "name_ko"
+    ],
+    "rows": [
+      [
+        "005930",
+        "삼성전자",
+        null,
+        "KOSPI",
+        "KR",
+        null
+      ],
+      [
+        "005935",
+        "삼성전자우",
+        null,
+        "KOSPI",
+        "KR",
+        null
+      ],
+      [
+        "000660",
+        "SK하이닉스",
+        null,
+        "KOSPI",
+        "KR",
+        null
+      ],
+      [
+        "000040",
+        "KR모터스",
+        null,
+        "KOSPI",
+        "KR",
+        null
+      ],
+      [
+        "00088K",
+        "한화3우B",
+        null,
+        "KOSPI",
+        "KR",
+        null
+      ],
+      [
+        "000100",
+        "유한양행",
+        null,
+        "KOSPI",
+        "KR",
+        null
+      ],
+      [
+        "000020",
+        "동화약품(갱신)",
+        null,
+        "KOSPI",
+        "KR",
+        null
+      ],
+      [
+        "999992",
+        "123",
+        null,
+        "KOSPI",
+        "KR",
+        null
+      ],
+      [
+        "999993",
+        "['x']",
+        null,
+        "KOSPI",
+        "KR",
+        null
+      ],
+      [
+        "035720",
+        "카카오",
+        null,
+        "KOSDAQ",
+        "KR",
+        null
+      ],
+      [
+        "293490",
+        "카카오게임즈",
+        null,
+        "KOSDAQ",
+        "KR",
+        null
+      ],
+      [
+        "005930",
+        "삼성 코스닥 동명",
+        null,
+        "KOSDAQ",
+        "KR",
+        null
+      ],
+      [
+        "AAPL",
+        "애플",
+        "APPLE INC",
+        "NASDAQ",
+        "US",
+        null
+      ],
+      [
+        "AMZN",
+        "Amazon.com, Inc.",
+        "Amazon.com, Inc.",
+        "NASDAQ",
+        "US",
+        null
+      ],
+      [
+        "BRK.B",
+        "버크셔 해서웨이 B",
+        "Berkshire Hathaway Inc. Class B",
+        "NYSE",
+        "US",
+        null
+      ],
+      [
+        "MSFT",
+        "마이크로소프트",
+        "MICROSOFT CORP",
+        "US",
+        "US",
+        null
+      ],
+      [
+        "SSO",
+        "ProShares Ultra S&P500",
+        "ProShares Ultra S&P500",
+        "NYSE ARCA",
+        "US",
+        null
+      ],
+      [
+        "ISTB",
+        "İSTANBUL TEST HOLDING",
+        "İSTANBUL TEST HOLDING",
+        "NASDAQ",
+        "US",
+        null
+      ],
+      [
+        "STRS",
+        "Straße Industries",
+        "Straße Industries",
+        "NASDAQ",
+        "US",
+        null
+      ],
+      [
+        "KAKAO",
+        "카카오 ADR",
+        "Kakao Corp ADR",
+        "OTC",
+        "US",
+        null
+      ],
+      [
+        "42",
+        "numeric symbol",
+        "numeric symbol",
+        "NASDAQ",
+        "US",
+        null
+      ],
+      [
+        "SAMS",
+        "삼성 프록시",
+        "Samsung Proxy ETF",
+        "NYSE",
+        "US",
+        null
+      ]
+    ],
+    "universe_count": 22
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    }
+  ]
+}

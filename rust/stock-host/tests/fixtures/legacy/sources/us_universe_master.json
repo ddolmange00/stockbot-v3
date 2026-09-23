@@ -1,0 +1,18 @@
+{
+  "schema_version": "us_universe_master.v1",
+  "source": "synthetic",
+  "symbols": [
+    {"symbol": "AAPL", "name": "Apple Inc. - Common Stock", "name_ko": "애플", "name_en": "APPLE INC", "exchange": "NASDAQ"},
+    {"symbol": "AMZN", "name": "Amazon.com, Inc.", "name_ko": "", "exchange": "NASDAQ"},
+    {"symbol": " brk.b ", "name": "Berkshire Hathaway Inc. Class B", "name_ko": "버크셔 해서웨이 B", "exchange": "NYSE"},
+    {"symbol": "MSFT", "name": "Microsoft Corporation", "name_ko": " 마이크로소프트 ", "name_en": "MICROSOFT CORP", "exchange": null},
+    {"symbol": "SSO", "name": "ProShares Ultra S&P500", "exchange": "NYSE ARCA"},
+    {"symbol": "ISTB", "name": "İSTANBUL TEST HOLDING", "exchange": "NASDAQ"},
+    {"symbol": "STRS", "name": "Straße Industries", "exchange": "NASDAQ"},
+    {"symbol": "", "name": "no symbol"},
+    "not a row",
+    {"symbol": "KAKAO", "name": "Kakao Corp ADR", "name_ko": "카카오 ADR", "exchange": "OTC"},
+    {"symbol": 42, "name": "numeric symbol", "exchange": "NASDAQ"},
+    {"symbol": "SAMS", "name": "Samsung Proxy ETF", "name_ko": "삼성 프록시", "exchange": "NYSE"}
+  ]
+}
