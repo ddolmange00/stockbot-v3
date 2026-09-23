@@ -48,8 +48,9 @@
 //!    declared. An identifier with no producer is
 //!    [`CompileError::UndeclaredInput`].
 //!
-//! Rule 3 is **lexing, not parsing**: the guard grammar stays open (S8 D owns
-//! closing it) and no operator is interpreted. Only the names are bound. Two
+//! Rule 3 is **lexing, not parsing**: the guard grammar is closed by
+//! [`crate::eval`], but this stage interprets no operator. Only the names are
+//! bound. Two
 //! deliberate limits, stated rather than hidden:
 //!
 //! * `scenario.coordinates.*` and `scenario.invalidation[].spec` are *not*

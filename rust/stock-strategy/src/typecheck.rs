@@ -22,8 +22,8 @@
 //!
 //! `scenario.coordinates.*` and `entry.can_arm` / `can_trigger` / `invalidate`
 //! are coordinate and guard **expressions** ([`crate::ir::NormalizedEntry`]
-//! records that they are not policy-library identifiers), and no grammar for
-//! them is declared anywhere in the repository yet. Stage 4 lexes the three
+//! records that they are not policy-library identifiers). The guard grammar is
+//! [`crate::eval`]'s; the coordinates have none. Stage 4 lexes the three
 //! entry guards and binds each identifier to the capability that produces it
 //! ([`crate::registry::inputs`]), including `FEATURE.<id>` by registry lookup,
 //! so an undeclared input is already refused before this pass. What stage 4

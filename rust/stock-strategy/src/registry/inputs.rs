@@ -1,9 +1,9 @@
 //! Guard-expression input bindings: **identifier → the capability that produces
 //! it** (`STRATEGY.md:155` static reject 미선언 capability 사용).
 //!
-//! `entry.can_arm` / `can_trigger` / `invalidate` are guard expressions over an
-//! open grammar: the compiler does not interpret their operators, and S8 D owns
-//! closing that grammar. What the compiler *can* decide today is narrower and is
+//! `entry.can_arm` / `can_trigger` / `invalidate` are guard expressions. Their
+//! grammar is closed by [`crate::eval`]; the compiler stages themselves still
+//! interpret no operator. What stage 4 decides is narrower and is
 //! exactly the frozen reject: **every name a guard reads must be data the
 //! platform produces, declared by this package's `data_contract`.** This table
 //! is the only place where a name becomes such data.

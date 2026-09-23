@@ -5,6 +5,10 @@
 //! ending with [`lower`], which returns the artifacts as bytes and text —
 //! *writing* them is the caller's job.
 //!
+//! [`eval`] compiles the entry guards (`entry.can_arm`, `can_trigger`,
+//! `invalidate`) over a closed grammar and evaluates them to a three-valued
+//! verdict. It is as pure as the compiler, and no compiler stage calls it.
+//!
 //! # The one module that is not pure
 //!
 //! [`registry::store`] is this crate's only I/O module: it records compiled
@@ -42,6 +46,7 @@
 pub mod abi;
 pub mod capability;
 pub mod error;
+pub mod eval;
 pub mod expand;
 pub mod fingerprint;
 pub mod freeze;
