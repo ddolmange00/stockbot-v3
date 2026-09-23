@@ -41,6 +41,8 @@ function connectionTitle(error: FetchError): string {
   switch (error.kind) {
     case 'network':
       return '표면 서버에 연결하지 못함';
+    case 'timeout':
+      return '표면 서버 응답 없음(제한 시간 초과)';
     case 'not_found':
       return '표면 서버에 안전 조회 경로 없음';
     case 'contract':
@@ -168,12 +170,13 @@ export function deriveCaution(
   const data = env.data;
   for (const alert of data.alerts) {
     items.push({
-      key: `alert:${alert.code}@${alert.as_of ?? '-'}`,
+      // 발생 id(§15 D12)가 있으면 그것이 [확인] 키 — export 가 새로 나와도 같은 발생이면 다시 점멸하지 않는다.
+      key: alert.id !== null ? `alert:${alert.id}` : `alert:${alert.code}@${alert.as_of ?? '-'}`,
       kind: 'alert',
       title: alert.code,
       detail: alert.detail,
       severity: alert.severity,
-      since: alert.as_of,
+      since: alert.onset ?? alert.as_of,
       retry: null,
     });
   }

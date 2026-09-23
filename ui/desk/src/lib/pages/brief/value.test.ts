@@ -1,0 +1,108 @@
+/**
+ * 구조 렌더러의 순수 부분(value.ts) — 형태 분류 · 스칼라 서식 · 표 열.
+ * 입력 = Rust 생산자 골든 `session_report_intraday_latest.json`(리포트 본문)과 `session_report_facts_page.json`([더보기] 한 구간)의
+ * 실제 값 모양: 중첩 객체(본문 · ai) · 객체 배열(구획 목록 · 시나리오 전이 목록) · 스칼라 배열(빠진 능력) · 빈 배열(사실 없는 구획) · null.
+ * 골든에 없는 모양(긴 소수 · 큰 정수)만 계산한 값으로 서식 규칙을 본다.
+ */
+import { describe, expect, it } from 'vitest';
+import factsPage from '../../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_facts_page.json';
+import report from '../../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_intraday_latest.json';
+import { cellLabel, containerLabel, formatScalar, isRecord, shapeOf, tableColumns } from './value';
+
+type Loose = Record<string, any>;
+const data = report.data as Loose;
+const section = (name: string): Loose => (data.sections as Loose[]).find((s) => s.name === name)!;
+const fact = (sectionName: string, label: string): unknown => (section(sectionName).facts as Loose[]).find((f) => f.label === label)!.value;
+
+describe('형태 분류(shapeOf)', () => {
+  it('리포트 본문 = 중첩 객체 — 키는 생산자 순서 그대로, ai 는 객체, 구획 목록은 객체 배열(표)', () => {
+    const shape = shapeOf(data);
+    expect(shape.kind).toBe('object');
+    if (shape.kind !== 'object') return;
+    expect(shape.entries.map(([k]) => k)).toEqual(Object.keys(data));
+    expect(shapeOf(data.ai).kind).toBe('object');
+    const sections = shapeOf(data.sections);
+    expect(sections.kind).toBe('table');
+    if (sections.kind === 'table') expect(sections.columns).toEqual(['facts', 'health', 'missing_capabilities', 'name']);
+  });
+
+  it('사실 값: 스칼라 객체(시장 맥락) = 키/값 · 객체 배열(시나리오 전이 50행) = 표(열 = 키)', () => {
+    const ctx = shapeOf(fact('breadth', 'market_context'));
+    expect(ctx).toEqual({ kind: 'object', entries: [['advance_ratio', 0.54], ['asof_session', '2026-09-22']] });
+    const events = shapeOf(fact('scenario_changes', 'scenario_transition_events'));
+    expect(events.kind).toBe('table');
+    if (events.kind !== 'table') return;
+    expect(events.columns).toEqual(['event', 'n', 'symbol']);
+    expect(events.rows.length).toBe(50);
+  });
+
+  it('스칼라 배열(빠진 능력) = 이어 쓰는 목록 · 빈 배열(사실 없는 구획) = 빈 목록 · null = 스칼라', () => {
+    expect(shapeOf(section('flows').missing_capabilities)).toEqual({ kind: 'list', items: ['KR_INVESTOR_FLOW_INTRADAY'] });
+    expect(shapeOf(section('flows').facts)).toEqual({ kind: 'empty-array' });
+    expect(shapeOf(data.ai.blank_reason)).toEqual({ kind: 'scalar', value: null });
+  });
+
+  it('객체와 스칼라가 섞인 배열 = 항목 목록(mixed) — 표로 만들지 않는다', () => {
+    expect(shapeOf([data.ai, data.kind]).kind).toBe('mixed');
+  });
+});
+
+describe('표 열 = 키 합집합(처음 나온 순서)', () => {
+  it('[더보기]로 붙인 facts 페이지 행도 같은 열 — 값 50행 + 골든 페이지(전체 120 중 100번부터 20행)', () => {
+    const page = factsPage.data.values as Loose[];
+    expect([factsPage.data.offset, factsPage.data.total_count, page.length]).toEqual([100, 120, 20]);
+    const rows = [...(fact('scenario_changes', 'scenario_transition_events') as Loose[]), ...page];
+    expect(rows.length).toBe(70);
+    expect(tableColumns(rows)).toEqual(['event', 'n', 'symbol']);
+  });
+
+  it('키가 다른 행이 섞이면 처음 나온 순서로 합친다', () => {
+    const ctx = fact('breadth', 'market_context') as Loose;
+    const first = (fact('scenario_changes', 'scenario_transition_events') as Loose[])[0];
+    expect(tableColumns([ctx, first, ctx])).toEqual(['advance_ratio', 'asof_session', 'event', 'n', 'symbol']);
+  });
+});
+
+describe('스칼라 서식(formatScalar)', () => {
+  it('숫자 = 원문 그대로 보이면 툴팁 없음(0.54 · 정수 n)', () => {
+    expect(formatScalar(0.54)).toEqual({ kind: 'number', text: '0.54', exact: null, long: false });
+    expect(formatScalar(factsPage.data.total_count)).toEqual({ kind: 'number', text: '120', exact: null, long: false });
+  });
+
+  it('소수는 최대 4자리 — 반올림했으면 원값을 툴팁에(긴 소수 = 실데이터 P-07 수급 확보 25 / 업종 28)', () => {
+    expect(formatScalar(25 / 28)).toEqual({ kind: 'number', text: '0.8929', exact: '0.8928571428571429', long: false });
+  });
+
+  it('자릿수 구분 · 음수는 − 기호(값은 그대로 — 툴팁 없음)', () => {
+    expect(formatScalar(1_532_239).text).toBe('1,532,239');
+    expect(formatScalar(1_532_239).exact).toBeNull();
+    expect(formatScalar(-0.0102)).toEqual({ kind: 'number', text: '−0.0102', exact: null, long: false });
+  });
+
+  it('null = "—"(원문 null 은 툴팁) · bool = true/false · 문자열 = 원문 그대로', () => {
+    expect(formatScalar(data.ai.blank_reason)).toEqual({ kind: 'null', text: '—', exact: 'null', long: false });
+    expect(formatScalar(section('scenario_changes').facts[0].truncated)).toEqual({ kind: 'bool', text: 'true', exact: null, long: false });
+    expect(formatScalar(data.briefing_id)).toEqual({ kind: 'string', text: 'brief_20260923_intraday_2', exact: null, long: false });
+  });
+
+  it('긴 문장만 표 칸에서 줄바꿈(long) — 공백 없는 긴 경로·식별자는 끊지 않는다', () => {
+    const path = (report.files as Loose[])[0].path as string;
+    expect(path.length).toBeGreaterThan(32);
+    expect(formatScalar(path).long).toBe(false);
+    const sentence = `${data.briefing_id} ${data.previous_brief_id} ${data.supersedes_brief_id}`;
+    expect(formatScalar(sentence)).toEqual({ kind: 'string', text: sentence, exact: null, long: true });
+  });
+});
+
+describe('펼침 단추 글자', () => {
+  it('객체 "{n개 키}" · 배열 "[n개]" · 표 칸 "{n}" · "[n]" · 스칼라는 없음', () => {
+    const ctx = fact('breadth', 'market_context');
+    const events = fact('scenario_changes', 'scenario_transition_events');
+    expect(isRecord(ctx)).toBe(true);
+    expect(containerLabel(ctx)).toBe('{2개 키}');
+    expect(containerLabel(events)).toBe('[50개]');
+    expect(cellLabel(ctx)).toBe('{2}');
+    expect(cellLabel(events)).toBe('[50]');
+    expect(containerLabel(data.kind)).toBeNull();
+  });
+});

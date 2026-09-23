@@ -64,6 +64,14 @@
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   --row-h: 36px;
+  /* 위젯 모양 — 골격과 데이터가 같은 치수를 쓴다(§4.6 레이아웃 이동 0). */
+  --zone-head-h: 40px;
+  /* 지수 타일 — 폰 2열 최악(이름 2줄 + 값 + 등락·상태 + 시각 2줄)이 말줄임 없이 들어가는 높이. */
+  --tile-h: 136px;
+  --bar-row-h: 18px;
+  --feed-row-h: 76px;
+  --line-row-h: 22px;
+  --kv-row-h: 26px;
   --topbar-h: 56px;
   --annun-h: 36px;
   --masthead-h: calc(var(--topbar-h) + var(--annun-h));

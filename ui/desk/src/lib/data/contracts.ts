@@ -1,5 +1,5 @@
 /**
- * plan/UI.md §14 조회 모델 v1 — 타입과 런타임 가드.
+ * plan/UI.md §14 조회 모델 v1(셸) — 타입과 런타임 가드. §15 브리핑 모델은 briefing.ts, 공통 부품은 guard.ts.
  *
  * 규칙
  * - 가드는 §14 에 적힌 필드만 통과시키고, 모르는 필드는 버린다(화면이 계약 밖 값을 그리지 않게).
@@ -8,6 +8,34 @@
  * - 시각은 전부 RFC3339 UTC(또는 null + 사유). 날짜만 있는 값(일봉 종가)은 `trade_date: "YYYY-MM-DD"`.
  * - 실패는 `ContractError`(경로·기대·실제)로 던진다. 호출자는 이를 "계약 불일치" 오류 상태로 그린다.
  */
+import {
+  ContractError,
+  SNAPSHOT_ID,
+  arr,
+  blankReasonOptional,
+  blankReasonRequired,
+  boolOrNull,
+  countOrNull,
+  dateOrNull,
+  fail,
+  has,
+  idString,
+  intOrNull,
+  nullableObj,
+  num,
+  numOrNull,
+  obj,
+  oneOf,
+  oneOfOrNull,
+  opt,
+  parseEnvelope,
+  str,
+  strOrNull,
+  timeOrNull,
+  type Envelope,
+} from './guard';
+
+export { ContractError, SOURCE_FILE_STATUSES, type Envelope, type Source, type SourceFile, type SourceFileStatus } from './guard';
 
 export const SCHEMA = {
   health: 'ui.health.v1',
@@ -15,197 +43,18 @@ export const SCHEMA = {
   indexStrip: 'ui.index_strip.v1',
   symbolSearch: 'ui.symbol_search.v1',
   symbolDictionary: 'ui.symbol_dictionary.v1',
+  briefing: 'ui.briefing.v1',
+  sectorFlow: 'ui.sector_flow.v1',
+  calendar: 'ui.calendar.v1',
+  eventRadar: 'ui.event_radar.v1',
+  automation: 'ui.automation.v1',
+  candidates: 'ui.candidate_row.v1',
+  sessionReportIndex: 'ui.session_report_index.v1',
+  sessionReport: 'ui.session_report.v1',
+  sessionReportFacts: 'ui.session_report_facts.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];
-
-export class ContractError extends Error {
-  readonly path: string;
-  readonly expected: string;
-  readonly got: string;
-
-  constructor(path: string, expected: string, got: string) {
-    super(`${path}: ${expected} 기대, ${got} 받음`);
-    this.name = 'ContractError';
-    this.path = path;
-    this.expected = expected;
-    this.got = got;
-  }
-}
-
-function describe(value: unknown): string {
-  if (value === null) return 'null';
-  if (Array.isArray(value)) return '배열';
-  if (typeof value === 'string') return value.length > 24 ? `문자열 "${value.slice(0, 24)}…"` : `문자열 "${value}"`;
-  if (typeof value === 'number') return Number.isFinite(value) ? `숫자 ${value}` : '비유한 숫자';
-  if (value === undefined) return '없음';
-  return typeof value;
-}
-
-function fail(path: string, expected: string, value: unknown): never {
-  throw new ContractError(path, expected, describe(value));
-}
-
-function obj(value: unknown, path: string): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(path, '객체', value);
-  return value as Record<string, unknown>;
-}
-
-function has(o: Record<string, unknown>, key: string, path: string): unknown {
-  if (!Object.prototype.hasOwnProperty.call(o, key)) fail(`${path}.${key}`, '필드', undefined);
-  return o[key];
-}
-
-function str(value: unknown, path: string): string {
-  if (typeof value !== 'string') fail(path, '문자열', value);
-  return value;
-}
-
-function strOrNull(value: unknown, path: string): string | null {
-  if (value === null) return null;
-  return str(value, path);
-}
-
-function num(value: unknown, path: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) fail(path, '유한 숫자', value);
-  return value;
-}
-
-function numOrNull(value: unknown, path: string): number | null {
-  if (value === null) return null;
-  return num(value, path);
-}
-
-function boolOrNull(value: unknown, path: string): boolean | null {
-  if (value === null) return null;
-  if (typeof value !== 'boolean') fail(path, '불리언 또는 null', value);
-  return value;
-}
-
-function arr(value: unknown, path: string): unknown[] {
-  if (!Array.isArray(value)) fail(path, '배열', value);
-  return value;
-}
-
-function oneOf<T extends string>(value: unknown, path: string, allowed: readonly T[]): T {
-  if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) {
-    fail(path, allowed.join('|'), value);
-  }
-  return value as T;
-}
-
-function oneOfOrNull<T extends string>(value: unknown, path: string, allowed: readonly T[]): T | null {
-  if (value === null) return null;
-  return oneOf(value, path, allowed);
-}
-
-/** §14: 시각 필드는 전부 RFC3339 UTC(`Z` 또는 `±00:00`) 또는 null + 사유. */
-const RFC3339_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]00:00)$/;
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-
-function time(value: unknown, path: string): string {
-  const s = str(value, path);
-  if (!RFC3339_UTC.test(s) || Number.isNaN(Date.parse(s))) fail(path, 'RFC3339 UTC 시각', value);
-  return s;
-}
-
-function timeOrNull(value: unknown, path: string): string | null {
-  if (value === null) return null;
-  return time(value, path);
-}
-
-/** 날짜만 있는 값(일봉 종가의 거래일) — 달력에 있는 "YYYY-MM-DD". */
-function dateOrNull(value: unknown, path: string): string | null {
-  if (value === null) return null;
-  const s = str(value, path);
-  const ms = Date.parse(`${s}T00:00:00Z`);
-  if (!DATE_ONLY.test(s) || Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== s) {
-    fail(path, 'YYYY-MM-DD 날짜', value);
-  }
-  return s;
-}
-
-function intOrNull(value: unknown, path: string): number | null {
-  if (value === null) return null;
-  const n = num(value, path);
-  if (!Number.isInteger(n) || n < 0) fail(path, '0 이상 정수 또는 null', value);
-  return n;
-}
-
-/** 객체에 `blank_reason` 이 있으면 문자열|null 로 읽는다(§14 일반 규칙: 모르는 값의 사유는 같은 객체에). */
-function blankReasonOptional(o: Record<string, unknown>, path: string): string | null {
-  if (!Object.prototype.hasOwnProperty.call(o, 'blank_reason')) return null;
-  return strOrNull(o.blank_reason, `${path}.blank_reason`);
-}
-
-/** §14 가 필드 목록에 `blank_reason` 을 적은 객체는 키가 반드시 있어야 한다. */
-function blankReasonRequired(o: Record<string, unknown>, path: string): string | null {
-  return strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`);
-}
-
-// ─────────────────────────────── 공통 봉투 ───────────────────────────────
-
-export const SOURCE_FILE_STATUSES = ['OK', 'MISSING', 'UNREADABLE', 'STALE'] as const;
-export type SourceFileStatus = (typeof SOURCE_FILE_STATUSES)[number];
-
-export interface SourceFile {
-  name: string;
-  path: string;
-  mtime: string | null;
-  status: SourceFileStatus;
-  blank_reason: string | null;
-}
-
-export interface Source {
-  /** 전환기 값은 `LEGACY_IMPORT`. 어휘가 §14 에 닫혀 있지 않아 원문으로만 표시한다. */
-  kind: string;
-  files: SourceFile[];
-}
-
-export interface Envelope<S extends SchemaName, D> {
-  schema: S;
-  snapshot_id: string;
-  generated_at: string;
-  source: Source;
-  data: D;
-}
-
-const SNAPSHOT_ID = /^[0-9a-f]{16}$/;
-
-function parseSource(value: unknown, path: string): Source {
-  const o = obj(value, path);
-  const files = arr(has(o, 'files', path), `${path}.files`).map((f, i) => {
-    const p = `${path}.files[${i}]`;
-    const fo = obj(f, p);
-    return {
-      name: str(has(fo, 'name', p), `${p}.name`),
-      path: str(has(fo, 'path', p), `${p}.path`),
-      mtime: timeOrNull(has(fo, 'mtime', p), `${p}.mtime`),
-      status: oneOf(has(fo, 'status', p), `${p}.status`, SOURCE_FILE_STATUSES),
-      blank_reason: blankReasonRequired(fo, p),
-    };
-  });
-  return { kind: str(has(o, 'kind', path), `${path}.kind`), files };
-}
-
-function parseEnvelope<S extends SchemaName, D>(
-  raw: unknown,
-  schema: S,
-  parseData: (data: unknown, path: string) => D,
-): Envelope<S, D> {
-  const o = obj(raw, '$');
-  const got = has(o, 'schema', '$');
-  if (got !== schema) fail('$.schema', `"${schema}"`, got);
-  const snapshot = str(has(o, 'snapshot_id', '$'), '$.snapshot_id');
-  if (!SNAPSHOT_ID.test(snapshot)) fail('$.snapshot_id', '16자리 소문자 hex', snapshot);
-  return {
-    schema,
-    snapshot_id: snapshot,
-    generated_at: time(has(o, 'generated_at', '$'), '$.generated_at'),
-    source: parseSource(has(o, 'source', '$'), '$.source'),
-    data: parseData(has(o, 'data', '$'), '$.data'),
-  };
-}
 
 // ─────────────────────────────── ui.health.v1 ───────────────────────────────
 
@@ -301,9 +150,17 @@ export interface OwnerRequests {
 }
 
 export interface SafetyAlert {
+  /**
+   * 발생 id(§15 D12 = 코드와 발생 시점의 해시) — [확인] 기록의 키. 같은 경보가 export 마다 새 발생으로 다시 점멸하지 않게 한다.
+   * id 를 싣지 않는 생산자(단계 0 골든)는 null — 그때 키는 code@as_of.
+   */
+  id: string | null;
   code: string;
   severity: string | null;
   detail: string | null;
+  /** 발생 시각과 그 근거(`PRODUCER` = 생산자 사실 · `FIRST_SEEN` = 임포터가 처음 본 시각). */
+  onset: string | null;
+  onset_basis: string | null;
   /** 경보의 기준 시각(export 에서 온 경보는 export 시각). */
   as_of: string | null;
 }
@@ -360,25 +217,6 @@ export interface SafetyData {
 
 export type SafetyEnvelope = Envelope<typeof SCHEMA.safety, SafetyData>;
 
-function nullableObj<T>(value: unknown, path: string, parse: (o: Record<string, unknown>, path: string) => T): T | null {
-  if (value === null) return null;
-  return parse(obj(value, path), path);
-}
-
-function idString(value: unknown, path: string): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  fail(path, '문자열 또는 숫자 id', value);
-}
-
-function countOrNull(value: unknown, path: string): number | null {
-  if (value === null) return null;
-  if (Array.isArray(value)) return value.length;
-  const n = num(value, path);
-  if (!Number.isInteger(n) || n < 0) fail(path, '0 이상 정수 또는 목록', value);
-  return n;
-}
-
 function parseSafetyData(value: unknown, path: string): SafetyData {
   const o = obj(value, path);
   return {
@@ -429,9 +267,12 @@ function parseSafetyData(value: unknown, path: string): SafetyData {
       const ap = `${path}.alerts[${i}]`;
       const ao = obj(a, ap);
       return {
+        id: strOrNull(opt(ao, 'id'), `${ap}.id`),
         code: str(has(ao, 'code', ap), `${ap}.code`),
         severity: strOrNull(has(ao, 'severity', ap), `${ap}.severity`),
         detail: strOrNull(has(ao, 'detail', ap), `${ap}.detail`),
+        onset: timeOrNull(opt(ao, 'onset'), `${ap}.onset`),
+        onset_basis: strOrNull(opt(ao, 'onset_basis'), `${ap}.onset_basis`),
         as_of: timeOrNull(has(ao, 'as_of', ap), `${ap}.as_of`),
       };
     }),

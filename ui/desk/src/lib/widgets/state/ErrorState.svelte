@@ -8,9 +8,17 @@
   let {
     error,
     retryAt = null,
+    pending = false,
     onretry,
     compact = false,
-  }: { error: FetchError; retryAt?: number | null; onretry?: () => void; compact?: boolean } = $props();
+  }: {
+    error: FetchError;
+    retryAt?: number | null;
+    /** 실패 뒤 다시 받는 중 — 오류는 그대로 두고 "다시 받는 중"을 적는다(깜빡임 없음). */
+    pending?: boolean;
+    onretry?: () => void;
+    compact?: boolean;
+  } = $props();
 
   const code = $derived(error.status !== null ? `HTTP ${error.status}` : error.kind.toUpperCase());
   const wait = $derived(retryAt !== null ? Math.max(0, Math.ceil((retryAt - now.ms) / 1000)) : null);
@@ -19,7 +27,9 @@
 <div class="err" class:compact role="status">
   <span class="code mono">{code}</span>
   <span class="msg">{error.message}</span>
-  {#if error.retrying && wait !== null}
+  {#if pending}
+    <span class="auto">다시 받는 중</span>
+  {:else if error.retrying && wait !== null}
     <span class="auto tnum">자동 재시도 {wait}초 후</span>
   {:else if !error.retrying}
     <span class="auto">자동 재시도 안 함</span>

@@ -1,0 +1,237 @@
+<script lang="ts">
+  /**
+   * D 수급 — ui.sector_flow.v1 `flows.boards`(KOSPI·KOSDAQ): 외국인·기관 순매수 20일 z(단위 없음 — 그대로), 외국인 5·20일 누적.
+   * 표는 지표 × 보드(행 = 지표 4 · 열 = 보드) — 3/12 칸(≈260px)에서도 네 지표가 가로 스크롤 없이 다 보인다.
+   * 누적 값은 보드의 서버 `unit` · `unit_verified` 로만 표기한다(§15 flows, view.ts flowCum): 검증된 KRW = 억 · 검증된 SHARES = 주 ·
+   * 검증 전 = "주"·"억" 없이 숫자 + 표 아래 "단위 미확인"(사유 `unit_verified_reason` 은 툴팁 — 키보드 포커스로도) ·
+   * unit null = 숫자 + "단위 미상"과 사유 원문.
+   * 미장은 투자자 수급 원천이 없어(`us_flows: null`) "미지원" 칩 — 사유는 서버 `us_flows_blank_reason`(받기 전에는 §8 패리티 문구).
+   */
+  import { desk } from '../../../data/client.svelte';
+  import { now } from '../../../now.svelte';
+  import type { BriefMarket } from '../../../router.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import SkTable from '../../../widgets/skeleton/SkTable.svelte';
+  import Blank from '../../../widgets/state/Blank.svelte';
+  import ContractGap from '../../../widgets/state/ContractGap.svelte';
+  import Unsupported from '../../../widgets/state/Unsupported.svelte';
+  import { ZONES, zoneMeta, type ZoneId } from '../board';
+  import RowDefects from '../RowDefects.svelte';
+  import TopicBody from '../TopicBody.svelte';
+  import type { FlowBoard } from '../../../data/briefing';
+  import { flowCum, stateLine, type CumState, type ZoneLine } from '../view';
+  import Zone from '../Zone.svelte';
+
+  let { market, folded, ontoggle }: { market: BriefMarket; folded?: boolean; ontoggle?: () => void } = $props();
+
+  const ID: ZoneId = 'D';
+  const topic = $derived(desk.sectorFlow);
+  const flows = $derived(topic.env?.data.flows ?? null);
+  /** 미장 수급 사유 = 서버 `us_flows_blank_reason`(§15 — us_flows null), 받기 전에는 §8 패리티 문구. */
+  const usReason = $derived(topic.env?.data.us_flows_blank_reason ?? '미장 대체지표 계약 공백');
+  const meta = $derived.by((): ZoneLine | string => {
+    if (!topic.env || !flows) return zoneMeta(ZONES[ID]);
+    if (market !== 'US') return stateLine(flows.state, now.ms);
+    return { tone: 'muted', text: `미장 미지원 — ${usReason}`, tip: usReason };
+  });
+  /** 골격 열 = 명세의 보드(§5.1 D — KOSPI · KOSDAQ). 값 표의 열은 받은 보드 그대로. */
+  const COLUMNS = [
+    { label: '지표' },
+    { label: 'KOSPI', align: 'end' as const },
+    { label: 'KOSDAQ', align: 'end' as const },
+  ];
+
+  const z = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`);
+  const dir = (v: number | null) => (v === null || v === 0 ? '' : v > 0 ? 'up' : 'down');
+  /** 보드의 누적 표기 상태(두 칸이 같은 단위라 값과 무관 — 0 으로 판정). */
+  const cumState = (b: FlowBoard): CumState => flowCum(0, b.unit, b.unit_verified).state;
+  const cum = (v: number | null, b: FlowBoard) => (v === null ? null : flowCum(v, b.unit, b.unit_verified));
+
+  interface Metric {
+    label: string;
+    value: (b: FlowBoard) => number | null;
+    text: (b: FlowBoard) => string;
+  }
+
+  /** 행 = 지표(골격과 값의 행 수가 같다). */
+  const METRICS: readonly Metric[] = [
+    { label: '외국인 z20', value: (b) => b.foreign_net_z20, text: (b) => z(b.foreign_net_z20) },
+    { label: '기관 z20', value: (b) => b.inst_net_z20, text: (b) => z(b.inst_net_z20) },
+    { label: '외국인 5일', value: (b) => b.foreign_cum5_krw, text: (b) => cum(b.foreign_cum5_krw, b)?.text ?? '—' },
+    { label: '외국인 20일', value: (b) => b.foreign_cum20_krw, text: (b) => cum(b.foreign_cum20_krw, b)?.text ?? '—' },
+  ];
+  /** 단위 원문 한 줄 — "SHARES(PRODUCER_DOC …)". */
+  const unitText = (b: FlowBoard) => `${b.unit ?? '단위 없음'}${b.unit_basis ? `(${b.unit_basis})` : ''}`;
+  /** 보드 머리 툴팁 — 세션·상태·원천 + 누적 원숫자 · 단위와 근거 · 검증 사유 원문. */
+  function rowTip(b: FlowBoard): string {
+    return [
+      `${b.board} · 수급 세션 ${b.flow_asof_session ?? '—'} · ${b.state ?? '상태 미상'}${b.source ? ` · ${b.source}` : ''}`,
+      `외국인 5일 ${cum(b.foreign_cum5_krw, b)?.exact ?? '—'} · 20일 ${cum(b.foreign_cum20_krw, b)?.exact ?? '—'}`,
+      unitText(b),
+      ...(b.unit_verified === true ? [] : [b.unit_verified_reason ?? '단위 검증 사유 없음']),
+      ...(b.blank_reason && b.blank_reason !== b.unit_verified_reason ? [b.blank_reason] : []),
+    ].join(' · ');
+  }
+
+  interface UnitNote {
+    state: Exclude<CumState, 'ok'>;
+    boards: string;
+    /** 서버 사유 원문(보드마다 다르면 이어서). */
+    reason: string;
+  }
+
+  /**
+   * 표 아래 단위 알림 — 검증 전(unverified) = "단위 미확인" + 사유는 툴팁(키보드 포커스로도) · 단위 없음(unknown) = "단위 미상" +
+   * 사유 원문(서버 `unit_verified_reason` · 보드 행 `blank_reason`). 검증된 보드는 알림 없음.
+   */
+  function unitNotes(boards: readonly FlowBoard[]): UnitNote[] {
+    const notes: UnitNote[] = [];
+    for (const state of ['unverified', 'unknown'] as const) {
+      const hit = boards.filter((b) => cumState(b) === state);
+      if (!hit.length) continue;
+      const why = hit.map((b) =>
+        state === 'unverified'
+          ? `${unitText(b)} — ${b.unit_verified_reason ?? '단위 검증 사유 없음'}`
+          : b.unit !== null
+            ? `표기 규칙 없는 단위 ${b.unit}`
+            : (b.unit_verified_reason ?? b.blank_reason ?? '서버 사유 없음'),
+      );
+      notes.push({ state, boards: hit.map((b) => b.board).join(' · '), reason: [...new Set(why)].join(' · ') });
+    }
+    return notes;
+  }
+</script>
+
+<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
+  <div class="stack">
+    {#if market !== 'US'}
+      <TopicBody state={topic} topic="sectorFlow">
+        {#snippet skeleton()}<SkTable caption="수급 — 외국인·기관(KOSPI·KOSDAQ)" columns={COLUMNS} rows={METRICS.length} />{/snippet}
+        {#snippet children(env)}
+          {@const f = env.data.flows}
+          <!-- 칸 높이 = 골격(머리 + 지표 4행) — 공백 사유여도 칸이 줄지 않는다(CLS 0). -->
+          <div class="shape" style:--rows={METRICS.length}>
+            {#if !f.boards || f.boards.length === 0}
+              <Blank reason={f.state.blank_reason ?? f.blank_reason} compact />
+            {:else}
+              {@const boards = f.boards}
+              <div class="scroll">
+                <table>
+                  <caption class="visually-hidden">수급 — 외국인·기관 순매수, 행 = 지표 · 열 = 보드</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">지표</th>
+                      {#each boards as b, i (i)}<th scope="col" class="end" use:tip={rowTip(b)}>{b.board}</th>{/each}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each METRICS as mt (mt.label)}
+                      <tr>
+                        <th scope="row">{mt.label}</th>
+                        {#each boards as b, i (i)}<td class="end tnum {dir(mt.value(b))}">{mt.text(b)}</td>{/each}
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+              {#each unitNotes(f.boards) as n (n.state)}
+                <p class="unit-note">
+                  {#if n.state === 'unverified'}
+                    <span class="flag" use:tip={n.reason}>단위 미확인</span> 외국인 누적({n.boards}) — 숫자 그대로(주·억 표기 없음)
+                  {:else}
+                    <span class="flag">단위 미상</span> 외국인 누적({n.boards}) — 숫자 그대로 · {n.reason}
+                  {/if}
+                </p>
+              {/each}
+            {/if}
+          </div>
+          <RowDefects defects={env.data.row_defects} prefixes={['$.data.flows']} />
+        {/snippet}
+      </TopicBody>
+      <!-- §5.1 "행 클릭 → 이벤트 탭 수급 필터" — event_radar 에 수급 유형이 없어 계약 공백(§15 화면 규칙, 단계 뒤로). 행은 누를 수 없다. -->
+      <ContractGap field="행 클릭 → 이벤트 탭 수급 필터" reason="ui.event_radar.v1 에 수급 유형 없음 — 단계 뒤로" compact />
+    {/if}
+    {#if market !== 'KR'}
+      <p><Unsupported market="미장" reason={usReason} /></p>
+    {/if}
+  </div>
+</Zone>
+
+<style>
+  .stack {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .shape {
+    min-height: calc(var(--row-h) * (1 + var(--rows)));
+    min-width: 0;
+  }
+
+  .scroll {
+    overflow-x: auto;
+    min-width: 0;
+  }
+
+  /* 열 폭은 내용대로(지표 이름 · 값 모두 한 줄) — 3/12 칸에도 들어가 가로 스크롤이 생기지 않는다. */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  th,
+  td {
+    height: var(--row-h);
+    padding: 0 8px;
+    text-align: left;
+    white-space: nowrap;
+    border-bottom: 1px solid var(--line);
+    font-size: var(--fs-13);
+  }
+
+  thead th {
+    font-size: var(--fs-12);
+    font-weight: 500;
+    color: var(--ink3);
+  }
+
+  tbody th {
+    font-weight: 500;
+    color: var(--ink);
+  }
+
+  tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+
+  .end {
+    text-align: right;
+  }
+
+  td {
+    font-family: var(--f-mono);
+    color: var(--ink2);
+  }
+
+  .unit-note {
+    margin-top: 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .flag {
+    color: var(--warn);
+    font-weight: 500;
+    border-bottom: 1px dotted currentColor;
+  }
+
+  .up {
+    color: var(--up);
+  }
+
+  .down {
+    color: var(--down);
+  }
+</style>

@@ -2,17 +2,32 @@
  * 메인 스레드 데이터 클라이언트 — Worker 가 보낸 검증된 조회 모델을 Svelte 상태로 노출한다.
  * 여기서는 값을 만들지 않는다. 받은 봉투를 그대로 두고, 화면은 그 필드만 그린다.
  */
-import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
 import type {
-  DictionaryMeta,
-  FetchError,
-  FixtureVariant,
-  FromWorker,
-  SearchOutcome,
-  ToWorker,
-  TopicId,
-  TopicState,
-  WsState,
+  AutomationEnvelope,
+  BriefingEnvelope,
+  CalendarEnvelope,
+  CandidateEnvelope,
+  EventRadarEnvelope,
+  SectorFlowEnvelope,
+  SessionReportIndexEnvelope,
+} from './briefing';
+import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
+import {
+  mergeTopic,
+  type BriefTopicId,
+  type DictionaryMeta,
+  type FactsOutcome,
+  type FactsRequest,
+  type FetchError,
+  type FixtureVariant,
+  type FromWorker,
+  type ReportOutcome,
+  type ReportRequest,
+  type SearchOutcome,
+  type ToWorker,
+  type TopicId,
+  type TopicState,
+  type WsState,
 } from './protocol';
 
 /** 사전 이름 조회 결과 — 사전을 못 받았으면(`unavailable`) "사전에 없음"과 구별해 실패로 그린다. */
@@ -28,6 +43,14 @@ class DeskData {
   safety = $state.raw<TopicState<SafetyEnvelope>>(IDLE);
   indexStrip = $state.raw<TopicState<IndexStripEnvelope>>(IDLE);
   dictionary = $state.raw<TopicState<DictionaryMeta>>(IDLE);
+  /** §15 브리핑 주제 — 브리핑 페이지가 열려 있는 동안 갱신되고, 떠나도 마지막 값은 남는다(돌아오면 바로 그림). */
+  briefing = $state.raw<TopicState<BriefingEnvelope>>(IDLE);
+  sectorFlow = $state.raw<TopicState<SectorFlowEnvelope>>(IDLE);
+  calendar = $state.raw<TopicState<CalendarEnvelope>>(IDLE);
+  eventRadar = $state.raw<TopicState<EventRadarEnvelope>>(IDLE);
+  automation = $state.raw<TopicState<AutomationEnvelope>>(IDLE);
+  candidates = $state.raw<TopicState<CandidateEnvelope>>(IDLE);
+  sessionReports = $state.raw<TopicState<SessionReportIndexEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -53,24 +76,64 @@ let nextId = 1;
 let latestSearch = 0;
 const searchWaiters = new Map<number, (outcome: SearchOutcome | null) => void>();
 const lookupWaiters = new Map<number, (result: LookupResult) => void>();
+const reportWaiters = new Map<number, (outcome: ReportOutcome) => void>();
+const factsWaiters = new Map<number, (outcome: FactsOutcome) => void>();
 
 function send(message: ToWorker): void {
   worker?.postMessage(message);
 }
 
 function handle(message: FromWorker): void {
+  // 주제 상태는 전송 모양(TopicWire — 봉투는 새 값일 때만)을 마지막 상태와 합친다.
   switch (message.t) {
     case 'health':
-      desk.health = message.state;
+      desk.health = mergeTopic(desk.health, message.state);
       break;
     case 'safety':
-      desk.safety = message.state;
+      desk.safety = mergeTopic(desk.safety, message.state);
       break;
     case 'indexStrip':
-      desk.indexStrip = message.state;
+      desk.indexStrip = mergeTopic(desk.indexStrip, message.state);
       break;
+    case 'briefing':
+      desk.briefing = mergeTopic(desk.briefing, message.state);
+      break;
+    case 'sectorFlow':
+      desk.sectorFlow = mergeTopic(desk.sectorFlow, message.state);
+      break;
+    case 'calendar':
+      desk.calendar = mergeTopic(desk.calendar, message.state);
+      break;
+    case 'eventRadar':
+      desk.eventRadar = mergeTopic(desk.eventRadar, message.state);
+      break;
+    case 'automation':
+      desk.automation = mergeTopic(desk.automation, message.state);
+      break;
+    case 'candidates':
+      desk.candidates = mergeTopic(desk.candidates, message.state);
+      break;
+    case 'sessionReports':
+      desk.sessionReports = mergeTopic(desk.sessionReports, message.state);
+      break;
+    case 'report': {
+      const resolve = reportWaiters.get(message.id);
+      if (resolve) {
+        reportWaiters.delete(message.id);
+        resolve(message.outcome);
+      }
+      break;
+    }
+    case 'facts': {
+      const resolve = factsWaiters.get(message.id);
+      if (resolve) {
+        factsWaiters.delete(message.id);
+        resolve(message.outcome);
+      }
+      break;
+    }
     case 'dictionary':
-      desk.dictionary = message.state;
+      desk.dictionary = mergeTopic(desk.dictionary, message.state);
       break;
     case 'ws':
       desk.ws = message.state;
@@ -106,14 +169,28 @@ function workerFailed(reason: string): void {
   desk.safety = { kind: 'error', env: desk.safety.env, error, at, retryAt: null };
   desk.indexStrip = { kind: 'error', env: desk.indexStrip.env, error, at, retryAt: null };
   desk.dictionary = { kind: 'error', env: desk.dictionary.env, error, at, retryAt: null };
+  desk.briefing = { kind: 'error', env: desk.briefing.env, error, at, retryAt: null };
+  desk.sectorFlow = { kind: 'error', env: desk.sectorFlow.env, error, at, retryAt: null };
+  desk.calendar = { kind: 'error', env: desk.calendar.env, error, at, retryAt: null };
+  desk.eventRadar = { kind: 'error', env: desk.eventRadar.env, error, at, retryAt: null };
+  desk.automation = { kind: 'error', env: desk.automation.env, error, at, retryAt: null };
+  desk.candidates = { kind: 'error', env: desk.candidates.env, error, at, retryAt: null };
+  desk.sessionReports = { kind: 'error', env: desk.sessionReports.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });
   lookupWaiters.clear();
+  for (const resolve of reportWaiters.values()) resolve({ kind: 'error', error });
+  reportWaiters.clear();
+  for (const resolve of factsWaiters.values()) resolve({ kind: 'error', error });
+  factsWaiters.clear();
 }
 
-/** 첫 프레임 전에 호출한다 — 부팅 요청이 스플래시와 병렬로 시작된다. `fixture` 는 개발 빌드에서만 null 이 아니다. */
-export function startData(fixture: FixtureVariant | null): void {
+/**
+ * 첫 프레임 전에 호출한다 — 부팅 요청이 스플래시와 병렬로 시작된다. `fixture` 는 개발 빌드에서만 null 이 아니다.
+ * `fixtureDelayMs` = 개발 빌드 FIXTURE 모드에서 브리핑 주제 예제를 늦게 주는 시간(골격 → 값 전환 확인용, 그 밖에는 0).
+ */
+export function startData(fixture: FixtureVariant | null, fixtureDelayMs = 0): void {
   if (worker) return;
   desk.fixture = fixture !== null;
   try {
@@ -127,7 +204,7 @@ export function startData(fixture: FixtureVariant | null): void {
     event.preventDefault();
     workerFailed(event.message || '스크립트 로드 실패');
   });
-  send({ t: 'init', fixture, origin: location.origin });
+  send({ t: 'init', fixture, origin: location.origin, fixtureDelayMs });
 }
 
 /** 수동 [다시 시도] — 백오프를 초기화하고 즉시 재요청. */
@@ -140,6 +217,51 @@ export function warmDictionary(): void {
   send({ t: 'warm-dictionary' });
 }
 
+/** 화면 부품별 요구(페이지 · 열린 드로어·모달) — Worker 에는 합집합을 보낸다. */
+const demands = new Map<string, readonly BriefTopicId[]>();
+
+function flushDemand(): void {
+  const all = new Set<BriefTopicId>();
+  for (const topics of demands.values()) for (const t of topics) all.add(t);
+  send({ t: 'demand', topics: [...all] });
+}
+
+/**
+ * 브리핑 주제(§15)를 쓰는 동안 요구한다. 돌려받은 함수를 부르면(부품이 사라질 때) 그 요구만 거둔다 — `$effect` 의 정리 함수로 쓴다.
+ */
+export function demandTopics(owner: string, topics: readonly BriefTopicId[]): () => void {
+  demands.set(owner, topics);
+  flushDemand();
+  return () => {
+    demands.delete(owner);
+    flushDemand();
+  };
+}
+
+function workerMissing(): FetchError {
+  return { kind: 'worker', status: null, message: '데이터 Worker 없음', path: '', retrying: false };
+}
+
+/** 세션 리포트 본문 한 건(ui.session_report.v1). */
+export function requestReport(req: ReportRequest): Promise<ReportOutcome> {
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
+  const id = nextId++;
+  return new Promise((resolve) => {
+    reportWaiters.set(id, resolve);
+    send({ t: 'report', id, req });
+  });
+}
+
+/** 50행 넘는 사실 목록의 나머지 한 페이지. */
+export function requestFacts(req: FactsRequest): Promise<FactsOutcome> {
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
+  const id = nextId++;
+  return new Promise((resolve) => {
+    factsWaiters.set(id, resolve);
+    send({ t: 'facts', id, req });
+  });
+}
+
 /** 종목 검색. 더 새 검색이 시작되면 이전 호출은 null 로 끝난다. */
 export function searchSymbols(q: string, limit = 20): Promise<SearchOutcome | null> {
   const id = nextId++;
@@ -148,10 +270,7 @@ export function searchSymbols(q: string, limit = 20): Promise<SearchOutcome | nu
     searchWaiters.delete(pending);
     resolve(null);
   }
-  if (!worker) {
-    const error: FetchError = { kind: 'worker', status: null, message: '데이터 Worker 없음', path: '', retrying: false };
-    return Promise.resolve({ kind: 'error', error });
-  }
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
   return new Promise((resolve) => {
     searchWaiters.set(id, resolve);
     send({ t: 'search', id, q, limit });

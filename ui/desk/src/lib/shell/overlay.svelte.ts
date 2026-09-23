@@ -13,7 +13,11 @@ export type OverlayContent =
   | { type: 'caution'; focus: 'all' | 'requests' }
   | { type: 'safety' }
   | { type: 'index'; key: string }
-  | { type: 'more' };
+  | { type: 'more' }
+  /** P-06 이벤트 모달 — 사건(ui.event_radar.v1 항목) 또는 일정(ui.calendar.v1 행)의 id. */
+  | { type: 'event'; source: 'events' | 'calendar'; id: string }
+  /** P-07 섹터 퀵 모달(§6 — 가운데 720px) — 섹터 id 는 ui.sector_flow.v1 이 준다. 모달이라 주소(`?d=`)에 남기지 않는다. */
+  | { type: 'sector'; market: string; sector: string };
 
 export type OverlayKind = 'drawer' | 'modal' | 'popover';
 
@@ -45,15 +49,20 @@ export function drawerKey(content: OverlayContent): string | null {
   }
 }
 
+/** "시장:나머지" → [시장, 나머지]. 둘 중 하나라도 비면 null. */
+function marketAndRest(rest: string): [string, string] | null {
+  const cut = rest.indexOf(':');
+  if (cut <= 0 || cut === rest.length - 1) return null;
+  return [rest.slice(0, cut), rest.slice(cut + 1)];
+}
+
 export function contentFromDrawerKey(key: string): OverlayContent | null {
   if (key === 'caution') return { type: 'caution', focus: 'all' };
   if (key === 'caution:requests') return { type: 'caution', focus: 'requests' };
   if (key === 'safety') return { type: 'safety' };
   if (key.startsWith('sym:')) {
-    const rest = key.slice(4);
-    const cut = rest.indexOf(':');
-    if (cut <= 0 || cut === rest.length - 1) return null;
-    return { type: 'symbol', market: rest.slice(0, cut), code: rest.slice(cut + 1) };
+    const parts = marketAndRest(key.slice(4));
+    return parts ? { type: 'symbol', market: parts[0], code: parts[1] } : null;
   }
   return null;
 }
@@ -141,8 +150,9 @@ export const overlays = new Overlays();
 
 /** 포커스 가둠(Tab 순환) + 첫 포커스. 오버레이 패널에 `use:trapFocus` 로 건다. */
 export function trapFocus(node: HTMLElement, initial?: string) {
+  // summary(접힌 원문·목록을 여는 자리)도 가둠 순환에 넣는다 — 모달 안 details 가 Tab 순환에서 빠지지 않게.
   const selector =
-    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), details > summary, [tabindex]:not([tabindex="-1"])';
   const focusables = () =>
     Array.from(node.querySelectorAll<HTMLElement>(selector)).filter((el) => el.getClientRects().length > 0);
 

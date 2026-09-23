@@ -3,13 +3,28 @@
  *
  * - 조건부 GET: 받은 `ETag` 헤더(`W/"<snapshot_id>"`)를 그대로 `If-None-Match` 로 되돌려 보내 304 면 캐시 유지.
  *   ETag 헤더가 없던 응답은 조건부로 묻지 않는다(검증자를 지어내지 않음).
- * - `/ws/v1` invalidate(topic = safety·index_strip·symbols)를 받으면 그 주제만 재조회, seq 가 건너뛰면 전 주제 재조회.
- * - 주기 조회(§14): health 는 15초마다. 스트림이 5초 넘게 붙어 있지 않으면(연결 전·끊김·재연결 중) safety·index_strip 도
- *   다시 붙을 때까지 15초마다.
+ * - `/ws/v1` invalidate 를 받으면 그 주제만 재조회, seq 가 건너뛰면 전 주제 재조회.
+ * - 브리핑 주제(§15)는 페이지가 요구하는 동안(`demand`)만 받는다 — 요구가 없을 때 온 invalidate 는 건너뛰고,
+ *   다시 요구되면 조건부 GET 으로 재검증한다(바뀌지 않았으면 304).
+ * - 주기 조회(§14): health 는 15초마다. 스트림이 5초 넘게 붙어 있지 않으면(연결 전·끊김·재연결 중) safety·index_strip 과
+ *   요구 중인 브리핑 주제도 다시 붙을 때까지 15초마다.
  * - 네트워크 오류·5xx·408·429 는 지수 백오프로 자동 재시도, 404·그 밖의 4xx·계약 불일치는 재시도하지 않는다.
+ * - 세션 리포트 본문·목록 값 페이지는 주제가 아니라 요청 한 번(ETag 조건부, 최근 8건 캐시).
  * - FIXTURE 모드는 개발 빌드(import.meta.env.DEV)에서만 — 운영 번들에는 예제 코드가 들어가지 않고, 네트워크 실패를
  *   예제로 대체하는 경로도 없다.
  */
+import {
+  parseAutomation,
+  parseBriefing,
+  parseCalendar,
+  parseCandidates,
+  parseEventRadar,
+  parseReportFacts,
+  parseSectorFlow,
+  parseSessionReport,
+  parseSessionReportIndex,
+  type SessionReportEnvelope,
+} from './briefing';
 import {
   ContractError,
   parseHealth,
@@ -22,24 +37,33 @@ import {
   type SymbolDictionaryEnvelope,
 } from './contracts';
 import {
+  BRIEF_TOPICS,
   FALLBACK_POLL_MS,
   HEALTH_POLL_MS,
+  REQUEST_TIMEOUT_MS,
   SEARCH_PATH,
   STREAM_DOWN_CAUTION_MS,
   TOPICS,
   TOPIC_IDS,
   WS_PATH,
   backoffDelay,
+  factsPath,
   isRetryableStatus,
   planWsMessage,
+  reportPath,
+  type BriefTopicId,
   type DictionaryMeta,
+  type FactsOutcome,
+  type FactsRequest,
   type FetchError,
   type FixtureVariant,
   type FromWorker,
+  type ReportOutcome,
+  type ReportRequest,
   type ToWorker,
   type TopicEnvelopes,
   type TopicId,
-  type TopicState,
+  type TopicWire,
   type WsState,
 } from './protocol';
 
@@ -58,7 +82,28 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   safety: parseSafety,
   indexStrip: parseIndexStrip,
   symbolDictionary: parseSymbolDictionary,
+  briefing: parseBriefing,
+  sectorFlow: parseSectorFlow,
+  calendar: parseCalendar,
+  eventRadar: parseEventRadar,
+  automation: parseAutomation,
+  candidates: parseCandidates,
+  sessionReports: parseSessionReportIndex,
 };
+
+/** 지금 페이지가 요구하는 브리핑 주제. */
+let demanded = new Set<BriefTopicId>();
+
+function isBriefTopic(id: TopicId): id is BriefTopicId {
+  return (BRIEF_TOPICS as readonly TopicId[]).includes(id);
+}
+
+/** 받아야 하는 주제인가 — 셸 주제는 늘, 사전은 받기 시작한 뒤, 브리핑 주제는 요구되는 동안. */
+function wanted(id: TopicId): boolean {
+  if (id === 'symbolDictionary') return runtime.symbolDictionary.started;
+  if (isBriefTopic(id)) return demanded.has(id);
+  return true;
+}
 
 /** 사전은 부팅 예산(§11 부팅 데이터 400KB)을 지키려고 첫 사용 또는 부팅 뒤 유휴 시점에 받는다. */
 const DICTIONARY_IDLE_DELAY_MS = 4_000;
@@ -79,6 +124,8 @@ interface TopicRuntime {
 
 let origin = '';
 let fixture: FixtureVariant | null = null;
+/** 개발 빌드 FIXTURE 모드 전용 — 브리핑 주제 예제를 이만큼 늦게 준다(골격 → 값 전환 확인, 그 밖에는 0). */
+let fixtureDelayMs = 0;
 let fixturesPromise: Promise<Fixtures> | null = null;
 
 const runtime = Object.fromEntries(
@@ -157,20 +204,79 @@ function dictionaryMeta(env: SymbolDictionaryEnvelope): DictionaryMeta {
   };
 }
 
-function post(id: TopicId, state: TopicState<AnyEnvelope>): void {
+/** 주제 상태를 메인으로 — 봉투는 새 값(`ready`)일 때만 싣는다(받는 중·실패·304 는 상태만, TopicWire). */
+function post(id: TopicId, state: TopicWire<AnyEnvelope>): void {
   if (id === 'symbolDictionary') {
-    const env = state.env as SymbolDictionaryEnvelope | null;
-    const meta = env ? dictionaryMeta(env) : null;
-    let out: TopicState<DictionaryMeta>;
-    if (state.kind === 'ready' && meta) out = { ...state, env: meta };
-    else if (state.kind === 'loading') out = { ...state, env: meta };
-    else if (state.kind === 'error') out = { ...state, env: meta };
-    else out = { kind: 'idle', env: null };
+    // 사전 본문은 Worker 캐시에만 두고 메인에는 요약만.
+    const out: TopicWire<DictionaryMeta> = state.kind === 'ready' ? { ...state, env: dictionaryMeta(state.env as SymbolDictionaryEnvelope) } : state;
     scope.postMessage({ t: 'dictionary', state: out });
     return;
   }
   // 메시지 판별자 = 주제 id. 각 주제의 상태 타입은 PARSERS 가 보장한다.
   scope.postMessage({ t: id, state } as FromWorker);
+}
+
+/**
+ * 제한 시간이 걸린 fetch(§15 — 모든 GET 10초). 넘으면 요청을 끊고 `timeout` 오류로 돌린다(본문 읽기까지 포함 — 신호가 본문
+ * 스트림도 끊는다). `outer` 는 호출자가 따로 끊는 신호(검색의 새 입력 등).
+ */
+class RequestTimeout extends Error {
+  constructor(readonly ms: number) {
+    super(`제한 시간 ${ms / 1000}초 초과 — 응답 없음`);
+  }
+}
+
+function timeoutError(path: string): Omit<FetchError, 'retrying'> {
+  return { kind: 'timeout', status: null, message: new RequestTimeout(REQUEST_TIMEOUT_MS).message, path };
+}
+
+async function timedFetch<T>(url: string, init: RequestInit, read: (res: Response) => Promise<T>, outer?: AbortSignal): Promise<T> {
+  const ctrl = new AbortController();
+  const onOuter = () => ctrl.abort();
+  if (outer) {
+    if (outer.aborted) ctrl.abort();
+    else outer.addEventListener('abort', onOuter, { once: true });
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    return await read(res);
+  } catch (e) {
+    if (timedOut) throw new RequestTimeout(REQUEST_TIMEOUT_MS);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    outer?.removeEventListener('abort', onOuter);
+  }
+}
+
+/** 응답 한 번을 읽은 결과(본문까지 제한 시간 안에서 읽는다). */
+type Read =
+  | { kind: 'not-modified' }
+  | { kind: 'http'; status: number; statusText: string; snippet: string; retryAfterMs: number | null }
+  | { kind: 'json'; status: number; body: unknown; etag: string | null }
+  | { kind: 'bad-json'; status: number; message: string };
+
+/** `Retry-After` 초(정수)만 읽는다(날짜 형식은 쓰지 않음). */
+function retryAfterMs(res: Response): number | null {
+  const v = res.headers.get('Retry-After');
+  if (v === null || !/^\d+$/.test(v.trim())) return null;
+  return Number(v.trim()) * 1000;
+}
+
+async function readResponse(res: Response): Promise<Read> {
+  if (res.status === 304) return { kind: 'not-modified' };
+  if (!res.ok) return { kind: 'http', status: res.status, statusText: res.statusText, snippet: await bodySnippet(res), retryAfterMs: retryAfterMs(res) };
+  try {
+    return { kind: 'json', status: res.status, body: await res.json(), etag: res.headers.get('ETag') };
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e;
+    return { kind: 'bad-json', status: res.status, message: `JSON 해석 실패 — ${errorText(e)}` };
+  }
 }
 
 function clearTimer(r: TopicRuntime): void {
@@ -187,17 +293,18 @@ function failRetry(id: TopicId, error: Omit<FetchError, 'retrying'>): void {
   clearTimer(r);
   r.timer = setTimeout(() => {
     r.timer = null;
-    void fetchTopic(id);
+    // 그 사이 페이지를 떠났으면(요구 끝) 다시 묻지 않는다 — 다시 요구될 때 받는다.
+    if (wanted(id)) void fetchTopic(id);
   }, delay);
   r.lastError = { ...error, retrying: true };
-  post(id, { kind: 'error', env: r.env, error: r.lastError, at: Date.now(), retryAt: Date.now() + delay });
+  post(id, { kind: 'error', error: r.lastError, at: Date.now(), retryAt: Date.now() + delay });
 }
 
 function failFinal(id: TopicId, error: Omit<FetchError, 'retrying'>): void {
   const r = runtime[id];
   clearTimer(r);
   r.lastError = { ...error, retrying: false };
-  post(id, { kind: 'error', env: r.env, error: r.lastError, at: Date.now(), retryAt: null });
+  post(id, { kind: 'error', error: r.lastError, at: Date.now(), retryAt: null });
 }
 
 /** 오류 응답 본문 요약 — JSON 이면 error/message/detail 필드, HTML 이면 <title>, 그 밖은 앞 120자. */
@@ -252,51 +359,55 @@ async function fetchTopic(id: TopicId): Promise<void> {
   const ctrl = new AbortController();
   r.ctrl = ctrl;
   const path = TOPICS[id].path;
-  post(id, { kind: 'loading', env: r.env, since: Date.now(), lastError: r.lastError });
+  post(id, { kind: 'loading', since: Date.now(), lastError: r.lastError });
   try {
     if (fixture !== null) {
-      const fixtures = await loadFixtures();
-      const env = PARSERS[id](structuredClone(fixtures.fixtureTopic(fixture, id)));
+      if (fixtureDelayMs > 0 && isBriefTopic(id)) await new Promise((resolve) => setTimeout(resolve, fixtureDelayMs));
+      const golden = (await loadFixtures()).fixtureTopic(fixture, id);
+      if (golden === null) {
+        failFinal(id, { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — 이 주제의 생산자 골든은 now_a 뿐(현재 변형 ${fixture})`, path });
+        return;
+      }
+      const env = PARSERS[id](structuredClone(golden));
       accept(id, env, null);
       return;
     }
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (r.etag !== null && r.env !== null) headers['If-None-Match'] = r.etag;
-    const res = await fetch(origin + path, {
-      headers,
-      cache: 'no-store',
-      credentials: 'same-origin',
-      signal: ctrl.signal,
-    });
-    if (res.status === 304 && r.env !== null) {
-      r.attempt = 0;
-      r.lastError = null;
-      post(id, { kind: 'ready', env: r.env, receivedAt: r.receivedAt, checkedAt: Date.now() });
-      return;
-    }
-    if (!res.ok) {
-      const snippet = await bodySnippet(res);
-      if (res.status === 404) {
-        failFinal(id, { kind: 'not_found', status: 404, message: `경로 없음${snippet ? ` · ${snippet}` : ''}`, path });
+    const got = await timedFetch(origin + path, { headers, cache: 'no-store', credentials: 'same-origin' }, readResponse, ctrl.signal);
+    if (got.kind === 'not-modified') {
+      if (r.env === null) {
+        // 가진 값 없이 304 — 조건부 헤더를 보내지 않았으니 서버 계약 위반. 재시도한다.
+        failRetry(id, { kind: 'http', status: 304, message: '가진 값 없이 304 응답', path });
         return;
       }
-      const error = { kind: 'http' as const, status: res.status, message: snippet || res.statusText || '서버 오류', path };
-      if (isRetryableStatus(res.status)) failRetry(id, error);
+      r.attempt = 0;
+      r.lastError = null;
+      post(id, { kind: 'fresh', checkedAt: Date.now() });
+      return;
+    }
+    if (got.kind === 'http') {
+      if (got.status === 404) {
+        failFinal(id, { kind: 'not_found', status: 404, message: `경로 없음${got.snippet ? ` · ${got.snippet}` : ''}`, path });
+        return;
+      }
+      const error = { kind: 'http' as const, status: got.status, message: got.snippet || got.statusText || '서버 오류', path };
+      if (isRetryableStatus(got.status)) failRetry(id, error);
       else failFinal(id, error);
       return;
     }
-    let body: unknown;
-    try {
-      body = await res.json();
-    } catch (e) {
-      failRetry(id, { kind: 'parse', status: res.status, message: `JSON 해석 실패 — ${errorText(e)}`, path });
+    if (got.kind === 'bad-json') {
+      failRetry(id, { kind: 'parse', status: got.status, message: got.message, path });
       return;
     }
-    const env = PARSERS[id](body);
-    accept(id, env, res.headers.get('ETag'));
+    const env = PARSERS[id](got.body);
+    accept(id, env, got.etag);
   } catch (e) {
-    if (ctrl.signal.aborted) return;
-    if (e instanceof ContractError) {
+    if (e instanceof RequestTimeout) {
+      failRetry(id, timeoutError(path));
+    } else if (ctrl.signal.aborted) {
+      return;
+    } else if (e instanceof ContractError) {
       failFinal(id, { kind: 'contract', status: null, message: `계약 불일치 — ${e.message}`, path });
     } else {
       failRetry(id, { kind: 'network', status: null, message: `네트워크 오류 — ${errorText(e)}`, path });
@@ -343,11 +454,8 @@ function scheduleReconnect(reason: string): void {
 }
 
 function refetchAll(): void {
-  for (const id of TOPIC_IDS) {
-    // 사전은 이미 받기 시작한 경우에만 재검증한다(부팅 예산).
-    if (id === 'symbolDictionary' && !runtime.symbolDictionary.started) continue;
-    void fetchTopic(id);
-  }
+  // 사전은 이미 받기 시작한 경우에만(부팅 예산), 브리핑 주제는 요구되는 동안만 재검증한다.
+  for (const id of TOPIC_IDS) if (wanted(id)) void fetchTopic(id);
 }
 
 function onSocketMessage(data: unknown): void {
@@ -386,7 +494,8 @@ function onSocketMessage(data: unknown): void {
     }
     refetchAll();
   } else if (plan.refetch === 'one') {
-    if (plan.topic === 'symbolDictionary' && !runtime.symbolDictionary.started) return;
+    // 요구되지 않는 주제는 건너뛴다 — 다시 요구될 때 조건부 GET 으로 재검증한다.
+    if (!wanted(plan.topic)) return;
     void fetchTopic(plan.topic);
   }
 }
@@ -426,12 +535,118 @@ function connect(): void {
 function startPolling(): void {
   // health 는 WS 주제가 아니다 — 임포터 정지는 health 조회 시점에 판정되므로 스트림이 조용해도 잡힌다.
   setInterval(() => void fetchTopic('health'), HEALTH_POLL_MS);
-  // 스트림이 붙어 있지 않으면 변경 알림을 못 받는다 — 다시 붙을 때까지 셸 값을 직접 다시 묻는다.
+  // 스트림이 붙어 있지 않으면 변경 알림을 못 받는다 — 다시 붙을 때까지 셸 값과 열린 페이지의 주제를 직접 다시 묻는다.
   setInterval(() => {
     if (ws.downSince === null || Date.now() - ws.downSince < STREAM_DOWN_CAUTION_MS) return;
     void fetchTopic('safety');
     void fetchTopic('indexStrip');
+    for (const id of demanded) void fetchTopic(id);
   }, FALLBACK_POLL_MS);
+}
+
+// ─────────────────────────────── 세션 리포트 본문 · 목록 값 페이지 ───────────────────────────────
+
+/** 주소 → 마지막 본문과 ETag(최근 8건). 리포트 파일은 불변이라 대부분 304. */
+const REPORT_CACHE_LIMIT = 8;
+const reportCache = new Map<string, { env: SessionReportEnvelope; etag: string | null }>();
+
+type OneShot<T> = { kind: 'ready'; value: T; etag: string | null } | { kind: 'error'; error: FetchError } | { kind: 'not-modified' };
+
+/** 요청 한 번(주제가 아닌 조회) — 재시도하지 않고 결과를 그대로 돌려준다(화면에 [다시 시도]). */
+/** 503 + `Retry-After`(리포트 파일을 지금 읽을 수 없음 — 경합, §15)는 그 시간만큼 기다려 다시 묻는다(짧은 대기만, 최대 2번). */
+const BUSY_RETRIES = 2;
+const BUSY_WAIT_MAX_MS = 5_000;
+
+async function fetchOnce<T>(path: string, parse: (raw: unknown) => T, etag: string | null): Promise<OneShot<T>> {
+  const fail = (error: Omit<FetchError, 'retrying'>): OneShot<T> => ({ kind: 'error', error: { ...error, retrying: false } });
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (etag !== null) headers['If-None-Match'] = etag;
+    let got = await timedFetch(origin + path, { headers, cache: 'no-store', credentials: 'same-origin' }, readResponse);
+    for (let i = 0; i < BUSY_RETRIES && got.kind === 'http' && got.status === 503 && got.retryAfterMs !== null && got.retryAfterMs <= BUSY_WAIT_MAX_MS; i++) {
+      await new Promise((resolve) => setTimeout(resolve, got.kind === 'http' ? (got.retryAfterMs ?? 0) : 0));
+      got = await timedFetch(origin + path, { headers, cache: 'no-store', credentials: 'same-origin' }, readResponse);
+    }
+    if (got.kind === 'not-modified') {
+      return etag !== null ? { kind: 'not-modified' } : fail({ kind: 'http', status: 304, message: '가진 값 없이 304 응답', path });
+    }
+    if (got.kind === 'http') {
+      return fail({
+        kind: got.status === 404 ? 'not_found' : 'http',
+        status: got.status,
+        message: got.status === 404 ? `경로 없음${got.snippet ? ` · ${got.snippet}` : ''}` : got.snippet || got.statusText || '서버 오류',
+        path,
+      });
+    }
+    if (got.kind === 'bad-json') return fail({ kind: 'parse', status: got.status, message: got.message, path });
+    return { kind: 'ready', value: parse(got.body), etag: got.etag };
+  } catch (e) {
+    if (e instanceof RequestTimeout) return fail(timeoutError(path));
+    if (e instanceof ContractError) return fail({ kind: 'contract', status: null, message: `계약 불일치 — ${e.message}`, path });
+    return fail({ kind: 'network', status: null, message: `네트워크 오류 — ${errorText(e)}`, path });
+  }
+}
+
+const FIXTURE_NO_GOLDEN = 'FIXTURE 골든 없음';
+
+/** FIXTURE 모드의 한 번 조회(리포트 본문·facts) — 골든이 있으면 같은 가드로 읽고, 없으면 어떤 골든이 있는지 알린다. */
+async function fixtureOnce<T>(
+  path: string,
+  pick: (f: Fixtures) => unknown,
+  parse: (raw: unknown) => T,
+): Promise<{ kind: 'ready'; value: T } | { kind: 'error'; error: FetchError }> {
+  const f = await loadFixtures();
+  const golden = pick(f);
+  if (golden === null) {
+    return { kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — ${f.FIXTURE_REPORT_SCOPE}`, path, retrying: false } };
+  }
+  try {
+    return { kind: 'ready', value: parse(structuredClone(golden)) };
+  } catch (e) {
+    const message = e instanceof ContractError ? `계약 불일치 — ${e.message}` : errorText(e);
+    return { kind: 'error', error: { kind: 'contract', status: null, message, path, retrying: false } };
+  }
+}
+
+async function report(id: number, req: ReportRequest): Promise<void> {
+  const path = reportPath(req);
+  const reply = (outcome: ReportOutcome) => scope.postMessage({ t: 'report', id, outcome });
+  if (fixture !== null) {
+    const variant = fixture;
+    const got = await fixtureOnce(path, (f) => f.fixtureReport(variant, req), parseSessionReport);
+    reply(got.kind === 'ready' ? { kind: 'ready', env: got.value } : got);
+    return;
+  }
+  const cached = reportCache.get(path) ?? null;
+  const got = await fetchOnce(path, parseSessionReport, cached?.etag ?? null);
+  if (got.kind === 'error') {
+    reply({ kind: 'error', error: got.error });
+    return;
+  }
+  // 304 는 캐시의 ETag 를 보냈을 때만 온다(fetchOnce 가 확인) — 그때 캐시가 있다.
+  const entry = got.kind === 'ready' ? { env: got.value, etag: got.etag } : cached;
+  if (!entry) {
+    reply({ kind: 'error', error: { kind: 'http', status: 304, message: '캐시 없이 304 응답', path, retrying: false } });
+    return;
+  }
+  reportCache.delete(path);
+  reportCache.set(path, entry);
+  while (reportCache.size > REPORT_CACHE_LIMIT) reportCache.delete(reportCache.keys().next().value as string);
+  reply({ kind: 'ready', env: entry.env });
+}
+
+async function facts(id: number, req: FactsRequest): Promise<void> {
+  const path = factsPath(req);
+  const reply = (outcome: FactsOutcome) => scope.postMessage({ t: 'facts', id, outcome });
+  if (fixture !== null) {
+    const variant = fixture;
+    const got = await fixtureOnce(path, (f) => f.fixtureFacts(variant, req), parseReportFacts);
+    reply(got.kind === 'ready' ? { kind: 'ready', env: got.value } : got);
+    return;
+  }
+  const got = await fetchOnce(path, parseReportFacts, null);
+  if (got.kind === 'ready') reply({ kind: 'ready', env: got.value });
+  else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
 }
 
 // ─────────────────────────────── 검색 ───────────────────────────────
@@ -451,35 +666,31 @@ async function search(id: number, q: string, limit: number): Promise<void> {
     if (fixture !== null) {
       body = structuredClone((await loadFixtures()).fixtureSearch(fixture, q));
     } else {
-      const res = await fetch(origin + path, {
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
-        credentials: 'same-origin',
-        signal: ctrl.signal,
-      });
-      if (!res.ok) {
-        const snippet = await bodySnippet(res);
+      const got = await timedFetch(origin + path, { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' }, readResponse, ctrl.signal);
+      if (got.kind === 'not-modified' || got.kind === 'http') {
+        const status = got.kind === 'http' ? got.status : 304;
+        const snippet = got.kind === 'http' ? got.snippet : '';
         fail({
-          kind: res.status === 404 ? 'not_found' : 'http',
-          status: res.status,
-          message: res.status === 404 ? `경로 없음${snippet ? ` · ${snippet}` : ''}` : snippet || res.statusText || '서버 오류',
+          kind: status === 404 ? 'not_found' : 'http',
+          status,
+          message: status === 404 ? `경로 없음${snippet ? ` · ${snippet}` : ''}` : snippet || (got.kind === 'http' ? got.statusText : '') || '서버 오류',
           path,
         });
         return;
       }
-      try {
-        body = await res.json();
-      } catch (e) {
-        fail({ kind: 'parse', status: res.status, message: `JSON 해석 실패 — ${errorText(e)}`, path });
+      if (got.kind === 'bad-json') {
+        fail({ kind: 'parse', status: got.status, message: got.message, path });
         return;
       }
+      body = got.body;
     }
     const env = parseSymbolSearch(body);
     if (ctrl.signal.aborted) return;
     scope.postMessage({ t: 'search', id, outcome: { kind: 'ready', env, ms: Math.round(performance.now() - t0) } });
   } catch (e) {
-    if (ctrl.signal.aborted) return;
-    if (e instanceof ContractError) fail({ kind: 'contract', status: null, message: `계약 불일치 — ${e.message}`, path });
+    if (e instanceof RequestTimeout) fail(timeoutError(path));
+    else if (ctrl.signal.aborted) return;
+    else if (e instanceof ContractError) fail({ kind: 'contract', status: null, message: `계약 불일치 — ${e.message}`, path });
     else fail({ kind: 'network', status: null, message: `네트워크 오류 — ${errorText(e)}`, path });
   } finally {
     if (searchCtrl === ctrl) searchCtrl = null;
@@ -494,6 +705,7 @@ scope.addEventListener('message', (event) => {
     case 'init':
       origin = m.origin;
       fixture = import.meta.env.DEV ? m.fixture : null;
+      fixtureDelayMs = fixture !== null ? m.fixtureDelayMs : 0;
       void fetchTopic('safety');
       void fetchTopic('indexStrip');
       void fetchTopic('health');
@@ -504,6 +716,19 @@ scope.addEventListener('message', (event) => {
     case 'refetch':
       runtime[m.topic].attempt = 0;
       void fetchTopic(m.topic);
+      break;
+    case 'demand': {
+      const next = new Set(m.topics);
+      // 새로 요구된 주제만 받는다(이미 요구 중이면 WS 가 최신으로 유지한다).
+      for (const id of next) if (!demanded.has(id)) void fetchTopic(id);
+      demanded = next;
+      break;
+    }
+    case 'report':
+      void report(m.id, m.req);
+      break;
+    case 'facts':
+      void facts(m.id, m.req);
       break;
     case 'warm-dictionary':
       warmDictionary();

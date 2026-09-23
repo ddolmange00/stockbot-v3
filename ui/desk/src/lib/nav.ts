@@ -1,6 +1,6 @@
 /**
  * 정보구조 — plan/UI.md §3 (페이지 7 · 서브탭 31, 레일 순서 = 하루 동선).
- * 이 파일은 이름·주소만 담는다. 서브탭별 질문·영역 명세는 각 페이지 청크(pages/<page>/spec.ts)에 있다.
+ * 이 파일은 이름·주소만 담는다. 서브탭별 명세는 각 페이지 청크에 있다(자리표시 페이지 = pages/<page>/spec.ts, 브리핑 = pages/brief/board.ts).
  */
 
 export const PAGE_IDS = ['brief', 'auto', 'discover', 'analysis', 'account', 'system', 'atlas'] as const;

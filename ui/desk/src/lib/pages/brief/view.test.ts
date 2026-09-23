@@ -1,0 +1,245 @@
+/**
+ * 브리핑 화면 계산(view.ts · calendar.ts) — 값을 만들지 않고 거르기·시간 계산·문구 옮기기만 하는지.
+ * 입력은 계산 경계를 드러내는 최소 행이다(계약 가드는 서버 골든으로 따로 검사한다).
+ */
+import { describe, expect, it } from 'vitest';
+import type { CalendarRow, EventRow, SectionState } from '../../data/briefing';
+import { calendarTitle, calendarValue, kstHm } from './calendar';
+import {
+  addDays,
+  asOfText,
+  basisLabel,
+  byMarket,
+  countByDate,
+  dayLabel,
+  flowCum,
+  jsonText,
+  krw100m,
+  outsideStrip,
+  ratioPct,
+  remaining,
+  sourcesLine,
+  stateLine,
+  stripDays,
+  topRows,
+  unknownMarketCount,
+  unknownMarketNote,
+  upcoming,
+} from './view';
+
+const NOW = Date.parse('2026-09-24T01:00:00Z'); // KST 10:00
+
+function state(patch: Partial<SectionState>): SectionState {
+  return { status: null, health: null, error_code: null, as_of: null, as_of_date: null, as_of_basis: null, blank_reason: null, ...patch };
+}
+
+function cal(patch: Partial<CalendarRow> & Pick<CalendarRow, 'id' | 'date'>): CalendarRow {
+  return {
+    market: 'US',
+    kind: 'MACRO',
+    code: null,
+    title: null,
+    label: null,
+    at: null,
+    importance: null,
+    expected: null,
+    actual: null,
+    unit: null,
+    released_at: null,
+    previous: null,
+    interpretation: null,
+    reaction: null,
+    earnings: null,
+    source: null,
+    blank_reason: null,
+    ...patch,
+  };
+}
+
+function ev(id: string, market: string | null): EventRow {
+  return {
+    id,
+    type: 'DISCLOSURE',
+    market,
+    at: null,
+    seen_at: null,
+    date: null,
+    filed_date: null,
+    title: null,
+    source: null,
+    importance: null,
+    classification: null,
+    symbols: [],
+    interpretation: null,
+    ai_note: null,
+    provider_text: null,
+    reaction: null,
+    blank_reason: null,
+  };
+}
+
+describe('구획 상태 한 줄(§15 state)', () => {
+  it('LIVE = 정상 색 · as-of 와 경과', () => {
+    const line = stateLine(state({ health: 'LIVE', status: 'OBSERVED', as_of: '2026-09-24T00:58:00Z', as_of_basis: 'SECTION' }), NOW);
+    expect(line.tone).toBe('ok');
+    expect(line.text).toBe('LIVE · as-of 09:58:00 (2분 전)');
+  });
+
+  it('as_of_basis = EXPORT_CUTOFF 면 관측 시각이 아니라 "export 시각 기준"', () => {
+    expect(asOfText('2026-09-24T00:58:00Z', 'EXPORT_CUTOFF', NOW)).toBe('export 시각 기준 09:58:00 (2분 전)');
+  });
+
+  it('as-of 가 날짜뿐(as_of_date)이면 "기준일 …" — 나이를 만들지 않는다', () => {
+    expect(stateLine(state({ health: 'LIVE', status: 'VALID', as_of_date: '2026-09-22', as_of_basis: 'SECTION' }), NOW).text).toBe('LIVE · 기준일 2026-09-22');
+  });
+
+  it('원천 여러 개 = "원천 LIVE n/m", 색 = 가장 나쁜 원천, 툴팁 = 원천마다 상태 원문', () => {
+    const line = sourcesLine(
+      [
+        ['a', state({ health: 'LIVE' })],
+        ['b', state({ health: 'STALE', blank_reason: '낡음' })],
+        ['c', state({ health: 'EMPTY' })],
+      ],
+      NOW,
+      '3건',
+    );
+    expect(line).toEqual({ tone: 'warn', text: '원천 LIVE 1/3 · 3건', tip: 'a: LIVE · b: STALE · 낡음 · c: EMPTY' });
+    expect(sourcesLine([['a', state({ health: 'LIVE' })], ['b', state({ health: 'BROKEN' })]], NOW).tone).toBe('crit');
+    expect(sourcesLine([['a', state({ health: 'LIVE' })]], NOW).tone).toBe('ok');
+  });
+
+  it('STALE·PARTIAL = 주의 색, 사유 원문을 붙인다 · BROKEN = 위험 색 · 모르면 흐리게', () => {
+    const stale = stateLine(state({ health: 'STALE', blank_reason: '낡음' }), NOW);
+    expect(stale).toMatchObject({ tone: 'warn', text: 'STALE · 낡음' });
+    expect(stateLine(state({ health: 'PARTIAL' }), NOW).tone).toBe('warn');
+    expect(stateLine(state({ health: 'BROKEN', error_code: 'X' }), NOW).tone).toBe('crit');
+    expect(stateLine(state({ health: null, status: 'VALID' }), NOW)).toMatchObject({ tone: 'muted', text: 'VALID' });
+  });
+});
+
+describe('시장 거르기 — 행의 market 으로만', () => {
+  it('통합 = 그대로(순서 유지), 국장·미장 = market 일치 행만', () => {
+    const rows = [ev('a', 'KR'), ev('b', 'US'), ev('c', null)];
+    expect(byMarket(rows, 'all').map((r) => r.id)).toEqual(['a', 'b', 'c']);
+    expect(byMarket(rows, 'KR').map((r) => r.id)).toEqual(['a']);
+    expect(byMarket(rows, 'US').map((r) => r.id)).toEqual(['b']);
+  });
+
+  it('핵심 5 = 서버 id 순서 그대로, 응답에 없는 id 는 빠진다', () => {
+    const items = [ev('x', 'KR'), ev('y', 'US'), ev('z', 'KR')];
+    expect(topRows(items, ['z', 'x', 'gone', 'y'], 'all').map((r) => r.id)).toEqual(['z', 'x', 'y']);
+    expect(topRows(items, ['z', 'x', 'y'], 'KR').map((r) => r.id)).toEqual(['z', 'x']);
+  });
+
+  it('시장 미상(market null) 행은 국장·미장 거르기에서 소리 없이 빠지지 않고 건수로 알린다 — 통합에서는 0', () => {
+    const rows = [ev('a', 'KR'), ev('b', null), ev('c', null), ev('d', 'US')];
+    expect(unknownMarketCount(rows, 'KR')).toBe(2);
+    expect(unknownMarketCount(rows, 'US')).toBe(2);
+    expect(unknownMarketCount(rows, 'all')).toBe(0);
+    expect(unknownMarketNote(2)).toBe('시장 미상 2건 — 통합에서 보임');
+    expect(unknownMarketNote(0)).toBeNull();
+  });
+
+  it('as_of 근거 이름표 — 서버 어휘는 화면 말로, 모르는 값은 원문', () => {
+    expect(basisLabel('EXPORT_CUTOFF')).toBe('export 시각 기준');
+    expect(basisLabel('FILE_MTIME')).toBe('파일 수정 시각');
+    expect(basisLabel('NEW_BASIS')).toBe('NEW_BASIS');
+    expect(basisLabel(null)).toBeNull();
+  });
+});
+
+describe('날짜 띠 · 오늘 일정 · 다음 3건', () => {
+  it('띠 = today_kst 앞뒤 7일(15일, 월·해 넘김 포함), 이름표는 요일까지', () => {
+    const days = stripDays('2026-12-29');
+    expect(days.length).toBe(15);
+    expect(days[0]).toBe('2026-12-22');
+    expect(days[7]).toBe('2026-12-29');
+    expect(days.at(-1)).toBe('2027-01-05');
+    expect(addDays('2026-02-28', 1)).toBe('2026-03-01');
+    expect(dayLabel('2026-09-24')).toBe('09.24 (목)');
+  });
+
+  it('날짜별 건수는 행의 date 로만 세고, 띠 밖(날짜 없음 포함) 행은 따로 센다', () => {
+    const rows = [
+      cal({ id: '1', date: '2026-09-24' }),
+      cal({ id: '2', date: '2026-09-24' }),
+      cal({ id: '3', date: '2026-09-17' }),
+      cal({ id: '4', date: '2026-10-02' }),
+      cal({ id: '5', date: null }),
+    ];
+    const days = stripDays('2026-09-24');
+    const counts = countByDate(rows, days);
+    expect(counts[7]).toBe(2);
+    expect(counts[0]).toBe(1);
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(3);
+    expect(outsideStrip(rows, days)).toBe(2);
+  });
+
+  it('다음 3건 = 발표 시각이 지금 뒤인 행을 서버 순서 앞에서부터, 시각 없는 행은 셀 수 없다', () => {
+    const rows = [
+      cal({ id: 'past', date: '2026-09-24', at: '2026-09-24T00:30:00Z' }),
+      cal({ id: 'dateonly', date: '2026-09-24' }),
+      cal({ id: 'n1', date: '2026-09-24', at: '2026-09-24T01:30:00Z' }),
+      cal({ id: 'n2', date: '2026-09-24', at: '2026-09-24T03:00:00Z' }),
+      cal({ id: 'n3', date: '2026-09-24', at: '2026-09-24T12:30:00Z' }),
+      cal({ id: 'n4', date: '2026-09-24', at: '2026-09-24T13:00:00Z' }),
+    ];
+    expect(upcoming(rows, NOW).map((r) => r.id)).toEqual(['n1', 'n2', 'n3']);
+  });
+
+  it('남은 시간 문구', () => {
+    expect(remaining('2026-09-24T01:00:45Z', NOW)).toBe('45초');
+    expect(remaining('2026-09-24T01:12:34Z', NOW)).toBe('12분 34초');
+    expect(remaining('2026-09-24T03:05:00Z', NOW)).toBe('2시간 5분');
+    expect(remaining('2026-09-24T00:59:00Z', NOW)).toBe('지남');
+  });
+});
+
+describe('캘린더 행 문구 — 받은 값 그대로(환산 없음)', () => {
+  it('이름 = 제목 → 이름표 → 코드 → id', () => {
+    expect(calendarTitle(cal({ id: 'US:BLS:CPI', date: '2026-09-24', code: 'CPI' }))).toBe('CPI');
+    expect(calendarTitle(cal({ id: 'US:BLS:CPI', date: '2026-09-24' }))).toBe('US:BLS:CPI');
+  });
+
+  it('예상 → 발표, 발표 전이면 예상만, 둘 다 없으면 —', () => {
+    const expected = { survey_consensus: 0.3, consensus_source: null, consensus_captured_at: null, model_nowcast: 0.4, model_nowcast_source: null, model_nowcast_as_of: null };
+    expect(calendarValue(cal({ id: 'a', date: '2026-09-24', expected, actual: 0.5, unit: '%' }))).toBe('0.3 % → 0.5 %');
+    expect(calendarValue(cal({ id: 'a', date: '2026-09-24', expected, unit: '%' }))).toBe('예상 0.3 %');
+    expect(calendarValue(cal({ id: 'a', date: '2026-09-24' }))).toBe('—');
+  });
+
+  it('시각은 KST', () => {
+    expect(kstHm('2026-09-24T12:30:00Z')).toBe('21:30');
+  });
+});
+
+describe('표시 형식', () => {
+  it('원 → 억 표기(값은 그대로)', () => {
+    expect(krw100m(123_450_000_000)).toBe('+1,234.5억');
+    expect(krw100m(-5_000_000_000)).toBe('−50억');
+    expect(krw100m(0)).toBe('0억');
+  });
+
+  it('검증된 주식 수(SHARES) = 만·억 단위로 줄임 · 만 미만은 그대로(정확한 값은 exact) · 검증 전·단위 없음 = 숫자 그대로', () => {
+    expect(flowCum(-9_999, 'SHARES', true)).toEqual({ text: '−9,999주', exact: '−9,999주', state: 'ok' });
+    expect(flowCum(10_000, 'SHARES', true).text).toBe('+1.0만주');
+    expect(flowCum(-123_456_789, 'SHARES', true)).toEqual({ text: '−1.2억주', exact: '−123,456,789주', state: 'ok' });
+    expect(flowCum(-123_456_789, 'SHARES', false)).toEqual({ text: '−123,456,789', exact: '−123,456,789', state: 'unverified' });
+    expect(flowCum(-123_456_789, 'SHARES', null).state).toBe('unverified');
+    expect(flowCum(0, null, null)).toEqual({ text: '0', exact: '0', state: 'unknown' });
+  });
+
+  it('0~1 비율 → 백분율 한 자리(P-07 수급 coverage = covered_count / symbol_count)', () => {
+    expect(ratioPct(25 / 28)).toBe('89.3%');
+    expect(ratioPct(1)).toBe('100.0%');
+    expect(ratioPct(0)).toBe('0.0%');
+  });
+
+  it('형식 미정 JSON 은 원문(원시 값 그대로, 객체·목록은 JSON)', () => {
+    expect(jsonText(null)).toBe('—');
+    expect(jsonText('텍스트')).toBe('텍스트');
+    expect(jsonText({ n: 1 })).toBe('{"n":1}');
+    expect(jsonText([1, 2])).toBe('[1,2]');
+    expect(jsonText({ a: 'xxxxxxxxxx' }, 8)).toBe('{"a":"xx…');
+  });
+});

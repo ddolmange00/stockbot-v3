@@ -88,7 +88,11 @@
             <li class="row">
               <span class="t">
                 <span class="mono code">{a.code}</span>{#if a.severity}<span class="sev mono">{a.severity}</span>{/if}
-                <span class="at tnum">{a.as_of ? `${kstStamp(a.as_of, now.ms)} (${ago(a.as_of, now.ms)})` : '기준 시각 없음'}</span>
+                {#if a.onset}
+                  <span class="at tnum">발생 {kstStamp(a.onset, now.ms)} ({ago(a.onset, now.ms)}){a.onset_basis === 'FIRST_SEEN' ? ' · 처음 본 시각' : ''}</span>
+                {:else}
+                  <span class="at tnum">{a.as_of ? `${kstStamp(a.as_of, now.ms)} (${ago(a.as_of, now.ms)})` : '기준 시각 없음'}</span>
+                {/if}
               </span>
               <span class="d">{a.detail ?? '상세 없음(detail null)'}</span>
             </li>

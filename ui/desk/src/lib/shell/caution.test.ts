@@ -37,20 +37,41 @@ const WS_OPEN: WsState = {
 const keysOf = (raw: Loose, v: FixtureVariant) => deriveCaution(safety(raw), health(v), WS_OPEN, false).items.map((i) => i.key);
 
 describe('생산자 골든 now_a — 거짓 경보 0', () => {
-  it('항목 = 경보 5(발생 = code@as_of) · 스냅샷 DEGRADED · 조치 요청 4(id@since), 그 밖에는 없음', () => {
-    const asOf = '2026-09-23T03:00:00.250000Z';
-    expect(keysOf(safetyRaw('a'), 'a')).toEqual([
-      `alert:KILL_SWITCH_ON@${asOf}`,
-      `alert:SECTION_BROKEN:instrument_workspaces@${asOf}`,
-      `alert:FALLBACK_IN_USE:kr_earnings@${asOf}`,
-      `alert:FALLBACK_IN_USE:benchmark_race@${asOf}`,
-      `alert:FALLBACK_IN_USE:watchlist@${asOf}`,
+  it('항목 = 경보 5(발생 id, §15 D12) · 스냅샷 DEGRADED · 조치 요청 4(id@since), 그 밖에는 없음', () => {
+    const raw = safetyRaw('a');
+    const alerts = raw.data.alerts as Loose[];
+    expect(alerts.map((a) => a.code)).toEqual([
+      'KILL_SWITCH_ON',
+      'SECTION_BROKEN:instrument_workspaces',
+      'FALLBACK_IN_USE:kr_earnings',
+      'FALLBACK_IN_USE:benchmark_race',
+      'FALLBACK_IN_USE:watchlist',
+    ]);
+    expect(alerts.every((a) => typeof a.id === 'string' && a.id.length > 0)).toBe(true);
+    expect(keysOf(raw, 'a')).toEqual([
+      ...alerts.map((a) => `alert:${a.id}`),
       'snapshot:DEGRADED',
       'req:kis_key@2026-09-21T00:00:00.000000Z',
       'req:dart_quota@2026-09-19T00:00:00.000000Z',
       'req:krx_mdc:short_balance@2026-09-22T00:00:00.000000Z',
       'req:aaii_terms@2026-09-20T00:00:00.000000Z',
     ]);
+  });
+
+  it('[확인] 키 = 발생 id — export 시각(as_of)이 바뀌어도 같은 발생 · 경보가 적힌 때 = onset', () => {
+    const raw = safetyRaw('a');
+    const first = keysOf(raw, 'a')[0];
+    raw.data.alerts[0].as_of = '2026-09-23T03:05:00Z';
+    expect(first).toBe(`alert:${raw.data.alerts[0].id}`);
+    expect(keysOf(raw, 'a')[0]).toBe(first);
+    const item = deriveCaution(safety(raw), health('a'), WS_OPEN, false).items[0];
+    expect(item?.since).toBe(raw.data.alerts[0].onset);
+  });
+
+  it('발생 id 가 없는 경보(id·onset 이전 생산자)는 code@as_of', () => {
+    const raw = safetyRaw('a');
+    for (const key of ['id', 'onset', 'onset_basis']) delete raw.data.alerts[0][key];
+    expect(keysOf(raw, 'a')[0]).toBe(`alert:${raw.data.alerts[0].code}@${raw.data.alerts[0].as_of}`);
   });
 
   it('표면 스냅샷이 LIVE 면 스냅샷 항목이 없다(정상 = LIVE 하나)', () => {
@@ -72,10 +93,14 @@ describe('생산자 골든 now_a — 거짓 경보 0', () => {
 
 describe('생산자 골든 now_b — 기대한 주의', () => {
   it('표면 스냅샷 STALE(사유 포함) · DATA_STALE 경보 · 최상위 사유는 스냅샷 항목이 설명(중복 없음)', () => {
-    const view = deriveCaution(safety(safetyRaw('b')), health('b'), WS_OPEN, false);
+    const raw = safetyRaw('b');
+    const view = deriveCaution(safety(raw), health('b'), WS_OPEN, false);
     const snap = view.items.find((i) => i.key === 'snapshot:STALE');
-    expect(snap?.detail).toContain('45.0시간 경과');
-    expect(view.items.some((i) => i.key.startsWith('alert:DATA_STALE@'))).toBe(true);
+    expect(raw.data.surface_snapshot.blank_reason).toBeTruthy();
+    expect(snap?.detail).toBe(raw.data.surface_snapshot.blank_reason);
+    const stale = (raw.data.alerts as Loose[]).find((a) => a.code === 'DATA_STALE');
+    expect(stale).toBeDefined();
+    expect(view.items.some((i) => i.key === `alert:${stale?.id}`)).toBe(true);
     expect(view.items.some((i) => i.key === 'safety:blank')).toBe(false);
     expect(view.status).toBe('caution');
   });

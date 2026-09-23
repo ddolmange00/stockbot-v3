@@ -20,7 +20,7 @@ import {
   parseWsMessage,
   snapshotLive,
 } from './contracts';
-import { backoffDelay, isRetryableStatus, planWsMessage, topicForWs, type FixtureVariant } from './protocol';
+import { backoffDelay, isRetryableStatus, mergeTopic, planWsMessage, topicForWs, type FetchError, type FixtureVariant, type TopicState } from './protocol';
 
 // eslint 없는 테스트 전용 느슨한 모양 — 골든 복사본을 고쳐 가드가 거부하는지 본다.
 type Loose = Record<string, any>;
@@ -403,5 +403,35 @@ describe('주소 규칙(§3)', () => {
     expect(parsePath('/analysis', { lastPath: null, lastAnalysis: '//evil.example/x' })).toEqual({
       route: { kind: 'page', page: 'analysis', tab: 'overview', market: null, symbol: null },
     });
+  });
+});
+
+describe('Worker → 메인 주제 상태(봉투는 새 값일 때만 전송)', () => {
+  const env = { snapshot_id: 'a'.repeat(16) };
+  const ready: TopicState<typeof env> = { kind: 'ready', env, receivedAt: 1, checkedAt: 1 };
+  const error: FetchError = { kind: 'timeout', status: null, message: '제한 시간 10초 초과 — 응답 없음', path: '/api/v1/briefing', retrying: true };
+
+  it('받는 중·실패·304 는 봉투 없이 와도 마지막 봉투를 그대로 둔다', () => {
+    expect(mergeTopic(ready, { kind: 'loading', since: 2, lastError: null })).toEqual({ kind: 'loading', env, since: 2, lastError: null });
+    expect(mergeTopic(ready, { kind: 'error', error, at: 3, retryAt: 4 })).toEqual({ kind: 'error', env, error, at: 3, retryAt: 4 });
+    expect(mergeTopic(ready, { kind: 'fresh', checkedAt: 5 })).toEqual({ kind: 'ready', env, receivedAt: 1, checkedAt: 5 });
+  });
+
+  it('실패 뒤 다시 받는 중에도 직전 실패를 들고 있다(오류 줄이 재시도마다 깜빡이지 않게)', () => {
+    const failed = mergeTopic(ready, { kind: 'error', error, at: 3, retryAt: 4 });
+    const retrying = mergeTopic(failed, { kind: 'loading', since: 4, lastError: error });
+    expect(retrying).toMatchObject({ kind: 'loading', env, lastError: error });
+  });
+
+  it('새 값은 봉투째 바뀌고, 값이 없던 주제의 304 는 상태를 바꾸지 않는다', () => {
+    const next = { snapshot_id: 'b'.repeat(16) };
+    expect(mergeTopic(ready, { kind: 'ready', env: next, receivedAt: 6, checkedAt: 6 })).toEqual({ kind: 'ready', env: next, receivedAt: 6, checkedAt: 6 });
+    const idle: TopicState<typeof env> = { kind: 'idle', env: null };
+    expect(mergeTopic(idle, { kind: 'fresh', checkedAt: 7 })).toBe(idle);
+  });
+
+  it('후보 topic 은 top5 로 나뉜 이름(candidates_top5)', () => {
+    expect(topicForWs('candidates_top5')).toBe('candidates');
+    expect(topicForWs('candidates')).toBeNull();
   });
 });

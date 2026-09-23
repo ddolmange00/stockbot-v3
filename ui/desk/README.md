@@ -1,8 +1,8 @@
 # ui/desk — DDOL-X 데스크 화면 (Svelte 5 + TypeScript + Vite)
 
-명세 정본 = `plan/UI.md`(페이지 7 · 서브탭 31 · 팝업 14). 데이터 계약 = §14 조회 모델 v1(Rust `stock-surface` 가 생산, 이 앱은 그리기만).
-현재 단계 = 0: 전역 셸(스플래시 · 상단 바 · 주의 띠 · 레일 · 오버레이 · 명령 팔레트)은 §14 데이터로 그리고,
-31개 서브탭은 자리표시(서브탭 질문 · §5 영역 배치 · §13 연결 단계)만 있다.
+명세 정본 = `plan/UI.md`(페이지 7 · 서브탭 31 · 팝업 14). 데이터 계약 = §14 셸 · §15 브리핑 조회 모델 v1(Rust `stock-surface` 가 생산,
+이 앱은 그리기만). 전역 셸(스플래시 · 상단 바 · 주의 띠 · 레일 · 오버레이 · 명령 팔레트)은 §14, 브리핑 4 서브탭과 P-06·P-07 은 §15 로
+그린다. 나머지 27개 서브탭은 자리표시(서브탭 질문 · §5 영역 배치 · §13 연결 단계)만 있다.
 
 ## 실행
 
@@ -11,7 +11,7 @@
 ```bash
 npx --yes pnpm@11.20.0 install --frozen-lockfile
 npx --yes pnpm@11.20.0 run check    # svelte-check (경고도 실패로 침)
-npx --yes pnpm@11.20.0 run test     # vitest — §14 가드 · WS 재조회 계획 · 주소 규칙 · RewampUI 이식 계산 · 입자 스프링 · 주의 목록
+npx --yes pnpm@11.20.0 run test     # vitest — §14 가드 · WS 재조회 계획 · 주소 규칙 · RewampUI 이식 계산 · 입자 스프링 · 주의 목록 · 브리핑 보드 배치·화면 계산
 npx --yes pnpm@11.20.0 run build    # dist/ (stock-surface 가 / 와 /assets/* 로 서빙)
 npx --yes pnpm@11.20.0 run dev      # 127.0.0.1:5173, /api·/ws → 127.0.0.1:9120 프록시
 npx --yes pnpm@11.20.0 run preview  # 127.0.0.1:4173, 같은 프록시
@@ -35,11 +35,17 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
   ETag 헤더가 없던 응답은 조건부로 묻지 않는다.
 - 가드(`contracts.ts`): 시각은 RFC3339 UTC 또는 null, 일봉 종가는 `trade_date`(YYYY-MM-DD), 지수 스트립은 §14 항목 12 가 모두 있어야 하고
   사전은 `columns` + `rows[[…]]` 를 열 이름으로 읽는다. 어긋나면 "계약 불일치" 오류 상태.
-- `/ws/v1`: `hello` 뒤 전 주제 재검증, `invalidate` 는 그 주제만(topic `safety`·`index_strip`·`symbols` = 사전), `seq` 건너뜀 = 전 주제 재조회.
+- `/ws/v1`: `hello` 뒤 전 주제 재검증, `invalidate` 는 그 주제만(topic `safety`·`index_strip`·`symbols` = 사전, §15 주제는 아래 브리핑),
+  `seq` 건너뜀 = 전 주제 재조회(요구 중인 브리핑 주제 포함).
 - 주기 조회: health 15초마다(조건부 GET). 스트림이 5초 넘게 붙어 있지 않으면 주의 띠 "변경 스트림 끊김 — 값이 멈춰 있을 수 있음"
-  한 건과 함께 safety·index_strip 도 다시 붙을 때까지 15초마다. 신선도 표시는 연결 중·끊김을 "최신"으로 치지 않는다.
-- 네트워크 오류·5xx·408·429 = 지수 백오프(1s→30s) 자동 재시도. 404·그 밖의 4xx·계약 불일치 = 재시도 안 함(화면에 [다시 시도]).
-  재시도 중에도 직전 실패 문구를 유지한다(`TopicState.loading.lastError`).
+  한 건과 함께 safety·index_strip(과 요구 중인 브리핑 주제)도 다시 붙을 때까지 15초마다. 신선도 표시는 연결 중·끊김을 "최신"으로 치지 않는다.
+- 모든 GET 은 제한 시간 10초(`REQUEST_TIMEOUT_MS` — 본문 읽기까지). 넘으면 `TIMEOUT` 오류 + 재시도(주제는 백오프 자동, 리포트 본문·
+  facts·검색은 [다시 시도]) — 화면이 멈춘 채 기다리지 않는다. 리포트 본문·facts 의 503 + `Retry-After`(파일 경합)는 그 시간만큼
+  기다려 두 번까지 다시 묻는다.
+- 네트워크 오류·제한 시간 초과·5xx·408·429 = 지수 백오프(1s→30s) 자동 재시도. 404·그 밖의 4xx·계약 불일치 = 재시도 안 함(화면에
+  [다시 시도]). 재시도 중에도 직전 실패 문구를 유지한다(`TopicState.loading.lastError` — 칸은 "다시 받는 중"으로, 깜빡임 없음).
+- Worker → 메인 주제 상태는 `TopicWire`: 봉투는 새 값(`ready`)일 때만 싣고, 받는 중·실패·304(`fresh`)는 상태만 보낸다 — 메인이
+  마지막 봉투와 합친다(`mergeTopic`).
 - 종목 사전(`ui.symbol_dictionary.v1`)은 부팅 4초 뒤 또는 팔레트를 처음 열 때 받아 Worker 에만 캐시한다.
 - 값을 모르면 `null` + `blank_reason` 그대로 — 화면은 §4.6 상태(골격 · 비어 있음 · STALE · 오류 · 계약 공백 · 미지원)로 그린다.
 
@@ -50,6 +56,91 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
 - `data-desk-boot` = `loading` | `ready` | `error`(진단용), `data-splash` = `on` | `off`.
 - 페이지 루트 = `data-page="brief|auto|discover|analysis|account|system|atlas"` · `data-subtab="<서브탭 id>"`.
 - 숫자키 `1`–`7` = 레일 순서 페이지(그 페이지에서 마지막으로 본 서브탭).
+
+## 브리핑 (§5.1 · §15 조회 모델 배선)
+
+- 주제(§15): `ui.briefing.v1` · `ui.sector_flow.v1` · `ui.calendar.v1` · `ui.event_radar.v1` · `ui.automation.v1`(요약) ·
+  `ui.candidate_row.v1`(`view=top5`) · `ui.session_report_index.v1` — WS topic `briefing`·`sector_flow`·`calendar`·`event_radar`·
+  `automation`·`candidates_top5`(top5·full 은 topic 이 나뉨)·`session_reports`. 브리핑 페이지가 열려 있는 동안만 Worker 에 요구한다(`demandTopics` — P-06·P-07 이
+  브리핑 밖에서 열려도 자기 주제를 요구). 요구가 끝나면 invalidate 는 건너뛰고, 다시 요구되면 조건부 GET 으로 재검증.
+  세션 리포트 본문(`/api/v1/briefing/report`)·목록 값 페이지(`…/report/facts`)는 주제가 아니라 요청 한 번(본문 최근 8건 ETag 캐시).
+- 가드(`data/briefing.ts`, 공통 부품 `data/guard.ts`): §15 필드 + 생산자(`rust/stock-host/src/surface_http/briefing.rs`)가 싣는 모양.
+  구획 상태 `state{status, health, error_code, as_of, as_of_date, as_of_basis, blank_reason}` 는 칸 머리 한 줄로(`EXPORT_CUTOFF` =
+  "export 시각 기준", 나이는 `as_of` 로 화면이 계산, 날짜뿐이면 "기준일 …"). 원천이 여럿인 칸(E 캘린더 `sources` · F 이벤트
+  `sources` · J 외부 네 구획)은 "원천 LIVE n/m"(색 = 가장 나쁜 원천, 툴팁 = 원천마다 상태 원문). 구획이 없어 null 인 목록은
+  null 로 두고(빈 목록으로 바꾸지 않음) 사유를 보인다. §15 가 하위 필드를 정하지 않은 값(외부·야간 행, 섹터 수급 43행, 분석 행,
+  캘린더 해석·반응, 후보 등급, 사건 해석 칸, 리포트 사실 값)은 형식 미정 — 원문 키·값(JSON)으로만.
+  생산자 행을 그대로 넘기는 목록은 행마다 검사해, 계약에 맞지 않는 행만 빼고 "형식 결함 행 〈n〉건 제외"와 사유 원문을 보인다
+  (`guard.ts lenientList` · `RowDefects.svelte` — 행 결함이 모델 전체 거부가 되지 않게). 목록 자체가 배열이 아니면 모델 오류.
+  서버가 응답 1MB 상한으로 자른 목록(`<키>_truncated` · `<키>_total_count`)은 "전체 〈n〉 중 〈m〉 — 응답 상한으로 잘림"(`listCut`).
+- 머리줄: [통합 · 국장 · 미장] = 주소 `?m=kr|us`(없으면 통합, 모르는 값은 주소에서 걷음) — 한 응답에 두 시장, 화면이 행의
+  `market` 으로 거르고 요청은 다시 보내지 않는다. 시장 귀속이 없는 행(인물 원문 `market: null`)은 국장·미장에서 빠지는 대신
+  "시장 미상 〈n〉건 — 통합에서 보임"을 칸 머리(F)·이벤트 막대에 적는다. 세션 =
+  `ui.safety.v1.market_session`(복제 안 함), 기준일·기준·as-of = `briefing.header`, 기준일보다 이전인 원천(`stale_sources`)은
+  호박 칩 — 표지 칸은 늘 자리를 잡아 두어 값이 온 뒤 칩이 생겨도 아래가 밀리지 않는다.
+- 오늘 보드(`pages/brief/board.ts` · `zones/*`): §5.1 폭 표(A12 C5 D3 E4 F7 G2 H3 I6 J6, B = 장전 A 옆 3)와 세션 표를 데이터로.
+  세션은 §15 매핑 표 — 국장 REGULAR = 정규 · NXT = 장전·장후 공통(A·E·F·I·C 먼저, D·B 접음) · NXT_PRE/NXT_AFTER = 장전/장후 ·
+  국장 CLOSED + 미장 PRE·REGULAR·AFTER·DAY = 야간(미장) · 그 밖·STALE·없음 = 기본 순서 A→J(접는 칸 없음, 시간표로 추정 없음).
+  폭은 어느 세션에서나 표 그대로다 — B 가 펼쳐지면 A 옆(A 9 + B 3), B 를 접는 세션은 A 12. 기본 순서는 A 9 · B 3 | C 5 · D 3 · E 4 |
+  F 7 · G 2 · H 3 | I 6 · J 6 으로 모든 줄이 12열. 세션 규칙이 칸을 접거나 순서를 바꿔 비게 된 줄만 그 줄 안에서 비례로 채운다(딱 맞는
+  줄은 그대로). 1100px 이하 6열, 760px 이하 한 열. 접힌 칸은 보드 아래 한 줄씩, [펼치기].
+- 핵심 값은 1440·390 모두 말줄임(…) 없이 보인다(두 줄 접힘까지 — 툴팁만으로 값을 전달하지 않는다). 칸 머리 상태 줄도 접히고,
+  2~3/12 칸(300px 이하)은 골격 때부터 두 줄 자리를 잡는다.
+- 칸: A 지수 타일(P-08, 스파크라인 = 계약 공백 — 이름 · 값 · 등락 + 상태 칩(STALE · CLOSE 등) · 시각 줄(STALE = as-of, LIVE = 받은
+  시각). 이름·시각 줄은 두 줄까지 접히고 타일 높이는 고정 `--tile-h`(골격과 같음 — 한 줄의 타일 높이가 같다)) · B 갭 예보(모델
+  미승인이면 사유 원문 — 머리 줄은 상태 · as-of 만, 사유는 몸통) · C RS 막대(→ P-07, 구획 없으면 "—" + 사유) ·
+  D 수급(표 = 지표 4행 × 보드 열 — 3/12 칸에서도 "외국인 20일"까지 가로 스크롤 없이. 20일 z-score 는 그대로. 외국인 5·20일 누적은 보드의 서버 `unit` · `unit_verified` 로만 표기(§15 flows) — 검증된 KRW = 억 ·
+  검증된 SHARES = 주(만·억 단위로 줄이고 정확한 값·근거 `unit_basis` 는 보드 머리 툴팁) · 검증 전 = "주"·"억" 없이 숫자 + 표 아래
+  "단위 미확인"(사유 `unit_verified_reason` 은 툴팁 — 키보드 포커스로도) · unit null = 숫자 + "단위 미상"과 사유 원문. 필드 이름의
+  `_krw` 로 환산하지 않는다 · 미장 = 미지원 칩 · 행 클릭 → 이벤트 탭 수급 필터 = 계약 공백) · E 오늘 일정(`date == today_kst`, 다음
+  3건 남은 시간 — 한 줄, 좁은 칸은 글자 한 단계 작게, 중요도 = 계약 공백) · F 핵심 5(서버 `top5` 순서, 4단 한 줄, "핵심 n/5" · 시장 미상 건수) · G 봇 한 줄(진입 = KILL 반영,
+  as-of 시장별 + 근거 — 국장 export 시각 기준 · 미장 파일 수정 시각, 개수를 모르는 레인은 0 이 아니라 생산자 선언 `lane_status` —
+  status · 빠진 능력. 값은 접히고, 좁은 칸에서는 레인 · as-of 가 이름 아래 전폭 줄) ·
+  H 후보 상위 5(깔때기 · `before_session` 등 서버 판정 칩 한 줄 · 행 = 두 줄(종목명 · 유력 진입 전략 전문, 스캔 전략은 툴팁) ·
+  순위 출처 display_rank/rank · 등급 basis 줄은 두 줄까지) · I 세션 요약(서버 STALE
+  판정 그대로) · J 외부·야간(연구 전용).
+  값이 오기 전에는 최종 모양의 골격(`widgets/skeleton/*`, 치수 = `tokens.css` 위젯 모양 토큰)이라 골격 → 값에 칸이 움직이지 않는다.
+- 캘린더(날짜 띠 = `today_kst` 앞뒤 7일 · 날짜 누르면 그 날 목록 · 띠 밖 〈n〉건 + [전체 목록](지난 발표의 결과·해석까지) · 실적만) ·
+  이벤트(유형·중요도 칩 — 시장을 바꾸면 중요도 선택을 비움 · 지분 "오늘 n건 · 마지막 제출 〈날짜〉(〈n〉건)" · AI 메모는 4단 밖, 미장 뉴스는 국장 영향
+  `kr_impact` 도) · 세션 리포트(`pages/brief/reports.ts`: 색인 → 날짜·종류·차수 → 본문, 목록 50행 + "전체 n 중 50" + [더보기] =
+  facts 페이지 50행씩, 본문이 바뀌면 옛 facts 응답을 버림(요청 토큰 + 구간 확인), 전체 수를 몰라도 `truncated` 면 [더보기]).
+  사실 값은 구조 렌더러(`pages/brief/ValueView.svelte` · 순수 부분 `value.ts`)로 그린다 — 값은 바꾸지 않고 JSON 문법으로 찍지 않는다:
+  객체 = 키/값 행(키 = 생산자 키 원문, 고정폭 · 흐린 색), 중첩 객체 = 들여쓰기 묶음, 깊이 3부터 "{n개 키}" · "[n개]" 펼침 단추
+  (aria-expanded) · 객체 배열 = 표(열 = 키 합집합, 처음 나온 순서 · 칸 안 중첩값은 "[n]" · "{n}" → 그 행 아래 전폭으로 펼침 · 넓은 표는
+  표 틀 안에서만 가로 스크롤) · 스칼라 배열 = " · " · 숫자 = 자릿수 구분 · 소수 최대 4자리(반올림했으면 원값 툴팁) · null = "—"(원문
+  null 툴팁) · 문자열 원문(줄바꿈 허용). [더보기]로 받은 행은 표에 이어 붙는다. 같은 렌더러를 P-07 행 · P-06 반응 원문 칸에도 쓴다.
+  리포트 기본값 = 날짜: 브리핑 기준일(색인에 없으면 가장 늦은 날) · 종류: 그 날 데이터 컷오프가 가장 늦은 리포트의 종류 · 차수: 마지막.
+  읽는 중에 새 리포트가 와도 읽던 날짜·종류·차수를 유지하고 "새 차수 〈n〉 도착 — 최신 보기"로만 알린다. 그 종류가 색인에 없으면
+  생산자 상태(`briefing.reports.kinds[kind]` — status · 마지막 성공). 색인이 읽지 못한 파일(`errors`)·형식 결함·잘림은 막대의
+  [색인 알림 〈n〉건] 단추로 펼쳐 본다(누를 때만 — 값 도착으로 아래가 밀리지 않게).
+  본문·facts 를 거부한 응답(`data: null`)은 봉투 파일 목록의 사유 원문. AI 해설을 그 리포트 옆에 붙일지는 서버 판정(본문
+  `ai{available, kst_date, blank_reason}`) — 화면은 날짜를 비교하지 않는다(필드가 없는 서버면 "서버 판정 없음").
+- 4단 해석(`pages/brief/event.ts`)은 원천 문장만 옮긴다 — 핵심 변화 = 공시 `findings[].text` · 인물 `key_points` `{point, topic}` →
+  "topic — point" · 지분 사실(값이 null 인 항목은 뺌), 의미 = `meaning.text`, 방향·리스크 = `stance`·`stance_evidence`·`confirmation`
+  코드 + 사건 반응 축 "label_ko · +5분 p5% · +30분 p30%"(§15 — 발표 직전 완결 5분봉 대비 변화율, 값이 없는 사유 `gap` 이 있으면
+  "· 갭 사유") · 관측 불가 사유(`reaction.blank_reason`). P-06 은 축 근거(`basis`) 원문을 한 줄로 함께 보인다(US2Y = 수익률 방향
+  대리값, bp 아님). 인물 요지와 반응 축은 가드가 항목마다 모양을 검사한다(모르는 추가 키는 허용, 틀린 항목만 행 결함). 규칙이
+  조립한 문장(인물 `confirmation_ko`, 캘린더 `summary`·`counter_case`, 섹터
+  분석 `headline`·`highlights`)은 서버가 어떤 응답에도 싣지 않는다 — 캘린더 해석 칸 = `what_changed` · 서프라이즈 · 확인 코드,
+  P-07 분석 = 상태 · 기준일 · 생산자 사유 · 그 섹터 행의 `signal` · `direction`.
+- 팝업(처음 열 때 받는 지연 로드 — 셸 첫 청크에 브리핑 코드가 섞이지 않게): P-06 이벤트 모달(`shell/overlays/EventModal.svelte` —
+  사건·일정 id 로 찾음, 종목 칩 → 모달 닫고 P-01) · P-07 섹터 퀵 모달(§6 가운데 720px, `shell/overlays/SectorModal.svelte` — 모달이라
+  주소에 남기지 않음). P-07 은 구획마다 상태 칩 + 기준일 + 낡으면 흐리게(강도 `kr_rs` · 수급 `sector_flows`(행 = 구조 렌더러 + 키
+  이름표 사전 — foreign_net 외국인 순매수 · institution_net 기관 순매수 · total_net 외국인+기관 합계 · symbol_count 업종 종목 수 ·
+  covered_count 수급 확보 종목 수 · coverage 커버리지(백분율), 원 키·원값은 툴팁. 금액 단위는 서버 `source_unit` 원문 그대로 —
+  생산자가 공식 문서 미확인이라 적어 "백만원"을 붙이지 않는다) · 분석 `analysis` 의
+  생산자 결합 거부 사유 원문 · 그 섹터 행의 signal·direction), 부제는 시장·섹터만, 선도·부진은 생산자 표지만(둘 다 아니면 "—"), 구성 종목·관련 이벤트 =
+  계약 공백. 개발 빌드 전용 `window.__deskDev.overlays` 로 모달을 id 로 바로 열 수 있다(확인 스크립트용).
+- 접근성: 툴팁에만 있는 사유·출처도 키보드로 닿는다(`tip` 이 포커스를 못 받는 요소에 tabindex 를 붙임 — 문구가 있는 동안만).
+  모달 포커스 가둠은 `summary` 를 포함한다. 눌림·선택은 색만이 아니라 체크(필터 칩) · 밑줄(세그먼트 · 날짜 띠)로도 보인다.
+- FIXTURE 모드: 브리핑 주제 7개 = 생산자 골든 now_a(`briefing`·`sector_flow`·`calendar`·`event_radar`·`automation`·
+  `candidates_top5`·`session_report_index`), 리포트 본문 = `session_report_intraday_latest`(2026-09-23 장중 2차), facts =
+  `session_report_facts_page`(한 구간). now_b 골든은 후보 전체 목록뿐이라 `?fixtures=b` 의 브리핑 주제와 골든 밖 리포트·facts 요청은
+  "FIXTURE 골든 없음 — …" 오류로 그린다(예제를 지어내지 않음). 생산자 골든 테스트가 기계마다 달라 고정하지 않은 자리표시
+  (`<book mtime>` · `<file size>`)는 null(값 미상)로 싼다. vitest(`data/briefing.test.ts`)도 같은 골든으로 가드를 돌린다.
+  `&fixtureDelay=<ms>`(FIXTURE 모드에서만, 최대 10초)는 브리핑 주제 예제를 그만큼 늦게 준다 — 골격(400ms 뒤 보임) → 값 전환의
+  레이아웃 이동을 확인 스크립트가 재현하는 용도. 값 칸은 골격과 같은 최소 높이(생산 모양 행 수)라 받은 행이 적거나 공백 사유여도
+  칸이 줄지 않는다.
 
 ## 키보드
 
@@ -69,12 +160,12 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
 
 | 값 | 화면 |
 |---|---|
-| `ui.safety.v1.market_session` | T4 세션 칩(국장·미장 phase 원문의 짧은 이름표). STALE·null = "세션 미상" + 사유 툴팁, 시간표 추정 없음 |
+| `ui.safety.v1.market_session` | T4 세션 칩(국장·미장 phase 원문의 짧은 이름표). STALE·null = "세션 미상" + 사유 툴팁, 시간표 추정 없음(브리핑 머리줄은 라벨 "세션" + 값 "미상") |
 | `ui.index_strip.v1` 테이프 7항목 | T3 테이프(`TAPE_KEYS` 순서). 일봉 종가 = 상태 칩에 거래일, 야간선물·perp 는 `change_basis` 없으면 "등락 —" + 사유 |
 | `ui.health.v1` | 15초마다 조회. 조회 실패 · `importer.alive=false`("데이터 임포터 정지") · 임포터 모름 = 주의 한 건 + [다시 시도]. 스플래시 표면 스냅샷 줄에도 표시 |
 | `surface_snapshot.status` | `LIVE` 만 정상, 나머지(FALLBACK·DEGRADED·STALE·OFFLINE·BROKEN) = 주의 한 건(사유 포함). 레일 신선도도 같은 기준 |
 | null 인 `kill.active`·`entry.paused`·`mode`·`env`·`order_capability`·`pending_control_requests` · 최상위 `blank_reason` | 주의 "〈값〉 미상 — 사유"(경로 불일치 때 "정상"으로 보이지 않게) |
-| `runner.pid`·`last_check_at` · 경보 `as_of` | 운용 상태 드로어 · 주의 목록 드로어 · 주의 띠(경보 시각). 경보 [확인] 은 발생 단위(code@as_of) |
+| `runner.pid`·`last_check_at` · 경보 `id`·`onset`·`onset_basis`(§15 D12)·`as_of` | 운용 상태 드로어 · 주의 목록 드로어(발생 시각, 처음 본 시각이면 그 표기) · 주의 띠. 경보 [확인] 은 발생 단위 — `id`, 없으면 code@as_of |
 | 사전 `name_en`·`name_ko` | 종목분석 머리의 다른 이름(한글명, 없으면 이름과 다른 영문명). 사전을 못 받으면 "사전 조회 실패 — …" |
 
 ## 알려진 공백 (§14 에 없는 것)
@@ -82,4 +173,6 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
 - 스플래시 "계좌 동기화" 점검 줄: 셸 조회 모델에 필드가 없어 "계약 공백".
 - `ui.health.v1` 의 `build`·`assets`·`read_models`·`sources[]`·`ws` 는 하위 필드 이름이 정해지지 않아 키만 확인하고 그리지 않는다.
 - `market_session.status` 어휘는 닫혀 있지 않다(`STALE` 만 이름이 있음 — 그 밖은 원문 표시).
-- 경보의 발생 식별은 `as_of`(export 시각)뿐이라, export 가 새로 나올 때마다 같은 경보도 새 발생으로 다시 점멸한다(생산자에 발생 id 가 없음).
+- 경보 발생 id(§15 D12)가 없는 경보(id 이전 생산자)는 [확인] 키가 code@as_of 라 export 가 새로 나올 때마다 같은 경보가
+  다시 점멸한다(현재 생산자 골든은 모든 경보에 id). `FIRST_SEEN` 발생(구획 손상·폴백·export 없음·계층 이상)은 서버 재기동 때
+  한 번 다시 점멸한다(서버 한계, D12).

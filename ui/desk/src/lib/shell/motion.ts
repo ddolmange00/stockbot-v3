@@ -1,5 +1,5 @@
 /**
- * 오버레이 전환 — transform·opacity 만 쓴다(§10 움직임: 드로어 180ms, 곡선 0.22,1,0.36,1 · 검색 패널은 SearchPanel.svelte).
+ * 오버레이 전환 — transform·opacity 만 쓴다(§10 움직임: 드로어 180ms · 모달 240ms, 곡선 0.22,1,0.36,1 · 검색 패널은 SearchPanel.svelte).
  * 모션 줄이기(OS 설정 또는 data-motion="reduce")면 150ms 크로스페이드만.
  */
 import type { TransitionConfig } from 'svelte/transition';
@@ -27,6 +27,18 @@ export function drawerMotion(_node: Element): TransitionConfig {
     duration: 180,
     easing: EASE,
     css: (t, u) => `opacity:${t};transform:${phone ? `translate3d(0,${u * 32}px,0)` : `translate3d(${u * 24}px,0,0)`}`,
+  };
+}
+
+/** 가운데 모달: 살짝 떠오르며 나타남. 폰(전체 시트)은 아래에서. */
+export function modalMotion(_node: Element): TransitionConfig {
+  if (reducedMotion()) return { duration: 150, css: (t) => `opacity:${t}` };
+  const phone = isPhone();
+  return {
+    duration: 240,
+    easing: EASE,
+    css: (t, u) =>
+      `opacity:${t};transform:${phone ? `translate3d(0,${u * 32}px,0)` : `translate3d(0,${u * 12}px,0) scale(${0.98 + 0.02 * t})`}`,
   };
 }
 

@@ -1,0 +1,120 @@
+/**
+ * 사건 4단 해석(event.ts) — 원천 문장을 그대로 옮기는지(문장을 만들지 않음, D4) · 표기 규칙.
+ * 입력 모양은 생산자(`rust/stock-host/src/surface_http/briefing.rs`)가 싣는 칸 모양이다:
+ *   공시 = key_changes findings[](text) · meaning{text} · direction_risk null
+ *   인물 = key_points[{point, topic}](가드가 key_changes 를 검사해 옮김) · meaning{text} · direction_risk{stance, stance_evidence, confirmation} ·
+ *          사건 reaction{confirmation, axis_rows[{axis, label_ko, basis, p5, p30, gap}], blank_reason} — p5·p30 = 변화율(%, §15)
+ *   지분 = key_changes 사실 객체 · meaning null · direction_risk null
+ *   뉴스 = 해석 없음(null)
+ * 생산자 골든의 실제 값으로 가드 → 4단을 도는 확인은 data/briefing.test.ts 에 있다. 여기는 표기 규칙만.
+ */
+import { describe, expect, it } from 'vitest';
+import type { EventInterpretation, EventReaction, ReactionAxis } from '../../data/briefing';
+import { axisBasisLine, axisLine, changeLines, directionLines, keyPointLines, oneLine, steps } from './event';
+
+function interp(patch: Partial<EventInterpretation>): EventInterpretation {
+  return {
+    what: null,
+    key_changes: null,
+    key_points: null,
+    meaning: null,
+    direction_risk: null,
+    status: null,
+    document_status: null,
+    blank_reason: null,
+    ...patch,
+  };
+}
+
+function reaction(patch: Partial<EventReaction>): EventReaction {
+  return { confirmation: null, axis_rows: [], blank_reason: null, rest: {}, ...patch };
+}
+
+function axis(patch: Partial<ReactionAxis>): ReactionAxis {
+  return { axis: 'DXY', label_ko: null, basis: null, p5: null, p30: null, gap: null, ...patch };
+}
+
+describe('핵심 변화 칸', () => {
+  it('공시 findings[] 는 각 항목의 text 원문, text 가 없으면 원문 JSON', () => {
+    const findings = [
+      { finding_id: 'F-1', category: 'CAPITAL', importance: 'HIGH', text: '유상증자 결정' },
+      { finding_id: 'F-2', category: 'OTHER', importance: 'INFO' },
+    ];
+    expect(changeLines(findings)).toEqual(['유상증자 결정', '{"finding_id":"F-2","category":"OTHER","importance":"INFO"}']);
+  });
+
+  it('지분 사실 객체는 "키 값" 줄(값이 null 인 항목은 뺌)', () => {
+    expect(changeLines({ report_type: '대량보유', ratio_after: 5.02, delta_ratio_pp: null })).toEqual(['report_type 대량보유', 'ratio_after 5.02']);
+  });
+
+  it('인물 요지(key_points) = "topic — point"', () => {
+    expect(keyPointLines([{ topic: '물가', point: '원문 요지 1' }, { topic: '고용', point: '원문 요지 2' }])).toEqual(['물가 — 원문 요지 1', '고용 — 원문 요지 2']);
+  });
+
+  it('없으면 빈 목록(사유는 해석 전체의 blank_reason)', () => {
+    expect(changeLines(null)).toEqual([]);
+    expect(changeLines(undefined)).toEqual([]);
+    expect(keyPointLines([])).toEqual([]);
+  });
+});
+
+describe('반응 축 한 줄(§15 — p5·p30 = 변화율 %)', () => {
+  it('"label_ko · +5분 p5% · +30분 p30%" — 부호는 +/−', () => {
+    expect(axisLine(axis({ axis: 'US2Y', label_ko: '미국 2년물', p5: 0.0765, p30: -0.1033 }))).toBe('미국 2년물 · +5분 +0.0765% · +30분 −0.1033%');
+  });
+
+  it('값이 없는 사유(gap)가 있으면 "· 갭 사유" · 이름이 없으면 축 코드 · 값이 없으면 "—"(% 없음)', () => {
+    expect(axisLine(axis({ axis: 'NQ', p5: null, p30: null, gap: '확인 창을 커버하는 봉 없음' }))).toBe('NQ · +5분 — · +30분 — · 갭 확인 창을 커버하는 봉 없음');
+  });
+
+  it('소수 넷째 자리까지(그 뒤는 반올림) · 0 은 부호 없음', () => {
+    expect(axisLine(axis({ p5: 0, p30: 0.123456 }))).toBe('DXY · +5분 0% · +30분 +0.1235%');
+  });
+
+  it('축 근거 줄 = "label_ko: basis" 를 잇는다(근거 없는 축은 뺌) · 하나도 없으면 null', () => {
+    const rows = [axis({ axis: 'US2Y', label_ko: '미국 2년물', basis: '수익률 방향 프록시(bp 아님)' }), axis({ axis: 'NQ', basis: null })];
+    expect(axisBasisLine(rows)).toBe('미국 2년물: 수익률 방향 프록시(bp 아님)');
+    expect(axisBasisLine([])).toBeNull();
+  });
+});
+
+describe('방향·리스크 칸', () => {
+  it('입장 · 근거(목록이면 항목마다) · 반응 확인 = 원문 코드(규칙이 만든 한국어 문장은 읽지 않는다)', () => {
+    const direction = { stance: 'HAWKISH', stance_evidence: ['인용 1', '인용 2'], confirmation: 'CONFIRMED', confirmation_ko: '반응 일치' };
+    expect(directionLines(direction)).toEqual(['입장 HAWKISH', '근거 인용 1', '근거 인용 2', '반응 확인 CONFIRMED']);
+    expect(directionLines(null)).toEqual([]);
+  });
+
+  it('사건 반응 — 확인 코드 · 반응 축(행마다 한 줄) · 관측 불가 사유(blank_reason)', () => {
+    const r = reaction({ confirmation: 'UNCONFIRMED', axis_rows: [axis({ axis: 'SOX', label_ko: '필라델피아 반도체', p5: -1.2, p30: null })] });
+    expect(directionLines({ stance: 'NEGATIVE' }, r)).toEqual(['입장 NEGATIVE', '반응 확인 UNCONFIRMED', '반응 축 필라델피아 반도체 · +5분 −1.2% · +30분 —']);
+    expect(directionLines(null, reaction({ blank_reason: '반응 창 경과 전' }))).toEqual(['반응 관측 불가 — 반응 창 경과 전']);
+  });
+
+  it('입장 칸의 확인 코드가 있으면 그것, 없으면 사건 반응의 확인 코드', () => {
+    expect(directionLines({ confirmation: 'MIXED' }, reaction({ confirmation: 'RISK_CONFIRMED' }))).toEqual(['반응 확인 MIXED']);
+    expect(directionLines({ stance: 'NEUTRAL' }, reaction({ confirmation: 'RISK_CONFIRMED' }))).toEqual(['입장 NEUTRAL', '반응 확인 RISK_CONFIRMED']);
+  });
+});
+
+describe('4단과 피드 한 줄', () => {
+  it('뉴스(해석 null) = 4단 없음 · 한 줄 없음(화면은 사유 원문)', () => {
+    expect(steps(null)).toEqual([]);
+    expect(oneLine(null)).toBeNull();
+  });
+
+  it('4단 순서 = 무엇 → 핵심 변화 → 의미 → 방향·리스크, 빈 칸은 빈 줄 목록', () => {
+    const s = steps(interp({ what: '제목', key_changes: [{ text: '변화' }], meaning: { text: '문서 요약', basis: 'DOCUMENT' } }));
+    expect(s.map((x) => x.label)).toEqual(['무엇', '핵심 변화', '의미', '방향·리스크']);
+    expect(s.map((x) => x.lines)).toEqual([['제목'], ['변화'], ['문서 요약'], []]);
+  });
+
+  it('인물은 핵심 변화 칸에 key_points 를 쓴다', () => {
+    expect(steps(interp({ what: '제목', key_points: [{ topic: '금리 경로', point: '요지' }] }))[1]?.lines).toEqual(['금리 경로 — 요지']);
+  });
+
+  it('한 줄 = 무엇 뒤 세 칸의 첫 원문 줄을 잇는다 · 세 칸이 모두 비면 null', () => {
+    expect(oneLine(interp({ what: '제목', key_points: [{ topic: '물가', point: '요점 1' }], direction_risk: { stance: 'DOVISH' } }))).toBe('물가 — 요점 1 → 입장 DOVISH');
+    expect(oneLine(interp({ what: '제목만', blank_reason: '원문 추출 사실 없음' }))).toBeNull();
+  });
+});

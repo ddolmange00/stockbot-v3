@@ -1,0 +1,126 @@
+/**
+ * 사건 4단 해석을 글줄로(순수 함수) — 원천 문장을 그대로 옮긴다(템플릿 문장·요약을 만들지 않음, D4).
+ * 칸의 하위 모양이 원천마다 달라 알려진 원천 모양만 문장으로 꺼내고, 그 밖은 원문 JSON 한 줄.
+ *   핵심 변화 = 공시 findings[].text · 인물 key_points `{point, topic}` → "topic — point" · 지분 사실 객체("키 값", null 값은 뺌)
+ *   의미 = meaning.text
+ *   방향·리스크 = direction_risk 의 stance · stance_evidence · confirmation(코드) + 사건 반응(reaction)의 반응 축
+ *   "label_ko · +5분 p5% · +30분 p30%"(§15 — 변화율 %, 값이 없는 사유가 있으면 "· 갭 사유") · 관측 불가 사유(reaction.blank_reason).
+ *   규칙이 만든 한국어 문장(구 confirmation_ko)은 서버가 싣지 않는다(§15).
+ */
+import type { EventInterpretation, EventReaction, KeyPoint, ReactionAxis } from '../../data/briefing';
+import type { JsonObject } from '../../data/guard';
+import { jsonText } from './view';
+
+export const STEP_LABELS = ['무엇', '핵심 변화', '의미', '방향·리스크'] as const;
+
+export interface Step {
+  label: (typeof STEP_LABELS)[number];
+  /** 원문 줄(없으면 빈 목록 — 사유는 해석 전체의 blank_reason). */
+  lines: string[];
+}
+
+function textIn(o: JsonObject, key: string): string | null {
+  const v = Object.hasOwn(o, key) ? o[key] : null;
+  return typeof v === 'string' && v.trim() !== '' ? v : null;
+}
+
+/** 핵심 변화 칸 → 원문 줄. */
+export function changeLines(value: unknown): string[] {
+  if (value === null || value === undefined) return [];
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+          return textIn(item as JsonObject, 'text') ?? jsonText(item, 200);
+        }
+        return jsonText(item, 200);
+      })
+      .filter((line) => line !== '—');
+  }
+  if (typeof value === 'object') {
+    // 사실 객체(지분) — 값이 null 인 항목은 사실이 아니라 빈 칸이라 줄로 옮기지 않는다.
+    return Object.entries(value as JsonObject)
+      .filter(([, v]) => v !== null && v !== undefined)
+      .map(([k, v]) => `${k} ${jsonText(v, 80)}`);
+  }
+  return [jsonText(value, 200)];
+}
+
+/** 의미 칸 → 원문 줄(문서·원문 요약 `text`). */
+export function meaningLines(meaning: JsonObject | null): string[] {
+  if (meaning === null) return [];
+  const text = textIn(meaning, 'text');
+  return text ? [text] : [];
+}
+
+/** 인물 요지(key_points) → "topic — point" 줄. */
+export function keyPointLines(points: readonly KeyPoint[]): string[] {
+  return points.map((k) => `${k.topic} — ${k.point}`);
+}
+
+const axisFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
+
+/** 반응 축 값 = 변화율(%, §15 — 소수 넷째 자리) · 부호 +/−. 봉이 없어 null 이면 "—". */
+function axisValue(v: number | null): string {
+  return v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${axisFmt.format(Math.abs(v))}%`;
+}
+
+/**
+ * 반응 축 한 행 → "label_ko · +5분 p5% · +30분 p30%"(§15 — 이름이 없으면 축 코드) + 값이 없는 사유(`gap`)가 있으면 "· 갭 사유".
+ * US2Y 는 수익률 방향 대리값(bp 아님)이라 축 근거(`basis`) 원문을 모달이 함께 보인다(EventModal).
+ */
+export function axisLine(a: ReactionAxis): string {
+  const parts = [a.label_ko ?? a.axis, `+5분 ${axisValue(a.p5)}`, `+30분 ${axisValue(a.p30)}`];
+  if (a.gap) parts.push(`갭 ${a.gap}`);
+  return parts.join(' · ');
+}
+
+/** 반응 축 근거 한 줄 — "label_ko: basis" 를 잇는다(근거가 없는 축은 뺀다). 없으면 null. */
+export function axisBasisLine(rows: readonly ReactionAxis[]): string | null {
+  const parts = rows.filter((a) => a.basis).map((a) => `${a.label_ko ?? a.axis}: ${a.basis}`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/**
+ * 방향·리스크 칸 → 원문 줄(입장 · 근거 · 반응 확인 코드 · 반응 축 · 관측 불가 사유).
+ * `reaction` = 사건의 반응(인물 reaction_reading — `confirmation` · `axis_rows` · `blank_reason`).
+ */
+export function directionLines(direction: JsonObject | null, reaction: EventReaction | null = null): string[] {
+  const out: string[] = [];
+  if (direction !== null) {
+    const stance = textIn(direction, 'stance');
+    if (stance) out.push(`입장 ${stance}`);
+    const evidence = Object.hasOwn(direction, 'stance_evidence') ? direction.stance_evidence : null;
+    if (evidence !== null && evidence !== undefined) {
+      out.push(...(Array.isArray(evidence) ? evidence.map((e) => `근거 ${jsonText(e, 160)}`) : [`근거 ${jsonText(evidence, 160)}`]));
+    }
+  }
+  const confirmation = (direction ? textIn(direction, 'confirmation') : null) ?? reaction?.confirmation ?? null;
+  if (confirmation) out.push(`반응 확인 ${confirmation}`);
+  if (reaction !== null) {
+    out.push(...reaction.axis_rows.map((a) => `반응 축 ${axisLine(a)}`));
+    if (reaction.blank_reason) out.push(`반응 관측 불가 — ${reaction.blank_reason}`);
+  }
+  return out;
+}
+
+/** 4단(무엇 → 핵심 변화 → 의미 → 방향·리스크). 해석이 없으면(뉴스) 빈 목록. `reaction` = 사건의 반응(방향 칸에 수치로). */
+export function steps(interp: EventInterpretation | null, reaction: EventReaction | null = null): Step[] {
+  if (interp === null) return [];
+  return [
+    { label: '무엇', lines: interp.what ? [interp.what] : [] },
+    { label: '핵심 변화', lines: interp.key_points ? keyPointLines(interp.key_points) : changeLines(interp.key_changes) },
+    { label: '의미', lines: meaningLines(interp.meaning) },
+    { label: '방향·리스크', lines: directionLines(interp.direction_risk, reaction) },
+  ];
+}
+
+/** 피드 한 줄 — 무엇(제목) 뒤 세 칸의 첫 원문 줄을 잇는다. 셋 다 없으면 null(화면은 사유 원문). */
+export function oneLine(interp: EventInterpretation | null, reaction: EventReaction | null = null): string | null {
+  const said = steps(interp, reaction)
+    .slice(1)
+    .map((s) => s.lines[0])
+    .filter((line): line is string => line !== undefined);
+  return said.length ? said.join(' → ') : null;
+}

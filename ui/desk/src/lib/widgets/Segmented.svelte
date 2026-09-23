@@ -1,0 +1,75 @@
+<script lang="ts" generics="T extends string">
+  /**
+   * 세그먼트 선택 — 칸 폭이 같고 선택 표시가 미끄러진다(§9 001 "미끄러지는 선택 표시", transform 만 · 180ms).
+   * 하나만 고르는 단추 묶음(aria-pressed). 모션 줄이기면 base.css 가 전환을 0초로 만든다.
+   */
+  let {
+    label,
+    options,
+    value,
+    onchange,
+  }: {
+    label: string;
+    options: readonly { id: T; label: string }[];
+    value: T;
+    onchange: (id: T) => void;
+  } = $props();
+
+  const index = $derived(Math.max(0, options.findIndex((o) => o.id === value)));
+</script>
+
+<div class="seg" role="group" aria-label={label} style:--n={options.length} style:--i={index}>
+  <span class="thumb" aria-hidden="true"></span>
+  {#each options as o (o.id)}
+    <button type="button" aria-pressed={o.id === value} onclick={() => onchange(o.id)}>{o.label}</button>
+  {/each}
+</div>
+
+<style>
+  .seg {
+    position: relative;
+    display: inline-grid;
+    /* 1fr 칸은 가장 긴 이름 폭으로 모두 같아진다(선택 표시 폭 = 100% / n). */
+    grid-template-columns: repeat(var(--n), minmax(56px, 1fr));
+    padding: 2px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    background: var(--bg);
+  }
+
+  .thumb {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 2px;
+    width: calc((100% - 4px) / var(--n));
+    border-radius: 3px;
+    background: var(--s3);
+    transform: translateX(calc(var(--i) * 100%));
+    transition: transform var(--dur-drawer) var(--ease);
+  }
+
+  button {
+    position: relative;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 3px;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+    white-space: nowrap;
+    transition: color var(--dur-hover) var(--ease);
+  }
+
+  button:hover {
+    color: var(--ink);
+  }
+
+  /* 선택 = 색 + 굵기 + 밑줄(색에만 기대지 않는다 — §15 검수 반영). */
+  button[aria-pressed='true'] {
+    color: var(--ink);
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 5px;
+  }
+</style>

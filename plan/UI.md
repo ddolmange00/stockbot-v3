@@ -957,13 +957,15 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | 8 | 운영 명령 P-11 (별도 승인) | 사유·revision·2단 확인·영수증 |
 | 9 | 컷오버: `/desk` 전환, V108·FastAPI 퇴역 · `stock-host` 의 HTTP 서버를 기능(feature)으로 분리해 runtime·execd·stockctl 의존에서 axum 제외 · release_bundle 해시 재발급 | 7페이지 전부 예산 통과 + 대표님 OK |
 
-단계 0 이 남긴 것(단계 1 에서 처리):
+단계 0·1 이 남긴 것:
 
-- 표면 스냅샷(약 150MB)을 통째로 읽지 않고 스트리밍으로 파싱 — 맥 실측 상주 메모리 약 200MB 중 대부분이 읽기 버퍼(살아 있는 힙 9.9MB).
-- 사유 문구의 상대 시간("N분 전")을 절대 시각으로 — 문구가 매분 바뀌어 safety·index-strip 이 분당 한 번 다시 게시된다.
-- Windows 전용 경로 실측 1회 — 러너 프로세스 조회, 공유 위반 재시도, `\\?\` 경로 비교(맥에서는 단위 테스트만), 성능 게이트 `--self-test --offline`(Windows 핸들 고정 kill 경로). 맥 이전 지시에 따라 Windows 부하가 적은 시간에 한 번만.
-- 경보 발생 id — 생산자가 경보마다 발생 식별자를 주지 않아 [확인] 기록이 `code@as_of` 로 묶이고, export 가 새로 나올 때마다 같은 경보가 다시 점멸한다.
-- 스플래시 "계좌 동기화" 점검 줄의 계약 공백.
+- Windows 전용 경로 실측 1회 — 러너 프로세스 조회, 공유 위반 재시도, `\\?\` 경로 비교(맥에서는 단위 테스트만), 성능 게이트 `--self-test --offline`(Windows 핸들 고정 kill 경로), export 통째 읽기의 시간·상주 메모리(§15 D11 — 맥 실측 상주 약 200MB 중 대부분이 읽기 버퍼). 맥 이전 지시에 따라 Windows 부하가 적은 시간에 한 번만.
+- 스플래시 "계좌 동기화" 점검 줄의 계약 공백 — 계좌 조회 모델(단계 6)에서 채운다.
+- D 수급 외국인 누적의 단위 규모(1주 / 1천주) — KIS `FHPTJ04040000` 원 명세와 대조되면 서버가 `unit_verified: true` 로 바꾸고 화면이 "주" 표기로 돌아간다(§15 flows).
+- 필드 목록이 계약에 없는 칸 — P-06 "영향 종목 · 반응"의 `kr_next_session`, P-07 의 수급·분석·미장 행. 지금은 범용 구조 렌더러로 생산자 키 원문을 보인다. 필드는 P-06(단계 3)·P-07(단계 7) 계약에서 정한다.
+- P-07 수급 단위 — 생산자 `sector_flow.py` 는 native `KIS_TR_PBMN`(순매수 거래대금, 백만원은 실응답 산술로만 확인·공식 문서 미확인)이라 적었다. 화면은 단위 코드 원문만 보인다. D 수급처럼 서버 `unit`·`unit_basis`·`unit_verified` 로 올린다.
+- 실데이터에서 F(핵심 이벤트 5) → P-06 경로 — 확인에 쓴 데이터(09-23 export)에 오늘 사건이 0건이라 픽스처로만 확인했다.
+- §15 에 적은 계약 공백: P-07 구성 종목·관련 이벤트(단계 7) · D 행 클릭 → 이벤트 수급 필터 · F 의 뉴스 강조(D2 와 충돌) · 국장 NXT 장전/장후 분리(S8 세션 생산자) · 미장 후보 항목별 계약(단계 4) · 캘린더 중요도(생산자 미제공).
 
 ### 편성 제안 (승인 뒤 호출)
 
@@ -1030,3 +1032,107 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - `surface_snapshot.status` 어휘(생산자 값 그대로): `LIVE`(정상) · `FALLBACK` · `DEGRADED` · `STALE` · `OFFLINE`(export 전) · `BROKEN`. `LIVE` 외에는 주의 한 건.
 - 바인딩 `127.0.0.1` 만(기본 포트 9120). 쓰기 경로(POST) 없음.
 - 셸 테스트 훅: 셸이 실데이터로 첫 렌더를 마치면 `document.documentElement.dataset.deskReady = "1"`, 각 페이지 루트는 `data-page="<page>"`·`data-subtab="<subtab>"`.
+
+## 15 단계 1 계약 — 브리핑 조회 모델 v1 (정본: 이 절 · 2026-09-24 확정)
+
+> 근거: 구현 워커의 계약 제안(Python 원천 파일:줄 · 실데이터 크기 실측, export 2026-09-23T16:33:56Z)을 lead 가 검토해 결정 D1–D12 를 반영했다. §14 규칙(봉투·약한 ETag·RFC3339·`null` + `blank_reason`·압축·127.0.0.1·GET 전용)을 그대로 상속한다.
+
+| 주소 | 조회 모델 | 쓰는 곳 | topic | 실측(원문 / br) |
+|---|---|---|---|---|
+| `GET /api/v1/briefing` | `ui.briefing.v1` | 머리줄 · B 갭 예보 · I 세션 요약 · J 외부·야간 · 세션 리포트 상태 | `briefing` | 15.9KB / 3.1KB |
+| `GET /api/v1/sector-flow` | `ui.sector_flow.v1` | C 섹터 강도 · D 수급 · P-07 | `sector_flow` | 16.4KB / 3.1KB |
+| `GET /api/v1/calendar` | `ui.calendar.v1` | E 오늘 일정 · 캘린더·매크로 | `calendar` | 96.3KB / 5.9KB |
+| `GET /api/v1/events` | `ui.event_radar.v1` | F 핵심 이벤트 5 · 이벤트 · P-06 | `event_radar` | 122.5KB / 17.7KB |
+| `GET /api/v1/automation/summary` | `ui.automation.v1`(요약) | G 봇 한 줄 | `automation` | 0.5KB / 0.3KB |
+| `GET /api/v1/candidates?view=top5\|full` | `ui.candidate_row.v1` | H 후보 요약(top5) · 단계 4 목록(full) | `candidates` | top5 3.3KB / 0.7KB · full 113KB / 4.8KB |
+| `GET /api/v1/briefing/reports` | `ui.session_report_index.v1` | 세션 리포트 날짜·종류 선택 | `session_reports` | — |
+| `GET /api/v1/briefing/report?date=&kind=[&sequence=]` | `ui.session_report.v1` | 세션 리포트 본문(기본 = 그 날·종류의 마지막 sequence) | — | 55–214KB / 7–17KB |
+| `GET /api/v1/briefing/report/facts?date=&kind=&sequence=&section=&label=&offset=&limit≤200` | 목록 값 페이지 | 50행 넘는 목록의 나머지 | — | — |
+
+오늘 보드 합계 ≈ 원문 254KB / br 31KB(셸 safety·index_strip 별도).
+
+공통 규칙(이번 추가):
+
+- **원천**: 표면 export(`data/observe/surface_snapshot.json`) 구획이 1차 원천이다 — 야간·미장 실시간·토큰화·외부 포지션은 export 프로세스가 만드는 값이라 별도 파일이 없고, 매크로 해석·인물 원문은 SQLite 에만 있어 §14 경계(SQLite 미개방)상 export 로만 읽는다. export 밖 원천은 네 가지: 세션 리포트 원장 `data/state/market_briefs/**`, 오늘 체결 원장 `data/ledger/counterfactual/trade_events-<KST일>.jsonl`(+ `data/us/ledger/counterfactual/`), 미장 장부 `data/us/state/us_shadow_book.json`, 미장 후보 `data/us/observe/candidates/US_*.json`.
+- **구획 상태는 생산자 판정 그대로**: 각 절 = `state{status, health, error_code, as_of, as_of_basis, blank_reason}`. `health` = 생산자 `_section_health`(LIVE·PARTIAL·PENDING·EMPTY·UNSUPPORTED·STALE·BROKEN). `as_of_basis` = `SECTION`(구획 자체 시각) · `EXPORT_CUTOFF`(구획 시각이 없어 export 컷오프로 채운 값) — 화면이 관측 시각과 읽은 시각을 섞지 않게.
+- **낡음은 생산자가 선언한 규칙만**: export 5분 · 구획 `health == STALE` · `scan_freshness`(26시간 이내 fresh · 90시간 이내 recent · 그 밖 stale — 서버가 `asof` 로 재평가) · VIX 36시간. 새 임계를 만들지 않는다. export 의 `age_minutes` 류(export 시점 상대값)는 싣지 않는다 — `as_of` 만 싣고 나이는 화면이 계산.
+- **두 생산자 날짜의 비교는 서버 필드**(D1): `session_summary.status = STALE`(해석 `kst_date` < 브리핑 `session_date`) · `scan.before_session`(후보 `trading_date` < `session_date`). 미장 섹터 실시간에는 낡음 규칙을 두지 않는다(`fetched_at` 만).
+- 종목명은 서버가 채운다(§14 사전 조인). 못 찾으면 `name: null` + 행 `blank_reason`.
+- 선별(상위 N·정렬)은 이 절에 규칙이 적힌 것만 서버가 한다. 화면은 순서를 바꾸지 않는다.
+- **[통합·국장·미장]은 한 응답에 두 시장**(모든 행에 `market`) — 화면이 거른다. `?m=` 는 주소 상태일 뿐 요청을 바꾸지 않는다.
+- **페이지당 초기 데이터 300KB 는 전송(압축 후) 기준**(D7). 원문 크기는 단일 응답 1MB 상한으로 묶는다.
+
+모델별 필드:
+
+- `ui.briefing.v1`
+  - `header{session_date, basis, status(OBSERVED|UNAVAILABLE), anchor_dates{market_context, market_flows, sector_flow, sector_rs}, stale_sources[{section, source_date, session_date}], export_as_of, blank_reason}`. 세션 칩은 복제하지 않는다(`ui.safety.v1.market_session`).
+  - `gap_forecast{state, forecast_pct, interval_low, interval_high, prob_gap_up, model_version, training_end_session, n_train, walk_forward_mae, direction_hit_rate, authority:"OBSERVE_ONLY", inputs_used{}, excluded_inputs{}}` — 현재 생산자 상태 `UNAVAILABLE_NO_APPROVED_MODEL` + 사유 원문.
+  - `session_summary{status(LIVE|STALE|MISSING), market_thesis, us_impact_on_kr, flow_summary, caveats, ai{model, generated_at, kst_date}, blank_reason}` — "AI 보조 해설" 표기.
+  - `reports{status, session_date, kinds{PREMARKET|INTRADAY|POSTMARKET:{status, item_count, last_successful_at, last_successful_session_date}}, available_dates[], non_trading_dates[], error_count, blank_reason}` — 본문은 싣지 않는다.
+  - `external`(J, 연구 전용 · 판단 가중 0) = `night_products{state, source, tokenized[], gdr[]}` · `tokenized_markets{state, source, counts, kr_underlying[], backed_spot[]}` · `position_consensus{state, source, source_type, disclaimer, registered_count, unmapped_count, rows[]}`(`top_positions`·`recent_trades` 제외) · `context_signals{state, policy_version, authority, durable_status, row_count, by_quality{}, by_judgment{}, top[6]}`(`aggregate_score` 가 중립 50 에서 먼 순 6) · `products_ai{external_products_summary, model, generated_at}`. 행마다 생산자 `disclaimer`·`status`·`blank_reason` 그대로.
+- `ui.sector_flow.v1`
+  - `kr_rs{state, ref_date, asof, freshness, sectors[{sector, rank, rs_pct, cap_weighted_return_pct, market_return_pct, member_count, is_leading, is_lagging}]}`(25).
+  - `us_sectors{live{fetched_at, source, blank_reason, rows[11]}, daily{kst_date, fetched_at, rows[11]}}` — 나이가 다른 두 축을 합치지 않는다.
+  - `flows{state, as_of, computed_at, source, source_contract, freshness, boards[{board, state, flow_asof_session, source, foreign_net_z20, inst_net_z20, foreign_cum5_krw, foreign_cum20_krw, unit, unit_basis}]}` — `foreign_cum*_krw` 는 이름과 달리 **순매수 주식 수**다(생산자 문서 `kis_market_investor_flow.py` "라벨과 단위 불일치"). 그 원천(`kis_market_investor(FHPTJ04040000)`)일 때만 `unit: "SHARES"`, 모르면 `unit: null` + 사유. 규모(1주 / 1천주)는 KIS 원 명세와 대조하지 못했다 — 시장 합계 5일 누적 −61,529 는 1주 단위로는 비현실적으로 작다 — 그래서 `unit_verified: false` + 사유를 싣고, 화면은 검증 전까지 "주"·"억" 없이 숫자와 "단위 미확인"만 보인다. 억 단위 변환은 `unit == "KRW"` 이고 검증됐을 때만(2026-09-24 실데이터에서 "−0억"으로 보인 결함). 이 칸의 판정 지표인 20일 z-score 는 단위가 없어 영향이 없다 · `us_flows: null` + "미장 투자자 수급 원천 없음"(화면 "미지원" 칩).
+  - `sector_flows{state, data_date, asof, source_unit(백만원, 환산 금지), universe_count, covered_count, freshness, sectors[43]}` · `analysis{state, data_date, price_date, flow_date, authority:"CONTEXT_ONLY", rows[]}`(행은 `signal` 코드·`direction` 라벨·수치만 — 규칙 문장 `headline`·`highlights`·`rows[].interpretation` 은 싣지 않는다) — 생산자가 날짜 불일치로 결합을 거부한 상태면 그 사유를 그대로.
+  - P-07 의 구성 종목 상하위 5·관련 이벤트 3 은 원천 구획이 없다 → 단계 7 지도 모델에서 채우고, 그때까지 계약 공백 칸(D9).
+- `ui.calendar.v1` — 행 = 일정 1건(국장·미장·기타국, 서버가 `at` → `date` 순 정렬): `id`(원천 `event_id`, 실적은 `{KR|US}:EARN:{symbol}:{date}` 합성) · `market` · `kind(MACRO|EARNINGS)` · `code` · `title` · `label` · `at`(RFC3339|null) · `date` · `importance`(미장 83건 전부 null · 국장 없음 → `null` + "생산자 중요도 미제공", 화면은 계약 공백 칸 — D6) · `expected{survey_consensus, consensus_source, consensus_captured_at, model_nowcast, model_nowcast_source, model_nowcast_as_of}`(설문과 모델 예측을 다른 필드로) · `actual` · `unit` · `released_at` · `previous{value, initial, revised}` · `interpretation{what_changed, surprise, revision, confirmation, policy_version, reaction_quality}`(규칙 문장 `summary`·고정 문장 `counter_case` 는 싣지 않는다) · `reaction{windows_min, timeline, basis, gaps, captured_at}` · `earnings{…}` · `source{quality, status, url, attribution}`. 절 `sources{…}` · `today_kst`(서버 KST 날짜, 자정에 한 번 재게시). 기간은 생산자 창 그대로 — 7일 띠·오늘 일정은 화면이 `date` 로 거른다.
+- `ui.event_radar.v1` — 행 = 사건 1건: `id` · `type(DISCLOSURE|NEWS|FIGURE|OWNERSHIP)` · `market` · `at` · `seen_at`(처음 본 시각, `at` 과 분리) · `date` · `title` · `source{name, url}`(https 만) · `importance`(공시 CRITICAL/HIGH/MEDIUM/INFO · 인물 HIGH/MEDIUM · 뉴스·지분 `null`) · `classification{category_label, form_label, risk_level}`(분류 칩 — 해석 아님) · `symbols[{code, name, market}]` · `interpretation`(4단) · `ai_note{text, model, generated_at, basis:"TITLE_ONLY"}` · `provider_text`(발행처 요약·원문 발췌) · `reaction`.
+  - 4단 해석은 원문 기반만 — 무엇 = 제목(+분류 칩) · 핵심 변화 = 공시 `findings[].text`(근거·위치 동봉) / 인물 `original_digest.key_points` / 지분 수치 사실 · 의미 = 공시 `llm_digest.summary`(원문 실독, 문서 신원 일치분만) / 인물 `original_digest.summary` · 방향·리스크 = 인물 `stance`+근거 · `reaction_reading.confirmation`, 공시는 `null`(D4). 없는 칸은 생산자 상태 원문(PENDING·NOT_READY 등) 또는 "기사 본문 미수집 — 제목·링크만". 템플릿 문장(공시 `summary_line`·`why_it_matters`, 인물 정책 문장)은 싣지 않는다. 뉴스 AI 메모(제목 기반 LLM)는 4단 밖 `ai_note` 로 따로 표기(D3).
+  - 인물 행의 모양(2026-09-24 생산자 확인): `original_digest.key_points[{topic, point}]`(topic 7종 · point 300자 이하) · `reaction.axis_rows[{axis, label_ko, basis, p5, p30, gap}]`. `p5`·`p30` = 발표 직전 마지막 완결 5분봉 종가 대비 +5분·+30분 창 안 마지막 5분봉 종가의 **변화율(%)**(소수 넷째 자리, 봉이 없으면 `null`) · `US2Y` 축은 2년물 국채선물(ZT=F) 가격 변화율의 부호를 뒤집은 **수익률 방향 대리값**(bp 아님) · `USDKRW` 상승 = 원화 약세 · `gap` = 그 축 값이 없는 사유 · `basis` = 시계열 라벨. 판정 창은 +30분. 판정이 아닌 상태(PENDING·INCOMPLETE·UNAVAILABLE·NOT_COLLECTED)의 설명은 `reaction.blank_reason` 으로.
+  - 지분 변동은 `filed_date == today_kst` 인 사건만 행에 싣고, `ownership{today_count, latest_filed_date, latest_day_count}` 로 "오늘 0건 · 마지막 제출 〈날짜〉(〈n〉건)"을 말한다.
+  - `top5`(D2): 오늘 사건 중 공시 CRITICAL·HIGH 와 인물 HIGH 를 중요도 → 시각(최근 먼저) 순, 모자라면 공시·인물 MEDIUM 으로 채운다. 뉴스·지분은 생산자 중요도가 없어 넣지 않는다. `ai_notes{kr_news_notes, news_notes, ownership_summary, model, generated_at}`.
+- `ui.automation.v1`(요약) — `markets{KR|US:{trading_date, holding_count, waiting_count, lane_counts{}, today_fill_count, as_of, blank_reason}}`. 모드·러너·진입 정지는 `ui.safety.v1` 에서 읽는다. `waiting_count` = 국장 레인 WATCHING + READY 항목 수(이 계약이 정의) · 미장 장부 `pending`. `today_fill_count` = 오늘 KST 파티션의 FILL·PARTIAL_FILL 행 수 — 파티션 파일이 없으면 생산자 규칙대로 0 + 사유, 있는데 못 읽으면 `null` + 사유. 거대 레인 구획은 세기만 하는 방문자로 파싱.
+- `ui.candidate_row.v1` — `markets{KR|US:{scan{latest_file, trading_date, observed_trading_date, scan_mode, created_at, expires_at, expired, freshness, before_session, count, health}, funnel{universe_count, filtered_count, scout_count, candidate_count, scenario_attempts, converted, skipped_total, skipped_by_reason{}, intake_rate}, rows[{display_rank, rank, symbol, name, candidate_grade, entry_strategy, scan_strategy, context_score, style, board, sector_rs_flag, scenario_match_status, current_price, current_price_asof, current_price_stale}], blank_reason}}`. 국장 행 = `display_rank` 오름차순. 미장 = 최신 `US_*.json`(파일명↔내용 신원 검사), 시나리오 전환 필드는 `null` + 사유. `view=top5` 와 `view=full` 을 같은 스키마로 각각 게시(D10).
+- 세션 리포트: 색인 `ui.session_report_index.v1{dates[{session_date, non_trading, kinds{KIND:[{sequence, briefing_id, data_cutoff, bytes}]}}], errors[]}`(파일 앞머리만 읽는다). 본문 `ui.session_report.v1{briefing_id, kind, session_date, sequence, data_cutoff, previous_brief_id, supersedes_brief_id, sections[{name, health, missing_capabilities, facts[{label, source_snapshot_id, value, total_count, truncated}]}]}` — 목록 값 50행 상한 + `total_count`·`truncated`, 나머지는 facts 페이지로. 요청 시 파싱 + (경로·길이·mtime) 키 LRU 8. AI 해설은 오늘 것만 있다(해석 파일을 덮어써 지난 날짜 이력이 없음) — 지난 날짜는 공백 사유(D8).
+
+세션별 순서(§5.1)의 세션 값 매핑 — 생산자 값만 쓴다(D5):
+
+| 백엔드 세션 | §5.1 행 |
+|---|---|
+| 국장 `REGULAR` | 국장 정규 |
+| 국장 `NXT` | **NXT(장전·장후 공통)** — A(야간선물·환율·美 마감) · E · F · I · C 먼저, D·B 접음 |
+| 국장 `CLOSED` + 미장 `PRE`·`REGULAR`·`AFTER`·`DAY` | 야간(미장) |
+| 그 밖·모름 | 기본 순서(A→J) |
+
+국장 장전/장후를 생산자가 나눠 주면(`NXT_PRE`/`NXT_AFTER`) §5.1 의 장전·장후 행을 쓴다 — 이 분리는 Rust 런타임(S8)의 세션 생산자 잔여로 둔다.
+
+구현 반영(2026-09-24 — 서버 구현 중 생산자 실물에 맞춰 정한 것, 위 필드 목록에 더한다):
+
+- 날짜만 있는 생산자 시각은 RFC3339 필드와 섞지 않는다: `state.as_of_date` · `flows.as_of_session`. `us_flows` 가 `null` 이면 사유는 형제 키 `us_flows_blank_reason`.
+- 경보는 `id` 와 함께 `onset` · `onset_basis`(`PRODUCER` | `FIRST_SEEN`) 를 싣는다 — 화면이 재기동 뒤 다시 점멸하는 경우를 구분한다.
+- 인물 항목은 생산자에 시장 필드가 없어 `market: null` + 사유. 미장 뉴스 `ai_note` 에는 생산자 메모의 `kr_impact` 를 더 싣는다.
+- 후보: 국장 `scan.observed_trading_date` 는 export 에 없어 `null` + 사유 · 미장 `health`·`before_session` 은 `null` + 사유(export 구획이 아니고 비교 기준일이 국장 세션) · 미장 행은 rank·symbol·점수·등급만. 미장 후보 파일은 파일 수준 신원 검사만 옮겼다 — 항목별 계약은 단계 4(후보 페이지)에서.
+- 체결: `fill_partition_date` 를 싣고, 오늘 파티션이 없으면 사유에 가장 최근 파티션 날짜를 적는다.
+- 세션 리포트: 색인은 날짜 오름차순, `non_trading` 은 export 목록 밖이면 `null`, `errors[{file, error}]`. 앞머리만 읽으므로 본문 결함은 본문 요청 때 `data: null` + UNREADABLE. facts 스키마 = `ui.session_report_facts.v1`(`limit` 기본 50, `sequence` 생략 = 최신).
+- 종목명: 사전에 없으면 생산자가 준 이름, 둘 다 없을 때만 `null` + 사유. https 가 아닌 URL 은 `null` + 사유.
+- 캘린더 `date` = `at` 의 KST 날짜(시각이 없는 행은 생산자 날짜) — `today_kst` 와 바로 비교된다.
+- `context_signals` 집계는 점수가 있는 행만 센다.
+- 화면 규칙: 세션 리포트의 기본 종류 = 그 날 데이터 컷오프가 가장 늦은 리포트. 이벤트 `sources` 와 캘린더 `sources.*.state` 는 선택 필드(있으면 칸 머리의 "원천 LIVE n/m" 에 쓴다). P-07 은 §6 대로 모달이다.
+- 검수 반영(2026-09-24):
+  - automation `as_of` 에 `as_of_basis` 를 단다 — 국장 `EXPORT_CUTOFF`, 미장 `FILE_MTIME`(장부에 기록 시각 필드가 없음). 레인 개수를 모르면 0 이 아니라 `null` + 생산자 레인 `status`·`missing_capability` 를 그대로 싣고, 대기 수도 `null`.
+  - 생산자 행을 그대로 넘기는 칸의 시각도 RFC3339 UTC 로 맞추고, 시간대가 없는 원문은 `null` + 사유.
+  - 이벤트 정렬 = 최근 먼저, 키는 UTC 시각(`at`, 없으면 `seen_at`, 둘 다 없으면 `date` 의 KST 0시). 이벤트 `date` = `at` 의 KST 날짜, 생산자 제출일은 `filed_date` 로 따로.
+  - 경보 발생 시점: 제어 파일 시각은 그 파일이 `active: true` 일 때만 쓰고, 경보가 이어지는 동안에는 직전 발생 시점을 유지한다. 계속 손상된 export(`DATA_BROKEN`)는 파일 수정 시각이 아니라 처음 본 시각. FIRST_SEEN 기억은 export 가 잠깐 끊겨도 잊지 않는다.
+  - 후보 `top5`·`full` 은 topic 을 나눈다(`candidates_top5` · `candidates_full`). 미장 스캔 `freshness` 는 생산자 규칙이 없어 `null` + 사유. 미장 후보 파일 수준 검사(data_quality·provenance·run_id 일치)를 옮기고, 통과 못 하면 깔때기를 싣지 않는다.
+  - 단일 응답 1MB 는 서버가 강제한다 — 넘으면 목록을 자르고 `total_count`·`truncated`.
+  - 세션 리포트 본문에 `ai{available, kst_date, blank_reason}` — AI 해설을 그 리포트 옆에 붙일 수 있는지는 서버가 판정한다(해석 `kst_date` == 리포트 `session_date`, 두 생산자 날짜의 비교라 D1). 화면은 날짜를 비교하지 않는다. 해석이 있어도 본문이 비면 `available: null`.
+  - 레인 상태는 `lane_status{lane:{status, missing_capability}}`(개수 옆 형제 키). `UNSUPPORTED` 레인은 `items: []` 여도 개수 `null`.
+  - 리포트 파일을 지금 읽을 수 없으면(경합) 503 + `Retry-After: 1` — 실패는 캐시하지 않는다. 손상은 200 + `data: null` + UNREADABLE.
+  - 1MB 를 넘겨 자른 목록은 부모 객체에 `<key>_total_count`·`<key>_truncated`. `snapshot_id` 는 실제로 보낸 내용의 해시.
+  - 종류별 최신 리포트 본문은 색인이나 AI 날짜가 바뀔 때 임포터 틱 안에서(방송 전) 미리 만든다 — 첫 요청 72.6 → 0.68ms.
+  - 템플릿 문장은 4단 칸만이 아니라 어떤 응답에도 싣지 않는다(인물 `reaction.confirmation_ko` 포함).
+- 화면 규칙(검수 반영):
+  - 시장을 국장·미장으로 거르면 `market: null` 사건(인물 등)은 빠지는 대신 "시장 미상 〈n〉건 — 통합에서 보임"을 칸 머리에 적는다. F 가 5건보다 적어지면 그 사실도 보인다.
+  - 캘린더 띠는 오늘 기준 앞뒤 7일, 띠 밖 행은 "띠 밖 〈n〉건"과 [전체 목록]으로 닿게 한다(지난 발표의 결과·해석을 볼 수 있어야 한다).
+  - 기본 순서(세션 모름)는 A→J 그대로, B 를 접지 않는다. D 행 클릭 → "이벤트 탭 수급 필터"는 event_radar 에 수급 유형이 없어 계약 공백(단계 뒤로).
+  - §5.1 표 괄호의 칸 내부 강조(장전 A 의 "야간선물·美 마감·환율 우선", F 의 "밤사이/美 뉴스") 중 뉴스 강조는 D2(핵심 5 에 뉴스 제외)와 충돌 — F 는 D2 그대로 두고, 이 공백을 계약 잔여로 둔다.
+  - 모든 GET 에 제한 시간(10초) — 넘으면 오류 + 재시도. 사유는 툴팁만이 아니라 키보드 포커스로도 보인다(§4.5).
+  - 세션 리포트 본문의 "원문 그대로"(§5.1) = 생산자 값을 바꾸지 않고 구조대로 보인다는 뜻이다. JSON 문자열로 찍지 않는다. 객체 = 키/값(키는 생산자 키 원문) · 객체 배열 = 표 · 스칼라 배열 = 나열 · 숫자 = 자릿수 구분·소수 넷째 자리까지(원값은 툴팁·포커스) · 깊은 중첩은 펼침 단추. 필드 목록이 계약에 없는 칸(P-07 수급·분석·미장 행, P-06 `kr_next_session`)도 같은 렌더러를 쓴다.
+  - 1440·390 에서 핵심 값(시각·상태 칩·종목명·전략 코드·수급 열)은 말줄임으로 자르지 않는다 — 두 줄 접힘은 허용하고, 툴팁만으로 값을 전하지 않는다.
+
+단계 0 잔여 중 서버 몫(단계 1 에서 함께):
+
+- 스냅샷 스트리밍 파싱은 **기각**(D11 정정, 2026-09-24 Windows 실측): 파일을 연 채 파싱하면(맥 0.61초) 그 동안 생산자의 `os.replace`(MoveFileExW)가 거부된다 — 스크래치 파일을 Rust 기본 공유 모드(읽기·쓰기·삭제 공유)로 연 상태에서 `os.replace` = WinError 5 액세스 거부. 생산자 재시도 여유(0.32초 미만)를 넘으면 export 한 주기가 빠진다. 그래서 export 는 **빠르게 통째로 읽고 바로 닫은 뒤 메모리에서 파싱**한다(파일을 잡는 시간 = 읽기 시간만). 150MB 일시 버퍼는 파싱 뒤 즉시 놓고, Windows 에서 읽기 시간·상주 메모리를 한 번 잰다(단계 0 Windows 실측 항목).
+- 사유 문구의 상대 시간 → 게시 층에서 절대 KST 시각 문장(규칙 층은 Python 과 같은 문장을 유지해 대조 테스트를 살린다). "N분 전"은 화면이 `as_of` 로 계산.
+- 경보 발생 id(D12) = 코드와 발생 시점의 해시. 발생 시점은 생산자 사실(kill `activated_at` · 진입 정지 `at` · 낡은 export 생성 시각 + 5분 · 손상 파일 mtime)을 쓰고, 생산자 사실이 없는 4종(구획 손상·폴백·export 없음·계층 이상)은 임포터가 처음 본 시각 — 재기동 때 한 번 다시 점멸하는 한계를 받아들인다.

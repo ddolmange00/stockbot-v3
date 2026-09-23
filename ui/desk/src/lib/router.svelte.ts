@@ -5,6 +5,7 @@
  *   /atlas/map|graph|knowledge|library
  * 종목분석의 시장은 종목 데이터(검색 결과의 analysis_market)가 정한다 — 라우터는 받은 값을 그대로 쓴다.
  * 개발 빌드의 `?fixtures=` 는 앱 안 이동에서 유지되고, `?d=` 는 열린 드로어(§4.5)를 기록한다.
+ * 브리핑의 시장 선택은 `?m=kr|us`(없으면 통합) — 네 서브탭이 함께 쓰고, 브리핑으로 가는 앱 안 주소에 붙는다.
  * `//` 로 시작하거나 겹 `/` 가 든 주소는 한 번 정규화한다(그대로 기록하면 다른 출처 주소가 되어 부팅이 멈춘다).
  * 저장해 둔 마지막 주소는 쓰기 전에 검증한다(손상된 값이 영구 빈 화면을 만들지 않게).
  */
@@ -21,6 +22,18 @@ export type Resolution = { route: Route } | { redirect: string };
 export interface RouteMemory {
   lastPath: string | null;
   lastAnalysis: string | null;
+}
+
+/** 브리핑 머리줄의 [통합 · 국장 · 미장] 선택(§5.1). */
+export type BriefMarket = 'all' | 'KR' | 'US';
+
+/** `?m=` 값 → 브리핑 시장. 없거나 모르는 값이면 통합. */
+export function parseBriefMarket(value: string | null): BriefMarket {
+  return value === 'kr' ? 'KR' : value === 'us' ? 'US' : 'all';
+}
+
+function isBriefPath(path: string): boolean {
+  return path === '/brief' || path.startsWith('/brief/');
 }
 
 function isPageId(value: string): value is PageId {
@@ -109,6 +122,8 @@ class Router {
   route = $state.raw<Route>({ kind: 'notfound', path: '' });
   /** `?d=` 값(열린 드로어). */
   drawer = $state<string | null>(null);
+  /** 브리핑 시장(`?m=`) — 다른 페이지에 다녀와도 유지되어 브리핑으로 가는 주소에 붙는다. */
+  briefMarket = $state<BriefMarket>('all');
   /** 초기 진입 이후의 이동인지 — 첫 화면에서는 포커스를 옮기지 않는다. */
   navigated = $state(false);
   fixture: FixtureVariant | null = null;
@@ -124,9 +139,19 @@ class Router {
     });
   }
 
-  /** 앱 안 링크의 href — FIXTURE 모드(개발 빌드)면 `?fixtures=` 를 유지한다. */
+  /** 앱 안 주소 — FIXTURE 모드(개발 빌드)의 `?fixtures=`, 브리핑이면 시장 `?m=`, 열린 드로어 `?d=`. */
+  private url(path: string, drawer: string | null = null): string {
+    const params = new URLSearchParams();
+    if (this.fixture) params.set('fixtures', this.fixture);
+    if (isBriefPath(path) && this.briefMarket !== 'all') params.set('m', this.briefMarket.toLowerCase());
+    if (drawer) params.set('d', drawer);
+    const qs = params.toString();
+    return qs ? `${path}?${qs}` : path;
+  }
+
+  /** 앱 안 링크의 href. */
   href(path: string): string {
-    return this.fixture ? `${path}?fixtures=${this.fixture}` : path;
+    return this.url(path);
   }
 
   navigate(rawPath: string, replace = false): void {
@@ -155,36 +180,51 @@ class Router {
     history.replaceState(history.state, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
   }
 
+  /** 브리핑 시장 선택 — `?m=` 갱신(히스토리를 늘리지 않는다). */
+  setBriefMarket(market: BriefMarket): void {
+    if (market === this.briefMarket) return;
+    this.briefMarket = market;
+    history.replaceState(history.state, '', this.url(location.pathname, this.drawer));
+  }
+
   private resolve(rawPathname: string): void {
     const pathname = normalizePath(rawPathname);
     if (pathname !== rawPathname) {
       // `//brief` 를 그대로 replaceState 하면 다른 출처 주소라 예외가 난다 — 정규화한 주소로 바꿔 둔다.
       history.replaceState(history.state, '', `${pathname}${location.search}`);
     }
+    const params = new URLSearchParams(location.search);
+    const drawer = params.get('d');
     const memory: RouteMemory = {
       lastPath: validStoredPath(readString('lastPath')),
       lastAnalysis: validStoredPath(readString('lastAnalysis')),
     };
     const resolved = parsePath(pathname, memory);
     if ('redirect' in resolved) {
-      history.replaceState(null, '', `${this.href(resolved.redirect)}${this.drawerQuery()}`);
+      if (isBriefPath(resolved.redirect)) this.briefMarket = parseBriefMarket(params.get('m'));
+      history.replaceState(null, '', this.url(resolved.redirect, drawer));
       this.resolve(resolved.redirect);
       return;
     }
     const route = resolved.route;
+    if (route.kind === 'page' && route.page === 'brief') {
+      const m = params.get('m');
+      this.briefMarket = parseBriefMarket(m);
+      if (m !== null && this.briefMarket === 'all') {
+        // 모르는 `?m=` 값은 주소에서 걷어 낸다(주소 = 화면 상태).
+        params.delete('m');
+        const qs = params.toString();
+        history.replaceState(history.state, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
+      }
+    }
     this.route = route;
-    this.drawer = new URLSearchParams(location.search).get('d');
+    this.drawer = drawer;
     if (route.kind === 'page') {
       const path = location.pathname;
       this.lastByPage.set(route.page, route.page === 'analysis' && !route.symbol ? '/analysis' : path);
       writeString('lastPath', path);
       if (route.page === 'analysis' && route.symbol) writeString('lastAnalysis', path);
     }
-  }
-
-  private drawerQuery(): string {
-    const d = new URLSearchParams(location.search).get('d');
-    return d ? `${this.fixture ? '&' : '?'}d=${encodeURIComponent(d)}` : '';
   }
 }
 

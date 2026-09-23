@@ -1,0 +1,288 @@
+<script lang="ts">
+  /**
+   * 이벤트(§5.1 · §15) — ui.event_radar.v1 한 흐름 피드(서버 순서). 필터 = 유형 칩(공시·뉴스·인물·지분) · 시장(머리줄) ·
+   * 중요도(응답에 실제로 있는 값만 칩으로 — 뉴스·지분은 생산자 중요도가 없어 중요도를 고르면 빠진다).
+   * 지분 변동은 오늘 제출분만 행으로 오고, "오늘 n건 · 마지막 제출 〈날짜〉(〈n〉건)"을 따로 말한다.
+   * "관심종목만"은 행에 관심종목 표지가 없어 계약 공백. 제목 기반 AI 메모는 4단 해석 밖에 따로("AI 메모 · 제목 기반").
+   */
+  import { desk } from '../../data/client.svelte';
+  import { EVENT_TYPES, type EventType, type Row } from '../../data/briefing';
+  import { currentError } from '../../data/protocol';
+  import { now } from '../../now.svelte';
+  import type { BriefMarket } from '../../router.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
+  import SkFeed from '../../widgets/skeleton/SkFeed.svelte';
+  import Blank from '../../widgets/state/Blank.svelte';
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
+  import Skeleton from '../../widgets/state/Skeleton.svelte';
+  import Unsupported from '../../widgets/state/Unsupported.svelte';
+  import ToggleChip from '../../widgets/ToggleChip.svelte';
+  import EventLine, { EVENT_TYPE_LABEL } from './EventLine.svelte';
+  import Region from './Region.svelte';
+  import TopicBody from './TopicBody.svelte';
+  import RowDefects from './RowDefects.svelte';
+  import { byMarket, generatedLine, scalarText, sourcesLine, unknownMarketCount, unknownMarketNote } from './view';
+
+  let { market }: { market: BriefMarket } = $props();
+
+  let shown = $state<Record<EventType, boolean>>({ DISCLOSURE: true, NEWS: true, FIGURE: true, OWNERSHIP: true });
+  let importance = $state<string | null>(null);
+
+  // 시장을 바꾸면 중요도 선택을 비운다 — 다른 시장에 그 중요도 값이 없어 피드가 소리 없이 비는 일을 막는다.
+  let lastMarket: BriefMarket | null = null;
+  $effect.pre(() => {
+    if (lastMarket !== null && lastMarket !== market) importance = null;
+    lastMarket = market;
+  });
+
+  const FEED_ROWS = 10;
+  const topic = $derived(desk.eventRadar);
+  const all = $derived(topic.env?.data.items ?? []);
+  const items = $derived(byMarket(all, market));
+  /** 국장·미장으로 거를 때 빠지는 시장 미상 사건(인물 원문 등). */
+  const unknown = $derived(unknownMarketNote(unknownMarketCount(all, market)));
+  /** 응답에 실제로 있는 중요도 값(처음 나온 순서). */
+  const levels = $derived([...new Set(items.map((e) => e.importance).filter((x): x is string => x !== null))]);
+  const feed = $derived(items.filter((e) => shown[e.type] && (importance === null || e.importance === importance)));
+  /** 막대 끝 = 원천 구획 상태(§15 state — 공시·뉴스·인물·지분·미장) + 보이는 건수(+ 시장 미상), 원천 절이 없으면 봉투 생성 시각. */
+  const line = $derived.by(() => {
+    const env = topic.env;
+    if (!env) return null;
+    const extra = `${feed.length}/${items.length}건${unknown ? ` · ${unknown}` : ''}`;
+    return env.data.sources.length ? sourcesLine(env.data.sources, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
+  });
+
+  const rowText = (r: Row) =>
+    Object.entries(r)
+      .map(([k, v]) => `${k} ${scalarText(v)}`)
+      .join(' · ');
+</script>
+
+<div class="events">
+  <!-- 막대의 줄바꿈은 데이터와 무관하다: 중요도 칩 묶음은 고정 기준 폭(넘치면 가로로 밀림), 원천 줄은 기준 폭 0(CLS 0). -->
+  <div class="bar">
+    <div class="grp" role="group" aria-label="유형 필터">
+      <span class="k">유형</span>
+      {#each EVENT_TYPES as t (t)}
+        <ToggleChip label={EVENT_TYPE_LABEL[t]} pressed={shown[t]} ontoggle={() => (shown[t] = !shown[t])} />
+      {/each}
+    </div>
+    <div class="grp levels" role="group" aria-label="중요도 필터">
+      <span class="k">중요도</span>
+      {#if topic.env === null}
+        <ToggleChip label="중요도" pending />
+      {:else}
+        <ToggleChip label="전체" pressed={importance === null} ontoggle={() => (importance = null)} />
+        {#each levels as lv (lv)}
+          <ToggleChip label={lv} pressed={importance === lv} ontoggle={() => (importance = importance === lv ? null : lv)} />
+        {/each}
+      {/if}
+    </div>
+    <ContractGap field="관심종목 표지" reason="ui.event_radar.v1 행에 없음 — '관심종목만' 거르기 불가" compact />
+    <span class="meta tone-{line?.tone ?? 'muted'}" use:tip={line?.tip ?? null}>{line?.text ?? ''}</span>
+  </div>
+
+  {#if market !== 'KR'}
+    <p><Unsupported market="미장" reason="시장 전체 지분 레이더 없음 — 종목별 내부자 거래만" /></p>
+  {/if}
+
+  <!-- 지분 줄은 늘 한 줄 자리(값 전 = 골격, 실패 = "—") — 아래 피드가 밀리지 않는다. 글줄은 span 하나로 감싼다(flex 항목 경계에서
+       낱말 사이 공백이 사라지지 않게). -->
+  <p class="own">
+    {#if topic.env?.data.ownership}
+      {@const o = topic.env.data.ownership}
+      <span
+        >지분 변동 오늘 <b class="tnum">{o.today_count ?? '—'}</b>건 · 마지막 제출 <span class="tnum">{o.latest_filed_date ?? '—'}</span>(<span
+          class="tnum">{o.latest_day_count ?? '—'}</span
+        >건){#if o.blank_reason}<span class="dim"> — {o.blank_reason}</span>{/if}</span
+      >
+    {:else if topic.env}
+      <span class="dim">지분 변동 요약 없음(ownership 없음)</span>
+    {:else if currentError(topic) !== null}
+      <span class="dim">지분 변동 —</span>
+    {:else}
+      <Skeleton width="min(320px, 80%)" height="12px" />
+    {/if}
+  </p>
+
+  <section aria-labelledby="ev-feed">
+    <h2 id="ev-feed" class="visually-hidden">이벤트 피드</h2>
+    <Region minHeight="calc(var(--feed-row-h) * {FEED_ROWS})">
+      <TopicBody state={topic} topic="eventRadar">
+        {#snippet skeleton()}<SkFeed rows={FEED_ROWS} />{/snippet}
+        {#snippet children(env)}
+          {#if feed.length === 0}
+            {#if env.data.blank_reason}
+              <Blank reason={env.data.blank_reason} compact />
+            {:else}
+              <p class="none">사건 0건 — 받은 {env.data.items.length}건 중 시장·유형·중요도 필터가 맞는 사건 없음</p>
+            {/if}
+          {:else}
+            <ul class="feed">
+              {#each feed as e, i (i)}
+                <li>
+                  <EventLine event={e} />
+                  {#if e.ai_note?.text || e.ai_note?.kr_impact}
+                    <p class="note">
+                      <span class="ai">AI 메모 · 제목 기반</span>{e.ai_note.text ?? ''}{#if e.ai_note.kr_impact}<span class="impact"
+                          >국장 영향 — {e.ai_note.kr_impact}</span
+                        >{/if}
+                    </p>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <RowDefects defects={env.data.row_defects} cuts={env.data.list_cuts} />
+        {/snippet}
+      </TopicBody>
+    </Region>
+  </section>
+
+  {#if topic.env?.data.ai_notes}
+    {@const a = topic.env.data.ai_notes}
+    <details class="notes">
+      <summary>
+        AI 메모 · 제목 기반 — 국장 뉴스 {a.kr_news_notes?.length ?? '—'} · 미장 뉴스 {a.news_notes?.length ?? '—'}{a.model ? ` · ${a.model}` : ''}
+      </summary>
+      {#if a.kr_news_notes === null && a.news_notes === null}
+        <p class="own-sum">메모 없음 — {a.blank_reason ?? '사유 미제공'}</p>
+      {:else}
+        <ul>
+          {#each [...(a.kr_news_notes ?? []), ...(a.news_notes ?? [])] as r, i (i)}<li>{rowText(r)}</li>{/each}
+        </ul>
+      {/if}
+      {#if a.ownership_summary}<p class="own-sum">지분 요약 — {a.ownership_summary}</p>{/if}
+    </details>
+  {/if}
+</div>
+
+<style>
+  .events {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  /* 칸이 내용의 최소 폭(한 줄 칩 묶음 등)으로 페이지를 넓히지 않게 — 넘치는 묶음은 제 안에서 가로로 민다. */
+  .events > * {
+    min-width: 0;
+  }
+
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+  }
+
+  .grp {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* 기준 폭 고정(값 전 칩 1개 · 값 뒤 여러 개여도 같은 자리) — 좁으면 묶음 안에서 가로로 민다. */
+  .levels {
+    flex: 1 1 360px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .k,
+  .meta,
+  .none,
+  .dim {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .k {
+    flex: none;
+  }
+
+  /* 기준 폭 0 · 한 줄 높이 — 원천 문구가 생겨도 줄바꿈 위치와 높이가 그대로다. */
+  /* 원천 상태 · 건수 · 시장 미상 줄 = 늘 제 줄 한 줄(값 전에는 빈 줄) — 칩 묶음 폭에 밀려 사라지지 않고, 값이 와도 높이가 같다. */
+  .meta {
+    flex: 1 0 100%;
+    min-width: 0;
+    min-height: 18px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .meta.tone-warn {
+    color: var(--warn);
+  }
+
+  .meta.tone-crit {
+    color: var(--crit);
+  }
+
+  .own {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    min-height: 20px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .own b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .feed {
+    display: grid;
+  }
+
+  .feed li + li {
+    border-top: 1px solid var(--line);
+  }
+
+  .note {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    padding: 0 0 8px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .impact {
+    color: var(--ink2);
+  }
+
+  .ai {
+    flex: none;
+    color: var(--ink2);
+    background: var(--s2);
+    border-radius: var(--r-chip);
+    padding: 0 6px;
+  }
+
+  .notes summary {
+    cursor: pointer;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .notes ul {
+    display: grid;
+    gap: 4px;
+    padding: 8px 0;
+    font: 400 var(--fs-12) / 1.5 var(--f-mono);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .own-sum {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+</style>

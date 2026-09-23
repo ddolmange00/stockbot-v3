@@ -1,0 +1,164 @@
+<script lang="ts" module>
+  import type { EventType } from '../../data/briefing';
+
+  export const EVENT_TYPE_LABEL: Record<EventType, string> = {
+    DISCLOSURE: '공시',
+    NEWS: '뉴스',
+    FIGURE: '인물',
+    OWNERSHIP: '지분',
+  };
+</script>
+
+<script lang="ts">
+  /**
+   * 사건 한 행(피드 행 높이 = --feed-row-h, 골격 SkFeed 와 같은 4줄) — 시각·유형·출처·중요도·분류 칩 / 제목 / 4단 해석 한 줄 / 종목 칩.
+   * 해석은 원문 기반 칸의 첫 줄만 잇는다(무엇 = 제목이라 뒤 세 칸, event.ts). 원문 줄이 없으면 생산자 사유 원문을 흐리게.
+   * 제목 → P-06, 종목 칩 → P-01.
+   */
+  import type { EventRow } from '../../data/briefing';
+  import { kstStamp } from '../../format';
+  import { now } from '../../now.svelte';
+  import { overlays } from '../../shell/overlay.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
+  import { oneLine } from './event';
+
+  let { event }: { event: EventRow } = $props();
+
+  // 시각 문구는 분 박자(now.minute)로만 — 행마다 매초 다시 계산하지 않는다(날짜가 오늘인지만 바뀌는 표기).
+  const when = $derived(
+    event.at ? kstStamp(event.at, now.minute) : (event.date ?? (event.filed_date ? `제출 ${event.filed_date}` : '시각 없음')),
+  );
+  const said = $derived(oneLine(event.interpretation, event.reaction));
+  /** 원문 줄이 없을 때 = 해석의 사유 원문(없으면 행의 사유 — 뉴스는 "기사 본문 미수집 …"). */
+  const why = $derived(event.interpretation?.blank_reason ?? event.blank_reason);
+
+  function openEvent() {
+    overlays.open('modal', { type: 'event', source: 'events', id: event.id });
+  }
+
+  function openSymbol(market: string | null, code: string) {
+    if (market) overlays.open('drawer', { type: 'symbol', market, code });
+  }
+</script>
+
+<div class="ev">
+  <p class="meta">
+    <span class="tnum">{when}</span>
+    <span class="type">{EVENT_TYPE_LABEL[event.type]}</span>
+    {#if event.market}<span class="mkt">{event.market}</span>{/if}
+    {#if event.importance}<span class="imp">{event.importance}</span>{/if}
+    {#if event.classification?.category_label}<span class="cls">{event.classification.category_label}</span>{/if}
+    {#if event.source?.name}<span class="src">{event.source.name}</span>{/if}
+  </p>
+  <button type="button" class="title" onclick={openEvent}>{event.title ?? event.id}</button>
+  {#if said}
+    <p class="interp" use:tip={said}>{said}</p>
+  {:else}
+    <p class="interp dim" use:tip={why}>{why ?? '해석 칸 사유 미제공'}</p>
+  {/if}
+  <p class="chips">
+    {#each event.symbols.slice(0, 4) as s, i (i)}
+      <button type="button" class="chip" disabled={!s.market} onclick={() => openSymbol(s.market, s.code)} use:tip={s.market ? null : '종목 시장 미상 — 퀵 드로어를 열 수 없음'}>
+        {s.name ?? s.code}
+      </button>
+    {/each}
+    {#if event.symbols.length > 4}<span class="more">외 {event.symbols.length - 4}</span>{/if}
+  </p>
+</div>
+
+<style>
+  .ev {
+    height: var(--feed-row-h);
+    display: grid;
+    grid-template-rows: 14px 18px 16px 18px;
+    align-content: center;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .meta,
+  .chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .meta {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .type,
+  .imp,
+  .cls {
+    padding: 0 4px;
+    border-radius: 2px;
+    background: var(--s2);
+    color: var(--ink2);
+    line-height: 14px;
+  }
+
+  .imp {
+    color: var(--ink);
+  }
+
+  .mkt {
+    font-family: var(--f-mono);
+  }
+
+  .src {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .title {
+    min-width: 0;
+    text-align: left;
+    font-size: var(--fs-14);
+    font-weight: 500;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .title:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .interp {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .interp.dim {
+    color: var(--ink3);
+  }
+
+  .chip {
+    flex: none;
+    height: 18px;
+    padding: 0 6px;
+    font-size: var(--fs-12);
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    color: var(--ink2);
+  }
+
+  .chip:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--s2);
+  }
+
+  .more {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+</style>

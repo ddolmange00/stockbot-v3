@@ -1,13 +1,14 @@
 <script lang="ts">
   /**
-   * 지수 팝오버 — P-08 은 단계 1에서 당일 분봉 미니 차트·전일 종가·만기까지 연결한다.
-   * 지금은 ui.index_strip.v1 항목 필드를 원문(가공 없는 값)으로 보여 준다.
+   * 지수 팝오버(P-08) — ui.index_strip.v1 항목 필드를 원문(가공 없는 값)으로 보여 준다.
    * 일봉 종가는 시각(as_of) 대신 거래일(trade_date)을, 야간선물·perp 의 등락은 등락 기준이 있을 때만 싣는다.
+   * 당일 분봉 미니 차트·전일 종가·선물 기준가·만기는 §14·§15 조회 모델에 필드가 없어 계약 공백 칸(단계 1 에서도 미연결).
    */
   import { changeShown } from '../../data/contracts';
   import { desk } from '../../data/client.svelte';
   import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Popover from '../Popover.svelte';
   import type { OverlayEntry } from '../overlay.svelte';
 
@@ -48,7 +49,10 @@
   {:else}
     <p class="gone">이 항목이 최신 ui.index_strip.v1 에 없습니다(key {itemKey}).</p>
   {/if}
-  <p class="next">P-08 지수 팝오버 — 당일 분봉 미니 차트·전일 종가·선물 기준가·만기는 단계 1에서 연결</p>
+  <div class="gaps">
+    <ContractGap field="당일 분봉 미니 차트" reason="ui.index_strip.v1 에 시계열 없음" compact />
+    <ContractGap field="전일 종가 · 선물 기준가 · 만기" reason="ui.index_strip.v1 에 필드 없음" compact />
+  </div>
 </Popover>
 
 <style>
@@ -96,13 +100,14 @@
     overflow-wrap: anywhere;
   }
 
-  .gone,
-  .next {
+  .gone {
     font-size: var(--fs-12);
     color: var(--ink3);
   }
 
-  .next {
+  .gaps {
+    display: grid;
+    gap: 6px;
     margin-top: 8px;
   }
 </style>

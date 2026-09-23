@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
    * 오버레이 층 — 스택(드로어 → 모달 → 팝오버)과 툴팁 하나를 그린다. 팝오버는 바깥을 누르면 닫힌다.
+   * 브리핑 모달(P-06 이벤트 · P-07 섹터 퀵)은 처음 열 때 받는다(지연 로드) — 셸 첫 청크에 브리핑 코드가 섞이지 않게.
    */
   import CommandPalette from './CommandPalette.svelte';
   import { overlays } from './overlay.svelte';
@@ -11,6 +12,18 @@
   import SymbolDrawer from './overlays/SymbolDrawer.svelte';
   import SearchPanel from './SearchPanel.svelte';
   import { TOOLTIP_ID, tooltip } from './tooltip.svelte';
+
+  // 모듈 약속은 한 번만 만든다(다시 열 때 이미 받은 모듈을 쓴다).
+  let eventModal: ReturnType<typeof loadEventModal> | null = null;
+  let sectorModal: ReturnType<typeof loadSectorModal> | null = null;
+  function loadEventModal() {
+    return import('./overlays/EventModal.svelte');
+  }
+  function loadSectorModal() {
+    return import('./overlays/SectorModal.svelte');
+  }
+  const eventModule = () => (eventModal ??= loadEventModal());
+  const sectorModule = () => (sectorModal ??= loadSectorModal());
 
   function onPointerDown(event: PointerEvent) {
     const top = overlays.top;
@@ -51,8 +64,29 @@
     <IndexPopover {entry} itemKey={entry.content.key} />
   {:else if entry.content.type === 'more'}
     <MoreSheet {entry} />
+  {:else if entry.content.type === 'event'}
+    {@const c = entry.content}
+    {#await eventModule() then m}
+      <m.default {entry} source={c.source} id={c.id} />
+    {:catch e}
+      {@render loadFailed(entry.id, 'P-06 이벤트 모달', e)}
+    {/await}
+  {:else if entry.content.type === 'sector'}
+    {@const c = entry.content}
+    {#await sectorModule() then m}
+      <m.default {entry} market={c.market} sector={c.sector} />
+    {:catch e}
+      {@render loadFailed(entry.id, 'P-07 섹터 퀵', e)}
+    {/await}
   {/if}
 {/each}
+
+{#snippet loadFailed(id: number, what: string, e: unknown)}
+  <div class="load-failed" role="alert" data-overlay>
+    <p>{what}을 불러오지 못했습니다 — {e instanceof Error ? e.message : String(e)}</p>
+    <button type="button" onclick={() => overlays.close(id)}>닫기</button>
+  </div>
+{/snippet}
 
 <div
   id={TOOLTIP_ID}
@@ -87,6 +121,32 @@
 
   .tooltip.above {
     translate: -50% -100%;
+  }
+
+  .load-failed {
+    position: fixed;
+    left: 50%;
+    top: 96px;
+    z-index: var(--z-modal);
+    translate: -50% 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: min(560px, calc(100vw - 32px));
+    padding: 12px 16px;
+    background: var(--s2);
+    border: 1px solid var(--line2);
+    border-radius: var(--r-panel);
+    box-shadow: var(--shadow-overlay);
+    font-size: var(--fs-13);
+    color: var(--ink);
+  }
+
+  .load-failed button {
+    flex: none;
+    padding: 2px 10px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
   }
 
   .tooltip[hidden] {

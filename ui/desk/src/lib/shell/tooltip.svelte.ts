@@ -13,9 +13,21 @@ class TooltipState {
 
 export const tooltip = new TooltipState();
 
+/** 원래 포커스를 받는 요소(링크·단추·입력·summary·tabindex 지정). */
+const NATIVE_FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
+
 export function tip(node: HTMLElement, initial: string | null) {
   let text = initial;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // 사유·출처가 툴팁에만 있는 칸(span·dd·tr 등)도 키보드로 닿게 — 문구가 있는 동안만 탭 순서에 넣는다(§4.5 "키보드 포커스로도 표시").
+  const addedTabindex = !node.matches(NATIVE_FOCUSABLE);
+
+  function syncFocusable() {
+    if (!addedTabindex) return;
+    if (text) node.setAttribute('tabindex', '0');
+    else node.removeAttribute('tabindex');
+  }
+  syncFocusable();
 
   function clear() {
     if (timer !== null) {
@@ -69,6 +81,7 @@ export function tip(node: HTMLElement, initial: string | null) {
   return {
     update(next: string | null) {
       text = next;
+      syncFocusable();
       if (tooltip.owner === node) {
         if (next) tooltip.text = next;
         else hide();
@@ -76,6 +89,7 @@ export function tip(node: HTMLElement, initial: string | null) {
     },
     destroy() {
       hide();
+      if (addedTabindex) node.removeAttribute('tabindex');
       node.removeEventListener('pointerenter', show);
       node.removeEventListener('pointerleave', hide);
       node.removeEventListener('pointerdown', hide);

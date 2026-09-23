@@ -3,6 +3,18 @@
  * 모든 fetch·JSON 해석·계약 검증은 Worker 안에서 한다. 메인 스레드는 검증된 조회 모델만 받는다.
  */
 import type {
+  AutomationEnvelope,
+  BriefingEnvelope,
+  CalendarEnvelope,
+  CandidateEnvelope,
+  EventRadarEnvelope,
+  ReportFactsEnvelope,
+  ReportKind,
+  SectorFlowEnvelope,
+  SessionReportEnvelope,
+  SessionReportIndexEnvelope,
+} from './briefing';
+import type {
   DictionaryEntry,
   HealthEnvelope,
   IndexStripEnvelope,
@@ -14,15 +26,38 @@ import type {
 import { SCHEMA } from './contracts';
 
 /**
- * 셸이 구독하는 주제. `path` = §14 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
+ * 구독 주제. `path` = §14·§15 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
  * `symbols` 는 사전과 검색이 함께 쓰는 원천이다(검색은 캐시하지 않아 사전만 다시 받는다).
+ * 셸 주제(health·safety·indexStrip)는 부팅부터 늘, 브리핑 주제(§15)는 브리핑 페이지가 열려 있는 동안만 받는다.
  */
 export const TOPICS = {
   health: { path: '/api/v1/health', schema: SCHEMA.health, ws: null },
   safety: { path: '/api/v1/safety', schema: SCHEMA.safety, ws: 'safety' },
   indexStrip: { path: '/api/v1/index-strip', schema: SCHEMA.indexStrip, ws: 'index_strip' },
   symbolDictionary: { path: '/api/v1/symbols/dictionary', schema: SCHEMA.symbolDictionary, ws: 'symbols' },
+  briefing: { path: '/api/v1/briefing', schema: SCHEMA.briefing, ws: 'briefing' },
+  sectorFlow: { path: '/api/v1/sector-flow', schema: SCHEMA.sectorFlow, ws: 'sector_flow' },
+  calendar: { path: '/api/v1/calendar', schema: SCHEMA.calendar, ws: 'calendar' },
+  eventRadar: { path: '/api/v1/events', schema: SCHEMA.eventRadar, ws: 'event_radar' },
+  automation: { path: '/api/v1/automation/summary', schema: SCHEMA.automation, ws: 'automation' },
+  /** §15 검수 반영: top5 와 full 은 topic 을 나눈다(`candidates_top5` · `candidates_full`) — 보드는 top5 만. */
+  candidates: { path: '/api/v1/candidates?view=top5', schema: SCHEMA.candidates, ws: 'candidates_top5' },
+  sessionReports: { path: '/api/v1/briefing/reports', schema: SCHEMA.sessionReportIndex, ws: 'session_reports' },
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
+
+/** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
+export const BRIEF_TOPICS = ['briefing', 'sectorFlow', 'calendar', 'eventRadar', 'automation', 'candidates', 'sessionReports'] as const;
+export type BriefTopicId = (typeof BRIEF_TOPICS)[number];
+
+export const REPORT_PATH = '/api/v1/briefing/report';
+export const REPORT_FACTS_PATH = '/api/v1/briefing/report/facts';
+/** facts 페이지 한 번의 상한(§15 limit ≤ 200 — 서버가 강제). */
+export const FACTS_PAGE_LIMIT = 200;
+/** [더보기] 한 번에 받는 값 수 = 서버 facts 기본 limit(§15 구현 반영 "limit 기본 50") = 본문 목록 상한 50. */
+export const FACTS_PAGE_SIZE = 50;
+
+/** 모든 GET 의 제한 시간(§15 화면 규칙 — 넘으면 오류 + 재시도, 화면이 멈춘 채 기다리지 않는다). */
+export const REQUEST_TIMEOUT_MS = 10_000;
 
 /** §14 화면의 재조회: health 는 15초마다, WS 가 5초 넘게 끊기면 주의 한 건 + safety·index_strip 도 15초마다. */
 export const HEALTH_POLL_MS = 15_000;
@@ -31,8 +66,6 @@ export const STREAM_DOWN_CAUTION_MS = 5_000;
 
 export type TopicId = keyof typeof TOPICS;
 export const TOPIC_IDS = Object.keys(TOPICS) as TopicId[];
-/** 메인 스레드로 본문을 보내는 주제(사전은 크기 때문에 요약만 보낸다). */
-export type ShellTopicId = Exclude<TopicId, 'symbolDictionary'>;
 
 export const SEARCH_PATH = '/api/v1/symbols/search';
 export const WS_PATH = '/ws/v1';
@@ -42,9 +75,16 @@ export interface TopicEnvelopes {
   safety: SafetyEnvelope;
   indexStrip: IndexStripEnvelope;
   symbolDictionary: SymbolDictionaryEnvelope;
+  briefing: BriefingEnvelope;
+  sectorFlow: SectorFlowEnvelope;
+  calendar: CalendarEnvelope;
+  eventRadar: EventRadarEnvelope;
+  automation: AutomationEnvelope;
+  candidates: CandidateEnvelope;
+  sessionReports: SessionReportIndexEnvelope;
 }
 
-export type FetchErrorKind = 'network' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
+export type FetchErrorKind = 'network' | 'timeout' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
 
 export interface FetchError {
   kind: FetchErrorKind;
@@ -73,6 +113,37 @@ export function currentError<E>(state: TopicState<E>): FetchError | null {
   if (state.kind === 'error') return state.error;
   if (state.kind === 'loading') return state.lastError;
   return null;
+}
+
+/**
+ * Worker → 메인의 주제 상태(전송 모양). 봉투는 새 값을 받았을 때(`ready`)만 싣는다 — 받는 중·실패·304 재검증 때마다
+ * 큰 봉투를 다시 복제해 보내지 않는다(§15 검수 반영). 메인이 마지막 봉투를 들고 `mergeTopic` 으로 합친다.
+ */
+export type TopicWire<E> =
+  | { kind: 'idle' }
+  | { kind: 'loading'; since: number; lastError: FetchError | null }
+  | { kind: 'ready'; env: E; receivedAt: number; checkedAt: number }
+  /** 304 — 가진 봉투가 여전히 최신(받은 시각은 그대로, 확인 시각만 새로). */
+  | { kind: 'fresh'; checkedAt: number }
+  | { kind: 'error'; error: FetchError; at: number; retryAt: number | null };
+
+/** 전송 상태 + 메인이 가진 마지막 상태 → 화면 상태(순수 함수). 봉투는 새 `ready` 가 올 때만 바뀐다. */
+export function mergeTopic<E>(prev: TopicState<E>, wire: TopicWire<E>): TopicState<E> {
+  switch (wire.kind) {
+    case 'idle':
+      return { kind: 'idle', env: null };
+    case 'loading':
+      return { kind: 'loading', env: prev.env, since: wire.since, lastError: wire.lastError };
+    case 'ready':
+      return wire;
+    case 'fresh': {
+      if (prev.env === null) return prev;
+      const receivedAt = prev.kind === 'ready' ? prev.receivedAt : wire.checkedAt;
+      return { kind: 'ready', env: prev.env, receivedAt, checkedAt: wire.checkedAt };
+    }
+    case 'error':
+      return { kind: 'error', env: prev.env, error: wire.error, at: wire.at, retryAt: wire.retryAt };
+  }
 }
 
 /** 사전 요약(본문은 Worker 캐시에만 둔다). */
@@ -109,25 +180,78 @@ export type SearchOutcome =
   | { kind: 'ready'; env: SymbolSearchEnvelope; ms: number }
   | { kind: 'error'; error: FetchError };
 
+/** 세션 리포트 본문 요청(날짜·종류, sequence 없으면 그 날·종류의 마지막). */
+export interface ReportRequest {
+  date: string;
+  kind: ReportKind;
+  sequence: number | null;
+}
+
+/** 목록 값 페이지 요청(50행 넘는 사실 목록의 나머지). */
+export interface FactsRequest {
+  date: string;
+  kind: ReportKind;
+  sequence: number;
+  section: string;
+  label: string;
+  offset: number;
+  limit: number;
+}
+
+export type ReportOutcome = { kind: 'ready'; env: SessionReportEnvelope } | { kind: 'error'; error: FetchError };
+export type FactsOutcome = { kind: 'ready'; env: ReportFactsEnvelope } | { kind: 'error'; error: FetchError };
+
 /** FIXTURE 변형(개발 빌드 전용) — Rust 골든 now_a · now_b. */
 export type FixtureVariant = 'a' | 'b';
 
 export type ToWorker =
-  | { t: 'init'; fixture: FixtureVariant | null; origin: string }
+  | { t: 'init'; fixture: FixtureVariant | null; origin: string; fixtureDelayMs: number }
   | { t: 'refetch'; topic: TopicId }
+  | { t: 'demand'; topics: BriefTopicId[] }
   | { t: 'warm-dictionary' }
   | { t: 'search'; id: number; q: string; limit: number }
-  | { t: 'lookup'; id: number; market: string; code: string };
+  | { t: 'lookup'; id: number; market: string; code: string }
+  | { t: 'report'; id: number; req: ReportRequest }
+  | { t: 'facts'; id: number; req: FactsRequest };
 
 export type FromWorker =
-  | { t: 'health'; state: TopicState<HealthEnvelope> }
-  | { t: 'safety'; state: TopicState<SafetyEnvelope> }
-  | { t: 'indexStrip'; state: TopicState<IndexStripEnvelope> }
-  | { t: 'dictionary'; state: TopicState<DictionaryMeta> }
+  | { t: 'health'; state: TopicWire<HealthEnvelope> }
+  | { t: 'safety'; state: TopicWire<SafetyEnvelope> }
+  | { t: 'indexStrip'; state: TopicWire<IndexStripEnvelope> }
+  | { t: 'briefing'; state: TopicWire<BriefingEnvelope> }
+  | { t: 'sectorFlow'; state: TopicWire<SectorFlowEnvelope> }
+  | { t: 'calendar'; state: TopicWire<CalendarEnvelope> }
+  | { t: 'eventRadar'; state: TopicWire<EventRadarEnvelope> }
+  | { t: 'automation'; state: TopicWire<AutomationEnvelope> }
+  | { t: 'candidates'; state: TopicWire<CandidateEnvelope> }
+  | { t: 'sessionReports'; state: TopicWire<SessionReportIndexEnvelope> }
+  | { t: 'dictionary'; state: TopicWire<DictionaryMeta> }
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }
   | { t: 'lookup'; id: number; ref: DictionaryEntry | null; dictionary: 'ready' | 'unavailable' }
+  | { t: 'report'; id: number; outcome: ReportOutcome }
+  | { t: 'facts'; id: number; outcome: FactsOutcome }
   | { t: 'log'; level: 'warn' | 'error'; message: string };
+
+/** 리포트 본문 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
+export function reportPath(req: ReportRequest): string {
+  const q = new URLSearchParams({ date: req.date, kind: req.kind });
+  if (req.sequence !== null) q.set('sequence', String(req.sequence));
+  return `${REPORT_PATH}?${q.toString()}`;
+}
+
+export function factsPath(req: FactsRequest): string {
+  const q = new URLSearchParams({
+    date: req.date,
+    kind: req.kind,
+    sequence: String(req.sequence),
+    section: req.section,
+    label: req.label,
+    offset: String(req.offset),
+    limit: String(Math.min(req.limit, FACTS_PAGE_LIMIT)),
+  });
+  return `${REPORT_FACTS_PATH}?${q.toString()}`;
+}
 
 /** 오류 한 줄: "HTTP 404 · 경로 없음 · HTML 응답 …" 또는 "네트워크 오류 — …". */
 export function describeError(error: FetchError): string {
@@ -145,7 +269,7 @@ export function isRetryableStatus(status: number): boolean {
   return status >= 500 || status === 408 || status === 429;
 }
 
-/** `/ws/v1` invalidate 의 topic(`safety`·`index_strip`·`symbols`) → 주제. 모르면 null. */
+/** `/ws/v1` invalidate 의 topic(§14 safety·index_strip·symbols · §15 briefing·sector_flow·calendar·event_radar·automation·candidates_top5·session_reports) → 주제. 모르면 null. */
 export function topicForWs(topic: string): TopicId | null {
   for (const id of TOPIC_IDS) if (TOPICS[id].ws === topic) return id;
   return null;

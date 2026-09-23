@@ -1,0 +1,293 @@
+/**
+ * 브리핑 화면 계산(순수 함수) — 값을 만들지 않는다. 받은 행을 거르고(시장·날짜), 받은 시각으로 경과·남은 시간을 적고,
+ * 구획 상태(§15 state)를 칸 머리 한 줄로 옮길 뿐이다. 순서는 서버 순서 그대로.
+ */
+import type { CalendarRow, EventRow, Row, SectionState } from '../../data/briefing';
+import type { Scalar } from '../../data/guard';
+import { ago, kstStamp } from '../../format';
+import type { BriefMarket } from '../../router.svelte';
+
+export type Tone = 'ok' | 'warn' | 'crit' | 'muted';
+
+/** 칸 머리 한 줄 — 상태 칩(tone) + 문장, 툴팁은 원문 전부. */
+export interface ZoneLine {
+  tone: Tone;
+  text: string;
+  tip: string;
+}
+
+const HEALTH_TONE: Record<string, Tone> = {
+  LIVE: 'ok',
+  PARTIAL: 'warn',
+  STALE: 'warn',
+  PENDING: 'muted',
+  EMPTY: 'muted',
+  UNSUPPORTED: 'muted',
+  BROKEN: 'crit',
+};
+
+/** as-of 문구 — `EXPORT_CUTOFF` 면 관측 시각이 아니라 "export 시각 기준"으로 구분한다. 나이는 as_of 로 화면이 계산. */
+export function asOfText(asOf: string | null, basis: string | null, nowMs: number): string | null {
+  if (asOf === null) return null;
+  const when = `${kstStamp(asOf, nowMs)} (${ago(asOf, nowMs)})`;
+  return basis === 'EXPORT_CUTOFF' ? `export 시각 기준 ${when}` : `as-of ${when}`;
+}
+
+/** 구획 상태의 as-of 문구 — 시각이 있으면 시각(나이 포함), 날짜뿐이면 "기준일 YYYY-MM-DD"(나이 없음). */
+function stateWhen(state: SectionState, nowMs: number): string | null {
+  return asOfText(state.as_of, state.as_of_basis, nowMs) ?? (state.as_of_date ? `기준일 ${state.as_of_date}` : null);
+}
+
+/**
+ * §15 구획 상태 → 칸 머리 한 줄. 상태 원문(health·status·error_code)과 사유를 그대로 싣는다.
+ * `reasonInText = false` = 칸 몸통이 이미 사유 원문을 보이는 칸(B 갭 예보) — 머리 줄은 상태 · as-of 만(사유는 툴팁에 남는다).
+ */
+export function stateLine(state: SectionState, nowMs: number, reasonInText = true): ZoneLine {
+  const tone: Tone = state.health === null ? 'muted' : (HEALTH_TONE[state.health] ?? 'muted');
+  const head = state.health ?? state.status ?? '상태 미상';
+  const when = stateWhen(state, nowMs);
+  const parts = [head];
+  if (when) parts.push(when);
+  if (reasonInText && state.blank_reason && tone !== 'ok') parts.push(state.blank_reason);
+  const tip = [
+    `health ${state.health ?? 'null'}`,
+    `status ${state.status ?? 'null'}`,
+    state.error_code ? `error_code ${state.error_code}` : null,
+    when,
+    state.blank_reason,
+  ]
+    .filter((x): x is string => x !== null)
+    .join(' · ');
+  return { tone, text: parts.join(' · '), tip };
+}
+
+const TONE_RANK: Record<Tone, number> = { crit: 3, warn: 2, ok: 1, muted: 0 };
+
+/**
+ * 여러 원천 구획(외부 네 구획 · 이벤트 원천 · 캘린더 원천) → 칸 머리 한 줄 "원천 LIVE n/m".
+ * 색 = 가장 나쁜 원천(위험 > 주의 > 정상 > 흐림), 툴팁 = 원천마다 상태 원문 · as-of · 사유.
+ */
+export function sourcesLine(sources: readonly (readonly [string, SectionState])[], nowMs: number, extra: string | null = null): ZoneLine {
+  const lines = sources.map(([name, s]) => ({ name, line: stateLine(s, nowMs), live: s.health === 'LIVE' }));
+  const tone = lines.reduce<Tone>((worst, l) => (TONE_RANK[l.line.tone] > TONE_RANK[worst] ? l.line.tone : worst), 'muted');
+  const live = lines.filter((l) => l.live).length;
+  const text = `원천 LIVE ${live}/${lines.length}${extra ? ` · ${extra}` : ''}`;
+  return { tone, text, tip: lines.map((l) => `${l.name}: ${l.line.text}`).join(' · ') || text };
+}
+
+/** 구획 상태가 없는 모델(캘린더·이벤트) — 봉투 생성 시각. */
+export function generatedLine(generatedAt: string, nowMs: number, extra: string | null = null): ZoneLine {
+  const text = `생성 ${kstStamp(generatedAt, nowMs)} (${ago(generatedAt, nowMs)})${extra ? ` · ${extra}` : ''}`;
+  return { tone: 'ok', text, tip: text };
+}
+
+/** [통합·국장·미장] 거르기 — 행의 `market` 으로만(통합 = 그대로). */
+export function byMarket<T extends { market: string | null }>(rows: readonly T[], market: BriefMarket): T[] {
+  return market === 'all' ? [...rows] : rows.filter((r) => r.market === market);
+}
+
+/**
+ * 국장·미장으로 거를 때 빠지는 "시장 미상"(`market: null`) 행 수 — 소리 없이 빼지 않고 "시장 미상 〈n〉건 — 통합에서 보임"으로
+ * 알린다(§15 화면 규칙(검수 반영)). 통합이면 0.
+ */
+export function unknownMarketCount<T extends { market: string | null }>(rows: readonly T[], market: BriefMarket): number {
+  return market === 'all' ? 0 : rows.filter((r) => r.market === null).length;
+}
+
+/** "시장 미상 〈n〉건 — 통합에서 보임"(n = 0 이면 null). */
+export function unknownMarketNote(n: number): string | null {
+  return n > 0 ? `시장 미상 ${n}건 — 통합에서 보임` : null;
+}
+
+/**
+ * 레인 한 줄(G 칸) — 개수를 아는 레인은 "레인 n", 모르는 레인(null)은 0 이 아니라 "레인 —(생산자 status · 빠진 능력)".
+ * `unknown` = 개수를 모르는 레인 수.
+ */
+export function laneSummary(
+  counts: readonly (readonly [string, number | null])[] | null,
+  status: readonly (readonly [string, { status: string | null; missing_capability: string | null }])[] | null,
+): { text: string; unknown: number } {
+  if (counts === null) return { text: '레인 개수 없음', unknown: 0 };
+  const declared = new Map(status ?? []);
+  let unknown = 0;
+  const parts = counts.map(([lane, n]) => {
+    if (n !== null) return `${lane} ${n}`;
+    unknown += 1;
+    const s = declared.get(lane);
+    const why = [s?.status ?? null, s?.missing_capability ?? null].filter(Boolean).join(' · ');
+    return `${lane} —${why ? `(${why})` : '(개수 모름)'}`;
+  });
+  return { text: parts.length ? parts.join(' · ') : '레인 0개', unknown };
+}
+
+/** as_of 근거 이름표 — 서버 어휘(§15)를 화면 말로. 모르는 값은 원문 그대로. */
+export function basisLabel(basis: string | null): string | null {
+  switch (basis) {
+    case null:
+      return null;
+    case 'EXPORT_CUTOFF':
+      return 'export 시각 기준';
+    case 'FILE_MTIME':
+      return '파일 수정 시각';
+    case 'SECTION':
+      return '구획 시각';
+    default:
+      return basis;
+  }
+}
+
+/** "YYYY-MM-DD" + n일(달력 계산 — 거래일 판정 아님). */
+export function addDays(day: string, n: number): string {
+  const ms = Date.parse(`${day}T00:00:00Z`) + n * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** 캘린더 날짜 띠 = 서버 `today_kst` 앞뒤 `span` 일(§15 화면 규칙(검수 반영) — 앞뒤 7일, 지난 발표의 결과까지). */
+export const STRIP_SPAN = 7;
+
+export function stripDays(today: string, span = STRIP_SPAN): string[] {
+  return Array.from({ length: span * 2 + 1 }, (_, i) => addDays(today, i - span));
+}
+
+/** 띠 밖 행 수 — 날짜가 띠에 없거나 날짜가 없는 행. */
+export function outsideStrip(rows: readonly { date: string | null }[], days: readonly string[]): number {
+  const inside = new Set(days);
+  return rows.filter((r) => r.date === null || !inside.has(r.date)).length;
+}
+
+const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
+
+/** "09.24" · "목" — 날짜 이름표의 두 부분(시각 변환 없음). 좁은 칸은 두 줄로 쓴다. */
+export function dayParts(day: string): { md: string; wd: string } {
+  const w = new Date(`${day}T00:00:00Z`).getUTCDay();
+  return { md: `${day.slice(5, 7)}.${day.slice(8, 10)}`, wd: WEEKDAY[w] ?? '' };
+}
+
+/** "09.24 (목)" — 날짜 이름표(시각 변환 없음). */
+export function dayLabel(day: string): string {
+  const p = dayParts(day);
+  return `${p.md} (${p.wd})`;
+}
+
+/** 날짜별 건수(띠의 날짜 순서대로). */
+export function countByDate(rows: readonly CalendarRow[], days: readonly string[]): number[] {
+  return days.map((d) => rows.filter((r) => r.date === d).length);
+}
+
+/** 오늘 일정(서버 순서 그대로 · 날짜 = today_kst). */
+export function todayRows(rows: readonly CalendarRow[], today: string): CalendarRow[] {
+  return rows.filter((r) => r.date === today);
+}
+
+/** 다음 n건 — 발표 시각이 지금 뒤인 행(서버가 `at` 순으로 정렬해 준 그대로 앞에서부터). 시각 없는 행은 셀 수 없다. */
+export function upcoming(rows: readonly CalendarRow[], nowMs: number, n = 3): CalendarRow[] {
+  return rows.filter((r) => r.at !== null && Date.parse(r.at) > nowMs).slice(0, n);
+}
+
+/** 남은 시간 "2시간 5분" · "12분 34초" · "45초". 지난 시각은 "지남". */
+export function remaining(atIso: string, nowMs: number): string {
+  const sec = Math.floor((Date.parse(atIso) - nowMs) / 1000);
+  if (sec <= 0) return '지남';
+  if (sec < 60) return `${sec}초`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}분 ${sec % 60}초`;
+  const hr = Math.floor(min / 60);
+  return `${hr}시간 ${min % 60}분`;
+}
+
+/** 핵심 5 — 서버가 고른 id 순서 그대로 행으로(시장 거르기만). */
+export function topRows(items: readonly EventRow[], top5: readonly string[], market: BriefMarket): EventRow[] {
+  const byId = new Map(items.map((e) => [e.id, e]));
+  return byMarket(
+    top5.map((id) => byId.get(id)).filter((e): e is EventRow => e !== undefined),
+    market,
+  );
+}
+
+/** 형식 미정 행의 값 한 칸(원문). */
+export function scalarText(value: Scalar | undefined): string {
+  if (value === undefined || value === null) return '—';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  return String(value);
+}
+
+/** 형식 미정 JSON 값의 원문 한 줄 — 원시 값은 그대로, 객체·목록은 JSON 문자열(길면 자름). */
+export function jsonText(value: unknown, max = 400): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  const s = JSON.stringify(value) ?? String(value);
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+/** 형식 미정 행에서 이름으로 원시 값 하나(없으면 undefined). */
+export function field(row: Row, key: string): Scalar | undefined {
+  return Object.hasOwn(row, key) ? row[key] : undefined;
+}
+
+/** 숫자면 숫자, 아니면 null(문자열 숫자를 수로 바꾸지 않는다). */
+export function numberField(row: Row, key: string): number | null {
+  const v = field(row, key);
+  return typeof v === 'number' ? v : null;
+}
+
+/** 문자열이면 문자열, 아니면 null. */
+export function textField(row: Readonly<Record<string, unknown>>, key: string): string | null {
+  const v = Object.hasOwn(row, key) ? row[key] : undefined;
+  return typeof v === 'string' ? v : null;
+}
+
+/** 형식 미정 객체를 "키 값 · 키 값" 한 줄로(값은 원문 JSON). */
+export function entriesText(o: Readonly<Record<string, unknown>>, max = 120): string {
+  return Object.entries(o)
+    .map(([k, v]) => `${k} ${jsonText(v, max)}`)
+    .join(' · ');
+}
+
+const krwFmt = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
+const intFmt = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
+const oneFmt = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const signOf = (v: number) => (v > 0 ? '+' : v < 0 ? '−' : '');
+
+/** 원 단위 금액 → "+1,234.5억"(억 단위 표시만, 값은 그대로). */
+export function krw100m(value: number): string {
+  const v = value / 1e8;
+  const s = krwFmt.format(Math.abs(v));
+  return `${signOf(v)}${s}억`;
+}
+
+/** 누적 칸 표기 상태 — ok = 검증된 단위로 표기 · unverified = 단위는 있으나 규모 미검증 · unknown = 단위 없음·표기 규칙 없는 값. */
+export type CumState = 'ok' | 'unverified' | 'unknown';
+
+export interface CumCell {
+  /** 표 칸 글자(칸 폭 84px 에 맞게). */
+  text: string;
+  /** 줄이지 않은 값(툴팁). */
+  exact: string;
+  state: CumState;
+}
+
+/** 표기 규칙이 있는 누적 단위(서버 `unit` 원문). */
+export function cumUnitKnown(unit: string | null): boolean {
+  return unit === 'KRW' || unit === 'SHARES';
+}
+
+/**
+ * 외국인 누적 순매수 칸(ui.sector_flow.v1 flows.boards[].foreign_cum5_krw · foreign_cum20_krw) — 필드 이름이 아니라 서버 `unit` ·
+ * `unit_verified` 로만 표기한다(§15 flows): 검증된 KRW = 억(원 → 억 환산) · 검증된 SHARES = 주(만·억 단위로 줄이고 정확한 값은 툴팁) ·
+ * 검증 전(unit_verified ≠ true) = "주"·"억" 없이 숫자 그대로 · unit null·그 밖 = 숫자 그대로.
+ */
+export function flowCum(value: number, unit: string | null, verified: boolean | null): CumCell {
+  const a = Math.abs(value);
+  const raw = `${signOf(value)}${intFmt.format(a)}`;
+  if (!cumUnitKnown(unit)) return { text: raw, exact: raw, state: 'unknown' };
+  if (verified !== true) return { text: raw, exact: raw, state: 'unverified' };
+  if (unit === 'KRW') return { text: krw100m(value), exact: `${raw}원`, state: 'ok' };
+  const text = a >= 1e8 ? `${signOf(value)}${oneFmt.format(a / 1e8)}억주` : a >= 1e4 ? `${signOf(value)}${oneFmt.format(a / 1e4)}만주` : `${raw}주`;
+  return { text, exact: `${raw}주`, state: 'ok' };
+}
+
+/** 0~1 비율 → "89.3%"(P-07 수급 행의 coverage — 생산자 sector_flow.py 의 covered_count / symbol_count). */
+export function ratioPct(value: number): string {
+  return `${(value * 100).toFixed(1)}%`;
+}
