@@ -1,0 +1,2 @@
+# sha256 핀으로 바이트 동일성을 검사하는 fixture — EOL 정규화가 핀을 깨뜨린다(Windows 작업트리 CRLF 혼재 vs 맥 LF checkout).
+tests/fixtures/aaii_sentiment_past_results_2026_09_05.html -text

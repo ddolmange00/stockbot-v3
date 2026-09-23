@@ -631,6 +631,27 @@ fn an_archive_parent_that_is_a_file_is_caught_before_any_mutation() {
     assert!(!fixture.journal().exists());
 }
 
+/// macOS keeps every temp path under `/var`, a symlink to `/private/var`; the
+/// ancestor check must follow links the way `create_dir_all` does, or every
+/// archive target on that platform is refused as "a file, not a directory".
+#[cfg(unix)]
+#[test]
+fn a_symlinked_archive_ancestor_is_a_directory_not_a_blocker() {
+    let fixture = ApplyFixture::new("ftd_d");
+    let real = fixture.root.join("real_archive");
+    std::fs::create_dir_all(&real).expect("mkdir real archive root");
+    std::os::unix::fs::symlink(&real, &fixture.archive).expect("symlink archive root");
+
+    let applied = apply_plan(&fixture.request()).expect("a linked archive root is buildable");
+    assert_eq!(applied.applied.len(), 4);
+    assert!(
+        real.join("dart_analysis_cache").join("old.json").exists(),
+        "the move lands behind the link: {:?}",
+        list_files(&real)
+    );
+    assert!(real.join("orphan_tmp").join("tmpstale.tmp").exists());
+}
+
 #[test]
 fn applying_a_plan_that_is_not_the_document_on_disk_is_refused() {
     let fixture = ApplyFixture::new("ftd_d");

@@ -919,13 +919,17 @@ fn check_target(
 /// First ancestor of `target` that exists and is **not** a directory.
 ///
 /// `target` itself is excluded: its existence is the collision check above.
+/// Symlinks are followed, exactly as `create_dir_all` follows them: a link to a
+/// directory is a usable ancestor (macOS keeps every temp path under `/var`,
+/// itself a link to `/private/var`), so only a real non-directory blocks the
+/// chain.
 fn file_in_path(target: &Path) -> Option<PathBuf> {
     let mut chain: Vec<&Path> = target.ancestors().skip(1).collect();
     chain.reverse();
     chain
         .into_iter()
         .filter(|ancestor| !ancestor.as_os_str().is_empty())
-        .find(|ancestor| fs::symlink_metadata(ancestor).is_ok_and(|meta| !meta.is_dir()))
+        .find(|ancestor| fs::metadata(ancestor).is_ok_and(|meta| !meta.is_dir()))
         .map(Path::to_path_buf)
 }
 
