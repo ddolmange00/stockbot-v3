@@ -270,8 +270,7 @@ Outcome = `outcomes/` · Knowledge = `knowledge/`(테마·관계 taxonomy `theme
 
 ## 7. LLM
 
-Ollama 는 어드바이저다. 허용 = 뉴스·이벤트 해석, 설명문, ADD veto, EXTEND 검토. 금지 = 최종 BUY/SELL, 스탑 무시, 리스크 override,
-데이터 stale 상태 승인. 출력은 JSON 스키마 검증, 불법 액션은 무시하고 로그만 남긴다.
+Ollama 는 어드바이저다. **한 규칙**: LLM 의 권한은 보유 포지션 관리 축(`ManageContext` 해석 입력)에서의 ADD veto·EXTEND 검토 뿐이며, 선정·진입·사이징·최종 BUY/SELL·스탑·리스크·데이터 stale 승인에 대한 authority 는 0 이다(§0 권한 분리와 동일 문장, GPT-0011 ⓐ 드리프트 고정 2026-09-23). 출력은 JSON 스키마 검증, 불법 액션은 무시하고 로그만 남긴다.
 
 Semantic Intelligence 계약 [목표]: 입력 = 코드가 만든 compact packet(원문 전량 아님)의 배치 · 출력 = 엄격 스키마 + confidence + provenance,
 변경분만 재분석 · timeout/빈 응답/invalid JSON = 결정론 경로 계속(**LLM 빈칸 ≠ 매매 중단**) · 선정·진입·사이징 import 0(`PLAN.md` BP-8) ·

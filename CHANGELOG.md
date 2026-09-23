@@ -23,6 +23,14 @@
 - **승인 결정 집행**: pyo3 0.29.2(b9788069, RUSTSEC-2026-0176/0177 종결) · `uv.lock` + `[tool.uv].environments` 생산 인터프리터 고정(8c0f8354) · stage 7 권고 존재 = FAIL(762522b1, GPT-0064 PASS) · `stock-surface.exe` + proto/package_set 트리 유도 축(39111507; `config_schema_hash` 정본 부재) · mypy 상위 5파일 0건(2c8e4c07, 1,625→1,251) · Toss 폴러 thin(폐포 375→30, import 4.7s→0.5s) + 무키 소비자 + 실프로세스 교체(03af4000) · 프로세스 골든 머신 전역 named mutex(c90681f4).
 - 도구·문서: cargo-audit·pip-audit 설치, GPT 0057~0064 Resolution 기록, OPS-17 ClockHealth 정책.
 
+## 2026-09-23 — 결정 전부 집행(대표님 "권장대로 처리 전부") + 세션 마감
+
+- **`bars.v2`(3a5a8412)**: 행 단위 `ingested_at_ns`(파이프라인이 봉 close 를 관측한 `now_ns` = 라이브 `NormalizedFact` 와 동일 시각) — v1 파티션은 v1 로 병합 유지(값 발명 0), 새 파티션 v2, `LakeReplaySource` 는 v2 에서만 `IngestClock::Row`; `arrow.bars` 계약 판본 축, `stockcore.bars_schema_json(schema_version=)`.
+- **execd 세대 5(dc7b0a9c)**: `execution_shadow_results` 3 arm append-only 영속(불변식 CHECK·payload FK·market_path digest), `drive` 가 이벤트 인테이크 앞에서 기록, 재drive 바이트 멱등, `ShadowExecutionAdapter::restore`/`HostService::shadow_results` 복원 seam(composition root 배선은 러너 슬라이스).
+- **`config_schema_hash` 코드 유래 + surface 감독(0b0ecc5d)**: `stock_runtime::config::current_config_schema_identity()`(구조 투영 sha256, 드리프트 핀) 로 `release_bundle` 운영자 축 폐기; `stockctl` 이 runtime→execd→surface 순 기동·역순 정지, surface health = STARTING(READY 미선언) 정직 표시.
+- **Toss 원장 actor(3bfd07ad)**: 원장 행이 실제 작성 프로세스(`toss-snapshot-consumer`)를 기록, 과거 행 읽기 호환; 가동 소비자 재기동.
+- **문서 결정 집행**: STRATEGY §11 why_not = IMP-70 §15 8종(§16 감사 기록: self-reviewed, 라벨 계약) · §1 자본 예약 terminal `EXPIRED` · §14 `PENDING_CANCEL → CANCELLED|REJECTED`, `execution_semantics` 1.0.0 유지 · ARCHITECTURE §7 LLM 한 규칙(GPT-0011 ⓐ) · plan/S8 PositionPin 값 철자 `strategy_id`. `HUMAN_SCHEMA_VERSION` 은 이미 3, `stock-ipc` crate 실재 → 이월 결정 종결.
+
 ## 2026-09-22 — S8 WIP 통합(Astra 워크트리 4개 병합) + 95단 cold boot + OPS-15 생산자
 
 - **S8 D 실행 영속 조합(8d0e2fc7)**: `stock-host/execution`(런타임 자본 예약·intent 핸드오프·execd persist-before-adapter·fill/lot 소비자·reconcile truth) + `execution_chain/runtime_execution/execd_execution.sql`; IMP-40 acceptance 골든 11(`tests/execution_persistence.rs`, 6adfd784) — 봉인 주문 재진술이 execd 를 fence 하던 결함 수정.
