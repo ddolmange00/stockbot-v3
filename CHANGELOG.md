@@ -2,6 +2,12 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-23 — 디스크 회수 · Rust incremental off · 맥 회귀 러너(대표님 승인 A·B·근본 해결)
+
+- **디스크 회수**: C: 여유 17.9GB → 160GB. `rust/target` 136.2GB(`incremental` 66.9·`deps` 65.8) `cargo clean` · 워크트리 `wt_fault_soak`(f2498385 = `refs/archive/wt_fault_soak` 보존)·`.claude/worktrees` 2(docs 커밋 = `refs/archive/claude-wt-docs-*`) 제거 · 고아 트리 `C:\pt\wt_lake_pins`·`wt_legacy_retire`(유일 파일 0, 코드는 루트 이력에 존재) · `C:\pt\_pt_*` 51 · GPT 트리 `target-*` 감사 사본 12 · 종료 세션 스크래치 18. GPT 트리 소스(V108 데스크 후보, 커밋 12 + 미커밋 UI 17 = 루트 미반영)와 UI 워크트리 4개는 보존. Ollama 모델 삭제 0(전부 stockbot·crypto·coupangwings 사용, `aibrain:latest` 는 `qwen3.5:9b` 와 blob 공유).
+- **incremental off(aa4d84c5)**: `[profile.dev]`·`[profile.test]` `incremental = false` — 러너·감사에 `CARGO_INCREMENTAL` 환경 변수 불필요. 크기 증가 실측은 `plan/S8.md` 잔여.
+- **맥 회귀 러너**: `DEVELOPMENT.md` §맥 회귀 러너(클론·env·Windows 전용 검증 목록). 기준선 결과는 STATUS 커서.
+
 ## 2026-09-23 — S8 코드 보완 1차 배치(대표님 승인 "전부 승인, 권장대로") · GPT-0056 Resolution 기록(재감사 0059/0062 잔여는 진행 중, UI GO NOT READY)
 
 - **GPT-0056 잔여 P0-6 완결(c858ee23)**: `stockctl legacy-attest`(관리자 1회) 가 Task Scheduler 저장소 전 파일을 `legacy_attestation.v1`(경로·size·mtime·sha256·마커 판정, 호스트 지문·마커 digest 결속, 자기 봉인) 로 봉인하고, 비관리자 스캔은 미판독 파일이 봉인과 동일할 때만 관측 완료로 인정(집합 증가·변경·마커·훼손 = incomplete). `Deployment::inventory` 가 같은 `observe_task_store` 를 호출해 손기동 runtime 의 `complete=true` 구멍 종결. 실측: 폴더 ACL 부여 뒤 296 중 233 판독, 63 = 시스템 작업 자체 DACL.
