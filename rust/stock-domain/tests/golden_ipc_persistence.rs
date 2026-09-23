@@ -1,6 +1,7 @@
 //! Restart, rollback, unsigned order and fail-closed transport storage goldens.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, params};
@@ -27,6 +28,11 @@ fn encoded(channel: Channel, seq: u64, payload: &[u8]) -> Vec<u8> {
     encode(&Frame::new(wire_channel(channel), seq, payload).unwrap())
 }
 
+/// Parallel test threads share the pid, and a coarse clock (microseconds on
+/// macOS) can hand two of them the same timestamp, so the in-process counter
+/// is what keeps every scratch file distinct.
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
@@ -34,8 +40,9 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
         Self(std::env::temp_dir().join(format!(
-            "stock-ipc-persistence-{}-{nanos}.sqlite",
+            "stock-ipc-persistence-{}-{nanos}-{seq}.sqlite",
             std::process::id()
         )))
     }

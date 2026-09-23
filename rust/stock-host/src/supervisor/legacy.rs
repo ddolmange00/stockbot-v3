@@ -808,11 +808,17 @@ mod tests {
     /// The default scan surface includes this machine's own task store, so the
     /// question is asked everywhere rather than only where a configuration
     /// names one. The walk itself is exercised against an isolated store: a
-    /// unit test does not read `%SystemRoot%\System32\Tasks`.
+    /// unit test does not read `%SystemRoot%\System32\Tasks`. Only Windows
+    /// names `SystemRoot`, so the default half is asserted there; the
+    /// configured store is honoured on every platform.
     #[test]
     fn the_default_scan_surface_includes_the_scheduled_task_store() {
-        let store = task_store_path(&Config::default()).expect("Windows always names SystemRoot");
-        assert!(store.ends_with(Path::new("System32/Tasks")), "{store:?}");
+        #[cfg(windows)]
+        {
+            let store =
+                task_store_path(&Config::default()).expect("Windows always names SystemRoot");
+            assert!(store.ends_with(Path::new("System32/Tasks")), "{store:?}");
+        }
 
         let temp = Temp::new("tasks-surface");
         let state = Temp::new("tasks-surface-state");
