@@ -2,6 +2,13 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-23 — 데스크 단계 0 · 훅 인터프리터 · 테스트 맥 이전(d2)
+
+- **데스크 단계 0(61dc833a·567e6daa)**: `plan/UI.md` §14 계약 — Rust `stock-surface serve --repo-root`(읽기 전용 legacy 임포터 → health·safety·index-strip·검색·사전 + `/ws/v1`, 127.0.0.1·GET 전용, 약한 ETag·br/gzip 사전 압축, WS 큐 64) · `ui/desk` Svelte 5 + TS 셸(스플래시·상단 바·주의 띠·레일·오버레이, 7페이지 31서브탭 자리) · RewampUI 3종(부제 해독·테이프 속도 결합·검색 캡슐) · `scripts/perf-gate.mjs`(§11 예산, `switch-background-v1`). 맥 실데이터 게이트 1440/390 88/88, Rust 대상 70·워크스페이스 2,810·UI 69·Python 472 통과, 독립 검수 opus(서버 S1 1·S2 6, 화면 S1 3·S2 11 반영; codex 중계 불통). 잔여 = `plan/UI.md` §13.
+- **훅 인터프리터(2f73bb59)**: 프로젝트 훅 `python3` = Python 설치 관리자 스토어 별칭이 가끔 끝나지 않아 워커 3명이 4시간 멈췄다 → `"${STOCKBOT_HOOK_PY:-python3}"` + PC 전용 `.claude/settings.local.json`(Windows = Python 3.12). 수정 뒤 별칭 프로세스 0.
+- **레거시 러너·분석 워커 정지(대표님 승인, 18:34)**: STATUS 의 "정지 유지"와 달리 09-22 20:22부터 가동 중이었다(러너 CPU 누적 14.5시간·1.1GB). 되살리는 예약 작업 없음.
+- **테스트 맥 이전(대표님 지시)**: 작업별 트리 `~/orca/stockbot-v3-d2`(target APFS 복제) + `~/orca/stockbot-v3-d2-logs/{run.sh,apply_sync.sh}`, 변경 파일만 tar 동기화 · 맥 Chrome for Testing 154 설치(대표님 승인).
+
 ## 2026-09-23 — 디스크 회수 · Rust incremental off · 맥 회귀 러너(대표님 승인 A·B·근본 해결)
 
 - **디스크 회수**: C: 여유 17.9GB → 160GB. `rust/target` 136.2GB(`incremental` 66.9·`deps` 65.8) `cargo clean` · 워크트리 `wt_fault_soak`(f2498385 = `refs/archive/wt_fault_soak` 보존)·`.claude/worktrees` 2(docs 커밋 = `refs/archive/claude-wt-docs-*`) 제거 · 고아 트리 `C:\pt\wt_lake_pins`·`wt_legacy_retire`(유일 파일 0, 코드는 루트 이력에 존재) · `C:\pt\_pt_*` 51 · GPT 트리 `target-*` 감사 사본 12 · 종료 세션 스크래치 18. GPT 트리 소스(V108 데스크 후보, 커밋 12 + 미커밋 UI 17 = 루트 미반영)와 UI 워크트리 4개는 보존. Ollama 모델 삭제 0(전부 stockbot·crypto·coupangwings 사용, `aibrain:latest` 는 `qwen3.5:9b` 와 blob 공유).
