@@ -531,6 +531,7 @@ def test_ensure_worker_replaces_only_a_proven_stale_worker(
     worker_log = tmp_path / "worker.log"
     monkeypatch.setattr(desk, "_REPO", tmp_path)
     monkeypatch.setattr(desk, "_WORKER_LOG", worker_log)
+    monkeypatch.setattr(desk, "_WORKER_SPAWN_LOG", tmp_path / "worker.spawn.log")
     monkeypatch.setattr(desk, "_TRADE_ENV", tmp_path / "missing.env")
     monkeypatch.setattr(desk, "_WORKER_HEALTH_WAIT_S", 0.0)
     monkeypatch.setattr(desk.time, "sleep", lambda _seconds: None)

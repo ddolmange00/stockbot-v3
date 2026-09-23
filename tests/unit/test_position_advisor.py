@@ -613,6 +613,7 @@ class TestGenerationAndCache:
         advice, cached = generate_position_advice(
             _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
             state_dir=tmp_path, generate_fn=lambda _model, _facts: raw,
+            knowledge_root=tmp_path / "knowledge",
         )
 
         assert cached is False
@@ -631,6 +632,7 @@ class TestGenerationAndCache:
         advice, cached = generate_position_advice(
             _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
             state_dir=tmp_path, generate_fn=generate,
+            knowledge_root=tmp_path / "knowledge",
         )
 
         assert len(calls) == 2 and cached is False
@@ -652,6 +654,7 @@ class TestGenerationAndCache:
         generate_position_advice(
             _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
             state_dir=tmp_path, generate_fn=generate,
+            knowledge_root=tmp_path / "knowledge",
         )
 
         issues = calls[1]["이전_출력_검증_실패"]["수정할_항목"]
@@ -672,6 +675,7 @@ class TestGenerationAndCache:
         advice, _cached = generate_position_advice(
             _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
             state_dir=tmp_path, generate_fn=generate,
+            knowledge_root=tmp_path / "knowledge",
         )
 
         assert advice["strategy"] == ["20,000 이탈 시 전량 정리"]
@@ -685,6 +689,7 @@ class TestGenerationAndCache:
         with pytest.raises(PositionAdviceUnavailable, match="connection refused"):
             generate_position_advice(
                 _position(), _review(), analysis=_analysis(), state_dir=tmp_path,
+                knowledge_root=tmp_path / "knowledge",
                 generate_fn=broken,
             )
         assert not position_advice_path(tmp_path, "319400").exists()
@@ -699,14 +704,17 @@ class TestGenerationAndCache:
         first, first_cached = generate_position_advice(
             _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
             state_dir=tmp_path, generate_fn=generate,
+            knowledge_root=tmp_path / "knowledge",
         )
         second, second_cached = generate_position_advice(
             _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
             state_dir=tmp_path, generate_fn=generate,
+            knowledge_root=tmp_path / "knowledge",
         )
         forced, forced_cached = generate_position_advice(
             _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
             state_dir=tmp_path, generate_fn=generate, force=True,
+            knowledge_root=tmp_path / "knowledge",
         )
 
         assert first_cached is False and second_cached is True and forced_cached is False
@@ -777,7 +785,8 @@ class TestGenerationAndCache:
             return _valid_output()
 
         args = {"analysis": _analysis(), "scenarios": _SCENARIOS,
-                "state_dir": tmp_path, "generate_fn": generate}
+                "state_dir": tmp_path, "knowledge_root": tmp_path / "knowledge",
+                "generate_fn": generate}
         generate_position_advice(_position(), _review(), **args)
         _, cached_same = generate_position_advice(_position(), _review(), **args)
         monkeypatch.setattr(position_advisor, "PROMPT_REVISION", "position_advisor.v9.0badcafe")

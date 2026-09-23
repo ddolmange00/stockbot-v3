@@ -15,7 +15,9 @@
 
 use std::sync::{Mutex, MutexGuard};
 
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED_0, WAIT_OBJECT_0};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, INFINITE, ReleaseMutex, WaitForSingleObject,
 };
@@ -23,14 +25,16 @@ use windows_sys::Win32::System::Threading::{
 /// One name per installation of these goldens; `Local\` scopes it to the
 /// interactive session that runs the tests, which is where every worktree's
 /// test binary lives.
-const NAME: &str = "Local\\stockbot-v3-process-golden";
+const NAME: &str = r"Local\stockbot-v3-process-golden";
 
 /// Held for the whole life of one test that starts services.
 pub struct MachineGuard {
     _local: MutexGuard<'static, ()>,
+    #[cfg(windows)]
     handle: HANDLE,
 }
 
+#[cfg(windows)]
 impl Drop for MachineGuard {
     fn drop(&mut self) {
         // SAFETY: `handle` is the mutex this guard acquired in `serial`; it is
@@ -42,12 +46,17 @@ impl Drop for MachineGuard {
     }
 }
 
-/// Serialises across every test binary and worktree on this machine.
-pub fn serial() -> MachineGuard {
+fn local() -> MutexGuard<'static, ()> {
     static LOCAL: Mutex<()> = Mutex::new(());
-    let local = LOCAL
+    LOCAL
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Serialises across every test binary and worktree on this machine.
+#[cfg(windows)]
+pub fn serial() -> MachineGuard {
+    let local = local();
     let name: Vec<u16> = NAME.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: `name` is NUL-terminated UTF-16 and outlives the call; a null
     // security descriptor gives the default DACL of this session.
@@ -68,4 +77,14 @@ pub fn serial() -> MachineGuard {
         _local: local,
         handle,
     }
+}
+
+/// The process goldens run on Windows only (named pipes, Task Scheduler
+/// store, process inventory). Elsewhere the guard is the in-process mutex
+/// alone, so the test binaries still compile for `cargo check --workspace
+/// --all-targets` on the Mac regression runner; their tests are not expected
+/// to pass there.
+#[cfg(not(windows))]
+pub fn serial() -> MachineGuard {
+    MachineGuard { _local: local() }
 }

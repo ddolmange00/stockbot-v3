@@ -1156,6 +1156,9 @@ def test_the_worker_loop_calls_the_admission_drain_every_tick(monkeypatch, dirs)
     # 차단으로는 막히지 않는다 — 계층 루트를 tmp 로 갈아끼워 실 data/ 를 건드리지 못하게 한다.
     # (2026-09-06 실측: 이 테스트가 실 ``data/observe/owner_requests.json`` 을 만들었다.)
     monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    # main() 은 틱 전에 미장 유니버스 마스터도 갱신한다(SU-1) — 그 캐시는 실 data/us/observe
+    # 기본 경로라 여기서 차단한다(2026-09-23 맥 러너 실측: 이 테스트가 실 트리에 universe/ 를 만들었다).
+    monkeypatch.setattr(worker, "_refresh_us_universe", lambda: None)
     # 이 검증의 범위는 동기 worker tick 이다. main() 은 운영 시 surface/섹터/US scan/WS
     # daemon 도 함께 기동하므로 그대로 호출하면 pytest 프로세스 안에 실제 data 루트를 쓰는
     # 백그라운드 스레드가 남는다. 2026-08-06 전수 테스트에서 이 스레드가 약 2분 뒤

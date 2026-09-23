@@ -531,8 +531,9 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
         "now": now,
         "market_context_refresh": lambda _cutoff: calls.append("context"),
     }
-    first = subject.refresh_desk_market_data(Settings({}, "test"), **kwargs)
-    second = subject.refresh_desk_market_data(Settings({}, "test"), **kwargs)
+    settings = Settings({"DATA_OBSERVE_DIR": str(tmp_path / "observe")}, "test")
+    first = subject.refresh_desk_market_data(settings, **kwargs)
+    second = subject.refresh_desk_market_data(settings, **kwargs)
 
     assert first.attempted == (
         "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",

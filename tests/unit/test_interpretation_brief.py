@@ -57,18 +57,18 @@ def test_generates_validates_and_caches(tmp_path):
             "caveats": "7B 로컬 해석 — 참고용.",
         }
 
-    b = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    b = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     assert b is not None and b["market_thesis"].startswith("코스피")
     assert len(b["news_notes"]) == 1  # 환각 뉴스 차단
     assert b["news_notes"][0]["headline"] == "Iran hits Gulf states after strikes"
     assert b["kr_news_notes"][0]["title"] == "삼성전자 신규 수주"
     assert b["model"] and b["source_fingerprint"]
     # 같은 fingerprint = 재생성 0
-    refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     assert len(calls) == 1
     # 스캔 갱신(fingerprint 변경) = 재생성
     _write_snap(tmp_path, _snapshot(created="2026-07-19T02:00:00+00:00"))
-    refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     assert len(calls) == 2
 
 
@@ -82,18 +82,18 @@ def test_live_timestamp_only_refresh_is_coalesced_but_scan_change_is_immediate(t
         calls.append(model)
         return {"market_thesis": "정상 해석."}
 
-    first = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    first = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     assert first is not None and first["structural_fingerprint"]
 
     snap["us_market"]["futures_live"]["fetched_at_utc"] = "2026-07-19T01:01:00Z"
     _write_snap(tmp_path, snap)
-    kept = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    kept = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     assert kept == first
     assert len(calls) == 1
 
     snap["candidates"]["created_at_utc"] = "2026-07-19T02:00:00+00:00"
     _write_snap(tmp_path, snap)
-    refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     assert len(calls) == 2
 
 
@@ -182,6 +182,7 @@ def test_strong_kr_close_cannot_be_described_as_broad_weakness(tmp_path) -> None
     brief = refresh_interpretation_brief(
         tmp_path,
         obs,
+        knowledge_root=tmp_path / "knowledge",
         now=_NOW,
         generate_fn=lambda _model, _facts: {"market_thesis": "국장은 전반 약세 국면입니다."},
     )
@@ -206,7 +207,8 @@ def test_context_summaries_cannot_claim_input_is_missing_when_rows_exist(tmp_pat
     obs = _write_snap(tmp_path, snap)
 
     brief = refresh_interpretation_brief(
-        tmp_path, obs, now=_NOW, generate_fn=lambda _model, _facts: {
+        tmp_path, obs, knowledge_root=tmp_path / "knowledge",
+        now=_NOW, generate_fn=lambda _model, _facts: {
             "market_thesis": "국장 사실을 확인했다.",
             "flow_summary": "입력에 없음",
             "external_products_summary": "상품이 움직였다.",
@@ -220,12 +222,12 @@ def test_context_summaries_cannot_claim_input_is_missing_when_rows_exist(tmp_pat
 
 def test_illegal_output_dropped_keeps_old(tmp_path):
     obs = _write_snap(tmp_path, _snapshot())
-    ok = refresh_interpretation_brief(tmp_path, obs, now=_NOW,
+    ok = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW,
                                       generate_fn=lambda m, f: {"market_thesis": "정상 해석."})
     assert ok is not None
     # 다음 사이클: LLM 이 스키마 밖 출력 → 전체 드롭·구 브리핑 유지
     _write_snap(tmp_path, _snapshot(created="2026-07-19T03:00:00+00:00"))
-    kept = refresh_interpretation_brief(tmp_path, obs, now=_NOW,
+    kept = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW,
                                         generate_fn=lambda m, f: "그냥 문자열")
     assert kept is not None and kept["market_thesis"] == "정상 해석."
 
@@ -236,7 +238,7 @@ def test_generator_exception_fail_soft(tmp_path):
     def boom(m, f):
         raise RuntimeError("ollama down")
 
-    assert refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=boom) is None
+    assert refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=boom) is None
     assert not (tmp_path / INTERPRETATION_FILENAME).exists()
 
 
@@ -267,7 +269,7 @@ def test_kr_notes_bind_symbol_and_severity(tmp_path):
                                    {"title": "삼성전자 신규 수주", "implication": "bad",
                                     "severity": 7.0}]}  # 범위 밖 = None
 
-    b = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    b = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     n0 = b["kr_news_notes"][0]
     assert n0["symbol"] == "005930" and n0["severity"] == 0.7
     assert b["kr_news_notes"][1]["severity"] is None
@@ -303,7 +305,7 @@ def test_sector_hints_membership_and_caution_loader(tmp_path):
                     {"sector": "에너지", "direction": "옆세"},           # 방향 불량 = 드롭
                 ]}
 
-    b = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    b = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     assert b["kr_sector_hints"] == [
         {"sector": "에너지", "direction": "약세"}, {"sector": "은행", "direction": "강세"}]
     from stockbot.analysis.interpretation_brief import load_caution_sectors
@@ -366,7 +368,8 @@ def test_ollama_call_binds_input_pools_as_json_schema_enums(tmp_path, monkeypatc
 
     monkeypatch.setattr(interpretation_brief.httpx, "post", fake_post)
     brief = refresh_interpretation_brief(
-        tmp_path, obs, now=_NOW, generate_fn=interpretation_brief._default_generate,
+        tmp_path, obs, knowledge_root=tmp_path / "knowledge",
+        now=_NOW, generate_fn=interpretation_brief._default_generate,
     )
 
     schema = seen["format"]
@@ -410,6 +413,6 @@ def test_ambiguous_title_prefix_dropped(tmp_path):
                     {"title": shared + " 삼성전자", "implication": "i", "severity": 0.5},  # 정확 → 통과
                 ]}
 
-    b = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    b = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     assert len(b["kr_news_notes"]) == 1
     assert b["kr_news_notes"][0]["symbol"] == "005930" and b["kr_news_notes"][0]["severity"] == 0.5

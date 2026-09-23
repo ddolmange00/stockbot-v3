@@ -330,6 +330,78 @@ def _guard_real_us_ledger_and_state_writes():
         setattr(module, name, original)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _guard_real_data_tree_mutations():
+    """실 ``data/`` 트리 전체(KR·US 4계층·knowledge·inbox)에 대한 **모든 변경**을 audit hook 으로 거부한다.
+
+    위 write_json 가드는 durable JSON 경로만 본다 — sqlite(knowledge index)·``write_text``(NASDAQ
+    유니버스 캐시)·``mkdir``(spawn 로그 부모)는 그 사이로 빠졌다. 실측(2026-09-23, 맥 러너의 빈 클론):
+    전수 pytest 뒤 ``data/state/kis_*_master.json``·``data/knowledge``·``data/observe`` 가 생겨 있었고,
+    Windows 데스크에선 실 ``data/`` 가 이미 있어 어떤 가드에도 안 걸린 채 조용히 덮어썼다(주문 런타임이
+    설정된 state 디렉터리를 업종 마스터 캐시에 넘기지 않던 것이 주범).
+
+    ``sys.addaudithook`` 은 open(쓰기 모드)·os.mkdir·os.rename·os.remove·os.rmdir·shutil.rmtree·
+    sqlite3.connect 를 프로세스 전역으로 본다(해제 API 가 없고 해제할 이유도 없다). 상대 경로는
+    **호출 시점 cwd** 기준이다 — ``monkeypatch.chdir(tmp_path)`` 뒤의 ``data/…`` 는 실 트리가
+    아니다. 거부는 ``pytest.fail``(BaseException) 이라 프로덕션 fail-soft ``except Exception`` 이
+    삼키지 못한다. 자체 검증 = ``tests/unit/test_real_data_tripwire.py``.
+    """
+    real_data = os.path.normcase(str((Path(__file__).resolve().parents[1] / "data").resolve()))
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+    mutating = {"os.remove", "os.rmdir", "shutil.rmtree", "sqlite3.connect"}
+
+    def _real(target) -> str | None:
+        if target is None or isinstance(target, int):
+            return None
+        try:
+            resolved = os.path.normcase(os.path.abspath(os.fsdecode(target)))
+        except (TypeError, ValueError):
+            return None
+        if resolved == real_data or resolved.startswith(real_data + os.sep):
+            return resolved
+        return None
+
+    def _fd_relative(fd) -> bool:
+        return fd is not None and fd != -1
+
+    def _hook(event: str, args: tuple) -> None:
+        # dir_fd 가 붙은 호출(shutil.rmtree 의 fd 기반 삭제 등)은 basename 만 넘어와 cwd 로 해석하면
+        # 오탐이다(실측: pytest basetemp 정리의 ``os.rmdir("data", dir_fd=…)``) — fd 상대 경로는 본다고
+        # 판정할 수 없으므로 건너뛴다. CPython 은 os.* 이벤트의 기본 dir_fd 를 None 이 아니라 -1 로
+        # 싣는다(shutil.rmtree 만 None).
+        if event == "open":
+            mode, flags = args[1], args[2]
+            if mode is None:
+                if not (flags & write_flags):
+                    return
+            elif not any(ch in str(mode) for ch in "wax+"):
+                return
+            hit = _real(args[0])
+        elif event == "os.mkdir":
+            if len(args) > 2 and _fd_relative(args[2]):
+                return
+            hit = _real(args[0])
+        elif event in mutating:
+            if len(args) > 1 and _fd_relative(args[1]):
+                return
+            hit = _real(args[0])
+        elif event == "os.rename":
+            if any(_fd_relative(fd) for fd in args[2:4]):
+                return
+            hit = _real(args[0]) or _real(args[1])
+        else:
+            return
+        if hit is not None:
+            pytest.fail(
+                f"test mutated the REAL data tree ({event} {hit}) — 상태·관측·지식·인박스 경로를 "
+                "tmp_path 로 주입하라(CWD 상대 기본값·settings 미주입 호출이 실 저장소 트리로 떨어진다)",
+                pytrace=False,
+            )
+
+    sys.addaudithook(_hook)
+    yield
+
+
 # ---------------------------------------------------------------------------
 # Local-LLM (Ollama) network guard
 # ---------------------------------------------------------------------------
