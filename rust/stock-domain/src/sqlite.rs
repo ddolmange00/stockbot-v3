@@ -234,7 +234,16 @@ pub const EXECUTION_DDL: &str = concat!(
 /// `CHECK` moves.
 /// Generation 3 adds the local IPC checkpoint and transactional outbox.
 /// Generation 4 adds the composed execution journal and would-submit evidence.
-pub const EXECUTION_SCHEMA_VERSION: i64 = 4;
+///
+/// Generation 5 adds `execution_shadow_results`, the durable `IMP-80` §9/§13
+/// three-arm `ShadowTradeResult` ([`EXECD_EXECUTION_DDL`]). Generation 4 held
+/// only the REALISTIC arm, and only as the `OrderEvent` fills it produced, so the
+/// IDEAL and STRESSED arms were lost on restart and §8 calibration had nothing
+/// durable to read. Purely additive, so the migration is the DDL itself — which
+/// is also why [`migrate::EXECUTION_MIGRATIONS`] stops pointing its 3 → 4 step at
+/// this constant and uses a frozen generation-4 copy instead: a step must produce
+/// the generation it names.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 5;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_CONTROL_DDL: &str = include_str!("../migrations/human_control.sql");

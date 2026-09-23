@@ -389,8 +389,8 @@ fn a_generation_one_runtime_file_is_migrated_in_place() {
     );
 }
 
-/// A committed generation-1 `execution.sqlite` opens as generation 3 with its
-/// orders, fills and the foreign key between them intact.
+/// A committed generation-1 `execution.sqlite` opens at the current generation
+/// with its orders, fills and the foreign key between them intact.
 #[test]
 fn a_generation_one_execution_file_is_migrated_in_place() {
     let scratch = Scratch::new("execution-1-to-2");
@@ -964,7 +964,12 @@ fn the_declared_paths_match_the_committed_generations() {
         .collect();
     assert_eq!(
         execution,
-        vec![(1, 2), (2, 3), (3, sqlite::EXECUTION_SCHEMA_VERSION)]
+        vec![
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (4, sqlite::EXECUTION_SCHEMA_VERSION)
+        ]
     );
 
     let human: Vec<(i64, i64)> = migrate::HUMAN_MIGRATIONS
@@ -1179,6 +1184,135 @@ fn runtime_generation_7_to_8_carries_every_row() {
         sqlite::RUNTIME_DDL,
         sqlite::RUNTIME_SCHEMA_VERSION,
         Durability::Normal,
+    )
+    .expect("the migrated file opens");
+    drop(db);
+}
+
+/// Generation 4 → 5 adds `execution_shadow_results` and nothing else: every row
+/// of every older table survives, the new table starts empty, and a failure after
+/// the real DDL leaves the file at generation 4 with no half-created table.
+///
+/// Empty is the point here too. An arm result is a measurement of one simulation
+/// against one tape, so a migration that invented a row would be asserting a
+/// simulation nobody ran — and `IMP-80` §8 calibration reads exactly these rows.
+///
+/// It also pins the frozen-copy rule: the 3 → 4 step uses a generation-4 copy of
+/// `execd_execution.sql`, so a file that has just reached generation 4 must **not**
+/// already carry the generation-5 table.
+#[test]
+fn execution_generation_4_to_5_carries_every_row() {
+    let scratch = Scratch::new("execution-4-to-5");
+    write_generation_one(scratch.path(), EXECUTION_V1, EXECUTION_ROWS);
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Execution, 1, 4).expect("reach generation 4");
+
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'execution_shadow_results'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("query"),
+        0,
+        "the 3 -> 4 step must produce generation 4, not generation 5"
+    );
+
+    let before: Vec<(String, i64, String)> = [
+        "orders",
+        "fills",
+        "execution_reconcile",
+        "idempotency_keys",
+        "execution_would_submits",
+    ]
+    .into_iter()
+    .map(|table| {
+        (
+            table.to_owned(),
+            count(&conn, table),
+            table_sql(&conn, table),
+        )
+    })
+    .collect();
+    // `execution_would_submits` is created empty by the 3 -> 4 step; the rest of
+    // the fixture carries rows across it.
+    assert!(
+        before
+            .iter()
+            .all(|(table, rows, _)| *rows > 0 || table == "execution_would_submits")
+    );
+
+    let step = DbKind::Execution
+        .migrations()
+        .iter()
+        .find(|migration| migration.from == 4)
+        .expect("the 4 -> 5 step is declared");
+    let fail = Migration {
+        from: 5,
+        to: 5,
+        steps: &["INSERT INTO missing_shadow_migration_table VALUES (1)"],
+    };
+    assert!(migrate::apply_plan(&mut conn, &[step, &fail], 4, 5).is_err());
+    assert_eq!(user_version(scratch.path()), 4);
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master
+              WHERE name IN ('execution_shadow_results',
+                             'execution_shadow_results_no_update',
+                             'execution_shadow_results_no_delete')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("query"),
+        0,
+        "a rolled-back migration leaves no table and no trigger behind"
+    );
+
+    let report = migrate::migrate(
+        &mut conn,
+        DbKind::Execution,
+        4,
+        sqlite::EXECUTION_SCHEMA_VERSION,
+    )
+    .expect("generation 4 migrates");
+    assert_eq!(
+        (
+            report.from,
+            report.to,
+            report.steps_applied,
+            report.rows_rewritten
+        ),
+        (4, sqlite::EXECUTION_SCHEMA_VERSION, 1, 0)
+    );
+    assert_eq!(
+        user_version(scratch.path()),
+        sqlite::EXECUTION_SCHEMA_VERSION
+    );
+    for (table, rows, sql) in &before {
+        assert_eq!(count(&conn, table), *rows, "{table} lost rows");
+        assert_eq!(&table_sql(&conn, table), sql, "{table} was rewritten");
+    }
+    assert_eq!(count(&conn, "execution_shadow_results"), 0);
+    assert_eq!(
+        migrate::migrate(
+            &mut conn,
+            DbKind::Execution,
+            sqlite::EXECUTION_SCHEMA_VERSION,
+            sqlite::EXECUTION_SCHEMA_VERSION
+        )
+        .expect("a current file")
+        .steps_applied,
+        0
+    );
+
+    // And the migrated file opens as execd's own, DDL and lease included.
+    drop(conn);
+    let db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockExecd,
+        sqlite::EXECUTION_DDL,
+        sqlite::EXECUTION_SCHEMA_VERSION,
+        Durability::Full,
     )
     .expect("the migrated file opens");
     drop(db);

@@ -451,6 +451,58 @@ impl World {
         result
     }
 
+    /// Drops execd and opens the same file again. A real restart: the adapter's
+    /// in-memory triple goes with the process, and only the rows remain.
+    fn restart_execd(&mut self) {
+        drop(self.execd.take());
+        let now = self.tick();
+        self.execd =
+            Some(HostService::open(&self.dir.0, K::Execd, "shadow", now, policy(), 8_000).unwrap());
+        let now = self.tick();
+        let hello_runtime = self.runtime().begin_connection(now).unwrap();
+        let hello_execd = self.execd().begin_connection(now).unwrap();
+        self.runtime().receive_frame(hello_execd, now).unwrap();
+        self.execd().receive_frame(hello_runtime, now).unwrap();
+    }
+
+    /// The `(arm, headline, result_json)` rows for one intent, in arm order.
+    fn shadow_rows(&self, id: &str) -> Vec<(String, i64, String)> {
+        let db = self.db(K::Execd);
+        let mut stmt = db
+            .prepare(
+                "SELECT arm,headline,result_json FROM execution_shadow_results \
+                 WHERE intent_id=?1 ORDER BY arm",
+            )
+            .unwrap();
+        stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// The mirrored measurement columns of one arm.
+    fn shadow_mirror(&self, id: &str, arm: Arm) -> (i64, Option<i64>, i64, i64, i64, i64, String) {
+        self.db(K::Execd)
+            .query_row(
+                "SELECT filled_qty_raw,avg_fill_raw,fees_raw,pnl_raw,mfe_raw,mae_raw,\
+                        precision_tier \
+                 FROM execution_shadow_results WHERE intent_id=?1 AND arm=?2",
+                rusqlite::params![id, arm.code()],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .unwrap()
+    }
+
     fn order_state(&self, id: &str) -> String {
         self.db(K::Execd)
             .query_row("SELECT state FROM orders WHERE order_id=?1", [id], |r| {
@@ -1017,4 +1069,234 @@ fn shadow_never_submits() {
         ),
         1
     );
+}
+
+/// `IMP-80` §9/§13, execution generation 5: all three arms are durable, and a
+/// restarted execd hands them back byte-identically.
+///
+/// Before this table only the REALISTIC arm reached the ledger, and only as the
+/// fills it produced — `OrderEvent` carries no arm — so IDEAL and STRESSED died
+/// with the process and §8 calibration had nothing to read. The assertion that
+/// matters is the second half: the fresh adapter starts with **no** triple, and
+/// what it gets back from `HostService::shadow_results` equals what the first
+/// process held, field for field and byte for byte.
+#[test]
+fn three_arm_results_are_durable_and_survive_execd_restart() {
+    let mut world = World::new();
+    let mut adapter = shadow_adapter();
+    let (id, result) = run_buy(
+        &mut world,
+        &mut adapter,
+        "int-durable",
+        SHARES,
+        None,
+        |at| {
+            vec![
+                regular(at, BID, PRICE, 10_000, Quality::Healthy),
+                regular(at + 1, BID, PRICE, 10_000, Quality::Healthy),
+            ]
+        },
+    );
+    result.unwrap();
+
+    let before = adapter.arms(&id).expect("three arms are recorded").clone();
+    let rows = world.shadow_rows(&id);
+    assert_eq!(
+        rows.iter()
+            .map(|(arm, _, _)| arm.clone())
+            .collect::<Vec<_>>(),
+        vec!["IDEAL", "REALISTIC", "STRESSED"],
+        "all three arms are stored, not only the headline"
+    );
+    assert_eq!(
+        rows.iter()
+            .map(|(arm, headline, _)| (arm.as_str(), *headline))
+            .collect::<Vec<_>>(),
+        vec![("IDEAL", 0), ("REALISTIC", 1), ("STRESSED", 0)]
+    );
+    // The stored bytes are the serialized result, not a re-rendering of it.
+    for (arm_code, _, body) in &rows {
+        let arm = Arm::ALL
+            .into_iter()
+            .find(|candidate| candidate.code() == arm_code)
+            .expect("a stored arm names one of the three");
+        assert_eq!(body, &serde_json::to_string(before.get(arm)).unwrap());
+    }
+
+    world.restart_execd();
+    let mut restarted = shadow_adapter();
+    assert!(
+        restarted.arms(&id).is_none(),
+        "a fresh process holds no triple until the rows are seated back"
+    );
+
+    let sets = world.execd().shadow_results().unwrap();
+    assert_eq!(sets.len(), 1, "one driven intent, one result set");
+    restarted.restore(sets[0].clone()).unwrap();
+
+    let after = restarted.arms(&id).expect("the triple is restored");
+    assert_eq!(after, &before, "the restored triple is not the stored one");
+    for arm in Arm::ALL {
+        assert_eq!(
+            serde_json::to_string(after.get(arm)).unwrap(),
+            serde_json::to_string(before.get(arm)).unwrap(),
+            "{} is not byte-identical across the restart",
+            arm.code()
+        );
+    }
+    assert_eq!(after.simulated_at_ns(), before.simulated_at_ns());
+    assert_eq!(after.market_path_hash(), before.market_path_hash());
+    assert_eq!(after.market_path_hash().len(), 64);
+
+    // Restoring the same set twice is the same fact; a contradicting one is not.
+    restarted.restore(sets[0].clone()).unwrap();
+    let other = {
+        let mut twin_world = World::new();
+        let mut twin = shadow_adapter();
+        let (_, twin_result) = run_buy(
+            &mut twin_world,
+            &mut twin,
+            "int-durable",
+            SHARES,
+            None,
+            |at| {
+                vec![
+                    regular(at, BID, PRICE, 9_000, Quality::Healthy),
+                    regular(at + 1, BID, PRICE, 9_000, Quality::Healthy),
+                ]
+            },
+        );
+        twin_result.unwrap();
+        twin_world.execd().shadow_results().unwrap()[0].clone()
+    };
+    assert_ne!(
+        other.market_path_hash(),
+        before.market_path_hash(),
+        "a different tape must digest differently"
+    );
+    assert!(
+        restarted.restore(other).is_err(),
+        "two different triples for one intent is a refusal, not an overwrite"
+    );
+}
+
+/// `execution_shadow_results` is append-only, like `execution_events`: an arm
+/// result is a measurement, and a measurement is not edited. A re-drive on the
+/// same evidence adds nothing rather than rewriting the rows.
+#[test]
+fn shadow_results_are_append_only() {
+    let mut world = World::new();
+    let mut adapter = shadow_adapter();
+    let (id, result) = run_buy(&mut world, &mut adapter, "int-append", SHARES, None, |at| {
+        vec![regular(at, BID, PRICE, 10_000, Quality::Healthy)]
+    });
+    result.unwrap();
+    assert_eq!(world.shadow_rows(&id).len(), 3);
+
+    let db = world.db(K::Execd);
+    db.pragma_update(None, "foreign_keys", "ON").unwrap();
+    for statement in [
+        "UPDATE execution_shadow_results SET pnl_raw = 0",
+        "UPDATE execution_shadow_results SET market_path_hash = 'x'",
+        "DELETE FROM execution_shadow_results",
+    ] {
+        let refused = db.execute(statement, []).expect_err("must be refused");
+        assert!(
+            refused.to_string().contains("append-only"),
+            "{statement} must be refused by the trigger, not by chance: {refused}"
+        );
+    }
+    // A foreign key, not a loose column: an arm result needs the would-submit
+    // payload the same chain wrote before `simulate` was reached.
+    let digest = "e".repeat(64);
+    let orphan = db.execute(
+        "INSERT INTO execution_shadow_results \
+           (intent_id,arm,headline,decision_id,fill_model_version,cost_model_version,\
+            filled_qty_raw,avg_fill_raw,price_scale,fees_raw,pnl_raw,mfe_raw,mae_raw,\
+            money_scale,precision_tier,result_json,simulated_at_ns,market_path_hash,payload_hash) \
+         VALUES ('int-missing','IDEAL',0,'dec','f','c',0,NULL,NULL,0,0,0,0,0,'QUOTE','{}',1,?1,?1)",
+        [&digest],
+    );
+    let orphan = orphan.expect_err("an arm result without a payload must be refused");
+    assert!(
+        orphan.to_string().contains("FOREIGN KEY"),
+        "the refusal must be the foreign key, not a CHECK: {orphan}"
+    );
+    drop(db);
+
+    // Driving the same, already terminal order again writes no fourth row.
+    let now = world.now();
+    world.drive(&id, &mut adapter, now).unwrap();
+    assert_eq!(world.shadow_rows(&id).len(), 3);
+}
+
+/// The REALISTIC row and the fill ledger describe one execution: the arm whose
+/// `headline` flag is set is the arm whose fills became `OrderEvent`s, so its
+/// quantity and average price are the ledger's, and the mirrored columns are the
+/// ones inside `result_json`.
+#[test]
+fn headline_arm_matches_the_persisted_fill_events() {
+    let mut world = World::new();
+    let mut adapter = shadow_adapter();
+    let (id, result) = run_buy(
+        &mut world,
+        &mut adapter,
+        "int-headline",
+        SHARES,
+        None,
+        |at| {
+            vec![
+                regular(at, BID, PRICE, 10_000, Quality::Healthy),
+                regular(at + 1, BID, PRICE, 10_000, Quality::Healthy),
+            ]
+        },
+    );
+    result.unwrap();
+
+    let fills = world.fills(&id);
+    assert_eq!(fills.len(), 1, "one point, one fill");
+    let (_, ledger_qty, ledger_price, ledger_fee) = fills[0].clone();
+
+    let (filled, avg, fees, pnl, mfe, mae, tier) = world.shadow_mirror(&id, Arm::Realistic);
+    assert_eq!(filled, ledger_qty, "the headline quantity is the ledger's");
+    assert_eq!(
+        avg,
+        Some(ledger_price),
+        "the headline price is the ledger's"
+    );
+    // The same charge at two scales: the arm keeps the exact figure at the fee
+    // rate scale and the ledger event carries it rounded **up** to the account's
+    // money scale, so neither is the other's raw integer and only the sign and
+    // the presence of a charge are comparable here.
+    assert!(
+        fees > 0 && ledger_fee > 0,
+        "a simulated fill still pays the §10 schedule on both ledgers"
+    );
+
+    // The mirror is the JSON, not a second computation of it.
+    let arms = adapter.arms(&id).expect("three arms are recorded");
+    let realistic = arms.get(Arm::Realistic);
+    assert_eq!(
+        (filled, avg, fees, pnl, mfe, mae, tier.as_str()),
+        (
+            realistic.filled_qty().raw(),
+            realistic.avg_fill().map(|price| price.raw()),
+            realistic.fees().raw(),
+            realistic.pnl().raw(),
+            realistic.mfe().raw(),
+            realistic.mae().raw(),
+            realistic.precision_tier().code(),
+        )
+    );
+
+    // And only that arm claims the ledger: the other two are counterfactuals.
+    for arm in [Arm::Ideal, Arm::Stressed] {
+        let (_, other, _, _, _, _, _) = world.shadow_mirror(&id, arm);
+        assert_ne!(
+            other,
+            Some(ledger_price),
+            "{} must not price at the headline",
+            arm.code()
+        );
+    }
 }

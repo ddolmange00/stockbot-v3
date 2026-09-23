@@ -447,6 +447,26 @@ CREATE INDEX IF NOT EXISTS ix_orders_state ON orders (state, account_id);
 CREATE INDEX IF NOT EXISTS ix_orders_broker_id ON orders (broker_order_id);
 ";
 
+/// `migrations/execd_execution.sql` **as generation 4 wrote it**.
+///
+/// Same rule as [`RUNTIME_EXECUTION_5`]: a step has to produce the generation it
+/// names. Generation 5 adds `execution_shadow_results` to the same file, so a
+/// 3 → 4 step pointing at the live [`super::EXECD_EXECUTION_DDL`] constant would
+/// land a generation-3 file on generation 4 already carrying the generation-5
+/// table, and the 4 → 5 step would then be a no-op that claims to have added it.
+/// The live constant belongs to bootstrap (generation 5 today); this frozen copy
+/// belongs to the path.
+const EXECD_EXECUTION_4: &str = "\
+CREATE TABLE IF NOT EXISTS execution_would_submits (
+  intent_id TEXT NOT NULL PRIMARY KEY REFERENCES execution_intents(intent_id),
+  payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
+  payload_hash TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('REPLAY','SHADOW','LIVE_DRY_RUN')),
+  created_at_ns INTEGER NOT NULL,
+  real_submit_count INTEGER NOT NULL CHECK(real_submit_count = 0)
+) STRICT;
+";
+
 /// `runtime.sqlite` generation 1 → 3.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
@@ -505,7 +525,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// `execution.sqlite` generation 1 → 2 → 3.
+/// `execution.sqlite` generation 1 → 5.
 pub const EXECUTION_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -520,7 +540,17 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 3,
         to: 4,
-        steps: &[super::EXECUTION_CHAIN_DDL, super::EXECD_EXECUTION_DDL],
+        steps: &[super::EXECUTION_CHAIN_DDL, EXECD_EXECUTION_4],
+    },
+    // Additive: `execution_shadow_results` has no generation-4 predecessor to
+    // translate, so the step is the DDL that names generation 5 itself. Its
+    // foreign key points at `execution_would_submits`, which the 3 → 4 step
+    // created, and the new table starts empty — a migration that invented an arm
+    // result would be claiming a simulation nobody ran.
+    Migration {
+        from: 4,
+        to: 5,
+        steps: &[super::EXECD_EXECUTION_DDL],
     },
 ];
 

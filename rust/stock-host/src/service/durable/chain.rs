@@ -332,6 +332,7 @@ impl DurableExecution {
         let payload = adapter
             .build_payload(&request.order)
             .map_err(|_| HostError::Contract("adapter payload build failed"))?;
+        let payload_hash = chain::digest(&payload)?;
         self.writer.write_transaction(|tx| {
             let old: Option<String> = tx
                 .query_row(
@@ -350,7 +351,7 @@ impl DurableExecution {
                     params![
                         id,
                         chain::json(&payload)?,
-                        chain::digest(&payload)?,
+                        payload_hash,
                         request.mode.code(),
                         now.unix_ns
                     ],
@@ -394,12 +395,33 @@ impl DurableExecution {
                         CrashPoint::None,
                     );
                 }
+                // The `IMP-80` §13 triple, before the headline arm's fills enter
+                // the ledger. All three arms in one transaction, and ahead of the
+                // events, so no crash can leave a fill whose counterfactual arms
+                // were never written: the direction that can survive a crash is
+                // arms without fills, which the order state already says is
+                // unresolved. An adapter that prices no arms writes nothing.
+                if let Some(arms) = adapter.shadow_results(id) {
+                    self.writer.write_transaction(|tx| {
+                        chain::insert_shadow_results(tx, id, arms, &payload_hash)
+                    })?;
+                }
                 for (index, event) in events.into_iter().enumerate() {
                     self.intake(&format!("{id}:response:{index}"), id, event, now, fault)?;
                 }
                 Ok(())
             }
         }
+    }
+
+    /// Every durable `IMP-80` §13 three-arm result this file holds.
+    ///
+    /// `execution_shadow_results` is the authority for the two non-headline arms —
+    /// `OrderEvent` carries no arm, so the ledger holds the REALISTIC fills and
+    /// nothing else — and this is how a restarted execd hands the triples back to
+    /// an adapter's projection (`ShadowExecutionAdapter::restore`).
+    pub fn shadow_results(&self) -> Result<Vec<crate::execution::ArmResults>> {
+        Ok(self.writer.read(chain::shadow_results)?)
     }
 
     pub fn recover_chain(&mut self, now: Time) -> Result<()> {

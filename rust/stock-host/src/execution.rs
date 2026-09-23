@@ -216,6 +216,18 @@ pub trait ExecutionAdapter {
         order: &OrderIntent,
     ) -> std::result::Result<serde_json::Value, String>;
     fn simulate(&mut self, order: &OrderRecord) -> std::result::Result<Vec<OrderEvent>, String>;
+
+    /// The `IMP-80` §9 three-arm results the last `simulate` produced for
+    /// `intent_id`, when this adapter prices arms at all.
+    ///
+    /// Separate from `simulate`'s return rather than folded into it: the chain
+    /// consumes `Vec<OrderEvent>` — the headline arm — to drive the order FSM,
+    /// and reads this to persist the other two. An adapter that answers with
+    /// scripted events produces no arm result, so the default is [`None`] and the
+    /// chain writes no `execution_shadow_results` row rather than inventing one.
+    fn shadow_results(&self, _intent_id: &str) -> Option<&ArmResults> {
+        None
+    }
 }
 pub struct PreflightInput {
     pub broker: stock_execution::BrokerSnapshot,

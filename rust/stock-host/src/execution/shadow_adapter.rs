@@ -42,15 +42,20 @@
 //! `sha256(intent_id, arm, sequence)` under length framing, so the same inputs
 //! produce byte-identical events and one payload hash.
 //!
+//! # Where the three arms live
+//!
+//! `execution_shadow_results` (execd, schema generation 5) is the authority for
+//! the `IMP-80` §13 triple: `DurableExecution::drive` writes all three rows —
+//! with the submission instant and a digest of the tape they were priced on —
+//! before the headline arm's fills enter the ledger as `OrderEvent`s.
+//! [`ShadowExecutionAdapter::arms`] is a projection of those rows for this
+//! process, and [`ShadowExecutionAdapter::restore`] is how a restarted process
+//! gets it back from `HostService::shadow_results`. `OrderEvent` still carries no
+//! arm, so the headline arm's fills are what the order FSM and the position
+//! ledger see; the other two arms are read from the table alone.
+//!
 //! # What is still a gap
 //!
-//! * **Three-arm persistence.** `IMP-80` §13 states the [`ShadowTradeResult`]
-//!   schema, but no durable table holds one: `execution_would_submits`,
-//!   `orders` and `fills` are the only execd rows, and `OrderEvent` carries no
-//!   arm. The two non-headline arms are therefore held in memory on
-//!   [`ShadowExecutionAdapter::arms`] and are lost on restart. Writing the
-//!   headline arm's fills through `OrderEvent` is the whole of what the current
-//!   contract can carry.
 //! * **US routing.** [`build_payload`](ShadowExecutionAdapter::build_payload)
 //!   refuses a non-KR order: the overseas `order` body needs `OVRS_EXCG_CD`,
 //!   which no value in this workspace supplies.
@@ -315,19 +320,104 @@ impl ShadowVenue {
 
 // ────────────────────────────────────────────────────────────── arm results
 
-/// The `IMP-80` §9 triple for one order.
+/// The `IMP-80` §9 triple for one order, with the evidence it was priced on.
 ///
 /// All three are produced or none is: a Shadow result missing an arm is not a
 /// three-arm result, and `STRATEGY.md` §11 separates decision quality from
 /// execution quality by reading them together.
+///
+/// The two extra axes are what make the triple durable evidence rather than a
+/// number: the instant the fill models were handed, and a digest of the whole
+/// tape they priced against. Both are written to `execution_shadow_results` with
+/// the three results and come back with them, so this value is exactly what a
+/// restarted process can restore (`ShadowExecutionAdapter::restore`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArmResults {
     ideal: ShadowTradeResult,
     realistic: ShadowTradeResult,
     stressed: ShadowTradeResult,
+    simulated_at_ns: i64,
+    market_path_hash: String,
 }
 
 impl ArmResults {
+    /// Rebuilds a triple from its three durable rows.
+    ///
+    /// `arms` is in [`Arm::ALL`] order and every entry must carry the arm of its
+    /// slot and the same `intent_id`: three rows that disagree on the intent are
+    /// three different orders, not one triple, and a row filed under the wrong
+    /// arm would make the headline the wrong simulation.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] when an arm is out of slot, the three
+    /// results name different intents, the instant is negative or the tape
+    /// digest is not a 64-character hash.
+    pub(crate) fn restore(
+        arms: [ShadowTradeResult; 3],
+        simulated_at_ns: i64,
+        market_path_hash: String,
+    ) -> Result<ArmResults, DomainError> {
+        for (slot, result) in Arm::ALL.iter().zip(arms.iter()) {
+            if result.arm() != *slot {
+                return Err(refuse(
+                    "shadow_results.arm",
+                    format!(
+                        "a {} row is filed under {}",
+                        result.arm().code(),
+                        slot.code()
+                    ),
+                ));
+            }
+            if result.intent_id() != arms[0].intent_id() {
+                return Err(refuse(
+                    "shadow_results.intent_id",
+                    format!(
+                        "{} and {} are different orders",
+                        arms[0].intent_id(),
+                        result.intent_id()
+                    ),
+                ));
+            }
+        }
+        if simulated_at_ns < 0 {
+            return Err(refuse(
+                "shadow_results.simulated_at_ns",
+                format!("must be >= 0, got {simulated_at_ns}"),
+            ));
+        }
+        if market_path_hash.len() != 64 {
+            return Err(refuse(
+                "shadow_results.market_path_hash",
+                format!("must be a 64-character digest, got {market_path_hash:?}"),
+            ));
+        }
+        let [ideal, realistic, stressed] = arms;
+        Ok(ArmResults {
+            ideal,
+            realistic,
+            stressed,
+            simulated_at_ns,
+            market_path_hash,
+        })
+    }
+
+    /// The order all three arms price.
+    pub fn intent_id(&self) -> &str {
+        self.realistic.intent_id()
+    }
+
+    /// The instant the three arms were priced at — the submission instant
+    /// `preflight` recorded for this intent.
+    pub const fn simulated_at_ns(&self) -> i64 {
+        self.simulated_at_ns
+    }
+
+    /// `sha256` over the [`MarketPath`] all three arms were priced on.
+    pub fn market_path_hash(&self) -> &str {
+        &self.market_path_hash
+    }
+
     /// The result of one arm.
     pub const fn get(&self, arm: Arm) -> &ShadowTradeResult {
         match arm {
@@ -461,12 +551,53 @@ impl ShadowExecutionAdapter {
         Ok(())
     }
 
-    /// The three arms of one simulated order, while this process holds them.
+    /// The three arms of one simulated order, as this process projects them.
     ///
-    /// [`None`] before `simulate` ran, and after any restart: see the module
-    /// docs on three-arm persistence.
+    /// [`None`] before `simulate` ran, and after a restart until
+    /// [`ShadowExecutionAdapter::restore`] has seated the durable rows back:
+    /// `execution_shadow_results` is the authority, not this map.
     pub fn arms(&self, intent_id: &str) -> Option<&ArmResults> {
         self.arms.get(intent_id)
+    }
+
+    /// Seats one durable triple back into this adapter's projection.
+    ///
+    /// The instant travels with it: [`ArmResults::simulated_at_ns`] *is* the
+    /// submission instant `preflight` recorded, so a restored adapter re-prices a
+    /// re-driven order against the same instant the stored arms were priced at
+    /// rather than refusing it as never preflighted.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] when this process already holds a different
+    /// triple, or a different submission instant, for that intent — two answers
+    /// for one simulation is the contradiction the durable table exists to
+    /// prevent, and it is not resolved by overwriting one of them.
+    pub fn restore(&mut self, arms: ArmResults) -> Result<(), DomainError> {
+        let intent_id = arms.intent_id().to_string();
+        if let Some(held) = self.arms.get(&intent_id)
+            && held != &arms
+        {
+            return Err(refuse(
+                "shadow_results.restore",
+                format!("{intent_id} already holds a different three-arm result"),
+            ));
+        }
+        if let Some(held) = self.submissions.get(&intent_id)
+            && *held != arms.simulated_at_ns()
+        {
+            return Err(refuse(
+                "shadow_results.simulated_at_ns",
+                format!(
+                    "{intent_id} was submitted at {held}, not {}",
+                    arms.simulated_at_ns()
+                ),
+            ));
+        }
+        self.submissions
+            .insert(intent_id.clone(), arms.simulated_at_ns());
+        self.arms.insert(intent_id, arms);
+        Ok(())
     }
 
     /// The instant this adapter recorded as the order's submission.
@@ -615,6 +746,65 @@ const fn broker_view(session: SessionPhase) -> (bool, InstrumentStatus) {
     (session.is_continuous(), InstrumentStatus::Tradable)
 }
 
+/// `sha256` over every field of every point on `path`.
+///
+/// The input-determinism witness `execution_shadow_results.market_path_hash`
+/// carries: the three arms are a pure function of this tape, the intent and the
+/// venue, so two runs that stored different results were given different tapes,
+/// and a stored result whose hash no longer reproduces was priced on evidence
+/// that has since changed.
+///
+/// Written out field by field because [`MarketPath`] has no serde shape — its
+/// constructor is the only way in, on purpose — and a `Debug` rendering is not a
+/// contract. Every optional field contributes an **empty** part when it is
+/// absent, which length framing keeps distinct from any present value including
+/// `0`: a missing volume hint and a zero volume hint are different facts
+/// (project principle D).
+fn market_path_digest(path: &MarketPath) -> String {
+    let blank = String::new;
+    let mut parts: Vec<String> = Vec::new();
+    for point in path.points() {
+        parts.push(point.at_ns().to_string());
+        parts.push(point.session().code().to_string());
+        match point.quote() {
+            Some(quote) => parts.extend([
+                quote.bid().raw().to_string(),
+                quote.ask().raw().to_string(),
+                quote.ask().scale().to_string(),
+                quote.bid_size().raw().to_string(),
+                quote.ask_size().raw().to_string(),
+                quote.quality().code().to_string(),
+            ]),
+            None => parts.extend([blank(), blank(), blank(), blank(), blank(), blank()]),
+        }
+        match point.trade() {
+            Some(trade) => parts.extend([
+                trade.price().raw().to_string(),
+                trade.price().scale().to_string(),
+                trade.size().raw().to_string(),
+                trade.origin().code().to_string(),
+            ]),
+            None => parts.extend([blank(), blank(), blank(), blank()]),
+        }
+        match point.auction_price() {
+            Some(price) => parts.extend([price.raw().to_string(), price.scale().to_string()]),
+            None => parts.extend([blank(), blank()]),
+        }
+        parts.push(
+            point
+                .volume_hint()
+                .map_or_else(blank, |hint| hint.raw().to_string()),
+        );
+        parts.push(
+            point
+                .volatility_hint()
+                .map_or_else(blank, |hint| hint.get().to_string()),
+        );
+    }
+    let framed: Vec<&str> = parts.iter().map(String::as_str).collect();
+    framed_digest(&framed)
+}
+
 /// `sha256` over length-framed parts, so no two different tuples can produce
 /// one identity by concatenation.
 fn framed_digest(parts: &[&str]) -> String {
@@ -734,6 +924,8 @@ impl ShadowExecutionAdapter {
                 ideal,
                 realistic,
                 stressed,
+                simulated_at_ns: submitted_at_ns,
+                market_path_hash: market_path_digest(&path),
             },
         );
         Ok(headline)
@@ -1011,5 +1203,9 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
             Ok(events)
         };
         run().map_err(|error| error.to_string())
+    }
+
+    fn shadow_results(&self, intent_id: &str) -> Option<&ArmResults> {
+        self.arms(intent_id)
     }
 }

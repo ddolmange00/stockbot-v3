@@ -328,7 +328,16 @@ whose own header states those names are documentation-sourced and not
 live-confirmed, so they are `[U]`); `simulate` runs all three `IMP-80` §9 arms on
 one `MarketPath` and returns the REALISTIC arm as `OrderEvent`s (`Ack`, `Fill`
 per simulated fill, `CancelRequested`+`CancelAck` for a TIF/session expiry, since
-`OrderState` has no `EXPIRED`). `observe()` produces the venue's own
+`OrderState` has no `EXPIRED`). All three arms are then written to
+`execution_shadow_results` (execd, schema generation 5) by `DurableExecution::drive`
+— one transaction, before the headline arm's fills enter the ledger, with the
+submission instant and a `market_path_hash` digest of the tape they were priced on
+— so the table, not `ShadowExecutionAdapter::arms`, is the authority for the
+`IMP-80` §13 triple; `HostService::shadow_results` reads it back and
+`ShadowExecutionAdapter::restore` seats it into a restarted process's projection.
+The table is append-only (`UPDATE`/`DELETE` triggers) and its `intent_id` is a
+foreign key into `execution_would_submits`, so no arm result can exist without the
+payload the same chain wrote before `simulate` was reached. `observe()` produces the venue's own
 `ReconcileObservation` at `ObservationScope::AllOrders` from execd's record
 replayed through the same `reduce_order`, so no second state machine exists.
 
@@ -339,9 +348,11 @@ the `StressProfile`, both latencies, the session end, the broker lot size and th
 scale, a stated convention until §15 U7 measures the real one. No arm result is
 `calibrated` before `IMP-80` §8.
 
-Gaps this slice does not close: the two non-headline arms live only in memory
-(`ShadowExecutionAdapter::arms`) because no durable table holds an `IMP-80` §13
-`ShadowTradeResult` and `OrderEvent` carries no arm; `build_payload` refuses a
+Gaps this slice does not close: `OrderEvent` still carries no arm, so the order FSM
+and the position ledger see the REALISTIC fills alone and the other two arms are
+read from `execution_shadow_results`; no composition root calls
+`ShadowExecutionAdapter::restore` yet, so the restart projection is exercised by
+`tests/shadow_adapter.rs` and not by a running process; `build_payload` refuses a
 non-KR order (the overseas body needs an `OVRS_EXCG_CD` nothing here supplies)
 and a non-`DAY` TIF (the KR body has no TIF field and `ORD_DVSN` has no sourced
 IOC/FOK code); every observation — market tape, capital snapshot, venue symbol —
@@ -356,7 +367,10 @@ clock jumps, ownership, pending shutdown, telemetry isolation and absent peers.
 `HostService`: realistic-cost market fill with three diverging arms, limit
 no-touch/queue-share partial with lot attribution, auction/halt/VI/closed denies,
 session-end expiry, payload-and-event determinism, `ALL_ORDERS` reconciliation
-against execd's book, and stale/quote-less/unobserved refusals.
+against execd's book, stale/quote-less/unobserved refusals, and the three arms'
+durability: all three rows written with the headline flagged, a byte-identical
+triple restored after an execd restart, append-only `UPDATE`/`DELETE`/orphan
+refusals, and the REALISTIC row's quantity and price matching the fill ledger.
 `tests/process_service.rs` runs the exact built binaries with temporary DBs and
 temporary pipe namespaces, including real Windows reconnect, controlled stop,
 stdin EOF and blocked health output. `tests/research.rs` records a trial and its
