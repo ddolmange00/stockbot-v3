@@ -1,4 +1,5 @@
-//! Process supervisor: the parent of `stock-runtime.exe` and `stock-execd.exe`.
+//! Process supervisor: the parent of `stock-runtime.exe`, `stock-execd.exe`
+//! and `stock-surface.exe`.
 //!
 //! `PLAN.md` OPS-17 and `ARCHITECTURE.md` §9-4 ask for a supervisor with child
 //! lease/heartbeat, an orphan reaper, a boot dependency order, a graceful
@@ -20,8 +21,8 @@
 //! A service's entire control channel is its own stdin/stdout
 //! (`local.rs::commands` and `HostService::snapshot`), and only the process that
 //! spawned it holds those handles. That is what the supervisor uses to pass the
-//! mirrored `DRAIN`/`STOP` to execd and to poll both children for health; no
-//! new socket, named pipe or wire protocol is introduced.
+//! mirrored `DRAIN`/`STOP` to execd and the surface, and to poll every child for
+//! health; no new socket, named pipe or wire protocol is introduced.
 //!
 //! # Boot dependency order
 //!
@@ -31,6 +32,18 @@
 //! begun to shut down", and the real handshake gate is applied afterwards:
 //! both services must report `execution_connected == true`. Exceeding
 //! `start_timeout_ms` at either gate terminates the children and exits non-zero.
+//!
+//! The read model starts **last** and its gate is that it is serving — never
+//! that it is READY. `IMP-60` §8 declares no readiness conditions for it and the
+//! lifecycle kernel refuses to answer readiness for a service nobody wrote
+//! conditions for, so `STARTING` is its honest steady state
+//! (`local.rs::surface`). The handshake gate is not applied to it either: it has
+//! no execution transport at all, so `execution_connected` there would be the
+//! absence of machinery rather than a link that failed.
+//!
+//! Shutdown is the reverse: the read model is the first service told to leave
+//! and the core finishes afterwards, which is `IMP-60` §10's *"surface 먼저
+//! 죽어도 core 는 계속 가능"* in the one order that is always safe.
 
 pub mod attestation;
 pub mod config;
@@ -144,6 +157,10 @@ struct Managed {
     unrecognised_output: u64,
     last_health: Option<Instant>,
     restart_at: Option<Instant>,
+    /// Whether the restart budget is spent and this child is no longer being
+    /// brought back. Set for a service the supervisor has given up on but whose
+    /// death does not end the platform ([`Supervisor::supervise_children`]).
+    exhausted: bool,
 }
 
 impl Managed {
@@ -175,6 +192,7 @@ impl Managed {
             unrecognised_output: 0,
             last_health: None,
             restart_at: None,
+            exhausted: false,
         }
     }
 
@@ -219,6 +237,7 @@ impl Managed {
         self.last_health = None;
         self.lines = Some(lines);
         self.running = Some(Running { child, stdin });
+        self.exhausted = false;
         Ok(())
     }
 
@@ -307,11 +326,24 @@ impl Managed {
         self.field("execution_connected") == Some(&Value::Bool(true))
     }
 
+    /// [`health::owns_execution_state`] for this child.
+    const fn owns_execution_state(&self) -> bool {
+        health::owns_execution_state(self.kind)
+    }
+
     /// Whether the child reports no pending order, no capital reservation and
     /// no unacknowledged frame — `ARCHITECTURE.md` §9-4's "graceful shutdown 이
     /// pending order/capital reservation 을 깨뜨리지 않음".
     fn settled(&self) -> bool {
         if self.running.is_none() {
+            return true;
+        }
+        // The read model holds no order, no capital reservation and no
+        // unacknowledged frame, and it publishes no `pending` object rather than
+        // publishing zeros for machinery it does not have
+        // (`local.rs::SurfaceSnapshot`). Reading that absence as "not settled"
+        // would make every stop wait out `stop_timeout_ms`.
+        if !self.owns_execution_state() {
             return true;
         }
         let clear = |name: &str| self.field(name).and_then(Value::as_u64) == Some(0);
@@ -425,6 +457,12 @@ impl Supervisor {
             Some(path) => path.clone(),
             None => sibling_exe(exe_name(ServiceKind::Execd))?,
         };
+        let surface_exe = match &config.surface_exe {
+            Some(path) => path.clone(),
+            None => sibling_exe(exe_name(ServiceKind::Surface))?,
+        };
+        // Start order. Everything that walks the services in reverse — the
+        // shutdown mirror, the reaper — takes it from this vector.
         let services = vec![
             Managed::new(
                 ServiceKind::Runtime,
@@ -432,6 +470,11 @@ impl Supervisor {
                 config.runtime_args.clone(),
             ),
             Managed::new(ServiceKind::Execd, execd_exe, config.execd_args.clone()),
+            Managed::new(
+                ServiceKind::Surface,
+                surface_exe,
+                config.surface_args.clone(),
+            ),
         ];
         Ok(Supervisor {
             state_dir: state_dir.to_path_buf(),
@@ -464,6 +507,22 @@ impl Supervisor {
 
     fn execd(&mut self) -> &mut Managed {
         &mut self.services[1]
+    }
+
+    fn surface(&mut self) -> &mut Managed {
+        &mut self.services[2]
+    }
+
+    /// Whether every service bound by the execution handshake reports it.
+    ///
+    /// The read model is excluded by [`Managed::owns_execution_state`], not by
+    /// an index, so a fourth service joins the right side of this gate by
+    /// declaring what it owns.
+    fn execution_linked(&self) -> bool {
+        self.services
+            .iter()
+            .filter(|service| service.owns_execution_state())
+            .all(Managed::execution_connected)
     }
 
     /// Installs the Ctrl-C handler. The console signal reaches every process in
@@ -518,12 +577,24 @@ impl Supervisor {
         self.wait_until(
             deadline,
             "the runtime and execd did not complete the execution handshake",
-            |s| {
-                s.services
-                    .iter()
-                    .all(|service| service.execution_connected())
-            },
+            Supervisor::execution_linked,
         )?;
+        // Last, and gated on serving rather than on READY: §8 declares no
+        // readiness conditions for the read model, so waiting for READY here
+        // would wait for a state that cannot arrive. A read model that never
+        // starts refuses the whole cold boot — nothing is pending yet, and a
+        // one-command boot that reported SERVING with a service missing would be
+        // the hidden manual step OPS-17 forbids. Once the platform is serving the
+        // answer is the opposite; see [`Supervisor::supervise_children`].
+        let now = now_ns()?;
+        let state_dir = self.state_dir.clone();
+        self.surface().spawn(&state_dir, now)?;
+        self.wait_until(deadline, "the read model did not start serving", |s| {
+            s.services
+                .iter()
+                .filter(|service| !service.owns_execution_state())
+                .all(Managed::serving)
+        })?;
         self.phase = Phase::Serving;
         self.publish(true);
         Ok(())
@@ -681,6 +752,14 @@ impl Supervisor {
     }
 
     /// Restarts a child that died while serving, up to `restart_limit`.
+    ///
+    /// Exhausting the budget ends the platform only for a service that owns
+    /// execution state. A read model that will not stay up is published as a
+    /// failed child — its health row is `EXITED` with the reason, so `stockctl
+    /// health` exits non-zero — and the core keeps running: `IMP-60` §10 says the
+    /// core survives losing the surface, and tearing a live platform down for a
+    /// dead read model would break exactly the pending work `ARCHITECTURE.md`
+    /// §9-4 protects.
     fn supervise_children(&mut self) -> Result<()> {
         if self.phase != Phase::Serving {
             return Ok(());
@@ -689,7 +768,7 @@ impl Supervisor {
         let backoff = Duration::from_millis(self.config.restart_backoff_ms);
         let mut restart = Vec::new();
         for (index, service) in self.services.iter_mut().enumerate() {
-            if service.running.is_some() {
+            if service.running.is_some() || service.exhausted {
                 continue;
             }
             match service.restart_at {
@@ -708,6 +787,10 @@ impl Supervisor {
                             service.restarts
                         );
                         service.fault = Some(message.clone());
+                        if !service.owns_execution_state() {
+                            service.exhausted = true;
+                            continue;
+                        }
                         self.fault = Some(message);
                         self.phase = Phase::Failed;
                         return Ok(());
@@ -726,7 +809,7 @@ impl Supervisor {
                 Some(Instant::now() + Duration::from_millis(self.config.start_timeout_ms));
         }
         if let Some(deadline) = self.relink_deadline {
-            if self.services.iter().all(Managed::execution_connected) {
+            if self.execution_linked() {
                 self.relink_deadline = None;
             } else if Instant::now() >= deadline {
                 let message = format!(
@@ -750,8 +833,29 @@ impl Supervisor {
         self.phase = Phase::Draining;
         self.shutdown_deadline =
             Some(Instant::now() + Duration::from_millis(self.config.stop_timeout_ms));
+        self.stop_read_models();
         self.execd().send(&Request::Drain);
         self.publish(true);
+    }
+
+    /// `STOP` for every service that owns no execution state, in reverse start
+    /// order — today that is the read model alone.
+    ///
+    /// It is `STOP` and not `DRAIN` because §10 gives the surface no drain of its
+    /// own: its whole sequence is `RELEASE_LEASE` then `STOP`
+    /// (`ServiceKind::shutdown_steps`), and `local.rs::surface` runs that same
+    /// sequence for either request. So `DRAIN` would stop it while claiming
+    /// otherwise, and saying `STOP` is the honest mirror. It goes first because
+    /// it started last and because §10 says the core survives losing it.
+    fn stop_read_models(&mut self) {
+        for service in self
+            .services
+            .iter_mut()
+            .rev()
+            .filter(|service| !service.owns_execution_state())
+        {
+            service.send(&Request::Stop);
+        }
     }
 
     fn begin_stop(&mut self) {
@@ -760,7 +864,8 @@ impl Supervisor {
         }
         if self.phase != Phase::Draining {
             // The DRAINING snapshot was never seen; execd still has to drain
-            // before it is told to stop.
+            // before it is told to stop, and the read model still leaves first.
+            self.stop_read_models();
             self.execd().send(&Request::Drain);
         }
         self.phase = Phase::Stopping;
@@ -788,7 +893,9 @@ impl Supervisor {
                     ));
                 }
                 // Only execd: the runtime stops on its own audited command, and
-                // this sequence is entered because it already did.
+                // this sequence is entered because it already did; the read
+                // model was told at the head of the sequence
+                // ([`Supervisor::stop_read_models`]).
                 self.execd().send(&Request::Stop);
                 self.stop_sent = true;
                 self.shutdown_deadline =
@@ -826,7 +933,9 @@ impl Supervisor {
         if self.services.iter().all(|s| s.running.is_none()) {
             return;
         }
-        for index in [1, 0] {
+        // Reverse start order, the same direction `stop_read_models` and
+        // `advance_shutdown` use.
+        for index in (0..self.services.len()).rev() {
             self.services[index].send(&Request::Stop);
         }
         let deadline = Instant::now() + Duration::from_millis(self.config.stop_timeout_ms);

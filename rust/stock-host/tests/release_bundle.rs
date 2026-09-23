@@ -135,8 +135,6 @@ impl Fixture {
             source("rust/stock-strategy/proto/stock_strategy.v1.proto"),
             "--package-set".into(),
             source("strategies/packages/S04/1.0.0/strategy.toml"),
-            "--config-schema".into(),
-            source("config/external_context_policy.json"),
         ]
     }
 
@@ -318,7 +316,6 @@ fn a_missing_lock_is_refused_by_path() {
 
 #[test]
 fn axes_without_a_producer_are_refused_by_name() {
-    refuses_without("--config-schema", "config_schema_hash");
     refuses_without("--stockcore-wheel", "python.stockcore_wheel_sha256");
     refuses_without("--asset-manifest", "ui.asset_manifest_sha256");
     refuses_without("--python-version", "--python-version");
@@ -381,6 +378,58 @@ fn the_tree_derived_axes_follow_the_committed_tree() {
             );
         }
     }
+}
+
+/// `config_schema_hash` is the boot contract in code, not a file: IN-0044's
+/// configuration schema exists only as `stock_runtime::config`, so the axis is
+/// that kernel's own identity. Three properties carry it — the axis equals the
+/// kernel's digest, a policy *data* file under `config/` does not move it, and
+/// the retired `--config-schema` flag is refused by name instead of overriding
+/// it.
+#[test]
+fn the_config_schema_axis_is_the_boot_contract_in_code() {
+    let identity = stock_runtime::config::current_config_schema_identity().unwrap();
+    let fixture = Fixture::new(true);
+    let first = fixture.root.join("first.json");
+    assert_eq!(fixture.produce(&first).status.code(), Some(0));
+    let before: Value = serde_json::from_slice(&fs::read(&first).unwrap()).unwrap();
+    assert_eq!(before["config_schema_hash"], identity.digest());
+    assert_eq!(identity.schema(), "runtime-config.v2");
+    assert_ne!(
+        before["config_schema_hash"].as_str().unwrap(),
+        sha256(&fixture.repo.join("config/external_context_policy.json")),
+        "the axis must not be a file digest"
+    );
+
+    // Policy data changes; the configuration *schema* did not.
+    write(
+        &fixture.repo.join("config/external_context_policy.json"),
+        b"{\"weight\": 1}\n",
+    );
+    fixture.commit("edit policy data");
+    let second = fixture.root.join("second.json");
+    assert_eq!(fixture.produce(&second).status.code(), Some(0));
+    let edited: Value = serde_json::from_slice(&fs::read(&second).unwrap()).unwrap();
+    assert_eq!(edited["config_schema_hash"], identity.digest());
+
+    // The retired flag cannot declare the axis, and refuses before anything is
+    // written.
+    let third = fixture.root.join("third.json");
+    let mut arguments = fixture.arguments(&third);
+    arguments.push("--config-schema".into());
+    arguments.push(
+        fixture
+            .repo
+            .join("config/external_context_policy.json")
+            .display()
+            .to_string(),
+    );
+    let output = fixture.run(&arguments);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.contains("config_schema_hash"), "{message}");
+    assert!(message.contains("retired"), "{message}");
+    assert!(!third.exists());
 }
 
 /// The set flags are assertions about the checkout. Declaring a set the tree

@@ -79,8 +79,10 @@ the producer of the `rust.stock_surface_sha256` axis of
 What it does: loads and verifies the deployment manifest, then publishes one
 JSON document per change on stdout (`service`, `lifecycle_state`,
 `readiness_declared`, `release_identity`, `broker_write_capable`,
-`execution_connected`, `read_model_endpoint`, `next_shutdown_step`,
-`observed_at_ns`) and answers the same `HEALTH`/`DRAIN`/`STOP` stdin contract.
+`execution_connected`, `read_model_endpoint`, `next_shutdown_step`) and answers
+the same `HEALTH`/`DRAIN`/`STOP` stdin contract. It stamps no time of its own:
+when a document was seen is the reader's fact, and `supervisor::ChildMeta`
+records it.
 `DRAIN`/`STOP`/Ctrl-C run its two-step §10 plan (`RELEASE_LEASE`, `STOP`).
 
 What it does not do, each of them a refusal rather than an omission:
@@ -103,8 +105,19 @@ What it does not do, each of them a refusal rather than an omission:
   dependency, and an unknown option refuses the boot rather than being ignored.
   Wiring the read model is the UI slice, not this one.
 
-`stockctl` does not supervise it yet (`supervisor::Supervisor` manages the
-runtime and execd pair); start it directly.
+`stockctl` supervises it as the third service: `stockctl start` brings it up
+**after** the execution pair and its boot gate is that it is *serving*, never
+that it is READY. Shutdown is the reverse — the read model is the first service
+told to `STOP` and the core finishes afterwards (IMP-60 §10, *"surface 먼저 죽어도
+core 는 계속 가능"*). `STOP` and not `DRAIN`: §10 gives the surface no drain of
+its own, so the two requests run the same two-step plan and only `STOP` says what
+happens. `surface_args` in `stockctl.toml` is the same pass-through list as
+`runtime_args`/`execd_args` (`surface_exe` defaults to the sibling of the running
+`stockctl`). In `stockctl health` its row carries its **own** state — `STARTING`
+— and a read model that is running and fresh does not fail the report for not
+being READY; `MISSING`, `UNREADABLE`, `EXITED`, `STALE` and an unparseable state
+all do. The one axis not asked of it is `execution_connected`: it has no
+transport, so `false` there is absent machinery, not a broken link.
 
 ## Cutover runbook — one order, every step verifiable (S8 H, PLAN 95)
 
@@ -121,8 +134,8 @@ proves it. Do not reorder.
 | 2 | **Read-only Python consumers** (dashboard 9101, Toss read-only poller) keep running only from an interpreter **outside** the legacy tree (system Python or a separate venv). They import fenced modules read-only and write nothing (`surface_export` reads kill/pause through the display readers). | The cutover inventory counts interpreters inside `legacy_root` as legacy; `stockctl health` → `legacy_daemon=false`. |
 | 3 | **Autostart residue is gone**: the Startup folder, `Run`/`RunOnce` and the **Task Scheduler store** (`%SystemRoot%\System32\Tasks`, walked recursively) are all scanned, and a marker in any of them refuses the boot. A store that cannot be **enumerated** refuses too. Individual definitions that cannot be **read** — Task Scheduler writes a per-task DACL (`SYSTEM`, `Administrators`, `NT TASK\<task>`; inheritance blocked) that it re-applies, so granting read on the folder does not open them; measured here: 296 definitions, 233 readable, 63 refused — are covered by one administrator command: `stockctl legacy-attest <state-dir>` reads **every** definition or exits 1, and seals what it read into `<state-dir>/legacy_attestation.v1.json` (`legacy_attestation.v1`: host fingerprint, store root, marker-list digest, per-file path/size/mtime/sha256/marker verdict, whole-document `sealed_sha256`). There is no allow list: an ordinary scan may skip a refused definition only while the seal accounts for exactly it. **Re-seal** whenever a sealed definition's size or last-write time changes (Windows Update servicing its own tasks does this), whenever `legacy_markers` changes, or on a different host — each of those returns the scan to `legacy_scan_incomplete` until `legacy-attest` is run again. The seal does not expire; the set comparison is its validity. | `stockctl start` refuses (`legacy_autostart_detected`, or `legacy_scan_incomplete` with the reason in `legacy.errors`); the registry walk refuses an unreadable hive, an over-long value and an enumeration that ends early. `stockctl legacy-attest` exits 1 naming the definitions it could not read, and writes nothing; a sealed definition that carries a marker is reported and still refuses the boot. A manual `schtasks /query /fo LIST /v \| findstr /i stockbot` is development evidence only — it is not completion authority for stage 95. Declaring `legacy_autostart_dirs` in `stockctl.toml` relocates the Startup-folder scan only: the task store is observed on every scan and its seal consulted whatever the configuration says (`legacy_task_store` may relocate it for a test platform, never skip it — `GPT-AUTO-CHECK-0059` P0-2). `legacy_task_store` (in `stockctl.toml` and in `host_deployment.v1`) names **where** the store is, never what may be skipped. |
 | 4 | **Deployment manifest** (`host_deployment.v1`): `release_bundle` with the real `stock-runtime.exe`/`stock-execd.exe` digests, `legacy_root` = the repository that owns the retired Python deployment (must resolve), credential ownership as installed. Pass `--authority-root <repo>/data/state` so the marker lands where the fence reads. | `Deployment::load` refuses an unresolvable `legacy_root`, a dirty bundle or a credential contract violation. |
-| 5 | `stockctl start <state-dir> --config stockctl.toml` — runtime boots first (verify rollback → inventory → cutover → open → verify_storage → select_release → observe_host), then execd. | Marker exists: `<authority-root>\rust-authority.v1`. The runtime's own cold-boot inventory observes the task store through the same function as the supervisor's scan, so a service started **by hand** refuses on an unobserved store too (`cold boot inventory is incomplete`). Fence latched: `.venv\Scripts\python.exe -c "from stockbot.shared.legacy_retirement import rust_selected; print(rust_selected())"` → `True`; `python -m stockbot.app.runner` → `LegacyAuthorityRetired`. |
-| 6 | `stockctl health` — `stockctl.json` SERVING with `legacy_scan_incomplete=false` and `legacy_attestation=not_needed` or `matched(N)`, both services RUNNING with `host_safety_verified=true`. `READY` is **not** reachable in this slice (`CALENDAR_LOADED`, `COMMON_TRUTH_HEALTH`, execd broker conditions have no producer yet) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy, and on `LEGACY_UNKNOWN` — a document that does not publish `legacy_scan_incomplete` is read as incomplete, and one that does not publish `legacy.attested` reports `legacy_attestation=unknown`). `absent(N unread)` means step 3's `legacy-attest` has not been run; `mismatch` means it must be run again. |
+| 5 | `stockctl start <state-dir> --config stockctl.toml` — runtime boots first (verify rollback → inventory → cutover → open → verify_storage → select_release → observe_host), then execd, then the read model. | Marker exists: `<authority-root>\rust-authority.v1`. The runtime's own cold-boot inventory observes the task store through the same function as the supervisor's scan, so a service started **by hand** refuses on an unobserved store too (`cold boot inventory is incomplete`). Fence latched: `.venv\Scripts\python.exe -c "from stockbot.shared.legacy_retirement import rust_selected; print(rust_selected())"` → `True`; `python -m stockbot.app.runner` → `LegacyAuthorityRetired`. |
+| 6 | `stockctl health` — `stockctl.json` SERVING with `legacy_scan_incomplete=false` and `legacy_attestation=not_needed` or `matched(N)`, both execution services RUNNING with `host_safety_verified=true` and `stock-surface.json` `STARTING`. `READY` is **not** reachable in this slice (`CALENDAR_LOADED`, `COMMON_TRUTH_HEALTH`, execd broker conditions have no producer yet) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy, and on `LEGACY_UNKNOWN` — a document that does not publish `legacy_scan_incomplete` is read as incomplete, and one that does not publish `legacy.attested` reports `legacy_attestation=unknown`). `absent(N unread)` means step 3's `legacy-attest` has not been run; `mismatch` means it must be run again. |
 | 7 | **Rollback** = `stockctl stop`. Reviving the Python authority is an owner decision, never automatic: the fence stays latched while any of `rust-authority.v1`, `runtime.sqlite`, `execution.sqlite` exists in the state root. | `legacy_retirement.py` (`_AUTHORITY_ARTIFACTS`). |
 
 ### Rolling back to a previous ReleaseBundle
@@ -391,7 +404,7 @@ git diff --check
 
 Remaining: production recovery/calendar/common-truth producers; credential and
 broker read/reconcile adapters; real order/feedback domain consumers; SCM
-identity/deployment/recovery; supervisor child spawning/reaping; HumanCommand
-audit/stockctl integration; retention/compaction of historical IPC and reconcile
-receipts; operational soak/restore/live-dry evidence. No PLATFORM-100 gate is
+identity/deployment/recovery; the read model's HTTP/WS server and `human.sqlite`
+writer; HumanCommand audit/stockctl integration; retention/compaction of historical IPC and reconcile receipts;
+operational soak/restore/live-dry evidence. No PLATFORM-100 gate is
 declared complete merely because these host tests pass.

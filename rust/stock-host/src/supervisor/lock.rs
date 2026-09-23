@@ -39,7 +39,11 @@ use stock_runtime::reaper::ChildRecordWire;
 use super::os::{self, Identity};
 
 /// Services `stockctl` starts, and therefore the only ones it may reap.
-pub const MANAGED: [ServiceKind; 2] = [ServiceKind::Runtime, ServiceKind::Execd];
+///
+/// All three of them: the supervisor is the parent of the read model too, so a
+/// surface left behind by a crashed supervisor is reaped under the same
+/// lease/identity/ownership rule instead of being reported `NOT_OWNED`.
+pub const MANAGED: [ServiceKind; 3] = ServiceKind::ALL;
 
 /// `<state-dir>/stockctl.lock` — empty, held under an exclusive OS lock.
 pub fn lock_path(state_dir: &Path) -> PathBuf {

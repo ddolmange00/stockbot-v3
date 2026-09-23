@@ -74,6 +74,9 @@ pub struct Config {
     /// `stock-execd.exe`. Defaults to the sibling of the running `stockctl`.
     #[serde(default)]
     pub execd_exe: Option<PathBuf>,
+    /// `stock-surface.exe`. Defaults to the sibling of the running `stockctl`.
+    #[serde(default)]
+    pub surface_exe: Option<PathBuf>,
     /// `stock-human.exe`, used by `stockctl reconcile`. Defaults to the sibling.
     #[serde(default)]
     pub human_exe: Option<PathBuf>,
@@ -83,6 +86,10 @@ pub struct Config {
     /// Arguments appended after the state directory when starting execd.
     #[serde(default)]
     pub execd_args: Vec<String>,
+    /// Arguments appended after the state directory when starting the read
+    /// model. Same pass-through rule as the other two.
+    #[serde(default)]
+    pub surface_args: Vec<String>,
     /// Supervisor loop period.
     #[serde(default = "default_tick_ms")]
     pub tick_ms: u64,
@@ -130,9 +137,11 @@ impl Default for Config {
         Config {
             runtime_exe: None,
             execd_exe: None,
+            surface_exe: None,
             human_exe: None,
             runtime_args: Vec::new(),
             execd_args: Vec::new(),
+            surface_args: Vec::new(),
             tick_ms: default_tick_ms(),
             health_interval_ms: default_health_interval_ms(),
             health_stale_after_ms: default_health_stale_after_ms(),

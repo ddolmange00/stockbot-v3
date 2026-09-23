@@ -133,8 +133,6 @@ impl Fixture {
                 &source("rust/stock-domain/proto/stock_ipc.v1.proto"),
                 "--package-set",
                 &source("strategies/packages/S04/1.0.0/strategy.toml"),
-                "--config-schema",
-                &source("config/external_context_policy.json"),
             ])
             .output()
             .unwrap();

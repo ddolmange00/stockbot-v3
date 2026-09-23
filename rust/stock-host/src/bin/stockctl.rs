@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! stockctl start <state-dir> [--config stockctl.toml]   foreground supervisor: cold boot in dependency order
-//! stockctl health <state-dir> [--json] [--config ...]   read published health; MISSING/STALE/legacy = exit 1
+//! stockctl health <state-dir> [--json] [--config ...]   read published health of all three services; MISSING/STALE/legacy = exit 1
 //! stockctl legacy-attest <state-dir> [--config ...]     administrator, once: seal the scheduled-task store
 //! stockctl drain <state-dir> --namespace N --runtime-sid S --account KR
 //! stockctl stop <state-dir> --namespace N --runtime-sid S --account KR
@@ -29,6 +29,7 @@ use stock_host::supervisor::{
     health,
     lock::{self, LockRecord},
 };
+use stock_runtime::lifecycle::{ServiceKind, ServiceState};
 
 type Result<T> = std::result::Result<T, SupervisorError>;
 
@@ -414,7 +415,19 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
     )
 }
 
-fn child_row(state_dir: &Path, name: &str, now_ns: i64) -> (Row, Option<Value>, bool) {
+/// One supervised service's row.
+///
+/// Two services are judged on the execution handshake and one is not
+/// ([`health::owns_execution_state`]): the read model has no transport at all, so
+/// `execution_connected=false` there is the absence of machinery rather than a
+/// link that broke, and §8 declares no
+/// readiness conditions for it, so `STARTING` is its steady state and not a
+/// failure (`local.rs::surface`, `IMP-60` §1/§8). What still fails for every
+/// service is absence: a missing or unreadable document, an unparseable state,
+/// a child that exited and a snapshot older than the staleness budget.
+fn child_row(state_dir: &Path, kind: ServiceKind, now_ns: i64) -> (Row, Option<Value>, bool) {
+    let name = health::file_name(kind);
+    let linked = health::owns_execution_state(kind);
     let body = match health::read(state_dir, name) {
         Ok(body) => body,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -448,6 +461,9 @@ fn child_row(state_dir: &Path, name: &str, now_ns: i64) -> (Row, Option<Value>, 
     let lifecycle = body
         .pointer("/snapshot/lifecycle_state")
         .and_then(Value::as_str);
+    // A state this build does not know is not health either; `declared` is the
+    // §8 state the child published, parsed rather than echoed.
+    let declared = lifecycle.and_then(|code| ServiceState::from_code(code).ok());
     let connected = body.pointer("/snapshot/execution_connected") == Some(&Value::Bool(true));
     let restarts = body
         .pointer("/supervisor/restarts")
@@ -467,18 +483,18 @@ fn child_row(state_dir: &Path, name: &str, now_ns: i64) -> (Row, Option<Value>, 
         lifecycle.unwrap_or("NO_SNAPSHOT"),
         age_ms(&body, now_ns).map_or_else(|| "?".to_string(), |age| age.to_string()),
     );
-    let status = if lifecycle.is_none() {
-        "NO_SNAPSHOT"
-    } else if !running {
-        "EXITED"
-    } else if stale {
-        "STALE"
-    } else if connected {
-        "RUNNING"
-    } else {
-        "DEGRADED"
+    let status = match declared {
+        None if lifecycle.is_none() => "NO_SNAPSHOT",
+        None => "UNKNOWN_STATE",
+        Some(_) if !running => "EXITED",
+        Some(_) if stale => "STALE",
+        // The read model answers for itself: its own §8 state is the status,
+        // which is never READY and is not a failure.
+        Some(state) if !linked => state.code(),
+        Some(_) if connected => "RUNNING",
+        Some(_) => "DEGRADED",
     };
-    let ok = running && !stale && lifecycle.is_some() && connected;
+    let ok = running && !stale && declared.is_some() && (connected || !linked);
     (
         Row {
             document: name.to_string(),
@@ -497,8 +513,10 @@ fn report_health(state_dir: &Path, as_json: bool, config: &Config) -> Result<Exi
     let (row, body, mut ok) = supervisor_row(state_dir, now, config);
     documents.insert("stockctl".to_string(), body.unwrap_or(Value::Null));
     rows.push(row);
-    for name in ["stock-runtime.json", "stock-execd.json"] {
-        let (row, body, child_ok) = child_row(state_dir, name, now);
+    // Every service the supervisor starts, in start order.
+    for kind in ServiceKind::ALL {
+        let name = health::file_name(kind);
+        let (row, body, child_ok) = child_row(state_dir, kind, now);
         documents.insert(
             name.trim_end_matches(".json").to_string(),
             body.unwrap_or(Value::Null),

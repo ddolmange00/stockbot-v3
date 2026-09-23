@@ -1,7 +1,8 @@
 //! `stockctl` against real processes on this machine.
 //!
 //! Every test starts the actual supervisor executable, which starts the actual
-//! `stock-runtime.exe` and `stock-execd.exe` over real Named Pipes, and then
+//! `stock-runtime.exe`, `stock-execd.exe` and `stock-surface.exe` — the first two
+//! over real Named Pipes — and then
 //! drives it the way an operator would: audited `HumanCommand`s over the real
 //! authenticated human pipe, and published health read back from disk. Nothing
 //! is stubbed and no test is `#[ignore]`d.
@@ -23,6 +24,9 @@ use serde_json::{Value, json};
 
 const STOCKCTL: &str = env!("CARGO_BIN_EXE_stockctl");
 const HUMAN: &str = env!("CARGO_BIN_EXE_stock-human");
+/// The read model the supervisor resolves as its own sibling. Named here so this
+/// test target builds it, and asserted to be that sibling below.
+const SURFACE: &str = env!("CARGO_BIN_EXE_stock-surface");
 
 #[path = "support/deployment.rs"]
 mod support;
@@ -151,6 +155,9 @@ execd_args = [
     "--runtime-sid", "{sid}",
     "--execd-sid", "{service}",
 ]
+# The read model serves the same deployment and takes nothing else: no pipe, no
+# human pipe, no session-scoped database.
+surface_args = ["--deployment", '{deployment}']
 tick_ms = 50
 health_interval_ms = 200
 health_stale_after_ms = 4000
@@ -428,8 +435,11 @@ fn cold_boot_publishes_health_reconciles_and_stop_releases_the_directory() {
     assert_eq!(overview["legacy_daemon_detected"], false, "{overview:#}");
     assert_eq!(overview["legacy_autostart_detected"], false, "{overview:#}");
     assert_eq!(overview["fault"], Value::Null, "{overview:#}");
-    assert_eq!(overview["services"][0], "STOCK_RUNTIME", "{overview:#}");
-    assert_eq!(overview["services"][1], "STOCK_EXECD", "{overview:#}");
+    assert_eq!(
+        overview["services"],
+        json!(["STOCK_RUNTIME", "STOCK_EXECD", "STOCK_SURFACE"]),
+        "{overview:#}"
+    );
 
     // `health` agrees, in both shapes.
     let health = setup.run("health", &["--json"]);
@@ -439,6 +449,9 @@ fn cold_boot_publishes_health_reconciles_and_stop_releases_the_directory() {
     assert_eq!(report["rows"][0]["status"], "SERVING", "{report:#}");
     assert_eq!(report["rows"][1]["status"], "RUNNING", "{report:#}");
     assert_eq!(report["rows"][2]["status"], "RUNNING", "{report:#}");
+    // The read model declares no §8 readiness conditions, so its own state is
+    // its status and it never fails the report for not being READY.
+    assert_eq!(report["rows"][3]["status"], "STARTING", "{report:#}");
     let table = setup.run("health", &[]);
     assert!(table.status.success(), "{table:?}");
     assert!(String::from_utf8_lossy(&table.stdout).contains("ok = true"));
@@ -570,6 +583,359 @@ fn an_audited_drain_moves_both_services_out_of_service() {
         .unwrap();
     assert_eq!((kind.as_str(), state.as_str()), ("DRAIN", "APPLIED"));
     assert_eq!(actor, setup.sid);
+}
+
+/// `IMP-60` §1's third service under the supervisor: `stockctl start` brings the
+/// read model up after the execution pair and takes it down before them.
+///
+/// * start order is the supervisor's own vector — runtime, execd, then the read
+///   model — proven by the `started_at_ns` it stamps on each child;
+/// * the read model is gated on *serving*, never on READY, and its own document
+///   is republished verbatim (`STARTING`, `readiness_declared=false`,
+///   `execution_connected=false`);
+/// * one audited `stop` takes all three out, each through its own §10 plan: no
+///   supervisor fault, no termination, exit code 0 and a finished plan.
+/// * the read model leaves **first**: its last published word is stamped before
+///   execd's, because it is told to stop at the head of the sequence while the
+///   core still has a drain and a settle to finish (`IMP-60` §10, *"surface 먼저
+///   죽어도 core 는 계속 가능"*).
+#[test]
+fn cold_boot_supervises_all_three_services_and_stops_them_in_reverse() {
+    let _serial = serial();
+    // The default the supervisor resolves: `stock-surface.exe` beside `stockctl`.
+    assert_eq!(Path::new(SURFACE).parent(), Path::new(STOCKCTL).parent());
+    assert!(Path::new(SURFACE).is_file(), "{SURFACE}");
+
+    let setup = Setup::isolated("stockctl-three");
+    let mut started = Started::spawn(&setup);
+    let overview = serving(&setup, &mut started);
+    assert_eq!(
+        overview["services"],
+        json!(["STOCK_RUNTIME", "STOCK_EXECD", "STOCK_SURFACE"]),
+        "{overview:#}"
+    );
+    let document = |name: &str| setup.document(name).expect(name);
+    let started_at = |name: &str| {
+        document(name)["supervisor"]["started_at_ns"]
+            .as_i64()
+            .expect("the supervisor stamps every child it starts")
+    };
+    assert!(
+        started_at("stock-runtime.json") <= started_at("stock-execd.json"),
+        "the runtime starts before execd"
+    );
+    assert!(
+        started_at("stock-execd.json") <= started_at("stock-surface.json"),
+        "the read model starts last"
+    );
+
+    let surface = document("stock-surface.json");
+    assert_eq!(surface["service"], "STOCK_SURFACE", "{surface:#}");
+    assert_eq!(surface["supervisor"]["running"], true, "{surface:#}");
+    assert_eq!(surface["supervisor"]["health_stale"], false, "{surface:#}");
+    assert_eq!(surface["supervisor"]["restarts"], 0, "{surface:#}");
+    assert_eq!(
+        surface["supervisor"]["unrecognised_output"], 0,
+        "{surface:#}"
+    );
+    assert!(surface["supervisor"]["pid"].is_u64(), "{surface:#}");
+    assert!(
+        surface["supervisor"]["start_time_ns"].as_i64().unwrap() > 0,
+        "{surface:#}"
+    );
+    // Its own words, unmodified: never READY, no transport, no broker.
+    assert_eq!(
+        surface["snapshot"]["lifecycle_state"], "STARTING",
+        "{surface:#}"
+    );
+    assert_eq!(
+        surface["snapshot"]["readiness_declared"], false,
+        "{surface:#}"
+    );
+    assert_eq!(
+        surface["snapshot"]["execution_connected"], false,
+        "{surface:#}"
+    );
+    assert_eq!(
+        surface["snapshot"]["broker_write_capable"], false,
+        "{surface:#}"
+    );
+    assert_eq!(
+        surface["snapshot"]["read_model_endpoint"],
+        Value::Null,
+        "{surface:#}"
+    );
+
+    let health = setup.run("health", &["--json"]);
+    assert!(health.status.success(), "{health:?}");
+    let report: Value = serde_json::from_slice(&health.stdout).unwrap();
+    assert_eq!(report["ok"], true, "{report:#}");
+    assert_eq!(
+        report["rows"][3]["document"], "stock-surface.json",
+        "{report:#}"
+    );
+    assert_eq!(report["rows"][3]["status"], "STARTING", "{report:#}");
+    assert!(
+        report["documents"]["stock-surface"].is_object(),
+        "{report:#}"
+    );
+
+    let stop = setup.control("stop");
+    assert!(stop.status.success(), "{stop:?}");
+    assert_eq!(started.wait_exit(90), 0);
+
+    let overview = document("stockctl.json");
+    assert_eq!(overview["phase"], "STOPPED", "{overview:#}");
+    // A fault here would be a deadline waited out or a child terminated, which
+    // is exactly what commanding the read model prevents.
+    assert_eq!(overview["fault"], Value::Null, "{overview:#}");
+    for name in [
+        "stock-runtime.json",
+        "stock-execd.json",
+        "stock-surface.json",
+    ] {
+        let child = document(name);
+        assert_eq!(child["supervisor"]["running"], false, "{child:#}");
+        assert_eq!(child["supervisor"]["exit_code"], 0, "{child:#}");
+        assert_eq!(child["supervisor"]["fault"], Value::Null, "{child:#}");
+        assert_eq!(child["supervisor"]["drain_observed"], true, "{child:#}");
+        assert_eq!(child["snapshot"]["lifecycle_state"], "STOPPED", "{child:#}");
+    }
+    // The §10 plan ran to its end rather than being cut short.
+    assert_eq!(
+        document("stock-surface.json")["snapshot"]["next_shutdown_step"],
+        Value::Null,
+        "the read model finished its own shutdown plan"
+    );
+    let last_word = |name: &str| {
+        document(name)["supervisor"]["last_snapshot_ns"]
+            .as_i64()
+            .expect("every child published at least once")
+    };
+    assert!(
+        last_word("stock-surface.json") < last_word("stock-execd.json"),
+        "the read model must have finished while execd was still working: surface={} execd={}",
+        last_word("stock-surface.json"),
+        last_word("stock-execd.json")
+    );
+}
+
+/// `IMP-60` §10: *"surface 먼저 죽어도 core 는 계속 가능"*. A read model that will
+/// not stay up is a failed child, not a failed platform — the core keeps serving,
+/// `stockctl health` refuses to call it green, and an audited stop still works.
+///
+/// `restart_limit = 0` spends the budget on the first observed exit, so the
+/// give-up path is reached without waiting out a restart backoff.
+#[test]
+fn a_read_model_that_will_not_stay_up_does_not_take_the_core_down() {
+    let _serial = serial();
+    let marker = unique("legacy-marker");
+    let setup = Setup::new("stockctl-surface-dead", &[&marker], "restart_limit = 0");
+    let mut started = Started::spawn(&setup);
+    serving(&setup, &mut started);
+
+    let pid = setup.document("stock-surface.json").unwrap()["supervisor"]["pid"]
+        .as_u64()
+        .expect("read model pid");
+    kill(u32::try_from(pid).unwrap());
+
+    let overview = started.wait(&setup, 60, |_| {
+        setup
+            .document("stock-surface.json")
+            .is_some_and(|document| document["supervisor"]["running"] == false)
+    });
+    // The core did not follow it down, and the supervisor did not restart it.
+    assert_eq!(overview["phase"], "SERVING", "{overview:#}");
+    assert!(started.alive());
+    let surface = setup.document("stock-surface.json").unwrap();
+    assert_eq!(surface["supervisor"]["restarts"], 0, "{surface:#}");
+    assert!(
+        surface["supervisor"]["fault"]
+            .as_str()
+            .is_some_and(|fault| fault.contains("STOCK_SURFACE") && fault.contains("limit is 0")),
+        "the give-up reason must be published: {surface:#}"
+    );
+    for name in ["stock-runtime.json", "stock-execd.json"] {
+        let child = setup.document(name).unwrap();
+        assert_eq!(child["supervisor"]["running"], true, "{child:#}");
+        assert_eq!(child["snapshot"]["execution_connected"], true, "{child:#}");
+    }
+
+    // Not green either: the row is EXITED and carries the reason.
+    let health = setup.run("health", &["--json"]);
+    assert!(!health.status.success(), "{health:?}");
+    let report: Value = serde_json::from_slice(&health.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report:#}");
+    assert_eq!(report["rows"][3]["status"], "EXITED", "{report:#}");
+    assert!(
+        report["rows"][3]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("limit is 0"),
+        "{report:#}"
+    );
+
+    // The audited stop still applies, and the platform still leaves cleanly.
+    let stop = setup.control("stop");
+    assert!(stop.status.success(), "{stop:?}");
+    assert_eq!(started.wait_exit(90), 0);
+    let overview = setup.document("stockctl.json").unwrap();
+    assert_eq!(overview["phase"], "STOPPED", "{overview:#}");
+}
+
+/// The read model's row in `stockctl health`: `STARTING` is its honest steady
+/// state and not a failure, while **absence** is one — missing, unreadable,
+/// stale, exited or an unparseable state all fail the report, exactly as they do
+/// for the execution pair. The asymmetry is only `execution_connected`, which the
+/// read model has no machinery to report.
+///
+/// Judged against hand-written documents: the supervisor republishes every tick,
+/// so a live platform cannot hold one doctored document still while everything
+/// else stays green.
+#[test]
+fn surface_health_is_reported_starting_never_ready_and_missing_is_a_failure() {
+    let root = Temp::new("stockctl-surface-health");
+    let health = root.path().join("health");
+    std::fs::create_dir(&health).unwrap();
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    // A live owner: this test process, named the way the supervisor names itself.
+    std::fs::write(
+        root.path().join("stockctl.owner.json"),
+        serde_json::to_vec(&json!({
+            "pid": std::process::id(),
+            "start_time_ns": start_time_of(std::process::id()),
+            "boot_unix_ns": now,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let publish = |name: &str, body: &Value| {
+        std::fs::write(health.join(name), serde_json::to_vec_pretty(body).unwrap()).unwrap();
+    };
+    publish(
+        "stockctl.json",
+        &json!({
+            "pid": std::process::id(),
+            "start_time_ns": start_time_of(std::process::id()),
+            "started_at_ns": now,
+            "observed_at_ns": now,
+            "phase": "SERVING",
+            "state_dir": root.path(),
+            "health_stale_after_ms": 5_000,
+            "legacy_daemon_detected": false,
+            "legacy_autostart_detected": false,
+            "legacy_scan_incomplete": false,
+            "legacy": {"attested": {"status": "NOT_NEEDED", "files": 0}},
+            "services": ["STOCK_RUNTIME", "STOCK_EXECD", "STOCK_SURFACE"],
+            "fault": Value::Null,
+        }),
+    );
+    let child = |service: &str, lifecycle: &str, connected: bool| {
+        json!({
+            "service": service,
+            "supervisor": {
+                "running": true, "health_stale": false, "restarts": 0,
+                "observed_at_ns": now, "fault": Value::Null,
+            },
+            "snapshot": {"lifecycle_state": lifecycle, "execution_connected": connected},
+        })
+    };
+    publish("stock-runtime.json", &child("STOCK_RUNTIME", "READY", true));
+    publish("stock-execd.json", &child("STOCK_EXECD", "READY", true));
+    let surface = child("STOCK_SURFACE", "STARTING", false);
+    publish("stock-surface.json", &surface);
+
+    let report = |root: &Temp| -> (bool, Value) {
+        let output = Command::new(STOCKCTL)
+            .arg("health")
+            .arg(root.path())
+            .arg("--json")
+            .output()
+            .unwrap();
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.success(), document)
+    };
+
+    // A `STARTING` read model with no transport is a healthy platform.
+    let (green, document) = report(&root);
+    assert!(green, "{document:#}");
+    assert_eq!(document["ok"], true, "{document:#}");
+    assert_eq!(document["rows"][3]["status"], "STARTING", "{document:#}");
+    assert!(
+        document["rows"][3]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("execution_connected=false"),
+        "{document:#}"
+    );
+
+    // The same `execution_connected=false` on a service that owns the transport
+    // is a degradation, which is why the rule is per service and not global.
+    publish("stock-execd.json", &child("STOCK_EXECD", "READY", false));
+    let (green, document) = report(&root);
+    assert!(!green, "{document:#}");
+    assert_eq!(document["rows"][2]["status"], "DEGRADED", "{document:#}");
+    publish("stock-execd.json", &child("STOCK_EXECD", "READY", true));
+
+    // Absence, in each shape the reader can meet it.
+    for (label, doctored, expected) in [
+        ("missing", Value::Null, "MISSING"),
+        (
+            "stale",
+            {
+                let mut stale = surface.clone();
+                stale["supervisor"]["health_stale"] = json!(true);
+                stale
+            },
+            "STALE",
+        ),
+        (
+            "exited",
+            {
+                let mut exited = surface.clone();
+                exited["supervisor"]["running"] = json!(false);
+                exited
+            },
+            "EXITED",
+        ),
+        (
+            "no snapshot",
+            {
+                let mut silent = surface.clone();
+                silent["snapshot"] = Value::Null;
+                silent
+            },
+            "NO_SNAPSHOT",
+        ),
+        (
+            "unknown state",
+            {
+                let mut invented = surface.clone();
+                invented["snapshot"]["lifecycle_state"] = json!("SERVING");
+                invented
+            },
+            "UNKNOWN_STATE",
+        ),
+    ] {
+        if doctored.is_null() {
+            std::fs::remove_file(health.join("stock-surface.json")).unwrap();
+        } else {
+            publish("stock-surface.json", &doctored);
+        }
+        let (green, document) = report(&root);
+        assert!(!green, "{label} must fail the report: {document:#}");
+        assert_eq!(document["ok"], false, "{label}: {document:#}");
+        assert_eq!(
+            document["rows"][3]["status"], expected,
+            "{label}: {document:#}"
+        );
+    }
 }
 
 /// The boundary GPT-0052 found open: a process that can write the state
@@ -998,20 +1364,12 @@ fn health_reports_missing_documents_instead_of_calling_them_healthy() {
         report["rows"][0]["document"], "stockctl.owner.json",
         "{report:#}"
     );
-    for index in 0..3 {
+    for index in 0..4 {
         assert_eq!(report["rows"][index]["status"], "MISSING", "{report:#}");
     }
-    assert_eq!(report["documents"]["stockctl"], Value::Null, "{report:#}");
-    assert_eq!(
-        report["documents"]["stock-runtime"],
-        Value::Null,
-        "{report:#}"
-    );
-    assert_eq!(
-        report["documents"]["stock-execd"],
-        Value::Null,
-        "{report:#}"
-    );
+    for document in ["stockctl", "stock-runtime", "stock-execd", "stock-surface"] {
+        assert_eq!(report["documents"][document], Value::Null, "{report:#}");
+    }
     let table = Command::new(STOCKCTL)
         .arg("health")
         .arg(root.path())

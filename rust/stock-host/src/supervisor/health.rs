@@ -26,12 +26,12 @@ use super::legacy::LegacyScan;
 pub enum Phase {
     /// Bringing the services up in dependency order.
     Starting,
-    /// Both services started and the boot gate was met.
+    /// Every service started and each boot gate was met.
     Serving,
     /// The runtime is draining on its own audited decision, and execd was told
     /// to drain with it.
     Draining,
-    /// The runtime has stopped; the supervisor exits when execd has gone too.
+    /// The runtime has stopped; the supervisor exits when the others have gone.
     Stopping,
     /// Everything stopped cleanly.
     Stopped,
@@ -134,6 +134,22 @@ pub struct SupervisorHealth {
 /// `<state-dir>/health`.
 pub fn directory(state_dir: &Path) -> PathBuf {
     state_dir.join("health")
+}
+
+/// Whether this service owns durable execution state and the transport that
+/// carries it.
+///
+/// The read model owns neither: no database, no writer lease and no pipe
+/// (`IMP-60` §1, `local.rs::surface`). Every judgement about that machinery —
+/// the boot handshake gate, pending work at shutdown, the `execution_connected`
+/// column of `stockctl health` — asks this first, so the absence of a transport
+/// is never read as a transport that failed. One spelling, because two would
+/// drift.
+pub const fn owns_execution_state(kind: ServiceKind) -> bool {
+    match kind {
+        ServiceKind::Runtime | ServiceKind::Execd => true,
+        ServiceKind::Surface => false,
+    }
 }
 
 /// File name a service publishes under.

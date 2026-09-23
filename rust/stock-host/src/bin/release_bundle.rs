@@ -24,6 +24,7 @@
 //! | `schemas.proto_sha256` | every tracked `*.proto` ([`PROTO_SET`]) |
 //! | `package_set_hash` | every tracked file under `strategies/packages` ([`PACKAGE_SET`]) |
 //! | `broker_error_taxonomy_identity` | `stock_execution::current_broker_error_taxonomy_identity` |
+//! | `config_schema_hash` | `stock_runtime::config::current_config_schema_identity` |
 //!
 //! The three lock digests are the **raw file digests** on purpose:
 //! `stock_runtime::supply_chain` compares each of them against the digest of
@@ -51,17 +52,30 @@
 //!   declares one — every call site takes it as an argument — so deriving it
 //!   here would mean inventing that version.
 //!
-//! Both fold **path and bytes**, unlike [`file_set_digest`]: the members are
-//! repository paths, and a proto moved to another package or a package
-//! published under a different id/version is a different contract set even when
-//! the bytes are identical. `file_set_digest` excludes paths for the opposite
-//! reason — its inputs are operator-declared absolute paths, which differ per
-//! machine.
+//! Both fold **path and bytes**: the members are repository paths, and a proto
+//! moved to another package or a package published under a different id/version
+//! is a different contract set even when the bytes are identical.
 //!
 //! `--proto` and `--package-set` remain accepted, as **membership assertions**:
 //! the declared files must be exactly the set the tree holds, so a proto added
 //! or removed without the operator noticing refuses the manifest instead of
 //! silently changing the axis.
+//!
+//! # The two code-derived identities
+//!
+//! `broker_error_taxonomy_identity` and `config_schema_hash` are computed from
+//! **declared behavior**, not from a file. Neither contract exists as a document
+//! in this tree: the broker-error classes and their next-action policy are the
+//! `stock-execution` kernel, and IN-0044's configuration schema is
+//! `stock_runtime::config::RuntimeConfigSnapshot` — whose contract string is
+//! `CONFIG_SCHEMA = "runtime-config.v2"` — with no schema document anywhere and
+//! nothing under `config/` but policy *data*. Digesting a source file would put
+//! its comments into the release identity; digesting a bare version string would
+//! pin a label instead of a contract. So each kernel renders its own identity
+//! from what it declares and this binary copies it. `config_schema_hash` is
+//! `ConfigSchemaIdentity::digest`, the 64-hex `ReleaseBundle` requires; the
+//! `runtime-config.v2` generation it was taken over is inside that digest and is
+//! printed on the success line.
 //!
 //! Supplied by the operator, because this repository contains no canonical
 //! producer for them and guessing one would be exactly the *"대충 다 됨"* §1
@@ -77,19 +91,11 @@
 //!   output.
 //! - `ui.asset_manifest_sha256` — the desk build is `vite-plugin-singlefile`
 //!   and emits no asset manifest.
-//! - `config_schema_hash` — IN-0044's configuration schema exists only as Rust
-//!   types (`stock_runtime::config::RuntimeConfigSnapshot`, whose contract
-//!   string is `CONFIG_SCHEMA = "runtime-config.v2"`). No schema document is
-//!   produced anywhere in the tree, so there is nothing to digest and this
-//!   binary refuses the axis by name instead of digesting a source file whose
-//!   comments would move the hash, or hashing a version string nobody declared
-//!   as this axis. The files under `config/` are policy *data*, not that
-//!   schema.
 //!
-//! An operator-declared axis given exactly one path is that file's digest.
-//! Given several, it is a domain-separated fold over the bytes in the declared
-//! order ([`file_set_digest`]) — never over path names, so the digest does not
-//! depend on where the operator keeps the inputs.
+//! Each operator-declared axis is the digest of the one file declared for it.
+//! `--config-schema` is **retired** and refused by name: that axis is derived
+//! from the boot contract in code now, and accepting a file for it would let a
+//! release claim a configuration schema this build does not implement.
 //!
 //! # What this binary deliberately does not decide
 //!
@@ -117,13 +123,9 @@ const USAGE: &str = concat!(
     "  [--release-id ID] [--built-at-ns NS] [--supply-chain JSON]\n",
     "  [--artifact-dir DIR] [--stock-runtime FILE] [--stock-execd FILE] [--stock-surface FILE]\n",
     "  --python-version VERSION --stockcore-wheel FILE --asset-manifest FILE\n",
-    "  --config-schema FILE...\n",
     "  [--proto FILE...] [--package-set FILE...]  (assert the tree's membership)\n",
     "Exit 0: manifest written; 2: refused (nothing written)."
 );
-
-/// Domain separator of the multi-input file-set encoding.
-const FILE_SET_DOMAIN: &[u8] = b"stockbot.release-bundle.file-set.v1\0";
 
 /// A manifest axis derived from every tracked file matching one pathspec.
 struct TreeSet {
@@ -194,8 +196,6 @@ struct Args {
     proto: Vec<PathBuf>,
     /// Membership assertion for [`PACKAGE_SET`]; the digest is the tree's.
     package_set: Vec<PathBuf>,
-    /// The one axis this repository has no producer for at all.
-    config_schema: Vec<PathBuf>,
 }
 
 fn once<T>(slot: &mut Option<T>, key: &str, value: T) -> Result<()> {
@@ -241,7 +241,17 @@ fn parse(input: impl Iterator<Item = String>) -> Result<Option<Args>> {
             "--asset-manifest" => once(&mut args.asset_manifest, &key, path)?,
             "--proto" => args.proto.push(path),
             "--package-set" => args.package_set.push(path),
-            "--config-schema" => args.config_schema.push(path),
+            // Named rather than swept up by the unknown-argument arm below: an
+            // older runbook has to be told why the flag is gone, not only that
+            // it is.
+            "--config-schema" => {
+                return Err(format!(
+                    "{key} is retired: config_schema_hash is derived from the boot contract in \
+                     code (stock_runtime::config::current_config_schema_identity), and no schema \
+                     document exists to declare\n{USAGE}"
+                )
+                .into());
+            }
             _ => return Err(format!("unknown argument {key}\n{USAGE}").into()),
         }
     }
@@ -258,33 +268,6 @@ fn digest(bytes: &[u8]) -> String {
 
 fn read(path: &Path, axis: &str) -> Result<Vec<u8>> {
     fs::read(path).map_err(|error| format!("{axis}: {}: {error}", path.display()).into())
-}
-
-/// An operator-declared axis (`config_schema_hash`): one declared input is its
-/// own digest; several are folded, length-prefixed, in the declared order. Path
-/// names are excluded so the same bytes produce the same axis on any machine —
-/// the opposite choice from [`tree_set_digest`], whose members are repository
-/// paths rather than wherever the operator keeps a file.
-fn file_set_digest(paths: &[PathBuf], axis: &str, flag: &str) -> Result<String> {
-    let [first, rest @ ..] = paths else {
-        return Err(format!(
-            "{axis} has no canonical producer in this repository; declare its inputs with {flag} FILE (repeatable)"
-        )
-        .into());
-    };
-    let first = read(first, axis)?;
-    if rest.is_empty() {
-        return Ok(digest(&first));
-    }
-    let mut hash = Sha256::new();
-    hash.update(FILE_SET_DOMAIN);
-    hash.update((paths.len() as u64).to_be_bytes());
-    for bytes in std::iter::once(Ok(first)).chain(rest.iter().map(|path| read(path, axis))) {
-        let bytes = bytes?;
-        hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(&bytes);
-    }
-    Ok(hex::encode(hash.finalize()))
 }
 
 /// The members of a tree-derived set, repository-relative and sorted.
@@ -540,6 +523,8 @@ fn run() -> Result<u8> {
     };
     let taxonomy = stock_execution::current_broker_error_taxonomy_identity()
         .map_err(|error| format!("broker_error_taxonomy_identity: {error}"))?;
+    let config_schema = stock_runtime::config::current_config_schema_identity()
+        .map_err(|error| format!("config_schema_hash: {error}"))?;
 
     let manifest = json!({
         "release_bundle_id": release_id,
@@ -581,8 +566,7 @@ fn run() -> Result<u8> {
             None => Value::Null,
         },
         "package_set_hash": tree_set_digest(&repo, &PACKAGE_SET, &args.package_set)?,
-        "config_schema_hash": file_set_digest(
-            &args.config_schema, "config_schema_hash", "--config-schema")?,
+        "config_schema_hash": config_schema.digest(),
         "built_at_ns": built_at_ns,
         "target": target,
     });
@@ -593,9 +577,10 @@ fn run() -> Result<u8> {
     let release = ReleaseBundle::try_from(decode::<ReleaseBundleDraft>(&bytes)?)?;
     publish(&out, &bytes)?;
     println!(
-        "release_bundle {} identity={} out={} built_at_ns={built_at_ns}{}",
+        "release_bundle {} identity={} config_schema={} out={} built_at_ns={built_at_ns}{}",
         release.release_bundle_id(),
         release.identity().as_str(),
+        config_schema.schema(),
         out.display(),
         if clock_built_at {
             " (host clock; not a deterministic axis)"
@@ -621,28 +606,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_single_declared_input_is_its_own_file_digest() {
+    fn a_declared_operator_input_is_its_own_file_digest() {
         let directory = std::env::temp_dir().join(format!("rb-unit-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("one.bin");
         fs::write(&path, b"payload").unwrap();
         assert_eq!(
-            file_set_digest(std::slice::from_ref(&path), "axis", "--flag").unwrap(),
+            operator_digest(Some(&path), "axis", "--flag").unwrap(),
             digest(b"payload")
         );
-        let two = file_set_digest(&[path.clone(), path.clone()], "axis", "--flag").unwrap();
-        assert_ne!(two, digest(b"payload"));
-        assert_ne!(two, digest(b"payloadpayload"));
         fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
-    fn an_undeclared_file_set_names_its_axis_and_flag() {
-        let error = file_set_digest(&[], "config_schema_hash", "--config-schema")
+    fn an_undeclared_operator_axis_names_its_axis_and_flag() {
+        let error = operator_digest(None, "ui.asset_manifest_sha256", "--asset-manifest")
             .expect_err("no producer exists");
         let message = error.to_string();
+        assert!(message.contains("ui.asset_manifest_sha256"), "{message}");
+        assert!(message.contains("--asset-manifest"), "{message}");
+    }
+
+    /// The retired flag is refused by name, naming the producer that replaced it.
+    #[test]
+    fn the_retired_config_schema_flag_is_refused_by_name() {
+        let error = parse(
+            ["--config-schema", "config/external_context_policy.json"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .expect_err("--config-schema is retired");
+        let message = error.to_string();
         assert!(message.contains("config_schema_hash"), "{message}");
-        assert!(message.contains("--config-schema"), "{message}");
+        assert!(
+            message.contains("current_config_schema_identity"),
+            "{message}"
+        );
     }
 
     #[test]
