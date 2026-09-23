@@ -615,6 +615,22 @@ def test_bars_schema_json_matches_schema_fields(stockcore, abi_items: dict[str, 
         stockcore.bars_schema_json("M7")
 
 
+def test_bars_v2_adds_exactly_the_row_ingest_clock(stockcore, abi_items: dict[str, Any]) -> None:
+    """`bars.v2` = `bars.v1` + `ingested_at_ns` (DELIVERY_REPLAY, `STRATEGY.md` §3-6).
+
+    두 판본은 공존한다 — v1 은 읽기 호환으로 남고 파티션은 커밋된 판본을 유지한다. 계약 SSOT 의
+    v2 열 목록이 v1 목록 + 1열과 다르면 어느 한쪽이 드리프트한 것이다. runtime 의 v1 출력을
+    기준으로 잡아 두면 세 곳(v1 계약·v2 계약·런타임)이 한 번에 묶인다.
+    """
+    bars = abi_items["arrow.bars"]
+    assert bars["schema_versions"] == ["bars.v1", "bars.v2"]
+    runtime_v1 = json.loads(stockcore.bars_schema_json("D1"))
+    assert bars["v2_fields"] == [f["name"] for f in runtime_v1["fields"]] + ["ingested_at_ns"]
+    assert bars["v2_field_types"] == [f["data_type"] for f in runtime_v1["fields"]] + ["Int64"]
+    # 수신 시각을 모르는 writer 는 v1 을 쓴다 — v2 에 빈 값이 들어올 자리는 없다.
+    assert "ingested_at_ns" not in bars["fields"]
+
+
 def test_lake_partition_matches_schema(stockcore, abi_items: dict[str, Any]) -> None:
     """`lake.layout` 계약: symbol 디렉터리 없는 market/tf/date(+bucket) — 스키마 예시와 runtime 출력이 같아야 한다(IN-0012 P0-1 드리프트 재발 방지)."""
     spec = abi_items["lake.layout"]["partition"]

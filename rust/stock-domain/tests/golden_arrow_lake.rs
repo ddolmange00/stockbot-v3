@@ -3,8 +3,8 @@
 
 use arrow::datatypes::{DataType, Schema};
 use stock_domain::arrow_schema::{
-    Timeframe, bars_schema, candidates_schema, corporate_actions_schema, decisions_schema,
-    events_schema, features_schema, fundamentals_schema, symbol_master_schema,
+    Timeframe, bars_schema, bars_schema_v2, candidates_schema, corporate_actions_schema,
+    decisions_schema, events_schema, features_schema, fundamentals_schema, symbol_master_schema,
 };
 use stock_domain::error::DomainError;
 use stock_domain::lake;
@@ -43,6 +43,51 @@ fn bars_schema_snapshot() {
             ("source_id".into(), DataType::Utf8, false),
             ("revision".into(), DataType::UInt32, false),
         ]
+    );
+}
+
+/// `bars.v2` = `bars.v1` + the row's own ingest clock, appended last.
+///
+/// The column is what makes `DELIVERY_REPLAY` (`STRATEGY.md` §3-6) possible for
+/// bars: without it the only recorded receipt instant is the generation
+/// manifest's commit, which is one number for every row of the generation.
+#[test]
+fn bars_v2_snapshot_appends_the_row_ingest_clock() {
+    let v1 = snapshot(&bars_schema(Timeframe::D1));
+    let v2 = snapshot(&bars_schema_v2(Timeframe::D1));
+    assert_eq!(v2[..v1.len()], v1[..], "the v1 columns are untouched");
+    assert_eq!(
+        v2[v1.len()..],
+        [("ingested_at_ns".to_string(), DataType::Int64, false)],
+        "exactly one column is added, and it is NOT NULL"
+    );
+    // The timeframe still travels in metadata rather than in the field list.
+    for tf in Timeframe::ALL {
+        let schema = bars_schema_v2(tf);
+        assert_eq!(
+            schema.metadata().get("timeframe").map(String::as_str),
+            Some(tf.code())
+        );
+        assert_eq!(names(&schema), names(&bars_schema_v2(Timeframe::D1)));
+    }
+}
+
+/// The two bar clocks are different facts, so neither version folds them into
+/// one column: `pit_available_at_ns` is when the datum became knowable and
+/// `ingested_at_ns` is when we received it.
+#[test]
+fn both_bar_clocks_are_required_columns_in_v2() {
+    let schema = bars_schema_v2(Timeframe::S1);
+    for column in ["pit_available_at_ns", "ingested_at_ns"] {
+        let field = schema.field_with_name(column).expect("column present");
+        assert_eq!(field.data_type(), &DataType::Int64, "{column}");
+        assert!(!field.is_nullable(), "{column} may not be absent");
+    }
+    // v1 says nothing about receipt — absent, not nullable-and-empty.
+    assert!(
+        bars_schema(Timeframe::S1)
+            .field_with_name("ingested_at_ns")
+            .is_err()
     );
 }
 

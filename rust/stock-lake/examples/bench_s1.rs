@@ -23,6 +23,10 @@
 //! `stock-stream` 의 production 커밋 경로(`pipeline.rs::take_ready` → `LakeWriter::commit`)와 같게
 //! 맞췄다 — 정렬이 다르면 압축률이 달라져 바이트 수치가 production 과 무관해진다.
 //!
+//! 단 **스키마는 `bars.v1` 고정**이다(production 의 새 파티션 = `bars.v2` = +`ingested_at_ns`
+//! Int64 1열). 기록된 실측치(`docs/research/2026-09-21-lake-partition-bench/`)와 비교 가능성을
+//! 유지하기 위한 것이고, v2 파티션의 행당 바이트는 이 수치보다 그 한 열만큼 크다.
+//!
 //! `--heartbeat` 는 `CommitRequest::heartbeat_rows` 인자로만 들어간다. `HEARTBEAT_ROWS` 상수도
 //! `TARGET_ROW_GROUP_ROWS` 상수도 수정하지 않는다.
 //!

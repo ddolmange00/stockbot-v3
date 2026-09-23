@@ -82,6 +82,10 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 | `record_capsule(runtime_db, capsule_json, *, recorded_at_ns)` | 이 `ReproCapsule` 을 등록된 trial 에 붙여라 (같은 반환·같은 lease 규약, 미등록 trial 은 거부) |
 | `symbol_resolve(root, market, symbols, *, provider, at_ns, venue=None)` | 이 provider 심볼들은 그 시각에 어느 종목인가 (입력 순서 리스트, 각 `{symbol, status(RESOLVED\|AMBIGUOUS\|UNKNOWN), instrument_id, candidates[], reason}`) — UNKNOWN·AMBIGUOUS 는 오류가 아니라 판정이고 발급은 하지 않는다 |
 
+- `bars_schema_json(tf, *, schema_version=None)` 기본값 = `bars.v1`(14 열). `"bars.v2"` 를 주면 v1 +
+  `ingested_at_ns`(Int64 NOT NULL) 15 열이다 — 두 판본은 공존하고 파티션은 커밋된 판본을 유지한다.
+  쓰기(`lake_commit_bars`)는 v1 고정이고, 읽기(`lake_read_bars`)는 파일에 그 열이 있으면(= v2 파티션)
+  행 dict 에 그대로 담는다(없으면 키 자체가 없다 — 0 으로 채우지 않는다).
 - `rows` 의 dict 키는 `bars_schema` 14 열과 **정확히** 같다. 누락·타입 불일치(bool 포함)·미지 키·
   계약 밖 `quality`·파티션과 다른 `market`·불가능한 봉 기하는 전부 `ValueError` 이고 메시지에
   **리스트 위치**(`rows[7]: …`)가 들어간다. 기본값으로 채우지 않는다.

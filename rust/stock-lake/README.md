@@ -129,8 +129,13 @@ recover 의 break 는 삭제가 아니라 **새 fence 로 재작성**(`break_and
 ## schema 결속
 
 `schema_version` 은 라벨이 아니라 **Arrow 스키마로 해석된다**(`src/schema.rs`).
-`bars.v1 → stock_domain::arrow_schema::bars_schema` · `features.v1 → features_schema` ·
-`candidates.v1 → candidates_schema` · `decisions.v1 → decisions_schema`.
+`bars.v1 → stock_domain::arrow_schema::bars_schema` · `bars.v2 → bars_schema_v2` ·
+`features.v1 → features_schema` · `candidates.v1 → candidates_schema` ·
+`decisions.v1 → decisions_schema`.
+
+`bars` 는 판본 2종이 **공존한다**. `bars.v2` = v1 + `ingested_at_ns`(Int64 NOT NULL, 그 행이 우리에게
+도달한 시각 = `DELIVERY_REPLAY`). 이미 커밋된 파티션은 자기 판본을 유지한다 — v1 을 v2 로 다시 쓰려면
+기록된 적 없는 수신 시각을 지어내야 하므로 in-place 승격은 없다.
 
 - writer: `validate_request` 가 모든 입력 배치를 계약과 필드 단위 대조(`compare_fields`), 불일치 = `SchemaMismatch`.
 - writer: 기록 후 read-back 에서 파일 스키마를 다시 계약과 대조.

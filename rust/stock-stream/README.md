@@ -71,8 +71,13 @@
   세대 n+1 이 세대 n 의 봉을 지운다. `LakeWriter` 는 파티션별로 세션 행 전체를 들고 있고(첫 접촉 시
   커밋된 세대에서 적재) 매번 누적 전체를 쓴다. 행은 `(instrument, ts, revision)` 키의 `BTreeMap` 에
   있어 정렬이 정규형이고, **재기동이 연속 실행과 바이트 동일**하다(골든).
-- **쓰는 봉은 `TRADED` 뿐.** `bars.v1` 의 OHLC 는 non-nullable 이고 `NO_TRADE`/`MISSING` 초는 가격이
+- **쓰는 봉은 `TRADED` 뿐.** bars 스키마의 OHLC 는 non-nullable 이고 `NO_TRADE`/`MISSING` 초는 가격이
   없다. 0 을 쓰는 것은 `quality` 어휘가 막으려는 강등이라, 두 상태는 카운터로만 남는다.
+- **새 파티션은 `bars.v2`.** 행마다 `ingested_at_ns` = 그 봉의 close 를 파이프라인이 관측한 순간(호출자가
+  넘긴 instant)을 그대로 적는다. 우리가 직접 집계한 봉은 "알게 된 순간 = 받은 순간"이라 `pit_available_at_ns`
+  와 같은 값이고, 이 열이 있어야 세대 병합 뒤에도 행별 배달 지연이 남는다(manifest 의 `committed_at_ns` 는
+  세대 전체에 하나뿐이다 → replay `IngestClock::Row` vs `GenerationCommit`). 이미 `bars.v1` 인 파티션은
+  계속 v1 로 병합한다(`LakeWriter::without_row_ingest_clock` = 새 파티션도 v1 로 두는 롤백용).
 - **조용한 초는 `MISSING`이지 `NO_TRADE`가 아니다.** `NO_TRADE` 는 그 초 전체의 *이벤트 시각*
   liveness 확인을 요구하는데, KIS 스트림은 체결 사이에 아무것도 보내지 않는다(PINGPONG 은 시장
   시각이 없는 전송 프레임).

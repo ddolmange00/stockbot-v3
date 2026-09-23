@@ -419,6 +419,11 @@ fn rows_of_batch(py: Python<'_>, batch: &RecordBatch, out: &Bound<'_, PyList>) -
     let volume = i64_column(batch, "volume")?;
     let turnover = i64_column(batch, "turnover")?;
     let pit = i64_column(batch, "pit_available_at_ns")?;
+    // `bars.v1` 에는 없는 열이다. 없으면 없는 채로 둔다(0 으로 채우지 않는다).
+    let ingested = match batch.column_by_name("ingested_at_ns") {
+        None => None,
+        Some(_) => Some(i64_column(batch, "ingested_at_ns")?),
+    };
     let price_scale = column(batch, "price_scale")?
         .as_any()
         .downcast_ref::<UInt8Array>()
@@ -468,6 +473,12 @@ fn rows_of_batch(py: Python<'_>, batch: &RecordBatch, out: &Bound<'_, PyList>) -
         row.set_item("quality", quality.value(index))?;
         row.set_item("source_id", source_id.value(index))?;
         row.set_item("revision", revision.value(index))?;
+        // `bars.v2` 만 가진 열. 있으면 그대로 올린다 — 파일에 있는 시각을 반환에서 빼면
+        // 호출자는 v1 파티션과 구분할 수 없다.
+        if let Some(ingested) = ingested {
+            not_null(ingested, "ingested_at_ns", index)?;
+            row.set_item("ingested_at_ns", ingested.value(index))?;
+        }
         out.append(row)?;
     }
     Ok(())

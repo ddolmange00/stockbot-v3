@@ -37,13 +37,17 @@
 //!
 //! Every entry point takes `now_ns`. The pipeline never reads a clock, so a
 //! replay of the same frames with the same instants produces the same bars and
-//! the same manifests.
+//! the same manifests. That instant is also what a committed row records as its
+//! delivery: `pit_available_at_ns` (when we learned the bar was complete) and,
+//! in `bars.v2`, `ingested_at_ns` (when we received it) — the same reading for a
+//! bar this pipeline aggregated out of prints we received, and the reason a
+//! replay can reproduce delivery instead of re-dating it.
 //!
 //! # Which bars are written
 //!
-//! Only [`BarStatus::Traded`] bars reach Parquet. `bars.v1` declares
-//! open/high/low/close **non-nullable**, and a `NO_TRADE` or `MISSING` second
-//! has no prices: writing `0` there is exactly the "missing degraded to zero"
+//! Only [`BarStatus::Traded`] bars reach Parquet. Both bar schema versions
+//! declare open/high/low/close **non-nullable**, and a `NO_TRADE` or `MISSING`
+//! second has no prices: writing `0` there is exactly the "missing degraded to zero"
 //! that `stock_domain::quality` exists to prevent. The two are counted
 //! ([`PipelineCounters::bars_no_trade`], [`PipelineCounters::bars_missing`]) and
 //! logged, so an empty partition is distinguishable from a lost feed.
@@ -80,7 +84,7 @@ use arrow::array::{
     Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array,
 };
 use stock_data::resample::{SessionContext, SessionPolicy};
-use stock_domain::arrow_schema::{Timeframe, bars_schema};
+use stock_domain::arrow_schema::{Timeframe, bars_schema, bars_schema_v2};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, bars_partition_bucketed};
 use stock_domain::market::MarketId;
@@ -93,7 +97,9 @@ use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{Verify, read_partition};
-use stock_lake::schema::BARS_V1;
+// Re-exported: a consumer of a committed generation has to be able to name the
+// version it read without depending on the lake crate itself.
+pub use stock_lake::schema::{BARS_V1, BARS_V2};
 use stock_provider::aggregate::{
     BarEvent, BarStatus, LiveBar, SessionRules, TickAggregator, Trade,
 };
@@ -318,7 +324,8 @@ pub enum FrameOutcome {
     },
 }
 
-/// One committed bar row, in the exact column order of `bars.v1`.
+/// One committed bar row, in the exact column order of `bars.v2` (`bars.v1` is
+/// the same list without the trailing `ingested_at_ns`).
 ///
 /// A row type rather than an Arrow batch because the writer has to *merge*:
 /// keeping the session's rows in a keyed map is what makes a generation a
@@ -353,6 +360,13 @@ pub struct BarRow {
     pub source_id: String,
     /// `0` on first close, `+1` per in-grace correction.
     pub revision: u32,
+    /// Instant this process received the bar — the `bars.v2` column.
+    ///
+    /// `Some` for every row this pipeline produced. `None` means the row came
+    /// out of a `bars.v1` generation, which has no such column: the receipt
+    /// instant of those rows was never written down, and it is left absent
+    /// rather than backfilled from the commit instant or from a clock read now.
+    pub ingested_at_ns: Option<i64>,
 }
 
 impl BarRow {
@@ -363,26 +377,59 @@ impl BarRow {
 
     /// Whether two rows describe the same bar.
     ///
-    /// Everything except `pit_available_at_ns`, which records **when we learned
-    /// the bar was complete**. A restart legitimately learns the same bar at a
-    /// different instant, and that must not look like a contradiction.
+    /// Everything except the two delivery clocks — `pit_available_at_ns`, which
+    /// records **when we learned the bar was complete**, and `ingested_at_ns`,
+    /// **when we received it**. A restart legitimately learns the same bar at a
+    /// different instant, and that must not look like a contradiction; the
+    /// merge keeps the row already committed, so the first receipt stands.
+    ///
+    /// Destructured so that a column added later fails to compile here instead
+    /// of silently dropping out of the comparison.
     pub fn same_bar(&self, other: &BarRow) -> bool {
-        self.instrument_id == other.instrument_id
-            && self.market == other.market
-            && self.ts_ns == other.ts_ns
-            && self.open == other.open
-            && self.high == other.high
-            && self.low == other.low
-            && self.close == other.close
-            && self.price_scale == other.price_scale
-            && self.volume == other.volume
-            && self.turnover == other.turnover
-            && self.quality == other.quality
-            && self.source_id == other.source_id
-            && self.revision == other.revision
+        let Self {
+            instrument_id,
+            market,
+            ts_ns,
+            open,
+            high,
+            low,
+            close,
+            price_scale,
+            volume,
+            turnover,
+            pit_available_at_ns: _,
+            quality,
+            source_id,
+            revision,
+            ingested_at_ns: _,
+        } = self;
+        instrument_id == &other.instrument_id
+            && market == &other.market
+            && ts_ns == &other.ts_ns
+            && open == &other.open
+            && high == &other.high
+            && low == &other.low
+            && close == &other.close
+            && price_scale == &other.price_scale
+            && volume == &other.volume
+            && turnover == &other.turnover
+            && quality == &other.quality
+            && source_id == &other.source_id
+            && revision == &other.revision
     }
 
-    fn from_bar(bar: &LiveBar, available_at_ns: i64) -> Result<BarRow, StreamError> {
+    /// One closed bar as a row, stamped with the instant the pipeline observed
+    /// the close.
+    ///
+    /// `observed_at_ns` is the caller's clock reading for the frame (or idle
+    /// tick) that closed the bar — the pipeline reads no clock of its own. It
+    /// fills **both** delivery columns, and that is a fact about a bar we
+    /// aggregate ourselves rather than a copy for its own sake: a second we
+    /// built out of prints we received became knowable to us and was received
+    /// by us at the same instant. Any other number would be invented, and
+    /// `pit_available_at_ns` alone cannot survive a merge as a per-row clock
+    /// (`stock_lake` manifests carry one commit instant per generation).
+    fn from_bar(bar: &LiveBar, observed_at_ns: i64) -> Result<BarRow, StreamError> {
         let (Some(open), Some(high), Some(low), Some(close)) =
             (bar.open(), bar.high(), bar.low(), bar.close())
         else {
@@ -444,7 +491,7 @@ impl BarRow {
                 .turnover()
                 .filter(|value| value.scale() == scale)
                 .map(Fixed::raw),
-            pit_available_at_ns: available_at_ns,
+            pit_available_at_ns: observed_at_ns,
             quality: if bar.coverage_gap() {
                 Quality::Degraded
             } else {
@@ -454,6 +501,7 @@ impl BarRow {
             .to_string(),
             source_id: SOURCE_ID.to_string(),
             revision: bar.revision(),
+            ingested_at_ns: Some(observed_at_ns),
         })
     }
 }
@@ -482,7 +530,8 @@ fn id_scheme_of(revisions: &[String]) -> Result<Option<String>, String> {
 #[derive(Clone, Debug)]
 struct PendingBar {
     bar: LiveBar,
-    available_at_ns: i64,
+    /// Caller's clock reading for the frame or idle tick that closed the bar.
+    observed_at_ns: i64,
     tr_id: &'static str,
 }
 
@@ -1103,7 +1152,7 @@ impl Pipeline {
         }
         self.pending.push(PendingBar {
             bar,
-            available_at_ns: now_ns,
+            observed_at_ns: now_ns,
             tr_id,
         });
     }
@@ -1130,7 +1179,7 @@ impl Pipeline {
 
         let mut groups: BTreeMap<String, (Vec<BarRow>, BTreeSet<&'static str>)> = BTreeMap::new();
         for entry in pending {
-            let row = match BarRow::from_bar(&entry.bar, entry.available_at_ns) {
+            let row = match BarRow::from_bar(&entry.bar, entry.observed_at_ns) {
                 Ok(row) => row,
                 Err(err) => {
                     // One unrepresentable bar is a gap of one second; aborting
@@ -1187,12 +1236,26 @@ impl Pipeline {
     }
 }
 
-/// Builds the `bars.v1` record batch for one partition.
+/// Builds the record batch for one partition, in that partition's schema version.
+///
+/// `bars.v2` carries the per-row ingest clock and `bars.v1` does not, so the
+/// version decides the column list. A v2 commit whose row has no recorded
+/// receipt instant is refused: the column is `NOT NULL` and there is nothing
+/// truthful to put in it.
 fn rows_to_batch<'a>(
     rows: impl ExactSizeIterator<Item = &'a BarRow>,
+    schema_version: &str,
 ) -> Result<RecordBatch, StreamError> {
     let count = rows.len();
-    let schema = Arc::new(bars_schema(Timeframe::S1));
+    let schema = Arc::new(match schema_version {
+        BARS_V1 => bars_schema(Timeframe::S1),
+        BARS_V2 => bars_schema_v2(Timeframe::S1),
+        other => {
+            return Err(StreamError::BarRow {
+                reason: format!("{other} is not a bars schema version this writer writes"),
+            });
+        }
+    });
     let mut instrument = Vec::with_capacity(count);
     let mut market = Vec::with_capacity(count);
     let mut ts = Vec::with_capacity(count);
@@ -1207,6 +1270,7 @@ fn rows_to_batch<'a>(
     let mut quality = Vec::with_capacity(count);
     let mut source = Vec::with_capacity(count);
     let mut revision = Vec::with_capacity(count);
+    let mut ingested = Vec::with_capacity(count);
 
     for row in rows {
         instrument.push(row.instrument_id.clone());
@@ -1223,9 +1287,21 @@ fn rows_to_batch<'a>(
         quality.push(row.quality.clone());
         source.push(row.source_id.clone());
         revision.push(row.revision);
+        if schema_version == BARS_V2 {
+            let Some(instant) = row.ingested_at_ns else {
+                return Err(StreamError::BarRow {
+                    reason: format!(
+                        "{} at {} revision {} has no recorded receipt instant, so it cannot \
+                         be written as {BARS_V2}",
+                        row.instrument_id, row.ts_ns, row.revision
+                    ),
+                });
+            };
+            ingested.push(instant);
+        }
     }
 
-    let columns: Vec<ArrayRef> = vec![
+    let mut columns: Vec<ArrayRef> = vec![
         Arc::new(StringArray::from(instrument)),
         Arc::new(StringArray::from(market)),
         Arc::new(Int64Array::from(ts)),
@@ -1241,6 +1317,9 @@ fn rows_to_batch<'a>(
         Arc::new(StringArray::from(source)),
         Arc::new(UInt32Array::from(revision)),
     ];
+    if schema_version == BARS_V2 {
+        columns.push(Arc::new(Int64Array::from(ingested)));
+    }
     Ok(RecordBatch::try_new(schema, columns)?)
 }
 
@@ -1250,6 +1329,11 @@ fn rows_to_batch<'a>(
 /// the generation already on disk. A column of the wrong type is an error, not
 /// a skipped row: a partially decoded generation would be silently truncated on
 /// the next commit.
+///
+/// Both bar versions decode here. `ingested_at_ns` is read when the batch has
+/// the column and left `None` when it does not — that is the whole difference
+/// between a `bars.v2` and a `bars.v1` generation, and a `bars.v1` row must not
+/// come back carrying a receipt instant nobody wrote.
 fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<BarRow>, StreamError> {
     fn strings<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a StringArray, StreamError> {
         batch
@@ -1280,6 +1364,11 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<BarRow>, StreamError> {
     let volume = i64s(batch, "volume")?;
     let turnover = i64s(batch, "turnover")?;
     let available = i64s(batch, "pit_available_at_ns")?;
+    // Present in `bars.v2` only. `None` here is the version's own statement.
+    let ingested = match batch.column_by_name("ingested_at_ns") {
+        None => None,
+        Some(_) => Some(i64s(batch, "ingested_at_ns")?),
+    };
     let price_scale = batch
         .column_by_name("price_scale")
         .and_then(|column| column.as_any().downcast_ref::<UInt8Array>())
@@ -1310,6 +1399,7 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<BarRow>, StreamError> {
             quality: quality.value(index).to_string(),
             source_id: source.value(index).to_string(),
             revision: revision.value(index),
+            ingested_at_ns: ingested.map(|column| column.value(index)),
         });
     }
     Ok(rows)
@@ -1388,6 +1478,13 @@ struct PartitionState {
     /// `id-scheme:` value of the generation this state was seeded from, when
     /// the committed generation declared one.
     committed_id_scheme: Option<String>,
+    /// Schema version every generation of this partition is written under.
+    ///
+    /// Read from the committed manifest when the partition already exists, so a
+    /// `bars.v1` partition keeps being `bars.v1`: upgrading it in place would
+    /// mean rewriting rows whose receipt instant was never recorded. Only a
+    /// partition this writer creates takes the writer's own preference.
+    schema_version: String,
 }
 
 impl PartitionState {
@@ -1430,16 +1527,46 @@ pub struct LakeWriter {
     writer_id: String,
     partitions: BTreeMap<String, PartitionState>,
     promotions: u64,
+    /// Schema version for partitions this writer creates. Existing partitions
+    /// keep the version of their committed generation, whatever this says.
+    new_partition_schema: &'static str,
 }
 
 impl LakeWriter {
     /// Binds a writer identity to a lake root (`data/lake/canonical`).
+    ///
+    /// New partitions are written as [`BARS_V2`], so every row this pipeline
+    /// commits carries the instant it was received and a replay can reproduce
+    /// delivery (`STRATEGY.md` section 3-6 `DELIVERY_REPLAY`).
     pub fn new(root: impl Into<PathBuf>, writer_id: impl Into<String>) -> LakeWriter {
+        LakeWriter::with_new_partition_schema(root, writer_id, BARS_V2)
+    }
+
+    /// A writer whose **new** partitions are [`BARS_V1`] — without the per-row
+    /// ingest clock.
+    ///
+    /// Two callers need this and neither is the streaming process: the golden
+    /// that proves a `bars.v1` partition still refuses a row ingest clock, and a
+    /// rollback in which a reader that predates the column has to keep being
+    /// fed. Partitions that already exist are unaffected either way.
+    pub fn without_row_ingest_clock(
+        root: impl Into<PathBuf>,
+        writer_id: impl Into<String>,
+    ) -> LakeWriter {
+        LakeWriter::with_new_partition_schema(root, writer_id, BARS_V1)
+    }
+
+    fn with_new_partition_schema(
+        root: impl Into<PathBuf>,
+        writer_id: impl Into<String>,
+        new_partition_schema: &'static str,
+    ) -> LakeWriter {
         LakeWriter {
             root: root.into(),
             writer_id: writer_id.into(),
             partitions: BTreeMap::new(),
             promotions: 0,
+            new_partition_schema,
         }
     }
 
@@ -1514,7 +1641,8 @@ impl LakeWriter {
             state.source_revisions.insert(revision.clone());
         }
 
-        let batch = rows_to_batch(state.rows.values())?;
+        let schema_version = state.schema_version.clone();
+        let batch = rows_to_batch(state.rows.values(), &schema_version)?;
         let batches = [batch];
         let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
         let manifest = commit_partition(&CommitRequest {
@@ -1522,7 +1650,7 @@ impl LakeWriter {
             dataset: BARS_DATASET,
             partition: &unit.partition,
             batches: &batches,
-            schema_version: BARS_V1,
+            schema_version: &schema_version,
             key_columns: &BARS_COMMIT_KEY,
             expected_prev: state.generation,
             writer_id: &self.writer_id,
@@ -1534,6 +1662,7 @@ impl LakeWriter {
         tracing::info!(
             partition = %unit.partition,
             generation = manifest.generation(),
+            schema_version = %schema_version,
             new_rows = unit.rows.len(),
             total_rows = state.rows.len(),
             "1-second bars committed"
@@ -1585,7 +1714,10 @@ impl LakeWriter {
             return Ok(());
         }
         let partition_dir = layout::partition_dir(&self.root, BARS_DATASET, partition)?;
-        let mut state = PartitionState::default();
+        let mut state = PartitionState {
+            schema_version: self.new_partition_schema.to_string(),
+            ..PartitionState::default()
+        };
         if let Some(generation) = layout::read_current(&partition_dir)? {
             let outcome = read_partition(&self.root, BARS_DATASET, partition, Verify::Sha256)?;
             if !outcome.quarantined.is_empty() {
@@ -1622,10 +1754,24 @@ impl LakeWriter {
                     .unwrap_or_else(Some)
                     .unwrap_or_else(|| IdScheme::Raw.code().to_string()),
             );
+            // The partition's own version wins over this writer's preference: a
+            // generation is a snapshot, and writing v2 on top of rows decoded
+            // from v1 would need a receipt instant those rows never carried.
+            if !matches!(manifest.schema_version(), BARS_V1 | BARS_V2) {
+                return Err(StreamError::BarRow {
+                    reason: format!(
+                        "partition {partition} generation {generation} is {}, which this writer \
+                         does not write",
+                        manifest.schema_version()
+                    ),
+                });
+            }
+            state.schema_version = manifest.schema_version().to_string();
             state.generation = generation;
             tracing::info!(
                 partition = %partition,
                 generation,
+                schema_version = manifest.schema_version(),
                 rows = state.rows.len(),
                 "resumed a committed partition"
             );

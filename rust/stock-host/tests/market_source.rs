@@ -85,13 +85,29 @@ fn partition(anchor_ns: i64) -> String {
     format!("market=KR/tf=S1/date={date}/bucket=00")
 }
 
-/// One second of one instrument, knowable `available_after_ns` after the anchor.
+/// One second of one instrument, knowable `available_after_ns` after the anchor
+/// and received at the same instant — what the pipeline records for a bar it
+/// aggregated itself.
 fn row(
     instrument: &str,
     anchor_ns: i64,
     second: i64,
     available_after_ns: i64,
     close: i64,
+) -> BarRow {
+    received(instrument, anchor_ns, second, available_after_ns, close, 0)
+}
+
+/// The same row, received `late_ns` after it became knowable — a bar that
+/// reached us later than it was published, which is the case `bars.v2` exists
+/// to keep replayable.
+fn received(
+    instrument: &str,
+    anchor_ns: i64,
+    second: i64,
+    available_after_ns: i64,
+    close: i64,
+    late_ns: i64,
 ) -> BarRow {
     BarRow {
         instrument_id: instrument.to_string(),
@@ -108,6 +124,7 @@ fn row(
         quality: "HEALTHY".to_string(),
         source_id: SOURCE_ID.to_string(),
         revision: 0,
+        ingested_at_ns: Some(anchor_ns + available_after_ns + late_ns),
     }
 }
 
@@ -343,15 +360,6 @@ fn missing_provenance_refuses_replay() {
     let mut writer = LakeWriter::new(temp.0.clone(), "market-source-golden");
     commit(&mut writer, &partition, interleaved(anchor_ns));
 
-    // `bars.v1` has no per-row ingest column, so asking for the row clock is
-    // asking for something that was never written down.
-    match open(&temp.0, &partition, IngestClock::Row) {
-        Err(SourceError::ProvenanceMissing(reason)) => {
-            assert!(reason.contains("per-row ingest clock"), "{reason}");
-        }
-        other => panic!("row ingest clock must be refused, got {other:?}"),
-    }
-
     // A partition nothing was ever committed to has neither rows nor an
     // admission instant.
     let empty = partition.replace("bucket=00", "bucket=01");
@@ -416,6 +424,132 @@ fn out_of_order_rows_are_ordered_by_availability_with_deterministic_ties() {
     assert_eq!(facts(&mut again, committed_at + NS), emitted);
 }
 
+/// A `bars.v2` row is replayed from the instant it was received, not from the
+/// generation's commit instant.
+///
+/// The three rows below became knowable one second apart; the first reached us
+/// three seconds late and the other two on time, so the row clock is neither the
+/// availability clock nor one number shared by the generation.
+/// `GenerationCommit` is the same generation read the other way: one instant,
+/// later than every recorded receipt, because the rows were durable only after
+/// they had all arrived.
+#[test]
+fn bars_v2_rows_carry_their_own_ingest_instant_and_replay_reads_it() {
+    let temp = Temp::new();
+    let anchor_ns = anchor();
+    let partition = partition(anchor_ns);
+    let mut writer = LakeWriter::new(temp.0.clone(), "market-source-golden");
+    let rows = vec![
+        received(FIRST, anchor_ns, 0, NS, 101, 3 * NS),
+        received(FIRST, anchor_ns, 1, 2 * NS, 102, 0),
+        received(FIRST, anchor_ns, 2, 3 * NS, 103, 0),
+    ];
+    commit(&mut writer, &partition, rows);
+
+    let mut source = open(&temp.0, &partition, IngestClock::Row).expect("bars.v2 has the column");
+    let provenance = source.provenance();
+    assert_eq!(provenance.schema_version, "bars.v2");
+    assert_eq!(provenance.ingest_clock, IngestClock::Row);
+    let emitted = facts(&mut source, provenance.committed_at_ns + NS);
+    let by_row: Vec<(i64, i64)> = emitted
+        .iter()
+        .map(|(_, _, available, ingested)| {
+            ((available - anchor_ns) / NS, (ingested - anchor_ns) / NS)
+        })
+        .collect();
+    assert_eq!(
+        by_row,
+        vec![(1, 4), (2, 2), (3, 3)],
+        "each row keeps the delay it was received with"
+    );
+    // Not the manifest instant: that would be one value for all three, and a
+    // later one than any of them.
+    for (instrument, _, _, ingested) in &emitted {
+        assert!(
+            *ingested < provenance.committed_at_ns,
+            "{instrument} took the commit instant instead of its own"
+        );
+    }
+
+    // The same generation under the generation clock: one instant for every row.
+    let mut coarse =
+        open(&temp.0, &partition, IngestClock::GenerationCommit).expect("committed generation");
+    let committed_at = coarse.provenance().committed_at_ns;
+    for (instrument, _, _, ingested) in facts(&mut coarse, committed_at + NS) {
+        assert_eq!(
+            ingested, committed_at,
+            "{instrument} must fall back to the generation instant"
+        );
+    }
+
+    // A row is withheld until its own recorded receipt instant, and the two rows
+    // behind it are not reordered around it: the queue is availability order and
+    // the late head blocks, which is the delivery this partition recorded.
+    let mut early = open(&temp.0, &partition, IngestClock::Row).expect("bars.v2");
+    assert!(
+        early
+            .next(Time {
+                unix_ns: anchor_ns + 3 * NS,
+                monotonic_ns: 0,
+            })
+            .expect("no error")
+            .is_none(),
+        "the first row was received at +4s"
+    );
+    assert_eq!(early.remaining(), 3, "withheld, not consumed");
+}
+
+/// A `bars.v1` partition has no row clock, and a replay says so instead of
+/// inventing one.
+///
+/// The fixture is written by the same writer, pinned to the older version: an
+/// existing v1 partition keeps its version, so this is the shape a lake written
+/// before the ingest column still has.
+#[test]
+fn bars_v1_partitions_still_refuse_row_ingest_clock() {
+    let temp = Temp::new();
+    let anchor_ns = anchor();
+    let partition = partition(anchor_ns);
+    let mut writer = LakeWriter::without_row_ingest_clock(temp.0.clone(), "market-source-golden");
+    commit(&mut writer, &partition, interleaved(anchor_ns));
+
+    match open(&temp.0, &partition, IngestClock::Row) {
+        Err(SourceError::ProvenanceMissing(reason)) => {
+            assert!(reason.contains("per-row ingest clock"), "{reason}");
+            assert!(reason.contains("bars.v1"), "{reason}");
+        }
+        other => panic!("row ingest clock must be refused, got {other:?}"),
+    }
+
+    // The generation clock is still available, and the provenance names the
+    // version it was read under so the coarser clock is not mistaken for a
+    // per-row one.
+    let source =
+        open(&temp.0, &partition, IngestClock::GenerationCommit).expect("committed generation");
+    assert_eq!(source.provenance().schema_version, "bars.v1");
+    assert_eq!(
+        source.provenance().ingest_clock,
+        IngestClock::GenerationCommit
+    );
+
+    // A writer that reaches an existing v1 partition keeps writing v1 — the rows
+    // already there have no receipt instant to fill in.
+    let mut upgrader = LakeWriter::new(temp.0.clone(), "market-source-golden");
+    commit(
+        &mut upgrader,
+        &partition,
+        vec![row(FIRST, anchor_ns, 3, 4 * NS, 109)],
+    );
+    let after =
+        open(&temp.0, &partition, IngestClock::GenerationCommit).expect("second generation");
+    assert_eq!(after.provenance().schema_version, "bars.v1");
+    assert_eq!(after.provenance().generation, 2);
+    match open(&temp.0, &partition, IngestClock::Row) {
+        Err(SourceError::ProvenanceMissing(_)) => {}
+        other => panic!("a v1 partition must stay v1, got {other:?}"),
+    }
+}
+
 /// A source is pinned to the generation it opened, and says which one it is.
 #[test]
 fn generation_is_pinned_in_provenance() {
@@ -431,7 +565,8 @@ fn generation_is_pinned_in_provenance() {
     assert_eq!(first.generation, 1);
     assert_eq!(first.dataset, "bars");
     assert_eq!(first.partition, partition);
-    assert_eq!(first.schema_version, "bars.v1");
+    // What the streaming writer creates now: the row clock is in the bytes.
+    assert_eq!(first.schema_version, "bars.v2");
     assert_eq!(first.route, ROUTE);
     assert_eq!(first.provider, provider());
     assert_eq!(first.rows, 4);

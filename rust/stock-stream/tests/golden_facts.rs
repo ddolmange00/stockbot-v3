@@ -159,6 +159,10 @@ fn a_bar_fact_carries_the_ingest_clock_it_was_given() {
         quality: "HEALTHY".into(),
         source_id: SOURCE_ID.into(),
         revision: 0,
+        // What the writer recorded. The fact's ingest clock is the argument, not
+        // this column: a replay hands the recorded instant back in and the live
+        // path hands in its own, so there is one clock and one caller of it.
+        ingested_at_ns: Some(START + 2 * NS),
     };
     let provider = ProviderId::new("KIS_WS").expect("registered provider id");
     let built = NormalizedFact::from_bar(&row, provider.clone(), "kr-bars".into(), START + 6 * NS)

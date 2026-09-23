@@ -281,6 +281,110 @@ fn a_second_commit_keeps_the_first_commits_rows() {
     assert_eq!(rows[1].1, at(1));
 }
 
+/// Every committed `bars.v2` row carries the instant the **pipeline** was handed,
+/// never a clock read at commit time.
+///
+/// Delivery is what `ingested_at_ns` exists to reproduce (`STRATEGY.md` §3-6
+/// `DELIVERY_REPLAY`), so the column has to be a function of the instants the
+/// caller supplied: the same tape with the same instants writes the same column
+/// twice, and the same tape one second later writes it one second later. For a
+/// bar this pipeline aggregated out of prints we received, that instant is also
+/// when the bar became knowable to us, so the two clocks coincide by
+/// construction rather than by copying.
+#[test]
+fn writer_stamps_ingested_at_from_the_pipeline_not_the_wall_clock() {
+    /// `(ts_ns, pit_available_at_ns, ingested_at_ns)` of every committed row.
+    fn clocks(root: &std::path::Path, units: &[CommitUnit]) -> Vec<(i64, i64, i64)> {
+        let mut partitions: Vec<&str> = units.iter().map(|unit| unit.partition.as_str()).collect();
+        partitions.sort_unstable();
+        partitions.dedup();
+        let mut out = Vec::new();
+        for partition in partitions {
+            let outcome = read_partition(root, BARS_DATASET, partition, Verify::Sha256)
+                .expect("committed partition reads back");
+            for batch in &outcome.batches {
+                let ts = column_i64(batch, "ts_ns");
+                let available = column_i64(batch, "pit_available_at_ns");
+                let ingested = column_i64(batch, "ingested_at_ns");
+                for index in 0..batch.num_rows() {
+                    out.push((
+                        ts.value(index),
+                        available.value(index),
+                        ingested.value(index),
+                    ));
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// Feeds the fixture tape with every instant shifted by `shift_ns`.
+    fn run(root: &std::path::Path, shift_ns: i64) -> Vec<(i64, i64, i64)> {
+        let mut pipeline = pipeline();
+        let lines = provider_fixture_lines("kis_h0stcnt0_5.txt");
+        for (index, line) in lines.iter().enumerate() {
+            pipeline
+                .on_frame(line, ingest(index as i64) + shift_ns)
+                .expect("fixture frame is accepted");
+        }
+        pipeline
+            .close_bars_until(at(5), ingest(5) + shift_ns)
+            .expect("tail closes");
+        let units = pipeline
+            .take_ready(ingest(5) + shift_ns, true)
+            .expect("flush");
+        let mut writer = LakeWriter::new(root, "golden-ingest-clock");
+        for unit in &units {
+            let manifest = writer.commit(unit).expect("commit succeeds");
+            assert_eq!(
+                manifest.schema_version(),
+                "bars.v2",
+                "a new partition is written with the row ingest clock"
+            );
+        }
+        clocks(root, &units)
+    }
+
+    let root_a = TempRoot::new("ingest-clock-a");
+    let first = run(root_a.path(), 0);
+    assert!(!first.is_empty(), "the fixtures produce bars");
+    for (ts_ns, available, ingested) in &first {
+        assert_eq!(
+            available, ingested,
+            "bar at {ts_ns}: a self-aggregated bar was received when it became knowable"
+        );
+        // The value is one of the instants the caller handed in, not a fresh
+        // reading: every fixture instant is an event time plus 50 ms of lag.
+        assert_eq!(
+            (ingested - at(0)) % SECOND,
+            50_000_000,
+            "bar at {ts_ns}: {ingested} is not one of the supplied instants"
+        );
+        assert!(
+            ingested > ts_ns,
+            "bar at {ts_ns}: a bar cannot be received before its interval starts"
+        );
+    }
+
+    // Same tape, same instants, second lake: identical column.
+    let root_b = TempRoot::new("ingest-clock-b");
+    assert_eq!(run(root_b.path(), 0), first, "the column is deterministic");
+
+    // Same tape one second later: the column moves with the supplied clock, which
+    // is what proves it is that clock and not a constant or a commit-time read.
+    let root_c = TempRoot::new("ingest-clock-c");
+    let later = run(root_c.path(), SECOND);
+    assert_eq!(
+        later
+            .iter()
+            .map(|(ts, available, ingested)| (*ts, available - SECOND, ingested - SECOND))
+            .collect::<Vec<_>>(),
+        first,
+        "shifting the delivery instants shifts exactly the two delivery columns"
+    );
+}
+
 /// Restarting between two seconds must land on the same partition contents —
 /// and the same Parquet bytes — as one uninterrupted run (IMP-CODE-RULES §11).
 ///

@@ -559,7 +559,45 @@
         "Utf8",
         "UInt32"
       ],
-      "notes": "가격 4축은 틱 raw Int64 + price_scale 이며 Float64 금지. revision(UInt32) = 봉 identity 의 마지막 축(IMP-50 §8): grace 창 안 late tick 은 같은 ts_ns 의 revision+1 행으로 append, 읽기는 최고 revision, 과거 봉 overwrite 금지."
+      "schema_versions": [
+        "bars.v1",
+        "bars.v2"
+      ],
+      "v2_fields": [
+        "instrument_id",
+        "market",
+        "ts_ns",
+        "open",
+        "high",
+        "low",
+        "close",
+        "price_scale",
+        "volume",
+        "turnover",
+        "pit_available_at_ns",
+        "quality",
+        "source_id",
+        "revision",
+        "ingested_at_ns"
+      ],
+      "v2_field_types": [
+        "Utf8",
+        "Utf8",
+        "Int64",
+        "Int64",
+        "Int64",
+        "Int64",
+        "Int64",
+        "UInt8",
+        "Int64",
+        "Int64",
+        "Int64",
+        "Utf8",
+        "Utf8",
+        "UInt32",
+        "Int64"
+      ],
+      "notes": "가격 4축은 틱 raw Int64 + price_scale 이며 Float64 금지. revision(UInt32) = 봉 identity 의 마지막 축(IMP-50 §8): grace 창 안 late tick 은 같은 ts_ns 의 revision+1 행으로 append, 읽기는 최고 revision, 과거 봉 overwrite 금지. 판본 2종 공존: `fields` = `bars.v1`(14 열) · `v2_fields` = `bars.v2` = v1 + `ingested_at_ns`(Int64 NOT NULL, 그 행이 우리에게 도달한 시각) = DELIVERY_REPLAY(STRATEGY.md §3-6) 정본. v1 은 읽기 호환으로 유지되고 파티션은 커밋된 판본을 그대로 지킨다(재작성·마이그레이션 없음) — v1 파티션은 행 단위 ingest 시계가 없으므로 replay 의 IngestClock::Row 가 ProvenanceMissing 이고 generation manifest 의 committed_at_ns 만 쓸 수 있다. 수신 시각을 모르는 writer 는 v2 를 쓰지 않는다(빈 값·now() 채우기 금지)."
     },
     {
       "id": "feature.value_kind.enum",

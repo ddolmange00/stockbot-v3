@@ -38,10 +38,15 @@ code_enum! {
     }
 }
 
-/// OHLCV bars for one timeframe.
+/// OHLCV bars for one timeframe — `bars.v1`.
 ///
 /// `tf` is recorded in schema metadata under `timeframe`; the field layout is
 /// identical across timeframes so one reader handles all of them.
+///
+/// There is no ingest column here: a `bars.v1` row records when the datum became
+/// knowable and not when we received it. [`bars_schema_v2`] adds that clock, and
+/// both versions stay readable — a partition keeps the version it was committed
+/// under (`stock_lake::schema`).
 pub fn bars_schema(tf: Timeframe) -> Schema {
     let fields = vec![
         Field::new("instrument_id", DataType::Utf8, false),
@@ -66,6 +71,31 @@ pub fn bars_schema(tf: Timeframe) -> Schema {
     ];
     let metadata = HashMap::from([("timeframe".to_string(), tf.code().to_string())]);
     Schema::new_with_metadata(fields, metadata)
+}
+
+/// `bars.v2` — [`bars_schema`] plus the row's own ingest clock.
+///
+/// The single added column is `ingested_at_ns`: the instant **this system
+/// received** the row, as opposed to `pit_available_at_ns`, the instant the
+/// datum became knowable. The two are different facts even when they coincide,
+/// and only the first one reproduces delivery: without it a replay can age a
+/// row solely from the generation manifest's `committed_at_ns`, which is one
+/// number for every row of the generation — including rows a merge carried
+/// over from an earlier commit — so "we could have known it and received it
+/// late" is not reproducible (`STRATEGY.md` §3-6 `DELIVERY_REPLAY`).
+///
+/// It is `NOT NULL` on purpose. A writer that does not know when it received a
+/// row keeps writing `bars.v1`; it does not write a v2 row with an invented
+/// instant. `bars.v1` partitions stay readable and keep their own version —
+/// this contract rewrites nothing.
+///
+/// Derived from [`bars_schema`] rather than re-listed, so the 14 shared columns
+/// and the timeframe metadata cannot drift between the two versions.
+pub fn bars_schema_v2(tf: Timeframe) -> Schema {
+    let v1 = bars_schema(tf);
+    let mut fields: Vec<Field> = v1.fields().iter().map(|field| (**field).clone()).collect();
+    fields.push(Field::new("ingested_at_ns", DataType::Int64, false));
+    Schema::new_with_metadata(fields, v1.metadata().clone())
 }
 
 /// Long-format feature values.

@@ -18,20 +18,26 @@
 //!
 //! # The ingest clock of a committed bar
 //!
-//! `bars.v1` (`stock_domain::arrow_schema::bars_schema`) carries `ts_ns` and
-//! `pit_available_at_ns` and **no ingest column** — the canonical source
-//! datasets have one, bars do not. So a bar replay cannot reproduce the instant
-//! the streaming process first received the row, and pretending otherwise would
-//! be an invented clock. [`IngestClock`] makes the choice explicit instead:
+//! Which clock a replayed row is aged from depends on the version the partition
+//! was committed under, and [`IngestClock`] makes the choice explicit rather
+//! than inventing one:
 //!
-//! * [`IngestClock::Row`] — take it from the row. For `bars.v1` there is no
-//!   such column, so this is [`SourceError::ProvenanceMissing`], not a silent
-//!   fallback.
+//! * [`IngestClock::Row`] — take it from the row's own `ingested_at_ns`, the
+//!   instant the streaming process received that bar. Only `bars.v2`
+//!   (`stock_domain::arrow_schema::bars_schema_v2`) has the column; `bars.v1`
+//!   carries `ts_ns` and `pit_available_at_ns` and no ingest column at all, so
+//!   asking for the row clock there is [`SourceError::ProvenanceMissing`], not a
+//!   silent fallback.
 //! * [`IngestClock::GenerationCommit`] — the generation manifest's
 //!   `committed_at_ns`: the recorded instant this system made those rows
-//!   durable. It is coarser than per-row receipt and it is **read, never
-//!   regenerated**, so two replays of one generation agree exactly. The
-//!   provenance says which clock was used so no consumer has to guess.
+//!   durable. Available for both versions and the only choice for `bars.v1`. It
+//!   is coarser than per-row receipt — one number for every row of the
+//!   generation, including rows a merge carried over from an earlier commit, so
+//!   it dates old rows later than they arrived — and it is **read, never
+//!   regenerated**, so two replays of one generation agree exactly.
+//!
+//! Either way the provenance records the clock *and* the schema version it came
+//! from, so no consumer has to guess which of the two it is looking at.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -40,13 +46,14 @@ use serde::Serialize;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::digest;
 use stock_stream::facts::NormalizedFact;
-use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
+use stock_stream::pipeline::{BARS_DATASET, BARS_V1, BARS_V2, read_committed_bars};
 
 use super::{CompositionError, RuntimeComposition, RuntimeInput, TruthView};
 use crate::service::Time;
 
-/// Dataset schema version this source knows how to read.
-const BARS_SCHEMA: &str = "bars.v1";
+/// Dataset schema versions this source knows how to read. `bars.v1` stays
+/// readable — a partition is never rewritten into the newer shape.
+const BARS_SCHEMAS: [&str; 2] = [BARS_V1, BARS_V2];
 /// Timeframe `NormalizedFact::from_bar` is defined for: it adds exactly one
 /// second to reach the interval end.
 const BARS_TIMEFRAME: &str = "S1";
@@ -55,7 +62,8 @@ const BARS_TIMEFRAME: &str = "S1";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum IngestClock {
-    /// The row's own ingest column. Absent from `bars.v1`.
+    /// The row's own `ingested_at_ns`. Present in `bars.v2`, absent from
+    /// `bars.v1`.
     Row,
     /// The generation manifest's `committed_at_ns`.
     GenerationCommit,
@@ -132,6 +140,12 @@ pub enum SourceError {
 pub trait MarketSource {
     /// The next input whose recorded admission instant is at or before `upto`,
     /// or `None` when there is none yet.
+    ///
+    /// The queue order is availability and the gate is the recorded ingest
+    /// instant. The two agree for a bar this platform aggregated — it became
+    /// knowable to us when we received it — and where a stored generation makes
+    /// them disagree the head of the queue waits for its own ingest instant
+    /// rather than being silently reordered around.
     fn next(&mut self, upto: Time) -> Result<Option<RuntimeInput>, SourceError>;
 
     /// Exactly which stored bytes this source is replaying.
@@ -176,28 +190,30 @@ impl LakeReplaySource {
                  they were admitted exist to replay"
             ))
         })?;
-        if committed.schema_version != BARS_SCHEMA {
+        if !BARS_SCHEMAS.contains(&committed.schema_version.as_str()) {
             return Err(SourceError::Contract(format!(
-                "{} is not {BARS_SCHEMA}",
-                committed.schema_version
+                "{} is none of {}",
+                committed.schema_version,
+                BARS_SCHEMAS.join(", ")
             )));
         }
-        let ingested_at_ns = match ingest {
+        match ingest {
             // `bars.v1` has `ts_ns` and `pit_available_at_ns`; the instant the
             // streaming process received the row was never written down.
-            IngestClock::Row => {
+            IngestClock::Row if committed.schema_version == BARS_V1 => {
                 return Err(SourceError::ProvenanceMissing(format!(
-                    "{BARS_SCHEMA} carries no per-row ingest clock, so the receipt instant of \
-                     these rows was never recorded"
+                    "{BARS_V1} carries no per-row ingest clock, so the receipt instant of these \
+                     rows was never recorded"
                 )));
             }
-            IngestClock::GenerationCommit => committed.committed_at_ns,
-        };
-        if ingested_at_ns <= 0 {
-            return Err(SourceError::ProvenanceMissing(format!(
-                "generation {} records no commit instant",
-                committed.generation
-            )));
+            IngestClock::Row => {}
+            IngestClock::GenerationCommit if committed.committed_at_ns <= 0 => {
+                return Err(SourceError::ProvenanceMissing(format!(
+                    "generation {} records no commit instant",
+                    committed.generation
+                )));
+            }
+            IngestClock::GenerationCommit => {}
         }
 
         // Manifest order is the lake's own stable order — `(instrument_id,
@@ -206,6 +222,20 @@ impl LakeReplaySource {
         let mut ordered: Vec<(i64, u64, String, NormalizedFact)> =
             Vec::with_capacity(committed.rows.len());
         for (index, row) in committed.rows.iter().enumerate() {
+            // Per row, because that is the whole point of the row clock: the
+            // generation instant is one number for rows that arrived minutes
+            // apart. `from_bar` re-applies the PIT-4 order to whichever clock
+            // this is, so a stored instant that precedes publication is refused
+            // here rather than admitted to truth.
+            let ingested_at_ns = match ingest {
+                IngestClock::Row => row.ingested_at_ns.ok_or_else(|| {
+                    SourceError::ProvenanceMissing(format!(
+                        "{} at {} revision {} carries no receipt instant",
+                        row.instrument_id, row.ts_ns, row.revision
+                    ))
+                })?,
+                IngestClock::GenerationCommit => committed.committed_at_ns,
+            };
             let fact =
                 NormalizedFact::from_bar(row, provider.clone(), route.to_string(), ingested_at_ns)
                     .map_err(SourceError::Row)?;

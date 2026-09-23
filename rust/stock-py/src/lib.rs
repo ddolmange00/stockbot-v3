@@ -21,7 +21,7 @@ use pyo3::prelude::*;
 
 use stock_domain::abi::{ABI_VERSION, SemanticAbiV1, contract_items as domain_contract_items};
 use stock_domain::arrow_schema::{
-    Timeframe, bars_schema, candidates_schema, decisions_schema, features_schema,
+    Timeframe, bars_schema, bars_schema_v2, candidates_schema, decisions_schema, features_schema,
 };
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
 use stock_domain::data_role::{DataAuthority, DataTrigger};
@@ -45,6 +45,7 @@ use stock_domain::reservation::{ReservationClass, ReservationSagaState};
 use stock_domain::scenario::ScenarioRevisionKind;
 use stock_domain::schema_status::ContractItem;
 use stock_domain::time::Clock;
+use stock_lake::schema as lake_schema;
 use stock_strategy::abi::contract_items as strategy_contract_items;
 
 /// Semantic ABI v1 필드 순서 — `SemanticAbiV1` 선언 순서와 같아야 fingerprint 가 재현된다.
@@ -365,10 +366,27 @@ fn arrow_schema_json(item_id: &str) -> PyResult<String> {
     schema_json(&schema, "item_id", item_id)
 }
 
+/// bars Arrow schema 를 주기별로 낸다. `schema_version` 기본값 = `bars.v1`.
+///
+/// `bars.v2` 는 v1 + `ingested_at_ns`(Int64 NOT NULL, 행이 우리에게 도달한 시각) 이고
+/// 두 판본은 공존한다 — 이미 커밋된 파티션은 자기 판본을 유지한다(`DELIVERY_REPLAY`,
+/// `STRATEGY.md` §3-6). 기본값을 v2 로 올리지 않는 이유: `lake_commit_bars` 의 행 dict 계약이
+/// v1 14 열이고, 판본은 쓰는 쪽이 명시해야 조용히 열이 바뀌지 않는다.
 #[pyfunction]
-fn bars_schema_json(tf: &str) -> PyResult<String> {
+#[pyo3(signature = (tf, *, schema_version=None))]
+fn bars_schema_json(tf: &str, schema_version: Option<&str>) -> PyResult<String> {
     let timeframe = Timeframe::from_code(tf).map_err(to_py_err)?;
-    schema_json(&bars_schema(timeframe), "timeframe", tf)
+    let version = schema_version.unwrap_or(lake_schema::BARS_V1);
+    let schema = match version {
+        lake_schema::BARS_V1 => bars_schema(timeframe),
+        lake_schema::BARS_V2 => bars_schema_v2(timeframe),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "bars schema 판본이 아님: {other}"
+            )));
+        }
+    };
+    schema_json(&schema, "timeframe", tf)
 }
 
 /// lake 파티션 경로(`lake.layout` 계약). symbol 디렉터리는 없다 — 규칙은 stock-domain 이 소유한다.

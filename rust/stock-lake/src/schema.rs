@@ -11,6 +11,7 @@
 //! | dataset | version | Arrow contract |
 //! |---|---|---|
 //! | `bars` | `bars.v1` | [`bars_schema`] (`Timeframe::D1`) |
+//! | `bars` | `bars.v2` | [`bars_schema_v2`] (`Timeframe::D1`) |
 //! | `features` | `features.v1` | [`features_schema`] |
 //! | `candidates` | `candidates.v1` | [`candidates_schema`] |
 //! | `decisions` | `decisions.v1` | [`decisions_schema`] |
@@ -32,8 +33,8 @@
 use arrow::array::{RecordBatch, StringArray};
 use arrow::datatypes::Schema;
 use stock_domain::arrow_schema::{
-    Timeframe, bars_schema, candidates_schema, corporate_actions_schema, decisions_schema,
-    events_schema, features_schema, fundamentals_schema, symbol_master_schema,
+    Timeframe, bars_schema, bars_schema_v2, candidates_schema, corporate_actions_schema,
+    decisions_schema, events_schema, features_schema, fundamentals_schema, symbol_master_schema,
 };
 use stock_domain::canonical;
 
@@ -41,6 +42,14 @@ use crate::error::LakeError;
 
 /// OHLCV bars, first contract.
 pub const BARS_V1: &str = "bars.v1";
+/// OHLCV bars with the row's own ingest clock (`ingested_at_ns`), additive.
+///
+/// Both versions are readable and neither is rewritten into the other: a
+/// partition keeps the version its committed generation names, so a `bars.v1`
+/// partition still merges as `bars.v1` and only a partition first written under
+/// this version carries the per-row delivery clock
+/// (`STRATEGY.md` §3-6 `DELIVERY_REPLAY`).
+pub const BARS_V2: &str = "bars.v2";
 /// Long-format features, first contract.
 pub const FEATURES_V1: &str = "features.v1";
 /// Candidate registry history, first contract.
@@ -58,7 +67,7 @@ pub const CORPORATE_ACTIONS_V1: &str = "corporate_actions.v1";
 
 /// Datasets this build can read or write, with every version it understands.
 pub const KNOWN: [(&str, &[&str]); 8] = [
-    ("bars", &[BARS_V1]),
+    ("bars", &[BARS_V1, BARS_V2]),
     ("features", &[FEATURES_V1]),
     ("candidates", &[CANDIDATES_V1]),
     ("decisions", &[DECISIONS_V1]),
@@ -103,6 +112,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
     };
     match (dataset, schema_version) {
         ("bars", BARS_V1) => Ok(bars_schema(Timeframe::D1)),
+        ("bars", BARS_V2) => Ok(bars_schema_v2(Timeframe::D1)),
         ("features", FEATURES_V1) => Ok(features_schema()),
         ("candidates", CANDIDATES_V1) => Ok(candidates_schema()),
         ("decisions", DECISIONS_V1) => Ok(decisions_schema()),

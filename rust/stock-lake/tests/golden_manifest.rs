@@ -463,12 +463,13 @@ fn digest_scheme_matches_the_external_corpus() {
 #[test]
 fn schema_versions_resolve_to_arrow_schemas() {
     use stock_domain::arrow_schema::{
-        Timeframe, bars_schema, candidates_schema, decisions_schema, features_schema,
-        symbol_master_schema,
+        Timeframe, bars_schema, bars_schema_v2, candidates_schema, decisions_schema,
+        features_schema, symbol_master_schema,
     };
 
     for (dataset, version, expected) in [
         ("bars", schema::BARS_V1, bars_schema(Timeframe::D1)),
+        ("bars", schema::BARS_V2, bars_schema_v2(Timeframe::D1)),
         ("features", schema::FEATURES_V1, features_schema()),
         ("candidates", schema::CANDIDATES_V1, candidates_schema()),
         ("decisions", schema::DECISIONS_V1, decisions_schema()),
@@ -488,8 +489,27 @@ fn schema_versions_resolve_to_arrow_schemas() {
     assert_eq!(revision.data_type(), &arrow::datatypes::DataType::UInt32);
     assert!(!revision.is_nullable());
 
+    // `bars.v2` is the same contract plus the row's own ingest clock, and both
+    // versions stay resolvable: a partition is never rewritten into the other.
+    let v1 = schema::expected_schema("bars", schema::BARS_V1).expect("bars.v1");
+    let v2 = schema::expected_schema("bars", schema::BARS_V2).expect("bars.v2");
+    assert_eq!(
+        v2.fields().len(),
+        v1.fields().len() + 1,
+        "bars.v2 is additive"
+    );
+    let ingested = v2
+        .field_with_name("ingested_at_ns")
+        .expect("the row ingest clock");
+    assert_eq!(ingested.data_type(), &arrow::datatypes::DataType::Int64);
+    assert!(
+        !ingested.is_nullable(),
+        "a writer that does not know when it received a row writes bars.v1"
+    );
+    assert!(v1.field_with_name("ingested_at_ns").is_err());
+
     for (dataset, version) in [
-        ("bars", "bars.v2"),
+        ("bars", "bars.v3"),
         ("bars", "features.v1"),
         ("quotes", "quotes.v1"),
     ] {
@@ -509,6 +529,11 @@ fn schema_versions_resolve_to_arrow_schemas() {
 #[test]
 fn the_symbol_master_dataset_is_registered() {
     assert_eq!(schema::SYMBOL_MASTER_V1, "symbol_master.v1");
+    assert_eq!(
+        schema::known_versions("bars"),
+        Some(["bars.v1", "bars.v2"].as_slice()),
+        "both bar versions are readable"
+    );
     assert_eq!(
         schema::known_versions("symbol_master"),
         Some(["symbol_master.v1"].as_slice())
