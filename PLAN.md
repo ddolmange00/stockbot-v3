@@ -51,7 +51,7 @@
 | S8 | Rust 이관 A~H(IN-0011) = 사다리 10~95 — 단계 설계 `plan/S8.md` | A 도메인·계약(**완료 09-20**) → B 순수 커널(**완료 09-20**, `rust/stock-data` 21 모듈·golden 479·stockcore +38·parity 40·GPT 감사 0002/0003 반영) → C 전략 Package Runtime(**1차 완료 09-21**: `rust/stock-strategy` 컴파일러 10단·golden 102·fixture S04/ACC(생산자 전 결정론 거부)·reject 42; 2차 ① lowering·② Registry/ActiveSet CAS(VerifiedPackage-only, contract_items 합집합) 완료 09-21 — golden stock-strategy 150·stock-domain 150) → D 라이프사이클 → E 데이터 루프 → F 휴먼 루프 → G 섀도우 패리티 → H 구 경로 OFF(이관표 = ARCH §3). DSL/VM 선행 금지 | 승인 09-20. S7 = A·C, S4 = D 뒤 |
 | S7 | 전략 패키지 계약 + 컴파일러(30) | `STRATEGY.md` §3-5 패키지 계약 전체 + 계약 코드 SSOT(`rust/stock-domain`, import-time 가드) + 제한 문법 컴파일러 + Registry(STR-21) + Golden fixture. acceptance = **S04 + ACCUMULATE 같은 계약 5사례** + Plug-and-Play 7 + unseen fixture. HOT 스트림은 하위 분리(E) | = S8 A·C, acceptance 는 D 뒤 |
 | S4 | 검증 3층 하네스(70 → 90 acceptance runner 로 재사용) | Family 1:N 레지스트리 + L1 Micro → L2 Weapon(리플레이·홀드아웃) → L3 Portfolio(공유자본) + 버전 축 7 + 대조군 3종 + net R + 스윕 표 + MinBTL/DSR(§11). 현행 Python = G 패리티 기준선, 계산 = Rust → 통합 검수 2차 → 섀도우 튜닝 | S8 D 뒤 |
-| S6 | 데스크 v2 시장 맵 캔버스 + LLM 축소 | `ARCHITECTURE.md` §2-c 스택, 6단계: ① 정적 맵 **완료 09-20** `/v2` → ② 실시간·provenance 표면 `[100]` → 테마 계층·끌어놓기 → 전파 간선 → 예측 밴드 → 화면 family 흡수 `[R]`. 자연어 서술 템플릿화(LLM 0)·Ollama 종료 | S8 F(60), 대시보드 작업 시 |
+| S6 | 데스크 — 화면 명세 + v2 시장 맵 캔버스 + LLM 축소 | **진행 중** — 화면 명세 확정 09-23 = `plan/UI.md`(7페이지·서브탭 31·팝업 14 · 서버 Rust `stock-surface` · 화면 Svelte 5 + TS `ui/desk/` · 예산 화면당 300KB·전환 150ms) → 명세 §13 단계 0(HTTP/WS·셸 조회 모델·성능 게이트)~9(컷오버). 시장 맵(`ARCHITECTURE.md` §2-c): ① 정적 맵 완료 09-20 `/v2` → ② 실시간·provenance 표면 `[100]` → 테마 계층·끌어놓기 → 전파 간선 → 예측 밴드 → 화면 family 흡수 `[R]`. 자연어 서술 템플릿화(LLM 0)·Ollama 종료 | S8 F(60) · 화면 명세·단계 0 승인 09-23 |
 | S5 | 토스 주문 경로 | 브로커 중립 주문표 → dry-run 부분(preflight·would-submit·reconcile, 쓰기 잠금) `[100]` → 토스 주문 API 어댑터 활성 `[L]`. safety 감사·Live 게이트(§6) 전제. production 전환 = 코드 변경이 아니라 config/approval 이벤트 | 대표님 2026-09-14 "실거래 들어갈 때" |
 
 ## 2. 주제별 열린 항목 — 세부는 `plan/<주제>.md` (설계 원문·단계 세부 보존)
@@ -64,6 +64,7 @@
 | `plan/OPS.md` | OPS — kill·SLA/backpressure·보존·운영 완성 목록·검증 진입점·ReleaseBundle·호스트/DR / 구 경로 수리 묶음 | 60·90·95 | `[100·C]` 7 · `[H]` 11 |
 | `plan/LIVE.md` | LIVE — dry-run 엔지니어링·Golden Market Matrix(100 전) / 성과 표본·승인(100 후) | 80 | `[100·C]` 10 · `[L]` 2 |
 | `plan/S8.md` | S8 A~H 단계별 범위·산출물·acceptance·테스트 | 10~95 | 슬라이스 정본은 §1 |
+| `plan/UI.md` | UI — 데스크 화면 명세: 페이지·서브탭·위젯·팝업·조회 모델·성능 예산·단계 0~9 | 60 | 설계 원문(체크박스 없음, 진행은 §1 S6) |
 
 ## 7. OWN — 대표님 결정 대기 (각 "내가 못 하는 이유")
 
