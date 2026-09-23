@@ -56,14 +56,17 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 
 # Build profile (8c·a4 합의 2026-09-21): dev/test 는 워크스페이스 crate 만 line-table
 # debug(=1), 의존성은 debug 0 — 공용 `rust/target` 크기·링크 시간을 줄인다. release 는
-# 손대지 않는다. 감사·CI 러너는 `CARGO_INCREMENTAL=0` 으로 실행한다.
+# 손대지 않는다. incremental 은 두 프로필 모두 끈다(`target/debug/incremental` 이 target 의 절반을
+# 차지했다) — 러너·감사에 `CARGO_INCREMENTAL` 환경 변수가 필요 없다.
 [profile.dev]
+incremental = false
 debug = 1
 
 [profile.dev.package."*"]
 debug = 0
 
 [profile.test]
+incremental = false
 debug = 1
 
 [profile.test.package."*"]
