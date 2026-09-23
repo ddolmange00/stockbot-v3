@@ -1,0 +1,215 @@
+//! Candidate → Scenario → Entry lifecycle kernel (`plan/impl/IMP-40-LIFECYCLE.md`
+//! §1 `CandidateRegistry` · `ScenarioFactory` · `EntryEvaluator`, §4, §5).
+//!
+//! Three pieces, each pure: no clock, no I/O, no `f64`, only `BTreeMap` /
+//! `Vec` collections, and every instant is an argument.
+//!
+//! | piece | owns | refuses |
+//! |---|---|---|
+//! | [`CandidateRegistry`] | candidate identity and epochs, `DISCOVERED → OBSERVING → SCENARIO_READY → CLOSED`, the instants of those moves, the entry state, the host's decision mark and why_not marker, the wire snapshot | a second open candidate for one identity, a signal older than the identity's last close, any mutation of a `CLOSED` record (revive), a skipped or backward transition, an instant before the record's floor, an expired or duplicate scenario |
+//! | [`on_candidate_ready`] | revision [`FIRST_SCENARIO_REVISION`] of a candidate's [`ScenarioEnvelope`](stock_domain::scenario::ScenarioEnvelope), from the package IR and injected coordinate facts | a coordinate the IR declares and the facts lack, a coordinate the IR does not declare, a package or horizon that is not the candidate's, a long geometry that is not `stop < entry < target` |
+//! | [`step_entry`] | one Entry FSM step over [`crate::eval::evaluate_entry`] | a state the scan does not step (`TRIGGERED`, `ORDER_PENDING`, `ACTIVE`) |
+//!
+//! What the kernel does **not** decide: the discovery predicate, the reading of
+//! coordinate labels (`trigger_level`, `base_low`, …) into prices, and Family
+//! classification. Discovery signals and scenario facts are inputs until a
+//! producer for each exists. The mapping of step results onto the `IMP-70` §15
+//! why_not codes is the host's (`stock-host` `composition::scan`): the codes
+//! belong to `stock-runtime`, which this crate does not depend on, so the
+//! registry stores the host's code and decision digest as opaque text and
+//! never interprets them.
+//!
+//! # Errors
+//!
+//! [`LifecycleError::code`] is stable:
+//!
+//! | code | raised by |
+//! |---|---|
+//! | `INVALID_SIGNAL` | [`DiscoverySignal::new`] |
+//! | `ALREADY_OPEN` | [`CandidateRegistry::discover`] while the identity has an open candidate |
+//! | `SIGNAL_PREDATES_CLOSE` | [`CandidateRegistry::discover`] with a signal knowable no later than the identity's last close |
+//! | `EPOCH_EXHAUSTED` | [`CandidateRegistry::discover`] past `u32::MAX` epochs |
+//! | `UNKNOWN_CANDIDATE` | every registry mutation of an id it does not hold |
+//! | `CANDIDATE_CLOSED` | every mutation of a `CLOSED` record |
+//! | `ILLEGAL_TRANSITION` | a candidate move `CandidateState::transition` refuses |
+//! | `TRANSITION_NEEDS_INPUT` | [`CandidateRegistry::advance`] to `SCENARIO_READY` (needs a scenario) or `CLOSED` (needs a reason) |
+//! | `SCENARIO_MISMATCH` | [`CandidateRegistry::attach_scenario`] with another candidate's or another horizon's envelope |
+//! | `DUPLICATE_SCENARIO_ID` | [`CandidateRegistry::attach_scenario`] with a scenario id another open candidate holds |
+//! | `ALREADY_EXPIRED` | [`CandidateRegistry::attach_scenario`] at or after the scenario's expiry |
+//! | `NO_ENTRY` | an entry step, decision or why_not marker on a record without an entry state |
+//! | `ENTRY_STATE_MISMATCH` | an [`EntryStep`] that does not start at the record's entry state |
+//! | `ILLEGAL_ENTRY_TRANSITION` | an entry move `EntryState::transition` refuses |
+//! | `NOT_STEPPABLE` | [`step_entry`] from `TRIGGERED`, `ORDER_PENDING` or `ACTIVE` |
+//! | `EVAL_REFUSED` | [`step_entry`] when [`crate::eval::evaluate_entry`] refuses |
+//! | `INSTANT_REGRESSION` | an instant before the record's floor ([`CandidateRecord::floor_ns`]) |
+//! | `BLANK_WHY_NOT` | [`CandidateRegistry::note_why_not`] with a blank code |
+//! | `BLANK_DECISION_READ` | [`CandidateRegistry::note_decision`] with a blank read |
+//! | `DECISION_CONFLICT` | [`CandidateRegistry::note_decision`] with another read at the recorded decision instant |
+//! | `REVISION_EXHAUSTED` | a record revision past `u32::MAX` |
+//! | `INVALID_RECORD` | [`CandidateRegistry::restore`] of a record whose fields contradict its state or its identity |
+//! | `DUPLICATE_RECORD` | [`CandidateRegistry::restore`] of one id twice |
+//! | `DOMAIN_REFUSED` | a `stock-domain` constructor (`CandidateId::new`, …) |
+
+mod candidate;
+mod entry;
+mod scenario;
+
+use stock_domain::candidate::CandidateState;
+use stock_domain::entry::EntryState;
+use stock_domain::error::DomainError;
+use thiserror::Error;
+
+use crate::eval::EvalError;
+
+pub use candidate::{
+    CandidateRecord, CandidateRecordWire, CandidateRegistry, CandidateTerminalWire,
+    CandidateTransition, DecisionMark, DiscoverySignal, FIRST_EPOCH, ScenarioRef,
+};
+pub use entry::{EntryAction, EntryStep, WaitReason, step_entry};
+pub use scenario::{FIRST_SCENARIO_REVISION, ScenarioFacts, ScenarioRefusal, on_candidate_ready};
+
+/// Every refusal of the lifecycle kernel (codes in the module doc).
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum LifecycleError {
+    /// A discovery signal field breaks the candidate identity contract.
+    #[error("invalid discovery signal: {field} {reason}")]
+    InvalidSignal {
+        field: &'static str,
+        reason: &'static str,
+    },
+    /// The identity already has an open candidate; a new epoch waits for it
+    /// to close.
+    #[error("candidate {candidate_id} is still open for this identity")]
+    AlreadyOpen { candidate_id: String },
+    /// The signal was knowable no later than the identity's last close: the
+    /// old hit delivered again, not a new cycle.
+    #[error("signal at {signal_at_ns} is not after {identity}'s last close at {closed_at_ns}")]
+    SignalPredatesClose {
+        identity: String,
+        signal_at_ns: i64,
+        closed_at_ns: i64,
+    },
+    /// No further discovery epoch fits `u32`.
+    #[error("discovery epochs of {identity} are exhausted")]
+    EpochExhausted { identity: String },
+    /// No record carries this id.
+    #[error("unknown candidate {candidate_id}")]
+    UnknownCandidate { candidate_id: String },
+    /// The record is `CLOSED`; re-opening it is the revive `STRATEGY.md` §3-5
+    /// forbids, so nothing about it changes any more.
+    #[error("candidate {candidate_id} is CLOSED and is never revived")]
+    CandidateClosed { candidate_id: String },
+    /// `CandidateState::transition` refused the move.
+    #[error("candidate {candidate_id}: {from} -> {to} is not a candidate transition")]
+    IllegalTransition {
+        candidate_id: String,
+        from: CandidateState,
+        to: CandidateState,
+    },
+    /// The target state carries data a bare `advance` does not have.
+    #[error("candidate {candidate_id}: {to} needs {needs}")]
+    TransitionNeedsInput {
+        candidate_id: String,
+        to: CandidateState,
+        needs: &'static str,
+    },
+    /// The envelope does not belong to this candidate.
+    #[error("candidate {candidate_id}: {reason}")]
+    ScenarioMismatch {
+        candidate_id: String,
+        reason: &'static str,
+    },
+    /// Another open candidate holds this scenario id.
+    #[error("scenario {scenario_id} is held by open candidate {holder}")]
+    DuplicateScenarioId { scenario_id: String, holder: String },
+    /// The scenario would be attached at or after its own expiry.
+    #[error("candidate {candidate_id}: scenario expires at {expiry_at_ns}, attached at {at_ns}")]
+    AlreadyExpired {
+        candidate_id: String,
+        expiry_at_ns: i64,
+        at_ns: i64,
+    },
+    /// Entry state exists only from `SCENARIO_READY` on.
+    #[error("candidate {candidate_id} has no entry state")]
+    NoEntry { candidate_id: String },
+    /// The step was computed from another entry state than the record holds.
+    #[error("candidate {candidate_id}: the step starts at {step_from}, the record is at {current}")]
+    EntryStateMismatch {
+        candidate_id: String,
+        current: EntryState,
+        step_from: EntryState,
+    },
+    /// `EntryState::transition` refused the move.
+    #[error("{from} -> {to} is not an entry transition")]
+    IllegalEntryTransition { from: EntryState, to: EntryState },
+    /// The scan steps `WATCH` and `ARMED` only; the later states belong to
+    /// execution and position management.
+    #[error("entry state {0} is not stepped by the scan")]
+    NotSteppable(EntryState),
+    /// The entry guards refused to evaluate; a refusal is never a verdict.
+    #[error("entry guards refused: {0}")]
+    Eval(#[from] EvalError),
+    /// An instant before the record's floor.
+    #[error("candidate {candidate_id}: instant {at_ns} precedes {floor_ns}")]
+    InstantRegression {
+        candidate_id: String,
+        at_ns: i64,
+        floor_ns: i64,
+    },
+    /// A why_not marker must name a code.
+    #[error("candidate {candidate_id}: a why_not code must not be blank")]
+    BlankWhyNot { candidate_id: String },
+    /// A decision mark must name what it read.
+    #[error("candidate {candidate_id}: a decision read must not be blank")]
+    BlankDecisionRead { candidate_id: String },
+    /// One instant has one decision: another read at the recorded instant.
+    #[error("candidate {candidate_id}: another decision at {at_ns}")]
+    DecisionConflict { candidate_id: String, at_ns: i64 },
+    /// The record revision counter would leave `u32`.
+    #[error("candidate {candidate_id}: revision counter exhausted")]
+    RevisionExhausted { candidate_id: String },
+    /// A restored record whose fields contradict its state or identity.
+    #[error("record {candidate_id}: {reason}")]
+    InvalidRecord {
+        candidate_id: String,
+        reason: &'static str,
+    },
+    /// A restore listed one id twice.
+    #[error("record {candidate_id} appears twice")]
+    DuplicateRecord { candidate_id: String },
+    /// A `stock-domain` constructor refused.
+    #[error(transparent)]
+    Domain(#[from] DomainError),
+}
+
+impl LifecycleError {
+    /// Stable diagnostic code, one per variant.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidSignal { .. } => "INVALID_SIGNAL",
+            Self::AlreadyOpen { .. } => "ALREADY_OPEN",
+            Self::SignalPredatesClose { .. } => "SIGNAL_PREDATES_CLOSE",
+            Self::EpochExhausted { .. } => "EPOCH_EXHAUSTED",
+            Self::UnknownCandidate { .. } => "UNKNOWN_CANDIDATE",
+            Self::CandidateClosed { .. } => "CANDIDATE_CLOSED",
+            Self::IllegalTransition { .. } => "ILLEGAL_TRANSITION",
+            Self::TransitionNeedsInput { .. } => "TRANSITION_NEEDS_INPUT",
+            Self::ScenarioMismatch { .. } => "SCENARIO_MISMATCH",
+            Self::DuplicateScenarioId { .. } => "DUPLICATE_SCENARIO_ID",
+            Self::AlreadyExpired { .. } => "ALREADY_EXPIRED",
+            Self::NoEntry { .. } => "NO_ENTRY",
+            Self::EntryStateMismatch { .. } => "ENTRY_STATE_MISMATCH",
+            Self::IllegalEntryTransition { .. } => "ILLEGAL_ENTRY_TRANSITION",
+            Self::NotSteppable(_) => "NOT_STEPPABLE",
+            Self::Eval(_) => "EVAL_REFUSED",
+            Self::InstantRegression { .. } => "INSTANT_REGRESSION",
+            Self::BlankWhyNot { .. } => "BLANK_WHY_NOT",
+            Self::BlankDecisionRead { .. } => "BLANK_DECISION_READ",
+            Self::DecisionConflict { .. } => "DECISION_CONFLICT",
+            Self::RevisionExhausted { .. } => "REVISION_EXHAUSTED",
+            Self::InvalidRecord { .. } => "INVALID_RECORD",
+            Self::DuplicateRecord { .. } => "DUPLICATE_RECORD",
+            Self::Domain(_) => "DOMAIN_REFUSED",
+        }
+    }
+}

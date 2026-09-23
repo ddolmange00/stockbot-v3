@@ -4,6 +4,7 @@ mod bars;
 mod boot;
 mod dispatch;
 mod input;
+pub mod scan;
 mod source;
 mod truth;
 pub use bars::{

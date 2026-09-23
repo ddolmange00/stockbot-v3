@@ -1,0 +1,2262 @@
+//! Candidate / scenario / entry scan (Shadow runner S-4a): the lifecycle
+//! kernel (`stock_strategy::lifecycle`) assembled over common truth.
+//!
+//! The kernel owns every transition; this module decides only what the kernel
+//! cannot: which packages run, which gates and input slots a view feeds, and
+//! how a result becomes an `IMP-70` §15 no-trade row, an entry intent or a
+//! closed candidate. Discovery signals ([`ScanRuntime::on_signal`]), scenario
+//! coordinates ([`ScanRuntime::on_scenario_facts`]) and the Family of an
+//! instrument ([`ScanRuntime::on_family`]) are injected: their producers — the
+//! discovery predicate, the coordinate-label interpreter, the Family classifier
+//! — are not part of this module; `on_family` is the classifier's hook.
+//!
+//! # Packages
+//!
+//! [`ScanRuntime::new`] loads every member of an [`ActiveSet`]:
+//!
+//! | member | discovery signal | open candidates |
+//! |---|---|---|
+//! | `ACTIVE`, guards ready | a new candidate | stepped |
+//! | `NO_NEW` | nothing (empty output) | idle: no observation, no scenario, no step — TTL only |
+//! | `RETIRED` | nothing (empty output) | idle, TTL only |
+//! | `NOT_READY` (guards do not compile, a guard binds an undeclared capability, a bar guard reads a calendar-bounded timeframe the bar store cannot hold) | `PackageNotReady` | idle, TTL only |
+//! | identity broken (the IR is not the member it is filed under, the member's package id is not the verified hash, the no-trade pin is refused) | `PackageNotReady` | refused by [`ScanRuntime::restore`] |
+//!
+//! `NO_NEW` = loaded, no discovery, no stepping, TTL only. A package that does
+//! not step also refuses a scenario for its candidates (`PACKAGE_IDLE`).
+//!
+//! # One view
+//!
+//! [`ScanRuntime::on_view`] takes a drained [`TruthView`], the [`BarStore`]
+//! that has observed every view of the batch, the caller's engine delivery
+//! sequence and the decision instant `at`, whose `decision_at_ns` must be the
+//! view's. It touches the open candidates of `view.instrument` only — package
+//! by package in strategy-id order, each package's candidates in id order.
+//! [`ScanRuntime::on_views`] takes a drained batch of one instant and decides
+//! each instrument on its **last** view (highest `delivery_seq`), which carries
+//! every fact of the batch, and plans every instrument before applying any.
+//!
+//! Per candidate, in this order:
+//!
+//! 1. an instant before the candidate's floor (creation, observation,
+//!    readiness, last step, last decision) is skipped — nothing is decidable
+//!    before it;
+//! 2. `DISCOVERED` → `OBSERVING` (stepping packages only); `OBSERVING` waits
+//!    for its scenario; `ORDER_PENDING` / `ACTIVE` belong to capital,
+//!    execution and position management;
+//! 3. a candidate already decided at this instant: the same decision mark
+//!    ("Rows and evidence") is a no-op, another one is `VIEW_SUPERSEDED` —
+//!    the whole view is refused rather than a second decision taken or the
+//!    new view silently dropped;
+//! 4. TTL — `at` ≥ scenario expiry for `WATCH`, `ARMED` and `TRIGGERED` (an
+//!    intent that is not yet an order is unfilled): `EXPIRED` and closed. It
+//!    applies to every package, stepping or not;
+//! 5. `TRIGGERED` and non-stepping packages stop here;
+//! 6. required capability readiness (`CapabilityGate::evaluate` over the
+//!    package's whole data contract — quality, staleness, `warmup_bars`
+//!    observations): anything blocked is `DATA_NOT_READY` without a step;
+//!    optional capabilities never block;
+//! 7. one entry step on the guard inputs — two when the first one arms;
+//! 8. Family eligibility, only before a step that would arm or trigger.
+//!
+//! # Guard inputs
+//!
+//! One [`EvalInput`] per candidate, one slot per identifier the package's
+//! guards read (`Program::bindings`):
+//!
+//! | capability | value | quality |
+//! |---|---|---|
+//! | `OHLCV.<trigger_tf>` | the identifier's field of the latest completed bar in the [`BarStore`] (`open` `high` `low` `close` at the price scale, `volume` at scale 0, `turnover` at the price scale) — only when that bar is the view's own fact for the capability (same interval end and revision) and the lane holds the requirement's `warmup_bars` | the view's capability quality, worsened by the bar's own quality and by package staleness |
+//! | any other | the view's fact value keyed by the identifier; for a capability exactly one identifier binds to (every `FEATURE.*`), the fact's value when the fact carries exactly one | the view's capability quality, worsened by package staleness |
+//!
+//! * A slot without a value is `MISSING`, never `HEALTHY`: a missing fact or
+//!   key, a bar the store does not hold, fewer completed bars than
+//!   `warmup_bars`, an absent `turnover`. The guard VM makes every atom that
+//!   reads such a slot undecidable.
+//! * A bar store that cannot answer the question at all — no capacity for the
+//!   timeframe, a window beyond it — is a configuration fault, not missing
+//!   data: the package is not ready for the view (`BAR_STORE_UNFIT`).
+//! * Package staleness is `CapabilityGate`'s rule for one requirement: the
+//!   capability's `observed_at_ns` older than `max_staleness_ms` at the
+//!   decision instant is `STALE`, later than the decision instant `MISSING`.
+//! * `NormalizedFact::values` are named `Fixed` values, so a slot is found by
+//!   name — `zone_hi` is the value keyed `zone_hi` — never by position, and a
+//!   multi-valued fact without the key supplies nothing. A fact cannot carry a
+//!   `CODE` or `BOOL`, so a guard that types such an input refuses at
+//!   evaluation (`INPUT_TYPE_MISMATCH`, package not ready) — categorical
+//!   inputs are S-4b's.
+//!
+//! # Results
+//!
+//! | result | output | candidate |
+//! |---|---|---|
+//! | TTL | `NoTrade` `EXPIRED`, `CandidateClosed` | `CLOSED` `HORIZON_EXPIRED` |
+//! | a required capability blocked | `NoTrade` `DATA_NOT_READY` (condition `blocked required capabilities: <id>=<QUALITY>, …`) | unchanged |
+//! | `Wait(DataNotReady)` | `NoTrade` `DATA_NOT_READY` (condition `undecidable inputs: <input>=<QUALITY>, …`) | entry unchanged |
+//! | `Wait(NotTriggered)`, `Wait(Disarmed)` | `NoTrade` `ENTRY_NOT_TRIGGERED` (condition = the false guard) | entry per the kernel table |
+//! | an arm or trigger, Family allowed | `Arm`: nothing, the same input is stepped again; `Trigger`: `EntryIntent` | `ARMED` / `TRIGGERED` |
+//! | an arm or trigger, no Family fact and `UNRESOLVED` not eligible | `NoTrade` `DATA_NOT_READY` (condition `family=UNRESOLVED`) | unchanged |
+//! | an arm or trigger, Family not eligible | `NoTrade` `FAMILY_MISMATCH` | unchanged |
+//! | `Invalidate` | `CandidateClosed` only — §15 has no code for it | `CLOSED` `THESIS_INVALIDATED` |
+//!
+//! Family eligibility follows `entry.eligible_families`: undeclared = no
+//! check; declared = the instrument's latest injected Family knowable at the
+//! decision instant must be in the list, and no Family at all counts as
+//! `UNRESOLVED` (allowed only when the list names it, `STRATEGY.md` §3-5).
+//!
+//! No-trade rows are deduplicated per candidate on the why_not code: a row is
+//! written when its code differs from the last one written for the candidate
+//! (the registry's why_not marker), and at the close (`EXPIRED`). The same
+//! reason on consecutive views writes nothing. A view that finds a package
+//! not ready marks its evaluated candidates `PACKAGE_NOT_READY` (never a row),
+//! so the first row after recovery is written again.
+//!
+//! # Rows and evidence
+//!
+//! Every row is `POLICY_COUNTERFACTUAL` with one reason, `decided_at` = `at`
+//! and the pin `(strategy_id, package_hash, version)`. `data_quality`: the
+//! worst quality of what blocked (gate), of the undecidable inputs (a
+//! `NotSupplied` input or a `HEALTHY` slot without a value counts as
+//! `MISSING`), `MISSING` for an absent Family, the worst slot quality for
+//! `ENTRY_NOT_TRIGGERED` / `FAMILY_MISMATCH`, and for `EXPIRED` the worst
+//! required-capability quality of the view.
+//!
+//! What a decision read is its **read set**: the facts the view carries for
+//! the package's declared capabilities (required ∪ optional), in capability
+//! order, each by its fact id. The read set's digest is
+//! `sha256("scan_read_set.v1\n" + "<len>:<fact id>\n"…)`; fact ids leave out
+//! the ingest clock, so a replay or a re-delivered datum reproduces the same
+//! digest. `evidence_refs` = `read_set:<digest>` then the fact ids;
+//! `CandidateClosed` carries the same for an invalidation or a view-path
+//! expiry. A timer expiry reads no view: its evidence is `timer:<at>` and
+//! `scenario:<id>@<revision>`, its `data_quality` `MISSING`. A close requested
+//! through [`ScanRuntime::close_candidate`] carries no evidence of the scan's
+//! — the caller holds that provenance.
+//!
+//! A fact id is `fact:<route>:<instrument>:<occurred_at_ns>:<revision>:<sha256>`,
+//! the digest framing every `NormalizedFact` field except the ingest clock —
+//! the `same_datum` identity.
+//!
+//! A decided candidate records a **decision mark** for the instant (the
+//! registry's `DecisionMark`): `sha256("scan_decision_mark.v1\n" +
+//! "<len>:<line>\n"…)` over one line per declared capability — its fact id or
+//! `-`, its quality at the instant with package staleness applied, and `warm`
+//! / `cold` for its observations against `warmup_bars` — plus, when the
+//! package declares `eligible_families`, the Family knowable at the instant.
+//! Like the fact ids it leaves the ingest clock out; unlike the read set it
+//! covers every state the decision reads from the view, so two views of one
+//! instant that would decide differently never share a mark.
+//!
+//! # Entry intents
+//!
+//! [`EntryIntentDraft`] carries the candidate, its scenario, the
+//! [`PositionPin`] and the [`DecisionStep`] prefix `market facts →
+//! CANDIDATE_TRANSITION → SCENARIO_REVISION → ENTRY_PM_INTENT`, with the
+//! capital and order links empty — the prefix `ExecutionPlan` accepts; capital
+//! and execution append the rest.
+//!
+//! | pin axis | value |
+//! |---|---|
+//! | `strategy_package_id`, `management_owner_strategy` | `strategy_id` (the no-trade pin rule; the netting owner rule) |
+//! | `package_hash` | the verified package hash |
+//! | `package_version` | `identity.version` |
+//! | `scenario_id`, `scenario_revision` | the scenario's |
+//! | `position_policy_version` | `position_policy.version` |
+//! | `entry_decision_id` | `entry:<candidate_id>@<decision_at_ns>` |
+//!
+//! | link | id | `priority_class` |
+//! |---|---|---|
+//! | `CANDIDATE_TRANSITION` | the candidate id | `CANDIDATE` → P4 |
+//! | `SCENARIO_REVISION` | `<scenario_id>@<revision>` | `SCENARIO` → P2 |
+//! | `ENTRY_PM_INTENT` | `entry_decision_id` | `SCENARIO` → P2: an entry is judged against its scenario revision (`stock-runtime` `event.rs` table) |
+//!
+//! `market_fact_ids` = the read set's fact ids (a decision that read none has
+//! no provenance and makes the package not ready). Each link's
+//! `engine_delivery_seq` is the caller's `seq`, incremented before use: the P2
+//! links after the P4 one still sort later, because the sequence — not the
+//! class — carries the order. A sequence past `u64::MAX` is refused
+//! (`SEQ_EXHAUSTED`), never wrapped, and a supplied `seq` below the highest one
+//! the runtime has issued is refused (`SEQ_REGRESSION`) before anything is
+//! decided; the high-water mark travels in the snapshot. `source_seq` =
+//! `view.delivery_seq`, `stable_id` = the link id, `semantic_fingerprint` =
+//! `decision_semantic_fingerprint.v1(package ABI, read-set digest)`.
+//!
+//! An `ARM` step writes the registry's transition record only; stamping ARM
+//! transitions onto the decision tape is the tape producer's (S-8).
+//!
+//! # Failure isolation
+//!
+//! A view is planned before anything changes. Expiries are planned first and
+//! apply whatever else happens. A refusal while planning one package's
+//! decisions — guards refusing to evaluate, a bar store unfit for the package,
+//! a pin, row or step a constructor refuses — discards that package's
+//! decisions for the view and answers `PackageNotReady`; the other packages
+//! proceed. A caller error (an instant mismatch, a superseded view, a sequence
+//! regression) or an exhausted sequence refuses the whole view with nothing
+//! applied — for [`ScanRuntime::on_views`], the whole batch.
+//!
+//! # Time without a view
+//!
+//! [`ScanRuntime::on_timer`] expires every open candidate whose TTL has passed
+//! across all instruments, with or without a view, and issues no sequence.
+//! [`ScanRuntime::close_candidate`] closes one candidate for a reason its
+//! caller (capital, execution, an operator) owns.
+//!
+//! # Restart
+//!
+//! [`ScanRuntime::snapshot`] is the registry's wire snapshot, the issued
+//! sequence high-water mark and the latest Family per instrument
+//! ([`ScanSnapshot`]); [`ScanRuntime::restore`] rebuilds the runtime over it.
+//! Candidates of a package that is loaded but does not step (`NO_NEW`,
+//! `RETIRED`, `NOT_READY`) are kept, idle with TTL; an open candidate whose
+//! strategy is absent from the active set, loaded at another version, or
+//! filed under a broken identity is refused (`ORPHAN_CANDIDATE`).
+//!
+//! # Not decided here
+//!
+//! Regular-session gating of new risk is S-6 preflight's. Optional
+//! capabilities and `unknown_policy.on_optional_missing` are S-4b's, as are
+//! the discovery predicate, coordinate-label interpretation, the trading-day
+//! expiry computation and the Family classifier behind `on_family`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use stock_data::bar::Bar;
+use stock_domain::abi::SemanticAbiV1;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+use stock_domain::entry::EntryState;
+use stock_domain::error::DomainError;
+use stock_domain::family::Family;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::Fixed;
+use stock_domain::package::PositionPin;
+use stock_domain::quality::Quality;
+use stock_domain::scenario::{Horizon, ScenarioEnvelope};
+use stock_domain::time::{OrderingKey, Pit4};
+use stock_provider::orchestrator::health::worse_of;
+use stock_runtime::RuntimeError;
+use stock_runtime::config::digest;
+use stock_runtime::event::{EventId, EventPayloadKind};
+use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
+use stock_runtime::tape::{DecisionStep, StepItem, StepKind};
+use stock_runtime::trial::PackagePin;
+use stock_strategy::eval::{
+    EntryDecision, EntryPrograms, EvalContext, EvalInput, Guard, InputSlot, QualityOrMissing,
+    UndecidableReason, Value, Verdict,
+};
+use stock_strategy::ir::{
+    FamilyGate, NormalizedCapabilityRequirement, NormalizedStrategyIr, RuntimeState,
+};
+use stock_strategy::lifecycle::{
+    CandidateRecord, CandidateRecordWire, CandidateRegistry, CandidateTransition, DiscoverySignal,
+    EntryAction, EntryStep, LifecycleError, ScenarioFacts, ScenarioRefusal, WaitReason,
+    on_candidate_ready, step_entry,
+};
+use stock_strategy::registry::capability::{
+    CapabilityGate, CapabilityId, CapabilityRegistry, FEATURE_FAMILY,
+};
+use stock_strategy::registry::inputs::{BINDINGS, InputSource};
+use stock_strategy::registry::store::{ActiveMember, ActiveSet};
+use stock_stream::facts::NormalizedFact;
+
+use super::{BarStore, BarsUnavailable, TruthView, bar_timeframe, interval_ns};
+
+/// The why_not marker a package-refused view leaves on the candidates it
+/// could not decide, so the first row after recovery is written again. Not a
+/// §15 code: no row ever carries it.
+const PACKAGE_NOT_READY_MARK: &str = "PACKAGE_NOT_READY";
+
+/// Rule id leading every read-set digest.
+const READ_SET_RULE: &str = "scan_read_set.v1";
+
+/// Rule id leading every decision mark.
+const DECISION_MARK_RULE: &str = "scan_decision_mark.v1";
+
+/// A triggered entry, handed to capital and execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryIntentDraft {
+    /// The candidate that triggered.
+    pub candidate_id: CandidateId,
+    /// The scenario revision the trigger was judged against.
+    pub scenario: ScenarioEnvelope,
+    /// What a position opened from it is pinned to.
+    pub pin: PositionPin,
+    /// `market facts → candidate → scenario → entry intent`.
+    pub decision: DecisionStep,
+}
+
+/// What a scan call produced, in the order it happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScanOutput {
+    /// A §15 no-trade row.
+    NoTrade(Box<NoTradeRecord>),
+    /// A triggered entry.
+    EntryIntent(Box<EntryIntentDraft>),
+    /// A candidate ended, with what the closing decision read (module doc,
+    /// "Rows and evidence").
+    CandidateClosed {
+        id: CandidateId,
+        why: CandidateTerminalReason,
+        evidence_refs: Vec<String>,
+    },
+    /// A package that cannot decide; the reason is `CODE: message`.
+    PackageNotReady { strategy_id: String, error: String },
+}
+
+/// What [`ScanRuntime::on_scenario_facts`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScenarioAttach {
+    /// The candidate became `SCENARIO_READY`.
+    Attached(CandidateTransition),
+    /// The candidate already carries exactly this scenario.
+    Unchanged,
+}
+
+/// The latest injected Family of one instrument.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FamilyFact {
+    pub instrument: InstrumentId,
+    pub family: Family,
+    pub at: Pit4,
+}
+
+/// Everything a restarted scan continues from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanSnapshot {
+    /// The candidate registry's records.
+    pub records: Vec<CandidateRecordWire>,
+    /// The highest `engine_delivery_seq` the runtime has issued; 0 = none.
+    pub issued_seq: u64,
+    /// The latest Family per instrument.
+    pub families: Vec<FamilyFact>,
+}
+
+/// Why a scan call refused as a whole.
+#[derive(Debug, thiserror::Error)]
+pub enum ScanError {
+    /// The lifecycle kernel refused.
+    #[error(transparent)]
+    Lifecycle(#[from] LifecycleError),
+    /// The scenario factory refused.
+    #[error(transparent)]
+    Scenario(#[from] ScenarioRefusal),
+    /// No member of the active set carries this strategy id.
+    #[error("scan: strategy {strategy_id} is not in the active set")]
+    UnknownStrategy { strategy_id: String },
+    /// A candidate whose package is not loaded at its version.
+    #[error("scan: candidate {candidate_id} has no loaded package of its version")]
+    OrphanCandidate { candidate_id: String },
+    /// A signal for another horizon than the package's scenarios.
+    #[error("scan: signal horizon {signal} is not {strategy_id}'s scenario horizon {package}")]
+    HorizonMismatch {
+        strategy_id: String,
+        signal: Horizon,
+        package: Horizon,
+    },
+    /// The candidate's package does not step, so its candidates stay idle.
+    #[error("scan: package {strategy_id} does not step; its candidates stay idle")]
+    PackageIdle { strategy_id: String },
+    /// A scenario with other facts is already attached.
+    #[error("scan: candidate {candidate_id} already carries another scenario")]
+    ScenarioAlreadyAttached { candidate_id: String },
+    /// `at` is not the view's decision instant.
+    #[error("scan: decision instant {at_ns} is not the view's {view_ns}")]
+    ViewInstantMismatch { view_ns: i64, at_ns: i64 },
+    /// Another view of an instant the candidate was already decided at.
+    #[error("scan: candidate {candidate_id} was decided at {at_ns} on another view")]
+    ViewSuperseded { candidate_id: String, at_ns: i64 },
+    /// A Family older than, or contradicting, the one stored.
+    #[error(
+        "scan: family of {instrument} at {at_ns} does not follow the stored one at {stored_at_ns}"
+    )]
+    FamilyRegression {
+        instrument: String,
+        stored_at_ns: i64,
+        at_ns: i64,
+    },
+    /// A snapshot names one instrument's Family twice.
+    #[error("scan: the snapshot carries two families for {instrument}")]
+    DuplicateFamily { instrument: String },
+    /// An `EXPIRED` row the scan cannot build — a defect in this module.
+    #[error("scan: {0}")]
+    RowRefused(String),
+    /// The engine delivery sequence would pass `u64::MAX`.
+    #[error("scan: the engine delivery sequence is exhausted")]
+    SeqExhausted,
+    /// The supplied sequence is below one this runtime already issued.
+    #[error("scan: sequence {supplied} is below the issued {issued}")]
+    SeqRegression { issued: u64, supplied: u64 },
+    /// A plan and the registry disagree — a defect in this module.
+    #[error("scan: internal contract broken: {0}")]
+    Internal(&'static str),
+}
+
+impl ScanError {
+    /// Stable diagnostic code; a kernel refusal keeps the kernel's code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Lifecycle(error) => error.code(),
+            Self::Scenario(refusal) => refusal.code(),
+            Self::UnknownStrategy { .. } => "UNKNOWN_STRATEGY",
+            Self::OrphanCandidate { .. } => "ORPHAN_CANDIDATE",
+            Self::HorizonMismatch { .. } => "HORIZON_MISMATCH",
+            Self::PackageIdle { .. } => "PACKAGE_IDLE",
+            Self::ScenarioAlreadyAttached { .. } => "SCENARIO_ALREADY_ATTACHED",
+            Self::ViewInstantMismatch { .. } => "VIEW_INSTANT_MISMATCH",
+            Self::ViewSuperseded { .. } => "VIEW_SUPERSEDED",
+            Self::FamilyRegression { .. } => "FAMILY_REGRESSION",
+            Self::DuplicateFamily { .. } => "DUPLICATE_FAMILY",
+            Self::RowRefused(_) => "ROW_REFUSED",
+            Self::SeqExhausted => "SEQ_EXHAUSTED",
+            Self::SeqRegression { .. } => "SEQ_REGRESSION",
+            Self::Internal(_) => "INTERNAL",
+        }
+    }
+}
+
+// ── packages ─────────────────────────────────────────────────────────────────
+
+/// A package's compiled guards and what they read.
+struct Guards {
+    programs: EntryPrograms,
+    /// Identifier → capability, over the three guards, in identifier order.
+    bindings: BTreeMap<String, CapabilityId>,
+}
+
+/// Whether a loaded package can decide.
+enum Readiness {
+    Ready(Box<Guards>),
+    NotReady(String),
+    Retired,
+}
+
+/// One loaded package.
+struct Package {
+    runtime_state: RuntimeState,
+    ir: NormalizedStrategyIr,
+    abi: SemanticAbiV1,
+    package_hash: String,
+    /// The package pin every no-trade row of this package carries.
+    no_trade_pin: PackagePin,
+    /// `data_contract.required[]` ∪ `optional[]` by capability: the read set's
+    /// scope.
+    requirements: BTreeMap<CapabilityId, NormalizedCapabilityRequirement>,
+    readiness: Readiness,
+}
+
+impl Package {
+    /// The guards, when the package steps: `ACTIVE` and ready.
+    fn steps(&self) -> Option<&Guards> {
+        match (&self.readiness, self.runtime_state) {
+            (Readiness::Ready(guards), RuntimeState::Active) => Some(guards.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// Loads one member. `Err` is a broken identity (`CODE: message`); a package
+/// that loads but cannot decide is `Readiness::NotReady`.
+fn load(
+    strategy_id: &str,
+    member: &ActiveMember,
+    capabilities: &CapabilityRegistry,
+) -> Result<Package, String> {
+    let compiled = &member.verified.compiled;
+    let ir = &compiled.frozen.ir;
+    if ir.identity.strategy_id != strategy_id {
+        return Err(format!(
+            "ACTIVE_SET_MISMATCH: member {strategy_id} holds package {}",
+            ir.identity.strategy_id
+        ));
+    }
+    if compiled.package_hash != member.package_id {
+        return Err(format!(
+            "ACTIVE_SET_MISMATCH: member package_id {} is not the verified hash {}",
+            member.package_id, compiled.package_hash
+        ));
+    }
+    let no_trade_pin = PackagePin::new(
+        strategy_id,
+        compiled.package_hash.as_str(),
+        ir.identity.version.as_str(),
+    )
+    .map_err(|error| format!("PACKAGE_PIN_REFUSED: {error}"))?;
+    let mut requirements = BTreeMap::new();
+    for requirement in ir
+        .data_contract
+        .required
+        .iter()
+        .chain(&ir.data_contract.optional)
+    {
+        requirements
+            .entry(requirement.capability.clone())
+            .or_insert_with(|| requirement.clone());
+    }
+    let readiness = match member.runtime_state {
+        RuntimeState::Retired => Readiness::Retired,
+        RuntimeState::Active | RuntimeState::NoNew => {
+            match guards(ir, &requirements, capabilities) {
+                Ok(guards) => Readiness::Ready(Box::new(guards)),
+                Err(reason) => Readiness::NotReady(reason),
+            }
+        }
+    };
+    Ok(Package {
+        runtime_state: member.runtime_state,
+        ir: ir.clone(),
+        abi: compiled.abi.clone(),
+        package_hash: compiled.package_hash.clone(),
+        no_trade_pin,
+        requirements,
+        readiness,
+    })
+}
+
+/// Compiles the guards and checks what they read (`CODE: message` on refusal).
+fn guards(
+    ir: &NormalizedStrategyIr,
+    requirements: &BTreeMap<CapabilityId, NormalizedCapabilityRequirement>,
+    capabilities: &CapabilityRegistry,
+) -> Result<Guards, String> {
+    let context = EvalContext::from_ir(ir, capabilities);
+    let programs = EntryPrograms::compile(&ir.entry, &context)
+        .map_err(|error| format!("{}: {error}", error.code()))?;
+    let mut bindings: BTreeMap<String, CapabilityId> = BTreeMap::new();
+    let compiled = [programs.can_arm(), programs.can_trigger()]
+        .into_iter()
+        .chain(programs.invalidate());
+    for program in compiled {
+        for (identifier, capability) in program.inputs().iter().zip(program.bindings()) {
+            if !requirements.contains_key(capability) {
+                return Err(format!(
+                    "UNDECLARED_BINDING: {identifier} reads {capability}, which the data contract does not declare"
+                ));
+            }
+            if let Some(bound) = bindings.insert(identifier.clone(), capability.clone())
+                && bound != *capability
+            {
+                return Err(format!(
+                    "BINDING_CONFLICT: {identifier} reads both {bound} and {capability}"
+                ));
+            }
+        }
+    }
+    for capability in bindings.values() {
+        if let Some(timeframe) = bar_timeframe(capability)
+            && interval_ns(timeframe).is_none()
+        {
+            return Err(format!(
+                "TRIGGER_TF_NOT_STORABLE: {capability} bars have calendar boundaries; the bar store holds fixed-width timeframes"
+            ));
+        }
+    }
+    Ok(Guards { programs, bindings })
+}
+
+// ── runtime ──────────────────────────────────────────────────────────────────
+
+/// The scan: loaded packages, the candidate registry, the issued sequence
+/// high-water mark and the latest Family per instrument.
+pub struct ScanRuntime {
+    packages: BTreeMap<String, Package>,
+    not_ready: BTreeMap<String, String>,
+    candidates: CandidateRegistry,
+    issued_seq: u64,
+    families: BTreeMap<String, FamilyFact>,
+}
+
+impl ScanRuntime {
+    /// Loads the active set (module doc, "Packages"). A package that cannot
+    /// load or decide is isolated as not ready; it never fails the others.
+    pub fn new(
+        active: &ActiveSet,
+        capabilities: &CapabilityRegistry,
+    ) -> Result<ScanRuntime, ScanError> {
+        let mut packages = BTreeMap::new();
+        let mut not_ready = BTreeMap::new();
+        for (strategy_id, member) in &active.members {
+            match load(strategy_id, member, capabilities) {
+                Ok(package) => {
+                    if let Readiness::NotReady(reason) = &package.readiness {
+                        not_ready.insert(strategy_id.clone(), reason.clone());
+                    }
+                    packages.insert(strategy_id.clone(), package);
+                }
+                Err(reason) => {
+                    not_ready.insert(strategy_id.clone(), reason);
+                }
+            }
+        }
+        Ok(ScanRuntime {
+            packages,
+            not_ready,
+            candidates: CandidateRegistry::new(),
+            issued_seq: 0,
+            families: BTreeMap::new(),
+        })
+    }
+
+    /// Rebuilds a scan from a [`ScanSnapshot`] (module doc, "Restart").
+    pub fn restore(
+        active: &ActiveSet,
+        capabilities: &CapabilityRegistry,
+        snapshot: ScanSnapshot,
+    ) -> Result<ScanRuntime, ScanError> {
+        let ScanSnapshot {
+            records,
+            issued_seq,
+            families,
+        } = snapshot;
+        let mut runtime = ScanRuntime::new(active, capabilities)?;
+        let candidates = CandidateRegistry::restore(records)?;
+        for record in candidates.iter().filter(|record| record.is_open()) {
+            runtime.package_of(record.id())?;
+        }
+        for fact in families {
+            let instrument = fact.instrument.as_str().to_string();
+            if runtime.families.insert(instrument.clone(), fact).is_some() {
+                return Err(ScanError::DuplicateFamily { instrument });
+            }
+        }
+        runtime.candidates = candidates;
+        runtime.issued_seq = issued_seq;
+        Ok(runtime)
+    }
+
+    /// Everything a restarted scan continues from.
+    pub fn snapshot(&self) -> ScanSnapshot {
+        ScanSnapshot {
+            records: self.candidates.records(),
+            issued_seq: self.issued_seq,
+            families: self.families.values().cloned().collect(),
+        }
+    }
+
+    /// The candidate registry.
+    pub fn candidates(&self) -> &CandidateRegistry {
+        &self.candidates
+    }
+
+    /// Members that do not decide, with the reason: a broken identity or a
+    /// package that is not ready.
+    pub fn not_ready(&self) -> &BTreeMap<String, String> {
+        &self.not_ready
+    }
+
+    /// The highest `engine_delivery_seq` this runtime has issued; 0 = none.
+    pub const fn issued_seq(&self) -> u64 {
+        self.issued_seq
+    }
+
+    /// A discovery hit for `strategy_id`'s package.
+    ///
+    /// A stepping package records a new candidate; while its identity already
+    /// has an open candidate the hit is the candidate being watched and
+    /// changes nothing. A package that does not step records nothing; a
+    /// not-ready one answers `PackageNotReady`. A signal older than the
+    /// identity's last close is refused (`SIGNAL_PREDATES_CLOSE`). The
+    /// candidate is read back through [`ScanRuntime::candidates`].
+    pub fn on_signal(
+        &mut self,
+        signal: DiscoverySignal,
+        strategy_id: &str,
+    ) -> Result<Vec<ScanOutput>, ScanError> {
+        if let Some(error) = self.not_ready.get(strategy_id) {
+            return Ok(vec![ScanOutput::PackageNotReady {
+                strategy_id: strategy_id.to_string(),
+                error: error.clone(),
+            }]);
+        }
+        let package = self
+            .packages
+            .get(strategy_id)
+            .ok_or_else(|| ScanError::UnknownStrategy {
+                strategy_id: strategy_id.to_string(),
+            })?;
+        if package.steps().is_none() {
+            return Ok(Vec::new());
+        }
+        if signal.horizon() != package.ir.scenario.horizon {
+            return Err(ScanError::HorizonMismatch {
+                strategy_id: strategy_id.to_string(),
+                signal: signal.horizon(),
+                package: package.ir.scenario.horizon,
+            });
+        }
+        match self.candidates.discover(
+            &signal,
+            &package.ir.identity,
+            package.ir.discovery.discovery_axis,
+        ) {
+            Ok(_) | Err(LifecycleError::AlreadyOpen { .. }) => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The Family classifier's hook: the instrument's Family as of `at`.
+    ///
+    /// The latest one is kept per instrument. An older one, or another Family
+    /// at the stored instant, is `FAMILY_REGRESSION`.
+    pub fn on_family(
+        &mut self,
+        instrument: &InstrumentId,
+        family: Family,
+        at: Pit4,
+    ) -> Result<(), ScanError> {
+        if let Some(stored) = self.families.get(instrument.as_str()) {
+            let stored_at_ns = stored.at.decision_at_ns();
+            let at_ns = at.decision_at_ns();
+            if at_ns < stored_at_ns || (at_ns == stored_at_ns && stored.family != family) {
+                return Err(ScanError::FamilyRegression {
+                    instrument: instrument.as_str().to_string(),
+                    stored_at_ns,
+                    at_ns,
+                });
+            }
+        }
+        self.families.insert(
+            instrument.as_str().to_string(),
+            FamilyFact {
+                instrument: instrument.clone(),
+                family,
+                at,
+            },
+        );
+        Ok(())
+    }
+
+    /// Builds the candidate's scenario from injected coordinate facts
+    /// (`on_candidate_ready`) and makes it `SCENARIO_READY` at `at`.
+    ///
+    /// The same facts again are [`ScenarioAttach::Unchanged`]; other facts for
+    /// a candidate that already has a scenario are
+    /// `SCENARIO_ALREADY_ATTACHED`. A package that does not step refuses
+    /// (`PACKAGE_IDLE`); the kernel refuses a scenario at or after its expiry,
+    /// before the observation instant, or under a scenario id another open
+    /// candidate holds.
+    pub fn on_scenario_facts(
+        &mut self,
+        candidate: &CandidateId,
+        facts: ScenarioFacts,
+        at: Pit4,
+    ) -> Result<ScenarioAttach, ScanError> {
+        let record =
+            self.candidates
+                .get(candidate)
+                .ok_or_else(|| LifecycleError::UnknownCandidate {
+                    candidate_id: candidate.as_str().to_string(),
+                })?;
+        if record.state() == CandidateState::ScenarioReady
+            && let Some(stored) = record.scenario()
+        {
+            return if same_facts(stored, &facts) {
+                Ok(ScenarioAttach::Unchanged)
+            } else {
+                Err(ScanError::ScenarioAlreadyAttached {
+                    candidate_id: candidate.as_str().to_string(),
+                })
+            };
+        }
+        let package = self.package_of(candidate)?;
+        if package.steps().is_none() {
+            return Err(ScanError::PackageIdle {
+                strategy_id: candidate.strategy_id().to_string(),
+            });
+        }
+        let scenario = on_candidate_ready(record, &facts, &package.ir)?;
+        Ok(ScenarioAttach::Attached(self.candidates.attach_scenario(
+            candidate,
+            scenario,
+            at.decision_at_ns(),
+        )?))
+    }
+
+    /// Closes one candidate for a reason its caller owns (capital, execution,
+    /// an operator). The output carries no evidence of the scan's.
+    pub fn close_candidate(
+        &mut self,
+        candidate: &CandidateId,
+        why: CandidateTerminalReason,
+        at: Pit4,
+    ) -> Result<ScanOutput, ScanError> {
+        self.candidates.close(candidate, why, at.decision_at_ns())?;
+        Ok(ScanOutput::CandidateClosed {
+            id: candidate.clone(),
+            why,
+            evidence_refs: Vec::new(),
+        })
+    }
+
+    /// Scans a drained batch of one instant: each instrument is decided on
+    /// its last view (highest `delivery_seq`), instruments in id order. Every
+    /// instrument is planned before any is applied, so a refusal leaves the
+    /// whole batch unapplied.
+    pub fn on_views(
+        &mut self,
+        views: &[TruthView],
+        bars: &BarStore,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<Vec<ScanOutput>, ScanError> {
+        let mut last: BTreeMap<&str, &TruthView> = BTreeMap::new();
+        for view in views {
+            check_instant(view, &at)?;
+            let held = last.entry(view.instrument.as_str()).or_insert(view);
+            if view.delivery_seq > held.delivery_seq {
+                *held = view;
+            }
+        }
+        self.check_seq(*seq)?;
+        let mut cursor = *seq;
+        let mut planned = Vec::new();
+        for view in last.into_values() {
+            planned.extend(self.plan_view(view, bars, at, &mut cursor)?);
+        }
+        self.apply_plans(planned, at, seq, cursor)
+    }
+
+    /// Scans the open candidates of `view.instrument` (module doc, "One
+    /// view"). `seq` advances by the links the outputs carry.
+    pub fn on_view(
+        &mut self,
+        view: &TruthView,
+        bars: &BarStore,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<Vec<ScanOutput>, ScanError> {
+        check_instant(view, &at)?;
+        self.check_seq(*seq)?;
+        let mut cursor = *seq;
+        let planned = self.plan_view(view, bars, at, &mut cursor)?;
+        self.apply_plans(planned, at, seq, cursor)
+    }
+
+    /// Plans every package with an open candidate on `view.instrument`,
+    /// changing nothing.
+    fn plan_view(
+        &self,
+        view: &TruthView,
+        bars: &BarStore,
+        at: Pit4,
+        cursor: &mut u64,
+    ) -> Result<Vec<PackagePlan>, ScanError> {
+        let mut groups: BTreeMap<&str, Vec<&CandidateRecord>> = BTreeMap::new();
+        for record in self.candidates.open_for_instrument(&view.instrument) {
+            groups
+                .entry(record.id().strategy_id())
+                .or_default()
+                .push(record);
+        }
+        let context = Context {
+            view,
+            bars,
+            at,
+            families: &self.families,
+        };
+        let mut planned = Vec::with_capacity(groups.len());
+        for (strategy_id, records) in groups {
+            let package = self.package_of(records[0].id())?;
+            planned.push(plan_package(
+                package,
+                strategy_id,
+                &records,
+                &context,
+                cursor,
+            )?);
+        }
+        Ok(planned)
+    }
+
+    /// Applies planned packages in order and hands the caller the advanced
+    /// sequence.
+    fn apply_plans(
+        &mut self,
+        planned: Vec<PackagePlan>,
+        at: Pit4,
+        seq: &mut u64,
+        cursor: u64,
+    ) -> Result<Vec<ScanOutput>, ScanError> {
+        let now = at.decision_at_ns();
+        let mut outputs = Vec::new();
+        for plan in planned {
+            self.apply_package(plan, now, &mut outputs)?;
+        }
+        if cursor != *seq {
+            self.issued_seq = cursor;
+        }
+        *seq = cursor;
+        Ok(outputs)
+    }
+
+    /// Expires every open candidate whose TTL has passed at `at`, across all
+    /// instruments and packages, without a view. `seq` is checked against the
+    /// issued high-water mark; the timer issues no ordering key.
+    pub fn on_timer(&mut self, at: Pit4, seq: u64) -> Result<Vec<ScanOutput>, ScanError> {
+        self.check_seq(seq)?;
+        let now = at.decision_at_ns();
+        let mut plans = Vec::new();
+        for record in self.candidates.iter().filter(|record| record.is_open()) {
+            let (Some(entry), Some(scenario)) = (record.entry(), record.scenario()) else {
+                continue;
+            };
+            if now < record.floor_ns()
+                || !matches!(
+                    entry,
+                    EntryState::Watch | EntryState::Armed | EntryState::Triggered
+                )
+                || now < scenario.coordinates().expiry_at_ns()
+            {
+                continue;
+            }
+            let package = self.package_of(record.id())?;
+            let evidence = vec![
+                format!("timer:{now}"),
+                format!(
+                    "scenario:{}@{}",
+                    scenario.scenario_id(),
+                    scenario.revision()
+                ),
+            ];
+            let row = expiry_row(package, record, &at, evidence.clone(), Quality::Missing)?;
+            plans.push((record.id().clone(), CandidatePlan::Expire { row, evidence }));
+        }
+        let mut outputs = Vec::new();
+        for (id, plan) in plans {
+            self.apply(&id, plan, now, &mut outputs)?;
+        }
+        Ok(outputs)
+    }
+
+    /// Refuses a sequence below the one already issued.
+    fn check_seq(&self, seq: u64) -> Result<(), ScanError> {
+        if seq < self.issued_seq {
+            return Err(ScanError::SeqRegression {
+                issued: self.issued_seq,
+                supplied: seq,
+            });
+        }
+        Ok(())
+    }
+
+    /// The loaded package a candidate belongs to, at the candidate's version.
+    fn package_of(&self, candidate: &CandidateId) -> Result<&Package, ScanError> {
+        self.packages
+            .get(candidate.strategy_id())
+            .filter(|package| package.ir.identity.version == candidate.strategy_version())
+            .ok_or_else(|| ScanError::OrphanCandidate {
+                candidate_id: candidate.as_str().to_string(),
+            })
+    }
+
+    /// Carries one package's plan into the registry and the outputs.
+    fn apply_package(
+        &mut self,
+        plan: PackagePlan,
+        now: i64,
+        outputs: &mut Vec<ScanOutput>,
+    ) -> Result<(), ScanError> {
+        let PackagePlan {
+            strategy_id,
+            plans,
+            refused,
+        } = plan;
+        if let Some((error, undecided)) = refused {
+            outputs.push(ScanOutput::PackageNotReady { strategy_id, error });
+            for id in &undecided {
+                self.candidates.note_why_not(id, PACKAGE_NOT_READY_MARK)?;
+            }
+        }
+        for (id, plan) in plans {
+            self.apply(&id, plan, now, outputs)?;
+        }
+        Ok(())
+    }
+
+    /// Carries one candidate's plan into the registry and the outputs.
+    fn apply(
+        &mut self,
+        id: &CandidateId,
+        plan: CandidatePlan,
+        now: i64,
+        outputs: &mut Vec<ScanOutput>,
+    ) -> Result<(), ScanError> {
+        match plan {
+            CandidatePlan::Observe => {
+                self.candidates
+                    .advance(id, CandidateState::Observing, now)?;
+            }
+            CandidatePlan::Expire { row, evidence } => {
+                self.candidates
+                    .note_why_not(id, NoTradeReason::Expired.code())?;
+                self.candidates
+                    .close(id, CandidateTerminalReason::HorizonExpired, now)?;
+                outputs.push(ScanOutput::NoTrade(row));
+                outputs.push(ScanOutput::CandidateClosed {
+                    id: id.clone(),
+                    why: CandidateTerminalReason::HorizonExpired,
+                    evidence_refs: evidence,
+                });
+            }
+            CandidatePlan::Decide {
+                mark,
+                steps,
+                finish,
+            } => {
+                for step in &steps {
+                    self.candidates.apply_entry_step(id, step, now)?;
+                }
+                self.candidates.note_decision(id, now, &mark)?;
+                match finish {
+                    Finish::Wait { code, row } => {
+                        let changed = self.candidates.note_why_not(id, code.code())?;
+                        if changed != row.is_some() {
+                            return Err(ScanError::Internal(
+                                "the why_not marker disagrees with the planned row",
+                            ));
+                        }
+                        if let Some(row) = row {
+                            outputs.push(ScanOutput::NoTrade(row));
+                        }
+                    }
+                    Finish::Trigger(draft) => outputs.push(ScanOutput::EntryIntent(draft)),
+                    Finish::Invalidate { evidence } => {
+                        self.candidates.close(
+                            id,
+                            CandidateTerminalReason::ThesisInvalidated,
+                            now,
+                        )?;
+                        outputs.push(ScanOutput::CandidateClosed {
+                            id: id.clone(),
+                            why: CandidateTerminalReason::ThesisInvalidated,
+                            evidence_refs: evidence,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `at` must be the view's decision instant.
+fn check_instant(view: &TruthView, at: &Pit4) -> Result<(), ScanError> {
+    if at.decision_at_ns() != view.decision_at_ns {
+        return Err(ScanError::ViewInstantMismatch {
+            view_ns: view.decision_at_ns,
+            at_ns: at.decision_at_ns(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether `facts` would build exactly the stored scenario (the rest of the
+/// envelope comes from the same IR).
+fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
+    let coordinates = stored.coordinates();
+    stored.scenario_id() == facts.scenario_id
+        && coordinates.entry() == facts.entry_price
+        && coordinates.stop() == facts.stop_price
+        && coordinates.target() == facts.target_price
+        && coordinates.expiry_at_ns() == facts.expiry_at_ns
+}
+
+// ── planning ─────────────────────────────────────────────────────────────────
+
+/// Why planning a decision stopped: the package cannot decide on this view,
+/// or the call as a whole is refused.
+#[derive(Debug)]
+enum PlanFailure {
+    Package(String),
+    Fatal(ScanError),
+}
+
+fn refused(code: &str, error: impl core::fmt::Display) -> PlanFailure {
+    PlanFailure::Package(format!("{code}: {error}"))
+}
+
+/// One package's outcome for a view.
+struct PackagePlan {
+    strategy_id: String,
+    /// Observations, expiries and decisions, in candidate id order.
+    plans: Vec<(CandidateId, CandidatePlan)>,
+    /// The package could not decide: the reason, and the candidates whose
+    /// decisions were discarded.
+    refused: Option<(String, Vec<CandidateId>)>,
+}
+
+/// What one candidate does, decided before anything changes.
+enum CandidatePlan {
+    Observe,
+    Expire {
+        row: Box<NoTradeRecord>,
+        evidence: Vec<String>,
+    },
+    Decide {
+        mark: String,
+        steps: Vec<EntryStep>,
+        finish: Finish,
+    },
+}
+
+/// How a decision ends.
+enum Finish {
+    /// `row` is `Some` exactly when `code` differs from the candidate's marker.
+    Wait {
+        code: NoTradeReason,
+        row: Option<Box<NoTradeRecord>>,
+    },
+    Trigger(Box<EntryIntentDraft>),
+    Invalidate {
+        evidence: Vec<String>,
+    },
+}
+
+/// What one candidate's classification says to do.
+enum Class {
+    Skip,
+    Observe,
+    Expire,
+    Decide,
+}
+
+/// The view being scanned and what else a decision may read.
+struct Context<'a> {
+    view: &'a TruthView,
+    bars: &'a BarStore,
+    at: Pit4,
+    families: &'a BTreeMap<String, FamilyFact>,
+}
+
+/// What a package's decisions read on one view (module doc, "Rows and
+/// evidence").
+struct ReadSet {
+    /// The `read_set:` digest, over the fact ids alone.
+    digest: String,
+    fact_ids: Vec<EventId>,
+    /// The decision mark.
+    mark: String,
+}
+
+impl ReadSet {
+    fn refs(&self) -> Vec<String> {
+        let mut refs = vec![format!("read_set:{}", self.digest)];
+        refs.extend(self.fact_ids.iter().map(|id| id.as_str().to_string()));
+        refs
+    }
+}
+
+/// The package's read set on the view: the facts of its declared
+/// capabilities in capability order, their digest, and the decision mark.
+fn read_set(package: &Package, context: &Context<'_>) -> Result<ReadSet, ScanError> {
+    let view = context.view;
+    let now = context.at.decision_at_ns();
+    let mut fact_ids = Vec::new();
+    let mut read = Framed::new(READ_SET_RULE);
+    let mut mark = Framed::new(DECISION_MARK_RULE);
+    for (capability, requirement) in &package.requirements {
+        let fact_id = match view.facts.get(capability) {
+            Some(fact) => Some(
+                fact_event_id(fact).map_err(|_| ScanError::Internal("a fact id was refused"))?,
+            ),
+            None => None,
+        };
+        let warm = view
+            .capabilities
+            .get(capability)
+            .is_some_and(|state| state.observations >= requirement.warmup_bars);
+        mark.line(&format!(
+            "{capability}|{}|{}|{}",
+            fact_id.as_ref().map_or("-", EventId::as_str),
+            capability_quality(capability, requirement, view, now).code(),
+            if warm { "warm" } else { "cold" },
+        ));
+        if let Some(id) = fact_id {
+            read.line(id.as_str());
+            fact_ids.push(id);
+        }
+    }
+    if let FamilyGate::Allow(_) = package.ir.entry.eligible_families {
+        let family = known_family(context, now).map_or("-", Family::code);
+        mark.line(&format!("family|{family}"));
+    }
+    Ok(ReadSet {
+        digest: read.finish(),
+        fact_ids,
+        mark: mark.finish(),
+    })
+}
+
+/// A rule id and length-framed lines, digested.
+struct Framed(String);
+
+impl Framed {
+    fn new(rule: &str) -> Framed {
+        Framed(format!("{rule}\n"))
+    }
+
+    fn line(&mut self, line: &str) {
+        self.0.push_str(&line.len().to_string());
+        self.0.push(':');
+        self.0.push_str(line);
+        self.0.push('\n');
+    }
+
+    fn finish(self) -> String {
+        digest(self.0.as_bytes())
+    }
+}
+
+/// The instrument's Family knowable at `now`, if one was injected.
+fn known_family(context: &Context<'_>, now: i64) -> Option<Family> {
+    context
+        .families
+        .get(context.view.instrument.as_str())
+        .filter(|fact| fact.at.decision_at_ns() <= now)
+        .map(|fact| fact.family)
+}
+
+/// Plans one package's candidates on one view. Expiries are planned first
+/// and survive a refusal of the package's decisions.
+fn plan_package(
+    package: &Package,
+    strategy_id: &str,
+    records: &[&CandidateRecord],
+    context: &Context<'_>,
+    cursor: &mut u64,
+) -> Result<PackagePlan, ScanError> {
+    let now = context.at.decision_at_ns();
+    let read = read_set(package, context)?;
+    let mut plans = Vec::new();
+    let mut decide = Vec::new();
+    for record in records {
+        match classify(package, record, now, &read.mark)? {
+            Class::Skip => {}
+            Class::Observe => plans.push((record.id().clone(), CandidatePlan::Observe)),
+            Class::Expire => {
+                let quality = contract_quality(package, context.view, now);
+                let row = expiry_row(package, record, &context.at, read.refs(), quality)?;
+                plans.push((
+                    record.id().clone(),
+                    CandidatePlan::Expire {
+                        row,
+                        evidence: read.refs(),
+                    },
+                ));
+            }
+            Class::Decide => decide.push(*record),
+        }
+    }
+    let mut refused_by = None;
+    if let Some(guards) = package.steps() {
+        let start = *cursor;
+        let mut decided = Vec::with_capacity(decide.len());
+        for record in &decide {
+            match plan_decision(package, guards, record, context, &read, cursor) {
+                Ok(plan) => decided.push((record.id().clone(), plan)),
+                Err(PlanFailure::Package(reason)) => {
+                    *cursor = start;
+                    decided.clear();
+                    refused_by = Some((
+                        reason,
+                        decide.iter().map(|record| record.id().clone()).collect(),
+                    ));
+                    break;
+                }
+                Err(PlanFailure::Fatal(error)) => return Err(error),
+            }
+        }
+        plans.extend(decided);
+    }
+    plans.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
+    Ok(PackagePlan {
+        strategy_id: strategy_id.to_string(),
+        plans,
+        refused: refused_by,
+    })
+}
+
+/// Steps 1–5 of the module doc for one candidate.
+fn classify(
+    package: &Package,
+    record: &CandidateRecord,
+    now: i64,
+    mark: &str,
+) -> Result<Class, ScanError> {
+    if now < record.floor_ns() {
+        return Ok(Class::Skip);
+    }
+    let stepping = package.steps().is_some();
+    match record.state() {
+        CandidateState::Discovered => {
+            return Ok(if stepping {
+                Class::Observe
+            } else {
+                Class::Skip
+            });
+        }
+        CandidateState::Observing | CandidateState::Closed => return Ok(Class::Skip),
+        CandidateState::ScenarioReady => {}
+    }
+    let (Some(entry), Some(scenario)) = (record.entry(), record.scenario()) else {
+        return Err(ScanError::Internal(
+            "a SCENARIO_READY record without its scenario or entry state",
+        ));
+    };
+    if !matches!(
+        entry,
+        EntryState::Watch | EntryState::Armed | EntryState::Triggered
+    ) {
+        return Ok(Class::Skip);
+    }
+    if stepping
+        && let Some(decided) = record.decision()
+        && decided.at_ns == now
+    {
+        if decided.read == mark {
+            return Ok(Class::Skip);
+        }
+        return Err(ScanError::ViewSuperseded {
+            candidate_id: record.id().as_str().to_string(),
+            at_ns: now,
+        });
+    }
+    if now >= scenario.coordinates().expiry_at_ns() {
+        return Ok(Class::Expire);
+    }
+    if entry == EntryState::Triggered || !stepping {
+        return Ok(Class::Skip);
+    }
+    Ok(Class::Decide)
+}
+
+/// Steps 6–8 of the module doc for one candidate at `WATCH` or `ARMED`.
+fn plan_decision(
+    package: &Package,
+    guards: &Guards,
+    record: &CandidateRecord,
+    context: &Context<'_>,
+    read: &ReadSet,
+    cursor: &mut u64,
+) -> Result<CandidatePlan, PlanFailure> {
+    let now = context.at.decision_at_ns();
+    let (Some(entry), Some(scenario)) = (record.entry(), record.scenario()) else {
+        return Err(PlanFailure::Fatal(ScanError::Internal(
+            "a decided record without its scenario or entry state",
+        )));
+    };
+    let decide = |finish| CandidatePlan::Decide {
+        mark: read.mark.clone(),
+        steps: Vec::new(),
+        finish,
+    };
+
+    // Required capability readiness: the package's whole contract.
+    let gate = CapabilityGate::evaluate(&package.ir.data_contract, &context.view.capabilities, now);
+    if !gate.blocked.is_empty() {
+        let mut quality = Quality::Healthy;
+        let mut blocked = Vec::with_capacity(gate.blocked.len());
+        for capability in &gate.blocked {
+            let requirement = package
+                .requirements
+                .get(capability)
+                .ok_or(PlanFailure::Fatal(ScanError::Internal(
+                    "a blocked capability without a requirement",
+                )))?;
+            let found = requirement_quality(capability, requirement, context.view, now);
+            quality = worse_of(quality, found);
+            blocked.push(format!("{capability}={}", found.code()));
+        }
+        let condition = format!("blocked required capabilities: {}", blocked.join(", "));
+        let finish = wait(
+            package,
+            record,
+            &context.at,
+            NoTradeReason::DataNotReady,
+            read,
+            quality,
+            condition,
+        )?;
+        return Ok(decide(finish));
+    }
+
+    let (input, slot_quality) = assemble(package, guards, context.view, context.bars, now)?;
+    let step = |state: EntryState| {
+        step_entry(state, &package.ir.entry, &guards.programs, &input)
+            .map_err(|error| refused(error.code(), error))
+    };
+    let first = step(entry)?;
+    if matches!(first.action(), EntryAction::Arm | EntryAction::Trigger)
+        && let Some((code, quality, condition)) =
+            family_refusal(package, context, now, slot_quality)
+    {
+        let finish = wait(package, record, &context.at, code, read, quality, condition)?;
+        return Ok(decide(finish));
+    }
+    // `WATCH` × `Triggered` arms; the same input is stepped again from
+    // `ARMED` as a second, separate step.
+    let second = if matches!(first.action(), EntryAction::Arm) {
+        Some(step(first.to())?)
+    } else {
+        None
+    };
+    let last = second.as_ref().unwrap_or(&first);
+    let finish = match last.action() {
+        EntryAction::Wait(reason) => {
+            let (code, quality, condition) = match reason {
+                WaitReason::DataNotReady(reasons) => (
+                    NoTradeReason::DataNotReady,
+                    undecidable_quality(reasons),
+                    undecidable_condition(reasons),
+                ),
+                WaitReason::NotTriggered | WaitReason::Disarmed => (
+                    NoTradeReason::EntryNotTriggered,
+                    slot_quality,
+                    false_guard(guards, last.decision())?,
+                ),
+            };
+            wait(package, record, &context.at, code, read, quality, condition)?
+        }
+        EntryAction::Trigger => Finish::Trigger(Box::new(entry_intent(
+            package, record, scenario, read, context, cursor,
+        )?)),
+        EntryAction::Invalidate => Finish::Invalidate {
+            evidence: read.refs(),
+        },
+        EntryAction::Arm => {
+            return Err(PlanFailure::Fatal(ScanError::Internal(
+                "an ARM step is always stepped again",
+            )));
+        }
+    };
+    let steps = match second {
+        Some(second) => vec![first, second],
+        None => vec![first],
+    };
+    Ok(CandidatePlan::Decide {
+        mark: read.mark.clone(),
+        steps,
+        finish,
+    })
+}
+
+/// A wait: the row only when `code` differs from the candidate's marker.
+fn wait(
+    package: &Package,
+    record: &CandidateRecord,
+    at: &Pit4,
+    code: NoTradeReason,
+    read: &ReadSet,
+    quality: Quality,
+    condition: String,
+) -> Result<Finish, PlanFailure> {
+    let row = if record.last_why_not() == Some(code.code()) {
+        None
+    } else {
+        Some(
+            no_trade(package, record, at, code, read.refs(), quality, condition)
+                .map_err(PlanFailure::Package)?,
+        )
+    };
+    Ok(Finish::Wait { code, row })
+}
+
+/// Family eligibility before a step that would arm or trigger: `None` =
+/// allowed, otherwise the reason, the quality and the condition.
+fn family_refusal(
+    package: &Package,
+    context: &Context<'_>,
+    now: i64,
+    slot_quality: Quality,
+) -> Option<(NoTradeReason, Quality, String)> {
+    let FamilyGate::Allow(eligible) = &package.ir.entry.eligible_families else {
+        return None;
+    };
+    let known = known_family(context, now);
+    let family = known.unwrap_or(Family::Unresolved);
+    if eligible.contains(&family) {
+        return None;
+    }
+    if known.is_none() {
+        return Some((
+            NoTradeReason::DataNotReady,
+            Quality::Missing,
+            "family=UNRESOLVED".to_string(),
+        ));
+    }
+    let list: Vec<&str> = eligible.iter().map(|family| family.code()).collect();
+    Some((
+        NoTradeReason::FamilyMismatch,
+        slot_quality,
+        format!(
+            "family={} not in eligible_families [{}]",
+            family.code(),
+            list.join(", ")
+        ),
+    ))
+}
+
+// ── guard inputs ─────────────────────────────────────────────────────────────
+
+/// The [`EvalInput`] of one candidate and the worst quality among its slots
+/// (module doc, "Guard inputs").
+fn assemble(
+    package: &Package,
+    guards: &Guards,
+    view: &TruthView,
+    bars: &BarStore,
+    now: i64,
+) -> Result<(EvalInput, Quality), PlanFailure> {
+    let mut slots = Vec::with_capacity(guards.bindings.len());
+    let mut worst = Quality::Healthy;
+    for (identifier, capability) in &guards.bindings {
+        let requirement = package
+            .requirements
+            .get(capability)
+            .ok_or(PlanFailure::Fatal(ScanError::Internal(
+                "a bound capability without a requirement",
+            )))?;
+        let slot = match bar_timeframe(capability) {
+            Some(timeframe) => bar_slot(
+                identifier,
+                capability,
+                timeframe,
+                requirement,
+                view,
+                bars,
+                now,
+            )?,
+            None => fact_slot(identifier, capability, requirement, view, now),
+        };
+        worst = worse_of(worst, slot.quality);
+        slots.push((identifier.clone(), slot));
+    }
+    let input = EvalInput::new(slots).map_err(|error| refused(error.code(), error))?;
+    Ok((input, worst))
+}
+
+const fn missing() -> InputSlot {
+    InputSlot {
+        value: None,
+        quality: Quality::Missing,
+    }
+}
+
+/// The view's quality for `capability`, worsened by the requirement's
+/// staleness budget (`CapabilityGate`'s rule for one requirement).
+fn capability_quality(
+    capability: &CapabilityId,
+    requirement: &NormalizedCapabilityRequirement,
+    view: &TruthView,
+    now: i64,
+) -> Quality {
+    let Some(state) = view.capabilities.get(capability) else {
+        return Quality::Missing;
+    };
+    let age = i128::from(now) - i128::from(state.observed_at_ns);
+    let budget = i128::from(requirement.max_staleness_ms) * 1_000_000;
+    if age < 0 {
+        worse_of(state.quality, Quality::Missing)
+    } else if age > budget {
+        worse_of(state.quality, Quality::Stale)
+    } else {
+        state.quality
+    }
+}
+
+/// [`capability_quality`] plus the requirement's `warmup_bars` counted in
+/// observations — every predicate of `CapabilityGate`, as a quality: short of
+/// warmup is `MISSING`.
+fn requirement_quality(
+    capability: &CapabilityId,
+    requirement: &NormalizedCapabilityRequirement,
+    view: &TruthView,
+    now: i64,
+) -> Quality {
+    let quality = capability_quality(capability, requirement, view, now);
+    match view.capabilities.get(capability) {
+        Some(state) if state.observations < requirement.warmup_bars => {
+            worse_of(quality, Quality::Missing)
+        }
+        _ => quality,
+    }
+}
+
+/// The worst required-capability quality of the view.
+fn contract_quality(package: &Package, view: &TruthView, now: i64) -> Quality {
+    package
+        .ir
+        .data_contract
+        .required
+        .iter()
+        .map(|requirement| requirement_quality(&requirement.capability, requirement, view, now))
+        .fold(Quality::Healthy, worse_of)
+}
+
+fn bar_slot(
+    identifier: &str,
+    capability: &CapabilityId,
+    timeframe: Timeframe,
+    requirement: &NormalizedCapabilityRequirement,
+    view: &TruthView,
+    bars: &BarStore,
+    now: i64,
+) -> Result<InputSlot, PlanFailure> {
+    let Some(fact) = view.facts.get(capability) else {
+        return Ok(missing());
+    };
+    // `u32` always fits `usize` on the 32- and 64-bit targets this builds for.
+    let depth = (requirement.warmup_bars as usize).max(1);
+    match bars.bars(&view.instrument, timeframe, depth) {
+        Ok(_) => {}
+        Err(BarsUnavailable::NoInput { .. } | BarsUnavailable::Warmup { .. }) => {
+            return Ok(missing());
+        }
+        Err(unfit) => return Err(refused("BAR_STORE_UNFIT", unfit)),
+    }
+    let Some(latest) = bars.latest_completed(&view.instrument, timeframe) else {
+        return Ok(missing());
+    };
+    if latest.provenance.occurred_at_ns != fact.occurred_at_ns
+        || latest.provenance.revision != fact.revision
+    {
+        // The store does not hold the bar the view reports; an older bar is
+        // not a substitute.
+        return Ok(missing());
+    }
+    let Some(value) =
+        bar_field(latest.bar, identifier).map_err(|error| refused("BAR_VALUE_REFUSED", error))?
+    else {
+        return Ok(missing());
+    };
+    let quality = worse_of(
+        capability_quality(capability, requirement, view, now),
+        latest.provenance.quality,
+    );
+    Ok(InputSlot {
+        value: Some(Value::Number(value)),
+        quality,
+    })
+}
+
+/// A bar field by its guard identifier (`registry::inputs` `Bar` rows).
+fn bar_field(bar: &Bar, identifier: &str) -> Result<Option<Fixed>, DomainError> {
+    Ok(match identifier {
+        "open" => Some(bar.open()),
+        "high" => Some(bar.high()),
+        "low" => Some(bar.low()),
+        "close" => Some(bar.close()),
+        "volume" => Some(Fixed::new(bar.volume(), 0)?),
+        "turnover" => match bar.turnover() {
+            Some(turnover) => Some(Fixed::new(turnover, bar.price_scale())?),
+            None => None,
+        },
+        _ => None,
+    })
+}
+
+fn fact_slot(
+    identifier: &str,
+    capability: &CapabilityId,
+    requirement: &NormalizedCapabilityRequirement,
+    view: &TruthView,
+    now: i64,
+) -> InputSlot {
+    let value = view
+        .facts
+        .get(capability)
+        .and_then(|fact| fact_value(fact, identifier, capability));
+    match value {
+        Some(value) => InputSlot {
+            value: Some(Value::Number(value)),
+            quality: capability_quality(capability, requirement, view, now),
+        },
+        None => missing(),
+    }
+}
+
+/// The value keyed by the identifier; for a capability exactly one identifier
+/// binds to, the fact's only value.
+fn fact_value(fact: &NormalizedFact, identifier: &str, capability: &CapabilityId) -> Option<Fixed> {
+    if let Some(value) = fact.values.get(identifier) {
+        return Some(*value);
+    }
+    if fact.values.len() == 1 && sole_identifier(capability) {
+        return fact.values.values().next().copied();
+    }
+    None
+}
+
+/// Whether exactly one guard identifier binds to `capability`: every
+/// `FEATURE.<id>` (its id is the identifier), and a registry capability with
+/// one row in `registry::inputs::BINDINGS`.
+fn sole_identifier(capability: &CapabilityId) -> bool {
+    if capability.split().0 == FEATURE_FAMILY {
+        return true;
+    }
+    BINDINGS
+        .iter()
+        .filter(|(_, source)| {
+            matches!(source, InputSource::Capability(id) if *id == capability.as_str())
+        })
+        .count()
+        == 1
+}
+
+// ── rows ─────────────────────────────────────────────────────────────────────
+
+/// `fact:<route>:<instrument>:<occurred_at_ns>:<revision>:<sha256>` over
+/// every field `NormalizedFact::same_datum` compares (module doc).
+fn fact_event_id(fact: &NormalizedFact) -> Result<EventId, RuntimeError> {
+    // Destructured so that a field added to the fact fails to compile here
+    // instead of silently leaving the identity.
+    let NormalizedFact {
+        provider,
+        route,
+        instrument,
+        market,
+        occurred_at_ns,
+        available_at_ns,
+        ingested_at_ns: _,
+        revision,
+        quality,
+        values,
+    } = fact;
+    let mut datum = String::new();
+    let mut field = |name: &str, value: &str| {
+        datum.push_str(name);
+        datum.push('=');
+        datum.push_str(&value.len().to_string());
+        datum.push(':');
+        datum.push_str(value);
+        datum.push('\n');
+    };
+    field("provider", provider.as_str());
+    field("route", route);
+    field("instrument", instrument);
+    field("market", market.code());
+    field("occurred_at_ns", &occurred_at_ns.to_string());
+    field("available_at_ns", &available_at_ns.to_string());
+    field("revision", &revision.to_string());
+    field("quality", quality.code());
+    for (name, value) in values {
+        field(
+            "value",
+            &format!("{}:{name}={}/{}", name.len(), value.raw(), value.scale()),
+        );
+    }
+    EventId::new(format!(
+        "fact:{route}:{instrument}:{occurred_at_ns}:{revision}:{}",
+        digest(datum.as_bytes())
+    ))
+}
+
+/// `NotSupplied`, and a `HEALTHY` slot without a value, are `MISSING`.
+const fn reason_quality(reason: &UndecidableReason) -> Quality {
+    match reason.quality_or_missing {
+        QualityOrMissing::NotSupplied | QualityOrMissing::NoValue(Quality::Healthy) => {
+            Quality::Missing
+        }
+        QualityOrMissing::NoValue(quality) | QualityOrMissing::Unhealthy(quality) => quality,
+    }
+}
+
+fn undecidable_quality(reasons: &[UndecidableReason]) -> Quality {
+    reasons
+        .iter()
+        .map(reason_quality)
+        .fold(Quality::Healthy, worse_of)
+}
+
+fn undecidable_condition(reasons: &[UndecidableReason]) -> String {
+    let inputs: Vec<String> = reasons
+        .iter()
+        .map(|reason| format!("{}={}", reason.input, reason_quality(reason).code()))
+        .collect();
+    format!("undecidable inputs: {}", inputs.join(", "))
+}
+
+/// The guard whose `False` kept the entry waiting: the arm guard first.
+fn false_guard(guards: &Guards, decision: &EntryDecision) -> Result<String, PlanFailure> {
+    let (guard, program) = if *decision.can_arm() == Verdict::False {
+        (Guard::CanArm, guards.programs.can_arm())
+    } else if *decision.can_trigger() == Verdict::False {
+        (Guard::CanTrigger, guards.programs.can_trigger())
+    } else {
+        return Err(PlanFailure::Fatal(ScanError::Internal(
+            "a wait without a false arm or trigger guard",
+        )));
+    };
+    Ok(format!("{}: {}", guard.field(), program.source()))
+}
+
+/// One §15 row of the package (`CODE: message` on refusal).
+fn no_trade(
+    package: &Package,
+    record: &CandidateRecord,
+    at: &Pit4,
+    reason: NoTradeReason,
+    evidence_refs: Vec<String>,
+    data_quality: Quality,
+    missing_condition: String,
+) -> Result<Box<NoTradeRecord>, String> {
+    let instrument_id = InstrumentId::new(record.id().instrument_id())
+        .map_err(|error| format!("NO_TRADE_REFUSED: {error}"))?;
+    NoTradeRecord::new(NoTradeRecordDraft {
+        candidate_id: record.id().clone(),
+        instrument_id,
+        decided_at: *at,
+        counterfactual: Counterfactual::Policy,
+        reasons: vec![reason],
+        evidence_refs,
+        data_quality,
+        strategy_package: package.no_trade_pin.clone(),
+        missing_condition: Some(missing_condition),
+        capital_denial: None,
+        competing_opportunity: None,
+        order_ref: None,
+    })
+    .map(Box::new)
+    .map_err(|error| format!("NO_TRADE_REFUSED: {error}"))
+}
+
+/// The `EXPIRED` row of a candidate whose TTL has passed.
+fn expiry_row(
+    package: &Package,
+    record: &CandidateRecord,
+    at: &Pit4,
+    evidence_refs: Vec<String>,
+    data_quality: Quality,
+) -> Result<Box<NoTradeRecord>, ScanError> {
+    let expiry_at_ns = record
+        .scenario()
+        .map(|scenario| scenario.coordinates().expiry_at_ns())
+        .ok_or(ScanError::Internal("an expiry without a scenario"))?;
+    let condition = format!(
+        "scenario.coordinates.expiry: {} at {expiry_at_ns}",
+        package.ir.scenario.coordinates.expiry
+    );
+    no_trade(
+        package,
+        record,
+        at,
+        NoTradeReason::Expired,
+        evidence_refs,
+        data_quality,
+        condition,
+    )
+    .map_err(ScanError::RowRefused)
+}
+
+// ── entry intents ────────────────────────────────────────────────────────────
+
+fn entry_intent(
+    package: &Package,
+    record: &CandidateRecord,
+    scenario: &ScenarioEnvelope,
+    read: &ReadSet,
+    context: &Context<'_>,
+    cursor: &mut u64,
+) -> Result<EntryIntentDraft, PlanFailure> {
+    if read.fact_ids.is_empty() {
+        return Err(refused(
+            "NO_MARKET_FACT",
+            "the entry decision read no market fact",
+        ));
+    }
+    let strategy_id = package.ir.identity.strategy_id.as_str();
+    let entry_decision_id = format!("entry:{}@{}", record.id(), context.at.decision_at_ns());
+    let pin = PositionPin::new(
+        strategy_id.to_string(),
+        package.package_hash.clone(),
+        package.ir.identity.version.clone(),
+        scenario.scenario_id().to_string(),
+        scenario.revision(),
+        package.ir.position_policy.version.clone(),
+        entry_decision_id.clone(),
+        strategy_id.to_string(),
+    )
+    .map_err(|error| refused("POSITION_PIN_REFUSED", error))?;
+    let fingerprint = stock_domain::fingerprint::compute(&package.abi, &read.digest);
+    let decision = decision_step(
+        read.fact_ids.clone(),
+        entry_links(record.id().as_str(), scenario, &entry_decision_id),
+        &fingerprint,
+        context.view.delivery_seq,
+        cursor,
+    )?;
+    Ok(EntryIntentDraft {
+        candidate_id: record.id().clone(),
+        scenario: scenario.clone(),
+        pin,
+        decision,
+    })
+}
+
+/// The three prefix links of an entry decision: kind, id, payload class.
+fn entry_links(
+    candidate_id: &str,
+    scenario: &ScenarioEnvelope,
+    entry_decision_id: &str,
+) -> [(StepKind, String, EventPayloadKind); 3] {
+    [
+        (
+            StepKind::CandidateTransition,
+            candidate_id.to_string(),
+            EventPayloadKind::Candidate,
+        ),
+        (
+            StepKind::ScenarioRevision,
+            format!("{}@{}", scenario.scenario_id(), scenario.revision()),
+            EventPayloadKind::Scenario,
+        ),
+        (
+            StepKind::EntryPmIntent,
+            entry_decision_id.to_string(),
+            EventPayloadKind::Scenario,
+        ),
+    ]
+}
+
+/// A decision step over `links`, each link keyed by the next sequence value
+/// (module doc, "Entry intents").
+fn decision_step(
+    market_fact_ids: Vec<EventId>,
+    links: [(StepKind, String, EventPayloadKind); 3],
+    fingerprint: &str,
+    source_seq: u64,
+    cursor: &mut u64,
+) -> Result<DecisionStep, PlanFailure> {
+    let mut items = Vec::with_capacity(links.len());
+    for (kind, id, payload) in links {
+        *cursor = cursor
+            .checked_add(1)
+            .ok_or(PlanFailure::Fatal(ScanError::SeqExhausted))?;
+        let ordering = OrderingKey {
+            engine_delivery_seq: *cursor,
+            priority_class: payload.priority_class().as_u8(),
+            source_seq,
+            stable_id: id.clone(),
+        };
+        items.push(
+            StepItem::new(kind, id, fingerprint, ordering, Vec::new())
+                .map_err(|error| refused("DECISION_STEP_REFUSED", error))?,
+        );
+    }
+    DecisionStep::new(market_fact_ids, items)
+        .map_err(|error| refused("DECISION_STEP_REFUSED", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use stock_domain::candidate::CandidateId;
+    use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
+    use stock_domain::market::MarketId;
+    use stock_domain::numeric::{Money, Price, Qty};
+    use stock_domain::scenario::{Invalidation, InvalidationKind, ScenarioCoordinates};
+    use stock_execution::{AccountKey, IntentId, LotId, StrategyId, StrategyIntent, TimeInForce};
+    use stock_position::{Purpose, Side};
+
+    use super::*;
+    use crate::execution::ExecutionPlan;
+
+    const STRATEGY: &str = "S04_SWING_BREAKOUT";
+
+    fn scenario() -> ScenarioEnvelope {
+        let candidate = CandidateId::new("KRX:005930", STRATEGY, "1.0.0", "BASE", Horizon::Days, 1)
+            .expect("candidate id");
+        let coordinates = ScenarioCoordinates::new(
+            Price::new(1_000, 0).expect("price"),
+            Some(Price::new(900, 0).expect("price")),
+            None,
+            "await".to_string(),
+            1,
+        )
+        .expect("coordinates");
+        ScenarioEnvelope::new(
+            "SCN-1".to_string(),
+            1,
+            candidate,
+            Horizon::Days,
+            String::new(),
+            Vec::new(),
+            coordinates,
+            vec![Invalidation {
+                kind: InvalidationKind::PriceStop,
+                spec: "base_low".to_string(),
+            }],
+            "1.0.0".to_string(),
+            Vec::new(),
+        )
+        .expect("scenario")
+    }
+
+    /// The plan the shadow adapter goldens submit, carrying `decision`.
+    fn plan(decision: DecisionStep, pin: PositionPin) -> ExecutionPlan {
+        let intent = StrategyIntent::new(
+            IntentId::new("int-1").expect("intent id"),
+            StrategyId::new(STRATEGY).expect("strategy id"),
+            pin,
+            Some(LotId::new("lot-1").expect("lot id")),
+            AccountKey::new("KR-ACCT-1", MarketId::Kr).expect("account"),
+            InstrumentId::new("KRX:005930").expect("instrument"),
+            Side::Buy,
+            Qty::new(10, 0).expect("qty"),
+            None,
+            OrderingKey {
+                engine_delivery_seq: 1,
+                priority_class: 0,
+                source_seq: 1,
+                stable_id: "int-1".to_string(),
+            },
+        )
+        .expect("the scan's pin is accepted by the netting owner rule")
+        .with_provenance(ActionProvenance {
+            book: EconomicBook::Shadow,
+            actor: ActionActor::Auto,
+        });
+        ExecutionPlan {
+            intents: vec![intent],
+            intent_revision: 1,
+            expected_account_revision: 0,
+            expected_position_revision: 0,
+            purpose: Purpose::Add,
+            tif: TimeInForce::Day,
+            reservation_price: Price::new(1_000, 0).expect("price"),
+            fee_budget: Money::new(500, 0).expect("money"),
+            decision,
+        }
+    }
+
+    /// The producer and the consumer meet: the prefix `decision_step` builds
+    /// passes `ExecutionPlan::order`'s decision-prefix check
+    /// (`execution.rs`: an entry link, no capital link, no order link), and
+    /// the same prefix with a capital link already in it does not.
+    #[test]
+    fn the_scan_prefix_passes_the_execution_plan_check() {
+        let scenario = scenario();
+        let entry_decision_id = "entry:KRX:005930:S04_SWING_BREAKOUT@1.0.0:BASE:DAYS:1@5";
+        let fact = EventId::new("fact:kr-m15:KRX:005930:5:0:ab").expect("fact id");
+        let mut cursor = 41;
+        let decision = decision_step(
+            vec![fact.clone()],
+            entry_links(
+                scenario.candidate_id().as_str(),
+                &scenario,
+                entry_decision_id,
+            ),
+            &"a".repeat(64),
+            7,
+            &mut cursor,
+        )
+        .expect("prefix");
+        assert_eq!(cursor, 44);
+        let pin = PositionPin::new(
+            STRATEGY.to_string(),
+            "b".repeat(64),
+            "1.0.0".to_string(),
+            scenario.scenario_id().to_string(),
+            scenario.revision(),
+            "1.0.0".to_string(),
+            entry_decision_id.to_string(),
+            STRATEGY.to_string(),
+        )
+        .expect("pin");
+        assert!(plan(decision.clone(), pin.clone()).order().is_ok());
+
+        let mut items: Vec<StepItem> = StepKind::ALL
+            .into_iter()
+            .filter_map(|kind| decision.item(kind).cloned())
+            .collect();
+        items.push(
+            StepItem::new(
+                StepKind::CapitalDecision,
+                "capital-1",
+                "a".repeat(64),
+                OrderingKey {
+                    engine_delivery_seq: 45,
+                    priority_class: 2,
+                    source_seq: 7,
+                    stable_id: "capital-1".to_string(),
+                },
+                Vec::new(),
+            )
+            .expect("capital link"),
+        );
+        let with_capital = DecisionStep::new(vec![fact], items).expect("causal step");
+        assert!(plan(with_capital, pin).order().is_err());
+    }
+
+    fn requirement(
+        capability: &str,
+        max_staleness_ms: u64,
+        warmup_bars: u32,
+    ) -> NormalizedCapabilityRequirement {
+        NormalizedCapabilityRequirement {
+            capability: CapabilityId(capability.to_string()),
+            timeframe: None,
+            warmup_bars,
+            max_staleness_ms,
+            authority: stock_domain::data_role::DataAuthority::Required,
+            trigger: stock_domain::data_role::DataTrigger::Event,
+        }
+    }
+
+    fn view_with(
+        capability: &str,
+        quality: Quality,
+        observed_at_ns: i64,
+        observations: u32,
+    ) -> TruthView {
+        let id = CapabilityId(capability.to_string());
+        TruthView {
+            market: MarketId::Kr,
+            instrument: "KRX:005930".to_string(),
+            delivery_seq: 1,
+            decision_at_ns: 0,
+            session: None,
+            calendar_revision: String::new(),
+            session_revision: String::new(),
+            semantic_config_hash: String::new(),
+            clock_healthy: true,
+            capabilities: BTreeMap::from([(
+                id.clone(),
+                stock_strategy::registry::capability::RuntimeCapability {
+                    id,
+                    quality,
+                    observed_at_ns,
+                    revision: "r".to_string(),
+                    observations,
+                },
+            )]),
+            facts: BTreeMap::new(),
+        }
+    }
+
+    /// Package staleness is `CapabilityGate`'s rule for one requirement: an
+    /// age equal to the budget is fresh, one nanosecond more is `STALE`, a
+    /// future observation is `MISSING`, an unbound capability is `MISSING`,
+    /// and the view's own verdict is only ever worsened. The gate quality adds
+    /// the observation warmup: one short of `warmup_bars` is `MISSING`.
+    #[test]
+    fn package_staleness_and_warmup_are_the_gate_rule_for_one_requirement() {
+        let budget_ns = 1_000_000;
+        let zones = requirement("STRUCTURE.ZONES", 1, 3);
+        let id = CapabilityId("STRUCTURE.ZONES".to_string());
+        let fresh = view_with("STRUCTURE.ZONES", Quality::Healthy, 5_000, 3);
+        let quality = |view: &TruthView, now| capability_quality(&id, &zones, view, now);
+        assert_eq!(quality(&fresh, 5_000 + budget_ns), Quality::Healthy);
+        assert_eq!(quality(&fresh, 5_000 + budget_ns + 1), Quality::Stale);
+        assert_eq!(quality(&fresh, 4_999), Quality::Missing);
+        let conflicted = view_with("STRUCTURE.ZONES", Quality::Conflicted, 5_000, 3);
+        assert_eq!(
+            quality(&conflicted, 5_000 + budget_ns + 1),
+            Quality::Conflicted
+        );
+        let unbound = view_with("OHLCV.M15", Quality::Healthy, 5_000, 3);
+        assert_eq!(quality(&unbound, 5_000), Quality::Missing);
+
+        assert_eq!(
+            requirement_quality(&id, &zones, &fresh, 5_000),
+            Quality::Healthy
+        );
+        let short = view_with("STRUCTURE.ZONES", Quality::Healthy, 5_000, 2);
+        assert_eq!(
+            requirement_quality(&id, &zones, &short, 5_000),
+            Quality::Missing
+        );
+    }
+
+    fn fact(values: &[(&str, i64)]) -> NormalizedFact {
+        NormalizedFact {
+            provider: stock_provider::orchestrator::registry::ProviderId::new("P")
+                .expect("provider"),
+            route: "r".to_string(),
+            instrument: "KRX:005930".to_string(),
+            market: MarketId::Kr,
+            occurred_at_ns: 1,
+            available_at_ns: 1,
+            ingested_at_ns: 1,
+            revision: 0,
+            quality: Quality::Healthy,
+            values: values
+                .iter()
+                .map(|(name, raw)| ((*name).to_string(), Fixed::new(*raw, 0).expect("fixed")))
+                .collect(),
+        }
+    }
+
+    /// A slot is found by name. Only a capability exactly one identifier binds
+    /// to may take a fact's lone value under another key; a multi-valued fact
+    /// without the key, or a capability several identifiers share, supplies
+    /// nothing.
+    #[test]
+    fn a_slot_is_found_by_name_and_a_lone_value_serves_a_sole_identifier() {
+        let zones = CapabilityId("STRUCTURE.ZONES".to_string());
+        let feature = CapabilityId("FEATURE.sma_20".to_string());
+        let trend = CapabilityId("REGIME.TREND".to_string());
+        let value = |raw| Some(Fixed::new(raw, 0).expect("fixed"));
+        assert_eq!(
+            fact_value(&fact(&[("zone_hi", 7)]), "zone_hi", &zones),
+            value(7)
+        );
+        assert_eq!(fact_value(&fact(&[("level", 7)]), "zone_hi", &zones), None);
+        assert_eq!(
+            fact_value(&fact(&[("value", 9)]), "sma_20", &feature),
+            value(9)
+        );
+        assert_eq!(
+            fact_value(&fact(&[("a", 1), ("b", 2)]), "sma_20", &feature),
+            None
+        );
+        assert_eq!(
+            fact_value(&fact(&[("state", 3)]), "trend_state", &trend),
+            value(3)
+        );
+    }
+
+    /// A fact id leaves the ingest clock out: the same datum received twice
+    /// is one id, and any other field moves it.
+    #[test]
+    fn a_fact_id_is_the_datum_without_its_ingest_clock() {
+        let first = fact(&[("zone_hi", 7)]);
+        let mut later = first.clone();
+        later.ingested_at_ns = 99;
+        assert_eq!(
+            fact_event_id(&first).expect("id"),
+            fact_event_id(&later).expect("id")
+        );
+        let mut corrected = first.clone();
+        corrected.revision = 1;
+        assert_ne!(
+            fact_event_id(&first).expect("id"),
+            fact_event_id(&corrected).expect("id")
+        );
+    }
+
+    /// Same sequence value, P4 then P2: the causal order regresses — the trap
+    /// incrementing the sequence before every link avoids.
+    #[test]
+    fn a_shared_sequence_value_would_regress_the_prefix() {
+        let key = |class: u8, id: &str| OrderingKey {
+            engine_delivery_seq: 9,
+            priority_class: class,
+            source_seq: 1,
+            stable_id: id.to_string(),
+        };
+        let item = |kind: StepKind, class: u8, id: &str| {
+            StepItem::new(kind, id, "a".repeat(64), key(class, id), Vec::new()).expect("item")
+        };
+        let regressed = DecisionStep::new(
+            vec![EventId::new("fact:x").expect("fact id")],
+            vec![
+                item(StepKind::CandidateTransition, 4, "cand"),
+                item(StepKind::ScenarioRevision, 2, "scn"),
+            ],
+        );
+        assert!(regressed.is_err());
+    }
+}

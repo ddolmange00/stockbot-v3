@@ -8,6 +8,8 @@
 //! [`eval`] compiles the entry guards (`entry.can_arm`, `can_trigger`,
 //! `invalidate`) over a closed grammar and evaluates them to a three-valued
 //! verdict. It is as pure as the compiler, and no compiler stage calls it.
+//! [`lifecycle`] is the candidate / scenario / entry kernel over it
+//! (`IMP-40` §1): equally pure, and equally outside the compiler.
 //!
 //! # The one module that is not pure
 //!
@@ -52,6 +54,7 @@ pub mod fingerprint;
 pub mod freeze;
 pub mod invariants;
 pub mod ir;
+pub mod lifecycle;
 pub mod lower;
 pub mod parse;
 pub mod registry;
