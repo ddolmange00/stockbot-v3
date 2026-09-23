@@ -342,17 +342,20 @@ def _det_series(n: int = 460) -> tuple[list[float], list[float]]:
 
 
 def test_residual_momentum_value_regression_lock():
-    """하락일 파티션 도입 전(HEAD) 산출과 **exact 동일**해야 한다.
+    """하락일 파티션 도입 전(HEAD) 산출과 동일해야 한다 — 허용 오차는 플랫폼 libm 의 마지막 ulp 뿐.
 
     아래 세 상수는 파티션 분기를 넣기 전 코드로 같은 결정론 입력을 돌려 얻은 값이다
     (2026-09-03 실측 대조: 60 시드 x 460봉 + 40종목 횡단면에서 exact mismatch 0).
     파티션은 같은 잔차를 한 번 더 세는 것뿐이라 전체 창 값은 절대 움직이면 안 된다.
+    비교는 상대오차 1e-12 다: Windows x86-64 실측값과 맥 arm64 는 마지막 ulp(≈1e-17)만 다르고
+    (2026-09-23 맥 러너 실측 2.7816012770432650e-2 vs 2.7816012770432438e-2), 알고리즘 회귀는
+    그보다 수십 자릿수 크게 움직인다.
     """
     stock, mkt = _det_series()
     res = compute_residual_momentum_value(stock, mkt)
     assert res is not None
-    assert res.residual_mom == 0.027816012770432438
-    assert res.avg_beta == 0.9004601467449732
+    assert math.isclose(res.residual_mom, 0.027816012770432438, rel_tol=1e-12, abs_tol=0.0)
+    assert math.isclose(res.avg_beta, 0.9004601467449732, rel_tol=1e-12, abs_tol=0.0)
     assert res.n_days == 252
 
 
