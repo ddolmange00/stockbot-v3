@@ -782,7 +782,12 @@ def build_order_runtime(
         # SH-8.15: 업종 분류는 KIS 마스터 1차. ``settings`` 미주입(LiveRuntime 은 Settings 를
         # 들고 있지 않다) → 한글 업종명 **스윕만** 생략되고 분류 자체는 정상이다(마스터 zip 은
         # 무인증 다운로드). 이름은 observe/scan 루프가 warm 해 둔 일 캐시를 공유해 읽는다.
-        sector_rs_lookup = build_sector_rs_lookup_for_session(utc_now(), "KR")
+        # 마스터·밸류·OHLCV 캐시는 이 런타임의 state 디렉터리를 쓴다 — 기본값(CWD 상대
+        # ``data/state``)으로 떨어지면 설정된 디렉터리와 split-brain 이 나고, 테스트에선 실
+        # 저장소 트리에 쓴다(2026-09-23 실측: 전수 pytest 가 실 kis_*_master.json 을 덮어썼다).
+        sector_rs_lookup = build_sector_rs_lookup_for_session(
+            utc_now(), "KR", state_dir=runtime.partition.state_dir,
+        )
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
         rate_limiter=runtime.rate_limiter,  # P2-4: SAME limiter as the read client (one per-process throttle)

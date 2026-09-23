@@ -24,7 +24,7 @@ def _offline_taxonomy(monkeypatch):
     """
     calls: list[object] = []
     monkeypatch.setattr(
-        lp, "build_kis_sector_taxonomy", lambda settings: calls.append(settings)
+        lp, "build_kis_sector_taxonomy", lambda settings, **_kw: calls.append(settings)
     )
     return calls
 
@@ -57,7 +57,7 @@ def test_sector_rs_is_omitted_with_an_explicit_numeric_source_reason(
 
     monkeypatch.setattr(
         lp, "build_kis_sector_taxonomy",
-        lambda settings: _Taxonomy({"005930": _TaxonomyRow("삼성전자", "전기전자")}),
+        lambda settings, **_kw: _Taxonomy({"005930": _TaxonomyRow("삼성전자", "전기전자")}),
     )
     with caplog.at_level(logging.WARNING):
         assert lp.build_sector_rs_provider(
@@ -81,7 +81,7 @@ def test_sector_rs_still_feeds_the_listed_name_dictionary_from_the_kis_master(
     """
     monkeypatch.setattr(
         lp, "build_kis_sector_taxonomy",
-        lambda settings: _Taxonomy({
+        lambda settings, **_kw: _Taxonomy({
             "005930": _TaxonomyRow("삼성전자", "전기전자"),
             "000660": _TaxonomyRow("SK하이닉스", "0013", blank_reason="sector_name_unresolved"),
             "900000": _TaxonomyRow("스팩1호", ""),
@@ -207,7 +207,7 @@ def _seed_taxonomy(monkeypatch, symbols=None):
         t: _TaxonomyRow(f"종목{t}", sector)
         for t, sector in (symbols or _RS_SYMBOLS).items()
     }
-    monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda settings: _Taxonomy(rows))
+    monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda settings, **_kw: _Taxonomy(rows))
 
 
 def test_sector_rs_numeric_axis_is_restored_from_the_per_date_ohlcv_cache(

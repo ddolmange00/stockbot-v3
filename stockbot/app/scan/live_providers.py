@@ -22,6 +22,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import httpx
 
@@ -399,7 +400,10 @@ def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
 
 
 def build_kis_sector_taxonomy(
-    settings: Settings | None, *, client: KisReadOnlyClient | None = None
+    settings: Settings | None,
+    *,
+    client: KisReadOnlyClient | None = None,
+    state_dir: str | Path | None = None,
 ) -> object | None:
     """SH-8.15: 종목→업종 분류(KIS 마스터 1차) 로드 — 일 캐시라 정상 상태의 스캔당 네트워크 0.
 
@@ -423,7 +427,8 @@ def build_kis_sector_taxonomy(
     )
 
     try:
-        state_dir = resolve_state_dir(settings) if settings is not None else None
+        if state_dir is None and settings is not None:
+            state_dir = resolve_state_dir(settings)
         if client is None and settings is not None:
             client = _shared_quote_client_or_none(settings)
         if settings is not None and client is None:
@@ -445,7 +450,7 @@ def build_kis_sector_taxonomy(
 
 
 def _read_only_ohlcv_cache(
-    settings: Settings | None, market: str
+    settings: Settings | None, market: str, *, state_dir: str | Path | None = None
 ) -> MarketOhlcvCache | None:
     """섹터 RS 수치축용 **판독 전용** 캐시 핸들 — ``warm`` 을 부르지 않으므로 네트워크·API 콜 0.
 
@@ -462,12 +467,17 @@ def _read_only_ohlcv_cache(
     except ValueError:
         log.warning("sector_rs: unsupported market %r — 수치축 omit", market)
         return None
-    state_dir = resolve_state_dir(settings) if settings is not None else None
+    if state_dir is None and settings is not None:
+        state_dir = resolve_state_dir(settings)
     return MarketOhlcvCache(market_ohlcv_cache_dir(state_dir), submarkets, prefix=market)
 
 
 def _sector_rs_cap_lookup(
-    cache: MarketOhlcvCache, anchor: str, settings: Settings | None
+    cache: MarketOhlcvCache,
+    anchor: str,
+    settings: Settings | None,
+    *,
+    state_dir: str | Path | None = None,
 ) -> Callable[[str], tuple[float | None, str]]:
     """종목 → (시가총액 KRW, 출처). 1차 = anchor 날짜 파일의 공식 MKTCAP, 2차 = 밸류 마스터.
 
@@ -479,7 +489,8 @@ def _sector_rs_cap_lookup(
     from stockbot.markets.kr.sources.kis_sector_master import load_value_master_cache
     from stockbot.shared.paths import kis_value_master_cache_path, resolve_state_dir
 
-    state_dir = resolve_state_dir(settings) if settings is not None else None
+    if state_dir is None and settings is not None:
+        state_dir = resolve_state_dir(settings)
     try:
         snapshot = load_value_master_cache(kis_value_master_cache_path(state_dir))
     except Exception as exc:  # fail-soft: 폴백 소스 부재는 1차만으로 계속 간다
@@ -504,6 +515,7 @@ def build_sector_rs_provider(
     ref_date_yyyymmdd: str, market: str = "KR",
     *, listed_names_out: set[str] | None = None, settings: Settings | None = None,
     ohlcv_cache: MarketOhlcvCache | None = None,
+    state_dir: str | Path | None = None,
 ) -> SectorRsLookup | None:
     """섹터 RS provider 조립 — **분류 = KIS 마스터 · 수치축 = per-date OHLCV 캐시**(DK-18 S9-a).
 
@@ -532,7 +544,7 @@ def build_sector_rs_provider(
     **분류 축의 부산물도 계속 소비된다**: ``listed_names_out``(뉴스 관련성 필터의 상장사 사전)은
     KIS 마스터 이름에서 채운다 — 여기서 안 채우면 뉴스 필터가 조용히 사전 없이 돈다.
     """
-    taxonomy = build_kis_sector_taxonomy(settings)
+    taxonomy = build_kis_sector_taxonomy(settings, state_dir=state_dir)
     rows, stats = sector_taxonomy_from_kis_master(taxonomy)
     log.info(
         "sector_taxonomy_source",
@@ -559,7 +571,11 @@ def build_sector_rs_provider(
         if settings is not None
         else SECTOR_RS_HORIZON_SESSIONS_DEFAULT
     ))
-    cache = ohlcv_cache if ohlcv_cache is not None else _read_only_ohlcv_cache(settings, market)
+    cache = (
+        ohlcv_cache
+        if ohlcv_cache is not None
+        else _read_only_ohlcv_cache(settings, market, state_dir=state_dir)
+    )
     window = (
         cache.load_cached_trading_days(end_date=ref_date_yyyymmdd, limit=horizon + 1)
         if cache is not None
@@ -599,7 +615,7 @@ def build_sector_rs_provider(
     members, numeric = build_sector_members(
         rows,
         return_pct_fn=_return_pct,
-        market_cap_fn=_sector_rs_cap_lookup(cache, anchor, settings),
+        market_cap_fn=_sector_rs_cap_lookup(cache, anchor, settings, state_dir=state_dir),
     )
     basis_counts = cache.price_basis_counts(window)
     if not members:
@@ -694,6 +710,7 @@ def build_sector_rs_lookup_for_session(
     calendar_lookback_days: int = 30,
     listed_names_out: set[str] | None = None,
     settings: Settings | None = None,
+    state_dir: str | Path | None = None,
 ) -> SectorRsLookup | None:
     """최신 완료 KR 세션 anchor 로 sector RS lookup 을 1회 build(observe/order 조립 boot 용·슬라이스 A).
 
@@ -709,7 +726,9 @@ def build_sector_rs_lookup_for_session(
     기본값은 XKRX 로컬 세션 테이블이라 네트워크 0 이다.
 
     fail-soft: 캘린더/분류 조립 실패 = None(sector_bias 0·byte-inert). 두 조립 경로(observe main·
-    build_order_runtime)의 단일 진입점.
+    build_order_runtime)의 단일 진입점. ``state_dir`` 를 주면 ``settings`` 없이도 마스터·밸류·OHLCV
+    캐시가 그 디렉터리를 쓴다(주문 런타임 = ``runtime.partition.state_dir``) — 기본값(CWD 상대
+    ``data/state``)으로 떨어뜨리면 설정된 state 디렉터리와 split-brain 이 난다.
     """
     try:
         from stockbot.markets.kr.calendar.market_session import latest_completed_session
@@ -730,7 +749,7 @@ def build_sector_rs_lookup_for_session(
             return None
         return build_sector_rs_provider(
             cutoff.strftime("%Y%m%d"), market,
-            listed_names_out=listed_names_out, settings=settings,
+            listed_names_out=listed_names_out, settings=settings, state_dir=state_dir,
         )
     except Exception as exc:  # fail-soft: anchor/분류 실패가 조립을 죽이지 않음(sector_bias 0)
         log.warning("sector_rs lookup for session skipped (fail-soft): %s", exc)
