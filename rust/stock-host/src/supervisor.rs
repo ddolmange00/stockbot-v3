@@ -156,6 +156,11 @@ struct Managed {
     fault: Option<String>,
     unrecognised_output: u64,
     last_health: Option<Instant>,
+    /// `STOP` has been written to this child. Nothing else is written to its
+    /// stdin afterwards: a health probe racing the child's shutdown reads back
+    /// as a closing pipe (`os error 232`) and would be recorded as a fault the
+    /// child never had.
+    stop_requested: bool,
     restart_at: Option<Instant>,
     /// Whether the restart budget is spent and this child is no longer being
     /// brought back. Set for a service the supervisor has given up on but whose
@@ -191,6 +196,7 @@ impl Managed {
             fault: None,
             unrecognised_output: 0,
             last_health: None,
+            stop_requested: false,
             restart_at: None,
             exhausted: false,
         }
@@ -237,6 +243,8 @@ impl Managed {
         self.last_health = None;
         self.lines = Some(lines);
         self.running = Some(Running { child, stdin });
+        // A fresh child accepts controls again, whatever its predecessor was told.
+        self.stop_requested = false;
         self.exhausted = false;
         Ok(())
     }
@@ -298,6 +306,14 @@ impl Managed {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        if self.stop_requested {
+            // The child is shutting down on our own instruction; a later probe
+            // proves nothing and its write error is not the child's fault.
+            return;
+        }
+        if matches!(request, Request::Stop) {
+            self.stop_requested = true;
+        }
         let payload = match serde_json::to_string(request) {
             Ok(payload) => format!("{payload}\n"),
             Err(error) => {
