@@ -4,6 +4,7 @@
 > 열린 작업 줄은 `PLAN.md` §1 S6 행이 소유한다. 이 문서는 체크박스를 쓰지 않는다(`/plan` 리더의 절 규칙).
 > 시각 원본·스플래시 미리보기: https://claude.ai/artifact/ASWqxr1HDCFFjaFqGdtsum · 레퍼런스 학습: aibrain impeccable `reference/encyclopedia/brief-grammar.md`.
 > 결정 기록(2026-09-23 대표님 "권장대로 진행"): D1 서버·조회·계산 = Rust, 화면 = Svelte 5 + TypeScript · D2 정본 = `ui/desk/` · D3 자동매매 4번째 서브탭 복기·검증 · D4 운영 명령은 계약 뒤 별도 승인 · D5 스플래시 콜드 스타트 2.2초/당일 재실행 0.4초/건너뛰기 · D6 이 문서.
+> 추가 결정(2026-09-23 대표님 "좋다 그 후보들 데스크에 반영해줘"): RewampUI 5건 — 스플래시 부제 해독(§4.1) · 검색 캡슐 제자리 펼침(§4.2 T2 · P-14) · 지수 테이프 속도 결합(§4.2 T3) · 위젯 골격 레이아웃 이동 0(§4.6 · §11) · 밀어서 확인(P-11, 단계 8 별도 승인 그대로). 참조 = §9.
 
 큰 페이지 7개를 고정하고, 각 페이지의 서브탭·위젯·데이터 출처·클릭 동작·팝업 내용을 정합니다. 현재 V108 화면과 API를 직접 측정한 결과 위에서 설계했고, miaai-lab Opus 5.5 100선에서 트레이딩 데스크에 맞는 연출·위젯을 골라 어디에 어떻게 쓸지 붙였습니다.
 
@@ -183,7 +184,7 @@
 |---|---|---|---|
 | 0ms | 바탕 | 남색 바탕. 부팅 요청(셸 상태·마지막 페이지 데이터·시세 구독)을 즉시 병렬 시작 | — |
 | 0–900ms | 문구 수렴 | "DDOL-X" 글리프를 오프스크린 캔버스에서 육각 격자로 샘플(약 1,200–2,000점), 흩어진 고리에서 스프링으로 날아와 안착. 움직이는 점 = 청록, 멈춘 점 = 흰 보라(속도 → 색) | ML-054 |
-| 600ms | 부제 | "STOCK TRADING DESK" 자간 넓은 고정폭 글자로 페이드 인 | — |
+| 600–1,500ms | 부제 | "STOCK TRADING DESK" 자간 넓은 고정폭 글자. 무작위 대문자·숫자가 왼쪽부터 한 글자씩 확정되는 1회 해독(글자당 50ms, 시간 기준이라 화면 주사율과 무관), 공백은 처음부터 공백. 같은 날 재실행·모션 줄이기 = 해독 없이 완성 문구 | RW-SCRAMBLE |
 | 900–1,600ms | 점검 로그 | 실제 점검 4줄: 시세 스트림 · 표면 스냅샷 as-of · 러너 모드·heartbeat · 계좌 동기화. 실패·지연 줄은 호박색 사유를 적고 진행은 막지 않음 | ML-073 · ML-019 |
 | 1,600–2,200ms | 커튼 | 2겹 시차 커튼(`clip-path: inset`)이 걷히며 마지막으로 본 페이지(기본 브리핑)를 공개. 패널은 스켈레톤 한 번 쓸기로 채워짐 | ML-043 · ML-050 |
 | 항상 | 건너뛰기·축약 | 아무 키·클릭 = 즉시 커튼. 같은 날 재실행 = 문구만 0.4초. `prefers-reduced-motion` = 정적 문구 + 점검 줄, 150ms 크로스페이드 | — |
@@ -195,14 +196,14 @@
 | 칸 | 폭 | 종류 | 이름 | 내용 |
 |---|---|---|---|---|
 | T1 | 2/12 | 부가 | **DDOL-X 마크** | 클릭 = 브리핑 |
-| T2 | 3/12 | 부가 | **검색** | `/` · `Ctrl K` 명령 팔레트 |
+| T2 | 3/12 | 부가 | **검색** | 검색 캡슐 · `/` · `Ctrl K` = 제자리에서 명령 팔레트로 펼침 |
 | T3 | 4/12 | 실시간 | **지수 테이프** | KOSPI · KOSDAQ · 야간선물 · USD/KRW · 美 지수선물 · VIX |
 | T4 | 3/12 | 부가 | **세션 시계 · 모드 · 경보** | KST/ET · 세션 칩 · SHADOW 배지 · 마스터 경보 램프 · 요청 수 |
 
 | 칸 | 보여줄 것 | 데이터 (현재 → 목표) | 클릭 |
 |---|---|---|---|
-| T2 검색 | 종목명·코드·초성(국장)·티커(미장) 자동완성, 최근 본 종목, 페이지 이동 | `/api/universe/search`, `/api/universe/names` → `ui.symbol_search.v1` | Enter = 종목분석, Shift+Enter = 퀵 드로어(P-01) |
-| T3 지수 테이프 | 한 줄 요약(값·등락, 한국 관례 색). 가장자리 흐림, 마우스 올리면 멈춤 | `/api/indices`, `kr_night_live`(야간선물·USDKRW), `us_market.futures_live`, `/api/market/vix_term` → `ui.index_strip.v1` | 지수 클릭 = 지수 팝오버(P-08) |
+| T2 검색 | 평소 = 캡슐(돋보기 · "종목·페이지 검색" · 단축키). 누르거나 `/`·`Ctrl K` = 캡슐이 제자리에서 넓어지며(왼쪽 고정, 폭 640px, 테이프 위를 덮음, 폰 = 전폭) 돋보기가 입력 커서로 모핑 → 바로 아래 결과 묶음(P-14). 종목명·코드·초성(국장)·티커(미장) 자동완성, 최근 본 종목, 페이지 이동. Esc·바깥 클릭 = 캡슐로 되돌아감 | `/api/universe/search`, `/api/universe/names` → `ui.symbol_search.v1` | Enter = 종목분석, Shift+Enter = 퀵 드로어(P-01) |
+| T3 지수 테이프 | 한 줄 요약(값·등락, 한국 관례 색). 칸을 넘칠 때만 흐름(기본 36px/s), 가장자리 흐림, 마우스 올리면 멈춤. 테이프 위 휠·드래그 = 그 속도·방향으로 감아 보기(최대 6배, 조정값), 손을 떼면 스프링(강성 400·감쇠 50, 튐 없음)으로 기본 흐름(마우스가 위에 있으면 정지)에 복귀. 멈춘 채 읽는 정본 = 보드 A 타일 · P-08. 모션 줄이기 = 흐름 없이 손으로 가로 스크롤 | `/api/indices`, `kr_night_live`(야간선물·USDKRW), `us_market.futures_live`, `/api/market/vix_term` → `ui.index_strip.v1` | 지수 클릭 = 지수 팝오버(P-08). 드래그로 끝난 누름은 클릭으로 치지 않음 |
 | T4 세션 칩 | 국장 장전·정규·장후·야간 / 미장 프리·정규·애프터. **백엔드 `session` 값을 그대로** 표시(시간표로 추정 금지) | `/api/quotes`의 `session`·`expected_session` → 셸 상태 | KST ↔ ET 전환 |
 | T4 모드 배지 | "SHADOW · 주문 없음" 맥박 배지. live 전환 전까지 항상 표시 | `/api/auto` status: `mode`, `order_capability`, `order_capability_reason` | 운용 상태 드로어(P-10) |
 | T4 마스터 경보 | 정상 = 꺼짐, 미확인 경보 = 호박색 점멸, 확인 후 = 고정 호박 | `/api/alerts`, `/api/owner_requests`, 데이터 신선도 → `ui.safety.v1` | 주의 띠의 원인 드로어로 이동 |
@@ -231,7 +232,7 @@
 
 | 상태 | 표현 |
 |---|---|
-| 로딩 | 최종 배치와 같은 치수의 스켈레톤, 한 번 쓸기. 400ms 안에 도착하면 스켈레톤 생략(깜빡임 방지) |
+| 로딩 | 위젯마다 최종 배치와 같은 모양·치수의 골격을 위젯이 함께 가짐(표 = 행 높이 줄, 타일 = 타일 격자, 차트 = 축 틀) → 데이터로 바뀌어도 레이아웃 이동 0(§11 CLS 예산). 토큰색 한 번 쓸기, 반복 없음. 400ms 안에 도착하면 골격 생략(깜빡임 방지) |
 | 비어 있음 | 백엔드 `blank_reason` 원문 + 다음 갱신 예정(있을 때). 예: "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다." |
 | STALE | 호박 칩 "STALE · as-of 10:03 (42분 전)", 값은 흐리게 유지 — 0이나 빈칸으로 바꾸지 않음 |
 | 오류 | 코드 + 사유 + [다시 시도]. 자동 재시도는 지수 백오프, **404는 재시도하지 않음**(V108의 21회 반복 방지) |
@@ -603,8 +604,8 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 
 - **트리거**: 킬·진입 정지·관심 추가/삭제/분류·분석/시나리오 평가 요청·Toss 새로고침·개선 결정·리포트 업로드
 - **형태**: 가운데 모달 2단
-- **내용**: 1단: 무엇을·대상 id·**사유(필수)**·현재 revision → 2단: 영향 요약(예: "진입 정지: 신규 진입 0, 보유 관리는 계속") + [확인] 1.2초 누르기 → 영수증 토스트(명령 id·접수 시각·상태), 완료 시 그려지는 체크
-- **규칙**: revision이 바뀌면 거부 후 새로 보기(보호 명령만 stale 허용·기록), 같은 명령 id 재전송은 첫 판정 반환 — `stock-surface` HumanCommand·CommandLedger 규칙 그대로
+- **내용**: 1단: 무엇을·대상 id·**사유(필수)**·현재 revision → 2단: 영향 요약(예: "진입 정지: 신규 진입 0, 보유 관리는 계속") + **밀어서 확인** 컨트롤 하나가 확인 → 진행 → 결과를 모두 담음: 손잡이를 끝까지 밀면 전송(끝 전에 놓으면 제자리로, 키보드 = 포커스 뒤 Enter 1.2초 누르기) → 손잡이가 실제 상태(전송 중 → 접수됨 → 완료·거부)를 따라 이동 → 완료 = 컨트롤 안에 그려지는 체크 → 영수증 토스트(명령 id·접수 시각·상태), 거부 = 사유 원문을 컨트롤 아래에
+- **규칙**: revision이 바뀌면 거부 후 새로 보기(보호 명령만 stale 허용·기록), 같은 명령 id 재전송은 첫 판정 반환 — `stock-surface` HumanCommand·CommandLedger 규칙 그대로. 진행 중 다시 밀기·누르기는 무시하고, 진행 표시는 서버 상태 전이에만 묶음(고정 시간 가짜 진행 금지)
 - **데이터**: `ui.human_command.v1`
 
 #### P-12 조치 요청 모달
@@ -621,7 +622,8 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 
 #### P-14 명령 팔레트
 
-- **트리거**: `Ctrl K` · `/`
+- **트리거**: `Ctrl K` · `/` · 상단 바 검색 캡슐
+- **형태**: 캡슐이 제자리에서 넓어진 입력(폭 640px, 폰 = 전폭) + 바로 아래 결과 패널, 기능층 흐림(§10). 열림·닫힘 240ms, 튐 없음. 모션 줄이기 = 150ms 크로스페이드
 - **내용**: 입력 + 결과 묶음(종목 · 페이지 · 최근 · 동작), 초성 검색, 시장 배지
 - **동작**: Enter = 종목분석 · Shift+Enter = P-01 · ↑↓ · Esc
 - **데이터**: `ui.symbol_search.v1` (종목명 사전은 Worker 캐시)
@@ -742,7 +744,7 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 
 ## 9 레퍼런스 매핑 — 무엇을 어디에 빌리나
 
-100선 전부를 읽고(원본 프롬프트·기법 문서 포함) 제품 UI에 맞는 것만 골랐습니다. 참조마다 **역할 하나만** 빌리고 색·서체·카피는 DDOL-X 토큰으로 다시 만듭니다. 링크는 원본 페이지입니다.
+100선 전부를 읽고(원본 프롬프트·기법 문서 포함) 제품 UI에 맞는 것만 골랐습니다. 참조마다 **역할 하나만** 빌리고 색·서체·카피는 DDOL-X 토큰으로 다시 만듭니다. 링크는 원본 페이지입니다. RewampUI 5건(2026-09-23 추가)은 원본 코드를 aibrain `domains/create/web/material/rewamp-ui/`에 보관했고, React 원본을 Svelte 5로 다시 씁니다(옮긴 파일 머리에 출처 한 줄).
 
 | 우리 화면 요소 | 참조 | 빌릴 것 | 빼는 것 |
 |---|---|---|---|
@@ -772,6 +774,11 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 | 모션 줄이기 설정 | [081 SIGNAL/NOISE ↗](https://miaai-lab.github.io/Claude-Opus-5.5-100-HTML-Files/081-glitch-portfolio.html) | 모든 효과를 한 번에 가라앉히는 스위치 | 글리치 |
 | 색 절제 원칙 | [077 The Glass Alibi ↗](https://miaai-lab.github.io/Claude-Opus-5.5-100-HTML-Files/077-noir-story.html) | 크롬은 무채색, 색은 의미(상승·하락·경보)에만 | 흑백 필름 |
 | 전략 패키지 카드(계약 뒤) | [056 Casa Lumen ↗](https://miaai-lab.github.io/Claude-Opus-5.5-100-HTML-Files/056-architectural-blueprint.html) | 표제란(버전·해시·개정 이력) | 청사진 파랑 |
+| 스플래시 부제 | [RewampUI character-scramble-text ↗](https://www.rewampui.com/components/character-scramble-text) | 무작위 글자가 왼쪽부터 확정되는 1회 해독 | 소문자·기호 섞기, 반복 재생, 값(시세·수치)에 적용 |
+| 상단 검색 → 명령 팔레트 | [RewampUI morph-search-capsule ↗](https://www.rewampui.com/components/morph-search-capsule) | 캡슐이 제자리에서 입력이 되고 돋보기가 입력 커서로 모핑 | 누름 물결, 튀는 스프링(감쇠 28) |
+| 상단 지수 테이프 | [RewampUI velocity-marquee-text ↗](https://www.rewampui.com/components/velocity-marquee-text) | 휠·드래그 속도를 흐름에 더하고 스프링(400·50)으로 복귀 | 거대 글자, 두 줄 역방향 |
+| 위젯 로딩 골격 | RewampUI `Skeleton.jsx`(공용 부품, 원본 보관본) | 위젯별 같은 치수 골격(레이아웃 이동 0) | 무한 반복 쉬머, 라일락 색 |
+| P-11 확인 컨트롤 | [RewampUI slide-to-confirm-button ↗](https://www.rewampui.com/components/slide-to-confirm-button) | 확인 → 진행 → 결과를 한 컨트롤에, 진행 중 재입력 무시 | 트럭 아이콘, 고정 시간 가짜 진행 |
 
 #### 보류·기각한 후보와 이유
 
@@ -859,7 +866,8 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | 항목 | 예산 | 현재 실측 |
 |---|---|---|
 | 첫 화면 사용 가능(따뜻한 시작 / 차가운 시작) | 1.5초 / 3초 | 8.7초 |
-| 부팅 데이터(압축 후) | 400KB | 8.45MB |
+| 부팅 데이터(API 응답, 압축 후) | 400KB | 8.45MB |
+| 초기 JS(gzip) | 250KB | 미측정 |
 | 페이지 전환(캐시 있음 / 없음) | 150ms / 600ms | 포트폴리오 60.8MB 수신 |
 | 페이지당 초기 데이터 | 300KB | 최대 60.8MB |
 | UI 경로의 단일 응답 최대(지도 기본 스냅샷은 하루 1회 2MB 예외) | 1MB | 87MB |
@@ -867,8 +875,9 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | 시세 변경 → 화면 반영 | 1초 이내 | 폴링 5–30초 |
 | 프레임 p95(초당 200종목 갱신 중) | 16ms | 미측정 |
 | 메인 스레드 50ms 넘는 작업(정상 상태) | 0건 | 미측정 |
+| 레이아웃 이동 점수(CLS — 골격 → 데이터 교체·서체 로드 포함) | 0 | 미측정 |
 
-측정 방법은 이번 조사와 같은 헤드리스 Chrome + CDP 스크립트를 CI 게이트로 둡니다: 페이지마다 수신 바이트·전환 시간·긴 작업·콘솔 오류·390px 가로 넘침·1440/390 스크린샷.
+측정 방법은 이번 조사와 같은 헤드리스 Chrome + CDP 스크립트를 CI 게이트로 둡니다: 페이지마다 수신 바이트·전환 시간·긴 작업·레이아웃 이동(CLS)·콘솔 오류·390px 가로 넘침·1440/390 스크린샷. 글꼴·CSS 같은 정적 자산은 한 번 받으면 캐시되므로 전송량을 기록만 하고 판정하지 않는다(JS 는 위 초기 JS 예산으로 판정).
 
 ### 조회 모델 목록 (서버 = Rust)
 
@@ -946,7 +955,14 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | 6 | 계좌 · 시스템 | 계좌 5초 폴링 제거, 시스템 36초 경로 제거 |
 | 7 | 지도·자료실(`/v2` 흡수, #13 버그 수정) | 종목 클릭 시 연결 노드만 강조 |
 | 8 | 운영 명령 P-11 (별도 승인) | 사유·revision·2단 확인·영수증 |
-| 9 | 컷오버: `/desk` 전환, V108·FastAPI 퇴역 | 7페이지 전부 예산 통과 + 대표님 OK |
+| 9 | 컷오버: `/desk` 전환, V108·FastAPI 퇴역 · `stock-host` 의 HTTP 서버를 기능(feature)으로 분리해 runtime·execd·stockctl 의존에서 axum 제외 · release_bundle 해시 재발급 | 7페이지 전부 예산 통과 + 대표님 OK |
+
+단계 0 이 남긴 것(단계 1 에서 처리):
+
+- 표면 스냅샷(약 150MB)을 통째로 읽지 않고 스트리밍으로 파싱 — 맥 실측 상주 메모리 약 200MB 중 대부분이 읽기 버퍼(살아 있는 힙 9.9MB).
+- 사유 문구의 상대 시간("N분 전")을 절대 시각으로 — 문구가 매분 바뀌어 safety·index-strip 이 분당 한 번 다시 게시된다.
+- Windows 전용 경로 실측 1회 — 러너 프로세스 조회, 공유 위반 재시도, `\\?\` 경로 비교(맥에서는 단위 테스트만). 맥 이전 지시에 따라 Windows 부하가 적은 시간에 한 번만.
+- `/ws/v1` 메시지 `type`·`topic` 값 확정(현재 잠정) · 스플래시 "계좌 동기화" 점검 줄의 계약 공백.
 
 ### 편성 제안 (승인 뒤 호출)
 
@@ -967,7 +983,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 ---
 
-> 측정 원자료: 세션 스크래치(헤드리스 Chrome CDP 측정 JSON, 화면 캡처 16장, API 응답 구조). 레퍼런스 학습 결과는 impeccable 스킬 `reference/encyclopedia/brief-grammar.md`와 검증 표본 7건(`specimens.md`)으로 반영했습니다.
+> 측정 원자료: 세션 스크래치(헤드리스 Chrome CDP 측정 JSON, 화면 캡처 16장, API 응답 구조). 레퍼런스 학습 결과는 impeccable 스킬 `reference/encyclopedia/brief-grammar.md`(ML-* · RW-* 색인)와 검증 표본(`specimens.md` — miaai 7 · RewampUI 5)으로 반영했습니다.
 
 ## 14 단계 0 계약 — 조회 모델 v1 (정본: 이 절, Rust `stock-surface` 가 생산 · `ui/desk` 가 렌더만)
 
@@ -992,10 +1008,24 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   "data": { } }
 ```
 
-- `ETag = snapshot_id`, `If-None-Match` 일치 = 304. 값을 모르면 `null` + 같은 객체의 `blank_reason`(0·false·빈 문자열로 바꾸지 않음).
-- `ui.safety.v1.data` = `mode`·`env`·`order_capability`·`order_capability_reason` · `runner{alive, heartbeat_age_sec, watchdog_verdict}` · `entry{paused, reason, since}` · `kill{active, reason}` · `pending_control_requests` · `owner_requests{open, attention, items[{id, title, severity, since}]}` · `alerts[{code, severity, detail}]` · `surface_snapshot{as_of, age_sec, status}`.
-- `ui.index_strip.v1.data.items[]` = `key`·`label`·`market`·`kind(INDEX|FUTURES|FX|VOLATILITY|SENTIMENT)`·`value`·`change`·`change_pct`·`as_of`·`session`·`status(LIVE|STALE|CLOSE|MISSING)`·`blank_reason`·`source`.
+- `ETag = W/"<snapshot_id>"`(약한 검증자 — search 는 요청마다 `generated_at` 이 달라 본문이 같지 않다), `If-None-Match` 일치 = 304. `snapshot_id` 는 `data` 와 `source.files` 의 상태·사유(수정 시각 제외)를 덮는 내용 해시. 값을 모르면 `null` + 같은 객체의 `blank_reason`(0·false·빈 문자열·"UNKNOWN" 으로 바꾸지 않음).
+- 시각 필드는 전부 RFC3339 UTC 또는 `null` + 사유. 날짜만 있는 값(일봉 종가)은 `trade_date: "YYYY-MM-DD"` 에 싣고 `as_of` 는 `null` + "일봉 종가 — 시각 없음".
+- 압축: 1KB 넘는 응답은 게시할 때 한 번 br·gzip 으로 만들어 두고 `Accept-Encoding` 에 맞춰 보낸다(`Vary: Accept-Encoding`). `/assets/*`(해시 파일명)도 기동 때 압축해 두고 `Cache-Control: public, max-age=31536000, immutable`, `index.html` 은 `no-cache`. 압축 라이브러리는 이미 의존성 트리에 있는 brotli·flate2 만 쓴다.
+- `ui.health.v1.data` = `service`·`build`·`bind`·`pid`·`started_at`·`process_mode`·`source_kind`·`poll_interval_ms`·`assets`·`read_models`·`sources[]`(이름·경로·상태·수정 시각·바이트·파싱 ms·사유)·`ws`(클라이언트·송신·끊김)·`importer{alive, last_tick_at}` — 임포터 스레드가 멈추면 `alive:false`(게시된 스냅샷이 동결된 채 LIVE 로 남지 않게).
+- `ui.safety.v1.data` = `mode`·`env`·`order_capability`·`order_capability_reason` · `runner{alive, pid, last_check_at, heartbeat_age_sec, watchdog_verdict, blank_reason}` · `entry{paused, reason, since}` · `kill{active, reason}` · `pending_control_requests` · `owner_requests{open, attention, items[{id, title, severity, since}]}` · `alerts[{code, severity, detail, as_of}]` · `surface_snapshot{as_of, age_sec, status}` · `market_session{kr_phase, us_phase, as_of, status, blank_reason}` · `blank_reason`.
+  - `runner.alive`: PID 파일의 프로세스가 살아 있고 명령줄에 `stockbot.app.runner` 가 있으면 true(읽기 전용 OS 조회 — Python `_proc_row` 와 같은 판정). PID 파일 없음 = false, 판독 불가 = `null` + 사유.
+  - `runner.watchdog_verdict`·`heartbeat_age_sec`: 워치독 점검 시각(`last_check_at`)이 점검 주기의 3배를 넘으면 `null` + "워치독 점검 N분 전 — 낡음". `heartbeat_age_sec` 는 `last_check_at` 시점의 나이.
+  - `market_session`: `quote_poll.json` 의 `session`(워커의 kr·us phase) — 상단 바 T4 세션 칩의 원천. 파일이 5분 넘게 갱신되지 않으면 phase 는 `null`, `status: "STALE"` + 사유.
+  - 경로 대조: export 의 `producer_roots.state_dir_resolved` 와 표면이 읽는 state 디렉터리가 다르면 `kill.active`·`entry.paused`·`pending_control_requests` 를 `null` + "경로 불일치 — 생산자 〈a〉 ≠ 표면 〈b〉"로 낸다(다른 kill 파일을 읽고 "정상"으로 표시하지 않게).
+  - `entry_pause.json` 의 `auto_release_at` 은 적용하지 않는다(코어 `read_pause_active` 와 같게). export 가 STALE 이면 최상위 `blank_reason` 에 적고, export 에서 온 경보는 `as_of` 를 단다. `order_capability` 를 모르면 `null` + 사유.
+- `ui.index_strip.v1.data.items[]` = `key`·`label`·`market`·`kind(INDEX|FUTURES|FX|VOLATILITY|SENTIMENT)`·`value`·`change`·`change_pct`·`change_basis`·`as_of`·`trade_date`·`session`·`status(LIVE|STALE|CLOSE|MISSING)`·`blank_reason`·`source`. 항목 12 = `KOSPI`·`KOSDAQ`·`KR_NIGHT_FUTURES`·`KR200_PERP`·`USDKRW`·`US_SPY`·`US_QQQ`·`US_DIA`·`US_ES`·`US_NQ`·`VIX`·`KR_FEAR_GREED`. 상단 테이프(T3)는 `KOSPI`·`KOSDAQ`·`KR_NIGHT_FUTURES`·`USDKRW`·`US_ES`·`US_NQ`·`VIX`, 보드 A·P-08 은 12 전부.
+  - 판정 순서: 값 없음(의심 행 포함) = `MISSING` → 끝난 세션 값 = `CLOSE`(`COMPLETED_DAILY_BAR`·`LAST_MEANINGFUL_CAPTURE`·일 캐시 폴백 — `us_market.quotes` 는 생산자가 "전일 확정 종가"로 명시 — ·야간선물 `session_state == CLOSED`) → `STALE`(export 나 그 구획이 STALE, 값의 기준시각 없음, 실시간 값의 기준시각이 5분 넘음, VIX 36시간 넘음) → 그 밖 = `LIVE`.
+  - `change_basis`: 야간선물·perp 의 등락 기준(생산자 값 그대로). 없으면 그 두 항목의 `change`·`change_pct` 는 `null` + 사유(기준 없는 숫자는 싣지 않는다).
+  - `session`: 백엔드 값만 — 행의 `session_state` 또는 신선한 `market_session` phase. 그 밖은 `null` + 사유.
+- `ui.symbol_dictionary.v1.data` = `columns`(`code`·`name`·`name_en`·`market`·`analysis_market`·`name_ko`) · `rows[[…]]`(열 순서 배열) · `universe_count` · `blank_reason`. `name_ko` 는 `name` 과 다를 때만 값, 같으면 `null`. 단일 응답 본문 1MB 이하(§11).
 - `ui.symbol_search.v1.data` = `query`·`results[{code, name, market, analysis_market}]`·`universe_count`·`blank_reason`.
-- WS: 클라이언트별 송신 큐 상한 64 — 넘치면 그 클라이언트만 끊고(느린 소비자) 생산자는 막지 않는다. `seq` 가 건너뛰면 클라이언트가 전체 GET 재요청(IMP-60 §6).
+- WS: 클라이언트별 송신 큐 상한 64 — 넘치면 그 클라이언트만 끊고(느린 소비자) 생산자는 막지 않는다. `seq` 가 건너뛰면 클라이언트가 전체 GET 재요청(IMP-60 §6). `invalidate.topic` = `safety` · `index_strip` · `symbols`(사전·검색). health 는 주제가 아니다.
+- 화면의 재조회: health 는 15초마다 조회(임포터 정지는 health 조회 시점에 판정되므로 WS 가 조용해도 잡힌다). WS 가 5초 넘게 끊기면 주의 띠에 "변경 스트림 끊김 — 값이 멈춰 있을 수 있음"을 올리고, 다시 붙을 때까지 safety·index_strip 을 15초마다 조회한다.
+- `surface_snapshot.status` 어휘(생산자 값 그대로): `LIVE`(정상) · `FALLBACK` · `DEGRADED` · `STALE` · `OFFLINE`(export 전) · `BROKEN`. `LIVE` 외에는 주의 한 건.
 - 바인딩 `127.0.0.1` 만(기본 포트 9120). 쓰기 경로(POST) 없음.
 - 셸 테스트 훅: 셸이 실데이터로 첫 렌더를 마치면 `document.documentElement.dataset.deskReady = "1"`, 각 페이지 루트는 `data-page="<page>"`·`data-subtab="<subtab>"`.

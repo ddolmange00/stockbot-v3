@@ -1,0 +1,38 @@
+/**
+ * 진입점 — 데이터 Worker 를 첫 프레임 전에 띄워 부팅 요청이 스플래시와 병렬로 시작되게 한 뒤 셸을 마운트한다.
+ * 서체는 로컬(Pretendard 가변 동적 서브셋 · JetBrains Mono)만 쓴다.
+ */
+import '@fontsource/jetbrains-mono/latin-400.css';
+import '@fontsource/jetbrains-mono/latin-500.css';
+import '@fontsource/jetbrains-mono/latin-600.css';
+import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
+import './lib/tokens.css';
+import './lib/base.css';
+import { mount } from 'svelte';
+import App from './App.svelte';
+import { startData } from './lib/data/client.svelte';
+import type { FixtureVariant } from './lib/data/protocol';
+import { now } from './lib/now.svelte';
+import { router } from './lib/router.svelte';
+
+/**
+ * FIXTURE 모드 = 개발 빌드(`vite dev`)의 `?fixtures=1|a|b` 뿐(1 = a). 운영 빌드는 이 쿼리를 무시하고 예제 코드도 번들에 없다.
+ * 서버 실패 시 예제로 대체하는 경로는 없다.
+ */
+function fixtureVariant(): FixtureVariant | null {
+  if (!import.meta.env.DEV) return null;
+  const v = new URLSearchParams(location.search).get('fixtures');
+  return v === '1' || v === 'a' ? 'a' : v === 'b' ? 'b' : null;
+}
+
+const fixture = fixtureVariant();
+
+startData(fixture);
+router.init(fixture);
+now.start();
+document.documentElement.toggleAttribute('data-doc-hidden', document.hidden);
+
+const target = document.getElementById('app');
+if (!target) throw new Error('#app 요소가 없습니다');
+
+export default mount(App, { target });

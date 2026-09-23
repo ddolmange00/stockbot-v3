@@ -1,0 +1,158 @@
+/* 전역 바탕 규칙 — 토큰(tokens.css)만 참조한다. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scrollbar-gutter: stable;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 var(--fs-15) / 1.6 var(--f-sans);
+  font-feature-settings: 'tnum' 0;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: hidden;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol,
+dl,
+dd,
+figure {
+  margin: 0;
+}
+
+ul,
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:disabled,
+button[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+
+input {
+  font: inherit;
+  color: inherit;
+}
+
+kbd {
+  font: 500 var(--fs-12) / 1 var(--f-mono);
+  color: var(--ink2);
+  border: 1px solid var(--line2);
+  border-radius: var(--r-chip);
+  padding: 3px 5px;
+  background: var(--s1);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--f-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.up {
+  color: var(--up);
+}
+
+.down {
+  color: var(--down);
+}
+
+/* 숨은 탭에서는 모든 CSS 애니메이션을 멈춘다(App 이 data-doc-hidden 을 붙인다). */
+:root[data-doc-hidden] *,
+:root[data-doc-hidden] *::before,
+:root[data-doc-hidden] *::after {
+  animation-play-state: paused !important;
+}
+
+/* 모션 줄이기: OS 설정 또는 데스크 설정(data-motion="reduce") — 반복·장식 모션을 모두 끈다.
+   CSS 전환은 0초(즉시 바뀜). 0 이 아닌 값을 모든 요소에 주면 transition-property 기본값(all) 때문에
+   원래 전환이 없던 속성(크기·위치·visibility)까지 움직인다. 오버레이의 짧은 페이드는 motion.ts 가 따로 맡는다. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+:root[data-motion='reduce'] *,
+:root[data-motion='reduce'] *::before,
+:root[data-motion='reduce'] *::after {
+  animation-duration: 1ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+/* 모달·스플래시 동안 배경 스크롤 잠금(App 이 html.modal-open · data-splash 를 붙인다). scrollbar-gutter 로 폭은 흔들리지 않는다. */
+html.modal-open,
+html[data-splash='on'] {
+  overflow: hidden;
+}

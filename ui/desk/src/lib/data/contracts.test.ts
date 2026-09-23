@@ -1,0 +1,407 @@
+/**
+ * §14 계약 가드 · WS 재조회 계획 · 백오프 · 주소 규칙.
+ * 입력은 손으로 쓴 예제가 아니라 Rust 생산자 골든(rust/stock-host/tests/fixtures/legacy/golden — fixtures/index.ts 가 봉투만 씌움)이다.
+ * 생산자 출력이 계약에서 벗어나면 여기서 먼저 깨진다(거짓 안심 방지).
+ */
+import { describe, expect, it } from 'vitest';
+import { fixtureSearch, fixtureTopic } from '../fixtures/index';
+import { PAGES, analysisPath, tabPath } from '../nav';
+import { normalizePath, parsePath, validStoredPath } from '../router.svelte';
+import {
+  ContractError,
+  INDEX_STRIP_KEYS,
+  TAPE_KEYS,
+  changeShown,
+  parseHealth,
+  parseIndexStrip,
+  parseSafety,
+  parseSymbolDictionary,
+  parseSymbolSearch,
+  parseWsMessage,
+  snapshotLive,
+} from './contracts';
+import { backoffDelay, isRetryableStatus, planWsMessage, topicForWs, type FixtureVariant } from './protocol';
+
+// eslint 없는 테스트 전용 느슨한 모양 — 골든 복사본을 고쳐 가드가 거부하는지 본다.
+type Loose = Record<string, any>;
+
+/** 골든 봉투의 깊은 복사본(가져온 JSON 원본을 고치지 않게). */
+const raw = (v: FixtureVariant, id: Parameters<typeof fixtureTopic>[1]): Loose => structuredClone(fixtureTopic(v, id)) as Loose;
+
+function contractPath(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof ContractError) return e.path;
+    throw e;
+  }
+  throw new Error('ContractError 가 나지 않음');
+}
+
+describe('생산자 골든은 §14 가드를 통과한다', () => {
+  for (const v of ['a', 'b'] as const) {
+    it(`now_${v} — health · safety · index-strip · dictionary · search`, () => {
+      expect(parseHealth(raw(v, 'health')).data.service).toBe('stock-surface');
+      expect(parseSafety(raw(v, 'safety')).data.mode).toBe('shadow');
+      expect(parseIndexStrip(raw(v, 'indexStrip')).data.items.map((i) => i.key)).toEqual([...INDEX_STRIP_KEYS]);
+      const dict = parseSymbolDictionary(raw(v, 'symbolDictionary'));
+      expect(dict.data.rows.length).toBe(dict.data.universe_count);
+      expect(parseSymbolSearch(structuredClone(fixtureSearch(v, '삼성'))).data.results.map((r) => r.code)).toEqual([
+        '005930',
+        '005935',
+        '005930',
+        'SAMS',
+      ]);
+    });
+  }
+
+  it('골든 검색은 한 건뿐 — 다른 검색어는 결과 0건 + 사유', () => {
+    const miss = parseSymbolSearch(structuredClone(fixtureSearch('a', '없는 검색어')));
+    expect(miss.data.results).toEqual([]);
+    expect(miss.data.blank_reason).toContain('FIXTURE');
+  });
+});
+
+describe('공통 봉투', () => {
+  it('schema 가 다르면 거부', () => {
+    expect(contractPath(() => parseSafety({ ...raw('a', 'safety'), schema: 'ui.safety.v2' }))).toBe('$.schema');
+  });
+
+  it('snapshot_id 는 16자리 소문자 hex', () => {
+    expect(contractPath(() => parseSafety({ ...raw('a', 'safety'), snapshot_id: 'abc' }))).toBe('$.snapshot_id');
+    expect(contractPath(() => parseSafety({ ...raw('a', 'safety'), snapshot_id: 'F1A0C3E5B7D90A02' }))).toBe('$.snapshot_id');
+  });
+
+  it('generated_at 과 안쪽 시각 필드는 RFC3339 UTC 만', () => {
+    expect(contractPath(() => parseSafety({ ...raw('a', 'safety'), generated_at: '2026-09-23 01:45:46' }))).toBe('$.generated_at');
+    expect(contractPath(() => parseSafety({ ...raw('a', 'safety'), generated_at: '2026-09-23T10:45:46+09:00' }))).toBe('$.generated_at');
+    const inner = raw('a', 'safety');
+    inner.data.runner.last_check_at = '2026-09-23T11:58:00+09:00';
+    expect(contractPath(() => parseSafety(inner))).toBe('$.data.runner.last_check_at');
+  });
+
+  it('원천 파일 상태 어휘는 OK|MISSING|UNREADABLE|STALE (표면 스냅샷 어휘와 다름)', () => {
+    const bad = raw('a', 'safety');
+    bad.source.files[0].status = 'LIVE';
+    expect(contractPath(() => parseSafety(bad))).toBe('$.source.files[0].status');
+  });
+
+  it('계약 밖 필드는 버린다(owner_requests.status 등)', () => {
+    const env = parseSafety(raw('a', 'safety'));
+    expect('status' in (env.data.owner_requests ?? {})).toBe(false);
+  });
+});
+
+describe('ui.health.v1', () => {
+  it('이름이 적힌 필드와 요청 시점의 임포터를 읽는다', () => {
+    const env = parseHealth(raw('a', 'health'));
+    expect(env.data.pid).toBe(4242);
+    expect(env.data.importer).toEqual({ alive: true, last_tick_at: '2026-09-23T03:02:00Z', blank_reason: null });
+  });
+
+  it('importer 키가 없거나 sources 가 배열이 아니면 거부', () => {
+    const noImporter = raw('a', 'health');
+    delete noImporter.data.importer;
+    expect(contractPath(() => parseHealth(noImporter))).toBe('$.data.importer');
+    const badSources = raw('a', 'health');
+    badSources.data.sources = {};
+    expect(contractPath(() => parseHealth(badSources))).toBe('$.data.sources');
+  });
+});
+
+describe('ui.safety.v1', () => {
+  it('null 은 null + 사유 그대로(0·false 로 바꾸지 않음) — now_b 워치독 낡음', () => {
+    const runner = parseSafety(raw('b', 'safety')).data.runner;
+    expect(runner?.heartbeat_age_sec).toBeNull();
+    expect(runner?.watchdog_verdict).toBeNull();
+    expect(runner?.blank_reason).toContain('낡음');
+    expect(runner?.pid).toBe(28256);
+    expect(runner?.last_check_at).toBe('2026-09-23T02:58:00.000000Z');
+  });
+
+  it('필드가 빠지면 거부(모르면 null 을 보내야 함)', () => {
+    const bad = raw('a', 'safety');
+    delete bad.data.order_capability;
+    expect(contractPath(() => parseSafety(bad))).toBe('$.data.order_capability');
+  });
+
+  it('runner.alive 는 불리언 또는 null', () => {
+    const bad = raw('a', 'safety');
+    bad.data.runner.alive = 'yes';
+    expect(contractPath(() => parseSafety(bad))).toBe('$.data.runner.alive');
+  });
+
+  it('pending_control_requests 목록은 건수로 정규화', () => {
+    expect(parseSafety(raw('a', 'safety')).data.pending_control_requests).toBe(2);
+  });
+
+  it('경보 as_of · 시장 세션(now_a LIVE · now_b STALE)', () => {
+    const a = parseSafety(raw('a', 'safety')).data;
+    expect(a.alerts[0].as_of).toBe('2026-09-23T03:00:00.250000Z');
+    expect(a.market_session).toMatchObject({ kr_phase: 'REGULAR', us_phase: 'DAY', status: 'LIVE' });
+    const b = parseSafety(raw('b', 'safety')).data.market_session;
+    expect(b).toMatchObject({ kr_phase: null, us_phase: null, status: 'STALE' });
+    expect(b?.blank_reason).toContain('낡음');
+  });
+
+  it('§14 가 적은 키(경보 as_of · market_session · 최상위 blank_reason · runner.blank_reason)가 빠지면 거부', () => {
+    const noAsOf = raw('a', 'safety');
+    delete noAsOf.data.alerts[0].as_of;
+    expect(contractPath(() => parseSafety(noAsOf))).toBe('$.data.alerts[0].as_of');
+    const noSession = raw('a', 'safety');
+    delete noSession.data.market_session;
+    expect(contractPath(() => parseSafety(noSession))).toBe('$.data.market_session');
+    const noBlank = raw('a', 'safety');
+    delete noBlank.data.blank_reason;
+    expect(contractPath(() => parseSafety(noBlank))).toBe('$.data.blank_reason');
+    const noRunnerBlank = raw('a', 'safety');
+    delete noRunnerBlank.data.runner.blank_reason;
+    expect(contractPath(() => parseSafety(noRunnerBlank))).toBe('$.data.runner.blank_reason');
+  });
+
+  it('표면 스냅샷 상태 어휘 = LIVE·FALLBACK·DEGRADED·STALE·OFFLINE·BROKEN, 정상은 LIVE 하나', () => {
+    const a = parseSafety(raw('a', 'safety')).data.surface_snapshot;
+    expect(a?.status).toBe('DEGRADED');
+    expect(snapshotLive(a)).toBe(false);
+    const live = raw('a', 'safety');
+    live.data.surface_snapshot.status = 'LIVE';
+    expect(snapshotLive(parseSafety(live).data.surface_snapshot)).toBe(true);
+    const ok = raw('a', 'safety');
+    ok.data.surface_snapshot.status = 'OK';
+    expect(contractPath(() => parseSafety(ok))).toBe('$.data.surface_snapshot.status');
+  });
+
+  it('조치 요청 항목의 id·제목 null 은 항목 단위로 허용', () => {
+    const nulls = raw('a', 'safety');
+    nulls.data.owner_requests.items[0].id = null;
+    nulls.data.owner_requests.items[0].title = null;
+    const item = parseSafety(nulls).data.owner_requests?.items[0];
+    expect(item).toMatchObject({ id: null, title: null, severity: 'URGENT' });
+  });
+});
+
+describe('ui.index_strip.v1', () => {
+  it('kind·status 어휘 밖은 거부', () => {
+    const bad = raw('a', 'indexStrip');
+    bad.data.items[0].kind = 'STOCK';
+    expect(contractPath(() => parseIndexStrip(bad))).toBe('$.data.items[0].kind');
+  });
+
+  it('항목마다 blank_reason·change_basis·trade_date 키가 있어야 한다', () => {
+    for (const key of ['blank_reason', 'change_basis', 'trade_date']) {
+      const bad = raw('a', 'indexStrip');
+      delete bad.data.items[1][key];
+      expect(contractPath(() => parseIndexStrip(bad))).toBe(`$.data.items[1].${key}`);
+    }
+  });
+
+  it('key 는 고유 · §14 항목 12 가 하나라도 없으면 거부 · 테이프 7개는 그 안에', () => {
+    const dup = raw('a', 'indexStrip');
+    dup.data.items[1].key = dup.data.items[0].key;
+    expect(contractPath(() => parseIndexStrip(dup))).toBe('$.data.items[1].key');
+    const missing = raw('a', 'indexStrip');
+    missing.data.items = missing.data.items.filter((i: Loose) => i.key !== 'KR_FEAR_GREED');
+    expect(contractPath(() => parseIndexStrip(missing))).toBe('$.data.items');
+    for (const key of TAPE_KEYS) expect(INDEX_STRIP_KEYS).toContain(key);
+  });
+
+  it('MISSING 항목의 값은 null 과 사유 그대로(now_a KOSDAQ 검증 실패)', () => {
+    const kosdaq = parseIndexStrip(raw('a', 'indexStrip')).data.items.find((i) => i.key === 'KOSDAQ');
+    expect(kosdaq).toMatchObject({ status: 'MISSING', value: null });
+    expect(kosdaq?.blank_reason).toContain('검증 실패');
+  });
+
+  it('일봉 종가는 trade_date(달력의 YYYY-MM-DD) + as_of null', () => {
+    const daily = raw('a', 'indexStrip');
+    Object.assign(daily.data.items[10], { trade_date: '2026-09-22', as_of: null, status: 'CLOSE' });
+    expect(parseIndexStrip(daily).data.items[10].trade_date).toBe('2026-09-22');
+    for (const wrong of ['2026-9-22', '2026-02-30', '2026-09-22T00:00:00Z']) {
+      const bad = raw('a', 'indexStrip');
+      bad.data.items[10].trade_date = wrong;
+      expect(contractPath(() => parseIndexStrip(bad))).toBe('$.data.items[10].trade_date');
+    }
+  });
+
+  it('야간선물·perp 는 등락 기준이 있을 때만 등락을 싣는다', () => {
+    const items = parseIndexStrip(raw('a', 'indexStrip')).data.items;
+    const pick = (key: string) => {
+      const it = items.find((i) => i.key === key);
+      if (!it) throw new Error(key);
+      return it;
+    };
+    expect(changeShown(pick('KR_NIGHT_FUTURES'))).toBe(true); // 골든: "기준가 대비"
+    expect(changeShown(pick('KR200_PERP'))).toBe(false);
+    expect(changeShown(pick('KOSPI'))).toBe(true);
+    expect(changeShown({ ...pick('KR_NIGHT_FUTURES'), change_basis: null })).toBe(false);
+  });
+});
+
+describe('ui.symbol_dictionary.v1', () => {
+  it('columns + rows 를 열 이름으로 읽는다(열 순서가 바뀌어도 같음 · 모르는 열은 버림)', () => {
+    const env = parseSymbolDictionary(raw('a', 'symbolDictionary'));
+    expect(env.data.rows.find((r) => r.code === 'AAPL')).toEqual({
+      code: 'AAPL',
+      name: '애플',
+      name_en: 'APPLE INC',
+      market: 'NASDAQ',
+      analysis_market: 'US',
+      name_ko: null,
+    });
+    const reordered = raw('a', 'symbolDictionary');
+    const order = [5, 4, 3, 2, 1, 0];
+    reordered.data.columns = [...order.map((i) => reordered.data.columns[i]), 'extra'];
+    reordered.data.rows = reordered.data.rows.map((row: unknown[]) => [...order.map((i) => row[i]), 'x']);
+    const again = parseSymbolDictionary(reordered);
+    expect(again.data.rows).toEqual(env.data.rows);
+    expect('extra' in again.data.rows[0]).toBe(false);
+  });
+
+  it('열이 빠지거나 행 칸 수가 다르거나 code 가 null 이면 거부', () => {
+    const noCol = raw('a', 'symbolDictionary');
+    noCol.data.columns = noCol.data.columns.filter((c: string) => c !== 'analysis_market');
+    expect(contractPath(() => parseSymbolDictionary(noCol))).toBe('$.data.columns');
+    const shortRow = raw('a', 'symbolDictionary');
+    shortRow.data.rows[0] = shortRow.data.rows[0].slice(0, 5);
+    expect(contractPath(() => parseSymbolDictionary(shortRow))).toBe('$.data.rows[0]');
+    const badCode = raw('a', 'symbolDictionary');
+    badCode.data.rows[1][0] = null;
+    expect(contractPath(() => parseSymbolDictionary(badCode))).toBe('$.data.rows[1].code');
+  });
+});
+
+describe('/ws/v1 메시지 · 주제(§14: safety · index_strip · symbols)', () => {
+  it('hello(topics 목록은 버림) · invalidate 를 읽는다', () => {
+    expect(parseWsMessage({ type: 'hello', seq: 7, topics: ['safety', 'index_strip', 'symbols'] })).toEqual({ type: 'hello', seq: 7 });
+    expect(parseWsMessage({ type: 'invalidate', topic: 'safety', snapshot_id: 'f1a0c3e5b7d90a02', seq: 8 })).toEqual({
+      type: 'invalidate',
+      topic: 'safety',
+      snapshot_id: 'f1a0c3e5b7d90a02',
+      seq: 8,
+    });
+  });
+
+  it('모르는 type·음수 seq 는 거부', () => {
+    expect(contractPath(() => parseWsMessage({ type: 'patch', seq: 1 }))).toBe('$.type');
+    expect(contractPath(() => parseWsMessage({ type: 'hello', seq: -1 }))).toBe('$.seq');
+  });
+
+  it('생산자 topic → 주제(symbols = 사전), 스키마 이름은 주제가 아니다', () => {
+    expect(topicForWs('safety')).toBe('safety');
+    expect(topicForWs('index_strip')).toBe('indexStrip');
+    expect(topicForWs('symbols')).toBe('symbolDictionary');
+    expect(topicForWs('ui.safety.v1')).toBeNull();
+    expect(topicForWs('health')).toBeNull();
+  });
+});
+
+describe('WS 재조회 계획', () => {
+  const none = () => null;
+
+  it('hello = 전 주제 재검증', () => {
+    expect(planWsMessage(null, { type: 'hello', seq: 3 }, none)).toEqual({ refetch: 'all', seq: 3, reason: 'hello' });
+  });
+
+  it('이어지는 seq 는 그 주제만(symbols = 사전)', () => {
+    expect(planWsMessage(3, { type: 'invalidate', topic: 'safety', snapshot_id: 'a'.repeat(16), seq: 4 }, none)).toEqual({
+      refetch: 'one',
+      topic: 'safety',
+      seq: 4,
+    });
+    expect(planWsMessage(4, { type: 'invalidate', topic: 'symbols', snapshot_id: 'a'.repeat(16), seq: 5 }, none)).toEqual({
+      refetch: 'one',
+      topic: 'symbolDictionary',
+      seq: 5,
+    });
+  });
+
+  it('seq 가 건너뛰면 전 주제 재조회', () => {
+    const plan = planWsMessage(3, { type: 'invalidate', topic: 'safety', snapshot_id: 'a'.repeat(16), seq: 6 }, none);
+    expect(plan).toEqual({ refetch: 'all', seq: 6, reason: 'gap' });
+  });
+
+  it('이미 같은 snapshot 이면 생략', () => {
+    const same = planWsMessage(
+      3,
+      { type: 'invalidate', topic: 'index_strip', snapshot_id: 'b'.repeat(16), seq: 4 },
+      (t) => (t === 'indexStrip' ? 'b'.repeat(16) : null),
+    );
+    expect(same).toEqual({ refetch: 'none', seq: 4 });
+  });
+
+  it('모르는 topic 은 전 주제 재조회', () => {
+    const plan = planWsMessage(3, { type: 'invalidate', topic: 'ui.safety.v1', snapshot_id: 'c'.repeat(16), seq: 4 }, none);
+    expect(plan).toEqual({ refetch: 'all', seq: 4, reason: 'unknown-topic' });
+  });
+});
+
+describe('재시도 규칙', () => {
+  it('404 와 그 밖의 4xx 는 재시도하지 않는다', () => {
+    expect(isRetryableStatus(404)).toBe(false);
+    expect(isRetryableStatus(400)).toBe(false);
+    expect(isRetryableStatus(503)).toBe(true);
+    expect(isRetryableStatus(429)).toBe(true);
+  });
+
+  it('지수 백오프 1s → 30s 상한(±20%)', () => {
+    expect(backoffDelay(1, () => 0.5)).toBe(1000);
+    expect(backoffDelay(2, () => 0.5)).toBe(2000);
+    expect(backoffDelay(6, () => 0.5)).toBe(30000);
+    expect(backoffDelay(20, () => 1)).toBe(36000);
+    expect(backoffDelay(1, () => 0)).toBe(800);
+  });
+});
+
+describe('주소 규칙(§3)', () => {
+  const memory = { lastPath: null, lastAnalysis: null };
+  const route = (p: string) => {
+    const r = parsePath(p, memory);
+    if (!('route' in r)) throw new Error(`redirect ${r.redirect}`);
+    return r.route;
+  };
+
+  it('nav.ts 의 서브탭은 7 페이지 · 31 개이고 모두 주소로 열린다', () => {
+    expect(PAGES.length).toBe(7);
+    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(31);
+    for (const p of PAGES) {
+      for (const t of p.tabs) {
+        const r =
+          p.id === 'analysis' ? parsePath(analysisPath('KR', '005930', t.id), memory) : parsePath(tabPath(p.id, t.id), memory);
+        const resolved = 'route' in r ? r : parsePath(r.redirect, memory);
+        expect('route' in resolved && resolved.route.kind === 'page' && resolved.route.tab === t.id).toBe(true);
+      }
+    }
+  });
+
+  it('기본 서브탭 이동', () => {
+    expect(parsePath('/', memory)).toEqual({ redirect: '/brief' });
+    expect(parsePath('/auto', memory)).toEqual({ redirect: '/auto/kr' });
+    expect(parsePath('/brief/today', memory)).toEqual({ redirect: '/brief' });
+    expect(parsePath('/analysis/US/NVDA', memory)).toEqual({ redirect: '/analysis/US/NVDA/overview' });
+  });
+
+  it('종목 없는 종목분석과 없는 주소', () => {
+    expect(route('/analysis')).toEqual({ kind: 'page', page: 'analysis', tab: 'overview', market: null, symbol: null });
+    expect(route('/auto/xx').kind).toBe('notfound');
+    expect(route('/nope').kind).toBe('notfound');
+  });
+
+  it('겹 슬래시는 정규화한다(//brief 가 다른 출처 주소가 되지 않게)', () => {
+    expect(normalizePath('//brief')).toBe('/brief');
+    expect(normalizePath('/auto//kr')).toBe('/auto/kr');
+    expect(normalizePath('//evil.example/x')).toBe('/evil.example/x');
+    expect(route('//brief')).toMatchObject({ kind: 'page', page: 'brief', tab: 'today' });
+    expect(route('/auto//us')).toMatchObject({ kind: 'page', page: 'auto', tab: 'us' });
+  });
+
+  it('저장된 마지막 주소는 검증한 뒤에만 쓴다', () => {
+    expect(parsePath('/', { lastPath: '/system/logs', lastAnalysis: null })).toEqual({ redirect: '/system/logs' });
+    for (const bad of ['/nope', '//evil.example', 'javascript:alert(1)', 'brief', '/a b', '/x?y']) {
+      expect(parsePath('/', { lastPath: bad, lastAnalysis: null })).toEqual({ redirect: '/brief' });
+    }
+    expect(validStoredPath('/analysis/US/BRK.B/overview')).toBe('/analysis/US/BRK.B/overview');
+    expect(validStoredPath('//evil.example')).toBeNull();
+    expect(parsePath('/analysis', { lastPath: null, lastAnalysis: '//evil.example/x' })).toEqual({
+      route: { kind: 'page', page: 'analysis', tab: 'overview', market: null, symbol: null },
+    });
+  });
+});

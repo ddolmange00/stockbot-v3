@@ -1,0 +1,169 @@
+/**
+ * 메인 스레드 데이터 클라이언트 — Worker 가 보낸 검증된 조회 모델을 Svelte 상태로 노출한다.
+ * 여기서는 값을 만들지 않는다. 받은 봉투를 그대로 두고, 화면은 그 필드만 그린다.
+ */
+import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
+import type {
+  DictionaryMeta,
+  FetchError,
+  FixtureVariant,
+  FromWorker,
+  SearchOutcome,
+  ToWorker,
+  TopicId,
+  TopicState,
+  WsState,
+} from './protocol';
+
+/** 사전 이름 조회 결과 — 사전을 못 받았으면(`unavailable`) "사전에 없음"과 구별해 실패로 그린다. */
+export interface LookupResult {
+  ref: DictionaryEntry | null;
+  dictionary: 'ready' | 'unavailable';
+}
+
+const IDLE = { kind: 'idle', env: null } as const;
+
+class DeskData {
+  health = $state.raw<TopicState<HealthEnvelope>>(IDLE);
+  safety = $state.raw<TopicState<SafetyEnvelope>>(IDLE);
+  indexStrip = $state.raw<TopicState<IndexStripEnvelope>>(IDLE);
+  dictionary = $state.raw<TopicState<DictionaryMeta>>(IDLE);
+  ws = $state.raw<WsState>({
+    status: 'idle',
+    seq: null,
+    helloMs: null,
+    helloAt: null,
+    lastMessageAt: null,
+    reason: null,
+    retryAt: null,
+    downSince: null,
+    gaps: 0,
+    rejected: 0,
+  });
+  /** 개발 빌드의 `?fixtures=` 일 때만 true. 화면에 FIXTURE 배지를 띄운다. */
+  fixture = $state(false);
+  /** Worker 가 남긴 최근 경고(진단용, 최대 20). */
+  warnings = $state.raw<string[]>([]);
+}
+
+export const desk = new DeskData();
+
+let worker: Worker | null = null;
+let nextId = 1;
+let latestSearch = 0;
+const searchWaiters = new Map<number, (outcome: SearchOutcome | null) => void>();
+const lookupWaiters = new Map<number, (result: LookupResult) => void>();
+
+function send(message: ToWorker): void {
+  worker?.postMessage(message);
+}
+
+function handle(message: FromWorker): void {
+  switch (message.t) {
+    case 'health':
+      desk.health = message.state;
+      break;
+    case 'safety':
+      desk.safety = message.state;
+      break;
+    case 'indexStrip':
+      desk.indexStrip = message.state;
+      break;
+    case 'dictionary':
+      desk.dictionary = message.state;
+      break;
+    case 'ws':
+      desk.ws = message.state;
+      break;
+    case 'search': {
+      const resolve = searchWaiters.get(message.id);
+      if (resolve) {
+        searchWaiters.delete(message.id);
+        resolve(message.id === latestSearch ? message.outcome : null);
+      }
+      break;
+    }
+    case 'lookup': {
+      const resolve = lookupWaiters.get(message.id);
+      if (resolve) {
+        lookupWaiters.delete(message.id);
+        resolve({ ref: message.ref, dictionary: message.dictionary });
+      }
+      break;
+    }
+    case 'log':
+      if (message.level === 'error') console.error(`[desk-data] ${message.message}`);
+      else console.warn(`[desk-data] ${message.message}`);
+      desk.warnings = [...desk.warnings.slice(-19), message.message];
+      break;
+  }
+}
+
+function workerFailed(reason: string): void {
+  const error: FetchError = { kind: 'worker', status: null, message: `데이터 Worker 오류 — ${reason}`, path: '', retrying: false };
+  const at = Date.now();
+  desk.health = { kind: 'error', env: desk.health.env, error, at, retryAt: null };
+  desk.safety = { kind: 'error', env: desk.safety.env, error, at, retryAt: null };
+  desk.indexStrip = { kind: 'error', env: desk.indexStrip.env, error, at, retryAt: null };
+  desk.dictionary = { kind: 'error', env: desk.dictionary.env, error, at, retryAt: null };
+  for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
+  searchWaiters.clear();
+  for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });
+  lookupWaiters.clear();
+}
+
+/** 첫 프레임 전에 호출한다 — 부팅 요청이 스플래시와 병렬로 시작된다. `fixture` 는 개발 빌드에서만 null 이 아니다. */
+export function startData(fixture: FixtureVariant | null): void {
+  if (worker) return;
+  desk.fixture = fixture !== null;
+  try {
+    worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'ddolx-desk-data' });
+  } catch (e) {
+    workerFailed(e instanceof Error ? e.message : String(e));
+    return;
+  }
+  worker.addEventListener('message', (event: MessageEvent<FromWorker>) => handle(event.data));
+  worker.addEventListener('error', (event: ErrorEvent) => {
+    event.preventDefault();
+    workerFailed(event.message || '스크립트 로드 실패');
+  });
+  send({ t: 'init', fixture, origin: location.origin });
+}
+
+/** 수동 [다시 시도] — 백오프를 초기화하고 즉시 재요청. */
+export function retryTopic(topic: TopicId): void {
+  send({ t: 'refetch', topic });
+}
+
+/** 팔레트를 처음 열 때 사전을 미리 받는다. */
+export function warmDictionary(): void {
+  send({ t: 'warm-dictionary' });
+}
+
+/** 종목 검색. 더 새 검색이 시작되면 이전 호출은 null 로 끝난다. */
+export function searchSymbols(q: string, limit = 20): Promise<SearchOutcome | null> {
+  const id = nextId++;
+  latestSearch = id;
+  for (const [pending, resolve] of searchWaiters) {
+    searchWaiters.delete(pending);
+    resolve(null);
+  }
+  if (!worker) {
+    const error: FetchError = { kind: 'worker', status: null, message: '데이터 Worker 없음', path: '', retrying: false };
+    return Promise.resolve({ kind: 'error', error });
+  }
+  return new Promise((resolve) => {
+    searchWaiters.set(id, resolve);
+    send({ t: 'search', id, q, limit });
+  });
+}
+
+/** 사전에서 (시장, 코드)의 이름을 찾는다. 없는 종목이면 ref = null, 사전을 못 받았으면 dictionary = 'unavailable'. */
+export function lookupSymbol(market: string, code: string): Promise<LookupResult> {
+  const id = nextId++;
+  if (!worker) return Promise.resolve({ ref: null, dictionary: 'unavailable' });
+  return new Promise((resolve) => {
+    lookupWaiters.set(id, resolve);
+    send({ t: 'lookup', id, market, code });
+  });
+}

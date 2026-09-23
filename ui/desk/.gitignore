@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# 저장소 루트 .gitignore 의 `data/`(런타임 데이터 루트) 규칙이 이 앱의 데이터 계층 소스까지 가리지 않게 되살린다.
+!/src/lib/data/

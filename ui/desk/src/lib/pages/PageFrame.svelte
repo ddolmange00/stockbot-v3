@@ -1,0 +1,179 @@
+<script lang="ts">
+  /**
+   * 페이지 틀 — 제목(굵기 700 한 곳) · 페이지 질문 · 서브탭 줄. 루트에 성능 게이트 훅 data-page · data-subtab.
+   * 서브탭은 주소가 있는 화면 이동이므로 탭 위젯이 아니라 링크 목록(aria-current)이다.
+   */
+  import type { Snippet } from 'svelte';
+  import { pageDef, type PageId } from '../nav';
+  import { router } from '../router.svelte';
+
+  let {
+    page,
+    tab,
+    tabHref,
+    lead,
+    children,
+  }: {
+    page: PageId;
+    tab: string;
+    /** 서브탭 주소. null 이면 아직 갈 수 없는 탭(예: 종목을 고르지 않은 종목분석). */
+    tabHref: (tab: string) => string | null;
+    /** 제목 줄 오른쪽/아래에 붙는 페이지별 머리(종목 이름 등). */
+    lead?: Snippet;
+    children: Snippet;
+  } = $props();
+
+  const def = $derived(pageDef(page));
+</script>
+
+<section class="page" data-page={page} data-subtab={tab} aria-labelledby="page-title">
+  <header class="head">
+    <div class="title">
+      <h1 id="page-title" tabindex="-1">{def.label}</h1>
+      <p class="q">{def.question}</p>
+    </div>
+    {#if lead}{@render lead()}{/if}
+    <nav class="tabs" aria-label="{def.label} 서브탭">
+      <ul>
+        {#each def.tabs as t (t.id)}
+          {@const href = tabHref(t.id)}
+          <li>
+            {#if href !== null}
+              <a href={router.href(href)} aria-current={t.id === tab ? 'page' : undefined}>{t.label}</a>
+            {:else}
+              <span class="off" aria-disabled="true">{t.label}</span>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+      <p class="hint" aria-hidden="true"><kbd>[</kbd><kbd>]</kbd> 서브탭</p>
+    </nav>
+  </header>
+  <div class="body">
+    {@render children()}
+  </div>
+</section>
+
+<style>
+  .page {
+    display: grid;
+    gap: var(--sp-24);
+    min-width: 0;
+  }
+
+  .head {
+    display: grid;
+    gap: var(--sp-16);
+    min-width: 0;
+  }
+
+  .title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 16px;
+  }
+
+  h1 {
+    font: 700 var(--fs-24) / 1.25 var(--f-sans);
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    outline: none;
+  }
+
+  h1:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 4px;
+    border-radius: var(--r-chip);
+  }
+
+  .q {
+    color: var(--ink2);
+    font-size: var(--fs-15);
+  }
+
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-16);
+    min-width: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .tabs ul {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    flex: 1 1 auto;
+  }
+
+  .tabs ul::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tabs a,
+  .tabs .off {
+    position: relative;
+    display: block;
+    white-space: nowrap;
+    padding: 8px 12px 12px;
+    font-size: var(--fs-15);
+    color: var(--ink2);
+    border-radius: var(--r-chip) var(--r-chip) 0 0;
+    transition:
+      color var(--dur-hover) var(--ease),
+      background var(--dur-hover) var(--ease);
+  }
+
+  .tabs a:hover {
+    color: var(--ink);
+    background: var(--s1);
+  }
+
+  .tabs a[aria-current='page'] {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .tabs a[aria-current='page']::after {
+    content: '';
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+
+  .tabs .off {
+    color: var(--ink3);
+    cursor: not-allowed;
+  }
+
+  .hint {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    padding-bottom: 8px;
+  }
+
+  .body {
+    min-width: 0;
+  }
+
+  @media (max-width: 760px) {
+    .hint {
+      display: none;
+    }
+
+    h1 {
+      font-size: var(--fs-20);
+    }
+  }
+</style>

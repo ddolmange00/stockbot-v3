@@ -1,0 +1,402 @@
+<script lang="ts">
+  /**
+   * DDOL-X 데스크 셸 — plan/UI.md §4. 스플래시 · 상단 바 · 주의 띠 · 레일(폰 = 하단 탭 바) · 오버레이 층 · 페이지(코드 분할).
+   *
+   * 성능 게이트 훅(§14):
+   * - `document.documentElement.dataset.deskReady = "1"` — 셸이 실데이터(FIXTURE 모드면 예제)로 첫 렌더를 마치고
+   *   스플래시가 걷힌 뒤. 서버에 닿지 못하면 설정하지 않는다.
+   * - `data-desk-boot` = loading | ready | error (진단용), 페이지 루트 = data-page · data-subtab (PageFrame).
+   */
+  import { tick, untrack, type Component } from 'svelte';
+  import { desk } from './lib/data/client.svelte';
+  import { loadShellFonts } from './lib/fonts';
+  import { kstDay } from './lib/format';
+  import { PAGES, analysisPath, pageDef, tabPath, type PageId } from './lib/nav';
+  import { router, type Route } from './lib/router.svelte';
+  import Annunciator from './lib/shell/Annunciator.svelte';
+  import { bootLines, type SplashVariant } from './lib/shell/boot';
+  import { reducedMotion } from './lib/shell/motion';
+  import { contentFromDrawerKey, overlays } from './lib/shell/overlay.svelte';
+  import OverlayHost from './lib/shell/OverlayHost.svelte';
+  import Rail from './lib/shell/Rail.svelte';
+  import Splash from './lib/shell/Splash.svelte';
+  import Tabbar from './lib/shell/Tabbar.svelte';
+  import TopBar from './lib/shell/TopBar.svelte';
+  import { readString, writeString } from './lib/storage';
+  import Skeleton from './lib/widgets/state/Skeleton.svelte';
+
+  type PageProps = { tab: string; market: string | null; symbol: string | null };
+  type PageRoute = Extract<Route, { kind: 'page' }>;
+
+  /** 페이지별 코드 분할(§11 "페이지별 코드 분할"). */
+  const LOADERS: Record<PageId, () => Promise<{ default: Component<PageProps> }>> = {
+    brief: () => import('./lib/pages/brief/BriefPage.svelte'),
+    auto: () => import('./lib/pages/auto/AutoPage.svelte'),
+    discover: () => import('./lib/pages/discover/DiscoverPage.svelte'),
+    analysis: () => import('./lib/pages/analysis/AnalysisPage.svelte'),
+    account: () => import('./lib/pages/account/AccountPage.svelte'),
+    system: () => import('./lib/pages/system/SystemPage.svelte'),
+    atlas: () => import('./lib/pages/atlas/AtlasPage.svelte'),
+  };
+  const loaded = new Map<PageId, Component<PageProps>>();
+
+  let Page = $state.raw<Component<PageProps> | null>(null);
+  let shown = $state.raw<PageRoute | null>(null);
+  let pageSkeleton = $state(false);
+  let chunkError = $state<string | null>(null);
+
+  // ─── 스플래시(D5): 콜드 스타트 2.2초 · 같은 날 재실행 0.4초 · 모션 줄이기 = 정적 + 크로스페이드 ───
+  const today = kstDay();
+  const sameDay = readString('splashDay') === today;
+  writeString('splashDay', today);
+  const variant: SplashVariant = reducedMotion() ? (sameDay ? 'reduced-short' : 'reduced') : sameDay ? 'short' : 'full';
+  let splash = $state(true);
+  /** 스플래시가 걷히기 시작하기 전까지 셸은 그리지 않고(visibility) 배치·서체·데이터만 준비한다 — 가려진 셸의 합성 비용 0. */
+  let revealed = $state(false);
+  const lines = $derived(bootLines(desk.ws, desk.safety, desk.health));
+
+  // ─── 셸은 셸 글자의 서체가 준비된 뒤에 그린다(대체 서체 → 웹 서체 교체로 배치가 움직이지 않게, 상한 700ms) ───
+  let fontsReady = $state(false);
+  loadShellFonts().then(() => (fontsReady = true));
+
+  // ─── 페이지 청크 적재: 400ms 안에 오면 스켈레톤 없이 교체, 늦으면 골격 표시 ───
+  $effect(() => {
+    const route = router.route;
+    chunkError = null;
+    if (route.kind !== 'page') {
+      Page = null;
+      shown = null;
+      return;
+    }
+    const cached = loaded.get(route.page);
+    if (cached) {
+      Page = cached;
+      shown = route;
+      pageSkeleton = false;
+      return;
+    }
+    let live = true;
+    const slow = setTimeout(() => {
+      if (live) pageSkeleton = true;
+    }, 400);
+    LOADERS[route.page]()
+      .then((mod) => {
+        if (!live) return;
+        loaded.set(route.page, mod.default);
+        Page = mod.default;
+        shown = route;
+        pageSkeleton = false;
+      })
+      .catch((e: unknown) => {
+        if (!live) return;
+        chunkError = e instanceof Error ? e.message : String(e);
+        pageSkeleton = false;
+      })
+      .finally(() => clearTimeout(slow));
+    return () => {
+      live = false;
+      clearTimeout(slow);
+    };
+  });
+
+  function prefetch(page: PageId) {
+    if (!loaded.has(page)) void LOADERS[page]().then((m) => loaded.set(page, m.default), () => undefined);
+  }
+
+  // ─── 이동 뒤 포커스: 초기 진입이 아니면 페이지 제목으로(스크린리더·키보드 사용자) ───
+  $effect(() => {
+    const s = shown;
+    if (!s || !untrack(() => router.navigated)) return;
+    tick().then(() => {
+      window.scrollTo({ top: 0 });
+      document.getElementById('page-title')?.focus({ preventScroll: true });
+    });
+  });
+
+  // ─── 성능 게이트 훅 ───
+  let ready = false;
+  $effect(() => {
+    const safetyEnv = desk.safety.env;
+    const stripEnv = desk.indexStrip.env;
+    const failed =
+      (desk.safety.kind === 'error' && safetyEnv === null) || (desk.indexStrip.kind === 'error' && stripEnv === null);
+    const root = document.documentElement;
+    if (ready) return;
+    root.dataset.deskBoot = failed ? 'error' : 'loading';
+    if (splash || !fontsReady || !safetyEnv || !stripEnv || !shown) return;
+    tick().then(() =>
+      requestAnimationFrame(() => {
+        if (ready) return;
+        ready = true;
+        root.dataset.deskBoot = 'ready';
+        root.dataset.deskReady = '1';
+        // 첫 화면 뒤 유휴 시간에 나머지 페이지 청크를 미리 받는다(전환 150ms 예산).
+        const idle = (cb: () => void) =>
+          'requestIdleCallback' in window ? window.requestIdleCallback(cb, { timeout: 3000 }) : setTimeout(cb, 1500);
+        idle(() => PAGES.forEach((p) => prefetch(p.id)));
+      }),
+    );
+  });
+
+  $effect(() => {
+    document.documentElement.dataset.splash = splash ? 'on' : 'off';
+  });
+
+  // ─── 모달이 열리면 배경 스크롤 잠금 ───
+  $effect(() => {
+    document.documentElement.classList.toggle('modal-open', overlays.modal);
+  });
+
+  // ─── 주소의 ?d= ↔ 드로어(새로고침·공유 시 복원, 뒤로 가기 시 닫힘) ───
+  $effect(() => {
+    if (splash) return;
+    const key = router.drawer;
+    untrack(() => {
+      overlays.syncWithUrl(key);
+      if (!key || overlays.stack.some((e) => e.urlKey === key)) return;
+      const content = contentFromDrawerKey(key);
+      if (content) overlays.open('drawer', content, { returnFocus: null });
+      else {
+        console.warn(`[desk] 알 수 없는 드로어 주소 d=${key} — 무시`);
+        router.setDrawer(null);
+      }
+    });
+  });
+
+  // ─── 키보드: 1–7 페이지 · [ ] 서브탭 · / 와 Ctrl K 검색 · Esc 닫기. 어떤 단축키도 쓰기를 실행하지 않는다 ───
+  function openPalette() {
+    if (overlays.has('palette')) {
+      document.getElementById('palette-input')?.focus();
+      return;
+    }
+    overlays.open('modal', { type: 'palette' });
+  }
+
+  function stepTab(dir: 1 | -1) {
+    const r = router.route;
+    if (r.kind !== 'page') return;
+    const tabs = pageDef(r.page).tabs;
+    const i = tabs.findIndex((t) => t.id === r.tab);
+    const next = tabs[(i + dir + tabs.length) % tabs.length];
+    if (r.page === 'analysis') {
+      if (r.market && r.symbol) router.navigate(analysisPath(r.market, r.symbol, next.id));
+      return;
+    }
+    router.navigate(tabPath(r.page, next.id));
+  }
+
+  function onKeydown(event: KeyboardEvent) {
+    if (splash) return;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const editable = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+    const mod = event.ctrlKey || event.metaKey;
+    // 한글 입력 상태에서도 같은 물리 키로 동작하도록 event.code 를 먼저 본다.
+    const code = event.code;
+    if (mod && !event.altKey && (code === 'KeyK' || event.key.toLowerCase() === 'k')) {
+      event.preventDefault();
+      openPalette();
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (overlays.closeTop()) event.preventDefault();
+      return;
+    }
+    if (editable || mod || event.altKey || event.isComposing || overlays.modal) return;
+    const digit = /^(?:Digit|Numpad)([1-7])$/.exec(code)?.[1] ?? (/^[1-7]$/.test(event.key) ? event.key : null);
+    if ((code === 'Slash' && !event.shiftKey) || event.key === '/') {
+      event.preventDefault();
+      openPalette();
+    } else if (digit && !event.shiftKey) {
+      event.preventDefault();
+      router.gotoPage(PAGES[Number(digit) - 1].id);
+    } else if (code === 'BracketLeft' || code === 'BracketRight' || event.key === '[' || event.key === ']') {
+      event.preventDefault();
+      stepTab(code === 'BracketRight' || event.key === ']' ? 1 : -1);
+    }
+  }
+
+  // ─── 앱 안 링크는 기록(pushState)으로 이동 ───
+  function onClick(event: MouseEvent) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    const anchor = event.target instanceof Element ? event.target.closest('a') : null;
+    if (!anchor || anchor.target || anchor.hasAttribute('download') || !anchor.href) return;
+    const url = new URL(anchor.href, location.href);
+    if (url.origin !== location.origin || /^\/(api|ws|assets)\//.test(url.pathname) || url.hash) return;
+    event.preventDefault();
+    router.navigate(url.pathname);
+  }
+
+  function onVisibility() {
+    document.documentElement.toggleAttribute('data-doc-hidden', document.hidden);
+  }
+</script>
+
+<svelte:window onkeydown={onKeydown} />
+<svelte:document onclick={onClick} onvisibilitychange={onVisibility} />
+
+{#if fontsReady}
+<div class="shell" class:veiled={!revealed} inert={splash || overlays.modal}>
+  <a class="skip" href="#main">본문으로 건너뛰기</a>
+  <div class="masthead">
+    <TopBar />
+    <Annunciator />
+  </div>
+  <div class="frame">
+    <Rail onprefetch={prefetch} />
+    <main id="main" tabindex="-1">
+      {#if router.route.kind === 'notfound'}
+        <section class="notfound" aria-labelledby="page-title">
+          <h1 id="page-title" tabindex="-1">없는 주소</h1>
+          <p><code>{router.route.path}</code> 는 데스크 화면 주소가 아닙니다(plan/UI.md §3 주소 규칙).</p>
+          <p><a href={router.href('/brief')}>브리핑으로 이동</a></p>
+        </section>
+      {:else if chunkError}
+        <section class="notfound" role="alert">
+          <h1 id="page-title" tabindex="-1">화면 코드를 받지 못했습니다</h1>
+          <p class="mono">{chunkError}</p>
+          <p><button type="button" class="reload" onclick={() => location.reload()}>새로고침</button></p>
+        </section>
+      {:else if Page && shown}
+        <Page tab={shown.tab} market={shown.market} symbol={shown.symbol} />
+      {:else if pageSkeleton}
+        <!-- 페이지 코드가 400ms 넘게 늦을 때만 — PageFrame 머리(제목 30px · 서브탭 45px)와 같은 치수의 골격 -->
+        <div class="page-skel" aria-busy="true" aria-label="화면 불러오는 중">
+          <div class="ps-title"><Skeleton width="96px" height="30px" /><Skeleton width="min(320px, 50%)" height="16px" /></div>
+          <div class="ps-tabs">
+            {#each [72, 96, 64, 84] as w (w)}<Skeleton width="{w}px" height="16px" />{/each}
+          </div>
+          <div class="ps-intro"><Skeleton width="min(420px, 70%)" height="22px" /><Skeleton width="min(560px, 90%)" height="16px" /></div>
+          <div class="skel-grid">
+            <Skeleton height="120px" radius="var(--r-panel)" />
+            <Skeleton height="120px" radius="var(--r-panel)" />
+            <Skeleton height="120px" radius="var(--r-panel)" />
+          </div>
+        </div>
+      {/if}
+    </main>
+  </div>
+  <Tabbar />
+</div>
+{/if}
+
+<OverlayHost />
+
+{#if splash}
+  <Splash {lines} {variant} onreveal={() => (revealed = true)} ondone={() => (splash = false)} />
+{/if}
+
+<style>
+  .shell {
+    min-height: 100dvh;
+  }
+
+  .veiled {
+    visibility: hidden;
+  }
+
+  .skip {
+    position: absolute;
+    left: 8px;
+    top: -48px;
+    z-index: calc(var(--z-masthead) + 1);
+    padding: 8px 12px;
+    border-radius: var(--r-chip);
+    background: var(--s2);
+    color: var(--ink);
+  }
+
+  .skip:focus {
+    top: 8px;
+  }
+
+  .masthead {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-masthead);
+  }
+
+  .frame {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+
+  main {
+    min-width: 0;
+    padding: var(--sp-24) var(--sp-24) 48px;
+    outline: none;
+  }
+
+  .notfound {
+    display: grid;
+    gap: var(--sp-16);
+    max-width: 72ch;
+  }
+
+  .notfound h1 {
+    font: 700 var(--fs-24) / 1.25 var(--f-sans);
+    outline: none;
+  }
+
+  .notfound a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .reload {
+    padding: 6px 12px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    background: var(--s1);
+  }
+
+  .page-skel {
+    display: grid;
+    gap: var(--sp-16);
+  }
+
+  .ps-title {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    height: 30px;
+  }
+
+  .ps-tabs {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    height: 45px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .ps-intro {
+    display: grid;
+    gap: 8px;
+    padding-top: 8px;
+  }
+
+  .skel-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--gutter);
+  }
+
+  @media (max-width: 760px) {
+    .frame {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    main {
+      padding: var(--sp-16) var(--sp-16) calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .skel-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

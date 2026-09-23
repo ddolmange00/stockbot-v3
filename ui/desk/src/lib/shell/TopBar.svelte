@@ -1,0 +1,511 @@
+<script lang="ts">
+  /**
+   * 상단 바 — plan/UI.md §4.2. T1 마크(→ 브리핑) · T2 검색 캡슐(/, Ctrl K = 제자리에서 명령 팔레트로 펼침, SearchPanel)
+   * · T3 지수 테이프 · T4 시계·세션·모드·요청·마스터 경보.
+   * 세션 칩·모드 배지·요청 수·경보 램프는 ui.safety.v1 값만 쓴다(세션 = market_session).
+   * T4 칸은 폭을 고정해, 데이터가 도착해도 옆 칸이 밀리지 않는다(§4.6 레이아웃 이동 0).
+   */
+  import { desk } from '../data/client.svelte';
+  import { describeError } from '../data/protocol';
+  import { router } from '../router.svelte';
+  import Skeleton from '../widgets/state/Skeleton.svelte';
+  import { caution } from './caution.svelte';
+  import IndexTape from './IndexTape.svelte';
+  import { overlays } from './overlay.svelte';
+  import SessionChip from './SessionChip.svelte';
+  import SessionClock from './SessionClock.svelte';
+  import { tip } from './tooltip.svelte';
+
+  const safety = $derived(desk.safety);
+  const data = $derived(safety.env?.data ?? null);
+
+  const modeTip = $derived.by(() => {
+    if (!data) return safety.kind === 'error' ? `안전 조회 실패 — ${describeError(safety.error)}` : null;
+    const cap = data.order_capability ?? '미상';
+    const reason = data.order_capability_reason ? ` — ${data.order_capability_reason}` : '';
+    const env = data.env ?? '미상';
+    const blank = data.mode === null && data.blank_reason ? ` · 모드 미상: ${data.blank_reason}` : '';
+    return `주문 능력 ${cap}${reason} · env ${env}${blank} · 누르면 운용 상태`;
+  });
+
+  /** 모드 배지의 접근 이름 — 받기 전에는 "불러오는 중", 조회 실패면 실패, 받은 뒤 null 이면 "미상". */
+  const modeLabel = $derived(
+    !data
+      ? safety.kind === 'error'
+        ? '운용 모드 — 안전 조회 실패'
+        : '운용 모드 불러오는 중'
+      : `운용 모드 ${data.mode ?? '미상'} · 주문 능력 ${data.order_capability ?? '미상'}`,
+  );
+
+  const requests = $derived(data?.owner_requests ?? null);
+  const requestsTip = $derived(
+    requests
+      ? `조치 요청 열림 ${requests.open ?? '미상'} · 주의 ${requests.attention ?? '미상'}${requests.blank_reason ? ` · ${requests.blank_reason}` : ''} · 누르면 목록`
+      : data
+        ? `조치 요청 정보 없음${data.blank_reason ? ` — ${data.blank_reason}` : ''}`
+        : null,
+  );
+
+  const lampText = $derived(
+    {
+      unknown: '확인 중',
+      off: '정상 — 경보 없음',
+      blink: `미확인 ${caution.unacked.length}건`,
+      steady: `확인됨 ${caution.view.items.length}건`,
+    }[caution.lamp],
+  );
+
+  const paletteOpen = $derived(overlays.has('palette'));
+
+  function openPalette(event: MouseEvent) {
+    overlays.open('modal', { type: 'palette' }, { returnFocus: event.currentTarget as HTMLElement });
+  }
+</script>
+
+<header class="topbar">
+  <div class="t1">
+    <a class="mark" href={router.href('/brief')} aria-label="DDOL-X — 브리핑으로">
+      <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+        <circle cx="10" cy="10" r="2.1" />
+        <circle cx="10" cy="3.6" r="1.6" />
+        <circle cx="15.5" cy="6.8" r="1.6" />
+        <circle cx="15.5" cy="13.2" r="1.6" />
+        <circle cx="10" cy="16.4" r="1.6" />
+        <circle cx="4.5" cy="13.2" r="1.6" />
+        <circle cx="4.5" cy="6.8" r="1.6" />
+      </svg>
+      <span class="word">DDOL-X</span>
+    </a>
+    {#if desk.fixture}
+      <span class="fixture" use:tip={'고정 예제 데이터(개발 빌드 ?fixtures=, Rust 골든) — 실데이터가 아닙니다'}>
+        FIXTURE<span class="visually-hidden">{' — '}고정 예제 데이터, 실데이터 아님</span>
+      </span>
+    {/if}
+  </div>
+
+  <div class="t2">
+    <button
+      type="button"
+      id="desk-search"
+      class="search"
+      class:open={paletteOpen}
+      onclick={openPalette}
+      aria-keyshortcuts="/ Control+K"
+      aria-haspopup="dialog"
+      aria-expanded={paletteOpen}
+      aria-label="검색 — 종목·페이지 (/ 또는 Ctrl K)"
+    >
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="m10.4 10.4 3.4 3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+      <span class="ph">종목·페이지 검색</span>
+      <span class="keys" aria-hidden="true"><kbd>/</kbd><kbd>Ctrl K</kbd></span>
+    </button>
+  </div>
+
+  <div class="t3">
+    <IndexTape />
+  </div>
+
+  <div class="t4">
+    <span class="hide-md"><SessionClock /></span>
+    <span class="hide-md"><SessionChip /></span>
+
+    <button
+      type="button"
+      class="mode"
+      onclick={() => overlays.open('drawer', { type: 'safety' })}
+      use:tip={modeTip}
+      aria-label="{modeLabel} — 운용 상태 열기"
+    >
+      {#if !data}
+        {#if safety.kind === 'error'}
+          <span class="m none">모드 —</span>
+        {:else}
+          <Skeleton width="100%" height="12px" />
+        {/if}
+      {:else if data.mode === null}
+        <span class="m none">모드 —</span>
+      {:else}
+        <span class="pulse" aria-hidden="true"></span>
+        <span class="m">{data.mode}</span>
+        <span class="oc">· 주문 {data.order_capability ?? '—'}</span>
+      {/if}
+    </button>
+
+    <button
+      type="button"
+      class="req hide-sm"
+      onclick={() => overlays.open('drawer', { type: 'caution', focus: 'requests' })}
+      use:tip={requestsTip}
+      aria-label={!data
+        ? safety.kind === 'error'
+          ? '조치 요청 — 안전 조회 실패 — 목록 열기'
+          : '조치 요청 불러오는 중 — 목록 열기'
+        : `조치 요청 ${requests?.open ?? '미상'}건 — 목록 열기`}
+    >
+      요청 <span class="tnum">{requests?.open ?? '—'}</span>
+    </button>
+
+    <button
+      type="button"
+      class="lamp"
+      data-lamp={caution.lamp}
+      onclick={() => overlays.open('drawer', { type: 'caution', focus: 'all' })}
+      use:tip={`마스터 경보 — ${lampText}`}
+      aria-label="마스터 경보: {lampText} — 주의 목록 열기"
+    >
+      <span class="bulb" aria-hidden="true">
+        {#if caution.lamp === 'blink' || caution.lamp === 'steady'}!{/if}
+      </span>
+    </button>
+  </div>
+</header>
+
+<style>
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(150px, 2fr) minmax(200px, 3fr) minmax(0, 4fr) auto;
+    align-items: center;
+    gap: var(--gutter);
+    height: var(--topbar-h);
+    padding: 0 var(--gutter);
+    background: var(--glass);
+    backdrop-filter: blur(16px) saturate(140%);
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
+    border-bottom: 1px solid var(--line);
+  }
+
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .topbar {
+      background: var(--bg);
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .topbar {
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      background: var(--bg);
+    }
+  }
+
+  .t1,
+  .t2,
+  .t3,
+  .t4 {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
+
+  .t1 {
+    gap: var(--sp-8);
+  }
+
+  .t3 {
+    height: 100%;
+  }
+
+  .t4 {
+    gap: var(--sp-8);
+    justify-content: flex-end;
+  }
+
+  .mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px 4px 2px;
+    border-radius: var(--r-chip);
+    color: var(--ink);
+  }
+
+  .mark svg {
+    fill: var(--accent);
+    flex: none;
+  }
+
+  .word {
+    font: 600 var(--fs-15) / 1 var(--f-mono);
+    letter-spacing: 0.06em;
+  }
+
+  .fixture {
+    flex: none;
+    font: 600 var(--fs-12) / 1 var(--f-mono);
+    letter-spacing: 0.06em;
+    color: var(--warn);
+    border: 1px dashed var(--warn);
+    border-radius: var(--r-chip);
+    padding: 4px 6px;
+  }
+
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    height: 36px;
+    padding: 0 8px 0 12px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-panel);
+    background: var(--s1);
+    color: var(--ink3);
+    text-align: left;
+    transition:
+      border-color var(--dur-hover) var(--ease),
+      background var(--dur-hover) var(--ease);
+  }
+
+  .search:hover {
+    border-color: var(--accent);
+    background: var(--s2);
+  }
+
+  /* 펼친 검색 패널이 캡슐 자리를 덮는 동안 캡슐은 숨긴다(닫히며 패널이 캡슐 모양으로 접히면 다시 보인다). */
+  .search.open {
+    opacity: 0;
+  }
+
+  .search svg {
+    flex: none;
+    color: var(--ink2);
+  }
+
+  .ph {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+  }
+
+  .keys {
+    flex: none;
+    display: flex;
+    gap: 4px;
+  }
+
+  .mode,
+  .req {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    background: var(--s1);
+    white-space: nowrap;
+    transition: background var(--dur-hover) var(--ease);
+  }
+
+  .mode:hover,
+  .req:hover {
+    background: var(--s2);
+  }
+
+  /* 폭 고정 — 로딩 골격 → 값으로 바뀌어도 옆 칸이 움직이지 않는다. */
+  .mode {
+    width: 196px;
+    overflow: hidden;
+  }
+
+  .mode .oc {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .req {
+    width: 72px;
+    justify-content: center;
+  }
+
+  .m {
+    font: 600 var(--fs-13) / 1 var(--f-mono);
+    letter-spacing: 0.04em;
+    color: var(--ink);
+  }
+
+  .m.none {
+    font-weight: 500;
+    color: var(--ink3);
+  }
+
+  .oc {
+    font: 500 var(--fs-12) / 1 var(--f-mono);
+    color: var(--ink2);
+  }
+
+  .pulse {
+    position: relative;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--live);
+    flex: none;
+  }
+
+  .pulse::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--live);
+    animation: pulse 2.4s var(--ease) infinite;
+  }
+
+  @keyframes pulse {
+    0% {
+      transform: scale(1);
+      opacity: 0.55;
+    }
+    70%,
+    100% {
+      transform: scale(2.6);
+      opacity: 0;
+    }
+  }
+
+  .req {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .req .tnum {
+    font-family: var(--f-mono);
+    color: var(--ink);
+  }
+
+  .lamp {
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    transition: background var(--dur-hover) var(--ease);
+  }
+
+  .lamp:hover {
+    background: var(--s2);
+  }
+
+  .bulb {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1.5px solid var(--line2);
+    font: 600 11px / 1 var(--f-mono);
+    color: var(--bg);
+  }
+
+  [data-lamp='unknown'] .bulb {
+    border-style: dashed;
+  }
+
+  [data-lamp='blink'] .bulb,
+  [data-lamp='steady'] .bulb {
+    border-color: var(--warn);
+    background: var(--warn);
+  }
+
+  [data-lamp='blink'] .bulb {
+    animation: blink 1.1s steps(1, end) infinite;
+  }
+
+  @keyframes blink {
+    50% {
+      opacity: 0.3;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pulse::after {
+      display: none;
+    }
+  }
+
+  :global(:root[data-motion='reduce']) .pulse::after {
+    display: none;
+  }
+
+  @media (max-width: 1280px) {
+    .keys {
+      display: none;
+    }
+  }
+
+  @media (max-width: 1100px) {
+    .topbar {
+      grid-template-columns: auto auto minmax(0, 1fr) auto;
+    }
+
+    .ph,
+    .hide-md {
+      display: none;
+    }
+
+    .search {
+      flex: none;
+      width: 36px;
+      padding: 0;
+      justify-content: center;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .topbar {
+      grid-template-columns: auto minmax(36px, 1fr) auto;
+      grid-template-areas:
+        't1 t2 t4'
+        't3 t3 t3';
+      height: auto;
+      column-gap: var(--sp-8);
+      row-gap: 0;
+      padding: env(safe-area-inset-top, 0px) 12px 0;
+    }
+
+    .t1 {
+      grid-area: t1;
+      height: 52px;
+    }
+
+    .t2 {
+      grid-area: t2;
+      justify-content: flex-end;
+    }
+
+    .t3 {
+      grid-area: t3;
+      height: 36px;
+      border-top: 1px solid var(--line);
+      margin: 0 -12px;
+      padding: 0 8px;
+    }
+
+    .t4 {
+      grid-area: t4;
+    }
+
+    .hide-sm,
+    .oc {
+      display: none;
+    }
+
+    .mode {
+      width: 88px;
+    }
+  }
+
+  /* 아주 좁은 폰: 마크는 점 무늬만 남겨 FIXTURE 배지·검색·모드·경보가 한 줄에 들어가게 한다. */
+  @media (max-width: 400px) {
+    .word {
+      display: none;
+    }
+  }
+</style>

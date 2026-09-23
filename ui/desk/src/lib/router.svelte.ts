@@ -1,0 +1,191 @@
+/**
+ * 주소 규칙 — plan/UI.md §3.
+ *   /brief(/calendar|/events|/reports) · /auto/kr|us|portfolio|review · /discover/candidates|watch|screener
+ *   /analysis/:market/:symbol/:tab(9) · /account(/fills|/plan) · /system/status|data|requests|logs
+ *   /atlas/map|graph|knowledge|library
+ * 종목분석의 시장은 종목 데이터(검색 결과의 analysis_market)가 정한다 — 라우터는 받은 값을 그대로 쓴다.
+ * 개발 빌드의 `?fixtures=` 는 앱 안 이동에서 유지되고, `?d=` 는 열린 드로어(§4.5)를 기록한다.
+ * `//` 로 시작하거나 겹 `/` 가 든 주소는 한 번 정규화한다(그대로 기록하면 다른 출처 주소가 되어 부팅이 멈춘다).
+ * 저장해 둔 마지막 주소는 쓰기 전에 검증한다(손상된 값이 영구 빈 화면을 만들지 않게).
+ */
+import type { FixtureVariant } from './data/protocol';
+import { PAGE_IDS, pageDef, isBareDefault, defaultTab, tabPath, type PageId } from './nav';
+import { readString, writeString } from './storage';
+
+export type Route =
+  | { kind: 'page'; page: PageId; tab: string; market: string | null; symbol: string | null }
+  | { kind: 'notfound'; path: string };
+
+export type Resolution = { route: Route } | { redirect: string };
+
+export interface RouteMemory {
+  lastPath: string | null;
+  lastAnalysis: string | null;
+}
+
+function isPageId(value: string): value is PageId {
+  return (PAGE_IDS as readonly string[]).includes(value);
+}
+
+function hasTab(page: PageId, tab: string): boolean {
+  return pageDef(page).tabs.some((t) => t.id === tab);
+}
+
+function decode(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+/** 겹 `/` 를 하나로(`//brief` → `/brief`, `/auto//kr` → `/auto/kr`). */
+export function normalizePath(path: string): string {
+  const collapsed = path.replace(/\/{2,}/g, '/');
+  return collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
+}
+
+/** 저장해 둔 주소가 이 앱의 경로 모양인지 — 아니면 없는 것으로 본다. */
+export function validStoredPath(value: string | null): string | null {
+  if (value === null || value.length > 512) return null;
+  return /^\/(?!\/)[^\s\\?#]*$/.test(value) ? value : null;
+}
+
+/** 순수 함수: 경로 → 화면 또는 이동할 주소. */
+export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
+  const normalized = normalizePath(rawPath);
+  const path = normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
+  if (path === '' || path === '/') {
+    const last = validStoredPath(memory.lastPath);
+    if (last && last !== '/') {
+      const resolved = parsePath(last, { lastPath: null, lastAnalysis: memory.lastAnalysis });
+      if (!('route' in resolved) || resolved.route.kind === 'page') return { redirect: last };
+    }
+    return { redirect: '/brief' };
+  }
+  const seg = path.split('/').filter(Boolean);
+  const head = seg[0];
+  if (!isPageId(head)) return { route: { kind: 'notfound', path } };
+  const page = head;
+
+  if (page === 'analysis') {
+    if (seg.length === 1) {
+      const lastAnalysis = validStoredPath(memory.lastAnalysis);
+      if (lastAnalysis) {
+        const resolved = parsePath(lastAnalysis, { lastPath: null, lastAnalysis: null });
+        if ('route' in resolved && resolved.route.kind === 'page' && resolved.route.symbol) {
+          return { redirect: lastAnalysis };
+        }
+      }
+      return { route: { kind: 'page', page, tab: 'overview', market: null, symbol: null } };
+    }
+    if (seg.length === 3) return { redirect: `${path}/overview` };
+    if (seg.length !== 4) return { route: { kind: 'notfound', path } };
+    const market = decode(seg[1]);
+    const symbol = decode(seg[2]);
+    const tab = seg[3];
+    if (!market || !symbol || !hasTab(page, tab)) return { route: { kind: 'notfound', path } };
+    return { route: { kind: 'page', page, tab, market, symbol } };
+  }
+
+  if (isBareDefault(page)) {
+    if (seg.length === 1) return { route: { kind: 'page', page, tab: defaultTab(page), market: null, symbol: null } };
+    if (seg.length === 2) {
+      const tab = seg[1];
+      if (tab === defaultTab(page)) return { redirect: `/${page}` };
+      if (hasTab(page, tab)) return { route: { kind: 'page', page, tab, market: null, symbol: null } };
+    }
+    return { route: { kind: 'notfound', path } };
+  }
+
+  if (seg.length === 1) return { redirect: tabPath(page, defaultTab(page)) };
+  if (seg.length === 2 && hasTab(page, seg[1])) {
+    return { route: { kind: 'page', page, tab: seg[1], market: null, symbol: null } };
+  }
+  return { route: { kind: 'notfound', path } };
+}
+
+class Router {
+  route = $state.raw<Route>({ kind: 'notfound', path: '' });
+  /** `?d=` 값(열린 드로어). */
+  drawer = $state<string | null>(null);
+  /** 초기 진입 이후의 이동인지 — 첫 화면에서는 포커스를 옮기지 않는다. */
+  navigated = $state(false);
+  fixture: FixtureVariant | null = null;
+  /** 페이지별 마지막 주소(숫자키 이동이 마지막 서브탭으로 돌아가게). */
+  private lastByPage = new Map<PageId, string>();
+
+  init(fixture: FixtureVariant | null): void {
+    this.fixture = fixture;
+    this.resolve(location.pathname);
+    window.addEventListener('popstate', () => {
+      this.navigated = true;
+      this.resolve(location.pathname);
+    });
+  }
+
+  /** 앱 안 링크의 href — FIXTURE 모드(개발 빌드)면 `?fixtures=` 를 유지한다. */
+  href(path: string): string {
+    return this.fixture ? `${path}?fixtures=${this.fixture}` : path;
+  }
+
+  navigate(rawPath: string, replace = false): void {
+    const path = normalizePath(rawPath);
+    const current = location.pathname;
+    this.navigated = true;
+    if (path === current && !replace) return;
+    const url = this.href(path);
+    if (replace) history.replaceState(null, '', url);
+    else history.pushState(null, '', url);
+    this.resolve(path);
+  }
+
+  /** 페이지로 이동: 그 페이지에서 마지막으로 본 서브탭, 없으면 기본 서브탭. */
+  gotoPage(page: PageId): void {
+    this.navigate(this.lastByPage.get(page) ?? (page === 'analysis' ? '/analysis' : tabPath(page, defaultTab(page))));
+  }
+
+  /** `?d=` 갱신(히스토리를 늘리지 않는다). */
+  setDrawer(value: string | null): void {
+    this.drawer = value;
+    const params = new URLSearchParams(location.search);
+    if (value === null) params.delete('d');
+    else params.set('d', value);
+    const qs = params.toString();
+    history.replaceState(history.state, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
+  }
+
+  private resolve(rawPathname: string): void {
+    const pathname = normalizePath(rawPathname);
+    if (pathname !== rawPathname) {
+      // `//brief` 를 그대로 replaceState 하면 다른 출처 주소라 예외가 난다 — 정규화한 주소로 바꿔 둔다.
+      history.replaceState(history.state, '', `${pathname}${location.search}`);
+    }
+    const memory: RouteMemory = {
+      lastPath: validStoredPath(readString('lastPath')),
+      lastAnalysis: validStoredPath(readString('lastAnalysis')),
+    };
+    const resolved = parsePath(pathname, memory);
+    if ('redirect' in resolved) {
+      history.replaceState(null, '', `${this.href(resolved.redirect)}${this.drawerQuery()}`);
+      this.resolve(resolved.redirect);
+      return;
+    }
+    const route = resolved.route;
+    this.route = route;
+    this.drawer = new URLSearchParams(location.search).get('d');
+    if (route.kind === 'page') {
+      const path = location.pathname;
+      this.lastByPage.set(route.page, route.page === 'analysis' && !route.symbol ? '/analysis' : path);
+      writeString('lastPath', path);
+      if (route.page === 'analysis' && route.symbol) writeString('lastAnalysis', path);
+    }
+  }
+
+  private drawerQuery(): string {
+    const d = new URLSearchParams(location.search).get('d');
+    return d ? `${this.fixture ? '&' : '?'}d=${encodeURIComponent(d)}` : '';
+  }
+}
+
+export const router = new Router();

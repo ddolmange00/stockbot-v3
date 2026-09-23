@@ -1,0 +1,81 @@
+<script lang="ts">
+  /**
+   * 오류 — 코드 + 사유 + [다시 시도](§4.6). 자동 재시도는 Worker 가 지수 백오프로, 404 는 재시도하지 않는다.
+   */
+  import type { FetchError } from '../../data/protocol';
+  import { now } from '../../now.svelte';
+
+  let {
+    error,
+    retryAt = null,
+    onretry,
+    compact = false,
+  }: { error: FetchError; retryAt?: number | null; onretry?: () => void; compact?: boolean } = $props();
+
+  const code = $derived(error.status !== null ? `HTTP ${error.status}` : error.kind.toUpperCase());
+  const wait = $derived(retryAt !== null ? Math.max(0, Math.ceil((retryAt - now.ms) / 1000)) : null);
+</script>
+
+<div class="err" class:compact role="status">
+  <span class="code mono">{code}</span>
+  <span class="msg">{error.message}</span>
+  {#if error.retrying && wait !== null}
+    <span class="auto tnum">자동 재시도 {wait}초 후</span>
+  {:else if !error.retrying}
+    <span class="auto">자동 재시도 안 함</span>
+  {/if}
+  {#if onretry}
+    <button type="button" class="retry" onclick={onretry}>다시 시도</button>
+  {/if}
+</div>
+
+<style>
+  .err {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    min-width: 0;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+  }
+
+  .compact {
+    font-size: var(--fs-13);
+    flex-wrap: nowrap;
+  }
+
+  .compact .msg {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .code {
+    flex: none;
+    font-size: var(--fs-12);
+    color: var(--warn);
+  }
+
+  .auto {
+    flex: none;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .retry {
+    flex: none;
+    font-size: var(--fs-13);
+    color: var(--ink);
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    padding: 2px 8px;
+    background: var(--s1);
+    transition: background var(--dur-hover) var(--ease);
+  }
+
+  .retry:hover {
+    background: var(--s2);
+  }
+</style>
