@@ -87,6 +87,9 @@ class JobManifest:
     #: pin 상태를 모르면 `{"skipped": …}` 로 보존하고, 실패는 `{"error": …}` 다. 어느 쪽이든
     #: `exit_code` 는 0 그대로다(데이터는 이미 durable).
     gc: dict[str, Any] | None = None
+    #: KIS 토큰 사실(시장 맥락 job) — ``{"issued": 이 실행이 새로 발급했는가, "cache_error": 캐시에 못 쓴
+    #: 사유}``. `None` = 토큰을 쓰지 않는 job.
+    token: dict[str, Any] | None = None
     #: 실패 사유. 성공이면 None.
     error: str | None = None
     schema: str = SCHEMA
@@ -231,7 +234,9 @@ def run_partition_gc(
     else:
         try:
             evidence = pin_evidence.read_text(encoding="utf-8")
-            exported = pin_registry.read_text(encoding="utf-8") if pin_registry is not None else None
+            exported = (
+                pin_registry.read_text(encoding="utf-8") if pin_registry is not None else None
+            )
         except (OSError, UnicodeError) as exc:
             return skip("registry_invalid", str(exc), error=str(exc))
 

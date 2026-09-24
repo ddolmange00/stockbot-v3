@@ -1,16 +1,26 @@
 """One-shot market-context ingest: KIS quote TRs or CNN → lake `features` (`plan/DAT.md` DAT-22).
 
     python -m stockbot_io.jobs.ingest_market_context --provider kis --set intraday \\
-        --lake-root data/lake/features --token-cache-dir data/state [--dry-run | --commit]
+        --derive kr_fear_greed --lake-root data/lake/features --token-cache-dir data/state \\
+        [--dry-run | --commit]
+    python -m stockbot_io.jobs.ingest_market_context --provider kis --set daily \\
+        --history-sessions 700 --derive kr_fear_greed --lake-root data/lake/features \\
+        --token-cache-dir data/state --commit
     python -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
 
 Default is dry-run (manifest to stdout, nothing written). Exit 0 = success/dry-run (also when a set
-produced no rows for a stated reason, e.g. the pre-open window is closed); 2 = provider or
-normalisation failure; 3 = lake failure.
+produced no rows for a stated reason, e.g. a holiday or a closed window); 2 = provider or
+normalisation failure (including a trading-day lookup that could not answer); 3 = lake failure.
 
 KIS keys come from the environment variable names ``KIS_QUOTE_APP_KEY`` · ``KIS_QUOTE_APP_SECRET`` ·
 ``KIS_QUOTE_ENV`` · ``KIS_QUOTE_BASE_URL`` only (no env file is read); the token cache is the one
-the legacy runner uses (``--token-cache-dir``), so the per-key issuance limit is shared, not doubled.
+the legacy runner uses (``--token-cache-dir``, required for kis), so the per-key issuance limit is
+shared, not doubled. Whether this run issued a token and any cache write failure land in the
+manifest ``token`` field.
+
+``--derive kr_fear_greed`` computes the KOSPI fear-greed rows (`stockbot_io.derive.kr_fear_greed`)
+from the committed ``MKT:KR`` history (the last ``HISTORY_MONTHS`` monthly partitions) plus this
+run's rows, and commits them together.
 
 A generation is a snapshot of its partition (one UTC month of one market), so every commit reads
 the current generation and merges onto it: the first receipt of a key stands, a re-observation of
@@ -35,6 +45,7 @@ from typing import Any
 import httpx
 import stockcore
 
+from ..derive import kr_fear_greed
 from ..manifest import (
     JobManifest,
     add_gc_arguments,
@@ -46,7 +57,11 @@ from ..normalize.bars import NormalizeError
 from ..normalize.features import NormalizedFeatures
 from ..providers.base import ProviderError, RawRequest, source_revisions
 from ..providers.kis import KisQuoteClient, QuoteCredentials
-from ..providers.kr.kis_market_context import SETS, KisMarketContextProvider
+from ..providers.kr.kis_market_context import (
+    DEFAULT_HISTORY_SESSIONS,
+    SETS,
+    KisMarketContextProvider,
+)
 from ..providers.us.cnn_fear_greed import CnnFearGreedProvider
 
 DATASET = "features"
@@ -57,6 +72,9 @@ KST = timezone(timedelta(hours=9))
 VALUE_COLUMNS = ("value_kind", "value", "value_raw", "value_scale", "quality")
 #: manifest 에 옮겨 적는 충돌 줄 상한(나머지는 건수로).
 MAX_CONFLICT_LINES = 50
+#: `--derive` 가 읽는 이력 — 요청 달과 그 앞 달들(일봉 700거래일 ≈ 34개월을 덮는다).
+HISTORY_MONTHS = 36
+DERIVES = ("kr_fear_greed",)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -69,7 +87,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--lake-root", required=True, help="lake features 루트(data/lake/features)")
     parser.add_argument(
-        "--token-cache-dir", help="KIS 토큰 캐시 디렉터리(레거시 러너와 같은 data/state)"
+        "--token-cache-dir", help="KIS 토큰 캐시 디렉터리(레거시 러너와 같은 data/state, kis 필수)"
+    )
+    parser.add_argument(
+        "--history-sessions",
+        type=int,
+        default=DEFAULT_HISTORY_SESSIONS,
+        help="daily 묶음이 거슬러 받는 거래일 수(첫 채움 700, 평소 100)",
+    )
+    parser.add_argument(
+        "--derive", dest="derives", action="append", choices=DERIVES, help="산출(여러 번 가능)"
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
@@ -85,15 +112,16 @@ def key_of(row: dict[str, Any]) -> tuple[str, int, str, str]:
 
 def merge_rows(
     existing: list[dict[str, Any]], incoming: list[dict[str, Any]]
-) -> tuple[list[dict[str, Any]], int, int, list[str]]:
-    """커밋된 행 + 새 행. 반환 = (스냅샷, 추가 수, 재관측 수, 충돌 줄).
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, list[str]]:
+    """커밋된 행 + 새 행. 반환 = (스냅샷, 새로 들어간 행, 재관측 수, 충돌 줄).
 
     첫 수신이 남는다: 같은 키·같은 값은 재관측(수신 시각만 다름)이라 버리고, 같은 키·다른 값은 쓰지
     않고 충돌로 적는다 — 커밋된 행을 바꾸는 커밋은 바인딩이 거부한다(추가만 허용).
     """
     merged = list(existing)
     known = {key_of(row): row for row in existing}
-    added = reobserved = 0
+    added: list[dict[str, Any]] = []
+    reobserved = 0
     conflicts: list[str] = []
     for row in incoming:
         key = key_of(row)
@@ -101,7 +129,7 @@ def merge_rows(
         if first is None:
             merged.append(row)
             known[key] = row
-            added += 1
+            added.append(row)
         elif all(first[column] == row[column] for column in VALUE_COLUMNS):
             reobserved += 1
         else:
@@ -111,6 +139,34 @@ def merge_rows(
             )
     merged.sort(key=lambda row: (row["feature_id"], int(row["ts_ns"])))
     return merged, added, reobserved, conflicts
+
+
+def history_partitions(market: str, started_ns: int) -> list[str]:
+    """요청 달부터 `HISTORY_MONTHS` 개월 전까지의 시장 범위 파티션(오래된 것부터)."""
+    moment = datetime.fromtimestamp(started_ns / 1_000_000_000, UTC)
+    year, month = moment.year, moment.month
+    out = []
+    for _ in range(HISTORY_MONTHS):
+        first = datetime(year, month, 1, tzinfo=UTC)
+        out.append(stockcore.market_features_partition(market, int(first.timestamp()) * 10**9))
+        year, month = (year, month - 1) if month > 1 else (year - 1, 12)
+    return out[::-1]
+
+
+def read_committed(lake_root: Path, partitions: Sequence[str]) -> list[dict[str, Any]]:
+    """커밋된 행(없는 파티션은 건너뛴다). 격리된 파일이 있으면 이력을 믿을 수 없어 실패다."""
+    rows: list[dict[str, Any]] = []
+    for partition in partitions:
+        current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
+        if current is None:
+            continue
+        outcome = stockcore.lake_read_features(str(lake_root), partition)
+        if outcome["quarantined"] or outcome["generation"] != current:
+            raise RuntimeError(
+                f"{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다"
+            )
+        rows.extend(outcome["rows"])
+    return rows
 
 
 def _value_text(row: dict[str, Any]) -> str:
@@ -129,18 +185,29 @@ def main(
     now_ns: Callable[[], int] = time.time_ns,
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            # Windows 콘솔(cp949)이 manifest 의 문자 하나 때문에 job 을 죽이지 않게.
+            stream.reconfigure(errors="backslashreplace")
     args = build_parser().parse_args(argv)
     if args.provider == "kis" and not args.sets:
         print("[ingest_market_context] --provider kis 는 --set 이 필요하다", file=sys.stderr)
         return EXIT_PROVIDER
-    if args.provider == "cnn" and args.sets:
-        print("[ingest_market_context] --set 은 kis 전용이다", file=sys.stderr)
+    if args.provider == "kis" and not args.token_cache_dir:
+        # 캐시 없이 돌면 실행마다 발급한다 — 발급 한도(분당 1회)를 레거시 러너와 나눠 쓰지 못한다.
+        print(
+            "[ingest_market_context] --provider kis 는 --token-cache-dir 이 필요하다",
+            file=sys.stderr,
+        )
+        return EXIT_PROVIDER
+    if args.provider == "cnn" and (args.sets or args.derives):
+        print("[ingest_market_context] --set·--derive 는 kis 전용이다", file=sys.stderr)
         return EXIT_PROVIDER
     lake_root = Path(args.lake_root)
-    if lake_root.name != DATASET:
+    if lake_root.name != DATASET or lake_root.parent.name != "lake":
         # canonical 루트를 주면 lake/canonical/features 가 생긴다 — features 는 lake/features 에만.
         print(
-            f"[ingest_market_context] --lake-root 는 …/{DATASET} 여야 한다: {lake_root}",
+            f"[ingest_market_context] --lake-root 는 …/lake/{DATASET} 여야 한다: {lake_root}",
             file=sys.stderr,
         )
         return EXIT_LAKE
@@ -148,15 +215,17 @@ def main(
     market = "KR" if args.provider == "kis" else "US"
     zone = KST if market == "KR" else UTC
     date_iso = datetime.fromtimestamp(started / 1_000_000_000, zone).date().isoformat()
-    timeframe = "+".join(args.sets) if args.sets else "cnn"
+    timeframe = "+".join([*(args.sets or []), *(args.derives or [])]) or "cnn"
     provider_name = "kis_quote" if args.provider == "kis" else "cnn_fear_greed"
     version = (
         KisMarketContextProvider.version if args.provider == "kis" else CnnFearGreedProvider.version
     )
     report = NormalizedFeatures()
     revisions: list[str] = []
+    token: dict[str, Any] | None = None
 
     def emit(code, rows, partition="", *, generation=None, gc=None, error=None, skipped=None):
+        # rows = dry-run 이면 만든 행, 커밋이면 새로 들어간 행(재관측·충돌 제외).
         manifest = JobManifest(
             job_id=f"market-context-{args.provider}-{started}-{uuid.uuid4().hex}",
             provider=provider_name,
@@ -178,6 +247,7 @@ def main(
             id_scheme="market_scope",
             skipped=list(report.skipped if skipped is None else skipped),
             gc=gc,
+            token=token,
             error=error,
         )
         if args.dry_run:
@@ -204,16 +274,30 @@ def main(
                 kis = KisQuoteClient(
                     QuoteCredentials.from_env(environ),
                     http_client,
-                    token_cache_dir=Path(args.token_cache_dir) if args.token_cache_dir else None,
+                    token_cache_dir=Path(args.token_cache_dir),
                     sleep=sleep,
                 )
-                for feature_set in args.sets:
-                    provider = KisMarketContextProvider(kis, feature_set=feature_set, now_ns=now_ns)
-                    raw = provider.fetch(RawRequest(market, date_iso))
-                    part = provider.normalize_report(raw)
-                    report.rows.extend(part.rows)
-                    report.skipped.extend(part.skipped)
-                    revisions.extend(source_revisions(raw))
+                try:
+                    for feature_set in args.sets:
+                        provider = KisMarketContextProvider(
+                            kis,
+                            feature_set=feature_set,
+                            now_ns=now_ns,
+                            history_sessions=args.history_sessions,
+                        )
+                        raw = provider.fetch(RawRequest(market, date_iso))
+                        part = provider.normalize_report(raw)
+                        report.rows.extend(part.rows)
+                        report.skipped.extend(part.skipped)
+                        revisions.extend(source_revisions(raw))
+                finally:
+                    token = {"issued": kis.issued_token, "cache_error": kis.cache_error}
+                    if kis.cache_error:
+                        print(
+                            f"[ingest_market_context] KIS 토큰 캐시 저장 실패({kis.cache_error})"
+                            " — 다음 실행이 다시 발급한다",
+                            file=sys.stderr,
+                        )
             else:
                 provider = CnnFearGreedProvider(http_client, now_ns=now_ns)
                 raw = provider.fetch(RawRequest(market, date_iso))
@@ -223,14 +307,36 @@ def main(
             for row in report.rows:
                 partition = stockcore.market_features_partition(market, row["ts_ns"])
                 groups.setdefault(partition, []).append(row)
-        except (ProviderError, NormalizeError, ValueError) as exc:
+        except (ProviderError, NormalizeError, ValueError, OverflowError) as exc:
             # ProviderError·NormalizeError 문구에는 키·토큰이 없다(생성 지점이 TR·HTTP·msg_cd 만 싣는다).
             return emit(EXIT_PROVIDER, [], error=f"{type(exc).__name__}: {exc}")
 
+        # 산출이 실패해도 이번 실행이 받은 행은 커밋한다(5분 스냅샷은 다시 받을 수 없다) — 실패는
+        # skipped · stderr 에 남기고 종료코드 3 으로 알린다.
+        derive_error: str | None = None
+        if args.derives:
+            try:
+                committed = read_committed(lake_root, history_partitions(market, started))
+                derived = kr_fear_greed.derive(committed, report.rows, now_ns())
+            except (ValueError, RuntimeError, OSError) as exc:
+                derive_error = f"derive {type(exc).__name__}: {exc}"
+                print(f"[ingest_market_context] {derive_error}", file=sys.stderr)
+                report.skipped.append(
+                    f"{derive_error} — 이번 실행의 공포·탐욕 행 없음(수집 행은 커밋)"
+                )
+            else:
+                report.rows.extend(derived.rows)
+                report.skipped.extend(derived.skipped)
+                for row in derived.rows:
+                    partition = stockcore.market_features_partition(market, row["ts_ns"])
+                    groups.setdefault(partition, []).append(row)
+        final = EXIT_LAKE if derive_error else EXIT_OK
+
         if not groups:
-            return emit(EXIT_OK, [])
+            return emit(final, [], error=derive_error)
         if args.dry_run:
-            return max(emit(EXIT_OK, rows, partition) for partition, rows in sorted(groups.items()))
+            codes = [emit(EXIT_OK, rows, partition) for partition, rows in sorted(groups.items())]
+            return max([final, *codes])
 
         for partition, rows in sorted(groups.items()):
             try:
@@ -252,7 +358,7 @@ def main(
                     skipped.append(
                         f"충돌 {len(conflicts) - MAX_CONFLICT_LINES}행 더 — 첫 수신 유지"
                     )
-                generation = current
+                generation = None
                 if added:
                     result = stockcore.lake_commit_features(
                         str(lake_root),
@@ -264,7 +370,13 @@ def main(
                     )
                     generation = int(result["generation"])
             except (ValueError, RuntimeError, OSError) as exc:
-                return emit(EXIT_LAKE, rows, partition, error=f"{type(exc).__name__}: {exc}")
+                # rows = 들어간 행 수(0) — 넣으려던 수는 사유에.
+                return emit(
+                    EXIT_LAKE,
+                    [],
+                    partition,
+                    error=f"{type(exc).__name__}: {exc} (넣으려던 행 {len(rows)})",
+                )
             gc_report = (
                 run_partition_gc(
                     lake_root,
@@ -281,12 +393,13 @@ def main(
                 if added and not args.no_gc
                 else None
             )
+            # rows = 이번에 새로 들어간 행 수. 추가가 없으면 커밋도 새 generation 도 없다(재관측·충돌뿐).
             code = emit(
-                EXIT_OK, rows, partition, generation=generation, gc=gc_report, skipped=skipped
+                EXIT_OK, added, partition, generation=generation, gc=gc_report, skipped=skipped
             )
             if code:
                 return code
-        return EXIT_OK
+        return final
     finally:
         if owned:
             http_client.close()

@@ -1,16 +1,20 @@
 """DAT-22 — 시장 맥락 수집(KIS 시세·CNN) → lake `features` (`python/stockbot_io`).
 
 전부 오프라인(`httpx.MockTransport`)이다. 응답 값은 2026-09-24 실호출(시세 키)에서 줄여 옮겼다:
-KOSPI 폭 311/548/55/0/0 · VKOSPI 일별 09-23 42.98 · 09-22 42.42 · 장전 예상 종합 +2.00% · CNN 34.69.
+KOSPI 폭 311/548/55/0/0 · KOSPI 7080.92 · VKOSPI 42.98 · 국고채10년 ETF 104,395원 · 장전 예상 종합 +2.00% ·
+CNN 34.69. 장중·장전 묶음은 거래일에만 값을 만들므로 요청일을 거래일 2026-09-23(수)으로 두고, 휴장
+판정은 2026-09-24(추석)로 본다(`rust/stock-data/tests/golden_calendar.rs` 와 같은 사실).
 보는 것: ① KIS 클라이언트 — 시세 경로·TR 만, quote 키 네임스페이스 가드, 레거시와 같은 토큰 캐시
-재사용, 재시도, 오류 문구에 비밀 없음 ② 수집기 — 묶음별 시각 규칙(장중 = 수신 시각 · 일봉 = 요청일
-이전 거래일만 · 장전 = 창 안에서만) ③ job — dry-run 무기록, 커밋, 재관측 병합(첫 수신 유지), 충돌 기록.
+재사용·저장 실패 기록, 재시도, 오류 문구에 비밀 없음 ② 수집기 — 휴장일·창 밖이면 시세 TR 0회, 모르는
+거래일은 휴장으로 접지 않음, 묶음별 시각 규칙, 일봉 페이지 이어 받기 ③ KOSPI 공포·탐욕 산출 — 지표별
+점수·지수·미래 값 없음 ④ job — dry-run 무기록, 커밋, 재관측 병합(첫 수신 유지), 추가 0행이면 커밋 없음,
+산출 커밋.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +26,13 @@ try:
 except ImportError as exc:  # pragma: no cover - 미설치는 통과가 아니라 결함이다
     pytest.fail(f"stockcore 가 설치되어 있지 않다 ({exc})", pytrace=False)
 
+from stockbot_io.derive import kr_fear_greed as fg
 from stockbot_io.jobs import ingest_market_context as job
+from stockbot_io.normalize.bars import NormalizeError, session_open_ns
+from stockbot_io.normalize.features import feature_row
 from stockbot_io.providers.base import ProviderError, RawRequest
 from stockbot_io.providers.kis import KisQuoteClient, QuoteCredentials, token_cache_path
-from stockbot_io.providers.kr.kis_market_context import KisMarketContextProvider
+from stockbot_io.providers.kr.kis_market_context import OPEN_DAY, KisMarketContextProvider
 from stockbot_io.providers.us.cnn_fear_greed import CnnFearGreedProvider
 
 KST = timezone(timedelta(hours=9))
@@ -44,34 +51,54 @@ def ns(moment: datetime) -> int:
     return int(moment.timestamp()) * 1_000_000_000
 
 
-#: 2026-09-24 10:30 KST(장중).
-INTRADAY_NS = ns(datetime(2026, 9, 24, 10, 30, tzinfo=KST))
-#: 2026-09-24 08:45 KST(장전 예상 창).
-PREOPEN_NS = ns(datetime(2026, 9, 24, 8, 45, tzinfo=KST))
+#: 2026-09-23(수) 10:30 KST — 거래일 장중.
+INTRADAY_NS = ns(datetime(2026, 9, 23, 10, 30, tzinfo=KST))
+#: 2026-09-23 08:45 KST — 장전 예상 창.
+PREOPEN_NS = ns(datetime(2026, 9, 23, 8, 45, tzinfo=KST))
+#: 2026-09-23 16:10 KST — 장 마감 뒤.
+AFTER_CLOSE_NS = ns(datetime(2026, 9, 23, 16, 10, tzinfo=KST))
+#: 2026-09-24(추석) 10:30 KST — 휴장일 장중 시각.
+HOLIDAY_NS = ns(datetime(2026, 9, 24, 10, 30, tzinfo=KST))
+QUOTE_TRS = {"FHPUP02100000", "FHKST01010100", "FHKUP11750000"}
 
 
-def index_price(adv: str, dec: str, unch: str, up: str = "0", down: str = "0") -> dict[str, Any]:
+def index_price(
+    level: str, change: str, adv: str, dec: str, unch: str, up: str = "0"
+) -> dict[str, Any]:
     return {
         "rt_cd": "0",
         "msg_cd": "MCA00000",
         "msg1": "정상처리 되었습니다.",
         "output": {
-            "bstp_nmix_prpr": "7080.92",
+            "bstp_nmix_prpr": level,
+            "bstp_nmix_prdy_ctrt": change,
             "ascn_issu_cnt": adv,
             "down_issu_cnt": dec,
             "stnr_issu_cnt": unch,
             "uplm_issu_cnt": up,
-            "lslm_issu_cnt": down,
+            "lslm_issu_cnt": "0",
         },
     }
 
 
-def index_daily(*rows: tuple[str, str]) -> dict[str, Any]:
+def index_daily(rows: list[tuple[str, str]]) -> dict[str, Any]:
     return {
         "rt_cd": "0",
         "msg_cd": "MCA00000",
-        "output1": {"bstp_nmix_prpr": rows[0][1]},
-        "output2": [{"stck_bsop_date": day, "bstp_nmix_prpr": close} for day, close in rows],
+        "output1": {"bstp_nmix_prpr": rows[0][1] if rows else "0"},
+        "output2": [
+            {"stck_bsop_date": day, "bstp_nmix_prpr": close, "bstp_nmix_prdy_ctrt": "-1.33"}
+            for day, close in rows
+        ],
+    }
+
+
+def etf_daily(rows: list[tuple[str, str]]) -> dict[str, Any]:
+    return {
+        "rt_cd": "0",
+        "msg_cd": "MCA00000",
+        "output1": {"stck_prpr": rows[0][1] if rows else "0"},
+        "output2": [{"stck_bsop_date": day, "stck_clpr": close} for day, close in rows],
     }
 
 
@@ -101,17 +128,35 @@ EXPECTED = {
 
 
 class Kis:
-    """모의 KIS: 토큰 발급 + 시세 TR. 호출을 기록한다."""
+    """모의 KIS: 토큰 발급 + 휴장일 조회 + 시세 TR. 호출을 기록한다.
 
-    def __init__(self, *, daily_rows: tuple[tuple[str, str], ...] | None = None) -> None:
+    일봉은 ``daily_rows``(최근 것부터)를 ``FID_INPUT_DATE_1`` 이하에서 100행씩 잘라 준다 — 실제와 같은
+    페이지 규칙이다.
+    """
+
+    def __init__(
+        self,
+        *,
+        daily_rows: list[tuple[str, str]] | None = None,
+        etf_rows: list[tuple[str, str]] | None = None,
+        open_days: tuple[str, ...] = ("20260922", "20260923"),
+        closed_days: tuple[str, ...] = ("20260924", "20260925"),
+    ) -> None:
         self.token_posts = 0
         self.calls: list[tuple[str, str, dict[str, str]]] = []
         self.fail_next: list[dict[str, Any]] = []
-        self.daily_rows = daily_rows or (
-            ("20260924", "43.50"),
-            ("20260923", "42.98"),
-            ("20260922", "42.42"),
-        )
+        self.daily_rows = daily_rows or [
+            ("20260923", "43.50"),
+            ("20260922", "42.98"),
+            ("20260921", "42.42"),
+        ]
+        self.etf_rows = etf_rows or [
+            ("20260923", "104395"),
+            ("20260922", "103820"),
+            ("20260921", "103700"),
+        ]
+        self.open_days = open_days
+        self.closed_days = closed_days
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/oauth2/tokenP":
@@ -124,28 +169,60 @@ class Kis:
         self.calls.append((request.url.path, tr_id, params))
         if self.fail_next:
             return httpx.Response(200, json=self.fail_next.pop(0))
+        if tr_id == "CTCA0903R":
+            base = params["BASS_DT"]
+            known = [*self.open_days, *self.closed_days]
+            rows = [
+                {"bass_dt": day, "opnd_yn": "Y" if day in self.open_days else "N", "tr_day_yn": "Y"}
+                for day in sorted(known)
+                if day >= base
+            ]
+            return httpx.Response(200, json={"rt_cd": "0", "msg_cd": "MCA00000", "output": rows})
         if tr_id == "FHPUP02100000":
-            return httpx.Response(
-                200,
-                json=index_price("311", "548", "55")
-                if params["FID_INPUT_ISCD"] == "0001"
-                else index_price("856", "786", "94", "4"),
-            )
+            code = params["FID_INPUT_ISCD"]
+            body = {
+                "0001": index_price("7080.92", "0.90", "311", "548", "55"),
+                "1001": index_price("812.40", "1.14", "856", "786", "94", "4"),
+                "0503": index_price("42.98", "1.32", "0", "0", "0"),
+            }[code]
+            return httpx.Response(200, json=body)
         if tr_id == "FHPUP02120000":
-            return httpx.Response(200, json=index_daily(*self.daily_rows))
+            end = params["FID_INPUT_DATE_1"]
+            page = [row for row in self.daily_rows if row[0] <= end][:100]
+            return httpx.Response(200, json=index_daily(page))
+        if tr_id == "FHKST01010100":
+            return httpx.Response(200, json={"rt_cd": "0", "output": {"stck_prpr": "104395"}})
+        if tr_id == "FHKST03010100":
+            start, end = params["FID_INPUT_DATE_1"], params["FID_INPUT_DATE_2"]
+            page = [row for row in self.etf_rows if start <= row[0] <= end][:100]
+            return httpx.Response(200, json=etf_daily(page))
         if tr_id == "FHKUP11750000":
             return httpx.Response(200, json=EXPECTED)
         return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "UNKNOWN"})
+
+    def quote_calls(self) -> list[str]:
+        return [tr for _path, tr, _params in self.calls if tr in QUOTE_TRS]
 
 
 def kis_client(handler: Kis, tmp_path: Path, **kwargs: Any) -> KisQuoteClient:
     return KisQuoteClient(
         QuoteCredentials.from_env(ENV),
         httpx.Client(transport=httpx.MockTransport(handler)),
-        token_cache_dir=tmp_path / "state",
+        token_cache_dir=kwargs.pop("cache_dir", tmp_path / "state"),
         sleep=lambda _s: None,
         **kwargs,
     )
+
+
+def provider_for(handler: Kis, tmp_path: Path, feature_set: str, now: int, **kwargs: Any):
+    return KisMarketContextProvider(
+        kis_client(handler, tmp_path), feature_set=feature_set, now_ns=lambda: now, **kwargs
+    )
+
+
+def run_set(handler: Kis, tmp_path: Path, feature_set: str, now: int, day: str, **kwargs: Any):
+    provider = provider_for(handler, tmp_path, feature_set, now, **kwargs)
+    return provider.normalize_report(provider.fetch(RawRequest("KR", day)))
 
 
 # ── KIS 클라이언트 ──────────────────────────────────────────────────────────────
@@ -169,39 +246,93 @@ def test_only_quote_paths_and_tr_ids_reach_the_network(tmp_path) -> None:
         client.get("/uapi/domestic-stock/v1/trading/order-cash", "FHKST01010100", {})
     with pytest.raises(ProviderError, match="시세 TR"):
         client.get("/uapi/domestic-stock/v1/quotations/inquire-price", "TTTC0802U", {})
+    with pytest.raises(
+        ProviderError, match="시세 TR"
+    ):  # 휴장일 조회만 정확히 허용 — CTCA 접두 전체가 아니다
+        client.get("/uapi/domestic-stock/v1/quotations/chk-holiday", "CTCA0904R", {})
     assert handler.token_posts == 0 and handler.calls == []
+    body = client.get(
+        "/uapi/domestic-stock/v1/quotations/chk-holiday", "CTCA0903R", {"BASS_DT": "20260923"}
+    )
+    assert body["output"][0]["bass_dt"] == "20260923"
 
 
 def test_token_cache_is_the_legacy_file_and_is_reused(tmp_path) -> None:
     handler = Kis()
     now = datetime(2026, 9, 24, 1, 0, tzinfo=UTC)
+    path = "/uapi/domestic-stock/v1/quotations/inquire-index-price"
     first = kis_client(handler, tmp_path, now=lambda: now)
-    first.get(
-        "/uapi/domestic-stock/v1/quotations/inquire-index-price",
-        "FHPUP02100000",
-        {"FID_INPUT_ISCD": "0001"},
-    )
+    first.get(path, "FHPUP02100000", {"FID_INPUT_ISCD": "0001"})
     cache = token_cache_path(tmp_path / "state", QuoteCredentials.from_env(ENV))
     assert cache.name.startswith("kis_token.prod.") and cache.name.endswith(".json")
     stored = json.loads(cache.read_text(encoding="utf-8"))
     assert set(stored) == {"fingerprint", "access_token", "expires_at_iso"}
-    assert first.issued_token and handler.token_posts == 1
+    assert first.issued_token and handler.token_posts == 1 and first.cache_error is None
 
     second = kis_client(handler, tmp_path, now=lambda: now + timedelta(hours=1))
-    second.get(
-        "/uapi/domestic-stock/v1/quotations/inquire-index-price",
-        "FHPUP02100000",
-        {"FID_INPUT_ISCD": "0001"},
-    )
+    second.get(path, "FHPUP02100000", {"FID_INPUT_ISCD": "0001"})
     assert handler.token_posts == 1 and not second.issued_token  # 캐시 재사용 — 두 번째 발급 없음
 
     later = kis_client(handler, tmp_path, now=lambda: now + timedelta(hours=24))
-    later.get(
+    later.get(path, "FHPUP02100000", {"FID_INPUT_ISCD": "0001"})
+    assert handler.token_posts == 2  # 만료(24h - 10분 여유) 뒤 재발급
+
+
+def test_token_cache_is_shared_with_the_legacy_runner(tmp_path) -> None:
+    from stockbot.shared.kis import auth as legacy
+
+    creds = QuoteCredentials.from_env(ENV)
+    state = tmp_path / "state"
+    assert token_cache_path(state, creds) == legacy.token_cache_path(
+        state, "prod", APP_KEY, APP_SECRET
+    )
+    # 레거시 러너가 쓴 캐시(같은 파일·형식)를 읽어 그대로 쓴다 — 발급 없음.
+    now = datetime(2026, 9, 24, 1, 0, tzinfo=UTC)
+    state.mkdir(parents=True)
+    token_cache_path(state, creds).write_text(
+        json.dumps(
+            {
+                "fingerprint": legacy._fingerprint(APP_KEY, APP_SECRET),
+                "access_token": "legacy-token",
+                "expires_at_iso": (now + timedelta(hours=5)).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization", ""))
+        return Kis()(request)
+
+    client = KisQuoteClient(
+        creds,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        token_cache_dir=state,
+        now=lambda: now,
+        sleep=lambda _s: None,
+    )
+    client.get(
         "/uapi/domestic-stock/v1/quotations/inquire-index-price",
         "FHPUP02100000",
         {"FID_INPUT_ISCD": "0001"},
     )
-    assert handler.token_posts == 2  # 만료(24h - 10분 여유) 뒤 재발급
+    assert seen == ["Bearer legacy-token"] and not client.issued_token
+
+
+def test_token_cache_write_failure_is_recorded_not_swallowed(tmp_path) -> None:
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")  # 디렉터리 자리에 파일 — 캐시를 쓸 수 없다
+    handler = Kis()
+    client = kis_client(handler, tmp_path, cache_dir=blocker)
+    client.get(
+        "/uapi/domestic-stock/v1/quotations/inquire-index-price",
+        "FHPUP02100000",
+        {"FID_INPUT_ISCD": "0001"},
+    )
+    assert (
+        client.issued_token and client.cache_error is not None
+    )  # 토큰은 쓰고, 못 쓴 사유는 남긴다
 
 
 def test_retries_and_errors_carry_no_secret(tmp_path) -> None:
@@ -229,11 +360,8 @@ def test_retries_and_errors_carry_no_secret(tmp_path) -> None:
 # ── KIS 시장 맥락 수집기 ─────────────────────────────────────────────────────────
 
 
-def test_intraday_breadth_is_stamped_at_receipt(tmp_path) -> None:
-    provider = KisMarketContextProvider(
-        kis_client(Kis(), tmp_path), feature_set="intraday", now_ns=lambda: INTRADAY_NS
-    )
-    report = provider.normalize_report(provider.fetch(RawRequest("KR", "2026-09-24")))
+def test_intraday_on_a_trading_day_is_stamped_at_receipt(tmp_path) -> None:
+    report = run_set(Kis(), tmp_path, "intraday", INTRADAY_NS, "2026-09-23")
     by_id = {row["feature_id"]: row for row in report.rows}
     assert by_id["kr_breadth_kospi_adv"]["value_raw"] == 311
     assert by_id["kr_breadth_kospi_dec"]["value_raw"] == 548
@@ -241,43 +369,313 @@ def test_intraday_breadth_is_stamped_at_receipt(tmp_path) -> None:
     ratio = by_id["kr_breadth_kospi_adv_ratio"]
     assert ratio["value_kind"] == "RATIO" and ratio["value"] == pytest.approx(311 / 859)
     assert ratio["sample_n"] == 859
-    assert {row["ts_ns"] for row in report.rows} == {INTRADAY_NS}
+    assert by_id["kr_mkt_kospi_last"]["value"] == 7080.92
+    assert by_id["kr_mkt_vkospi_last"]["value"] == 42.98
+    # 전일 대비율은 KIS 값 그대로(부호 포함 %).
+    change = by_id["kr_mkt_vkospi_last_change_pct"]
+    assert (change["value_kind"], change["value"]) == ("RATIO", 1.32)
+    etf = by_id["kr_mkt_ktb10y_etf_last"]
+    assert (etf["value_kind"], etf["value_raw"], etf["value_scale"]) == ("PRICE", 104_395, 0)
+    values = [row for row in report.rows if row["feature_id"] != OPEN_DAY]
+    assert {row["ts_ns"] for row in values} == {INTRADAY_NS}
     assert {row["instrument_id"] for row in report.rows} == {"MKT:KR"}
-    assert len(report.rows) == 12 and report.skipped == []
+    assert len(values) == 12 + 3 + 3 + 1 and report.skipped == []
+    # 거래일 판정도 행으로 — 그 날짜 00:00 KST, 받은 시각은 따로.
+    assert by_id[OPEN_DAY]["value_raw"] == 1
+    assert by_id[OPEN_DAY]["ts_ns"] == ns(datetime(2026, 9, 23, tzinfo=KST))
+
+
+def test_holiday_and_closed_window_call_no_quote_tr(tmp_path) -> None:
+    # 추석(휴장) — 휴장일 조회 한 번뿐, 시세 TR 0회, 사유 한 줄, 남는 행은 휴장 판정(0) 하나.
+    holiday = Kis()
+    report = run_set(holiday, tmp_path, "intraday", HOLIDAY_NS, "2026-09-24")
+    assert [(row["feature_id"], row["value_raw"]) for row in report.rows] == [(OPEN_DAY, 0)]
+    assert holiday.quote_calls() == [] and "휴장" in report.skipped[0]
+
+    # 거래일이라도 장 마감 뒤는 창 밖이다 — 지난 장중 값을 지금 시각으로 찍지 않는다.
+    after = Kis()
+    report = run_set(after, tmp_path, "intraday", AFTER_CLOSE_NS, "2026-09-23")
+    assert [(row["feature_id"], row["value_raw"]) for row in report.rows] == [(OPEN_DAY, 1)]
+    assert after.quote_calls() == [] and "창" in report.skipped[0]
+
+    late = Kis()
+    report = run_set(late, tmp_path, "preopen", INTRADAY_NS, "2026-09-23")
+    assert [row["feature_id"] for row in report.rows] == [OPEN_DAY]
+    assert late.quote_calls() == [] and "장전" in report.skipped[0]
+
+
+def test_an_unknown_trading_day_is_not_folded_into_a_holiday(tmp_path) -> None:
+    unknown = Kis(open_days=(), closed_days=())  # 조회가 요청일을 답하지 않는다
+    provider = provider_for(unknown, tmp_path, "intraday", INTRADAY_NS)
+    raw = provider.fetch(RawRequest("KR", "2026-09-23"))
+    assert unknown.quote_calls() == []
+    with pytest.raises(NormalizeError, match="거래일인지 모른다"):
+        provider.normalize_report(raw)
 
 
 def test_daily_keeps_only_sessions_before_the_request_date(tmp_path) -> None:
-    provider = KisMarketContextProvider(
-        kis_client(Kis(), tmp_path), feature_set="daily", now_ns=lambda: INTRADAY_NS
-    )
-    report = provider.normalize_report(provider.fetch(RawRequest("KR", "2026-09-24")))
+    report = run_set(Kis(), tmp_path, "daily", INTRADAY_NS, "2026-09-23")
     vkospi = [row for row in report.rows if row["feature_id"] == "kr_mkt_vkospi"]
-    assert [row["value"] for row in vkospi] == [42.42, 42.98]  # 09-24(장중) 행은 확정 종가가 아니다
+    assert [row["value"] for row in vkospi] == [42.42, 42.98]  # 09-23(장중) 행은 확정 종가가 아니다
     # 일봉 ts = 그 거래일 정규장 개장(09:00 KST), 수신 시각은 따로.
-    assert vkospi[1]["ts_ns"] == ns(datetime(2026, 9, 23, 9, 0, tzinfo=KST))
+    assert vkospi[1]["ts_ns"] == ns(datetime(2026, 9, 22, 9, 0, tzinfo=KST))
     assert vkospi[1]["available_at_ns"] == INTRADAY_NS
+    etf = [row for row in report.rows if row["feature_id"] == "kr_mkt_ktb10y_etf"]
+    assert [(row["value_kind"], row["value_raw"]) for row in etf] == [
+        ("PRICE", 103_700),
+        ("PRICE", 103_820),
+    ]
+    change = [row for row in report.rows if row["feature_id"] == "kr_mkt_vkospi_change_pct"]
+    assert [(row["ts_ns"], row["value"]) for row in change] == [
+        (vkospi[0]["ts_ns"], -1.33),
+        (vkospi[1]["ts_ns"], -1.33),
+    ]
     assert {row["feature_id"] for row in report.rows} == {
         "kr_mkt_vkospi",
         "kr_mkt_kospi",
         "kr_mkt_kosdaq",
+        "kr_mkt_vkospi_change_pct",
+        "kr_mkt_kospi_change_pct",
+        "kr_mkt_kosdaq_change_pct",
+        "kr_mkt_ktb10y_etf",
     }
 
 
-def test_preopen_rows_exist_only_inside_the_window(tmp_path) -> None:
-    inside = KisMarketContextProvider(
-        kis_client(Kis(), tmp_path), feature_set="preopen", now_ns=lambda: PREOPEN_NS
+def sessions_back(end: date, count: int) -> list[str]:
+    """평일만 거슬러 센 날짜(YYYYMMDD, 최근 것부터) — 페이지 시험용 가짜 거래일."""
+    days, day = [], end
+    while len(days) < count:
+        if day.weekday() < 5:
+            days.append(day.strftime("%Y%m%d"))
+        day -= timedelta(days=1)
+    return days
+
+
+def test_daily_pages_back_for_the_requested_history(tmp_path) -> None:
+    days = sessions_back(date(2026, 9, 23), 260)
+    handler = Kis(
+        daily_rows=[(day, f"{100 + i / 10:.2f}") for i, day in enumerate(days)],
+        etf_rows=[(day, str(100_000 + i)) for i, day in enumerate(days)],
     )
-    report = inside.normalize_report(inside.fetch(RawRequest("KR", "2026-09-24")))
+    report = run_set(handler, tmp_path, "daily", INTRADAY_NS, "2026-09-23", history_sessions=150)
+    pages = [params for _path, tr, params in handler.calls if tr == "FHPUP02120000"]
+    kospi_pages = [p["FID_INPUT_DATE_1"] for p in pages if p["FID_INPUT_ISCD"] == "0001"]
+    # 첫 페이지 100행의 가장 오래된 날 바로 전날에서 다음 페이지가 시작한다.
+    oldest_first_page = min(days[:100])
+    step = datetime.strptime(oldest_first_page, "%Y%m%d") - timedelta(days=1)
+    assert kospi_pages == ["20260923", step.strftime("%Y%m%d")]
+    kospi = [row for row in report.rows if row["feature_id"] == "kr_mkt_kospi"]
+    assert len(kospi) == 199  # 두 페이지 200행 - 요청일 행
+    etf_pages = [params for _path, tr, params in handler.calls if tr == "FHKST03010100"]
+    assert len(etf_pages) == 2
+    etf = [row for row in report.rows if row["feature_id"] == "kr_mkt_ktb10y_etf"]
+    assert len(etf) == 199
+
+
+def test_preopen_rows_exist_only_inside_the_window(tmp_path) -> None:
+    report = run_set(Kis(), tmp_path, "preopen", PREOPEN_NS, "2026-09-23")
     by_id = {row["feature_id"]: row for row in report.rows}
     assert by_id["kr_preopen_kospi_exp_change_pct"]["value"] == 2.0
     assert by_id["kr_preopen_kospi_exp_adv"]["value_raw"] == 507
     assert by_id["kr_preopen_kosdaq_exp_dec"]["value_raw"] == 600
 
-    outside = KisMarketContextProvider(
-        kis_client(Kis(), tmp_path), feature_set="preopen", now_ns=lambda: INTRADAY_NS
+
+# ── KOSPI 공포·탐욕 산출 ────────────────────────────────────────────────────────
+
+
+def fg_sessions(count: int, *, breadth: float | None = None) -> list[fg.Session]:
+    """오르내리는 KOSPI · 흔들리는 VKOSPI · 느린 채권 ETF — 평일 날짜."""
+    days = sorted(sessions_back(date(2026, 9, 22), count))
+    out = []
+    for i, day in enumerate(days):
+        wave = (i % 37) - 18
+        out.append(
+            fg.Session(
+                day=f"{day[:4]}-{day[4:6]}-{day[6:]}",
+                kospi=5000.0 + 4.0 * i + 30.0 * wave,
+                vkospi=20.0 + (i % 23) * 0.7,
+                etf=100_000.0 + 15.0 * i,
+                breadth=breadth,
+            )
+        )
+    return out
+
+
+def test_component_scores_follow_the_fixed_rules() -> None:
+    sessions = fg_sessions(400, breadth=(311 - 548) / (311 + 548))
+    scores = fg.component_scores(sessions)
+    early, last = scores[100], scores[-1]
+    assert (
+        early["momentum"] is None and early["strength"] is None
+    )  # 이력 부족 — 0 이나 50 으로 채우지 않는다
+    assert last["breadth"] == pytest.approx(50 * (1 + (311 - 548) / 859))
+    window = [s.kospi for s in sessions[-250:]]
+    position = (sessions[-1].kospi - min(window)) / (max(window) - min(window))
+    assert last["strength"] == pytest.approx(position * 100)
+    for name in ("momentum", "volatility", "safe_haven"):
+        assert 0 < last[name] < 100
+    value, count = fg.index_of(last)
+    assert count == 5 and value == pytest.approx(sum(last.values()) / 5)
+    # 평탄한 입력은 백분위를 한쪽 끝으로 몰지 않는다(중간 순위).
+    flat = [
+        fg.Session(day=s.day, kospi=s.kospi, vkospi=20.0, etf=s.etf, breadth=None) for s in sessions
+    ]
+    assert fg.component_scores(flat)[-1]["volatility"] == pytest.approx(50.0)
+
+
+def _mid_rank(window: list[float], x: float) -> float:
+    return (
+        (sum(1 for y in window if y < x) + sum(1 for y in window if y == x) / 2) / len(window) * 100
     )
-    late = outside.normalize_report(outside.fetch(RawRequest("KR", "2026-09-24")))
-    assert late.rows == [] and "창" in late.skipped[0]
+
+
+def test_component_rules_pinned_by_hand() -> None:
+    """창 길이(125·250·50·20)·변동성 뒤집기·안전자산 부호를 손 계산과 맞춘다(평탄 입력은 이것을 못 가린다)."""
+    import math
+
+    n = 400
+    k = [1000 + 2 * i + 50 * math.sin(i / 7) for i in range(n)]
+    v = [20 + 5 * math.sin(i / 11) + 0.01 * i for i in range(n)]
+    e = [100_000 + 30 * i + 200 * math.cos(i / 5) for i in range(n)]
+    days = sorted(sessions_back(date(2026, 9, 22), n))
+    sessions = [
+        fg.Session(day=f"{d[:4]}-{d[4:6]}-{d[6:]}", kospi=k[i], vkospi=v[i], etf=e[i], breadth=None)
+        for i, d in enumerate(days)
+    ]
+    last = fg.component_scores(sessions)[-1]
+    span = range(n - 250, n)
+    mom = {j: k[j] / (sum(k[j - 124 : j + 1]) / 125) - 1 for j in span}
+    vol = {j: v[j] / (sum(v[j - 49 : j + 1]) / 50) - 1 for j in span}
+    safe = {j: (k[j] / k[j - 20] - 1) - (e[j] / e[j - 20] - 1) for j in span}
+    lo, hi = min(k[n - 250 :]), max(k[n - 250 :])
+    assert last["momentum"] == pytest.approx(_mid_rank(list(mom.values()), mom[n - 1]))
+    assert last["volatility"] == pytest.approx(100 - _mid_rank(list(vol.values()), vol[n - 1]))
+    assert last["safe_haven"] == pytest.approx(_mid_rank(list(safe.values()), safe[n - 1]))
+    assert last["strength"] == pytest.approx((k[n - 1] - lo) / (hi - lo) * 100)
+
+    # 마지막 날 VKOSPI 가 50일 평균의 두 배로 튀면 창에서 가장 높아 공포 쪽(0 근처), 채권이 갈수록 빨리 빠지면
+    # 주식 - 채권 20일 수익률 차가 마지막에 가장 커 탐욕 쪽(100 근처).
+    spike = [
+        fg.Session(
+            day=s.day,
+            kospi=1000.0,
+            vkospi=40.0 if i == n - 1 else 20.0,
+            etf=100_000 - 0.5 * i * i,
+            breadth=None,
+        )
+        for i, s in enumerate(sessions)
+    ]
+    extreme = fg.component_scores(spike)[-1]
+    assert extreme["volatility"] < 1 and extreme["safe_haven"] > 99
+
+
+def test_daily_rows_need_full_windows_live_needs_120() -> None:
+    sessions = fg_sessions(300)
+    live_like = fg.component_scores(sessions)
+    daily_like = fg.component_scores(sessions, min_rank=fg.DAILY_MIN_RANK)
+    # 300거래일: 모멘텀 원값은 124번째부터라 창 250 이 차려면 373번째가 필요 — 일별은 아직 없음, 실시간은 있음.
+    assert live_like[-1]["momentum"] is not None and daily_like[-1]["momentum"] is None
+
+
+def test_scores_never_use_later_sessions() -> None:
+    sessions = fg_sessions(400)
+    before = fg.component_scores(sessions[:380])
+    after = fg.component_scores(sessions)
+    assert after[:380] == before
+
+
+def test_index_needs_three_components() -> None:
+    assert fg.index_of({"momentum": 40.0, "strength": 60.0, "breadth": None}) == (None, 2)
+    assert fg.index_of({"momentum": 40.0, "strength": 60.0, "breadth": 20.0}) == (40.0, 3)
+
+
+def history_rows(sessions: list[fg.Session], received: int) -> list[dict[str, Any]]:
+    rows = []
+    for s in sessions:
+        at = session_open_ns("KR", s.day)
+        rows.append(feature_row("KR", "kr_mkt_kospi", at, received, kind="STAT", value=s.kospi))
+        rows.append(feature_row("KR", "kr_mkt_vkospi", at, received, kind="STAT", value=s.vkospi))
+        rows.append(
+            feature_row(
+                "KR", "kr_mkt_ktb10y_etf", at, received, kind="PRICE", raw=int(s.etf), scale=0
+            )
+        )
+    return rows
+
+
+def live_rows(at: int, *, vkospi: bool = True) -> list[dict[str, Any]]:
+    rows = [
+        feature_row("KR", "kr_mkt_kospi_last", at, at, kind="STAT", value=6700.0),
+        feature_row("KR", "kr_mkt_ktb10y_etf_last", at, at, kind="PRICE", raw=106_100, scale=0),
+        feature_row("KR", "kr_breadth_kospi_adv", at, at, kind="QTY", raw=311, scale=0),
+        feature_row("KR", "kr_breadth_kospi_dec", at, at, kind="QTY", raw=548, scale=0),
+    ]
+    if vkospi:
+        rows.append(feature_row("KR", "kr_mkt_vkospi_last", at, at, kind="STAT", value=33.0))
+    return rows
+
+
+def test_derive_writes_live_rows_and_only_missing_daily_rows() -> None:
+    sessions = fg_sessions(400)
+    received = INTRADAY_NS - 3_600_000_000_000
+    committed = history_rows(sessions, received)
+    # 이미 있는 일별 지수 하나 — 다시 쓰지 않는다.
+    kept_day = session_open_ns("KR", sessions[-1].day)
+    committed.append(feature_row("KR", fg.DAILY_ID, kept_day, received, kind="STAT", value=50.0))
+    report = fg.derive(committed, live_rows(INTRADAY_NS), INTRADAY_NS + 1)
+    daily = [row for row in report.rows if row["feature_id"] == fg.DAILY_ID]
+    assert daily and kept_day not in {row["ts_ns"] for row in daily}
+    # 일별 지표 행 = 그날 산출된 지표만(폭 이력 없음 → 폭 행 없음), 지수와 같은 ts.
+    last = daily[-1]
+    parts = {
+        row["feature_id"]: row["value"]
+        for row in report.rows
+        if row["ts_ns"] == last["ts_ns"] and row["feature_id"].startswith(f"{fg.DAILY_ID}_")
+    }
+    assert set(parts) == {f"{fg.DAILY_ID}_{n}" for n in fg.COMPONENTS if n != "breadth"}
+    assert last["value"] == pytest.approx(sum(parts.values()) / 4)
+    # 폭 이력이 없어 일별은 지표 3~4개 — 4개 = HEALTHY, 3개(창이 막 찬 구간) = DEGRADED.
+    assert {row["sample_n"] for row in daily} == {3, 4}
+    assert all((row["quality"] == "HEALTHY") == (row["sample_n"] == 4) for row in daily)
+    assert daily[-1]["sample_n"] == 4
+    live = {row["feature_id"]: row for row in report.rows if row["ts_ns"] == INTRADAY_NS}
+    index = live[fg.INDEX_ID]
+    assert index["sample_n"] == 5 and index["quality"] == "HEALTHY"
+    parts = [live[f"{fg.INDEX_ID}_{name}"]["value"] for name in fg.COMPONENTS]
+    assert index["value"] == pytest.approx(sum(parts) / 5)
+    assert live[f"{fg.INDEX_ID}_breadth"]["value"] == pytest.approx(50 * (1 + (311 - 548) / 859))
+    assert {row["available_at_ns"] for row in live.values()} == {INTRADAY_NS + 1}
+
+    # VKOSPI 현재값이 없으면 그 지표는 MISSING 행 + 사유, 지수는 나머지 4개로.
+    partial = fg.derive(committed, live_rows(INTRADAY_NS, vkospi=False), INTRADAY_NS + 1)
+    by_id = {row["feature_id"]: row for row in partial.rows if row["ts_ns"] == INTRADAY_NS}
+    assert by_id[f"{fg.INDEX_ID}_volatility"]["quality"] == "MISSING"
+    assert by_id[fg.INDEX_ID]["sample_n"] == 4
+    assert any("VKOSPI 현재값 없음" in line for line in partial.skipped)
+
+
+def test_derive_prefers_the_committed_first_receipt() -> None:
+    sessions = fg_sessions(400)
+    received = INTRADAY_NS - 3_600_000_000_000
+    committed = history_rows(sessions, received)
+    base = fg.derive(committed, live_rows(INTRADAY_NS), INTRADAY_NS + 1)
+    # 이번 실행이 이미 커밋된 순간의 KOSPI 종가를 다르게 받아도(병합은 그 값을 버린다) 점수는 커밋된 값으로.
+    at = session_open_ns("KR", sessions[-1].day)
+    revised = feature_row("KR", "kr_mkt_kospi", at, INTRADAY_NS, kind="STAT", value=1.0)
+    again = fg.derive(committed, [revised, *live_rows(INTRADAY_NS)], INTRADAY_NS + 1)
+
+    def index(report):
+        return next(r["value"] for r in report.rows if r["feature_id"] == fg.INDEX_ID)
+
+    assert index(again) == pytest.approx(index(base))
+
+
+def test_derive_without_history_writes_a_missing_index() -> None:
+    report = fg.derive([], live_rows(INTRADAY_NS), INTRADAY_NS + 1)
+    by_id = {row["feature_id"]: row for row in report.rows}
+    assert by_id[fg.INDEX_ID]["value"] is None and by_id[fg.INDEX_ID]["quality"] == "MISSING"
+    assert by_id[f"{fg.INDEX_ID}_breadth"]["value"] is not None  # 폭은 이력이 필요 없다
+    assert any("3개 미만" in line for line in report.skipped)
 
 
 # ── CNN ──────────────────────────────────────────────────────────────────────
@@ -359,81 +757,128 @@ def run_job(tmp_path: Path, argv: list[str], handler: Any, now: int, capsys) -> 
     return code, capsys.readouterr().out
 
 
+def kis_argv(tmp_path: Path, *extra: str) -> list[str]:
+    return [
+        "--provider", "kis", *extra, "--lake-root", str(tmp_path / "lake" / "features"),
+        "--token-cache-dir", str(tmp_path / "state"),
+    ]  # fmt: skip
+
+
+def job_manifests(tmp_path: Path) -> list[dict[str, Any]]:
+    """실행 순서(시작 시각)대로 — 파일 시각은 해상도가 거칠어 쓰지 않는다."""
+    found = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in (tmp_path / "lake" / "jobs").glob("*.json")
+    ]
+    return sorted(found, key=lambda m: (m["started_at_ns"], m["finished_at_ns"]))
+
+
 def test_job_dry_run_writes_nothing(tmp_path, capsys) -> None:
-    lake = tmp_path / "lake" / "features"
     code, out = run_job(
-        tmp_path,
-        [
-            "--provider",
-            "kis",
-            "--set",
-            "intraday",
-            "--lake-root",
-            str(lake),
-            "--token-cache-dir",
-            str(tmp_path / "state"),
-        ],
-        Kis(),
-        INTRADAY_NS,
-        capsys,
+        tmp_path, kis_argv(tmp_path, "--set", "intraday"), Kis(), INTRADAY_NS, capsys
     )
     assert code == job.EXIT_OK
     manifest = json.loads(out.strip().splitlines()[-1])
     assert manifest["dry_run"] is True and manifest["committed"] is False
-    assert (
-        manifest["partition"] == "market=KR/scope=MARKET/period=2026-09" and manifest["rows"] == 12
-    )
-    assert not lake.exists()
+    assert manifest["partition"] == "market=KR/scope=MARKET/period=2026-09"
+    assert manifest["rows"] == 20
+    assert manifest["token"] == {"issued": True, "cache_error": None}
+    assert not (tmp_path / "lake").exists()
     assert APP_KEY not in out and APP_SECRET not in out
 
 
 def test_job_commits_merges_and_keeps_the_first_receipt(tmp_path, capsys) -> None:
     lake = tmp_path / "lake" / "features"
-    argv = [
-        "--provider", "kis", "--set", "daily", "--set", "intraday",
-        "--lake-root", str(lake), "--token-cache-dir", str(tmp_path / "state"), "--commit", "--no-gc",
-    ]  # fmt: skip
+    argv = [*kis_argv(tmp_path, "--set", "daily", "--set", "intraday"), "--commit", "--no-gc"]
     code, _ = run_job(tmp_path, argv, Kis(), INTRADAY_NS, capsys)
     assert code == job.EXIT_OK
     partition = "market=KR/scope=MARKET/period=2026-09"
     first = stockcore.lake_read_features(str(lake), partition)
     assert first["generation"] == 1
-    assert len(first["rows"]) == 6 + 12  # 일봉 3지수 × 2거래일 + 장중 폭 12
+    assert (
+        len(first["rows"]) == 14 + 20
+    )  # 일봉(종가 4 + 대비율 3) × 2거래일 + 장중 19 + 거래일 판정
 
-    # 한 시간 뒤: 일봉은 재관측(같은 값), 폭은 새 순간 → 추가만.
+    # 한 시간 뒤: 일봉은 재관측(같은 값), 장중은 새 순간 → 추가만.
     code, _ = run_job(tmp_path, argv, Kis(), INTRADAY_NS + 3_600_000_000_000, capsys)
     assert code == job.EXIT_OK
     second = stockcore.lake_read_features(str(lake), partition)
-    assert second["generation"] == 2 and len(second["rows"]) == 18 + 12
-    manifests = sorted((tmp_path / "lake" / "jobs").glob("*.json"))
-    assert any(
-        any(
-            "재관측 6행" in line for line in json.loads(path.read_text(encoding="utf-8"))["skipped"]
-        )
-        for path in manifests
-    )
+    assert second["generation"] == 2 and len(second["rows"]) == 34 + 19
+    latest = job_manifests(tmp_path)[-1]
+    assert latest["rows"] == 19 and latest["generation"] == 2 and latest["committed"] is True
+    assert any("재관측 15행" in line for line in latest["skipped"])  # 일봉 14 + 거래일 판정
 
-    # 같은 거래일 종가가 다르게 오면 첫 수신이 남고 충돌은 manifest 에 적힌다.
-    revised = Kis(daily_rows=(("20260923", "99.99"), ("20260922", "42.42")))
-    code, _ = run_job(tmp_path, ["--provider", "kis", "--set", "daily", "--lake-root", str(lake),
-                                 "--token-cache-dir", str(tmp_path / "state"), "--commit", "--no-gc"],
-                      revised, INTRADAY_NS + 7_200_000_000_000, capsys)  # fmt: skip
+    # 같은 거래일 종가가 다르게 오면 첫 수신이 남고 충돌은 manifest 에 적힌다. 추가 0행 = 커밋 없음.
+    revised = Kis(daily_rows=[("20260922", "99.99"), ("20260921", "42.42")])
+    argv = [*kis_argv(tmp_path, "--set", "daily"), "--commit", "--no-gc"]
+    code, _ = run_job(tmp_path, argv, revised, INTRADAY_NS + 7_200_000_000_000, capsys)
     assert code == job.EXIT_OK
     third = stockcore.lake_read_features(str(lake), partition)
-    assert third["generation"] == 2  # 추가된 행이 없으면 새 generation 도 없다
+    assert third["generation"] == 2
     vkospi = {
         row["ts_ns"]: row["value"] for row in third["rows"] if row["feature_id"] == "kr_mkt_vkospi"
     }
-    assert vkospi[ns(datetime(2026, 9, 23, 9, 0, tzinfo=KST))] == 42.98
-    latest = max(
-        (tmp_path / "lake" / "jobs").glob("*.json"), key=lambda path: path.stat().st_mtime_ns
-    )
-    assert any(
-        "첫 수신" in line for line in json.loads(latest.read_text(encoding="utf-8"))["skipped"]
-    )
+    assert vkospi[ns(datetime(2026, 9, 22, 9, 0, tzinfo=KST))] == 42.98
+    latest = job_manifests(tmp_path)[-1]
+    assert latest["committed"] is False and latest["generation"] is None and latest["rows"] == 0
+    assert any("첫 수신" in line for line in latest["skipped"])
 
 
-def test_job_refuses_the_wrong_root_and_missing_keys(tmp_path, capsys) -> None:
+def test_job_holiday_run_commits_only_the_verdict(tmp_path, capsys) -> None:
+    argv = [*kis_argv(tmp_path, "--set", "intraday"), "--commit", "--no-gc"]
+    handler = Kis()
+    code, _ = run_job(tmp_path, argv, handler, HOLIDAY_NS, capsys)
+    assert code == job.EXIT_OK and handler.quote_calls() == []
+    rows = stockcore.lake_read_features(
+        str(tmp_path / "lake" / "features"), "market=KR/scope=MARKET/period=2026-09"
+    )["rows"]
+    assert [(row["feature_id"], row["value_raw"]) for row in rows] == [(OPEN_DAY, 0)]
+
+
+def test_job_derives_and_commits_the_fear_greed_rows(tmp_path, capsys) -> None:
+    days = sessions_back(date(2026, 9, 22), 400)
+    handler = Kis(
+        daily_rows=[("20260923", "7080.92")]
+        + [(day, f"{5000 + 3 * (400 - i) + 40 * ((i % 29) - 14)}") for i, day in enumerate(days)],
+        etf_rows=[(day, str(104_000 - 5 * i)) for i, day in enumerate(days)],
+    )
+    daily = [*kis_argv(tmp_path, "--set", "daily", "--history-sessions", "400"), "--commit"]
+    code, _ = run_job(
+        tmp_path, [*daily, "--no-gc", "--derive", "kr_fear_greed"], handler, INTRADAY_NS, capsys
+    )
+    assert code == job.EXIT_OK
+    live = [*kis_argv(tmp_path, "--set", "intraday", "--derive", "kr_fear_greed"), "--commit"]
+    later = INTRADAY_NS + 300_000_000_000
+    code, _ = run_job(tmp_path, [*live, "--no-gc"], handler, later, capsys)
+    assert code == job.EXIT_OK
+    rows = stockcore.lake_read_features(
+        str(tmp_path / "lake" / "features"), "market=KR/scope=MARKET/period=2026-09"
+    )["rows"]
+    index = [row for row in rows if row["feature_id"] == fg.INDEX_ID]
+    assert len(index) == 1 and index[0]["ts_ns"] == later and index[0]["value"] is not None
+    assert any(row["feature_id"] == fg.DAILY_ID for row in rows)
+
+
+def test_job_commits_collected_rows_when_the_derive_fails(tmp_path, capsys, monkeypatch) -> None:
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("격리된 파일이 있다")
+
+    monkeypatch.setattr(job, "read_committed", broken)
+    argv = [
+        *kis_argv(tmp_path, "--set", "intraday", "--derive", "kr_fear_greed"),
+        "--commit",
+        "--no-gc",
+    ]
+    code, _ = run_job(tmp_path, argv, Kis(), INTRADAY_NS, capsys)
+    assert code == job.EXIT_LAKE
+    rows = stockcore.lake_read_features(
+        str(tmp_path / "lake" / "features"), "market=KR/scope=MARKET/period=2026-09"
+    )["rows"]
+    assert len(rows) == 20  # 수집 행은 들어갔다(산출 행만 없음)
+    assert any("derive RuntimeError" in line for line in job_manifests(tmp_path)[-1]["skipped"])
+
+
+def test_job_refuses_the_wrong_root_missing_keys_and_missing_cache(tmp_path, capsys) -> None:
     code, _ = run_job(
         tmp_path,
         ["--provider", "cnn", "--lake-root", str(tmp_path / "lake" / "canonical")],
@@ -442,6 +887,20 @@ def test_job_refuses_the_wrong_root_and_missing_keys(tmp_path, capsys) -> None:
         capsys,
     )
     assert code == job.EXIT_LAKE
+    code, _ = run_job(
+        tmp_path, ["--provider", "cnn", "--lake-root", str(tmp_path / "features")], Kis(),
+        INTRADAY_NS, capsys,
+    )  # fmt: skip
+    assert code == job.EXIT_LAKE  # …/features 라도 lake 아래가 아니면 거부
+    code = job.main(
+        kis_argv(tmp_path, "--set", "intraday"),
+        client=httpx.Client(transport=httpx.MockTransport(Kis())),
+        environ={},
+        now_ns=lambda: INTRADAY_NS,
+    )
+    out = capsys.readouterr().out
+    assert code == job.EXIT_PROVIDER
+    assert "KIS_QUOTE_APP_KEY" in json.loads(out.strip().splitlines()[-1])["error"]
     code = job.main(
         [
             "--provider",
@@ -452,9 +911,7 @@ def test_job_refuses_the_wrong_root_and_missing_keys(tmp_path, capsys) -> None:
             str(tmp_path / "lake" / "features"),
         ],
         client=httpx.Client(transport=httpx.MockTransport(Kis())),
-        environ={},
+        environ=ENV,
         now_ns=lambda: INTRADAY_NS,
     )
-    out = capsys.readouterr().out
-    assert code == job.EXIT_PROVIDER
-    assert "KIS_QUOTE_APP_KEY" in json.loads(out.strip().splitlines()[-1])["error"]
+    assert code == job.EXIT_PROVIDER  # 토큰 캐시 없이 돌지 않는다

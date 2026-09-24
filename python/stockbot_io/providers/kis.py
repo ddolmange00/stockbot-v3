@@ -4,8 +4,8 @@
 
 * 키는 환경변수 **이름**으로만 읽는다(env 파일 로드 없음). 값은 로그·예외·manifest 어디에도 없다.
 * 주문 능력이 구조적으로 없다 — GET 만, 경로는 ``/uapi/…/quotations/`` · ``/uapi/…/ranking/`` 만,
-  TR id 는 시세 접두(``FH`` 국내 · ``HH`` 해외)만 받는다. 계좌 변수(`KIS_QUOTE_ACCOUNT_NO` 등)가
-  보이면 시작하지 않는다(`stock-stream` 부트 가드와 같은 목록).
+  TR id 는 시세 접두(``FH`` 국내 · ``HH`` 해외)와 휴장일 조회 ``CTCA0903R`` 하나만 받는다. 계좌 변수
+  (`KIS_QUOTE_ACCOUNT_NO` 등)가 보이면 시작하지 않는다(`stock-stream` 부트 가드와 같은 목록).
 * `stockbot` import 0 — 레거시 러너의 `stockbot/shared/kis/auth.py` 를 부르지 않고, 대신 **같은
   토큰 캐시 파일·형식·잠금**을 쓴다. 같은 앱키의 발급 한도(분당 1회, EGW00133)를 두 코드가 나눠
   쓰므로 한쪽이 발급한 토큰을 다른 쪽이 그대로 써야 한다:
@@ -52,6 +52,8 @@ FORBIDDEN_QUOTE_VARS = (
     "KIS_QUOTE_ACNT_PRDT_CD",
 )
 QUOTE_TR_PREFIXES = ("FH", "HH")
+#: 접두가 시세 꼴이 아닌 조회 TR — 국내 휴장일 조회(개장일 ``opnd_yn``) 하나.
+QUOTE_TR_IDS = frozenset({"CTCA0903R"})
 QUOTE_PATH_MARKERS = ("/quotations/", "/ranking/")
 
 TOKEN_PATH = "/oauth2/tokenP"
@@ -153,13 +155,15 @@ class KisQuoteClient:
         self._last_call: float | None = None
         #: 이 실행이 새로 발급했는가(manifest 사실 — 캐시 재사용과 구분).
         self.issued_token = False
+        #: 발급한 토큰을 캐시에 쓰지 못한 사유(예외 종류). None = 썼거나 발급하지 않았다.
+        self.cache_error: str | None = None
 
     # ── public ─────────────────────────────────────────────────────────────
     def get(self, path: str, tr_id: str, params: Mapping[str, str]) -> dict[str, Any]:
         """시세 TR 한 번. 성공(`rt_cd == "0"`) 본문을 돌려준다."""
         if not path.startswith("/uapi/") or not any(m in path for m in QUOTE_PATH_MARKERS):
             raise ProviderError(f"시세 경로가 아니다: {path}")
-        if not tr_id.startswith(QUOTE_TR_PREFIXES):
+        if not (tr_id.startswith(QUOTE_TR_PREFIXES) or tr_id in QUOTE_TR_IDS):
             raise ProviderError(f"시세 TR 이 아니다: {tr_id}")
         force = False
         last = f"{tr_id}: 시도 없음"
@@ -183,7 +187,8 @@ class KisQuoteClient:
                 )
             except httpx.HTTPError as exc:
                 last = f"{tr_id}: 전송 실패 ({type(exc).__name__})"
-                self._backoff(attempt)
+                if attempt < MAX_RETRIES:
+                    self._backoff(attempt)
                 continue
             body = _json_object(response)
             msg_cd = str(body.get("msg_cd") or "") if body is not None else ""
@@ -288,20 +293,24 @@ class KisQuoteClient:
                 "expires_at_iso": self._expires_at.isoformat(),
             }
         )
-        # 원자적 교체(같은 디렉터리 tmp → os.replace). 실패는 이 실행의 토큰을 무효로 만들지 않는다 —
-        # 캐시는 발급 횟수를 줄이는 최적화다.
-        with contextlib.suppress(OSError):
+        # 원자적 교체(같은 디렉터리 tmp → os.replace). 실패는 이 실행의 토큰을 무효로 만들지 않지만
+        # 다음 실행(과 레거시 러너)이 다시 발급하게 되므로 사유를 남긴다(`cache_error` → manifest).
+        tmp: str | None = None
+        try:
             self._cache.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(
                 dir=self._cache.parent, prefix=self._cache.name, suffix=".tmp"
             )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(payload)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(tmp, self._cache)
-            finally:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            _replace(tmp, self._cache, self._sleep)
+            tmp = None
+        except OSError as exc:
+            self.cache_error = type(exc).__name__
+        finally:
+            if tmp is not None:
                 with contextlib.suppress(OSError):
                     os.unlink(tmp)
 
@@ -316,6 +325,19 @@ class KisQuoteClient:
 
     def _backoff(self, attempt: int) -> None:
         self._sleep(BACKOFF_BASE_S * (2**attempt))
+
+
+def _replace(tmp: str, target: Path, sleep: Callable[[float], None]) -> None:
+    """`os.replace` — Windows 에서 다른 프로세스가 대상 파일을 잠깐 열고 있으면 거부되므로(PermissionError)
+    짧게 세 번 다시 한다. 그래도 안 되면 예외를 그대로 올린다."""
+    for attempt in range(3):
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError:
+            if attempt == 2:
+                raise
+            sleep(0.05 * (attempt + 1))
 
 
 def _json_object(response: httpx.Response) -> dict[str, Any] | None:
@@ -399,6 +421,7 @@ __all__ = [
     "FORBIDDEN_QUOTE_VARS",
     "PAPER_URLS",
     "PROD_URLS",
+    "QUOTE_TR_IDS",
     "KisQuoteClient",
     "QuoteCredentials",
     "token_cache_path",
