@@ -61,7 +61,7 @@ describe('ui.briefing.v1', () => {
     expect(s.status).toBe('LIVE');
     expect(s.ai?.kst_date).toBe('2026-09-23');
     expect(s.state?.as_of_basis).toBe('EXPORT_CUTOFF');
-    expect(stateLine(s.state!, NOW_A).text).toBe('LIVE · export 시각 기준 12:00:00 (1분 전)');
+    expect(stateLine(s.state!, NOW_A).text).toBe('실시간 · export 시각 기준 12:00:00 (1분 전)');
   });
 
   it('외부 = 네 구획 각자 상태 · 제품 AI 요약', () => {
@@ -86,7 +86,7 @@ describe('ui.sector_flow.v1', () => {
     const f = env.data.flows;
     expect(f.state.as_of).toBeNull();
     expect(f.state.as_of_date).toBe('2026-09-22');
-    expect(stateLine(f.state, NOW_A).text).toBe('LIVE · 기준일 2026-09-22');
+    expect(stateLine(f.state, NOW_A).text).toBe('실시간 · 기준일 2026-09-22');
     expect(f.boards?.map((b) => b.board)).toEqual(['KOSPI', 'KOSDAQ']);
   });
 
@@ -200,7 +200,7 @@ describe('ui.calendar.v1', () => {
     expect(calendarInterp(cpi)).toBe('ACTUAL_ABOVE_CONSENSUS · 서프라이즈 0.1 · 확인 CONFIRMED');
   });
 
-  it('원천 절의 구획 상태 4개(칸 머리 "원천 LIVE n/m")', () => {
+  it('원천 절의 구획 상태 4개(칸 머리 "원천 n/m 실시간")', () => {
     expect(env.data.source_states.map(([name, s]) => `${name}:${s.health}`)).toEqual(['kr_earnings:LIVE', 'kr_macro:LIVE', 'macro_analysis:LIVE', 'us:LIVE']);
   });
 
@@ -305,7 +305,7 @@ describe('ui.event_radar.v1', () => {
     // 방향·리스크 칸에 그린 것 밖의 원문 칸만 따로(모달 "영향 종목 · 반응"), 규칙 문장 키는 없다.
     expect(Object.keys(r.rest).sort()).toEqual(['as_of', 'intraday_status', 'kr_next_session', 'policy_version']);
     expect(steps(medium.interpretation, r)[3]?.lines).toEqual([
-      '반응 확인 POSITIVE_CONFIRMED',
+      '판정 긍정 반응 확인',
       '반응 축 미국 2년물 · +5분 −0.0102% · +30분 −0.0305%',
       '반응 축 달러지수 · +5분 −0.012% · +30분 −0.041%',
       '반응 축 나스닥 · +5분 +0.08% · +30분 +0.21%',
@@ -363,8 +363,8 @@ describe('ui.automation.v1 · ui.candidate_row.v1', () => {
     expect(new Map(kr.lane_status ?? []).get('INVALIDATED')).toEqual({ status: 'UNSUPPORTED', missing_capability: 'INVALIDATION_FEED' });
     const lanes = laneSummary(kr.lane_counts, kr.lane_status);
     expect(lanes.unknown).toBe(1);
-    expect(lanes.text).toContain('INVALIDATED —(UNSUPPORTED · INVALIDATION_FEED)');
-    expect(lanes.text).toContain('WATCHING 2');
+    expect(lanes.text).toContain('무효 —(미지원 · INVALIDATION_FEED)');
+    expect(lanes.text).toContain('관찰 2');
     // lane_status 가 없는 생산자(서버 반영 전)도 받는다.
     const older = raw('automation');
     delete older.data.markets.KR.lane_status;

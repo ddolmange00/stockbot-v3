@@ -20,6 +20,7 @@
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import { say } from '../../glossary';
   import { oneLine } from './event';
 
   let { event }: { event: EventRow } = $props();
@@ -29,8 +30,19 @@
     event.at ? kstStamp(event.at, now.minute) : (event.date ?? (event.filed_date ? `제출 ${event.filed_date}` : '시각 없음')),
   );
   const said = $derived(oneLine(event.interpretation, event.reaction));
-  /** 원문 줄이 없을 때 = 해석의 사유 원문(없으면 행의 사유 — 뉴스는 "기사 본문 미수집 …"). */
-  const why = $derived(event.interpretation?.blank_reason ?? event.blank_reason);
+  /**
+   * 원문 줄이 없을 때 = 해석의 사유 원문(없으면 행의 사유 — 뉴스는 "기사 본문 미수집 …") + 문서·AI 요약 상태(서버 필드를 화면 말로 —
+   * 사유 문장에는 코드가 없다).
+   */
+  const why = $derived.by(() => {
+    const i = event.interpretation;
+    const states = [
+      i?.document_status ? `문서 ${say('document', i.document_status, i.document_status)}` : null,
+      i?.status ? `AI 요약 ${say('status', i.status, i.status)}` : null,
+    ].filter(Boolean);
+    const base = i?.blank_reason ?? event.blank_reason;
+    return base === null ? null : `${base}${states.length ? ` (${states.join(' · ')})` : ''}`;
+  });
 
   function openEvent() {
     overlays.open('modal', { type: 'event', source: 'events', id: event.id });
@@ -46,8 +58,8 @@
     <span class="tnum">{when}</span>
     <span class="type">{EVENT_TYPE_LABEL[event.type]}</span>
     {#if event.market}<span class="mkt">{event.market}</span>{/if}
-    {#if event.importance}<span class="imp">{event.importance}</span>{/if}
-    {#if event.classification?.category_label}<span class="cls">{event.classification.category_label}</span>{/if}
+    {#if event.importance}<span class="imp">{say('importance', event.importance, event.importance)}</span>{/if}
+    {#if event.classification?.category_label}<span class="cls">{say('category', event.classification.category_label, event.classification.category_label)}</span>{/if}
     {#if event.source?.name}<span class="src">{event.source.name}</span>{/if}
   </p>
   <button type="button" class="title" onclick={openEvent}>{event.title ?? event.id}</button>

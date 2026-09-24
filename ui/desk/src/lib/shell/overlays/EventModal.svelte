@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { say } from '../../glossary';
   /**
    * P-06 이벤트 모달(§6 · §15) — 사건(ui.event_radar.v1 항목) 또는 일정(ui.calendar.v1 행)을 id 로 찾아 그린다.
    * 사건: 유형·시각(처음 본 시각 따로)·출처 · 분류 칩(해석 아님) · 4단 해석(원문 기반 칸만, 빈 칸은 생산자 사유 원문) ·
    *   영향 종목 칩(→ 모달을 닫고 P-01) · 반응 · 원문 발췌(접힘) · AI 메모(제목 기반 — 4단 밖) · [원문 열기 ↗](https 만).
-   * 일정: 예상(설문)·nowcast(모델)·발표·이전(수정) · 결정론 해석 · 발표 뒤 반응 · 출처.
+   * 일정: 예상(설문)·모델 예측·발표·이전(수정) · 결정론 해석 · 발표 뒤 반응 · 출처(원 코드는 제목 툴팁).
    * 값이 없거나 최신 응답에서 사라졌으면 그렇다고 적는다(지어내지 않음).
    */
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
@@ -63,12 +64,12 @@
         {#if ev.seen_at}<span class="dim">처음 본 시각 {kstStamp(ev.seen_at, now.ms)}</span>{/if}
         {#if ev.filed_date}<span class="dim tnum">제출일 {ev.filed_date}</span>{/if}
         {#if ev.source?.name}<span>{ev.source.name}</span>{/if}
-        {#if ev.importance}<span class="chip">{ev.importance}</span>{/if}
+        {#if ev.importance}<span class="chip">{say('importance', ev.importance, ev.importance)}</span>{/if}
       {:else if cal}
-        <span class="chip">{cal.kind === 'MACRO' ? '매크로' : '실적'}</span>
+        <span class="chip">{say('calendarKind', cal.kind, cal.kind)}</span>
         <span class="mono">{cal.market}</span>
         <span class="tnum">{cal.date}{cal.at ? ` ${kstHm(cal.at)} KST` : ''}</span>
-        {#if cal.code}<span class="mono dim">{cal.code}</span>{/if}
+
       {:else}
         <span class="dim">{source === 'events' ? 'ui.event_radar.v1' : 'ui.calendar.v1'} · {id}</span>
       {/if}
@@ -79,7 +80,7 @@
     {#if ev}
       {#if ev.classification && (ev.classification.category_label || ev.classification.form_label || ev.classification.risk_level)}
         <p class="chips">
-          {#each [ev.classification.category_label, ev.classification.form_label, ev.classification.risk_level] as c, i (i)}
+          {#each [say('category', ev.classification.category_label, ''), ev.classification.form_label ?? '', say('risk', ev.classification.risk_level, '')] as c, i (i)}
             {#if c}<span class="chip">{c}</span>{/if}
           {/each}
           <span class="dim">분류(해석 아님)</span>
@@ -106,8 +107,8 @@
           </ol>
           {@const why = [
             ev.interpretation.blank_reason,
-            ev.interpretation.status ? `해석 상태 ${ev.interpretation.status}` : null,
-            ev.interpretation.document_status ? `문서 ${ev.interpretation.document_status}` : null,
+            ev.interpretation.status ? `해석 상태 ${say('status', ev.interpretation.status, ev.interpretation.status)}` : null,
+            ev.interpretation.document_status ? `문서 ${say('document', ev.interpretation.document_status, ev.interpretation.document_status)}` : null,
           ].filter((x): x is string => !!x)}
           {#if why.length}
             <p class="dim why">{why.join(' · ')}</p>
@@ -166,8 +167,8 @@
           <dd class="tnum">{cal.expected ? withRowUnit(cal, cal.expected.survey_consensus) : '—'}{cal.expected?.consensus_source ? ` · ${jsonText(cal.expected.consensus_source)}` : ''}</dd>
         </div>
         <div>
-          <dt>nowcast(모델)</dt>
-          <dd class="tnum">{cal.expected ? withRowUnit(cal, cal.expected.model_nowcast) : '—'}{cal.expected?.model_nowcast_source ? ` · ${jsonText(cal.expected.model_nowcast_source)}` : ''}</dd>
+          <dt>모델 예측</dt>
+          <dd class="tnum">{cal.expected ? withRowUnit(cal, cal.expected.model_nowcast) : '—'}{cal.expected?.model_nowcast_source ? ` · ${typeof cal.expected.model_nowcast_source === 'string' ? say('quality', cal.expected.model_nowcast_source, cal.expected.model_nowcast_source) : jsonText(cal.expected.model_nowcast_source)}` : ''}</dd>
         </div>
         <div>
           <dt>발표</dt>
@@ -211,7 +212,7 @@
         {/if}
       </section>
       {#if cal.earnings}<p class="rx">{entriesText(cal.earnings)}</p>{/if}
-      {#if cal.source?.attribution}<p class="dim">출처 표시 — {jsonText(cal.source.attribution)}</p>{/if}
+      {#if cal.source?.attribution}<p class="dim">출처 — {typeof cal.source.attribution === 'string' ? say('quality', cal.source.attribution, cal.source.attribution) : jsonText(cal.source.attribution)}</p>{/if}
     {:else if topic.env !== null}
       <p class="dim">이 {source === 'events' ? '사건' : '일정'}이 최신 응답에 없습니다(id {id}).</p>
     {:else if error}

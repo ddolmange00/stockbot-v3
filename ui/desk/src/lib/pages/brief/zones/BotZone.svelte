@@ -12,6 +12,7 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import SkKeyValues from '../../../widgets/skeleton/SkKeyValues.svelte';
+  import { say } from '../../../glossary';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import TopicBody from '../TopicBody.svelte';
   import { basisLabel, laneSummary, type ZoneLine } from '../view';
@@ -25,7 +26,7 @@
   const safety = $derived(desk.safety.env?.data ?? null);
   const markets = $derived<Market[]>(market === 'all' ? ['KR', 'US'] : [market]);
   /** 골격 줄 = 값 줄과 같은 수(모드·러너·진입·보유·대기·오늘 체결 + 시장마다 레인·as-of). */
-  const labels = $derived(['모드', '러너', '진입', '보유', '대기', '오늘 체결', ...markets.flatMap((m) => [`레인 ${MARKET_LABEL[m]}`, `as-of ${MARKET_LABEL[m]}`])]);
+  const labels = $derived(['운용', '러너', '진입', '보유', '진입 대기', '오늘 체결', ...markets.flatMap((m) => [`시나리오 ${MARKET_LABEL[m]}`, `기준 시각 ${MARKET_LABEL[m]}`])]);
 
   const meta = $derived.by((): ZoneLine | string => {
     const env = topic.env;
@@ -35,12 +36,12 @@
       .filter((s): s is string => typeof s === 'string')
       .sort();
     const at = stamps.at(-1) ?? null;
-    const text = at ? `최근 as-of ${kstStamp(at, now.ms)} (${ago(at, now.ms)})` : '요약 as-of 없음';
+    const text = at ? `최근 기록 ${kstStamp(at, now.ms)} (${ago(at, now.ms)})` : '요약 기록 시각 없음';
     return { tone: at ? 'ok' : 'muted', text, tip: text };
   });
 
   function yesNo(v: boolean | null | undefined, yes: string, no: string): string {
-    return v === null || v === undefined ? '—' : v ? yes : no;
+    return v === null || v === undefined ? '확인 불가' : v ? yes : no;
   }
 
   /** 진입 — KILL 이 켜져 있으면 진입 정지 여부와 무관하게 "차단 · KILL"(셸 안전 값 그대로). */
@@ -54,7 +55,7 @@
       .join(' · ');
     if (e?.paused === true) return { text: '정지', tone: 'warn', tip: why || null };
     if (e?.paused === false) return { text: killUnknown ? '개방 · KILL 미상' : '개방', tone: killUnknown ? 'muted' : 'ok', tip: why || null };
-    return { text: '—', tone: 'muted', tip: why || '진입 상태 미상' };
+    return { text: '확인 불가', tone: 'muted', tip: why || '진입 상태 미상' };
   });
 
   type Count = 'holding_count' | 'waiting_count' | 'today_fill_count';
@@ -65,7 +66,7 @@
       const v = a ? a[key] : null;
       return { m, v, why: a ? a.blank_reason : `${MARKET_LABEL[m]} 요약 없음` };
     });
-    const text = parts.map((p) => `${markets.length > 1 ? `${MARKET_LABEL[p.m]} ` : ''}${p.v ?? '—'}`).join(' · ');
+    const text = parts.map((p) => `${markets.length > 1 ? `${MARKET_LABEL[p.m]} ` : ''}${p.v ?? '확인 불가'}`).join(' · ');
     const why = parts.filter((p) => p.why).map((p) => `${MARKET_LABEL[p.m]}: ${p.why}`);
     return { text, tip: why.length ? why.join(' · ') : null };
   }
@@ -99,19 +100,19 @@
       {@const waiting = perMarket(env.data.markets, 'waiting_count')}
       {@const fills = perMarket(env.data.markets, 'today_fill_count')}
       <dl class="kv">
-        <div><dt>모드</dt><dd class="mono">{safety?.mode ?? '—'}</dd></div>
+        <div><dt>운용</dt><dd>{say('mode', safety?.mode, '확인 불가')}{safety?.order_capability === 'DISABLED' ? ' · 주문 없음' : ''}</dd></div>
         <div><dt>러너</dt><dd><span use:tip={safety?.runner?.blank_reason ?? null}>{yesNo(safety?.runner?.alive, '가동', '정지')}</span></dd></div>
         <div><dt>진입</dt><dd><span class="tone-{entry.tone}" use:tip={entry.tip}>{entry.text}</span></dd></div>
         <div><dt>보유</dt><dd class="tnum"><span use:tip={holding.tip}>{holding.text}</span></dd></div>
-        <div><dt>대기</dt><dd class="tnum"><span use:tip={waiting.tip}>{waiting.text}</span></dd></div>
+        <div><dt>진입 대기</dt><dd class="tnum"><span use:tip={waiting.tip}>{waiting.text}</span></dd></div>
         <div><dt>오늘 체결</dt><dd class="tnum"><span use:tip={fills.tip}>{fills.text}</span></dd></div>
         {#each markets as m (m)}
           {@const a = env.data.markets[m]}
           {@const l = lanes(a, m)}
           {@const t = asOf(a, m)}
           <!-- 긴 값(레인 목록 · as-of + 근거)은 좁은 칸에서 이름 아래 전폭 줄로 — 말줄임 없이 접힌다. -->
-          <div class="wide"><dt>레인 {MARKET_LABEL[m]}</dt><dd><span use:tip={l.tip}>{l.text}</span></dd></div>
-          <div class="wide"><dt>as-of {MARKET_LABEL[m]}</dt><dd class="tnum"><span use:tip={t.tip}>{t.text}</span></dd></div>
+          <div class="wide"><dt>시나리오 {MARKET_LABEL[m]}</dt><dd><span use:tip={l.tip}>{l.text}</span></dd></div>
+          <div class="wide"><dt>기준 시각 {MARKET_LABEL[m]}</dt><dd class="tnum"><span use:tip={t.tip}>{t.text}</span></dd></div>
         {/each}
       </dl>
     {/snippet}
@@ -152,7 +153,7 @@
     overflow-wrap: anywhere;
   }
 
-  /* 좁은 칸(12열 중 2열 등): 레인 · as-of 는 이름 줄 아래 전폭 값 줄. */
+  /* 좁은 칸(300px 이하 — 390 폭 등): 레인 · as-of 는 이름 줄 아래 전폭 값 줄. */
   @container (max-width: 300px) {
     .wide dt,
     .wide dd {

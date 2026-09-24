@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
-   * 캘린더·매크로(§5.1 · §15) — 위: 날짜 띠(서버 `today_kst` 앞뒤 7일, 날짜별 건수 — 누르면 그 날 목록), 아래: 그 날의 시각순 목록
-   * (서버 순서). 띠 밖 행은 "띠 밖 〈n〉건" + [전체 목록]으로 닿는다(지난 발표의 결과·해석까지 — §15 화면 규칙(검수 반영)).
+   * 캘린더·매크로(§5.1 · §15) — 위: 월 달력(일요일 시작 · 날짜마다 건수 · 오늘 표시 · 달 넘기기, 2026-09-24 대표님 "일정은 날짜
+   * 카드가 아니라 달력으로" — 누르면 그 날 목록), 아래: 그 날의 시각순 목록(서버 순서). 보이는 달 밖 행은 "이 달 밖 〈n〉건" +
+   * [전체 목록]으로 닿는다(지난 발표의 결과·해석까지 — §15 화면 규칙(검수 반영)).
    * 필터 = 시장(머리줄) · 실적만. 중요도는 생산자가 주지 않아 계약 공백 칸(D6). 행을 누르면 P-06.
    * 미장 지표는 설문 예상(survey_consensus)과 모델 예측(model_nowcast)을 다른 칸으로.
    */
@@ -21,7 +22,7 @@
   import Region from './Region.svelte';
   import RowDefects from './RowDefects.svelte';
   import TopicBody from './TopicBody.svelte';
-  import { byMarket, countByDate, dayLabel, dayParts, generatedLine, outsideStrip, sourcesLine, STRIP_SPAN, stripDays } from './view';
+  import { byMarket, dayLabel, generatedLine, monthDates, monthGrid, outsideDays, shiftMonth, sourcesLine, WEEKDAYS } from './view';
 
   let { market }: { market: BriefMarket } = $props();
 
@@ -30,14 +31,14 @@
   let picked = $state<string | null>(null);
 
   const LIST_ROWS = 10;
-  /** 띠 칸 수(앞뒤 STRIP_SPAN 일 + 오늘) — 골격도 같은 수. */
-  const STRIP_CELLS = STRIP_SPAN * 2 + 1;
+  /** 보고 있는 달을 오늘 달에서 몇 달 옮겼나. */
+  let monthShift = $state(0);
   const COLUMNS = [
     { label: '시각(KST)', width: '84px' },
     { label: '시장', width: '56px' },
     { label: '지표·실적', width: '200px' },
     { label: '예상(설문)', width: '96px', align: 'end' as const },
-    { label: 'nowcast', width: '84px', align: 'end' as const },
+    { label: '모델 예측', width: '84px', align: 'end' as const },
     { label: '발표', width: '84px', align: 'end' as const },
     { label: '이전(수정)', width: '104px', align: 'end' as const },
     { label: '해석' },
@@ -54,7 +55,7 @@
   const depth = $derived(market === 'all' ? `${DEPTH.KR} · ${DEPTH.US}` : DEPTH[market]);
 
   const topic = $derived(desk.calendar);
-  /** 띠 머리 = 원천 구획 상태(§15 state), 원천 절이 없으면 봉투 생성 시각. */
+  /** 달력 머리 = 원천 구획 상태(§15 state), 원천 절이 없으면 봉투 생성 시각. */
   const line = $derived.by(() => {
     const env = topic.env;
     if (!env) return null;
@@ -62,13 +63,28 @@
   });
   const failed = $derived(topic.env === null && currentError(topic) !== null);
   const today = $derived(topic.env?.data.today_kst ?? null);
-  const days = $derived(today ? stripDays(today) : []);
+  /** 보이는 달 = 오늘 달 + 옮긴 만큼(오늘을 모르면 null — 격자 자리만 둔다). */
+  const month = $derived(today ? shiftMonth(today.slice(0, 7), monthShift) : null);
+  const days = $derived(month ? monthDates(month) : []);
+  const grid = $derived(month ? monthGrid(month) : Array.from({ length: 35 }, () => null));
+  const monthTitle = $derived(month ? `${month.slice(0, 4)}년 ${Number(month.slice(5, 7))}월` : '달력');
   const scoped = $derived.by(() => {
     const rows = byMarket(topic.env?.data.rows ?? [], market);
     return earningsOnly ? rows.filter((r) => r.kind === 'EARNINGS') : rows;
   });
-  const counts = $derived(countByDate(scoped, days));
-  const outside = $derived(outsideStrip(scoped, days));
+  /** 날짜 → 건수 · 시장별 건수(툴팁). */
+  const perDay = $derived.by(() => {
+    const map = new Map<string, { n: number; markets: Map<string, number> }>();
+    for (const r of scoped) {
+      if (r.date === null) continue;
+      const e = map.get(r.date) ?? { n: 0, markets: new Map<string, number>() };
+      e.n += 1;
+      e.markets.set(r.market ?? '시장 미상', (e.markets.get(r.market ?? '시장 미상') ?? 0) + 1);
+      map.set(r.date, e);
+    }
+    return map;
+  });
+  const outside = $derived(outsideDays(scoped, days));
   const day = $derived(picked !== null && days.includes(picked) ? picked : today);
   const list = $derived(showAll ? scoped : day ? scoped.filter((r) => r.date === day) : []);
   const columns = $derived(showAll ? ALL_COLUMNS : COLUMNS);
@@ -90,67 +106,60 @@
     showAll = false;
   }
 
-  /** 좁은 화면에서 띠가 가로로 밀릴 때, 처음 그릴 때 오늘 칸이 보이게 둔다(스크롤 위치만 — 배치는 그대로). */
-  function centerToday(node: HTMLElement, key: string | null) {
-    const center = () => {
-      const cell = node.querySelector<HTMLElement>('[data-today]');
-      if (!cell || node.scrollWidth <= node.clientWidth) return;
-      node.scrollLeft = cell.offsetLeft - (node.clientWidth - cell.offsetWidth) / 2;
-    };
-    requestAnimationFrame(center);
-    return {
-      update(next: string | null) {
-        if (next !== key) {
-          key = next;
-          requestAnimationFrame(center);
-        }
-      },
-    };
+  function dayTip(d: string): string {
+    const e = perDay.get(d);
+    if (!e) return `${dayLabel(d)} · 0건`;
+    return `${dayLabel(d)} · ${e.n}건 — ${[...e.markets].map(([m, n]) => `${m} ${n}`).join(' · ')}`;
   }
+
 </script>
 
 <div class="cal">
-  <section aria-labelledby="cal-week">
-    <h2 id="cal-week" class="h">
-      날짜 띠 — 오늘 앞뒤 {STRIP_SPAN}일 · 날짜별 건수{#if line}<span class="gen tone-{line.tone}" use:tip={line.tip}>{line.text}</span>{/if}
-    </h2>
-    <ol class="week" use:centerToday={today}>
-      {#each Array.from({ length: STRIP_CELLS }, (_, i) => i) as i (i)}
-        <li>
-          {#if days[i]}
-            {@const isToday = days[i] === today}
-            {@const p = dayParts(days[i])}
-            <button
-              type="button"
-              class="day"
-              class:past={today !== null && days[i] < today}
-              aria-pressed={!showAll && days[i] === day}
-              aria-label="{dayLabel(days[i])}{isToday ? ' 오늘' : ''} · {counts[i]}건"
-              data-today={isToday ? '' : undefined}
-              onclick={() => pickDay(days[i])}
-            >
-              <span class="dl tnum">{p.md}<span class="wd">{p.wd}</span></span>
-              <span class="n tnum">{counts[i]}</span>
-              {#if isToday}<span class="today">오늘</span>{/if}
-            </button>
-          {:else if failed}
-            <span class="day" aria-hidden="true"><span class="dl">—</span></span>
-          {:else}
-            <span class="day" aria-hidden="true">
-              <Skeleton width="min(44px, 90%)" height="11px" />
-              <Skeleton width="min(28px, 60%)" height="18px" />
-            </span>
-          {/if}
-        </li>
+  <section aria-labelledby="cal-month" class="month">
+    <header class="mh">
+      <h2 id="cal-month" class="mt">{monthTitle}</h2>
+      <div class="nav" role="group" aria-label="달 옮기기">
+        <button type="button" aria-label="이전 달" disabled={!month} onclick={() => (monthShift -= 1)}>‹</button>
+        <button type="button" class="now" disabled={!month || monthShift === 0} onclick={() => (monthShift = 0)}>이번 달</button>
+        <button type="button" aria-label="다음 달" disabled={!month} onclick={() => (monthShift += 1)}>›</button>
+      </div>
+      {#if line}<span class="gen tone-{line.tone}" use:tip={line.tip}>{line.text}</span>{/if}
+    </header>
+    <div class="grid" role="group" aria-label="{monthTitle} 날짜별 일정 수">
+      {#each WEEKDAYS as w, i (w)}<span class="wd" class:sun={i === 0} class:sat={i === 6}>{w}</span>{/each}
+      {#each grid as d, i (i)}
+        {#if d}
+          {@const e = perDay.get(d)}
+          <button
+            type="button"
+            class="cell"
+            class:today={d === today}
+            class:sel={!showAll && d === day}
+            class:past={today !== null && d < today}
+            class:none={!e}
+            aria-pressed={!showAll && d === day}
+            aria-label={dayTip(d)}
+            use:tip={dayTip(d)}
+            onclick={() => pickDay(d)}
+          >
+            <span class="num tnum">{Number(d.slice(8, 10))}</span>
+            {#if d === today}<span class="tag">오늘</span>{/if}
+            {#if e}<span class="cnt tnum">{e.n}건</span>{/if}
+          </button>
+        {:else if failed || month}
+          <span class="cell blank" aria-hidden="true"></span>
+        {:else}
+          <span class="cell blank" aria-hidden="true"><Skeleton width="18px" height="12px" /></span>
+        {/if}
       {/each}
-    </ol>
+    </div>
   </section>
 
   <div class="bar">
     <div class="filters" role="group" aria-label="일정 필터">
       <ToggleChip label="실적만" pressed={earningsOnly} ontoggle={() => (earningsOnly = !earningsOnly)} />
       <ToggleChip label="전체 목록" pressed={showAll} ontoggle={() => (showAll = !showAll)} />
-      <span class="out tnum">{#if topic.env}띠 밖 {outside}건{/if}</span>
+      <span class="out tnum">{#if topic.env}이 달 밖 {outside}건{/if}</span>
     </div>
     <ContractGap field="중요도" reason="생산자 중요도 미제공" compact />
     <p class="note">{depth}</p>
@@ -166,7 +175,7 @@
             {#if env.data.blank_reason}
               <Blank reason={env.data.blank_reason} compact />
             {:else if day === null && !showAll}
-              <p class="none">서버 today_kst 없음 — 날짜 띠를 만들 수 없음(받은 {env.data.rows.length}건 · [전체 목록]으로 보기)</p>
+              <p class="none">서버 today_kst 없음 — 달력을 만들 수 없음(받은 {env.data.rows.length}건 · [전체 목록]으로 보기)</p>
             {:else}
               <p class="none">{showAll ? '전체' : day} 행 0건 — 받은 {env.data.rows.length}건 중 시장·실적 필터가 맞는 행 없음</p>
             {/if}
@@ -212,7 +221,7 @@
     min-width: 0;
   }
 
-  /* 날짜 띠(15칸)가 페이지를 넓히지 않게 — 띠는 제 안에서 가로로 밀린다. */
+  /* 달력·목록 표가 페이지를 넓히지 않게 — 넓은 표는 제 틀 안에서 가로로 밀린다. */
   .cal > * {
     min-width: 0;
   }
@@ -241,84 +250,143 @@
     color: var(--crit);
   }
 
-  /* 띠 = 가로 한 줄. 칸이 모자라면 띠 안에서만 가로로 밀린다(페이지 가로 넘침 0). */
-  .week {
+  /* 월 달력 — 상자 대신 가는 선 격자(칸 사이 1px). 오늘 = 날짜 둘레 원, 선택 = 한 단계 밝은 면 + 날짜 밑줄(색에만 기대지 않음). */
+  .month {
     display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(72px, 1fr);
-    gap: 6px;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: thin;
-    padding-bottom: 2px;
+    gap: 12px;
   }
 
-  .day {
-    position: relative;
-    width: 100%;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-content: center;
-    justify-items: start;
-    gap: 6px;
-    height: 76px;
-    padding: 0 8px;
-    overflow: hidden;
-    text-align: left;
-    background: var(--s1);
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-    transition: border-color var(--dur-hover) var(--ease);
+  .mh {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 16px;
   }
 
-  button.day:hover {
-    border-color: var(--line2);
-  }
-
-  .day.past .n {
-    color: var(--ink2);
-  }
-
-  /* 선택 = 테두리 색 + 날짜 밑줄(색에만 기대지 않는다). */
-  .day[aria-pressed='true'] {
-    border-color: var(--accent);
-  }
-
-  .day[aria-pressed='true'] .dl {
+  .mt {
+    font-size: var(--fs-20);
+    font-weight: 600;
+    letter-spacing: -0.01em;
     color: var(--ink);
-    text-decoration: underline;
-    text-decoration-thickness: 2px;
-    text-underline-offset: 3px;
   }
 
-  .dl {
-    max-width: 100%;
-    font-size: var(--fs-12);
+  .nav {
+    display: inline-flex;
+    gap: 4px;
+  }
+
+  .nav button {
+    min-width: 32px;
+    height: 28px;
+    padding: 0 8px;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+    border-radius: var(--r-chip);
+    transition:
+      color var(--dur-hover) var(--ease),
+      background var(--dur-hover) var(--ease);
+  }
+
+  .nav button:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--s2);
+  }
+
+  .nav button:disabled {
     color: var(--ink3);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    opacity: 0.5;
+  }
+
+  .nav .now {
+    font-size: var(--fs-13);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--line);
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
   }
 
   .wd {
-    margin-left: 4px;
+    padding: 8px 10px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    background: var(--bg);
   }
 
-  .n {
-    font: 600 var(--fs-18) / 1 var(--f-mono);
+  .wd.sun {
+    color: var(--up);
+  }
+
+  .wd.sat {
+    color: var(--down);
+  }
+
+  .cell {
+    position: relative;
+    display: grid;
+    align-content: space-between;
+    justify-items: start;
+    min-height: 76px;
+    padding: 8px 10px;
+    text-align: left;
+    background: var(--bg);
+    transition: background var(--dur-hover) var(--ease);
+  }
+
+  button.cell:hover {
+    background: var(--s1);
+  }
+
+  .cell.sel {
+    background: var(--s2);
+  }
+
+  .cell.sel .num {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 4px;
+  }
+
+  .num {
+    display: inline-grid;
+    place-items: center;
+    min-width: 26px;
+    height: 26px;
+    margin: -4px 0 0 -6px;
+    border-radius: 50%;
+    font: 500 var(--fs-14) / 1 var(--f-mono);
     color: var(--ink);
   }
 
-  .today {
+  .cell.past .num,
+  .cell.none .num {
+    color: var(--ink3);
+  }
+
+  .cell.today .num {
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+    color: var(--ink);
+  }
+
+  .tag {
     position: absolute;
-    right: 6px;
-    bottom: 6px;
-    font-size: 10px;
-    line-height: 1;
-    padding: 2px 4px;
-    border-radius: 2px;
-    color: var(--ink);
-    background: var(--s3);
+    top: 10px;
+    right: 10px;
+    font-size: 11px;
+    color: var(--accent);
+  }
+
+  .cnt {
+    font: 500 var(--fs-13) / 1 var(--f-mono);
+    color: var(--ink2);
+  }
+
+  .cell.blank {
+    background: var(--bg);
   }
 
   .bar {
@@ -412,14 +480,13 @@
   }
 
   @media (max-width: 760px) {
-    .week {
-      grid-auto-columns: 64px;
-      gap: 4px;
+    .cell {
+      min-height: 56px;
+      padding: 6px;
     }
 
-    .day {
-      height: 64px;
-      padding: 0 6px;
+    .tag {
+      display: none;
     }
   }
 </style>

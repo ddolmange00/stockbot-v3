@@ -15,7 +15,7 @@ const section = (name: string): Loose => (data.sections as Loose[]).find((s) => 
 const fact = (sectionName: string, label: string): unknown => (section(sectionName).facts as Loose[]).find((f) => f.label === label)!.value;
 
 describe('형태 분류(shapeOf)', () => {
-  it('리포트 본문 = 중첩 객체 — 키는 생산자 순서 그대로, ai 는 객체, 구획 목록은 객체 배열(표)', () => {
+  it('리포트 본문 = 중첩 객체 — 키는 생산자 순서 그대로, ai 는 객체, 구획 목록은 객체 배열(표 — 식별 열 name 먼저)', () => {
     const shape = shapeOf(data);
     expect(shape.kind).toBe('object');
     if (shape.kind !== 'object') return;
@@ -23,16 +23,16 @@ describe('형태 분류(shapeOf)', () => {
     expect(shapeOf(data.ai).kind).toBe('object');
     const sections = shapeOf(data.sections);
     expect(sections.kind).toBe('table');
-    if (sections.kind === 'table') expect(sections.columns).toEqual(['facts', 'health', 'missing_capabilities', 'name']);
+    if (sections.kind === 'table') expect(sections.columns).toEqual(['name', 'facts', 'health', 'missing_capabilities']);
   });
 
-  it('사실 값: 스칼라 객체(시장 맥락) = 키/값 · 객체 배열(시나리오 전이 50행) = 표(열 = 키)', () => {
+  it('사실 값: 스칼라 객체(시장 맥락) = 키/값 · 객체 배열(시나리오 전이 50행) = 표(식별 열 symbol 먼저, 나머지는 처음 나온 순서)', () => {
     const ctx = shapeOf(fact('breadth', 'market_context'));
     expect(ctx).toEqual({ kind: 'object', entries: [['advance_ratio', 0.54], ['asof_session', '2026-09-22']] });
     const events = shapeOf(fact('scenario_changes', 'scenario_transition_events'));
     expect(events.kind).toBe('table');
     if (events.kind !== 'table') return;
-    expect(events.columns).toEqual(['event', 'n', 'symbol']);
+    expect(events.columns).toEqual(['symbol', 'event', 'n']);
     expect(events.rows.length).toBe(50);
   });
 
@@ -47,19 +47,19 @@ describe('형태 분류(shapeOf)', () => {
   });
 });
 
-describe('표 열 = 키 합집합(처음 나온 순서)', () => {
+describe('표 열 = 키 합집합(식별 열 먼저, 나머지는 처음 나온 순서)', () => {
   it('[더보기]로 붙인 facts 페이지 행도 같은 열 — 값 50행 + 골든 페이지(전체 120 중 100번부터 20행)', () => {
     const page = factsPage.data.values as Loose[];
     expect([factsPage.data.offset, factsPage.data.total_count, page.length]).toEqual([100, 120, 20]);
     const rows = [...(fact('scenario_changes', 'scenario_transition_events') as Loose[]), ...page];
     expect(rows.length).toBe(70);
-    expect(tableColumns(rows)).toEqual(['event', 'n', 'symbol']);
+    expect(tableColumns(rows)).toEqual(['symbol', 'event', 'n']);
   });
 
-  it('키가 다른 행이 섞이면 처음 나온 순서로 합친다', () => {
+  it('키가 다른 행이 섞이면 식별 열(symbol 등) 먼저, 나머지는 처음 나온 순서로 합친다', () => {
     const ctx = fact('breadth', 'market_context') as Loose;
     const first = (fact('scenario_changes', 'scenario_transition_events') as Loose[])[0];
-    expect(tableColumns([ctx, first, ctx])).toEqual(['advance_ratio', 'asof_session', 'event', 'n', 'symbol']);
+    expect(tableColumns([ctx, first, ctx])).toEqual(['symbol', 'advance_ratio', 'asof_session', 'event', 'n']);
   });
 });
 
@@ -79,9 +79,12 @@ describe('스칼라 서식(formatScalar)', () => {
     expect(formatScalar(-0.0102)).toEqual({ kind: 'number', text: '−0.0102', exact: null, long: false });
   });
 
-  it('null = "—"(원문 null 은 툴팁) · bool = true/false · 문자열 = 원문 그대로', () => {
+  it('null = "—"(원문 null 은 툴팁) · bool = 예/아니오(원문은 툴팁) · 문자열 = 원문 그대로 · 사전에 있는 코드는 화면 말', () => {
     expect(formatScalar(data.ai.blank_reason)).toEqual({ kind: 'null', text: '—', exact: 'null', long: false });
-    expect(formatScalar(section('scenario_changes').facts[0].truncated)).toEqual({ kind: 'bool', text: 'true', exact: null, long: false });
+    expect(formatScalar(section('scenario_changes').facts[0].truncated)).toEqual({ kind: 'bool', text: '예', exact: 'true', long: false });
+    expect(formatScalar(false)).toEqual({ kind: 'bool', text: '아니오', exact: 'false', long: false });
+    expect(formatScalar('WATCHING')).toEqual({ kind: 'string', text: '관찰', exact: '원 코드 WATCHING', long: false });
+    expect(formatScalar('NOT_A_KNOWN_CODE')).toEqual({ kind: 'string', text: 'NOT_A_KNOWN_CODE', exact: null, long: false });
     expect(formatScalar(data.briefing_id)).toEqual({ kind: 'string', text: 'brief_20260923_intraday_2', exact: null, long: false });
   });
 

@@ -1,5 +1,6 @@
 <!-- 출처(속도 결합): RewampUI velocity-marquee-text — Made by Palak, https://github.com/palakonweb (palakonweb/Rewamp-UI 45e2460e, MIT CLI·"you own the code"), Svelte 5 + WAAPI 로 다시 씀 -->
 <script lang="ts">
+  import { say } from '../glossary';
   /**
    * T3 지수 테이프 — plan/UI.md §4.2. ui.index_strip.v1 의 테이프 7항목(§14 TAPE_KEYS, 이 순서)의 한 줄 요약(값·등락, 한국 관례 색).
    * - 상태(LIVE·STALE·CLOSE·MISSING)는 서버 판정 그대로. 일봉 종가(trade_date)는 시각 대신 거래일을 칩에 적는다.
@@ -284,7 +285,7 @@
     else parts.push(`값 없음${it.blank_reason ? ` — ${it.blank_reason}` : ''}`);
     if (!changeShown(it)) parts.push(`등락 없음 — ${it.blank_reason ?? '등락 기준 없음'}`);
     else if (it.change_pct !== null) parts.push(pct(it.change_pct));
-    if (it.status !== 'LIVE') parts.push(it.status === 'STALE' && it.as_of ? `STALE as-of ${kstStamp(it.as_of)}` : it.status);
+    if (it.status !== 'LIVE') parts.push(it.status === 'STALE' && it.as_of ? `지연 as-of ${kstStamp(it.as_of)}` : say('status', it.status));
     if (it.trade_date) parts.push(`${it.trade_date} 일봉 종가`);
     return parts.join(' ');
   }
@@ -403,7 +404,7 @@
       {:else if it.status === 'STALE'}
         <StaleChip asOf={it.as_of} tradeDate={it.trade_date} />
       {:else}
-        <span class="st st-{it.status.toLowerCase()}">{it.status}{#if it.trade_date}{' '}{tradeDay(it.trade_date)}{/if}</span>
+        <span class="st st-{it.status.toLowerCase()}">{it.status === 'CLOSE' ? '마감' : say('status', it.status)}{#if it.trade_date}{' '}{tradeDay(it.trade_date)}{/if}</span>
       {/if}
     </button>
   </li>

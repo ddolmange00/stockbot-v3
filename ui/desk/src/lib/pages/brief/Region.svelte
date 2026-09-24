@@ -28,15 +28,12 @@
 </div>
 
 <style>
+  /* 상자 없이 — 목록·본문은 제 줄 구분선과 여백으로 나뉜다(2026-09-24 대표님 "박스에 쳐박아놔서"). */
   .region {
     box-sizing: content-box;
     display: grid;
     align-content: start;
     min-width: 0;
-    padding: 4px 12px;
-    background: var(--s1);
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
   }
 
   .empty {

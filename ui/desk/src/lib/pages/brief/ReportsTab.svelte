@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { REPORT_KEY_LABELS, say } from '../../glossary';
   /**
    * 세션 리포트(§5.1 · §15) — 색인(ui.session_report_index.v1) → 날짜·종류(장전 · 장중 · 장마감)·차수 선택 → 본문
    * (ui.session_report.v1: 구획마다 사실 목록. 목록 값은 50행 + "전체 〈n〉 중 50", 나머지는 [더보기]로 facts 페이지 50행씩).
@@ -194,7 +195,7 @@
   {/if}
 
   {#if market !== 'KR'}
-    <p class="note">미장 세션 리포트 — 생산자 미확인(§8 패리티: 확인 필요)</p>
+    <p class="note">미장 세션 리포트는 아직 생산자가 없어 국장 리포트만 보입니다.</p>
   {/if}
 
   <div class="cols">
@@ -226,19 +227,19 @@
                 {#each r.sections as s, si (si)}
                   <div class="section">
                     <p class="sname">
-                      <b>{s.name}</b>
-                      {#if s.health}<span class="health">{s.health}</span>{/if}
+                      <b use:tip={`원 이름 ${s.name}`}>{say('reportKey', s.name, s.name)}</b>
+                      {#if s.health}<span class="health">{say('status', s.health, s.health)}</span>{/if}
                       {#if s.missing_capabilities.length}<span class="miss">빠진 능력 {s.missing_capabilities.join(' · ')}</span>{/if}
                     </p>
                     <dl class="facts">
                       {#each s.facts as f, fi (fi)}
                         {@const slot = slots.get(factKey(s.name, f.label)) ?? null}
                         <div>
-                          <dt>{f.label}</dt>
+                          <dt use:tip={`원 이름 ${f.label}`}>{say('reportKey', f.label, f.label)}</dt>
                           <dd>
                             {#if Array.isArray(f.value)}
                               <!-- 목록 = 받은 50행 + [더보기]로 받은 행을 이어 붙인 한 값(객체 목록이면 표 행이 이어진다). -->
-                              <div class="fv"><ValueView value={[...f.value, ...(slot?.values ?? [])]} /></div>
+                              <div class="fv"><ValueView value={[...f.value, ...(slot?.values ?? [])]} labels={REPORT_KEY_LABELS} /></div>
                               {#if hasMore(f, slot) || f.truncated || (f.total_count !== null && f.total_count > shownCount(f, slot))}
                                 <p class="count">
                                   전체 {slot?.total ?? f.total_count ?? '—'} 중 {shownCount(f, slot)}
@@ -252,7 +253,7 @@
                               {#if slot?.error}<ErrorState error={slot.error} compact onretry={() => loadMore(s.name, f, r)} />{/if}
                               {#if slot?.refusal}<Blank reason={slot.refusal} compact />{/if}
                             {:else}
-                              <div class="fv"><ValueView value={f.value} /></div>
+                              <div class="fv"><ValueView value={f.value} labels={REPORT_KEY_LABELS} /></div>
                             {/if}
                           </dd>
                         </div>
@@ -284,7 +285,7 @@
                   <div>
                     <dt>상태</dt>
                     <dd>
-                      {#if s.status === 'STALE'}<StaleChip asOf={s.ai?.generated_at ?? null} />{:else}{s.status ?? `판정 없음${s.blank_reason ? ` — ${s.blank_reason}` : ''}`}{/if}
+                      {#if s.status === 'STALE'}<StaleChip asOf={s.ai?.generated_at ?? null} />{:else}{s.status ? say('status', s.status, s.status) : `판정 없음${s.blank_reason ? ` — ${s.blank_reason}` : ''}`}{/if}
                     </dd>
                   </div>
                 </dl>

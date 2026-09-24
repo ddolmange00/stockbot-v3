@@ -1,0 +1,45 @@
+/**
+ * 코드 → 화면 말 사전 — 아는 코드는 한국어, 모르는 코드는 원문 그대로(숨기지 않는다), `KIND:detail` 은 앞부분만 옮긴다.
+ */
+import { describe, expect, it } from 'vitest';
+import { codeText, codeTip, REPORT_KEY_LABELS, say, term } from './glossary';
+
+describe('term · say', () => {
+  it('아는 코드 = 한국어 + 원 코드 보존', () => {
+    expect(term('lane', 'ENTERED')).toEqual({ text: '진입', code: 'ENTERED', known: true });
+    expect(say('strategy', 'BREAKOUT_WAIT')).toBe('돌파 대기');
+    expect(say('basis', 'LATEST_COMPLETED_KR_SESSION')).toBe('직전에 끝난 국장 세션');
+  });
+
+  it('모르는 코드 = 원문 그대로(known false) — 화면이 "번역 없음" 툴팁을 단다', () => {
+    const t = term('strategy', 'NEW_PLAYBOOK');
+    expect(t).toEqual({ text: 'NEW_PLAYBOOK', code: 'NEW_PLAYBOOK', known: false });
+    expect(codeTip(t)).toBe('번역 없음 — 생산자 원 코드 NEW_PLAYBOOK');
+    expect(codeTip(term('lane', 'READY'))).toBe('원 코드 READY');
+  });
+
+  it('KIND:detail 은 앞부분만 옮기고 뒷부분은 원문', () => {
+    expect(say('alert', 'SECTION_BROKEN:instrument_workspaces')).toBe('구획 손상 · instrument_workspaces');
+  });
+
+  it('null·빈 값 = 호출자의 공백 글자', () => {
+    expect(term('status', null)).toBeNull();
+    expect(say('status', '', '상태 미상')).toBe('상태 미상');
+    expect(say('status', undefined)).toBe('—');
+  });
+});
+
+describe('codeText — 뜻 모를 자리의 값 코드', () => {
+  it('대문자·밑줄 식별자만 사전에서 찾고(앞 사전이 이김), 글·모르는 코드는 null', () => {
+    expect(codeText('WATCHING')).toBe('관찰');
+    expect(codeText('PENDING')).toBe('대기 중');
+    expect(codeText('KOSPI')).toBeNull();
+    expect(codeText('stale')).toBeNull();
+    expect(codeText('원문 문장')).toBeNull();
+  });
+
+  it('세션 리포트 키 이름표는 사전의 reportKey 와 같은 객체', () => {
+    expect(REPORT_KEY_LABELS.market_context).toBe('시장 맥락');
+    expect(REPORT_KEY_LABELS.is_leading).toBe('선도');
+  });
+});

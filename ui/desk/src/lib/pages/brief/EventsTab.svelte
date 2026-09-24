@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { say } from '../../glossary';
   /**
    * 이벤트(§5.1 · §15) — ui.event_radar.v1 한 흐름 피드(서버 순서). 필터 = 유형 칩(공시·뉴스·인물·지분) · 시장(머리줄) ·
    * 중요도(응답에 실제로 있는 값만 칩으로 — 뉴스·지분은 생산자 중요도가 없어 중요도를 고르면 빠진다).
@@ -74,11 +75,11 @@
       {:else}
         <ToggleChip label="전체" pressed={importance === null} ontoggle={() => (importance = null)} />
         {#each levels as lv (lv)}
-          <ToggleChip label={lv} pressed={importance === lv} ontoggle={() => (importance = importance === lv ? null : lv)} />
+          <ToggleChip label={say('importance', lv, lv)} pressed={importance === lv} ontoggle={() => (importance = importance === lv ? null : lv)} />
         {/each}
       {/if}
     </div>
-    <ContractGap field="관심종목 표지" reason="ui.event_radar.v1 행에 없음 — '관심종목만' 거르기 불가" compact />
+    <ContractGap field="관심종목만 보기" reason="사건 목록에 관심종목 표시가 아직 없음" compact />
     <span class="meta tone-{line?.tone ?? 'muted'}" use:tip={line?.tip ?? null}>{line?.text ?? ''}</span>
   </div>
 
@@ -183,12 +184,11 @@
     gap: 8px;
   }
 
-  /* 기준 폭 고정(값 전 칩 1개 · 값 뒤 여러 개여도 같은 자리) — 좁으면 묶음 안에서 가로로 민다. */
+  /* 중요도 칩은 가려지지 않게 줄을 바꾼다(가로로 밀어 숨기지 않음). */
   .levels {
     flex: 1 1 360px;
     min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
+    flex-wrap: wrap;
   }
 
   .k,

@@ -6,8 +6,8 @@
   import { desk } from '../../../data/client.svelte';
   import type { External, Row, SectionState } from '../../../data/briefing';
   import { now } from '../../../now.svelte';
-  import { tip } from '../../../shell/tooltip.svelte';
   import SkKeyValues from '../../../widgets/skeleton/SkKeyValues.svelte';
+  import { say } from '../../../glossary';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
@@ -61,7 +61,7 @@
         title: '토큰화 시장',
         state: x.tokenized_markets.state,
         size: `국장 기초 ${x.tokenized_markets.kr_underlying.length} · 현물 연동 ${x.tokenized_markets.backed_spot.length}${
-          x.tokenized_markets.counts ? ` · 전체 ${x.tokenized_markets.counts.map(([k, v]) => `${k} ${v}`).join(' · ')}` : ''
+          x.tokenized_markets.counts ? ` · 전체 ${x.tokenized_markets.counts.map(([k, v]) => `${say('source', k, k)} ${v}`).join(' · ')}` : ''
         }`,
         note: x.tokenized_markets.source,
         rows: [...x.tokenized_markets.kr_underlying, ...x.tokenized_markets.backed_spot],
@@ -79,7 +79,7 @@
         title: '외부 컨텍스트 신호',
         state: x.context_signals.state,
         size: `${x.context_signals.row_count ?? '—'}행${
-          x.context_signals.by_judgment ? ` · 판정 ${x.context_signals.by_judgment.map(([k, v]) => `${k} ${v}`).join(' · ')}` : ''
+          x.context_signals.by_judgment ? ` · ${x.context_signals.by_judgment.map(([k, v]) => `${say('judgment', k, k)} ${v}`).join(' · ')}` : ''
         }`,
         note: x.context_signals.authority ? `권한 ${x.context_signals.authority}` : null,
         rows: x.context_signals.top,
@@ -125,7 +125,7 @@
           </ul>
           <!-- 제품 AI 요약 줄은 늘 한 줄(골격의 다섯째 줄) — 값이 오거나 비어도 칸 높이가 같다. -->
           {#if x.products_ai.external_products_summary}
-            <p class="ai-line" use:tip={x.products_ai.external_products_summary}><span class="ai">AI 보조</span><span class="t1">{x.products_ai.external_products_summary}</span></p>
+            <p class="ai-line"><span class="ai">AI 보조</span><span class="t1">{x.products_ai.external_products_summary}</span></p>
           {:else}
             <p class="ai-line dim"><span class="ai">AI 보조</span><span class="t1">요약 없음 — {x.products_ai.blank_reason ?? '사유 미제공'}</span></p>
           {/if}
@@ -220,9 +220,9 @@
 
   .ai-line {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: 8px;
-    height: var(--kv-row-h);
+    min-height: var(--kv-row-h);
     min-width: 0;
     font-size: var(--fs-13);
     color: var(--ink2);
@@ -230,9 +230,8 @@
 
   .t1 {
     min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
   }
 
   .ai-line.dim {

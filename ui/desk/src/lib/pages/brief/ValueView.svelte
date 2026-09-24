@@ -7,7 +7,7 @@
    *   표가 넓으면 표 틀 안에서만 가로로 밀린다(페이지 가로 넘침 0).
    * - 스칼라 배열 = " · " 로 잇는다 · 그 밖의 배열 = 항목 목록.
    * - 스칼라 = 숫자 자릿수 구분·소수 최대 4자리(반올림했으면 원값 툴팁) · 문자열 원문(줄바꿈 허용) · null "—"(원문 null 툴팁) ·
-   *   true / false. 키별 숫자 서식 `formats`(예: coverage → 백분율)는 원값을 툴팁에 둔다.
+   *   예 / 아니오(참·거짓) · 사전에 있는 코드는 화면 말. 키별 숫자 서식 `formats`(예: coverage → 백분율)는 원값을 툴팁에 둔다.
    */
   import { tip } from '../../shell/tooltip.svelte';
   import ValueView from './ValueView.svelte';

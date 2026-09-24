@@ -1,12 +1,12 @@
 /**
- * 오늘 보드 배치(§5.1) — 폭 표·세션 표를 그대로 옮겼는지, 줄마다 열 합이 맞는지, 세션은 백엔드 값으로만 고르는지.
+ * 오늘 보드 구획 정의와 세션 규칙 — 구획마다 이름·표지·모델, 세션은 백엔드 값으로만 고르고 야간·외부 접기만 정하는지.
  * 세션 입력은 Rust 생산자 골든(safety now_a · now_b)을 계약 가드에 통과시킨 값이다(손으로 쓴 예제 없음).
  */
 import { describe, expect, it } from 'vitest';
 import { parseSafety, type MarketSession } from '../../data/contracts';
 import { fixtureTopic } from '../../fixtures/index';
 import { parseBriefMarket } from '../../router.svelte';
-import { A_BESIDE_B, DEFAULT_RULE, SESSION_RULES, ZONES, boardBasis, resolveBoard, type SessionRule } from './board';
+import { DEFAULT_RULE, SESSION_RULES, ZONES, boardBasis, sectorGroups } from './board';
 
 type Loose = Record<string, any>;
 
@@ -16,82 +16,34 @@ function goldenSession(variant: 'a' | 'b', patch?: Partial<MarketSession>): Mark
   return parseSafety(raw).data.market_session;
 }
 
-const spans = (rule: SessionRule, key: 'lg' | 'md') => resolveBoard(rule).cells.map((c) => `${c.id}${c[key]}`).join(' ');
-
-describe('폭 표(§5.1)', () => {
-  it('12열 폭 = 명세 표 그대로(A12 C5 D3 E4 F7 G2 H3 I6 J6)', () => {
-    expect(Object.entries(ZONES).map(([id, z]) => `${id}${z.lg}`).join(' ')).toBe('A12 B3 C5 D3 E4 F7 G2 H3 I6 J6');
-  });
-
-  it('기본 순서(세션 모름) = A→J · 접는 칸 없음 · 폭은 표 그대로 — B 는 A 옆(A 9 + B 3), 모든 줄이 12열이라 늘리는 칸이 없다', () => {
-    expect(spans(DEFAULT_RULE, 'lg')).toBe('A9 B3 C5 D3 E4 F7 G2 H3 I6 J6');
-    expect(resolveBoard(DEFAULT_RULE).folded).toEqual([]);
-    expect(spans(DEFAULT_RULE, 'md')).toBe('A6 B6 C6 D3 E3 F6 G3 H3 I3 J3');
-    // A 를 뺀 모든 칸이 §5.1 표 폭 그대로(A 는 B 옆이라 9).
-    for (const c of resolveBoard(DEFAULT_RULE).cells) expect(c.lg).toBe(c.id === 'A' ? A_BESIDE_B : ZONES[c.id].lg);
-  });
-
-  it('B 를 접는 세션에서는 A 12 · B 를 펴는 세션(장전)은 A 9 + B 3 이 한 줄', () => {
-    for (const key of ['kr_regular', 'kr_nxt', 'kr_post', 'us_night'] as const) {
-      expect(resolveBoard(SESSION_RULES[key]).folded).toContain('B');
-      expect(resolveBoard(SESSION_RULES[key]).cells[0]).toMatchObject({ id: 'A', lg: 12 });
+describe('구획 정의 — 편집형 고정 배치(2026-09-24)', () => {
+  it('구획 10개 = 이름 · 영문 표지 · 조회 모델을 모두 가진다', () => {
+    expect(Object.keys(ZONES)).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J']);
+    for (const z of Object.values(ZONES)) {
+      expect(z.title.length).toBeGreaterThan(0);
+      expect(z.eyebrow).toMatch(/^[A-Za-z ]+$/);
+      expect(z.model).toMatch(/^ui\./);
     }
-    expect(resolveBoard(SESSION_RULES.kr_pre).cells.slice(0, 2)).toEqual([
-      { id: 'A', lg: 9, md: 6 },
-      { id: 'B', lg: 3, md: 6 },
-    ]);
   });
 
-  it('칸이 접히거나 순서가 바뀌어 비는 줄만 그 줄 안에서 채운다 — 딱 맞는 줄은 표 폭 그대로(국장 정규: C·D 줄과 E·I 줄만 늘고 F·G·H 는 7·2·3)', () => {
-    const cells = new Map(resolveBoard(SESSION_RULES.kr_regular).cells.map((c) => [c.id, c.lg]));
-    expect([cells.get('F'), cells.get('G'), cells.get('H')]).toEqual([ZONES.F.lg, ZONES.G.lg, ZONES.H.lg]);
-    expect((cells.get('C') ?? 0) + (cells.get('D') ?? 0)).toBe(12);
-    expect((cells.get('E') ?? 0) + (cells.get('I') ?? 0)).toBe(12);
+  it('섹터 골격 묶음 — 통합은 국장·미장 둘, 시장 탭은 하나', () => {
+    expect(sectorGroups('all').map((g) => g.rows)).toEqual([25, 11]);
+    expect(sectorGroups('KR').map((g) => g.rows)).toEqual([25]);
+    expect(sectorGroups('US').map((g) => g.rows)).toEqual([11]);
   });
 });
 
-describe('세션 표(§5.1) — 먼저 보이는 칸·접히는 칸', () => {
-  it('국장 정규: A C D F G H 먼저, B·J 접힘, 모자란 줄은 12열 격자에 맞게 늘림', () => {
-    expect(spans(SESSION_RULES.kr_regular, 'lg')).toBe('A12 C8 D4 F7 G2 H3 E5 I7');
-    expect(resolveBoard(SESSION_RULES.kr_regular).folded).toEqual(['B', 'J']);
+describe('세션 규칙 — 야간·외부를 접을지만 정한다', () => {
+  it('국장 정규·장후는 접고, 장전·NXT·야간(미장)은 편다', () => {
+    expect(SESSION_RULES.kr_regular.foldNight).toBe(true);
+    expect(SESSION_RULES.kr_post.foldNight).toBe(true);
+    expect(SESSION_RULES.kr_pre.foldNight).toBe(false);
+    expect(SESSION_RULES.kr_nxt.foldNight).toBe(false);
+    expect(SESSION_RULES.us_night.foldNight).toBe(false);
   });
 
-  it('NXT(장전·장후 공통, §15): A E F I C 먼저, D·B 접힘', () => {
-    expect(spans(SESSION_RULES.kr_nxt, 'lg')).toBe('A12 E4 F8 I7 C5 G2 H3 J7');
-    expect(resolveBoard(SESSION_RULES.kr_nxt).folded).toEqual(['B', 'D']);
-  });
-
-  it('국장 장전: A 9열 옆에 B 3열, D 접힘', () => {
-    expect(spans(SESSION_RULES.kr_pre, 'lg')).toBe('A9 B3 E4 F8 J7 C5 G2 H3 I7');
-    expect(resolveBoard(SESSION_RULES.kr_pre).folded).toEqual(['D']);
-  });
-
-  it('국장 장후: A C D I E 먼저, B·J 접힘', () => {
-    expect(spans(SESSION_RULES.kr_post, 'lg')).toBe('A12 C8 D4 I7 E5 F7 G2 H3');
-    expect(resolveBoard(SESSION_RULES.kr_post).folded).toEqual(['B', 'J']);
-  });
-
-  it('야간(미장): A E J F 먼저, B·D 접힘', () => {
-    expect(spans(SESSION_RULES.us_night, 'lg')).toBe('A12 E5 J7 F7 C5 G2 H3 I7');
-    expect(resolveBoard(SESSION_RULES.us_night).folded).toEqual(['B', 'D']);
-  });
-
-  it('모든 규칙에서 줄마다 열 합 = 12(데스크톱) · 6(1100px 이하) — 줄 경계를 넘는 칸 없음, 칸은 한 번씩만', () => {
-    for (const rule of [DEFAULT_RULE, ...Object.values(SESSION_RULES)]) {
-      const { cells, folded } = resolveBoard(rule);
-      for (const [key, max] of [['lg', 12], ['md', 6]] as const) {
-        let sum = 0;
-        for (const c of cells) {
-          sum += c[key];
-          expect(sum).toBeLessThanOrEqual(max);
-          if (sum === max) sum = 0;
-        }
-        expect(sum).toBe(0);
-      }
-      const ids = [...cells.map((c) => c.id), ...folded];
-      expect(ids.length).toBe(10);
-      expect(new Set(ids).size).toBe(10);
-    }
+  it('세션을 모르면 아무것도 접지 않는다', () => {
+    expect(DEFAULT_RULE.foldNight).toBe(false);
   });
 });
 

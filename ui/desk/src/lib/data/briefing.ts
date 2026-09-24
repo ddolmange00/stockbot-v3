@@ -665,7 +665,7 @@ export interface CalendarData {
   sources: JsonObject | null;
   /** 원천 절 중 구획 상태(`state`)를 실은 것 — 이름 · 상태(응답 순서). 칸 머리 "원천 LIVE n/m". */
   source_states: [string, SectionState][];
-  /** 서버 KST 날짜(자정에 한 번 재게시) — 오늘 일정·날짜 띠는 행의 `date` 를 이것으로 거른다. */
+  /** 서버 KST 날짜(자정에 한 번 재게시) — 오늘 일정과 달력의 오늘·보이는 달은 이것으로 정한다(브라우저 날짜 아님). */
   today_kst: string | null;
   blank_reason: string | null;
   /** 화면 가드가 뺀 형식 결함 행(생산자 필드 아님). */

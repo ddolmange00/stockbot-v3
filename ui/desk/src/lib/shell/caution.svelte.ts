@@ -8,6 +8,7 @@
  * 확인(ack)은 이 브라우저에만 기록한다 — §14 에 확인 쓰기 경로가 없다(쓰기 0). 경보·조치 요청은 발생 단위
  * (경보 = code + as_of, 조치 요청 = id + since)로 기록해 새로 생기면 다시 점멸하고, 안전 조회 모델을 받을 때 지금 없는 기록은 지운다.
  */
+import { say } from '../glossary';
 import { desk } from '../data/client.svelte';
 import { snapshotLive, type HealthEnvelope, type SafetyData, type SafetyEnvelope } from '../data/contracts';
 import { STREAM_DOWN_CAUTION_MS, currentError, describeError, type FetchError, type TopicId, type TopicState, type WsState } from '../data/protocol';
@@ -173,7 +174,7 @@ export function deriveCaution(
       // 발생 id(§15 D12)가 있으면 그것이 [확인] 키 — export 가 새로 나와도 같은 발생이면 다시 점멸하지 않는다.
       key: alert.id !== null ? `alert:${alert.id}` : `alert:${alert.code}@${alert.as_of ?? '-'}`,
       kind: 'alert',
-      title: alert.code,
+      title: say('alert', alert.code, alert.code),
       detail: alert.detail,
       severity: alert.severity,
       since: alert.onset ?? alert.as_of,

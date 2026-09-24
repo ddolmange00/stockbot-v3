@@ -6,7 +6,8 @@
   import { desk } from '../../../data/client.svelte';
   import { now } from '../../../now.svelte';
   import SkKeyValues from '../../../widgets/skeleton/SkKeyValues.svelte';
-  import Blank from '../../../widgets/state/Blank.svelte';
+  import { say } from '../../../glossary';
+  import { tip } from '../../../shell/tooltip.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import TopicBody from '../TopicBody.svelte';
   import { stateLine } from '../view';
@@ -35,8 +36,11 @@
       {#snippet children(env)}
         {@const g = env.data.gap_forecast}
         {#if blankBody}
-          <Blank reason={g.state.blank_reason} compact />
-          <p class="st mono">{g.state.status ?? '—'}{g.authority ? ` · ${g.authority}` : ''}</p>
+          <p class="none">예보 없음</p>
+          <p class="why">{g.state.blank_reason ?? '사유 미제공'}</p>
+          <p class="st" use:tip={[g.state.status, g.authority].filter(Boolean).join(' · ') || null}>
+            {say('status', g.state.status, '상태 미상')}{g.authority ? ` · ${say('authority', g.authority)} — 매매 판단에 쓰지 않음` : ''}
+          </p>
         {:else}
           <dl class="kv">
             <div><dt>예보값</dt><dd class="tnum">{num(g.forecast_pct)}</dd></div>
@@ -45,7 +49,7 @@
           </dl>
           <p class="st">
             모델 <span class="mono">{g.model_version ?? '—'}</span> · 학습 {g.n_train ?? '—'}세션 · MAE {num(g.walk_forward_mae)} · 방향 적중
-            {num(g.direction_hit_rate)}{g.authority ? ` · ${g.authority}` : ''}
+            {num(g.direction_hit_rate)}{g.authority ? ` · ${say('authority', g.authority)}` : ''}
           </p>
         {/if}
       {/snippet}
@@ -79,6 +83,19 @@
   dd {
     margin: 0;
     font-family: var(--f-mono);
+  }
+
+  .none {
+    font-size: var(--fs-16);
+    font-weight: 500;
+    color: var(--ink2);
+  }
+
+  .why {
+    margin-top: 4px;
+    font-size: var(--fs-13);
+    line-height: 1.6;
+    color: var(--ink3);
   }
 
   .st {

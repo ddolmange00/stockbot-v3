@@ -1,11 +1,12 @@
 <script lang="ts">
   /**
    * D 수급 — ui.sector_flow.v1 `flows.boards`(KOSPI·KOSDAQ): 외국인·기관 순매수 20일 z(단위 없음 — 그대로), 외국인 5·20일 누적.
-   * 표는 지표 × 보드(행 = 지표 4 · 열 = 보드) — 3/12 칸(≈260px)에서도 네 지표가 가로 스크롤 없이 다 보인다.
+   * 표는 3행 × 5열(머리 + 보드 행 KOSPI · KOSDAQ, 열 = 보드 · 외국인 강도 · 기관 강도 · 외국인 누적 5일 · 20일).
    * 누적 값은 보드의 서버 `unit` · `unit_verified` 로만 표기한다(§15 flows, view.ts flowCum): 검증된 KRW = 억 · 검증된 SHARES = 주 ·
    * 검증 전 = "주"·"억" 없이 숫자 + 표 아래 "단위 미확인"(사유 `unit_verified_reason` 은 툴팁 — 키보드 포커스로도) ·
    * unit null = 숫자 + "단위 미상"과 사유 원문.
-   * 미장은 투자자 수급 원천이 없어(`us_flows: null`) "미지원" 칩 — 사유는 서버 `us_flows_blank_reason`(받기 전에는 §8 패리티 문구).
+   * 미장은 투자자 수급 원천이 없어(`us_flows: null`) 흐린 한 줄 — 사유는 서버 `us_flows_blank_reason`(받기 전에는 §8 패리티 문구).
+   * 행 클릭 → 이벤트 탭 수급 필터는 계약 공백이라 행을 누를 수 없다(plan/UI.md §13·§15 잔여).
    */
   import { desk } from '../../../data/client.svelte';
   import { now } from '../../../now.svelte';
@@ -13,8 +14,6 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import SkTable from '../../../widgets/skeleton/SkTable.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
-  import ContractGap from '../../../widgets/state/ContractGap.svelte';
-  import Unsupported from '../../../widgets/state/Unsupported.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
@@ -22,7 +21,18 @@
   import { flowCum, stateLine, type CumState, type ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
 
-  let { market, folded, ontoggle }: { market: BriefMarket; folded?: boolean; ontoggle?: () => void } = $props();
+  let {
+    market,
+    folded,
+    ontoggle,
+    embedded = false,
+  }: {
+    market: BriefMarket;
+    folded?: boolean;
+    ontoggle?: () => void;
+    /** 시장판 안에 넣을 때(2026-09-24 대표님 "수급은 국장,미장 시장 안에 같이") — 구획 머리 없이 작은 머리 줄만. */
+    embedded?: boolean;
+  } = $props();
 
   const ID: ZoneId = 'D';
   const topic = $derived(desk.sectorFlow);
@@ -34,12 +44,6 @@
     if (market !== 'US') return stateLine(flows.state, now.ms);
     return { tone: 'muted', text: `미장 미지원 — ${usReason}`, tip: usReason };
   });
-  /** 골격 열 = 명세의 보드(§5.1 D — KOSPI · KOSDAQ). 값 표의 열은 받은 보드 그대로. */
-  const COLUMNS = [
-    { label: '지표' },
-    { label: 'KOSPI', align: 'end' as const },
-    { label: 'KOSDAQ', align: 'end' as const },
-  ];
 
   const z = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`);
   const dir = (v: number | null) => (v === null || v === 0 ? '' : v > 0 ? 'up' : 'down');
@@ -53,12 +57,12 @@
     text: (b: FlowBoard) => string;
   }
 
-  /** 행 = 지표(골격과 값의 행 수가 같다). */
+  /** 열 = 지표(3행 × 5열 — 머리 + KOSPI · KOSDAQ 행, 2026-09-24 대표님 "수급은 지금 3행 5열로"). */
   const METRICS: readonly Metric[] = [
-    { label: '외국인 z20', value: (b) => b.foreign_net_z20, text: (b) => z(b.foreign_net_z20) },
-    { label: '기관 z20', value: (b) => b.inst_net_z20, text: (b) => z(b.inst_net_z20) },
-    { label: '외국인 5일', value: (b) => b.foreign_cum5_krw, text: (b) => cum(b.foreign_cum5_krw, b)?.text ?? '—' },
-    { label: '외국인 20일', value: (b) => b.foreign_cum20_krw, text: (b) => cum(b.foreign_cum20_krw, b)?.text ?? '—' },
+    { label: '외국인 강도(20일 z)', value: (b) => b.foreign_net_z20, text: (b) => z(b.foreign_net_z20) },
+    { label: '기관 강도(20일 z)', value: (b) => b.inst_net_z20, text: (b) => z(b.inst_net_z20) },
+    { label: '외국인 누적 5일', value: (b) => b.foreign_cum5_krw, text: (b) => cum(b.foreign_cum5_krw, b)?.text ?? '—' },
+    { label: '외국인 누적 20일', value: (b) => b.foreign_cum20_krw, text: (b) => cum(b.foreign_cum20_krw, b)?.text ?? '—' },
   ];
   /** 단위 원문 한 줄 — "SHARES(PRODUCER_DOC …)". */
   const unitText = (b: FlowBoard) => `${b.unit ?? '단위 없음'}${b.unit_basis ? `(${b.unit_basis})` : ''}`;
@@ -102,33 +106,47 @@
   }
 </script>
 
-<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
+{#if embedded}
+  <div class="emb">
+    <p class="eh">
+      <span class="en">수급</span>
+      {#if typeof meta === 'string'}<span class="em">{meta}</span>{:else}<span class="em tone-{meta.tone}" use:tip={meta.tip}>{meta.text}</span>{/if}
+    </p>
+    {@render body()}
+  </div>
+{:else}
+  <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
+    {@render body()}
+  </Zone>
+{/if}
+
+{#snippet body()}
   <div class="stack">
     {#if market !== 'US'}
       <TopicBody state={topic} topic="sectorFlow">
-        {#snippet skeleton()}<SkTable caption="수급 — 외국인·기관(KOSPI·KOSDAQ)" columns={COLUMNS} rows={METRICS.length} />{/snippet}
+        {#snippet skeleton()}<SkTable caption="수급 — 외국인·기관(KOSPI·KOSDAQ)" columns={[{ label: '보드' }, ...METRICS.map((m) => ({ label: m.label, align: 'end' as const }))]} rows={2} />{/snippet}
         {#snippet children(env)}
           {@const f = env.data.flows}
-          <!-- 칸 높이 = 골격(머리 + 지표 4행) — 공백 사유여도 칸이 줄지 않는다(CLS 0). -->
-          <div class="shape" style:--rows={METRICS.length}>
+          <!-- 칸 높이 = 골격(머리 + 보드 2행) — 공백 사유여도 칸이 줄지 않는다(CLS 0). -->
+          <div class="shape">
             {#if !f.boards || f.boards.length === 0}
               <Blank reason={f.state.blank_reason ?? f.blank_reason} compact />
             {:else}
               {@const boards = f.boards}
               <div class="scroll">
                 <table>
-                  <caption class="visually-hidden">수급 — 외국인·기관 순매수, 행 = 지표 · 열 = 보드</caption>
+                  <caption class="visually-hidden">수급 — 외국인·기관 순매수, 행 = 보드 · 열 = 지표</caption>
                   <thead>
                     <tr>
-                      <th scope="col">지표</th>
-                      {#each boards as b, i (i)}<th scope="col" class="end" use:tip={rowTip(b)}>{b.board}</th>{/each}
+                      <th scope="col">보드</th>
+                      {#each METRICS as mt (mt.label)}<th scope="col" class="end">{mt.label}</th>{/each}
                     </tr>
                   </thead>
                   <tbody>
-                    {#each METRICS as mt (mt.label)}
-                      <tr>
-                        <th scope="row">{mt.label}</th>
-                        {#each boards as b, i (i)}<td class="end tnum {dir(mt.value(b))}">{mt.text(b)}</td>{/each}
+                    {#each boards as b, i (i)}
+                      <tr use:tip={rowTip(b)}>
+                        <th scope="row">{b.board}</th>
+                        {#each METRICS as mt (mt.label)}<td class="end tnum {dir(mt.value(b))}">{mt.text(b)}</td>{/each}
                       </tr>
                     {/each}
                   </tbody>
@@ -148,14 +166,12 @@
           <RowDefects defects={env.data.row_defects} prefixes={['$.data.flows']} />
         {/snippet}
       </TopicBody>
-      <!-- §5.1 "행 클릭 → 이벤트 탭 수급 필터" — event_radar 에 수급 유형이 없어 계약 공백(§15 화면 규칙, 단계 뒤로). 행은 누를 수 없다. -->
-      <ContractGap field="행 클릭 → 이벤트 탭 수급 필터" reason="ui.event_radar.v1 에 수급 유형 없음 — 단계 뒤로" compact />
     {/if}
-    {#if market !== 'KR'}
-      <p><Unsupported market="미장" reason={usReason} /></p>
+    {#if market !== 'KR' && !embedded}
+      <p class="us-none">미장 — {usReason}</p>
     {/if}
   </div>
-</Zone>
+{/snippet}
 
 <style>
   .stack {
@@ -164,8 +180,41 @@
     min-width: 0;
   }
 
+  .emb {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .eh {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+  }
+
+  .en {
+    font-size: var(--fs-13);
+    font-weight: 600;
+    color: var(--ink2);
+  }
+
+  .em {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .em.tone-warn {
+    color: var(--warn);
+  }
+
+  .us-none {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
   .shape {
-    min-height: calc(var(--row-h) * (1 + var(--rows)));
+    min-height: calc(30px * 3);
     min-width: 0;
   }
 
@@ -182,7 +231,7 @@
 
   th,
   td {
-    height: var(--row-h);
+    height: 30px;
     padding: 0 8px;
     text-align: left;
     white-space: nowrap;

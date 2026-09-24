@@ -1,13 +1,13 @@
 <script lang="ts">
   /**
-   * 보드 칸 — 머리(칸 id · 이름 · 연결 상태 · 이동 링크) + 몸통. 접힌 칸은 머리 한 줄만 보이고 [펼치기]로 연다(§5.1 세션 표).
-   * 머리 오른쪽 문구 = 값이 오기 전에는 받을 조회 모델 이름, 값이 오면 구획 상태 한 줄(§15 state — 상태 색 · as-of · 사유).
-   * 좁은 칸(360px 이하)에서는 상태 문구가 이름 아래 줄로 내려간다. 문구는 말줄임 없이 접힌다(300px 이하 칸은 두 줄 자리를 늘 잡는다).
+   * 보드 구획 — 머리(영문 표지 · 이름 · 연결 상태 · 이동 링크) + 몸통. 박스 없이 위 가는 선과 여백으로 나눈다.
+   * 접힌 구획은 머리 한 줄만 보이고 [펼치기]로 연다. 머리 오른쪽 문구 = 값이 오기 전에는 받을 조회 모델 이름, 값이 오면
+   * 구획 상태 한 줄(§15 state — 상태 색 · as-of · 사유). 문구는 말줄임 없이 접힌다.
    */
   import type { Snippet } from 'svelte';
   import { router } from '../../router.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import type { ZoneId } from './board';
+  import { ZONES, type ZoneId } from './board';
   import type { ZoneLine } from './view';
 
   let {
@@ -36,8 +36,10 @@
 
 <section class="zone" class:folded aria-labelledby="zone-{id}-t" data-zone={id}>
   <header class="zh">
-    <span class="zid mono" aria-hidden="true">{id}</span>
-    <h2 id="zone-{id}-t">{title}</h2>
+    <div class="ttl">
+      <span class="eyebrow" aria-hidden="true">{ZONES[id].eyebrow}</span>
+      <h2 id="zone-{id}-t">{title}</h2>
+    </div>
     {#if line}
       <span class="meta tone-{line.tone}" use:tip={line.tip}><span class="dot" aria-hidden="true"></span>{line.text}</span>
     {:else}
@@ -54,52 +56,54 @@
 </section>
 
 <style>
+  /* 박스 없는 구획(2026-09-24 대표님 "박스 하나에 의존해서 … 하지 말라했다" · UIUX 규칙 "필요하거나 강조할 때만 박스") —
+     면·테두리·모서리 없이 위 가는 선 한 줄과 여백·글자 위계로 나눈다. */
   .zone {
     container-type: inline-size;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
     align-content: start;
-    height: 100%;
     min-width: 0;
-    background: var(--s1);
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-  }
-
-  .zone.folded {
-    height: auto;
-    grid-template-rows: auto;
+    border-top: 1px solid var(--line);
+    padding-top: 14px;
   }
 
   .zh {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    column-gap: 8px;
-    min-height: var(--zone-head-h);
-    padding: 8px 12px;
+    align-items: flex-end;
+    column-gap: 16px;
+    row-gap: 4px;
     min-width: 0;
+    margin-bottom: 16px;
   }
 
-  .zid {
+  .ttl {
+    display: grid;
+    gap: 4px;
     flex: none;
-    font-size: var(--fs-12);
-    color: var(--accent);
+  }
+
+  .eyebrow {
+    font: 500 11px / 1 var(--f-mono);
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--ink3);
   }
 
   h2 {
-    flex: none;
-    font-size: var(--fs-15);
+    font-size: var(--fs-18);
     font-weight: 600;
-    line-height: 24px;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
     color: var(--ink);
     white-space: nowrap;
   }
 
-  /* 상태 줄은 말줄임 없이 접힌다(두 줄까지 — 좁은 칸은 두 줄 자리를 늘 잡아 값이 와도 머리 높이가 그대로다). */
+  /* 상태 줄은 말줄임 없이 접힌다. */
   .meta {
-    flex: 1 1 0;
+    flex: 1 1 220px;
     min-width: 0;
+    padding-bottom: 2px;
     font-size: var(--fs-12);
     line-height: 18px;
     color: var(--ink3);
@@ -132,52 +136,26 @@
     color: var(--ink3);
   }
 
-  .act {
+  .act,
+  .fold {
     flex: none;
-    padding: 2px 4px;
-    border-radius: var(--r-chip);
+    padding-bottom: 2px;
     font-size: var(--fs-13);
     color: var(--ink2);
     white-space: nowrap;
-    transition: color var(--dur-hover) var(--ease);
+    border-bottom: 1px solid transparent;
+    transition:
+      color var(--dur-hover) var(--ease),
+      border-color var(--dur-hover) var(--ease);
   }
 
-  .act:hover {
-    color: var(--ink);
-  }
-
-  .fold {
-    flex: none;
-    height: 26px;
-    padding: 0 10px;
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    transition: background var(--dur-hover) var(--ease);
-  }
-
+  .act:hover,
   .fold:hover {
-    background: var(--s2);
     color: var(--ink);
+    border-bottom-color: var(--line2);
   }
 
   .zb {
     min-width: 0;
-    padding: 0 12px 12px;
-  }
-
-  @container (max-width: 360px) {
-    .zone:not(.folded) .meta {
-      order: 9;
-      flex-basis: 100%;
-    }
-  }
-
-  /* 12열 중 2~3열 칸(B · D · G · H — 300px 이하): 상태 줄이 두 줄로 접히므로 골격 때부터 두 줄 자리를 잡는다(CLS 0). */
-  @container (max-width: 300px) {
-    .zone:not(.folded) .meta {
-      min-height: 36px;
-    }
   }
 </style>

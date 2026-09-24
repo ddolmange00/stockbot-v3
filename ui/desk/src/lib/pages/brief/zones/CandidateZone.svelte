@@ -15,6 +15,7 @@
   import SkTable from '../../../widgets/skeleton/SkTable.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
+  import { say } from '../../../glossary';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
@@ -83,8 +84,8 @@
     const out: string[] = [];
     if (s.before_session) out.push('세션 전 스캔');
     if (s.expired) out.push('만료');
-    if (s.freshness && s.freshness !== 'fresh') out.push(s.freshness);
-    if (s.health && s.health !== 'LIVE') out.push(s.health);
+    if (s.freshness && s.freshness !== 'fresh') out.push(say('freshness', s.freshness, s.freshness));
+    if (s.health && s.health !== 'LIVE') out.push(say('status', s.health));
     return out;
   }
 
@@ -152,8 +153,8 @@
                             {:else}
                               <span class="nm dim" use:tip={r.blank_reason}>{r.name ?? '종목 코드 없음'}</span>
                             {/if}
-                            <span class="strat mono" use:tip={r.entry_strategy && r.scan_strategy ? `진입 ${r.entry_strategy} · 스캔 ${r.scan_strategy}` : null}
-                              >{r.entry_strategy ?? '—'}</span
+                            <span class="strat" use:tip={[r.entry_strategy ? `진입 전략 ${say('strategy', r.entry_strategy)} (${r.entry_strategy})` : null, r.scan_strategy ? `스캔 전략 ${say('strategy', r.scan_strategy)} (${r.scan_strategy})` : null].filter(Boolean).join(' · ') || null}
+                              >{r.entry_strategy ? say('strategy', r.entry_strategy) : '—'}</span
                             >
                           </td>
                           <td class="grade" use:tip={gradeTip(r.candidate_grade)}>{grade(r.candidate_grade)}</td>
@@ -164,8 +165,8 @@
                 {/if}
               </div>
               <!-- 순위 출처 · 등급 근거(생산자 표기) — 두 줄까지(골격도 같은 두 줄 자리). -->
-              <p class="foot" use:tip={`순위 = ${rf}${gb.length ? ` · 등급 basis = ${gb.join(', ')}` : ''}`}>
-                순위 {rf}{gb.length ? ` · 등급 basis ${gb.join(', ')}` : ''}
+              <p class="foot" use:tip={`순위 필드 ${rf}${gb.length ? ` · 등급 근거 코드 ${gb.join(', ')}` : ''}`}>
+                순위 = {rf === 'display_rank' ? '표시 순위' : '원천 순위'}{gb.length ? ` · 등급 근거 = ${gb.map((b) => say('basis', b, b)).join(', ')}` : ''}
               </p>
               <RowDefects defects={c.row_defects} cuts={c.list_cuts} />
             {/if}

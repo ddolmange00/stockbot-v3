@@ -15,16 +15,18 @@ import {
   flowCum,
   jsonText,
   krw100m,
-  outsideStrip,
+  monthDates,
+  monthGrid,
+  outsideDays,
   ratioPct,
   remaining,
   sourcesLine,
   stateLine,
-  stripDays,
+  shiftMonth,
   topRows,
   unknownMarketCount,
   unknownMarketNote,
-  upcoming,
+  nextRelease,
 } from './view';
 
 const NOW = Date.parse('2026-09-24T01:00:00Z'); // KST 10:00
@@ -82,7 +84,7 @@ describe('구획 상태 한 줄(§15 state)', () => {
   it('LIVE = 정상 색 · as-of 와 경과', () => {
     const line = stateLine(state({ health: 'LIVE', status: 'OBSERVED', as_of: '2026-09-24T00:58:00Z', as_of_basis: 'SECTION' }), NOW);
     expect(line.tone).toBe('ok');
-    expect(line.text).toBe('LIVE · as-of 09:58:00 (2분 전)');
+    expect(line.text).toBe('실시간 · as-of 09:58:00 (2분 전)');
   });
 
   it('as_of_basis = EXPORT_CUTOFF 면 관측 시각이 아니라 "export 시각 기준"', () => {
@@ -90,10 +92,10 @@ describe('구획 상태 한 줄(§15 state)', () => {
   });
 
   it('as-of 가 날짜뿐(as_of_date)이면 "기준일 …" — 나이를 만들지 않는다', () => {
-    expect(stateLine(state({ health: 'LIVE', status: 'VALID', as_of_date: '2026-09-22', as_of_basis: 'SECTION' }), NOW).text).toBe('LIVE · 기준일 2026-09-22');
+    expect(stateLine(state({ health: 'LIVE', status: 'VALID', as_of_date: '2026-09-22', as_of_basis: 'SECTION' }), NOW).text).toBe('실시간 · 기준일 2026-09-22');
   });
 
-  it('원천 여러 개 = "원천 LIVE n/m", 색 = 가장 나쁜 원천, 툴팁 = 원천마다 상태 원문', () => {
+  it('원천 여러 개 = "원천 n/m 실시간", 색 = 가장 나쁜 원천, 툴팁 = 원천마다 상태(화면 말)', () => {
     const line = sourcesLine(
       [
         ['a', state({ health: 'LIVE' })],
@@ -103,17 +105,17 @@ describe('구획 상태 한 줄(§15 state)', () => {
       NOW,
       '3건',
     );
-    expect(line).toEqual({ tone: 'warn', text: '원천 LIVE 1/3 · 3건', tip: 'a: LIVE · b: STALE · 낡음 · c: EMPTY' });
+    expect(line).toEqual({ tone: 'warn', text: '원천 1/3 실시간 · 3건', tip: 'a: 실시간 · b: 지연 · 낡음 · c: 비어 있음' });
     expect(sourcesLine([['a', state({ health: 'LIVE' })], ['b', state({ health: 'BROKEN' })]], NOW).tone).toBe('crit');
     expect(sourcesLine([['a', state({ health: 'LIVE' })]], NOW).tone).toBe('ok');
   });
 
   it('STALE·PARTIAL = 주의 색, 사유 원문을 붙인다 · BROKEN = 위험 색 · 모르면 흐리게', () => {
     const stale = stateLine(state({ health: 'STALE', blank_reason: '낡음' }), NOW);
-    expect(stale).toMatchObject({ tone: 'warn', text: 'STALE · 낡음' });
+    expect(stale).toMatchObject({ tone: 'warn', text: '지연 · 낡음' });
     expect(stateLine(state({ health: 'PARTIAL' }), NOW).tone).toBe('warn');
     expect(stateLine(state({ health: 'BROKEN', error_code: 'X' }), NOW).tone).toBe('crit');
-    expect(stateLine(state({ health: null, status: 'VALID' }), NOW)).toMatchObject({ tone: 'muted', text: 'VALID' });
+    expect(stateLine(state({ health: null, status: 'VALID' }), NOW)).toMatchObject({ tone: 'muted', text: '정상' });
   });
 });
 
@@ -148,18 +150,22 @@ describe('시장 거르기 — 행의 market 으로만', () => {
   });
 });
 
-describe('날짜 띠 · 오늘 일정 · 다음 3건', () => {
-  it('띠 = today_kst 앞뒤 7일(15일, 월·해 넘김 포함), 이름표는 요일까지', () => {
-    const days = stripDays('2026-12-29');
-    expect(days.length).toBe(15);
-    expect(days[0]).toBe('2026-12-22');
-    expect(days[7]).toBe('2026-12-29');
-    expect(days.at(-1)).toBe('2027-01-05');
+describe('월 달력 · 오늘 일정 · 다음 발표', () => {
+  it('그 달의 날짜 전부 · 일요일 시작 격자(앞뒤 빈 칸 null, 7의 배수) · 달 넘기기(해 넘김 포함), 이름표는 요일까지', () => {
+    expect(monthDates('2026-09').length).toBe(30);
+    expect(monthDates('2026-02').length).toBe(28);
+    const grid = monthGrid('2026-09');
+    // 2026-09-01 은 화요일 — 앞 빈 칸 2개(일·월).
+    expect(grid.slice(0, 3)).toEqual([null, null, '2026-09-01']);
+    expect(grid.length % 7).toBe(0);
+    expect(grid.filter((d) => d !== null).length).toBe(30);
+    expect(shiftMonth('2026-12', 1)).toBe('2027-01');
+    expect(shiftMonth('2026-01', -1)).toBe('2025-12');
     expect(addDays('2026-02-28', 1)).toBe('2026-03-01');
     expect(dayLabel('2026-09-24')).toBe('09.24 (목)');
   });
 
-  it('날짜별 건수는 행의 date 로만 세고, 띠 밖(날짜 없음 포함) 행은 따로 센다', () => {
+  it('날짜별 건수는 행의 date 로만 세고, 보이는 달 밖(날짜 없음 포함) 행은 따로 센다', () => {
     const rows = [
       cal({ id: '1', date: '2026-09-24' }),
       cal({ id: '2', date: '2026-09-24' }),
@@ -167,15 +173,15 @@ describe('날짜 띠 · 오늘 일정 · 다음 3건', () => {
       cal({ id: '4', date: '2026-10-02' }),
       cal({ id: '5', date: null }),
     ];
-    const days = stripDays('2026-09-24');
+    const days = monthDates('2026-09');
     const counts = countByDate(rows, days);
-    expect(counts[7]).toBe(2);
-    expect(counts[0]).toBe(1);
+    expect(counts[23]).toBe(2);
+    expect(counts[16]).toBe(1);
     expect(counts.reduce((a, b) => a + b, 0)).toBe(3);
-    expect(outsideStrip(rows, days)).toBe(2);
+    expect(outsideDays(rows, days)).toBe(2);
   });
 
-  it('다음 3건 = 발표 시각이 지금 뒤인 행을 서버 순서 앞에서부터, 시각 없는 행은 셀 수 없다', () => {
+  it('다음 발표 = 발표 시각이 지금 뒤인 첫 행(서버 순서), 시각 없는 행은 셀 수 없다', () => {
     const rows = [
       cal({ id: 'past', date: '2026-09-24', at: '2026-09-24T00:30:00Z' }),
       cal({ id: 'dateonly', date: '2026-09-24' }),
@@ -184,7 +190,8 @@ describe('날짜 띠 · 오늘 일정 · 다음 3건', () => {
       cal({ id: 'n3', date: '2026-09-24', at: '2026-09-24T12:30:00Z' }),
       cal({ id: 'n4', date: '2026-09-24', at: '2026-09-24T13:00:00Z' }),
     ];
-    expect(upcoming(rows, NOW).map((r) => r.id)).toEqual(['n1', 'n2', 'n3']);
+    expect(nextRelease(rows, NOW)).toEqual({ row: rows[2], at: '2026-09-24T01:30:00Z' });
+    expect(nextRelease(rows.slice(0, 2), NOW)).toBeNull();
   });
 
   it('남은 시간 문구', () => {

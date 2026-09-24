@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { say } from '../glossary';
   /**
    * 주의 띠 — plan/UI.md §4.3 (ML-076). 상단 바 바로 아래 레이아웃 안의 한 줄(패널을 덮지 않음).
    * 평상 = 정상 램프 + 스냅샷 as-of · 이상 = 호박 램프 + 원인 한 문장 + [확인] · 확인 뒤 = 고정 호박 · 해소 = 평상 복귀.
@@ -60,7 +61,7 @@
   {:else if first}
     <span class="label">{caution.lamp === 'blink' ? '주의' : '주의 · 확인됨'}</span>
     <span class="text" title={first.detail ?? first.title}>
-      {#if first.severity}<span class="sev mono">{first.severity}</span>{/if}
+      {#if first.severity}<span class="sev">{say('severity', first.severity)}</span>{/if}
       <span class="title">{first.title}</span>{#if first.detail}<span class="detail">{' — '}{first.detail}</span>{/if}
       {#if first.kind === 'alert' && first.since}<span class="dim tnum">{' · '}{kstStamp(first.since, now.ms)}</span>{/if}
       {#if view.lastKnown}<span class="dim">{' · '}마지막 수신값 포함</span>{/if}

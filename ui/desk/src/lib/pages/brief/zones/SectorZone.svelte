@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * C 섹터 강도 — ui.sector_flow.v1. 국장 = `kr_rs.sectors` 25개(서버 순서 = 순위), 미장 = `us_sectors` 섹터 ETF 11개.
+   * C 섹터 강도 — ui.sector_flow.v1. 국장 = `kr_rs.sectors` 25개(서버 순서 = RS 순위), 미장 = `us_sectors` 섹터 ETF 11개(등락률 순).
+   * 통합에서는 시장마다 상위 10개만, 국장·미장 탭에서는 전체(2026-09-24 대표님 "통합에서는 섹터 상위 10개만 … 국장탭 미장탭 각각에서 전체").
    * 막대 = 받은 값의 0 기준 양방향(국장 rs_pct · 미장 change_pct), 한국 관례 색. 선도·부진은 생산자 표지(is_leading·is_lagging)만.
    * 미장은 실시간 축(live)을 그리고, 실시간 행이 없으면 그 사유와 함께 일간 축(daily)을 따로 표기한다 — 두 축을 합치지 않는다.
    * 막대를 누르면 P-07 섹터 퀵. [지도에서 보기] = 칸 머리 링크.
@@ -23,6 +24,9 @@
   let { market, folded, ontoggle }: { market: BriefMarket; folded?: boolean; ontoggle?: () => void } = $props();
 
   const ID: ZoneId = 'C';
+  /** 통합에서 시장마다 보이는 섹터 수. */
+  const TOP = 10;
+  const top = <T,>(rows: T[]) => (market === 'all' ? rows.slice(0, TOP) : rows);
   const topic = $derived(desk.sectorFlow);
   const data = $derived(topic.env?.data ?? null);
 
@@ -59,8 +63,10 @@
     }));
   }
 
+  /** 미장 섹터 ETF — 등락률 높은 순(값 없는 행은 뒤). 순서만 바꾸고 값은 그대로. */
   function usBars(rows: Row[]): Bar[] {
-    return rows.map((r, i) => {
+    const ranked = [...rows].sort((a, b) => (numberField(b, 'change_pct') ?? -Infinity) - (numberField(a, 'change_pct') ?? -Infinity));
+    return ranked.map((r, i) => {
       const symbol = textField(r, 'symbol');
       const label = textField(r, 'label') ?? symbol ?? `#${i + 1}`;
       const value = numberField(r, 'change_pct');
@@ -92,23 +98,23 @@
             {@const sectors = d.kr_rs.sectors}
             <!-- 구획이 없으면(null) "0섹터"가 아니라 "—" + 사유. -->
             {@render group(
-              `국장 · RS ${sectors === null ? '—' : `${sectors.length}섹터`}${d.kr_rs.ref_date ? ` · 기준 ${d.kr_rs.ref_date}` : ''}`,
-              krBars(sectors ?? []),
+              `국장 · RS ${sectors === null ? '—' : market === 'all' ? `상위 ${Math.min(TOP, sectors.length)} / ${sectors.length}섹터` : `${sectors.length}섹터`}${d.kr_rs.ref_date ? ` · 기준 ${d.kr_rs.ref_date}` : ''}`,
+              top(krBars(sectors ?? [])),
               d.kr_rs.state.blank_reason ?? d.kr_rs.blank_reason,
-              SECTOR_SHAPE.KR,
+              market === 'all' ? TOP : SECTOR_SHAPE.KR,
             )}
           {/if}
           {#if market !== 'KR'}
             {@const live = d.us_sectors.live}
             {@const daily = d.us_sectors.daily}
             {#if live.rows && live.rows.length > 0}
-              {@render group(`미장 · 섹터 ETF ${live.rows.length} · 실시간`, usBars(live.rows), null, SECTOR_SHAPE.US)}
+              {@render group(`미장 · 섹터 ETF ${market === 'all' ? `상위 ${Math.min(TOP, live.rows.length)} / ${live.rows.length}` : live.rows.length} · 실시간`, top(usBars(live.rows)), null, market === 'all' ? TOP : SECTOR_SHAPE.US)}
             {:else}
               {@render group(
                 `미장 · 섹터 ETF ${daily.rows === null ? '—' : daily.rows.length} · 일간${daily.kst_date ? ` ${daily.kst_date}` : ''} (실시간 없음 — ${live.blank_reason ?? '사유 미제공'})`,
-                usBars(daily.rows ?? []),
+                top(usBars(daily.rows ?? [])),
                 daily.blank_reason,
-                SECTOR_SHAPE.US,
+                market === 'all' ? TOP : SECTOR_SHAPE.US,
               )}
             {/if}
           {/if}

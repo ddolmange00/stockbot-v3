@@ -176,12 +176,12 @@
 
     <section aria-labelledby="sm-{entry.id}-mv">
       <h3 id="sm-{entry.id}-mv">상승·하락 상위 5</h3>
-      <ContractGap field="구성 종목 상·하위 5" reason="원천 구획 없음 — 단계 7 지도 모델에서 채움" compact />
+      <ContractGap field="구성 종목 상·하위 5" reason="시장 지도 단계에서 채움" compact />
     </section>
 
     <section aria-labelledby="sm-{entry.id}-ev">
       <h3 id="sm-{entry.id}-ev">관련 이벤트 3</h3>
-      <ContractGap field="관련 이벤트" reason="원천 구획 없음 — 단계 7 지도 모델에서 채움" compact />
+      <ContractGap field="관련 이벤트" reason="시장 지도 단계에서 채움" compact />
     </section>
   </div>
 

@@ -1,37 +1,42 @@
 <script lang="ts">
-  /** 계약 공백 — 점선 칸 "계약 공백 · 〈필드〉 생산자 없음 — 〈사유〉"(§4.6). 0·"-" 로 채우지 않는다. `compact` = 좁은 칸용 작은 글씨. */
+  /**
+   * 계약 공백 — "〈필드〉: 아직 생산자 없음 — 〈사유〉"(§4.6). 0·"-" 로 채우지 않는다. 상자 없이 흐린 한 줄(2026-09-24 대표님
+   * "박스에 쳐박아놔서") — 앞의 빈 원이 "값이 아니라 공백"임을 표시한다. `compact` = 좁은 칸용 작은 글씨.
+   */
   let { field, reason, compact = false }: { field: string; reason: string; compact?: boolean } = $props();
 </script>
 
 <p class="gap" class:compact>
-  <span class="tag">계약 공백</span>
-  <span><b>{field}</b> 생산자 없음 — {reason}</span>
+  <span class="mk" aria-hidden="true"></span>
+  <span><b>{field}</b> — 아직 생산자 없음 · {reason}</span>
+  <span class="visually-hidden">(계약 공백)</span>
 </p>
 
 <style>
   .gap {
     display: flex;
-    flex-wrap: wrap;
-    gap: 4px 8px;
-    padding: 8px 12px;
-    font-size: var(--fs-14);
-    border: 1px dashed var(--line2);
-    border-radius: var(--r-chip);
-    color: var(--ink2);
+    align-items: baseline;
+    gap: 8px;
+    font-size: var(--fs-13);
+    line-height: 1.55;
+    color: var(--ink3);
   }
 
   .compact {
-    padding: 4px 8px;
     font-size: var(--fs-12);
   }
 
-  .tag {
-    color: var(--ink3);
-    font-size: var(--fs-12);
+  .mk {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border: 1px solid var(--ink3);
+    border-radius: 50%;
+    transform: translateY(-1px);
   }
 
   b {
-    font-weight: 600;
-    color: var(--ink);
+    font-weight: 500;
+    color: var(--ink2);
   }
 </style>

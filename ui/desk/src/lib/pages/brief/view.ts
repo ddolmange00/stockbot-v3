@@ -2,6 +2,7 @@
  * 브리핑 화면 계산(순수 함수) — 값을 만들지 않는다. 받은 행을 거르고(시장·날짜), 받은 시각으로 경과·남은 시간을 적고,
  * 구획 상태(§15 state)를 칸 머리 한 줄로 옮길 뿐이다. 순서는 서버 순서 그대로.
  */
+import { say } from '../../glossary';
 import type { CalendarRow, EventRow, Row, SectionState } from '../../data/briefing';
 import type { Scalar } from '../../data/guard';
 import { ago, kstStamp } from '../../format';
@@ -39,12 +40,12 @@ function stateWhen(state: SectionState, nowMs: number): string | null {
 }
 
 /**
- * §15 구획 상태 → 칸 머리 한 줄. 상태 원문(health·status·error_code)과 사유를 그대로 싣는다.
+ * §15 구획 상태 → 칸 머리 한 줄. 상태는 화면 말(glossary)로, 원 코드(health·status·error_code)는 툴팁에, 사유는 그대로 싣는다.
  * `reasonInText = false` = 칸 몸통이 이미 사유 원문을 보이는 칸(B 갭 예보) — 머리 줄은 상태 · as-of 만(사유는 툴팁에 남는다).
  */
 export function stateLine(state: SectionState, nowMs: number, reasonInText = true): ZoneLine {
   const tone: Tone = state.health === null ? 'muted' : (HEALTH_TONE[state.health] ?? 'muted');
-  const head = state.health ?? state.status ?? '상태 미상';
+  const head = say('status', state.health ?? state.status, '상태 미상');
   const when = stateWhen(state, nowMs);
   const parts = [head];
   if (when) parts.push(when);
@@ -64,14 +65,14 @@ export function stateLine(state: SectionState, nowMs: number, reasonInText = tru
 const TONE_RANK: Record<Tone, number> = { crit: 3, warn: 2, ok: 1, muted: 0 };
 
 /**
- * 여러 원천 구획(외부 네 구획 · 이벤트 원천 · 캘린더 원천) → 칸 머리 한 줄 "원천 LIVE n/m".
+ * 여러 원천 구획(외부 네 구획 · 이벤트 원천 · 캘린더 원천) → 칸 머리 한 줄 "원천 n/m 실시간".
  * 색 = 가장 나쁜 원천(위험 > 주의 > 정상 > 흐림), 툴팁 = 원천마다 상태 원문 · as-of · 사유.
  */
 export function sourcesLine(sources: readonly (readonly [string, SectionState])[], nowMs: number, extra: string | null = null): ZoneLine {
   const lines = sources.map(([name, s]) => ({ name, line: stateLine(s, nowMs), live: s.health === 'LIVE' }));
   const tone = lines.reduce<Tone>((worst, l) => (TONE_RANK[l.line.tone] > TONE_RANK[worst] ? l.line.tone : worst), 'muted');
   const live = lines.filter((l) => l.live).length;
-  const text = `원천 LIVE ${live}/${lines.length}${extra ? ` · ${extra}` : ''}`;
+  const text = `원천 ${live}/${lines.length} 실시간${extra ? ` · ${extra}` : ''}`;
   return { tone, text, tip: lines.map((l) => `${l.name}: ${l.line.text}`).join(' · ') || text };
 }
 
@@ -110,30 +111,29 @@ export function laneSummary(
   if (counts === null) return { text: '레인 개수 없음', unknown: 0 };
   const declared = new Map(status ?? []);
   let unknown = 0;
-  const parts = counts.map(([lane, n]) => {
-    if (n !== null) return `${lane} ${n}`;
-    unknown += 1;
-    const s = declared.get(lane);
-    const why = [s?.status ?? null, s?.missing_capability ?? null].filter(Boolean).join(' · ');
-    return `${lane} —${why ? `(${why})` : '(개수 모름)'}`;
-  });
+  const rank = (lane: string) => {
+    const i = LANE_ORDER.indexOf(lane);
+    return i === -1 ? LANE_ORDER.length : i;
+  };
+  const parts = [...counts]
+    .sort((a, b) => rank(a[0]) - rank(b[0]))
+    .map(([lane, n]) => {
+      const name = say('lane', lane, lane);
+      if (n !== null) return `${name} ${intFmt.format(n)}`;
+      unknown += 1;
+      const s = declared.get(lane);
+      const why = [s?.status ? say('status', s.status) : null, s?.missing_capability ?? null].filter(Boolean).join(' · ');
+      return `${name} —${why ? `(${why})` : '(개수 모름)'}`;
+    });
   return { text: parts.length ? parts.join(' · ') : '레인 0개', unknown };
 }
 
-/** as_of 근거 이름표 — 서버 어휘(§15)를 화면 말로. 모르는 값은 원문 그대로. */
+/** 레인 순서 = 시나리오가 지나가는 차례(요청 → 관찰 → 진입 준비 → 진입), 그 뒤 종결 레인. 표에 없는 레인은 맨 뒤. */
+const LANE_ORDER: readonly string[] = ['REQUESTED', 'WATCHING', 'WATCH', 'READY', 'ENTERED', 'EXPIRED', 'INVALIDATED', 'REJECTED'];
+
+/** as_of 근거 이름표 — 서버 어휘(§15)를 화면 말로(glossary 'basis'). 모르는 값은 원문 그대로. */
 export function basisLabel(basis: string | null): string | null {
-  switch (basis) {
-    case null:
-      return null;
-    case 'EXPORT_CUTOFF':
-      return 'export 시각 기준';
-    case 'FILE_MTIME':
-      return '파일 수정 시각';
-    case 'SECTION':
-      return '구획 시각';
-    default:
-      return basis;
-  }
+  return basis === null ? null : say('basis', basis, basis);
 }
 
 /** "YYYY-MM-DD" + n일(달력 계산 — 거래일 판정 아님). */
@@ -142,25 +142,43 @@ export function addDays(day: string, n: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-/** 캘린더 날짜 띠 = 서버 `today_kst` 앞뒤 `span` 일(§15 화면 규칙(검수 반영) — 앞뒤 7일, 지난 발표의 결과까지). */
-export const STRIP_SPAN = 7;
-
-export function stripDays(today: string, span = STRIP_SPAN): string[] {
-  return Array.from({ length: span * 2 + 1 }, (_, i) => addDays(today, i - span));
+/**
+ * 캘린더 달력(2026-09-24 대표님 "일정은 날짜 카드가 아니라 달력으로") — `month` = "YYYY-MM". 그 달의 날짜 전부(날짜 순).
+ */
+export function monthDates(month: string): string[] {
+  const [y, m] = month.split('-').map(Number);
+  const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return Array.from({ length: count }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
 }
 
-/** 띠 밖 행 수 — 날짜가 띠에 없거나 날짜가 없는 행. */
-export function outsideStrip(rows: readonly { date: string | null }[], days: readonly string[]): number {
+/** 달력 격자(일요일 시작, 7열) — 1일 앞과 말일 뒤의 빈 칸은 null. 줄 수는 그 달에 맞춘다(4~6줄). */
+export function monthGrid(month: string): (string | null)[] {
+  const dates = monthDates(month);
+  const lead = new Date(`${dates[0]}T00:00:00Z`).getUTCDay();
+  const cells: (string | null)[] = [...Array.from({ length: lead }, () => null), ...dates];
+  while (cells.length % 7 !== 0) cells.push(null);
+  return cells;
+}
+
+/** "YYYY-MM" 에서 n 달 옮긴 달. */
+export function shiftMonth(month: string, n: number): string {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** 보이는 날짜 밖 행 수 — 날짜가 그 목록(보이는 달)에 없거나 날짜가 없는 행. */
+export function outsideDays(rows: readonly { date: string | null }[], days: readonly string[]): number {
   const inside = new Set(days);
   return rows.filter((r) => r.date === null || !inside.has(r.date)).length;
 }
 
-const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
+export const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'] as const;
 
 /** "09.24" · "목" — 날짜 이름표의 두 부분(시각 변환 없음). 좁은 칸은 두 줄로 쓴다. */
 export function dayParts(day: string): { md: string; wd: string } {
   const w = new Date(`${day}T00:00:00Z`).getUTCDay();
-  return { md: `${day.slice(5, 7)}.${day.slice(8, 10)}`, wd: WEEKDAY[w] ?? '' };
+  return { md: `${day.slice(5, 7)}.${day.slice(8, 10)}`, wd: WEEKDAYS[w] ?? '' };
 }
 
 /** "09.24 (목)" — 날짜 이름표(시각 변환 없음). */
@@ -169,7 +187,7 @@ export function dayLabel(day: string): string {
   return `${p.md} (${p.wd})`;
 }
 
-/** 날짜별 건수(띠의 날짜 순서대로). */
+/** 날짜별 건수(받은 날짜 순서대로). */
 export function countByDate(rows: readonly CalendarRow[], days: readonly string[]): number[] {
   return days.map((d) => rows.filter((r) => r.date === d).length);
 }
@@ -179,9 +197,10 @@ export function todayRows(rows: readonly CalendarRow[], today: string): Calendar
   return rows.filter((r) => r.date === today);
 }
 
-/** 다음 n건 — 발표 시각이 지금 뒤인 행(서버가 `at` 순으로 정렬해 준 그대로 앞에서부터). 시각 없는 행은 셀 수 없다. */
-export function upcoming(rows: readonly CalendarRow[], nowMs: number, n = 3): CalendarRow[] {
-  return rows.filter((r) => r.at !== null && Date.parse(r.at) > nowMs).slice(0, n);
+/** 다음 발표 — 발표 시각이 지금 뒤인 첫 행(서버가 `at` 순으로 정렬해 준 그대로). 시각 없는 행은 셀 수 없다. */
+export function nextRelease(rows: readonly CalendarRow[], nowMs: number): { row: CalendarRow; at: string } | null {
+  for (const row of rows) if (row.at !== null && Date.parse(row.at) > nowMs) return { row, at: row.at };
+  return null;
 }
 
 /** 남은 시간 "2시간 5분" · "12분 34초" · "45초". 지난 시각은 "지남". */

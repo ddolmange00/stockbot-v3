@@ -4,6 +4,7 @@
    * 복제하지 않음) · 기준일 `header.session_date` · 기준 `header.basis` · as-of `header.export_as_of`(ui.briefing.v1).
    * 생산자가 기준일보다 이전이라 판정한 원천(`stale_sources`)은 호박 칩 한 개로(원천·날짜는 툴팁).
    */
+  import { say } from '../../glossary';
   import { desk, retryTopic } from '../../data/client.svelte';
   import { currentError, describeError } from '../../data/protocol';
   import { ago, kstStamp } from '../../format';
@@ -66,7 +67,7 @@
     </div>
     <div>
       <dt>기준</dt>
-      <dd class="mono small" use:tip={header?.basis ?? null}>{#if header}{header.basis ?? '—'}{:else if failed}—{:else}<Skeleton width="148px" height="12px" />{/if}</dd>
+      <dd use:tip={header?.basis ? `원 코드 ${header.basis}` : null}>{#if header}{say('basis', header.basis)}{:else if failed}—{:else}<Skeleton width="148px" height="12px" />{/if}</dd>
     </div>
     <div>
       <dt>as-of</dt>
@@ -86,7 +87,7 @@
   <div class="flags">
     {#if header}
       {#if header.status === 'UNAVAILABLE' || header.blank_reason}
-        <span class="warn" use:tip={header.blank_reason}>{header.status ?? '상태 미상'}{header.blank_reason ? ` — ${header.blank_reason}` : ''}</span>
+        <span class="warn" use:tip={header.blank_reason}>{say('status', header.status, '상태 미상')}{header.blank_reason ? ` — ${header.blank_reason}` : ''}</span>
       {/if}
       {#if header.stale_sources && header.stale_sources.length > 0}
         <span class="warn" use:tip={staleTip}>기준일보다 이전 원천 {header.stale_sources.length}</span>
@@ -171,10 +172,6 @@
 
   .basis div:nth-child(3) dd {
     width: 168px;
-  }
-
-  .small {
-    font-size: var(--fs-12);
   }
 
   /* 기준 폭 0 이라 줄바꿈 위치가 표지 유무와 무관하다 — 남은 폭을 채우고, 넘치는 표지는 말줄임(전문은 툴팁). */

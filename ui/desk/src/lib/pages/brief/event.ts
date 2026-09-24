@@ -7,6 +7,7 @@
  *   "label_ko · +5분 p5% · +30분 p30%"(§15 — 변화율 %, 값이 없는 사유가 있으면 "· 갭 사유") · 관측 불가 사유(reaction.blank_reason).
  *   규칙이 만든 한국어 문장(구 confirmation_ko)은 서버가 싣지 않는다(§15).
  */
+import { say } from '../../glossary';
 import type { EventInterpretation, EventReaction, KeyPoint, ReactionAxis } from '../../data/briefing';
 import type { JsonObject } from '../../data/guard';
 import { jsonText } from './view';
@@ -97,7 +98,8 @@ export function directionLines(direction: JsonObject | null, reaction: EventReac
     }
   }
   const confirmation = (direction ? textIn(direction, 'confirmation') : null) ?? reaction?.confirmation ?? null;
-  if (confirmation) out.push(`반응 확인 ${confirmation}`);
+  // 판정 문구가 이미 "반응"을 담는 경우가 많아("긍정 반응 확인") 머리말은 "판정" — "반응 반응 관측 안 됨" 같은 겹말을 피한다.
+  if (confirmation) out.push(`판정 ${say('confirmation', confirmation, confirmation)}`);
   if (reaction !== null) {
     out.push(...reaction.axis_rows.map((a) => `반응 축 ${axisLine(a)}`));
     if (reaction.blank_reason) out.push(`반응 관측 불가 — ${reaction.blank_reason}`);

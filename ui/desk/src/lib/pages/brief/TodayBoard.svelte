@@ -1,18 +1,20 @@
 <script lang="ts">
   /**
-   * 오늘 보드 — plan/UI.md §5.1. 12열 배치 A–J(폭 표 그대로) · 1100px 이하 6열 · 760px 이하 한 열.
-   * 칸 순서·접힘은 board.ts 의 세션 표(백엔드 market_session 원문으로만 고름 — §15 매핑, 모르면 기본 순서).
-   * 칸마다 §15 조회 모델을 그리고, 값이 오기 전에는 최종 모양의 골격(400ms 뒤 한 번 쓸기). 구획 상태는 칸 머리 한 줄.
+   * 오늘 보드 — plan/UI.md §5.1. 편집형 고정 배치(이름 붙은 격자 영역, 2026-09-24 대표님 지시로 세션 요약이 맨 위):
+   *   세션 요약 | 봇 → 시장(한 줄 · 현물 아래 선물 · 시장마다 수급) → 섹터 강도 | 오늘 일정 → 핵심 이벤트 | 후보 → 시가 갭 예보.
+   * 야간·외부는 국장 종목(토큰화·GDR)만 다루므로 국장 탭에서만 보인다(2026-09-24 대표님).
+   * 박스로 가두지 않고 구획마다 위 가는 선과 여백으로 나눈다. 1100px 이하는 한 열(같은 순서).
+   * 세션(백엔드 값만)은 야간·외부를 펼칠지만 정한다(board.ts SESSION_RULES).
+   * 보드에 필요한 주제가 모두 도착(또는 오류로 확정)하면 골격 보드를 통째로 바꾼다 — 구획마다 골격 → 값으로 커지면 아래 구획이
+   * 밀리지만(§11 CLS 0), 새로 들어온 요소는 이동으로 세지 않으므로 요약을 자르지 않고 전문을 보일 수 있다.
    */
   import { desk } from '../../data/client.svelte';
-  import { describeError } from '../../data/protocol';
   import type { BriefMarket } from '../../router.svelte';
-  import { DEFAULT_RULE, boardBasis, resolveBoard, type BoardBasis, type ZoneId } from './board';
+  import { DEFAULT_RULE, boardBasis } from './board';
   import BotZone from './zones/BotZone.svelte';
   import CandidateZone from './zones/CandidateZone.svelte';
   import EventsTopZone from './zones/EventsTopZone.svelte';
   import ExternalZone from './zones/ExternalZone.svelte';
-  import FlowZone from './zones/FlowZone.svelte';
   import GapZone from './zones/GapZone.svelte';
   import ScheduleZone from './zones/ScheduleZone.svelte';
   import SectorZone from './zones/SectorZone.svelte';
@@ -21,129 +23,187 @@
 
   let { market }: { market: BriefMarket } = $props();
 
-  const basis = $derived.by((): BoardBasis => {
-    const safety = desk.safety;
-    if (safety.env) return boardBasis(safety.env.data.market_session, safety.env.data.blank_reason);
-    const why = safety.kind === 'error' ? `안전 조회 실패 — ${describeError(safety.error)}` : '세션 불러오는 중';
-    return { key: null, rule: DEFAULT_RULE, why };
-  });
-  const layout = $derived(resolveBoard(basis.rule));
+  /** 보드가 그리는 주제 — 값이 있거나 오류로 확정되면 도착. */
+  const settled = $derived(
+    [desk.briefing, desk.sectorFlow, desk.calendar, desk.eventRadar, desk.automation, desk.candidates, desk.indexStrip, desk.safety].every(
+      (t) => t.env !== null || t.kind === 'error',
+    ),
+  );
 
-  /** 접힌 칸 중 펼쳐 둔 것(이 화면에서만). */
-  let unfolded = $state<ZoneId[]>([]);
+  const rule = $derived(desk.safety.env ? boardBasis(desk.safety.env.data.market_session, desk.safety.env.data.blank_reason).rule : DEFAULT_RULE);
 
-  function toggle(id: ZoneId) {
-    unfolded = unfolded.includes(id) ? unfolded.filter((z) => z !== id) : [...unfolded, id];
-  }
+  /** 세션 규칙이 접은 야간·외부를 이 화면에서 펼쳤는가. */
+  let nightOpen = $state(false);
 </script>
 
-<div class="today">
-  <p class="layout-basis"><span class="k">배치</span> <b>{basis.rule.label}</b> <span class="why">{basis.why}</span></p>
-
-  <div class="board">
-    {#each layout.cells as c (c.id)}
-      <div class="cell" style:--lg={c.lg} style:--md={c.md}>
-        {@render zone(c.id, undefined, undefined)}
-      </div>
-    {/each}
-  </div>
-
-  {#if layout.folded.length}
-    <div class="folded">
-      {#each layout.folded as id (id)}
-        {@render zone(id, !unfolded.includes(id), () => toggle(id))}
-      {/each}
+{#if settled}
+<div class="board" class:kr={market === 'KR'}>
+  <div class="a-summary" style:--i={0}><SummaryZone /></div>
+  <div class="a-side" style:--i={1}><BotZone {market} /></div>
+  <div class="a-market" style:--i={2}><TempZone {market} /></div>
+  <div class="a-sectors" style:--i={3}><SectorZone {market} /></div>
+  <div class="a-today" style:--i={4}><ScheduleZone {market} /></div>
+  <div class="a-events" style:--i={5}><EventsTopZone {market} /></div>
+  <div class="a-cands" style:--i={6}><CandidateZone {market} /></div>
+  <div class="a-gap" style:--i={7}><GapZone /></div>
+  {#if market === 'KR'}
+    <div class="a-night" style:--i={8}>
+      <ExternalZone folded={rule.foldNight && !nightOpen} ontoggle={rule.foldNight ? () => (nightOpen = !nightOpen) : undefined} />
     </div>
   {/if}
 </div>
-
-{#snippet zone(id: ZoneId, folded: boolean | undefined, ontoggle: (() => void) | undefined)}
-  {#if id === 'A'}
-    <TempZone {market} {folded} {ontoggle} />
-  {:else if id === 'B'}
-    <GapZone {folded} {ontoggle} />
-  {:else if id === 'C'}
-    <SectorZone {market} {folded} {ontoggle} />
-  {:else if id === 'D'}
-    <FlowZone {market} {folded} {ontoggle} />
-  {:else if id === 'E'}
-    <ScheduleZone {market} {folded} {ontoggle} />
-  {:else if id === 'F'}
-    <EventsTopZone {market} {folded} {ontoggle} />
-  {:else if id === 'G'}
-    <BotZone {market} {folded} {ontoggle} />
-  {:else if id === 'H'}
-    <CandidateZone {market} {folded} {ontoggle} />
-  {:else if id === 'I'}
-    <SummaryZone {folded} {ontoggle} />
-  {:else if id === 'J'}
-    <ExternalZone {folded} {ontoggle} />
-  {/if}
-{/snippet}
+{:else}
+<div class="board ghost" class:kr={market === 'KR'} aria-busy="true" aria-label="브리핑 불러오는 중">
+  {#each ['summary', 'side', 'market', 'sectors', 'today', 'events', 'cands', 'gap', ...(market === 'KR' ? ['night'] : [])] as area (area)}
+    <div class="g-{area}" style:grid-area={area}>
+      <span class="g-rule"></span>
+      <span class="g-line w40"></span>
+      <span class="g-line w90"></span>
+      <span class="g-line w70"></span>
+    </div>
+  {/each}
+</div>
+{/if}
 
 <style>
-  .today {
-    display: grid;
-    gap: 12px;
-    min-width: 0;
-  }
-
-  .layout-basis {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 8px;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
-  .layout-basis .k {
-    color: var(--ink3);
-  }
-
-  .layout-basis b {
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .layout-basis .why {
-    color: var(--ink3);
-    overflow-wrap: anywhere;
-  }
-
   .board {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: var(--gutter);
-  }
-
-  .cell {
-    grid-column: span var(--lg);
+    grid-template-areas:
+      'summary summary summary summary summary summary summary summary side side side side'
+      'market market market market market market market market market market market market'
+      'sectors sectors sectors sectors sectors sectors sectors today today today today today'
+      'events events events events events events events cands cands cands cands cands'
+      'gap gap gap gap gap . . . . . . .';
+    column-gap: 48px;
+    row-gap: 44px;
+    align-items: start;
     min-width: 0;
   }
 
-  .folded {
+  /* 국장 탭 = 맨 아래 줄에 야간·외부(국장 종목만 다루는 구획). */
+  .board.kr {
+    grid-template-areas:
+      'summary summary summary summary summary summary summary summary side side side side'
+      'market market market market market market market market market market market market'
+      'sectors sectors sectors sectors sectors sectors sectors today today today today today'
+      'events events events events events events events cands cands cands cands cands'
+      'gap gap gap gap gap night night night night night night night';
+  }
+
+  .board > div {
+    min-width: 0;
+  }
+
+  /* 보드가 들어올 때 구획이 차례로 떠오른다(45ms 간격 · 420ms · smooth-out) — transform·opacity 만이라 레이아웃 이동이 없다. */
+  .board:not(.ghost) > div {
+    animation: rise 420ms var(--ease) both;
+    animation-delay: calc(var(--i, 0) * 45ms);
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+  }
+
+  .a-summary {
+    grid-area: summary;
+  }
+
+  .a-side {
+    grid-area: side;
+  }
+
+  .a-gap {
+    grid-area: gap;
+  }
+
+  .a-market {
+    grid-area: market;
+  }
+
+  .a-night {
+    grid-area: night;
+  }
+
+  .a-sectors {
+    grid-area: sectors;
+  }
+
+  .a-today {
+    grid-area: today;
+  }
+
+  .a-events {
+    grid-area: events;
+  }
+
+  .a-cands {
+    grid-area: cands;
+  }
+
+  .ghost > div {
     display: grid;
-    gap: 8px;
+    gap: 12px;
+    align-content: start;
+    min-height: 120px;
+  }
+
+  .g-rule {
+    display: block;
+    height: 1px;
+    background: var(--line);
+    margin-bottom: 8px;
+  }
+
+  .g-line {
+    display: block;
+    height: 12px;
+    border-radius: 2px;
+    background: linear-gradient(100deg, var(--s2) 30%, var(--s3) 50%, var(--s2) 70%);
+    background-size: 220% 100%;
+    animation: sweep 1.2s var(--ease) 1 both;
+  }
+
+  .w40 {
+    width: 40%;
+  }
+
+  .w70 {
+    width: 70%;
+  }
+
+  .w90 {
+    width: 90%;
+  }
+
+  @keyframes sweep {
+    from {
+      background-position: 120% 0;
+    }
+    to {
+      background-position: -20% 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .g-line,
+    .board:not(.ghost) > div {
+      animation: none;
+    }
   }
 
   @media (max-width: 1100px) {
-    .board {
-      grid-template-columns: repeat(6, minmax(0, 1fr));
+    .board.kr {
+      grid-template-areas: 'summary' 'side' 'market' 'sectors' 'today' 'events' 'cands' 'gap' 'night';
     }
 
-    .cell {
-      grid-column: span var(--md);
-    }
-  }
-
-  @media (max-width: 760px) {
     .board {
       grid-template-columns: minmax(0, 1fr);
-    }
-
-    .cell {
-      grid-column: auto;
+      grid-template-areas: 'summary' 'side' 'market' 'sectors' 'today' 'events' 'cands' 'gap';
+      row-gap: 36px;
     }
   }
 </style>

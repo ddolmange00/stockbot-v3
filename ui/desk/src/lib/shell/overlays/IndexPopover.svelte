@@ -50,8 +50,8 @@
     <p class="gone">이 항목이 최신 ui.index_strip.v1 에 없습니다(key {itemKey}).</p>
   {/if}
   <div class="gaps">
-    <ContractGap field="당일 분봉 미니 차트" reason="ui.index_strip.v1 에 시계열 없음" compact />
-    <ContractGap field="전일 종가 · 선물 기준가 · 만기" reason="ui.index_strip.v1 에 필드 없음" compact />
+    <ContractGap field="당일 분봉 미니 차트" reason="지수 시계열이 아직 없음" compact />
+    <ContractGap field="전일 종가 · 선물 기준가 · 만기" reason="지수 조회에 아직 없는 값" compact />
   </div>
 </Popover>
 

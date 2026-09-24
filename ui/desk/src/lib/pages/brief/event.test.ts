@@ -79,21 +79,21 @@ describe('반응 축 한 줄(§15 — p5·p30 = 변화율 %)', () => {
 });
 
 describe('방향·리스크 칸', () => {
-  it('입장 · 근거(목록이면 항목마다) · 반응 확인 = 원문 코드(규칙이 만든 한국어 문장은 읽지 않는다)', () => {
+  it('입장 · 근거(목록이면 항목마다) · 반응 = 확인 코드를 화면 말로(사전에 없으면 원문 코드 · 규칙이 만든 한국어 문장은 읽지 않는다)', () => {
     const direction = { stance: 'HAWKISH', stance_evidence: ['인용 1', '인용 2'], confirmation: 'CONFIRMED', confirmation_ko: '반응 일치' };
-    expect(directionLines(direction)).toEqual(['입장 HAWKISH', '근거 인용 1', '근거 인용 2', '반응 확인 CONFIRMED']);
+    expect(directionLines(direction)).toEqual(['입장 HAWKISH', '근거 인용 1', '근거 인용 2', '판정 CONFIRMED']);
     expect(directionLines(null)).toEqual([]);
   });
 
   it('사건 반응 — 확인 코드 · 반응 축(행마다 한 줄) · 관측 불가 사유(blank_reason)', () => {
     const r = reaction({ confirmation: 'UNCONFIRMED', axis_rows: [axis({ axis: 'SOX', label_ko: '필라델피아 반도체', p5: -1.2, p30: null })] });
-    expect(directionLines({ stance: 'NEGATIVE' }, r)).toEqual(['입장 NEGATIVE', '반응 확인 UNCONFIRMED', '반응 축 필라델피아 반도체 · +5분 −1.2% · +30분 —']);
+    expect(directionLines({ stance: 'NEGATIVE' }, r)).toEqual(['입장 NEGATIVE', '판정 UNCONFIRMED', '반응 축 필라델피아 반도체 · +5분 −1.2% · +30분 —']);
     expect(directionLines(null, reaction({ blank_reason: '반응 창 경과 전' }))).toEqual(['반응 관측 불가 — 반응 창 경과 전']);
   });
 
   it('입장 칸의 확인 코드가 있으면 그것, 없으면 사건 반응의 확인 코드', () => {
-    expect(directionLines({ confirmation: 'MIXED' }, reaction({ confirmation: 'RISK_CONFIRMED' }))).toEqual(['반응 확인 MIXED']);
-    expect(directionLines({ stance: 'NEUTRAL' }, reaction({ confirmation: 'RISK_CONFIRMED' }))).toEqual(['입장 NEUTRAL', '반응 확인 RISK_CONFIRMED']);
+    expect(directionLines({ confirmation: 'MIXED' }, reaction({ confirmation: 'RISK_CONFIRMED' }))).toEqual(['판정 MIXED']);
+    expect(directionLines({ stance: 'NEUTRAL' }, reaction({ confirmation: 'RISK_CONFIRMED' }))).toEqual(['입장 NEUTRAL', '판정 위험 신호 확인']);
   });
 });
 

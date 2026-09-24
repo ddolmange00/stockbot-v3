@@ -1,16 +1,17 @@
 <script lang="ts">
   /**
-   * I 세션 요약 — ui.briefing.v1 `session_summary`: 시장 논지 · 미장 영향 · 수급 요약(원문, 3줄까지) + "AI 보조 해설 · 모델 · 생성 시각".
+   * I 세션 요약(보드 맨 위) — ui.briefing.v1 `session_summary`: 시장 논지 · 미장 영향 · 수급 · 유의점을 이름 붙은 문단으로, 원문
+   * 전문(자르지 않는다 — 2026-09-24 대표님 "제일 중요한 요약이 너무 밑에 가있고 심지어 내용도 짤려있다") + "AI 보조 해설 · 모델 · 생성 시각".
    * 상태는 서버 판정 그대로(STALE = 해석 날짜 < 브리핑 기준일, D1) — STALE 칩 + 흐리게, MISSING 이면 사유 원문. "원문 보기" = 세션 리포트 탭.
    */
   import { desk } from '../../../data/client.svelte';
   import { kstStamp } from '../../../format';
   import { now } from '../../../now.svelte';
-  import { tip } from '../../../shell/tooltip.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import StaleChip from '../../../widgets/state/StaleChip.svelte';
+  import { say } from '../../../glossary';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import TopicBody from '../TopicBody.svelte';
   import { stateLine, type ZoneLine } from '../view';
@@ -26,85 +27,114 @@
   const meta = $derived.by((): ZoneLine | string => {
     if (!summary) return zoneMeta(ZONES[ID]);
     const tone = summary.status === 'LIVE' ? 'ok' : summary.status === 'STALE' ? 'warn' : 'muted';
-    const text = `${summary.status ?? '판정 없음'}${summary.ai?.kst_date ? ` · 해석 ${summary.ai.kst_date}` : ''}`;
+    const text = `${say('status', summary.status, '판정 없음')}${summary.ai?.kst_date ? ` · 해석 ${summary.ai.kst_date}` : ''}`;
     const tip = [text, summary.state ? stateLine(summary.state, now.ms).tip : null, summary.blank_reason].filter((x): x is string => !!x).join(' · ');
     return { tone, text, tip };
   });
 </script>
 
 <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/brief/reports', label: '원문 보기 →' }}>
-  <div class="stack">
-    <TopicBody state={topic} topic="briefing">
-      {#snippet skeleton()}
-        <SkLines lines={3} />
-        <p class="line"><span class="ai">AI 보조 해설</span><span>모델</span><Skeleton width="72px" height="12px" /><span>생성</span><Skeleton width="64px" height="12px" /></p>
-      {/snippet}
-      {#snippet children(env)}
-        {@const s = env.data.session_summary}
-        {#if s.status === 'MISSING' || (s.market_thesis === null && s.us_impact_on_kr === null && s.flow_summary === null)}
-          <div class="text"><Blank reason={s.blank_reason} compact /></div>
-        {:else}
-          <div class="text" class:dim={s.status === 'STALE'}>
-            {#if s.market_thesis}<p use:tip={s.market_thesis}>{s.market_thesis}</p>{/if}
-            {#if s.us_impact_on_kr}<p use:tip={s.us_impact_on_kr}>{s.us_impact_on_kr}</p>{/if}
-            {#if s.flow_summary}<p use:tip={s.flow_summary}>{s.flow_summary}</p>{/if}
-          </div>
-        {/if}
-        <p class="line">
-          <span class="ai">AI 보조 해설</span>
-          <span>모델 <span class="mono">{s.ai?.model ?? '—'}</span></span>
-          <span>생성 <span class="tnum">{s.ai?.generated_at ? kstStamp(s.ai.generated_at, now.ms) : '—'}</span></span>
-          {#if s.status === 'STALE'}<StaleChip asOf={s.ai?.generated_at ?? null} />{/if}
-        </p>
-      {/snippet}
-    </TopicBody>
-  </div>
+  <TopicBody state={topic} topic="briefing">
+    {#snippet skeleton()}
+      <SkLines lines={4} />
+      <p class="by"><span class="ai">AI 보조 해설</span><Skeleton width="72px" height="12px" /><Skeleton width="64px" height="12px" /></p>
+    {/snippet}
+    {#snippet children(env)}
+      {@const s = env.data.session_summary}
+      {#if s.status === 'MISSING' || (s.market_thesis === null && s.us_impact_on_kr === null && s.flow_summary === null && s.caveats === null)}
+        <Blank reason={s.blank_reason} />
+      {:else}
+        <dl class="brief" class:dim={s.status === 'STALE'}>
+          {#each [['시장 논지', s.market_thesis, 'lead'], ['미장 영향', s.us_impact_on_kr, ''], ['수급', s.flow_summary, ''], ['유의점', s.caveats, 'note']] as [label, text, tone] (label)}
+            {#if text}
+              <div class="para {tone}"><dt>{label}</dt><dd>{text}</dd></div>
+            {/if}
+          {/each}
+        </dl>
+      {/if}
+      <p class="by">
+        <span class="ai">AI 보조 해설</span>
+        <span class="mono">{s.ai?.model ?? '모델 미상'}</span>
+        <span class="tnum">{s.ai?.generated_at ? `${kstStamp(s.ai.generated_at, now.ms)} 생성` : '생성 시각 미상'}</span>
+        {#if s.status === 'STALE'}<StaleChip asOf={s.ai?.generated_at ?? null} />{/if}
+      </p>
+    {/snippet}
+  </TopicBody>
 </Zone>
 
 <style>
-  .stack {
+  /* 칸 폭을 다 쓴다(글 폭을 묶으면 오른쪽이 반쯤 빈다 — 2026-09-24 대표님). */
+  .brief {
     display: grid;
-    gap: 10px;
-    min-width: 0;
+    gap: 14px;
+    margin: 0;
   }
 
-  /* 골격(문단 3줄)과 같은 높이 — 줄마다 한 줄로 자르고 전문은 툴팁. */
-  .text {
+  .para {
     display: grid;
-    align-content: start;
-    height: calc(var(--line-row-h) * 3);
-    overflow: hidden;
+    grid-template-columns: 76px minmax(0, 1fr);
+    column-gap: 20px;
+    align-items: baseline;
   }
 
-  .text p {
-    height: var(--line-row-h);
-    line-height: var(--line-row-h);
-    font-size: var(--fs-14);
-    color: var(--ink);
+  dt {
+    font-size: var(--fs-13);
+    color: var(--ink3);
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
-  .text.dim p {
+  dd {
+    margin: 0;
+    font-size: var(--fs-16);
+    line-height: 1.7;
+    color: var(--ink2);
+    text-wrap: pretty;
+  }
+
+  .lead dd {
+    font-size: var(--fs-20);
+    line-height: 1.6;
+    font-weight: 500;
+    letter-spacing: -0.012em;
+    color: var(--ink);
+  }
+
+  .note dd {
+    font-size: var(--fs-14);
     color: var(--ink3);
   }
 
-  .line {
+  .brief.dim dd {
+    color: var(--ink3);
+  }
+
+  .by {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 8px;
-    min-height: var(--kv-row-h);
-    font-size: var(--fs-13);
+    gap: 4px 12px;
+    margin-top: 20px;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 
   .ai {
-    font-size: var(--fs-12);
+    font: 500 11px / 1 var(--f-mono);
+    letter-spacing: 0.14em;
     color: var(--ink2);
-    background: var(--s2);
-    border-radius: var(--r-chip);
-    padding: 2px 6px;
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    padding: 4px 9px;
+  }
+
+  @media (max-width: 760px) {
+    .para {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 4px;
+    }
+
+    .lead dd {
+      font-size: var(--fs-18);
+    }
   }
 </style>

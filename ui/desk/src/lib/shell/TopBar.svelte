@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { say } from '../glossary';
   /**
    * 상단 바 — plan/UI.md §4.2. T1 마크(→ 브리핑) · T2 검색 캡슐(/, Ctrl K = 제자리에서 명령 팔레트로 펼침, SearchPanel)
    * · T3 지수 테이프 · T4 시계·세션·모드·요청·마스터 경보.
@@ -12,6 +13,7 @@
   import { caution } from './caution.svelte';
   import IndexTape from './IndexTape.svelte';
   import { overlays } from './overlay.svelte';
+  import { THEME_LABEL, prefs } from './prefs.svelte';
   import SessionChip from './SessionChip.svelte';
   import SessionClock from './SessionClock.svelte';
   import { tip } from './tooltip.svelte';
@@ -21,8 +23,8 @@
 
   const modeTip = $derived.by(() => {
     if (!data) return safety.kind === 'error' ? `안전 조회 실패 — ${describeError(safety.error)}` : null;
-    const cap = data.order_capability ?? '미상';
-    const reason = data.order_capability_reason ? ` — ${data.order_capability_reason}` : '';
+    const cap = say('capability', data.order_capability, '미상');
+    const reason = data.order_capability_reason ? ` — ${say('capability', data.order_capability_reason)}` : '';
     const env = data.env ?? '미상';
     const blank = data.mode === null && data.blank_reason ? ` · 모드 미상: ${data.blank_reason}` : '';
     return `주문 능력 ${cap}${reason} · env ${env}${blank} · 누르면 운용 상태`;
@@ -34,7 +36,7 @@
       ? safety.kind === 'error'
         ? '운용 모드 — 안전 조회 실패'
         : '운용 모드 불러오는 중'
-      : `운용 모드 ${data.mode ?? '미상'} · 주문 능력 ${data.order_capability ?? '미상'}`,
+      : `운용 모드 ${say('mode', data.mode, '미상')} · ${say('capability', data.order_capability, '주문 능력 미상')}`,
   );
 
   const requests = $derived(data?.owner_requests ?? null);
@@ -126,8 +128,8 @@
         <span class="m none">모드 —</span>
       {:else}
         <span class="pulse" aria-hidden="true"></span>
-        <span class="m">{data.mode}</span>
-        <span class="oc">· 주문 {data.order_capability ?? '—'}</span>
+        <span class="m">{say('mode', data.mode)}</span>
+        <span class="oc">· {data.order_capability === 'DISABLED' ? '주문 없음' : say('capability', data.order_capability)}</span>
       {/if}
     </button>
 
@@ -147,6 +149,28 @@
 
     <button
       type="button"
+      class="theme"
+      onclick={() => prefs.cycleTheme()}
+      use:tip={`화면 테마 — 지금 ${THEME_LABEL[prefs.theme]} · 누르면 다크 → 라이트 → 시스템`}
+      aria-label="화면 테마 {THEME_LABEL[prefs.theme]} — 바꾸기"
+    >
+      <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+        {#if prefs.theme === 'light'}
+          <circle cx="10" cy="10" r="3.6" fill="currentColor" />
+          <g stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+            <path d="M10 1.8v2.2M10 16v2.2M1.8 10H4M16 10h2.2M4.2 4.2l1.6 1.6M14.2 14.2l1.6 1.6M4.2 15.8l1.6-1.6M14.2 5.8l1.6-1.6" />
+          </g>
+        {:else if prefs.theme === 'system'}
+          <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.4" />
+          <path d="M10 3a7 7 0 0 1 0 14Z" fill="currentColor" />
+        {:else}
+          <path d="M15.5 12.6A6.6 6.6 0 0 1 7.4 4.5 6.6 6.6 0 1 0 15.5 12.6Z" fill="currentColor" />
+        {/if}
+      </svg>
+    </button>
+
+    <button
+      type="button"
       class="lamp"
       data-lamp={caution.lamp}
       onclick={() => overlays.open('drawer', { type: 'caution', focus: 'all' })}
@@ -161,6 +185,24 @@
 </header>
 
 <style>
+  .theme {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    color: var(--ink2);
+    border-radius: var(--r-chip);
+    transition:
+      color var(--dur-hover) var(--ease),
+      background var(--dur-hover) var(--ease);
+  }
+
+  .theme:hover {
+    color: var(--ink);
+    background: var(--s2);
+  }
+
   .topbar {
     display: grid;
     grid-template-columns: minmax(150px, 2fr) minmax(200px, 3fr) minmax(0, 4fr) auto;

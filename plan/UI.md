@@ -91,7 +91,7 @@
 | 정본 1곳 | "동일 정보 A가 여러 페이지에 반복되면 … 한 곳만 canonical 위치로 정한다" (#27) | §3 소유표에 없는 위젯은 만들지 않습니다. |
 | 요약은 이동 수단 | "원본 위젯을 복제하지 말고 1~2줄 요약/링크/상태만" (#28) | 다른 화면의 요약은 한 줄 + "→ 정본" 링크. 카드 복제 금지. |
 | 해석 먼저 | "무슨 공시인지 → 핵심 변화 → 투자/사업 의미 → 방향성/리스크 영향" (#10) | 공시·뉴스·매크로 행은 4단 해석 줄이 먼저, 원문은 팝업 안 접힌 칸. |
-| 봇 정본의 투영 | "UI 가 점수·라벨·판정을 만들지 않고, 없는 값은 backend contract gap" (2026-09-21 지시) | 없는 값은 점선 칸 "계약 공백: 〈필드〉 — 〈사유〉". 0이나 "-"로 채우지 않습니다. |
+| 봇 정본의 투영 | "UI 가 점수·라벨·판정을 만들지 않고, 없는 값은 backend contract gap" (2026-09-21 지시) | 없는 값은 흐린 한 줄 "○ 〈필드〉 — 아직 생산자 없음 · 〈사유〉". 0이나 "-"로 채우지 않습니다. 생산자 코드는 화면 말로 옮긴다(사전 `ui/desk/src/lib/glossary.ts`, 모르는 코드는 원문 + "번역 없음" 툴팁). |
 | 국장·미장 동급 | "KR/US 기능 패리티 표를 만들고 … UNSUPPORTED로 표시" (#39) | §8 패리티 표. 미지원 축은 사유 칩으로 표시. |
 | 읽히는 밀도 | "PC에서 전체 글자가 너무 작다", "빈 공간이 지나치게 많고" (#1·#2) | 본문 15px · 표 14px · 보조 12px 이상, 12열 전폭 그리드, 가로 넘침 0. |
 | 성능이 기능 | "초기 로딩과 페이지 전환이 너무 느리다 … 프로파일링한다" (#14) | §11 예산을 못 지킨 화면은 완료로 치지 않습니다. |
@@ -232,11 +232,11 @@
 
 | 상태 | 표현 |
 |---|---|
-| 로딩 | 위젯마다 최종 배치와 같은 모양·치수의 골격을 위젯이 함께 가짐(표 = 행 높이 줄, 타일 = 타일 격자, 차트 = 축 틀) → 데이터로 바뀌어도 레이아웃 이동 0(§11 CLS 예산). 토큰색 한 번 쓸기, 반복 없음. 400ms 안에 도착하면 골격 생략(깜빡임 방지) |
+| 로딩 | 위젯마다 최종 배치와 같은 모양·치수의 골격을 위젯이 함께 가짐(표 = 행 높이 줄, 차트 = 축 틀) → 데이터로 바뀌어도 레이아웃 이동 0(§11 CLS 예산). 글 길이가 바뀌는 화면(브리핑 오늘 보드)은 필요한 주제가 다 온 뒤 화면을 통째로 교체한다(새 요소는 이동으로 세지 않음). 토큰색 한 번 쓸기, 반복 없음. 400ms 안에 도착하면 골격 생략(깜빡임 방지) |
 | 비어 있음 | 백엔드 `blank_reason` 원문 + 다음 갱신 예정(있을 때). 예: "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다." |
 | STALE | 호박 칩 "STALE · as-of 10:03 (42분 전)", 값은 흐리게 유지 — 0이나 빈칸으로 바꾸지 않음 |
 | 오류 | 코드 + 사유 + [다시 시도]. 자동 재시도는 지수 백오프, **404는 재시도하지 않음**(V108의 21회 반복 방지) |
-| 계약 공백 | 점선 칸 "계약 공백 · 〈필드〉 생산자 없음 — 〈사유〉" |
+| 계약 공백 | 상자 없는 흐린 한 줄(앞에 빈 원) "〈필드〉 — 아직 생산자 없음 · 〈사유〉" |
 | 미지원 | 회색 칩 "미지원 · 〈시장〉 — 〈사유〉" (§8 패리티 표와 같은 문구) |
 
 ## 5 페이지 명세
@@ -254,49 +254,39 @@
 | 이벤트 | 시장 전체에서 무슨 일이 있었나 | 공시·뉴스·인물 발언·지분 변동을 한 흐름으로, 해석 4단 먼저 |
 | 세션 리포트 | 장전·장중·장마감 리포트 원문과 이력 | `market_briefs` 3종 + 28일 이력, AI 해설(보조 표기) |
 
-#### 오늘 보드 — 배치
+#### 오늘 보드 — 배치 (2026-09-24 대표님 지시로 편집형 배치)
 
-배치(데스크톱 12열):
+박스 없이 구획마다 위 가는 선 · 여백 · 글자 위계로 나눈다(대표님 "박스 하나에 의존해서 … 하지 말라했다" · UIUX 규칙 "필요하거나 강조할 때만 박스"). 이름 붙은 격자 영역(12열, 1100px 이하 한 열):
 
-| 칸 | 폭 | 종류 | 이름 | 내용 |
-|---|---|---|---|---|
-| A | 12/12 | 실시간 | **시장 체온** | KOSPI · KOSDAQ · 야간선물 · 지수 perp · USD/KRW · S&P·NASDAQ·DOW · 美 선물 · VIX 기간구조 · 공포탐욕 — 타일당 값·등락·스파크라인·as-of |
-| C | 5/12 | 차트 | **섹터 강도** | RS 순위 막대 25개(국장) / 섹터 ETF 11개(미장), 선도·부진 표시 |
-| D | 3/12 | 실시간 | **수급** | 외국인·기관 20일 z · 5/20일 누적 (KOSPI·KOSDAQ) |
-| E | 4/12 | 표 | **오늘 일정** | 시각순, 중요도, 예상/발표, 다음 3건 카운트다운 |
-| F | 7/12 | 표 | **핵심 이벤트 5** | 무엇 → 핵심 변화 → 의미 → 영향. 종목 칩 |
-| G | 2/12 | 요약 | **봇 한 줄** | 모드·러너·진입·보유·대기·오늘 체결 |
-| H | 3/12 | 요약 | **후보 요약** | 상위 5 + 깔때기 수 |
-| I | 6/12 | 요약 | **세션 요약** | 시장 논지 3줄 · AI 보조 표기 · 생성 시각 |
-| J | 6/12 | 부가 | **외부·야간 컨텍스트** | 토큰화 주식·GDR·외부 포지션 — 연구 전용, 야간에만 펼침 |
-
-| 칸 | 보여줄 것 | 데이터 (현재 → 목표) | 클릭·상호작용 | 팝업 |
-|---|---|---|---|---|
-| A 시장 체온 | 지수·선물·환율·변동성 타일. 등락 = 한국 관례 색(상승 빨강·하락 파랑), 값 바뀌면 배경 600ms 플래시 | `kr_index_live`, `/api/indices`, `kr_night_live`(night_futures·index_perp·usdkrw·fear_greed), `us_market`(index_live·futures_live·quotes), `/api/market/vix_term`, `market_sentiment` → `ui.index_strip.v1` | 타일 클릭 | P-08 지수 팝오버 |
-| B 갭 예보 (장전만 A 옆) | 예보값·구간·상승 확률. **현재는 모델 미승인** → 사유 원문 표시 | `open_gap_forecast`(status `UNAVAILABLE_NO_APPROVED_MODEL`) → 동일 | — | — |
-| C 섹터 강도 | RS 순위 가로 막대, 시총가중 수익률 vs 시장, 선도/부진 표지. 미장은 섹터 ETF 등락 | `sector_rs`(25행), `sector_flow`, `us_market.sectors`(11) → `ui.sector_flow.v1` | 막대 클릭 · "지도에서 보기" | P-07 섹터 퀵 |
-| D 수급 | 외국인·기관 순매수 20일 z-score, 5·20일 누적(원). 미장은 "미지원" 칩 | `market_flows`(KOSPI·KOSDAQ), `market_flow_analysis` → `ui.sector_flow.v1`의 flows 절 | 행 클릭 = 이벤트 탭 수급 필터 | — |
-| E 오늘 일정 | 오늘 발표 일정(국장·미장 섞어 KST 시각순), 다음 3건 남은 시간 | `kr_macro_calendar`, `kr_earnings`, `us_market.econ_calendar`·`earnings`, `macro_release_analysis` → `ui.calendar.v1` | 행 클릭 | P-06 이벤트 |
-| F 핵심 이벤트 | 중요도 상위 5건. 한 행 = 제목 + 4단 해석 한 줄 + 영향 종목 칩. 템플릿 문구 금지(원문에서 뽑은 해석만) | `kr_market_news`, `watchlist_disclosures`, `public_figure_posts`, `stock_ownership_radar`(오늘 변동만), `interpretation.news_notes` → `ui.event_radar.v1` | 행 · 종목 칩 · "전체 이벤트" | P-06 · P-01 |
-| G 봇 한 줄 | "SHADOW · 러너 가동 · 진입 개방 · 보유 10 · 대기 259 · 오늘 체결 n" 한 줄 | `/api/auto` status·counts → `ui.automation.v1`(요약 필드만) | 클릭 = 자동매매 국장 | — |
-| H 후보 요약 | 상위 5(순위·이름·등급·유력 진입 전략) + 깔때기 "유니버스 → 후보 218" | `candidates`, `intake_funnel` → `ui.candidate_row.v1`(top 5) | 행 = 퀵 드로어, "전체 →" | P-01 |
-| I 세션 요약 | 시장 논지 3줄 + "AI 보조 해설 · 모델 · 생성 시각". 현재 세션보다 오래되면 STALE 칩(실측: 2026-09-20 생성분이 9/23에 표시 중) | `interpretation`(market_thesis·us_impact_on_kr·flow_summary), `market_briefs` → `ui.briefing.v1` | "원문 보기" | 세션 리포트 탭 |
-| J 외부·야간 | 토큰화 주식·GDR의 원화 환산 괴리, 외부 포지션 합의, 외부 컨텍스트 신호. "연구 전용 · 판단 가중 0" 표기 | `kr_night_live`(tokenized·gdr), `tokenized_markets`, `external_position_consensus`, `external_context_features` | 야간 외 세션엔 한 줄로 접힘 | — |
-
-#### 세션에 따라 바뀌는 순서 (세션 값은 백엔드)
-
-| 세션 | 먼저 보이는 칸 | 접히는 칸 |
+| 줄 | 통합 · 미장 | 국장 탭 |
 |---|---|---|
-| 국장 장전 | A(야간선물·美 마감·환율 우선) · B · E · F(밤사이) · J 펼침 | D(장중 수급 없음) |
-| 국장 정규 | A 실시간 · C · D · F · G · H | J |
-| 국장 장후 | A 마감값 · C·D 결과 · I(장마감 리포트) · E(내일 일정) | B |
-| 야간(미장) | A(美 지수·선물 우선) · E(美 일정) · J 펼침 · F(美 뉴스) | D |
+| 1 | 세션 요약(8열, 맨 위 · 전문) \| 봇(4열) | 같음 |
+| 2 | 시장(12열 한 줄 — 국장 묶음 \| 미장 묶음, 묶음 아래 그 시장의 수급) | 같음(국장 묶음만) |
+| 3 | 섹터 강도(7열) \| 오늘 일정(5열) | 같음(섹터 25개 전체) |
+| 4 | 핵심 이벤트(7열) \| 후보(5열) | 같음 |
+| 5 | 시가 갭 예보(5열) | 시가 갭 예보(5열) \| 야간·외부(7열) |
+
+| 구획 | 보여줄 것 | 데이터 | 클릭·상호작용 | 팝업 |
+|---|---|---|---|---|
+| 세션 요약 | 시장 논지 · 미장 영향 · 수급 · 유의점을 이름 붙은 문단으로, 원문 전문(자르지 않음) + "AI 보조 해설 · 모델 · 생성 시각". 현재 세션보다 오래되면 지연 칩 | `interpretation`, `market_briefs` → `ui.briefing.v1` | "원문 보기" | 세션 리포트 탭 |
+| 봇 | 운용(섀도 · 주문 없음) · 러너 · 진입 · 보유 · 진입 대기 · 오늘 체결 · 시나리오 흐름(요청 → 관찰 → 진입 준비 → 진입, 종결 만료·무효·거부) · 기준 시각 — 코드는 화면 말로 | `ui.automation.v1` 요약 · `ui.safety.v1` | "자동매매 →" | — |
+| 시장 | 한 줄 호가판: 국장(KOSPI + 아래 KOSPI200 야간선물·perp · KOSDAQ · 원/달러 · 공포·탐욕 게이지) \| 미장(S&P 500 + 아래 ES · NASDAQ 100 + 아래 NQ · 다우 · VIX · 공포·탐욕 게이지). 칸이 모자라면 줄 안에서만 가로로 민다(세로로 쌓지 않음). 묶음 아래 수급: 국장 = 3행 × 5열(보드 · 외국인 강도(20일 z) · 기관 강도(20일 z) · 외국인 누적 5일 · 20일), 미장 = 원천 없음 한 줄 | `ui.index_strip.v1` · `ui.sector_flow.v1` flows | 칸 클릭 | P-08 지수 팝오버 |
+| 섹터 강도 | RS 순위 가로 막대(국장) · 섹터 ETF 등락(미장, 등락률 순). 통합 = 시장마다 상위 10, 국장·미장 탭 = 전체 | `ui.sector_flow.v1` | 막대 클릭 · "지도에서 보기" | P-07 섹터 퀵 |
+| 오늘 일정 | "다음 발표 〈남은 시간〉 후 · 〈시각〉 〈시장〉 · 〈이름〉" 한 줄 + 오늘 일정 전체(자르지 않음) | `ui.calendar.v1` | 행 클릭 | P-06 |
+| 핵심 이벤트 | 중요도 상위 5건. 한 행 = 제목 + 4단 해석 한 줄 + 종목 칩(원문에서 뽑은 해석만) | `ui.event_radar.v1` top5 | 행 · 종목 칩 · "전체 이벤트" | P-06 · P-01 |
+| 후보 | 시장별 상위 5(순위 · 이름 · 진입 전략(화면 말) · 등급) + 깔때기 | `ui.candidate_row.v1` top5 | 행 · "전체 →" | P-01 |
+| 시가 갭 예보 | 예보값·구간·상승 확률. 승인 모델이 없으면 "예보 없음" + 사유 원문 + "관찰 전용 — 매매 판단에 쓰지 않음" | `ui.briefing.v1` gap_forecast | — | — |
+| 야간·외부(국장 탭만) | 토큰화 주식·GDR·외부 포지션·외부 컨텍스트 신호(국장 종목만 다룬다 — 통합에서 뺌). "연구 전용 · 판단 가중 0" | `ui.briefing.v1` external | 국장 정규·장후엔 한 줄로 접힘 | — |
+
+보드는 필요한 주제가 모두 도착하면(또는 오류로 확정) 골격 보드를 통째로 바꾼다 — 새로 들어온 요소는 레이아웃 이동으로 세지 않으므로 전문 요약을 보이면서 CLS 0. 들어올 때 구획이 차례로 떠오른다(45ms 간격 · 420ms · transform·opacity 만).
+
+세션(백엔드 값만)은 야간·외부를 접을지만 정한다: 국장 정규·장후 = 접음, 장전·NXT·야간(미장)·모름 = 폄.
 
 #### 캘린더·매크로 · 이벤트 · 세션 리포트
 
-#### 캘린더·매크로 — 주간 띠 + 시각순 목록
+#### 캘린더·매크로 — 월 달력 + 시각순 목록
 
-위: 7일 띠(날짜별 건수·중요도 점). 아래: 행 = KST 시각 · 시장 · 지표/실적 · 중요도 · 예상·발표·이전(수정치) · 해석 한 줄 · 발표 뒤 반응(+5분/+30분, 있을 때만). 미장 경제지표는 `survey_consensus`·`model_nowcast`를 따로 표기.
+위: 월 달력(일요일 시작 · 날짜마다 건수 · 오늘 표시 · 달 넘기기 — 2026-09-24 대표님 "일정은 날짜 카드가 아니라 달력으로"). 보이는 달 밖 행은 "이 달 밖 〈n〉건" + [전체 목록]. 아래: 행 = KST 시각 · 시장 · 지표/실적 · 중요도 · 예상·발표·이전(수정치) · 해석 한 줄 · 발표 뒤 반응(+5분/+30분, 있을 때만). 미장 경제지표는 `survey_consensus`·`model_nowcast`를 따로 표기.
 
 클릭 → P-06. 필터: 시장·중요도·실적만.
 
@@ -583,7 +573,7 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 
 #### P-08 지수 팝오버
 
-- **트리거**: 지수 타일·상단 테이프 항목
+- **트리거**: 시장판 지수 칸·상단 테이프 항목
 - **내용**: 당일 분봉 미니 차트, 전일 종가, 세션, 출처·as-of, 선물이면 기준가·만기
 - **데이터**: `ui.index_strip.v1` 항목
 
@@ -790,7 +780,7 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 
 ## 10 디자인 토큰 — 아티팩트 페이지가 입고 있는 색이 채택안
 
-다크 네이비가 기본, 라이트 테마 동등 지원. 크롬은 무채색 남색 계열, 색은 의미에만(077 원칙). **한국 관례: 상승 빨강 · 하락 파랑**(국장·미장 공통). 보라는 선택·포커스·브랜드에만 5% 이하.
+다크 무채색이 기본(2026-09-24 대표님 "푸른빛 띄는게 개별로다" — 바탕 `#0b0b0c` 계열 · 글자 `#ecebe7` 계열), 라이트 테마 동등 지원(상단 바 테마 단추: 다크 → 라이트 → 시스템). 크롬은 무채색, 색은 의미에만(077 원칙). 시작화면만 제 색(남색 바탕·입자)을 쓴다. **한국 관례: 상승 빨강 · 하락 파랑**(국장·미장 공통). 보라는 선택·포커스·브랜드에만 5% 이하.
 
 | 토큰 | 역할 |
 |---|---|
@@ -965,6 +955,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 필드 목록이 계약에 없는 칸 — P-06 "영향 종목 · 반응"의 `kr_next_session`, P-07 의 수급·분석·미장 행. 지금은 범용 구조 렌더러로 생산자 키 원문을 보인다. 필드는 P-06(단계 3)·P-07(단계 7) 계약에서 정한다.
 - P-07 수급 단위 — 생산자 `sector_flow.py` 는 native `KIS_TR_PBMN`(순매수 거래대금, 백만원은 실응답 산술로만 확인·공식 문서 미확인)이라 적었다. 화면은 단위 코드 원문만 보인다. D 수급처럼 서버 `unit`·`unit_basis`·`unit_verified` 로 올린다.
 - 실데이터에서 F(핵심 이벤트 5) → P-06 경로 — 확인에 쓴 데이터(09-23 export)에 오늘 사건이 0건이라 픽스처로만 확인했다.
+- 공포·탐욕 게이지(시장판) — 국장 = 지금은 생산자 야간 합성 게이지(야간선물·토큰화 perp·美 선물·VIX·GDR 등가 평균, `night_market.compose_fear_greed`)라 KOSPI 공포·탐욕이 아니다. KOSPI 7지표(모멘텀·가격 강도·폭·풋/콜·VKOSPI·안전자산·신용, CNN 방식) 합성과 미장 CNN 지수는 KIS·CNN 수집기 → lake `features` → 서버 조회 모델로 만든다(`plan/DAT.md` DAT-17~, 봇 배선은 Rust 런타임 관찰 전용). 야간 합성 게이지는 "야간 심리(개장 전)"로 이름을 바꿔 야간 구획으로 옮긴다.
 - §15 에 적은 계약 공백: P-07 구성 종목·관련 이벤트(단계 7) · D 행 클릭 → 이벤트 수급 필터 · F 의 뉴스 강조(D2 와 충돌) · 국장 NXT 장전/장후 분리(S8 세션 생산자) · 미장 후보 항목별 계약(단계 4) · 캘린더 중요도(생산자 미제공).
 
 ### 편성 제안 (승인 뒤 호출)
@@ -1076,7 +1067,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - `flows{state, as_of, computed_at, source, source_contract, freshness, boards[{board, state, flow_asof_session, source, foreign_net_z20, inst_net_z20, foreign_cum5_krw, foreign_cum20_krw, unit, unit_basis}]}` — `foreign_cum*_krw` 는 이름과 달리 **순매수 주식 수**다(생산자 문서 `kis_market_investor_flow.py` "라벨과 단위 불일치"). 그 원천(`kis_market_investor(FHPTJ04040000)`)일 때만 `unit: "SHARES"`, 모르면 `unit: null` + 사유. 규모(1주 / 1천주)는 KIS 원 명세와 대조하지 못했다 — 시장 합계 5일 누적 −61,529 는 1주 단위로는 비현실적으로 작다 — 그래서 `unit_verified: false` + 사유를 싣고, 화면은 검증 전까지 "주"·"억" 없이 숫자와 "단위 미확인"만 보인다. 억 단위 변환은 `unit == "KRW"` 이고 검증됐을 때만(2026-09-24 실데이터에서 "−0억"으로 보인 결함). 이 칸의 판정 지표인 20일 z-score 는 단위가 없어 영향이 없다 · `us_flows: null` + "미장 투자자 수급 원천 없음"(화면 "미지원" 칩).
   - `sector_flows{state, data_date, asof, source_unit(백만원, 환산 금지), universe_count, covered_count, freshness, sectors[43]}` · `analysis{state, data_date, price_date, flow_date, authority:"CONTEXT_ONLY", rows[]}`(행은 `signal` 코드·`direction` 라벨·수치만 — 규칙 문장 `headline`·`highlights`·`rows[].interpretation` 은 싣지 않는다) — 생산자가 날짜 불일치로 결합을 거부한 상태면 그 사유를 그대로.
   - P-07 의 구성 종목 상하위 5·관련 이벤트 3 은 원천 구획이 없다 → 단계 7 지도 모델에서 채우고, 그때까지 계약 공백 칸(D9).
-- `ui.calendar.v1` — 행 = 일정 1건(국장·미장·기타국, 서버가 `at` → `date` 순 정렬): `id`(원천 `event_id`, 실적은 `{KR|US}:EARN:{symbol}:{date}` 합성) · `market` · `kind(MACRO|EARNINGS)` · `code` · `title` · `label` · `at`(RFC3339|null) · `date` · `importance`(미장 83건 전부 null · 국장 없음 → `null` + "생산자 중요도 미제공", 화면은 계약 공백 칸 — D6) · `expected{survey_consensus, consensus_source, consensus_captured_at, model_nowcast, model_nowcast_source, model_nowcast_as_of}`(설문과 모델 예측을 다른 필드로) · `actual` · `unit` · `released_at` · `previous{value, initial, revised}` · `interpretation{what_changed, surprise, revision, confirmation, policy_version, reaction_quality}`(규칙 문장 `summary`·고정 문장 `counter_case` 는 싣지 않는다) · `reaction{windows_min, timeline, basis, gaps, captured_at}` · `earnings{…}` · `source{quality, status, url, attribution}`. 절 `sources{…}` · `today_kst`(서버 KST 날짜, 자정에 한 번 재게시). 기간은 생산자 창 그대로 — 7일 띠·오늘 일정은 화면이 `date` 로 거른다.
+- `ui.calendar.v1` — 행 = 일정 1건(국장·미장·기타국, 서버가 `at` → `date` 순 정렬): `id`(원천 `event_id`, 실적은 `{KR|US}:EARN:{symbol}:{date}` 합성) · `market` · `kind(MACRO|EARNINGS)` · `code` · `title` · `label` · `at`(RFC3339|null) · `date` · `importance`(미장 83건 전부 null · 국장 없음 → `null` + "생산자 중요도 미제공", 화면은 계약 공백 칸 — D6) · `expected{survey_consensus, consensus_source, consensus_captured_at, model_nowcast, model_nowcast_source, model_nowcast_as_of}`(설문과 모델 예측을 다른 필드로) · `actual` · `unit` · `released_at` · `previous{value, initial, revised}` · `interpretation{what_changed, surprise, revision, confirmation, policy_version, reaction_quality}`(규칙 문장 `summary`·고정 문장 `counter_case` 는 싣지 않는다) · `reaction{windows_min, timeline, basis, gaps, captured_at}` · `earnings{…}` · `source{quality, status, url, attribution}`. 절 `sources{…}` · `today_kst`(서버 KST 날짜, 자정에 한 번 재게시). 기간은 생산자 창 그대로 — 달력·오늘 일정은 화면이 `date` 로 거른다.
 - `ui.event_radar.v1` — 행 = 사건 1건: `id` · `type(DISCLOSURE|NEWS|FIGURE|OWNERSHIP)` · `market` · `at` · `seen_at`(처음 본 시각, `at` 과 분리) · `date` · `title` · `source{name, url}`(https 만) · `importance`(공시 CRITICAL/HIGH/MEDIUM/INFO · 인물 HIGH/MEDIUM · 뉴스·지분 `null`) · `classification{category_label, form_label, risk_level}`(분류 칩 — 해석 아님) · `symbols[{code, name, market}]` · `interpretation`(4단) · `ai_note{text, model, generated_at, basis:"TITLE_ONLY"}` · `provider_text`(발행처 요약·원문 발췌) · `reaction`.
   - 4단 해석은 원문 기반만 — 무엇 = 제목(+분류 칩) · 핵심 변화 = 공시 `findings[].text`(근거·위치 동봉) / 인물 `original_digest.key_points` / 지분 수치 사실 · 의미 = 공시 `llm_digest.summary`(원문 실독, 문서 신원 일치분만) / 인물 `original_digest.summary` · 방향·리스크 = 인물 `stance`+근거 · `reaction_reading.confirmation`, 공시는 `null`(D4). 없는 칸은 생산자 상태 원문(PENDING·NOT_READY 등) 또는 "기사 본문 미수집 — 제목·링크만". 템플릿 문장(공시 `summary_line`·`why_it_matters`, 인물 정책 문장)은 싣지 않는다. 뉴스 AI 메모(제목 기반 LLM)는 4단 밖 `ai_note` 로 따로 표기(D3).
   - 인물 행의 모양(2026-09-24 생산자 확인): `original_digest.key_points[{topic, point}]`(topic 7종 · point 300자 이하) · `reaction.axis_rows[{axis, label_ko, basis, p5, p30, gap}]`. `p5`·`p30` = 발표 직전 마지막 완결 5분봉 종가 대비 +5분·+30분 창 안 마지막 5분봉 종가의 **변화율(%)**(소수 넷째 자리, 봉이 없으면 `null`) · `US2Y` 축은 2년물 국채선물(ZT=F) 가격 변화율의 부호를 뒤집은 **수익률 방향 대리값**(bp 아님) · `USDKRW` 상승 = 원화 약세 · `gap` = 그 축 값이 없는 사유 · `basis` = 시계열 라벨. 판정 창은 +30분. 판정이 아닌 상태(PENDING·INCOMPLETE·UNAVAILABLE·NOT_COLLECTED)의 설명은 `reaction.blank_reason` 으로.
@@ -1130,6 +1121,8 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - 모든 GET 에 제한 시간(10초) — 넘으면 오류 + 재시도. 사유는 툴팁만이 아니라 키보드 포커스로도 보인다(§4.5).
   - 세션 리포트 본문의 "원문 그대로"(§5.1) = 생산자 값을 바꾸지 않고 구조대로 보인다는 뜻이다. JSON 문자열로 찍지 않는다. 객체 = 키/값(키는 생산자 키 원문) · 객체 배열 = 표 · 스칼라 배열 = 나열 · 숫자 = 자릿수 구분·소수 넷째 자리까지(원값은 툴팁·포커스) · 깊은 중첩은 펼침 단추. 필드 목록이 계약에 없는 칸(P-07 수급·분석·미장 행, P-06 `kr_next_session`)도 같은 렌더러를 쓴다.
   - 1440·390 에서 핵심 값(시각·상태 칩·종목명·전략 코드·수급 열)은 말줄임으로 자르지 않는다 — 두 줄 접힘은 허용하고, 툴팁만으로 값을 전하지 않는다.
+  - 생산자 코드는 화면 말로 보인다(2026-09-24 대표님 "코드 언어를 그대로 내뱉는데 … 자연어 매칭") — 사전 `ui/desk/src/lib/glossary.ts`(실데이터 응답에 나온 코드만, 원 코드는 툴팁). 모르는 코드는 원문 그대로 + "번역 없음" 툴팁(숨기지 않음). 세션 리포트 본문 키도 같은 사전의 이름표.
+  - 사유 문장에 명세 번호(§·D4)·조회 모델 이름(ui.*.v1)·코드를 넣지 않는다 — 서버 사유 문장도 같다(이벤트 해석 사유는 "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공", 문서 상태·AI 요약 상태는 `document_status`·`status` 필드로 따로 싣고 화면이 옮긴다).
 
 단계 0 잔여 중 서버 몫(단계 1 에서 함께):
 
