@@ -11,6 +11,11 @@
 //! Both consume the swing detector and the cluster primitive rather than
 //! re-deriving pivots or zones of their own.
 
+//! [`breakout_geometry`] is the candidate-scoped breakout arithmetic the
+//! Shadow runner evaluates against a candidate's frozen trigger
+//! (`stockbot/entry/conditions.py`, `stockbot/scenario/invalidation.py`).
+
+pub mod breakout_geometry;
 pub mod cluster;
 pub mod level_map;
 pub mod swings;

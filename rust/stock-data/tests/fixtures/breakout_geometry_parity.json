@@ -1,0 +1,463 @@
+{
+  "generated_by": "rust/stock-data/tests/fixtures/gen_breakout_geometry_parity.py",
+  "python_source": [
+    "stockbot/entry/activation/conditions.py::LevelRespect.evaluate",
+    "stockbot/entry/watch/watcher.py::Watcher._breakout (price < trigger)",
+    "stockbot/scenario/invalidation.py::evaluate_invalidation",
+    "stockbot/entry/band_advance.py::evaluate_setup_phase_guard"
+  ],
+  "level_buffer_pct": 0.1,
+  "trigger_break_buffer_pct": 0.5,
+  "level_respect": [
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 10010,
+        "scale": 0
+      },
+      "legacy": true,
+      "note": "close = trigger x 1.001 exactly"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 10009,
+        "scale": 0
+      },
+      "legacy": false,
+      "note": "one won under the boundary"
+    },
+    {
+      "trigger": {
+        "raw": 12345,
+        "scale": 0
+      },
+      "close": {
+        "raw": 12358,
+        "scale": 0
+      },
+      "legacy": true,
+      "note": "first integer above 12,357.345"
+    },
+    {
+      "trigger": {
+        "raw": 12345,
+        "scale": 0
+      },
+      "close": {
+        "raw": 12357,
+        "scale": 0
+      },
+      "legacy": false,
+      "note": "last integer below 12,357.345"
+    },
+    {
+      "trigger": {
+        "raw": 1000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 1001,
+        "scale": 0
+      },
+      "legacy": true,
+      "note": "boundary 1,001"
+    },
+    {
+      "trigger": {
+        "raw": 1000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 1000,
+        "scale": 0
+      },
+      "legacy": false,
+      "note": "at the trigger, not cleared"
+    },
+    {
+      "trigger": {
+        "raw": 50000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 50050,
+        "scale": 0
+      },
+      "legacy": true,
+      "note": "boundary 50,050"
+    },
+    {
+      "trigger": {
+        "raw": 50000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 50049,
+        "scale": 0
+      },
+      "legacy": false,
+      "note": "one won under"
+    },
+    {
+      "trigger": {
+        "raw": 199000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 199199,
+        "scale": 0
+      },
+      "legacy": true,
+      "note": "boundary 199,199"
+    },
+    {
+      "trigger": {
+        "raw": 199000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 199198,
+        "scale": 0
+      },
+      "legacy": false,
+      "note": "one won under"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 2
+      },
+      "close": {
+        "raw": 10010,
+        "scale": 2
+      },
+      "legacy": true,
+      "note": "100.00 -> 100.10 exactly"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 2
+      },
+      "close": {
+        "raw": 10009,
+        "scale": 2
+      },
+      "legacy": false,
+      "note": "one cent under"
+    },
+    {
+      "trigger": {
+        "raw": 123456,
+        "scale": 2
+      },
+      "close": {
+        "raw": 123580,
+        "scale": 2
+      },
+      "legacy": true,
+      "note": "1,234.56 x 1.001 = 1,235.79456 -> 1,235.80"
+    },
+    {
+      "trigger": {
+        "raw": 123456,
+        "scale": 2
+      },
+      "close": {
+        "raw": 123579,
+        "scale": 2
+      },
+      "legacy": false,
+      "note": "1,235.79 is under"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 20000,
+        "scale": 0
+      },
+      "legacy": true,
+      "note": "far above"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 5000,
+        "scale": 0
+      },
+      "legacy": false,
+      "note": "far below"
+    }
+  ],
+  "resistance_break": [
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "legacy": true,
+      "note": "at the trigger"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 9999,
+        "scale": 0
+      },
+      "legacy": false,
+      "note": "one won under"
+    },
+    {
+      "trigger": {
+        "raw": 12345,
+        "scale": 2
+      },
+      "close": {
+        "raw": 12346,
+        "scale": 2
+      },
+      "legacy": true,
+      "note": "one cent over"
+    },
+    {
+      "trigger": {
+        "raw": 12345,
+        "scale": 2
+      },
+      "close": {
+        "raw": 12344,
+        "scale": 2
+      },
+      "legacy": false,
+      "note": "one cent under"
+    }
+  ],
+  "trigger_level_break": [
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 9950,
+        "scale": 0
+      },
+      "queue_state": "TRIGGERED",
+      "first_touch_at": null,
+      "touched": true,
+      "legacy": false,
+      "note": "close = trigger x 0.995 exactly: not below"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 9949,
+        "scale": 0
+      },
+      "queue_state": "TRIGGERED",
+      "first_touch_at": null,
+      "touched": true,
+      "legacy": true,
+      "note": "one won below the threshold"
+    },
+    {
+      "trigger": {
+        "raw": 12345,
+        "scale": 0
+      },
+      "close": {
+        "raw": 12284,
+        "scale": 0
+      },
+      "queue_state": "TRIGGERED",
+      "first_touch_at": null,
+      "touched": true,
+      "legacy": false,
+      "note": "above 12,283.275"
+    },
+    {
+      "trigger": {
+        "raw": 12345,
+        "scale": 0
+      },
+      "close": {
+        "raw": 12283,
+        "scale": 0
+      },
+      "queue_state": "TRIGGERED",
+      "first_touch_at": null,
+      "touched": true,
+      "legacy": true,
+      "note": "below 12,283.275"
+    },
+    {
+      "trigger": {
+        "raw": 1000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 995,
+        "scale": 0
+      },
+      "queue_state": "RETEST_ARMED",
+      "first_touch_at": null,
+      "touched": true,
+      "legacy": false,
+      "note": "threshold 995 exactly"
+    },
+    {
+      "trigger": {
+        "raw": 1000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 994,
+        "scale": 0
+      },
+      "queue_state": "RETEST_ARMED",
+      "first_touch_at": null,
+      "touched": true,
+      "legacy": true,
+      "note": "one won below"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 2
+      },
+      "close": {
+        "raw": 9950,
+        "scale": 2
+      },
+      "queue_state": "TRIGGERED",
+      "first_touch_at": null,
+      "touched": true,
+      "legacy": false,
+      "note": "99.50 exactly"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 2
+      },
+      "close": {
+        "raw": 9949,
+        "scale": 2
+      },
+      "queue_state": "TRIGGERED",
+      "first_touch_at": null,
+      "touched": true,
+      "legacy": true,
+      "note": "one cent below"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 5000,
+        "scale": 0
+      },
+      "queue_state": "IN_BAND",
+      "first_touch_at": "2026-09-22T10:15:00+09:00",
+      "touched": true,
+      "legacy": true,
+      "note": "touch stamped"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 5000,
+        "scale": 0
+      },
+      "queue_state": "WATCH",
+      "first_touch_at": null,
+      "touched": false,
+      "legacy": false,
+      "note": "pre-touch: suppressed"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 9949,
+        "scale": 0
+      },
+      "queue_state": "APPROACH",
+      "first_touch_at": null,
+      "touched": false,
+      "legacy": false,
+      "note": "pre-touch: suppressed"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 9949,
+        "scale": 0
+      },
+      "queue_state": "IN_BAND",
+      "first_touch_at": null,
+      "touched": false,
+      "legacy": false,
+      "note": "IN_BAND alone is not a touch"
+    },
+    {
+      "trigger": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "close": {
+        "raw": 10000,
+        "scale": 0
+      },
+      "queue_state": "WATCH",
+      "first_touch_at": null,
+      "touched": false,
+      "legacy": false,
+      "note": "pre-touch at the trigger"
+    }
+  ],
+  "boundary_scan": {
+    "range": "trigger raw 1..=400000 at scale 0 and at scale 2",
+    "level_respect": {
+      "checked": 800,
+      "divergent": []
+    },
+    "trigger_level_break": {
+      "checked": 4000,
+      "divergent": []
+    }
+  }
+}

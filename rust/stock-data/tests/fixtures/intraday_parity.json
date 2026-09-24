@@ -1,0 +1,376 @@
+{
+  "generated_by": "rust/stock-data/tests/fixtures/gen_intraday_parity.py",
+  "python_source": [
+    "stockbot/strategies/signals/specialists/intraday_signals.py::session_elapsed_frac",
+    "stockbot/strategies/signals/specialists/intraday_signals.py::compute_rvol_pace",
+    "stockbot/markets/kr/feed/kis_indicator_feed.py::KisIndicatorFeed.get_rvol",
+    "stockbot/entry/activation/rvol_band.py::RvolBandClassifier.classify"
+  ],
+  "session_minutes": 390,
+  "elapsed_fraction": [
+    {
+      "kst": "2026-09-22T08:59:00",
+      "kind": "pre_open",
+      "legacy": null
+    },
+    {
+      "kst": "2026-09-22T09:00:00",
+      "kind": "open_minute",
+      "legacy": 0.002564102564102564
+    },
+    {
+      "kst": "2026-09-22T09:00:30",
+      "kind": "open_minute",
+      "legacy": 0.002564102564102564
+    },
+    {
+      "kst": "2026-09-22T09:01:00",
+      "kind": "in_session",
+      "legacy": 0.002564102564102564
+    },
+    {
+      "kst": "2026-09-22T09:05:00",
+      "kind": "in_session",
+      "legacy": 0.01282051282051282
+    },
+    {
+      "kst": "2026-09-22T09:19:00",
+      "kind": "in_session",
+      "legacy": 0.04871794871794872
+    },
+    {
+      "kst": "2026-09-22T09:19:30",
+      "kind": "sub_minute",
+      "legacy": 0.04871794871794872
+    },
+    {
+      "kst": "2026-09-22T09:20:00",
+      "kind": "in_session",
+      "legacy": 0.05128205128205128
+    },
+    {
+      "kst": "2026-09-22T10:00:00",
+      "kind": "in_session",
+      "legacy": 0.15384615384615385
+    },
+    {
+      "kst": "2026-09-22T10:00:59",
+      "kind": "sub_minute",
+      "legacy": 0.15384615384615385
+    },
+    {
+      "kst": "2026-09-22T12:15:00",
+      "kind": "in_session",
+      "legacy": 0.5
+    },
+    {
+      "kst": "2026-09-22T13:30:00",
+      "kind": "in_session",
+      "legacy": 0.6923076923076923
+    },
+    {
+      "kst": "2026-09-22T15:20:00",
+      "kind": "in_session",
+      "legacy": 0.9743589743589743
+    },
+    {
+      "kst": "2026-09-22T15:29:00",
+      "kind": "in_session",
+      "legacy": 0.9974358974358974
+    },
+    {
+      "kst": "2026-09-22T15:29:59",
+      "kind": "sub_minute",
+      "legacy": 0.9974358974358974
+    },
+    {
+      "kst": "2026-09-22T15:30:00",
+      "kind": "post_close",
+      "legacy": null
+    },
+    {
+      "kst": "2026-09-22T18:00:00",
+      "kind": "post_close",
+      "legacy": null
+    },
+    {
+      "kst": "2026-09-19T12:00:00",
+      "kind": "closed_day",
+      "legacy": null
+    },
+    {
+      "kst": "2026-09-24T12:00:00",
+      "kind": "closed_day",
+      "legacy": null
+    }
+  ],
+  "rvol_pace": [
+    {
+      "kst": "2026-09-22T10:00:00",
+      "volume": 600000,
+      "avg_volume_20": {
+        "raw": 1000000,
+        "scale": 0
+      },
+      "legacy": 3.8999999999999995,
+      "expected": {
+        "raw": 39000,
+        "scale": 4
+      },
+      "note": "0.6 / (60/390) = 3.9"
+    },
+    {
+      "kst": "2026-09-22T12:15:00",
+      "volume": 1000000,
+      "avg_volume_20": {
+        "raw": 1000000,
+        "scale": 0
+      },
+      "legacy": 2.0,
+      "expected": {
+        "raw": 20000,
+        "scale": 4
+      },
+      "note": "half a session"
+    },
+    {
+      "kst": "2026-09-22T09:05:00",
+      "volume": 100000,
+      "avg_volume_20": {
+        "raw": 1000000,
+        "scale": 0
+      },
+      "legacy": 2.0,
+      "expected": {
+        "raw": 20000,
+        "scale": 4
+      },
+      "note": "5/390 < 0.05: floored"
+    },
+    {
+      "kst": "2026-09-22T09:00:00",
+      "volume": 50000,
+      "avg_volume_20": {
+        "raw": 2000000,
+        "scale": 0
+      },
+      "legacy": 0.5,
+      "expected": {
+        "raw": 5000,
+        "scale": 4
+      },
+      "note": "open minute: floored either way"
+    },
+    {
+      "kst": "2026-09-22T09:19:00",
+      "volume": 77777,
+      "avg_volume_20": {
+        "raw": 1234567,
+        "scale": 0
+      },
+      "legacy": 1.2599883197914734,
+      "expected": {
+        "raw": 12600,
+        "scale": 4
+      },
+      "note": "19/390 < 0.05: floored"
+    },
+    {
+      "kst": "2026-09-22T09:19:30",
+      "volume": 100000,
+      "avg_volume_20": {
+        "raw": 1000000,
+        "scale": 0
+      },
+      "legacy": 2.0,
+      "expected": {
+        "raw": 20000,
+        "scale": 4
+      },
+      "note": "Rust 19.5/390 = 0.05 = the floor"
+    },
+    {
+      "kst": "2026-09-22T09:20:00",
+      "volume": 100000,
+      "avg_volume_20": {
+        "raw": 1000000,
+        "scale": 0
+      },
+      "legacy": 1.9500000000000002,
+      "expected": {
+        "raw": 19500,
+        "scale": 4
+      },
+      "note": "20/390 > 0.05: first unfloored minute"
+    },
+    {
+      "kst": "2026-09-22T13:30:00",
+      "volume": 1,
+      "avg_volume_20": {
+        "raw": 3,
+        "scale": 0
+      },
+      "legacy": 0.48148148148148145,
+      "expected": {
+        "raw": 4815,
+        "scale": 4
+      },
+      "note": "(1/3) / (270/390) = 13/27"
+    },
+    {
+      "kst": "2026-09-22T14:45:00",
+      "volume": 123456789,
+      "avg_volume_20": {
+        "raw": 9876543,
+        "scale": 0
+      },
+      "legacy": 14.130434954293483,
+      "expected": {
+        "raw": 141304,
+        "scale": 4
+      },
+      "note": "large volumes"
+    },
+    {
+      "kst": "2026-09-22T12:15:00",
+      "volume": 1500000,
+      "avg_volume_20": {
+        "raw": 123456789,
+        "scale": 2
+      },
+      "legacy": 2.4300000221130005,
+      "expected": {
+        "raw": 24300,
+        "scale": 4
+      },
+      "note": "average at scale 2"
+    },
+    {
+      "kst": "2026-09-22T11:00:00",
+      "volume": 0,
+      "avg_volume_20": {
+        "raw": 1000000,
+        "scale": 0
+      },
+      "legacy": 0.0,
+      "expected": {
+        "raw": 0,
+        "scale": 4
+      },
+      "note": "zero volume is a zero pace"
+    },
+    {
+      "kst": "2026-09-22T15:29:00",
+      "volume": 2000000,
+      "avg_volume_20": {
+        "raw": 1000000,
+        "scale": 0
+      },
+      "legacy": 2.005141388174807,
+      "expected": {
+        "raw": 20051,
+        "scale": 4
+      },
+      "note": "389/390"
+    },
+    {
+      "kst": "2026-09-22T15:30:00",
+      "volume": 33,
+      "avg_volume_20": {
+        "raw": 32,
+        "scale": 0
+      },
+      "legacy": 1.03125,
+      "expected": {
+        "raw": 10312,
+        "scale": 4
+      },
+      "note": "post-close raw ratio 1.03125: tie to even 1.0312"
+    },
+    {
+      "kst": "2026-09-22T18:00:00",
+      "volume": 35,
+      "avg_volume_20": {
+        "raw": 32,
+        "scale": 0
+      },
+      "legacy": 1.09375,
+      "expected": {
+        "raw": 10938,
+        "scale": 4
+      },
+      "note": "post-close raw ratio 1.09375: tie to even 1.0938"
+    }
+  ],
+  "rvol_band": [
+    {
+      "raw_rvol": null,
+      "rvol": null,
+      "legacy": "UNKNOWN"
+    },
+    {
+      "raw_rvol": 0.0,
+      "rvol": {
+        "raw": 0,
+        "scale": 4
+      },
+      "legacy": "UNKNOWN"
+    },
+    {
+      "raw_rvol": 0.0001,
+      "rvol": {
+        "raw": 1,
+        "scale": 4
+      },
+      "legacy": "WEAK"
+    },
+    {
+      "raw_rvol": 1.1999,
+      "rvol": {
+        "raw": 11999,
+        "scale": 4
+      },
+      "legacy": "WEAK"
+    },
+    {
+      "raw_rvol": 1.2,
+      "rvol": {
+        "raw": 12000,
+        "scale": 4
+      },
+      "legacy": "SOFT_ZONE"
+    },
+    {
+      "raw_rvol": 1.4999,
+      "rvol": {
+        "raw": 14999,
+        "scale": 4
+      },
+      "legacy": "SOFT_ZONE"
+    },
+    {
+      "raw_rvol": 1.5,
+      "rvol": {
+        "raw": 15000,
+        "scale": 4
+      },
+      "legacy": "CONFIRMED"
+    },
+    {
+      "raw_rvol": 2.0,
+      "rvol": {
+        "raw": 20000,
+        "scale": 4
+      },
+      "legacy": "CONFIRMED"
+    },
+    {
+      "raw_rvol": 3.9,
+      "rvol": {
+        "raw": 39000,
+        "scale": 4
+      },
+      "legacy": "CONFIRMED"
+    }
+  ]
+}

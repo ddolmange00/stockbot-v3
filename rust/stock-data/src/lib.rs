@@ -28,6 +28,7 @@ pub mod factor;
 pub mod feature_registry;
 pub mod indicators;
 pub mod integrity;
+pub mod intraday;
 pub mod quality;
 pub mod quant;
 pub mod regime;
