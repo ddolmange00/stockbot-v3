@@ -22,7 +22,8 @@ provider 수집 **one-shot job** 패키지(S8 E-4c). `ARCHITECTURE.md`:56 의 "P
 providers/base.py            ProviderAdapter Protocol · RawRequest/RawBatch/RawPayload · 계보(source_revisions)
 providers/kis.py             KIS 시세 전용 REST 클라이언트(quote-split 키 · 시세 경로/TR 만 · 레거시와 같은 토큰 캐시)
 providers/kr/krx_daily.py    KRX Open API 일봉(sto/stk_bydd_trd · sto/ksq_bydd_trd)
-providers/kr/kis_market_context.py  KIS 국내 시장 맥락 feature(거래일 판정 · 시장 폭 · 장중 현재값 · 지수·채권 ETF 일봉 · 회사채·국고채 금리 · 장전 예상)
+providers/kr/kis_market_context.py  KIS 국내 시장 맥락 feature(거래일 판정 · 시장 폭 · 장중 현재값 · 지수·채권 ETF 일봉 · 장전 예상)
+providers/kr/ecos_rates.py   한국은행 ECOS 시장금리 일별(국고채 3년 · 회사채 3년 AA-·BBB-) — 정크본드 금리차 원자료
 providers/kr/krx_market_context.py  KRX Open API 시장 맥락(옵션 일별 → KOSPI200 정규장 풋·콜 · 유가증권 일별 → 종가 기준 KOSPI 상승·하락 종목 수)
 providers/us/cnn_fear_greed.py      CNN Fear & Greed 지수 · 구성 7지표 feature
 normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_ns = 개장 · PIT) + 기간 파티션 병합
@@ -136,9 +137,10 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 ## 시장 맥락 feature (`plan/DAT.md` DAT-22)
 
 ```bash
-KIS_QUOTE_APP_KEY=… KIS_QUOTE_APP_SECRET=… KIS_QUOTE_ENV=prod KIS_QUOTE_BASE_URL=https://openapi.koreainvestment.com:9443   .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider kis --set intraday [--set daily] [--set preopen] [--set rates]   [--history-sessions 100] [--derive kr_fear_greed]   --lake-root data/lake/features --token-cache-dir data/state [--dry-run | --commit] [gc 인자]
+KIS_QUOTE_APP_KEY=… KIS_QUOTE_APP_SECRET=… KIS_QUOTE_ENV=prod KIS_QUOTE_BASE_URL=https://openapi.koreainvestment.com:9443   .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider kis --set intraday [--set daily] [--set preopen]   [--history-sessions 100] [--derive kr_fear_greed]   --lake-root data/lake/features --token-cache-dir data/state [--dry-run | --commit] [gc 인자]
 .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
 KRX_OPENAPI_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider krx [--history-sessions 725] [--derive kr_fear_greed] --lake-root data/lake/features --commit
+BOK_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider ecos [--history-sessions 800] [--derive kr_fear_greed] --lake-root data/lake/features --commit
 ```
 
 | 항목 | 규칙 | 이유 |
@@ -147,12 +149,13 @@ KRX_OPENAPI_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_c
 | KIS 키 | 환경변수 이름 `KIS_QUOTE_*` 4개만, 계좌 변수가 있으면 시작하지 않음 | 시세 전용 키만(주문 능력 0 — GET · 시세 경로 · `FH`/`HH` TR 과 휴장일 조회 `CTCA0903R` 만) |
 | 토큰 | `--token-cache-dir`(kis 필수)의 `kis_token.<env>.<fp16>.json`(레거시 러너와 같은 파일·형식·잠금). 새로 발급했는지·캐시에 못 쓴 사유 = manifest `token` | 같은 앱키의 발급 한도(분당 1회)를 두 코드가 나눠 쓴다 — 캐시 없이 돌면 실행마다 발급한다 |
 | 거래일 | `intraday`·`preopen` 은 먼저 휴장일 조회 — 휴장·창 밖이면 시세 TR 0회 + 사유, 판정은 `kr_mkt_open_day` 행, 모르면 종료코드 2 | 휴장일·마감 뒤 응답의 직전 값을 지금 관측으로 찍지 않는다. 모름을 휴장으로 접지 않는다 |
-| 묶음 | `intraday` = 09:01~15:40 KST(`stockcore.kr_session_phase`, 정각 09:00 은 뺀다) 시장 폭 · 지수 현재값과 KIS 전일 대비율 · 채권 ETF 현재가(수신 시각) · `daily` = 요청일 **이전** 거래일 종가와 그날 대비율(개장 시각 라벨, `--history-sessions` 만큼 100행씩 거슬러) · `preopen` = 08:30~09:00 KST 창 안에서만 · `rates` = 금리 종합 현재값(요청일 이전 날짜만, 코드마다 이름 대조, 0 이하 거부) | 장중 당일 행은 확정 종가가 아니고, 창 밖 예상값은 지난 값이다. 금리는 KIS 가 현재값만 주므로 빠진 날을 다시 받을 수 없다 |
+| 묶음 | `intraday` = 09:01~15:40 KST(`stockcore.kr_session_phase`, 정각 09:00 은 뺀다) 시장 폭 · 지수 현재값과 KIS 전일 대비율 · 채권 ETF 현재가(수신 시각) · `daily` = 요청일 **이전** 거래일 종가와 그날 대비율(개장 시각 라벨, `--history-sessions` 만큼 100행씩 거슬러) · `preopen` = 08:30~09:00 KST 창 안에서만 | 장중 당일 행은 확정 종가가 아니고, 창 밖 예상값은 지난 값이다 |
 | KRX | `--provider krx` = 한 요청 한 거래일(옵션 일별 · 유가증권 일별 두 호출), 실행일 이전 `--history-sessions`(기본 5)거래일을 최근 것부터(빈 날 = 휴장·미발행은 사유만, 0거래일이면 종료코드 2) · 실패한 요청은 2번 더 · 키는 `--api-key-env`(기본 `KRX_OPENAPI_KEY`, `KRX_` 이름만)가 지목한 환경변수에서만 · 원문은 날짜마다 곧바로 행으로 줄인다(하루 7MB 안팎) | 매일 최근 5거래일을 다시 받아 아침에 미발행이던 날을 다음 실행이 채운다(이미 있는 날은 재관측). 한 해 채움도 메모리가 날짜 하나 분량. 다른 비밀을 KRX 로 보내지 않는다 |
-| 산출 | `--derive kr_fear_greed` = lake 의 `MKT:KR` 36개월 + 이번 실행 행으로 KOSPI 공포·탐욕 7지표(방법 = `derive/kr_fear_greed.py` 설명, 판본 2.0.0) — 같은 커밋. 일별 행은 늦는 일별 원자료를 기다리고(KRX 최근 5거래일 · KIS 금리 최근 거래일), KRX 원자료가 lake 에 없으면 쓰지 않는다 | 과거 창은 lake 가 정본, 장중 점수는 이번 실행의 현재값으로만. 일별 행은 한 번 쓰면 다시 쓰지 않으므로 수집 순서가 구성을 바꾸지 않게 |
+| ECOS | `--provider ecos` = 한 요청 = 한 항목의 날짜 범위(요청일 전날까지 `--history-sessions`(기본 5)거래일을 덮는 달력 날짜), 응답 항목 코드 대조 · 0 이하 거부 · 자료 없음(INFO-200)은 사유만, 범위에 행 0 = 종료코드 2 · 키는 `--api-key-env`(기본 `BOK_API_KEY`, `BOK_`·`ECOS_` 이름만) — URL 경로에만 들어가 로그·계보·오류 문구에 싣지 않는다 | 공식 일별 금리 이력을 다시 받는다(KIS 금리 종합은 같은 날짜 값이 달라 쓰지 않는다) |
+| 산출 | `--derive kr_fear_greed` = lake 의 `MKT:KR` 36개월 + 이번 실행 행으로 KOSPI 공포·탐욕 7지표(방법 = `derive/kr_fear_greed.py` 설명, 판본 2.1.0) — 같은 커밋. 일별 행은 늦는 일별 원자료(KRX·ECOS)를 최근 5거래일 + 하루까지 기다리고, KRX 원자료가 시작되기 전 거래일은 쓰지 않는다 | 과거 창은 lake 가 정본, 장중 점수는 이번 실행의 현재값으로만. 일별 행은 한 번 쓰면 다시 쓰지 않으므로 수집 순서가 구성을 바꾸지 않게 |
 | 병합 | 지금 generation 을 읽어 합친다 — 같은 키 같은 값 = 재관측(버림), 같은 키 다른 값 = 첫 수신 유지 + manifest `skipped`. 추가 0행이면 커밋·새 generation 없음(manifest `committed` false, `rows` = 새로 들어간 행 수) | 한 커밋 = 그 달 전체 스냅샷이고 바인딩은 추가만 허용한다 |
 | 계보 | 파티션 generation 의 `source_revisions` = 기존 계보 ∪ 이번 실행에서 **그 파티션 행을 만든** 응답의 계보(응답 묶음 단위), 실행 전체 계보는 job manifest | 한 해 채움(KRX 725거래일 ≈ 응답 1,500개)의 계보가 모든 달 파티션에, 이어서 5분 커밋마다 따라붙지 않게 |
-| 여러 묶음 | `--set` 여러 개 = 한 프로세스 · 파티션당 한 커밋 — 한 묶음이 실패하면 그 실행 전체가 실패한다 | 묶음끼리 CAS 경쟁하지 않는다. 그래서 금리(`rates`)는 종가(`daily`)와 따로 실행하고, KR 파티션에 쓰는 실행(kis 묶음들 · krx)끼리는 시각을 겹치지 않게 둔다(겹치면 한쪽 커밋이 generation 경합으로 실패하고, 그 실행 행은 다음 실행이 다시 받는다) |
+| 여러 묶음 | `--set` 여러 개 = 한 프로세스 · 파티션당 한 커밋 — 한 묶음이 실패하면 그 실행 전체가 실패한다 | 묶음끼리 CAS 경쟁하지 않는다. KR 파티션에 쓰는 실행(kis 묶음들 · krx · ecos)끼리는 시각을 겹치지 않게 둔다(겹치면 한쪽 커밋이 generation 경합으로 실패하고, 그 실행 행은 다음 실행이 다시 받는다) |
 | 루트 | `--lake-root` 가 `…/lake/features` 가 아니면 종료코드 3 | canonical 루트 아래나 lake 밖에 `features` 가 생기는 것을 막는다 |
 
 ## 알려진 한계

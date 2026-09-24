@@ -1,4 +1,4 @@
-"""One-shot market-context ingest: KIS quote TRs or CNN → lake `features` (`plan/DAT.md` DAT-22).
+"""One-shot market-context ingest: KIS quote TRs, KRX, ECOS or CNN → lake `features` (`plan/DAT.md` DAT-22).
 
     python -m stockbot_io.jobs.ingest_market_context --provider kis --set intraday \\
         --derive kr_fear_greed --lake-root data/lake/features --token-cache-dir data/state \\
@@ -8,6 +8,8 @@
         --token-cache-dir data/state --commit
     python -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
     python -m stockbot_io.jobs.ingest_market_context --provider krx [--history-sessions 725] \\
+        [--derive kr_fear_greed] --lake-root data/lake/features --commit
+    python -m stockbot_io.jobs.ingest_market_context --provider ecos [--history-sessions 725] \\
         [--derive kr_fear_greed] --lake-root data/lake/features --commit
 
 Default is dry-run (manifest to stdout, nothing written). Exit 0 = success/dry-run (also when a set
@@ -29,6 +31,12 @@ re-observations; a backfill asks for more). A failed request is tried ``KRX_RETR
 The key comes from the environment variable ``--api-key-env`` names (``KRX_OPENAPI_KEY``; only
 ``KRX_*`` names); a day without rows (holiday, not yet published) is skipped with its reason, and a
 run that finds no session at all is a provider failure (exit 2).
+
+``--provider ecos`` reads the Bank of Korea ECOS daily market rates (`stockbot_io.providers.kr.ecos_rates` —
+KTB 3y, corporate AA- and BBB- 3y) for the date span covering ``--history-sessions`` sessions before the
+run date (default 5, like krx: a late publication is taken by a later run). The key comes from
+``--api-key-env`` (``BOK_API_KEY``; only ``BOK_*``/``ECOS_*`` names) and only lives in the URL path; no
+row in the span is a provider failure (exit 2).
 
 ``--derive kr_fear_greed`` computes the KOSPI fear-greed rows (`stockbot_io.derive.kr_fear_greed`)
 from the committed ``MKT:KR`` history (the last ``HISTORY_MONTHS`` monthly partitions) plus this
@@ -70,6 +78,7 @@ from ..normalize.bars import NormalizeError
 from ..normalize.features import NormalizedFeatures
 from ..providers.base import ProviderError, RawBatch, RawRequest, source_revisions
 from ..providers.kis import KisQuoteClient, QuoteCredentials
+from ..providers.kr.ecos_rates import EcosRatesProvider
 from ..providers.kr.kis_market_context import (
     DEFAULT_HISTORY_SESSIONS,
     SETS,
@@ -93,22 +102,27 @@ DERIVES = ("kr_fear_greed",)
 KRX_ATTEMPTS_PER_SESSION = 2
 #: KRX 호출 사이 쉼(초) — 한 번에 7MB 안팎이 오는 조회라 몰아서 부르지 않는다.
 KRX_PAUSE_S = 0.2
-#: krx 기본 거래일 수 — 매일 실행이 지난 5거래일을 다시 받아, 아침에 아직 발행되지 않은 날을 다음 실행이 채운다.
-#: 산출의 일별 행이 KRX 원자료를 기다리는 창과 같은 값이어야 한다(`kr_fear_greed.KRX_RECHECK_SESSIONS`).
-KRX_DEFAULT_SESSIONS = kr_fear_greed.KRX_RECHECK_SESSIONS
+#: krx·ecos 기본 거래일 수 — 매일 실행이 지난 5거래일을 다시 받아, 아침에 아직 발행되지 않은 날을 다음 실행이
+#: 채운다. 산출의 일별 행이 이 원자료를 기다리는 창의 바탕이다(`kr_fear_greed.RECHECK_SESSIONS`).
+RECHECK_DEFAULT_SESSIONS = kr_fear_greed.RECHECK_SESSIONS
 #: 한 날짜 조회가 실패하면 더 시도하는 횟수와 쉼(초, 시도마다 늘린다).
 KRX_RETRIES = 2
 KRX_RETRY_S = 2.0
-#: krx 키 환경변수 이름의 머리 — 다른 비밀(KIS 앱 시크릿 등)을 KRX 요청 헤더로 보내지 않게.
-KRX_ENV_PREFIX = "KRX_"
-PROVIDER_NAMES = {"kis": "kis_quote", "cnn": "cnn_fear_greed", "krx": "krx_openapi"}
+#: 키 환경변수(기본 이름, 허용 머리) — 다른 비밀(KIS 앱 시크릿 등)을 다른 원천으로 보내지 않게.
+KEY_ENVS = {"krx": ("KRX_OPENAPI_KEY", ("KRX_",)), "ecos": ("BOK_API_KEY", ("BOK_", "ECOS_"))}
+PROVIDER_NAMES = {
+    "kis": "kis_quote",
+    "cnn": "cnn_fear_greed",
+    "krx": "krx_openapi",
+    "ecos": "bok_ecos",
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--provider", required=True, choices=["kis", "cnn", "krx"])
+    parser.add_argument("--provider", required=True, choices=["kis", "cnn", "krx", "ecos"])
     parser.add_argument(
         "--set", dest="sets", action="append", choices=SETS, help="kis 묶음(여러 번 가능)"
     )
@@ -122,15 +136,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             f"거슬러 받는 거래일 수 — kis daily 묶음(기본 {DEFAULT_HISTORY_SESSIONS}, 첫 채움 700) ·"
-            f" krx(기본 {KRX_DEFAULT_SESSIONS}, 첫 채움 725)"
+            f" krx·ecos(기본 {RECHECK_DEFAULT_SESSIONS}, 첫 채움 725)"
         ),
     )
     parser.add_argument(
         "--api-key-env",
-        default="KRX_OPENAPI_KEY",
+        default=None,
         help=(
-            f"krx 키를 담은 환경변수 이름({KRX_ENV_PREFIX} 로 시작 — 값은 KRX 요청 헤더로만 보내고"
-            " 출력·기록하지 않는다)"
+            "키를 담은 환경변수 이름 — krx 기본 KRX_OPENAPI_KEY(KRX_ 만) · ecos 기본 BOK_API_KEY(BOK_·ECOS_ 만)."
+            " 값은 그 원천 요청에만 쓰고 출력·기록하지 않는다"
         ),
     )
     parser.add_argument(
@@ -254,17 +268,21 @@ def main(
         )
         return EXIT_PROVIDER
     if args.provider == "cnn" and (args.sets or args.derives):
-        print("[ingest_market_context] --set·--derive 는 kis·krx 전용이다", file=sys.stderr)
+        print("[ingest_market_context] --set·--derive 는 kis·krx·ecos 전용이다", file=sys.stderr)
         return EXIT_PROVIDER
-    if args.provider == "krx" and args.sets:
+    if args.provider in ("krx", "ecos") and args.sets:
         print("[ingest_market_context] --set 은 kis 전용이다", file=sys.stderr)
         return EXIT_PROVIDER
-    if args.provider == "krx" and not args.api_key_env.startswith(KRX_ENV_PREFIX):
-        print(
-            f"[ingest_market_context] --api-key-env 는 {KRX_ENV_PREFIX} 로 시작해야 한다",
-            file=sys.stderr,
-        )
-        return EXIT_PROVIDER
+    key_env = ""
+    if args.provider in KEY_ENVS:
+        default_env, prefixes = KEY_ENVS[args.provider]
+        key_env = args.api_key_env or default_env
+        if not key_env.startswith(prefixes):
+            print(
+                f"[ingest_market_context] --api-key-env 는 {'·'.join(prefixes)} 로 시작해야 한다",
+                file=sys.stderr,
+            )
+            return EXIT_PROVIDER
     if args.history_sessions is not None and args.history_sessions < 1:
         print("[ingest_market_context] --history-sessions 는 1 이상이어야 한다", file=sys.stderr)
         return EXIT_PROVIDER
@@ -280,13 +298,14 @@ def main(
     market = "US" if args.provider == "cnn" else "KR"
     zone = KST if market == "KR" else UTC
     date_iso = datetime.fromtimestamp(started / 1_000_000_000, zone).date().isoformat()
-    sets = ["options+stocks"] if args.provider == "krx" else (args.sets or [])
+    sets = {"krx": ["options+stocks"], "ecos": ["rates"]}.get(args.provider, args.sets or [])
     timeframe = "+".join([*sets, *(args.derives or [])]) or "cnn"
     provider_name = PROVIDER_NAMES[args.provider]
     version = {
         "kis": KisMarketContextProvider.version,
         "cnn": CnnFearGreedProvider.version,
         "krx": KrxMarketContextProvider.version,
+        "ecos": EcosRatesProvider.version,
     }[args.provider]
     report = NormalizedFeatures()
     # 계보: 실행 전체(job manifest) · 파티션마다 그 파티션 행을 만든 원문만(커밋 generation).
@@ -377,10 +396,8 @@ def main(
                         )
             elif args.provider == "krx":
                 env = os.environ if environ is None else environ
-                krx = KrxMarketContextProvider(
-                    env.get(args.api_key_env, ""), http_client, now_ns=now_ns
-                )
-                want = args.history_sessions or KRX_DEFAULT_SESSIONS
+                krx = KrxMarketContextProvider(env.get(key_env, ""), http_client, now_ns=now_ns)
+                want = args.history_sessions or RECHECK_DEFAULT_SESSIONS
                 day = datetime.fromisoformat(date_iso).date() - timedelta(days=1)
                 got = tries = 0
                 # 한 날짜씩 받아 곧바로 행으로 줄인다(원문을 모아 두지 않는다 — 하루 7MB 안팎).
@@ -405,6 +422,22 @@ def main(
                     report.skipped.append(
                         f"KRX 일별 {got}/{want}거래일만 받음 — 평일 {tries}번 시도"
                     )
+            elif args.provider == "ecos":
+                env = os.environ if environ is None else environ
+                ecos = EcosRatesProvider(
+                    env.get(key_env, ""),
+                    http_client,
+                    history_sessions=args.history_sessions or RECHECK_DEFAULT_SESSIONS,
+                    now_ns=now_ns,
+                )
+                raw = ecos.fetch(RawRequest(market, date_iso))
+                part = ecos.normalize_report(raw)
+                report.rows.extend(part.rows)
+                report.skipped.extend(part.skipped)
+                collected(raw, part.rows)
+                if not part.rows:
+                    start, end = ecos.span(RawRequest(market, date_iso))
+                    raise ProviderError(f"ECOS 금리 0행({start}~{end}) — 원천·키 확인")
             else:
                 provider = CnnFearGreedProvider(http_client, now_ns=now_ns)
                 raw = provider.fetch(RawRequest(market, date_iso))

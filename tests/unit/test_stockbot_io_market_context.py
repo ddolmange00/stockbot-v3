@@ -34,6 +34,7 @@ from stockbot_io.normalize.bars import NormalizeError, session_open_ns
 from stockbot_io.normalize.features import feature_row
 from stockbot_io.providers.base import ProviderError, RawRequest
 from stockbot_io.providers.kis import KisQuoteClient, QuoteCredentials, token_cache_path
+from stockbot_io.providers.kr.ecos_rates import EcosRatesProvider
 from stockbot_io.providers.kr.kis_market_context import OPEN_DAY, KisMarketContextProvider
 from stockbot_io.providers.kr.krx_market_context import KrxMarketContextProvider
 from stockbot_io.providers.us.cnn_fear_greed import CnnFearGreedProvider
@@ -105,39 +106,6 @@ def etf_daily(rows: list[tuple[str, str]]) -> dict[str, Any]:
     }
 
 
-#: 금리 종합(국내, 2026-09-24 실호출 값 — 날짜는 요청일 09-23 앞으로 당겼다).
-RATES_BODY = {
-    "rt_cd": "0",
-    "msg_cd": "MCA00000",
-    "output1": [],
-    "output2": [
-        {
-            "bcdt_code": "Y0101",
-            "hts_kor_isnm": "국고채 3년",
-            "bond_mnrt_prpr": "4.0140",
-            "stck_bsop_date": "20260922",
-        },
-        {
-            "bcdt_code": "Y0102",
-            "hts_kor_isnm": "회사채 무보증 3년AA-",
-            "bond_mnrt_prpr": "4.7020",
-            "stck_bsop_date": "20260922",
-        },
-        {
-            "bcdt_code": "Y0103",
-            "hts_kor_isnm": "회사채 3년 BBB-",
-            "bond_mnrt_prpr": "10.5040",
-            "stck_bsop_date": "20260922",
-        },
-        {
-            "bcdt_code": "Y0112",
-            "hts_kor_isnm": "C D (91일)",
-            "bond_mnrt_prpr": "3.2100",
-            "stck_bsop_date": "20260922",
-        },
-    ],
-}
-
 EXPECTED = {
     "rt_cd": "0",
     "msg_cd": "MCA00000",
@@ -193,7 +161,6 @@ class Kis:
         ]
         self.open_days = open_days
         self.closed_days = closed_days
-        self.rates_body: dict[str, Any] = RATES_BODY
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/oauth2/tokenP":
@@ -235,8 +202,6 @@ class Kis:
             return httpx.Response(200, json=etf_daily(page))
         if tr_id == "FHKUP11750000":
             return httpx.Response(200, json=EXPECTED)
-        if tr_id == "FHPST07020000":
-            return httpx.Response(200, json=self.rates_body)
         return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "UNKNOWN"})
 
     def quote_calls(self) -> list[str]:
@@ -479,35 +444,83 @@ def test_daily_keeps_only_sessions_before_the_request_date(tmp_path) -> None:
         "kr_mkt_kosdaq_change_pct",
         "kr_mkt_ktb10y_etf",
     }
-    assert "FHPST07020000" not in {tr for _path, tr, _params in handler.calls}  # 금리는 rates 묶음
 
 
-def test_rates_are_their_own_set_and_checked(tmp_path) -> None:
-    handler = Kis()
-    report = run_set(handler, tmp_path, "rates", INTRADAY_NS, "2026-09-23")
-    assert [tr for _path, tr, _params in handler.calls] == ["FHPST07020000"]
-    assert {row["feature_id"]: row["value"] for row in report.rows} == {
-        "kr_rate_ktb_3y": 4.014,
-        "kr_rate_corp_aa_3y": 4.702,
-        "kr_rate_corp_bbb_3y": 10.504,
-    }
-    assert {row["ts_ns"] for row in report.rows} == {ns(datetime(2026, 9, 22, 9, 0, tzinfo=KST))}
-    # 요청일 날짜의 금리(장중일 수 있다)와 0 이하 금리는 쓰지 않고 사유만 남긴다.
-    odd = Kis()
-    odd.rates_body = json.loads(json.dumps(RATES_BODY))
-    odd.rates_body["output2"][0]["stck_bsop_date"] = "20260923"
-    odd.rates_body["output2"][2]["bond_mnrt_prpr"] = "0.0000"
-    report = run_set(odd, tmp_path, "rates", INTRADAY_NS, "2026-09-23")
-    assert [row["feature_id"] for row in report.rows] == ["kr_rate_corp_aa_3y"]
-    assert any("요청일 이후" in line for line in report.skipped)
-    assert any("0 이하" in line for line in report.skipped)
-    # 칸이 밀려 코드와 이름이 어긋나면(분류 "1" 로 부를 때처럼) 오류다.
-    shifted = Kis()
-    shifted.rates_body = json.loads(json.dumps(RATES_BODY))
-    shifted.rates_body["output2"][1]["hts_kor_isnm"] = "Y0109"
-    provider = provider_for(shifted, tmp_path, "rates", INTRADAY_NS)
-    with pytest.raises(NormalizeError, match="AA-"):
-        provider.normalize_report(provider.fetch(RawRequest("KR", "2026-09-23")))
+ECOS_SERIES = {
+    "010200000": [("20260921", "4.056"), ("20260922", "4.04"), ("20260923", "4.006")],
+    "010300000": [("20260921", "4.724"), ("20260922", "4.713"), ("20260923", "4.689")],
+    "010320000": [("20260921", "10.523"), ("20260922", "10.514"), ("20260923", "10.489")],
+}  # 2026-09-25 ECOS 실호출 값
+
+
+class Ecos:
+    """모의 ECOS StatisticSearch — URL 경로(키 · 범위 · 항목)를 읽어 범위 안 행을 준다(없으면 INFO-200)."""
+
+    def __init__(
+        self,
+        series: dict[str, list[tuple[str, str]]],
+        *,
+        result: dict[str, str] | None = None,
+        relabel: dict[str, str] | None = None,
+    ) -> None:
+        self.series, self.result, self.relabel = series, result, relabel or {}
+        self.asked: list[tuple[str, str, str]] = []
+        self.keys: set[str] = set()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        parts = request.url.path.split("/")
+        key, start, end, item = parts[3], parts[-3], parts[-2], parts[-1]
+        self.keys.add(key)
+        self.asked.append((item, start, end))
+        if self.result:
+            return httpx.Response(200, json={"RESULT": self.result})
+        rows = [(day, value) for day, value in self.series.get(item, []) if start <= day <= end]
+        if not rows:
+            return httpx.Response(
+                200, json={"RESULT": {"CODE": "INFO-200", "MESSAGE": "자료 없음"}}
+            )
+        code = self.relabel.get(item, item)
+        body = [
+            {"STAT_CODE": "817Y002", "ITEM_CODE1": code, "TIME": day, "DATA_VALUE": value}
+            for day, value in rows
+        ]
+        return httpx.Response(200, json={"StatisticSearch": {"row": body}})
+
+
+def ecos_provider(handler: Ecos, key: str = "ecos-key") -> EcosRatesProvider:
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return EcosRatesProvider(key, client, history_sessions=5, now_ns=lambda: INTRADAY_NS)
+
+
+def test_ecos_rates_by_item_code_before_the_request_date() -> None:
+    ecos = Ecos(ECOS_SERIES)
+    provider = ecos_provider(ecos)
+    raw = provider.fetch(RawRequest("KR", "2026-09-23"))
+    report = provider.normalize_report(raw)
+    # 요청일 전날까지(09-23 행은 묻지 않는다), 키는 URL 경로에만 — 계보(endpoint)에는 없다.
+    assert {end for _item, _start, end in ecos.asked} == {"20260922"} and ecos.keys == {"ecos-key"}
+    assert all("ecos-key" not in payload.endpoint for payload in raw.payloads)
+    by = {(r["feature_id"], r["ts_ns"]): r["value"] for r in report.rows}
+    assert len(by) == 6
+    assert by[("kr_rate_corp_bbb_3y", session_open_ns("KR", "2026-09-22"))] == 10.514
+    assert by[("kr_rate_corp_aa_3y", session_open_ns("KR", "2026-09-22"))] == 4.713
+    # 자료 없음(INFO-200)은 사유만 · 0 이하 금리는 값이 아니다.
+    empty = ecos_provider(Ecos({}))
+    none = empty.normalize_report(empty.fetch(RawRequest("KR", "2026-09-23")))
+    assert none.rows == [] and len(none.skipped) == 3
+    zero = ecos_provider(Ecos({"010300000": [("20260922", "0")]}))
+    rep = zero.normalize_report(zero.fetch(RawRequest("KR", "2026-09-23")))
+    assert rep.rows == [] and any("0 이하" in line for line in rep.skipped)
+    # 다른 결과 코드는 오류(문구에 키 없음) · 응답 항목 코드가 요청과 다르면 오류.
+    refused = ecos_provider(
+        Ecos({}, result={"CODE": "INFO-100", "MESSAGE": "인증키 오류"}), "secret-k"
+    )
+    with pytest.raises(ProviderError, match="INFO-100") as caught:
+        refused.fetch(RawRequest("KR", "2026-09-23"))
+    assert "secret-k" not in str(caught.value)
+    swapped = ecos_provider(Ecos(ECOS_SERIES, relabel={"010300000": "010310000"}))
+    with pytest.raises(NormalizeError, match="ITEM_CODE1"):
+        swapped.normalize_report(swapped.fetch(RawRequest("KR", "2026-09-23")))
 
 
 def sessions_back(end: date, count: int) -> list[str]:
@@ -755,7 +768,7 @@ def test_derive_writes_live_rows_and_only_missing_daily_rows() -> None:
     parts = [live[f"{fg.INDEX_ID}_{name}"]["value"] for name in fg.COMPONENTS]
     assert index["value"] == pytest.approx(sum(v for v in parts if v is not None) / 5)
     assert any(
-        "KIS 회사채 금리차 이력 부족(최근 250거래일 중 0개" in line for line in report.skipped
+        "ECOS 회사채 금리차 이력 부족(최근 250거래일 중 0개" in line for line in report.skipped
     )
     assert live[f"{fg.INDEX_ID}_breadth"]["value"] == pytest.approx(50 * (1 + (311 - 548) / 859))
     assert {row["available_at_ns"] for row in live.values()} == {INTRADAY_NS + 1}
@@ -865,6 +878,35 @@ def test_daily_rows_wait_for_the_first_krx_fill() -> None:
     assert not [r for r in report.rows if r["feature_id"] == fg.DAILY_ID]
     assert any("첫 채움" in line for line in report.skipped)
     assert any(r["feature_id"] == fg.INDEX_ID and r["value"] is not None for r in report.rows)
+    # KRX 가 일부(최근 5거래일)만 있어도 그 앞 거래일은 쓰지 않는다 — 나중의 채움이 채울 수 있게.
+    sessions = fg_sessions(400)
+    received = INTRADAY_NS - 3_600_000_000_000
+    partial = fg.derive(
+        [*history_rows(sessions, received), *breadth_rows(sessions[-5:], received)], [], INTRADAY_NS
+    )
+    days = {r["ts_ns"] for r in partial.rows if r["feature_id"] == fg.DAILY_ID}
+    assert days == {session_open_ns("KR", s.day) for s in sessions[-5:]}
+    assert any("시작되기 전 395거래일" in line for line in partial.skipped)
+    # 대기는 원자료로 판정 — 원자료가 다 와도 창 표본이 모자라 점수가 없는 날은 기다리지 않고 쓴다.
+    gappy = [
+        replace(s, pcr=None if 330 <= i <= 351 else 0.7 + 0.001 * (i % 7))
+        for i, s in enumerate(sessions)
+    ]
+    rows = [*history_rows(gappy, received), *breadth_rows(gappy, received)]
+    rows += [
+        feature_row(
+            "KR", "kr_opt_k200_put_call", session_open_ns("KR", s.day), received, kind="RATIO",
+            value=s.pcr,
+        )
+        for s in gappy
+        if s.pcr is not None
+    ]  # fmt: skip
+    latest = session_open_ns("KR", gappy[-1].day)
+    written = fg.derive(rows, [], INTRADAY_NS).rows
+    assert latest in {r["ts_ns"] for r in written if r["feature_id"] == fg.DAILY_ID}
+    assert not any(
+        r["feature_id"] == f"{fg.DAILY_ID}_put_call" and r["ts_ns"] == latest for r in written
+    )
 
 
 def test_equal_spreads_rank_as_ties_after_rounding() -> None:
@@ -1017,29 +1059,23 @@ def test_job_dry_run_writes_nothing(tmp_path, capsys) -> None:
 
 def test_job_commits_merges_and_keeps_the_first_receipt(tmp_path, capsys) -> None:
     lake = tmp_path / "lake" / "features"
-    argv = [
-        *kis_argv(tmp_path, "--set", "daily", "--set", "rates", "--set", "intraday"),
-        "--commit",
-        "--no-gc",
-    ]
+    argv = [*kis_argv(tmp_path, "--set", "daily", "--set", "intraday"), "--commit", "--no-gc"]
     code, _ = run_job(tmp_path, argv, Kis(), INTRADAY_NS, capsys)
     assert code == job.EXIT_OK
     partition = "market=KR/scope=MARKET/period=2026-09"
     first = stockcore.lake_read_features(str(lake), partition)
     assert first["generation"] == 1
-    # 일봉(종가 4 + 대비율 3) × 2거래일 + 금리 3 + 장중 19 + 거래일 판정
-    assert len(first["rows"]) == 14 + 3 + 20
+    # 일봉(종가 4 + 대비율 3) × 2거래일 + 장중 19 + 거래일 판정
+    assert len(first["rows"]) == 14 + 20
 
     # 한 시간 뒤: 일봉은 재관측(같은 값), 장중은 새 순간 → 추가만.
     code, _ = run_job(tmp_path, argv, Kis(), INTRADAY_NS + 3_600_000_000_000, capsys)
     assert code == job.EXIT_OK
     second = stockcore.lake_read_features(str(lake), partition)
-    assert second["generation"] == 2 and len(second["rows"]) == 37 + 19
+    assert second["generation"] == 2 and len(second["rows"]) == 34 + 19
     latest = job_manifests(tmp_path)[-1]
     assert latest["rows"] == 19 and latest["generation"] == 2 and latest["committed"] is True
-    assert any(
-        "재관측 18행" in line for line in latest["skipped"]
-    )  # 일봉 14 + 금리 3 + 거래일 판정
+    assert any("재관측 15행" in line for line in latest["skipped"])  # 일봉 14 + 거래일 판정
 
     # 같은 거래일 종가가 다르게 오면 첫 수신이 남고 충돌은 manifest 에 적힌다. 추가 0행 = 커밋 없음.
     revised = Kis(daily_rows=[("20260922", "99.99"), ("20260921", "42.42")])
@@ -1291,6 +1327,34 @@ def test_job_krx_rechecks_recent_sessions_retries_and_fails_on_nothing(tmp_path,
     assert "KRX API 키" in capsys.readouterr().err
     wrong = krx_job(tmp_path / "wrong", krx, "--api-key-env", "KIS_QUOTE_APP_SECRET")
     assert wrong == job.EXIT_PROVIDER and "KRX_" in capsys.readouterr().err
+
+
+def test_job_ecos_commits_rates_and_guards_the_key(tmp_path, capsys) -> None:
+    def run(root: Path, handler: Ecos, *extra: str, environ: dict[str, str] | None = None) -> int:
+        argv = ["--provider", "ecos", *extra, "--lake-root", str(root / "lake" / "features")]
+        return job.main(
+            [*argv, "--commit", "--no-gc"],
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+            environ={"BOK_API_KEY": "ecos-secret"} if environ is None else environ,
+            now_ns=lambda: INTRADAY_NS,
+            sleep=lambda _s: None,
+        )
+
+    assert run(tmp_path, Ecos(ECOS_SERIES)) == job.EXIT_OK
+    captured = capsys.readouterr()
+    assert "ecos-secret" not in captured.out + captured.err
+    outcome = stockcore.lake_read_features(
+        str(tmp_path / "lake" / "features"), "market=KR/scope=MARKET/period=2026-09"
+    )
+    assert len(outcome["rows"]) == 6  # 세 항목 × 09-21·09-22(요청일 09-23 전)
+    assert "ecos-secret" not in json.dumps(job_manifests(tmp_path)) + json.dumps(
+        outcome["source_revisions"]
+    )
+    # 범위에 자료가 하나도 없으면 성공이 아니다 · 키 이름은 BOK_·ECOS_ 만.
+    assert run(tmp_path / "none", Ecos({})) == job.EXIT_PROVIDER
+    assert "ECOS 금리 0행" in capsys.readouterr().err
+    wrong = run(tmp_path / "wrong", Ecos(ECOS_SERIES), "--api-key-env", "KIS_QUOTE_APP_SECRET")
+    assert wrong == job.EXIT_PROVIDER and "BOK_" in capsys.readouterr().err
 
 
 def test_job_refuses_the_wrong_root_missing_keys_and_missing_cache(tmp_path, capsys) -> None:
