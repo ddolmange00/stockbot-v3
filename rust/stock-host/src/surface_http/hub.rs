@@ -17,8 +17,8 @@ use tokio::sync::{Notify, mpsc};
 pub const CLIENT_QUEUE: usize = 64;
 
 /// Invalidation topics, in `hello` order (§14, then §15 — the two candidate
-/// views are separate topics).
-pub const TOPICS: [&str; 11] = [
+/// views are separate topics — then DAT-22's market context).
+pub const TOPICS: [&str; 12] = [
     "safety",
     "index_strip",
     "symbols",
@@ -30,6 +30,7 @@ pub const TOPICS: [&str; 11] = [
     "candidates_top5",
     "candidates_full",
     "session_reports",
+    "market_context",
 ];
 
 struct Client {

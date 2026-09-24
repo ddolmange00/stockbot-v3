@@ -382,8 +382,10 @@ impl<'a> FeatureColumns<'a> {
     }
 }
 
-/// Every row of a commit, in order, with its position across all batches.
-fn rows_of(batches: &[RecordBatch]) -> Result<Vec<FeatureRow<'_>>, DomainError> {
+/// Every row of `batches`, in order — a commit's rows for the rules below, and a
+/// reader's rows (`stock-surface`'s market-context model). A row that does not
+/// fit the column contract is refused with its position across all batches.
+pub fn feature_rows(batches: &[RecordBatch]) -> Result<Vec<FeatureRow<'_>>, DomainError> {
     let mut rows = Vec::new();
     for batch in batches {
         let columns = FeatureColumns::new(batch)?;
@@ -401,7 +403,7 @@ fn rows_of(batches: &[RecordBatch]) -> Result<Vec<FeatureRow<'_>>, DomainError> 
 /// version, are refused here — with the position the caller sent, not after the
 /// lake has collapsed the list.
 pub fn validate_features_batches(batches: &[RecordBatch]) -> Result<(), DomainError> {
-    let rows = rows_of(batches)?;
+    let rows = feature_rows(batches)?;
     let mut keys: HashMap<(&str, i64, &str, &str), usize> = HashMap::with_capacity(rows.len());
     let mut kinds: HashMap<(&str, &str), usize> = HashMap::new();
     for (index, row) in rows.iter().enumerate() {
@@ -468,7 +470,7 @@ pub fn validate_features_partition(
     partition: &str,
     batches: &[RecordBatch],
 ) -> Result<(), DomainError> {
-    for (index, row) in rows_of(batches)?.iter().enumerate() {
+    for (index, row) in feature_rows(batches)?.iter().enumerate() {
         let Some(market) = market_of_scope_id(row.instrument_id) else {
             return Err(at_row(
                 index,
@@ -544,7 +546,7 @@ pub fn validate_features_append(
     committed: &[RecordBatch],
     next: &[RecordBatch],
 ) -> Result<(), DomainError> {
-    let next_rows = rows_of(next)?;
+    let next_rows = feature_rows(next)?;
     let by_key: HashMap<(&str, i64, &str, &str), &FeatureRow<'_>> = next_rows
         .iter()
         .map(|row| {
@@ -559,7 +561,7 @@ pub fn validate_features_append(
             )
         })
         .collect();
-    for row in rows_of(committed)? {
+    for row in feature_rows(committed)? {
         let key = (
             row.instrument_id,
             row.ts_ns,

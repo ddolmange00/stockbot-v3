@@ -9,6 +9,7 @@
 //! | `GET /api/v1/symbols/dictionary` | `ui.symbol_dictionary.v1` |
 //! | `GET /api/v1/briefing` | `ui.briefing.v1` |
 //! | `GET /api/v1/sector-flow` | `ui.sector_flow.v1` |
+//! | `GET /api/v1/market-context` | `ui.market_context.v1` |
 //! | `GET /api/v1/calendar` | `ui.calendar.v1` |
 //! | `GET /api/v1/events` | `ui.event_radar.v1` |
 //! | `GET /api/v1/automation/summary` | `ui.automation.v1` |
@@ -88,6 +89,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/symbols/dictionary", get(dictionary))
         .route("/api/v1/briefing", get(briefing_model))
         .route("/api/v1/sector-flow", get(sector_flow))
+        .route("/api/v1/market-context", get(market_context))
         .route("/api/v1/calendar", get(calendar))
         .route("/api/v1/events", get(events))
         .route("/api/v1/automation/summary", get(automation))
@@ -305,6 +307,10 @@ async fn briefing_model(State(state): State<AppState>, headers: HeaderMap) -> Re
 
 async fn sector_flow(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::SectorFlow), &headers)
+}
+
+async fn market_context(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::MarketContext), &headers)
 }
 
 async fn calendar(State(state): State<AppState>, headers: HeaderMap) -> Response {

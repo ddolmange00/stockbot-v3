@@ -2419,6 +2419,7 @@ dependencies = [
  "stock-domain",
  "stock-execution",
  "stock-ipc",
+ "stock-lake",
  "stock-position",
  "stock-provider",
  "stock-runtime",

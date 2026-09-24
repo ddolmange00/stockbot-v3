@@ -39,6 +39,7 @@ use serde_json::Value;
 use super::briefing::{self, AiDate, NameIndex, View};
 use super::envelope::{Effort, Published, SourceFile, stable_key};
 use super::hub::Hub;
+use super::market_context::{self, LakeFeatures};
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
 use crate::legacy_import::reports::{Catalog, ReportEntry};
 use crate::legacy_import::rules::OsProcessQuery;
@@ -136,10 +137,12 @@ pub enum Model {
     CandidatesFull,
     /// `ui.session_report_index.v1`.
     SessionReports,
+    /// `ui.market_context.v1` — market-scope features from the lake (DAT-22).
+    MarketContext,
 }
 
 impl Model {
-    const ALL: [Model; 11] = [
+    const ALL: [Model; 12] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -151,6 +154,7 @@ impl Model {
         Model::CandidatesTop5,
         Model::CandidatesFull,
         Model::SessionReports,
+        Model::MarketContext,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -169,6 +173,7 @@ impl Model {
             Model::CandidatesTop5 => ("candidates_top5", briefing::CANDIDATE_ROW),
             Model::CandidatesFull => ("candidates_full", briefing::CANDIDATE_ROW),
             Model::SessionReports => ("session_reports", briefing::SESSION_REPORT_INDEX),
+            Model::MarketContext => ("market_context", market_context::MARKET_CONTEXT),
         }
     }
 }
@@ -420,6 +425,7 @@ pub struct TickReport {
 /// The importer thread's state.
 pub struct Materializer {
     importer: Importer,
+    lake: LakeFeatures,
     store: Arc<Store>,
     hub: Arc<Hub>,
     facts: ProcessFacts,
@@ -435,6 +441,7 @@ impl Materializer {
     pub fn new(root: &Path, hub: Arc<Hub>, facts: ProcessFacts) -> Materializer {
         Materializer {
             importer: Importer::new(root),
+            lake: LakeFeatures::new(root),
             store: Arc::new(Store::new(facts.poll)),
             hub,
             facts,
@@ -493,7 +500,8 @@ impl Materializer {
                     .cloned(),
             );
         }
-        let (built, onsets, ai) = {
+        self.lake.refresh(now_us);
+        let (mut built, onsets, ai) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
             let view = View::new(&ctx, &self.names);
             let built: Vec<(Model, ModelOutput)> = vec![
@@ -514,6 +522,10 @@ impl Materializer {
             (built, ctx.memory.clone(), briefing::ai_date(&view))
         };
         self.onsets = onsets;
+        built.push((
+            Model::MarketContext,
+            market_context::market_context(&self.lake, now_us),
+        ));
         for (model, output) in &built {
             if let Some(id) = self.publish(*model, output, now_us) {
                 report.invalidated.push((model.identity().0, id));

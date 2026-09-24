@@ -16,6 +16,7 @@ import stripB from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/
 import safetyA from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/safety_now_a.json';
 import safetyB from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/safety_now_b.json';
 import sectorFlowA from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/sector_flow_now_a.json';
+import marketContextA from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/market_context_now_a.json';
 import reportFactsPage from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_facts_page.json';
 import reportIndex from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_index.json';
 import reportIntradayLatest from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_intraday_latest.json';
@@ -95,6 +96,7 @@ const GOLDEN_BRIEF: Partial<Record<TopicId, { schema: string; golden: Golden }>>
   automation: { schema: 'ui.automation.v1', golden: automationA },
   candidates: { schema: 'ui.candidate_row.v1', golden: candidatesTop5A },
   sessionReports: { schema: 'ui.session_report_index.v1', golden: reportIndex },
+  marketContext: { schema: 'ui.market_context.v1', golden: marketContextA },
 };
 
 const BRIEF_SNAPSHOT: Partial<Record<TopicId, string>> = {
@@ -105,6 +107,7 @@ const BRIEF_SNAPSHOT: Partial<Record<TopicId, string>> = {
   automation: '0a',
   candidates: '0b',
   sessionReports: '0c',
+  marketContext: '0d',
 };
 
 /** 골든이 있는 주제의 예제 봉투. 골든이 없는 주제·변형(§15 브리핑의 now_b)은 null — 화면은 "FIXTURE 골든 없음". */

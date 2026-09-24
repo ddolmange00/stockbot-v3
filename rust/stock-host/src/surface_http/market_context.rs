@@ -1,0 +1,594 @@
+//! `ui.market_context.v1` — market-scope features from the lake (`plan/DAT.md` DAT-22):
+//! the latest value of every `MKT:KR` / `MKT:US` feature with its own clocks and an
+//! age verdict, plus a series for the daily gauges (VKOSPI, KOSPI, KOSDAQ, the KOSPI
+//! and CNN fear-greed indices) with two display statistics (change from the previous
+//! point, percentile rank within the window).
+//!
+//! The rows are the ones the collector jobs commit to
+//! `data/lake/features/features/market=<M>/scope=MARKET/period=<YYYY-MM>`
+//! (`stock_domain::lake::market_features_partition`), read with sha256
+//! verification through `stock_lake::read_partition`. Every tick reads each
+//! month's `CURRENT` (a few bytes) for the current UTC month and the twelve
+//! before it, and reads a partition again only when its generation moved; the
+//! latest value per feature, the series and the collector's closed days are
+//! rebuilt only then too, so a tick only judges age against the clock. A
+//! quarantined file is not skipped silently: the market's source entry turns
+//! `UNREADABLE` and says why.
+//!
+//! The age verdict is this reader's (the producer states quality, the reader judges
+//! age — `stock_domain::feature_rows`), from the row's own `ts_ns`, the moment the
+//! value describes, and every entry names its rule (`stale_rule`): the US values
+//! (CNN) are stale after 36 hours (`age`, `stale_after_minutes` = 2160). KR values
+//! follow the KRX sessions (`stock_data::calendar::session` boundaries) and carry no
+//! minutes — a pre-open expectation stands until the session opens on its own day
+//! (`kr_preopen`), and a session day is a weekday the
+//! collector did not judge closed (`kr_mkt_open_day` = 0, the KIS holiday lookup); a
+//! weekday it never judged counts as a session day, so a dead collector still reads
+//! as stale:
+//!
+//! * values that only move in the session (`kr_session`) — market breadth, the intraday prints
+//!   (`*_last`), the real-time KOSPI fear-greed index and its components — are 15
+//!   minutes old at most during the session (09:00–15:40 KST). Outside it the latest
+//!   value must be the close of the last session that ended (collected at 15:30 or
+//!   later that day): then it is not stale but `market_closed`, which the desk labels
+//!   as the close;
+//! * daily closes (`kr_daily` — VKOSPI, KOSPI, KOSDAQ, their day changes, the bond
+//!   ETF, the daily fear-greed index) are written the next morning, so the close
+//!   expected by now is the last session before today (before 08:00 KST, the one
+//!   before that); an older one is stale.
+//!
+//! The market's `health` counts the values that should be current: the pre-open
+//! expectations (bound to their window), the collector's day verdicts and the
+//! optional per-day fear-greed components are left out of it.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Datelike, FixedOffset, Months, NaiveDate, TimeZone, Timelike, Utc};
+use serde_json::{Map, Value, json};
+use stock_data::calendar::session::{
+    KR_CONTINUOUS_OPEN, KR_MANAGE_SESSION_END, KR_SESSION_COMPLETE,
+};
+use stock_domain::feature_rows::feature_rows;
+use stock_domain::lake::{FEATURES_DATASET, LAKE_FEATURES, market_features_segment};
+use stock_domain::market::MarketId;
+use stock_lake::{Verify, layout, read_partition};
+
+use super::envelope::SourceFile;
+use super::models::ModelOutput;
+use crate::legacy_import::SourceStatus;
+use crate::legacy_import::py::rfc3339_micros;
+
+/// `ui.market_context.v1`.
+pub const MARKET_CONTEXT: &str = "ui.market_context.v1";
+/// Months of partitions read: the current UTC month and the twelve before it.
+const MONTHS: u32 = 13;
+/// Points kept per series (about a year of sessions).
+const SERIES_POINTS: usize = 260;
+/// Features that carry a series.
+const SERIES_FEATURES: [&str; 5] = [
+    "kr_mkt_vkospi",
+    "kr_mkt_kospi",
+    "kr_mkt_kosdaq",
+    "kr_mkt_fear_greed_kospi_daily",
+    "us_mkt_fear_greed_cnn",
+];
+const NS_PER_MINUTE: i64 = 60_000_000_000;
+/// The collector's trading-day verdict for the KST date of its `ts_ns` (1 open, 0 closed).
+const KR_OPEN_DAY: &str = "kr_mkt_open_day";
+/// KRX regular session in KST minutes of the day: continuous matching opens to the
+/// end of the manage window (the closing single-price auction and hand-off).
+const KR_SESSION: std::ops::Range<u32> = KR_CONTINUOUS_OPEN.minutes_since_midnight() as u32
+    ..KR_MANAGE_SESSION_END.minutes_since_midnight() as u32;
+/// A session-bound value collected once the day's bar is final is that session's close.
+const KR_CLOSE_FROM: u32 = KR_SESSION_COMPLETE.minutes_since_midnight() as u32;
+/// Age rule for the values that follow no session (the US values).
+const AGE_RULE_NS: i64 = 36 * 60 * NS_PER_MINUTE;
+/// The daily job writes the previous session's close by this KST minute (07:30 run).
+const KR_DAILY_READY: u32 = 8 * 60;
+
+/// KR values that move only while the KRX session is open.
+fn kr_session_bound(feature_id: &str) -> bool {
+    feature_id.starts_with("kr_breadth_")
+        || (feature_id.starts_with("kr_mkt_")
+            && (feature_id.ends_with("_last") || feature_id.ends_with("_last_change_pct")))
+        || (feature_id.starts_with("kr_mkt_fear_greed_kospi")
+            && !feature_id.starts_with("kr_mkt_fear_greed_kospi_daily"))
+}
+
+/// KR daily closes: the value is that session's close, `ts_ns` its open label.
+fn kr_daily(feature_id: &str) -> bool {
+    matches!(
+        feature_id,
+        "kr_mkt_vkospi"
+            | "kr_mkt_kospi"
+            | "kr_mkt_kosdaq"
+            | "kr_mkt_vkospi_change_pct"
+            | "kr_mkt_kospi_change_pct"
+            | "kr_mkt_kosdaq_change_pct"
+            | "kr_mkt_ktb10y_etf"
+    ) || feature_id.starts_with("kr_mkt_fear_greed_kospi_daily")
+}
+
+/// Values that count toward the market's `health`: not the pre-open expectations
+/// (bound to their window), not the day verdicts, not the optional per-day
+/// fear-greed components.
+fn counts_for_health(feature_id: &str) -> bool {
+    !(feature_id.starts_with("kr_preopen_")
+        || feature_id == KR_OPEN_DAY
+        || feature_id.starts_with("kr_mkt_fear_greed_kospi_daily_"))
+}
+
+/// `(stale, market_closed, rule, minutes)` for one latest value.
+fn age_verdict(
+    market: MarketId,
+    feature_id: &str,
+    ts_ns: i64,
+    now_ns: i64,
+    closed: &BTreeSet<NaiveDate>,
+) -> (bool, bool, &'static str, Option<i64>) {
+    if market == MarketId::Kr {
+        if kr_session_bound(feature_id) {
+            let (stale, market_closed) = kr_session_age(ts_ns, now_ns, closed);
+            return (stale, market_closed, "kr_session", None);
+        }
+        if kr_daily(feature_id) {
+            return (
+                kr_daily_stale(ts_ns, now_ns, closed),
+                false,
+                "kr_daily",
+                None,
+            );
+        }
+        if feature_id.starts_with("kr_preopen_") {
+            return (kr_preopen_stale(ts_ns, now_ns), false, "kr_preopen", None);
+        }
+    }
+    (
+        now_ns.saturating_sub(ts_ns) > AGE_RULE_NS,
+        false,
+        "age",
+        Some(AGE_RULE_NS / NS_PER_MINUTE),
+    )
+}
+
+fn kst(ns: i64) -> DateTime<FixedOffset> {
+    let offset = FixedOffset::east_opt(9 * 3600).expect("+09:00 is a valid offset");
+    Utc.timestamp_nanos(ns).with_timezone(&offset)
+}
+
+fn kst_minute(at: &DateTime<FixedOffset>) -> u32 {
+    at.hour() * 60 + at.minute()
+}
+
+/// A weekday the collector did not judge closed.
+fn kr_session_day(day: NaiveDate, closed: &BTreeSet<NaiveDate>) -> bool {
+    day.weekday().number_from_monday() <= 5 && !closed.contains(&day)
+}
+
+/// The last session day strictly before `day` (a month of closed days at most —
+/// past that the day itself comes back, which reads everything as stale).
+fn kr_previous_session(day: NaiveDate, closed: &BTreeSet<NaiveDate>) -> NaiveDate {
+    let mut at = day;
+    for _ in 0..31 {
+        match at.pred_opt() {
+            Some(previous) => at = previous,
+            None => return day,
+        }
+        if kr_session_day(at, closed) {
+            return at;
+        }
+    }
+    day
+}
+
+/// `(stale, market_closed)` for a session-bound KR value. `closed` = the KST dates
+/// the collector judged closed.
+fn kr_session_age(ts_ns: i64, now_ns: i64, closed: &BTreeSet<NaiveDate>) -> (bool, bool) {
+    let now = kst(now_ns);
+    let today = now.date_naive();
+    let minute = kst_minute(&now);
+    let open_today = kr_session_day(today, closed);
+    if open_today && KR_SESSION.contains(&minute) {
+        return (now_ns.saturating_sub(ts_ns) > 15 * NS_PER_MINUTE, false);
+    }
+    let last = if open_today && minute >= KR_SESSION.end {
+        today
+    } else {
+        kr_previous_session(today, closed)
+    };
+    let at = kst(ts_ns);
+    let close = at.date_naive() == last && kst_minute(&at) >= KR_CLOSE_FROM;
+    (!close, close)
+}
+
+/// A pre-open expectation stands until the session opens on its own day.
+fn kr_preopen_stale(ts_ns: i64, now_ns: i64) -> bool {
+    let (at, now) = (kst(ts_ns), kst(now_ns));
+    now.date_naive() > at.date_naive() || kst_minute(&now) >= KR_SESSION.start
+}
+
+/// A KR daily close older than the session expected by now.
+fn kr_daily_stale(ts_ns: i64, now_ns: i64, closed: &BTreeSet<NaiveDate>) -> bool {
+    let now = kst(now_ns);
+    let mut expected = kr_previous_session(now.date_naive(), closed);
+    if kst_minute(&now) < KR_DAILY_READY {
+        expected = kr_previous_session(expected, closed);
+    }
+    kst(ts_ns).date_naive() < expected
+}
+
+/// One committed row, owned (the Arrow batches are dropped after the read).
+#[derive(Clone, Debug)]
+struct Row {
+    feature_id: String,
+    ts_ns: i64,
+    value_kind: String,
+    value: Option<f64>,
+    value_raw: Option<i64>,
+    value_scale: Option<u8>,
+    sample_n: Option<i32>,
+    available_at_ns: i64,
+    quality: String,
+}
+
+/// A partition's rows at the generation they were read at.
+#[derive(Debug)]
+struct Cached {
+    generation: u64,
+    rows: Vec<Row>,
+}
+
+/// What one market's partitions gave, kept between ticks. `latest`, `series` and
+/// `closed` are rebuilt only when `built_from` (the partitions and generations
+/// read) moved.
+#[derive(Debug, Default)]
+struct MarketRead {
+    built_from: Vec<(String, u64)>,
+    /// Latest row per feature: the newest instant, then the earliest receipt of it.
+    latest: BTreeMap<String, Row>,
+    /// The served points of each series feature, oldest first, one per instant.
+    series: BTreeMap<&'static str, Vec<Row>>,
+    /// KST dates the collector judged closed (`kr_mkt_open_day` = 0).
+    closed: BTreeSet<NaiveDate>,
+    partitions: usize,
+    problems: Vec<String>,
+}
+
+impl MarketRead {
+    fn rebuild<'a>(&mut self, rows: impl Iterator<Item = &'a Row>) {
+        let mut latest: BTreeMap<&str, &Row> = BTreeMap::new();
+        let mut series: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
+        let mut closed = BTreeSet::new();
+        for row in rows {
+            let slot = latest.entry(row.feature_id.as_str()).or_insert(row);
+            if (row.ts_ns, -row.available_at_ns) > (slot.ts_ns, -slot.available_at_ns) {
+                *slot = row;
+            }
+            if row.value.is_some()
+                && let Some(&name) = SERIES_FEATURES.iter().find(|&&name| name == row.feature_id)
+            {
+                series.entry(name).or_default().push(row);
+            }
+            if row.feature_id == KR_OPEN_DAY && row.value_raw == Some(0) {
+                closed.insert(kst(row.ts_ns).date_naive());
+            }
+        }
+        self.latest = latest
+            .into_iter()
+            .map(|(id, row)| (id.to_string(), row.clone()))
+            .collect();
+        self.series = series
+            .into_iter()
+            .map(|(name, mut points)| {
+                points.sort_by_key(|row| (row.ts_ns, row.available_at_ns));
+                points.dedup_by_key(|row| row.ts_ns);
+                let start = points.len().saturating_sub(SERIES_POINTS);
+                (
+                    name,
+                    points[start..].iter().map(|row| (*row).clone()).collect(),
+                )
+            })
+            .collect();
+        self.closed = closed;
+    }
+}
+
+/// The lake reader the materializer keeps between ticks.
+#[derive(Debug)]
+pub struct LakeFeatures {
+    root: PathBuf,
+    cache: HashMap<String, Cached>,
+    markets: BTreeMap<&'static str, MarketRead>,
+}
+
+impl LakeFeatures {
+    /// A reader over `<repo_root>/data/lake/features`. Nothing is read until
+    /// [`LakeFeatures::refresh`].
+    pub fn new(repo_root: &Path) -> LakeFeatures {
+        LakeFeatures {
+            root: repo_root.join("data").join(LAKE_FEATURES),
+            cache: HashMap::new(),
+            markets: BTreeMap::new(),
+        }
+    }
+
+    /// Re-reads the partitions whose generation moved since the last refresh.
+    pub fn refresh(&mut self, now_us: i64) {
+        let months = month_labels(now_us);
+        let mut seen = Vec::new();
+        for market in [MarketId::Kr, MarketId::Us] {
+            let mut problems = Vec::new();
+            let mut partitions = 0usize;
+            let mut current: Vec<(String, u64)> = Vec::new();
+            for month in &months {
+                let partition = market_features_segment(market, month);
+                let dir = match layout::partition_dir(&self.root, FEATURES_DATASET, &partition) {
+                    Ok(dir) => dir,
+                    Err(err) => {
+                        problems.push(format!("{partition}: {err}"));
+                        continue;
+                    }
+                };
+                let generation = match layout::read_current(&dir) {
+                    Ok(None) => continue,
+                    Ok(Some(generation)) => generation,
+                    Err(err) => {
+                        problems.push(format!("{partition}: CURRENT {err}"));
+                        continue;
+                    }
+                };
+                seen.push(partition.clone());
+                partitions += 1;
+                let fresh = self
+                    .cache
+                    .get(&partition)
+                    .is_some_and(|cached| cached.generation == generation);
+                if !fresh {
+                    match load(&self.root, &partition) {
+                        Ok((generation, rows)) => {
+                            self.cache
+                                .insert(partition.clone(), Cached { generation, rows });
+                        }
+                        Err(problem) => {
+                            self.cache.remove(&partition);
+                            problems.push(format!("{partition}: {problem}"));
+                            continue;
+                        }
+                    }
+                }
+                if let Some(cached) = self.cache.get(&partition) {
+                    current.push((partition, cached.generation));
+                }
+            }
+            let cache = &self.cache;
+            let read = self.markets.entry(market.code()).or_default();
+            if read.built_from != current {
+                read.rebuild(
+                    current
+                        .iter()
+                        .filter_map(|(partition, _)| cache.get(partition))
+                        .flat_map(|cached| cached.rows.iter()),
+                );
+                read.built_from = current;
+            }
+            read.partitions = partitions;
+            read.problems = problems;
+        }
+        self.cache.retain(|partition, _| seen.contains(partition));
+    }
+}
+
+/// `YYYY-MM` for the current UTC month and the twelve before it, newest first.
+fn month_labels(now_us: i64) -> Vec<String> {
+    let now = Utc
+        .timestamp_micros(now_us)
+        .single()
+        .unwrap_or_else(|| Utc.timestamp_micros(0).single().expect("epoch"));
+    let first = Utc
+        .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
+        .single()
+        .expect("the first of a month exists");
+    (0..MONTHS)
+        .filter_map(|back| first.checked_sub_months(Months::new(back)))
+        .map(|month| format!("{:04}-{:02}", month.year(), month.month()))
+        .collect()
+}
+
+/// One partition's rows. A quarantined file makes the whole partition unreadable
+/// here — a partial month would read as "no value" for whatever sat in the file.
+fn load(root: &Path, partition: &str) -> Result<(u64, Vec<Row>), String> {
+    let outcome = read_partition(root, FEATURES_DATASET, partition, Verify::Sha256)
+        .map_err(|err| err.to_string())?;
+    if let Some(first) = outcome.quarantined.first() {
+        return Err(format!(
+            "격리된 파일 {}건 — {} ({})",
+            outcome.quarantined.len(),
+            first.path,
+            first.reason
+        ));
+    }
+    let rows = feature_rows(&outcome.batches)
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(|row| Row {
+            feature_id: row.feature_id.to_string(),
+            ts_ns: row.ts_ns,
+            value_kind: row.value_kind.to_string(),
+            value: row.value,
+            value_raw: row.value_raw,
+            value_scale: row.value_scale,
+            sample_n: row.sample_n,
+            available_at_ns: row.available_at_ns,
+            quality: row.quality.to_string(),
+        })
+        .collect();
+    Ok((outcome.generation, rows))
+}
+
+fn iso(ns: i64) -> Value {
+    rfc3339_micros(ns.div_euclid(1_000)).map_or(Value::Null, Value::String)
+}
+
+/// `ui.market_context.v1`.
+pub fn market_context(lake: &LakeFeatures, now_us: i64) -> ModelOutput {
+    let now_ns = now_us.saturating_mul(1_000);
+    let mut markets = Map::new();
+    let mut files = Vec::new();
+    let mut any_rows = false;
+    for market in [MarketId::Kr, MarketId::Us] {
+        let code = market.code();
+        let empty = MarketRead::default();
+        let read = lake.markets.get(code).unwrap_or(&empty);
+        any_rows |= !read.latest.is_empty();
+        markets.insert(code.to_string(), market_block(market, read, now_ns));
+        files.push(source_file(market, read));
+    }
+    let blank_reason = (!any_rows).then(|| {
+        "시장 맥락 수집 기록 없음 — 수집 job(`stockbot_io.jobs.ingest_market_context`)이 아직 쓰지 않았다"
+            .to_string()
+    });
+    ModelOutput {
+        data: json!({ "markets": Value::Object(markets), "blank_reason": blank_reason }),
+        files,
+        volatile: &[],
+    }
+}
+
+fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
+    let mut stale_count = 0usize;
+    let mut health_count = 0usize;
+    let mut as_of_ns: Option<i64> = None;
+    let mut entries = Map::new();
+    for (feature_id, row) in &read.latest {
+        let (stale, market_closed, rule, minutes) =
+            age_verdict(market, feature_id, row.ts_ns, now_ns, &read.closed);
+        if counts_for_health(feature_id) {
+            health_count += 1;
+            stale_count += usize::from(stale);
+        }
+        as_of_ns = Some(as_of_ns.map_or(row.available_at_ns, |at| at.max(row.available_at_ns)));
+        entries.insert(
+            feature_id.clone(),
+            json!({
+                "value_kind": row.value_kind,
+                "value": row.value,
+                "value_raw": row.value_raw,
+                "value_scale": row.value_scale,
+                "sample_n": row.sample_n,
+                "ts": iso(row.ts_ns),
+                "available_at": iso(row.available_at_ns),
+                "quality": row.quality,
+                "stale": stale,
+                "market_closed": market_closed,
+                "stale_rule": rule,
+                "stale_after_minutes": minutes,
+            }),
+        );
+    }
+    let mut series = Map::new();
+    for (feature_id, points) in &read.series {
+        let window: Vec<&Row> = points.iter().collect();
+        let values: Vec<f64> = window.iter().filter_map(|row| row.value).collect();
+        series.insert((*feature_id).to_string(), series_block(&window, &values));
+    }
+    let (status, health, blank_reason) = if read.latest.is_empty() {
+        let reason = read.problems.first().cloned().unwrap_or_else(|| {
+            "이 시장의 수집 기록 없음 — 수집 job 이 아직 쓰지 않았다".to_string()
+        });
+        (
+            "MISSING",
+            if read.problems.is_empty() {
+                Value::Null
+            } else {
+                json!("BROKEN")
+            },
+            Some(reason),
+        )
+    } else {
+        let health = if !read.problems.is_empty() || (stale_count > 0 && stale_count < health_count)
+        {
+            "PARTIAL"
+        } else if health_count > 0 && stale_count == health_count {
+            "STALE"
+        } else {
+            "LIVE"
+        };
+        let reason = (!read.problems.is_empty()).then(|| read.problems.join(" · "));
+        ("VALID", json!(health), reason)
+    };
+    json!({
+        "state": {
+            "status": status,
+            "health": health,
+            "error_code": null,
+            "as_of": as_of_ns.map_or(Value::Null, iso),
+            "as_of_date": null,
+            "as_of_basis": as_of_ns.map(|_| "LAKE_AVAILABLE_AT"),
+            "blank_reason": blank_reason,
+        },
+        "partitions_read": read.partitions,
+        "latest": Value::Object(entries),
+        "series": Value::Object(series),
+    })
+}
+
+/// One series with its display statistics — computed here, over the points served,
+/// so the desk only draws (`plan/UI.md` "UI 는 표현만"): the change from the
+/// previous point and the latest value's percentile rank within the window (share
+/// of points at or below it). These are display facts about the served window, not
+/// runner features — a feature the runner reads is computed by a job into the lake.
+fn series_block(window: &[&Row], values: &[f64]) -> Value {
+    let latest = values.last().copied();
+    let change = match values {
+        [.., previous, last] => Some(last - previous),
+        _ => None,
+    };
+    let percentile = latest.map(|last| {
+        let at_or_below = values.iter().filter(|value| **value <= last).count();
+        // usize → f64 is exact for a few hundred points.
+        #[allow(clippy::cast_precision_loss)]
+        let share = at_or_below as f64 / values.len() as f64;
+        (share * 1000.0).round() / 10.0
+    });
+    json!({
+        "points": window
+            .iter()
+            .map(|row| json!([iso(row.ts_ns), row.value]))
+            .collect::<Vec<_>>(),
+        "window_points": values.len(),
+        "first_ts": window.first().map_or(Value::Null, |row| iso(row.ts_ns)),
+        "change": change,
+        "percentile": percentile,
+    })
+}
+
+fn source_file(market: MarketId, read: &MarketRead) -> SourceFile {
+    let (name, path) = match market {
+        MarketId::Kr => (
+            "lake_features_kr",
+            "data/lake/features/features/market=KR/scope=MARKET",
+        ),
+        MarketId::Us => (
+            "lake_features_us",
+            "data/lake/features/features/market=US/scope=MARKET",
+        ),
+    };
+    let (status, blank_reason) = if !read.problems.is_empty() {
+        (SourceStatus::Unreadable, Some(read.problems.join(" · ")))
+    } else if read.partitions == 0 {
+        (
+            SourceStatus::Missing,
+            Some("수집 job 이 아직 이 시장의 feature 를 쓰지 않았다".to_string()),
+        )
+    } else {
+        (SourceStatus::Ok, None)
+    };
+    SourceFile {
+        name,
+        path: path.to_string(),
+        mtime: None,
+        status,
+        blank_reason,
+    }
+}

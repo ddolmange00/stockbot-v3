@@ -1,0 +1,741 @@
+{
+  "data": {
+    "blank_reason": null,
+    "markets": {
+      "KR": {
+        "latest": {
+          "kr_breadth_kosdaq_adv": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 856,
+            "value_scale": 0
+          },
+          "kr_breadth_kosdaq_adv_ratio": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1642,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 0.5213154689403167,
+            "value_kind": "RATIO",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_breadth_kosdaq_dec": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 786,
+            "value_scale": 0
+          },
+          "kr_breadth_kosdaq_limit_down": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 0,
+            "value_scale": 0
+          },
+          "kr_breadth_kosdaq_limit_up": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 4,
+            "value_scale": 0
+          },
+          "kr_breadth_kosdaq_unch": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 94,
+            "value_scale": 0
+          },
+          "kr_breadth_kospi_adv": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 311,
+            "value_scale": 0
+          },
+          "kr_breadth_kospi_adv_ratio": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 859,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 0.3620488940628638,
+            "value_kind": "RATIO",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_breadth_kospi_dec": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 548,
+            "value_scale": 0
+          },
+          "kr_breadth_kospi_limit_down": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 0,
+            "value_scale": 0
+          },
+          "kr_breadth_kospi_limit_up": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 0,
+            "value_scale": 0
+          },
+          "kr_breadth_kospi_unch": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 55,
+            "value_scale": 0
+          },
+          "kr_mkt_fear_greed_kospi": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 5,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 38.38,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_breadth": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 36.2,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_daily": {
+            "available_at": "2026-09-22T00:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 4,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_daily",
+            "ts": "2026-09-22T00:00:00.000000Z",
+            "value": 40.1,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_daily_breadth": {
+            "available_at": "2026-09-21T00:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": true,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_daily",
+            "ts": "2026-09-21T00:00:00.000000Z",
+            "value": 30.0,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_daily_momentum": {
+            "available_at": "2026-09-22T00:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_daily",
+            "ts": "2026-09-22T00:00:00.000000Z",
+            "value": 46.0,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_daily_safe_haven": {
+            "available_at": "2026-09-22T00:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_daily",
+            "ts": "2026-09-22T00:00:00.000000Z",
+            "value": 40.8,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_daily_strength": {
+            "available_at": "2026-09-22T00:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_daily",
+            "ts": "2026-09-22T00:00:00.000000Z",
+            "value": 58.4,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_daily_volatility": {
+            "available_at": "2026-09-22T00:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_daily",
+            "ts": "2026-09-22T00:00:00.000000Z",
+            "value": 15.2,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_momentum": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 44.8,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_safe_haven": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 42.9,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_strength": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 55.1,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_fear_greed_kospi_volatility": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 12.9,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_kospi": {
+            "available_at": "2026-09-22T00:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_daily",
+            "ts": "2026-09-22T00:00:00.000000Z",
+            "value": 7017.91,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_kospi_last": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 7080.92,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_kospi_last_change_pct": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 0.9,
+            "value_kind": "RATIO",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_ktb10y_etf_last": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": null,
+            "value_kind": "PRICE",
+            "value_raw": 104395,
+            "value_scale": 0
+          },
+          "kr_mkt_open_day": {
+            "available_at": "2026-09-22T15:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": 2160,
+            "stale_rule": "age",
+            "ts": "2026-09-22T15:00:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 1,
+            "value_scale": 0
+          },
+          "kr_mkt_vkospi": {
+            "available_at": "2026-09-22T00:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_daily",
+            "ts": "2026-09-22T00:00:00.000000Z",
+            "value": 42.42,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_vkospi_change_pct": {
+            "available_at": "2026-09-22T00:00:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_daily",
+            "ts": "2026-09-22T00:00:00.000000Z",
+            "value": -1.33,
+            "value_kind": "RATIO",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_vkospi_last": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 42.98,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_mkt_vkospi_last_change_pct": {
+            "available_at": "2026-09-23T02:57:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_session",
+            "ts": "2026-09-23T02:57:00.000000Z",
+            "value": 1.32,
+            "value_kind": "RATIO",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_preopen_kospi_exp_adv": {
+            "available_at": "2026-09-22T23:45:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": true,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_preopen",
+            "ts": "2026-09-22T23:45:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 507,
+            "value_scale": 0
+          },
+          "kr_preopen_kospi_exp_change_pct": {
+            "available_at": "2026-09-22T23:45:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": true,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_preopen",
+            "ts": "2026-09-22T23:45:00.000000Z",
+            "value": 2.0,
+            "value_kind": "RATIO",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "kr_preopen_kospi_exp_dec": {
+            "available_at": "2026-09-22T23:45:02.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": true,
+            "stale_after_minutes": null,
+            "stale_rule": "kr_preopen",
+            "ts": "2026-09-22T23:45:00.000000Z",
+            "value": null,
+            "value_kind": "QTY",
+            "value_raw": 169,
+            "value_scale": 0
+          }
+        },
+        "partitions_read": 1,
+        "series": {
+          "kr_mkt_fear_greed_kospi_daily": {
+            "change": 0.6000000000000014,
+            "first_ts": "2026-09-18T00:00:00.000000Z",
+            "percentile": 66.7,
+            "points": [
+              [
+                "2026-09-18T00:00:00.000000Z",
+                41.2
+              ],
+              [
+                "2026-09-21T00:00:00.000000Z",
+                39.5
+              ],
+              [
+                "2026-09-22T00:00:00.000000Z",
+                40.1
+              ]
+            ],
+            "window_points": 3
+          },
+          "kr_mkt_kospi": {
+            "change": null,
+            "first_ts": "2026-09-22T00:00:00.000000Z",
+            "percentile": 100.0,
+            "points": [
+              [
+                "2026-09-22T00:00:00.000000Z",
+                7017.91
+              ]
+            ],
+            "window_points": 1
+          },
+          "kr_mkt_vkospi": {
+            "change": -0.5700000000000003,
+            "first_ts": "2026-09-18T00:00:00.000000Z",
+            "percentile": 33.3,
+            "points": [
+              [
+                "2026-09-18T00:00:00.000000Z",
+                43.56
+              ],
+              [
+                "2026-09-21T00:00:00.000000Z",
+                42.99
+              ],
+              [
+                "2026-09-22T00:00:00.000000Z",
+                42.42
+              ]
+            ],
+            "window_points": 3
+          }
+        },
+        "state": {
+          "as_of": "2026-09-23T02:57:02.000000Z",
+          "as_of_basis": "LAKE_AVAILABLE_AT",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": "VALID"
+        }
+      },
+      "US": {
+        "latest": {
+          "us_mkt_fear_greed_cnn": {
+            "available_at": "2026-09-22T23:02:05.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": 2160,
+            "stale_rule": "age",
+            "ts": "2026-09-22T23:02:03.000000Z",
+            "value": 34.69,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "us_mkt_fear_greed_cnn_breadth": {
+            "available_at": "2026-09-22T20:36:24.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": 2160,
+            "stale_rule": "age",
+            "ts": "2026-09-22T20:36:22.000000Z",
+            "value": 22.0,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "us_mkt_fear_greed_cnn_junk_bond": {
+            "available_at": "2026-09-22T20:36:24.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": 2160,
+            "stale_rule": "age",
+            "ts": "2026-09-22T20:36:22.000000Z",
+            "value": 41.7,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "us_mkt_fear_greed_cnn_momentum": {
+            "available_at": "2026-09-22T20:36:24.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": 2160,
+            "stale_rule": "age",
+            "ts": "2026-09-22T20:36:22.000000Z",
+            "value": 31.8,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "us_mkt_fear_greed_cnn_put_call": {
+            "available_at": "2026-09-22T20:36:24.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": 2160,
+            "stale_rule": "age",
+            "ts": "2026-09-22T20:36:22.000000Z",
+            "value": 48.6,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "us_mkt_fear_greed_cnn_safe_haven": {
+            "available_at": "2026-09-22T20:36:24.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": 2160,
+            "stale_rule": "age",
+            "ts": "2026-09-22T20:36:22.000000Z",
+            "value": 55.2,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "us_mkt_fear_greed_cnn_strength": {
+            "available_at": "2026-09-22T20:36:24.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": 2160,
+            "stale_rule": "age",
+            "ts": "2026-09-22T20:36:22.000000Z",
+            "value": 12.4,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          },
+          "us_mkt_fear_greed_cnn_volatility": {
+            "available_at": "2026-09-22T20:36:24.000000Z",
+            "market_closed": false,
+            "quality": "HEALTHY",
+            "sample_n": 1,
+            "stale": false,
+            "stale_after_minutes": 2160,
+            "stale_rule": "age",
+            "ts": "2026-09-22T20:36:22.000000Z",
+            "value": 30.1,
+            "value_kind": "STAT",
+            "value_raw": null,
+            "value_scale": null
+          }
+        },
+        "partitions_read": 1,
+        "series": {
+          "us_mkt_fear_greed_cnn": {
+            "change": -0.5399999999999991,
+            "first_ts": "2026-09-21T00:00:00.000000Z",
+            "percentile": 66.7,
+            "points": [
+              [
+                "2026-09-21T00:00:00.000000Z",
+                31.2
+              ],
+              [
+                "2026-09-22T00:00:00.000000Z",
+                35.23
+              ],
+              [
+                "2026-09-22T23:02:03.000000Z",
+                34.69
+              ]
+            ],
+            "window_points": 3
+          }
+        },
+        "state": {
+          "as_of": "2026-09-22T23:02:05.000000Z",
+          "as_of_basis": "LAKE_AVAILABLE_AT",
+          "as_of_date": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "status": "VALID"
+        }
+      }
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "lake_features_kr",
+      "path": "data/lake/features/features/market=KR/scope=MARKET",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "lake_features_us",
+      "path": "data/lake/features/features/market=US/scope=MARKET",
+      "status": "OK"
+    }
+  ]
+}

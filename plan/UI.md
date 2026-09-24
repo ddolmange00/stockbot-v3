@@ -261,7 +261,7 @@
 | 줄 | 통합 · 미장 | 국장 탭 |
 |---|---|---|
 | 1 | 세션 요약(8열, 맨 위 · 전문) \| 봇(4열) | 같음 |
-| 2 | 시장(12열 한 줄 — 국장 묶음 \| 미장 묶음, 묶음 아래 그 시장의 수급) | 같음(국장 묶음만) |
+| 2 | 시장(12열 한 줄 — 국장 묶음 \| 미장 묶음, 국장 묶음 아래 국장 수급) | 같음(국장 묶음만) |
 | 3 | 섹터 강도(7열) \| 오늘 일정(5열) | 같음(섹터 25개 전체) |
 | 4 | 핵심 이벤트(7열) \| 후보(5열) | 같음 |
 | 5 | 시가 갭 예보(5열) | 시가 갭 예보(5열) \| 야간·외부(7열) |
@@ -270,7 +270,7 @@
 |---|---|---|---|---|
 | 세션 요약 | 시장 논지 · 미장 영향 · 수급 · 유의점을 이름 붙은 문단으로, 원문 전문(자르지 않음) + "AI 보조 해설 · 모델 · 생성 시각". 현재 세션보다 오래되면 지연 칩 | `interpretation`, `market_briefs` → `ui.briefing.v1` | "원문 보기" | 세션 리포트 탭 |
 | 봇 | 운용(섀도 · 주문 없음) · 러너 · 진입 · 보유 · 진입 대기 · 오늘 체결 · 시나리오 흐름(요청 → 관찰 → 진입 준비 → 진입, 종결 만료·무효·거부) · 기준 시각 — 코드는 화면 말로 | `ui.automation.v1` 요약 · `ui.safety.v1` | "자동매매 →" | — |
-| 시장 | 한 줄 호가판: 국장(KOSPI + 아래 KOSPI200 야간선물·perp · KOSDAQ · 원/달러 · 공포·탐욕 게이지) \| 미장(S&P 500 + 아래 ES · NASDAQ 100 + 아래 NQ · 다우 · VIX · 공포·탐욕 게이지). 칸이 모자라면 줄 안에서만 가로로 민다(세로로 쌓지 않음). 묶음 아래 수급: 국장 = 3행 × 5열(보드 · 외국인 강도(20일 z) · 기관 강도(20일 z) · 외국인 누적 5일 · 20일), 미장 = 원천 없음 한 줄 | `ui.index_strip.v1` · `ui.sector_flow.v1` flows | 칸 클릭 | P-08 지수 팝오버 |
+| 시장 | 한 줄 호가판: 국장(KOSPI + 아래 시장 폭 · KOSPI200 야간선물·perp · KOSDAQ + 아래 시장 폭 · 원/달러 · VKOSPI · KOSPI 공포·탐욕 게이지 + 그 아래 한 줄 "야간 심리" = 생산자 야간 합성) \| 미장(S&P 500 + 아래 ES · NASDAQ 100 + 아래 NQ · 다우 · VIX · CNN 공포·탐욕 게이지). 시장 수준 lake 값(`ui.market_context.v1`, DAT-22)은 따로 구획을 두지 않고 이 줄에 싣는다(대표님 "국장정보만 들어갈거면 시장맥락이라고 두지말고 그냥 시장탭에 두면 되는거 아니야?"): VKOSPI 칸 = 장중 실시간 또는 거래일 종가 + KIS 전일 대비율(미장 VIX 자리와 같은 결 — 공포·탐욕과 따로 게이지를 두지 않는다, 대표님 "둘중 하나 정확한거로"), 시장 폭 = KOSPI·KOSDAQ 칸 아래 막대 + 상승·하락 수(보합·상한·하한·상승 비율은 툴팁), 장전 예상 등락률 = 서버가 낡았다고 보기 전(08:30~09:30)만 같은 칸에 한 줄. 공포·탐욕 게이지 = 국장 KOSPI(서버 산출, 장중 실시간 · 없거나 멈춘 뒤면 더 늦은 거래일 종가) · 미장 CNN. 칸이 모자라면 줄 안에서만 가로로 민다(세로로 쌓지 않음). 수급은 국장 묶음 아래만 3행 × 5열(보드 · 외국인 강도(20일 z) · 기관 강도(20일 z) · 외국인 누적 5일 · 20일) — 미장은 원천이 없어 칸을 두지 않는다(대표님 "미장쪽은 수급칸 지워"). 나이·마감·대비율·백분위는 서버 값, 낡은 값은 흐리게 + 지연, 장이 닫혀 마지막 장의 값이면 "마감" | `ui.index_strip.v1` · `ui.market_context.v1` · `ui.sector_flow.v1` flows | 칸 클릭 · 게이지 클릭 · VKOSPI 클릭 | P-08 지수 팝오버 · 공포·탐욕 팝오버(누른 마우스 옆 — 점수 · 기준 시각 · 일별 추이 + 직전 대비 · 1년 백분위 · 구성 7지표, 국장은 산출 5 + 풋/콜·정크본드 "산출 안 함") · VKOSPI 팝오버(지금 값 · 전일 대비율 · 일별 추이 · 백분위) |
 | 섹터 강도 | RS 순위 가로 막대(국장) · 섹터 ETF 등락(미장, 등락률 순). 통합 = 시장마다 상위 10, 국장·미장 탭 = 전체 | `ui.sector_flow.v1` | 막대 클릭 · "지도에서 보기" | P-07 섹터 퀵 |
 | 오늘 일정 | "다음 발표 〈남은 시간〉 후 · 〈시각〉 〈시장〉 · 〈이름〉" 한 줄 + 오늘 일정 전체(자르지 않음) | `ui.calendar.v1` | 행 클릭 | P-06 |
 | 핵심 이벤트 | 중요도 상위 5건. 한 행 = 제목 + 4단 해석 한 줄 + 종목 칩(원문에서 뽑은 해석만) | `ui.event_radar.v1` top5 | 행 · 종목 칩 · "전체 이벤트" | P-06 · P-01 |
@@ -888,6 +888,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | ui.capital.v1 | portfolio · capital · regime_plan · benchmark_race · shadow_perf 귀속 | 포트폴리오 |
 | ui.review.v1 | eod_review · weekly_review · candidate_grade_forward · direction_grade · tag_edge · cohort · event_window_cohort · shadow · improvement · strategy_proposals · live_session_audit | 복기·검증 |
 | ui.candidate_row.v1 | candidates · intake_funnel · us/scan · core_screen · us/screen | 시장 후보 · 보드 H |
+| ui.market_context.v1 | lake `features` 시장 범위(`MKT:KR`·`MKT:US`, 13개월 파티션) — feature 별 최신값 · 서버 나이 판정(국장 = 거래일 기준, 수집기 `kr_mkt_open_day` 휴장 판정) · 장 마감 판정 `market_closed` · 일봉 게이지 시계열(VKOSPI · KOSPI · KOSDAQ · KOSPI 공포·탐욕 일별 · CNN) + 직전 대비 · 창 안 백분위 | 시장판(VKOSPI 칸 · 시장 폭 · 장전 예상 · 게이지 둘) · 공포·탐욕 팝오버 · VKOSPI 팝오버 |
 | ui.symbol_search.v1 | universe/search · universe/names | 검색 · P-14 |
 | ui.symbol_quick.v1 | stock/analysis quick · chart 1d · 봇 상태 · V108 symbol/presentation | P-01 · P-09 |
 | ui.instrument_overview.v1 | stock/analysis full(탭별로 나눠 요청) | 종목분석 |
@@ -955,7 +956,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 필드 목록이 계약에 없는 칸 — P-06 "영향 종목 · 반응"의 `kr_next_session`, P-07 의 수급·분석·미장 행. 지금은 범용 구조 렌더러로 생산자 키 원문을 보인다. 필드는 P-06(단계 3)·P-07(단계 7) 계약에서 정한다.
 - P-07 수급 단위 — 생산자 `sector_flow.py` 는 native `KIS_TR_PBMN`(순매수 거래대금, 백만원은 실응답 산술로만 확인·공식 문서 미확인)이라 적었다. 화면은 단위 코드 원문만 보인다. D 수급처럼 서버 `unit`·`unit_basis`·`unit_verified` 로 올린다.
 - 실데이터에서 F(핵심 이벤트 5) → P-06 경로 — 확인에 쓴 데이터(09-23 export)에 오늘 사건이 0건이라 픽스처로만 확인했다.
-- 공포·탐욕 게이지(시장판) — 국장 = 지금은 생산자 야간 합성 게이지(야간선물·토큰화 perp·美 선물·VIX·GDR 등가 평균, `night_market.compose_fear_greed`)라 KOSPI 공포·탐욕이 아니다. KOSPI 7지표(모멘텀·가격 강도·폭·풋/콜·VKOSPI·안전자산·신용, CNN 방식) 합성과 미장 CNN 지수는 KIS·CNN 수집기 → lake `features` → 서버 조회 모델로 만든다(`plan/DAT.md` DAT-22, 봇 배선은 Rust 런타임 관찰 전용). 야간 합성 게이지는 "야간 심리(개장 전)"로 이름을 바꿔 야간 구획으로 옮긴다.
+- 공포·탐욕 게이지(시장판) — 미장 = CNN, 국장 = KOSPI 공포·탐욕(수집 job 산출 `stockbot_io.derive.kr_fear_greed` → lake → `ui.market_context.v1`, 장중 실시간 · 거래일 종가, 지표 7개 중 5개 — 방법·빈 칸은 `plan/DAT.md` DAT-22). 생산자 야간 합성(`night_market.compose_fear_greed`)은 국장 게이지 아래 한 줄 "야간 심리"로 남는다. 잔여: 실시간 값이 생기는 첫 장(2026-09-28)에 게이지·팝오버·"마감" 표기 실측, 스케줄 등록(대표님 승인) 뒤 5분 갱신 실측.
 - §15 에 적은 계약 공백: P-07 구성 종목·관련 이벤트(단계 7) · D 행 클릭 → 이벤트 수급 필터 · F 의 뉴스 강조(D2 와 충돌) · 국장 NXT 장전/장후 분리(S8 세션 생산자) · 미장 후보 항목별 계약(단계 4) · 캘린더 중요도(생산자 미제공).
 
 ### 편성 제안 (승인 뒤 호출)
@@ -1037,6 +1038,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | `GET /api/v1/automation/summary` | `ui.automation.v1`(요약) | G 봇 한 줄 | `automation` | 0.5KB / 0.3KB |
 | `GET /api/v1/candidates?view=top5\|full` | `ui.candidate_row.v1` | H 후보 요약(top5) · 단계 4 목록(full) | `candidates` | top5 3.3KB / 0.7KB · full 113KB / 4.8KB |
 | `GET /api/v1/briefing/reports` | `ui.session_report_index.v1` | 세션 리포트 날짜·종류 선택 | `session_reports` | — |
+| `GET /api/v1/market-context` | `ui.market_context.v1` | A 시장판 · 공포·탐욕 팝오버 · VKOSPI 팝오버 | `market_context` | 골든 now_a(원문) |
 | `GET /api/v1/briefing/report?date=&kind=[&sequence=]` | `ui.session_report.v1` | 세션 리포트 본문(기본 = 그 날·종류의 마지막 sequence) | — | 55–214KB / 7–17KB |
 | `GET /api/v1/briefing/report/facts?date=&kind=&sequence=&section=&label=&offset=&limit≤200` | 목록 값 페이지 | 50행 넘는 목록의 나머지 | — | — |
 

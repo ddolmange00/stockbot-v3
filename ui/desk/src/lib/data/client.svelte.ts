@@ -2,6 +2,7 @@
  * 메인 스레드 데이터 클라이언트 — Worker 가 보낸 검증된 조회 모델을 Svelte 상태로 노출한다.
  * 여기서는 값을 만들지 않는다. 받은 봉투를 그대로 두고, 화면은 그 필드만 그린다.
  */
+import type { MarketContextEnvelope } from './market_context';
 import type {
   AutomationEnvelope,
   BriefingEnvelope,
@@ -51,6 +52,8 @@ class DeskData {
   automation = $state.raw<TopicState<AutomationEnvelope>>(IDLE);
   candidates = $state.raw<TopicState<CandidateEnvelope>>(IDLE);
   sessionReports = $state.raw<TopicState<SessionReportIndexEnvelope>>(IDLE);
+  /** DAT-22 시장 맥락(브리핑 주제). */
+  marketContext = $state.raw<TopicState<MarketContextEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -116,6 +119,9 @@ function handle(message: FromWorker): void {
     case 'sessionReports':
       desk.sessionReports = mergeTopic(desk.sessionReports, message.state);
       break;
+    case 'marketContext':
+      desk.marketContext = mergeTopic(desk.marketContext, message.state);
+      break;
     case 'report': {
       const resolve = reportWaiters.get(message.id);
       if (resolve) {
@@ -176,6 +182,7 @@ function workerFailed(reason: string): void {
   desk.automation = { kind: 'error', env: desk.automation.env, error, at, retryAt: null };
   desk.candidates = { kind: 'error', env: desk.candidates.env, error, at, retryAt: null };
   desk.sessionReports = { kind: 'error', env: desk.sessionReports.env, error, at, retryAt: null };
+  desk.marketContext = { kind: 'error', env: desk.marketContext.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });

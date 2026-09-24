@@ -30,6 +30,7 @@
 pub mod briefing;
 pub mod envelope;
 pub mod hub;
+pub mod market_context;
 pub mod materializer;
 pub mod models;
 pub mod server;

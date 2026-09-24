@@ -83,19 +83,27 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
   옆에 야간·외부 7 — 국장 종목만 다루는 구획이라 국장 탭에만). 1100px 이하 한 열(같은 순서). 박스로 가두지 않는다 — 구획마다 위
   가는 선 + 영문 표지(고정폭 · 넓은 자간) + 한글 제목(`Zone.svelte`). 세션(`ui.safety.v1.market_session`, §15 매핑 표 — 시간표로 추정
   없음)은 야간·외부를 접을지만 정한다(국장 정규·장후 = 접음 + [펼치기], 장전·NXT·야간(미장)·기본 = 펼침).
-  보드가 그리는 주제 8개(`briefing` · `sector_flow` · `calendar` · `event_radar` · `automation` · `candidates_top5` · `index_strip` ·
-  `safety`)가 모두 값이나 오류로 확정되면 골격 보드를 통째로 바꾼다 — 새로 들어온 요소는 레이아웃 이동으로 세지 않으므로(CLS 0)
+  보드가 그리는 주제 9개(`briefing` · `sector_flow` · `calendar` · `event_radar` · `automation` · `candidates_top5` · `index_strip` ·
+  `safety` · `market_context`)가 모두 값이나 오류로 확정되면 골격 보드를 통째로 바꾼다 — 새로 들어온 요소는 레이아웃 이동으로 세지 않으므로(CLS 0)
   요약을 자르지 않고 전문을 보인다. 들어올 때 구획이 45ms 간격으로 떠오른다(420ms, transform·opacity 만 — 움직임 줄이기 설정이면 없음).
 - 핵심 값은 1440·390 모두 말줄임(…) 없이 보인다(줄바꿈 허용 — 툴팁만으로 값을 전달하지 않는다).
 - 생산자 코드는 화면 말로(`glossary.ts` — `say` · `term` · `codeTip` · `codeText`): 아는 코드 = 한국어(원 코드는 툴팁), 모르는 코드 =
   원문 그대로 + "번역 없음" 툴팁(숨기지 않음). 세션 리포트 본문 키 이름표(`REPORT_KEY_LABELS`)도 같은 사전.
+- 시장 수준 lake 값(`ui.market_context.v1`, lake `features` 시장 범위, `plan/DAT.md` DAT-22)은 따로 구획 없이 A 시장판에 싣는다
+  (`data/market_context.ts` 가드 + `fearGreedOf` · `lakeIndexOf` · `krBreadth` · `krPreopen` — 값·나이·장 마감 판정·대비율·
+  백분위는 서버 값 그대로, 낡은 값은 흐리게 + 지연, 장이 닫혀 마지막 장의 값이면 "마감"). 게이지를 누르면 누른 마우스 옆 공포·탐욕
+  팝오버(`shell/overlays/FearGreedPopover.svelte` — 국장 KOSPI · 미장 CNN: 점수 · 기준 시각 · 일별 추이 `widgets/Sparkline.svelte` +
+  직전 대비 · 백분위 · 구성 7지표, 키보드로 열면 게이지 옆), VKOSPI 칸을 누르면 `shell/overlays/LakeIndexPopover.svelte`(지금 값 ·
+  전일 대비율 · 일별 추이 · 백분위).
 - 구획: A 시장(`zones/TempZone.svelte`, 누르면 P-08) — `ui.index_strip.v1` 을 한 줄 호가판으로: 국장 묶음 | 미장 묶음(묶음 폭 = 칸 수
   비례, 칸이 모자라면 줄 안에서만 가로로 밀고 세로로 쌓지 않는다). 현물 아래 파생 — KOSPI ← 야간선물 · perp, S&P 500 ← ES,
-  NASDAQ 100 ← NQ. 시장 줄 끝 = 공포·탐욕 반원 게이지(`widgets/FearGreedGauge.svelte` — 국장 = 생산자 `KR_FEAR_GREED`(야간 합성
-  점수), 미장 = 계약 공백). 시장마다 그 아래 수급 표(`zones/FlowZone.svelte` `embedded` — 3행 × 5열: 보드 · 외국인 강도(20일 z) ·
+  NASDAQ 100 ← NQ. 국장 KOSPI·KOSDAQ 칸 아래 = 시장 폭(막대 + 상승·하락 수, 나머지 수는 툴팁)과 장전 예상 등락률(서버가 낡았다고 보기
+  전만), 게이지 앞 = VKOSPI 칸(장중 실시간 또는 거래일 종가 + KIS 전일 대비율). 시장 줄 끝 = 반원 게이지(`widgets/FearGreedGauge.svelte` — 국장 = KOSPI 공포·탐욕(서버 산출 — 장중 실시간
+  `kr_mkt_fear_greed_kospi`, 없거나 멈춘 뒤면 더 늦은 거래일 종가 `…_daily`, `data/market_context.ts` `fearGreedOf`) + 그 아래 한 줄
+  "야간 심리"(생산자 `KR_FEAR_GREED` 야간 합성, 누르면 P-08), 미장 = CNN 공포·탐욕(`us_mkt_fear_greed_cnn`)). 국장 묶음 아래 수급 표(`zones/FlowZone.svelte` `embedded` — 미장은 원천이 없어 칸을 두지 않는다 — 3행 × 5열: 보드 · 외국인 강도(20일 z) ·
   기관 강도(20일 z) · 외국인 누적 5일 · 20일. 누적은 보드의 서버 `unit` · `unit_verified` 로만 표기(§15 flows) — 검증된 KRW = 억 ·
   검증된 SHARES = 주(정확한 값·근거 `unit_basis` 는 툴팁) · 검증 전 = 숫자 + "단위 미확인"(사유 `unit_verified_reason` 은 툴팁 —
-  키보드 포커스로도) · unit null = 숫자 + "단위 미상"과 사유 원문. 필드 이름의 `_krw` 로 환산하지 않는다 · 미장 = 미지원 한 줄) ·
+  키보드 포커스로도) · unit null = 숫자 + "단위 미상"과 사유 원문. 필드 이름의 `_krw` 로 환산하지 않는다) ·
   B 시가 갭 예보(맨 아래 — 모델 미승인이면 "예보 없음" + 사유 원문 + 상태 · 권한 "매매 판단에 쓰지 않음") · C 섹터 강도(통합 =
   시장마다 상위 10, 국장·미장 탭 = 전체 · 미장은 등락률 순 · 막대 → P-07) · E 오늘 일정(다음 발표 한 줄 = 남은 시간 · 시각 · 시장 ·
   제목, 아래 오늘 행 전부 · 중요도 = 계약 공백) · F 핵심 5(서버 `top5` 순서, 4단 한 줄, "핵심 n/5" · 시장 미상 건수) · G 봇(운용 ·

@@ -1,0 +1,665 @@
+//! Golden: `ui.market_context.v1` — market-scope features read back from the lake
+//! (`plan/DAT.md` DAT-22). The rows are committed the way the collector job commits
+//! them (`stock_domain::feature_rows::features_batch` → `stock_lake::commit_partition`),
+//! and the model is built from a fresh [`LakeFeatures`] reader:
+//!
+//! * the latest row per feature, with its clocks and this reader's age verdict and
+//!   rule (CNN 36 h from `ts_ns`; KR by the KRX sessions — values that move only in
+//!   the session 15 min inside it and the last close outside it, daily closes the
+//!   last session before today, pre-open expectations until the open);
+//! * the market's health over the values that should be current (not the pre-open
+//!   expectations, the day verdicts or the optional daily components);
+//! * a series for the daily gauges, oldest first, one point per instant;
+//! * a market with no partition is `MISSING` with a reason, never an empty success;
+//! * a partition the reader cannot trust turns the market's source `UNREADABLE`;
+//! * a moved generation is read again, an unchanged one is not.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use stock_domain::feature_rows::{FeatureRow, features_batch};
+use stock_domain::lake::{FEATURES_DATASET, LAKE_FEATURES, market_features_partition};
+use stock_domain::market::MarketId;
+use stock_host::surface_http::market_context::{LakeFeatures, market_context};
+use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::{layout, schema};
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct Repo(PathBuf);
+
+impl Repo {
+    fn new(tag: &str) -> Repo {
+        let path = std::env::temp_dir()
+            .join("stock-host-market-context")
+            .join(format!(
+                "{tag}-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+        fs::create_dir_all(&path).expect("temp repo");
+        Repo(path)
+    }
+
+    fn lake(&self) -> PathBuf {
+        self.0.join("data").join(LAKE_FEATURES)
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const MIN: i64 = 60_000_000_000;
+const HOUR: i64 = 60 * MIN;
+/// 2026-09-24 01:30:00 UTC = 10:30 KST.
+const NOW_NS: i64 = 1_790_213_400_000_000_000;
+
+fn row(market: MarketId, feature_id: &'static str, ts_ns: i64, value: f64) -> FeatureRow<'static> {
+    FeatureRow {
+        instrument_id: match market {
+            MarketId::Kr => "MKT:KR",
+            MarketId::Us => "MKT:US",
+        },
+        ts_ns,
+        feature_id,
+        feature_version: "1.0.0",
+        value_kind: "STAT",
+        value: Some(value),
+        value_raw: None,
+        value_scale: None,
+        sample_n: Some(1),
+        confidence: None,
+        available_at_ns: ts_ns + 2_000_000_000,
+        quality: "HEALTHY",
+    }
+}
+
+fn count(feature_id: &'static str, ts_ns: i64, raw: i64) -> FeatureRow<'static> {
+    FeatureRow {
+        value_kind: "QTY",
+        value: None,
+        value_raw: Some(raw),
+        value_scale: Some(0),
+        ..row(MarketId::Kr, feature_id, ts_ns, 0.0)
+    }
+}
+
+/// Commits `rows` (all in one market and month) as the next generation.
+fn commit(repo: &Repo, market: MarketId, rows: &[FeatureRow<'_>], expected_prev: u64) {
+    let domain = market_features_partition(market, rows[0].ts_ns).expect("partition");
+    let partition = layout::from_domain_partition(FEATURES_DATASET, &domain).expect("relative");
+    let batch = features_batch(rows).expect("valid rows");
+    let batches = [batch];
+    let request = CommitRequest {
+        root: &repo.lake(),
+        dataset: FEATURES_DATASET,
+        partition: &partition,
+        batches: &batches,
+        schema_version: schema::FEATURES_V1,
+        key_columns: &["instrument_id", "ts_ns", "feature_id", "feature_version"],
+        expected_prev,
+        writer_id: "test.market_context",
+        source_revisions: &[],
+        heartbeat_rows: None,
+    };
+    commit_partition(&request).expect("commit");
+}
+
+fn built(repo: &Repo, now_ns: i64) -> serde_json::Value {
+    let mut lake = LakeFeatures::new(&repo.0);
+    lake.refresh(now_ns / 1_000);
+    market_context(&lake, now_ns / 1_000).data
+}
+
+#[test]
+fn latest_values_series_and_age_verdicts() {
+    let repo = Repo::new("latest");
+    let sep23_open = NOW_NS - 25 * HOUR - 30 * MIN; // 2026-09-23 00:00 UTC = 09:00 KST
+    let sep22_open = sep23_open - 24 * HOUR;
+    commit(
+        &repo,
+        MarketId::Kr,
+        &[
+            row(MarketId::Kr, "kr_mkt_vkospi", sep22_open, 42.42),
+            row(MarketId::Kr, "kr_mkt_vkospi", sep23_open, 42.98),
+            count("kr_breadth_kospi_adv", NOW_NS - 5 * MIN, 311),
+            count("kr_breadth_kospi_dec", NOW_NS - 20 * MIN, 548),
+        ],
+        0,
+    );
+    let data = built(&repo, NOW_NS);
+    let kr = &data["markets"]["KR"];
+    assert_eq!(kr["partitions_read"], 1);
+    assert_eq!(kr["latest"]["kr_mkt_vkospi"]["value"], 42.98);
+    assert_eq!(
+        kr["latest"]["kr_mkt_vkospi"]["stale"], false,
+        "the close of the last session before today"
+    );
+    assert_eq!(kr["latest"]["kr_mkt_vkospi"]["stale_rule"], "kr_daily");
+    assert_eq!(kr["latest"]["kr_breadth_kospi_adv"]["value_raw"], 311);
+    assert_eq!(kr["latest"]["kr_breadth_kospi_adv"]["stale"], false);
+    assert_eq!(
+        kr["latest"]["kr_breadth_kospi_dec"]["stale"], true,
+        "breadth = 15 min"
+    );
+    assert_eq!(
+        kr["latest"]["kr_breadth_kospi_dec"]["stale_rule"],
+        "kr_session"
+    );
+    assert_eq!(
+        kr["latest"]["kr_breadth_kospi_dec"]["stale_after_minutes"],
+        serde_json::Value::Null
+    );
+    assert_eq!(kr["state"]["status"], "VALID");
+    assert_eq!(kr["state"]["health"], "PARTIAL", "one of three is stale");
+    assert_eq!(kr["state"]["as_of_basis"], "LAKE_AVAILABLE_AT");
+    let vkospi = &kr["series"]["kr_mkt_vkospi"];
+    let points = vkospi["points"].as_array().expect("series");
+    assert_eq!(points.len(), 2);
+    assert_eq!(points[0][1], 42.42, "oldest first");
+    assert_eq!(points[1][0], "2026-09-23T00:00:00.000000Z");
+    assert_eq!(vkospi["window_points"], 2);
+    assert!((vkospi["change"].as_f64().unwrap() - 0.56).abs() < 1e-9);
+    assert_eq!(
+        vkospi["percentile"], 100.0,
+        "the latest is the highest of the window"
+    );
+
+    // The US market has no partition: MISSING with a reason, and so is its source.
+    let us = &data["markets"]["US"];
+    assert_eq!(us["state"]["status"], "MISSING");
+    assert!(
+        us["state"]["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("수집")
+    );
+    assert_eq!(us["latest"], serde_json::json!({}));
+    assert_eq!(data["blank_reason"], serde_json::Value::Null);
+}
+
+#[test]
+fn nothing_collected_says_so() {
+    let repo = Repo::new("empty");
+    let output = {
+        let mut lake = LakeFeatures::new(&repo.0);
+        lake.refresh(NOW_NS / 1_000);
+        market_context(&lake, NOW_NS / 1_000)
+    };
+    assert!(
+        output.data["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("수집")
+    );
+    let statuses: Vec<String> = output
+        .files
+        .iter()
+        .map(|file| format!("{}={:?}", file.name, file.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        ["lake_features_kr=Missing", "lake_features_us=Missing"]
+    );
+}
+
+#[test]
+fn kr_values_follow_the_sessions_the_collector_judged() {
+    let repo = Repo::new("session");
+    let close_at = at("2026-09-23T06:35:00Z"); // Wed 15:35 KST — collected after the close
+    let midday_at = at("2026-09-23T02:00:00Z"); // Wed 11:00 KST — the collector stopped
+    let sep23_open = at("2026-09-23T00:00:00Z"); // the daily close label of Wed
+    let rows = [
+        count("kr_breadth_kospi_adv", close_at, 400),
+        row(MarketId::Kr, "kr_mkt_fear_greed_kospi", midday_at, 40.0),
+        row(
+            MarketId::Kr,
+            "kr_mkt_fear_greed_kospi_daily",
+            sep23_open,
+            51.7,
+        ),
+        // 2026-09-24 00:00 KST: the KIS holiday lookup says closed (Chuseok).
+        count("kr_mkt_open_day", at("2026-09-23T15:00:00Z"), 0),
+    ];
+    commit(&repo, MarketId::Kr, &rows, 0);
+    let verdict = |now: &str| {
+        let data = built(&repo, at(now));
+        let latest = &data["markets"]["KR"]["latest"];
+        let pair = |id: &str| {
+            (
+                latest[id]["stale"].as_bool().unwrap(),
+                latest[id]["market_closed"].as_bool().unwrap(),
+            )
+        };
+        (
+            pair("kr_breadth_kospi_adv"),
+            pair("kr_mkt_fear_greed_kospi"),
+            pair("kr_mkt_fear_greed_kospi_daily").0,
+        )
+    };
+    let (closed, stale) = ((false, true), (true, false));
+    // Thu (holiday by the verdict) 10:30 and 22:00: the Wed 15:35 close stands, the
+    // 11:00 value is not a close (the collector died mid-session), and the Wed daily
+    // close is the one expected — 36 hours old or not.
+    assert_eq!(verdict("2026-09-24T01:30:00Z"), (closed, stale, false));
+    assert_eq!(verdict("2026-09-24T13:00:00Z"), (closed, stale, false));
+    // Fri 10:00 with no verdict: a session day as far as this reader knows — the
+    // Wed close is 15 minutes old at most in the session, so stale.
+    assert_eq!(verdict("2026-09-25T01:00:00Z").0, stale);
+    // Sat, still no Friday verdict: Friday was a session, so Wednesday's is not the
+    // last close any more.
+    assert_eq!(verdict("2026-09-26T02:00:00Z"), (stale, stale, true));
+
+    // The collector judges Friday closed too.
+    let mut more = rows.to_vec();
+    more.push(count("kr_mkt_open_day", at("2026-09-24T15:00:00Z"), 0));
+    commit(&repo, MarketId::Kr, &more, 1);
+    assert_eq!(verdict("2026-09-26T02:00:00Z"), (closed, stale, false));
+    // Mon 07:00, before the daily job: still Wednesday on both counts.
+    assert_eq!(verdict("2026-09-27T22:00:00Z"), (closed, stale, false));
+    // Mon 16:00: Monday's session ended with nothing collected.
+    assert_eq!(verdict("2026-09-28T07:00:00Z").0, stale);
+    // Tue 09:00: Monday's daily close was due at 07:30.
+    assert!(verdict("2026-09-29T00:00:00Z").2);
+}
+
+#[test]
+fn pre_open_expectations_stand_until_the_open() {
+    let repo = Repo::new("preopen");
+    let preopen_at = at("2026-09-22T23:45:00Z"); // Wed 08:45 KST
+    commit(
+        &repo,
+        MarketId::Kr,
+        &[FeatureRow {
+            value_kind: "RATIO",
+            ..row(
+                MarketId::Kr,
+                "kr_preopen_kospi_exp_change_pct",
+                preopen_at,
+                2.0,
+            )
+        }],
+        0,
+    );
+    let mut lake = LakeFeatures::new(&repo.0);
+    let stale_at = |lake: &mut LakeFeatures, now: &str| {
+        lake.refresh(at(now) / 1_000);
+        market_context(lake, at(now) / 1_000).data["markets"]["KR"]["latest"]
+            ["kr_preopen_kospi_exp_change_pct"]["stale"]
+            .clone()
+    };
+    assert_eq!(stale_at(&mut lake, "2026-09-22T23:55:00Z"), false, "08:55");
+    assert_eq!(stale_at(&mut lake, "2026-09-23T00:00:00Z"), true, "09:00");
+}
+
+#[test]
+fn a_moved_generation_is_read_again_and_months_are_one_year() {
+    let repo = Repo::new("moved");
+    let a_year_ago = NOW_NS - 360 * 24 * HOUR;
+    let too_old = NOW_NS - 400 * 24 * HOUR;
+    commit(
+        &repo,
+        MarketId::Us,
+        &[row(
+            MarketId::Us,
+            "us_mkt_fear_greed_cnn",
+            a_year_ago,
+            56.77,
+        )],
+        0,
+    );
+    commit(
+        &repo,
+        MarketId::Us,
+        &[row(MarketId::Us, "us_mkt_fear_greed_cnn", too_old, 50.0)],
+        0,
+    );
+    let first = row(
+        MarketId::Us,
+        "us_mkt_fear_greed_cnn",
+        NOW_NS - 3 * HOUR,
+        34.69,
+    );
+    commit(&repo, MarketId::Us, &[first], 0);
+
+    let mut lake = LakeFeatures::new(&repo.0);
+    lake.refresh(NOW_NS / 1_000);
+    let data = market_context(&lake, NOW_NS / 1_000).data;
+    let us = &data["markets"]["US"];
+    assert_eq!(
+        us["partitions_read"], 2,
+        "the current month and the twelve before it"
+    );
+    assert_eq!(us["latest"]["us_mkt_fear_greed_cnn"]["value"], 34.69);
+    let cnn = &us["series"]["us_mkt_fear_greed_cnn"];
+    assert_eq!(cnn["points"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        cnn["percentile"], 50.0,
+        "34.69 is the lower of 56.77 and 34.69"
+    );
+    assert_eq!(us["state"]["health"], "LIVE");
+
+    // The collector appends a newer reading: the same reader sees it on the next refresh.
+    let second = row(MarketId::Us, "us_mkt_fear_greed_cnn", NOW_NS - HOUR, 36.0);
+    commit(&repo, MarketId::Us, &[first, second], 1);
+    lake.refresh(NOW_NS / 1_000);
+    let data = market_context(&lake, NOW_NS / 1_000).data;
+    assert_eq!(
+        data["markets"]["US"]["latest"]["us_mkt_fear_greed_cnn"]["value"],
+        36.0
+    );
+}
+
+#[test]
+fn an_untrusted_partition_is_unreadable_not_empty() {
+    let repo = Repo::new("quarantine");
+    commit(
+        &repo,
+        MarketId::Kr,
+        &[row(MarketId::Kr, "kr_mkt_vkospi", NOW_NS - HOUR, 42.98)],
+        0,
+    );
+    // Damage the committed Parquet file: the sha256 check quarantines it.
+    let parquet = find_parquet(&repo.lake()).expect("a committed parquet file");
+    let mut damaged = fs::read(&parquet).expect("read parquet");
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 0xFF;
+    fs::write(&parquet, damaged).expect("damage");
+
+    let mut lake = LakeFeatures::new(&repo.0);
+    lake.refresh(NOW_NS / 1_000);
+    let output = market_context(&lake, NOW_NS / 1_000);
+    let kr_file = output
+        .files
+        .iter()
+        .find(|file| file.name == "lake_features_kr")
+        .unwrap();
+    assert_eq!(format!("{:?}", kr_file.status), "Unreadable");
+    assert!(kr_file.blank_reason.as_deref().unwrap().contains("period="));
+    let kr = &output.data["markets"]["KR"];
+    assert_eq!(kr["state"]["status"], "MISSING");
+    assert_eq!(kr["state"]["health"], "BROKEN");
+}
+
+fn find_parquet(dir: &Path) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if path.is_dir() {
+            if let Some(found) = find_parquet(&path) {
+                return Some(found);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "parquet") {
+            return Some(path);
+        }
+    }
+    None
+}
+
+// ── golden (the desk's FIXTURE mode and vitest read it) ─────────────────────
+
+/// `2026-09-23T03:02:00Z` — the other surface goldens' `now_a` (12:02 KST).
+const NOW_A_NS: i64 = 1_790_132_520_000_000_000;
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy")
+}
+
+fn golden(name: &str, actual: &serde_json::Value) {
+    let path = fixtures().join("golden").join(format!("{name}.json"));
+    if std::env::var_os("STOCK_HOST_UPDATE_GOLDEN").is_some() {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, serde_json::to_string_pretty(actual).unwrap() + "\n").unwrap();
+        return;
+    }
+    let text = fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing golden {} — run with STOCK_HOST_UPDATE_GOLDEN=1 and review it",
+            path.display()
+        )
+    });
+    let expected: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(actual, &expected, "golden {name} differs");
+}
+
+fn at(iso: &str) -> i64 {
+    stock_host::legacy_import::py::parse_iso_text(iso).unwrap() * 1_000
+}
+
+/// Fixture values (breadth, VKOSPI, the intraday prints and the pre-open expectation
+/// are the shapes the KIS probe returned on 2026-09-24; the KOSPI fear-greed scores and
+/// the CNN components are fictional): the trading-day verdict for 2026-09-23, KR
+/// breadth, prints and the real-time KOSPI fear-greed five minutes old, its daily
+/// series three sessions with the components of the last one (and a breadth score
+/// from the day before, which is not that day's), VKOSPI three sessions, the
+/// pre-open expectation from 08:45
+/// KST (stale by noon), CNN two daily points and the current reading, components at
+/// their own timestamp.
+#[test]
+fn golden_market_context_now_a() {
+    let repo = Repo::new("golden");
+    let breadth_at = at("2026-09-23T02:57:00Z");
+    let kr_counts = [
+        ("kr_breadth_kospi_adv", 311),
+        ("kr_breadth_kospi_dec", 548),
+        ("kr_breadth_kospi_unch", 55),
+        ("kr_breadth_kospi_limit_up", 0),
+        ("kr_breadth_kospi_limit_down", 0),
+        ("kr_breadth_kosdaq_adv", 856),
+        ("kr_breadth_kosdaq_dec", 786),
+        ("kr_breadth_kosdaq_unch", 94),
+        ("kr_breadth_kosdaq_limit_up", 4),
+        ("kr_breadth_kosdaq_limit_down", 0),
+    ];
+    let mut kr: Vec<FeatureRow<'static>> = kr_counts
+        .iter()
+        .map(|(id, n)| count(id, breadth_at, *n))
+        .collect();
+    kr.push(FeatureRow {
+        value_kind: "RATIO",
+        sample_n: Some(859),
+        ..row(
+            MarketId::Kr,
+            "kr_breadth_kospi_adv_ratio",
+            breadth_at,
+            311.0 / 859.0,
+        )
+    });
+    kr.push(FeatureRow {
+        value_kind: "RATIO",
+        sample_n: Some(1642),
+        ..row(
+            MarketId::Kr,
+            "kr_breadth_kosdaq_adv_ratio",
+            breadth_at,
+            856.0 / 1642.0,
+        )
+    });
+    for (day, close) in [
+        ("2026-09-18T00:00:00Z", 43.56),
+        ("2026-09-21T00:00:00Z", 42.99),
+        ("2026-09-22T00:00:00Z", 42.42),
+    ] {
+        kr.push(row(MarketId::Kr, "kr_mkt_vkospi", at(day), close));
+    }
+    kr.push(row(
+        MarketId::Kr,
+        "kr_mkt_kospi",
+        at("2026-09-22T00:00:00Z"),
+        7017.91,
+    ));
+    let preopen_at = at("2026-09-22T23:45:00Z");
+    kr.push(FeatureRow {
+        value_kind: "RATIO",
+        ..row(
+            MarketId::Kr,
+            "kr_preopen_kospi_exp_change_pct",
+            preopen_at,
+            2.0,
+        )
+    });
+    kr.push(count("kr_preopen_kospi_exp_adv", preopen_at, 507));
+    kr.push(count("kr_preopen_kospi_exp_dec", preopen_at, 169));
+    kr.push(count("kr_mkt_open_day", at("2026-09-22T15:00:00Z"), 1));
+    kr.push(row(MarketId::Kr, "kr_mkt_kospi_last", breadth_at, 7080.92));
+    kr.push(row(MarketId::Kr, "kr_mkt_vkospi_last", breadth_at, 42.98));
+    for (id, change) in [
+        ("kr_mkt_kospi_last_change_pct", 0.90),
+        ("kr_mkt_vkospi_last_change_pct", 1.32),
+    ] {
+        kr.push(FeatureRow {
+            value_kind: "RATIO",
+            ..row(MarketId::Kr, id, breadth_at, change)
+        });
+    }
+    for (day, change) in [
+        ("2026-09-18T00:00:00Z", 1.26),
+        ("2026-09-21T00:00:00Z", -1.31),
+        ("2026-09-22T00:00:00Z", -1.33),
+    ] {
+        kr.push(FeatureRow {
+            value_kind: "RATIO",
+            ..row(MarketId::Kr, "kr_mkt_vkospi_change_pct", at(day), change)
+        });
+    }
+    kr.push(FeatureRow {
+        value_kind: "PRICE",
+        value: None,
+        value_raw: Some(104_395),
+        value_scale: Some(0),
+        ..row(MarketId::Kr, "kr_mkt_ktb10y_etf_last", breadth_at, 0.0)
+    });
+    kr.push(FeatureRow {
+        sample_n: Some(5),
+        ..row(MarketId::Kr, "kr_mkt_fear_greed_kospi", breadth_at, 38.38)
+    });
+    for (id, score) in [
+        ("kr_mkt_fear_greed_kospi_momentum", 44.8),
+        ("kr_mkt_fear_greed_kospi_strength", 55.1),
+        ("kr_mkt_fear_greed_kospi_breadth", 36.2),
+        ("kr_mkt_fear_greed_kospi_volatility", 12.9),
+        ("kr_mkt_fear_greed_kospi_safe_haven", 42.9),
+    ] {
+        kr.push(row(MarketId::Kr, id, breadth_at, score));
+    }
+    for (day, score) in [
+        ("2026-09-18T00:00:00Z", 41.2),
+        ("2026-09-21T00:00:00Z", 39.5),
+        ("2026-09-22T00:00:00Z", 40.1),
+    ] {
+        kr.push(FeatureRow {
+            sample_n: Some(4),
+            ..row(
+                MarketId::Kr,
+                "kr_mkt_fear_greed_kospi_daily",
+                at(day),
+                score,
+            )
+        });
+    }
+    for (id, day, score) in [
+        (
+            "kr_mkt_fear_greed_kospi_daily_momentum",
+            "2026-09-22T00:00:00Z",
+            46.0,
+        ),
+        (
+            "kr_mkt_fear_greed_kospi_daily_strength",
+            "2026-09-22T00:00:00Z",
+            58.4,
+        ),
+        (
+            "kr_mkt_fear_greed_kospi_daily_volatility",
+            "2026-09-22T00:00:00Z",
+            15.2,
+        ),
+        (
+            "kr_mkt_fear_greed_kospi_daily_safe_haven",
+            "2026-09-22T00:00:00Z",
+            40.8,
+        ),
+        (
+            "kr_mkt_fear_greed_kospi_daily_breadth",
+            "2026-09-21T00:00:00Z",
+            30.0,
+        ),
+    ] {
+        kr.push(row(MarketId::Kr, id, at(day), score));
+    }
+    // Two UTC months: the September rows and nothing else — one commit.
+    commit(&repo, MarketId::Kr, &kr, 0);
+
+    let mut us = vec![
+        row(
+            MarketId::Us,
+            "us_mkt_fear_greed_cnn",
+            at("2026-09-21T00:00:00Z"),
+            31.2,
+        ),
+        row(
+            MarketId::Us,
+            "us_mkt_fear_greed_cnn",
+            at("2026-09-22T00:00:00Z"),
+            35.23,
+        ),
+        row(
+            MarketId::Us,
+            "us_mkt_fear_greed_cnn",
+            at("2026-09-22T23:02:03Z"),
+            34.69,
+        ),
+    ];
+    let component_at = at("2026-09-22T20:36:22Z");
+    for (id, score) in [
+        ("us_mkt_fear_greed_cnn_momentum", 31.8),
+        ("us_mkt_fear_greed_cnn_strength", 12.4),
+        ("us_mkt_fear_greed_cnn_breadth", 22.0),
+        ("us_mkt_fear_greed_cnn_put_call", 48.6),
+        ("us_mkt_fear_greed_cnn_volatility", 30.1),
+        ("us_mkt_fear_greed_cnn_junk_bond", 41.7),
+        ("us_mkt_fear_greed_cnn_safe_haven", 55.2),
+    ] {
+        us.push(row(MarketId::Us, id, component_at, score));
+    }
+    commit(&repo, MarketId::Us, &us, 0);
+
+    let mut lake = LakeFeatures::new(&repo.0);
+    lake.refresh(NOW_A_NS / 1_000);
+    let output = market_context(&lake, NOW_A_NS / 1_000);
+    let files: Vec<serde_json::Value> = output
+        .files
+        .iter()
+        .map(|file| {
+            serde_json::json!({
+                "name": file.name, "path": file.path,
+                "status": file.status.code(), "blank_reason": file.blank_reason,
+            })
+        })
+        .collect();
+    let kr = &output.data["markets"]["KR"];
+    assert_eq!(
+        kr["latest"]["kr_preopen_kospi_exp_adv"]["stale"], true,
+        "08:45 KST by noon"
+    );
+    assert_eq!(kr["latest"]["kr_breadth_kospi_adv"]["stale"], false);
+    assert_eq!(kr["latest"]["kr_mkt_fear_greed_kospi"]["stale"], false);
+    assert_eq!(
+        kr["latest"]["kr_mkt_fear_greed_kospi"]["market_closed"],
+        false
+    );
+    assert_eq!(
+        kr["series"]["kr_mkt_fear_greed_kospi_daily"]["window_points"],
+        3
+    );
+    // The stale pre-open expectation and the day-before daily breadth component do
+    // not count: everything that should be current is.
+    assert_eq!(kr["state"]["health"], "LIVE");
+    assert_eq!(output.data["markets"]["US"]["state"]["health"], "LIVE");
+    golden(
+        "market_context_now_a",
+        &serde_json::json!({"data": output.data, "files": files}),
+    );
+}

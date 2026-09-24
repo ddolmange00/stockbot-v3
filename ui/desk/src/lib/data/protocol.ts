@@ -24,6 +24,7 @@ import type {
   SymbolSearchEnvelope,
 } from './contracts';
 import { SCHEMA } from './contracts';
+import type { MarketContextEnvelope } from './market_context';
 
 /**
  * 구독 주제. `path` = §14·§15 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
@@ -43,10 +44,12 @@ export const TOPICS = {
   /** §15 검수 반영: top5 와 full 은 topic 을 나눈다(`candidates_top5` · `candidates_full`) — 보드는 top5 만. */
   candidates: { path: '/api/v1/candidates?view=top5', schema: SCHEMA.candidates, ws: 'candidates_top5' },
   sessionReports: { path: '/api/v1/briefing/reports', schema: SCHEMA.sessionReportIndex, ws: 'session_reports' },
+  /** DAT-22 시장 맥락 — lake 의 시장 범위 feature(시장 폭 · VKOSPI · 장전 예상 · CNN 공포·탐욕). */
+  marketContext: { path: '/api/v1/market-context', schema: SCHEMA.marketContext, ws: 'market_context' },
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
-export const BRIEF_TOPICS = ['briefing', 'sectorFlow', 'calendar', 'eventRadar', 'automation', 'candidates', 'sessionReports'] as const;
+export const BRIEF_TOPICS = ['briefing', 'sectorFlow', 'calendar', 'eventRadar', 'automation', 'candidates', 'sessionReports', 'marketContext'] as const;
 export type BriefTopicId = (typeof BRIEF_TOPICS)[number];
 
 export const REPORT_PATH = '/api/v1/briefing/report';
@@ -82,6 +85,7 @@ export interface TopicEnvelopes {
   automation: AutomationEnvelope;
   candidates: CandidateEnvelope;
   sessionReports: SessionReportIndexEnvelope;
+  marketContext: MarketContextEnvelope;
 }
 
 export type FetchErrorKind = 'network' | 'timeout' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
@@ -225,6 +229,7 @@ export type FromWorker =
   | { t: 'automation'; state: TopicWire<AutomationEnvelope> }
   | { t: 'candidates'; state: TopicWire<CandidateEnvelope> }
   | { t: 'sessionReports'; state: TopicWire<SessionReportIndexEnvelope> }
+  | { t: 'marketContext'; state: TopicWire<MarketContextEnvelope> }
   | { t: 'dictionary'; state: TopicWire<DictionaryMeta> }
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }
@@ -269,7 +274,7 @@ export function isRetryableStatus(status: number): boolean {
   return status >= 500 || status === 408 || status === 429;
 }
 
-/** `/ws/v1` invalidate 의 topic(§14 safety·index_strip·symbols · §15 briefing·sector_flow·calendar·event_radar·automation·candidates_top5·session_reports) → 주제. 모르면 null. */
+/** `/ws/v1` invalidate 의 topic(§14 safety·index_strip·symbols · §15 briefing·sector_flow·calendar·event_radar·automation·candidates_top5·session_reports · DAT-22 market_context) → 주제. 모르면 null. */
 export function topicForWs(topic: string): TopicId | null {
   for (const id of TOPIC_IDS) if (TOPICS[id].ws === topic) return id;
   return null;

@@ -150,7 +150,8 @@ ready line (`endpoint`, `pid`) and stops on Ctrl-C. `--assets` defaults to
 | `GET /api/v1/briefing/reports` | `ui.session_report_index.v1` |
 | `GET /api/v1/briefing/report?date=&kind=[&sequence=]` | `ui.session_report.v1` — the last sequence by default; `422` for a malformed parameter (`date` must be a calendar date), `404` for no such brief; a body that breaks the contract is `200` with `data: null` and the reason on its file entry; a brief that cannot be read right now (contention, a vanished file) is `503` with `Retry-After: 1` |
 | `GET /api/v1/briefing/report/facts?date=&kind=[&sequence=]&section=&label=[&offset=0][&limit=50]` | `ui.session_report_facts.v1` — `limit` 1–200; the brief must pass the body's checks (else `200`, `data: null`, the reason on its file entry); a missing section/label or a fact that is not a list is `404`; a failed read `503` |
-| `GET /ws/v1` | `{"type":"hello","seq","topics"}`, then `{"type":"invalidate","topic","snapshot_id","seq"}` for `safety`/`index_strip`/`symbols`/`briefing`/`sector_flow`/`calendar`/`event_radar`/`automation`/`candidates_top5`/`candidates_full`/`session_reports` |
+| `GET /api/v1/market-context` | `ui.market_context.v1` — market-scope lake features (`MKT:KR` · `MKT:US`, `plan/DAT.md` DAT-22) |
+| `GET /ws/v1` | `{"type":"hello","seq","topics"}`, then `{"type":"invalidate","topic","snapshot_id","seq"}` for `safety`/`index_strip`/`symbols`/`briefing`/`sector_flow`/`calendar`/`event_radar`/`automation`/`candidates_top5`/`candidates_full`/`session_reports`/`market_context` |
 | any method on another `/api/*` or `/ws/*` path | `404` JSON |
 | another method on a route above or on a static path | `405` |
 | anything else | `ui/desk/dist`: an existing file; `/assets/*` strictly (missing = `404`); other paths fall back to `index.html`; `503` JSON while the directory is missing |
@@ -392,6 +393,25 @@ interpretation `kst_date` is the report's `session_date`, `false` with
 reason when there is no interpretation or no `kst_date` — and the facts page
 returns the rest after the same checks.
 
+**Lake market context** (`src/surface_http/market_context.rs`,
+`ui.market_context.v1`). Not the legacy export: the collector jobs' market-scope
+features in `data/lake/features` (`stockbot_io.jobs.ingest_market_context`,
+`plan/DAT.md` DAT-22), read with sha256 verification for the current UTC month
+and the twelve before it, a partition again only when its `CURRENT` moved; a
+quarantined file makes the market's source `UNREADABLE`, never an empty
+success. Per market: the latest row of every feature (value columns by kind,
+`ts`, `available_at`, quality, `stale`, `market_closed`) and a series for VKOSPI,
+KOSPI, KOSDAQ, the daily KOSPI fear-greed index and the CNN index (260 points,
+change from the previous point, percentile rank within the window), rebuilt only
+when a partition's generation moved. Each value names its age rule
+(`stale_rule`): KR follows the KRX sessions of `stock_data::calendar::session`
+and the collector's `kr_mkt_open_day` holiday verdicts (values that move only in
+the session are 15 minutes old at most in it and the last session's close
+outside it, marked `market_closed`; daily closes are due the morning after;
+pre-open expectations stand until the open), the US values 36 hours. The
+market's `health` leaves out the pre-open expectations, the day verdicts and the
+optional daily fear-greed components.
+
 Tests: `tests/surface_read_models.rs` (Python parity against
 `tests/fixtures/legacy/python_expected.json`, goldens in
 `tests/fixtures/legacy/golden/`, one reproduction per adopted review finding,
@@ -404,7 +424,10 @@ finding of the stage-1 review — onsets in force, unknown lane counts, an
 unlistable ledger, the US funnel and freshness, passed-through times and
 markets, event dates, the report `ai` block, briefs built ahead and only good
 ones kept, rule sentences in no response, the unit of the board flows, the
-shapes of a post) and `tests/surface_http.rs`
+shapes of a post), `tests/surface_market_context.rs` (lake market context:
+rows committed the collector's way, latest values and series, the KR session and
+holiday verdicts, missing and quarantined partitions, a moved generation, the
+golden the desk fixtures read) and `tests/surface_http.rs`
 (envelope and re-hash, weak `ETag`/`304`, br/gzip/identity negotiation and
 `Vary`, `404`/`405`/`422` (a non-calendar date), `503` + `Retry-After` for a
 brief that cannot be read now, a refused brief's facts page, `Host`/`Origin`

@@ -1,7 +1,9 @@
 <script lang="ts">
   /**
    * 오늘 보드 — plan/UI.md §5.1. 편집형 고정 배치(이름 붙은 격자 영역, 2026-09-24 대표님 지시로 세션 요약이 맨 위):
-   *   세션 요약 | 봇 → 시장(한 줄 · 현물 아래 선물 · 시장마다 수급) → 섹터 강도 | 오늘 일정 → 핵심 이벤트 | 후보 → 시가 갭 예보.
+   *   세션 요약 | 봇 → 시장(한 줄 · 현물 아래 선물 · 국장 지수 아래 시장 폭 · VKOSPI 칸 · 공포·탐욕 게이지 → 상세 팝오버 · 국장
+   *   수급) → 섹터 강도 | 오늘 일정 → 핵심 이벤트 | 후보 → 시가 갭 예보. 시장 수준 lake 값(DAT-22)은 따로 구획을 두지 않고 시장판에
+   *   싣는다(2026-09-24 대표님 "국장정보만 들어갈거면 시장맥락이라고 두지말고 그냥 시장탭에 두면 되는거 아니야?").
    * 야간·외부는 국장 종목(토큰화·GDR)만 다루므로 국장 탭에서만 보인다(2026-09-24 대표님).
    * 박스로 가두지 않고 구획마다 위 가는 선과 여백으로 나눈다. 1100px 이하는 한 열(같은 순서).
    * 세션(백엔드 값만)은 야간·외부를 펼칠지만 정한다(board.ts SESSION_RULES).
@@ -25,7 +27,7 @@
 
   /** 보드가 그리는 주제 — 값이 있거나 오류로 확정되면 도착. */
   const settled = $derived(
-    [desk.briefing, desk.sectorFlow, desk.calendar, desk.eventRadar, desk.automation, desk.candidates, desk.indexStrip, desk.safety].every(
+    [desk.briefing, desk.sectorFlow, desk.calendar, desk.eventRadar, desk.automation, desk.candidates, desk.indexStrip, desk.safety, desk.marketContext].every(
       (t) => t.env !== null || t.kind === 'error',
     ),
   );
@@ -37,7 +39,7 @@
 </script>
 
 {#if settled}
-<div class="board" class:kr={market === 'KR'}>
+<div class="board" class:kr={market === 'KR'} class:us={market === 'US'}>
   <div class="a-summary" style:--i={0}><SummaryZone /></div>
   <div class="a-side" style:--i={1}><BotZone {market} /></div>
   <div class="a-market" style:--i={2}><TempZone {market} /></div>
@@ -53,7 +55,7 @@
   {/if}
 </div>
 {:else}
-<div class="board ghost" class:kr={market === 'KR'} aria-busy="true" aria-label="브리핑 불러오는 중">
+<div class="board ghost" class:kr={market === 'KR'} class:us={market === 'US'} aria-busy="true" aria-label="브리핑 불러오는 중">
   {#each ['summary', 'side', 'market', 'sectors', 'today', 'events', 'cands', 'gap', ...(market === 'KR' ? ['night'] : [])] as area (area)}
     <div class="g-{area}" style:grid-area={area}>
       <span class="g-rule"></span>
@@ -196,14 +198,14 @@
   }
 
   @media (max-width: 1100px) {
-    .board.kr {
-      grid-template-areas: 'summary' 'side' 'market' 'sectors' 'today' 'events' 'cands' 'gap' 'night';
-    }
-
     .board {
       grid-template-columns: minmax(0, 1fr);
       grid-template-areas: 'summary' 'side' 'market' 'sectors' 'today' 'events' 'cands' 'gap';
       row-gap: 36px;
+    }
+
+    .board.kr {
+      grid-template-areas: 'summary' 'side' 'market' 'sectors' 'today' 'events' 'cands' 'gap' 'night';
     }
   }
 </style>

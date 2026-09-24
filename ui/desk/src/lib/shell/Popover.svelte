@@ -1,14 +1,19 @@
 <script lang="ts">
   /**
-   * 팝오버 — 앵커 옆 320px, 바깥 클릭·Esc 로 닫힘(§4.5). 앵커 아래에 두고 자리가 없으면 위로 뒤집는다.
+   * 팝오버 — 앵커(요소 또는 누른 마우스 위치) 옆, 기본 320px, 바깥 클릭·Esc 로 닫힘(§4.5). 앵커 아래에 두고 자리가 없으면 위로
+   * 뒤집는다.
    */
   import type { Snippet } from 'svelte';
   import { fadeMotion } from './motion';
   import { trapFocus, type OverlayEntry } from './overlay.svelte';
 
-  let { entry, label, children }: { entry: OverlayEntry; label: string; children: Snippet } = $props();
+  let {
+    entry,
+    label,
+    width = 320,
+    children,
+  }: { entry: OverlayEntry; label: string; width?: number; children: Snippet } = $props();
 
-  const WIDTH = 320;
   const GAP = 8;
   let height = $state(0);
 
@@ -16,7 +21,7 @@
     const a = entry.anchor;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const w = Math.min(WIDTH, vw - 16);
+    const w = Math.min(width, vw - 16);
     if (!a) return { left: (vw - w) / 2, top: 80, w };
     const left = Math.min(Math.max(8, a.left), vw - w - 8);
     const below = a.bottom + GAP;

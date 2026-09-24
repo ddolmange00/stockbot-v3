@@ -52,6 +52,7 @@ export const SCHEMA = {
   sessionReportIndex: 'ui.session_report_index.v1',
   sessionReport: 'ui.session_report.v1',
   sessionReportFacts: 'ui.session_report_facts.v1',
+  marketContext: 'ui.market_context.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];

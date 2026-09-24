@@ -56,8 +56,11 @@ export type { ListCut, RowDefect } from './guard';
 export const SECTION_HEALTH = ['LIVE', 'PARTIAL', 'PENDING', 'EMPTY', 'UNSUPPORTED', 'STALE', 'BROKEN'] as const;
 export type SectionHealth = (typeof SECTION_HEALTH)[number];
 
-/** `SECTION` = 구획 자체 시각 · `EXPORT_CUTOFF` = 구획 시각이 없어 export 컷오프로 채운 값(관측 시각이 아니다). */
-export const AS_OF_BASES = ['SECTION', 'EXPORT_CUTOFF'] as const;
+/**
+ * `SECTION` = 구획 자체 시각 · `EXPORT_CUTOFF` = 구획 시각이 없어 export 컷오프로 채운 값(관측 시각이 아니다) ·
+ * `LAKE_AVAILABLE_AT` = lake feature 를 우리가 받은 시각(ui.market_context.v1).
+ */
+export const AS_OF_BASES = ['SECTION', 'EXPORT_CUTOFF', 'LAKE_AVAILABLE_AT'] as const;
 export type AsOfBasis = (typeof AS_OF_BASES)[number];
 
 export interface SectionState {

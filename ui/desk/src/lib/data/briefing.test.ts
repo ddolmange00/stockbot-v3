@@ -28,7 +28,7 @@ const raw = (id: Parameters<typeof fixtureTopic>[1]): Loose => structuredClone(f
 const NOW_A = Date.parse(GOLDEN_NOW.a);
 
 describe('골든 = 변형 now_a 만(§15 브리핑)', () => {
-  it('브리핑 주제 7개 모두 now_a 골든이 있고, now_b 는 없다(화면은 "FIXTURE 골든 없음")', () => {
+  it('브리핑 주제 8개(§15 7 + DAT-22 시장 맥락) 모두 now_a 골든이 있고, now_b 는 없다(화면은 "FIXTURE 골든 없음")', () => {
     for (const id of BRIEF_TOPICS) {
       expect(fixtureTopic('a', id), id).not.toBeNull();
       expect(fixtureTopic('b', id), id).toBeNull();

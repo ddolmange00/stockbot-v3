@@ -84,6 +84,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NEXT_OPEN_TO_CLOSE: '다음 날 시가→종가',
     PRODUCER: '생산자 기록',
     FIRST_SEEN: '처음 본 시각',
+    LAKE_AVAILABLE_AT: '수집 수신 시각',
   },
   authority: {
     SHADOW_DECISION: '섀도 판단(실주문 없음)',

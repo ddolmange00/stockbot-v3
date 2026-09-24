@@ -232,7 +232,7 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     assert_eq!(health["schema"], "ui.health.v1");
     assert_eq!(health["data"]["bind"], addr.to_string());
     assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 19);
-    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 11);
+    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 12);
     assert_eq!(health["data"]["assets"]["status"], "MISSING");
     assert_eq!(health["data"]["importer"]["alive"], true);
     assert_eq!(health["data"]["importer"]["blank_reason"], Value::Null);
@@ -316,6 +316,7 @@ async fn briefing_routes_serve_their_read_models() {
         ("/api/v1/candidates", "ui.candidate_row.v1"),
         ("/api/v1/candidates?view=full", "ui.candidate_row.v1"),
         ("/api/v1/briefing/reports", "ui.session_report_index.v1"),
+        ("/api/v1/market-context", "ui.market_context.v1"),
     ] {
         let reply = get_with(addr, path, &[("Accept-Encoding", "br")]).await;
         assert_eq!(reply.status, 200, "{path}");
@@ -763,7 +764,8 @@ async fn websocket_says_hello_then_invalidates_on_change() {
             "automation",
             "candidates_top5",
             "candidates_full",
-            "session_reports"
+            "session_reports",
+            "market_context"
         ])
     );
     let seq = hello["seq"].as_u64().unwrap();
