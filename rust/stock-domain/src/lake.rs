@@ -332,6 +332,85 @@ pub fn corporate_actions_partition(
 /// Market segment of an events partition that belongs to no single market.
 pub const MARKETWIDE: &str = "GLOBAL";
 
+/// Dataset name of `features.v1` — the directory below [`LAKE_FEATURES`].
+pub const FEATURES_DATASET: &str = "features";
+
+/// `instrument_id` of a Korean market-scope feature row: a value about the whole
+/// market (VKOSPI, the put/call ratio, program-trading net), not one listing.
+pub const MARKET_SCOPE_KR: &str = "MKT:KR";
+/// `instrument_id` of a US market-scope feature row.
+pub const MARKET_SCOPE_US: &str = "MKT:US";
+
+/// The market-scope `instrument_id` of `market`.
+///
+/// A closed pair, not a pattern: the runner reads market-scope features under
+/// `MKT:<market of the instrument it is deciding on>`, so any other spelling is
+/// a key nobody reads.
+pub const fn market_scope_id(market: MarketId) -> &'static str {
+    match market {
+        MarketId::Kr => MARKET_SCOPE_KR,
+        MarketId::Us => MARKET_SCOPE_US,
+    }
+}
+
+/// The market a market-scope `instrument_id` names, or `None` for any other id.
+pub fn market_of_scope_id(instrument_id: &str) -> Option<MarketId> {
+    match instrument_id {
+        MARKET_SCOPE_KR => Some(MarketId::Kr),
+        MARKET_SCOPE_US => Some(MarketId::Us),
+        _ => None,
+    }
+}
+
+/// The UTC calendar month (`YYYY-MM`) of a nanosecond instant.
+///
+/// Public for the reason [`bars_period`] is: the writer builds the path from it
+/// and the row validator ([`crate::feature_rows::validate_features_partition`])
+/// rebuilds it, so the truncation rule exists once. UTC, not a market calendar:
+/// the axis is the row's own instant, so a writer cannot place a row by the
+/// wrong trading day and no time-zone table is needed — a reader maps its
+/// `ts_ns` window to the UTC months it spans.
+pub fn utc_month_label(ts_ns: i64) -> Result<String, DomainError> {
+    if ts_ns <= 0 {
+        return Err(DomainError::InvalidField {
+            field: "ts_ns".to_string(),
+            reason: format!("{ts_ns} is not a positive instant"),
+        });
+    }
+    let (year, month, _) =
+        crate::canonical::civil_from_days(crate::canonical::utc_day_of_instant(ts_ns));
+    Ok(format!("{year:04}-{month:02}"))
+}
+
+/// `market=<M>/scope=MARKET/period=<YYYY-MM>` — a market-scope feature partition
+/// below the dataset directory. One spelling, shared by the writer
+/// ([`market_features_partition`]) and the row validator.
+pub fn market_features_segment(market: MarketId, month_label: &str) -> String {
+    format!("market={}/scope=MARKET/period={month_label}", market.code())
+}
+
+/// Partition directory of one market's market-scope features for the UTC month
+/// of `ts_ns`.
+///
+/// ```text
+/// lake/features/features/market=KR/scope=MARKET/period=2026-09
+/// ```
+///
+/// Scope is a path segment because the two scopes are written on different
+/// clocks. Market-scope rows arrive a few dozen at a time every few minutes
+/// (~50k rows a month); instrument-scope rows, once a writer exists, arrive for
+/// the whole universe at once. A generation is a snapshot of its partition, so
+/// sharing one directory would make every five-minute market commit rewrite the
+/// universe. Instrument-scope features have no partition rule yet — their writer
+/// places them when it exists ([`bars_period`] is the precedent).
+pub fn market_features_partition(market: MarketId, ts_ns: i64) -> Result<String, DomainError> {
+    let month = utc_month_label(ts_ns)?;
+    Ok(format!(
+        "{LAKE_FEATURES}/{FEATURES_DATASET}/{}",
+        market_features_segment(market, &month)
+    ))
+}
+
 /// `lake/canonical/bars/market=<M>/tf=<TF>` — everything above the period.
 fn bars_prefix(market: MarketId, tf: Timeframe) -> String {
     format!(

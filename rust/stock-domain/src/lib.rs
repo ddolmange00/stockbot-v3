@@ -84,6 +84,7 @@ pub mod exec_mode;
 pub mod execution;
 pub mod family;
 pub mod feature;
+pub mod feature_rows;
 pub mod fingerprint;
 pub mod human;
 pub mod instrument;

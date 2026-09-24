@@ -64,7 +64,7 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 한다. 모듈 이름이 `lake` 가 아닌 것은 `src/lib.rs` 가 계약 쪽 `stock_domain::lake` 를 같은
 이름으로 쓰기 때문이다.
 
-함수(11):
+함수(16):
 
 | 함수 | 답하는 질문 |
 |---|---|
@@ -73,6 +73,9 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 | `lake_commit_rows(root, dataset, partition, rows, *, writer_id, source_revisions, expected_prev)` | canonical source 3종(`fundamentals·events·corporate_actions`) 커밋 (S8 E-5c, 반환 = bars 와 같은 manifest 요약) |
 | `lake_read_rows(root, dataset, partition, *, verify="sha256")` | 같은 3종 읽기 (`lake_read_bars` 와 같은 모양, 날짜 = ISO 문자열·다이제스트 = hex) |
 | `canonical_partition(dataset, date_iso, *, market=None)` | 그 3종의 파티션 경로 (`market=None` = 시장 전체 공지, `events` 전용) |
+| `market_features_partition(market, ts_ns)` | 시장 범위 feature(`MKT:KR`·`MKT:US`) 행의 파티션 — `market=<M>/scope=MARKET/period=<ts_ns 의 UTC 달>` (`plan/DAT.md` DAT-22) |
+| `lake_commit_features(root, partition, rows, *, writer_id, source_revisions, expected_prev)` | `features.v1` 커밋 (반환 = bars 와 같은 manifest 요약). 한 커밋 = 그 달 파티션 전체 스냅샷이고 **추가만 허용** — 커밋된 행을 빠뜨리거나 바꾼 커밋은 `ValueError` |
+| `lake_read_features(root, partition, *, verify="sha256")` | 같은 파티션 읽기 (`lake_read_rows` 와 같은 모양) |
 | `lake_current_generation(root, dataset, partition)` | 이 파티션에 커밋된 generation (없으면 `None`) |
 | `lake_recover(root, dataset, partition, stale_lock_after_ns)` | 재기동 후 `CURRENT` 가 도달할 수 없게 된 것 (`RecoveryReport` dict) |
 | `lake_gc(root, dataset, partition, *, grace_ns, quarantine_grace_ns, now_ns, evidence_json, binding_sha256, exported_json=None)` | 이제 아무도 도달할 수 없는 generation·격리물을 지워라 (`GcReport` dict 1:1: `current·collected·retained_in_grace·retained_pinned·skipped_uncommitted·skipped_corrupt·collected_quarantine·retained_quarantine` + `pinned·pin_binding_sha256`) |
@@ -113,6 +116,12 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
   writer 가 쥐고 있으면 `RuntimeError`). 읽을 수 없는 manifest 는 나이를 알 수 없으므로 지우지
   않고 `skipped_corrupt` 로 드러난다.
 - 디스크 I/O 는 `Python::detach`(GIL 해제) 안에서 한다.
+- `features.v1` 행 규칙은 `stock_domain::feature_rows` 가 소유한다 — kind 별 값 열, 쓰기 쪽 품질(값 있음
+  HEALTHY·DEGRADED / 없음 MISSING·UNSUPPORTED), 시각(2000~2100 ns, `available_at_ns >= ts_ns`), 한 커밋 안
+  같은 키 다른 값·같은 판본 다른 kind 금지, id 의 시장 = 파티션 시장. 거부 위치는 호출자가 보낸 순서다
+  (완전 동일 행을 접기 **전**에 검증한다). 값 열은 정확히 Python `float`, 또는 ±2^53 안의 정확히 `int` 만
+  받는다(`bool`·`numpy` 스칼라·`Decimal` 거부). 같은 순간의 정정(잠정 → 확정)은 표현하지 못한다 — 첫
+  수신이 남고, 호출자(수집 job)가 지금 generation 을 읽어 병합한 뒤 커밋한다.
 - 이 함수들은 `contract_items` 합집합·conformance 대상이 아니다(`stock-lake` 는 계약 id 를 선언하지
   않는다). 대조 = `tests/unit/test_stockbot_io_lake_bindings.py`.
 

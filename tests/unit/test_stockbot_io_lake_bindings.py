@@ -1,9 +1,11 @@
 """S8 E-4c — `stockcore` lake 바인딩 (`rust/stock-py/src/lake_io.rs`).
 
 대조 대상 = bars 전용 `lake_commit_bars` · `lake_read_bars`, canonical source 일반 함수
-`lake_commit_rows` · `lake_read_rows` · `canonical_partition`(S8 E-5c), 그리고
+`lake_commit_rows` · `lake_read_rows` · `canonical_partition`(S8 E-5c), 시장 범위 feature
+`lake_commit_features` · `lake_read_features` · `market_features_partition`(DAT-22), 그리고
 `lake_current_generation` · `lake_recover` · `lake_gc`. 커밋 원자성·crash 매트릭스는 `rust/stock-lake` 의
-골든이, 행 규칙 전수는 `rust/stock-domain/tests/golden_canonical.rs` 가 증명하므로 여기서는
+골든이, 행 규칙 전수는 `rust/stock-domain/tests/golden_canonical.rs` · `rust/stock-lake/tests/
+golden_features.rs` 가 증명하므로 여기서는
 **Python 경계**만 본다 — 행 dict 가 열 계약을 정확히 지키는지, 위반이 조용한 기본값 대신
 위치를 담은 `ValueError` 로 올라오는지, CAS 와 멱등 재시도가 Python 에서 그대로 보이는지.
 
@@ -16,6 +18,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -932,3 +936,173 @@ def test_a_currency_shaped_unit_requires_its_currency(tmp_path) -> None:
             )
         ],
     )
+
+
+# ── features (plan/DAT.md DAT-22) ────────────────────────────────────────────
+#
+# 시장 범위 feature(`MKT:KR`·`MKT:US`)는 수집 job 이 쓰고 러너가 `MKT:<시장>` 키로 읽는다. 여기서
+# 보는 것: ① 파티션은 Rust 가 준다(ts_ns 의 UTC 달) ② float·int·None 표기가 왕복에서 그대로
+# ③ 행 규칙 위반이 **호출자가 보낸 위치**를 담은 `ValueError` ④ 한 커밋 = 파티션 전체 스냅샷이고
+# 커밋된 행을 빠뜨리거나 바꾼 커밋은 거부(추가만 허용), 완전 동일 재전송 = 같은 generation
+# ⑤ 수 표기는 정확히 float/int 만. 규칙 전수 대조는 Rust 골든(`rust/stock-lake/tests/golden_features.rs`).
+
+#: 2026-09-24 01:30:00 UTC = 10:30 KST.
+FEATURE_TS = 1_790_213_400_000_000_000
+FEATURE_PARTITION = "market=KR/scope=MARKET/period=2026-09"
+
+
+def feature_row(**overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "instrument_id": "MKT:KR",
+        "ts_ns": FEATURE_TS,
+        "feature_id": "kr_mkt_vkospi",
+        "feature_version": "1.0.0",
+        "value_kind": "STAT",
+        "value": 18.52,
+        "value_raw": None,
+        "value_scale": None,
+        "sample_n": 1,
+        "confidence": None,
+        "available_at_ns": FEATURE_TS + 2_000_000_000,
+        "quality": "HEALTHY",
+    }
+    row.update(overrides)
+    return row
+
+
+def commit_features(
+    root: Any, rows: list[dict[str, Any]], *, partition: str = FEATURE_PARTITION, prev: int = 0
+) -> dict:
+    return stockcore.lake_commit_features(
+        str(root),
+        partition,
+        rows,
+        writer_id=WRITER,
+        source_revisions=["kis:FHPUP02120000:0503:deadbeef"],
+        expected_prev=prev,
+    )
+
+
+def test_market_feature_layout_matches_the_contract(tmp_path) -> None:
+    """`lake.layout` 의 시장 범위 feature 레이아웃 ↔ runtime 출력 — 계약과 파티션 함수가 어긋나지 않게."""
+    abi = json.loads(_ABI_PATH.read_text(encoding="utf-8"))
+    spec = next(item for item in abi["items"] if item["id"] == "lake.layout")["partition"]
+    assert spec["market_features"].startswith("lake/features/features/")
+    for example in spec["market_features_examples"]:
+        relative = stockcore.market_features_partition(example["market"], example["ts_ns"])
+        assert "lake/features/features/" + relative == example["partition"]
+    # 계약의 시장 범위 id 가 커밋 규칙이 받는 id 그대로다(닫힌 집합).
+    for market, instrument_id in spec["market_scope_ids"].items():
+        partition = stockcore.market_features_partition(market, FEATURE_TS)
+        summary = commit_features(
+            tmp_path / market, [feature_row(instrument_id=instrument_id)], partition=partition
+        )
+        assert summary["generation"] == 1
+
+
+def test_market_feature_partitions_come_from_rust() -> None:
+    assert stockcore.market_features_partition("KR", FEATURE_TS) == FEATURE_PARTITION
+    # 2026-09-30 23:30 UTC = 10월 1일 08:30 KST — UTC 로는 아직 9월이다.
+    assert (
+        stockcore.market_features_partition("US", 1_790_811_000_000_000_000)
+        == "market=US/scope=MARKET/period=2026-09"
+    )
+    with pytest.raises(ValueError):
+        stockcore.market_features_partition("JP", FEATURE_TS)
+    with pytest.raises(ValueError, match="ts_ns"):
+        stockcore.market_features_partition("KR", 0)
+    # bool 은 int 의 하위형이라 조용히 1970-01 이 된다 — 거부한다.
+    with pytest.raises(ValueError, match="ts_ns"):
+        stockcore.market_features_partition("KR", True)
+
+
+def test_features_round_trip_and_retry(tmp_path) -> None:
+    rows = [
+        feature_row(),
+        feature_row(
+            feature_id="kr_flow_program_net",
+            value_kind="MONEY",
+            value=None,
+            value_raw=-123_456_789_000,
+            value_scale=0,
+        ),
+        # 값이 없는 순간은 0 이 아니라 MISSING 행이다.
+        feature_row(feature_id="kr_mkt_pcr", value=None, sample_n=None, quality="MISSING"),
+    ]
+    summary = commit_features(tmp_path, rows)
+    assert summary["generation"] == 1
+    assert summary["rows"] == 3
+
+    outcome = stockcore.lake_read_features(str(tmp_path), FEATURE_PARTITION)
+    assert outcome["generation"] == 1
+    assert outcome["quarantined"] == []
+    assert outcome["rows"] == rows
+
+    # ack 유실 재전송(같은 행·같은 CAS) = 멱등, 새 generation 없음.
+    assert commit_features(tmp_path, rows)["generation"] == 1
+    # 한 커밋 안에 같은 키의 다른 값 = 한 순간에 두 값 — 위치(rows[1])를 담아 거부한다.
+    with pytest.raises(ValueError, match=r"rows\[1\]\.key"):
+        commit_features(tmp_path / "dup", [feature_row(), feature_row(value=19.0)])
+
+
+def test_a_commit_is_the_whole_month_and_features_are_append_only(tmp_path) -> None:
+    """generation 은 파티션 스냅샷이다 — 병합을 잊은 커밋은 이력을 지우므로 바인딩이 거부한다."""
+    vkospi = feature_row()
+    pcr = feature_row(feature_id="kr_mkt_pcr", value=0.9)
+    assert commit_features(tmp_path, [vkospi])["generation"] == 1
+    with pytest.raises(ValueError, match="append-only"):
+        commit_features(tmp_path, [pcr], prev=1)  # 커밋된 VKOSPI 행이 빠짐
+    with pytest.raises(ValueError, match="append-only"):
+        commit_features(tmp_path, [feature_row(value=19.0), pcr], prev=1)  # 첫 수신을 덮어씀
+    assert commit_features(tmp_path, [vkospi, pcr], prev=1)["generation"] == 2
+    rows = stockcore.lake_read_features(str(tmp_path), FEATURE_PARTITION)["rows"]
+    assert [row["feature_id"] for row in rows] == ["kr_mkt_vkospi", "kr_mkt_pcr"]
+
+
+def test_a_refusal_names_the_position_the_caller_sent(tmp_path) -> None:
+    """완전 동일 행은 접히지만, 거부 위치는 접기 전(호출자가 보낸) 순서다."""
+    rows = [feature_row(), feature_row(), feature_row(feature_id="kr_mkt_pcr", quality="STALE")]
+    with pytest.raises(ValueError, match=r"rows\[2\]\.quality"):
+        commit_features(tmp_path, rows)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "column"),
+    [
+        ({"quality": "STALE"}, "quality"),
+        ({"value": None}, "quality"),
+        ({"value": float("nan")}, "value"),
+        ({"value_raw": 1, "value_scale": 0}, "value_raw"),
+        ({"sample_n": 0}, "sample_n"),
+        ({"available_at_ns": FEATURE_TS - 1}, "available_at_ns"),
+        ({"ts_ns": 1_790_213_400, "available_at_ns": 1_790_213_400}, "ts_ns"),
+        ({"feature_id": "KR.MKT.VKOSPI"}, "feature_id"),
+        ({"feature_version": "01.0.0"}, "feature_version"),
+        ({"instrument_id": "005930"}, "instrument_id"),
+        ({"instrument_id": "MKT:US"}, "instrument_id"),
+    ],
+)
+def test_feature_row_rules_are_positioned_value_errors(tmp_path, overrides, column) -> None:
+    with pytest.raises(ValueError, match=rf"rows\[0\]\.{column}"):
+        commit_features(tmp_path, [feature_row(**overrides)])
+
+
+@pytest.mark.parametrize(
+    ("value", "fragment"),
+    [
+        (True, "float/int"),
+        (Decimal("18.52"), "float/int"),
+        (Fraction(1, 3), "float/int"),
+        (2**53 + 1, r"2\^53"),
+    ],
+)
+def test_feature_values_are_exact_python_floats_or_small_ints(tmp_path, value, fragment) -> None:
+    with pytest.raises(ValueError, match=fragment):
+        commit_features(tmp_path, [feature_row(value=value)])
+
+
+def test_feature_rows_state_every_column(tmp_path) -> None:
+    row = feature_row()
+    del row["confidence"]
+    with pytest.raises(ValueError, match="confidence"):
+        commit_features(tmp_path, [row])

@@ -254,6 +254,7 @@ data/decisions/year=YYYY/month=MM/*.parquet · data/outcomes/…     판정·결
 data/strategy_registry/<id>/<version>/ · data/knowledge/ · data/archive/legacy_json/
 ```
 
+- `lake/features/features/` = 시장 범위 feature(`instrument_id` = `MKT:KR`·`MKT:US`, 파티션 `market=<M>/scope=MARKET/period=<ts_ns 의 UTC 달>`, `stock_domain::lake::market_features_partition`) — KIS·CNN 수집 job 이 쓰고 러너가 `MKT:<종목 시장>` 키로 읽는다. 행 규칙·추가만 허용 = `stock_domain::feature_rows`, 목록·시각 의미 = `plan/DAT.md` DAT-22. 종목 범위 feature 파티션은 그 writer 가 생길 때 정한다.
 - Parquet 대상 = OHLCV·1s 봉·피처·candidate/scenario/decision/outcome 이력·측정·provider 스냅샷·공개 이벤트 이력. SQLite WAL 대상 = open position·open order·capital reservation·pending buy·strategy-instance ownership·idempotency key·runtime heartbeat·human command·kill switch·execution reconcile·lease.
 - 이관 = 기존 `observe` JSON/JSONL → converter → Parquet → row/schema/checksum 검증 → replay 표본 검증 → legacy read-only archive → 보존 기간 뒤 삭제. 새 runtime 은 migration 완료 후 `observe` JSON 을 쓰지 않는다. 경로 SSOT 는 현행 `stockbot/shared/paths.py` 에서 `rust/stock-domain` 으로 옮기되 두 곳에 동시에 두지 않는다. §6 보존·아카이브 계약(월간 요약·Drive)은 이 레이아웃 위에서 그대로.
 

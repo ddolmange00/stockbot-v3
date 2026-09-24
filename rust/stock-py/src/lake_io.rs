@@ -22,13 +22,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arrow::array::{
-    Array, ArrayRef, Date32Array, FixedSizeBinaryArray, Int32Array, Int64Array, RecordBatch,
-    StringArray, UInt8Array, UInt32Array,
+    Array, ArrayRef, Date32Array, FixedSizeBinaryArray, Float64Array, Int32Array, Int64Array,
+    RecordBatch, StringArray, UInt8Array, UInt32Array,
 };
 use arrow::datatypes::{DataType, Schema};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList};
 
 use stock_data::bar::Bar;
 use stock_domain::arrow_schema::{Timeframe, bars_schema};
@@ -1195,7 +1195,8 @@ fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
         .ok_or_else(|| {
             PyValueError::new_err(format!(
                 "canonical source dataset 이 아니다: {dataset} ({}). bars 는 \
-                 lake_commit_bars/lake_read_bars 를 쓴다",
+                 lake_commit_bars/lake_read_bars, features 는 lake_commit_features/\
+                 lake_read_features 를 쓴다",
                 CANONICAL_DATASETS
                     .iter()
                     .map(|(name, _, _)| *name)
@@ -1205,15 +1206,14 @@ fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
         })
 }
 
-/// dataset 별 행 규칙(`stock_domain::canonical`). 커밋 전에 여기서 한 번, lake 가 다시 한 번
-/// 본다 — 앞의 것은 위치를 담은 `ValueError` 를 주고, 뒤의 것은 이 바인딩을 거치지 않은 writer
-/// 까지 막는다.
-fn validate_canonical(dataset: &str, partition: &str, batches: &[RecordBatch]) -> PyResult<()> {
-    canonical_binding(dataset)?;
-    // 규칙은 한 곳에만 있다 — `stock_lake::schema::validate_rows` 가 dataset 별 행 규칙
-    // (`stock_domain::canonical`)·파티션 대조·payload 정규형까지 전부 소유하고, 여기서는
-    // 그 거부를 호출자 잘못(`ValueError`)으로 옮기기만 한다. 커밋 경로가 같은 검사를 다시
-    // 하지만 그것은 이 바인딩을 거치지 않는 writer 를 위한 것이다.
+/// dataset 별 행 규칙(`stock_domain::canonical` · `stock_domain::feature_rows`). 커밋 전에 여기서
+/// 한 번, lake 가 다시 한 번 본다 — 앞의 것은 위치를 담은 `ValueError` 를 주고, 뒤의 것은 이
+/// 바인딩을 거치지 않은 writer 까지 막는다.
+fn validate_rows_arg(dataset: &str, partition: &str, batches: &[RecordBatch]) -> PyResult<()> {
+    // 규칙은 한 곳에만 있다 — `stock_lake::schema::validate_rows` 가 dataset 별 행 규칙·파티션
+    // 대조·payload 정규형까지 전부 소유하고, 여기서는 그 거부를 호출자 잘못(`ValueError`)으로
+    // 옮기기만 한다. 커밋 경로가 같은 검사를 다시 하지만 그것은 이 바인딩을 거치지 않는 writer 를
+    // 위한 것이다.
     lake_schema::validate_rows(dataset, partition, batches).map_err(lake_arg_err)
 }
 
@@ -1224,6 +1224,7 @@ enum ColumnValues {
     I32(Vec<Option<i32>>),
     U8(Vec<Option<u8>>),
     U32(Vec<Option<u32>>),
+    F64(Vec<Option<f64>>),
     Date(Vec<Option<i32>>),
     Digest(Vec<Option<Vec<u8>>>),
 }
@@ -1236,6 +1237,7 @@ impl ColumnValues {
             DataType::Int32 => ColumnValues::I32(Vec::new()),
             DataType::UInt8 => ColumnValues::U8(Vec::new()),
             DataType::UInt32 => ColumnValues::U32(Vec::new()),
+            DataType::Float64 => ColumnValues::F64(Vec::new()),
             DataType::Date32 => ColumnValues::Date(Vec::new()),
             DataType::FixedSizeBinary(DIGEST_BYTES) => ColumnValues::Digest(Vec::new()),
             other => {
@@ -1268,6 +1270,10 @@ impl ColumnValues {
                 None => None,
                 Some(value) => Some(bounded_int::<u32>(&value, index, name, "u32")?),
             }),
+            ColumnValues::F64(values) => values.push(match value {
+                None => None,
+                Some(value) => Some(float_value(&value, index, name)?),
+            }),
             ColumnValues::Date(values) => values.push(match value {
                 None => None,
                 Some(value) => {
@@ -1296,6 +1302,7 @@ impl ColumnValues {
             ColumnValues::I32(values) => Arc::new(values.into_iter().collect::<Int32Array>()),
             ColumnValues::U8(values) => Arc::new(values.into_iter().collect::<UInt8Array>()),
             ColumnValues::U32(values) => Arc::new(values.into_iter().collect::<UInt32Array>()),
+            ColumnValues::F64(values) => Arc::new(values.into_iter().collect::<Float64Array>()),
             ColumnValues::Date(values) => Arc::new(values.into_iter().collect::<Date32Array>()),
             ColumnValues::Digest(values) => Arc::new(
                 FixedSizeBinaryArray::try_from_sparse_iter_with_size(
@@ -1318,6 +1325,38 @@ fn text_value(value: &Bound<'_, PyAny>, index: usize, key: &str) -> PyResult<Str
             format!("{key} 가 문자열이 아니다: {}", type_name(value)),
         )
     })
+}
+
+/// `f64` 로 손실 없이 옮겨지는 가장 큰 정수 크기(2^53).
+const F64_EXACT_INT: i64 = 1 << 53;
+
+/// 정확히 Python `float`, 또는 ±2^53 안의 정확히 Python `int` 만 `f64` 로 받는다. `bool`·`numpy`
+/// 스칼라·`Decimal`·`Fraction` 은 `__float__` 로 조용히 수가 되므로 거부하고, 2^53 을 넘는 정수는
+/// 반올림되므로 거부한다. NaN·무한대는 여기서 막지 않는다 — 행 규칙(`feature_rows`)이 위치를 담아
+/// 거부한다.
+fn float_value(value: &Bound<'_, PyAny>, index: usize, key: &str) -> PyResult<f64> {
+    if value.is_exact_instance_of::<PyFloat>() {
+        return value
+            .extract::<f64>()
+            .map_err(|_| row_err(index, format!("{key} 를 읽지 못했다")));
+    }
+    if value.is_exact_instance_of::<PyInt>() {
+        let raw = value
+            .extract::<i64>()
+            .map_err(|_| row_err(index, format!("{key} 정수가 i64 범위 밖이다")))?;
+        if !(-F64_EXACT_INT..=F64_EXACT_INT).contains(&raw) {
+            return Err(row_err(
+                index,
+                format!("{key} = {raw} 는 f64 로 정확히 옮겨지지 않는다(|값| > 2^53)"),
+            ));
+        }
+        // |raw| <= 2^53 이므로 이 변환은 정확하다.
+        return Ok(raw as f64);
+    }
+    Err(row_err(
+        index,
+        format!("{key} 가 float/int 가 아니다: {}", type_name(value)),
+    ))
 }
 
 fn bounded_int<T: TryFrom<i64>>(
@@ -1468,6 +1507,9 @@ fn batch_to_rows(py: Python<'_>, batch: &RecordBatch, out: &Bound<'_, PyList>) -
                 DataType::UInt32 => {
                     row.set_item(name, downcast::<UInt32Array>(array, name)?.value(index))?
                 }
+                DataType::Float64 => {
+                    row.set_item(name, downcast::<Float64Array>(array, name)?.value(index))?
+                }
                 DataType::Date32 => {
                     let days = downcast::<Date32Array>(array, name)?.value(index);
                     let iso = domain_canonical::date32_to_iso(days).map_err(|err| {
@@ -1568,25 +1610,77 @@ fn lake_commit_rows(
     expected_prev: u64,
 ) -> PyResult<Py<PyDict>> {
     let (schema_version, key_column) = canonical_binding(dataset)?;
-    let contract = lake_schema::expected_schema(dataset, schema_version).map_err(lake_err)?;
-    let batch = rows_to_batch(&contract, rows)?;
-    // 커밋이 실제로 쓸 행으로 먼저 접는다 — ack 유실 재전송이 보낸 완전 동일 행은 같은 사실의
-    // 재진술이고, 접기 전 목록을 검증하면 그 재전송이 "한 사실에 두 행"으로 거부된다.
-    let batches = stock_lake::commit::collapse_identical_rows(&[batch]).map_err(lake_err)?;
-    validate_canonical(dataset, partition, &batches)?;
+    commit_rows(
+        py,
+        RowsCommit {
+            root,
+            dataset,
+            schema_version,
+            key_columns: &[key_column],
+            partition,
+            writer_id,
+            source_revisions: &source_revisions,
+            expected_prev,
+            validate_before_collapse: false,
+            append_only: false,
+        },
+        rows,
+    )
+}
 
-    let key_columns = [key_column];
-    let root = Path::new(root);
+/// 행 dict 커밋 한 건의 대상 — `lake_commit_rows` 와 `lake_commit_features` 가 같은 경로를 쓴다.
+struct RowsCommit<'a> {
+    root: &'a str,
+    dataset: &'a str,
+    schema_version: &'static str,
+    key_columns: &'a [&'a str],
+    partition: &'a str,
+    writer_id: &'a str,
+    source_revisions: &'a [String],
+    expected_prev: u64,
+    /// features: 행 규칙이 완전 동일 행을 허용하므로 접기 **전** 목록을 검증한다 — 거부 메시지의
+    /// `rows[i]` 가 호출자가 보낸 위치와 같다. canonical 은 "한 사실에 두 행" 규칙이 있어 접은 뒤.
+    validate_before_collapse: bool,
+    /// features: 다음 generation 이 커밋된 행을 모두 그대로 담는지 확인한다(추가만 허용).
+    append_only: bool,
+}
+
+/// 행 dict → 계약 스키마 batch → (행 규칙) → 같은 행 접기 → (행 규칙) → (추가만 허용) → CAS 커밋.
+fn commit_rows(
+    py: Python<'_>,
+    target: RowsCommit<'_>,
+    rows: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyDict>> {
+    let contract =
+        lake_schema::expected_schema(target.dataset, target.schema_version).map_err(lake_err)?;
+    let batch = rows_to_batch(&contract, rows)?;
+    if target.validate_before_collapse {
+        validate_rows_arg(
+            target.dataset,
+            target.partition,
+            std::slice::from_ref(&batch),
+        )?;
+    }
+    // 커밋이 실제로 쓸 행으로 접는다 — ack 유실 재전송이 보낸 완전 동일 행은 같은 사실의
+    // 재진술이고, canonical 은 접기 전 목록을 검증하면 그 재전송이 "한 사실에 두 행"으로 거부된다.
+    let batches = stock_lake::commit::collapse_identical_rows(&[batch]).map_err(lake_err)?;
+    if !target.validate_before_collapse {
+        validate_rows_arg(target.dataset, target.partition, &batches)?;
+    }
+    if target.append_only {
+        refuse_dropped_rows(py, &target, &batches)?;
+    }
+
     let request = CommitRequest {
-        root,
-        dataset,
-        partition,
+        root: Path::new(target.root),
+        dataset: target.dataset,
+        partition: target.partition,
         batches: &batches,
-        schema_version,
-        key_columns: &key_columns,
-        expected_prev,
-        writer_id,
-        source_revisions: &source_revisions,
+        schema_version: target.schema_version,
+        key_columns: target.key_columns,
+        expected_prev: target.expected_prev,
+        writer_id: target.writer_id,
+        source_revisions: target.source_revisions,
         heartbeat_rows: None,
     };
     let manifest = py
@@ -1610,6 +1704,17 @@ fn lake_read_rows(
     verify: &str,
 ) -> PyResult<Py<PyDict>> {
     canonical_binding(dataset)?;
+    read_rows(py, root, dataset, partition, verify)
+}
+
+/// 커밋된 generation 의 행을 커밋 입력과 같은 표기로 읽는다(두 read 바인딩 공통).
+fn read_rows(
+    py: Python<'_>,
+    root: &str,
+    dataset: &str,
+    partition: &str,
+    verify: &str,
+) -> PyResult<Py<PyDict>> {
     let verify = verify_of(verify)?;
     let root = Path::new(root);
     let (outcome, revisions) = py
@@ -1641,6 +1746,114 @@ fn lake_read_rows(
     Ok(out.unbind())
 }
 
+// ── features (plan/DAT.md DAT-22) ──────────────────────────────────────────
+
+/// `features.v1` 파티션 안 유일 키 — 한 순간·한 feature·한 의미 판본의 값은 하나다. 한 커밋 안의
+/// 같은 키 다른 값은 행 규칙이 위치를 담아 거부하고(`ValueError`), 커밋 사이는 추가만 허용한다
+/// (`refuse_dropped_rows`). 같은 순간의 정정(잠정 → 확정)은 `features.v1` 로 표현하지 못한다 — 첫
+/// 수신이 남는다. `feature_version` 은 feature 의 의미 판본이지 데이터 정정 판본이 아니다.
+const FEATURES_KEY_COLUMNS: [&str; 4] = ["instrument_id", "ts_ns", "feature_id", "feature_version"];
+
+/// 다음 generation(`batches`)이 지금 커밋된 행을 모두 그대로 담는지 확인한다. generation 은
+/// 파티션 스냅샷이라, 병합을 잊은 writer 의 커밋은 이력을 지우고(유예 뒤 gc 가 영구화) 첫 수신을
+/// 덮어쓴다. 커밋이 없으면 확인할 것이 없고, 격리된 파일이 있으면 확인할 수 없으므로 거부한다.
+/// CAS 는 lake 가 따로 본다 — 여기서 읽은 generation 과 `expected_prev` 가 다르면 커밋이 거부되거나
+/// (ack 유실 재전송이면) 같은 generation 을 돌려받는다.
+fn refuse_dropped_rows(
+    py: Python<'_>,
+    target: &RowsCommit<'_>,
+    batches: &[RecordBatch],
+) -> PyResult<()> {
+    let root = Path::new(target.root);
+    let current = py.detach(|| {
+        stock_lake::read_partition(root, target.dataset, target.partition, Verify::Sha256)
+    });
+    let outcome = match current {
+        Ok(outcome) => outcome,
+        Err(LakeError::NotCommitted { .. }) => return Ok(()),
+        Err(err) => return Err(lake_err(err)),
+    };
+    if !outcome.quarantined.is_empty() {
+        return Err(PyRuntimeError::new_err(format!(
+            "{} {} generation {} 에 격리된 파일이 있어 추가만 허용 규칙을 확인할 수 없다",
+            target.dataset, target.partition, outcome.generation
+        )));
+    }
+    stock_domain::feature_rows::validate_features_append(&outcome.batches, batches).map_err(arg_err)
+}
+
+/// 시장 범위 feature 파티션(dataset 아래 상대 경로) — `ts_ns` 의 UTC 달
+/// (`market=KR/scope=MARKET/period=2026-09`). 절삭은 Rust 가 한다(`stock_domain::lake`).
+/// `ts_ns` 는 정수만(`bool` 은 `int` 의 하위형이라 따로 거부한다).
+#[pyfunction]
+#[pyo3(signature = (market, ts_ns))]
+fn market_features_partition(market: &str, ts_ns: &Bound<'_, PyAny>) -> PyResult<String> {
+    if ts_ns.is_instance_of::<PyBool>() || !ts_ns.is_instance_of::<PyInt>() {
+        return Err(PyValueError::new_err(format!(
+            "ts_ns 는 정수 ns 여야 한다: {}",
+            type_name(ts_ns)
+        )));
+    }
+    let ts_ns: i64 = ts_ns
+        .extract()
+        .map_err(|_| PyValueError::new_err("ts_ns 가 i64 범위 밖이다"))?;
+    let market_id = MarketId::from_code(market).map_err(arg_err)?;
+    let domain_path = domain_lake::market_features_partition(market_id, ts_ns).map_err(arg_err)?;
+    layout::from_domain_partition(domain_lake::FEATURES_DATASET, &domain_path).map_err(lake_err)
+}
+
+/// 시장 범위 feature 행을 한 파티션의 다음 generation 으로 커밋한다(DAT-22 수집 job).
+///
+/// 행 dict 의 키 = `features.v1` 12열 정확히(없는 값은 `None` 명시). 값 규칙 — kind 별 값 열,
+/// 쓰기 쪽 품질(값 있음 HEALTHY·DEGRADED / 없음 MISSING·UNSUPPORTED), 시각(2000~2100 ns,
+/// `available_at_ns >= ts_ns`), 한 커밋 안 같은 키 다른 값 금지, id 의 시장 = 파티션 시장, `ts_ns` 의
+/// UTC 달 = 파티션 달 — 은 `stock_domain::feature_rows` 가 소유하고 위반은 위치(호출자가 보낸
+/// 순서)를 담은 `ValueError` 다.
+///
+/// **한 커밋 = 파티션(한 달) 전체 스냅샷**이다. 호출자는 지금 generation 을 읽어 병합한 뒤(첫 수신이
+/// 남는다) 커밋하고, 커밋된 행을 빠뜨리거나 바꾼 커밋은 여기서 `ValueError` 로 거부된다(추가만
+/// 허용). CAS·원자성·멱등 재시도는 `lake_commit_rows` 와 같다.
+#[pyfunction]
+#[pyo3(signature = (root, partition, rows, *, writer_id, source_revisions, expected_prev))]
+fn lake_commit_features(
+    py: Python<'_>,
+    root: &str,
+    partition: &str,
+    rows: &Bound<'_, PyAny>,
+    writer_id: &str,
+    source_revisions: Vec<String>,
+    expected_prev: u64,
+) -> PyResult<Py<PyDict>> {
+    commit_rows(
+        py,
+        RowsCommit {
+            root,
+            dataset: domain_lake::FEATURES_DATASET,
+            schema_version: lake_schema::FEATURES_V1,
+            key_columns: &FEATURES_KEY_COLUMNS,
+            partition,
+            writer_id,
+            source_revisions: &source_revisions,
+            expected_prev,
+            validate_before_collapse: true,
+            append_only: true,
+        },
+        rows,
+    )
+}
+
+/// 커밋된 feature 행을 읽는다 — 반환 모양은 `lake_read_rows` 와 같다.
+#[pyfunction]
+#[pyo3(signature = (root, partition, *, verify="sha256"))]
+fn lake_read_features(
+    py: Python<'_>,
+    root: &str,
+    partition: &str,
+    verify: &str,
+) -> PyResult<Py<PyDict>> {
+    read_rows(py, root, domain_lake::FEATURES_DATASET, partition, verify)
+}
+
 /// lake 함수를 `stockcore` 모듈에 등록한다.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_commit_bars, m)?)?;
@@ -1648,6 +1861,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_commit_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_rows, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(market_features_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_commit_features, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_read_features, m)?)?;
     m.add_function(wrap_pyfunction!(lake_current_generation, m)?)?;
     m.add_function(wrap_pyfunction!(lake_recover, m)?)?;
     m.add_function(wrap_pyfunction!(lake_gc, m)?)?;

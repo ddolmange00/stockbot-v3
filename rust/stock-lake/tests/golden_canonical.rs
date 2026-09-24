@@ -427,14 +427,18 @@ fn the_three_datasets_resolve_to_their_arrow_contracts() {
 
 /// Datasets without declared row rules are unaffected: `validate_rows` is a
 /// per-dataset binding, not a global pass that would have to know every schema.
+/// `features` declares rules (`stock_domain::feature_rows`, `golden_features.rs`),
+/// so the same bars batch addressed to it is refused rather than waved through.
 #[test]
 fn datasets_without_row_rules_are_untouched() {
     let bars = common::bars_batch(&[common::bar("KRX:005930", 1, 70_000, 0)]);
     let partition = "market=KR/tf=D1/date=2026-09-20";
     schema::validate_rows("bars", partition, std::slice::from_ref(&bars))
         .expect("bars has no canonical row rules");
-    schema::validate_rows("features", partition, &[bars])
-        .expect("no rules declared for features either");
+    assert!(
+        schema::validate_rows("features", partition, &[bars]).is_err(),
+        "a batch without the features columns is refused"
+    );
 }
 
 // ── codex(astra) 검수 반영 ──────────────────────────────────────────────────

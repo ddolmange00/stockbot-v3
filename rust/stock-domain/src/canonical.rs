@@ -214,7 +214,7 @@ fn require_date(field: &str, days: i32) -> Result<(), DomainError> {
 /// column of the *same* row (ex-date against announcement, available_date
 /// against ingest), and a second timezone rule here would be a second calendar
 /// that the trading-day calendar — not this module — owns.
-fn utc_day_of_instant(ns: i64) -> i64 {
+pub(crate) fn utc_day_of_instant(ns: i64) -> i64 {
     // Floor division: instants before 1970 must round down, not toward zero.
     ns.div_euclid(NS_PER_DAY)
 }
@@ -248,7 +248,7 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i32 {
 
 /// Inverse of [`days_from_civil`], in `i64` so that no `i32` input can overflow
 /// the `+ 719_468` shift and wrap into a different millennium.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let day_of_era = z - era * 146_097;
@@ -431,7 +431,7 @@ pub struct CorporateActionRow<'a> {
 
 // ── shared checks ──────────────────────────────────────────────────────────
 
-fn invalid(field: &str, reason: impl Into<String>) -> DomainError {
+pub(crate) fn invalid(field: &str, reason: impl Into<String>) -> DomainError {
     DomainError::InvalidField {
         field: field.to_string(),
         reason: reason.into(),
@@ -440,7 +440,7 @@ fn invalid(field: &str, reason: impl Into<String>) -> DomainError {
 
 /// Prefixes a field path with the row position, so a rejected commit names the
 /// row the caller has to fix instead of just the rule it broke.
-fn at_row(index: usize, err: DomainError) -> DomainError {
+pub(crate) fn at_row(index: usize, err: DomainError) -> DomainError {
     match err {
         DomainError::InvalidField { field, reason } => DomainError::InvalidField {
             field: format!("rows[{index}].{field}"),
@@ -474,7 +474,7 @@ fn require_optional_text(field: &str, value: Option<&str>) -> Result<(), DomainE
 /// provider ticker landing in the identity column: `005930` would then be a
 /// different "instrument" from the one every other dataset means, and the
 /// mistake would only surface as silently missing joins.
-fn is_canonical_instrument_id(value: &str) -> bool {
+pub(crate) fn is_canonical_instrument_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 12
         && (value.starts_with("KR-") || value.starts_with("US-"))
@@ -507,7 +507,7 @@ fn require_quality(field: &str, value: &str) -> Result<Quality, DomainError> {
     })
 }
 
-fn codes(all: &[&str]) -> String {
+pub(crate) fn codes(all: &[&str]) -> String {
     all.join("|")
 }
 
@@ -1180,7 +1180,10 @@ fn validate_action_dates(
 
 // ── batch validation ───────────────────────────────────────────────────────
 
-fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T, DomainError> {
+pub(crate) fn column<'a, T: 'static>(
+    batch: &'a RecordBatch,
+    name: &str,
+) -> Result<&'a T, DomainError> {
     let array = batch
         .column_by_name(name)
         .ok_or_else(|| DomainError::MissingField(name.to_string()))?;
@@ -1190,7 +1193,11 @@ fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T, D
         .ok_or_else(|| invalid(name, "column does not have the contracted Arrow type"))
 }
 
-fn text<'a>(array: &'a StringArray, index: usize, name: &str) -> Result<&'a str, DomainError> {
+pub(crate) fn text<'a>(
+    array: &'a StringArray,
+    index: usize,
+    name: &str,
+) -> Result<&'a str, DomainError> {
     if array.is_null(index) {
         return Err(invalid(name, "NULL in a non-nullable column"));
     }
@@ -1205,7 +1212,7 @@ fn opt_text(array: &StringArray, index: usize) -> Option<&str> {
     }
 }
 
-fn number<T: ArrowPrimitiveType>(
+pub(crate) fn number<T: ArrowPrimitiveType>(
     array: &PrimitiveArray<T>,
     index: usize,
     name: &str,
@@ -1216,7 +1223,10 @@ fn number<T: ArrowPrimitiveType>(
     Ok(array.value(index))
 }
 
-fn opt_number<T: ArrowPrimitiveType>(array: &PrimitiveArray<T>, index: usize) -> Option<T::Native> {
+pub(crate) fn opt_number<T: ArrowPrimitiveType>(
+    array: &PrimitiveArray<T>,
+    index: usize,
+) -> Option<T::Native> {
     if array.is_null(index) {
         None
     } else {
@@ -2039,7 +2049,7 @@ pub fn corporate_actions_batch(
     Ok(encoded)
 }
 
-fn require_rows(len: usize) -> Result<(), DomainError> {
+pub(crate) fn require_rows(len: usize) -> Result<(), DomainError> {
     if len == 0 {
         return Err(invalid(
             "rows",
@@ -2049,12 +2059,12 @@ fn require_rows(len: usize) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn batch(schema: Schema, columns: Vec<ArrayRef>) -> Result<RecordBatch, DomainError> {
+pub(crate) fn batch(schema: Schema, columns: Vec<ArrayRef>) -> Result<RecordBatch, DomainError> {
     RecordBatch::try_new(Arc::new(schema), columns)
         .map_err(|err| invalid("rows", format!("arrow rejected the batch: {err}")))
 }
 
-fn utf8<'a>(values: impl Iterator<Item = &'a str>) -> ArrayRef {
+pub(crate) fn utf8<'a>(values: impl Iterator<Item = &'a str>) -> ArrayRef {
     Arc::new(StringArray::from_iter_values(values))
 }
 
@@ -2062,19 +2072,19 @@ fn opt_utf8<'a>(values: impl Iterator<Item = Option<&'a str>>) -> ArrayRef {
     Arc::new(values.collect::<StringArray>())
 }
 
-fn i64(values: impl Iterator<Item = i64>) -> ArrayRef {
+pub(crate) fn i64(values: impl Iterator<Item = i64>) -> ArrayRef {
     Arc::new(Int64Array::from_iter_values(values))
 }
 
-fn opt_i64(values: impl Iterator<Item = Option<i64>>) -> ArrayRef {
+pub(crate) fn opt_i64(values: impl Iterator<Item = Option<i64>>) -> ArrayRef {
     Arc::new(values.collect::<Int64Array>())
 }
 
-fn opt_i32(values: impl Iterator<Item = Option<i32>>) -> ArrayRef {
+pub(crate) fn opt_i32(values: impl Iterator<Item = Option<i32>>) -> ArrayRef {
     Arc::new(values.collect::<Int32Array>())
 }
 
-fn opt_u8(values: impl Iterator<Item = Option<u8>>) -> ArrayRef {
+pub(crate) fn opt_u8(values: impl Iterator<Item = Option<u8>>) -> ArrayRef {
     Arc::new(values.collect::<UInt8Array>())
 }
 

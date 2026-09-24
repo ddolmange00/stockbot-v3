@@ -26,9 +26,11 @@
 //! A schema is a shape, and the three canonical **source** datasets have rules a
 //! shape cannot state — an adjustment factor without the action it came from, a
 //! date-only filing stamped as midnight, a revision that supersedes nothing.
-//! Those rules live in `stock_domain::canonical`, and [`validate_rows`] is the
-//! single place this crate binds a dataset to them, exactly as
-//! [`expected_schema`] binds it to a field list.
+//! Those rules live in `stock_domain::canonical`; the `features` rules (value
+//! column per kind, writer-side quality, market-scope placement) live in
+//! `stock_domain::feature_rows`. [`validate_rows`] is the single place this crate
+//! binds a dataset to them, exactly as [`expected_schema`] binds it to a field
+//! list.
 
 use arrow::array::{RecordBatch, StringArray};
 use arrow::datatypes::Schema;
@@ -37,6 +39,8 @@ use stock_domain::arrow_schema::{
     decisions_schema, events_schema, features_schema, fundamentals_schema, symbol_master_schema,
 };
 use stock_domain::canonical;
+use stock_domain::feature_rows;
+use stock_domain::lake::FEATURES_DATASET;
 
 use crate::error::LakeError;
 
@@ -134,11 +138,12 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// one commit** and against the partition they are addressed to.
 ///
 /// Returns `Ok(())` for a dataset that has none — `bars` geometry is owned by
-/// `stock_data::bar::Bar` at the producer, and `features`/`candidates`/
-/// `decisions` are engine output whose invariants were already enforced by the
-/// types that produced them. The three canonical **source** datasets are
-/// different: their rows come from outside, so the boundary that writes them is
-/// where a violation has to stop.
+/// `stock_data::bar::Bar` at the producer, and `candidates`/`decisions` are
+/// engine output whose invariants were already enforced by the types that
+/// produced them. The three canonical **source** datasets and `features` are
+/// different: their rows come from outside (a collector job writes market-scope
+/// features), so the boundary that writes them is where a violation has to
+/// stop.
 ///
 /// The whole request is checked at once, not batch by batch: a commit writes
 /// every batch into one partition, so a duplicate-identity rule applied per
@@ -153,14 +158,18 @@ pub fn validate_rows(
     batches: &[RecordBatch],
 ) -> Result<(), LakeError> {
     let checked = match dataset {
-        canonical::FUNDAMENTALS_DATASET => canonical::validate_fundamentals_batches(batches),
-        canonical::EVENTS_DATASET => canonical::validate_events_batches(batches),
+        canonical::FUNDAMENTALS_DATASET => canonical::validate_fundamentals_batches(batches)
+            .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
+        canonical::EVENTS_DATASET => canonical::validate_events_batches(batches)
+            .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         canonical::CORPORATE_ACTIONS_DATASET => {
             canonical::validate_corporate_actions_batches(batches)
+                .and_then(|()| canonical::validate_partition(dataset, partition, batches))
         }
+        FEATURES_DATASET => feature_rows::validate_features_batches(batches)
+            .and_then(|()| feature_rows::validate_features_partition(partition, batches)),
         _ => return Ok(()),
     }
-    .and_then(|()| canonical::validate_partition(dataset, partition, batches))
     .map_err(|err| domain_err(dataset, err));
 
     checked?;
