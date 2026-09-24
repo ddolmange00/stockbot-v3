@@ -18,7 +18,7 @@ use stock_data::quant::limit_reaper::ReapTrigger;
 use stock_domain::numeric::{Price, Qty};
 
 use crate::error::PositionError;
-use crate::state::{RungId, Sleeve, whole_shares};
+use crate::state::{OrderId, RungId, Sleeve, whole_shares};
 
 code_enum! {
     /// Order side.
@@ -72,6 +72,10 @@ code_enum! {
         CancelRequested => "CANCEL_REQUESTED",
         /// A cancel was acknowledged and the remainder released.
         CancelReleased => "CANCEL_RELEASED",
+        /// The entry order's remainder was acknowledged cancelled, the lot
+        /// holds no share and no other buy is live, so it closes — having
+        /// never held one, or having sold every share it bought.
+        EntryCancelled => "ENTRY_CANCELLED",
         /// The broker refused the cancel; the order is still working.
         CancelRefused => "CANCEL_REFUSED",
         /// The stop was raised.
@@ -143,6 +147,18 @@ pub enum PositionIntent {
     ReapRung {
         /// Rung to cancel.
         rung: RungId,
+        /// Why.
+        trigger: ReapTrigger,
+    },
+    /// Cancel the working entry order ([`crate::EntryOrder`]), with the reason
+    /// from the same vocabulary a rung uses.
+    ///
+    /// The entry is not a rung — a lot opened at submission carries it beside
+    /// its add plan, not in it — so it is named by its broker order id rather
+    /// than by a [`RungId`].
+    CancelEntry {
+        /// Entry order to cancel.
+        order_id: OrderId,
         /// Why.
         trigger: ReapTrigger,
     },

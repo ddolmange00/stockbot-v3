@@ -388,9 +388,33 @@ impl Reservation {
         Ok(filled)
     }
 
+    /// Walks a fresh claim up to `SUBMITTING`, the step an order being sent
+    /// takes; emitting the order is the submit itself.
+    ///
+    /// A claim already at `SUBMITTING` or beyond is returned unchanged, so a
+    /// second order sent against the same reservation does not ask the table
+    /// for a step it has already taken.
+    pub(crate) fn armed_for_submission(&self) -> Result<Reservation, PositionError> {
+        let mut armed = self.clone();
+        if armed.saga == SagaState::Requested {
+            armed = armed.transition(SagaState::Prepared)?;
+        }
+        if armed.saga == SagaState::Prepared {
+            armed = armed.transition(SagaState::Submitting)?;
+        }
+        Ok(armed)
+    }
+
     /// Releases the unfilled remainder — only valid once a cancel has been
     /// **acknowledged** (IMP-40 §13). A cancel *request* carries no released
     /// quantity, so it cannot reach this method.
+    ///
+    /// A cancel acknowledgement is itself the broker's answer about the order,
+    /// so a reservation still in `SUBMITTING` — nothing filled, nothing
+    /// acknowledged yet — passes through `BROKER_ACK` on its way to
+    /// `RELEASED`, the same step [`Reservation::commit_filled`] takes for a
+    /// fill. The table has no `SUBMITTING -> RELEASED` edge, and without the
+    /// step the one cancel an unfilled order ends with was refused.
     pub fn release_remainder(&self, released: Qty) -> Result<Reservation, PositionError> {
         if self.saga == SagaState::Unknown || self.saga == SagaState::RecoveryLock {
             return Err(PositionError::ReleaseUnderUnknown);
@@ -418,7 +442,12 @@ impl Reservation {
         } else {
             self.saga
         };
-        if saga != self.saga && !self.saga.can_transition(saga) {
+        let current = if saga != self.saga && self.saga == SagaState::Submitting {
+            SagaState::BrokerAck
+        } else {
+            self.saga
+        };
+        if saga != self.saga && !current.can_transition(saga) {
             return Err(PositionError::IllegalSagaTransition {
                 from: self.saga,
                 to: saga,

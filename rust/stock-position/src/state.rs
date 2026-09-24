@@ -15,7 +15,8 @@
 //!
 //! # Per-order progress
 //!
-//! Each planned rung carries an [`OrderProgress`] once it is submitted
+//! Each planned rung carries an [`OrderProgress`] once it is submitted, and so
+//! does the [`EntryOrder`] of a lot opened when its entry was sent
 //! (`STRATEGY.md` §14: "order_id·계획 rung id·누적 체결량·잔여 예약 리스크를
 //! 포지션 원장에 영속"). Every fill and cancel keeps
 //! `cumulative_filled + remaining + cancelled == submitted`, and a cancel
@@ -39,7 +40,7 @@ use stock_domain::numeric::{Fixed, Money, Price, Qty};
 use stock_domain::package::PositionPin;
 use stock_domain::time::OrderingKey;
 
-use crate::capital::Reservation;
+use crate::capital::{Reservation, ReservationClass, SagaState};
 use crate::error::PositionError;
 use crate::fill::{FillFacts, FillLedger};
 use crate::intent::{Purpose, Side};
@@ -90,6 +91,24 @@ pub(crate) fn checked_mul_qty_price(
         .checked_mul(qty.raw())
         .ok_or(PositionError::Overflow(field))?;
     Ok(Money::new(raw, price.scale())?)
+}
+
+/// Refuses a `SWING` lot with no stop. `STRATEGY.md` §7-1 manages SWING by a
+/// structural stop and §7-2 exempts only ACCUMULATE ("종목별 하드 스탑 없음"),
+/// so a SWING lot without one has nothing its §7-1 lattice or its protection
+/// deadline could act on.
+pub(crate) fn refuse_swing_without_stop(
+    field: &str,
+    sleeve: Sleeve,
+    stop: Option<Price>,
+) -> Result<(), PositionError> {
+    if sleeve == Sleeve::Swing && stop.is_none() {
+        return Err(PositionError::invalid_field(
+            field,
+            "a SWING lot carries its structural stop; only ACCUMULATE has none",
+        ));
+    }
+    Ok(())
 }
 
 /// `Σ qty` over the fills of one ledger that name `order_id` on `side`.
@@ -212,13 +231,15 @@ code_enum! {
     /// reducer. The only way out is an **attributed**
     /// [`crate::PositionEvent::Reconciled`].
     pub enum PositionPhase {
-        /// Held and managed normally.
+        /// Held and managed normally. A lot holding nothing is `OPEN` while a
+        /// buy can still fill into it — its entry still working, or a buy a
+        /// full exit asked to cancel that the broker has not confirmed.
         Open => "OPEN",
         /// A reduce (TP, partial exit) is working.
         Reducing => "REDUCING",
         /// A full exit is working.
         Exiting => "EXITING",
-        /// Flat (terminal).
+        /// Flat, with no buy order still live (terminal).
         Closed => "CLOSED",
         /// Broker truth unknown; reconcile before anything else.
         UnknownRecovery => "UNKNOWN_RECOVERY",
@@ -240,6 +261,24 @@ code_enum! {
         Swing => "SWING",
         /// Accumulate over months; no per-name hard stop.
         Accumulate => "ACCUMULATE",
+    }
+}
+
+code_enum! {
+    /// How a lot came to exist, and so where its opening is recorded.
+    ///
+    /// Stated rather than inferred from whether [`PositionState::entry`] is
+    /// present: an absent entry and a deleted one are the same document to a
+    /// parser, and a lot that lost its entry order can no longer attribute the
+    /// fills that order still sends (safety audit S2-3). The pair is fixed —
+    /// `ENTRY_ORDER` names its entry and `FILL` has none — and checked on
+    /// every door ([`crate::safety::check_state_wellformed`]).
+    pub enum LotOrigin {
+        /// Opened by an opening fill already applied ([`PositionState::open`]).
+        Fill => "FILL",
+        /// Opened when its entry order was sent ([`PositionState::open_entry`]);
+        /// the entry order stays part of the lot for its whole life.
+        EntryOrder => "ENTRY_ORDER",
     }
 }
 
@@ -587,10 +626,45 @@ impl OrderProgress {
         )
     }
 
+    /// Refuses a reconciled figure that un-fills or un-cancels shares.
+    ///
+    /// `cumulative_filled` and `cancelled` are cumulative, so neither may
+    /// fall: a reconciliation that says this order bought fewer shares than
+    /// the book already counted, or that shares the broker declared dead are
+    /// working again, contradicts the book rather than correcting it. The
+    /// sell-side [`ExitOrder::reconciled`] has refused the same two since it
+    /// existed; this is its buy-side form.
+    pub fn refuse_regression(
+        &self,
+        cumulative_filled: Qty,
+        cancelled: Qty,
+    ) -> Result<(), PositionError> {
+        let violated = |detail: String| PositionError::ConservationViolated {
+            order: self.order_id.to_string(),
+            detail,
+        };
+        if cumulative_filled.raw() < self.cumulative_filled.raw() {
+            return Err(violated(format!(
+                "filled is cumulative: {} may not fall below the {} already applied",
+                cumulative_filled.raw(),
+                self.cumulative_filled.raw()
+            )));
+        }
+        if cancelled.raw() < self.cancelled.raw() {
+            return Err(violated(format!(
+                "cancelled is cumulative: {} may not fall below the {} already confirmed",
+                cancelled.raw(),
+                self.cancelled.raw()
+            )));
+        }
+        Ok(())
+    }
+
     /// Replaces the progress with an execution-reconciled allocation.
     ///
     /// Only reconciliation may rewrite an order's history, and it must still
-    /// balance: the equation is checked here rather than trusted.
+    /// balance: the equation is checked here rather than trusted, and neither
+    /// cumulative figure may fall ([`OrderProgress::refuse_regression`]).
     ///
     /// `unnamed_filled` is stated rather than carried over, because the shares
     /// a reconciliation counts without a [`FillId`] are exactly what it is
@@ -615,6 +689,7 @@ impl OrderProgress {
             whole_shares("order.reconciled", value)?;
             non_negative_qty(field, value)?;
         }
+        self.refuse_regression(cumulative_filled, cancelled)?;
         OrderProgress::build(
             self.order_id.clone(),
             self.submitted,
@@ -1195,6 +1270,180 @@ impl ExitOrder {
     }
 }
 
+/// The one opening order of a lot opened when its entry was sent
+/// ([`PositionState::open_entry`]) — `STRATEGY.md` §14's "order_id·누적
+/// 체결량·잔여 예약" for the order that creates the lot.
+///
+/// # Why a lot exists before its first share
+///
+/// A fill is attributed by broker order id and nothing else (§14). A lot
+/// opened at its entry's first fill holds shares and no record of the order
+/// that bought them, so the rest of that same order has nothing to be
+/// attributed to and is refused as [`PositionError::UnattributedFill`]. The lot
+/// is therefore opened when the entry is sent — capital reserved, nothing held
+/// — and every fill of that order, partial or final, is attributed here.
+///
+/// # Why not a rung
+///
+/// A [`PlannedLadder`] is the frozen **add** plan: ladder legs descend in price
+/// with non-increasing size under one plan stop inside one 1R (`STRATEGY.md`
+/// §5-2), and each add is sized against the risk already committed. The entry
+/// is not an add — it is what the adds are added to — and entry legs need not
+/// descend: a breakout's main entry is taken at the trigger, above a starter
+/// already bought. Writing the entry as a ladder leg would have to loosen the
+/// descending-price rule for every real ladder, so it lives beside the plan
+/// instead, and the plan's geometry gate is untouched.
+///
+/// # Lifecycle
+///
+/// The statuses a submitted rung has, without [`RungStatus::Planned`]: an entry
+/// is registered when it is sent. [`RungStatus::Working`] and
+/// [`RungStatus::CancelPending`] still have shares live at the broker;
+/// [`RungStatus::Filled`] and [`RungStatus::Reaped`] have none. The
+/// [`OrderProgress`] it carries is a rung's, so the conservation equation, the
+/// exact-remainder cancel and the BUY-side unnamed-fill witness are one
+/// definition for both.
+///
+/// Serde goes through `EntryOrderWire`; its `TryFrom` calls the same
+/// construction path the reducer uses, so a restored entry cannot be
+/// `PLANNED`, live with nothing working, or finished with shares still live.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "EntryOrderWire", try_from = "EntryOrderWire")]
+pub struct EntryOrder {
+    limit_price: Price,
+    status: RungStatus,
+    order: OrderProgress,
+}
+
+/// Untrusted shape of [`EntryOrder`]; only reachable through `TryFrom`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryOrderWire {
+    limit_price: Price,
+    status: RungStatus,
+    order: OrderProgress,
+}
+
+impl From<EntryOrder> for EntryOrderWire {
+    fn from(entry: EntryOrder) -> EntryOrderWire {
+        EntryOrderWire {
+            limit_price: entry.limit_price,
+            status: entry.status,
+            order: entry.order,
+        }
+    }
+}
+
+impl TryFrom<EntryOrderWire> for EntryOrder {
+    type Error = PositionError;
+
+    fn try_from(wire: EntryOrderWire) -> Result<EntryOrder, PositionError> {
+        EntryOrder::from_parts(wire.limit_price, wire.status, wire.order)
+    }
+}
+
+impl EntryOrder {
+    /// The one construction path: pairs a status with the order it describes.
+    ///
+    /// * The limit is positive: it is the worst price the entry can fill at,
+    ///   and the lot's 1R geometry is sized against it.
+    /// * An entry is never `PLANNED`; it is registered when it is sent.
+    /// * A live status has shares still working and a finished one has none —
+    ///   [`EntryOrder::open_qty`] would otherwise report zero for capital still
+    ///   at risk, or a live order with nothing to fill.
+    fn from_parts(
+        limit_price: Price,
+        status: RungStatus,
+        order: OrderProgress,
+    ) -> Result<EntryOrder, PositionError> {
+        if limit_price.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "entry.limit_price",
+                "must be positive",
+            ));
+        }
+        if status == RungStatus::Planned {
+            return Err(PositionError::invalid_field(
+                "entry.status",
+                "an entry order is registered when it is sent, so it is never PLANNED",
+            ));
+        }
+        let live = order.remaining_qty().raw() > 0;
+        if status.is_open() != live {
+            return Err(PositionError::ConservationViolated {
+                order: order.order_id().to_string(),
+                detail: if live {
+                    "a finished entry order has no live remainder".to_string()
+                } else {
+                    "a live entry order has shares still working".to_string()
+                },
+            });
+        }
+        Ok(EntryOrder {
+            limit_price,
+            status,
+            order,
+        })
+    }
+
+    /// An entry order just sent: `WORKING`, nothing filled or cancelled.
+    pub fn submitted(
+        order_id: OrderId,
+        qty: Qty,
+        limit_price: Price,
+    ) -> Result<EntryOrder, PositionError> {
+        EntryOrder::from_parts(
+            limit_price,
+            RungStatus::Working,
+            OrderProgress::submitted(order_id, qty)?,
+        )
+    }
+
+    /// Broker order id every fill of the entry names.
+    pub const fn order_id(&self) -> &OrderId {
+        self.order.order_id()
+    }
+
+    /// The entry's limit — the worst price it can fill at.
+    pub const fn limit_price(&self) -> Price {
+        self.limit_price
+    }
+
+    /// Where the order is in its life.
+    pub const fn status(&self) -> RungStatus {
+        self.status
+    }
+
+    /// What the order has done: sent, filled, cancelled, still working.
+    pub const fn order(&self) -> &OrderProgress {
+        &self.order
+    }
+
+    /// Shares still live at the broker.
+    pub fn open_qty(&self) -> i64 {
+        if self.status.is_open() {
+            self.order.remaining_qty().raw()
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn with_order(&self, order: OrderProgress, status: RungStatus) -> EntryOrder {
+        EntryOrder {
+            order,
+            status,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_status(&self, status: RungStatus) -> EntryOrder {
+        EntryOrder {
+            status,
+            ..self.clone()
+        }
+    }
+}
+
 /// The frozen add plan for one position.
 ///
 /// Geometry is validated once, here, so the reducer never has to re-derive
@@ -1381,7 +1630,9 @@ impl PlannedLadder {
 
 // ── state ────────────────────────────────────────────────────────────────────
 
-/// What a caller supplies to open a position.
+/// What a caller supplies to open a position whose opening fill has already
+/// been applied. A lot whose entry order is still working is opened by
+/// [`PositionState::open_entry`] from an [`EntryOpen`] instead.
 ///
 /// A parameter struct rather than a sixteen-argument constructor: the fields
 /// are named at the call site, so a price and a stop cannot be swapped by
@@ -1413,6 +1664,42 @@ pub struct PositionOpen {
     pub clock_ns: i64,
 }
 
+/// What a caller supplies to open a lot at the moment its entry order is sent
+/// ([`PositionState::open_entry`]).
+///
+/// One entry order and nothing else — no add plan: the single-leg entry
+/// `STRATEGY.md` §5-2 falls back to when no structure level and no impulse
+/// exist to place a ladder on ("사다리 None").
+#[derive(Clone, Debug)]
+pub struct EntryOpen {
+    /// Immutable provenance pin (`stock_domain::package::PositionPin`).
+    pub pin: PositionPin,
+    /// Instrument the lot is in.
+    pub instrument_id: InstrumentId,
+    /// Broker order id the entry was sent under — stable across a restart
+    /// (`IMP-CODE-RULES` §7). Every fill of the entry names it.
+    pub order_id: OrderId,
+    /// Shares the entry order was sent for.
+    pub qty: Qty,
+    /// The entry's limit, the worst price it can fill at. The 1R geometry is
+    /// sized against it: `qty × (limit − stop)` may not pass the budget.
+    pub limit_price: Price,
+    /// Plan stop. `None` only for `ACCUMULATE` (`STRATEGY.md` §7-2).
+    pub initial_stop: Option<Price>,
+    /// The 1R budget, frozen for the life of the lot.
+    pub initial_risk_1r: Money,
+    /// Horizon tag.
+    pub sleeve: Sleeve,
+    /// The claim backing the entry: `HARD_RESERVED` (an order at the broker
+    /// locks its cash, `STRATEGY.md` §6), for exactly `qty` shares, and not
+    /// yet past `SUBMITTING`.
+    pub reservation: Reservation,
+    /// Ordering key of the event that sent the entry.
+    pub opened_at_seq: OrderingKey,
+    /// Engine clock, ns, when the entry was sent.
+    pub clock_ns: i64,
+}
+
 /// One position lot: immutable, advanced only through
 /// [`crate::reduce_position`].
 ///
@@ -1439,6 +1726,11 @@ pub struct PositionState {
     initial_stop: Option<Price>,
     initial_risk_1r: Money,
     ladder: PlannedLadder,
+    /// How the lot was opened; fixes whether `entry` is present.
+    origin: LotOrigin,
+    /// The opening order of a lot opened when its entry was sent; `None` for
+    /// a lot opened by its fill ([`PositionState::open`]).
+    entry: Option<EntryOrder>,
     phase: PositionPhase,
     sleeve: Sleeve,
     kill: KillState,
@@ -1458,8 +1750,12 @@ pub struct PositionState {
 
 /// Untrusted shape of [`PositionState`]; only reachable through `TryFrom`.
 ///
-/// Field order matches [`PositionState`] exactly, so the document this emits is
-/// the document the plain derive emitted before the wire existed.
+/// Field order matches [`PositionState`] exactly. Like every optional field
+/// here, a missing `entry` reads as `None` — serde's rule for `Option` — so the
+/// parser alone cannot tell an absent entry from a deleted one. `origin` is
+/// the required field that can: it has no default, and
+/// [`crate::safety::check_state_wellformed`] refuses an `ENTRY_ORDER` lot
+/// without its entry and a `FILL` lot with one.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PositionStateWire {
@@ -1472,6 +1768,8 @@ struct PositionStateWire {
     initial_stop: Option<Price>,
     initial_risk_1r: Money,
     ladder: PlannedLadder,
+    origin: LotOrigin,
+    entry: Option<EntryOrder>,
     phase: PositionPhase,
     sleeve: Sleeve,
     kill: KillState,
@@ -1497,6 +1795,8 @@ impl From<PositionState> for PositionStateWire {
             initial_stop: state.initial_stop,
             initial_risk_1r: state.initial_risk_1r,
             ladder: state.ladder,
+            origin: state.origin,
+            entry: state.entry,
             phase: state.phase,
             sleeve: state.sleeve,
             kill: state.kill,
@@ -1526,6 +1826,8 @@ impl TryFrom<PositionStateWire> for PositionState {
             initial_stop: wire.initial_stop,
             initial_risk_1r: wire.initial_risk_1r,
             ladder: wire.ladder,
+            origin: wire.origin,
+            entry: wire.entry,
             phase: wire.phase,
             sleeve: wire.sleeve,
             kill: wire.kill,
@@ -1574,14 +1876,25 @@ impl PositionState {
         {
             return Err(PositionError::ScaleMismatch("position.ladder"));
         }
+        if self
+            .entry
+            .as_ref()
+            .is_some_and(|entry| entry.limit_price().scale() != scale)
+        {
+            return Err(PositionError::ScaleMismatch("position.entry"));
+        }
         crate::safety::check_state_wellformed(self)
     }
 
-    /// Opens a position, refusing anything that is already inconsistent.
+    /// Opens a position whose opening fill has already been applied, refusing
+    /// anything that is already inconsistent.
     ///
     /// In particular the opening quantity must already fit the frozen 1R
     /// budget: a lot that is born over budget can never be brought back inside
-    /// it by a rule that only raises stops.
+    /// it by a rule that only raises stops. And it must be positive: a lot that
+    /// holds nothing yet is one whose entry is still working, and that lot is
+    /// opened by [`PositionState::open_entry`], which records the order its
+    /// fills will name.
     pub fn open(params: PositionOpen) -> Result<PositionState, PositionError> {
         let PositionOpen {
             pin,
@@ -1598,7 +1911,13 @@ impl PositionState {
         } = params;
 
         whole_shares("position.qty", qty)?;
-        non_negative_qty("position.qty", qty)?;
+        if qty.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "position.qty",
+                "a lot opened by its fill holds shares; one whose entry is still \
+                 working is opened by open_entry",
+            ));
+        }
         if avg_price.raw() <= 0 {
             return Err(PositionError::invalid_field(
                 "position.avg_price",
@@ -1614,6 +1933,7 @@ impl PositionState {
         if initial_risk_1r.scale() != avg_price.scale() {
             return Err(PositionError::ScaleMismatch("position.initial_risk_1r"));
         }
+        refuse_swing_without_stop("position.initial_stop", sleeve, initial_stop)?;
         if let Some(stop) = initial_stop {
             if stop.scale() != avg_price.scale() {
                 return Err(PositionError::ScaleMismatch("position.initial_stop"));
@@ -1642,10 +1962,143 @@ impl PositionState {
             initial_stop,
             initial_risk_1r,
             ladder,
+            origin: LotOrigin::Fill,
+            entry: None,
             phase: PositionPhase::Open,
             sleeve,
             kill: KillState::Clear,
             reservation,
+            mark: None,
+            clock_ns,
+            protection_due_ns: None,
+            exit_orders: BTreeMap::new(),
+            fills: FillLedger::new(),
+            pending: FillLedger::new(),
+            last_event_seq: opened_at_seq,
+        };
+        crate::safety::check_state_wellformed(&state)?;
+        Ok(state)
+    }
+
+    /// Opens a lot at the moment its entry order is sent: nothing held, one
+    /// [`EntryOrder`] working, its capital reserved.
+    ///
+    /// Every fill of that order, partial or final, is then attributed to the
+    /// entry by its broker order id, and an entry that ends with nothing
+    /// filled closes the lot ([`crate::ReasonCode::EntryCancelled`]). The lot
+    /// is `OPEN` from the start and the §7-1 lattice simply has nothing to
+    /// manage until a share arrives; [`PositionState::avg_price`] shows the
+    /// entry limit until then.
+    ///
+    /// Refused, before any state exists:
+    ///
+    /// * a limit, budget or stop that is not positive, or not on one price
+    ///   grid; a long stop at or above the limit; a `SWING` entry with no stop
+    ///   (a stop-less lot is `ACCUMULATE`'s alone, `STRATEGY.md` §7-2);
+    /// * worst-case risk over the budget — `qty × (limit − stop)` is the loss
+    ///   at the plan stop if every share fills at the limit, and it may not
+    ///   pass the frozen 1R ([`crate::Invariant::RiskBudgetFixed`]);
+    /// * a claim that does not back exactly this order: not `HARD_RESERVED`,
+    ///   not for `qty` shares, not measured at the limit on the limit's grid,
+    ///   or already past `SUBMITTING`. The claim is walked to `SUBMITTING`
+    ///   here, because sending the order is the submit.
+    pub fn open_entry(params: EntryOpen) -> Result<PositionState, PositionError> {
+        let EntryOpen {
+            pin,
+            instrument_id,
+            order_id,
+            qty,
+            limit_price,
+            initial_stop,
+            initial_risk_1r,
+            sleeve,
+            reservation,
+            opened_at_seq,
+            clock_ns,
+        } = params;
+
+        whole_shares("entry.qty", qty)?;
+        if qty.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "entry.qty",
+                "must be positive",
+            ));
+        }
+        if limit_price.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "entry.limit_price",
+                "must be positive",
+            ));
+        }
+        if initial_risk_1r.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "entry.initial_risk_1r",
+                "must be positive — it is the 1R denominator",
+            ));
+        }
+        if initial_risk_1r.scale() != limit_price.scale() {
+            return Err(PositionError::ScaleMismatch("entry.initial_risk_1r"));
+        }
+        refuse_swing_without_stop("entry.initial_stop", sleeve, initial_stop)?;
+        if let Some(stop) = initial_stop {
+            if stop.scale() != limit_price.scale() {
+                return Err(PositionError::ScaleMismatch("entry.initial_stop"));
+            }
+            if stop.raw() <= 0 || stop.raw() >= limit_price.raw() {
+                return Err(PositionError::invalid_field(
+                    "entry.initial_stop",
+                    "a long stop sits above zero and below the entry limit",
+                ));
+            }
+        }
+        if reservation.class() != ReservationClass::HardReserved {
+            return Err(PositionError::invalid_field(
+                "entry.reservation.class",
+                "an order at the broker locks its cash: HARD_RESERVED",
+            ));
+        }
+        if reservation.reserved_qty() != qty {
+            return Err(PositionError::invalid_field(
+                "entry.reservation.reserved_qty",
+                "the claim backs exactly the shares the entry order was sent for",
+            ));
+        }
+        // The claim is measured at the entry's worst fill: a lower price, or
+        // the same number on another grid, locks less cash than the order can
+        // spend.
+        if reservation.unit_price() != limit_price {
+            return Err(PositionError::invalid_field(
+                "entry.reservation.unit_price",
+                "the claim is measured at the entry limit, on the same price grid",
+            ));
+        }
+        if !matches!(
+            reservation.saga(),
+            SagaState::Requested | SagaState::Prepared | SagaState::Submitting
+        ) {
+            return Err(PositionError::invalid_field(
+                "entry.reservation.saga",
+                "a claim backing an order being sent is REQUESTED, PREPARED or SUBMITTING",
+            ));
+        }
+
+        let entry = EntryOrder::submitted(order_id, qty, limit_price)?;
+        let state = PositionState {
+            pin,
+            instrument_id,
+            qty: Qty::new(0, 0)?,
+            cost_basis: Money::new(0, limit_price.scale())?,
+            avg_price: limit_price,
+            stop: initial_stop,
+            initial_stop,
+            initial_risk_1r,
+            ladder: PlannedLadder::empty(),
+            origin: LotOrigin::EntryOrder,
+            entry: Some(entry),
+            phase: PositionPhase::Open,
+            sleeve,
+            kill: KillState::Clear,
+            reservation: reservation.armed_for_submission()?,
             mark: None,
             clock_ns,
             protection_due_ns: None,
@@ -1680,7 +2133,9 @@ impl PositionState {
         self.cost_basis
     }
 
-    /// Displayed cost basis per share (`ceil(cost_basis / qty)`).
+    /// Displayed cost basis per share (`ceil(cost_basis / qty)`). A lot that
+    /// holds nothing yet because its entry is still working shows the entry
+    /// limit.
     pub const fn avg_price(&self) -> Price {
         self.avg_price
     }
@@ -1703,6 +2158,40 @@ impl PositionState {
     /// The frozen add plan.
     pub const fn ladder(&self) -> &PlannedLadder {
         &self.ladder
+    }
+
+    /// How the lot was opened — by its fill, or when its entry order was sent.
+    pub const fn origin(&self) -> LotOrigin {
+        self.origin
+    }
+
+    /// The opening order, for a lot opened when its entry was sent
+    /// ([`PositionState::open_entry`]); `None` for a lot opened by its fill.
+    pub const fn entry(&self) -> Option<&EntryOrder> {
+        self.entry.as_ref()
+    }
+
+    /// Whether the entry order still has shares working at the broker.
+    pub fn entry_is_live(&self) -> bool {
+        self.entry
+            .as_ref()
+            .is_some_and(|entry| entry.status().is_open())
+    }
+
+    /// Whether any buy this lot sent can still fill: the entry order, or a
+    /// rung whose order is `WORKING` or `CANCEL_PENDING`.
+    ///
+    /// A lot that holds nothing and is not closed is exactly a lot with a live
+    /// buy — its entry still working, or a buy a full exit asked to cancel and
+    /// the broker has not yet confirmed — so it is neither flat-and-done nor
+    /// anything a runner may archive: shares can still arrive.
+    pub fn has_live_buy(&self) -> bool {
+        self.entry_is_live()
+            || self
+                .ladder
+                .rungs()
+                .iter()
+                .any(|rung| rung.status().is_open())
     }
 
     /// Lifecycle phase.
@@ -1787,9 +2276,10 @@ impl PositionState {
         sum_named_fills(&self.pending, order_id, Side::Sell)
     }
 
-    /// `Σ` shares of the BUY fills already applied against one rung order —
-    /// the *named* half of [`OrderProgress::cumulative_filled`], and the
-    /// mirror of [`PositionState::named_exit_filled_raw`].
+    /// `Σ` shares of the BUY fills already applied against one buy order — a
+    /// rung's or the entry's — the *named* half of
+    /// [`OrderProgress::cumulative_filled`], and the mirror of
+    /// [`PositionState::named_exit_filled_raw`].
     pub fn named_rung_filled_raw(&self, order_id: &OrderId) -> Result<i64, PositionError> {
         sum_named_fills(&self.fills, order_id, Side::Buy)
     }
@@ -1866,17 +2356,38 @@ impl PositionState {
         Ok(Money::new(total, scale)?)
     }
 
-    /// Filled risk plus resting ladder risk — the figure the frozen 1R bounds.
+    /// Worst-case money the entry order's live remainder commits:
+    /// `open × (limit − stop)`, the measure [`PositionState::pending_ladder_risk`]
+    /// takes of a resting ladder leg, for the same reason — the shares are
+    /// committed risk from the moment the order is sent, not from the moment
+    /// they fill. Zero with no stop, no entry or nothing live.
+    pub fn pending_entry_risk(&self) -> Result<Money, PositionError> {
+        let scale = self.avg_price.scale();
+        let (Some(stop), Some(entry)) = (self.stop, self.entry.as_ref()) else {
+            return Ok(Money::new(0, scale)?);
+        };
+        let open = entry.open_qty();
+        let per_share = entry.limit_price().raw() - stop.raw();
+        if open <= 0 || per_share <= 0 {
+            return Ok(Money::new(0, scale)?);
+        }
+        let raw = open
+            .checked_mul(per_share)
+            .ok_or(PositionError::Overflow("position.pending_entry_risk"))?;
+        Ok(Money::new(raw, scale)?)
+    }
+
+    /// Filled risk plus resting ladder risk plus the live entry remainder's
+    /// risk — the figure the frozen 1R bounds.
     pub fn total_committed_risk(&self) -> Result<Money, PositionError> {
         let filled = self.planned_risk()?;
-        let pending = self.pending_ladder_risk()?;
-        Ok(Money::new(
-            filled
-                .raw()
+        let mut total = filled.raw();
+        for pending in [self.pending_ladder_risk()?, self.pending_entry_risk()?] {
+            total = total
                 .checked_add(pending.raw())
-                .ok_or(PositionError::Overflow("position.total_committed_risk"))?,
-            filled.scale(),
-        )?)
+                .ok_or(PositionError::Overflow("position.total_committed_risk"))?;
+        }
+        Ok(Money::new(total, filled.scale())?)
     }
 
     /// The stop that puts `qty` shares costing `cost` at exactly the frozen
@@ -1973,6 +2484,13 @@ impl PositionState {
     pub(crate) fn with_ladder(&self, ladder: PlannedLadder) -> PositionState {
         PositionState {
             ladder,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_entry(&self, entry: EntryOrder) -> PositionState {
+        PositionState {
+            entry: Some(entry),
             ..self.clone()
         }
     }

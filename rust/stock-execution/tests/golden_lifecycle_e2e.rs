@@ -263,7 +263,9 @@ fn e2e_01_normal_entry_full_fill_tp1() {
     // A sell keeps the per-share basis: 10,000.00 − 40 × 100.00 = 6,000.00.
     assert_eq!(after_tp.cost_basis(), money(600_000));
     assert_eq!(after_tp.avg_price(), price(ENTRY));
-    assert_eq!(after_tp.phase(), PositionPhase::Reducing);
+    // The reduce order is complete, so the book settles back to Open on its
+    // own fill — waiting for a broker `Reconciled` left it stuck in Reducing.
+    assert_eq!(after_tp.phase(), PositionPhase::Open);
 
     // ── the same sell on the execution side, down to the lot book ────────
     let tp_batch = solo(

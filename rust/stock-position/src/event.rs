@@ -124,8 +124,9 @@ pub enum PositionEvent {
         ordering: OrderingKey,
         /// Broker fill id; a repeat is refused, not re-applied.
         fill_id: FillId,
-        /// Broker order this fill belongs to — a planned rung's order for a
-        /// buy, a registered [`crate::ExitOrder`] for a sell.
+        /// Broker order this fill belongs to — a planned rung's order or the
+        /// lot's [`crate::EntryOrder`] for a buy, a registered
+        /// [`crate::ExitOrder`] for a sell.
         order_id: OrderId,
         /// Side as executed, from the order that produced it.
         side: Side,
@@ -159,7 +160,9 @@ pub enum PositionEvent {
     /// [`PositionEvent::ExitRequested`] (or a policy's take-profit) produces a
     /// [`crate::PositionIntent::OrderIntent`], the runtime submits it, and
     /// this event tells the book which broker order that became. Only a
-    /// registered order may reduce the position.
+    /// registered order may reduce the position, and registering one puts the
+    /// lot in the phase it works under: an `EXIT` or `PROTECTIVE_EXIT` makes it
+    /// `EXITING`, a `REDUCE` raises an `OPEN` lot to `REDUCING`.
     ExitOrderSubmitted {
         /// Causal order.
         ordering: OrderingKey,
@@ -198,7 +201,8 @@ pub enum PositionEvent {
         cancelled_qty: Qty,
     },
     /// The broker acknowledged a cancel. Only now may the unfilled remainder
-    /// be released, and only this order's remainder.
+    /// be released, and only this order's remainder. An acknowledgement that
+    /// leaves a lot holding nothing, with no buy still live, closes it.
     ///
     /// It answers a [`PositionEvent::CancelRequested`] and therefore resolves
     /// [`crate::RungStatus::CancelPending`] and nothing else. A cancellation
@@ -243,6 +247,7 @@ pub enum PositionEvent {
         new_stop: Price,
     },
     /// Someone asked to take a planned rung, by its index in the frozen plan.
+    /// New risk, so refused under a kill and while a full exit is in force.
     AddRequested {
         /// Causal order.
         ordering: OrderingKey,
@@ -252,14 +257,17 @@ pub enum PositionEvent {
         /// (`IMP-CODE-RULES` §7: stable across a restart).
         order_id: OrderId,
     },
-    /// Someone asked to cancel a working rung order.
+    /// Someone asked to cancel a working buy order — a planned rung's, or the
+    /// lot's entry order.
     CancelRequested {
         /// Causal order.
         ordering: OrderingKey,
         /// Order to cancel.
         order_id: OrderId,
     },
-    /// Someone asked to leave the position.
+    /// Someone asked to leave the position: a full sell of what is held, and
+    /// every working buy asked to cancel. A lot that holds nothing yet is left
+    /// by that cancel alone.
     ExitRequested {
         /// Causal order.
         ordering: OrderingKey,

@@ -373,11 +373,14 @@ fn the_six_lots_are_six_different_shapes() {
     assert_eq!(done.qty(), shares(0));
 }
 
-/// The wire is the same document the plain `Serialize` derive produced before
-/// the wire type existed: field names and nesting are unchanged, so a ledger
-/// row written yesterday parses today.
+/// The wire's field names, order and nesting are pinned here, so a change to
+/// the document a ledger row holds is a visible edit of this list rather than a
+/// side effect. `origin` and `entry` are the two fields added after the wire
+/// type existed: how the lot was opened — required, with no default — and the
+/// entry order of a lot opened at submission, `null` for a lot opened by its
+/// fill.
 #[test]
-fn the_serialised_shape_is_unchanged() {
+fn the_serialised_shape_is_pinned() {
     let declared = [
         "pin",
         "instrument_id",
@@ -388,6 +391,8 @@ fn the_serialised_shape_is_unchanged() {
         "initial_stop",
         "initial_risk_1r",
         "ladder",
+        "origin",
+        "entry",
         "phase",
         "sleeve",
         "kill",
@@ -401,7 +406,7 @@ fn the_serialised_shape_is_unchanged() {
         "last_event_seq",
     ];
     // `serde_json::Value` sorts its keys, so the emitted order is read from the
-    // text. None of the twenty names is reused by a nested object, so the
+    // text. None of the twenty-two names is reused by a nested object, so the
     // first occurrence of each is the top-level one.
     let text = serde_json::to_string(&partial_cancel_pending()).expect("serialize");
     let mut previous = 0usize;
@@ -420,6 +425,10 @@ fn the_serialised_shape_is_unchanged() {
         "the document gained or lost a field"
     );
     assert_eq!(doc["instrument_id"], json!("KRX:005930"));
+    // A lot opened by its fill says so, and has no entry order; the field is
+    // stated, not omitted.
+    assert_eq!(doc["origin"], json!("FILL"));
+    assert_eq!(doc["entry"], Value::Null);
     // The ledger row is the fill's own statement, not just its id: the
     // position book judges a reused id by what it says (IN-0053,
     // `GPT-AUTO-CHECK-0008` P1-2). `fee` is absent because a position event

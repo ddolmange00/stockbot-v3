@@ -20,6 +20,11 @@
 //! it returns, so a policy cannot widen a stop, invent an unplanned add or buy
 //! under a kill even if it tries.
 //!
+//! A lot is opened one of two ways: by an opening fill already applied
+//! ([`PositionState::open`]), or at the moment its entry order is sent
+//! ([`PositionState::open_entry`]) — nothing held, one [`EntryOrder`] working,
+//! and every later fill of that order attributed to it by its broker order id.
+//!
 //! # The seven position invariants
 //!
 //! `STRATEGY.md` §7 and `.claude/rules/architecture.md` "포지션 관리 원칙" fix
@@ -144,6 +149,7 @@ pub use policies::{
 pub use policy::{HoldPolicy, PolicyContext, PositionPolicy, PromotionGate};
 pub use reducer::reduce_position;
 pub use state::{
-    ExitOrder, FillId, KillState, LadderRung, OrderId, OrderProgress, PlannedLadder, PositionOpen,
-    PositionPhase, PositionState, RungId, RungKind, RungStatus, Sleeve,
+    EntryOpen, EntryOrder, ExitOrder, FillId, KillState, LadderRung, LotOrigin, OrderId,
+    OrderProgress, PlannedLadder, PositionOpen, PositionPhase, PositionState, RungId, RungKind,
+    RungStatus, Sleeve,
 };

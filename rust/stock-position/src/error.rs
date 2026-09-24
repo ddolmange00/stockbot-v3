@@ -17,7 +17,8 @@ code_enum! {
     ///
     /// The first seven map one-to-one onto `STRATEGY.md` §7 /
     /// `.claude/rules/architecture.md` "포지션 관리 원칙"; the rest are the
-    /// structural rules those seven depend on (kill, unknown-recovery freeze).
+    /// structural rules those seven depend on (kill, a full exit in force,
+    /// unknown-recovery freeze).
     pub enum Invariant {
         /// §7-1 `stop 불변식`: a long stop may rise, never fall.
         StopRaiseOnly => "STOP_RAISE_ONLY",
@@ -29,6 +30,10 @@ code_enum! {
         PyramidWhileLosing => "PYRAMID_WHILE_LOSING",
         /// §8 `kill switch`: no new BUY/ADD while the kill is engaged.
         KillNewRiskBlocked => "KILL_NEW_RISK_BLOCKED",
+        /// §5-2 / §7-1: no new BUY/ADD while a full exit is in force
+        /// (`EXITING`). The exit withdraws the lot's working buys; a new one
+        /// would buy into a lot that is being sold out.
+        ExitNewRiskBlocked => "EXIT_NEW_RISK_BLOCKED",
         /// §14 / IMP-40 §11: while broker truth is unknown, quantity, cost
         /// basis and reservations are frozen and no order intent is emitted.
         UnknownRecoveryFrozen => "UNKNOWN_RECOVERY_FROZEN",

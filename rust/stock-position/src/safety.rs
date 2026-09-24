@@ -12,7 +12,7 @@
 use crate::error::{Invariant, PositionError};
 use crate::intent::{PositionIntent, Purpose, Side};
 use crate::state::{
-    KillState, PositionPhase, PositionState, RungKind, RungStatus, Sleeve, whole_shares,
+    KillState, LotOrigin, PositionPhase, PositionState, RungKind, RungStatus, Sleeve, whole_shares,
 };
 
 /// Refuses a state that is already inconsistent.
@@ -55,9 +55,58 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
         }
         (None, Some(_)) | (None, None) => {}
     }
+    // `STRATEGY.md` §7-2 exempts ACCUMULATE from a per-name stop and nothing
+    // else; a SWING lot restored without one has no stop for §7-1 or the
+    // protection deadline to act on.
+    if state.sleeve() == Sleeve::Swing && state.initial_stop().is_none() {
+        return Err(PositionError::CorruptState(
+            "a SWING lot carries its structural stop",
+        ));
+    }
     if state.phase().is_terminal() && state.qty().raw() != 0 {
         return Err(PositionError::CorruptState(
             "a closed position still holds shares",
+        ));
+    }
+
+    // The origin fixes whether an entry order exists, so an entry cannot be
+    // deleted from a lot that was opened with one — whatever phase the lot is
+    // in and however its shares were counted (safety audit S2-3).
+    if (state.origin() == LotOrigin::EntryOrder) != state.entry().is_some() {
+        return Err(PositionError::CorruptState(
+            "an ENTRY_ORDER lot names its entry order and a FILL lot has none",
+        ));
+    }
+
+    // A lot that holds nothing and is not closed is waiting for a buy — its
+    // entry, or one a full exit asked to cancel — and a closed one is waiting
+    // for nothing. Every path that empties a lot — the last sell, a
+    // reconciliation to zero, the last buy's cancel — settles the phase on
+    // this pair, so a flat `OPEN` lot with no live buy is a lot nobody can
+    // ever close, and a closed lot with a live buy is one that can still be
+    // bought into. `UNKNOWN_RECOVERY` is outside both: until broker truth
+    // returns, the book states what it last knew.
+    let recovering = state.phase() == PositionPhase::UnknownRecovery;
+    if state.qty().raw() == 0
+        && !state.phase().is_terminal()
+        && !recovering
+        && !state.has_live_buy()
+    {
+        return Err(PositionError::CorruptState(
+            "a lot that holds nothing and is not closed has a live buy order",
+        ));
+    }
+    if state.phase().is_terminal() && state.has_live_buy() {
+        return Err(PositionError::CorruptState(
+            "a closed lot has no live buy order",
+        ));
+    }
+
+    // A full exit in force is the protective action; a deadline beside it is
+    // one the clock would answer with a second full exit.
+    if state.phase() == PositionPhase::Exiting && state.protection_due_ns().is_some() {
+        return Err(PositionError::CorruptState(
+            "a lot whose full exit is in force carries no protection deadline",
         ));
     }
 
@@ -103,6 +152,43 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
                     order.unnamed_filled().raw(),
                     order.cumulative_filled().raw()
                 ),
+            });
+        }
+    }
+
+    // The entry order keeps the same two equations a rung's order does, and
+    // its broker order id belongs to no other order of this lot — a fill
+    // naming it must resolve one way only.
+    if let Some(entry) = state.entry() {
+        let order = entry.order();
+        if !order.conservation_holds() {
+            return Err(PositionError::ConservationViolated {
+                order: order.order_id().to_string(),
+                detail: "filled + remaining + cancelled must equal submitted".to_string(),
+            });
+        }
+        let named = state.named_rung_filled_raw(order.order_id())?;
+        let accounted = named
+            .checked_add(order.unnamed_filled().raw())
+            .ok_or(PositionError::Overflow("entry_order.accounted"))?;
+        if accounted != order.cumulative_filled().raw() {
+            return Err(PositionError::ConservationViolated {
+                order: order.order_id().to_string(),
+                detail: format!(
+                    "{named} shares named by fills + {} counted without one must equal the {} filled",
+                    order.unnamed_filled().raw(),
+                    order.cumulative_filled().raw()
+                ),
+            });
+        }
+        if state.ladder().by_order(order.order_id()).is_some()
+            || state.exit_orders().contains_key(order.order_id())
+        {
+            return Err(PositionError::ConservationViolated {
+                order: order.order_id().to_string(),
+                detail:
+                    "one broker order id is registered as both the entry order and another order"
+                        .to_string(),
             });
         }
     }
@@ -167,6 +253,42 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
         }
     }
 
+    // Every fill the lot holds, applied or held, names an order the lot sent on
+    // the fill's own side — a buy a rung's order or the entry's, a sell a
+    // registered reduce order. The reducer records a fill only against the
+    // order it resolved, so a fill that names nothing is an order deleted from
+    // the document: its shares stay in the book while the order that bounded
+    // them is gone. The origin rule above catches a deleted entry whatever it
+    // bought; this catches a deleted reduce order or rung order.
+    for ledger in [state.fills(), state.pending_fills()] {
+        for fill_id in ledger.ids() {
+            let Some(facts) = ledger.get(fill_id) else {
+                continue;
+            };
+            let named = match (facts.side(), facts.order_id()) {
+                (Side::Buy, Some(order_id)) => {
+                    state.ladder().by_order(order_id).is_some()
+                        || state
+                            .entry()
+                            .is_some_and(|entry| entry.order_id() == order_id)
+                }
+                (Side::Sell, Some(order_id)) => state.exit_orders().contains_key(order_id),
+                (_, None) => false,
+            };
+            if !named {
+                return Err(PositionError::ConservationViolated {
+                    order: facts
+                        .order_id()
+                        .map_or_else(|| "none".to_string(), ToString::to_string),
+                    detail: format!(
+                        "fill {fill_id} names no {} order this lot sent",
+                        facts.side()
+                    ),
+                });
+            }
+        }
+    }
+
     if state.total_committed_risk()?.raw() > state.initial_risk_1r().raw() {
         return Err(PositionError::InvariantViolated(Invariant::RiskBudgetFixed));
     }
@@ -176,9 +298,10 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
 /// Refuses a policy that reached outside its half of the transition.
 ///
 /// The policy owns the stop and the phase. Quantity, cost basis, the frozen 1R
-/// budget, the plan, the reservation, the kill latch, the pin, the mark and the
-/// clock are the reducer's, because each of them encodes something the policy
-/// must not be able to talk itself out of.
+/// budget, the plan, the entry order, the reservation, the kill latch, the pin,
+/// the mark, the clock and the protection deadline are the reducer's, because
+/// each of them encodes something the policy must not be able to talk itself
+/// out of.
 pub fn check_policy_scope(base: &PositionState, next: &PositionState) -> Result<(), PositionError> {
     if base.pin() != next.pin() {
         return Err(PositionError::PolicyScopeViolation("pin"));
@@ -204,6 +327,9 @@ pub fn check_policy_scope(base: &PositionState, next: &PositionState) -> Result<
     if base.ladder() != next.ladder() {
         return Err(PositionError::PolicyScopeViolation("ladder"));
     }
+    if base.entry() != next.entry() {
+        return Err(PositionError::PolicyScopeViolation("entry"));
+    }
     if base.sleeve() != next.sleeve() {
         return Err(PositionError::PolicyScopeViolation("sleeve"));
     }
@@ -218,6 +344,11 @@ pub fn check_policy_scope(base: &PositionState, next: &PositionState) -> Result<
     }
     if base.clock_ns() != next.clock_ns() {
         return Err(PositionError::PolicyScopeViolation("clock_ns"));
+    }
+    // The deadline is the reducer's: it arms on a breach and is settled by the
+    // exit that answers it, whoever emits that exit.
+    if base.protection_due_ns() != next.protection_due_ns() {
+        return Err(PositionError::PolicyScopeViolation("protection_due_ns"));
     }
     if base.exit_orders() != next.exit_orders() {
         return Err(PositionError::PolicyScopeViolation("exit_orders"));
@@ -246,6 +377,11 @@ pub fn check_policy_scope(base: &PositionState, next: &PositionState) -> Result<
             "phase (a position with shares is not closed)",
         ));
     }
+    if next.phase() == PositionPhase::Closed && next.has_live_buy() {
+        return Err(PositionError::PolicyScopeViolation(
+            "phase (a lot with a live buy order is not closed)",
+        ));
+    }
     Ok(())
 }
 
@@ -261,9 +397,9 @@ pub fn check_policy_scope(base: &PositionState, next: &PositionState) -> Result<
 /// | 6 | stops may be pulled forward, never pushed back | same as 1 and 2 |
 /// | 7 | `SWING → ACCUMULATE` only | no downgrade |
 ///
-/// Plus the structural gates the seven depend on: no new risk under a kill, a
-/// frozen book under `UNKNOWN_RECOVERY`, and a rung lifecycle that only moves
-/// forward.
+/// Plus the structural gates the seven depend on: no new risk under a kill or
+/// while a full exit is in force, a frozen book under `UNKNOWN_RECOVERY`, and a
+/// rung lifecycle that only moves forward.
 pub fn check_invariants(
     prev: &PositionState,
     next: &PositionState,
@@ -347,6 +483,17 @@ pub fn check_invariants(
         }
     }
 
+    // A full exit in force — no new risk either, whoever proposes it.
+    if next.phase() == PositionPhase::Exiting
+        && intents
+            .iter()
+            .any(|intent| intent.adds_risk() || intent.side() == Some(Side::Buy))
+    {
+        return Err(PositionError::InvariantViolated(
+            Invariant::ExitNewRiskBlocked,
+        ));
+    }
+
     // UNKNOWN_RECOVERY — the book is frozen and nothing is sent.
     if next.phase() == PositionPhase::UnknownRecovery {
         if next.qty() != prev.qty() || next.cost_basis() != prev.cost_basis() {
@@ -379,6 +526,29 @@ pub fn check_invariants(
         if before.status().is_terminal() && after.status() != before.status() {
             return Err(PositionError::InvariantViolated(
                 Invariant::PlannedLadderOnly,
+            ));
+        }
+    }
+
+    // The entry order is fixed when the lot opens and moves forward the way a
+    // rung's order does: a filled or reaped entry is done.
+    match (prev.entry(), next.entry()) {
+        (None, None) => {}
+        (Some(before), Some(after)) => {
+            if before.status().is_terminal() && after.status() != before.status() {
+                return Err(PositionError::ConservationViolated {
+                    order: before.order_id().to_string(),
+                    detail: format!(
+                        "a {} entry order is finished and does not become {}",
+                        before.status(),
+                        after.status()
+                    ),
+                });
+            }
+        }
+        _ => {
+            return Err(PositionError::PolicyScopeViolation(
+                "entry (a lot's entry order is fixed when it opens)",
             ));
         }
     }

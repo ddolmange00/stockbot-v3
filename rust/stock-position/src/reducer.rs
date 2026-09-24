@@ -26,22 +26,37 @@
 //! # Attribution is by order id
 //!
 //! Fills, cancels and reconciled allocations name an [`OrderId`], and the
-//! reducer resolves it against both books this position sends orders into —
-//! the planned ladder and the exit registry. An id in neither is
+//! reducer resolves it against every book this position sends orders into —
+//! the planned ladder and the entry order on the buy side, the exit registry
+//! on the sell side. An id in none of them is
 //! [`PositionError::UnattributedFill`], never a guess from the balance
 //! difference (`STRATEGY.md` §14), and a replayed [`FillId`] is
 //! [`PositionError::DuplicateFill`], which leaves quantity and capital exactly
 //! where they were.
-
-use std::collections::BTreeMap;
+//!
+//! # The phase follows the orders
+//!
+//! `REDUCING` and `EXITING` say an order is working. They are entered when the
+//! reduce or exit is emitted and again when its order is registered, and
+//! settled from the registry the moment one of its orders stops working —
+//! filled out, or cancelled down to nothing live (`settled_phase`); a
+//! part-fill leaves them where they are. Reconciliation settles them by the
+//! same rule (`reconciled_phase`).
+//!
+//! # Leaving the lot withdraws its buys
+//!
+//! A full exit — requested, the policy's, or the clock's fallback — also asks
+//! every working buy to cancel, and a sell that empties the lot while a buy is
+//! still live keeps the lot open until that buy is gone (`reap_working_buys`).
+//! A buy left working would otherwise fill after the lot sold out.
 
 use stock_data::quant::limit_reaper::ReapTrigger;
 use stock_data::quant::risk_sizer::NoEntryReason;
 use stock_domain::numeric::{Money, Price, Qty};
 
-use crate::capital::{Reservation, SagaState};
+use crate::capital::SagaState;
 use crate::error::{Invariant, PositionError};
-use crate::event::{BrokerTruth, ExitReason, PositionEvent};
+use crate::event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder};
 use crate::fill::{FillFacts, FillLedger, FillVerdict};
 use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
@@ -89,7 +104,13 @@ pub fn reduce_position(
     };
     intents.extend(proposed.intents);
 
-    let next = proposed.next.with_seq(event.ordering().clone());
+    let mut next = proposed.next.with_seq(event.ordering().clone());
+    if emits_full_exit(&intents) {
+        let (reaped, reaps) = reap_working_buys(&next)?;
+        next = reaped;
+        intents.extend(reaps);
+    }
+    let next = settle_protection(next);
     check_invariants(state, &next, &intents)?;
 
     Ok(Transition {
@@ -97,6 +118,91 @@ pub fn reduce_position(
         intents,
         reason,
     })
+}
+
+/// Whether a transition sends the whole lot out: a sell for `EXIT` or
+/// `PROTECTIVE_EXIT`, from the reducer, the clock's fallback or the policy.
+fn emits_full_exit(intents: &[PositionIntent]) -> bool {
+    intents.iter().any(|intent| {
+        matches!(
+            intent,
+            PositionIntent::OrderIntent {
+                side: Side::Sell,
+                purpose: Purpose::Exit | Purpose::ProtectiveExit,
+                ..
+            }
+        )
+    })
+}
+
+/// Asks every buy this lot still has working — each `WORKING` rung, and a
+/// `WORKING` entry order — to cancel.
+///
+/// Requested, not done: each goes to `CANCEL_PENDING` and nothing is released
+/// until the broker acknowledges (owner decision 1). A buy whose cancel is
+/// already in flight is not asked twice.
+///
+/// Several callers, one reason: the plan the buy was part of is over, so the
+/// trigger is always [`ReapTrigger::PlanInvalidated`].
+///
+/// * A kill stops new risk (`IMP-40` §17) — and a cancel the broker refuses
+///   while the kill holds is asked again ([`on_cancel_rejected`]).
+/// * A full exit leaves the lot, and a buy still working under it is the plan
+///   `STRATEGY.md` §5-2 says to withdraw ("plan_stop 이탈 = 미체결 leg 즉시
+///   회수"): left alone, it can fill after the lot has sold out. That covers
+///   every full exit ([`reduce_position`]'s tail) and an exit request on a lot
+///   that holds nothing yet, where the cancel is all leaving means.
+/// * A sell that empties the lot while a buy is still live asks it to stop
+///   rather than closing over it.
+fn reap_working_buys(
+    state: &PositionState,
+) -> Result<(PositionState, Vec<PositionIntent>), PositionError> {
+    let trigger = ReapTrigger::PlanInvalidated;
+    let working: Vec<usize> = state.ladder().open().map(|(index, _)| index).collect();
+
+    let mut ladder = state.ladder().clone();
+    let mut intents = Vec::with_capacity(working.len() + 1);
+    for index in working {
+        let rung = ladder
+            .rung(index)
+            .ok_or(PositionError::CorruptState("rung vanished from the plan"))?
+            .clone();
+        ladder = ladder.replace(index, rung.with_status(RungStatus::CancelPending))?;
+        intents.push(PositionIntent::ReapRung {
+            rung: rung.id().clone(),
+            trigger,
+        });
+    }
+    let mut next = state.with_ladder(ladder);
+    if let Some(entry) = state.entry()
+        && entry.status() == RungStatus::Working
+    {
+        intents.push(PositionIntent::CancelEntry {
+            order_id: entry.order_id().clone(),
+            trigger,
+        });
+        next = next.with_entry(entry.with_status(RungStatus::CancelPending));
+    }
+    Ok((next, intents))
+}
+
+/// A full exit in force is the protective action, so no `PM_PROTECTION`
+/// deadline survives it — whoever emitted the exit.
+///
+/// [`on_exit_requested`] and the clock's own fallback always cleared the
+/// deadline with the exit they sent. The policy's ③ did not: a policy may not
+/// touch the deadline at all ([`check_policy_scope`]), and nothing cleared it
+/// on the policy's behalf, so the clock then found it armed and sent a second
+/// full exit on top of the first. One rule at the end of every transition
+/// covers every way into `EXITING` — the policy, a reconciliation, a human —
+/// and a breach tick that arrives while the exit is working can no longer arm
+/// a deadline the clock would answer with another exit.
+fn settle_protection(next: PositionState) -> PositionState {
+    if next.phase() == PositionPhase::Exiting && next.protection_due_ns().is_some() {
+        next.with_protection_due(None)
+    } else {
+        next
+    }
 }
 
 // ── mechanical transition ────────────────────────────────────────────────────
@@ -260,7 +366,9 @@ fn on_market_data(
 
     // Arm the protection budget the moment the mark breaches the stop. The
     // action itself is the policy's or execution's; the deadline is what makes
-    // "we noticed but nothing happened" impossible to leave silent.
+    // "we noticed but nothing happened" impossible to leave silent. A lot whose
+    // full exit is already in force keeps none — `settle_protection` clears it
+    // at the end of the transition, whatever armed it.
     let breached = match state.stop() {
         Some(stop) => last.raw() <= stop.raw(),
         None => false,
@@ -284,6 +392,9 @@ fn on_market_data(
 /// Engaging the kill *asks* to cancel every working buy and blocks new risk; it
 /// does not touch protective exits (`STRATEGY.md` §8: "청산·보호 SELL 은 kill
 /// 게이트 밖") and it does not pretend the cancels have happened.
+///
+/// A working entry order is a resting buy as much as a rung is (`IMP-40` §17
+/// "resting BUY cancel request"), so it is asked to cancel by the same step.
 fn on_kill(state: &PositionState, engaged: bool) -> Result<Mechanical, PositionError> {
     if !engaged {
         return Ok((
@@ -292,39 +403,99 @@ fn on_kill(state: &PositionState, engaged: bool) -> Result<Mechanical, PositionE
             ReasonCode::KillCleared,
         ));
     }
-    let working: Vec<usize> = state.ladder().open().map(|(index, _)| index).collect();
-
-    let mut ladder = state.ladder().clone();
-    let mut intents = Vec::with_capacity(working.len());
-    for index in working {
-        let rung = ladder
-            .rung(index)
-            .ok_or(PositionError::CorruptState("rung vanished from the plan"))?
-            .clone();
-        ladder = ladder.replace(index, rung.with_status(RungStatus::CancelPending))?;
-        intents.push(PositionIntent::ReapRung {
-            rung: rung.id().clone(),
-            trigger: ReapTrigger::PlanInvalidated,
-        });
-    }
-    Ok((
-        state.with_kill(KillState::Engaged).with_ladder(ladder),
-        intents,
-        ReasonCode::KillRequested,
-    ))
+    let (next, intents) = reap_working_buys(&state.with_kill(KillState::Engaged))?;
+    Ok((next, intents, ReasonCode::KillRequested))
 }
 
-/// Requests a cancel for one working rung order. Non-terminal by construction.
+/// Where a buy order this lot sent is booked.
+///
+/// A lot sends buys from two places — a planned rung, and the entry order a
+/// lot opened at submission carries beside its plan — and a fill, a cancel or
+/// an acknowledgement for either is judged by the same rules. The lookup is
+/// by broker order id only (`STRATEGY.md` §14); the registration gates and
+/// [`check_state_wellformed`] keep one id in one book.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BuyOrder {
+    /// The rung at this index of the plan.
+    Rung(usize),
+    /// The lot's entry order.
+    Entry,
+}
+
+fn find_buy_order(state: &PositionState, order_id: &OrderId) -> Option<BuyOrder> {
+    if let Some((index, _)) = state.ladder().by_order(order_id) {
+        return Some(BuyOrder::Rung(index));
+    }
+    match state.entry() {
+        Some(entry) if entry.order_id() == order_id => Some(BuyOrder::Entry),
+        _ => None,
+    }
+}
+
+/// The status of a booked buy order and what its order has done.
+fn buy_progress(
+    state: &PositionState,
+    at: BuyOrder,
+) -> Result<(RungStatus, OrderProgress), PositionError> {
+    match at {
+        BuyOrder::Rung(index) => {
+            let rung = state
+                .ladder()
+                .rung(index)
+                .ok_or(PositionError::CorruptState("rung vanished from the plan"))?;
+            let order = rung
+                .order()
+                .ok_or(PositionError::CorruptState("open rung without an order"))?;
+            Ok((rung.status(), order.clone()))
+        }
+        BuyOrder::Entry => {
+            let entry = state
+                .entry()
+                .ok_or(PositionError::CorruptState("entry order vanished"))?;
+            Ok((entry.status(), entry.order().clone()))
+        }
+    }
+}
+
+/// Writes a booked buy order's new progress and status back where it lives.
+fn with_buy_progress(
+    state: &PositionState,
+    at: BuyOrder,
+    progress: OrderProgress,
+    status: RungStatus,
+) -> Result<PositionState, PositionError> {
+    match at {
+        BuyOrder::Rung(index) => {
+            let rung = state
+                .ladder()
+                .rung(index)
+                .ok_or(PositionError::CorruptState("rung vanished from the plan"))?
+                .clone();
+            let ladder = state
+                .ladder()
+                .replace(index, rung.with_order(progress, status))?;
+            Ok(state.with_ladder(ladder))
+        }
+        BuyOrder::Entry => {
+            let entry = state
+                .entry()
+                .ok_or(PositionError::CorruptState("entry order vanished"))?;
+            Ok(state.with_entry(entry.with_order(progress, status)))
+        }
+    }
+}
+
+/// Requests a cancel for one working buy order — a rung's or the entry's.
+/// Non-terminal by construction.
 fn on_cancel_requested(
     state: &PositionState,
     order_id: &OrderId,
     trigger: ReapTrigger,
 ) -> Result<Mechanical, PositionError> {
-    let (index, rung) = state
-        .ladder()
-        .by_order(order_id)
+    let at = find_buy_order(state, order_id)
         .ok_or_else(|| PositionError::UnattributedFill(order_id.to_string()))?;
-    match rung.status() {
+    let (status, progress) = buy_progress(state, at)?;
+    match status {
         RungStatus::Working => {}
         RungStatus::CancelPending => {
             // The cancel is already in flight; asking twice changes nothing.
@@ -336,15 +507,23 @@ fn on_cancel_requested(
             )));
         }
     }
-    let intent = PositionIntent::ReapRung {
-        rung: rung.id().clone(),
-        trigger,
+    let intent = match at {
+        BuyOrder::Rung(index) => PositionIntent::ReapRung {
+            rung: state
+                .ladder()
+                .rung(index)
+                .ok_or(PositionError::CorruptState("rung vanished from the plan"))?
+                .id()
+                .clone(),
+            trigger,
+        },
+        BuyOrder::Entry => PositionIntent::CancelEntry {
+            order_id: order_id.clone(),
+            trigger,
+        },
     };
-    let ladder = state
-        .ladder()
-        .replace(index, rung.with_status(RungStatus::CancelPending))?;
     Ok((
-        state.with_ladder(ladder),
+        with_buy_progress(state, at, progress, RungStatus::CancelPending)?,
         vec![intent],
         ReasonCode::CancelRequested,
     ))
@@ -372,64 +551,82 @@ fn on_cancel_requested(
 /// ([`PositionEvent::LostAck`] then an attributed [`PositionEvent::Reconciled`]),
 /// which reaps the rung from broker truth instead of from a request we never
 /// made.
+///
+/// The entry order follows the same rules. And an acknowledgement that leaves
+/// a lot holding nothing with no buy still live closes it: nothing is held and
+/// nothing can arrive. For the entry that is [`ReasonCode::EntryCancelled`] —
+/// the "cancelled or expired with nothing filled" end of an entry, whose
+/// expiry reaches this book as the same request-and-acknowledgement pair
+/// (`stock-host` `shadow_adapter`) — or a lot that sold every share its entry
+/// bought. For a rung it is the flat lot a full exit left behind, closing on
+/// the last buy it asked to cancel.
+///
+/// Refused under `UNKNOWN_RECOVERY`: releasing capital there is what the
+/// recovery lock exists to prevent, and the acknowledgement is one of the
+/// facts the reconciliation has to settle.
 fn on_cancel_ack(
     state: &PositionState,
     order_id: &OrderId,
     released_qty: Qty,
 ) -> Result<Mechanical, PositionError> {
-    let (index, rung) = state
-        .ladder()
-        .by_order(order_id)
+    refuse_if_unknown(state)?;
+    let at = find_buy_order(state, order_id)
         .ok_or_else(|| PositionError::UnattributedFill(order_id.to_string()))?;
-    if rung.status() != RungStatus::CancelPending {
+    let (status, order) = buy_progress(state, at)?;
+    if status != RungStatus::CancelPending {
         return Err(PositionError::invalid_field(
             "cancel_ack.order_id",
             &format!(
-                "cancel not requested: order {order_id} is {} and has no cancel in flight",
-                rung.status()
+                "cancel not requested: order {order_id} is {status} and has no cancel in flight"
             ),
         ));
     }
-    let order = rung
-        .order()
-        .ok_or(PositionError::CorruptState("open rung without an order"))?;
     let progress = order.apply_cancel(released_qty)?;
     let reservation = state.reservation().release_remainder(released_qty)?;
-    let ladder = state
-        .ladder()
-        .replace(index, rung.with_order(progress, RungStatus::Reaped))?;
-    Ok((
-        state.with_ladder(ladder).with_reservation(reservation),
-        Vec::new(),
-        ReasonCode::CancelReleased,
-    ))
+    let next =
+        with_buy_progress(state, at, progress, RungStatus::Reaped)?.with_reservation(reservation);
+    if next.qty().raw() == 0 && !next.has_live_buy() {
+        let reason = match at {
+            BuyOrder::Entry => ReasonCode::EntryCancelled,
+            BuyOrder::Rung(_) => ReasonCode::CancelReleased,
+        };
+        return Ok((
+            next.with_phase(PositionPhase::Closed)
+                .with_protection_due(None),
+            Vec::new(),
+            reason,
+        ));
+    }
+    Ok((next, Vec::new(), ReasonCode::CancelReleased))
 }
 
 /// The broker refused the cancel and confirmed the order is still working, so
-/// the rung goes back to `Working`. Inferring `Cancelled` from a cancel
-/// *request* is exactly what owner decision 1 forbids.
+/// the rung — or the entry — goes back to `Working`. Inferring `Cancelled`
+/// from a cancel *request* is exactly what owner decision 1 forbids.
+///
+/// Under an engaged kill the buy is asked again in the same step (`IMP-40`
+/// §17: every resting BUY is cancelled while the kill holds). Leaving it
+/// `Working` would forget the kill's request for the rest of the kill: nothing
+/// else re-asks, and the order can still fill into a lot that is barred from
+/// new risk. Outside a kill the refusal stands and the caller decides.
 fn on_cancel_rejected(
     state: &PositionState,
     order_id: &OrderId,
 ) -> Result<Mechanical, PositionError> {
-    let (index, rung) = state
-        .ladder()
-        .by_order(order_id)
+    let at = find_buy_order(state, order_id)
         .ok_or_else(|| PositionError::UnattributedFill(order_id.to_string()))?;
-    if rung.status() != RungStatus::CancelPending {
+    let (status, progress) = buy_progress(state, at)?;
+    if status != RungStatus::CancelPending {
         return Err(PositionError::UnplannedAdd(format!(
-            "order {order_id} is {} and has no cancel in flight",
-            rung.status()
+            "order {order_id} is {status} and has no cancel in flight"
         )));
     }
-    let ladder = state
-        .ladder()
-        .replace(index, rung.with_status(RungStatus::Working))?;
-    Ok((
-        state.with_ladder(ladder),
-        Vec::new(),
-        ReasonCode::CancelRefused,
-    ))
+    let refused = with_buy_progress(state, at, progress, RungStatus::Working)?;
+    if state.kill() == KillState::Engaged {
+        let (asked_again, intents) = reap_working_buys(&refused)?;
+        return Ok((asked_again, intents, ReasonCode::CancelRefused));
+    }
+    Ok((refused, Vec::new(), ReasonCode::CancelRefused))
 }
 
 // ── stop ─────────────────────────────────────────────────────────────────────
@@ -490,6 +687,12 @@ fn on_stop_update(state: &PositionState, new_stop: Price) -> Result<Mechanical, 
 /// A pyramid leg is not capped this way. `STRATEGY.md` §7 pays for it with a
 /// mandatory stop raise — `new_stop = new_avg − 1R / new_qty` — which the
 /// reducer applies on the fill, so the budget holds by construction.
+///
+/// No add is taken while a full exit is in force
+/// ([`Invariant::ExitNewRiskBlocked`]): the exit has already asked every
+/// working buy to cancel, and a rung taken now would buy into a lot that is
+/// being sold out. Once the exit ends without emptying the lot — its order
+/// cancelled, the lot back to `OPEN` — the plan is available again.
 fn on_add_requested(
     state: &PositionState,
     tranche_idx: usize,
@@ -500,6 +703,11 @@ fn on_add_requested(
     if state.kill() == KillState::Engaged {
         return Err(PositionError::InvariantViolated(
             Invariant::KillNewRiskBlocked,
+        ));
+    }
+    if state.phase() == PositionPhase::Exiting {
+        return Err(PositionError::InvariantViolated(
+            Invariant::ExitNewRiskBlocked,
         ));
     }
     if state.ladder().by_order(order_id).is_some() {
@@ -518,6 +726,15 @@ fn on_add_requested(
         return Err(PositionError::invalid_field(
             "add.order_id",
             "this order id is already registered as a reduce order",
+        ));
+    }
+    if state
+        .entry()
+        .is_some_and(|entry| entry.order_id() == order_id)
+    {
+        return Err(PositionError::invalid_field(
+            "add.order_id",
+            "this order id is already the lot's entry order",
         ));
     }
 
@@ -601,7 +818,7 @@ fn on_add_requested(
     let ladder = state
         .ladder()
         .replace(tranche_idx, rung.with_order(progress, RungStatus::Working))?;
-    let reservation = arm_reservation(state.reservation())?;
+    let reservation = state.reservation().armed_for_submission()?;
     let intent = PositionIntent::order(
         Side::Buy,
         add_qty,
@@ -616,21 +833,16 @@ fn on_add_requested(
     ))
 }
 
-/// Walks the reservation up to `SUBMITTING`; emitting the order intent is the
-/// submit step. Already-submitted reservations are left where they are.
-fn arm_reservation(reservation: &Reservation) -> Result<Reservation, PositionError> {
-    let mut armed = reservation.clone();
-    if armed.saga() == SagaState::Requested {
-        armed = armed.transition(SagaState::Prepared)?;
-    }
-    if armed.saga() == SagaState::Prepared {
-        armed = armed.transition(SagaState::Submitting)?;
-    }
-    Ok(armed)
-}
-
 // ── exits ────────────────────────────────────────────────────────────────────
 
+/// Leaves the lot: a full sell of everything held.
+///
+/// The sell is only half of leaving. A buy still working would keep adding to
+/// the lot after it has sold out, so the transition that emits this exit also
+/// asks every working buy to cancel ([`reap_working_buys`], applied at the end
+/// of [`reduce_position`] to every full exit, the policy's included). A lot
+/// that holds nothing yet — its entry still working — has nothing to sell, and
+/// leaving it is exactly that cancel.
 fn on_exit_requested(
     state: &PositionState,
     reason: ExitReason,
@@ -654,8 +866,16 @@ fn on_exit_requested(
             ReasonCode::AwaitingReconcile,
         ));
     }
-    if state.phase().is_terminal() || state.qty().raw() == 0 {
+    if state.phase().is_terminal() {
         return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+    }
+    if state.qty().raw() == 0 {
+        let (next, reaps) = reap_working_buys(state)?;
+        if reaps.is_empty() {
+            // Every live buy already has its cancel in flight.
+            return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+        }
+        return Ok((next, reaps, ReasonCode::CancelRequested));
     }
 
     let (purpose, code) = match reason {
@@ -732,6 +952,17 @@ fn on_sleeve_change(
 /// * Re-registering the same order id is idempotent only when it says the same
 ///   thing. Different terms under one id would silently raise or lower a
 ///   ceiling that fills are already being judged against.
+///
+/// # A registered order sets the phase it works under
+///
+/// `EXITING` is "a full exit is working" and `REDUCING` "a reduce is working"
+/// ([`PositionPhase`]), so the registration that puts one at the broker puts
+/// the lot in that phase — an `EXIT` or `PROTECTIVE_EXIT` order makes it
+/// `EXITING`, a `REDUCE` raises an `OPEN` lot to `REDUCING` — and nothing is
+/// lowered by it. Without the rule a replaced exit ran with the §7-1 lattice
+/// open: the first exit order's cancellation settled the lot back to `OPEN`,
+/// its replacement registered without moving it, and the next breach tick
+/// proposed a second full exit on top of the working one (safety audit S2-1).
 fn on_exit_order_submitted(
     state: &PositionState,
     order_id: &OrderId,
@@ -748,6 +979,15 @@ fn on_exit_order_submitted(
         return Err(PositionError::invalid_field(
             "exit_order.order_id",
             "this order id is already attached to a ladder rung",
+        ));
+    }
+    if state
+        .entry()
+        .is_some_and(|entry| entry.order_id() == order_id)
+    {
+        return Err(PositionError::invalid_field(
+            "exit_order.order_id",
+            "this order id is already the lot's entry order",
         ));
     }
 
@@ -777,8 +1017,15 @@ fn on_exit_order_submitted(
         });
     }
 
+    let phase = match (purpose, state.phase()) {
+        (Purpose::Exit | Purpose::ProtectiveExit, _) => PositionPhase::Exiting,
+        (Purpose::Reduce, PositionPhase::Open) => PositionPhase::Reducing,
+        (_, current) => current,
+    };
     Ok((
-        state.with_exit_order(order_id.clone(), order),
+        state
+            .with_exit_order(order_id.clone(), order)
+            .with_phase(phase),
         Vec::new(),
         ReasonCode::ExitOrderRegistered,
     ))
@@ -807,7 +1054,11 @@ fn on_exit_order_submitted(
 ///   than the order was ever sent for.
 ///
 /// Nothing about the position's own quantity, cost or capital moves here: a
-/// cancellation is the absence of a sale, not a sale.
+/// cancellation is the absence of a sale, not a sale. The phase does: a
+/// cancellation that leaves the order nothing to work settles it
+/// ([`settled_phase`]), so a discretionary exit the broker killed no longer
+/// leaves the lot `EXITING` — with the §7-1 lattice closed — for the rest of
+/// its life. One that leaves shares working changes nothing.
 fn on_exit_order_cancelled(
     state: &PositionState,
     order_id: &OrderId,
@@ -830,11 +1081,12 @@ fn on_exit_order_cancelled(
         return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
     }
 
-    Ok((
-        state.with_exit_order(order_id.clone(), cancelled),
-        Vec::new(),
-        ReasonCode::ExitOrderCancelled,
-    ))
+    let mut next = state.with_exit_order(order_id.clone(), cancelled);
+    if cancelled.is_done() {
+        let phase = settled_phase(state.phase(), cancelled.purpose(), next.qty(), &next);
+        next = next.with_phase(phase);
+    }
+    Ok((next, Vec::new(), ReasonCode::ExitOrderCancelled))
 }
 
 // ── fills ────────────────────────────────────────────────────────────────────
@@ -842,8 +1094,8 @@ fn on_exit_order_cancelled(
 /// Applies a fill to the book.
 ///
 /// Every fill names its broker order and states its side. A buy is attributed
-/// to the rung that submitted that order; a sell is attributed to the
-/// [`crate::ExitOrder`] registered under it by
+/// to the rung that submitted that order, or to the lot's entry order; a sell
+/// is attributed to the [`crate::ExitOrder`] registered under it by
 /// [`PositionEvent::ExitOrderSubmitted`]. Attribution is by order id, never by
 /// balance difference (`STRATEGY.md` §14 "rung 귀속은 잔고 차분이 아니라
 /// order_id 로만"), and the order's own remainder is the ceiling — not the
@@ -960,6 +1212,7 @@ fn on_fill(
                 ));
             }
 
+            let purpose = exit_order.purpose();
             let exit_order = exit_order
                 .apply_fill(filled_qty)
                 .map_err(|err| under_order(err, order_id))?;
@@ -981,32 +1234,41 @@ fn on_fill(
                 .with_book(new_qty, new_cost, state.avg_price())
                 .with_exit_order(order_id.clone(), exit_order)
                 .with_applied_fill(fill_id.clone(), facts)?;
+            // A sale that empties the lot while a buy is still working does not
+            // close it over that buy: the buy could fill after the close into
+            // a book that refuses it, leaving shares at the broker nothing
+            // tracks. It is asked to cancel instead, and the lot stays open
+            // until it is gone (safety audit S2-2).
+            let mut intents = Vec::new();
             if new_qty.raw() == 0 {
-                next = next
-                    .with_phase(PositionPhase::Closed)
-                    .with_protection_due(None);
+                next = next.with_protection_due(None);
+                let (reaped, reaps) = reap_working_buys(&next)?;
+                next = reaped;
+                intents = reaps;
             }
-            Ok((next, Vec::new(), code))
+            // The fill that finishes its order settles the phase; a part-fill
+            // leaves the reduce or exit in progress. A flat lot is always
+            // settled — it closes, or, with a buy still live, it stays open.
+            if exit_order.is_done() || new_qty.raw() == 0 {
+                let phase = settled_phase(state.phase(), purpose, new_qty, &next);
+                next = next.with_phase(phase);
+            }
+            Ok((next, intents, code))
         }
         Side::Buy => {
             let id = order_id;
-            let (index, rung) = state
-                .ladder()
-                .by_order(id)
+            let at = find_buy_order(state, id)
                 .ok_or_else(|| PositionError::UnattributedFill(id.to_string()))?;
-            if !rung.status().is_open() {
+            let (status, order) = buy_progress(state, at)?;
+            if !status.is_open() {
                 return Err(PositionError::UnplannedAdd(format!(
-                    "order {id} is {} and cannot take a fill",
-                    rung.status()
+                    "order {id} is {status} and cannot take a fill"
                 )));
             }
-            let order = rung
-                .order()
-                .ok_or(PositionError::CorruptState("open rung without an order"))?;
 
-            // The rung already carries shares reconciliation counted without
+            // The order already carries shares reconciliation counted without
             // an identity, so this fill is either the *name* of one of them or
-            // a further purchase, and the rung's own conservation equation
+            // a further purchase, and the order's own conservation equation
             // cannot tell them apart — it passed either way, and 105 broker
             // shares became a local 110 (`GPT-AUTO-CHECK-8c-0009` P0-2). The
             // SELL side has held such a fill since `GPT-AUTO-CHECK-8c-0008`
@@ -1045,7 +1307,7 @@ fn on_fill(
             let status = if progress.is_done() {
                 RungStatus::Filled
             } else {
-                rung.status()
+                status
             };
 
             let new_qty = Qty::new(
@@ -1069,16 +1331,16 @@ fn on_fill(
             // exact cost, so the rounding cannot drift the budget.
             let new_avg = Price::new(ceil_div(new_cost.raw(), new_qty.raw()), scale)?;
 
-            let ladder = state
-                .ladder()
-                .replace(index, rung.with_order(progress, status))?;
             let reservation = state.reservation().commit_filled(filled_qty)?;
 
-            let mut next = state
-                .with_book(new_qty, new_cost, new_avg)
-                .with_ladder(ladder)
-                .with_reservation(reservation)
-                .with_applied_fill(fill_id.clone(), facts)?;
+            let mut next = with_buy_progress(
+                &state.with_book(new_qty, new_cost, new_avg),
+                at,
+                progress,
+                status,
+            )?
+            .with_reservation(reservation)
+            .with_applied_fill(fill_id.clone(), facts)?;
 
             // §7 "불타기 수학": after an add the stop moves to
             // `new_avg − 1R/new_qty` when that is higher than the current stop.
@@ -1127,11 +1389,12 @@ fn on_lost_ack(state: &PositionState) -> Result<Mechanical, PositionError> {
 ///
 /// Two kinds, because this position sends two kinds of order:
 ///
-/// * A **rung** order is live while its rung is open — `Working` or
-///   `CancelPending`. Both can still fill, so both still need their remainder
-///   reserved. This is deliberately *not* [`crate::PlannedLadder::open`],
-///   which answers the narrower question "what does a kill have to ask to
-///   cancel" and therefore skips the rungs whose cancel is already in flight.
+/// * A **buy** order — a rung's, or the entry's — is live while it is open,
+///   `Working` or `CancelPending`. Both can still fill, so both still need
+///   their remainder reserved. This is deliberately *not*
+///   [`crate::PlannedLadder::open`], which answers the narrower question "what
+///   does a kill have to ask to cancel" and therefore skips the rungs whose
+///   cancel is already in flight.
 /// * A registered [`ExitOrder`] is live while it still has shares
 ///   outstanding. It owns no *capital* — a sell reserves nothing — but it owns
 ///   part of the position's **sell capacity**, and a reconciliation that
@@ -1145,12 +1408,16 @@ fn live_order_ids(state: &PositionState) -> Vec<OrderId> {
         .iter()
         .filter(|rung| rung.status().is_open())
         .filter_map(|rung| rung.order().map(|order| order.order_id().clone()));
+    let entry = state
+        .entry()
+        .filter(|entry| entry.status().is_open())
+        .map(|entry| entry.order_id().clone());
     let exits = state
         .exit_orders()
         .iter()
         .filter(|(_, order)| order.outstanding_raw() > 0)
         .map(|(order_id, _)| order_id.clone());
-    rungs.chain(exits).collect()
+    rungs.chain(entry).chain(exits).collect()
 }
 
 /// How one reconciled order's filled quantity divides between the fills that
@@ -1290,20 +1557,31 @@ fn promote_fills(
 /// `Open` regardless dropped the manager lock a full exit holds
 /// (`GPT-AUTO-CHECK-8c-0009` P1-6).
 ///
-/// | broker net | outstanding exit orders | phase |
-/// |---|---|---|
-/// | `0` | any | `Closed` |
-/// | `> 0` | one is `EXIT` or `PROTECTIVE_EXIT` | `Exiting` |
-/// | `> 0` | only `REDUCE` | `Reducing` |
-/// | `> 0` | none | `Open` |
+/// | broker net | outstanding exit orders | buy orders | phase |
+/// |---|---|---|---|
+/// | `0` | any | one still live | `Open` — it can still buy into the lot |
+/// | `0` | any | none live | `Closed` |
+/// | `> 0` | one is `EXIT` or `PROTECTIVE_EXIT` | any | `Exiting` |
+/// | `> 0` | only `REDUCE` | any | `Reducing` |
+/// | `> 0` | none | any | `Open` |
 ///
-/// No new state and no new field: [`ExitOrder::purpose`] and
-/// [`ExitOrder::outstanding_raw`] are both already the registry's own.
-fn reconciled_phase(net: Qty, exit_orders: &BTreeMap<OrderId, ExitOrder>) -> PositionPhase {
+/// No new state and no new field: [`ExitOrder::purpose`],
+/// [`ExitOrder::outstanding_raw`] and the buy orders' statuses are all
+/// already the books' own. `lot` is read for its books only — the rungs, the
+/// entry and the exit registry as they stand after the step that settles the
+/// phase; the net is the caller's.
+fn reconciled_phase(net: Qty, lot: &PositionState) -> PositionPhase {
     if net.raw() == 0 {
+        if lot.has_live_buy() {
+            return PositionPhase::Open;
+        }
         return PositionPhase::Closed;
     }
-    let working = || exit_orders.values().filter(|o| o.outstanding_raw() > 0);
+    let working = || {
+        lot.exit_orders()
+            .values()
+            .filter(|o| o.outstanding_raw() > 0)
+    };
     if working().any(|order| matches!(order.purpose(), Purpose::Exit | Purpose::ProtectiveExit)) {
         return PositionPhase::Exiting;
     }
@@ -1311,6 +1589,94 @@ fn reconciled_phase(net: Qty, exit_orders: &BTreeMap<OrderId, ExitOrder>) -> Pos
         return PositionPhase::Reducing;
     }
     PositionPhase::Open
+}
+
+/// The phase once one registered reduce order has stopped working — filled
+/// out, or cancelled down to nothing live.
+///
+/// `REDUCING` and `EXITING` used to be left only through an attributed
+/// `Reconciled`: a take-profit that filled, or an exit the broker confirmed
+/// cancelled, left the lot claiming a working order forever, and under
+/// `EXITING` the §7-1 lattice is closed. Local fills and cancellations are not
+/// broker truth about the whole lot, so this does not pretend a
+/// reconciliation happened; it reads the same registry by the same rule
+/// ([`reconciled_phase`]) at the moment that registry changes.
+///
+/// One exception, and it is the next failure boundary of the rule: a `REDUCE`
+/// order finishing while the lot is `EXITING` does not end the exit. A full
+/// exit cannot be registered while a take-profit still promises shares, so
+/// the runner cancels the take-profit first and registers the exit second
+/// (cancel first, then replace); the take-profit's end is the exit making
+/// room, not the exit finishing. Only an exit-purpose order resolving can
+/// release `EXITING`, and only when no other exit-purpose order is still
+/// working ([`reconciled_phase`]) — a flat lot is settled whatever finished.
+fn settled_phase(
+    current: PositionPhase,
+    finished: Purpose,
+    net: Qty,
+    lot: &PositionState,
+) -> PositionPhase {
+    if current == PositionPhase::Exiting && finished == Purpose::Reduce && net.raw() > 0 {
+        return PositionPhase::Exiting;
+    }
+    reconciled_phase(net, lot)
+}
+
+/// Resolves one buy order — a rung's or the entry's — against its reconciled
+/// allocation, by one rule for both books.
+///
+/// A reconciliation that raises the order's cumulative without naming a fill
+/// leaves that many shares unnamed, and a late named BUY fill on the order is
+/// then held rather than applied twice (`GPT-AUTO-CHECK-8c-0009` P0-2).
+///
+/// The cumulative figures only grow ([`OrderProgress::refuse_regression`]):
+/// broker truth that un-buys or un-cancels shares contradicts the book rather
+/// than correcting it, on this side exactly as on the sell side.
+///
+/// The status follows what the broker says is left: shares still working keep
+/// the order open, a finished order that bought something is filled, one that
+/// bought nothing is reaped. An order whose cancel was requested stays
+/// `CANCEL_PENDING` while the broker still reports shares working: the truth
+/// says the order is live, not that the request was refused, and reading it
+/// as `WORKING` forgot the request — a kill's among them (safety audit S2-4).
+fn reconcile_buy_order(
+    state: &PositionState,
+    status: RungStatus,
+    order: &OrderProgress,
+    allocation: &ReconciledOrder,
+) -> Result<(OrderProgress, RungStatus, Vec<FillId>), PositionError> {
+    order.refuse_regression(allocation.cumulative_filled, allocation.cancelled)?;
+    let delta = allocation
+        .cumulative_filled
+        .raw()
+        .checked_sub(order.cumulative_filled().raw())
+        .ok_or(PositionError::Overflow("reconciled.rung_delta"))?;
+    let Attribution { named, unnamed } = judge_held_fills(
+        state,
+        &allocation.order_id,
+        Side::Buy,
+        order.unnamed_filled().raw(),
+        delta,
+        allocation.counted_fill_ids.as_deref(),
+    )?;
+    let progress = order.reconciled(
+        allocation.cumulative_filled,
+        allocation.remaining,
+        allocation.cancelled,
+        Qty::new(unnamed, 0)?,
+    )?;
+    let status = if allocation.remaining.raw() > 0 {
+        if status == RungStatus::CancelPending {
+            RungStatus::CancelPending
+        } else {
+            RungStatus::Working
+        }
+    } else if allocation.cumulative_filled.raw() > 0 {
+        RungStatus::Filled
+    } else {
+        RungStatus::Reaped
+    };
+    Ok((progress, status, named))
 }
 
 /// Settles recovery from execution's reconciliation.
@@ -1337,10 +1703,13 @@ fn reconciled_phase(net: Qty, exit_orders: &BTreeMap<OrderId, ExitOrder>) -> Pos
 /// # Both kinds of order are attributed here
 ///
 /// An allocation names a broker order id, and this position sends two kinds:
-/// a rung's buy ([`crate::LadderRung`]) and a registered reduce order
-/// ([`ExitOrder`]). Both are resolved by the same loop — rung first, exit
-/// registry second — so that a reduce order whose acknowledgement was lost has
-/// the same way home as a rung's: an attributed broker truth. Until it had
+/// a buy — a rung's ([`crate::LadderRung`]) or the entry's ([`crate::EntryOrder`]) —
+/// and a registered reduce order ([`ExitOrder`]). All are resolved by the same
+/// loop — rung, entry, exit registry — so that a reduce order whose
+/// acknowledgement was lost has the same way home as a rung's: an attributed
+/// broker truth. The entry is judged by the rung's own rule
+/// ([`reconcile_buy_order`]), and a flat lot with a buy the truth leaves live
+/// stays open rather than closed ([`reconciled_phase`]). Until it had
 /// one, [`live_order_ids`] could not see it and `ladder.by_order` could not
 /// find it, so the truth that named it was refused as an unattributed fill
 /// and the lot stayed frozen for the rest of its life
@@ -1428,7 +1797,7 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
         let Some(counted) = allocation.counted_fill_ids.as_deref() else {
             continue;
         };
-        let side = if state.ladder().by_order(&allocation.order_id).is_some() {
+        let side = if find_buy_order(state, &allocation.order_id).is_some() {
             Side::Buy
         } else if state.exit_orders().contains_key(&allocation.order_id) {
             Side::Sell
@@ -1464,6 +1833,7 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
         .collect();
 
     let mut ladder = state.ladder().clone();
+    let mut entry = state.entry().cloned();
     let mut exit_orders = state.exit_orders().clone();
     let mut promoted: Vec<FillId> = Vec::new();
     for allocation in &truth.orders {
@@ -1472,13 +1842,18 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
         let planned = ladder
             .by_order(&allocation.order_id)
             .map(|(index, rung)| (index, rung.clone()));
+        let entered = entry
+            .as_ref()
+            .filter(|entry| entry.order_id() == &allocation.order_id)
+            .cloned();
+        let registered = exit_orders.contains_key(&allocation.order_id);
         // One broker order id belongs to one book. The registration gates keep
-        // the two apart on the way in and `check_state_wellformed` keeps a
-        // restored document from carrying the overlap, so an id in both here is
-        // a state neither gate can produce — refused rather than resolved
-        // against whichever book is consulted first
+        // the books apart on the way in and `check_state_wellformed` keeps a
+        // restored document from carrying an overlap, so an id in two of them
+        // here is a state neither gate can produce — refused rather than
+        // resolved against whichever book is consulted first
         // (`GPT-AUTO-CHECK-8c-0009` P0-3).
-        if planned.is_some() && exit_orders.contains_key(&allocation.order_id) {
+        if planned.is_some() && registered {
             return Err(PositionError::invalid_field(
                 "reconciled.orders",
                 &format!(
@@ -1487,49 +1862,36 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
                 ),
             ));
         }
+        if entered.is_some() && (planned.is_some() || registered) {
+            return Err(PositionError::invalid_field(
+                "reconciled.orders",
+                &format!(
+                    "order {} is registered as both the entry order and another order",
+                    allocation.order_id
+                ),
+            ));
+        }
         if let Some((index, rung)) = planned {
             let order = rung
                 .order()
                 .ok_or(PositionError::CorruptState("attributed rung has no order"))?;
-            // The BUY side of the same judgment the reduce registry gets: a
-            // reconciliation that raises a rung's cumulative without naming a
-            // fill leaves that many shares unnamed, and a late named BUY fill
-            // on the order is then held rather than applied twice
-            // (`GPT-AUTO-CHECK-8c-0009` P0-2).
-            let delta = allocation
-                .cumulative_filled
-                .raw()
-                .checked_sub(order.cumulative_filled().raw())
-                .ok_or(PositionError::Overflow("reconciled.rung_delta"))?;
-            let Attribution { named, unnamed } = judge_held_fills(
-                state,
-                &allocation.order_id,
-                Side::Buy,
-                order.unnamed_filled().raw(),
-                delta,
-                allocation.counted_fill_ids.as_deref(),
-            )?;
-            let progress = order.reconciled(
-                allocation.cumulative_filled,
-                allocation.remaining,
-                allocation.cancelled,
-                Qty::new(unnamed, 0)?,
-            )?;
-            let status = if allocation.remaining.raw() > 0 {
-                RungStatus::Working
-            } else if allocation.cumulative_filled.raw() > 0 {
-                RungStatus::Filled
-            } else {
-                RungStatus::Reaped
-            };
+            let (progress, status, named) =
+                reconcile_buy_order(state, rung.status(), order, allocation)?;
             ladder = ladder.replace(index, rung.with_order(progress, status))?;
             promoted.extend(named);
             continue;
         }
+        if let Some(opened) = entered {
+            let (progress, status, named) =
+                reconcile_buy_order(state, opened.status(), opened.order(), allocation)?;
+            entry = Some(opened.with_order(progress, status));
+            promoted.extend(named);
+            continue;
+        }
 
-        // Not a rung: the other kind of order this position sends. An id that
-        // is in neither book is attributable to nothing, which is the one
-        // answer a reconciliation may not guess at (`STRATEGY.md` §14).
+        // Not a buy: the other kind of order this position sends. An id that
+        // is in no book is attributable to nothing, which is the one answer a
+        // reconciliation may not guess at (`STRATEGY.md` §14).
         let Some(registered) = exit_orders.get(&allocation.order_id) else {
             return Err(PositionError::UnattributedFill(
                 allocation.order_id.to_string(),
@@ -1571,23 +1933,34 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
     // the same fill a duplicate rather than a sale.
     let (fills, pending) = promote_fills(state, &promoted)?;
 
-    // The reservation is derived from the order book, not from the allocation
-    // list. An order the allocation skipped therefore keeps contributing its
-    // last known remainder instead of silently contributing zero.
+    // The reservation is derived from the order books, not from the
+    // allocation list. An order the allocation skipped therefore keeps
+    // contributing its last known remainder instead of silently contributing
+    // zero. Both buy books back the same claim: the rungs' and the entry's.
     let mut reserved_total: i64 = 0;
     let mut committed_total: i64 = 0;
-    for rung in ladder.rungs() {
-        let Some(order) = rung.order() else {
-            continue;
-        };
+    let buys = ladder
+        .rungs()
+        .iter()
+        .filter_map(|rung| rung.order().map(|order| (rung.status(), order)))
+        .chain(entry.as_ref().map(|entry| (entry.status(), entry.order())));
+    for (status, order) in buys {
         committed_total = committed_total
             .checked_add(order.cumulative_filled().raw())
             .ok_or(PositionError::Overflow("reconciled.committed_total"))?;
-        if rung.status().is_open() {
+        if status.is_open() {
             reserved_total = reserved_total
                 .checked_add(order.remaining_qty().raw())
                 .ok_or(PositionError::Overflow("reconciled.reserved_total"))?;
         }
+    }
+
+    let mut booked = state
+        .with_ladder(ladder)
+        .with_exit_orders(exit_orders)
+        .with_fill_ledgers(fills, pending);
+    if let Some(entry) = entry {
+        booked = booked.with_entry(entry);
     }
 
     if !omitted.is_empty() && reservation.saga() == SagaState::RecoveryLock {
@@ -1597,10 +1970,7 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
         reservation = reservation
             .retain_locked(Qty::new(reserved_total, 0)?, Qty::new(committed_total, 0)?)?;
         return Ok((
-            state
-                .with_ladder(ladder)
-                .with_exit_orders(exit_orders)
-                .with_fill_ledgers(fills, pending)
+            booked
                 .with_reservation(reservation)
                 .with_phase(PositionPhase::UnknownRecovery),
             Vec::new(),
@@ -1621,7 +1991,7 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
     // honest answer is to refuse it and stay in recovery rather than to book a
     // position the registry contradicts.
     let mut promised: i64 = 0;
-    for order in exit_orders.values() {
+    for order in booked.exit_orders().values() {
         promised = promised
             .checked_add(order.outstanding_raw())
             .ok_or(PositionError::Overflow("reconciled.exit_outstanding"))?;
@@ -1637,12 +2007,9 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
     }
 
     let cost_basis = checked_mul_qty_price("reconciled.cost_basis", truth.qty, truth.avg_price)?;
-    let phase = reconciled_phase(truth.qty, &exit_orders);
-    let mut next = state
+    let phase = reconciled_phase(truth.qty, &booked);
+    let mut next = booked
         .with_book(truth.qty, cost_basis, truth.avg_price)
-        .with_ladder(ladder)
-        .with_exit_orders(exit_orders)
-        .with_fill_ledgers(fills, pending)
         .with_phase(phase)
         .with_reservation(reservation);
     if truth.qty.raw() == 0 {
