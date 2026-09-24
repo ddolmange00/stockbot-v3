@@ -21,6 +21,14 @@
 //! `strategy_id`/`version` which cannot form a [`CandidateId`] (`:` or `@`
 //! inside it) fails here rather than at the first persisted candidate.
 //!
+//! # Discovery rule
+//!
+//! A pinned `discovery.policy_ref` must name a rule this build implements, and
+//! the package's discovery axis, primary/context timeframes and scenario
+//! horizon must be the rule's
+//! ([`crate::registry::policy::check_discovery_fit`]:
+//! [`CompileError::PolicyParamInvalid`], [`CompileError::PolicyIncompatible`]).
+//!
 //! # Open sections
 //!
 //! `strategies/schema/strategy_package.v1.json` leaves the bodies of
@@ -75,12 +83,13 @@ const PROBE_SCENARIO_ID: &str = "COMPILE_PROBE";
 /// Checks every package-level semantic invariant.
 ///
 /// The order is fixed so a package with several defects always reports the same
-/// first one: scenario, capital, sizing-field consistency, then the open-section
-/// declarations the compiler requires — the position owner, the position and
-/// exit grammars, the execution semantics.
+/// first one: scenario, the discovery rule's fit, capital, sizing-field
+/// consistency, then the open-section declarations the compiler requires — the
+/// position owner, the position and exit grammars, the execution semantics.
 pub fn semantic_invariants(package: &ResolvedPackage) -> Result<(), CompileError> {
     let raw = &package.raw;
     scenario_invariants(&raw.identity, &raw.scenario)?;
+    crate::registry::policy::check_discovery_fit(package)?;
     capital_invariants(&raw.capital_policy)?;
     finite_numbers(package)?;
     if matches!(raw.capital_policy, RawCapitalPolicy::TargetWeight { .. }) {

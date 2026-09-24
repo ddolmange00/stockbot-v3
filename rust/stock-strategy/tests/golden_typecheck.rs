@@ -548,6 +548,7 @@ fn bare_ir() -> NormalizedStrategyIr {
             primary_tf: Timeframe::D1,
             context_tf: Vec::new(),
             trigger_tf: Vec::new(),
+            policy_ref: None,
         },
         scenario: NormalizedScenario {
             horizon: Horizon::Days,

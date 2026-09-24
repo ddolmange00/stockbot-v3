@@ -1,11 +1,12 @@
 //! Builtin policy library and registry for stage 3 (Resolve Policy Refs).
 //!
 //! Every registered id is a name that an authoring package actually references
-//! (the lead code map's two package drafts) and whose meaning is fixed by a
-//! canonical sentence in `STRATEGY.md` plus the current Python baseline. No id
-//! is invented here: a policy whose canonical name does not exist is absent,
-//! and a package that references it fails with `UnresolvedRef` rather than
-//! resolving to a fabricated entry.
+//! (the lead code map's two package drafts, and the discovery rule of S-4b lead
+//! decision C14) and whose meaning is fixed by a canonical sentence in
+//! `STRATEGY.md` plus the current Python baseline. No id is invented here: a
+//! policy whose canonical name does not exist is absent, and a package that
+//! references it fails with `UnresolvedRef` rather than resolving to a
+//! fabricated entry.
 //!
 //! What the builtin deliberately does NOT carry:
 //! - `dependencies` is empty for every builtin policy. The canon declares no
@@ -18,9 +19,13 @@
 //!   names no number (each value cites its source below). Stage 7 writes them
 //!   into the IR, so no default is hidden from the package
 //!   (`plan/impl/IMP-30-STRATEGY.md:72-83`).
-//! - `required_capabilities` and `features` are empty: the capability registry
-//!   is W3/S8 E work and the canon has no policy-to-capability table, so any
-//!   binding written here would be unverified.
+//! - `features` is empty, and so is `required_capabilities` for every policy
+//!   but a discovery rule: the canon has no policy-to-capability table, so any
+//!   other binding written here would be unverified. A discovery rule is the
+//!   one exception because its producer fixes the binding — its detectors read
+//!   the completed bars of one timeframe ([`DiscoveryRule::detection_tf`]) — so
+//!   it requires `OHLCV.<that timeframe>` and `CAPABILITY_CHECK` refuses a
+//!   package that does not declare those bars in `data_contract.required[]`.
 //!
 //! Reference grammar (compiler convention, not a schema change): a
 //! `policy_ref` is `ID` or `ID@VERSION`.
@@ -30,16 +35,43 @@
 //! bare `ID` resolves to the highest registered version and is written into the
 //! IR with that exact version: the pin is expanded at compile time, never
 //! deferred to runtime.
+//!
+//! # Discovery rules
+//!
+//! `discovery.policy_ref` names the rule that creates a package's candidates
+//! (`STRATEGY.md:139` 탐색 규칙; S-4b lead decision C14, schema-first). The
+//! rule is a plug-in: the Scanner Core runs the rule a package pins and never
+//! picks one by strategy id (`plan/impl/IMP-30-STRATEGY.md:271`). What a rule
+//! fixes — the structural scope its candidates are identified by, their
+//! horizon, the discovery axis, the timeframe its detectors read and the
+//! detectors themselves — is [`DiscoveryRule`], one variant per registered
+//! `(id, version)`; the IR carries only the pin
+//! ([`crate::ir::NormalizedDiscovery::policy_ref`]), and [`DiscoveryRule::of`]
+//! turns it back into the rule. [`check_discovery_fit`] refuses a package whose
+//! own declarations contradict the rule it pins.
+//!
+//! A registered discovery policy that no [`DiscoveryRule`] implements resolves
+//! but never compiles, like a position or exit policy without a grammar.
+//!
+//! `SemanticAbiV1` has no discovery axis, so a discovery pin moves the package
+//! hash (its `policy:<id>` dependency) and the body digest (`ir_hash`) but not
+//! the decision fingerprint — as an exit policy version does
+//! ([`crate::fingerprint`]).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use stock_data::feature_registry::SemVer;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::discovery::DiscoveryAxis;
+use stock_domain::scenario::Horizon;
 use thiserror::Error;
 
-use crate::ir::FeatureRequirement;
+use crate::error::CompileError;
+use crate::ir::{FeatureRequirement, ResolvedPackage};
 use crate::policy_params::{ExitPriority, PolicyGrammar, PositionGrammar};
-use crate::registry::capability::CapabilityId;
+use crate::registry::capability::{CapabilityId, OHLCV_FAMILY};
+use crate::resolve::DISCOVERY_REF_PATH;
 
 /// Registry discriminator only; the actual capital policy is domain-owned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -66,6 +98,10 @@ pub enum PolicyKind {
     /// those entries as strings would keep an unresolved string reference in the
     /// IR (`plan/impl/IMP-30-STRATEGY.md:274`).
     Scenario,
+    /// Discovery rule (`discovery.policy_ref`): which structure × event
+    /// creates a candidate (`STRATEGY.md:139`). Implemented by a
+    /// [`DiscoveryRule`].
+    Discovery,
 }
 
 impl PolicyKind {
@@ -83,6 +119,7 @@ impl PolicyKind {
             Self::Tranche => "TRANCHE",
             Self::AccumulationPlan => "ACCUMULATION_PLAN",
             Self::Scenario => "SCENARIO",
+            Self::Discovery => "DISCOVERY",
         }
     }
 }
@@ -297,6 +334,194 @@ impl PolicyRegistry {
     }
 }
 
+/// Structural scope of every [`DiscoveryRule::D1BreakoutDetectorsV1`]
+/// candidate (S-4b lead decision C15).
+///
+/// A constant of the rule rather than a value per detection, so the candidate
+/// identity `instrument : strategy@version : scope : horizon : epoch` is one
+/// per instrument — the grain the Family and the `STRUCTURE.BREAKOUT` facts
+/// are kept at. It is a [`stock_domain::candidate::CandidateId`] part, so it
+/// holds neither `:` nor `@`.
+pub const D1_BREAKOUT_SCOPE: &str = "D1_BREAKOUT";
+
+/// The discovery rules this build implements, one per registered
+/// `(id, version)` of kind [`PolicyKind::Discovery`] (module doc, "Discovery
+/// rules").
+///
+/// A rule's facts are constants of its pinned version: a rule that detects
+/// differently is a new version, and a package frozen against the old one keeps
+/// the old one (`dependency_versions`, `policy:<id>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiscoveryRule {
+    /// `D1_BREAKOUT_DETECTORS_V1@1.0.0`: a candidate for a completed D1 close
+    /// that one of the two v1 detectors fires on — the 52-week momentum
+    /// breakout or the rectangle breakout (`rust/stock-data/src/structure/breakout.rs`
+    /// `momentum_52w`, `rectangle`; legacy `stockbot/strategies/engine_registry.py:150,205`).
+    D1BreakoutDetectorsV1,
+}
+
+impl DiscoveryRule {
+    /// Every rule this build implements.
+    pub const ALL: [DiscoveryRule; 1] = [DiscoveryRule::D1BreakoutDetectorsV1];
+
+    /// The policy id a package pins in `discovery.policy_ref`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::D1BreakoutDetectorsV1 => "D1_BREAKOUT_DETECTORS_V1",
+        }
+    }
+
+    /// The one version the rule implements.
+    pub const fn version(self) -> &'static str {
+        match self {
+            Self::D1BreakoutDetectorsV1 => BUILTIN_VERSION,
+        }
+    }
+
+    /// `ID@VERSION`, the spelling of [`PolicyRef::pin`].
+    pub fn pin(self) -> String {
+        format!("{}@{}", self.id(), self.version())
+    }
+
+    /// The rule `reference` pins: an exact `(id, version)` of kind
+    /// [`PolicyKind::Discovery`] this build implements. Another id, another
+    /// version or another kind is `None` — never the nearest rule.
+    pub fn of(reference: &PolicyRef) -> Option<DiscoveryRule> {
+        Self::ALL.into_iter().find(|rule| {
+            reference.kind == PolicyKind::Discovery
+                && reference.id == rule.id()
+                && reference.version == rule.version()
+        })
+    }
+
+    /// The structural scope every candidate of the rule is identified by.
+    pub const fn structural_scope(self) -> &'static str {
+        match self {
+            Self::D1BreakoutDetectorsV1 => D1_BREAKOUT_SCOPE,
+        }
+    }
+
+    /// The horizon of the rule's candidates. A candidate takes its signal's
+    /// horizon, so a package pinning the rule must declare the same
+    /// `scenario.horizon` ([`check_discovery_fit`]).
+    ///
+    /// `DAYS` for the D1 breakout: the swing breakout's queue lives five
+    /// trading days (`STRATEGY.md` §4 TTL).
+    pub const fn horizon(self) -> Horizon {
+        match self {
+            Self::D1BreakoutDetectorsV1 => Horizon::Days,
+        }
+    }
+
+    /// The discovery axis the rule searches on (`STRATEGY.md:131`): a
+    /// breakout detector reads chart structure.
+    pub const fn discovery_axis(self) -> DiscoveryAxis {
+        match self {
+            Self::D1BreakoutDetectorsV1 => DiscoveryAxis::Structural,
+        }
+    }
+
+    /// The timeframe whose completed bars the detectors read.
+    pub const fn detection_tf(self) -> Timeframe {
+        match self {
+            Self::D1BreakoutDetectorsV1 => Timeframe::D1,
+        }
+    }
+
+    /// The detectors whose detections create candidates, as the
+    /// `STRUCTURE.BREAKOUT` `breakout_detector` codes they publish
+    /// (`rust/stock-data/src/structure/breakout.rs` `Detector::code`). A
+    /// detection by any other detector is not this rule's.
+    pub const fn detectors(self) -> &'static [&'static str] {
+        match self {
+            Self::D1BreakoutDetectorsV1 => &["MOMENTUM_52W", "RECTANGLE"],
+        }
+    }
+
+    /// The capability the rule reads: the bars of [`Self::detection_tf`]. The
+    /// registered policy requires it, so `CAPABILITY_CHECK` refuses a package
+    /// that does not declare it in `data_contract.required[]`.
+    pub fn detection_bars(self) -> CapabilityId {
+        CapabilityId(format!("{OHLCV_FAMILY}.{}", self.detection_tf().code()))
+    }
+}
+
+/// `SEMANTIC_INVARIANTS` (stage 6): a package's own declarations against the
+/// discovery rule its `discovery.policy_ref` pins.
+///
+/// A package that pins no discovery policy selects no rule, so there is
+/// nothing to fit. Otherwise, in this order:
+///
+/// | refusal | when |
+/// |---|---|
+/// | [`CompileError::PolicyParamInvalid`] on `discovery.policy_ref` | the site was not resolved by `RESOLVE_REFS` (a direct call only), or the pin names no rule this build implements — as a position or exit pin without a grammar is refused |
+/// | [`CompileError::PolicyIncompatible`], axis `discovery.discovery_axis` | the package declares another axis: the rule *is* its discovery |
+/// | [`CompileError::PolicyIncompatible`], axis `discovery.primary_tf / discovery.context_tf` | neither names the rule's detection timeframe, the structure the rule reads |
+/// | [`CompileError::PolicyIncompatible`], axis `scenario.horizon` | another horizon: a candidate takes its signal's horizon and a scenario of another horizon is refused when it is attached, so the package would compile and never reach `SCENARIO_READY` |
+///
+/// The detection bars themselves are a `required[]` declaration through the
+/// registered policy's `required_capabilities`, which `CAPABILITY_CHECK`
+/// enforces before this stage runs.
+pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError> {
+    let raw = &package.raw;
+    let Some(authored) = raw.discovery.policy_ref.as_deref() else {
+        return Ok(());
+    };
+    let invalid = |constraint: String| CompileError::PolicyParamInvalid {
+        section: "discovery".to_owned(),
+        key: "policy_ref".to_owned(),
+        value: authored.to_owned(),
+        constraint,
+    };
+    let spec = package
+        .policies
+        .get(DISCOVERY_REF_PATH)
+        .ok_or_else(|| invalid("not resolved by RESOLVE_REFS".to_owned()))?;
+    let pin = &spec.reference;
+    let rule = DiscoveryRule::of(pin).ok_or_else(|| {
+        invalid(format!(
+            "resolves to {}, which no discovery rule of this build implements",
+            pin.pin()
+        ))
+    })?;
+    let incompatible =
+        |axis: &str, expected: String, actual: String| CompileError::PolicyIncompatible {
+            position: pin.pin(),
+            axis: axis.to_owned(),
+            expected,
+            actual,
+        };
+
+    let axis = raw.discovery.discovery_axis;
+    if axis != rule.discovery_axis() {
+        return Err(incompatible(
+            "discovery.discovery_axis",
+            rule.discovery_axis().code().to_owned(),
+            axis.code().to_owned(),
+        ));
+    }
+    let detection = rule.detection_tf();
+    let primary = raw.discovery.primary_tf;
+    let context = raw.discovery.context_tf.as_deref().unwrap_or_default();
+    if primary != detection && !context.contains(&detection) {
+        let named: Vec<&str> = context.iter().map(|tf| tf.code()).collect();
+        return Err(incompatible(
+            "discovery.primary_tf / discovery.context_tf",
+            detection.code().to_owned(),
+            format!("{} / [{}]", primary.code(), named.join(", ")),
+        ));
+    }
+    let horizon = raw.scenario.horizon;
+    if horizon != rule.horizon() {
+        return Err(incompatible(
+            "scenario.horizon",
+            rule.horizon().code().to_owned(),
+            horizon.code().to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Every builtin policy carries the same version because the canon names one
 /// revision of each rule; `_V1` in an id is the authoring spelling, this is the
 /// resolved pin.
@@ -311,6 +536,15 @@ fn leaf(id: &str, kind: PolicyKind, tier: Tier) -> PolicySpec {
         features: Vec::new(),
         tier,
         grammar: None,
+    }
+}
+
+/// A discovery policy: its rule's detection bars are its one required
+/// capability (module doc).
+fn discovery(rule: DiscoveryRule, tier: Tier) -> PolicySpec {
+    PolicySpec {
+        required_capabilities: vec![rule.detection_bars()],
+        ..leaf(rule.id(), PolicyKind::Discovery, tier)
     }
 }
 
@@ -425,6 +659,16 @@ fn order_default(grammar: ExitPriority) -> Vec<(&'static str, toml::Value)> {
 /// it; a policy whose implementation is still missing is Tier B.
 fn builtin_specs() -> Vec<PolicySpec> {
     vec![
+        // D1 breakout discovery: a candidate for a completed D1 close one of the
+        // two v1 detectors fires on, the 52-week momentum breakout or the
+        // rectangle breakout. Scope D1_BREAKOUT, horizon DAYS, axis STRUCTURAL,
+        // requires OHLCV.D1 (DiscoveryRule::D1BreakoutDetectorsV1).
+        //   canon:  STRATEGY.md:139 (탐색 규칙) - STRATEGY.md:131 (Discovery 3축)
+        //   python: stockbot/strategies/engine_registry.py:150 rectangle_breakout_engine,
+        //           :205 momentum_breakout_engine (detect_rectangle_breakout, detect_52w_breakout)
+        //   rust:   rust/stock-data/src/structure/breakout.rs rectangle, momentum_52w
+        //   tier A (S-4b lead decision C14).
+        discovery(DiscoveryRule::D1BreakoutDetectorsV1, Tier::A),
         // SWING scenario factory: a swing setup's six coordinate axes come from
         // the playbook's own structure.
         //   canon:  STRATEGY.md:187 (coordinate axes) - STRATEGY.md:189 (stop ownership)

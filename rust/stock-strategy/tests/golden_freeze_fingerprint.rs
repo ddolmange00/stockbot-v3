@@ -31,7 +31,7 @@ use stock_strategy::freeze::{
 };
 use stock_strategy::ir::{
     CompileContext, CompiledPackage, FamilyGate, FeatureRequirement, InvalidationGuard,
-    NormalizedStrategyIr, RawPackage, ResolvedPackage,
+    NormalizedDiscovery, NormalizedStrategyIr, RawPackage, ResolvedPackage,
 };
 use stock_strategy::parse::parse;
 use stock_strategy::registry::capability::{self, CapabilityRegistry};
@@ -802,6 +802,97 @@ fn freeze_pins_every_dependency_and_refuses_a_range() {
 
     // A build token that names exactly one artifact still freezes.
     assert!(compile_tail(S04, s04_policies("0.1.0-rc1"), &fixture).is_ok());
+}
+
+/// A discovery pin is expanded into `discovery.policy_ref` and into
+/// `policy_refs`, and frozen as a `policy:<id>` dependency, so the same source
+/// with and without it are two packages. The decision fingerprint does not
+/// move — `SemanticAbiV1` has no discovery axis — so the pin is identified by
+/// the package hash (and the artifact body), as an exit policy version is.
+#[test]
+fn a_discovery_pin_is_expanded_frozen_and_moves_the_package_hash() {
+    let anchor = "trigger_tf = [\"M15\", \"M30\"]\n";
+    assert_eq!(S04.matches(anchor).count(), 1);
+    let source = S04.replace(
+        anchor,
+        &format!("{anchor}policy_ref = \"D1_BREAKOUT_DETECTORS_V1\"\n"),
+    );
+    let discovery = |version: &str| {
+        let mut policies = s04_policies("1.0.0");
+        policies.extend([policy(
+            "discovery.policy_ref",
+            "D1_BREAKOUT_DETECTORS_V1",
+            version,
+            PolicyKind::Discovery,
+            Vec::new(),
+        )]);
+        policies
+    };
+    let fixture = Fixture::new();
+    let with = compile_tail(&source, discovery("1.0.0"), &fixture).expect("must compile");
+    let without = compile_tail(S04, s04_policies("1.0.0"), &fixture).expect("must compile");
+
+    let pin = PolicyRef::new("D1_BREAKOUT_DETECTORS_V1", "1.0.0", PolicyKind::Discovery);
+    assert_eq!(with.frozen.ir.discovery.policy_ref, Some(pin.clone()));
+    assert_eq!(without.frozen.ir.discovery.policy_ref, None);
+    assert_eq!(with.frozen.ir.policy_refs.len(), 7);
+    assert_eq!(with.frozen.ir.policy_refs["D1_BREAKOUT_DETECTORS_V1"], pin);
+    assert_eq!(
+        with.frozen.ir.scenario.policy_refs,
+        without.frozen.ir.scenario.policy_refs
+    );
+
+    let deps = &with.frozen.dependency_versions;
+    assert_eq!(
+        deps[&format!("{DEP_POLICY_PREFIX}D1_BREAKOUT_DETECTORS_V1")],
+        "1.0.0"
+    );
+    assert_eq!(deps.len(), without.frozen.dependency_versions.len() + 1);
+
+    assert_ne!(with.package_hash, without.package_hash);
+    assert_ne!(with.manifest.config_hash, without.manifest.config_hash);
+    assert_eq!(with.fingerprint, without.fingerprint);
+    assert_eq!(with.abi, without.abi);
+
+    // The IR's JSON names the pin only when there is one. An absent pin is
+    // omitted rather than written as null, so the IR of a package without it
+    // is the one it had before the slot existed; both shapes read back.
+    let with_json = serde_json::to_value(&with.frozen.ir.discovery).expect("serializes");
+    let without_json = serde_json::to_value(&without.frozen.ir.discovery).expect("serializes");
+    assert_eq!(
+        with_json["policy_ref"],
+        serde_json::json!({
+            "id": "D1_BREAKOUT_DETECTORS_V1",
+            "version": "1.0.0",
+            "kind": "Discovery",
+        })
+    );
+    let keys: Vec<&str> = without_json
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        ["context_tf", "discovery_axis", "primary_tf", "trigger_tf"]
+    );
+    for (json, ir) in [
+        (with_json, &with.frozen.ir.discovery),
+        (without_json, &without.frozen.ir.discovery),
+    ] {
+        let back: NormalizedDiscovery = serde_json::from_value(json).expect("deserializes");
+        assert_eq!(&back, ir);
+    }
+
+    // A range is not a pin, here as for every policy.
+    let error = compile_tail(&source, discovery("^1"), &fixture).expect_err("must refuse");
+    assert_eq!(error.stage(), Stage::FreezeVersions);
+    let CompileError::AmbiguousVersionSpec { field, spec } = &error else {
+        panic!("unexpected diagnostic: {error:?}");
+    };
+    assert!(field.contains("D1_BREAKOUT_DETECTORS_V1"), "{field}");
+    assert_eq!(spec, "^1");
 }
 
 #[test]

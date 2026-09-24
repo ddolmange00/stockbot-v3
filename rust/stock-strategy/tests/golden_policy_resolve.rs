@@ -8,11 +8,19 @@
 
 use std::collections::BTreeSet;
 
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::candidate::CandidateId;
+use stock_domain::discovery::DiscoveryAxis;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::scenario::Horizon;
+use stock_domain::time::Pit4;
 use stock_strategy::error::{CompileError, Stage};
 use stock_strategy::ir::RawPackage;
+use stock_strategy::lifecycle::DiscoverySignal;
+use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{
-    self, CapitalPolicyKind, PolicyKind, PolicyRef, PolicyRegistry, PolicyRegistryError,
-    PolicySpec, Tier,
+    self, CapitalPolicyKind, D1_BREAKOUT_SCOPE, DiscoveryRule, PolicyKind, PolicyRef,
+    PolicyRegistry, PolicyRegistryError, PolicySpec, Tier,
 };
 use stock_strategy::resolve::resolve_refs;
 
@@ -175,6 +183,13 @@ metric = "CAPITAL_RETURN"
 
 fn package(source: &str) -> RawPackage {
     toml::from_str(source).expect("fixture must deserialize into RawPackage")
+}
+
+/// `S04` with `discovery.policy_ref = reference`.
+fn with_discovery(reference: &str) -> String {
+    let anchor = r#"trigger_tf = ["M15", "M30"]"#;
+    assert_eq!(S04.matches(anchor).count(), 1, "one discovery trigger list");
+    S04.replace(anchor, &format!("{anchor}\npolicy_ref = \"{reference}\""))
 }
 
 fn synthetic(id: &str, kind: PolicyKind, dependencies: Vec<PolicyRef>) -> PolicySpec {
@@ -544,6 +559,7 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ("ACC_EXIT_V1", "EXIT", "1.0.0", "B"),
             ("ACC_PM_V1", "POSITION", "1.0.0", "B"),
             ("ACC_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "B"),
+            ("D1_BREAKOUT_DETECTORS_V1", "DISCOVERY", "1.0.0", "A"),
             ("EQUAL_12_TRANCHE_V1", "ACCUMULATION_PLAN", "1.0.0", "B"),
             ("NAV_RISK_0P5PCT_V1", "RISK_BUDGET", "1.0.0", "A"),
             (
@@ -576,9 +592,19 @@ fn every_builtin_entry_survives_the_register_gate_and_declares_no_dependency() {
             .expect("builtin must register");
         assert_eq!(spec.reference.version, policy::BUILTIN_VERSION);
         // Empty by design: the canon declares no policy-to-policy dependency
-        // and no policy-to-capability binding, so none is invented here.
+        // and no policy-to-capability table, so none is invented here. The one
+        // capability a policy requires is a discovery rule's detection bars,
+        // which the rule's producer fixes.
         assert!(spec.depends_on().is_empty(), "{}", spec.id());
-        assert!(spec.required_capabilities.is_empty(), "{}", spec.id());
+        match DiscoveryRule::of(&spec.reference) {
+            Some(rule) => assert_eq!(
+                spec.required_capabilities,
+                vec![rule.detection_bars()],
+                "{}",
+                spec.id()
+            ),
+            None => assert!(spec.required_capabilities.is_empty(), "{}", spec.id()),
+        }
         assert!(spec.features.is_empty(), "{}", spec.id());
         // Defaults exist only beside a grammar — the four position and exit
         // definitions, one per key (`golden_policy_params.rs`).
@@ -622,4 +648,217 @@ notional_policy_ref = "FIXED_NOTIONAL_V1""#,
             .values()
             .all(|spec| spec.kind() != PolicyKind::Entry)
     );
+}
+
+// --------------------------------------------------------------- discovery
+
+/// `discovery.policy_ref` is a reference site of its own kind: it resolves to
+/// the registered discovery rule, pinned exactly, next to the six pins S04
+/// already had; a package without the key has no discovery site at all.
+#[test]
+fn a_discovery_reference_resolves_to_an_exact_discovery_pin() {
+    let pins = resolved_pins(&with_discovery("D1_BREAKOUT_DETECTORS_V1"));
+    assert_eq!(pins.len(), 7);
+    assert_eq!(
+        pins[0],
+        (
+            "capital_policy.loss_definition_ref".to_owned(),
+            "STRUCTURAL_INVALIDATION_V1@1.0.0".to_owned(),
+            PolicyKind::LossDefinition,
+            Tier::A,
+        )
+    );
+    assert_eq!(
+        pins[3],
+        (
+            "discovery.policy_ref".to_owned(),
+            "D1_BREAKOUT_DETECTORS_V1@1.0.0".to_owned(),
+            PolicyKind::Discovery,
+            Tier::A,
+        )
+    );
+    let without = resolve_refs(package(S04), &PolicyRegistry::builtin()).expect("resolves");
+    assert!(!without.policies.contains_key("discovery.policy_ref"));
+    assert!(
+        without
+            .policies
+            .values()
+            .all(|spec| spec.kind() != PolicyKind::Discovery)
+    );
+
+    // An explicit pin resolves to the same reference; a version the registry
+    // does not hold is the known-id fault, not an unknown policy.
+    let pinned = resolve_refs(
+        package(&with_discovery("D1_BREAKOUT_DETECTORS_V1@1.0.0")),
+        &PolicyRegistry::builtin(),
+    )
+    .expect("an exact pin resolves");
+    assert_eq!(
+        pinned.policies["discovery.policy_ref"].reference,
+        PolicyRef::new("D1_BREAKOUT_DETECTORS_V1", "1.0.0", PolicyKind::Discovery)
+    );
+    let error = resolve_refs(
+        package(&with_discovery("D1_BREAKOUT_DETECTORS_V1@2.0.0")),
+        &PolicyRegistry::builtin(),
+    )
+    .unwrap_err();
+    assert_eq!(error.stage(), Stage::ResolveRefs);
+    assert_eq!(
+        error,
+        CompileError::PolicyVersionMissing {
+            reference: "D1_BREAKOUT_DETECTORS_V1@2.0.0".to_owned(),
+        }
+    );
+}
+
+/// A discovery rule nobody registered is an unresolved reference of the
+/// discovery kind — never a fallback to some other rule.
+#[test]
+fn an_unknown_discovery_rule_is_unresolved_with_the_discovery_kind() {
+    let error = resolve_refs(
+        package(&with_discovery("VCP_DETECTORS_V1")),
+        &PolicyRegistry::builtin(),
+    )
+    .unwrap_err();
+    assert_eq!(error.stage(), Stage::ResolveRefs);
+    assert_eq!(
+        error,
+        CompileError::UnresolvedRef {
+            kind: "DISCOVERY".to_owned(),
+            reference: "VCP_DETECTORS_V1".to_owned(),
+        }
+    );
+}
+
+/// The discovery site and the other sites do not accept each other's
+/// policies, in either direction.
+#[test]
+fn a_policy_of_another_kind_at_the_discovery_site_is_a_kind_mismatch() {
+    let error = resolve_refs(
+        package(&with_discovery("SWING_SCENARIO_FACTORY_V1")),
+        &PolicyRegistry::builtin(),
+    )
+    .unwrap_err();
+    assert_eq!(error.stage(), Stage::ResolveRefs);
+    assert_eq!(
+        error,
+        CompileError::PolicyKindMismatch {
+            reference: "SWING_SCENARIO_FACTORY_V1".to_owned(),
+            expected: "DISCOVERY".to_owned(),
+            actual: "SCENARIO".to_owned(),
+        }
+    );
+
+    let factory = r#"policy_refs = ["SWING_SCENARIO_FACTORY_V1"]"#;
+    assert!(S04.contains(factory));
+    let swapped = S04.replace(factory, r#"policy_refs = ["D1_BREAKOUT_DETECTORS_V1"]"#);
+    assert_eq!(
+        resolve_refs(package(&swapped), &PolicyRegistry::builtin()).unwrap_err(),
+        CompileError::PolicyKindMismatch {
+            reference: "D1_BREAKOUT_DETECTORS_V1".to_owned(),
+            expected: "SCENARIO".to_owned(),
+            actual: "DISCOVERY".to_owned(),
+        }
+    );
+}
+
+/// Sites resolve in schema section order, so with two faults the discovery
+/// site's is the one reported.
+#[test]
+fn the_discovery_site_is_resolved_before_every_other_site() {
+    let position = r#"policy_ref = "SWING_PM_V1""#;
+    assert!(S04.contains(position));
+    let source = with_discovery("VCP_DETECTORS_V1")
+        .replace(position, r#"policy_ref = "BREAKOUT_CONFIRM_V1""#);
+    assert_eq!(
+        resolve_refs(package(&source), &PolicyRegistry::builtin()).unwrap_err(),
+        CompileError::UnresolvedRef {
+            kind: "DISCOVERY".to_owned(),
+            reference: "VCP_DETECTORS_V1".to_owned(),
+        }
+    );
+}
+
+/// The rule a discovery pin selects, and the facts S-4b fixed for it (lead
+/// decisions C14, C15). Selection is by the exact pin; the registry holds a
+/// discovery policy for each rule this build implements, requiring the bars
+/// its detectors read.
+#[test]
+fn every_discovery_rule_is_registered_at_its_exact_pin() {
+    let rule = DiscoveryRule::D1BreakoutDetectorsV1;
+    assert_eq!(DiscoveryRule::ALL, [rule]);
+    assert_eq!(rule.id(), "D1_BREAKOUT_DETECTORS_V1");
+    assert_eq!(rule.version(), policy::BUILTIN_VERSION);
+    assert_eq!(rule.pin(), "D1_BREAKOUT_DETECTORS_V1@1.0.0");
+    assert_eq!(rule.structural_scope(), D1_BREAKOUT_SCOPE);
+    assert_eq!(D1_BREAKOUT_SCOPE, "D1_BREAKOUT");
+    assert_eq!(rule.horizon(), Horizon::Days);
+    assert_eq!(rule.discovery_axis(), DiscoveryAxis::Structural);
+    assert_eq!(rule.detection_tf(), Timeframe::D1);
+    assert_eq!(rule.detectors(), ["MOMENTUM_52W", "RECTANGLE"]);
+    assert_eq!(rule.detection_bars(), CapabilityId("OHLCV.D1".to_owned()));
+
+    let registry = PolicyRegistry::builtin();
+    for rule in DiscoveryRule::ALL {
+        let spec = registry
+            .get(rule.id(), rule.version())
+            .unwrap_or_else(|| panic!("{} is registered", rule.pin()));
+        assert_eq!(spec.kind(), PolicyKind::Discovery);
+        assert_eq!(spec.tier, Tier::A);
+        assert_eq!(spec.grammar, None);
+        assert!(spec.defaults.is_empty());
+        assert_eq!(spec.required_capabilities, vec![rule.detection_bars()]);
+        assert_eq!(DiscoveryRule::of(&spec.reference), Some(rule));
+    }
+    let registered = registry
+        .specs
+        .values()
+        .filter(|spec| spec.kind() == PolicyKind::Discovery)
+        .count();
+    assert_eq!(registered, DiscoveryRule::ALL.len());
+
+    // Exact pin only: another version, kind or id selects no rule.
+    let pin = |id: &str, version: &str, kind| PolicyRef::new(id, version, kind);
+    assert_eq!(
+        DiscoveryRule::of(&pin(
+            "D1_BREAKOUT_DETECTORS_V1",
+            "1.0.0",
+            PolicyKind::Discovery
+        )),
+        Some(rule)
+    );
+    for other in [
+        pin("D1_BREAKOUT_DETECTORS_V1", "1.1.0", PolicyKind::Discovery),
+        pin("D1_BREAKOUT_DETECTORS_V1", "1.0.0", PolicyKind::Scenario),
+        pin("SWING_SCENARIO_FACTORY_V1", "1.0.0", PolicyKind::Discovery),
+    ] {
+        assert_eq!(DiscoveryRule::of(&other), None, "{}", other.pin());
+    }
+}
+
+/// The rule's scope and horizon are what a discovery signal is built from, so
+/// they have to be a valid signal and a valid candidate identity part.
+#[test]
+fn a_rule_scope_and_horizon_form_a_candidate_identity() {
+    for rule in DiscoveryRule::ALL {
+        let at = Pit4::new(1, 2, 3, 4).expect("pit4");
+        let signal = DiscoverySignal::new(
+            InstrumentId::new("KRX:005930").expect("instrument"),
+            rule.structural_scope(),
+            rule.horizon(),
+            at,
+        )
+        .expect("the rule's scope is a valid signal scope");
+        assert_eq!(signal.structural_scope(), rule.structural_scope());
+        assert_eq!(signal.horizon(), rule.horizon());
+        CandidateId::new(
+            "KRX:005930",
+            "S04_SWING_BREAKOUT",
+            "1.0.0",
+            rule.structural_scope(),
+            rule.horizon(),
+            1,
+        )
+        .expect("the rule's scope is a valid candidate id part");
+    }
 }

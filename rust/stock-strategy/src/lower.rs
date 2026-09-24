@@ -561,6 +561,9 @@ fn requirement(item: &NormalizedCapabilityRequirement) -> wire::CapabilityRequir
     }
 }
 
+/// The discovery section. Its policy pin rides here, where a runtime selects
+/// the rule, and in `policy_refs` under its authored spelling like every pin;
+/// [`ir_hash`] covers both, and [`load_spkg`] proves both against the source.
 fn discovery(section: &NormalizedDiscovery) -> wire::Discovery {
     wire::Discovery {
         discovery_axis: section.discovery_axis.code().to_owned(),
@@ -575,6 +578,7 @@ fn discovery(section: &NormalizedDiscovery) -> wire::Discovery {
             .iter()
             .map(|tf| tf.code().to_owned())
             .collect(),
+        policy_ref: section.policy_ref.as_ref().map(policy_ref),
     }
 }
 

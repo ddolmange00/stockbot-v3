@@ -7,6 +7,7 @@
 //! compile time.
 //!
 //! Which keys are references:
+//! - `discovery.policy_ref` (the discovery rule), when declared.
 //! - `scenario.policy_refs[]` (scenario factories).
 //! - `capital_policy.*_policy_ref` / `loss_definition_ref` /
 //!   `accumulation_plan_ref`, per the declared `kind` branch.
@@ -40,6 +41,11 @@ use crate::ir::{OpenSection, RawCapitalPolicy, RawPackage, ResolvedPackage};
 use crate::registry::policy::{
     CapitalPolicyKind, PolicyKind, PolicyRef, PolicyRegistry, PolicySpec,
 };
+
+/// Source field path of the discovery rule reference. Stage 6
+/// ([`crate::registry::policy::check_discovery_fit`]) and expansion find its
+/// resolution under this key.
+pub(crate) const DISCOVERY_REF_PATH: &str = "discovery.policy_ref";
 
 /// One authoring reference site: where it is written, what it says, and the
 /// kind the site requires.
@@ -79,11 +85,20 @@ pub fn resolve_refs(
     })
 }
 
-/// Deterministic site order: scenario, capital, position, exit. The order fixes
-/// which diagnostic a package with several faults reports first, the order in
-/// which cycle roots are walked, and the order expansion pins them in.
+/// Deterministic site order: discovery, scenario, capital, position, exit —
+/// the section order of the schema. The order fixes which diagnostic a package
+/// with several faults reports first, the order in which cycle roots are
+/// walked, and the order expansion pins them in.
 pub(crate) fn reference_sites(raw: &RawPackage) -> Vec<RefSite> {
     let mut sites = Vec::new();
+
+    if let Some(reference) = raw.discovery.policy_ref.as_ref() {
+        sites.push(RefSite {
+            path: DISCOVERY_REF_PATH.to_owned(),
+            reference: reference.clone(),
+            expected: PolicyKind::Discovery,
+        });
+    }
 
     if let Some(refs) = raw.scenario.policy_refs.as_ref() {
         for (index, reference) in refs.iter().enumerate() {

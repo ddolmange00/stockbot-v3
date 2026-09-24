@@ -139,7 +139,7 @@
       }
     },
     "discovery": {
-      "description": "탐색 규칙 — 어떤 구조x사건 조합에서 후보를 만드나 (STRATEGY.md §3-5). discovery_axis 는 family 와 다른 필드이며 QUALITY 는 Family enum 에 없다.",
+      "description": "탐색 규칙 — 어떤 구조x사건 조합에서 후보를 만드나 (STRATEGY.md §3-5). discovery_axis 는 family 와 다른 필드이며 QUALITY 는 Family enum 에 없다. policy_ref(선택) = 후보를 만드는 탐색 규칙 플러그인(정책 종류 DISCOVERY, 예: D1_BREAKOUT_DETECTORS_V1)의 참조다 — Scanner Core 는 패키지가 고정한 규칙을 실행할 뿐 전략 id 로 규칙을 고르지 않는다(plan/impl/IMP-30-STRATEGY.md 금지). 규칙이 고정하는 horizon·탐색 축·탐지 TF 와 패키지 선언이 어긋나면 컴파일러가 거부한다. 미선언이면 이 패키지의 후보를 만드는 탐색 규칙이 없다.",
       "type": "object",
       "required": ["discovery_axis", "primary_tf"],
       "additionalProperties": false,
@@ -153,7 +153,8 @@
         "trigger_tf": {
           "type": "array",
           "items": { "$ref": "#/$defs/timeframe" }
-        }
+        },
+        "policy_ref": { "$ref": "#/$defs/policy_ref" }
       }
     },
     "scenario": {

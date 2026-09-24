@@ -88,6 +88,10 @@ pub struct RawDiscovery {
     pub primary_tf: Timeframe,
     pub context_tf: Option<Vec<Timeframe>>,
     pub trigger_tf: Option<Vec<Timeframe>>,
+    /// The discovery policy (`ID` or `ID@VERSION`) whose rule creates the
+    /// package's candidates, as authored; stage 3 pins it
+    /// ([`crate::registry::policy::DiscoveryRule`]).
+    pub policy_ref: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +226,16 @@ pub struct NormalizedDiscovery {
     pub primary_tf: Timeframe,
     pub context_tf: Vec<Timeframe>,
     pub trigger_tf: Vec<Timeframe>,
+    /// The exact discovery policy pin, the rule the runtime runs for this
+    /// package ([`crate::registry::policy::DiscoveryRule::of`]). `None` is a
+    /// fact, not a default: the package selects no discovery rule, so no
+    /// runtime rule creates its candidates.
+    ///
+    /// Omitted from the JSON projection when absent rather than written as
+    /// `null`: a package without the key keeps the normalized IR, and with it
+    /// the `config_hash` and `normalized_hash`, it had before the slot existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_ref: Option<PolicyRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

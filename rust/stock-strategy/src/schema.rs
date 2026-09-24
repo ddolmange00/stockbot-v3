@@ -83,7 +83,13 @@ pub const CAPABILITY_REQUIREMENT_KEYS: &[&str] = &[
     "authority",
     "trigger",
 ];
-pub const DISCOVERY_KEYS: &[&str] = &["discovery_axis", "primary_tf", "context_tf", "trigger_tf"];
+pub const DISCOVERY_KEYS: &[&str] = &[
+    "discovery_axis",
+    "primary_tf",
+    "context_tf",
+    "trigger_tf",
+    "policy_ref",
+];
 pub const SCENARIO_KEYS: &[&str] = &[
     "horizon",
     "coordinates",
@@ -215,6 +221,9 @@ fn requirements(
     Ok(Some(items))
 }
 
+/// `policy_ref` is optional and typed like every other `policy_ref`
+/// (`$defs/policy_ref`: a non-empty string). Whether it names a registered
+/// discovery policy is stage 3's question, not this one's.
 fn discovery(table: &toml::Table) -> Result<RawDiscovery, CompileError> {
     const SECTION: &str = "discovery";
     reject_unknown(table, SECTION, DISCOVERY_KEYS)?;
@@ -223,6 +232,7 @@ fn discovery(table: &toml::Table) -> Result<RawDiscovery, CompileError> {
         primary_tf: require_enum(table, SECTION, "primary_tf", Timeframe::from_code)?,
         context_tf: enum_array(table, SECTION, "context_tf", Timeframe::from_code, false)?,
         trigger_tf: enum_array(table, SECTION, "trigger_tf", Timeframe::from_code, false)?,
+        policy_ref: optional_string(table, SECTION, "policy_ref")?,
     })
 }
 

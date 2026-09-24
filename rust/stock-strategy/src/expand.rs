@@ -9,7 +9,8 @@
 //!
 //! * **Representable absence** — the IR has a variant for it, so expansion
 //!   records it explicitly: [`NormalizedCoordinates::stop`] `None`,
-//!   [`InvalidationGuard::Absent`], [`FamilyGate::NotDeclared`], an empty
+//!   [`InvalidationGuard::Absent`], [`FamilyGate::NotDeclared`],
+//!   [`NormalizedDiscovery::policy_ref`] `None` (no discovery rule), an empty
 //!   `optional`/`forbidden`/`context_tf` list. These are facts, not defaults.
 //! * **Unrepresentable absence** — the IR field has no "absent" value, so a
 //!   compiler-invented one would be a hidden default. Expansion refuses with
@@ -94,10 +95,13 @@ pub fn expand_defaults(
     // One site list for stage 3 and stage 7: every reference the resolver
     // pinned is pinned here, and nothing else is.
     let mut scenario_pins = Vec::new();
+    let mut discovery_pin = None;
     for site in crate::resolve::reference_sites(raw) {
         let pin = index.pin(&site.path, &site.reference, &mut policy_refs)?;
         if site.path.starts_with(SCENARIO_REF_PREFIX) {
             scenario_pins.push(pin);
+        } else if site.path == crate::resolve::DISCOVERY_REF_PATH {
+            discovery_pin = Some(pin);
         }
     }
 
@@ -109,6 +113,7 @@ pub fn expand_defaults(
             primary_tf: raw.discovery.primary_tf,
             context_tf: raw.discovery.context_tf.clone().unwrap_or_default(),
             trigger_tf: raw.discovery.trigger_tf.clone().unwrap_or_default(),
+            policy_ref: discovery_pin,
         },
         scenario: NormalizedScenario {
             horizon: raw.scenario.horizon,

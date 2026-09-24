@@ -235,7 +235,9 @@ pub enum CompileError {
     /// grammar, that is not of the declared type, not in the declared range,
     /// against a cross-key rule, finer than the exact representation holds, or
     /// missing where no default can supply it — an expanded IR body, a
-    /// definition's own defaults ([`crate::policy_params`]).
+    /// definition's own defaults ([`crate::policy_params`]). Also a
+    /// `discovery.policy_ref` whose pin no discovery rule of this build
+    /// implements ([`crate::registry::policy::check_discovery_fit`]).
     #[error("invalid policy parameter {section}.{key} = {value} ({constraint})")]
     PolicyParamInvalid {
         section: String,
@@ -253,7 +255,10 @@ pub enum CompileError {
     },
     /// A position policy paired with a capital kind, a stop coordinate or an
     /// exit policy its grammar does not manage (the compatibility table of
-    /// [`crate::policy_params`]). `axis` is the authoring path that disagrees.
+    /// [`crate::policy_params`]), or a discovery policy paired with a discovery
+    /// axis, timeframes or a scenario horizon its rule does not detect for
+    /// ([`crate::registry::policy::check_discovery_fit`]). `position` names the
+    /// pinned policy; `axis` is the authoring path that disagrees.
     #[error("{position} requires {axis} = {expected}, the package has {actual}")]
     PolicyIncompatible {
         position: String,

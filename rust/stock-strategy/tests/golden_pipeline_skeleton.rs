@@ -7,8 +7,13 @@ use sha2::{Digest, Sha256};
 use stock_data::feature_registry::FeatureRegistry;
 use stock_strategy::ir::RawPackage;
 use stock_strategy::parse::parse;
+use stock_strategy::registry::policy::{PolicyKind, PolicyRef};
 use stock_strategy::registry::{capability, policy};
 use stock_strategy::{CompileContext, CompileError, Stage, compile};
+
+/// The declared-only S04 that also pins its discovery rule.
+const S04_DISCOVERY: &str =
+    include_str!("fixtures/accept/S04_SWING_BREAKOUT_declared_only_discovery.toml");
 
 const SAMPLE: &str = r#"
 # 정본: STRATEGY.md §3-2b(S04 행)·§3-5(TF 역할·eligible_families)·§4(좌표 6축)·§5-1/5-2·§6·§7-1
@@ -496,6 +501,173 @@ fn every_error_variant_has_one_stage_and_a_distinct_code() {
     // pass that cannot report why it refused.
     let owners: BTreeSet<&'static str> = samples.iter().map(|error| error.stage().code()).collect();
     assert_eq!(owners.len(), Stage::ALL.len());
+}
+
+/// The production context: the builtin registries.
+fn builtin_context() -> CompileContext<'static> {
+    CompileContext::builtin("0.1.0", "0.1.0", 0).expect("the builtin registries build")
+}
+
+/// `S04_DISCOVERY` with one fragment rewritten; the fragment must occur once,
+/// so a rewrite that silently misses cannot pass as a refusal of the original.
+fn discovery_variant(from: &str, to: &str) -> String {
+    let source = S04_DISCOVERY.replace("\r\n", "\n");
+    assert_eq!(source.matches(from).count(), 1, "{from}");
+    source.replacen(from, to, 1)
+}
+
+/// Each discovery-policy fault is refused by the stage that owns it — the
+/// reference at `RESOLVE_REFS`, the detection bars at `CAPABILITY_CHECK`, the
+/// rule's fit at `SEMANTIC_INVARIANTS` — while the declared-only variant that
+/// pins the rule compiles, its pin in the IR.
+#[test]
+fn each_discovery_policy_fault_is_refused_by_its_owning_stage() {
+    let ctx = builtin_context();
+    let compiled = compile(S04_DISCOVERY, &ctx).expect("the discovery variant compiles");
+    let pin = PolicyRef::new("D1_BREAKOUT_DETECTORS_V1", "1.0.0", PolicyKind::Discovery);
+    assert_eq!(compiled.frozen.ir.discovery.policy_ref, Some(pin.clone()));
+
+    let reference = r#"policy_ref = "D1_BREAKOUT_DETECTORS_V1""#;
+    let incompatible =
+        |axis: &str, expected: &str, actual: &str| CompileError::PolicyIncompatible {
+            position: pin.pin(),
+            axis: axis.to_owned(),
+            expected: expected.to_owned(),
+            actual: actual.to_owned(),
+        };
+    let cases = [
+        (
+            discovery_variant(reference, r#"policy_ref = "VCP_DETECTORS_V1""#),
+            Stage::ResolveRefs,
+            CompileError::UnresolvedRef {
+                kind: "DISCOVERY".to_owned(),
+                reference: "VCP_DETECTORS_V1".to_owned(),
+            },
+        ),
+        (
+            discovery_variant(reference, r#"policy_ref = "SWING_PM_V1""#),
+            Stage::ResolveRefs,
+            CompileError::PolicyKindMismatch {
+                reference: "SWING_PM_V1".to_owned(),
+                expected: "DISCOVERY".to_owned(),
+                actual: "POSITION".to_owned(),
+            },
+        ),
+        // The detection bars declared, but only as optional data.
+        (
+            discovery_variant(
+                "[[data_contract.required]]\ncapability = \"OHLCV.D1\"",
+                "[[data_contract.optional]]\ncapability = \"OHLCV.D1\"",
+            ),
+            Stage::CapabilityCheck,
+            CompileError::CapabilityMissingRequired {
+                capability: "OHLCV.D1 (policy D1_BREAKOUT_DETECTORS_V1)".to_owned(),
+            },
+        ),
+        (
+            discovery_variant(
+                r#"discovery_axis = "STRUCTURAL""#,
+                r#"discovery_axis = "ANOMALY""#,
+            ),
+            Stage::SemanticInvariants,
+            incompatible("discovery.discovery_axis", "STRUCTURAL", "ANOMALY"),
+        ),
+        (
+            discovery_variant(r#"context_tf = ["D1", "W1"]"#, r#"context_tf = ["W1"]"#),
+            Stage::SemanticInvariants,
+            incompatible(
+                "discovery.primary_tf / discovery.context_tf",
+                "D1",
+                "H1 / [W1]",
+            ),
+        ),
+        (
+            discovery_variant(r#"horizon = "DAYS""#, r#"horizon = "WEEKS""#),
+            Stage::SemanticInvariants,
+            incompatible("scenario.horizon", "DAYS", "WEEKS"),
+        ),
+    ];
+    for (source, stage, expected) in cases {
+        let error = compile(&source, &ctx).expect_err(expected.code());
+        assert_eq!(error, expected);
+        assert_eq!(error.stage(), stage, "{error:?}");
+    }
+
+    // The detection timeframe may be the primary one instead of a context one.
+    let primary = discovery_variant(r#"primary_tf = "H1""#, r#"primary_tf = "D1""#).replacen(
+        r#"context_tf = ["D1", "W1"]"#,
+        r#"context_tf = ["W1"]"#,
+        1,
+    );
+    let compiled = compile(&primary, &ctx).expect("a D1 primary timeframe detects on D1");
+    assert!(
+        compiled
+            .frozen
+            .ir
+            .discovery
+            .context_tf
+            .iter()
+            .all(|tf| tf.code() != "D1")
+    );
+}
+
+/// Within `SEMANTIC_INVARIANTS` the rule's fit is checked right after the
+/// scenario, ahead of the capital policy, so a package with both faults always
+/// reports the fit.
+#[test]
+fn the_discovery_fit_is_checked_before_the_capital_policy() {
+    let ctx = builtin_context();
+    let tranche = "tranche_policy_ref = \"SWING_3_TRANCHE_V1\"";
+    let without_tranche = discovery_variant(tranche, "");
+    assert_eq!(
+        compile(&without_tranche, &ctx).unwrap_err(),
+        CompileError::RiskBasedWithoutTranchePolicy
+    );
+    let both = without_tranche.replacen(r#"horizon = "DAYS""#, r#"horizon = "WEEKS""#, 1);
+    let error = compile(&both, &ctx).unwrap_err();
+    assert_eq!(error.code(), "POLICY_INCOMPATIBLE");
+    assert_eq!(error.stage(), Stage::SemanticInvariants);
+}
+
+/// A discovery policy the registry holds but no rule of this build implements
+/// resolves — it is registered — and is refused at `SEMANTIC_INVARIANTS`, like
+/// a position or exit policy without a grammar. The implemented version,
+/// pinned exactly, still compiles against the same registry.
+#[test]
+fn a_registered_discovery_policy_without_a_rule_never_compiles() {
+    let mut policies = policy::builtin();
+    let mut newer = policies
+        .get("D1_BREAKOUT_DETECTORS_V1", policy::BUILTIN_VERSION)
+        .expect("the builtin rule is registered")
+        .clone();
+    newer.reference.version = "1.1.0".to_owned();
+    policies
+        .register(newer)
+        .expect("a newer revision registers");
+    let ctx = CompileContext {
+        policies: &policies,
+        ..builtin_context()
+    };
+
+    let error = compile(S04_DISCOVERY, &ctx).expect_err("1.1.0 has no rule");
+    assert_eq!(error.stage(), Stage::SemanticInvariants);
+    assert_eq!(
+        error,
+        CompileError::PolicyParamInvalid {
+            section: "discovery".to_owned(),
+            key: "policy_ref".to_owned(),
+            value: "D1_BREAKOUT_DETECTORS_V1".to_owned(),
+            constraint: "resolves to D1_BREAKOUT_DETECTORS_V1@1.1.0, which no discovery rule \
+                         of this build implements"
+                .to_owned(),
+        }
+    );
+
+    let pinned = discovery_variant(
+        r#"policy_ref = "D1_BREAKOUT_DETECTORS_V1""#,
+        r#"policy_ref = "D1_BREAKOUT_DETECTORS_V1@1.0.0""#,
+    );
+    assert!(compile(&pinned, &ctx).is_ok());
 }
 
 #[test]

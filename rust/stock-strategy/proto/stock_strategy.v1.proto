@@ -73,6 +73,12 @@ message Discovery {
   string primary_tf = 2;
   repeated string context_tf = 3;
   repeated string trigger_tf = 4;
+  // The pinned discovery policy (`discovery.policy_ref`): the rule that creates
+  // the package's candidates, `kind` = `DISCOVERY`. Absent = the package
+  // selects no discovery rule. A message field has presence, so absence costs
+  // no byte: a package without the key encodes exactly as it did before this
+  // field existed, and its JSON projection omits the key (`build.rs`).
+  PolicyRef policy_ref = 5;
 }
 
 // `[scenario.coordinates]` — coordinate expressions, never prices.

@@ -25,6 +25,11 @@ const S04: &str =
     include_str!("../../../strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml");
 const ACC: &str = include_str!("../../../strategies/packages/ACC_HIDDEN_GEM/1.0.0/strategy.toml");
 const PACKAGE_SCHEMA: &str = include_str!("../../../strategies/schema/strategy_package.v1.json");
+/// The declared-only S04 plus `discovery.policy_ref`.
+const S04_DISCOVERY: &str =
+    include_str!("fixtures/accept/S04_SWING_BREAKOUT_declared_only_discovery.toml");
+/// The fixture's one discovery reference line.
+const DISCOVERY_REF: &str = r#"policy_ref = "D1_BREAKOUT_DETECTORS_V1""#;
 
 #[path = "common/reject_corpus.rs"]
 mod reject_corpus;
@@ -200,7 +205,7 @@ fn acc_authoring_fixture_uses_the_same_contract_with_different_values() {
 /// valid document it must produce exactly what the derived shapes produce.
 #[test]
 fn accepted_documents_equal_the_derived_deny_unknown_fields_shape() {
-    for source in [S04, ACC] {
+    for source in [S04, ACC, S04_DISCOVERY] {
         let manual = validate(source).expect("fixture validates");
         let derived: RawPackage = toml::from_str(source).expect("fixture deserializes");
         assert_eq!(manual, derived);
@@ -274,6 +279,79 @@ fn closed_sections_reject_unknown_keys_and_open_sections_carry_them() {
             _ => &package.validation_contract.body,
         };
         assert_eq!(body["zz_unknown"].as_str(), Some("x"));
+    }
+}
+
+/// `discovery.policy_ref` is optional and typed exactly like every other policy
+/// reference: the schema points it at `$defs/policy_ref` (a non-empty string)
+/// and does not require it. This pass keeps an authored reference verbatim —
+/// bare, pinned, or naming nothing registered: whether it names a discovery
+/// policy is `RESOLVE_REFS`' question.
+#[test]
+fn discovery_policy_ref_is_an_optional_policy_reference() {
+    let schema: Json = serde_json::from_str(PACKAGE_SCHEMA).expect("schema is JSON");
+    let discovery = &schema["$defs"]["discovery"];
+    assert_eq!(
+        discovery["properties"]["policy_ref"],
+        serde_json::json!({ "$ref": "#/$defs/policy_ref" })
+    );
+    let required: Vec<&str> = discovery["required"]
+        .as_array()
+        .expect("required list")
+        .iter()
+        .map(|value| value.as_str().expect("field name"))
+        .collect();
+    assert_eq!(required, ["discovery_axis", "primary_tf"]);
+    assert_eq!(schema["$defs"]["policy_ref"]["type"], "string");
+    assert_eq!(schema["$defs"]["policy_ref"]["minLength"], 1);
+
+    // Absent in the canonical packages.
+    for source in [S04, ACC] {
+        assert_eq!(
+            validate(source).expect("validates").discovery.policy_ref,
+            None
+        );
+    }
+    for (reference, kept) in [
+        (DISCOVERY_REF, "D1_BREAKOUT_DETECTORS_V1"),
+        (
+            r#"policy_ref = "D1_BREAKOUT_DETECTORS_V1@1.0.0""#,
+            "D1_BREAKOUT_DETECTORS_V1@1.0.0",
+        ),
+        (r#"policy_ref = "NO_SUCH_RULE_V1""#, "NO_SUCH_RULE_V1"),
+    ] {
+        let source = S04_DISCOVERY.replace(DISCOVERY_REF, reference);
+        let package = validate(&source).unwrap_or_else(|error| panic!("{reference}: {error}"));
+        assert_eq!(package.discovery.policy_ref.as_deref(), Some(kept));
+    }
+}
+
+/// The next value out of the schema's `$defs/policy_ref` is refused here with
+/// the constraint the schema states: an empty string, a number, an array.
+#[test]
+fn a_malformed_discovery_policy_ref_is_an_invalid_value() {
+    assert_eq!(S04_DISCOVERY.matches(DISCOVERY_REF).count(), 1);
+    for (value, constraint) in [
+        ("\"\"", "minLength = 1"),
+        ("7", "type = string"),
+        ("[\"D1_BREAKOUT_DETECTORS_V1\"]", "type = string"),
+    ] {
+        let source = S04_DISCOVERY.replace(DISCOVERY_REF, &format!("policy_ref = {value}"));
+        let error = validate(&source).expect_err(value);
+        assert_eq!(error.stage(), Stage::SchemaValidate, "{value}");
+        match error {
+            CompileError::InvalidValue {
+                section,
+                field,
+                constraint: stated,
+                ..
+            } => {
+                assert_eq!(section, "discovery", "{value}");
+                assert_eq!(field, "policy_ref", "{value}");
+                assert_eq!(stated, constraint, "{value}");
+            }
+            other => panic!("{value}: unexpected diagnostic {other:?}"),
+        }
     }
 }
 

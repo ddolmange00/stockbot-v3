@@ -32,6 +32,10 @@
 //! 8. **Lowering is downstream of refusal.** The canonical packages are still
 //!    deterministic compile-stage refusals (`GPT-AUTO-CHECK-0005` P0), so
 //!    `compile_and_lower` never reaches `LOWER` for them.
+//! 9. **A discovery pin is part of the proved body, and its absence costs
+//!    nothing.** Section (i): the pin reaches `Discovery.policy_ref`,
+//!    `policy_refs` and `dependency_versions`, every tamper of it is refused,
+//!    and a package without it lowers exactly as before the field existed.
 //!
 //! The declared-only variants are used for the same reason
 //! `golden_acceptance_s04_acc.rs` uses them: the canonical packages read inputs
@@ -64,6 +68,12 @@ static S04: LazyLock<String> = LazyLock::new(|| {
 static ACC: LazyLock<String> = LazyLock::new(|| {
     lf(include_str!(
         "fixtures/accept/ACC_HIDDEN_GEM_declared_only.toml"
+    ))
+});
+/// `S04` plus its discovery rule (`discovery.policy_ref`), nothing else.
+static S04_DISCOVERY: LazyLock<String> = LazyLock::new(|| {
+    lf(include_str!(
+        "fixtures/accept/S04_SWING_BREAKOUT_declared_only_discovery.toml"
     ))
 });
 static S04_CANONICAL: LazyLock<String> = LazyLock::new(|| {
@@ -677,7 +687,16 @@ fn a_malformed_artifact_is_refused_at_lower() {
 /// existed these artifacts were *accepted*, which is what `GPT-AUTO-CHECK-0007`
 /// reproduced.
 fn wire_tamper_is_refused(what: &str, tamper: impl FnOnce(&mut StrategyPackageWire)) {
-    let mut package = decoded(&S04);
+    wire_tamper_of_is_refused(&S04, what, tamper);
+}
+
+/// [`wire_tamper_is_refused`] over the artifact of `source`.
+fn wire_tamper_of_is_refused(
+    source: &str,
+    what: &str,
+    tamper: impl FnOnce(&mut StrategyPackageWire),
+) {
+    let mut package = decoded(source);
     let before = package.clone();
     tamper(&mut package);
     assert_ne!(package, before, "{what}: the tamper must really change it");
@@ -904,7 +923,16 @@ fn policies_with_a_newer_scenario_policy() -> PolicyRegistry {
 /// digest was recomputed to match it. This is the artifact
 /// `GPT-AUTO-CHECK-0008` produced and `load_spkg` accepted.
 fn resealed_tamper_is_refused(what: &str, tamper: impl FnOnce(&mut StrategyPackageWire)) {
-    let mut package = decoded(&S04);
+    resealed_tamper_of_is_refused(&S04, what, tamper);
+}
+
+/// [`resealed_tamper_is_refused`] over the artifact of `source`.
+fn resealed_tamper_of_is_refused(
+    source: &str,
+    what: &str,
+    tamper: impl FnOnce(&mut StrategyPackageWire),
+) {
+    let mut package = decoded(source);
     let before = package.clone();
     tamper(&mut package);
     assert_ne!(package, before, "{what}: the tamper must really change it");
@@ -1142,5 +1170,199 @@ fn the_canonical_packages_never_reach_lowering() {
         assert_eq!(error.stage(), Stage::CapabilityCheck);
         assert_eq!(error.code(), code);
         assert_ne!(error.stage(), Stage::Lower);
+    }
+}
+
+// ---------------------------------------------------- (i) discovery policy pin
+
+/// The discovery-pinning fixture is the declared-only package plus the one
+/// reference, so every difference between their artifacts is that reference.
+#[test]
+fn the_discovery_fixture_is_the_declared_only_package_plus_its_policy_ref() {
+    let mut with: toml::Table = toml::from_str(&S04_DISCOVERY).expect("TOML");
+    let without: toml::Table = toml::from_str(&S04).expect("TOML");
+    let discovery = with
+        .get_mut("discovery")
+        .and_then(toml::Value::as_table_mut)
+        .expect("[discovery]");
+    assert_eq!(
+        discovery.remove("policy_ref"),
+        Some(toml::Value::String("D1_BREAKOUT_DETECTORS_V1".to_owned()))
+    );
+    assert_eq!(with, without);
+}
+
+/// The pin reaches every place a loader reads a policy pin: the discovery
+/// section (where the runtime selects the rule), `policy_refs` under its
+/// authored spelling, and the frozen `dependency_versions` of the package and
+/// its manifest. The JSON projection is still the same message, and the
+/// source-bound loader proves the pinned body.
+#[test]
+fn a_discovery_pin_is_lowered_where_the_runtime_selects_the_rule() {
+    let artifacts = artifacts(&S04_DISCOVERY);
+    let package = StrategyPackageWire::decode(artifacts.spkg_pb.as_slice()).expect("decode");
+    assert_eq!(package.encode_to_vec(), artifacts.spkg_pb);
+    let projected = serde_json::to_string(
+        &serde_json::to_value(&package).expect("wire message must serialize"),
+    )
+    .expect("canonical JSON must serialize");
+    assert_eq!(projected, artifacts.spkg_json);
+
+    let pin = wire::PolicyRef {
+        id: "D1_BREAKOUT_DETECTORS_V1".to_owned(),
+        version: "1.0.0".to_owned(),
+        kind: "DISCOVERY".to_owned(),
+    };
+    let discovery = package.discovery.as_ref().expect("discovery");
+    assert_eq!(discovery.policy_ref.as_ref(), Some(&pin));
+    assert_eq!(
+        package.policy_refs.get("D1_BREAKOUT_DETECTORS_V1"),
+        Some(&pin)
+    );
+    assert_eq!(
+        package
+            .dependency_versions
+            .get("policy:D1_BREAKOUT_DETECTORS_V1")
+            .map(String::as_str),
+        Some("1.0.0")
+    );
+
+    let spkg = json(&artifacts.spkg_json);
+    assert_eq!(spkg["discovery"]["policy_ref"]["kind"], "DISCOVERY");
+    let ir = json(&artifacts.normalized_ir_json);
+    assert_eq!(
+        ir["discovery"]["policy_ref"]["id"],
+        "D1_BREAKOUT_DETECTORS_V1"
+    );
+    let manifest = json(&artifacts.manifest_json);
+    assert_eq!(
+        manifest["dependency_versions"]["policy:D1_BREAKOUT_DETECTORS_V1"],
+        "1.0.0"
+    );
+    assert_eq!(manifest["ir_hash"], package.ir_hash.as_str());
+
+    let verified = load_spkg(&artifacts.spkg_pb, &context()).expect("the pinned body verifies");
+    assert_eq!(verified.wire, package);
+    assert_eq!(
+        verified.compiled.frozen.ir.discovery.policy_ref,
+        Some(PolicyRef::new(
+            "D1_BREAKOUT_DETECTORS_V1",
+            "1.0.0",
+            PolicyKind::Discovery
+        ))
+    );
+}
+
+/// A package that pins no discovery rule carries no trace of the field: none
+/// on the wire, no key in either JSON projection, no dependency. (Its bytes are
+/// pinned by `the_manifest_fixture_is_the_current_artifact` here and by
+/// `golden_policy_params.rs` `the_artifacts_are_pinned_by_digest`.) Adding the
+/// pin keeps the declared meaning axes and moves the identity and the body.
+#[test]
+fn a_package_without_a_discovery_pin_lowers_as_before() {
+    let discovery_keys: BTreeSet<&str> =
+        ["context_tf", "discovery_axis", "primary_tf", "trigger_tf"]
+            .into_iter()
+            .collect();
+    for source in [&*S04, &*ACC] {
+        let artifacts = artifacts(source);
+        let package = StrategyPackageWire::decode(artifacts.spkg_pb.as_slice()).expect("decode");
+        assert_eq!(
+            package.discovery.as_ref().expect("discovery").policy_ref,
+            None
+        );
+        assert_eq!(
+            keys(&json(&artifacts.spkg_json)["discovery"]),
+            discovery_keys
+        );
+        assert_eq!(
+            keys(&json(&artifacts.normalized_ir_json)["discovery"]),
+            discovery_keys
+        );
+        assert!(
+            package
+                .policy_refs
+                .values()
+                .all(|pin| pin.kind != "DISCOVERY")
+        );
+    }
+
+    let with = decoded(&S04_DISCOVERY);
+    let without = decoded(&S04);
+    assert_eq!(with.fingerprint, without.fingerprint);
+    assert_eq!(with.abi, without.abi);
+    assert_ne!(with.canonical_source, without.canonical_source);
+    assert_ne!(with.package_hash, without.package_hash);
+    assert_ne!(with.ir_hash, without.ir_hash);
+    assert_eq!(
+        with.dependency_versions.len(),
+        without.dependency_versions.len() + 1
+    );
+}
+
+/// The discovery pin is inside the body digest and inside the source-bound
+/// proof. Stripping it, repointing its version, or giving a package one its
+/// source never declared is refused — by transport integrity while the stored
+/// digest is stale, by `load_spkg` once the digest is resealed.
+#[test]
+fn a_tampered_discovery_pin_is_refused() {
+    let strip = |package: &mut StrategyPackageWire| {
+        let discovery = package.discovery.as_mut().expect("discovery");
+        assert!(discovery.policy_ref.is_some());
+        discovery.policy_ref = None;
+    };
+    wire_tamper_of_is_refused(&S04_DISCOVERY, "stripped discovery pin", strip);
+    resealed_tamper_of_is_refused(&S04_DISCOVERY, "resealed stripped discovery pin", strip);
+
+    let repoint = |package: &mut StrategyPackageWire| {
+        let discovery = package.discovery.as_mut().expect("discovery");
+        let pin = discovery.policy_ref.as_mut().expect("pinned");
+        pin.version = "9.9.9".to_owned();
+    };
+    wire_tamper_of_is_refused(&S04_DISCOVERY, "repointed discovery pin", repoint);
+    resealed_tamper_of_is_refused(&S04_DISCOVERY, "resealed repointed discovery pin", repoint);
+
+    let forge = |package: &mut StrategyPackageWire| {
+        let discovery = package.discovery.as_mut().expect("discovery");
+        assert!(discovery.policy_ref.is_none());
+        discovery.policy_ref = Some(wire::PolicyRef {
+            id: "D1_BREAKOUT_DETECTORS_V1".to_owned(),
+            version: "1.0.0".to_owned(),
+            kind: "DISCOVERY".to_owned(),
+        });
+    };
+    wire_tamper_of_is_refused(&S04, "forged discovery pin", forge);
+    resealed_tamper_of_is_refused(&S04, "resealed forged discovery pin", forge);
+}
+
+/// A discovery rule is a plug-in: a verifier whose registry lacks it refuses
+/// the artifact that pins it — at the stage that cannot resolve the source,
+/// not as a generic artifact error — and still verifies every artifact that
+/// does not pin it.
+#[test]
+fn a_registry_without_the_rule_refuses_only_the_packages_that_pin_it() {
+    let mut policies = policy::builtin();
+    let removed = policies.specs.remove(&(
+        "D1_BREAKOUT_DETECTORS_V1".to_owned(),
+        policy::BUILTIN_VERSION.to_owned(),
+    ));
+    assert!(removed.is_some());
+    let without_rule = CompileContext {
+        policies: &policies,
+        ..context()
+    };
+
+    let error = load_spkg(&artifacts(&S04_DISCOVERY).spkg_pb, &without_rule)
+        .expect_err("the pinned rule is not in this registry");
+    assert_eq!(error.stage(), Stage::ResolveRefs);
+    assert_eq!(
+        error,
+        CompileError::UnresolvedRef {
+            kind: "DISCOVERY".to_owned(),
+            reference: "D1_BREAKOUT_DETECTORS_V1".to_owned(),
+        }
+    );
+    for source in [&*S04, &*ACC] {
+        assert!(load_spkg(&artifacts(source).spkg_pb, &without_rule).is_ok());
     }
 }
