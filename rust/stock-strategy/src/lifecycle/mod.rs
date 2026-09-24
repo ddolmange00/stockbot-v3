@@ -1,19 +1,22 @@
 //! Candidate → Scenario → Entry lifecycle kernel (`plan/impl/IMP-40-LIFECYCLE.md`
 //! §1 `CandidateRegistry` · `ScenarioFactory` · `EntryEvaluator`, §4, §5).
 //!
-//! Three pieces, each pure: no clock, no I/O, no `f64`, only `BTreeMap` /
-//! `Vec` collections, and every instant is an argument.
+//! Five pieces, each pure: no clock, no I/O, no `f64` price or quantity (an
+//! ATR multiple is a statistic, [`swing_v1`]), only `BTreeMap` / `Vec`
+//! collections, and every instant is an argument.
 //!
 //! | piece | owns | refuses |
 //! |---|---|---|
 //! | [`CandidateRegistry`] | candidate identity and epochs, `DISCOVERED → OBSERVING → SCENARIO_READY → CLOSED`, the instants of those moves, the entry state and its moves after the trigger (`TRIGGERED → ORDER_PENDING → ACTIVE`, each release back to `WATCH`) with the order intent, the host's decision mark and why_not marker, the wire snapshot | a second open candidate for one identity, a signal older than the identity's last close, any mutation of a `CLOSED` record (revive), a skipped or backward transition, an instant before the record's floor, an expired or duplicate scenario, an order on an expired scenario or under a second intent |
-//! | [`on_candidate_ready`] | revision [`FIRST_SCENARIO_REVISION`] of a candidate's [`ScenarioEnvelope`](stock_domain::scenario::ScenarioEnvelope), from the package IR and injected coordinate facts | a coordinate the IR declares and the facts lack, a coordinate the IR does not declare, a package or horizon that is not the candidate's, a long geometry that is not `stop < entry < target` |
+//! | [`swing_v1`] | the coordinate labels of `SWING_SCENARIO_FACTORY_V1@1.0.0` read into [`ScenarioFacts`] (entry `trigger_level`, stop `base_low`, expiry `queue_ttl_5_trading_days`), chosen by the IR's scenario policy pin ([`ScenarioFactory::of`]) | another pin, a label without a rule, a US instrument, a stale breakout, an entry beyond reach, a degenerate entry or stop, an unknown calendar day ([`FactoryRefusal`]) |
+//! | [`on_candidate_ready`] | revision [`FIRST_SCENARIO_REVISION`] of a candidate's [`ScenarioEnvelope`](stock_domain::scenario::ScenarioEnvelope), from the package IR and the coordinate facts | a coordinate the IR declares and the facts lack, a coordinate the IR does not declare, a package or horizon that is not the candidate's, a long geometry that is not `stop < entry < target` |
 //! | [`step_entry`] | one Entry FSM step over [`crate::eval::evaluate_entry`] | a state the scan does not step (`TRIGGERED`, `ORDER_PENDING`, `ACTIVE`) |
+//! | [`classify_family_v0`] | an instrument's Family under [`FAMILY_CLASSIFIER_V0`]: `F02_BREAKOUT_CONTINUATION` or `UNRESOLVED` | a price rescale that leaves `i64` |
 //!
-//! What the kernel does **not** decide: the discovery predicate, the reading of
-//! coordinate labels (`trigger_level`, `base_low`, …) into prices, and Family
-//! classification. Discovery signals and scenario facts are inputs until a
-//! producer for each exists. The mapping of step results onto the `IMP-70` §15
+//! What the kernel does **not** decide: the discovery predicate. Discovery
+//! signals are inputs until a producer exists, and the factory's market facts
+//! (the breakout detection, the support zone, the ATR) are the host's to read
+//! from its views. The mapping of step results onto the `IMP-70` §15
 //! why_not codes is the host's (`stock-host` `composition::scan`): the codes
 //! belong to `stock-runtime`, which this crate does not depend on, so the
 //! registry stores the host's code and decision digest as opaque text and
@@ -55,6 +58,8 @@
 
 mod candidate;
 mod entry;
+mod factory;
+mod family;
 mod scenario;
 
 use stock_domain::candidate::CandidateState;
@@ -70,6 +75,14 @@ pub use candidate::{
     ScenarioRef,
 };
 pub use entry::{EntryAction, EntryStep, WaitReason, step_entry};
+pub use factory::{
+    BASE_LOW, BASE_MAX_ATR, BreakoutDetection, FactoryRefusal, FloorSource, MIN_STOP_ATR,
+    QUEUE_TTL_5_TRADING_DAYS, QUEUE_TTL_TRADING_DAYS, REACH_ATR_PER_SESSION,
+    REACH_MAX_PERCENT_OF_PRICE, STALE_BREAKOUT_PERCENT, STOP_BUFFER_ATR, ScenarioFactory,
+    SupportZone, SwingInputs, SwingProvenance, SwingScenario, TRIGGER_LEVEL, entry_unreachable,
+    scenario_id, swing_v1, trigger_level,
+};
+pub use family::{FAMILY_CLASSIFIER_V0, classify_family_v0};
 pub use scenario::{FIRST_SCENARIO_REVISION, ScenarioFacts, ScenarioRefusal, on_candidate_ready};
 
 /// Every refusal of the lifecycle kernel (codes in the module doc).

@@ -18,6 +18,17 @@
 //! Timeframe notation (lead code map §6 S14): the timeframe part of an id is
 //! always [`Timeframe::code`]. `OHLCV.H1` is the id; `OHLCV.M60` is not a
 //! capability and not a timeframe (`arrow_schema.rs:21` has no `M60`).
+//!
+//! Two ids are registered ahead of their kernels, against the S-4b interface
+//! the owner approved on 2026-09-24: `SESSION.ACTIVITY` (kernel
+//! `rust/stock-data/src/intraday.rs`) and `STRUCTURE.BREAKOUT` (kernel
+//! `rust/stock-data/src/structure/breakout.rs`), both published by the host
+//! derivation `rust/stock-host/src/composition/derive.rs`. Their citations
+//! name the file and the symbol; the line is added when the kernel lands.
+//! Registration only lets a package *declare* them. Until a producer publishes
+//! a fact, the runtime has no state for them and [`CapabilityGate`] blocks every
+//! package that requires them — nothing reads as available because it is
+//! registered.
 
 use std::collections::BTreeMap;
 
@@ -149,6 +160,14 @@ impl CapabilityRegistry {
 }
 
 /// Runtime evidence is separate from the compiler's static producer catalog.
+///
+/// `observations` is what a requirement's `warmup_bars` is counted against,
+/// and the host sets it per capability family: for `OHLCV.<TF>` it is the
+/// number of completed bars the bar store holds for that lane of the
+/// instrument, backfilled history included; every other capability is
+/// producer-derived — its producer publishes a fact only once its own warmup
+/// is met, and the compiler expands its requirement's `warmup_bars` to 0
+/// (`expand.rs` `expand_requirement`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RuntimeCapability {
     pub id: CapabilityId,
@@ -159,6 +178,21 @@ pub struct RuntimeCapability {
 }
 
 /// Per-consumer gate. Optional degradation is evidence, never a global stop.
+///
+/// A requirement is **available** exactly when its capability has a state,
+/// the state is `HEALTHY`, `observations >= warmup_bars`, and the state's age
+/// `a` is known with `0 <= a <= max_staleness_ms × 1_000_000` ns. Unavailable
+/// required capabilities are `blocked`, unavailable optional ones
+/// `degraded_optional`, each in contract order.
+///
+/// Two clocks measure the age. [`CapabilityGate::evaluate_aged`] takes ages
+/// the host computed in **session time** — the regular-session time the
+/// market calendar counts (early closes honoured) from the fact's instant to
+/// the decision instant — so `max_staleness_ms` is read in session time and a
+/// weekend or a holiday does not age a daily fact. An instant on a day the
+/// calendar does not know has no age (`None`), and an unknown age is never
+/// fresh. [`CapabilityGate::evaluate`] measures the same rule on the wall
+/// clock (`now_ns - observed_at_ns`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CapabilityGate {
     pub blocked: Vec<CapabilityId>,
@@ -166,19 +200,46 @@ pub struct CapabilityGate {
 }
 
 impl CapabilityGate {
-    /// Evaluate the very same requirement contract used by the compiler.
+    /// The gate with wall-clock ages: a state is `now_ns - observed_at_ns`
+    /// old, so a state observed after `now_ns` is not fresh.
     pub fn evaluate(
         contract: &crate::ir::NormalizedDataContract,
         states: &BTreeMap<CapabilityId, RuntimeCapability>,
         now_ns: i64,
     ) -> Self {
+        Self::gate(contract, states, |_, state| {
+            Some(i128::from(now_ns) - i128::from(state.observed_at_ns))
+        })
+    }
+
+    /// The gate with ages the host computed in session time, one per
+    /// capability (type doc). A capability `ages` has no entry for, or an entry
+    /// of `None`, is of unknown age and therefore not fresh; a negative age (a
+    /// fact after the decision instant) is not fresh either.
+    pub fn evaluate_aged(
+        contract: &crate::ir::NormalizedDataContract,
+        states: &BTreeMap<CapabilityId, RuntimeCapability>,
+        ages: &BTreeMap<CapabilityId, Option<i64>>,
+    ) -> Self {
+        Self::gate(contract, states, |id, _| {
+            ages.get(id).copied().flatten().map(i128::from)
+        })
+    }
+
+    /// The one availability rule both clocks share; `age` answers for a
+    /// capability that has a state.
+    fn gate(
+        contract: &crate::ir::NormalizedDataContract,
+        states: &BTreeMap<CapabilityId, RuntimeCapability>,
+        age: impl Fn(&CapabilityId, &RuntimeCapability) -> Option<i128>,
+    ) -> Self {
         let unavailable = |r: &&crate::ir::NormalizedCapabilityRequirement| {
             !states.get(&r.capability).is_some_and(|s| {
                 s.quality == stock_domain::quality::Quality::Healthy
                     && s.observations >= r.warmup_bars
-                    && now_ns >= s.observed_at_ns
-                    && i128::from(now_ns) - i128::from(s.observed_at_ns)
-                        <= i128::from(r.max_staleness_ms) * 1_000_000
+                    && age(&r.capability, s).is_some_and(|age| {
+                        (0..=i128::from(r.max_staleness_ms) * 1_000_000).contains(&age)
+                    })
             })
         };
         Self {
@@ -210,9 +271,9 @@ impl CapabilityGate {
 const BUILTIN_FEATURES: [(&str, u32); 13] = [
     // indicators.rs:139 `wilder_atr(bars, 14)`.
     ("atr_14", 15),
-    // indicators.rs:172 `avg_volume(bars, 20)`.
+    // indicators.rs:239 `avg_volume(bars, 20)`.
     ("avg_volume_20", 20),
-    // indicators.rs:263 `bollinger_bands(closes, 20, 2.0)`.
+    // indicators.rs:330 `bollinger_bands(closes, 20, 2.0)`.
     ("bb_lower_20_2", 20),
     ("bb_mid_20_2", 20),
     ("bb_upper_20_2", 20),
@@ -220,9 +281,9 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
     ("market_rv20_pctile", 264),
     // regime.rs:809 `compute_trend_state` 200-day average.
     ("market_trend_vote", 200),
-    // indicators.rs:198 `wilder_rsi(closes, 14)`.
+    // indicators.rs:265 `wilder_rsi(closes, 14)`.
     ("rsi_14", 15),
-    // indicators.rs:241 `sma(closes, w)`.
+    // indicators.rs:308 `sma(closes, w)`.
     ("sma_120", 120),
     ("sma_20", 20),
     ("sma_240", 240),
@@ -230,12 +291,15 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
     ("sma_60", 60),
 ];
 
-/// Capabilities the current code actually produces.
+/// Capabilities the current code actually produces, and the two S-4b ids
+/// registered ahead of their kernels (module doc).
 ///
 /// | family | producer |
 /// |---|---|
-/// | `OHLCV.<TF>` | `stock-data/src/bar.rs:20` `Bar`, resampled by `resample.rs:425` |
-/// | `STRUCTURE.*` | `structure/swings.rs:134`, `structure/level_map.rs:1169`, `structure/trendline.rs:382` |
+/// | `OHLCV.<TF>` | `stock-data/src/bar.rs:22` `Bar`, resampled by `resample.rs:872` |
+/// | `STRUCTURE.SWINGS` · `ZONES` · `TRENDLINES` | `structure/swings.rs:149`, `structure/level_map.rs:1169`, `structure/trendline.rs:382` |
+/// | `STRUCTURE.BREAKOUT` | `structure/breakout.rs` daily detectors, published by `stock-host` `composition/derive.rs` (S-4b) |
+/// | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band`, published by `stock-host` `composition/derive.rs` (S-4b) |
 /// | `FEATURE.*` | `feature_registry.rs:523` (13 specs) |
 /// | `CALENDAR.*` | `calendar/session.rs:410`, `calendar/trading_days.rs:71` |
 /// | `REGIME.*` | `regime.rs:809/885/1146/1230/1305` |
@@ -283,12 +347,29 @@ pub fn builtin() -> CapabilityRegistry {
 
     // Price structure. Not timeframe-pinned: the same detector runs on whatever
     // completed-bar series the package points it at.
-    // `structure/swings.rs:134` detect_swings.
+    // `structure/swings.rs:149` detect_swings.
     add("STRUCTURE.SWINGS".to_owned(), None, Required, None);
     // `structure/level_map.rs:1169` build_level_map (multi-timeframe zones).
     add("STRUCTURE.ZONES".to_owned(), None, Required, None);
     // `structure/trendline.rs:382` compute_trendlines.
     add("STRUCTURE.TRENDLINES".to_owned(), None, Required, None);
+    // The instrument's live daily breakout (S-4b): values `breakout_level` and
+    // `base_low` (price scale), code `breakout_detector` (`MOMENTUM_52W` |
+    // `RECTANGLE`), flag `breakout_detected`. Kernel `structure/breakout.rs`
+    // (52-week momentum and rectangle detectors over completed D1 bars),
+    // published per D1 close by `stock-host` `composition/derive.rs`. Timeframe
+    // free, and producer-derived: the detector publishes nothing before its
+    // own history is met, so the requirement's warmup is 0.
+    add("STRUCTURE.BREAKOUT".to_owned(), None, Required, None);
+
+    // The instrument's regular-session activity (S-4b): values `tick_rvol`
+    // (scale 4), `session_turnover` and `turnover_floor` (market money scale)
+    // and `session_volume` (quantity), code `rvol_band` (`CONFIRMED` |
+    // `SOFT_ZONE` | `WEAK`, absent while the RVOL is unknown). Kernel
+    // `intraday.rs` (`SessionAccumulator`, `rvol_pace`, `rvol_band`),
+    // published by `stock-host` `composition/derive.rs`. Timeframe free and
+    // producer-derived like `STRUCTURE.BREAKOUT`.
+    add("SESSION.ACTIVITY".to_owned(), None, Required, None);
 
     // Registry-defined features; the feature registry owns kind/unit/warmup.
     for (id, min_observations) in BUILTIN_FEATURES {
@@ -332,7 +413,7 @@ pub fn builtin() -> CapabilityRegistry {
         Some(stock_data::regime::MIN_HISTORY_PCTILE as u32),
     );
     // `regime.rs:1230` compute_composite_regime — takes the two states as
-    // arguments, so it has no bar window of its own. `regime.rs:1227`: "a soft
+    // arguments, so it has no bar window of its own. `regime.rs:1228`: "a soft
     // measurement axis, never a hard gate" → ceiling CONFIRMATORY.
     add(
         "REGIME.COMPOSITE".to_owned(),
@@ -382,7 +463,7 @@ pub fn builtin() -> CapabilityRegistry {
         Required,
         None,
     );
-    // `factor.rs:1392` compute_market_risk. `factor.rs:20`: "for display and
+    // `factor.rs:1392` compute_market_risk. `factor.rs:19`: "for display and
     // risk reading only" → ceiling RISK_ONLY.
     add(
         "FACTOR.MARKET_RISK".to_owned(),

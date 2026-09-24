@@ -1,5 +1,5 @@
 # expect: UNDECLARED_INPUT
-# guard 가 생산자 없는 이름을 읽는다 — tick_rvol 은 registry/inputs.rs 에도 feature 레지스트리에도
+# guard 가 생산자 없는 이름을 읽는다 — rvol_confirm 은 registry/inputs.rs 에도 feature 레지스트리에도
 # 없다. STRATEGY.md:155 "미선언 capability 사용". 스키마는 통과하고 CAPABILITY_CHECK 가 거부한다.
 
 [identity]
@@ -43,7 +43,7 @@ spec = "structure_break_intraday"
 
 [entry]
 can_arm = "close > low"
-can_trigger = "close > tick_rvol"
+can_trigger = "close > rvol_confirm"
 trigger_tf = "D1"
 eligible_families = ["F02_BREAKOUT_CONTINUATION"]
 

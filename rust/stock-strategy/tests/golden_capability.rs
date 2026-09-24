@@ -1,10 +1,9 @@
-//! Golden tests for stage 4 (Capability Check) and the builtin capability
-//! registry.
+//! Golden tests for stage 4 (Capability Check), the builtin capability
+//! registry, the guard-input bindings and the runtime capability gate.
 //!
 //! The fixture is the lead code map §4-a S04 draft with one deliberate change:
-//! the draft's `RVOL.TICK` is dropped. No producer for a tick RVOL exists in
-//! `rust/stock-data` (grep: only `quality.rs:163` consumes an `rvol` supplied by
-//! its caller), so registering it would be an invented capability. The draft is
+//! the draft's `RVOL.TICK` is dropped. It is not a registered id — the tick
+//! RVOL is the `tick_rvol` key of `SESSION.ACTIVITY` (S-4b) — and the draft is
 //! a proposal, not canon.
 
 use std::collections::BTreeMap;
@@ -12,11 +11,16 @@ use std::collections::BTreeMap;
 use stock_data::feature_registry::{FeatureId, builtin_registry};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::data_role::{DataAuthority, DataTrigger};
+use stock_domain::quality::Quality;
 use stock_strategy::capability::{CapabilityRole, capability_check};
 use stock_strategy::error::{CompileError, Stage};
-use stock_strategy::ir::{RawPackage, ResolvedPackage};
+use stock_strategy::ir::{
+    NormalizedCapabilityRequirement, NormalizedDataContract, NormalizedUnknownPolicy, RawPackage,
+    ResolvedPackage,
+};
 use stock_strategy::registry::capability::{
-    self, CapabilityId, CapabilityRegistry, CapabilitySpec, FORBIDDEN_CAPABILITIES,
+    self, CapabilityGate, CapabilityId, CapabilityRegistry, CapabilitySpec, FORBIDDEN_CAPABILITIES,
+    RuntimeCapability,
 };
 use stock_strategy::registry::inputs;
 use stock_strategy::registry::policy::{PolicyKind, PolicyRef, PolicySpec, Tier};
@@ -506,12 +510,14 @@ fn a_guard_identifier_with_no_producer_is_undeclared_input() {
         ("can_trigger", "entry.can_trigger"),
         ("invalidate", "entry.invalidate"),
     ] {
-        let source = replace_guard(guard, "tick_rvol >= 2.0");
+        // `rvol_confirm` is the legacy S04 activation name; no producer
+        // answers to it (its meaning is `rvol_band`, S-4b).
+        let source = replace_guard(guard, "rvol_confirm >= 2.0");
         assert_eq!(
             error_for(&source),
             CompileError::UndeclaredInput {
                 field: field.to_owned(),
-                identifier: "tick_rvol".to_owned(),
+                identifier: "rvol_confirm".to_owned(),
             }
         );
         assert_eq!(error_for(&source).stage(), Stage::CapabilityCheck);
@@ -598,13 +604,18 @@ fn every_input_binding_names_a_registered_capability() {
         names.push(identifier);
         assert!(!inputs::is_reserved(identifier), "{identifier}");
         match source {
-            inputs::InputSource::Bar => {
+            // A candidate-scoped input binds exactly like a bar field.
+            inputs::InputSource::Bar | inputs::InputSource::Scenario => {
                 for tf in Timeframe::ALL {
                     assert_eq!(
                         inputs::bind(identifier, Some(tf), &registry),
                         inputs::Binding::Capability(CapabilityId(format!("OHLCV.{}", tf.code()))),
                     );
                 }
+                assert_eq!(
+                    inputs::bind(identifier, None, &registry),
+                    inputs::Binding::BarWithoutTimeframe
+                );
             }
             inputs::InputSource::Capability(id) => {
                 assert!(
@@ -715,9 +726,10 @@ fn builtin_bar_capabilities_are_exactly_the_supported_timeframes() {
     assert!(!bars.contains(&"OHLCV.H4"));
 
     // Registering the same id twice would overwrite silently, so the total is
-    // pinned: 8 bars + 3 structure + 13 features + 2 calendar + 5 regime
-    // + 1 breadth + 1 sector RS + 3 factor + 1 event + 1 quality + 1 integrity.
-    assert_eq!(builtin.specs.len(), 39);
+    // pinned: 8 bars + 4 structure + 1 session + 13 features + 2 calendar
+    // + 5 regime + 1 breadth + 1 sector RS + 3 factor + 1 event + 1 quality
+    // + 1 integrity.
+    assert_eq!(builtin.specs.len(), 41);
 }
 
 #[test]
@@ -758,4 +770,369 @@ fn no_registered_capability_grants_broker_write() {
         );
     }
     assert_eq!(FORBIDDEN_CAPABILITIES, ["BROKER_ORDER_WRITE"]);
+}
+
+// ------------------------------------------------- S-4b registrations
+
+/// The two S-4b ids carry no timeframe pin, a REQUIRED ceiling and no
+/// registry warmup: their producers publish only once their own history is
+/// met, so a package declares them without `timeframe` or `warmup_bars`.
+#[test]
+fn the_s4b_capabilities_are_timeframe_free_with_a_required_ceiling() {
+    let builtin = capability::builtin();
+    for id in ["SESSION.ACTIVITY", "STRUCTURE.BREAKOUT"] {
+        let spec = builtin
+            .get(&CapabilityId(id.to_owned()))
+            .unwrap_or_else(|| panic!("{id} is registered"));
+        assert_eq!(spec.timeframe, None, "{id}");
+        assert_eq!(spec.authority, DataAuthority::Required, "{id}");
+        assert_eq!(spec.min_warmup_bars, None, "{id}");
+        assert!(!spec.grants_broker_write, "{id}");
+    }
+}
+
+/// The guard rows S-4b adds are exactly the frozen interface: three
+/// candidate-scoped names that bind like bar fields, and four
+/// `SESSION.ACTIVITY` keys. The legacy names they replace stay unbound.
+#[test]
+fn the_s4b_guard_rows_are_the_frozen_interface() {
+    let rows = |wanted: inputs::InputSource| -> Vec<&str> {
+        inputs::BINDINGS
+            .iter()
+            .filter(|(_, source)| *source == wanted)
+            .map(|(identifier, _)| *identifier)
+            .collect()
+    };
+    assert_eq!(
+        rows(inputs::InputSource::Scenario),
+        [
+            "level_respect",
+            "resistance_break",
+            "trigger_level_break_intraday"
+        ]
+    );
+    assert_eq!(
+        rows(inputs::InputSource::Capability("SESSION.ACTIVITY")),
+        [
+            "rvol_band",
+            "session_turnover",
+            "tick_rvol",
+            "turnover_floor"
+        ]
+    );
+    // The detection feeds the scenario factory and the Family classifier, not
+    // a guard.
+    assert!(rows(inputs::InputSource::Capability("STRUCTURE.BREAKOUT")).is_empty());
+    // The bar field keeps its one-bar meaning.
+    assert_eq!(inputs::source("turnover"), Some(inputs::InputSource::Bar));
+
+    // A candidate-scoped name reads whatever timeframe the entry triggers on.
+    let registry = capability::builtin();
+    for (identifier, tf) in [
+        ("level_respect", Timeframe::M15),
+        ("resistance_break", Timeframe::M30),
+        ("trigger_level_break_intraday", Timeframe::H1),
+    ] {
+        assert_eq!(
+            inputs::bind(identifier, Some(tf), &registry),
+            inputs::Binding::Capability(CapabilityId(format!("OHLCV.{}", tf.code()))),
+            "{identifier}"
+        );
+    }
+    for legacy in ["rvol_confirm", "break_of", "resistance", "floor"] {
+        assert_eq!(
+            inputs::bind(legacy, Some(Timeframe::M15), &registry),
+            inputs::Binding::Unbound,
+            "{legacy}"
+        );
+    }
+}
+
+/// `[[data_contract.required]]` for `SESSION.ACTIVITY` — non-bar data: no
+/// `timeframe`, no `warmup_bars`.
+const SESSION_ACTIVITY_REQUIRED: &str = r#"[[data_contract.required]]
+capability = "SESSION.ACTIVITY"
+max_staleness_ms = 1350000
+authority = "REQUIRED"
+trigger = "EVENT"
+
+[[data_contract.optional]]"#;
+
+/// The fixture with the S04-shaped guards of the S-4b bindings.
+fn s04_shaped_guards() -> String {
+    SOURCE
+        .replace(
+            r#"can_arm = "close > zone_hi""#,
+            r#"can_arm = "level_respect AND (rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')""#,
+        )
+        .replace(
+            r#"can_trigger = "close > zone_hi AND volume > 0""#,
+            r#"can_trigger = "resistance_break AND tick_rvol >= 2.0 AND session_turnover >= turnover_floor""#,
+        )
+        .replace(
+            r#"invalidate = "close < zone_lo""#,
+            r#"invalidate = "trigger_level_break_intraday""#,
+        )
+}
+
+#[test]
+fn s04_shaped_guards_need_session_activity_declared_and_nothing_else() {
+    let undeclared = s04_shaped_guards();
+    assert!(undeclared.contains("trigger_level_break_intraday\""));
+    // The candidate-scoped names bind to the declared `OHLCV.M15`; the first
+    // session key is the refusal.
+    assert_eq!(
+        error_for(&undeclared),
+        CompileError::CapabilityMissingRequired {
+            capability: "SESSION.ACTIVITY (entry.can_arm rvol_band)".to_owned(),
+        }
+    );
+
+    let declared = undeclared.replace("[[data_contract.optional]]", SESSION_ACTIVITY_REQUIRED);
+    let manifest =
+        capability_check(&resolved(&declared), &capability::builtin()).expect("must compile");
+    let activity = manifest
+        .entries
+        .iter()
+        .find(|entry| entry.id.as_str() == "SESSION.ACTIVITY")
+        .expect("declared");
+    assert_eq!(activity.role, CapabilityRole::Required);
+    assert_eq!(activity.timeframe, None);
+    assert_eq!(activity.warmup_bars, None);
+
+    // Non-bar data has no bar warmup: `warmup_bars` without a timeframe is
+    // the `TF 없는 5 bars` reject.
+    let warmup = declared.replace(
+        "capability = \"SESSION.ACTIVITY\"\n",
+        "capability = \"SESSION.ACTIVITY\"\nwarmup_bars = 20\n",
+    );
+    assert_ne!(warmup, declared);
+    match error_for(&warmup) {
+        CompileError::UnknownTimeframe(message) => {
+            assert!(message.starts_with("SESSION.ACTIVITY"), "{message}");
+        }
+        other => panic!("unexpected diagnostic: {other:?}"),
+    }
+}
+
+// ------------------------------------------------- the runtime gate
+
+const ONE_MS_NS: i64 = 1_000_000;
+
+fn requirement(
+    id: &str,
+    warmup_bars: u32,
+    max_staleness_ms: u64,
+) -> NormalizedCapabilityRequirement {
+    NormalizedCapabilityRequirement {
+        capability: CapabilityId(id.to_owned()),
+        timeframe: None,
+        warmup_bars,
+        max_staleness_ms,
+        authority: DataAuthority::Required,
+        trigger: DataTrigger::Event,
+    }
+}
+
+fn data_contract(
+    required: Vec<NormalizedCapabilityRequirement>,
+    optional: Vec<NormalizedCapabilityRequirement>,
+) -> NormalizedDataContract {
+    NormalizedDataContract {
+        required,
+        optional,
+        forbidden: Vec::new(),
+        unknown_policy: NormalizedUnknownPolicy {
+            on_required_missing: "HOLD_NEW_ENTRY".to_owned(),
+            on_optional_missing: "DEGRADE_GRADE".to_owned(),
+        },
+    }
+}
+
+fn runtime(
+    id: &str,
+    quality: Quality,
+    observed_at_ns: i64,
+    observations: u32,
+) -> (CapabilityId, RuntimeCapability) {
+    let id = CapabilityId(id.to_owned());
+    (
+        id.clone(),
+        RuntimeCapability {
+            id,
+            quality,
+            observed_at_ns,
+            revision: "r1".to_owned(),
+            observations,
+        },
+    )
+}
+
+fn ids(names: &[&str]) -> Vec<CapabilityId> {
+    names
+        .iter()
+        .map(|name| CapabilityId((*name).to_owned()))
+        .collect()
+}
+
+/// `SESSION.ACTIVITY` (non-bar, warmup 0, 22.5 min), `OHLCV.D1` (warmup 200,
+/// 1.5 × 390 session minutes) required; `SECTOR_RS.MAP` optional.
+fn gate_contract() -> NormalizedDataContract {
+    data_contract(
+        vec![
+            requirement("SESSION.ACTIVITY", 0, 1_350_000),
+            requirement("OHLCV.D1", 200, 35_100_000),
+        ],
+        vec![requirement("SECTOR_RS.MAP", 0, 129_600_000)],
+    )
+}
+
+fn healthy_states(d1_observations: u32) -> BTreeMap<CapabilityId, RuntimeCapability> {
+    BTreeMap::from([
+        runtime("SESSION.ACTIVITY", Quality::Healthy, 0, 0),
+        runtime("OHLCV.D1", Quality::Healthy, 0, d1_observations),
+        runtime("SECTOR_RS.MAP", Quality::Healthy, 0, 0),
+    ])
+}
+
+fn ages(
+    activity: Option<i64>,
+    d1: Option<i64>,
+    sector: Option<i64>,
+) -> BTreeMap<CapabilityId, Option<i64>> {
+    BTreeMap::from([
+        (CapabilityId("SESSION.ACTIVITY".to_owned()), activity),
+        (CapabilityId("OHLCV.D1".to_owned()), d1),
+        (CapabilityId("SECTOR_RS.MAP".to_owned()), sector),
+    ])
+}
+
+#[test]
+fn the_aged_gate_reads_host_ages_against_the_session_budget() {
+    let contract = gate_contract();
+    let states = healthy_states(200);
+    let budget = 1_350_000 * ONE_MS_NS;
+    let gate = |ages: &BTreeMap<CapabilityId, Option<i64>>| {
+        CapabilityGate::evaluate_aged(&contract, &states, ages)
+    };
+    let clear = CapabilityGate {
+        blocked: Vec::new(),
+        degraded_optional: Vec::new(),
+    };
+
+    // Exactly at the budget is fresh; one nanosecond past it is not.
+    assert_eq!(gate(&ages(Some(budget), Some(0), Some(0))), clear);
+    assert_eq!(
+        gate(&ages(Some(budget + 1), Some(0), Some(0))).blocked,
+        ids(&["SESSION.ACTIVITY"])
+    );
+    // Unknown, negative, or not reported at all: never fresh.
+    for activity in [None, Some(-1)] {
+        assert_eq!(
+            gate(&ages(activity, Some(0), Some(0))).blocked,
+            ids(&["SESSION.ACTIVITY"]),
+            "{activity:?}"
+        );
+    }
+    let mut missing = ages(Some(0), Some(0), Some(0));
+    missing.remove(&CapabilityId("SESSION.ACTIVITY".to_owned()));
+    assert_eq!(gate(&missing).blocked, ids(&["SESSION.ACTIVITY"]));
+    // Blocked in contract order, not in id order.
+    assert_eq!(
+        gate(&ages(None, None, Some(0))).blocked,
+        ids(&["SESSION.ACTIVITY", "OHLCV.D1"])
+    );
+    // An unavailable optional capability degrades; it never blocks.
+    assert_eq!(
+        gate(&ages(Some(0), Some(0), None)),
+        CapabilityGate {
+            blocked: Vec::new(),
+            degraded_optional: ids(&["SECTOR_RS.MAP"]),
+        }
+    );
+}
+
+#[test]
+fn the_aged_gate_keeps_warmup_and_quality() {
+    let contract = gate_contract();
+    let fresh = ages(Some(0), Some(0), Some(0));
+    // `OHLCV.D1` warmup 200: the bar store's completed depth decides.
+    assert_eq!(
+        CapabilityGate::evaluate_aged(&contract, &healthy_states(200), &fresh).blocked,
+        Vec::<CapabilityId>::new()
+    );
+    assert_eq!(
+        CapabilityGate::evaluate_aged(&contract, &healthy_states(199), &fresh).blocked,
+        ids(&["OHLCV.D1"])
+    );
+    // A fresh age does not rescue a state that is not HEALTHY, or no state.
+    let mut degraded = healthy_states(200);
+    degraded.insert(
+        CapabilityId("SESSION.ACTIVITY".to_owned()),
+        runtime("SESSION.ACTIVITY", Quality::Degraded, 0, 0).1,
+    );
+    assert_eq!(
+        CapabilityGate::evaluate_aged(&contract, &degraded, &fresh).blocked,
+        ids(&["SESSION.ACTIVITY"])
+    );
+    let mut absent = healthy_states(200);
+    absent.remove(&CapabilityId("SESSION.ACTIVITY".to_owned()));
+    assert_eq!(
+        CapabilityGate::evaluate_aged(&contract, &absent, &fresh).blocked,
+        ids(&["SESSION.ACTIVITY"])
+    );
+}
+
+/// `evaluate` is the same rule on the wall clock, unchanged: a Friday-close
+/// daily fact is stale over the weekend there, and fresh on the session clock.
+#[test]
+fn the_wall_clock_gate_is_the_same_rule_with_wall_ages() {
+    let contract = gate_contract();
+    let d1_budget = 35_100_000 * ONE_MS_NS;
+    let observed = 1_000 * ONE_MS_NS;
+    let states = BTreeMap::from([
+        runtime("SESSION.ACTIVITY", Quality::Healthy, observed, 0),
+        runtime("OHLCV.D1", Quality::Healthy, observed, 200),
+        runtime("SECTOR_RS.MAP", Quality::Healthy, observed, 0),
+    ]);
+    let wall = |now: i64| CapabilityGate::evaluate(&contract, &states, now);
+    let aged = |now: i64| {
+        let age = Some(now - observed);
+        CapabilityGate::evaluate_aged(&contract, &states, &ages(age, age, age))
+    };
+    let activity_budget = 1_350_000 * ONE_MS_NS;
+    for now in [
+        observed - 1,
+        observed,
+        observed + activity_budget,
+        observed + activity_budget + 1,
+        observed + d1_budget,
+        observed + d1_budget + 1,
+    ] {
+        assert_eq!(wall(now), aged(now), "{now}");
+    }
+    assert_eq!(
+        wall(observed + activity_budget).blocked,
+        Vec::<CapabilityId>::new()
+    );
+    assert_eq!(
+        wall(observed + activity_budget + 1).blocked,
+        ids(&["SESSION.ACTIVITY"])
+    );
+    assert_eq!(
+        wall(observed - 1).blocked,
+        ids(&["SESSION.ACTIVITY", "OHLCV.D1"])
+    );
+
+    // Friday 15:30 → Monday 09:00 is 65.5 wall hours but no session time.
+    let weekend = 65 * 3_600_000 * ONE_MS_NS + 30 * 60_000 * ONE_MS_NS;
+    let d1_only = data_contract(vec![requirement("OHLCV.D1", 200, 35_100_000)], Vec::new());
+    assert_eq!(
+        CapabilityGate::evaluate(&d1_only, &states, observed + weekend).blocked,
+        ids(&["OHLCV.D1"])
+    );
+    assert_eq!(
+        CapabilityGate::evaluate_aged(&d1_only, &states, &ages(None, Some(0), None)).blocked,
+        Vec::<CapabilityId>::new()
+    );
 }

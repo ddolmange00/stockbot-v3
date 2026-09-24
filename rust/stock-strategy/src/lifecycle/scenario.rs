@@ -22,12 +22,14 @@
 //! | `policy_refs` | `ir.scenario.policy_refs`, each as its exact pin `ID@VERSION` |
 //!
 //! The IR's coordinate *labels* (`trigger_level`, `base_low`,
-//! `queue_ttl_5_trading_days`, …) name rules this crate does not evaluate yet:
-//! a label's price or instant arrives as a fact. A declared coordinate without
-//! its fact is `FACT_MISSING` naming the label; a fact for a coordinate the
-//! IR declares absent (`NONE`) is `FACT_UNDECLARED` — a stop the package did
-//! not declare is not added by a caller. The envelope has no field for the
-//! expiry label; it stays readable in the IR.
+//! `queue_ttl_5_trading_days`, …) are interpreted by the scenario factory the
+//! IR's scenario policy pin selects (`lifecycle::factory`,
+//! [`super::ScenarioFactory::of`]). This builder still reads no label: a
+//! label's price or instant arrives as a [`ScenarioFacts`] fact. A declared
+//! coordinate without its fact is `FACT_MISSING` naming the label; a fact for a
+//! coordinate the IR declares absent (`NONE`) is `FACT_UNDECLARED` — a stop the
+//! package did not declare is not added by a caller. The envelope has no field
+//! for the expiry label; it stays readable in the IR.
 //!
 //! The invalidation rules (at least one clause; without a stop, at least one
 //! clause that is not `PRICE_STOP`), positive prices, a non-blank wait label

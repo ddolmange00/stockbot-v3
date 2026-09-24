@@ -7,14 +7,16 @@
 //!
 //! # Which document proves which half
 //!
-//! The canonical packages under `strategies/packages/` declare and read data
-//! whose producers do not exist in `rust/stock-data` — S04's `tick_rvol`
-//! (`STRATEGY.md` §5-1), ACC's `hidden_gem_grade` (§3-2) and ACC's
-//! market-direction gate `BENCHMARK.MA50_MA200` (§7-2 "기준지수 > MA50 AND
-//! MA50 > MA200") among them. Since `STRATEGY.md:155` makes 미선언 capability
-//! 사용 a compile-time reject, those packages are **deterministic refusals**
-//! until the S8 E producers land, and this file asserts the refusal rather than
-//! blessing it (`aibrain/intake/gpt auto check/GPT-AUTO-CHECK-0005.md` P0).
+//! The canonical packages under `strategies/packages/` read names no producer
+//! answers to and data they do not declare — S04's `rvol_confirm` and
+//! `break_of(resistance)` (`STRATEGY.md` §5-1) and its `tick_rvol`, whose
+//! `SESSION.ACTIVITY` it does not declare yet, ACC's `hidden_gem_grade` (§3-2)
+//! and ACC's market-direction gate `BENCHMARK.MA50_MA200` (§7-2 "기준지수 >
+//! MA50 AND MA50 > MA200") among them. Since `STRATEGY.md:155` makes 미선언
+//! capability 사용 a compile-time reject, those packages are **deterministic
+//! refusals** until their producers land and they declare them, and this file
+//! asserts the refusal rather than blessing it
+//! (`aibrain/intake/gpt auto check/GPT-AUTO-CHECK-0005.md` P0).
 //! Compiling them green would be exactly the acceptance leak that audit found,
 //! and satisfying ACC's gate with a close-enough producer such as
 //! `REGIME.TREND` would be the semantic substitution `GPT-AUTO-CHECK-0010` §3
@@ -118,8 +120,10 @@ fn refuse(source: &str) -> CompileError {
 /// verified against the registry before any guard is bound
 /// (`src/capability.rs` `capability_check`):
 ///
-/// * **S04** declares only registered capabilities, so its first refusal is the
-///   guard identifier `level_respect` — `UNDECLARED_INPUT`.
+/// * **S04** declares only registered capabilities, so its first refusal is a
+///   guard identifier: `rvol_confirm` — `UNDECLARED_INPUT`. The
+///   candidate-scoped `level_respect` before it binds to the declared
+///   `OHLCV.M15`.
 /// * **ACC** declares `BENCHMARK.MA50_MA200`, the §7-2 market-direction gate
 ///   whose producer does not exist, so it is refused earlier still, as
 ///   `UNKNOWN_CAPABILITY` naming that id. Its unbound guard identifiers
@@ -132,7 +136,7 @@ fn canonical_packages_are_deterministic_refusals_until_their_producers_exist() {
         refuse(&S04_CANONICAL),
         CompileError::UndeclaredInput {
             field: "entry.can_arm".to_owned(),
-            identifier: "level_respect".to_owned(),
+            identifier: "rvol_confirm".to_owned(),
         }
     );
     assert_eq!(
@@ -149,16 +153,16 @@ fn canonical_packages_are_deterministic_refusals_until_their_producers_exist() {
     }
 
     // The identifiers the audit named, isolated so that nothing earlier in the
-    // same guard — or in the declaration list — can mask them.
+    // same guard — or in the declaration list — can mask them. `tick_rvol` has
+    // a producer now (`SESSION.ACTIVITY`), which the package does not declare.
     let tick_rvol = S04.replace(
         r#"can_trigger = "close > zone_hi AND volume > 0""#,
         r#"can_trigger = "tick_rvol >= 2.0""#,
     );
     assert_eq!(
         refuse(&tick_rvol),
-        CompileError::UndeclaredInput {
-            field: "entry.can_trigger".to_owned(),
-            identifier: "tick_rvol".to_owned(),
+        CompileError::CapabilityMissingRequired {
+            capability: "SESSION.ACTIVITY (entry.can_trigger tick_rvol)".to_owned(),
         }
     );
     let hidden_gem = ACC.replace(

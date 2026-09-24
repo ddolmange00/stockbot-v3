@@ -22,6 +22,7 @@ use stock_domain::error::DomainError;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_strategy::compile;
+use stock_strategy::error::CompileError;
 use stock_strategy::eval::{
     Construct, EntryOutcome, EntryPrograms, EvalContext, EvalError, EvalInput, Guard, InputSlot,
     MAX_NESTING, Program, QualityOrMissing, UndecidableReason, UndeclaredCause, Value, ValueType,
@@ -969,8 +970,13 @@ fn a_name_that_binds_to_nothing_declared_is_refused() {
     for (expression, expected) in [
         // No producer answers to the name.
         (
+            "close > rvol_confirm",
+            undeclared("rvol_confirm", 8, UndeclaredCause::NoProducer),
+        ),
+        // A producer answers, but S04 declares no `SESSION.ACTIVITY`.
+        (
             "close > tick_rvol",
-            undeclared("tick_rvol", 8, UndeclaredCause::NoProducer),
+            undeclared("tick_rvol", 8, not_declared("SESSION.ACTIVITY")),
         ),
         // A bare word is a name, never an enum literal.
         (
@@ -996,7 +1002,7 @@ fn a_name_that_binds_to_nothing_declared_is_refused() {
         // The first undeclared name in source order, at its first use.
         (
             "tick_rvol > floor",
-            undeclared("tick_rvol", 0, UndeclaredCause::NoProducer),
+            undeclared("tick_rvol", 0, not_declared("SESSION.ACTIVITY")),
         ),
         (
             "zone_hi > floor AND tick_rvol > 0",
@@ -1017,7 +1023,7 @@ fn a_name_that_binds_to_nothing_declared_is_refused() {
     );
     assert_eq!(
         refusal("tick_rvol > 'X'", &ctx),
-        undeclared("tick_rvol", 0, UndeclaredCause::NoProducer)
+        undeclared("tick_rvol", 0, not_declared("SESSION.ACTIVITY"))
     );
 
     // A bar field reads the bars of the context's trigger timeframe.
@@ -1258,9 +1264,11 @@ fn a_type_fixed_in_one_guard_reaches_the_inputs_compared_with_it_in_another() {
 
 // ------------------------------------------------- ⑦ the canonical guards
 
-/// The canonical packages read names nobody produces and a function call. The
-/// VM refuses each of their six guard texts, and each atom of them on its own,
-/// so neither binding one name nor admitting one construct can pass a guard.
+/// The canonical packages read names nobody produces, a capability they do not
+/// declare yet and a function call. The VM refuses five of their six guard
+/// texts, and each refused atom on its own, so neither binding one name nor
+/// admitting one construct can pass a guard. S04's `invalidate` compiles: its
+/// one name is a candidate-scoped input over the declared `OHLCV.M15`.
 #[test]
 fn the_canonical_guards_are_refused_for_their_own_reasons() {
     let s04 = canonical(include_str!(
@@ -1293,21 +1301,18 @@ fn the_canonical_guards_are_refused_for_their_own_reasons() {
     let no_producer = |identifier: &str, offset: usize| {
         undeclared(identifier, offset, UndeclaredCause::NoProducer)
     };
+    // `level_respect` binds (candidate-scoped, `OHLCV.M15`); `rvol_confirm`
+    // after it does not.
     for (text, ctx, expected) in [
         (
             s04.entry.can_arm.as_str(),
             &s04_ctx,
-            no_producer("level_respect", 0),
+            no_producer("rvol_confirm", 18),
         ),
         (
             s04.entry.can_trigger.as_str(),
             &s04_ctx,
             unsupported(Construct::FunctionCall, 0),
-        ),
-        (
-            s04_invalidate,
-            &s04_ctx,
-            no_producer("trigger_level_break_intraday", 0),
         ),
         (
             acc.entry.can_arm.as_str(),
@@ -1324,15 +1329,19 @@ fn the_canonical_guards_are_refused_for_their_own_reasons() {
             &acc_ctx,
             no_producer("thesis_invalidation", 0),
         ),
-        // Every atom of the compound guards, alone.
-        ("level_respect", &s04_ctx, no_producer("level_respect", 0)),
+        // Every refused atom of the compound guards, alone.
         ("rvol_confirm", &s04_ctx, no_producer("rvol_confirm", 0)),
         (
             "break_of(resistance)",
             &s04_ctx,
             unsupported(Construct::FunctionCall, 0),
         ),
-        ("tick_rvol >= 2.0", &s04_ctx, no_producer("tick_rvol", 0)),
+        // Produced, but the canonical S04 declares no `SESSION.ACTIVITY` yet.
+        (
+            "tick_rvol >= 2.0",
+            &s04_ctx,
+            undeclared("tick_rvol", 0, not_declared("SESSION.ACTIVITY")),
+        ),
         // `turnover` binds (OHLCV.M15 is declared); `floor` does not.
         ("turnover >= floor", &s04_ctx, no_producer("floor", 12)),
         (
@@ -1360,6 +1369,18 @@ fn the_canonical_guards_are_refused_for_their_own_reasons() {
         ("close == PASS", &acc_ctx, no_producer("PASS", 9)),
     ] {
         assert_eq!(refusal(text, ctx), expected, "{text:?}");
+    }
+
+    // S04's `invalidate` and its `level_respect` atom now compile, each
+    // reading the trigger timeframe's bars.
+    for text in [s04_invalidate, "level_respect"] {
+        let compiled = program(text, &s04_ctx);
+        assert_eq!(compiled.inputs(), [text], "{text}");
+        assert_eq!(
+            compiled.bindings(),
+            [CapabilityId("OHLCV.M15".to_owned())],
+            "{text}"
+        );
     }
 }
 
@@ -1535,8 +1556,8 @@ fn every_eval_error_has_a_distinct_code_and_says_where() {
             "unsupported FUNCTION_CALL at offset 0",
         ),
         (
-            undeclared("tick_rvol", 8, UndeclaredCause::NoProducer),
-            "undeclared input `tick_rvol` at offset 8: no registered capability or feature answers to it",
+            undeclared("rvol_confirm", 8, UndeclaredCause::NoProducer),
+            "undeclared input `rvol_confirm` at offset 8: no registered capability or feature answers to it",
         ),
         (
             undeclared("sma_20", 8, not_declared("FEATURE.sma_20")),
@@ -1886,5 +1907,321 @@ fn nesting_is_bounded_and_flat_chains_are_not() {
     assert_eq!(
         program(&chain, &ctx).evaluate(&input([("close", healthy(num(2, 0)))])),
         Ok(Verdict::True)
+    );
+}
+
+// ------------------------------------------------- ⑨ the S-4b guard inputs
+
+/// S04-shaped guards over the S-4b bindings: three candidate-scoped names on
+/// the trigger timeframe's bars and four `SESSION.ACTIVITY` keys.
+const S4B_CAN_ARM: &str =
+    "level_respect AND (rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')";
+const S4B_CAN_TRIGGER: &str =
+    "resistance_break AND tick_rvol >= 2.0 AND session_turnover >= turnover_floor";
+const S4B_INVALIDATE: &str = "trigger_level_break_intraday";
+
+/// The declared-only S04 fixture with the S-4b guards, and — when
+/// `declare_activity` — a `SESSION.ACTIVITY` requirement (non-bar data: no
+/// timeframe, no warmup).
+fn s4b_source(declare_activity: bool) -> String {
+    let source = lf(include_str!(
+        "fixtures/accept/S04_SWING_BREAKOUT_declared_only.toml"
+    ))
+    .replace(
+        r#"can_arm = "close > zone_hi""#,
+        &format!("can_arm = \"{S4B_CAN_ARM}\""),
+    )
+    .replace(
+        r#"can_trigger = "close > zone_hi AND volume > 0""#,
+        &format!("can_trigger = \"{S4B_CAN_TRIGGER}\""),
+    )
+    .replace(
+        r#"invalidate = "close < zone_lo""#,
+        &format!("invalidate = \"{S4B_INVALIDATE}\""),
+    );
+    assert!(source.contains(S4B_CAN_ARM) && source.contains(S4B_CAN_TRIGGER));
+    if !declare_activity {
+        return source;
+    }
+    source.replacen(
+        "[[data_contract.optional]]",
+        "[[data_contract.required]]\n\
+         capability = \"SESSION.ACTIVITY\"\n\
+         max_staleness_ms = 1350000\n\
+         authority = \"REQUIRED\"\n\
+         trigger = \"EVENT\"\n\n\
+         [[data_contract.optional]]",
+        1,
+    )
+}
+
+static S4B: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| compile_ir(&s4b_source(true)));
+
+fn flag(value: bool) -> Value {
+    Value::Bool(value)
+}
+
+/// One S-4b guard input: every slot `HEALTHY`; `rvol_band = None` leaves the
+/// band out, as the producer does while the RVOL is unknown.
+fn s4b_input(
+    level_respect: bool,
+    rvol_band: Option<&str>,
+    resistance_break: bool,
+    tick_rvol: Value,
+    turnover: (i64, i64),
+    trigger_break: bool,
+) -> EvalInput {
+    let mut slots = vec![
+        ("level_respect", healthy(flag(level_respect))),
+        ("resistance_break", healthy(flag(resistance_break))),
+        ("tick_rvol", healthy(tick_rvol)),
+        ("session_turnover", healthy(num(turnover.0, 0))),
+        ("turnover_floor", healthy(num(turnover.1, 0))),
+        ("trigger_level_break_intraday", healthy(flag(trigger_break))),
+    ];
+    if let Some(band) = rvol_band {
+        slots.push(("rvol_band", healthy(code(band))));
+    }
+    input_vec(slots)
+}
+
+fn input_vec(slots: Vec<(&str, InputSlot)>) -> EvalInput {
+    EvalInput::new(slots).expect("input names are identifiers")
+}
+
+const FLOOR: (i64, i64) = (6_000_000_000, 5_000_000_000);
+
+#[test]
+fn s4b_guards_compile_against_a_package_declaring_m15_and_session_activity() {
+    let ctx = EvalContext::from_ir(&S4B, &CAPABILITIES);
+    assert_eq!(ctx.trigger_tf, Timeframe::M15);
+    assert!(
+        ctx.declared
+            .contains(&CapabilityId("SESSION.ACTIVITY".to_owned()))
+    );
+    let programs = EntryPrograms::compile(&S4B.entry, &ctx).expect("the S-4b guards compile");
+
+    let (m15, activity) = (
+        CapabilityId("OHLCV.M15".to_owned()),
+        CapabilityId("SESSION.ACTIVITY".to_owned()),
+    );
+    assert_eq!(programs.can_arm().inputs(), ["level_respect", "rvol_band"]);
+    assert_eq!(
+        programs.can_arm().bindings(),
+        [m15.clone(), activity.clone()]
+    );
+    assert_eq!(
+        programs.can_trigger().inputs(),
+        [
+            "resistance_break",
+            "session_turnover",
+            "tick_rvol",
+            "turnover_floor"
+        ]
+    );
+    assert_eq!(
+        programs.can_trigger().bindings(),
+        [m15.clone(), activity.clone(), activity.clone(), activity]
+    );
+    let invalidate = programs
+        .invalidate()
+        .expect("S-4b declares entry.invalidate");
+    assert_eq!(invalidate.inputs(), ["trigger_level_break_intraday"]);
+    assert_eq!(invalidate.bindings(), [m15]);
+}
+
+#[test]
+fn s4b_guards_decide_on_typed_inputs() {
+    let ctx = EvalContext::from_ir(&S4B, &CAPABILITIES);
+    let programs = EntryPrograms::compile(&S4B.entry, &ctx).expect("the S-4b guards compile");
+    let rvol = |raw: i64| num(raw, 2);
+    for (label, env, outcome) in [
+        (
+            "confirmed breakout",
+            s4b_input(true, Some("CONFIRMED"), true, rvol(250), FLOOR, false),
+            EntryOutcome::Triggered,
+        ),
+        (
+            "soft zone arms like confirmed",
+            s4b_input(true, Some("SOFT_ZONE"), true, rvol(250), FLOOR, false),
+            EntryOutcome::Triggered,
+        ),
+        (
+            "tick RVOL exactly 2.0",
+            s4b_input(true, Some("CONFIRMED"), true, rvol(200), FLOOR, false),
+            EntryOutcome::Triggered,
+        ),
+        (
+            "tick RVOL one hundredth short",
+            s4b_input(true, Some("CONFIRMED"), true, rvol(199), FLOOR, false),
+            EntryOutcome::Armed,
+        ),
+        (
+            "session turnover exactly the floor",
+            s4b_input(
+                true,
+                Some("CONFIRMED"),
+                true,
+                rvol(250),
+                (5_000_000_000, 5_000_000_000),
+                false,
+            ),
+            EntryOutcome::Triggered,
+        ),
+        (
+            "session turnover one won short",
+            s4b_input(
+                true,
+                Some("CONFIRMED"),
+                true,
+                rvol(250),
+                (4_999_999_999, 5_000_000_000),
+                false,
+            ),
+            EntryOutcome::Armed,
+        ),
+        (
+            "weak band",
+            s4b_input(true, Some("WEAK"), true, rvol(250), FLOOR, false),
+            EntryOutcome::Inert,
+        ),
+        (
+            "level not respected",
+            s4b_input(false, Some("CONFIRMED"), true, rvol(250), FLOOR, false),
+            EntryOutcome::Inert,
+        ),
+        (
+            "unknown RVOL band: never armed",
+            s4b_input(true, None, true, rvol(250), FLOOR, false),
+            EntryOutcome::Undecidable,
+        ),
+        (
+            "failed breakout",
+            s4b_input(true, Some("CONFIRMED"), true, rvol(250), FLOOR, true),
+            EntryOutcome::Invalidated,
+        ),
+    ] {
+        let decision = evaluate_entry(&S4B.entry, &programs, &env).expect("typed inputs evaluate");
+        assert_eq!(decision.outcome(), outcome, "{label}");
+    }
+
+    // The unknown band is the reason, not a false.
+    let decision = evaluate_entry(
+        &S4B.entry,
+        &programs,
+        &s4b_input(true, None, true, rvol(250), FLOOR, false),
+    )
+    .expect("evaluates");
+    assert_eq!(
+        decision.can_arm(),
+        &undecidable([("rvol_band", QualityOrMissing::NotSupplied)])
+    );
+}
+
+/// The static types the guards give the S-4b names: `BOOL` for the three
+/// candidate-scoped names, `CODE` for `rvol_band`, `NUMBER` for the rest.
+#[test]
+fn s4b_names_are_typed_bool_code_and_number() {
+    use ValueType::{Bool, Code, Number};
+    let ctx = EvalContext::from_ir(&S4B, &CAPABILITIES);
+    let programs = EntryPrograms::compile(&S4B.entry, &ctx).expect("the S-4b guards compile");
+    let base = || {
+        vec![
+            ("level_respect", healthy(flag(true))),
+            ("rvol_band", healthy(code("CONFIRMED"))),
+            ("resistance_break", healthy(flag(true))),
+            ("tick_rvol", healthy(num(250, 2))),
+            ("session_turnover", healthy(num(FLOOR.0, 0))),
+            ("turnover_floor", healthy(num(FLOOR.1, 0))),
+            ("trigger_level_break_intraday", healthy(flag(false))),
+        ]
+    };
+    let mistyped = |name: &str, value: Value| {
+        let slots = base()
+            .into_iter()
+            .map(|(slot_name, slot)| {
+                if slot_name == name {
+                    (slot_name, healthy(value.clone()))
+                } else {
+                    (slot_name, slot)
+                }
+            })
+            .collect();
+        evaluate_entry(&S4B.entry, &programs, &input_vec(slots))
+    };
+    let refused =
+        |guard: Guard, input: &str, expected: ValueType, actual: ValueType| EvalError::InGuard {
+            guard,
+            error: Box::new(EvalError::InputTypeMismatch {
+                input: input.to_owned(),
+                expected,
+                actual,
+            }),
+        };
+    assert_eq!(
+        mistyped("level_respect", num(1, 0)),
+        Err(refused(Guard::CanArm, "level_respect", Bool, Number))
+    );
+    assert_eq!(
+        mistyped("rvol_band", flag(true)),
+        Err(refused(Guard::CanArm, "rvol_band", Code, Bool))
+    );
+    assert_eq!(
+        mistyped("resistance_break", code("TRUE")),
+        Err(refused(Guard::CanTrigger, "resistance_break", Bool, Code))
+    );
+    for name in ["tick_rvol", "session_turnover", "turnover_floor"] {
+        assert_eq!(
+            mistyped(name, code("2.0")),
+            Err(refused(Guard::CanTrigger, name, Number, Code)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        mistyped("trigger_level_break_intraday", num(0, 0)),
+        Err(refused(
+            Guard::Invalidate,
+            "trigger_level_break_intraday",
+            Bool,
+            Number
+        ))
+    );
+}
+
+#[test]
+fn s4b_guards_are_refused_when_their_capability_is_undeclared() {
+    // The declared-only S04 declares `OHLCV.M15` but no `SESSION.ACTIVITY`.
+    let ctx = s04();
+    assert_eq!(
+        refusal(S4B_CAN_ARM, &ctx),
+        undeclared("rvol_band", 19, not_declared("SESSION.ACTIVITY"))
+    );
+    assert_eq!(
+        refusal(S4B_CAN_TRIGGER, &ctx),
+        undeclared("tick_rvol", 21, not_declared("SESSION.ACTIVITY"))
+    );
+    // The candidate-scoped name alone needs only the trigger bars.
+    assert_eq!(program(S4B_INVALIDATE, &ctx).inputs(), [S4B_INVALIDATE]);
+    // ... of the entry's own trigger timeframe: on M30 it reads `OHLCV.M30`,
+    // here taken out of the declarations to make the binding visible.
+    let mut m30 = EvalContext {
+        trigger_tf: Timeframe::M30,
+        ..EvalContext::from_ir(&S4B, &CAPABILITIES)
+    };
+    assert!(m30.declared.remove(&CapabilityId("OHLCV.M30".to_owned())));
+    assert_eq!(
+        refusal(S4B_INVALIDATE, &m30),
+        undeclared(S4B_INVALIDATE, 0, not_declared("OHLCV.M30"))
+    );
+
+    // The whole pipeline refuses the package at stage 4, on the first
+    // undeclared name in field order.
+    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries build");
+    assert_eq!(
+        compile(&s4b_source(false), &ctx).expect_err("SESSION.ACTIVITY is undeclared"),
+        CompileError::CapabilityMissingRequired {
+            capability: "SESSION.ACTIVITY (entry.can_arm rvol_band)".to_owned(),
+        }
     );
 }

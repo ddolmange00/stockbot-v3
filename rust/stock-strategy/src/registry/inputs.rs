@@ -10,10 +10,17 @@
 //!
 //! Three rules keep the table from becoming an invented vocabulary:
 //!
-//! 1. every entry names a producer in `rust/stock-data` with its `file:line`,
-//!    the same standard [`crate::registry::capability`] holds itself to;
+//! 1. every entry names its producer, the same standard
+//!    [`crate::registry::capability`] holds itself to: a `rust/stock-data`
+//!    kernel with its `file:line`, or — for the S-4b rows registered ahead of
+//!    their kernels — the kernel file and symbol. A **candidate-scoped** entry
+//!    ([`InputSource::Scenario`]) is legitimately produced by a `stock-data`
+//!    geometry kernel that the host applies to one candidate's frozen
+//!    trigger, not by a per-instrument fact;
 //! 2. the identifier is spelled after the producer's own output (a `Bar` field,
-//!    a `compute_*` result, a `LevelZone` field), lower_snake_case;
+//!    a `compute_*` result, a `LevelZone` field, a published fact key), or
+//!    after the legacy guard name that producer ports (`level_respect`,
+//!    `trigger_level_break_intraday`), lower_snake_case;
 //! 3. a feature is *not* listed here. A feature id is already a registry key,
 //!    so an identifier equal to one binds to `FEATURE.<id>` by lookup
 //!    ([`bind`]) and the feature registry stays the single source of truth.
@@ -38,6 +45,14 @@ pub enum InputSource {
     /// A field of the OHLCV bar. The capability is `OHLCV.<TF>` for the
     /// timeframe the expression is evaluated on, never a fixed timeframe.
     Bar,
+    /// A **candidate-scoped** input: binds exactly like [`InputSource::Bar`] —
+    /// to `OHLCV.<TF>` of the expression's timeframe, which the package must
+    /// declare — but it is not a field of the instrument's bar. The host
+    /// evaluates it per candidate, from that timeframe's completed bars,
+    /// against the candidate's own frozen trigger
+    /// (`scenario.coordinates().entry()`) and its `ready_at_ns`, so two
+    /// candidates of one instrument can read different values at one instant.
+    Scenario,
     /// A capability id that fixes its own producer.
     Capability(&'static str),
 }
@@ -47,10 +62,11 @@ pub enum InputSource {
 pub enum Binding {
     /// The identifier reads this capability, which the package must declare.
     Capability(CapabilityId),
-    /// A bar field in an expression whose timeframe the package did not
-    /// declare. Stage 4 cannot name a capability here, and it does not invent
-    /// one: `EXPAND_DEFAULTS` already refuses an undeclared `entry.trigger_tf`
-    /// ([`crate::expand`]), so such a package cannot compile either way.
+    /// A bar field or a candidate-scoped input in an expression whose
+    /// timeframe the package did not declare. Stage 4 cannot name a capability
+    /// here, and it does not invent one: `EXPAND_DEFAULTS` already refuses an
+    /// undeclared `entry.trigger_tf` ([`crate::expand`]), so such a package
+    /// cannot compile either way.
     BarWithoutTimeframe,
     /// No producer answers to this name.
     Unbound,
@@ -60,8 +76,10 @@ pub enum Binding {
 ///
 /// | identifier(s) | capability | producer |
 /// |---|---|---|
-/// | `open` `high` `low` `close` `volume` `turnover` | `OHLCV.<TF>` | `stock-data/src/bar.rs:20` `Bar` |
-/// | `swing_high` `swing_low` | `STRUCTURE.SWINGS` | `structure/swings.rs:134` `detect_swings`, `:24` `SwingKind` |
+/// | `open` `high` `low` `close` `volume` `turnover` | `OHLCV.<TF>` | `stock-data/src/bar.rs:22` `Bar` |
+/// | `level_respect` `resistance_break` `trigger_level_break_intraday` | `OHLCV.<TF>`, candidate-scoped | `structure/breakout_geometry.rs` `level_respect` · `resistance_break` · `touched` + `trigger_level_break` (S-4b), applied per candidate by `stock-host` `composition/scan.rs` |
+/// | `rvol_band` `session_turnover` `tick_rvol` `turnover_floor` | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band` (S-4b), published by `stock-host` `composition/derive.rs` |
+/// | `swing_high` `swing_low` | `STRUCTURE.SWINGS` | `structure/swings.rs:149` `detect_swings`, `:24` `SwingKind` |
 /// | `zone_lo` `zone_hi` `zone_role` | `STRUCTURE.ZONES` | `structure/level_map.rs:1169` `build_level_map`, `:769` `LevelZone`, `:746` `ZoneRole` |
 /// | `trendline` | `STRUCTURE.TRENDLINES` | `structure/trendline.rs:382` `compute_trendlines` |
 /// | `trend_state` | `REGIME.TREND` | `regime.rs:809` `compute_trend_state`, `:108` `TrendState` |
@@ -80,8 +98,26 @@ pub enum Binding {
 /// | `bar_quality` | `QUALITY.BARS` | `quality.rs:309` `check_quality` |
 /// | `daily_series_integrity` | `INTEGRITY.DAILY_SERIES` | `integrity.rs:417` `daily_series_integrity` |
 ///
+/// The candidate-scoped rows read the latest completed bar of the trigger
+/// timeframe against the candidate's frozen trigger `T`: `level_respect` is
+/// `close >= T × 1.001` (the legacy 0.1 % breakout buffer, without the legacy
+/// support fallback — `stockbot/entry/activation/conditions.py:196-252`),
+/// `resistance_break` is `close >= T`, and `trigger_level_break_intraday` is
+/// `close < T × 0.995` (the legacy 0.5 % buffer,
+/// `stockbot/scenario/invalidation.py:577-598`) once some completed bar since
+/// the candidate's `ready_at_ns` has touched `high >= T` — before that touch it
+/// is `FALSE` with the bar's quality, never missing, as the legacy queue
+/// suppresses it pre-touch (`stockbot/entry/band_advance.py:134-181`).
+///
+/// The `SESSION.ACTIVITY` rows are one fact's keys: `tick_rvol` is the
+/// regular-session RVOL pace
+/// (`stockbot/strategies/signals/specialists/intraday_signals.py:430-458`),
+/// `rvol_band` its band code (absent while the RVOL is unknown),
+/// `session_turnover` the session's summed turnover and `turnover_floor` the
+/// market's turnover floor. The bar field `turnover` stays one bar's value.
+///
 /// Sorted by identifier so a reader can find a name and a duplicate is visible.
-pub const BINDINGS: [(&str, InputSource); 27] = [
+pub const BINDINGS: [(&str, InputSource); 34] = [
     ("bar_quality", InputSource::Capability("QUALITY.BARS")),
     (
         "breadth_internals",
@@ -103,6 +139,7 @@ pub const BINDINGS: [(&str, InputSource); 27] = [
     ("event_window", InputSource::Capability("EVENT.WINDOWS")),
     ("high", InputSource::Bar),
     ("kr_flow_state", InputSource::Capability("REGIME.KR_FLOW")),
+    ("level_respect", InputSource::Scenario),
     ("low", InputSource::Bar),
     ("market_posture", InputSource::Capability("REGIME.POSTURE")),
     ("market_risk", InputSource::Capability("FACTOR.MARKET_RISK")),
@@ -111,17 +148,29 @@ pub const BINDINGS: [(&str, InputSource); 27] = [
         "residual_momentum",
         InputSource::Capability("FACTOR.RESIDUAL_MOMENTUM"),
     ),
+    ("resistance_break", InputSource::Scenario),
+    ("rvol_band", InputSource::Capability("SESSION.ACTIVITY")),
     ("sector_rs", InputSource::Capability("SECTOR_RS.MAP")),
     ("session_state", InputSource::Capability("CALENDAR.SESSION")),
+    (
+        "session_turnover",
+        InputSource::Capability("SESSION.ACTIVITY"),
+    ),
     ("swing_high", InputSource::Capability("STRUCTURE.SWINGS")),
     ("swing_low", InputSource::Capability("STRUCTURE.SWINGS")),
+    ("tick_rvol", InputSource::Capability("SESSION.ACTIVITY")),
     (
         "trading_days",
         InputSource::Capability("CALENDAR.TRADING_DAYS"),
     ),
     ("trend_state", InputSource::Capability("REGIME.TREND")),
     ("trendline", InputSource::Capability("STRUCTURE.TRENDLINES")),
+    ("trigger_level_break_intraday", InputSource::Scenario),
     ("turnover", InputSource::Bar),
+    (
+        "turnover_floor",
+        InputSource::Capability("SESSION.ACTIVITY"),
+    ),
     (
         "volatility_state",
         InputSource::Capability("REGIME.VOLATILITY"),
@@ -151,7 +200,7 @@ pub fn source(identifier: &str) -> Option<InputSource> {
 ///
 /// `timeframe` is the timeframe the expression is evaluated on; `None` means the
 /// package did not declare one, which is [`Binding::BarWithoutTimeframe`] for a
-/// bar field and irrelevant for everything else.
+/// bar field or a candidate-scoped input and irrelevant for everything else.
 ///
 /// The `FEATURE.<id>` fallback is a registry lookup, not a second table: the
 /// feature registry decides what feature ids exist
@@ -163,7 +212,7 @@ pub fn bind(
     registry: &CapabilityRegistry,
 ) -> Binding {
     match source(identifier) {
-        Some(InputSource::Bar) => match timeframe {
+        Some(InputSource::Bar | InputSource::Scenario) => match timeframe {
             Some(tf) => Binding::Capability(CapabilityId(format!("{OHLCV_FAMILY}.{}", tf.code()))),
             None => Binding::BarWithoutTimeframe,
         },
