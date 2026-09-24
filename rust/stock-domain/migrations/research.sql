@@ -10,8 +10,8 @@
 -- tables are that registry, durable, on the writer that already owns
 -- runtime.sqlite (ARCHITECTURE.md §6: one writer per file).
 --
--- Applied as the last part of RUNTIME_DDL, and only there. execution.sqlite and
--- human.sqlite have no trial registry: a trial is a runtime research fact.
+-- Applied as part of RUNTIME_DDL (generation 8), and only there. execution.sqlite
+-- and human.sqlite have no trial registry: a trial is a runtime research fact.
 --
 -- Conventions are registry.sql's:
 --

@@ -4,7 +4,7 @@
 -- fingerprint dedup, cooldown, count) / IMP-90 §11~§13 (soak metric, memory
 -- slope, five-day incident rule).
 --
--- Applied as the last part of RUNTIME_DDL, and only there. The runtime writer
+-- Applied as part of RUNTIME_DDL (generation 6), and only there. The runtime writer
 -- owns runtime.sqlite (ARCHITECTURE.md §2-b: mutable operational state is
 -- SQLite WAL single-writer), so telemetry commits inside the same transaction
 -- boundary as the rest of the runtime's durable state and no second writer is

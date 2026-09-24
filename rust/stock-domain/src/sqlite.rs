@@ -163,6 +163,11 @@ pub const OBSERVABILITY_DDL: &str = include_str!("../migrations/observability.sq
 /// Research evidence: the IMP-70 §1 trial registry, its lake pins and the §12
 /// reproducibility capsules — the input `lake_pins.v1` is produced from.
 pub const RESEARCH_DDL: &str = include_str!("../migrations/research.sql");
+/// Shadow runner lifecycle state: the `engine_delivery_seq` allocator, the
+/// candidate registry and per-instrument Family, the No-Trade memory, the
+/// decision tape, the runner journal, position state and committed capital
+/// allocations (`plan/S8.md` §C, `IMP-70` §8/§10/§15).
+pub const LIFECYCLE_DDL: &str = include_str!("../migrations/lifecycle.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -174,6 +179,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime_control.sql"),
     include_str!("../migrations/observability.sql"),
     include_str!("../migrations/research.sql"),
+    include_str!("../migrations/lifecycle.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -215,7 +221,16 @@ pub const RUNTIME_DDL: &str = concat!(
 /// `stock_runtime::lake_pins::produce_lake_pins` consumes, so before this
 /// generation the only input to the lake-GC pin gate was an operator-authored
 /// evidence file. Purely additive, so the migration is the DDL itself.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 8;
+///
+/// Generation 9 adds the Shadow runner's lifecycle state ([`LIFECYCLE_DDL`],
+/// owner decision 2026-09-24): the single `engine_delivery_seq` allocator, the
+/// candidate registry and the latest Family per instrument, the No-Trade memory
+/// with its reasons and later forward outcomes, the decision tape (runs, causal
+/// links, seals), the runner journal, position state and committed capital
+/// allocations. Before it, that state was the snapshot of one process's memory,
+/// so a restart could not continue a run. Purely additive, so the migration is
+/// the DDL itself.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 9;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(
@@ -770,6 +785,12 @@ pub fn open_with_wal_repairing(
     }
     conn.pragma_update(None, "synchronous", durability.code())?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    // `INSERT OR REPLACE` resolves a conflict by deleting the conflicting row,
+    // and SQLite fires that row's delete triggers only under this setting.
+    // Without it every "is immutable" DELETE trigger in the DDL is bypassed by
+    // a REPLACE: an issued sequence reset, a closed candidate revived, a tape
+    // link rewritten. No trigger in the DDL writes, so nothing recurses.
+    conn.pragma_update(None, "recursive_triggers", "ON")?;
 
     // Before any DDL: a known older generation is migrated in one transaction,
     // and anything else is refused. Never migrated blind, never rewritten by a

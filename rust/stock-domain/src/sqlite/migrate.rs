@@ -467,7 +467,7 @@ CREATE TABLE IF NOT EXISTS execution_would_submits (
 ) STRICT;
 ";
 
-/// `runtime.sqlite` generation 1 → 3.
+/// `runtime.sqlite` generation 1 → 9.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -522,6 +522,15 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         from: 7,
         to: 8,
         steps: &[super::RESEARCH_DDL],
+    },
+    // Additive in the same way: the lifecycle tables have no generation-8
+    // predecessor, and they start empty — no candidate, tape or position is
+    // invented, and `engine_sequence` has no row, which is "nothing issued
+    // yet" rather than a guessed high-water mark.
+    Migration {
+        from: 8,
+        to: 9,
+        steps: &[super::LIFECYCLE_DDL],
     },
 ];
 

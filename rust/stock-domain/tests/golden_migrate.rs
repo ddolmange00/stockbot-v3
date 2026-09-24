@@ -9,8 +9,10 @@
 //!
 //! What these goldens own:
 //!
-//! * a generation-1 file opens as generation 4 / 3 with its rows intact and its
-//!   vocabulary translated only where the translation is decidable;
+//! * a generation-1 file opens at its file's current generation with its rows
+//!   intact and its vocabulary translated only where the translation is
+//!   decidable, and each later step adds its generation's tables and nothing
+//!   else;
 //! * a failure anywhere in the plan leaves schema, rows **and** `user_version` at
 //!   the old generation — the property SQLite's `user_version` page does not
 //!   itself promise, pinned on this rusqlite / SQLite build;
@@ -236,12 +238,51 @@ fn count(conn: &Connection, table: &str) -> i64 {
     .expect("count")
 }
 
+/// The generation-9 tables (`migrations/lifecycle.sql`), in file order.
+const LIFECYCLE_TABLES: [&str; 12] = [
+    "engine_sequence",
+    "candidate_record",
+    "instrument_family",
+    "no_trade_record",
+    "no_trade_reason",
+    "no_trade_outcome",
+    "decision_run",
+    "decision_tape_link",
+    "decision_tape_seal",
+    "runner_journal",
+    "position_state",
+    "capital_allocation",
+];
+
+/// Schema objects of `kind` (`'table'`, `'index'`, `'trigger'`, or `NULL` for
+/// every kind, automatic indexes included) that belong to a generation-9
+/// table.
+fn lifecycle_objects_of(conn: &Connection, kind: Option<&str>) -> i64 {
+    let tables = LIFECYCLE_TABLES
+        .map(|table| format!("'{table}'"))
+        .join(", ");
+    conn.query_row(
+        &format!(
+            "SELECT count(*) FROM sqlite_master WHERE tbl_name IN ({tables})
+               AND (?1 IS NULL OR type = ?1)"
+        ),
+        [kind],
+        |row| row.get(0),
+    )
+    .expect("count lifecycle objects")
+}
+
+/// Every schema object that belongs to a generation-9 table.
+fn lifecycle_objects(conn: &Connection) -> i64 {
+    lifecycle_objects_of(conn, None)
+}
+
 // ---------------------------------------------------------------------------
 // ① happy path
 // ---------------------------------------------------------------------------
 
-/// A committed generation-1 `runtime.sqlite` opens as generation 4, keeps every
-/// row, and translates only the values whose meaning carries over.
+/// A committed generation-1 `runtime.sqlite` opens at the current generation,
+/// keeps every row, and translates only the values whose meaning carries over.
 #[test]
 fn a_generation_one_runtime_file_is_migrated_in_place() {
     let scratch = Scratch::new("runtime-1-to-3");
@@ -954,7 +995,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (4, 5),
             (5, 6),
             (6, 7),
-            (7, sqlite::RUNTIME_SCHEMA_VERSION)
+            (7, 8),
+            (8, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1089,6 +1131,9 @@ fn ipc_migrations_commit_tables_and_version_together_preserving_domain_rows() {
 /// empty registry, so a freshly migrated file pins nothing and GC skips — a
 /// migration that invented a trial row would instead permit collecting data
 /// nobody can account for.
+///
+/// It also pins the rule that a step produces the generation it names: a file
+/// that has just reached generation 8 carries none of the generation-9 tables.
 #[test]
 fn runtime_generation_7_to_8_carries_every_row() {
     let scratch = Scratch::new("runtime-7-to-8");
@@ -1140,13 +1185,7 @@ fn runtime_generation_7_to_8_carries_every_row() {
         "a rolled-back migration leaves no tables behind"
     );
 
-    let report = migrate::migrate(
-        &mut conn,
-        DbKind::Runtime,
-        7,
-        sqlite::RUNTIME_SCHEMA_VERSION,
-    )
-    .expect("generation 7 migrates");
+    let report = migrate::migrate(&mut conn, DbKind::Runtime, 7, 8).expect("generation 7 migrates");
     assert_eq!(
         (
             report.from,
@@ -1154,9 +1193,9 @@ fn runtime_generation_7_to_8_carries_every_row() {
             report.steps_applied,
             report.rows_rewritten
         ),
-        (7, sqlite::RUNTIME_SCHEMA_VERSION, 1, 0)
+        (7, 8, 1, 0)
     );
-    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    assert_eq!(user_version(scratch.path()), 8);
     for (table, rows, sql) in &before {
         assert_eq!(count(&conn, table), *rows, "{table} lost rows");
         assert_eq!(&table_sql(&conn, table), sql, "{table} was rewritten");
@@ -1165,18 +1204,19 @@ fn runtime_generation_7_to_8_carries_every_row() {
         assert_eq!(count(&conn, table), 0, "{table} must start empty");
     }
     assert_eq!(
-        migrate::migrate(
-            &mut conn,
-            DbKind::Runtime,
-            sqlite::RUNTIME_SCHEMA_VERSION,
-            sqlite::RUNTIME_SCHEMA_VERSION
-        )
-        .expect("a current file")
-        .steps_applied,
+        lifecycle_objects(&conn),
+        0,
+        "the 7 -> 8 step must produce generation 8, not generation 9"
+    );
+    assert_eq!(
+        migrate::migrate(&mut conn, DbKind::Runtime, 8, 8)
+            .expect("a generation-8 file asked for generation 8")
+            .steps_applied,
         0
     );
 
-    // And the migrated file opens as the writer's own, DDL and lease included.
+    // And the migrated file opens as the writer's own — one step further, to
+    // the current generation — DDL and lease included.
     drop(conn);
     let db = sqlite::open_with_wal(
         scratch.path(),
@@ -1187,6 +1227,153 @@ fn runtime_generation_7_to_8_carries_every_row() {
     )
     .expect("the migrated file opens");
     drop(db);
+}
+
+/// Research evidence a generation-8 file holds: one registered trial, the lake
+/// generation it declared, and its shadow capsule — written with the research
+/// triggers live, so these are rows such a file can actually contain.
+fn generation_eight_research() -> String {
+    let trial = "a".repeat(64);
+    let execution = "b".repeat(64);
+    let tape = "c".repeat(64);
+    let terminal = "d".repeat(64);
+    format!(
+        "INSERT INTO trial_registry (trial_spec_hash, execution_spec_hash, trial_id, holdout_id,
+           label_generator_version, label_price_basis, recorded_at_ns, spec_json)
+         VALUES ('{trial}', '{execution}', 'trial-1', NULL, 'label.v1', 'ADJUSTED', 100,
+                 '{{\"trial_id\":\"trial-1\",\"holdout_id\":null,\
+                    \"label_generator_version\":\"label.v1\",\"label_price_basis\":\"ADJUSTED\",\
+                    \"data_generations\":[\"gen-1\"]}}');
+         INSERT INTO trial_lake_pin (trial_spec_hash, generation_id, dataset, partition_key,
+           generation)
+         VALUES ('{trial}', 'gen-1', 'bars', 'market=KR/tf=D1/period=2026-09', 1);
+         INSERT INTO repro_capsules (trial_spec_hash, replay_mode, release_bundle_id,
+           input_snapshot, decision_tape_hash, terminal_accounting_hash, recorded_at_ns,
+           capsule_json)
+         VALUES ('{trial}', 'SHADOW_REPLAY', 'release-1', 'FIXED', '{tape}', '{terminal}', 100,
+                 '{{\"trial_spec_hash\":\"{trial}\",\"replay_mode\":\"SHADOW_REPLAY\",\
+                    \"release_bundle_id\":\"release-1\",\"input_snapshot\":\"FIXED\",\
+                    \"decision_tape_hash\":\"{tape}\",\"terminal_accounting_hash\":\"{terminal}\",\
+                    \"dataset_generation_ids\":[\"gen-1\"]}}');"
+    )
+}
+
+/// Generation 8 → 9 adds the Shadow runner's lifecycle tables and nothing else:
+/// every row of every older table — the generation-8 research evidence
+/// included — is still there, and a failure after the real DDL leaves the file
+/// at generation 8 with no table, index or trigger of the new schema behind.
+///
+/// Empty is the point once more. The new tables start with no candidate, no
+/// tape and no position, and `engine_sequence` with no row — "nothing issued
+/// yet". A migration that seeded a high-water mark would be guessing how many
+/// sequence numbers a run it never saw had used.
+#[test]
+fn runtime_generation_8_to_9_carries_every_row() {
+    let scratch = Scratch::new("runtime-8-to-9");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 8).expect("reach generation 8");
+    conn.execute_batch(&generation_eight_research())
+        .expect("seed the generation-8 research evidence");
+    assert_eq!(lifecycle_objects(&conn), 0);
+
+    let before: Vec<(String, i64, String)> = [
+        "open_positions",
+        "open_orders",
+        "capital_reservations",
+        "pending_buys",
+        "idempotency_keys",
+        "kill_switch",
+        "trial_registry",
+        "trial_lake_pin",
+        "repro_capsules",
+    ]
+    .into_iter()
+    .map(|table| {
+        (
+            table.to_owned(),
+            count(&conn, table),
+            table_sql(&conn, table),
+        )
+    })
+    .collect();
+    assert!(before.iter().all(|(_, rows, _)| *rows > 0));
+
+    let step = DbKind::Runtime
+        .migrations()
+        .iter()
+        .find(|migration| migration.from == 8)
+        .expect("the 8 -> 9 step is declared");
+    assert_eq!(step.to, 9);
+    let fail = Migration {
+        from: 9,
+        to: 9,
+        steps: &["INSERT INTO missing_lifecycle_migration_table VALUES (1)"],
+    };
+    assert!(migrate::apply_plan(&mut conn, &[step, &fail], 8, 9).is_err());
+    assert_eq!(user_version(scratch.path()), 8);
+    assert_eq!(
+        lifecycle_objects(&conn),
+        0,
+        "a rolled-back migration leaves no table, index or trigger behind"
+    );
+
+    let report = migrate::migrate(&mut conn, DbKind::Runtime, 8, 9).expect("generation 8 migrates");
+    assert_eq!(
+        (
+            report.from,
+            report.to,
+            report.steps_applied,
+            report.rows_rewritten
+        ),
+        (8, 9, 1, 0)
+    );
+    assert_eq!(user_version(scratch.path()), 9);
+    for (table, rows, sql) in &before {
+        assert_eq!(count(&conn, table), *rows, "{table} lost rows");
+        assert_eq!(&table_sql(&conn, table), sql, "{table} was rewritten");
+    }
+    for table in LIFECYCLE_TABLES {
+        assert_eq!(count(&conn, table), 0, "{table} must start empty");
+    }
+    // What the DDL declares is what was installed — every table and trigger.
+    assert_eq!(
+        usize::try_from(lifecycle_objects_of(&conn, Some("table"))).expect("count"),
+        sqlite::LIFECYCLE_DDL.matches("CREATE TABLE").count()
+    );
+    assert_eq!(
+        usize::try_from(lifecycle_objects_of(&conn, Some("trigger"))).expect("count"),
+        sqlite::LIFECYCLE_DDL.matches("CREATE TRIGGER").count()
+    );
+    let installed = lifecycle_objects(&conn);
+    assert_eq!(
+        migrate::migrate(&mut conn, DbKind::Runtime, 9, 9)
+            .expect("a generation-9 file asked for generation 9")
+            .steps_applied,
+        0
+    );
+
+    // The migrated file opens as the writer's own, and opens again: the DDL
+    // every open applies adds nothing to a file that already has it.
+    drop(conn);
+    for _ in 0..2 {
+        let db = sqlite::open_with_wal(
+            scratch.path(),
+            WriterId::StockRuntime,
+            sqlite::RUNTIME_DDL,
+            sqlite::RUNTIME_SCHEMA_VERSION,
+            Durability::Normal,
+        )
+        .expect("the migrated file opens");
+        db.read(|conn| {
+            assert_eq!(lifecycle_objects(conn), installed);
+            assert_eq!(count(conn, "trial_registry"), 1);
+            Ok(())
+        })
+        .expect("readable");
+        drop(db);
+    }
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
 }
 
 /// Generation 4 → 5 adds `execution_shadow_results` and nothing else: every row
@@ -1533,11 +1720,11 @@ fn crash_between_migration_and_repair_cannot_skip_the_repair() {
 }
 
 /// A file that starts further back still repairs at the one step that needs it:
-/// 5 → 6 → 7 → 8 offers the repair every step, and only the 6 → 7 call finds
-/// anything to restate.
+/// 5 → 6 → 7 → 8 → 9 offers the repair every step, and only the 6 → 7 call
+/// finds anything to restate.
 ///
 /// The whole path is one transaction, so the file stays generation 5 until all
-/// three steps and the repair commit together.
+/// four steps and the repair commit together.
 #[test]
 fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
     let scratch = Scratch::new("repair-from-5");
@@ -1568,12 +1755,12 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
 
     assert_eq!(
         steps,
-        vec![(5, 6), (6, 7), (7, sqlite::RUNTIME_SCHEMA_VERSION)],
+        vec![(5, 6), (6, 7), (7, 8), (8, sqlite::RUNTIME_SCHEMA_VERSION)],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5, 5, 5],
+        vec![5, 5, 5, 5],
         "nothing is published until the whole path commits"
     );
 
