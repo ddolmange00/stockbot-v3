@@ -1,0 +1,568 @@
+//! Golden: the book's end-of-second rows in the lake (`quotes.v1`,
+//! `stock_stream::quotes`).
+//!
+//! Books enter through `Pipeline::on_frame` exactly as the collector hands
+//! them over — the recorded `H0STASP0` pack read in place from
+//! `stock-provider/tests/fixtures/feed/`, and lines built on its layout where
+//! a case needs a book the pack does not hold — and leave through
+//! `QuoteWriter` into real lake generations, read back with
+//! `read_committed_quotes`.
+//!
+//! What this file proves:
+//!
+//! * a row is the last book of its second, with that book's own clocks, and a
+//!   second without a book writes nothing;
+//! * a locked, crossed, one-sided or empty book is a row labelled with its
+//!   condition — an absent side is NULL in both its columns, never `0` — and
+//!   the conditions without a usable quote are counted;
+//! * a quiet second closes one quote SLA after its end and not a nanosecond
+//!   earlier, and a book for a closed second is late: counted, never written;
+//! * a restart between seconds writes the bytes an uninterrupted run writes,
+//!   and a restart inside a second appends a revision instead of overwriting;
+//! * a row that breaks the `quotes.v1` contract is refused, not written;
+//! * without `persist_quotes` nothing is held.
+
+mod common;
+
+use stock_domain::lake::INTRADAY_DEFAULT_BUCKETS;
+use stock_domain::market::MarketId;
+use stock_lake::manifest::GenerationManifest;
+use stock_provider::kis::fields::{QUOTE_FIELDS, index_of};
+use stock_provider::quote::QuoteQualityKind;
+use stock_stream::StreamError;
+use stock_stream::config::SessionSpec;
+use stock_stream::pipeline::{DEFAULT_QUOTE_SLA_NS, FrameOutcome, Pipeline, PipelineConfig};
+use stock_stream::quotes::{
+    QUOTES_V1, QuoteCommitUnit, QuoteRow, QuoteWriter, quotes_partition, read_committed_quotes,
+};
+
+use common::{TempRoot, provider_fixture_lines};
+
+const SECOND: i64 = 1_000_000_000;
+const MS: i64 = 1_000_000;
+const SESSION_DATE: &str = "2026-09-21";
+/// 09:30:00 exchange-local, as seconds past local midnight.
+const OPEN_OFFSET_S: i64 = 9 * 3_600 + 30 * 60;
+
+fn session() -> SessionSpec {
+    SessionSpec::resolve(MarketId::Kr, SESSION_DATE, true, false).expect("KR session resolves")
+}
+
+/// A pipeline that persists books and hands over every closed row at once
+/// (`batch_rows` 1), so a close is visible the moment it happens.
+fn pipeline() -> Pipeline {
+    Pipeline::new(PipelineConfig {
+        persist_quotes: true,
+        batch_rows: 1,
+        ..PipelineConfig::for_session(session())
+    })
+    .expect("pipeline builds")
+}
+
+/// `09:30:SS` on the session date, as an epoch instant.
+fn at(seconds_past_open: i64) -> i64 {
+    session().midnight_ns() + (OPEN_OFFSET_S + seconds_past_open) * SECOND
+}
+
+/// `HHMMSS` of `09:30:00 + seconds_past_open`.
+fn hhmmss(seconds_past_open: i64) -> String {
+    let t = OPEN_OFFSET_S + seconds_past_open;
+    format!("{:02}{:02}{:02}", t / 3_600, t / 60 % 60, t % 60)
+}
+
+/// One `H0STASP0` record on the fixture pack's layout with the symbol, the
+/// time and both ladders replaced; levels past the given ones are the venue's
+/// zero padding. Columns are found by name in the official field list.
+fn book_line(symbol: &str, time: &str, bids: &[(i64, i64)], asks: &[(i64, i64)]) -> String {
+    let template = provider_fixture_lines("kis_h0stasp0_3.txt")
+        .first()
+        .expect("fixture line")
+        .clone();
+    let (head, payload) = template.rsplit_once('|').expect("frame has a payload");
+    let mut fields: Vec<String> = payload.split('^').map(str::to_string).collect();
+    let mut set = |name: &str, value: String| fields[index_of(&QUOTE_FIELDS, name)] = value;
+    set("MKSC_SHRN_ISCD", symbol.to_string());
+    set("BSOP_HOUR", time.to_string());
+    for level in 0..10 {
+        let (bid, bid_size) = bids.get(level).copied().unwrap_or((0, 0));
+        let (ask, ask_size) = asks.get(level).copied().unwrap_or((0, 0));
+        set(&format!("BIDP{}", level + 1), bid.to_string());
+        set(&format!("BIDP_RSQN{}", level + 1), bid_size.to_string());
+        set(&format!("ASKP{}", level + 1), ask.to_string());
+        set(&format!("ASKP_RSQN{}", level + 1), ask_size.to_string());
+    }
+    format!("{head}|{}", fields.join("^"))
+}
+
+/// A one-level book of `symbol` at `09:30:SS`.
+fn book(symbol: &str, second: i64, bid: (i64, i64), ask: (i64, i64)) -> String {
+    book_line(symbol, &hhmmss(second), &[bid], &[ask])
+}
+
+/// Feeds one book frame received at `received_ns`; it must be accepted.
+fn feed(pipeline: &mut Pipeline, line: &str, received_ns: i64) {
+    let outcome = pipeline
+        .on_frame(line, received_ns)
+        .expect("book frame is handled");
+    assert!(
+        matches!(
+            outcome,
+            FrameOutcome::Data {
+                records: 1,
+                accepted: 1,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// Commits every unit; the manifests in commit order.
+fn commit(writer: &mut QuoteWriter, units: &[QuoteCommitUnit]) -> Vec<GenerationManifest> {
+    units
+        .iter()
+        .map(|unit| writer.commit(unit).expect("commit succeeds"))
+        .collect()
+}
+
+fn partition(instrument: &str) -> String {
+    quotes_partition(
+        MarketId::Kr,
+        SESSION_DATE,
+        instrument,
+        INTRADAY_DEFAULT_BUCKETS,
+    )
+    .expect("partition")
+}
+
+/// Every committed row of `instrument`, in manifest order.
+fn committed(root: &std::path::Path, instrument: &str) -> Vec<QuoteRow> {
+    read_committed_quotes(root, &partition(instrument))
+        .expect("the partition reads back")
+        .expect("something is committed")
+        .rows
+        .into_iter()
+        .filter(|row| row.instrument_id == instrument)
+        .collect()
+}
+
+/// A committed `NORMAL` book of 005930, with its receipt as both delivery
+/// clocks.
+fn normal_row(second: i64, bid: (i64, i64), ask: (i64, i64), received_ns: i64) -> QuoteRow {
+    QuoteRow {
+        instrument_id: "005930".to_string(),
+        market: "KR".to_string(),
+        venue: "KRX".to_string(),
+        ts_ns: at(second),
+        occurred_at_ns: at(second),
+        bid_price: Some(bid.0),
+        bid_size: Some(bid.1),
+        ask_price: Some(ask.0),
+        ask_size: Some(ask.1),
+        price_scale: Some(0),
+        quality: QuoteQualityKind::Normal,
+        pit_available_at_ns: received_ns,
+        ingested_at_ns: received_ns,
+        source_id: "kis-ws".to_string(),
+        revision: 0,
+    }
+}
+
+#[test]
+fn a_row_is_the_last_book_of_its_second() {
+    let root = TempRoot::new("quotes-end-of-second");
+    let mut pipeline = pipeline();
+    let mut writer = QuoteWriter::new(root.path(), "golden-quotes");
+
+    // 09:30:10 — two books; the second is the book at the end of the second.
+    feed(
+        &mut pipeline,
+        &book("005930", 10, (69_990, 120), (70_010, 125)),
+        at(10) + 50 * MS,
+    );
+    feed(
+        &mut pipeline,
+        &book("005930", 10, (70_000, 80), (70_010, 90)),
+        at(10) + 600 * MS,
+    );
+    assert!(
+        pipeline
+            .take_ready_quotes(at(10) + 600 * MS, false)
+            .expect("take")
+            .is_empty(),
+        "09:30:10 is still open"
+    );
+
+    // Nothing at 09:30:11. The first book of 09:30:12 closes 09:30:10.
+    feed(
+        &mut pipeline,
+        &book("005930", 12, (70_010, 50), (70_020, 60)),
+        at(12) + 40 * MS,
+    );
+    let units = pipeline
+        .take_ready_quotes(at(12) + 40 * MS, false)
+        .expect("take");
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].partition, partition("005930"));
+    let manifests = commit(&mut writer, &units);
+    assert_eq!(manifests[0].schema_version(), QUOTES_V1);
+    assert_eq!(
+        manifests[0].source_revisions(),
+        [
+            "id-scheme:raw".to_string(),
+            format!("kis-ws:H0STASP0:{SESSION_DATE}")
+        ],
+        "provenance names the feed, the session and the id spelling"
+    );
+    assert!(
+        units[0]
+            .partition
+            .starts_with(&format!("market=KR/tf=S1/date={SESSION_DATE}/bucket=")),
+        "the bars' S1 layout below the dataset: {}",
+        units[0].partition
+    );
+
+    // The shutdown flush closes 09:30:12.
+    let units = pipeline
+        .take_ready_quotes(at(12) + 100 * MS, true)
+        .expect("flush");
+    commit(&mut writer, &units);
+
+    assert_eq!(
+        committed(root.path(), "005930"),
+        vec![
+            normal_row(10, (70_000, 80), (70_010, 90), at(10) + 600 * MS),
+            normal_row(12, (70_010, 50), (70_020, 60), at(12) + 40 * MS),
+        ],
+        "one row per second with a book: the last book of 09:30:10 with its own receipt, \
+         nothing for 09:30:11"
+    );
+    let counters = pipeline.counters();
+    assert_eq!(counters.quotes, 3);
+    assert_eq!(counters.quote_rows_closed, 2);
+    assert_eq!(counters.quotes_late, 0);
+}
+
+#[test]
+fn every_book_condition_is_a_labelled_row() {
+    let root = TempRoot::new("quotes-conditions");
+    let mut pipeline = pipeline();
+    // The recorded pack: LOCKED 005930 09:30:10, CROSSED 005930 09:30:11,
+    // ONE_SIDED 000660 09:30:12.
+    for (index, line) in provider_fixture_lines("kis_h0stasp0_3.txt")
+        .iter()
+        .enumerate()
+    {
+        feed(&mut pipeline, line, at(10 + index as i64) + 50 * MS);
+    }
+    // 000660 at 09:30:13: nothing on either side (a halt).
+    feed(
+        &mut pipeline,
+        &book_line("000660", &hhmmss(13), &[], &[]),
+        at(13) + 50 * MS,
+    );
+    let units = pipeline
+        .take_ready_quotes(at(13) + 50 * MS, true)
+        .expect("flush");
+    commit(&mut QuoteWriter::new(root.path(), "golden-quotes"), &units);
+
+    type Top = (
+        i64,
+        QuoteQualityKind,
+        Option<(i64, i64)>,
+        Option<(i64, i64)>,
+        Option<u8>,
+    );
+    let top = |rows: Vec<QuoteRow>| -> Vec<Top> {
+        rows.into_iter()
+            .map(|row| {
+                let side = |price: Option<i64>, size: Option<i64>| match (price, size) {
+                    (Some(price), Some(size)) => Some((price, size)),
+                    (None, None) => None,
+                    other => panic!("a side is in both columns or neither: {other:?}"),
+                };
+                (
+                    row.ts_ns,
+                    row.quality,
+                    side(row.bid_price, row.bid_size),
+                    side(row.ask_price, row.ask_size),
+                    row.price_scale,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        top(committed(root.path(), "005930")),
+        vec![
+            (
+                at(10),
+                QuoteQualityKind::Locked,
+                Some((70_000, 125)),
+                Some((70_000, 120)),
+                Some(0)
+            ),
+            (
+                at(11),
+                QuoteQualityKind::Crossed,
+                Some((70_010, 130)),
+                Some((70_000, 118)),
+                Some(0)
+            ),
+        ],
+        "the published prices are kept and labelled, never repaired"
+    );
+    assert_eq!(
+        top(committed(root.path(), "000660")),
+        vec![
+            (
+                at(12),
+                QuoteQualityKind::OneSided,
+                Some((210_400, 42)),
+                None,
+                Some(0)
+            ),
+            (at(13), QuoteQualityKind::Empty, None, None, None),
+        ],
+        "an absent side is NULL, and an empty book has no price scale either — never a zero"
+    );
+    let counters = pipeline.counters();
+    assert_eq!(counters.quotes_crossed, 1);
+    assert_eq!(counters.quotes_one_sided, 1);
+    assert_eq!(counters.quotes_empty, 1);
+    assert_eq!(counters.quote_rows_closed, 4);
+}
+
+#[test]
+fn a_quiet_second_closes_one_quote_sla_after_it_ends() {
+    let mut pipeline = pipeline();
+    feed(
+        &mut pipeline,
+        &book("005930", 10, (70_000, 80), (70_010, 90)),
+        at(10) + 50 * MS,
+    );
+
+    let close = at(11) + DEFAULT_QUOTE_SLA_NS;
+    assert!(
+        pipeline
+            .take_ready_quotes(close - 1, false)
+            .expect("take")
+            .is_empty(),
+        "a nanosecond short of one SLA past its end, 09:30:10 is still open"
+    );
+    let units = pipeline.take_ready_quotes(close, false).expect("take");
+    let rows: Vec<&QuoteRow> = units.iter().flat_map(|unit| &unit.rows).collect();
+    assert_eq!(rows.len(), 1, "one SLA past its end, the second closes");
+    assert_eq!(rows[0].ts_ns, at(10));
+
+    // A book of 09:30:10 still arriving after the close is late.
+    feed(
+        &mut pipeline,
+        &book("005930", 10, (70_000, 70), (70_010, 90)),
+        close + 100 * MS,
+    );
+    assert_eq!(pipeline.counters().quotes_late, 1);
+    assert!(
+        pipeline
+            .take_ready_quotes(close + 200 * MS, true)
+            .expect("flush")
+            .is_empty(),
+        "a late book never becomes a row: the closed one may already have been read"
+    );
+}
+
+/// A one-level book of 005930: `(09:30:SS, (bid, size), (ask, size))`.
+type Book = (i64, (i64, i64), (i64, i64));
+
+#[test]
+fn a_restart_between_seconds_writes_the_bytes_of_an_uninterrupted_run() {
+    let books: [Book; 4] = [
+        (10, (69_990, 100), (70_010, 100)),
+        (11, (70_000, 100), (70_010, 100)),
+        (12, (70_010, 100), (70_020, 100)),
+        (13, (70_000, 100), (70_020, 100)),
+    ];
+    let received = |second: i64| at(second) + 50 * MS;
+    let feed_and_commit = |pipeline: &mut Pipeline,
+                           writer: &mut QuoteWriter,
+                           books: &[Book],
+                           flush_at: i64|
+     -> Option<GenerationManifest> {
+        let mut last = None;
+        for (second, bid, ask) in books {
+            feed(
+                pipeline,
+                &book("005930", *second, *bid, *ask),
+                received(*second),
+            );
+            let units = pipeline
+                .take_ready_quotes(received(*second), false)
+                .expect("take");
+            last = commit(writer, &units).pop().or(last);
+        }
+        let units = pipeline.take_ready_quotes(flush_at, true).expect("flush");
+        commit(writer, &units).pop().or(last)
+    };
+
+    // A: one process across all four seconds.
+    let root_a = TempRoot::new("quotes-continuous");
+    let manifest_a = feed_and_commit(
+        &mut pipeline(),
+        &mut QuoteWriter::new(root_a.path(), "golden-quotes"),
+        &books,
+        at(14),
+    )
+    .expect("committed");
+
+    // B: the same books at the same instants, the process replaced between
+    // 09:30:11 and 09:30:12 — a clean shutdown flushes 09:30:11.
+    let root_b = TempRoot::new("quotes-restarted");
+    feed_and_commit(
+        &mut pipeline(),
+        &mut QuoteWriter::new(root_b.path(), "golden-quotes"),
+        &books[..2],
+        at(11) + 500 * MS,
+    )
+    .expect("committed");
+    let manifest_b = feed_and_commit(
+        &mut pipeline(),
+        &mut QuoteWriter::new(root_b.path(), "golden-quotes"),
+        &books[2..],
+        at(14),
+    )
+    .expect("committed");
+
+    assert_eq!(committed(root_b.path(), "005930").len(), 4);
+    assert_eq!(
+        committed(root_b.path(), "005930"),
+        committed(root_a.path(), "005930")
+    );
+    let digests = |manifest: &GenerationManifest| {
+        manifest
+            .files()
+            .iter()
+            .map(|file| file.sha256().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        digests(&manifest_b),
+        digests(&manifest_a),
+        "a restart between seconds writes the same Parquet bytes"
+    );
+    assert_eq!(manifest_b.source_revisions(), manifest_a.source_revisions());
+    assert_eq!(manifest_b.total_rows(), manifest_a.total_rows());
+}
+
+#[test]
+fn a_restart_inside_a_second_appends_a_revision() {
+    let root = TempRoot::new("quotes-closed-revision");
+    // One process: its books, flushed by its shutdown, committed.
+    let run = |lines: &[(String, i64)]| -> u64 {
+        let mut pipeline = pipeline();
+        let mut writer = QuoteWriter::new(root.path(), "golden-quotes");
+        for (line, received_ns) in lines {
+            feed(&mut pipeline, line, *received_ns);
+        }
+        let units = pipeline.take_ready_quotes(at(11), true).expect("flush");
+        commit(&mut writer, &units);
+        writer.promotions()
+    };
+
+    let first = book("005930", 10, (70_000, 80), (70_010, 90));
+    assert_eq!(run(&[(first.clone(), at(10) + 100 * MS)]), 0);
+    // The same book seen again by the next process (a re-subscribe snapshot):
+    // the same fact, the first receipt stands.
+    assert_eq!(
+        run(&[(first, at(10) + 700 * MS)]),
+        0,
+        "the same book is not a correction"
+    );
+    // The book changed later in that second, after the first shutdown.
+    let later = book("005930", 10, (70_000, 30), (70_010, 90));
+    assert_eq!(
+        run(&[(later, at(10) + 900 * MS)]),
+        1,
+        "the clash was noticed, not absorbed"
+    );
+
+    let mut revised = normal_row(10, (70_000, 30), (70_010, 90), at(10) + 900 * MS);
+    revised.revision = 1;
+    assert_eq!(
+        committed(root.path(), "005930"),
+        vec![
+            normal_row(10, (70_000, 80), (70_010, 90), at(10) + 100 * MS),
+            revised,
+        ],
+        "revision 0 is untouched and the later book is appended"
+    );
+}
+
+#[test]
+fn a_row_that_breaks_the_contract_is_refused() {
+    let root = TempRoot::new("quotes-contract");
+    let good = normal_row(10, (70_000, 80), (70_010, 90), at(10) + 50 * MS);
+    let unit = |row: QuoteRow| QuoteCommitUnit {
+        partition: partition("005930"),
+        rows: vec![row],
+        source_revisions: vec!["id-scheme:raw".to_string()],
+    };
+    let mut writer = QuoteWriter::new(root.path(), "golden-quotes");
+
+    let mut inverted = good.clone();
+    inverted.bid_price = Some(70_010);
+    let mut half_side = good.clone();
+    half_side.ask_size = None;
+    let mut zero_level = good.clone();
+    zero_level.bid_size = Some(0);
+    let mut received_first = good.clone();
+    received_first.pit_available_at_ns = at(10) - 1;
+    let mut outside_second = good.clone();
+    outside_second.occurred_at_ns = at(11);
+    let mut empty_with_scale = good.clone();
+    empty_with_scale.quality = QuoteQualityKind::Empty;
+    empty_with_scale.bid_price = None;
+    empty_with_scale.bid_size = None;
+    empty_with_scale.ask_price = None;
+    empty_with_scale.ask_size = None;
+    for (case, row) in [
+        ("NORMAL with bid >= ask", inverted),
+        ("a side in one column", half_side),
+        ("a zero-size level", zero_level),
+        ("available before it occurred", received_first),
+        ("occurred outside its second", outside_second),
+        ("an empty book with a price scale", empty_with_scale),
+    ] {
+        assert!(
+            matches!(writer.commit(&unit(row)), Err(StreamError::QuoteRow { .. })),
+            "{case} must be refused"
+        );
+    }
+    assert!(
+        read_committed_quotes(root.path(), &partition("005930"))
+            .expect("reads")
+            .is_none(),
+        "nothing was written"
+    );
+    writer.commit(&unit(good)).expect("the row itself is fine");
+}
+
+#[test]
+fn without_persist_quotes_no_book_is_held() {
+    let mut pipeline =
+        Pipeline::new(PipelineConfig::for_session(session())).expect("pipeline builds");
+    for (index, line) in provider_fixture_lines("kis_h0stasp0_3.txt")
+        .iter()
+        .enumerate()
+    {
+        feed(&mut pipeline, line, at(10 + index as i64) + 50 * MS);
+    }
+    assert!(
+        pipeline
+            .take_ready_quotes(at(20), true)
+            .expect("flush")
+            .is_empty(),
+        "a pipeline nobody drains holds no rows"
+    );
+    let counters = pipeline.counters();
+    assert_eq!(counters.quotes, 3, "the books still reach the latest book");
+    assert_eq!(counters.quote_rows_closed, 0);
+}

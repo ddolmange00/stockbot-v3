@@ -511,7 +511,9 @@ fn schema_versions_resolve_to_arrow_schemas() {
     for (dataset, version) in [
         ("bars", "bars.v3"),
         ("bars", "features.v1"),
-        ("quotes", "quotes.v1"),
+        ("bars", "quotes.v1"),
+        ("quotes", "quotes.v2"),
+        ("quotes", "bars.v2"),
     ] {
         assert!(
             matches!(
@@ -552,11 +554,41 @@ fn the_symbol_master_dataset_is_registered() {
             "symbol_master",
             "fundamentals",
             "events",
-            "corporate_actions"
+            "corporate_actions",
+            "quotes"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)
         .expect("the registered version resolves");
+    // The HOT stream's end-of-second book: its commit key is non-nullable and
+    // a side the venue did not quote is NULL, never a zero level.
+    assert_eq!(
+        schema::known_versions("quotes"),
+        Some(["quotes.v1"].as_slice())
+    );
+    let quotes = schema::expected_schema("quotes", schema::QUOTES_V1).expect("quotes.v1");
+    for key in ["instrument_id", "ts_ns", "revision"] {
+        assert!(
+            !quotes
+                .field_with_name(key)
+                .expect("key column")
+                .is_nullable()
+        );
+    }
+    for side in [
+        "bid_price",
+        "bid_size",
+        "ask_price",
+        "ask_size",
+        "price_scale",
+    ] {
+        assert!(
+            quotes
+                .field_with_name(side)
+                .expect("side column")
+                .is_nullable()
+        );
+    }
     for (dataset, version) in [
         ("symbol_master", "symbol_master.v2"),
         ("symbol_master", "bars.v1"),

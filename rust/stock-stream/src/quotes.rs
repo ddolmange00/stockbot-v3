@@ -1,0 +1,895 @@
+//! End-of-second books in the lake — the `quotes` dataset (`quotes.v1`).
+//!
+//! ```text
+//!  H0STASP0 ─▶ quote::normalize ─┬─▶ latest book (memory, Pipeline::latest_quote)
+//!                                └─▶ QuoteSeconds: one open second per instrument
+//!                                          │ closes
+//!                                          ▼
+//!             QuoteCommitUnit ─▶ QuoteWriter ─▶ stock_lake::commit_partition
+//!                  lake/canonical/quotes/market=KR/tf=S1/date=…/bucket=NN
+//! ```
+//!
+//! # Why the book is persisted
+//!
+//! The runtime process reads the lake, not this process's memory. Without a
+//! committed book it has no quote, and its planner refuses every Shadow entry
+//! `DATA_NOT_READY` ("quote absent"). This module makes the book the collector
+//! already normalizes durable, at the grain the bars have: one second.
+//!
+//! # One row per instrument per second with a book
+//!
+//! The row of second `S` is the top of the **last** book received whose own
+//! event time falls in `S` — the book at the end of that second. A second in
+//! which the instrument's book was not published writes nothing: KIS publishes
+//! a book when it changes, and restating it every second would assert
+//! observations nobody made. A quiet book therefore ages in the reader's hands
+//! (its `occurred_at_ns` stays where it was), which is the honest reading of
+//! "nothing was heard".
+//!
+//! # When a second closes
+//!
+//! * the instrument's next book belongs to a later second — the exchange
+//!   publishes one instrument's book in time order, so the earlier second is
+//!   over;
+//! * the pipeline's clock is past the second's end by the quote SLA
+//!   (`PipelineConfig::quote_sla_ns`) — a book of that second still in flight
+//!   would arrive `STALE`;
+//! * a flush (`Pipeline::take_ready_quotes` with `force`, the shutdown).
+//!
+//! A book for a second that already closed is **late**: counted
+//! (`PipelineCounters::quotes_late`) and not written — the closed row may
+//! already be committed, and a decision may have read it.
+//!
+//! # Every book condition is a row
+//!
+//! `CanonicalQuote` never repairs a book, and neither does this module: a
+//! locked, crossed, one-sided or empty book is written with the sides it has
+//! (an absent side is `NULL` in both its columns, never a `0` level) and its
+//! condition in `quality`. The reader folds a crossed, one-sided or empty book
+//! into "no quote". Writing it is what keeps the reader from answering with the
+//! book before it — a quote that no longer exists (`stock_provider::quote`: the
+//! consumer folds `EMPTY` into `MISSING`, never into "the previous quote still
+//! holds"). The pipeline also counts these conditions
+//! (`PipelineCounters::quotes_crossed` and friends).
+//!
+//! # Clocks
+//!
+//! | column | value |
+//! |---|---|
+//! | `ts_ns` | the second the row closes: `occurred_at_ns` floored to the second |
+//! | `occurred_at_ns` | the book's own event time (`BSOP_HOUR`) |
+//! | `pit_available_at_ns` | the instant the book reached us — a stream datum is knowable when received |
+//! | `ingested_at_ns` | the same receipt instant (the `bars.v2` pair) |
+//!
+//! The delivery clocks belong to the book the row holds, not to whatever closed
+//! the second: the book was knowable from its own receipt, and a reader asking
+//! between the two instants must get it.
+//!
+//! # A generation is a snapshot; a published revision is closed
+//!
+//! [`QuoteWriter`] applies [`crate::pipeline::LakeWriter`]'s two rules to this
+//! dataset. It holds each partition's session rows (seeded from the committed
+//! generation on first touch) and rewrites the whole set, so a commit adds rows
+//! instead of replacing them and a restart between seconds writes the same
+//! bytes as an uninterrupted run. A published `(instrument, second, revision)`
+//! is never overwritten: the same book again is a no-op, a different book for
+//! that second (a restart inside it) is appended as the next revision.
+//!
+//! # Layout
+//!
+//! Below the dataset the partitions are the bars' `S1` partitions — the same
+//! `market=<M>/tf=S1/date=<D>/bucket=<NN>` segments from the same bucket rule
+//! ([`quotes_partition`]) — so an instrument's book and its bars sit in
+//! same-named partitions of two datasets, and a reader opens one directory per
+//! instrument.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use arrow::array::{
+    Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array,
+};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::lake::bars_partition_bucketed;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::MAX_SCALE;
+use stock_feed::IdScheme;
+use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::layout;
+use stock_lake::manifest::GenerationManifest;
+use stock_lake::reader::{Verify, read_manifest_at, read_partition};
+use stock_lake::schema::quotes_schema_v1;
+// Re-exported: a consumer of a committed generation has to be able to name the
+// version it read without depending on the lake crate itself.
+pub use stock_lake::schema::QUOTES_V1;
+use stock_provider::kis::frame::QUOTE_TR_ID;
+use stock_provider::quote::{CanonicalQuote, Level, QuoteQualityKind};
+
+use crate::config::SessionSpec;
+use crate::error::StreamError;
+use crate::pipeline::{BARS_DATASET, SOURCE_ID, check_id_scheme, id_scheme_of};
+
+/// Dataset the end-of-second books are committed to.
+pub const QUOTES_DATASET: &str = "quotes";
+/// Commit key: one row per instrument per second, `+1` per appended correction.
+pub const QUOTES_COMMIT_KEY: [&str; 3] = ["instrument_id", "ts_ns", "revision"];
+
+const SECOND_NS: i64 = 1_000_000_000;
+
+/// The partition of `instrument_id`'s book on `market` for the trading date
+/// `date_iso`, below the `quotes` dataset: the bars' `S1` partition of that
+/// instrument (module doc, "Layout").
+///
+/// One function for the writer and every reader. `buckets` is the writer's
+/// hash-bucket count ([`crate::pipeline::PipelineConfig::bucket_count`]); a
+/// reader built with another count looks in another directory.
+pub fn quotes_partition(
+    market: MarketId,
+    date_iso: &str,
+    instrument_id: &str,
+    buckets: u16,
+) -> Result<String, StreamError> {
+    let domain = bars_partition_bucketed(market, Timeframe::S1, date_iso, instrument_id, buckets)?;
+    Ok(layout::from_domain_partition(BARS_DATASET, &domain)?)
+}
+
+/// One committed book row, in the exact column order of `quotes.v1`.
+///
+/// A row type rather than an Arrow batch for the reason [`crate::pipeline::BarRow`]
+/// is one: the writer merges committed rows with the session's, and a keyed map
+/// of rows is what makes a generation a snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuoteRow {
+    /// Instrument identity, in the pipeline's id scheme.
+    pub instrument_id: String,
+    /// Market code.
+    pub market: String,
+    /// Venue that published the book.
+    pub venue: String,
+    /// The second the row closes: its start, event time.
+    pub ts_ns: i64,
+    /// The book's own event time.
+    pub occurred_at_ns: i64,
+    /// Best bid in raw ticks at `price_scale`; `None` when no bid was quoted.
+    pub bid_price: Option<i64>,
+    /// Size resting at the best bid (an integer count); `None` with the price.
+    pub bid_size: Option<i64>,
+    /// Best ask in raw ticks at `price_scale`; `None` when no ask was quoted.
+    pub ask_price: Option<i64>,
+    /// Size resting at the best ask; `None` with the price.
+    pub ask_size: Option<i64>,
+    /// Decimal places of the prices; `None` exactly when neither side has one.
+    pub price_scale: Option<u8>,
+    /// Book condition.
+    pub quality: QuoteQualityKind,
+    /// Instant the book became knowable to us: its receipt.
+    pub pit_available_at_ns: i64,
+    /// Instant this process received the book.
+    pub ingested_at_ns: i64,
+    /// Always [`SOURCE_ID`] here.
+    pub source_id: String,
+    /// `0` on first close, `+1` per correction appended over a published row.
+    pub revision: u32,
+}
+
+impl QuoteRow {
+    /// The top of one normalized book as a row of `instrument_id` on
+    /// `market`, closing the book's own event second.
+    ///
+    /// A resting size must be an integer count: `quotes.v1` has no size-scale
+    /// column, so a fractional size is refused rather than written at the
+    /// wrong magnitude.
+    pub fn from_quote(
+        instrument_id: &str,
+        market: MarketId,
+        quote: &CanonicalQuote,
+    ) -> Result<QuoteRow, StreamError> {
+        type Side = (Option<i64>, Option<i64>, Option<u8>);
+        let side = |level: Option<Level>, name: &str| -> Result<Side, StreamError> {
+            let Some(level) = level else {
+                return Ok((None, None, None));
+            };
+            if level.size().scale() != 0 {
+                return Err(StreamError::QuoteRow {
+                    reason: format!(
+                        "{instrument_id} {name} size is at scale {}; a resting size is an \
+                         integer count",
+                        level.size().scale()
+                    ),
+                });
+            }
+            Ok((
+                Some(level.price().raw()),
+                Some(level.size().raw()),
+                Some(level.price().scale()),
+            ))
+        };
+        let (bid_price, bid_size, bid_scale) = side(quote.bid(), "bid")?;
+        let (ask_price, ask_size, ask_scale) = side(quote.ask(), "ask")?;
+        let pit = quote.pit();
+        let occurred_at_ns = pit.occurred_at_ns();
+        let row = QuoteRow {
+            instrument_id: instrument_id.to_string(),
+            market: market.code().to_string(),
+            venue: quote.venue().as_str().to_string(),
+            ts_ns: occurred_at_ns - occurred_at_ns.rem_euclid(SECOND_NS),
+            occurred_at_ns,
+            bid_price,
+            bid_size,
+            ask_price,
+            ask_size,
+            // `CanonicalQuote` already proved both sides share one scale.
+            price_scale: bid_scale.or(ask_scale),
+            quality: quote.quality().kind(),
+            pit_available_at_ns: pit.available_at_ns(),
+            ingested_at_ns: pit.ingested_at_ns(),
+            source_id: SOURCE_ID.to_string(),
+            revision: 0,
+        };
+        row.check()?;
+        Ok(row)
+    }
+
+    /// The commit key: `(instrument_id, ts_ns, revision)`.
+    pub fn key(&self) -> (String, i64, u32) {
+        (self.instrument_id.clone(), self.ts_ns, self.revision)
+    }
+
+    /// The `quotes.v1` row contract — what a reader may rely on.
+    ///
+    /// Named identity; `ts_ns` a whole second holding `occurred_at_ns`; the
+    /// PIT order `occurred <= available <= ingested`; each side present in both
+    /// its columns or absent in both, with a positive price and size;
+    /// `price_scale` present exactly when a side is; and a condition the sides
+    /// can have (`NORMAL`/`STALE` = `bid < ask`, `LOCKED` = equal, `CROSSED` =
+    /// `bid > ask`, `ONE_SIDED` = one side, `EMPTY` = none). Checked when a row
+    /// is built, encoded and decoded, so no path writes or reads one that
+    /// breaks it.
+    pub fn check(&self) -> Result<(), StreamError> {
+        let refuse = |reason: String| -> Result<(), StreamError> {
+            Err(StreamError::QuoteRow {
+                reason: format!(
+                    "{} at {} revision {}: {reason}",
+                    self.instrument_id, self.ts_ns, self.revision
+                ),
+            })
+        };
+        if self.instrument_id.trim().is_empty()
+            || self.venue.trim().is_empty()
+            || self.source_id.trim().is_empty()
+        {
+            return refuse("instrument, venue and source must be named".to_string());
+        }
+        if MarketId::from_code(&self.market).is_err() {
+            return refuse(format!("{:?} is not a market code", self.market));
+        }
+        if self.ts_ns.rem_euclid(SECOND_NS) != 0
+            || self.occurred_at_ns < self.ts_ns
+            || self.occurred_at_ns - self.ts_ns >= SECOND_NS
+        {
+            return refuse(format!(
+                "occurred_at_ns {} is not inside the second the row closes",
+                self.occurred_at_ns
+            ));
+        }
+        if self.occurred_at_ns > self.pit_available_at_ns
+            || self.pit_available_at_ns > self.ingested_at_ns
+        {
+            return refuse(format!(
+                "clocks {} / {} / {} break occurred <= available <= ingested",
+                self.occurred_at_ns, self.pit_available_at_ns, self.ingested_at_ns
+            ));
+        }
+        let side = |price: Option<i64>, size: Option<i64>| -> Result<Option<i64>, String> {
+            match (price, size) {
+                (None, None) => Ok(None),
+                (Some(price), Some(size)) if price > 0 && size > 0 => Ok(Some(price)),
+                (Some(price), Some(size)) => Err(format!("level {price} x {size} is not positive")),
+                _ => Err("a side is present in both its columns or in neither".to_string()),
+            }
+        };
+        let bid = match side(self.bid_price, self.bid_size) {
+            Ok(bid) => bid,
+            Err(reason) => return refuse(format!("bid: {reason}")),
+        };
+        let ask = match side(self.ask_price, self.ask_size) {
+            Ok(ask) => ask,
+            Err(reason) => return refuse(format!("ask: {reason}")),
+        };
+        match (self.price_scale, bid.is_some() || ask.is_some()) {
+            (None, false) => {}
+            (Some(scale), true) if scale <= MAX_SCALE => {}
+            (scale, _) => {
+                return refuse(format!(
+                    "price_scale {scale:?} is present exactly when a side has a price, \
+                     within 0..={MAX_SCALE}"
+                ));
+            }
+        }
+        let consistent = match (self.quality, bid, ask) {
+            (QuoteQualityKind::Normal | QuoteQualityKind::Stale, Some(bid), Some(ask)) => bid < ask,
+            (QuoteQualityKind::Locked, Some(bid), Some(ask)) => bid == ask,
+            (QuoteQualityKind::Crossed, Some(bid), Some(ask)) => bid > ask,
+            (QuoteQualityKind::OneSided, Some(_), None)
+            | (QuoteQualityKind::OneSided, None, Some(_))
+            | (QuoteQualityKind::Empty, None, None) => true,
+            _ => false,
+        };
+        if !consistent {
+            return refuse(format!(
+                "a {} book cannot have bid {bid:?} and ask {ask:?}",
+                self.quality.code()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether two rows state the same book for the same second.
+    ///
+    /// Everything except the two delivery clocks: a restart legitimately
+    /// receives the same book at a different instant, and that must not look
+    /// like a contradiction — the merge keeps the committed row, so the first
+    /// receipt stands. Destructured so that a column added later fails to
+    /// compile here instead of silently dropping out of the comparison.
+    pub fn same_book(&self, other: &QuoteRow) -> bool {
+        let Self {
+            instrument_id,
+            market,
+            venue,
+            ts_ns,
+            occurred_at_ns,
+            bid_price,
+            bid_size,
+            ask_price,
+            ask_size,
+            price_scale,
+            quality,
+            pit_available_at_ns: _,
+            ingested_at_ns: _,
+            source_id,
+            revision,
+        } = self;
+        instrument_id == &other.instrument_id
+            && market == &other.market
+            && venue == &other.venue
+            && ts_ns == &other.ts_ns
+            && occurred_at_ns == &other.occurred_at_ns
+            && bid_price == &other.bid_price
+            && bid_size == &other.bid_size
+            && ask_price == &other.ask_price
+            && ask_size == &other.ask_size
+            && price_scale == &other.price_scale
+            && quality == &other.quality
+            && source_id == &other.source_id
+            && revision == &other.revision
+    }
+}
+
+/// One partition's worth of closed rows, ready for [`QuoteWriter::commit`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuoteCommitUnit {
+    /// Partition relative to the dataset ([`quotes_partition`]).
+    pub partition: String,
+    /// New rows, sorted by `(instrument_id, ts_ns, revision)`.
+    pub rows: Vec<QuoteRow>,
+    /// Upstream provenance: the feed, the session and the id spelling.
+    pub source_revisions: Vec<String>,
+}
+
+impl QuoteCommitUnit {
+    /// New rows in this unit.
+    pub fn rows(&self) -> usize {
+        self.rows.len()
+    }
+}
+
+/// What one book did to its instrument's open second.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Observed {
+    /// It opened the instrument's second, or is the open second's newer book.
+    Held,
+    /// It belongs to a later second, so the open one closed.
+    Closed,
+    /// Its second already closed; it is not written.
+    Late,
+}
+
+/// The seconds of every instrument's book: one open second each, and the
+/// closed rows waiting for a commit (module doc, "When a second closes").
+///
+/// Bounded by the instruments: one open row and one close mark per instrument,
+/// plus the closed rows until the next commit takes them.
+#[derive(Debug, Default)]
+pub(crate) struct QuoteSeconds {
+    /// Per instrument, the second still open: the last book received in it.
+    open: BTreeMap<String, QuoteRow>,
+    /// Per instrument, the last second closed. A book at or before it is late.
+    closed_through: BTreeMap<String, i64>,
+    /// Closed rows, in close order.
+    pending: Vec<QuoteRow>,
+    /// Pipeline instant the oldest pending row closed at.
+    pending_since_ns: Option<i64>,
+}
+
+impl QuoteSeconds {
+    /// Hands one book row to its instrument's open second.
+    pub(crate) fn observe(&mut self, row: QuoteRow, now_ns: i64) -> Observed {
+        if self
+            .closed_through
+            .get(&row.instrument_id)
+            .is_some_and(|closed| row.ts_ns <= *closed)
+        {
+            return Observed::Late;
+        }
+        match self.open.get(&row.instrument_id).map(|open| open.ts_ns) {
+            Some(open_ts) if row.ts_ns < open_ts => Observed::Late,
+            Some(open_ts) if row.ts_ns == open_ts => {
+                self.open.insert(row.instrument_id.clone(), row);
+                Observed::Held
+            }
+            Some(_) => {
+                if let Some(closed) = self.open.insert(row.instrument_id.clone(), row) {
+                    self.close(closed, now_ns);
+                }
+                Observed::Closed
+            }
+            None => {
+                self.open.insert(row.instrument_id.clone(), row);
+                Observed::Held
+            }
+        }
+    }
+
+    /// Closes every open second that ended at least `grace_ns` before
+    /// `now_ns` — or every open second when `force`. Returns how many closed.
+    pub(crate) fn close_due(&mut self, now_ns: i64, grace_ns: i64, force: bool) -> usize {
+        let due: Vec<String> = self
+            .open
+            .iter()
+            .filter(|(_, row)| {
+                force || row.ts_ns.saturating_add(SECOND_NS).saturating_add(grace_ns) <= now_ns
+            })
+            .map(|(instrument, _)| instrument.clone())
+            .collect();
+        for instrument in &due {
+            if let Some(row) = self.open.remove(instrument) {
+                self.close(row, now_ns);
+            }
+        }
+        due.len()
+    }
+
+    fn close(&mut self, row: QuoteRow, now_ns: i64) {
+        self.closed_through
+            .insert(row.instrument_id.clone(), row.ts_ns);
+        if self.pending_since_ns.is_none() {
+            self.pending_since_ns = Some(now_ns);
+        }
+        self.pending.push(row);
+    }
+
+    /// Closed rows waiting for a commit.
+    pub(crate) fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Pipeline instant the oldest pending row closed at.
+    pub(crate) const fn pending_since_ns(&self) -> Option<i64> {
+        self.pending_since_ns
+    }
+
+    /// Takes every closed row.
+    pub(crate) fn take(&mut self) -> Vec<QuoteRow> {
+        self.pending_since_ns = None;
+        std::mem::take(&mut self.pending)
+    }
+}
+
+/// Groups closed rows into one unit per partition of `session`, each sorted by
+/// the commit key and carrying the feed, session and id-spelling provenance.
+pub(crate) fn quote_commit_units(
+    rows: Vec<QuoteRow>,
+    session: &SessionSpec,
+    buckets: u16,
+    id_scheme: IdScheme,
+) -> Result<Vec<QuoteCommitUnit>, StreamError> {
+    let date = session.date_iso();
+    let mut groups: BTreeMap<String, Vec<QuoteRow>> = BTreeMap::new();
+    for row in rows {
+        let partition = quotes_partition(session.market(), date, &row.instrument_id, buckets)?;
+        groups.entry(partition).or_default().push(row);
+    }
+    let mut source_revisions = vec![
+        format!("{SOURCE_ID}:{QUOTE_TR_ID}:{date}"),
+        stock_symbol::id_scheme_marker(id_scheme.code()),
+    ];
+    source_revisions.sort();
+    Ok(groups
+        .into_iter()
+        .map(|(partition, mut rows)| {
+            rows.sort_by_key(QuoteRow::key);
+            QuoteCommitUnit {
+                partition,
+                rows,
+                source_revisions: source_revisions.clone(),
+            }
+        })
+        .collect())
+}
+
+/// Builds the `quotes.v1` record batch of `rows`, checking each against the
+/// row contract first.
+fn rows_to_batch<'a>(
+    rows: impl ExactSizeIterator<Item = &'a QuoteRow>,
+) -> Result<RecordBatch, StreamError> {
+    let count = rows.len();
+    let mut instrument = Vec::with_capacity(count);
+    let mut market = Vec::with_capacity(count);
+    let mut venue = Vec::with_capacity(count);
+    let mut ts = Vec::with_capacity(count);
+    let mut occurred = Vec::with_capacity(count);
+    let mut bid_price = Vec::with_capacity(count);
+    let mut bid_size = Vec::with_capacity(count);
+    let mut ask_price = Vec::with_capacity(count);
+    let mut ask_size = Vec::with_capacity(count);
+    let mut price_scale = Vec::with_capacity(count);
+    let mut quality = Vec::with_capacity(count);
+    let mut available = Vec::with_capacity(count);
+    let mut ingested = Vec::with_capacity(count);
+    let mut source = Vec::with_capacity(count);
+    let mut revision = Vec::with_capacity(count);
+    for row in rows {
+        row.check()?;
+        instrument.push(row.instrument_id.clone());
+        market.push(row.market.clone());
+        venue.push(row.venue.clone());
+        ts.push(row.ts_ns);
+        occurred.push(row.occurred_at_ns);
+        bid_price.push(row.bid_price);
+        bid_size.push(row.bid_size);
+        ask_price.push(row.ask_price);
+        ask_size.push(row.ask_size);
+        price_scale.push(row.price_scale);
+        quality.push(row.quality.code());
+        available.push(row.pit_available_at_ns);
+        ingested.push(row.ingested_at_ns);
+        source.push(row.source_id.clone());
+        revision.push(row.revision);
+    }
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(instrument)),
+        Arc::new(StringArray::from(market)),
+        Arc::new(StringArray::from(venue)),
+        Arc::new(Int64Array::from(ts)),
+        Arc::new(Int64Array::from(occurred)),
+        Arc::new(Int64Array::from(bid_price)),
+        Arc::new(Int64Array::from(bid_size)),
+        Arc::new(Int64Array::from(ask_price)),
+        Arc::new(Int64Array::from(ask_size)),
+        Arc::new(UInt8Array::from(price_scale)),
+        Arc::new(StringArray::from(quality)),
+        Arc::new(Int64Array::from(available)),
+        Arc::new(Int64Array::from(ingested)),
+        Arc::new(StringArray::from(source)),
+        Arc::new(UInt32Array::from(revision)),
+    ];
+    Ok(RecordBatch::try_new(Arc::new(quotes_schema_v1()), columns)?)
+}
+
+/// Decodes a committed batch back into rows, each checked against the row
+/// contract: a column of the wrong type or a row that breaks the contract is
+/// an error, never a skipped row.
+fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<QuoteRow>, StreamError> {
+    fn column<'a, T: Array + 'static>(
+        batch: &'a RecordBatch,
+        name: &str,
+        kind: &str,
+    ) -> Result<&'a T, StreamError> {
+        batch
+            .column_by_name(name)
+            .and_then(|column| column.as_any().downcast_ref::<T>())
+            .ok_or_else(|| StreamError::QuoteRow {
+                reason: format!("committed batch has no {kind} column {name:?}"),
+            })
+    }
+    let nullable =
+        |array: &Int64Array, index: usize| (!array.is_null(index)).then(|| array.value(index));
+
+    let instrument = column::<StringArray>(batch, "instrument_id", "Utf8")?;
+    let market = column::<StringArray>(batch, "market", "Utf8")?;
+    let venue = column::<StringArray>(batch, "venue", "Utf8")?;
+    let ts = column::<Int64Array>(batch, "ts_ns", "Int64")?;
+    let occurred = column::<Int64Array>(batch, "occurred_at_ns", "Int64")?;
+    let bid_price = column::<Int64Array>(batch, "bid_price", "Int64")?;
+    let bid_size = column::<Int64Array>(batch, "bid_size", "Int64")?;
+    let ask_price = column::<Int64Array>(batch, "ask_price", "Int64")?;
+    let ask_size = column::<Int64Array>(batch, "ask_size", "Int64")?;
+    let price_scale = column::<UInt8Array>(batch, "price_scale", "UInt8")?;
+    let quality = column::<StringArray>(batch, "quality", "Utf8")?;
+    let available = column::<Int64Array>(batch, "pit_available_at_ns", "Int64")?;
+    let ingested = column::<Int64Array>(batch, "ingested_at_ns", "Int64")?;
+    let source = column::<StringArray>(batch, "source_id", "Utf8")?;
+    let revision = column::<UInt32Array>(batch, "revision", "UInt32")?;
+
+    let mut rows = Vec::with_capacity(batch.num_rows());
+    for index in 0..batch.num_rows() {
+        let code = quality.value(index);
+        let row = QuoteRow {
+            instrument_id: instrument.value(index).to_string(),
+            market: market.value(index).to_string(),
+            venue: venue.value(index).to_string(),
+            ts_ns: ts.value(index),
+            occurred_at_ns: occurred.value(index),
+            bid_price: nullable(bid_price, index),
+            bid_size: nullable(bid_size, index),
+            ask_price: nullable(ask_price, index),
+            ask_size: nullable(ask_size, index),
+            price_scale: (!price_scale.is_null(index)).then(|| price_scale.value(index)),
+            quality: QuoteQualityKind::from_code(code).map_err(|err| StreamError::QuoteRow {
+                reason: format!("committed quality {code:?}: {err}"),
+            })?,
+            pit_available_at_ns: available.value(index),
+            ingested_at_ns: ingested.value(index),
+            source_id: source.value(index).to_string(),
+            revision: revision.value(index),
+        };
+        row.check()?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// One committed generation of a quotes partition, decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommittedQuotes {
+    /// Generation that was read.
+    pub generation: u64,
+    /// Instant the generation manifest was committed.
+    pub committed_at_ns: i64,
+    /// Schema version the files were written under.
+    pub schema_version: String,
+    /// Upstream provenance recorded in the manifest, in manifest order.
+    pub source_revisions: Vec<String>,
+    /// Rows of every file that verified, in manifest order.
+    pub rows: Vec<QuoteRow>,
+    /// `path: reason` of every file that did not verify.
+    pub quarantined: Vec<String>,
+}
+
+/// Reads the committed generation of a quotes partition.
+///
+/// `Ok(None)` means nothing is committed there (no `CURRENT`) — a different
+/// answer from an error and from an empty generation. A generation written
+/// under any version but [`QUOTES_V1`] is refused, and every row is checked
+/// against the row contract ([`QuoteRow::check`]). Files that did not verify
+/// are reported in `quarantined`, not hidden; whether a partial generation can
+/// be used is the caller's call.
+pub fn read_committed_quotes(
+    root: &Path,
+    partition: &str,
+) -> Result<Option<CommittedQuotes>, StreamError> {
+    let partition_dir = layout::partition_dir(root, QUOTES_DATASET, partition)?;
+    if layout::read_current(&partition_dir)?.is_none() {
+        return Ok(None);
+    }
+    let outcome = read_partition(root, QUOTES_DATASET, partition, Verify::Sha256)?;
+    let manifest = read_manifest_at(root, QUOTES_DATASET, partition, outcome.generation)?;
+    if manifest.schema_version() != QUOTES_V1 {
+        return Err(StreamError::QuoteRow {
+            reason: format!(
+                "partition {partition} generation {} is {}; this decoder reads {QUOTES_V1}",
+                outcome.generation,
+                manifest.schema_version()
+            ),
+        });
+    }
+    let mut rows = Vec::new();
+    for batch in &outcome.batches {
+        rows.append(&mut batch_to_rows(batch)?);
+    }
+    Ok(Some(CommittedQuotes {
+        generation: outcome.generation,
+        committed_at_ns: manifest.committed_at_ns(),
+        schema_version: manifest.schema_version().to_string(),
+        source_revisions: manifest.source_revisions().to_vec(),
+        rows,
+        quarantined: outcome
+            .quarantined
+            .iter()
+            .map(|file| format!("{}: {}", file.path, file.reason))
+            .collect(),
+    }))
+}
+
+/// What the writer knows about one partition.
+#[derive(Debug, Default)]
+struct QuotePartition {
+    generation: u64,
+    rows: BTreeMap<(String, i64, u32), QuoteRow>,
+    source_revisions: BTreeSet<String>,
+    /// `id-scheme:` value of the generation this state was seeded from.
+    committed_id_scheme: Option<String>,
+}
+
+impl QuotePartition {
+    /// Highest revision held for one instrument's second, if any.
+    fn top_revision(&self, instrument_id: &str, ts_ns: i64) -> Option<u32> {
+        self.rows
+            .range(
+                (instrument_id.to_string(), ts_ns, 0)
+                    ..=(instrument_id.to_string(), ts_ns, u32::MAX),
+            )
+            .map(|((_, _, revision), _)| *revision)
+            .next_back()
+    }
+}
+
+/// Commits [`QuoteCommitUnit`]s, holding each partition's full session content
+/// (module doc, "A generation is a snapshot; a published revision is closed").
+///
+/// The generation number is the lake's compare-and-swap guard, read from
+/// `CURRENT` on a partition's first touch and carried forward from each
+/// returned manifest. Synchronous `std::fs` like
+/// [`crate::pipeline::LakeWriter`]: the caller keeps it off the reactor thread.
+#[derive(Debug)]
+pub struct QuoteWriter {
+    root: PathBuf,
+    writer_id: String,
+    partitions: BTreeMap<String, QuotePartition>,
+    promotions: u64,
+}
+
+impl QuoteWriter {
+    /// Binds a writer identity to a lake root (`data/lake/canonical`).
+    pub fn new(root: impl Into<PathBuf>, writer_id: impl Into<String>) -> QuoteWriter {
+        QuoteWriter {
+            root: root.into(),
+            writer_id: writer_id.into(),
+            partitions: BTreeMap::new(),
+            promotions: 0,
+        }
+    }
+
+    /// How often a book was appended as a new revision instead of overwriting
+    /// a published row. Non-zero after a restart means the restart re-observed
+    /// a committed second differently.
+    pub const fn promotions(&self) -> u64 {
+        self.promotions
+    }
+
+    /// Lake root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Rows this writer currently holds for a partition.
+    pub fn rows_held(&self, partition: &str) -> usize {
+        self.partitions
+            .get(partition)
+            .map_or(0, |state| state.rows.len())
+    }
+
+    /// Merges a unit into its partition and commits the whole partition.
+    pub fn commit(&mut self, unit: &QuoteCommitUnit) -> Result<GenerationManifest, StreamError> {
+        self.load(&unit.partition)?;
+        let Some(state) = self.partitions.get_mut(&unit.partition) else {
+            return Err(StreamError::QuoteRow {
+                reason: format!("partition {} vanished after load", unit.partition),
+            });
+        };
+        // Before the merge: afterwards the committed and the session rows are
+        // one map and a mixture of id spellings is already made.
+        check_id_scheme(
+            &unit.partition,
+            state.generation,
+            state.committed_id_scheme.as_deref(),
+            &unit.source_revisions,
+        )?;
+        let mut promotions = 0_u64;
+        for row in &unit.rows {
+            row.check()?;
+            match state.rows.get(&row.key()) {
+                None => {
+                    state.rows.insert(row.key(), row.clone());
+                }
+                // The same book again: a retry, or a restart that re-observed
+                // what is already there. Idempotent.
+                Some(existing) if existing.same_book(row) => {}
+                // A different book claims a published revision. It is closed —
+                // a decision may have read it — so the new book is appended as
+                // the next revision (`IMP-50-DATA.md` §9).
+                Some(_) => {
+                    let next = state
+                        .top_revision(&row.instrument_id, row.ts_ns)
+                        .map_or(row.revision, |top| top.saturating_add(1));
+                    let mut promoted = row.clone();
+                    promoted.revision = next;
+                    tracing::warn!(
+                        instrument = %row.instrument_id,
+                        ts_ns = row.ts_ns,
+                        claimed_revision = row.revision,
+                        stored_revision = next,
+                        "a committed second was re-observed with another book; appended as a \
+                         revision"
+                    );
+                    promotions += 1;
+                    state.rows.insert(promoted.key(), promoted);
+                }
+            }
+        }
+        self.promotions = self.promotions.saturating_add(promotions);
+        for revision in &unit.source_revisions {
+            state.source_revisions.insert(revision.clone());
+        }
+
+        let batches = [rows_to_batch(state.rows.values())?];
+        let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
+        let manifest = commit_partition(&CommitRequest {
+            root: &self.root,
+            dataset: QUOTES_DATASET,
+            partition: &unit.partition,
+            batches: &batches,
+            schema_version: QUOTES_V1,
+            key_columns: &QUOTES_COMMIT_KEY,
+            expected_prev: state.generation,
+            writer_id: &self.writer_id,
+            source_revisions: &revisions,
+            heartbeat_rows: None,
+        })?;
+        state.generation = manifest.generation();
+        tracing::info!(
+            partition = %unit.partition,
+            generation = manifest.generation(),
+            new_rows = unit.rows.len(),
+            total_rows = state.rows.len(),
+            "end-of-second books committed"
+        );
+        Ok(manifest)
+    }
+
+    /// Seeds a partition from the committed generation, once.
+    fn load(&mut self, partition: &str) -> Result<(), StreamError> {
+        if self.partitions.contains_key(partition) {
+            return Ok(());
+        }
+        let mut state = QuotePartition::default();
+        if let Some(committed) = read_committed_quotes(&self.root, partition)? {
+            if !committed.quarantined.is_empty() {
+                // Committing on top of a partially readable generation would
+                // silently drop the rows that could not be read.
+                return Err(StreamError::QuoteRow {
+                    reason: format!(
+                        "partition {partition} generation {} has {} unreadable file(s); \
+                         recover it before streaming into it",
+                        committed.generation,
+                        committed.quarantined.len()
+                    ),
+                });
+            }
+            // A generation without the marker predates the canonical path and
+            // holds raw provider symbols; one that declares two is reported by
+            // the scheme check.
+            state.committed_id_scheme = Some(
+                id_scheme_of(&committed.source_revisions)
+                    .unwrap_or_else(Some)
+                    .unwrap_or_else(|| IdScheme::Raw.code().to_string()),
+            );
+            state
+                .source_revisions
+                .extend(committed.source_revisions.iter().cloned());
+            state.generation = committed.generation;
+            for row in committed.rows {
+                state.rows.insert(row.key(), row);
+            }
+            tracing::info!(
+                partition = %partition,
+                generation = state.generation,
+                rows = state.rows.len(),
+                "resumed a committed quotes partition"
+            );
+        }
+        self.partitions.insert(partition.to_string(), state);
+        Ok(())
+    }
+}

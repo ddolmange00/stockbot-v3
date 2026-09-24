@@ -22,6 +22,7 @@
      ├ stock_feed::sequence::SeqTracker          시퀀스 상태(KIS = DegradedNoSequence)
      ├ stock_provider::aggregate::TickAggregator 1초봉 확정/정정
      ├ stock_provider::quote::normalize          호가 정규화 → 최신 호가 테이블(메모리)
+     ├ quotes::QuoteSeconds → quotes::QuoteWriter  (--quotes) 초 끝 호가 → quotes 데이터셋
      └ pipeline::LakeWriter → stock_lake::commit_partition   Parquet 세대 원자 커밋
 ```
 
@@ -31,6 +32,7 @@
 | `auth` | `src/auth.rs` | `POST /oauth2/Approval` → `ApprovalKey` |
 | `session` | `src/session.rs` | 소켓·구독 diff·PINGPONG·재접속 사다리·liveness·backpressure 카운터 |
 | `pipeline` | `src/pipeline.rs` | 프레임 → 1초봉 커밋 + 최신 호가, `LakeWriter`(세션 누적 스냅샷 + 세대 CAS) |
+| `quotes` | `src/quotes.rs` | 종목·초당 초 끝 호가 1행(`quotes.v1`), `QuoteWriter`(같은 스냅샷·닫힌 revision 규칙), `read_committed_quotes` |
 | `hot` | `src/hot.rs` | Demand → 배분 → KIS TR id/key 집합 diff, wire 단위 한도 |
 | bin | `src/bin/stock-stream.rs` | 진입점(§4) |
 
@@ -113,8 +115,30 @@
   US = 2구독. `Allocator::new(limit)` 의 단위가 구독 수이고, `HotSet::apply` 가 `Demand.weight` 를
   자기 config 의 피드 수로 다시 채운 뒤 모든 성공 배분에서 `targets.len() <= limit` 을 런타임 검사한다
   (위반 = 오류; KIS 거부로 발견하지 않는다). 기본 40 → KR 20종목(책 없이) / 13종목(+1 잔여, 책 포함).
-- **호가는 opt-in.** `H0STASP0` 소비자(execution 지정가·데스크 호가창)가 배선되기 전까지 종목당
-  wire 1/3 을 쓰지 않는다. `--quotes` 로 켠다.
+- **호가는 opt-in.** `H0STASP0` 는 종목당 wire 1/3 을 쓰므로 `--quotes` 로만 켠다. 켜면 구독과 함께
+  **초 끝 호가를 lake 에 남긴다**(아래) — 런타임 러너는 이 프로세스의 메모리가 아니라 lake 를 읽으므로,
+  남기지 않은 호가는 러너에게 없는 호가다(planner = 모든 Shadow 진입 `DATA_NOT_READY` "quote absent").
+- **호가 lake = 종목·초당 1행, 그 초의 마지막 호가(`quotes` 데이터셋, `quotes.v1`, `src/quotes.rs`).**
+  행 = 사건 시각(`BSOP_HOUR`)이 그 초에 속하는 호가 중 **마지막으로 받은 것**의 최우선 매수·매도
+  (가격 raw + `price_scale`, 잔량 정수). 호가 갱신이 없는 초는 **아무것도 쓰지 않는다**(바뀌지 않은 호가를
+  매초 다시 쓰면 아무도 하지 않은 관측을 주장한다) — 조용한 호가는 리더에서 나이만 먹는다. 초는 ① 그 종목의
+  다음 초 호가가 오면 ② 파이프라인 시계가 그 초 끝 + `quote_sla_ns`(2s)를 지나면(그 뒤 도착분은 어차피
+  `STALE`) ③ 종료 flush 로 닫힌다. 이미 닫힌 초의 호가는 **늦은 호가** — `quotes_late` 로 세고 쓰지 않는다.
+  커밋 주기는 봉과 같은 `batch_rows`/`batch_interval_ns`. 시계: `ts_ns` = 그 초(사건 시각), `occurred_at_ns`
+  = 호가 자신의 사건 시각, `pit_available_at_ns` = `ingested_at_ns` = 그 호가를 받은 순간(초를 닫은 순간이
+  아니다 — 그 호가는 받은 순간부터 알 수 있었다). 파티션 = 봉의 S1 파티션과 같은
+  `market=KR/tf=S1/date=…/bucket=NN`(같은 버킷 규칙, `quotes_partition`).
+- **호가 상태는 전부 행이다.** LOCKED·CROSSED·ONE_SIDED·EMPTY 도 그 상태를 `quality` 에 적은 행으로 쓴다
+  (없는 쪽 = 두 열 모두 NULL, 가격이 하나도 없으면 `price_scale` 도 NULL — 0 호가는 없다). 읽는 쪽은
+  CROSSED·ONE_SIDED·EMPTY 를 "호가 없음"으로 접는다. 행으로 남기지 않으면 리더는 그 직전 호가를 최신으로
+  답한다 — `stock_provider::quote` 가 금지한 "직전 호가가 유효" 폴백이다. 세 상태는 `quotes_crossed`·
+  `quotes_one_sided`·`quotes_empty` 로도 센다.
+- **호가 세대도 스냅샷, 게시된 revision 은 닫혀 있다.** `QuoteWriter` 는 `LakeWriter` 와 같은 규칙:
+  첫 접촉 때 커밋된 세대에서 적재해 누적 전체를 쓰고(초 사이 재기동 = 연속 실행과 바이트 동일, 골든),
+  같은 `(instrument, ts, revision)` 에 같은 호가 = 무연산(첫 수신이 남는다), 다른 호가(초 안에서 재기동) =
+  다음 revision 으로 append. id 표기 혼합 거부도 같은 검사(`check_id_scheme`)를 쓴다.
+- **호가도 세션 정책으로 거르지 않는다.** 호가는 체결이 아니라 상태라 장전·장후 호가도 그 상태 그대로
+  남고, 진입 여부는 소비자의 세션 게이트가 판정한다.
 - **부분 실패 격리.** 매핑 불가 데맨드는 `HotUpdate.unsupported` 로 격리되고 나머지 배분은 진행한다.
   배분은 allocator **clone** 위에서 시행하고 불변식 통과 후에만 채택하므로 실패 사이클이 상태를
   반쯤 바꾸지 않는다. KIS 가 구독을 거부하면(`rt_cd != 0`) `control_rejected` + `tracing::error` +
@@ -162,11 +186,11 @@ cargo run -p stock-stream -- \
 | `--symbols` | 초기 HOT 목록. KR = 6자리 코드, US = `NAS:AAPL` 형식. S8 D 배선 전 임시 입력이며 `ON_DEMAND_UI` 등급 |
 | `--lake-root` | `data/lake/canonical`. `--dry-run` 이면 생략 가능 |
 | `--session-date` | `YYYY-MM-DD`, 기본 = 거래소 현지 오늘 |
-| `--quotes` | KRX 호가 피드도 구독(종목당 wire 1 추가) |
+| `--quotes` | KRX 호가 피드도 구독(종목당 wire 1 추가)하고 초 끝 호가를 `quotes` 데이터셋에 커밋 |
 | `--dry-run` | 접속·구독·파싱·집계까지 하고 **커밋 0** |
 
-`Ctrl-C` = 정상 종료: 소켓을 닫고 열린 초를 닫은 뒤 보류 봉을 커밋하고 끝난다. 10초마다 카운터를
-`tracing::info` 로 낸다.
+`Ctrl-C` = 정상 종료: 소켓을 닫고 열린 초를 닫은 뒤 보류 봉(과 `--quotes` 면 열린 호가 초)을 커밋하고
+끝난다. 10초마다 카운터를 `tracing::info` 로 낸다.
 
 > **실계정 스모크(paper 포함)는 대표님 승인 뒤에만 한다.** 이 crate 의 자동 테스트는 전부
 > 오프라인이며(로컬 mock WS/HTTP 서버) 실제 KIS 엔드포인트에 접속하는 테스트 경로는 없다.
@@ -181,7 +205,9 @@ cargo clippy -p stock-stream -p stock-feed --all-targets -- -D warnings
 cargo fmt -p stock-stream -p stock-feed --check
 ```
 
-골든: `tests/golden_session.rs`(20) · `tests/golden_pipeline.rs`(24) · `tests/golden_hot.rs`(20) ·
-`tests/golden_env.rs`(20) = 84. 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
+골든: `tests/golden_session.rs`(20) · `tests/golden_pipeline.rs`(26) · `tests/golden_hot.rs`(20) ·
+`tests/golden_env.rs`(20) · `tests/golden_facts.rs`(7) · `tests/golden_s1_minute_parity.rs`(3) ·
+`tests/golden_quotes.rs`(7) = 103. 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
 (`tests/common::capture_logs`). 프레임 fixture 는 `stock-provider/tests/fixtures/feed/` 를 **읽기만** 한다
-(복사본 금지). 해외 프레임은 fixture 팩에 없어 골든이 25컬럼 라인을 직접 조립한다.
+(복사본 금지). 해외 프레임은 fixture 팩에 없어 골든이 25컬럼 라인을 직접 조립하고, 호가 골든은 팩의
+`H0STASP0` 3줄(LOCKED·CROSSED·ONE_SIDED)에 더해 같은 배치로 호가 칸만 바꾼 줄을 조립한다.

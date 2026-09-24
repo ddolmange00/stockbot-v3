@@ -131,7 +131,10 @@ recover 의 break 는 삭제가 아니라 **새 fence 로 재작성**(`break_and
 `schema_version` 은 라벨이 아니라 **Arrow 스키마로 해석된다**(`src/schema.rs`).
 `bars.v1 → stock_domain::arrow_schema::bars_schema` · `bars.v2 → bars_schema_v2` ·
 `features.v1 → features_schema` · `candidates.v1 → candidates_schema` ·
-`decisions.v1 → decisions_schema`.
+`decisions.v1 → decisions_schema` · `quotes.v1 → schema::quotes_schema_v1`(이 crate 에 정의 —
+`stock_stream::quotes` 가 쓰는 종목·초당 초 끝 최우선 호가. 가격 raw + `price_scale`, 잔량 정수, 없는 쪽 =
+두 열 NULL, `quality` = 호가 상태 어휘 `NORMAL`/`LOCKED`/`CROSSED`/`ONE_SIDED`/`EMPTY`/`STALE`, 커밋 키
+`instrument_id`·`ts_ns`·`revision`).
 
 `bars` 는 판본 2종이 **공존한다**. `bars.v2` = v1 + `ingested_at_ns`(Int64 NOT NULL, 그 행이 우리에게
 도달한 시각 = `DELIVERY_REPLAY`). 이미 커밋된 파티션은 자기 판본을 유지한다 — v1 을 v2 로 다시 쓰려면

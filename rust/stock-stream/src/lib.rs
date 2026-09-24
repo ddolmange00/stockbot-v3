@@ -17,6 +17,7 @@
 //! | [`pipeline`] | [`stock_feed::dedup`] | is this record a retransmit |
 //! | [`pipeline`] | [`stock_feed::sequence`] | is the stream sequenced, gapped or stale |
 //! | [`pipeline`] | [`stock_lake`] | what is committed in a partition |
+//! | [`quotes`] | [`stock_provider::quote`] · [`stock_lake`] | (end-of-second book rows, this crate) |
 //! | [`hot`] | [`stock_feed::alloc`] | which instruments may hold a scarce subscription |
 //! | [`config`] | [`stock_domain`] · [`stock_data::calendar`] | identity, market, session zone |
 //!
@@ -29,8 +30,12 @@
 //!                                             pipeline::Pipeline ─▶ CommitUnit
 //!                                                     │                  │
 //!                                            latest book (memory)   LakeWriter
-//!                                                                        ▼
-//!                                              lake/canonical/bars/market=KR/tf=S1/…
+//!                                                     │                  ▼
+//!                              (--quotes) QuoteCommitUnit   lake/canonical/bars/market=KR/tf=S1/…
+//!                                                     │
+//!                                           quotes::QuoteWriter
+//!                                                     ▼
+//!                                  lake/canonical/quotes/market=KR/tf=S1/…
 //! ```
 //!
 //! # Invariants
@@ -44,10 +49,10 @@
 //!   means wait, never drop (`IMP-CODE-RULES` §8).
 //! * **No clock inside a kernel.** Every instant enters as an explicit
 //!   `now_ns`, so a replay of the same frames produces the same bars.
-//! * **A generation is a snapshot.** [`pipeline::LakeWriter`] holds the
-//!   session's rows per partition and rewrites the whole set, so a commit adds
-//!   bars instead of replacing them and a restart continues instead of
-//!   truncating.
+//! * **A generation is a snapshot.** [`pipeline::LakeWriter`] and
+//!   [`quotes::QuoteWriter`] hold the session's rows per partition and rewrite
+//!   the whole set, so a commit adds rows instead of replacing them and a
+//!   restart continues instead of truncating.
 //! * **No `unwrap`/`expect` outside tests.**
 
 #![forbid(unsafe_code)]
@@ -59,6 +64,7 @@ pub mod error;
 pub mod facts;
 pub mod hot;
 pub mod pipeline;
+pub mod quotes;
 pub mod session;
 
 pub use error::StreamError;

@@ -105,6 +105,14 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// A book could not be turned into a `quotes.v1` row, or a committed row
+    /// breaks that contract.
+    #[error("quote row: {reason}")]
+    QuoteRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
     /// The partition already holds rows under a different instrument-id
     /// spelling.
     ///
@@ -186,6 +194,7 @@ impl StreamError {
             StreamError::UnsupportedTarget { .. } => "UNSUPPORTED_TARGET",
             StreamError::EventChannelClosed => "EVENT_CHANNEL_CLOSED",
             StreamError::BarRow { .. } => "BAR_ROW",
+            StreamError::QuoteRow { .. } => "QUOTE_ROW",
             StreamError::IdSchemeMismatch { .. } => "ID_SCHEME_MISMATCH",
             StreamError::Arrow { .. } => "ARROW",
             StreamError::Provider(_) => "PROVIDER",

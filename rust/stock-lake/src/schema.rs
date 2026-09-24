@@ -19,6 +19,7 @@
 //! | `fundamentals` | `fundamentals.v1` | [`fundamentals_schema`] |
 //! | `events` | `events.v1` | [`events_schema`] |
 //! | `corporate_actions` | `corporate_actions.v1` | [`corporate_actions_schema`] |
+//! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //!
 //! Adding a version here is the deliberate act that makes a migration readable;
 //! it is not something a writer can do by writing a new string into a manifest.
@@ -33,7 +34,7 @@
 //! list.
 
 use arrow::array::{RecordBatch, StringArray};
-use arrow::datatypes::Schema;
+use arrow::datatypes::{DataType, Field, Schema};
 use stock_domain::arrow_schema::{
     Timeframe, bars_schema, bars_schema_v2, candidates_schema, corporate_actions_schema,
     decisions_schema, events_schema, features_schema, fundamentals_schema, symbol_master_schema,
@@ -68,9 +69,12 @@ pub const FUNDAMENTALS_V1: &str = "fundamentals.v1";
 pub const EVENTS_V1: &str = "events.v1";
 /// Corporate actions (layers 1 and 2), first contract (S8 E-5c).
 pub const CORPORATE_ACTIONS_V1: &str = "corporate_actions.v1";
+/// End-of-second top of book of the HOT stream, first contract
+/// (`stock_stream::quotes`).
+pub const QUOTES_V1: &str = "quotes.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 8] = [
+pub const KNOWN: [(&str, &[&str]); 9] = [
     ("bars", &[BARS_V1, BARS_V2]),
     ("features", &[FEATURES_V1]),
     ("candidates", &[CANDIDATES_V1]),
@@ -82,7 +86,49 @@ pub const KNOWN: [(&str, &[&str]); 8] = [
         canonical::CORPORATE_ACTIONS_DATASET,
         &[CORPORATE_ACTIONS_V1],
     ),
+    ("quotes", &[QUOTES_V1]),
 ];
+
+/// `quotes.v1` — one row per instrument per second in which its book was
+/// published: the top of the **last** book received for that second.
+///
+/// The field list lives in this module, not in `stock_domain::arrow_schema`;
+/// its writer and decoder are `stock_stream::quotes`, and it follows that
+/// module's two rules.
+///
+/// * Prices are `Int64` raw ticks with a companion `price_scale`; sizes are
+///   integer counts (scale 0).
+/// * A side the venue did not quote is `NULL` in both its columns, and
+///   `price_scale` is `NULL` exactly when neither side has a price. An empty
+///   or one-sided book is a published state, labelled in `quality`, never a
+///   `0` level.
+///
+/// `quality` is the book condition of `stock_provider::quote::QuoteQualityKind`
+/// (`NORMAL` `LOCKED` `CROSSED` `ONE_SIDED` `EMPTY` `STALE`), not the six-term
+/// datum vocabulary: the consumer folds it (a crossed, one-sided or empty book
+/// is no usable quote). `ts_ns` is the second the row closes (event time, the
+/// commit key with `instrument_id` and `revision`), `occurred_at_ns` the book's
+/// own event time, and the two delivery clocks are the receipt of that book —
+/// the same pair `bars.v2` carries.
+pub fn quotes_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("venue", DataType::Utf8, false),
+        Field::new("ts_ns", DataType::Int64, false),
+        Field::new("occurred_at_ns", DataType::Int64, false),
+        Field::new("bid_price", DataType::Int64, true),
+        Field::new("bid_size", DataType::Int64, true),
+        Field::new("ask_price", DataType::Int64, true),
+        Field::new("ask_size", DataType::Int64, true),
+        Field::new("price_scale", DataType::UInt8, true),
+        Field::new("quality", DataType::Utf8, false),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
+}
 
 /// Versions this build understands for `dataset`, or `None` for an unknown
 /// dataset.
@@ -126,6 +172,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (canonical::CORPORATE_ACTIONS_DATASET, CORPORATE_ACTIONS_V1) => {
             Ok(corporate_actions_schema())
         }
+        ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),

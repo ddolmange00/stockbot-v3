@@ -9,6 +9,7 @@ mod input;
 pub mod lake_daily;
 pub mod manage;
 pub mod plan;
+pub mod quotes;
 pub mod runner;
 pub mod scan;
 mod source;

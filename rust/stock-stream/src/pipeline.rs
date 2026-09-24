@@ -7,11 +7,18 @@
 //!  kis::frame::parse_frame ──┬─ Trade  ─▶ dedup ─▶ TickAggregator ─▶ BarEvent
 //!        │                   │                                        │
 //!        │                   └─ Quote  ─▶ quote::normalize ─▶ latest book
+//!        │                                        │ (persist_quotes)
+//!        │                                        └─▶ quotes::QuoteSeconds ─▶ QuoteCommitUnit
 //!        │
 //!        └─ control JSON (subscribe ACK) ─▶ rt_cd checked, never parsed as market data
 //!
 //!  BarEvent::{Finalized,Revised} ─▶ LakeWriter ─▶ stock_lake::commit_partition
+//!  QuoteCommitUnit               ─▶ quotes::QuoteWriter ─▶ stock_lake::commit_partition
 //! ```
+//!
+//! The book's end-of-second persistence (the `quotes` dataset) is
+//! [`crate::quotes`]'s: its row, its close rules and its writer. This module
+//! only hands each normalized book to it and builds the commit units.
 //!
 //! # Nothing here is re-implemented
 //!
@@ -116,12 +123,13 @@ use stock_provider::kis::frame::{
     KisRecord, NXT_TRADE_TR_ID, OVERSEAS_TRADE_TR_ID, QUOTE_TR_ID, SessionClock, TRADE_TR_ID,
     VENUE_KRX, parse_frame,
 };
-use stock_provider::quote::{CanonicalQuote, Venue, normalize};
+use stock_provider::quote::{CanonicalQuote, QuoteQualityKind, Venue, normalize};
 use stock_symbol::resolver::{Resolution, ResolveQuery, Resolver};
 use stock_symbol::venue::Venue as SymbolVenue;
 
 use crate::config::SessionSpec;
 use crate::error::StreamError;
+use crate::quotes::{Observed, QuoteCommitUnit, QuoteRow, QuoteSeconds, quote_commit_units};
 use crate::session::Subscription;
 
 /// Dataset the 1-second bars are committed to.
@@ -167,8 +175,17 @@ pub struct PipelineConfig {
     pub late_grace_ns: i64,
     /// Longest event-time silence that still counts as a live feed.
     pub feed_sla_ns: i64,
-    /// Book staleness tolerance.
+    /// Book staleness tolerance: a book received later than this after its
+    /// event time is `STALE`. It is also how long past its end a persisted
+    /// quote second waits for a book still in flight before it closes on time
+    /// alone (`quotes` module doc) — a later one would arrive stale anyway.
     pub quote_sla_ns: i64,
+    /// Whether each normalized book is also reduced to one end-of-second row
+    /// per instrument for the `quotes` dataset ([`Pipeline::take_ready_quotes`]).
+    ///
+    /// Off by default: a pipeline nobody drains must not accumulate rows. The
+    /// collector turns it on with `--quotes`, the flag that subscribes the book.
+    pub persist_quotes: bool,
     /// Silence after which the sequence tracker reports `Stale`.
     pub stale_after_ns: i64,
     /// De-duplication TTL per frame class.
@@ -222,6 +239,7 @@ impl PipelineConfig {
             late_grace_ns: DEFAULT_LATE_GRACE_NS,
             feed_sla_ns: DEFAULT_FEED_SLA_NS,
             quote_sla_ns: DEFAULT_QUOTE_SLA_NS,
+            persist_quotes: false,
             stale_after_ns: DEFAULT_STALE_AFTER_NS,
             dedup_ttl_ns: DEFAULT_DEDUP_TTL_NS,
             batch_rows: DEFAULT_BATCH_ROWS,
@@ -276,6 +294,22 @@ pub struct PipelineCounters {
     pub quotes: u64,
     /// Book snapshots the normalizer refused.
     pub quotes_rejected: u64,
+    /// Books normalized `CROSSED` — a quality event: no usable quote.
+    pub quotes_crossed: u64,
+    /// Books normalized `ONE_SIDED` — a quality event: no two-sided quote.
+    pub quotes_one_sided: u64,
+    /// Books normalized `EMPTY` — a quality event: no quote at all.
+    pub quotes_empty: u64,
+    /// End-of-second book rows closed for the `quotes` dataset.
+    pub quote_rows_closed: u64,
+    /// Books for a second that had already closed; not written.
+    pub quotes_late: u64,
+    /// Books that could not be turned into a row; skipped, not fatal.
+    pub quote_row_errors: u64,
+    /// Quote rows handed to the quote writer.
+    pub quote_rows_committed: u64,
+    /// Quote generations committed.
+    pub quote_generations_committed: u64,
     /// Traded seconds closed for the first time — the rows that get written.
     pub bars_finalized: u64,
     /// Traded seconds corrected inside the grace window (`revision + 1`).
@@ -521,7 +555,7 @@ impl BarRow {
 /// generation by construction, because the marker was added with the canonical
 /// path. More than one is a generation that already mixed the schemes, which is
 /// the thing this check exists to stop, so it is reported rather than resolved.
-fn id_scheme_of(revisions: &[String]) -> Result<Option<String>, String> {
+pub(crate) fn id_scheme_of(revisions: &[String]) -> Result<Option<String>, String> {
     let mut found: Vec<&str> = revisions
         .iter()
         .filter_map(|entry| entry.strip_prefix(stock_symbol::ID_SCHEME_MARKER_PREFIX))
@@ -533,6 +567,48 @@ fn id_scheme_of(revisions: &[String]) -> Result<Option<String>, String> {
         [one] => Ok(Some((*one).to_string())),
         many => Err(many.join(" + ")),
     }
+}
+
+/// Refuses a merge that would put two id spellings in one generation.
+///
+/// `committed` is the scheme the partition's committed generation declares
+/// (`None` = nothing committed yet), `source_revisions` the lineage of the rows
+/// about to be merged. Both writers call this **before** merging: afterwards
+/// the committed and the session rows are one map and the mixture is made.
+pub(crate) fn check_id_scheme(
+    partition: &str,
+    generation: u64,
+    committed: Option<&str>,
+    source_revisions: &[String],
+) -> Result<(), StreamError> {
+    let Some(committed) = committed else {
+        // Either nothing is committed, or the committed generation predates
+        // the marker. A generation without the marker is raw by
+        // construction, and the writer's load has already recorded that as
+        // `raw`.
+        return Ok(());
+    };
+    let current =
+        id_scheme_of(source_revisions).map_err(|mixed| StreamError::IdSchemeMismatch {
+            partition: partition.to_string(),
+            generation,
+            committed: committed.to_string(),
+            current: mixed,
+        })?;
+    // A unit always carries the marker (`Pipeline::take_ready` and
+    // `Pipeline::take_ready_quotes` add it), so its absence means the caller
+    // built the unit by hand; treat that as the default spelling rather than as
+    // permission to skip the check.
+    let current = current.unwrap_or_else(|| IdScheme::Raw.code().to_string());
+    if current != committed {
+        return Err(StreamError::IdSchemeMismatch {
+            partition: partition.to_string(),
+            generation,
+            committed: committed.to_string(),
+            current,
+        });
+    }
+    Ok(())
 }
 
 /// A bar waiting to be committed, with the provenance the manifest needs.
@@ -582,6 +658,7 @@ pub struct Pipeline {
     config: PipelineConfig,
     aggregators: BTreeMap<String, InstrumentAggregator>,
     quotes: BTreeMap<String, CanonicalQuote>,
+    quote_seconds: QuoteSeconds,
     dedup: DedupStore,
     sequence: SeqTracker,
     pending: Vec<PendingBar>,
@@ -610,6 +687,7 @@ impl Pipeline {
             sequence,
             aggregators: BTreeMap::new(),
             quotes: BTreeMap::new(),
+            quote_seconds: QuoteSeconds::default(),
             pending: Vec::new(),
             pending_since_ns: None,
             last_now_ns: None,
@@ -971,6 +1049,10 @@ impl Pipeline {
                             return Ok(0);
                         };
                         self.counters.quotes = self.counters.quotes.saturating_add(1);
+                        self.count_book_condition(quote.quality().kind());
+                        if self.config.persist_quotes {
+                            self.hold_quote_second(&instrument, frame.market(), &quote, now_ns);
+                        }
                         self.quotes.insert(instrument.as_str().to_string(), quote);
                     }
                     Err(err) => {
@@ -1002,6 +1084,60 @@ impl Pipeline {
             "record belongs to another market"
         );
         false
+    }
+
+    /// Counts the book conditions that leave no usable quote. They are quality
+    /// events, not errors: the book really was published that way, and a
+    /// persisted one is written with its condition (`quotes` module doc).
+    fn count_book_condition(&mut self, kind: QuoteQualityKind) {
+        let counter = match kind {
+            QuoteQualityKind::Crossed => &mut self.counters.quotes_crossed,
+            QuoteQualityKind::OneSided => &mut self.counters.quotes_one_sided,
+            QuoteQualityKind::Empty => &mut self.counters.quotes_empty,
+            QuoteQualityKind::Normal | QuoteQualityKind::Locked | QuoteQualityKind::Stale => {
+                return;
+            }
+        };
+        *counter = counter.saturating_add(1);
+    }
+
+    /// Hands one normalized book to its instrument's open quote second.
+    ///
+    /// A book from another market would be filed under this session's market
+    /// and date, so it is refused as a print is. A book that cannot be a row is
+    /// one second without a row, counted, not a dead writer.
+    fn hold_quote_second(
+        &mut self,
+        instrument: &InstrumentId,
+        market: MarketId,
+        quote: &CanonicalQuote,
+        now_ns: i64,
+    ) {
+        if !self.market_matches(market, instrument) {
+            return;
+        }
+        let row = match QuoteRow::from_quote(instrument.as_str(), market, quote) {
+            Ok(row) => row,
+            Err(err) => {
+                self.counters.quote_row_errors = self.counters.quote_row_errors.saturating_add(1);
+                tracing::error!(code = err.code(), "{err}");
+                return;
+            }
+        };
+        match self.quote_seconds.observe(row, now_ns) {
+            Observed::Held => {}
+            Observed::Closed => {
+                self.counters.quote_rows_closed = self.counters.quote_rows_closed.saturating_add(1);
+            }
+            Observed::Late => {
+                self.counters.quotes_late = self.counters.quotes_late.saturating_add(1);
+                tracing::warn!(
+                    instrument = %instrument,
+                    occurred_at_ns = quote.pit().occurred_at_ns(),
+                    "a book arrived for a second that already closed; not written"
+                );
+            }
+        }
     }
 
     /// Rewrites a print instrument id through the symbol master.
@@ -1265,6 +1401,58 @@ impl Pipeline {
     pub fn record_commit(&mut self, rows: usize) {
         self.counters.rows_committed = self.counters.rows_committed.saturating_add(rows as u64);
         self.counters.generations_committed = self.counters.generations_committed.saturating_add(1);
+    }
+
+    /// Closes the quote seconds that are over and builds the quote commit
+    /// units that are due, or an empty vector (`quotes` module doc).
+    ///
+    /// A second is over when the instrument's next book belongs to a later
+    /// one (closed as it arrives), when `now_ns` is past its end by
+    /// [`PipelineConfig::quote_sla_ns`], or — with `force` — always: the
+    /// shutdown flush. Due is [`Pipeline::take_ready`]'s rule on the closed
+    /// rows: [`PipelineConfig::batch_rows`] of them, the oldest older than
+    /// [`PipelineConfig::batch_interval_ns`], or `force`. Without
+    /// [`PipelineConfig::persist_quotes`] there is never anything to take.
+    pub fn take_ready_quotes(
+        &mut self,
+        now_ns: i64,
+        force: bool,
+    ) -> Result<Vec<QuoteCommitUnit>, StreamError> {
+        let now_ns = self.monotonic(now_ns);
+        let closed = self
+            .quote_seconds
+            .close_due(now_ns, self.config.quote_sla_ns, force);
+        self.counters.quote_rows_closed = self
+            .counters
+            .quote_rows_closed
+            .saturating_add(closed as u64);
+        let pending = self.quote_seconds.pending();
+        if pending == 0 {
+            return Ok(Vec::new());
+        }
+        let aged = self
+            .quote_seconds
+            .pending_since_ns()
+            .is_some_and(|since| now_ns.saturating_sub(since) >= self.config.batch_interval_ns);
+        if !force && !aged && pending < self.config.batch_rows {
+            return Ok(Vec::new());
+        }
+        quote_commit_units(
+            self.quote_seconds.take(),
+            &self.config.session,
+            self.config.bucket_count,
+            self.config.id_scheme(),
+        )
+    }
+
+    /// Records a successful quote commit in the counters.
+    pub fn record_quote_commit(&mut self, rows: usize) {
+        self.counters.quote_rows_committed = self
+            .counters
+            .quote_rows_committed
+            .saturating_add(rows as u64);
+        self.counters.quote_generations_committed =
+            self.counters.quote_generations_committed.saturating_add(1);
     }
 }
 
@@ -1711,33 +1899,12 @@ impl LakeWriter {
         let Some(state) = self.partitions.get(&unit.partition) else {
             return Ok(());
         };
-        let Some(committed) = &state.committed_id_scheme else {
-            // Either nothing is committed, or the committed generation predates
-            // the marker. A generation without the marker is raw by
-            // construction, and `load` has already recorded that as `raw`.
-            return Ok(());
-        };
-        let current = id_scheme_of(&unit.source_revisions).map_err(|mixed| {
-            StreamError::IdSchemeMismatch {
-                partition: unit.partition.clone(),
-                generation: state.generation,
-                committed: committed.clone(),
-                current: mixed,
-            }
-        })?;
-        // A unit always carries the marker (`Pipeline::take_ready` adds it), so
-        // its absence means the caller built the unit by hand; treat that as the
-        // default spelling rather than as permission to skip the check.
-        let current = current.unwrap_or_else(|| IdScheme::Raw.code().to_string());
-        if &current != committed {
-            return Err(StreamError::IdSchemeMismatch {
-                partition: unit.partition.clone(),
-                generation: state.generation,
-                committed: committed.clone(),
-                current,
-            });
-        }
-        Ok(())
+        check_id_scheme(
+            &unit.partition,
+            state.generation,
+            state.committed_id_scheme.as_deref(),
+            &unit.source_revisions,
+        )
     }
 
     /// Seeds a partition from the committed generation, once.

@@ -1,0 +1,548 @@
+//! Golden: the runner's book from the lake — `composition::quotes::LakeQuotes`
+//! over the `quotes` dataset that `stock-stream --quotes` commits
+//! (`stock_stream::quotes`).
+//!
+//! Every partition read here is a real lake generation written by the
+//! collector's own writer (`QuoteWriter`). The last case is the production path
+//! end to end — the recorded `H0STASP0` pack and lines built on its layout,
+//! through the pipeline into committed partitions, then asked at a sequence of
+//! instants — and leaves its answers for review in
+//! `<CARGO_TARGET_TMPDIR>/quotes/lake_quotes.jsonl`.
+//!
+//! What this file proves:
+//!
+//! * no look-ahead: a row received after the instant asked is never the
+//!   answer, and an instant asked out of order is answered as of itself;
+//! * the answer carries the book's own event time as its as-of and the book's
+//!   quality (`NORMAL` → `HEALTHY`, `STALE` → `STALE`, `LOCKED` → `DEGRADED`),
+//!   and a crossed, one-sided or empty book is no quote — never the book
+//!   before it;
+//! * an instrument without rows, a day without a partition and another day's
+//!   rows are no quote;
+//! * a generation committed after the first read is read once it moves.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::json;
+use stock_domain::lake::INTRADAY_DEFAULT_BUCKETS;
+use stock_domain::market::MarketId;
+use stock_domain::quality::Quality;
+use stock_execution::PreflightQuote;
+use stock_host::composition::quotes::LakeQuotes;
+use stock_host::composition::runner::QuoteSource;
+use stock_provider::kis::fields::{QUOTE_FIELDS, index_of};
+use stock_provider::quote::QuoteQualityKind;
+use stock_stream::config::SessionSpec;
+use stock_stream::pipeline::{Pipeline, PipelineConfig};
+use stock_stream::quotes::{
+    QuoteCommitUnit, QuoteRow, QuoteWriter, quotes_partition, read_committed_quotes,
+};
+
+const SECOND: i64 = 1_000_000_000;
+const MS: i64 = 1_000_000;
+const DATE: &str = "2026-09-21";
+/// 09:30:00 exchange-local, as seconds past local midnight.
+const OPEN_OFFSET_S: i64 = 9 * 3_600 + 30 * 60;
+const SAMSUNG: &str = "005930";
+const HYNIX: &str = "000660";
+
+fn session() -> SessionSpec {
+    SessionSpec::resolve(MarketId::Kr, DATE, true, false).expect("KR session resolves")
+}
+
+/// `09:30:SS` KST on the session date, as an epoch instant.
+fn at(seconds_past_open: i64) -> i64 {
+    session().midnight_ns() + (OPEN_OFFSET_S + seconds_past_open) * SECOND
+}
+
+// ── lake ────────────────────────────────────────────────────────────────────
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "host-quotes-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).expect("scratch directory");
+        Self(path)
+    }
+
+    fn root(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn partition(instrument: &str) -> String {
+    quotes_partition(MarketId::Kr, DATE, instrument, INTRADAY_DEFAULT_BUCKETS).expect("partition")
+}
+
+/// A KRX book row of `instrument` for `09:30:SS`, received at `received_ns`.
+fn row(
+    instrument: &str,
+    second: i64,
+    received_ns: i64,
+    bid: Option<(i64, i64)>,
+    ask: Option<(i64, i64)>,
+    quality: QuoteQualityKind,
+) -> QuoteRow {
+    QuoteRow {
+        instrument_id: instrument.to_string(),
+        market: "KR".to_string(),
+        venue: "KRX".to_string(),
+        ts_ns: at(second),
+        occurred_at_ns: at(second),
+        bid_price: bid.map(|(price, _)| price),
+        bid_size: bid.map(|(_, size)| size),
+        ask_price: ask.map(|(price, _)| price),
+        ask_size: ask.map(|(_, size)| size),
+        price_scale: (bid.is_some() || ask.is_some()).then_some(0),
+        quality,
+        pit_available_at_ns: received_ns,
+        ingested_at_ns: received_ns,
+        source_id: "kis-ws".to_string(),
+        revision: 0,
+    }
+}
+
+/// A `NORMAL` one-level book of `instrument` received 50 ms into its second.
+fn normal(instrument: &str, second: i64, bid: (i64, i64), ask: (i64, i64)) -> QuoteRow {
+    row(
+        instrument,
+        second,
+        at(second) + 50 * MS,
+        Some(bid),
+        Some(ask),
+        QuoteQualityKind::Normal,
+    )
+}
+
+/// Commits `rows`, one unit per partition, through the collector's writer.
+fn commit(writer: &mut QuoteWriter, rows: Vec<QuoteRow>) {
+    let mut units: Vec<QuoteCommitUnit> = Vec::new();
+    for row in rows {
+        let partition = partition(&row.instrument_id);
+        match units.iter_mut().find(|unit| unit.partition == partition) {
+            Some(unit) => unit.rows.push(row),
+            None => units.push(QuoteCommitUnit {
+                partition,
+                rows: vec![row],
+                source_revisions: vec![
+                    "id-scheme:raw".to_string(),
+                    format!("kis-ws:H0STASP0:{DATE}"),
+                ],
+            }),
+        }
+    }
+    for unit in &units {
+        writer.commit(unit).expect("commit succeeds");
+    }
+}
+
+/// `(bid, ask, bid size, ask size, as-of, quality)` of an answer.
+type Top = (i64, i64, i64, i64, i64, Quality);
+
+fn top(quote: Option<PreflightQuote>) -> Option<Top> {
+    quote.map(|quote| {
+        (
+            quote.bid().raw(),
+            quote.ask().raw(),
+            quote.bid_size().raw(),
+            quote.ask_size().raw(),
+            quote.as_of_ns(),
+            quote.quality(),
+        )
+    })
+}
+
+fn ask(quotes: &mut LakeQuotes, instrument: &str, at_ns: i64) -> Option<Top> {
+    top(quotes
+        .quote(MarketId::Kr, instrument, at_ns)
+        .expect("the lake answers"))
+}
+
+// ── the reader ──────────────────────────────────────────────────────────────
+
+#[test]
+fn a_row_received_after_the_instant_is_never_the_answer() {
+    let lake = Temp::new();
+    let mut writer = QuoteWriter::new(lake.root(), "host-quotes");
+    let later = row(
+        SAMSUNG,
+        11,
+        at(11) + 300 * MS,
+        Some((70_010, 60)),
+        Some((70_020, 70)),
+        QuoteQualityKind::Normal,
+    );
+    commit(
+        &mut writer,
+        vec![normal(SAMSUNG, 10, (70_000, 80), (70_010, 90)), later],
+    );
+    let first = Some((70_000, 70_010, 80, 90, at(10), Quality::Healthy));
+    let second = Some((70_010, 70_020, 60, 70, at(11), Quality::Healthy));
+
+    let mut quotes = LakeQuotes::new(lake.root());
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(10) + 50 * MS - 1),
+        None,
+        "a nanosecond before the first book was received there is no book"
+    );
+    assert_eq!(ask(&mut quotes, SAMSUNG, at(10) + 50 * MS), first);
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(11) + 300 * MS - 1),
+        first,
+        "09:30:11's book was received 300 ms into its second, after this instant"
+    );
+    assert_eq!(ask(&mut quotes, SAMSUNG, at(11) + 300 * MS), second);
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(11)),
+        first,
+        "asked out of order, the answer is as of the instant asked, not the last answer"
+    );
+}
+
+#[test]
+fn the_book_condition_decides_the_answer() {
+    let lake = Temp::new();
+    let mut writer = QuoteWriter::new(lake.root(), "host-quotes");
+    let fresh = |second: i64| at(second) + 50 * MS;
+    commit(
+        &mut writer,
+        vec![
+            normal(SAMSUNG, 10, (70_000, 80), (70_010, 90)),
+            row(
+                SAMSUNG,
+                11,
+                fresh(11),
+                Some((70_010, 40)),
+                Some((70_010, 50)),
+                QuoteQualityKind::Locked,
+            ),
+            row(
+                SAMSUNG,
+                12,
+                fresh(12),
+                Some((70_020, 40)),
+                Some((70_010, 50)),
+                QuoteQualityKind::Crossed,
+            ),
+            normal(SAMSUNG, 13, (70_000, 80), (70_010, 90)),
+            row(
+                SAMSUNG,
+                14,
+                fresh(14),
+                None,
+                Some((70_010, 50)),
+                QuoteQualityKind::OneSided,
+            ),
+            normal(SAMSUNG, 15, (70_000, 80), (70_010, 90)),
+            row(SAMSUNG, 16, fresh(16), None, None, QuoteQualityKind::Empty),
+            // Delivered 2.5 s after its event: the collector labels it STALE.
+            row(
+                SAMSUNG,
+                17,
+                at(17) + 2_500 * MS,
+                Some((70_000, 80)),
+                Some((70_010, 90)),
+                QuoteQualityKind::Stale,
+            ),
+        ],
+    );
+
+    let mut quotes = LakeQuotes::new(lake.root());
+    let book = |second: i64, quality: Quality| Some((70_000, 70_010, 80, 90, at(second), quality));
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, fresh(10)),
+        book(10, Quality::Healthy)
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, fresh(11)),
+        Some((70_010, 70_010, 40, 50, at(11), Quality::Degraded)),
+        "a locked book is a quote below contract"
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, fresh(12)),
+        None,
+        "a crossed book is no quote — and not the locked book before it"
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, fresh(13)),
+        book(13, Quality::Healthy)
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, fresh(14)),
+        None,
+        "one side is no quote"
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, fresh(15)),
+        book(15, Quality::Healthy)
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, fresh(16)),
+        None,
+        "an empty book folds into no quote"
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(17) + 2_500 * MS - 1),
+        None,
+        "until the stale book is received the empty one is the newest"
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(17) + 2_500 * MS),
+        book(17, Quality::Stale),
+        "the delivery the collector judged stale stays stale; its as-of is its own event time"
+    );
+}
+
+#[test]
+fn no_rows_no_partition_and_another_day_are_no_quote() {
+    let lake = Temp::new();
+    let mut quotes = LakeQuotes::new(lake.root());
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(10)),
+        None,
+        "nothing is committed at all"
+    );
+
+    let mut writer = QuoteWriter::new(lake.root(), "host-quotes");
+    commit(
+        &mut writer,
+        vec![normal(SAMSUNG, 10, (70_000, 80), (70_010, 90))],
+    );
+    assert_eq!(
+        ask(&mut quotes, "035720", at(12)),
+        None,
+        "an instrument the collector never wrote"
+    );
+    let today = ask(&mut quotes, SAMSUNG, at(12));
+    assert!(today.is_some());
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(12) + 24 * 3_600 * SECOND),
+        None,
+        "the next day has no partition; yesterday's book is not today's quote"
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(12)),
+        today,
+        "the day asked is the day read"
+    );
+}
+
+#[test]
+fn a_later_generation_is_read_once_it_moves() {
+    let lake = Temp::new();
+    let mut writer = QuoteWriter::new(lake.root(), "host-quotes");
+    commit(
+        &mut writer,
+        vec![normal(SAMSUNG, 10, (70_000, 80), (70_010, 90))],
+    );
+    let mut quotes = LakeQuotes::new(lake.root());
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(10) + 100 * MS).map(|top| top.4),
+        Some(at(10))
+    );
+
+    commit(
+        &mut writer,
+        vec![normal(SAMSUNG, 11, (70_010, 60), (70_020, 70))],
+    );
+    assert_eq!(
+        ask(&mut quotes, SAMSUNG, at(11) + 100 * MS),
+        Some((70_010, 70_020, 60, 70, at(11), Quality::Healthy)),
+        "the new generation is read at the next instant asked"
+    );
+}
+
+// ── production path ─────────────────────────────────────────────────────────
+
+/// The recorded `H0STASP0` pack, read in place.
+fn recorded_lines() -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../stock-provider/tests/fixtures/feed/kis_h0stasp0_3.txt");
+    fs::read_to_string(&path)
+        .expect("fixture pack")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A one-level `H0STASP0` book on the pack's layout: symbol, time and both
+/// ladders replaced by column name, the other levels the venue's zero padding.
+fn book_line(symbol: &str, second: i64, bid: (i64, i64), ask: (i64, i64)) -> String {
+    let template = recorded_lines().remove(0);
+    let (head, payload) = template.rsplit_once('|').expect("frame has a payload");
+    let mut fields: Vec<String> = payload.split('^').map(str::to_string).collect();
+    let mut set = |name: &str, value: String| fields[index_of(&QUOTE_FIELDS, name)] = value;
+    let time = OPEN_OFFSET_S + second;
+    set("MKSC_SHRN_ISCD", symbol.to_string());
+    set(
+        "BSOP_HOUR",
+        format!("{:02}{:02}{:02}", time / 3_600, time / 60 % 60, time % 60),
+    );
+    for level in 1..=10 {
+        let (bid, bid_size, ask, ask_size) = if level == 1 {
+            (bid.0, bid.1, ask.0, ask.1)
+        } else {
+            (0, 0, 0, 0)
+        };
+        set(&format!("BIDP{level}"), bid.to_string());
+        set(&format!("BIDP_RSQN{level}"), bid_size.to_string());
+        set(&format!("ASKP{level}"), ask.to_string());
+        set(&format!("ASKP_RSQN{level}"), ask_size.to_string());
+    }
+    format!("{head}|{}", fields.join("^"))
+}
+
+#[test]
+fn recorded_books_reach_the_runner_through_the_lake() {
+    let lake = Temp::new();
+    let mut pipeline = Pipeline::new(PipelineConfig {
+        persist_quotes: true,
+        ..PipelineConfig::for_session(session())
+    })
+    .expect("pipeline");
+
+    // The recorded pack, 50 ms after each event: LOCKED 005930 09:30:10,
+    // CROSSED 005930 09:30:11, ONE_SIDED 000660 09:30:12. Then two normal
+    // books and one delivered 2.5 s late, past the collector's quote SLA.
+    let mut frames: Vec<(String, i64)> = recorded_lines()
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| (line, at(10 + index as i64) + 50 * MS))
+        .collect();
+    frames.push((
+        book_line(SAMSUNG, 13, (70_010, 50), (70_020, 60)),
+        at(13) + 50 * MS,
+    ));
+    frames.push((
+        book_line(HYNIX, 14, (210_300, 30), (210_400, 20)),
+        at(14) + 50 * MS,
+    ));
+    frames.push((
+        book_line(SAMSUNG, 15, (70_000, 40), (70_010, 45)),
+        at(15) + 2_500 * MS,
+    ));
+    for (line, received_ns) in &frames {
+        pipeline
+            .on_frame(line, *received_ns)
+            .expect("a book frame is handled");
+    }
+    let units = pipeline
+        .take_ready_quotes(at(18), true)
+        .expect("the shutdown flush");
+    let mut writer = QuoteWriter::new(lake.root(), "stock-stream-golden");
+    let mut artifact = Vec::new();
+    for unit in &units {
+        let manifest = writer.commit(unit).expect("commit succeeds");
+        let committed = read_committed_quotes(lake.root(), &unit.partition)
+            .expect("reads back")
+            .expect("committed");
+        artifact.push(json!({
+            "partition": unit.partition,
+            "generation": manifest.generation(),
+            "schema_version": manifest.schema_version(),
+            "rows": committed.rows.iter().map(|row| json!({
+                "instrument_id": row.instrument_id,
+                "ts_ns": row.ts_ns,
+                "quality": row.quality.code(),
+                "bid": [row.bid_price, row.bid_size],
+                "ask": [row.ask_price, row.ask_size],
+                "pit_available_at_ns": row.pit_available_at_ns,
+                "revision": row.revision,
+            })).collect::<Vec<_>>(),
+        }));
+    }
+    assert_eq!(pipeline.counters().quote_rows_closed, 6);
+
+    let questions: [(&str, i64, Option<Top>, &str); 10] = [
+        (
+            SAMSUNG,
+            at(10) + 49 * MS,
+            None,
+            "before the first book arrived",
+        ),
+        (
+            SAMSUNG,
+            at(10) + 50 * MS,
+            Some((70_000, 70_000, 125, 120, at(10), Quality::Degraded)),
+            "the recorded locked book",
+        ),
+        (
+            SAMSUNG,
+            at(11) + 50 * MS,
+            None,
+            "the recorded crossed book is no quote, not the locked one before it",
+        ),
+        (HYNIX, at(12) + 50 * MS, None, "the recorded one-sided book"),
+        (
+            SAMSUNG,
+            at(13) + 50 * MS,
+            Some((70_010, 70_020, 50, 60, at(13), Quality::Healthy)),
+            "a normal book",
+        ),
+        (
+            HYNIX,
+            at(14) + 50 * MS,
+            Some((210_300, 210_400, 30, 20, at(14), Quality::Healthy)),
+            "a normal book on the other instrument",
+        ),
+        (
+            SAMSUNG,
+            at(15) + 2_000 * MS,
+            Some((70_010, 70_020, 50, 60, at(13), Quality::Healthy)),
+            "the late book is not received yet; the 09:30:13 book is the newest, aging",
+        ),
+        (
+            SAMSUNG,
+            at(15) + 2_500 * MS,
+            Some((70_000, 70_010, 40, 45, at(15), Quality::Stale)),
+            "the late book, judged stale on arrival",
+        ),
+        (
+            HYNIX,
+            at(17),
+            Some((210_300, 210_400, 30, 20, at(14), Quality::Healthy)),
+            "a quiet book keeps its own as-of: the tolerance judges its age",
+        ),
+        ("035720", at(17), None, "an instrument never subscribed"),
+    ];
+    let mut quotes = LakeQuotes::new(lake.root());
+    for (instrument, at_ns, expected, why) in questions {
+        let answer = ask(&mut quotes, instrument, at_ns);
+        artifact.push(json!({
+            "instrument": instrument,
+            "at_ns": at_ns,
+            "answer": answer.map(|(bid, ask, bid_size, ask_size, as_of_ns, quality)| json!({
+                "bid": bid,
+                "ask": ask,
+                "bid_size": bid_size,
+                "ask_size": ask_size,
+                "as_of_ns": as_of_ns,
+                "quality": quality.code(),
+            })),
+            "why": why,
+        }));
+        assert_eq!(answer, expected, "{instrument} at {at_ns}: {why}");
+    }
+
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("quotes");
+    fs::create_dir_all(&dir).expect("artifact directory");
+    let text: Vec<String> = artifact.iter().map(serde_json::Value::to_string).collect();
+    fs::write(dir.join("lake_quotes.jsonl"), text.join("\n") + "\n").expect("artifact written");
+}

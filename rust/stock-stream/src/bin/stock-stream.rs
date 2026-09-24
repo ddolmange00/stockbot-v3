@@ -2,11 +2,13 @@
 //!
 //! Reads credentials from an explicit env file, opens the KIS realtime socket
 //! for the HOT symbols it is given, aggregates 1-second bars and commits them to
-//! the canonical lake.
+//! the canonical lake. With `--quotes` it also holds the KRX book and commits
+//! each instrument's end-of-second book to the `quotes` dataset, on the bars'
+//! commit cadence.
 //!
 //! ```text
 //! stock-stream --env-file env/trade.env --market KR \
-//!              --symbols 005930,000660 --lake-root data/lake/canonical [--dry-run]
+//!              --symbols 005930,000660 --lake-root data/lake/canonical [--quotes] [--dry-run]
 //! ```
 //!
 //! The process is **order-incapable by construction**: the credential type has
@@ -15,7 +17,7 @@
 //! truthy trading flag refuses the boot.
 //!
 //! `Ctrl-C` stops the run cleanly: the socket closes, the open second is closed
-//! and the pending bars are committed before the process exits.
+//! and the pending bars (and books) are committed before the process exits.
 //!
 //! `--dry-run` connects, subscribes, parses and aggregates, and commits nothing.
 
@@ -34,6 +36,7 @@ use stock_stream::config::{EnvFile, SessionSpec, StreamCredentials};
 use stock_stream::error::StreamError;
 use stock_stream::hot::{HotConfig, HotSet, UsVenue};
 use stock_stream::pipeline::{CommitUnit, FrameOutcome, LakeWriter, Pipeline, PipelineConfig};
+use stock_stream::quotes::{QuoteCommitUnit, QuoteWriter};
 use stock_stream::session::{
     ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, Subscription,
 };
@@ -58,6 +61,7 @@ stock-stream — KIS HOT websocket collector (S8 E-4a)
   --lake-root <path>     canonical lake root, e.g. data/lake/canonical (required unless --dry-run)
   --session-date <date>  YYYY-MM-DD; defaults to today in the venue's zone
   --quotes               also hold the KRX order book feed (costs one wire slot per instrument)
+                         and commit each instrument's end-of-second book to the quotes dataset
   --dry-run              connect, subscribe and aggregate; commit nothing
   --help                 this text
 ";
@@ -294,10 +298,19 @@ async fn run() -> Result<(), StreamError> {
         }
     });
 
-    let mut pipeline = Pipeline::new(PipelineConfig::for_session(session))?;
-    let mut writer = args
-        .lake_root
-        .map(|root| LakeWriter::new(root, format!("stock-stream-{}", std::process::id())));
+    let mut pipeline = Pipeline::new(PipelineConfig {
+        // The flag that subscribes the book is the one that persists it: a
+        // book nobody subscribed never arrives, and a subscribed one is not
+        // left in memory only.
+        persist_quotes: args.quotes,
+        ..PipelineConfig::for_session(session)
+    })?;
+    let writer_id = format!("stock-stream-{}", std::process::id());
+    let mut quote_writer = match (&args.lake_root, args.quotes) {
+        (Some(root), true) => Some(QuoteWriter::new(root.clone(), writer_id.clone())),
+        _ => None,
+    };
+    let mut writer = args.lake_root.map(|root| LakeWriter::new(root, writer_id));
     let mut report = tokio::time::interval(REPORT_INTERVAL);
     report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -322,6 +335,9 @@ async fn run() -> Result<(), StreamError> {
                     parse_failures = counters.parse_failures,
                     control_rejected = counters.control_rejected,
                     rows_committed = counters.rows_committed,
+                    quotes = counters.quotes,
+                    quotes_late = counters.quotes_late,
+                    quote_rows_committed = counters.quote_rows_committed,
                     backpressure_waits = metrics.backpressure_waits(),
                     reconnects = metrics.reconnects(),
                     "stock-stream heartbeat"
@@ -361,6 +377,8 @@ async fn run() -> Result<(), StreamError> {
 
         let units = pipeline.take_ready(now_ns, false)?;
         commit(&mut pipeline, writer.as_mut(), args.dry_run, &units)?;
+        let units = pipeline.take_ready_quotes(now_ns, false)?;
+        commit_quotes(&mut pipeline, quote_writer.as_mut(), args.dry_run, &units)?;
     }
 
     // The socket is gone; close the open second and write what is held rather
@@ -369,6 +387,8 @@ async fn run() -> Result<(), StreamError> {
     pipeline.close_bars_until(now_ns, now_ns)?;
     let units = pipeline.take_ready(now_ns, true)?;
     commit(&mut pipeline, writer.as_mut(), args.dry_run, &units)?;
+    let units = pipeline.take_ready_quotes(now_ns, true)?;
+    commit_quotes(&mut pipeline, quote_writer.as_mut(), args.dry_run, &units)?;
 
     let _ = shutdown_tx.send(true);
     let counters = pipeline.counters();
@@ -380,6 +400,8 @@ async fn run() -> Result<(), StreamError> {
         bar_errors = counters.bar_errors,
         rows_committed = counters.rows_committed,
         generations = counters.generations_committed,
+        quote_rows_committed = counters.quote_rows_committed,
+        quote_generations = counters.quote_generations_committed,
         backpressure_waits = metrics.backpressure_waits(),
         reconnects = metrics.reconnects(),
         "stock-stream stopped"
@@ -419,6 +441,39 @@ fn commit(
         _ => {
             let rows: usize = units.iter().map(CommitUnit::rows).sum();
             tracing::info!(rows, units = units.len(), "dry-run: bars not committed");
+        }
+    }
+    Ok(())
+}
+
+/// [`commit`] for the end-of-second books: the due units are committed, or a
+/// dry run reports what it would have written. A lake failure propagates for
+/// the same reason.
+fn commit_quotes(
+    pipeline: &mut Pipeline,
+    writer: Option<&mut QuoteWriter>,
+    dry_run: bool,
+    units: &[QuoteCommitUnit],
+) -> Result<(), StreamError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    match (writer, dry_run) {
+        (Some(writer), false) => {
+            for unit in units {
+                let rows = unit.rows();
+                // fsync-bound; kept off the reactor thread.
+                tokio::task::block_in_place(|| writer.commit(unit))?;
+                pipeline.record_quote_commit(rows);
+            }
+        }
+        _ => {
+            let rows: usize = units.iter().map(QuoteCommitUnit::rows).sum();
+            tracing::info!(
+                rows,
+                units = units.len(),
+                "dry-run: quote rows not committed"
+            );
         }
     }
     Ok(())

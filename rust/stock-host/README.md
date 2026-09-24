@@ -771,6 +771,17 @@ policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
 - `RunnerConfig.quote_max_age_ns` must be the execd venue's
   `StaleThresholds::quote_ns`: the planner sizes only on a quote preflight
   accepts.
+- `quotes`: `LakeQuotes::new(<lake root>)` is a `QuoteSource` over the
+  `quotes` dataset `stock-stream --quotes` commits (one end-of-second top of
+  book per instrument per second with a book, `stock_stream::quotes`). The
+  answer is the newest committed row of today's partition (market-local date)
+  with `pit_available_at_ns <= at`: `NORMAL`/`STALE`/`LOCKED` →
+  `HEALTHY`/`STALE`/`DEGRADED`, as of the book's own event time; a
+  `CROSSED`/`ONE_SIDED`/`EMPTY` book, no row, or none knowable yet → `None`
+  (never the book before it). Lake read failures, unverified files and rows
+  breaking the row contract are errors. A book reaches the runner only after
+  the collector's commit (`batch_interval_ns`, 5 s default), so the quote's
+  age at the runner includes that delay.
 - `lake_daily`: provider D1 rows (`market=<M>/tf=D1/period=YYYY-MM`) become
   `OHLCV.D1` facts at the calendar's session completion (available =
   `pit_available_at_ns`); W1 is `resample_sessions` over that lane
