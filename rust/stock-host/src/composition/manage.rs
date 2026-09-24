@@ -1,0 +1,4984 @@
+//! Position management (Shadow runner S-7): the `stock-position` reducer and
+//! the `STRATEGY.md` §7-1 lattice, hosted over the tick's execution facts,
+//! closed trigger bars, marks, the engine clock, the kill switch and human
+//! protective commands.
+//!
+//! Pure (`WAVE2_CONTRACT` §4): no clock, no I/O, no SQL, no `HostService`.
+//! Every input is a plain value defined here, which the runner fills from the
+//! host's read seam; every effect is a value the runner commits through
+//! `HostService::commit_tick` — a position state with its sidecar and applied
+//! cursor, a sell plan, a cancel request, a decision-tape link.
+//!
+//! # Lots
+//!
+//! A lot is opened when its entry plan is committed
+//! ([`ManageRuntime::open_entry`]; `WAVE2_CONTRACT` §6 "open PositionState at
+//! entry commit (qty 0, single leg)"): nothing held, the entry order working,
+//! its claim `HARD_RESERVED` at the limit, the scenario's stop, and the 1R
+//! budget `qty × (limit − stop)` — every share filled at the limit and stopped
+//! out loses exactly 1R. Its position id is `<account>:<lot>`, the lot
+//! journal's own.
+//!
+//! The lot is managed for its whole life by the package that decided it
+//! (`plan/impl/README.md` §2): that package's `position_policy`, read by
+//! `stock_strategy::policy_params` into one `StrategyParams` ([`swing_params`]
+//! is the only place the two meet), and its `entry.trigger_tf`. A package the
+//! runtime was not given is a lot it cannot manage (`PACKAGE_NOT_LOADED`;
+//! `ORPHAN_LOT` on restore). An `ACCUMULATE` package's lots have no stop and
+//! no §7-1 lattice; a `SWING` lot without a stop is a broken contract, not a
+//! hold.
+//!
+//! # Order keys
+//!
+//! The reducer attributes every fill, cancel and reconciliation by an order
+//! key (`STRATEGY.md` §14 "order_id 로만"). Here that key is the runtime's
+//! **intent id** — the entry plan's, or the exit plan's this module issued —
+//! which is one to one with the broker order and is the runtime's own order
+//! key (`WorkingOrder::intent_id`); the broker's order id is kept beside it as
+//! evidence. An exit is registered with the reducer when it is issued, under
+//! that key, so the registry promises its shares from the moment the plan
+//! exists; a sell that preflight or the broker refuses is handed back as
+//! `ExitOrderCancelled` for its whole remainder, and the lot leaves `EXITING`
+//! instead of keeping a full exit no broker is working. An entry refused the
+//! same way is closed through the cancel-and-acknowledge pair a venue expiry
+//! uses.
+//!
+//! # Calls
+//!
+//! | call | reads | feeds the reducer |
+//! |---|---|---|
+//! | [`ManageRuntime::open_entry`] | the committed entry plan and the scan's draft | `open_entry` |
+//! | [`ManageRuntime::on_execution`] | [`ExecutionFact`]s after each lot's applied cursor | fills, cancels, rejections, lost acks, reconciliations — held back while the lot's truth is unknown or its books contradicted |
+//! | [`ManageRuntime::on_bar`] | the view's closed `entry.trigger_tf` bar | `Clock`, then `MarketData` under the full lattice |
+//! | [`ManageRuntime::on_mark`] | one price | `Clock`, then `MarketData` for ③ only, and only on a breach |
+//! | [`ManageRuntime::on_clock`] | the engine clock | `Clock` for a lot whose `PM_PROTECTION` deadline has passed |
+//! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
+//! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
+//!
+//! Every call takes the runtime's single `engine_delivery_seq` cursor
+//! (`WAVE2_CONTRACT` §1): each reducer event and each tape link takes the next
+//! number, a cursor below the highest number this runtime issued is
+//! `SEQ_REGRESSION`, and one past `u64::MAX` is `SEQ_EXHAUSTED`. A call is
+//! atomic: a refusal leaves every lot and the cursor as they were — and a call
+//! refuses only for the caller's inputs, while what one lot's books cannot
+//! take is that lot's ("Contradictions"). Its cancel requests are decided
+//! once, at its end, from every order's final state ("Cancel first").
+//!
+//! The lattice runs on each closed bar of the package's `entry.trigger_tf`,
+//! once per bar, with the close as the mark. `bars_held` counts the distinct
+//! trading sessions the lot was observed in while holding, the entry's
+//! session being bar 0 (the Python `seen_trading_dates` rule);
+//! `trading_days_held` is `trading_days_between(entry day, today)` on the
+//! calendar; `high_water` takes each evaluated bar's high — the close of the
+//! bar the entry filled in, whose high may predate the fill; the ATR is the
+//! one frozen at the entry, and an absent one keeps every ATR-derived leg off.
+//!
+//! # Gates (`WAVE2_CONTRACT` §6 S-7, the adopted researcher table)
+//!
+//! A decision is judged before it reaches the reducer; the first gate that
+//! refuses names the [`HoldReason`]. Protective = ③, the deadline fallback and
+//! a human protective command; discretionary = a `MARKET` `EXIT`; reduce = a
+//! `LIMIT` take-profit; raise = a stop move, which sends no order.
+//!
+//! | condition | protective | discretionary | reduce | raise |
+//! |---|---|---|---|---|
+//! | the host guard fenced the writer ([`ManageGates::writer_fenced`], the host's verdict passed in) | `on_bar`, `on_mark`, `on_clock` and `on_protect` refuse as a whole (`WRITER_FENCED`); `on_execution`, `on_kill` and `open_entry` take no gates — the host refuses the commit of what they return | ← | ← | ← |
+//! | outside the manage window (KR `REGULAR` + `CLOSE_AUCTION` = 09:00–15:40, US `REGULAR`) | `SESSION_CLOSED` | ← | ← | ← |
+//! | outside matching (KR after the closing auction ends at 15:30) | `SESSION_CLOSED`, the breach arms nothing; a deadline already armed stays pending for the next open | `SESSION_CLOSED` | `SESSION_CLOSED` | passes |
+//! | lot frozen on a `LOT_CONTRADICTION` ("Contradictions") | `LOT_CONTRADICTION`, nothing evaluated, no deadline armed — a human's lot | ← | ← | ← |
+//! | lot in `UNKNOWN_RECOVERY` | `UNKNOWN_RECOVERY`, lattice not evaluated | ← | ← | ← |
+//! | lot `EXITING` | lattice not evaluated, nothing recorded | ← | ← | ← |
+//! | bar or mark quality not `HEALTHY`/`DEGRADED` | `DATA_NOT_ACTIONABLE`; a `STALE` breach arms the deadline, `CONFLICTED`/`UNSUPPORTED`/`MISSING` data arms nothing | ← | ← | ← |
+//! | host draining | passes | `DRAINING` | `DRAINING` | passes |
+//! | broker truth not `MATCHED` and valid | passes | `TRUTH_NOT_FRESH` | `TRUTH_NOT_FRESH` | passes |
+//! | market event unknown or ≥ 30 min old | passes | `STALE_ESCALATION` | `STALE_ESCALATION` | passes |
+//! | quote absent | passes (a protective `MARKET` sell) | `QUOTE_UNUSABLE` | passes (a `LIMIT` needs none) | passes |
+//! | quote stale or unhealthy | passes | `QUOTE_UNUSABLE` | `QUOTE_UNUSABLE` | passes |
+//! | another sell of the account and instrument working | `EXIT_WORKING`, resting take-profits asked to cancel first | `EXIT_WORKING` | `EXIT_WORKING` | passes |
+//! | a protective sell was refused and its backoff runs | `REISSUE_BACKOFF` (the refusal as detail) | passes | passes | passes |
+//! | the lot holds more than the durable lot ledger | cut to the ledger's quantity; none there: held — `LEDGER_BEHIND` escalated once | `LEDGER_BEHIND` | `LEDGER_BEHIND` when the take-profit exceeds the ledger | passes |
+//! | `ACCUMULATE` lot | `NO_STOP_ACCUMULATE` | ← | ← | ← |
+//!
+//! The kill switch refuses no exit: it asks the lot's working buys to cancel
+//! ([`ManageRuntime::on_kill`]). A market 15 min old stops new risk, not exits
+//! (`STRATEGY.md` §8). A hold is recorded once per lot, cause and reason
+//! ([`ManageOutput::Held`]); the same hold again records nothing. An
+//! escalation (`LEDGER_BEHIND`, `RECONCILE_UNREPRESENTABLE`,
+//! `LOT_CONTRADICTION`) is recorded once per episode, until its condition is
+//! seen to end.
+//!
+//! # Durable ledger
+//!
+//! The host admits a sell only up to the lot's quantity in the durable lot
+//! ledger (`open_positions`, built from `execution_lot_events` of settled
+//! fills; `execution/runtime.rs` sell admission). The runner passes it per lot
+//! ([`AccountGates::ledger_qty`]); a lot whose book is ahead of it — shares only a
+//! reconciliation counted — escalates `LEDGER_BEHIND` once per episode, sells
+//! protectively no more than the ledger holds, and holds a discretionary exit
+//! or a take-profit the ledger cannot cover. A lot the ledger does not list
+//! has nothing the host will let it sell.
+//!
+//! # Re-issue backoff
+//!
+//! A protective sell refused before any venue worked it (`PREFLIGHT_DENIED`,
+//! `REJECTED`) is not issued again on the next price: the lot waits
+//! [`REISSUE_BACKOFF_BASE_MS`], doubled per refusal in a row, up to
+//! [`REISSUE_BACKOFF_CAP_MS`], held as `REISSUE_BACKOFF` with the refusal as
+//! detail. A breach seen meanwhile arms the deadline, whose fallback issues
+//! the sell as soon as the wait is over. The wait ends early when what the
+//! refusal may have been about has changed — another trading day, broker truth
+//! restored, a halt lifted — and a fill ends it.
+//!
+//! # Unknown broker truth
+//!
+//! While a lot is in `UNKNOWN_RECOVERY` the reducer refuses its fills,
+//! cancellations and refusals, and one refused fact would refuse every later
+//! call. Such facts are held back in the sidecar, in arrival order, with the
+//! applied cursor moving past them. A reconciliation of one of the lot's
+//! orders drops that order's held facts — its answer states the order later
+//! than they do — applies the truth, and, once the lot has left
+//! `UNKNOWN_RECOVERY`, applies the rest in order. execd follows each
+//! `ReconcileResolved` with every observed fill as a named `Fill`
+//! (`service/durable/chain.rs`): one this lot applied already is skipped, one
+//! that closes the name of shares the answer counted without it is held by the
+//! reducer and promoted by restating the same answer, and one for a lot that
+//! has closed is recorded only. An answer that leaves the lot unknown is
+//! escalated `RECONCILE_UNREPRESENTABLE`.
+//!
+//! # Contradictions
+//!
+//! A call refuses as a whole only for the caller's inputs and the sequence
+//! every lot shares. `on_execution`: a fact whose account, instrument or side
+//! is not its order's, an index this module broke, an exhausted sequence. A
+//! decision call (`on_bar`, `on_mark`, `on_clock`, `on_kill`, `on_protect`):
+//! before any lot is touched, a fenced writer, a sequence below the one
+//! issued, a view of another instant, a calendar of another market, and a bar
+//! or a mark at an instant before the engine clock of a lot it decides about
+//! (`INSTANT_REGRESSION`: the runner's clock went back); where a lot's
+//! decision first reads them, gates without the lot's account or position
+//! revision, a bar store without its trigger timeframe, a price off the lot's
+//! grid; an exhausted sequence.
+//!
+//! Anything else one lot's books cannot take is that lot's alone: a fact the
+//! reducer refuses, shares moving after the lot closed (a raced fill of a
+//! cancelled remainder), a closed lot's record the broker contradicts; a
+//! decision the reducer refuses, or one about a lot its package's contract
+//! cannot produce. The lot, the lots its decision touched (the account's
+//! other lots of the instrument, whose resting take-profits a protective
+//! decision asks to cancel) and the call's outputs, links and sequence stay as
+//! they were before it; a fact's applied cursor moves past it; the lot is
+//! frozen and escalated `LOT_CONTRADICTION` once, with the fact or the
+//! decision and the refusal as detail; and every other lot proceeds — its
+//! decisions, protective ones first of all, come out of the same call. A
+//! frozen lot's books take nothing but truth: later facts are held back as
+//! for unknown truth, and every decision about it is held — protection
+//! included, because a lot whose books this module cannot trust is a human's
+//! to resolve, not this module's to sell. A kill still asks its working buys
+//! to cancel, in the call that froze the lot too; the reducer's latch follows
+//! once the freeze lifts. A reconciliation its books take — or, for a closed
+//! lot, one that states its own record — lifts the freeze and applies what was
+//! held back.
+//!
+//! # Cancel first, one sell at a time
+//!
+//! The durable layer admits one working sell per account and instrument
+//! ("pending sell must settle before replacement"), so sells are serialized.
+//! A protective decision that finds another sell working asks every resting
+//! `LIMIT` take-profit of that instrument to cancel
+//! ([`CancelReason::ProtectCancelFirst`]), holds with `EXIT_WORKING`, and fires
+//! on the next price, bar or clock after the broker answered — two lots that
+//! breach together exit one after the other. A passed `PM_PROTECTION`
+//! deadline is not fed to the reducer while a sell is working, because its
+//! fallback sells the whole lot, which the registry cannot take beside the
+//! working sell; it waits under the same hold.
+//!
+//! A cancel is wanted where the decision is made and sent at the end of the
+//! call, once, from each order's final state: only for an order the venue
+//! holds (`SUBMITTED`/`ACK`/`PARTIAL`), and one attempt at a time. One wanted
+//! earlier goes when the order reaches the venue; one the venue refused
+//! (`CANCEL_REJECTED`, the order working again) is asked again — the host
+//! numbers it as the order's next attempt, so a refused cancel under a
+//! take-profit does not stall the protective exit behind it. An order a later
+//! fact of the same call filled or ended takes no cancel: the host refuses a
+//! whole tick that cancels an order no venue works. A cancel left unanswered
+//! is the host's to re-drive.
+//!
+//! # Tape links (`golden_decision_tape.v2`, `WAVE2_CONTRACT` §2)
+//!
+//! | link | item id | parent | `after` | `priority_class` |
+//! |---|---|---|---|---|
+//! | `ENTRY_PM_INTENT` | `pm:<lot>:<cause>:<decision_at_ns>` | the entry's `SCENARIO_REVISION` link | the lot's latest `POSITION_MUTATION` link | P2 (P0 for a human command) |
+//! | `ORDER_INTENT` | the exit intent id (the PM item id) | the PM link | – | P1 |
+//! | `FILL` | the fill id | the intent's `ORDER_INTENT` link (the entry's is the planner's) | – | P1 |
+//! | `POSITION_MUTATION` | `<position_id>@<fill_id>` | the `FILL` link | – | P2 |
+//! | `OUTCOME` | `<position_id>` | the lot's last `POSITION_MUTATION` link | – | P2 |
+//!
+//! A stop raise is a PM link with no order under it. A PM link names the facts
+//! its decision read (the trigger bar and the swing-low fact, the mark, the
+//! breach that armed the deadline; a human command reads none); a `FILL` names
+//! the execution event id. The fingerprint is `decision_semantic_fingerprint.v1(
+//! package ABI, digest)`, the digest framing the position, the cause and the
+//! facts read — or, for the execution links, the position, the event and the
+//! fill. An exit plan's decision is the entry's `CANDIDATE_TRANSITION` and
+//! `SCENARIO_REVISION` items and the new `ENTRY_PM_INTENT`, its facts the
+//! entry's read set and the PM decision's: the prefix `ExecutionPlan::order`
+//! accepts. Shares that arrived only by reconciliation carry no mutation link.
+//!
+//! # Plans
+//!
+//! One `SELL` per decision, one intent, one lot: `intent_revision` 1, the
+//! account's revision and the lot's durable position revision from the gates,
+//! purpose = the reducer intent's own purpose (never re-decided here; a human
+//! partial reduce is the one plan built here: `PROTECTIVE_EXIT`, registered
+//! `REDUCE`), `DAY`, a full exit `MARKET`, a take-profit `LIMIT` at the
+//! lattice's tick-aligned level, fee budget 0, reservation price = the limit,
+//! else the lot's mark, else its cost (a sell reserves nothing). Every plan
+//! passes `ExecutionPlan::order` before it is returned (`WAVE2_CONTRACT` §3).
+//!
+//! # Restart
+//!
+//! [`ManageRuntime::snapshot`] is one [`LotSnapshot`] per lot — the
+//! `position_state` row: state JSON, the [`ManageMemory`] sidecar, the applied
+//! cursor — and the issued sequence high-water mark.
+//! [`ManageRuntime::restore`] rebuilds the same runtime from it, so a restarted
+//! runner issues the same decisions, plans, intent ids and sequence numbers as
+//! one that never stopped. A closed lot is history and restores without its
+//! package; an open one whose package is not loaded is `ORPHAN_LOT`.
+//!
+//! # Runner obligations
+//!
+//! * Every call's batch is committed in one `commit_tick`, or not at all: after
+//!   a refused or fenced commit the runner restores this runtime (and the
+//!   scan's) from `runner_state` before the next tick, because a call's
+//!   changes — a cancel marked sent, a hold recorded, the sequence it issued —
+//!   are already in this runtime and would outlive the commit that refused
+//!   them.
+//! * [`AccountGates::position_revisions`] and [`AccountGates::ledger_qty`]
+//!   come from the same `open_positions` read, in the same snapshot as the
+//!   execution facts `on_execution` applied in that tick.
+//! * A human protective handoff is presented on every tick until it resolves.
+//! * `on_clock` runs on every tick, so a pending deadline fires at the next
+//!   open without waiting for a price.
+//! * `on_kill` is called with the switch's state on every tick (it acts only
+//!   on lots whose latch differs), so a lot frozen when the switch moved takes
+//!   the latch once its freeze lifts.
+//! * Decision instants never go back: a bar or a mark at an instant before
+//!   the engine clock of a lot it decides about is refused whole
+//!   (`INSTANT_REGRESSION`) and freezes nothing.
+//! * A `LOT_CONTRADICTION` is a human's: it is surfaced once, and the lot
+//!   holds every decision until a reconciliation lifts it.
+//!
+//! # Not decided here
+//!
+//! `ACCUMULATE` management and entries (`STRATEGY.md` §7-2); the exit-forecast
+//! lean (③.42, the ⑥ defer) has no producer and arrives only when a caller
+//! injects one; ⑥.5 pyramiding and ⑥.6 re-scenario (not policy rungs);
+//! promotion; a correction of a trigger bar already evaluated; reconciling a
+//! lot with ladder rungs.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use stock_data::calendar::session::KR_SESSION_COMPLETE;
+use stock_data::calendar::{
+    MarketCalendar, SessionState, local_datetime, local_minute, market_tz, trading_days_between,
+};
+use stock_domain::abi::SemanticAbiV1;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::candidate::CandidateId;
+use stock_domain::error::DomainError;
+use stock_domain::execution::OrderState;
+use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
+use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Money, Price, Qty, RoundMode};
+use stock_domain::quality::Quality;
+use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey, Pit4};
+use stock_execution::{
+    AccountKey, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent,
+    TimeInForce,
+};
+use stock_position::policies::Fired;
+use stock_position::{
+    BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState, LadderStage,
+    ManageFacts, ManageFactsInput, OrderId, PolicyContext, PositionError, PositionEvent,
+    PositionIntent, PositionPhase, PositionPolicy, PositionState, PromotionGate, Proposal, Purpose,
+    Ratio, ReasonCode, ReconciledOrder, Reservation, ReservationClass, Rule, RungStatus, Side,
+    Sleeve, StrategyParams, StrategyPolicy, Tp1Anchor, Transition, reduce_position,
+};
+use stock_provider::orchestrator::health::worse_of;
+use stock_runtime::config::digest;
+use stock_runtime::event::EventId;
+use stock_runtime::queue::PriorityClass;
+use stock_runtime::tape::{DecisionStep, NumericObservation, StepItem, StepKind, TapeLink};
+use stock_strategy::VerifiedPackage;
+use stock_strategy::policy_params::{
+    ExitPriority, ExitRung, PPM, PositionPolicyParams, SwingPmParams, Tp1Anchor as DeclaredAnchor,
+    exit_policy_priority, position_policy_params,
+};
+use stock_strategy::registry::capability::CapabilityId;
+use stock_stream::facts::NormalizedFact;
+
+use super::scan::{EntryIntentDraft, fact_event_id};
+use super::{BarStore, TruthView, bar_timeframe};
+use crate::execution::ExecutionPlan;
+
+// ── constants ────────────────────────────────────────────────────────────────
+
+/// `PM_PROTECTION` budget in milliseconds: a breach the lattice did not answer
+/// within it falls back to a protective exit. `[U]` prior — 20× the 50 ms host
+/// tick, a backstop only — until the S-9 `POSITION` SLA measures it
+/// (`WAVE2_CONTRACT` §6).
+pub const PM_PROTECTION_MS: u32 = 1_000;
+
+/// First wait before a protective sell refused at preflight or by the broker
+/// is issued again, in milliseconds; each further refusal doubles it up to
+/// [`REISSUE_BACKOFF_CAP_MS`]. `[U]` prior: re-issuing on every price would
+/// grow the intent registry and the decision tape by one sell per tick and
+/// run the host's unacknowledged-frame budget (`MAX_UNACKED`,
+/// `service/durable/tick.rs`) into backpressure while the refusal's cause —
+/// a halt, stale truth, a closed venue — has not changed.
+pub const REISSUE_BACKOFF_BASE_MS: u32 = 1_000;
+
+/// Longest wait between two protective re-issues, in milliseconds. `[U]`
+/// prior: a minute keeps a halted or refused lot retried a few dozen times an
+/// hour instead of every tick, and still well inside one trigger bar.
+pub const REISSUE_BACKOFF_CAP_MS: u32 = 60_000;
+
+/// The candidate's why_not marker when its entry order ended with nothing
+/// filled (`ScanRuntime::release_order`).
+pub const ENTRY_UNFILLED: &str = "ENTRY_ORDER_ENDED_UNFILLED";
+
+/// The `STRATEGY.md` §7-1 branch order this module and the `stock-position`
+/// lattice implement, highest priority first: ① a closed or exiting lot is
+/// not evaluated, ② unusable data holds, ③–⑧ are `StrategyPolicy`'s walk.
+/// ⑥.5 pyramiding and ⑥.6 re-scenario are not policy rungs and never fire
+/// here. A package whose compiled exit priority is another order is refused
+/// (`PACKAGE_UNREADABLE`): its lots would be managed by a priority it does not
+/// declare.
+const LATTICE_ORDER: [ExitRung; 14] = [
+    ExitRung::Exited,
+    ExitRung::DataBadHold,
+    ExitRung::StopHit,
+    ExitRung::Giveback,
+    ExitRung::ReverseSignal,
+    ExitRung::StructTrail,
+    ExitRung::BreakevenArm,
+    ExitRung::Tp1,
+    ExitRung::Tp2,
+    ExitRung::Trail,
+    ExitRung::Pyramid,
+    ExitRung::Rescenario,
+    ExitRung::HoldingLimit,
+    ExitRung::TimeStop,
+];
+
+/// Rule id leading every PM decision digest.
+const DECISION_RULE: &str = "manage_decision.v1";
+/// Rule id leading every execution-link digest.
+const EXECUTION_RULE: &str = "manage_execution.v1";
+
+/// The capability a confirmed swing low is read from, and its key.
+const SWINGS: &str = "STRUCTURE.SWINGS";
+const SWING_LOW: &str = "swing_low";
+/// Daily ATR(14) (`stock_data::feature_registry` `atr_14`, on `D1`).
+const ATR_FEATURE: &str = "FEATURE.atr_14";
+const ATR_KEY: &str = "atr_14";
+
+// ── vocabulary ───────────────────────────────────────────────────────────────
+
+/// Why a decision the lattice or a protection path wanted was not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HoldReason {
+    /// The bar or mark the decision read is not `HEALTHY` or `DEGRADED`. Only a
+    /// `STALE` breach arms the protection deadline; `CONFLICTED`,
+    /// `UNSUPPORTED` and `MISSING` arm nothing.
+    #[serde(rename = "DATA_NOT_ACTIONABLE")]
+    DataNotActionable,
+    /// Broker truth for the instrument is not `MATCHED` and valid.
+    #[serde(rename = "TRUTH_NOT_FRESH")]
+    TruthNotFresh,
+    /// A sell of the same account and instrument is still working.
+    #[serde(rename = "EXIT_WORKING")]
+    ExitWorking,
+    /// The market event is unknown or at least 30 minutes old (`STRATEGY.md` §8).
+    #[serde(rename = "STALE_ESCALATION")]
+    StaleEscalation,
+    /// The order needs a quote the instrument does not have.
+    #[serde(rename = "QUOTE_UNUSABLE")]
+    QuoteUnusable,
+    /// Outside the manage window (`STRATEGY.md` §7-1 세션 창), or — for an
+    /// order — outside matching: KR orders match until the closing auction
+    /// ends at 15:30, not until 15:40.
+    #[serde(rename = "SESSION_CLOSED")]
+    SessionClosed,
+    /// The lot's broker truth is unknown; only reconciliation moves it.
+    #[serde(rename = "UNKNOWN_RECOVERY")]
+    UnknownRecovery,
+    /// An `ACCUMULATE` lot: no stop, no §7-1 lattice (`STRATEGY.md` §7-2).
+    #[serde(rename = "NO_STOP_ACCUMULATE")]
+    NoStopAccumulate,
+    /// The host is draining: protective exits only.
+    #[serde(rename = "DRAINING")]
+    Draining,
+    /// Escalation: the lot holds more shares than the durable lot ledger the
+    /// host admits a sell against, so a sell is held or cut to the ledger's
+    /// quantity. Recorded once per episode.
+    #[serde(rename = "LEDGER_BEHIND")]
+    LedgerBehind,
+    /// A protective sell was refused before any venue worked it; the next
+    /// one waits out [`REISSUE_BACKOFF_BASE_MS`]…[`REISSUE_BACKOFF_CAP_MS`].
+    #[serde(rename = "REISSUE_BACKOFF")]
+    ReissueBackoff,
+    /// Escalation: a reconciliation left the lot in `UNKNOWN_RECOVERY` — an
+    /// answer this lot's books cannot state, or one the reducer refused.
+    /// Recorded once per episode.
+    #[serde(rename = "RECONCILE_UNREPRESENTABLE")]
+    ReconcileUnrepresentable,
+    /// Escalation: an execution fact or a decision the lot's books cannot take
+    /// — a reducer refusal, shares moving after the lot closed. The lot is
+    /// frozen, every decision about it held — protection included — until a
+    /// reconciliation states truth its books agree with (module doc,
+    /// "Contradictions"). Recorded once per episode.
+    #[serde(rename = "LOT_CONTRADICTION")]
+    LotContradiction,
+}
+
+impl HoldReason {
+    /// Every reason, in declaration order.
+    pub const ALL: [HoldReason; 13] = [
+        HoldReason::DataNotActionable,
+        HoldReason::TruthNotFresh,
+        HoldReason::ExitWorking,
+        HoldReason::StaleEscalation,
+        HoldReason::QuoteUnusable,
+        HoldReason::SessionClosed,
+        HoldReason::UnknownRecovery,
+        HoldReason::NoStopAccumulate,
+        HoldReason::Draining,
+        HoldReason::LedgerBehind,
+        HoldReason::ReissueBackoff,
+        HoldReason::ReconcileUnrepresentable,
+        HoldReason::LotContradiction,
+    ];
+
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            HoldReason::DataNotActionable => "DATA_NOT_ACTIONABLE",
+            HoldReason::TruthNotFresh => "TRUTH_NOT_FRESH",
+            HoldReason::ExitWorking => "EXIT_WORKING",
+            HoldReason::StaleEscalation => "STALE_ESCALATION",
+            HoldReason::QuoteUnusable => "QUOTE_UNUSABLE",
+            HoldReason::SessionClosed => "SESSION_CLOSED",
+            HoldReason::UnknownRecovery => "UNKNOWN_RECOVERY",
+            HoldReason::NoStopAccumulate => "NO_STOP_ACCUMULATE",
+            HoldReason::Draining => "DRAINING",
+            HoldReason::LedgerBehind => "LEDGER_BEHIND",
+            HoldReason::ReissueBackoff => "REISSUE_BACKOFF",
+            HoldReason::ReconcileUnrepresentable => "RECONCILE_UNREPRESENTABLE",
+            HoldReason::LotContradiction => "LOT_CONTRADICTION",
+        }
+    }
+}
+
+/// What decided a PM action — the `<cause>` of its ids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cause {
+    /// A §7-1 rung.
+    Rule(Rule),
+    /// The `PM_PROTECTION` deadline passed with the breach unanswered.
+    ProtectionDeadline,
+    /// A human protective command for the whole lot.
+    HumanProtect,
+    /// A human protective command for part of the lot.
+    HumanReduce,
+    /// The lattice as a whole: a hold decided before any rung was evaluated,
+    /// or a bar or a mark the lot's books refused.
+    Lattice,
+    /// A reconciliation of the lot's broker truth: an escalation, never a
+    /// sell.
+    Reconcile,
+    /// An execution fact the lot's books could not take: an escalation, never
+    /// a sell.
+    Execution,
+    /// The kill switch the lot's books could not take: an escalation, never a
+    /// sell.
+    Kill,
+}
+
+impl Cause {
+    /// Stable contract string: the rung's own code, or the path's.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Cause::Rule(rule) => rule.code(),
+            Cause::ProtectionDeadline => "PROTECTION_DEADLINE",
+            Cause::HumanProtect => "HUMAN_PROTECT",
+            Cause::HumanReduce => "HUMAN_REDUCE",
+            Cause::Lattice => "LATTICE",
+            Cause::Reconcile => "RECONCILE",
+            Cause::Execution => "EXECUTION",
+            Cause::Kill => "KILL",
+        }
+    }
+
+    /// Parses a contract string. Unknown input is an error, never a default.
+    pub fn from_code(code: &str) -> Result<Cause, ManageError> {
+        Ok(match code {
+            "PROTECTION_DEADLINE" => Cause::ProtectionDeadline,
+            "HUMAN_PROTECT" => Cause::HumanProtect,
+            "HUMAN_REDUCE" => Cause::HumanReduce,
+            "LATTICE" => Cause::Lattice,
+            "RECONCILE" => Cause::Reconcile,
+            "EXECUTION" => Cause::Execution,
+            "KILL" => Cause::Kill,
+            other => Cause::Rule(Rule::from_code(other)?),
+        })
+    }
+}
+
+impl Serialize for Cause {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.code())
+    }
+}
+
+impl<'de> Deserialize<'de> for Cause {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        Cause::from_code(&code).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Why a cancel is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CancelReason {
+    /// The kill switch withdraws every resting buy (`IMP-40` §17).
+    #[serde(rename = "KILL_RESTING_BUY")]
+    KillRestingBuy,
+    /// A full exit, or the last share sold, withdraws the lot's working buys.
+    #[serde(rename = "EXIT_WITHDRAWS_BUY")]
+    ExitWithdrawsBuy,
+    /// A protective exit waits for a resting take-profit to be cancelled.
+    #[serde(rename = "PROTECT_CANCEL_FIRST")]
+    ProtectCancelFirst,
+}
+
+impl CancelReason {
+    /// Stable contract string: the `CancelRequest::reason` the runner sends.
+    pub const fn code(self) -> &'static str {
+        match self {
+            CancelReason::KillRestingBuy => "KILL_RESTING_BUY",
+            CancelReason::ExitWithdrawsBuy => "EXIT_WITHDRAWS_BUY",
+            CancelReason::ProtectCancelFirst => "PROTECT_CANCEL_FIRST",
+        }
+    }
+}
+
+/// What the instrument's quote allows (preflight check 13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuoteState {
+    /// No quote: a `LIMIT` and a protective `MARKET` sell pass, a
+    /// discretionary `MARKET` sell does not.
+    Absent,
+    /// Present, within tolerance and `HEALTHY`.
+    Usable,
+    /// Present but stale or unhealthy: only a protective `MARKET` sell passes.
+    Unusable,
+}
+
+// ── inputs ───────────────────────────────────────────────────────────────────
+
+/// The gates one call is judged under (`WAVE2_CONTRACT` §3, §6).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ManageGates {
+    /// The host guard has fenced the runtime writer (the runner passes the
+    /// host's own verdict): a call that takes gates refuses as a whole.
+    pub writer_fenced: bool,
+    /// The host is draining or stopping: protective exits only.
+    pub draining: bool,
+    /// Per account id.
+    pub accounts: BTreeMap<String, AccountGates>,
+}
+
+/// One account's side of the gates, as the runner reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountGates {
+    /// `ExecutionPlan::expected_account_revision` of every plan of the call.
+    pub account_revision: u64,
+    /// The account's money scale; a plan's prices must be on it (`reserve`).
+    pub money_scale: u8,
+    /// `open_positions.state_revision` per lot id: a plan's
+    /// `expected_position_revision`.
+    pub position_revisions: BTreeMap<String, u64>,
+    /// `open_positions.qty_raw` per lot id — the durable lot ledger, built
+    /// from `execution_lot_events`, that the host admits a sell against
+    /// (`execution/runtime.rs` sell admission: its quantity is the ceiling).
+    /// Read in the same snapshot as the execution facts `on_execution` applied
+    /// that tick. A lot not listed has nothing the host will let it sell.
+    pub ledger_qty: BTreeMap<String, Qty>,
+    /// Per instrument id; an instrument not listed is judged as
+    /// [`InstrumentGates::UNKNOWN`].
+    pub instruments: BTreeMap<String, InstrumentGates>,
+}
+
+/// One instrument's side of the gates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstrumentGates {
+    /// Broker truth is `MATCHED` and valid at the instant.
+    pub truth_fresh: bool,
+    /// The latest market event on the §17 age axis; `None` = never seen.
+    pub market_event_ns: Option<i64>,
+    /// The quote.
+    pub quote: QuoteState,
+}
+
+impl InstrumentGates {
+    /// An unlisted instrument: nothing known, so only a protective exit passes.
+    pub const UNKNOWN: InstrumentGates = InstrumentGates {
+        truth_fresh: false,
+        market_event_ns: None,
+        quote: QuoteState::Absent,
+    };
+}
+
+/// A committed entry: the lot it opens.
+#[derive(Clone, Copy, Debug)]
+pub struct EntryOpening<'a> {
+    /// The entry plan the tick committed: one `LIMIT` `BUY` intent for a lot.
+    pub plan: &'a ExecutionPlan,
+    /// The scan's trigger the plan was built from.
+    pub draft: &'a EntryIntentDraft,
+    /// Daily ATR at the entry decision ([`entry_atr`]), frozen for the lot's
+    /// life. `None` switches the chandelier and structure trail legs off; the
+    /// fixed-R trail still protects.
+    pub atr: Option<Fixed>,
+    /// The entry-frozen structural level the reverse-signal rung (③.42) reads.
+    /// `None` = that rung cannot see a break.
+    pub entry_structure_lo: Option<Price>,
+}
+
+/// One execution event the runtime applied, with the order record after it
+/// (`HostService::execution_events_after`, field for field). Serializable
+/// because a lot whose broker truth is unknown keeps the facts it cannot apply
+/// yet in its sidecar (module doc, "Unknown broker truth").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionFact {
+    /// `execution_events.causal_seq` — the applied cursor's axis.
+    pub causal_seq: u64,
+    /// Execd's event id.
+    pub event_id: String,
+    /// The intent: the runtime's order key.
+    pub intent_id: String,
+    /// Account.
+    pub account_id: String,
+    /// Instrument.
+    pub instrument_id: InstrumentId,
+    /// Side of the order.
+    pub side: Side,
+    /// The event as execd produced it.
+    pub event: OrderEvent,
+    /// Execd's instant for it.
+    pub occurred_at_ns: i64,
+    /// Broker order id after the event.
+    pub order_id: Option<OrderId>,
+    /// Order state after the event.
+    pub state: OrderState,
+    /// Cumulative filled shares after the event.
+    pub cumulative_filled: Qty,
+    /// Shares still working after the event.
+    pub remaining: Qty,
+    /// Cumulative cancelled shares after the event.
+    pub cancelled: Qty,
+}
+
+/// One price of one instrument.
+#[derive(Clone, Copy, Debug)]
+pub struct Mark<'a> {
+    /// The fact the price came from; its id is what a decision on it read.
+    pub fact: &'a NormalizedFact,
+    /// The price, on the instrument's price grid.
+    pub price: Price,
+    /// Session at the decision instant.
+    pub session: Option<SessionState>,
+    /// The fact's delivery sequence (`source_seq` of what it causes).
+    pub delivery_seq: u64,
+}
+
+/// A human protective command, as the durable handoff states it. The runner
+/// presents every unresolved handoff on every tick; a command is acted on once
+/// per sell it issues, and again after that sell ends unfilled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtectRequest {
+    /// The command.
+    pub command_id: String,
+    /// `<account>:<lot>`.
+    pub position_id: String,
+    /// Shares to sell; the lot's quantity or more is the whole lot.
+    pub quantity: Qty,
+    /// The command's expiry.
+    pub expires_at_ns: i64,
+}
+
+/// An exit-forecast lean, injected until its producer exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Forecast {
+    /// The lean.
+    pub lean: ForecastLean,
+    /// How many forecast axes were present.
+    pub axes: u8,
+}
+
+// ── outputs ──────────────────────────────────────────────────────────────────
+
+/// What a call produced, in the order it happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ManageOutput {
+    /// A sell to reserve and hand off.
+    Plan {
+        /// The lot.
+        position_id: String,
+        /// What decided it.
+        cause: Cause,
+        /// The plan; it passed `ExecutionPlan::order`.
+        plan: Box<ExecutionPlan>,
+    },
+    /// Cancel the working order `intent_id` (`Wire::Cancel`,
+    /// `TickCommit::cancels`).
+    Cancel {
+        /// The lot.
+        position_id: String,
+        /// The order.
+        intent_id: String,
+        /// Why.
+        reason: CancelReason,
+    },
+    /// A decision a gate held, or an escalation.
+    Held {
+        /// The lot.
+        position_id: String,
+        /// The decision.
+        cause: Cause,
+        /// The gate.
+        reason: HoldReason,
+        /// Evidence beside the reason: the refusal a backoff answers, the
+        /// quantities a ledger hold compares, the reconcile a recovery could
+        /// not apply. `None` for an ordinary gate.
+        detail: Option<String>,
+    },
+    /// A move of the entry's candidate for the scan.
+    Candidate(CandidateMove),
+    /// The lot closed.
+    Closed {
+        /// The lot.
+        position_id: String,
+    },
+}
+
+/// A candidate move the runner applies to the scan's registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CandidateMove {
+    /// The entry order's first fill: `ORDER_PENDING → ACTIVE`
+    /// (`ScanRuntime::mark_active`).
+    Active {
+        /// The candidate.
+        candidate: CandidateId,
+    },
+    /// The entry order ended with nothing filled: `ORDER_PENDING → WATCH`
+    /// (`ScanRuntime::release_order`) under `reason`.
+    Released {
+        /// The candidate.
+        candidate: CandidateId,
+        /// The why_not marker ([`ENTRY_UNFILLED`]).
+        reason: &'static str,
+    },
+}
+
+/// Everything one call returns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ManageBatch {
+    /// Outputs, in order.
+    pub outputs: Vec<ManageOutput>,
+    /// Tape links, in issuance order (parents first).
+    pub links: Vec<TapeLink>,
+    /// Position ids whose state, sidecar or cursor changed: the rows to commit.
+    pub changed: Vec<String>,
+    /// Intent ids of execution facts no lot owns (`IMP-40` §18: never adopted).
+    pub unowned: Vec<String>,
+}
+
+// ── errors ───────────────────────────────────────────────────────────────────
+
+/// Why a call refused as a whole. Nothing is applied and the cursor is
+/// unchanged.
+#[derive(Debug, thiserror::Error)]
+pub enum ManageError {
+    /// The reducer refused an event this module derived.
+    #[error(transparent)]
+    Position(#[from] PositionError),
+    /// A domain constructor refused a value.
+    #[error(transparent)]
+    Domain(#[from] DomainError),
+    /// The engine delivery sequence would pass `u64::MAX`.
+    #[error("manage: the engine delivery sequence is exhausted")]
+    SeqExhausted,
+    /// The supplied sequence is below one this runtime already issued.
+    #[error("manage: sequence {supplied} is below the issued {issued}")]
+    SeqRegression {
+        /// The highest number issued.
+        issued: u64,
+        /// The number supplied.
+        supplied: u64,
+    },
+    /// The runtime writer is fenced.
+    #[error("manage: the runtime writer is fenced")]
+    WriterFenced,
+    /// A package this runtime was not given.
+    #[error("manage: package {package_hash} is not loaded")]
+    PackageNotLoaded {
+        /// The pin's package hash.
+        package_hash: String,
+    },
+    /// A package whose position policy cannot be read.
+    #[error("manage: package {package_hash}: {reason}")]
+    PackageUnreadable {
+        /// The package hash.
+        package_hash: String,
+        /// Why.
+        reason: String,
+    },
+    /// An entry this slice does not manage, or an opening that contradicts
+    /// itself.
+    #[error("manage: entry {intent_id}: {reason}")]
+    Entry {
+        /// The entry intent.
+        intent_id: String,
+        /// Why.
+        reason: String,
+    },
+    /// A protective command that cannot be read.
+    #[error("manage: command {command_id}: {reason}")]
+    Command {
+        /// The command.
+        command_id: String,
+        /// Why.
+        reason: String,
+    },
+    /// A position the runtime already holds under other terms.
+    #[error("manage: position {position_id} already exists")]
+    DuplicatePosition {
+        /// The position.
+        position_id: String,
+    },
+    /// A position the runtime does not hold.
+    #[error("manage: position {position_id} is unknown")]
+    UnknownPosition {
+        /// The position.
+        position_id: String,
+    },
+    /// The gates carry no entry for a lot's account.
+    #[error("manage: no gates for account {account_id}")]
+    AccountGatesMissing {
+        /// The account.
+        account_id: String,
+    },
+    /// A plan needs the lot's durable position revision and the gates carry
+    /// none.
+    #[error("manage: no position revision for lot {lot_id}")]
+    PositionRevisionMissing {
+        /// The lot.
+        lot_id: String,
+    },
+    /// A price is not on the grid it has to be on.
+    #[error("manage: scale mismatch: {0}")]
+    ScaleMismatch(String),
+    /// An execution fact contradicts the lot it names.
+    #[error("manage: execution fact {causal_seq}: {reason}")]
+    Execution {
+        /// The fact's cursor position.
+        causal_seq: u64,
+        /// Why.
+        reason: String,
+    },
+    /// The decision instant is not the view's.
+    #[error("manage: decision instant {at_ns} is not the view's {view_ns}")]
+    ViewInstantMismatch {
+        /// The view's instant.
+        view_ns: i64,
+        /// The one supplied.
+        at_ns: i64,
+    },
+    /// A bar or a mark at an instant before the engine clock of a lot it
+    /// decides about: the runner's clock went back.
+    #[error("manage: decision instant {at_ns} is before {position_id}'s engine clock {clock_ns}")]
+    InstantRegression {
+        /// The lot.
+        position_id: String,
+        /// Its engine clock.
+        clock_ns: i64,
+        /// The instant supplied.
+        at_ns: i64,
+    },
+    /// The bar store cannot hold a lot's trigger timeframe — a configuration
+    /// fault, not missing data.
+    #[error("manage: the bar store holds no {0} bars")]
+    BarStoreUnfit(Timeframe),
+    /// The calendar refused a question — a reversed clock, a date out of
+    /// range — or is another market's.
+    #[error("manage: calendar: {0}")]
+    Calendar(String),
+    /// A plan `ExecutionPlan::order` refused — a defect of this module.
+    #[error("manage: plan refused: {0}")]
+    PlanRefused(String),
+    /// A tape item or step refused — a defect of this module.
+    #[error("manage: tape: {0}")]
+    Tape(String),
+    /// A snapshot that cannot be restored.
+    #[error("manage: snapshot: {0}")]
+    Snapshot(String),
+    /// A restored lot whose package is not loaded.
+    #[error("manage: position {position_id} has no loaded package")]
+    OrphanLot {
+        /// The position.
+        position_id: String,
+    },
+    /// A lot its package's contract cannot produce: a `SWING` lot without a
+    /// stop (compilation guarantees `SWING_PM_V1` lots carry one).
+    #[error("manage: position {position_id} breaks its package contract: {reason}")]
+    ContractViolated {
+        /// The position.
+        position_id: String,
+        /// Why.
+        reason: &'static str,
+    },
+    /// An internal contract broke — a defect of this module.
+    #[error("manage: internal contract broken: {0}")]
+    Internal(&'static str),
+}
+
+impl ManageError {
+    /// Stable diagnostic code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Position(_) => "POSITION_REFUSED",
+            Self::Domain(_) => "DOMAIN_REFUSED",
+            Self::SeqExhausted => "SEQ_EXHAUSTED",
+            Self::SeqRegression { .. } => "SEQ_REGRESSION",
+            Self::WriterFenced => "WRITER_FENCED",
+            Self::PackageNotLoaded { .. } => "PACKAGE_NOT_LOADED",
+            Self::PackageUnreadable { .. } => "PACKAGE_UNREADABLE",
+            Self::Entry { .. } => "ENTRY_REFUSED",
+            Self::Command { .. } => "COMMAND_REFUSED",
+            Self::DuplicatePosition { .. } => "DUPLICATE_POSITION",
+            Self::UnknownPosition { .. } => "UNKNOWN_POSITION",
+            Self::AccountGatesMissing { .. } => "ACCOUNT_GATES_MISSING",
+            Self::PositionRevisionMissing { .. } => "POSITION_REVISION_MISSING",
+            Self::ScaleMismatch(_) => "SCALE_MISMATCH",
+            Self::Execution { .. } => "EXECUTION_MISMATCH",
+            Self::ViewInstantMismatch { .. } => "VIEW_INSTANT_MISMATCH",
+            Self::InstantRegression { .. } => "INSTANT_REGRESSION",
+            Self::BarStoreUnfit(_) => "BAR_STORE_UNFIT",
+            Self::Calendar(_) => "CALENDAR_REFUSED",
+            Self::PlanRefused(_) => "PLAN_REFUSED",
+            Self::Tape(_) => "TAPE_REFUSED",
+            Self::Snapshot(_) => "SNAPSHOT_INVALID",
+            Self::OrphanLot { .. } => "ORPHAN_LOT",
+            Self::ContractViolated { .. } => "CONTRACT_VIOLATED",
+            Self::Internal(_) => "INTERNAL",
+        }
+    }
+
+    /// Whether a decision call refuses as a whole for this: the caller's
+    /// inputs, or the sequence every lot shares. Any other refusal of one
+    /// lot's decision is that lot's (module doc, "Contradictions").
+    const fn is_callers(&self) -> bool {
+        matches!(
+            self,
+            Self::SeqExhausted
+                | Self::SeqRegression { .. }
+                | Self::WriterFenced
+                | Self::ViewInstantMismatch { .. }
+                | Self::InstantRegression { .. }
+                | Self::Calendar(_)
+                | Self::Command { .. }
+                | Self::UnknownPosition { .. }
+                | Self::AccountGatesMissing { .. }
+                | Self::PositionRevisionMissing { .. }
+                | Self::BarStoreUnfit(_)
+                | Self::ScaleMismatch(_)
+        )
+    }
+}
+
+fn tape_error(error: impl core::fmt::Display) -> ManageError {
+    ManageError::Tape(error.to_string())
+}
+
+fn plan_error(error: impl core::fmt::Display) -> ManageError {
+    ManageError::PlanRefused(error.to_string())
+}
+
+// ── packages ─────────────────────────────────────────────────────────────────
+
+/// How a package's lots are managed.
+#[derive(Clone, Debug)]
+enum Grid {
+    /// `SWING_PM_V1`: the §7-1 lattice with these thresholds.
+    Swing(Box<StrategyParams>),
+    /// `ACC_PM_V1`: no stop, no lattice (`STRATEGY.md` §7-2, not this slice).
+    Accumulate,
+}
+
+/// One loaded package, as management reads it.
+#[derive(Clone, Debug)]
+struct PmPackage {
+    abi: SemanticAbiV1,
+    trigger_tf: Timeframe,
+    grid: Grid,
+}
+
+/// `SWING_PM_V1` as the lattice's thresholds — the one place a package's
+/// position policy becomes `StrategyParams`.
+///
+/// Every field is the IR's: `EXPAND_DEFAULTS` writes all 21 keys of the grammar
+/// into the normalized IR (the declared value, else the pinned definition's),
+/// `stock_strategy::policy_params` reads them as exact ppm, and nothing is
+/// filled in here. The grammar's ranges keep every rung reachable (`> 0`
+/// wherever zero would switch one off), so both ATR legs are always on.
+fn swing_params(declared: &SwingPmParams) -> Result<StrategyParams, PositionError> {
+    let ppm = |value: u32| Ratio::new(i64::from(value), i64::from(PPM));
+    Ok(StrategyParams {
+        tp1_r: ppm(declared.tp1_r_ppm())?,
+        tp1_fraction: ppm(declared.tp1_fraction_ppm())?,
+        tp1_anchor: match declared.tp1_anchor() {
+            DeclaredAnchor::RMultiple => Tp1Anchor::RMultiple,
+            DeclaredAnchor::StructureTarget => Tp1Anchor::StructureTarget,
+        },
+        tp2_r: ppm(declared.tp2_r_ppm())?,
+        tp2_fraction: ppm(declared.tp2_fraction_ppm())?,
+        trail_r: ppm(declared.trail_r_ppm())?,
+        chandelier_mult: Some(ppm(declared.chandelier_atr_ppm())?),
+        runner_structure_buffer_atr_mult: Some(ppm(
+            declared.runner_structure_buffer_atr_mult_ppm()
+        )?),
+        breakeven_arm_r: ppm(declared.breakeven_fallback_mfe_r_ppm())?,
+        breakeven_lock_r: ppm(declared.breakeven_lock_r_ppm())?,
+        structure_arm_r: ppm(declared.structure_arm_r_ppm())?,
+        structure_stop_below: ppm(declared.structure_stop_below_ppm())?,
+        giveback_arm_r: ppm(declared.giveback_arm_r_ppm())?,
+        giveback_frac: ppm(declared.giveback_frac_ppm())?,
+        reverse_signal_min_mfe_r: ppm(declared.reverse_signal_min_mfe_r_ppm())?,
+        reverse_signal_min_axes: declared.reverse_signal_min_axes(),
+        time_stop_stall_bars: declared.time_stop_stall_bars(),
+        time_stop_min_mfe_r: ppm(declared.time_stop_min_mfe_r_ppm())?,
+        trail_defer_danger_r: ppm(declared.trail_defer_danger_r_ppm())?,
+        holding_limit_trading_days: declared.holding_limit_trading_days(),
+    })
+}
+
+fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
+    let compiled = &package.compiled;
+    let ir = &compiled.frozen.ir;
+    let unreadable = |reason: String| ManageError::PackageUnreadable {
+        package_hash: compiled.package_hash.clone(),
+        reason,
+    };
+    let grid = match position_policy_params(ir).map_err(|error| unreadable(error.to_string()))? {
+        PositionPolicyParams::Swing(declared) => Grid::Swing(Box::new(
+            swing_params(&declared).map_err(|error| unreadable(error.to_string()))?,
+        )),
+        PositionPolicyParams::Accumulate(_) => Grid::Accumulate,
+    };
+    // The lots are managed by the order the package declares, or not at all.
+    let priority = exit_policy_priority(ir).map_err(|error| unreadable(error.to_string()))?;
+    let declared = match grid {
+        Grid::Swing(_) => priority.order() == LATTICE_ORDER.as_slice(),
+        Grid::Accumulate => priority == ExitPriority::Accumulate,
+    };
+    if !declared {
+        return Err(unreadable(format!(
+            "exit priority {} is not the order this runtime manages by",
+            priority.code()
+        )));
+    }
+    Ok(PmPackage {
+        abi: compiled.abi.clone(),
+        trigger_tf: ir.entry.trigger_tf,
+        grid,
+    })
+}
+
+// ── memory ───────────────────────────────────────────────────────────────────
+
+/// What this module knows about one order a lot sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderTrack {
+    /// The order state the last execution fact left; `None` = never observed.
+    state: Option<OrderState>,
+    /// The broker's order id once the venue assigned one (evidence only).
+    broker_order_id: Option<OrderId>,
+    /// A cancel is wanted, and why.
+    cancel_wanted: Option<CancelReason>,
+    /// A cancel attempt is in flight — sent here or seen by execd — and the
+    /// venue has not refused it.
+    cancel_sent: bool,
+    /// The fills the order's latest reconciliation counted in its cumulative:
+    /// the named `Fill`s execd replays right after it restate shares already
+    /// counted (module doc, "Unknown broker truth").
+    reconciled_fills: BTreeSet<FillId>,
+}
+
+impl OrderTrack {
+    const fn issued() -> OrderTrack {
+        OrderTrack {
+            state: Some(OrderState::Intent),
+            broker_order_id: None,
+            cancel_wanted: None,
+            cancel_sent: false,
+            reconciled_fills: BTreeSet::new(),
+        }
+    }
+
+    /// Whether the order may still work: not filled, cancelled or rejected.
+    fn working(&self) -> bool {
+        !matches!(
+            self.state,
+            Some(OrderState::Filled | OrderState::Cancelled | OrderState::Rejected)
+        )
+    }
+
+    /// Whether a cancel may be sent now: the venue holds the order, which a
+    /// filled, cancelled or rejected one no longer is. `None` is an order this
+    /// module never saw a fact for — a rung the reducer calls `WORKING` — and
+    /// is taken at the reducer's word.
+    fn at_venue(&self) -> bool {
+        matches!(
+            self.state,
+            None | Some(OrderState::Submitted | OrderState::Ack | OrderState::Partial)
+        )
+    }
+}
+
+/// The entry, as the lot remembers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryRecord {
+    /// The entry plan's intent id: the entry order's key in the reducer.
+    intent_id: String,
+    /// The entry decision's `CANDIDATE_TRANSITION` item.
+    candidate_item: StepItem,
+    /// The entry decision's `SCENARIO_REVISION` item.
+    scenario_item: StepItem,
+    /// Its link id: the parent of every PM decision of the lot.
+    scenario_link: String,
+    /// The facts the entry decision read (its root's).
+    root_facts: Vec<EventId>,
+    /// A share of the entry has filled.
+    filled: bool,
+}
+
+/// One sell this module issued for the lot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExitTicket {
+    cause: Cause,
+    /// The plan's purpose.
+    purpose: Purpose,
+    /// The purpose the reducer registered it under.
+    registered: Purpose,
+    qty: Qty,
+    limit: Option<Price>,
+    /// What the gates said when it was issued: a refusal is retried at once
+    /// when any of it has changed.
+    issued: IssueContext,
+    order: OrderTrack,
+}
+
+/// The conditions a sell was issued under that a refusal may have been about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IssueContext {
+    /// The market's local date of the decision: a new one is a new session.
+    date: NaiveDate,
+    /// Broker truth for the instrument was `MATCHED` and valid.
+    truth_fresh: bool,
+    /// The session said `HALTED`.
+    halted: bool,
+}
+
+/// A protective sell refused before any venue worked it, and when the next
+/// one may go (`REISSUE_BACKOFF_*`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Backoff {
+    /// The refusal, as preflight or the broker stated it.
+    refusal: String,
+    /// Refusals in a row under an unchanged context.
+    refusals: u32,
+    /// No protective sell is issued before this instant.
+    until_ns: i64,
+    /// The context the refused sell was issued under.
+    context: IssueContext,
+}
+
+/// A recorded hold, so the same one is not recorded twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldMark {
+    cause: Cause,
+    reason: HoldReason,
+}
+
+/// The runner's management memory beside a lot's reducer state — the
+/// `position_state` sidecar: what the §7-1 lattice needs that the reducer does
+/// not carry, and the lot's order and tape bookkeeping.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMemory {
+    market: MarketId,
+    book: EconomicBook,
+    candidate_id: CandidateId,
+    entry: EntryRecord,
+    /// Buy orders by intent id: the entry, and any rung order the reducer
+    /// asked to cancel.
+    buys: BTreeMap<String, OrderTrack>,
+    /// Sells by intent id.
+    exits: BTreeMap<String, ExitTicket>,
+    stage: LadderStage,
+    high_water: Option<Price>,
+    first_fill_ns: Option<i64>,
+    sessions_seen: u32,
+    last_session: Option<NaiveDate>,
+    entry_date: Option<NaiveDate>,
+    atr_at_entry: Option<Price>,
+    target_at_entry: Option<Price>,
+    entry_structure_lo: Option<Price>,
+    last_bar_end_ns: Option<i64>,
+    last_mutation_link: Option<String>,
+    /// The facts of the breach that armed the protection deadline.
+    breach_facts: Vec<EventId>,
+    last_hold: Option<HoldMark>,
+    /// Human protective commands acted on, each with the sell that answers
+    /// it; a command whose sell ends unfilled is dropped from here and acted
+    /// on again when the runner presents it.
+    protect_commands: BTreeMap<String, String>,
+    /// Execution facts that arrived while broker truth was unknown, in
+    /// arrival order, applied once a reconciliation resolves it.
+    deferred: Vec<ExecutionFact>,
+    /// The protective re-issue backoff, while one is running.
+    backoff: Option<Backoff>,
+    /// A `LEDGER_BEHIND` escalation was recorded and the ledger has not
+    /// caught up since.
+    ledger_behind: bool,
+    /// A `RECONCILE_UNREPRESENTABLE` escalation was recorded and the lot has
+    /// not left `UNKNOWN_RECOVERY` since.
+    reconcile_stuck: bool,
+    /// The lot is frozen on a `LOT_CONTRADICTION` (escalated once): its books
+    /// could not take an execution fact, and only a reconciliation they agree
+    /// with lifts it.
+    contradicted: bool,
+    closed: bool,
+}
+
+impl ManageMemory {
+    /// Where the lot sits on the take-profit ladder.
+    pub const fn stage(&self) -> LadderStage {
+        self.stage
+    }
+
+    /// Highest bar high seen since the entry filled.
+    pub const fn high_water(&self) -> Option<Price> {
+        self.high_water
+    }
+
+    /// Distinct trading sessions the lot was observed in while holding.
+    pub const fn sessions_seen(&self) -> u32 {
+        self.sessions_seen
+    }
+
+    /// `bars_held`: sessions observed after the first (entry day = bar 0).
+    pub const fn bars_held(&self) -> Option<u32> {
+        self.sessions_seen.checked_sub(1)
+    }
+
+    /// The entry's trading day, when the calendar knew it.
+    pub const fn entry_date(&self) -> Option<NaiveDate> {
+        self.entry_date
+    }
+
+    /// Daily ATR frozen at the entry, on the lot's price grid.
+    pub const fn atr_at_entry(&self) -> Option<Price> {
+        self.atr_at_entry
+    }
+
+    /// The candidate the entry came from.
+    pub const fn candidate_id(&self) -> &CandidateId {
+        &self.candidate_id
+    }
+
+    /// The entry intent id.
+    pub fn entry_intent(&self) -> &str {
+        &self.entry.intent_id
+    }
+
+    /// The cause of a sell this module issued.
+    pub fn exit_cause(&self, intent_id: &str) -> Option<Cause> {
+        self.exits.get(intent_id).map(|ticket| ticket.cause)
+    }
+
+    /// Sells still working, by intent id.
+    pub fn working_exits(&self) -> Vec<&str> {
+        self.exits
+            .iter()
+            .filter(|(_, ticket)| ticket.order.working())
+            .map(|(id, _)| id.as_str())
+            .collect()
+    }
+
+    /// The lot's latest `POSITION_MUTATION` link.
+    pub fn last_mutation_link(&self) -> Option<&str> {
+        self.last_mutation_link.as_deref()
+    }
+
+    /// Execution facts waiting for the lot's broker truth to be reconciled.
+    pub fn deferred(&self) -> &[ExecutionFact] {
+        &self.deferred
+    }
+
+    /// When the next protective sell may be issued, while a re-issue backoff
+    /// runs.
+    pub fn reissue_after_ns(&self) -> Option<i64> {
+        self.backoff.as_ref().map(|backoff| backoff.until_ns)
+    }
+
+    /// Whether the lot is frozen on a `LOT_CONTRADICTION` (module doc,
+    /// "Contradictions").
+    pub const fn contradicted(&self) -> bool {
+        self.contradicted
+    }
+}
+
+// ── lots ─────────────────────────────────────────────────────────────────────
+
+/// One managed lot: the reducer's state, the management memory, the cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedLot {
+    position_id: String,
+    account: AccountKey,
+    lot_id: LotId,
+    state: PositionState,
+    memory: ManageMemory,
+    applied_cursor: u64,
+}
+
+impl ManagedLot {
+    /// `<account>:<lot>`.
+    pub fn position_id(&self) -> &str {
+        &self.position_id
+    }
+
+    /// The account.
+    pub const fn account(&self) -> &AccountKey {
+        &self.account
+    }
+
+    /// The lot.
+    pub const fn lot_id(&self) -> &LotId {
+        &self.lot_id
+    }
+
+    /// The reducer's state.
+    pub const fn state(&self) -> &PositionState {
+        &self.state
+    }
+
+    /// The management memory.
+    pub const fn memory(&self) -> &ManageMemory {
+        &self.memory
+    }
+
+    /// How far into the execution events the state has applied.
+    pub const fn applied_cursor(&self) -> u64 {
+        self.applied_cursor
+    }
+
+    /// The memory as the `position_state.sidecar_json` document.
+    pub fn sidecar(&self) -> Result<serde_json::Value, ManageError> {
+        serde_json::to_value(&self.memory).map_err(|error| ManageError::Snapshot(error.to_string()))
+    }
+
+    fn instrument(&self) -> &str {
+        self.state.instrument_id().as_str()
+    }
+
+    fn market(&self) -> MarketId {
+        self.account.market()
+    }
+
+    fn contract(&self, reason: &'static str) -> ManageError {
+        ManageError::ContractViolated {
+            position_id: self.position_id.clone(),
+            reason,
+        }
+    }
+}
+
+// ── snapshot ─────────────────────────────────────────────────────────────────
+
+/// One `position_state` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LotSnapshot {
+    /// `<account>:<lot>`.
+    pub position_id: String,
+    /// The account.
+    pub account_id: String,
+    /// The lot.
+    pub lot_id: LotId,
+    /// The reducer's state.
+    pub state: PositionState,
+    /// [`ManagedLot::sidecar`].
+    pub sidecar: serde_json::Value,
+    /// The applied cursor.
+    pub applied_cursor: u64,
+}
+
+/// Everything a restarted runtime continues from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ManageSnapshot {
+    /// The highest `engine_delivery_seq` this runtime issued; 0 = none.
+    pub issued_seq: u64,
+    /// Every lot, closed ones included, by position id.
+    pub lots: Vec<LotSnapshot>,
+}
+
+// ── runtime ──────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, Default)]
+struct Book {
+    lots: BTreeMap<String, ManagedLot>,
+    /// Intent id → position id: entries, rung orders, sells.
+    intents: BTreeMap<String, String>,
+    issued_seq: u64,
+}
+
+/// Position management over every lot of the runtime.
+#[derive(Debug)]
+pub struct ManageRuntime {
+    packages: BTreeMap<String, PmPackage>,
+    book: Book,
+}
+
+impl ManageRuntime {
+    /// Loads the packages lots may be pinned to — every package a lot is open
+    /// under, active or not. A package whose position policy cannot be read
+    /// is refused (`PACKAGE_UNREADABLE`).
+    pub fn new<'a>(
+        packages: impl IntoIterator<Item = &'a VerifiedPackage>,
+    ) -> Result<ManageRuntime, ManageError> {
+        let mut loaded = BTreeMap::new();
+        for package in packages {
+            loaded.insert(package.compiled.package_hash.clone(), load(package)?);
+        }
+        Ok(ManageRuntime {
+            packages: loaded,
+            book: Book::default(),
+        })
+    }
+
+    /// Rebuilds a runtime from a [`ManageSnapshot`] (module doc, "Restart").
+    pub fn restore<'a>(
+        packages: impl IntoIterator<Item = &'a VerifiedPackage>,
+        snapshot: ManageSnapshot,
+    ) -> Result<ManageRuntime, ManageError> {
+        let mut runtime = ManageRuntime::new(packages)?;
+        for row in snapshot.lots {
+            runtime.restore_lot(row)?;
+        }
+        runtime.book.issued_seq = snapshot.issued_seq;
+        Ok(runtime)
+    }
+
+    fn restore_lot(&mut self, row: LotSnapshot) -> Result<(), ManageError> {
+        let invalid = ManageError::Snapshot;
+        if row.position_id != format!("{}:{}", row.account_id, row.lot_id.as_str()) {
+            return Err(invalid(format!(
+                "position {} is not <account>:<lot>",
+                row.position_id
+            )));
+        }
+        // A closed lot is history: nothing it can still receive reads its
+        // package, so a retired package does not orphan it.
+        if !row.state.phase().is_terminal()
+            && !self.packages.contains_key(row.state.pin().package_hash())
+        {
+            return Err(ManageError::OrphanLot {
+                position_id: row.position_id,
+            });
+        }
+        let memory: ManageMemory = serde_json::from_value(row.sidecar)
+            .map_err(|error| invalid(format!("{}: {error}", row.position_id)))?;
+        let account = AccountKey::new(row.account_id, memory.market)
+            .map_err(|error| invalid(error.to_string()))?;
+        let entry = row.state.entry().map(|entry| entry.order_id().as_str());
+        if entry != Some(memory.entry.intent_id.as_str()) {
+            return Err(invalid(format!(
+                "{}: the sidecar's entry is not the state's entry order",
+                row.position_id
+            )));
+        }
+        for key in memory.buys.keys().chain(memory.exits.keys()) {
+            if self
+                .book
+                .intents
+                .insert(key.clone(), row.position_id.clone())
+                .is_some()
+            {
+                return Err(invalid(format!("intent {key} belongs to two lots")));
+            }
+        }
+        let lot = ManagedLot {
+            position_id: row.position_id.clone(),
+            account,
+            lot_id: row.lot_id,
+            state: row.state,
+            memory,
+            applied_cursor: row.applied_cursor,
+        };
+        if self
+            .book
+            .lots
+            .insert(row.position_id.clone(), lot)
+            .is_some()
+        {
+            return Err(invalid(format!("position {} twice", row.position_id)));
+        }
+        Ok(())
+    }
+
+    /// Everything a restarted runtime continues from.
+    pub fn snapshot(&self) -> Result<ManageSnapshot, ManageError> {
+        let mut lots = Vec::with_capacity(self.book.lots.len());
+        for lot in self.book.lots.values() {
+            lots.push(LotSnapshot {
+                position_id: lot.position_id.clone(),
+                account_id: lot.account.account_id().to_owned(),
+                lot_id: lot.lot_id.clone(),
+                state: lot.state.clone(),
+                sidecar: lot.sidecar()?,
+                applied_cursor: lot.applied_cursor,
+            });
+        }
+        Ok(ManageSnapshot {
+            issued_seq: self.book.issued_seq,
+            lots,
+        })
+    }
+
+    /// One lot.
+    pub fn lot(&self, position_id: &str) -> Option<&ManagedLot> {
+        self.book.lots.get(position_id)
+    }
+
+    /// Every lot, by position id.
+    pub fn lots(&self) -> impl Iterator<Item = &ManagedLot> {
+        self.book.lots.values()
+    }
+
+    /// The highest `engine_delivery_seq` this runtime issued; 0 = none.
+    pub const fn issued_seq(&self) -> u64 {
+        self.book.issued_seq
+    }
+
+    /// Opens the lot of a committed entry plan (module doc, "Lots").
+    ///
+    /// The same plan again is a no-op; another plan for the same lot or
+    /// intent is `DUPLICATE_POSITION`. `ENTRY_REFUSED`: a plan that is not one
+    /// `LIMIT` `BUY` for a lot, a plan whose decision or pin is not the
+    /// draft's, a scenario without a stop below the limit, an `ACCUMULATE`
+    /// package, a calendar of another market.
+    pub fn open_entry(
+        &mut self,
+        opening: &EntryOpening<'_>,
+        calendar: &dyn MarketCalendar,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        self.run(seq, |work| open_lot(work, opening, calendar, at))
+    }
+
+    /// Applies execution facts in order (module doc, "Calls"). A fact at or
+    /// below its lot's applied cursor was applied already and changes nothing;
+    /// a fact no lot owns is listed in [`ManageBatch::unowned`] and adopted by
+    /// nothing; a fact one lot's books cannot take freezes that lot alone
+    /// (module doc, "Contradictions") — the call refuses only for the caller's
+    /// contract.
+    pub fn on_execution(
+        &mut self,
+        facts: &[ExecutionFact],
+        seq: &mut u64,
+    ) -> Result<ManageBatch, ManageError> {
+        self.run(seq, |work| {
+            for fact in facts {
+                apply_fact(work, fact)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Evaluates the §7-1 lattice on the view's closed `entry.trigger_tf` bar
+    /// for every lot of the view's instrument, in position-id order. A lot
+    /// whose books refuse its decision is frozen alone (module doc,
+    /// "Contradictions").
+    ///
+    /// `bars` must hold the view's bar (same interval end and revision); a
+    /// view that carries no closed trigger bar, or one the store did not
+    /// admit, decides nothing. `forecast` is injected until the exit-forecast
+    /// producer exists: `None` keeps ③.42 inert and never defers ⑥.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_bar(
+        &mut self,
+        view: &TruthView,
+        forecast: Option<Forecast>,
+        bars: &BarStore,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        let now = at.decision_at_ns();
+        if view.decision_at_ns != now {
+            return Err(ManageError::ViewInstantMismatch {
+                view_ns: view.decision_at_ns,
+                at_ns: now,
+            });
+        }
+        same_market(calendar, view.market)?;
+        let ids = self.lots_of(view.market, &view.instrument);
+        self.instant_check(&ids, now)?;
+        let bar = BarView {
+            view,
+            forecast,
+            bars,
+            calendar,
+            gates,
+            at,
+        };
+        let what = format!("BAR at {now}");
+        self.run(seq, |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let result = contained(work, &mut lot, Cause::Lattice, &what, |work, lot| {
+                    bar_step(work, lot, &bar)
+                });
+                work.put(lot);
+                result?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Judges one price for every lot of its instrument: ③ only, and only on
+    /// a breach — or the `PM_PROTECTION` fallback when a lot's deadline has
+    /// passed. A lot whose books refuse its decision is frozen alone.
+    pub fn on_mark(
+        &mut self,
+        mark: &Mark<'_>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        same_market(calendar, mark.fact.market)?;
+        let now = at.decision_at_ns();
+        let ids = self.lots_of(mark.fact.market, &mark.fact.instrument);
+        self.instant_check(&ids, now)?;
+        let what = format!("MARK at {now}");
+        self.run(seq, |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let result = contained(work, &mut lot, Cause::Lattice, &what, |work, lot| {
+                    mark_step(work, lot, mark, calendar, gates, at)
+                });
+                work.put(lot);
+                result?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Advances the engine clock for every lot of the calendar's market whose
+    /// `PM_PROTECTION` deadline has passed: its fallback protective exit, or
+    /// the hold that keeps it waiting (module doc, "Cancel first"). A lot
+    /// whose books refuse its fallback is frozen alone.
+    pub fn on_clock(
+        &mut self,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        let now = at.decision_at_ns();
+        let market = calendar.market();
+        let session = calendar.session_state(now).ok();
+        let ids: Vec<String> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| lot.market() == market && deadline_passed(lot, now))
+            .map(|lot| lot.position_id.clone())
+            .collect();
+        let what = format!("CLOCK at {now}");
+        self.run(seq, |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let result = contained(
+                    work,
+                    &mut lot,
+                    Cause::ProtectionDeadline,
+                    &what,
+                    |work, lot| clock_step(work, lot, gates, session, now),
+                );
+                work.put(lot);
+                result?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The account's kill switch changed: every open lot of the account whose
+    /// latch differs takes the `Kill` event, and each working buy it asks to
+    /// cancel becomes a cancel request. Exits are untouched. A lot whose books
+    /// refuse the event is frozen alone, and its working buys are still asked
+    /// to cancel.
+    pub fn on_kill(
+        &mut self,
+        account_id: &str,
+        engaged: bool,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        let want = if engaged {
+            KillState::Engaged
+        } else {
+            KillState::Clear
+        };
+        let ids: Vec<String> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.account.account_id() == account_id
+                    && !lot.state.phase().is_terminal()
+                    && lot.state.kill() != want
+            })
+            .map(|lot| lot.position_id.clone())
+            .collect();
+        let now = at.decision_at_ns();
+        let what = format!("KILL {} at {now}", want.code());
+        self.run(seq, |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let result = kill_step(work, &mut lot, engaged, now, &what);
+                work.put(lot);
+                result?;
+            }
+            Ok(())
+        })
+    }
+
+    /// A human protective command (module doc, "Plans"): the lot's whole
+    /// quantity or more is `ExitRequested{PROTECTIVE}`; less is a partial
+    /// protective sell registered as `REDUCE`. An expired or already handled
+    /// command changes nothing; a held one is judged again on the next call.
+    /// A command the lot's books refuse freezes the lot, and the call answers.
+    pub fn on_protect(
+        &mut self,
+        request: &ProtectRequest,
+        session: Option<SessionState>,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        if request.quantity.scale() != 0 || request.quantity.raw() <= 0 {
+            return Err(ManageError::Command {
+                command_id: request.command_id.clone(),
+                reason: "the quantity is not a positive whole number of shares".to_owned(),
+            });
+        }
+        let what = format!("PROTECT {} at {}", request.command_id, at.decision_at_ns());
+        self.run(seq, |work| {
+            let mut lot = work.take(&request.position_id)?;
+            let cause = protect_cause(request, &lot);
+            let result = contained(work, &mut lot, cause, &what, |work, lot| {
+                protect_step(work, lot, request, session, gates, at)
+            });
+            work.put(lot);
+            result
+        })
+    }
+
+    /// Open lots of one instrument, by position id.
+    fn lots_of(&self, market: MarketId, instrument: &str) -> Vec<String> {
+        self.book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.market() == market
+                    && lot.instrument() == instrument
+                    && !lot.state.phase().is_terminal()
+            })
+            .map(|lot| lot.position_id.clone())
+            .collect()
+    }
+
+    /// Refuses a bar or a mark at an instant before the engine clock of a lot
+    /// it decides about (`INSTANT_REGRESSION`): only the runner's instants
+    /// move a lot's clock, so the runner's clock went back — its fault, which
+    /// the lot's reducer would refuse as the lot's. `on_clock` steps only lots
+    /// whose deadline has passed, and no lot's clock passes its armed
+    /// deadline here; the kill and a human command feed the reducer no clock.
+    fn instant_check(&self, ids: &[String], now: i64) -> Result<(), ManageError> {
+        for lot in ids.iter().filter_map(|id| self.book.lots.get(id)) {
+            if now < lot.state.clock_ns() {
+                return Err(ManageError::InstantRegression {
+                    position_id: lot.position_id.clone(),
+                    clock_ns: lot.state.clock_ns(),
+                    at_ns: now,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs one call on a copy of the book and keeps it only when the call
+    /// succeeded. The call's cancel requests are decided at its end, from
+    /// every order's final state ([`flush_cancels`]).
+    fn run(
+        &mut self,
+        seq: &mut u64,
+        call: impl FnOnce(&mut Work<'_>) -> Result<(), ManageError>,
+    ) -> Result<ManageBatch, ManageError> {
+        if *seq < self.book.issued_seq {
+            return Err(ManageError::SeqRegression {
+                issued: self.book.issued_seq,
+                supplied: *seq,
+            });
+        }
+        let mut work = Work {
+            packages: &self.packages,
+            book: self.book.clone(),
+            cursor: *seq,
+            batch: ManageBatch::default(),
+        };
+        call(&mut work)?;
+        flush_cancels(&mut work);
+        let Work {
+            mut book,
+            cursor,
+            mut batch,
+            ..
+        } = work;
+        batch.changed = book
+            .lots
+            .iter()
+            .filter(|(id, lot)| self.book.lots.get(*id) != Some(*lot))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if cursor != *seq {
+            book.issued_seq = cursor;
+        }
+        self.book = book;
+        *seq = cursor;
+        Ok(batch)
+    }
+}
+
+/// The daily ATR a view carries (`FEATURE.atr_14`) when it is actionable:
+/// what an [`EntryOpening`] freezes.
+pub fn entry_atr(view: &TruthView) -> Option<Fixed> {
+    let fact = view.facts.get(&CapabilityId(ATR_FEATURE.to_owned()))?;
+    if !actionable(fact.quality) {
+        return None;
+    }
+    if fact.values.len() == 1 {
+        return fact.values.values().next().copied();
+    }
+    fact.values.get(ATR_KEY).copied()
+}
+
+// ── one call ─────────────────────────────────────────────────────────────────
+
+struct Work<'p> {
+    packages: &'p BTreeMap<String, PmPackage>,
+    book: Book,
+    cursor: u64,
+    batch: ManageBatch,
+}
+
+impl<'p> Work<'p> {
+    fn next_seq(&mut self) -> Result<u64, ManageError> {
+        self.cursor = self
+            .cursor
+            .checked_add(1)
+            .ok_or(ManageError::SeqExhausted)?;
+        Ok(self.cursor)
+    }
+
+    fn key(
+        &mut self,
+        class: PriorityClass,
+        source_seq: u64,
+        stable_id: impl Into<String>,
+    ) -> Result<OrderingKey, ManageError> {
+        Ok(OrderingKey {
+            engine_delivery_seq: self.next_seq()?,
+            priority_class: class.as_u8(),
+            source_seq,
+            stable_id: stable_id.into(),
+        })
+    }
+
+    fn package(&self, lot: &ManagedLot) -> Result<&'p PmPackage, ManageError> {
+        let packages: &'p BTreeMap<String, PmPackage> = self.packages;
+        let hash = lot.state.pin().package_hash();
+        packages
+            .get(hash)
+            .ok_or_else(|| ManageError::PackageNotLoaded {
+                package_hash: hash.to_owned(),
+            })
+    }
+
+    /// Takes a lot out of the book for one step; [`Work::put`] returns it. A
+    /// step that fails discards the whole book anyway.
+    fn take(&mut self, position_id: &str) -> Result<ManagedLot, ManageError> {
+        self.book
+            .lots
+            .remove(position_id)
+            .ok_or_else(|| ManageError::UnknownPosition {
+                position_id: position_id.to_owned(),
+            })
+    }
+
+    fn put(&mut self, lot: ManagedLot) {
+        self.book.lots.insert(lot.position_id.clone(), lot);
+    }
+
+    fn output(&mut self, output: ManageOutput) {
+        self.batch.outputs.push(output);
+    }
+
+    fn link(&mut self, link: TapeLink) {
+        self.batch.links.push(link);
+    }
+
+    /// Whether a sell of `lot`'s account and instrument is still working —
+    /// `lot` itself (out of the book) and every other lot.
+    fn sell_working(&self, lot: &ManagedLot) -> bool {
+        let others = self.book.lots.values().filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+        });
+        std::iter::once(lot)
+            .chain(others)
+            .any(|each| each.memory.exits.values().any(|t| t.order.working()))
+    }
+}
+
+/// The reducer's context for one event. Promotion is not decided here, so its
+/// gate is the one that blocks everything.
+fn protection_context(quality: Quality) -> Result<PolicyContext, ManageError> {
+    let deadline = Deadline::new(
+        PM_PROTECTION_MS,
+        DeadlineClass::PmProtection,
+        MissPolicy::FallbackProtection,
+    )?;
+    Ok(PolicyContext::new(
+        quality,
+        deadline,
+        PromotionGate::blocked(),
+    )?)
+}
+
+/// One reducer event. The facts that armed the protection deadline are kept
+/// only while it is armed.
+fn reduce(
+    lot: &mut ManagedLot,
+    event: &PositionEvent,
+    quality: Quality,
+    policy: &dyn PositionPolicy,
+) -> Result<Transition<PositionState, PositionIntent>, ManageError> {
+    let transition = reduce_position(&lot.state, event, &protection_context(quality)?, policy)?;
+    lot.state = transition.next.clone();
+    if lot.state.protection_due_ns().is_none() {
+        lot.memory.breach_facts.clear();
+    }
+    Ok(transition)
+}
+
+/// Whether a mark or bar quality may be decided on — the lattice's own rule.
+const fn actionable(quality: Quality) -> bool {
+    matches!(quality, Quality::Healthy | Quality::Degraded)
+}
+
+/// Whether a price of this quality reaches the reducer at all: what may be
+/// decided on, and a `STALE` price, whose breach arms the protection deadline
+/// (a real price, only late). `CONFLICTED`, `UNSUPPORTED` and `MISSING` data
+/// arms nothing: the reducer cannot disarm a deadline once armed, and a false
+/// breach would force a full market exit a second later.
+const fn arms(quality: Quality) -> bool {
+    actionable(quality) || matches!(quality, Quality::Stale)
+}
+
+/// The manage window (`STRATEGY.md` §7-1 세션 창): KR 09:00–15:40
+/// (`REGULAR` and the closing auction), US `REGULAR`.
+fn manage_window(market: MarketId, session: Option<SessionState>) -> bool {
+    matches!(
+        (market, session),
+        (
+            MarketId::Kr,
+            Some(SessionState::Regular | SessionState::CloseAuction)
+        ) | (MarketId::Us, Some(SessionState::Regular))
+    )
+}
+
+/// Whether an order can match: KR continuous matching and the closing auction
+/// until it ends at 15:30 (`KR_SESSION_COMPLETE`) — between 15:30 and 15:40
+/// the manage window is open but nothing matches — and US `REGULAR`.
+fn matching_window(market: MarketId, session: Option<SessionState>, now_ns: i64) -> bool {
+    match (market, session) {
+        (MarketId::Kr, Some(SessionState::Regular))
+        | (MarketId::Us, Some(SessionState::Regular)) => true,
+        (MarketId::Kr, Some(SessionState::CloseAuction)) => {
+            local_minute(now_ns, market_tz(market)) < KR_SESSION_COMPLETE
+        }
+        _ => false,
+    }
+}
+
+fn deadline_passed(lot: &ManagedLot, now: i64) -> bool {
+    lot.state.protection_due_ns().is_some_and(|due| now > due)
+}
+
+/// Refuses a calendar that is not `market`'s.
+fn same_market(calendar: &dyn MarketCalendar, market: MarketId) -> Result<(), ManageError> {
+    if calendar.market() == market {
+        return Ok(());
+    }
+    Err(ManageError::Calendar(format!(
+        "a {} calendar for {} lots",
+        calendar.market().code(),
+        market.code()
+    )))
+}
+
+fn gates_of<'g>(gates: &'g ManageGates, lot: &ManagedLot) -> Result<&'g AccountGates, ManageError> {
+    gates
+        .accounts
+        .get(lot.account.account_id())
+        .ok_or_else(|| ManageError::AccountGatesMissing {
+            account_id: lot.account.account_id().to_owned(),
+        })
+}
+
+/// A rule-id-led, length-framed digest.
+fn framed_digest(rule: &str, lines: &[&str]) -> String {
+    let mut buf = format!("{rule}\n");
+    for line in lines {
+        buf.push_str(&line.len().to_string());
+        buf.push(':');
+        buf.push_str(line);
+        buf.push('\n');
+    }
+    digest(buf.as_bytes())
+}
+
+fn observation(label: &str, value: Fixed) -> Result<NumericObservation, ManageError> {
+    NumericObservation::new(label, i128::from(value.raw()), value.scale()).map_err(tape_error)
+}
+
+/// `value` on `scale`, rounded **up** when it has finer digits: a larger ATR
+/// puts every ATR-derived stop lower, so the rounding never tightens one.
+fn ceil_to_scale(value: Fixed, scale: u8) -> Result<Price, DomainError> {
+    if value.scale() <= scale {
+        return value.normalize_to(scale);
+    }
+    let factor = 10_i64
+        .checked_pow(u32::from(value.scale() - scale))
+        .ok_or(DomainError::NumericOverflow)?;
+    value
+        .round_to_tick(factor, RoundMode::Up)?
+        .normalize_to(scale)
+}
+
+/// Records a hold once per lot, cause and reason.
+fn hold(work: &mut Work<'_>, lot: &mut ManagedLot, cause: Cause, reason: HoldReason) {
+    hold_with(work, lot, cause, reason, None);
+}
+
+/// [`hold`] with the evidence beside it.
+fn hold_with(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    cause: Cause,
+    reason: HoldReason,
+    detail: Option<String>,
+) {
+    let mark = HoldMark { cause, reason };
+    if lot.memory.last_hold != Some(mark) {
+        lot.memory.last_hold = Some(mark);
+        work.output(ManageOutput::Held {
+            position_id: lot.position_id.clone(),
+            cause,
+            reason,
+            detail,
+        });
+    }
+}
+
+/// Records an escalation once per episode: `raised` is the episode's flag in
+/// the lot's memory, and it is cleared where the condition is seen to end.
+fn escalate(
+    work: &mut Work<'_>,
+    position_id: &str,
+    raised: &mut bool,
+    cause: Cause,
+    reason: HoldReason,
+    detail: String,
+) {
+    if !*raised {
+        *raised = true;
+        work.output(ManageOutput::Held {
+            position_id: position_id.to_owned(),
+            cause,
+            reason,
+            detail: Some(detail),
+        });
+    }
+}
+
+/// The trading day of `at`, when the calendar knows it as open.
+fn trading_date(calendar: &dyn MarketCalendar, at_ns: i64) -> Option<NaiveDate> {
+    calendar
+        .trading_day(at_ns)
+        .ok()
+        .flatten()
+        .map(|day| day.date)
+}
+
+/// Counts the session of an in-window observation of a lot that holds shares.
+fn note_session(lot: &mut ManagedLot, calendar: &dyn MarketCalendar, at_ns: i64) {
+    let Some(date) = trading_date(calendar, at_ns) else {
+        return;
+    };
+    if lot.memory.last_session != Some(date) {
+        lot.memory.last_session = Some(date);
+        lot.memory.sessions_seen = lot.memory.sessions_seen.saturating_add(1);
+    }
+}
+
+/// The lattice's facts for one decision instant.
+fn manage_facts(
+    lot: &ManagedLot,
+    calendar: &dyn MarketCalendar,
+    now: i64,
+    forecast: Option<Forecast>,
+) -> Result<ManageFacts, ManageError> {
+    let trading_days_held = match (lot.memory.entry_date, trading_date(calendar, now)) {
+        (Some(entry), Some(today)) => trading_days_between(calendar, entry, today)
+            .map_err(|error| ManageError::Calendar(error.to_string()))?,
+        _ => None,
+    };
+    Ok(ManageFacts::new(ManageFactsInput {
+        market: lot.market(),
+        stage: lot.memory.stage,
+        high_water: lot.memory.high_water,
+        atr_at_entry: lot.memory.atr_at_entry,
+        bars_held: lot.memory.bars_held(),
+        trading_days_held,
+        entry_structure_lo: lot.memory.entry_structure_lo,
+        target_at_entry: lot.memory.target_at_entry,
+        lean: forecast.map(|forecast| forecast.lean),
+        forecast_axes: forecast.map_or(0, |forecast| forecast.axes),
+    })?)
+}
+
+/// A `MarketData` event. The probe key is never fed: `evaluate` reads the
+/// price and the swing low only.
+fn market_event(ordering: OrderingKey, last: Price, structure_low: Option<Price>) -> PositionEvent {
+    PositionEvent::MarketData {
+        ordering,
+        last,
+        structure_low,
+    }
+}
+
+fn probe_key() -> OrderingKey {
+    OrderingKey {
+        engine_delivery_seq: 0,
+        priority_class: PriorityClass::HotMarket.as_u8(),
+        source_seq: 0,
+        stable_id: "probe".to_owned(),
+    }
+}
+
+/// Feeds the engine clock, then the price: the deadline a breach arms is
+/// measured from this instant, and the facts that armed it are kept.
+#[allow(clippy::too_many_arguments)]
+fn feed_price(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    now: i64,
+    source_seq: u64,
+    price: Price,
+    structure_low: Option<Price>,
+    quality: Quality,
+    facts: &[EventId],
+    policy: &dyn PositionPolicy,
+) -> Result<Transition<PositionState, PositionIntent>, ManageError> {
+    if now != lot.state.clock_ns() {
+        let ordering = work.key(PriorityClass::Position, 0, format!("clock:{now}"))?;
+        reduce(
+            lot,
+            &PositionEvent::Clock {
+                ordering,
+                now_ns: now,
+            },
+            Quality::Healthy,
+            &HoldPolicy,
+        )?;
+    }
+    let armed = lot.state.protection_due_ns().is_some();
+    let stable = facts.first().map_or("mark", EventId::as_str).to_owned();
+    let ordering = work.key(
+        PriorityClass::HotMarket,
+        source_seq,
+        format!("mark:{stable}"),
+    )?;
+    let transition = reduce(
+        lot,
+        &market_event(ordering, price, structure_low),
+        quality,
+        policy,
+    )?;
+    if !armed && lot.state.protection_due_ns().is_some() {
+        lot.memory.breach_facts = facts.to_vec();
+    }
+    Ok(transition)
+}
+
+// ── gates ────────────────────────────────────────────────────────────────────
+
+/// What a decision would send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    /// ③, the deadline fallback, a human protective command.
+    Protective,
+    /// A discretionary `MARKET` exit.
+    Discretionary,
+    /// A `LIMIT` take-profit.
+    Reduce,
+    /// A stop move: no order.
+    Raise,
+}
+
+fn action_of(fired: &Fired) -> Action {
+    match &fired.proposal {
+        Proposal::Exit {
+            purpose: Purpose::ProtectiveExit,
+        } => Action::Protective,
+        Proposal::Exit { .. } => Action::Discretionary,
+        Proposal::Reduce { .. } => Action::Reduce,
+        Proposal::RaiseStop { .. } => Action::Raise,
+    }
+}
+
+/// The gates of one decision (module doc, "Gates") but the working sell,
+/// which needs the other lots.
+struct Judge {
+    /// The manage window: the lattice may decide.
+    session_ok: bool,
+    /// Matching: an order may be sent.
+    matching_ok: bool,
+    /// The session said `HALTED`.
+    halted: bool,
+    draining: bool,
+    instrument: InstrumentGates,
+    market: MarketId,
+    now_ns: i64,
+}
+
+impl Judge {
+    fn new(
+        gates: &ManageGates,
+        account: &AccountGates,
+        lot: &ManagedLot,
+        session: Option<SessionState>,
+        now_ns: i64,
+    ) -> Judge {
+        Judge {
+            session_ok: manage_window(lot.market(), session),
+            matching_ok: matching_window(lot.market(), session, now_ns),
+            halted: session == Some(SessionState::Halted),
+            draining: gates.draining,
+            instrument: account
+                .instruments
+                .get(lot.instrument())
+                .copied()
+                .unwrap_or(InstrumentGates::UNKNOWN),
+            market: lot.market(),
+            now_ns,
+        }
+    }
+
+    /// The first gate that refuses `action` on data that is (`data_ok`) or is
+    /// not actionable.
+    fn hold(&self, action: Action, data_ok: bool) -> Option<HoldReason> {
+        if !self.session_ok || (action != Action::Raise && !self.matching_ok) {
+            return Some(HoldReason::SessionClosed);
+        }
+        if !data_ok {
+            return Some(HoldReason::DataNotActionable);
+        }
+        let order = matches!(action, Action::Discretionary | Action::Reduce);
+        if !order {
+            return None;
+        }
+        if self.draining {
+            return Some(HoldReason::Draining);
+        }
+        if !self.instrument.truth_fresh {
+            return Some(HoldReason::TruthNotFresh);
+        }
+        let stale = match self.instrument.market_event_ns {
+            Some(event) if event <= self.now_ns => self.now_ns - event >= ESCALATE_TIER_NS,
+            _ => true,
+        };
+        if stale {
+            return Some(HoldReason::StaleEscalation);
+        }
+        match (action, self.instrument.quote) {
+            (Action::Discretionary, QuoteState::Absent | QuoteState::Unusable)
+            | (Action::Reduce, QuoteState::Unusable) => Some(HoldReason::QuoteUnusable),
+            _ => None,
+        }
+    }
+
+    /// The conditions a sell issued now goes out under.
+    fn context(&self) -> IssueContext {
+        IssueContext {
+            date: local_datetime(self.now_ns, market_tz(self.market)).date_naive(),
+            truth_fresh: self.instrument.truth_fresh,
+            halted: self.halted,
+        }
+    }
+}
+
+// ── cancels ──────────────────────────────────────────────────────────────────
+
+/// Decides every cancel request of a call once, at its end, from each order's
+/// final state: an order the venue holds (`SUBMITTED`/`ACK`/`PARTIAL`), with a
+/// cancel wanted and no attempt in flight. A cancel decided inside the call
+/// could name an order a later fact of the same call finished, and the host
+/// refuses a whole tick that cancels an order no venue works.
+fn flush_cancels(work: &mut Work<'_>) {
+    let mut sent = Vec::new();
+    for lot in work.book.lots.values_mut() {
+        let tracks = lot.memory.buys.iter_mut().chain(
+            lot.memory
+                .exits
+                .iter_mut()
+                .map(|(id, t)| (id, &mut t.order)),
+        );
+        for (intent_id, track) in tracks {
+            if let Some(reason) = track.cancel_wanted
+                && !track.cancel_sent
+                && track.at_venue()
+            {
+                track.cancel_sent = true;
+                sent.push(ManageOutput::Cancel {
+                    position_id: lot.position_id.clone(),
+                    intent_id: intent_id.clone(),
+                    reason,
+                });
+            }
+        }
+    }
+    work.batch.outputs.extend(sent);
+}
+
+fn track_mut<'l>(lot: &'l mut ManagedLot, intent_id: &str) -> Option<&'l mut OrderTrack> {
+    if lot.memory.buys.contains_key(intent_id) {
+        return lot.memory.buys.get_mut(intent_id);
+    }
+    lot.memory
+        .exits
+        .get_mut(intent_id)
+        .map(|ticket| &mut ticket.order)
+}
+
+/// Wants a cancel of `lot`'s order `intent_id`; [`flush_cancels`] sends it at
+/// the end of the call when the order can take it.
+fn want_cancel(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    intent_id: &str,
+    reason: CancelReason,
+) -> Result<(), ManageError> {
+    if track_mut(lot, intent_id).is_none() {
+        // A rung order this module never issued: its first sight is the
+        // reducer's request, and the reducer calls it working.
+        lot.memory.buys.insert(
+            intent_id.to_owned(),
+            OrderTrack {
+                state: None,
+                ..OrderTrack::issued()
+            },
+        );
+        work.book
+            .intents
+            .insert(intent_id.to_owned(), lot.position_id.clone());
+    }
+    let track =
+        track_mut(lot, intent_id).ok_or(ManageError::Internal("a cancel names no order"))?;
+    if track.cancel_wanted.is_none() {
+        track.cancel_wanted = Some(reason);
+    }
+    Ok(())
+}
+
+/// The cancels a transition asks for: every `ReapRung` and `CancelEntry`.
+fn reap(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    transition: &Transition<PositionState, PositionIntent>,
+    reason: CancelReason,
+) -> Result<(), ManageError> {
+    for intent in &transition.intents {
+        match intent {
+            PositionIntent::CancelEntry { order_id, .. } => {
+                want_cancel(work, lot, order_id.as_str(), reason)?;
+            }
+            PositionIntent::ReapRung { rung, .. } => {
+                let order = lot
+                    .state
+                    .ladder()
+                    .by_id(rung)
+                    .and_then(|(_, planned)| planned.order())
+                    .map(|order| order.order_id().as_str().to_owned())
+                    .ok_or(ManageError::Internal("a reaped rung names no order"))?;
+                want_cancel(work, lot, &order, reason)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A protective decision found a sell working: every resting `LIMIT`
+/// take-profit of the account and instrument is asked to cancel.
+fn cancel_first(work: &mut Work<'_>, lot: &mut ManagedLot) -> Result<(), ManageError> {
+    fn resting(each: &ManagedLot) -> Vec<String> {
+        each.memory
+            .exits
+            .iter()
+            .filter(|(_, ticket)| {
+                ticket.order.working()
+                    && ticket.registered == Purpose::Reduce
+                    && ticket.limit.is_some()
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+    for id in resting(lot) {
+        want_cancel(work, lot, &id, CancelReason::ProtectCancelFirst)?;
+    }
+    let others: Vec<String> = work
+        .book
+        .lots
+        .values()
+        .filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+                && !resting(other).is_empty()
+        })
+        .map(|other| other.position_id.clone())
+        .collect();
+    for id in others {
+        let mut other = work.take(&id)?;
+        for intent in resting(&other) {
+            want_cancel(work, &mut other, &intent, CancelReason::ProtectCancelFirst)?;
+        }
+        work.put(other);
+    }
+    Ok(())
+}
+
+// ── decisions ────────────────────────────────────────────────────────────────
+
+/// One PM decision's provenance.
+struct Decision<'a> {
+    cause: Cause,
+    actor: ActionActor,
+    facts: Vec<EventId>,
+    class: PriorityClass,
+    source_seq: u64,
+    at_ns: i64,
+    account: &'a AccountGates,
+    /// The conditions a sell it issues goes out under.
+    context: IssueContext,
+}
+
+impl Decision<'_> {
+    /// `pm:<lot>:<cause>:<decision_at_ns>`: the PM item id, and for a sell the
+    /// intent id.
+    fn id(&self, lot: &ManagedLot) -> String {
+        format!(
+            "pm:{}:{}:{}",
+            lot.lot_id.as_str(),
+            self.cause.code(),
+            self.at_ns
+        )
+    }
+
+    fn fingerprint(&self, package: &PmPackage, lot: &ManagedLot) -> String {
+        let mut lines = vec![lot.position_id.as_str(), self.cause.code()];
+        lines.extend(self.facts.iter().map(EventId::as_str));
+        stock_domain::fingerprint::compute(&package.abi, &framed_digest(DECISION_RULE, &lines))
+    }
+}
+
+/// What a decision sells.
+#[derive(Clone, Copy)]
+struct Sell {
+    qty: Qty,
+    limit: Option<Price>,
+    purpose: Purpose,
+    registered: Purpose,
+    stop_to: Option<Price>,
+}
+
+/// Turns a decision's transition into its outputs: the sell it emitted or the
+/// stop it raised, and the cancels it asked for.
+fn absorb(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    transition: &Transition<PositionState, PositionIntent>,
+) -> Result<(), ManageError> {
+    let mut sell: Option<Sell> = None;
+    let mut stop_to = None;
+    for intent in &transition.intents {
+        match intent {
+            PositionIntent::OrderIntent {
+                side: Side::Sell,
+                qty,
+                limit,
+                purpose,
+                ..
+            } => {
+                let emitted = Sell {
+                    qty: *qty,
+                    limit: *limit,
+                    purpose: *purpose,
+                    registered: *purpose,
+                    stop_to: None,
+                };
+                if sell.replace(emitted).is_some() {
+                    return Err(ManageError::Internal("one decision emitted two sells"));
+                }
+            }
+            PositionIntent::OrderIntent { .. } => {
+                return Err(ManageError::Internal("a management decision never buys"));
+            }
+            PositionIntent::StopMoved { to, .. } => stop_to = Some(*to),
+            _ => {}
+        }
+    }
+    reap(work, lot, transition, CancelReason::ExitWithdrawsBuy)?;
+    match sell {
+        Some(mut sell) => {
+            sell.stop_to = stop_to;
+            emit_exit(work, lot, decision, &sell)
+        }
+        None => match stop_to {
+            Some(to) => emit_raise(work, lot, decision, to),
+            None => Ok(()),
+        },
+    }
+}
+
+/// The `ENTRY_PM_INTENT` link of a decision and its item.
+fn pm_link(
+    work: &mut Work<'_>,
+    lot: &ManagedLot,
+    decision: &Decision<'_>,
+    numeric: Vec<NumericObservation>,
+) -> Result<(TapeLink, StepItem), ManageError> {
+    let package = work.package(lot)?;
+    let id = decision.id(lot);
+    let ordering = work.key(decision.class, decision.source_seq, id.clone())?;
+    let item = StepItem::new(
+        StepKind::EntryPmIntent,
+        id,
+        decision.fingerprint(package, lot),
+        ordering,
+        numeric,
+    )
+    .map_err(tape_error)?;
+    let mut link = TapeLink::new(
+        Some(lot.memory.entry.scenario_link.clone()),
+        decision.facts.clone(),
+        item.clone(),
+    );
+    if let Some(after) = &lot.memory.last_mutation_link {
+        link = link.with_after(after.clone());
+    }
+    Ok((link, item))
+}
+
+/// A stop raise: a PM link with no order under it.
+fn emit_raise(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    to: Price,
+) -> Result<(), ManageError> {
+    let (link, _) = pm_link(work, lot, decision, vec![observation("stop", to)?])?;
+    work.link(link);
+    Ok(())
+}
+
+/// A sell: the PM and order links, the plan, the reducer registration. The
+/// quantity is cut to the durable lot ledger's (module doc, "Durable ledger");
+/// every caller has checked there is room, and has escalated when the lot is
+/// ahead of the ledger.
+fn emit_exit(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    sell: &Sell,
+) -> Result<(), ManageError> {
+    let intent_id = decision.id(lot);
+    if work.book.intents.contains_key(&intent_id) {
+        return Err(ManageError::Internal("an exit decision id repeats"));
+    }
+    let reservation = sell
+        .limit
+        .or(lot.state.mark())
+        .unwrap_or(lot.state.avg_price());
+    if reservation.scale() != decision.account.money_scale {
+        return Err(ManageError::ScaleMismatch(format!(
+            "{} prices are at scale {}, the account's money at {}",
+            lot.position_id,
+            reservation.scale(),
+            decision.account.money_scale
+        )));
+    }
+    let position_revision = decision
+        .account
+        .position_revisions
+        .get(lot.lot_id.as_str())
+        .copied()
+        .ok_or_else(|| ManageError::PositionRevisionMissing {
+            lot_id: lot.lot_id.as_str().to_owned(),
+        })?;
+    let ledger = decision
+        .account
+        .ledger_qty
+        .get(lot.lot_id.as_str())
+        .map_or(0, |ledger| ledger.raw());
+    let qty = Qty::new(sell.qty.raw().min(ledger), sell.qty.scale())?;
+    if qty.raw() <= 0 {
+        return Err(ManageError::Internal(
+            "a sell was planned beyond the durable ledger",
+        ));
+    }
+    let sell = &Sell { qty, ..*sell };
+
+    let mut numeric = vec![observation("qty", sell.qty)?];
+    if let Some(limit) = sell.limit {
+        numeric.push(observation("limit", limit)?);
+    }
+    if let Some(stop) = sell.stop_to {
+        numeric.push(observation("stop", stop)?);
+    }
+    let (pm, pm_item) = pm_link(work, lot, decision, numeric.clone())?;
+    let package = work.package(lot)?;
+    let order_key = work.key(
+        PriorityClass::Execution,
+        decision.source_seq,
+        intent_id.clone(),
+    )?;
+    let order_item = StepItem::new(
+        StepKind::OrderIntent,
+        intent_id.clone(),
+        decision.fingerprint(package, lot),
+        order_key.clone(),
+        numeric,
+    )
+    .map_err(tape_error)?;
+    let order = TapeLink::new(Some(pm.link_id.clone()), Vec::new(), order_item);
+
+    let mut facts = lot.memory.entry.root_facts.clone();
+    for fact in &decision.facts {
+        if !facts.contains(fact) {
+            facts.push(fact.clone());
+        }
+    }
+    let step = DecisionStep::new(
+        facts,
+        vec![
+            lot.memory.entry.candidate_item.clone(),
+            lot.memory.entry.scenario_item.clone(),
+            pm_item,
+        ],
+    )
+    .map_err(tape_error)?;
+    let pin = lot.state.pin().clone();
+    let intent = StrategyIntent::new(
+        IntentId::new(intent_id.clone()).map_err(plan_error)?,
+        StrategyId::new(pin.management_owner_strategy()).map_err(plan_error)?,
+        pin,
+        Some(lot.lot_id.clone()),
+        lot.account.clone(),
+        lot.state.instrument_id().clone(),
+        Side::Sell,
+        sell.qty,
+        sell.limit,
+        order_key,
+    )
+    .map_err(plan_error)?
+    .with_provenance(ActionProvenance {
+        book: lot.memory.book,
+        actor: decision.actor,
+    });
+    let plan = ExecutionPlan {
+        intents: vec![intent],
+        intent_revision: 1,
+        expected_account_revision: decision.account.account_revision,
+        expected_position_revision: position_revision,
+        purpose: sell.purpose,
+        tif: TimeInForce::Day,
+        reservation_price: reservation,
+        fee_budget: Money::new(0, reservation.scale())?,
+        decision: step,
+    };
+    // `commit_tick` pairs every plan with the `ORDER_INTENT` link whose item id
+    // is the order's intent id; the pair is this module's to keep.
+    if plan.order().map_err(plan_error)?.intent_id() != intent_id {
+        return Err(ManageError::Internal(
+            "a plan's order is not its ORDER_INTENT link's intent",
+        ));
+    }
+
+    let ordering = work.key(
+        PriorityClass::Execution,
+        decision.source_seq,
+        format!("register:{intent_id}"),
+    )?;
+    reduce(
+        lot,
+        &PositionEvent::ExitOrderSubmitted {
+            ordering,
+            order_id: OrderId::new(intent_id.clone())?,
+            qty: sell.qty,
+            purpose: sell.registered,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    lot.memory.exits.insert(
+        intent_id.clone(),
+        ExitTicket {
+            cause: decision.cause,
+            purpose: sell.purpose,
+            registered: sell.registered,
+            qty: sell.qty,
+            limit: sell.limit,
+            issued: decision.context,
+            order: OrderTrack::issued(),
+        },
+    );
+    work.book.intents.insert(intent_id, lot.position_id.clone());
+    work.link(pm);
+    work.link(order);
+    work.output(ManageOutput::Plan {
+        position_id: lot.position_id.clone(),
+        cause: decision.cause,
+        plan: Box::new(plan),
+    });
+    Ok(())
+}
+
+/// The shares the durable lot ledger lets `lot` sell (module doc, "Durable
+/// ledger"): escalates `LEDGER_BEHIND` once per episode while the lot holds
+/// more, and ends the episode once it does not.
+fn ledger_check(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    account: &AccountGates,
+    cause: Cause,
+) -> i64 {
+    let ledger = account
+        .ledger_qty
+        .get(lot.lot_id.as_str())
+        .map_or(0, |ledger| ledger.raw());
+    let held = lot.state.qty().raw();
+    if held > ledger {
+        let detail = format!("the lot holds {held} shares, the durable lot ledger {ledger}");
+        escalate(
+            work,
+            &lot.position_id,
+            &mut lot.memory.ledger_behind,
+            cause,
+            HoldReason::LedgerBehind,
+            detail,
+        );
+    } else {
+        lot.memory.ledger_behind = false;
+    }
+    ledger
+}
+
+/// The refusal a running re-issue backoff still holds a protective sell back
+/// for (module doc, "Re-issue backoff"). A backoff whose refusal may no longer
+/// hold — another trading day, truth restored, a halt lifted — is dropped.
+fn backoff_holds(lot: &mut ManagedLot, context: &IssueContext, now: i64) -> Option<String> {
+    let backoff = lot.memory.backoff.as_ref()?;
+    let changed = context.date != backoff.context.date
+        || (context.truth_fresh && !backoff.context.truth_fresh)
+        || (backoff.context.halted && !context.halted);
+    if changed {
+        lot.memory.backoff = None;
+        return None;
+    }
+    (now < backoff.until_ns).then(|| backoff.refusal.clone())
+}
+
+/// Starts or lengthens the re-issue backoff after protective sell `intent_id`
+/// was refused at `at_ns`: `REISSUE_BACKOFF_BASE_MS`, doubled per refusal in a
+/// row under the same context, never above `REISSUE_BACKOFF_CAP_MS`.
+fn back_off(lot: &mut ManagedLot, intent_id: &str, refusal: &str, at_ns: i64) {
+    let Some(ticket) = lot.memory.exits.get(intent_id) else {
+        return;
+    };
+    if ticket.purpose != Purpose::ProtectiveExit {
+        return;
+    }
+    let context = ticket.issued;
+    let refusals = match &lot.memory.backoff {
+        Some(previous) if previous.context == context => previous.refusals.saturating_add(1),
+        _ => 1,
+    };
+    lot.memory.backoff = Some(Backoff {
+        refusal: refusal.to_owned(),
+        refusals,
+        until_ns: at_ns.saturating_add(backoff_wait_ns(refusals)),
+        context,
+    });
+}
+
+/// The wait after the `refusals`-th refusal in a row: the base, doubled per
+/// refusal after the first, never above the cap.
+fn backoff_wait_ns(refusals: u32) -> i64 {
+    let cap = u64::from(REISSUE_BACKOFF_CAP_MS);
+    let mut wait = u64::from(REISSUE_BACKOFF_BASE_MS);
+    for _ in 1..refusals {
+        if wait >= cap {
+            break;
+        }
+        wait = wait.saturating_mul(2);
+    }
+    i64::try_from(wait.min(cap).saturating_mul(1_000_000)).unwrap_or(i64::MAX)
+}
+
+/// The `PM_PROTECTION` fallback of a lot whose deadline has passed: the clock
+/// is fed and the reducer's protective exit becomes a plan — unless nothing
+/// matches now, the lot's truth is unknown, a sell is still working, a
+/// re-issue backoff runs or the durable ledger holds nothing to sell, which
+/// keep it waiting with the deadline still pending.
+fn fallback(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judge: &Judge,
+    account: &AccountGates,
+    now: i64,
+) -> Result<(), ManageError> {
+    let cause = Cause::ProtectionDeadline;
+    if lot.memory.contradicted {
+        hold(work, lot, cause, HoldReason::LotContradiction);
+        return Ok(());
+    }
+    if !judge.matching_ok {
+        hold(work, lot, cause, HoldReason::SessionClosed);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        hold(work, lot, cause, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    if work.sell_working(lot) {
+        cancel_first(work, lot)?;
+        hold(work, lot, cause, HoldReason::ExitWorking);
+        return Ok(());
+    }
+    let context = judge.context();
+    if let Some(refusal) = backoff_holds(lot, &context, now) {
+        hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
+        return Ok(());
+    }
+    if ledger_check(work, lot, account, cause) <= 0 {
+        return Ok(());
+    }
+    let facts = lot.memory.breach_facts.clone();
+    let ordering = work.key(PriorityClass::Position, 0, format!("clock:{now}"))?;
+    let transition = reduce(
+        lot,
+        &PositionEvent::Clock {
+            ordering,
+            now_ns: now,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    lot.memory.last_hold = None;
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts,
+        class: PriorityClass::Position,
+        source_seq: 0,
+        at_ns: now,
+        account,
+        context,
+    };
+    absorb(work, lot, &decision, &transition)
+}
+
+/// The engine clock for one lot whose deadline has passed.
+fn clock_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    gates: &ManageGates,
+    session: Option<SessionState>,
+    now: i64,
+) -> Result<(), ManageError> {
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, session, now);
+    fallback(work, lot, &judge, account, now)
+}
+
+// ── entries ──────────────────────────────────────────────────────────────────
+
+fn open_lot(
+    work: &mut Work<'_>,
+    opening: &EntryOpening<'_>,
+    calendar: &dyn MarketCalendar,
+    at: Pit4,
+) -> Result<(), ManageError> {
+    let plan = opening.plan;
+    let draft = opening.draft;
+    let [intent] = plan.intents.as_slice() else {
+        return Err(ManageError::Entry {
+            intent_id: plan
+                .intents
+                .first()
+                .map_or_else(String::new, |intent| intent.intent_id().to_string()),
+            reason: "an entry plan carries exactly one intent".to_owned(),
+        });
+    };
+    let intent_id = intent.intent_id().as_str().to_owned();
+    let refuse = |reason: &str| ManageError::Entry {
+        intent_id: intent_id.clone(),
+        reason: reason.to_owned(),
+    };
+    if intent.side() != Side::Buy || plan.purpose != Purpose::Add {
+        return Err(refuse("an entry plan is an ADD BUY"));
+    }
+    let limit = intent
+        .limit()
+        .ok_or_else(|| refuse("an entry plan is a LIMIT order"))?;
+    let lot_id = intent
+        .lot_id()
+        .cloned()
+        .ok_or_else(|| refuse("an entry plan names its lot"))?;
+    let provenance = intent
+        .provenance()
+        .ok_or_else(|| refuse("an entry plan states its economic book"))?;
+    if intent.pin() != &draft.pin {
+        return Err(refuse("the plan's pin is not the draft's"));
+    }
+    if plan.decision != draft.decision {
+        return Err(refuse("the plan's decision is not the draft's prefix"));
+    }
+    let account = intent.account().clone();
+    let position_id = format!("{}:{}", account.account_id(), lot_id.as_str());
+    if let Some(existing) = work.book.lots.get(&position_id) {
+        if existing.memory.entry.intent_id == intent_id {
+            return Ok(());
+        }
+        return Err(ManageError::DuplicatePosition { position_id });
+    }
+    if work.book.intents.contains_key(&intent_id) {
+        return Err(ManageError::DuplicatePosition { position_id });
+    }
+    if calendar.market() != account.market() {
+        return Err(refuse("the calendar is another market's"));
+    }
+    let hash = draft.pin.package_hash();
+    let package = work
+        .packages
+        .get(hash)
+        .ok_or_else(|| ManageError::PackageNotLoaded {
+            package_hash: hash.to_owned(),
+        })?;
+    if matches!(package.grid, Grid::Accumulate) {
+        return Err(refuse("ACCUMULATE entries are not managed by this slice"));
+    }
+    let coordinates = draft.scenario.coordinates();
+    let stop = coordinates
+        .stop()
+        .ok_or_else(|| refuse("a SWING entry carries the scenario's stop"))?;
+    let scale = limit.scale();
+    for (field, price) in [
+        ("stop", Some(stop)),
+        ("target", coordinates.target()),
+        ("entry_structure_lo", opening.entry_structure_lo),
+    ] {
+        if price.is_some_and(|price| price.scale() != scale) {
+            return Err(ManageError::ScaleMismatch(format!(
+                "entry {intent_id}: {field} is not on the limit's grid"
+            )));
+        }
+    }
+    let per_share = limit
+        .raw()
+        .checked_sub(stop.raw())
+        .filter(|risk| *risk > 0)
+        .ok_or_else(|| refuse("the scenario's stop is not below the limit"))?;
+    let qty = intent.qty();
+    let budget = Money::new(
+        qty.raw()
+            .checked_mul(per_share)
+            .ok_or(DomainError::NumericOverflow)?,
+        scale,
+    )?;
+    let scenario_link = draft
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::ScenarioRevision)
+        .map(|link| link.link_id.clone())
+        .ok_or_else(|| refuse("the draft carries no scenario link"))?;
+    let candidate_item = draft
+        .decision
+        .item(StepKind::CandidateTransition)
+        .cloned()
+        .ok_or_else(|| refuse("the draft's decision has no candidate item"))?;
+    let scenario_item = draft
+        .decision
+        .item(StepKind::ScenarioRevision)
+        .cloned()
+        .ok_or_else(|| refuse("the draft's decision has no scenario item"))?;
+    let atr = match opening.atr {
+        Some(value) => {
+            let atr = ceil_to_scale(value, scale)?;
+            if atr.raw() <= 0 {
+                return Err(refuse("the entry ATR is not positive"));
+            }
+            Some(atr)
+        }
+        None => None,
+    };
+    let now = at.decision_at_ns();
+    let opened_at_seq = work.key(PriorityClass::Execution, 0, format!("open:{intent_id}"))?;
+    let state = PositionState::open_entry(EntryOpen {
+        pin: draft.pin.clone(),
+        instrument_id: intent.instrument_id().clone(),
+        order_id: OrderId::new(intent_id.clone())?,
+        qty,
+        limit_price: limit,
+        initial_stop: Some(stop),
+        initial_risk_1r: budget,
+        sleeve: Sleeve::Swing,
+        reservation: Reservation::new(ReservationClass::HardReserved, qty, limit)?,
+        opened_at_seq,
+        clock_ns: now,
+    })?;
+    let memory = ManageMemory {
+        market: account.market(),
+        book: provenance.book,
+        candidate_id: draft.candidate_id.clone(),
+        entry: EntryRecord {
+            intent_id: intent_id.clone(),
+            candidate_item,
+            scenario_item,
+            scenario_link,
+            root_facts: draft.decision.market_fact_ids().to_vec(),
+            filled: false,
+        },
+        buys: BTreeMap::from([(intent_id.clone(), OrderTrack::issued())]),
+        exits: BTreeMap::new(),
+        stage: LadderStage::InitialRisk,
+        high_water: None,
+        first_fill_ns: None,
+        sessions_seen: 0,
+        last_session: None,
+        entry_date: trading_date(calendar, now),
+        atr_at_entry: atr,
+        target_at_entry: coordinates.target(),
+        entry_structure_lo: opening.entry_structure_lo,
+        last_bar_end_ns: None,
+        last_mutation_link: None,
+        breach_facts: Vec::new(),
+        last_hold: None,
+        protect_commands: BTreeMap::new(),
+        deferred: Vec::new(),
+        backoff: None,
+        ledger_behind: false,
+        reconcile_stuck: false,
+        contradicted: false,
+        closed: false,
+    };
+    work.book.intents.insert(intent_id, position_id.clone());
+    work.put(ManagedLot {
+        position_id,
+        account,
+        lot_id,
+        state,
+        memory,
+        applied_cursor: 0,
+    });
+    Ok(())
+}
+
+// ── execution ────────────────────────────────────────────────────────────────
+
+fn apply_fact(work: &mut Work<'_>, fact: &ExecutionFact) -> Result<(), ManageError> {
+    let Some(position_id) = work.book.intents.get(&fact.intent_id).cloned() else {
+        if !work.batch.unowned.contains(&fact.intent_id) {
+            work.batch.unowned.push(fact.intent_id.clone());
+        }
+        return Ok(());
+    };
+    let mut lot = work.take(&position_id)?;
+    let result = fact_step(work, &mut lot, fact);
+    work.put(lot);
+    result
+}
+
+fn fact_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+) -> Result<(), ManageError> {
+    if fact.causal_seq <= lot.applied_cursor {
+        return Ok(());
+    }
+    let mismatch = |reason: String| ManageError::Execution {
+        causal_seq: fact.causal_seq,
+        reason,
+    };
+    if fact.account_id != lot.account.account_id()
+        || &fact.instrument_id != lot.state.instrument_id()
+    {
+        return Err(mismatch(format!(
+            "{} {} is not position {}",
+            fact.account_id, fact.instrument_id, lot.position_id
+        )));
+    }
+    let buy = lot.memory.buys.contains_key(&fact.intent_id);
+    let side = if buy { Side::Buy } else { Side::Sell };
+    if fact.side != side {
+        return Err(mismatch(format!(
+            "intent {} is a {side} of the lot, the fact says {}",
+            fact.intent_id, fact.side
+        )));
+    }
+    // Everything below is about the lot's books, not the caller's input: a
+    // fact they cannot take freezes this lot and no other (module doc,
+    // "Contradictions").
+    let restated = restated_fill(lot, fact);
+    let track = track_mut(lot, &fact.intent_id).ok_or(ManageError::Internal(
+        "an indexed intent has no order in its lot",
+    ))?;
+    track.state = Some(fact.state);
+    if fact.order_id.is_some() {
+        track.broker_order_id = fact.order_id.clone();
+    }
+    match &fact.event {
+        OrderEvent::CancelRequested => track.cancel_sent = true,
+        // The venue answered the attempt: a cancel still wanted is asked again
+        // at the end of the call (the host numbers it as the next attempt).
+        OrderEvent::CancelRejected => track.cancel_sent = false,
+        OrderEvent::ReconcileResolved {
+            counted_fill_ids: Some(counted),
+            ..
+        } => track.reconciled_fills = counted.iter().cloned().collect(),
+        _ => {}
+    }
+    lot.applied_cursor = fact.causal_seq;
+    if lot.state.phase().is_terminal() {
+        return closed_fact(work, lot, fact, restated);
+    }
+    isolated(work, lot, fact)
+}
+
+/// One fact for a lot that has closed. Its record moving, a restatement of a
+/// fill the lot counted, and a reconciliation that states the lot's own record
+/// are nothing new — the last lifts a freeze; shares moving, or a
+/// reconciliation that disagrees, contradict the closed books.
+fn closed_fact(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+    restated: bool,
+) -> Result<(), ManageError> {
+    if !matches!(fact.event, OrderEvent::ReconcileResolved { .. }) {
+        if moves(&fact.event) && !restated {
+            contradiction(work, lot, fact, "the lot closed before it");
+        }
+        return Ok(());
+    }
+    let record = order_record(lot, &fact.intent_id)?;
+    let stated = (fact.cumulative_filled, fact.remaining, fact.cancelled);
+    if record == Some(stated) {
+        if lot.memory.contradicted {
+            lot.memory.contradicted = false;
+            replay_deferred(work, lot)?;
+        }
+        return Ok(());
+    }
+    let why = format!(
+        "the closed lot's record is not the broker's {} filled, {} cancelled",
+        fact.cumulative_filled.raw(),
+        fact.cancelled.raw()
+    );
+    contradiction(work, lot, fact, &why);
+    Ok(())
+}
+
+/// What one lot's step may change, as it was before the step: the lot, the
+/// call's outputs, links and sequence, and — before a decision — the
+/// account's other lots of the instrument, whose resting take-profits a
+/// protective decision asks to cancel ([`cancel_first`]).
+struct Checkpoint {
+    lot: ManagedLot,
+    siblings: Vec<ManagedLot>,
+    outputs: usize,
+    links: usize,
+    cursor: u64,
+}
+
+impl Checkpoint {
+    /// Before a fact, which touches its own lot only.
+    fn fact(work: &Work<'_>, lot: &ManagedLot) -> Checkpoint {
+        Checkpoint {
+            lot: lot.clone(),
+            siblings: Vec::new(),
+            outputs: work.batch.outputs.len(),
+            links: work.batch.links.len(),
+            cursor: work.cursor,
+        }
+    }
+
+    /// Before a decision.
+    fn decision(work: &Work<'_>, lot: &ManagedLot) -> Checkpoint {
+        Checkpoint {
+            siblings: work
+                .book
+                .lots
+                .values()
+                .filter(|other| {
+                    other.position_id != lot.position_id
+                        && other.account == lot.account
+                        && other.instrument() == lot.instrument()
+                })
+                .cloned()
+                .collect(),
+            ..Checkpoint::fact(work, lot)
+        }
+    }
+
+    /// Puts it all back.
+    fn restore(self, work: &mut Work<'_>, lot: &mut ManagedLot) {
+        *lot = self.lot;
+        for sibling in self.siblings {
+            work.put(sibling);
+        }
+        work.batch.outputs.truncate(self.outputs);
+        work.batch.links.truncate(self.links);
+        work.cursor = self.cursor;
+        // An order the failed step indexed that the restored lot does not
+        // know would make every later fact of it a defect.
+        let position_id = lot.position_id.clone();
+        let known = &lot.memory;
+        work.book.intents.retain(|intent, owner| {
+            *owner != position_id
+                || known.buys.contains_key(intent)
+                || known.exits.contains_key(intent)
+        });
+    }
+}
+
+/// The reducer's part of one fact, with its failure kept to this lot: when
+/// the books cannot take it, the lot's state, the call's outputs, links and
+/// sequence are as they were before the fact, and the lot is frozen on a
+/// `LOT_CONTRADICTION`. Only an exhausted sequence — the caller's, shared by
+/// every lot — refuses the call.
+fn isolated(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+) -> Result<(), ManageError> {
+    let checkpoint = Checkpoint::fact(work, lot);
+    match feed(work, lot, fact) {
+        Err(error) if !matches!(error, ManageError::SeqExhausted) => {
+            checkpoint.restore(work, lot);
+            contradiction(work, lot, fact, &error.to_string());
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// One lot's part of a decision call, with its failure kept to this lot
+/// (module doc, "Contradictions"): when the lot's books refuse the decision,
+/// the lot, the lots it touched and the call's outputs, links and sequence
+/// are as they were before it ([`Checkpoint::decision`]), and the lot is
+/// frozen on a `LOT_CONTRADICTION` under `cause`, once per episode, with
+/// `what` and the refusal as detail. A refusal that is the caller's
+/// ([`ManageError::is_callers`]) refuses the call.
+fn contained(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    cause: Cause,
+    what: &str,
+    step: impl FnOnce(&mut Work<'_>, &mut ManagedLot) -> Result<(), ManageError>,
+) -> Result<(), ManageError> {
+    let checkpoint = Checkpoint::decision(work, lot);
+    match step(work, lot) {
+        Err(error) if !error.is_callers() => {
+            checkpoint.restore(work, lot);
+            escalate(
+                work,
+                &lot.position_id,
+                &mut lot.memory.contradicted,
+                cause,
+                HoldReason::LotContradiction,
+                format!("{what}: {error}"),
+            );
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Freezes the lot on a fact its books cannot take (module doc,
+/// "Contradictions"): recorded once per episode, with the fact and why.
+fn contradiction(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &ExecutionFact, why: &str) {
+    let detail = format!(
+        "{} of {} ({}): {why}",
+        event_name(&fact.event),
+        fact.intent_id,
+        fact.event_id
+    );
+    escalate(
+        work,
+        &lot.position_id,
+        &mut lot.memory.contradicted,
+        Cause::Execution,
+        HoldReason::LotContradiction,
+        detail,
+    );
+}
+
+/// An execution event's contract name, for evidence.
+const fn event_name(event: &OrderEvent) -> &'static str {
+    match event {
+        OrderEvent::PreflightPassed => "PREFLIGHT_PASSED",
+        OrderEvent::PreflightDenied { .. } => "PREFLIGHT_DENIED",
+        OrderEvent::Submitted { .. } => "SUBMITTED",
+        OrderEvent::Ack => "ACK",
+        OrderEvent::Fill { .. } => "FILL",
+        OrderEvent::CancelRequested => "CANCEL_REQUESTED",
+        OrderEvent::CancelAck { .. } => "CANCEL_ACK",
+        OrderEvent::CancelRejected => "CANCEL_REJECTED",
+        OrderEvent::Rejected { .. } => "REJECTED",
+        OrderEvent::Unknown { .. } => "UNKNOWN",
+        OrderEvent::ReconcileResolved { .. } => "RECONCILE_RESOLVED",
+    }
+}
+
+/// The reducer's own record of one of the lot's orders: cumulative filled,
+/// shares still working, cumulative cancelled. `None` for an order the lot's
+/// books do not hold.
+fn order_record(lot: &ManagedLot, intent_id: &str) -> Result<Option<(Qty, Qty, Qty)>, ManageError> {
+    let order_id = OrderId::new(intent_id.to_owned())?;
+    if let Some(entry) = lot.state.entry()
+        && entry.order_id() == &order_id
+    {
+        let order = entry.order();
+        return Ok(Some((
+            order.cumulative_filled(),
+            order.remaining_qty(),
+            order.cancelled_qty(),
+        )));
+    }
+    match lot.state.exit_orders().get(&order_id) {
+        Some(exit) => Ok(Some((
+            exit.filled(),
+            Qty::new(exit.outstanding_raw(), exit.qty().scale())?,
+            exit.cancelled(),
+        ))),
+        None => Ok(None),
+    }
+}
+
+/// Whether an event moves shares or claims; the others only move the order's
+/// own record.
+const fn moves(event: &OrderEvent) -> bool {
+    !matches!(
+        event,
+        OrderEvent::PreflightPassed
+            | OrderEvent::Submitted { .. }
+            | OrderEvent::Ack
+            | OrderEvent::CancelRequested
+            | OrderEvent::CancelRejected
+    )
+}
+
+/// A named fill the order's latest reconciliation already counted: execd
+/// replays every observed fill right after a `ReconcileResolved`
+/// (`service/durable/chain.rs`), and those shares are in the lot already.
+fn restated_fill(lot: &ManagedLot, fact: &ExecutionFact) -> bool {
+    let OrderEvent::Fill { fill_id, .. } = &fact.event else {
+        return false;
+    };
+    let track = lot.memory.buys.get(&fact.intent_id).or_else(|| {
+        lot.memory
+            .exits
+            .get(&fact.intent_id)
+            .map(|ticket| &ticket.order)
+    });
+    track.is_some_and(|track| track.reconciled_fills.contains(fill_id))
+}
+
+/// The reducer's part of one fact — now, or, while the lot's broker truth is
+/// unknown or its books contradicted, once a reconciliation has resolved it
+/// (module doc, "Unknown broker truth", "Contradictions"): the reducer refuses
+/// fills, cancellations and refusals of a lot in `UNKNOWN_RECOVERY`, and a
+/// frozen lot's books take nothing but truth.
+fn feed(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+) -> Result<(), ManageError> {
+    if (lot.state.phase() == PositionPhase::UnknownRecovery || lot.memory.contradicted)
+        && !matches!(fact.event, OrderEvent::ReconcileResolved { .. })
+    {
+        lot.memory.deferred.push(fact.clone());
+        return Ok(());
+    }
+    let buy = lot.memory.buys.contains_key(&fact.intent_id);
+    translate(work, lot, fact, buy)?;
+    settle(work, lot, fact)
+}
+
+/// Applies, in arrival order, the facts held back while the lot's broker truth
+/// was unknown. One that finds the lot unknown or frozen again is held back
+/// again; one that moves shares of a lot that has closed meanwhile, or that
+/// the books cannot take, freezes the lot and keeps the rest held back.
+fn replay_deferred(work: &mut Work<'_>, lot: &mut ManagedLot) -> Result<(), ManageError> {
+    for fact in std::mem::take(&mut lot.memory.deferred) {
+        if lot.state.phase().is_terminal() && !lot.memory.contradicted {
+            if moves(&fact.event) && !restated_fill(lot, &fact) {
+                contradiction(
+                    work,
+                    lot,
+                    &fact,
+                    "held back while the lot's truth was unknown, it came after the lot closed",
+                );
+            }
+            continue;
+        }
+        isolated(work, lot, &fact)?;
+    }
+    Ok(())
+}
+
+/// The status of the lot's buy order `order_id` (the entry's or a rung's).
+fn buy_status(lot: &ManagedLot, order_id: &OrderId) -> Option<(RungStatus, Qty)> {
+    if let Some(entry) = lot.state.entry()
+        && entry.order_id() == order_id
+    {
+        return Some((entry.status(), entry.order().remaining_qty()));
+    }
+    lot.state
+        .ladder()
+        .by_order(order_id)
+        .and_then(|(_, rung)| Some((rung.status(), rung.order()?.remaining_qty())))
+}
+
+/// Puts a working buy order in `CANCEL_PENDING` in the reducer's book — the
+/// first half of the pair an acknowledgement answers. Its cancel intent is not
+/// forwarded: execd already holds the cancel, or the order is already over.
+fn cancel_pending(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+    order_id: &OrderId,
+) -> Result<(), ManageError> {
+    if buy_status(lot, order_id).is_some_and(|(status, _)| status == RungStatus::Working) {
+        let ordering = work.key(
+            PriorityClass::Execution,
+            fact.causal_seq,
+            format!("exec:{}:cancel-requested", fact.event_id),
+        )?;
+        reduce(
+            lot,
+            &PositionEvent::CancelRequested {
+                ordering,
+                order_id: order_id.clone(),
+            },
+            Quality::Healthy,
+            &HoldPolicy,
+        )?;
+    }
+    Ok(())
+}
+
+/// One execution fact as reducer events (module doc, "Order keys").
+fn translate(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+    buy: bool,
+) -> Result<(), ManageError> {
+    let order_id = OrderId::new(fact.intent_id.clone())?;
+    let source = fact.causal_seq;
+    let stable = |tag: &str| format!("exec:{}:{tag}", fact.event_id);
+    match &fact.event {
+        OrderEvent::PreflightPassed | OrderEvent::Submitted { .. } | OrderEvent::Ack => Ok(()),
+        OrderEvent::CancelRequested => {
+            if buy {
+                cancel_pending(work, lot, fact, &order_id)?;
+            }
+            Ok(())
+        }
+        OrderEvent::Fill {
+            fill_id,
+            qty,
+            price,
+            ..
+        } => apply_fill(work, lot, fact, &order_id, fill_id, *qty, *price),
+        OrderEvent::CancelAck { cancelled_qty } => {
+            if buy {
+                cancel_pending(work, lot, fact, &order_id)?;
+                let ordering = work.key(PriorityClass::Execution, source, stable("cancel-ack"))?;
+                reduce(
+                    lot,
+                    &PositionEvent::CancelAck {
+                        ordering,
+                        order_id,
+                        released_qty: *cancelled_qty,
+                    },
+                    Quality::Healthy,
+                    &HoldPolicy,
+                )?;
+            } else {
+                exit_cancelled(work, lot, fact, order_id)?;
+            }
+            Ok(())
+        }
+        OrderEvent::CancelRejected => {
+            if buy {
+                let ordering =
+                    work.key(PriorityClass::Execution, source, stable("cancel-rejected"))?;
+                let transition = reduce(
+                    lot,
+                    &PositionEvent::CancelRejected { ordering, order_id },
+                    Quality::Healthy,
+                    &HoldPolicy,
+                )?;
+                // Under a kill the reducer asks again: the next attempt.
+                reap(work, lot, &transition, CancelReason::KillRestingBuy)?;
+            }
+            Ok(())
+        }
+        OrderEvent::Rejected { .. } | OrderEvent::PreflightDenied { .. } => {
+            if buy {
+                let remaining = buy_status(lot, &order_id)
+                    .filter(|(status, _)| status.is_open())
+                    .map(|(_, remaining)| remaining);
+                if let Some(remaining) = remaining.filter(|remaining| remaining.raw() > 0) {
+                    cancel_pending(work, lot, fact, &order_id)?;
+                    let ordering = work.key(PriorityClass::Execution, source, stable("refused"))?;
+                    reduce(
+                        lot,
+                        &PositionEvent::CancelAck {
+                            ordering,
+                            order_id,
+                            released_qty: remaining,
+                        },
+                        Quality::Healthy,
+                        &HoldPolicy,
+                    )?;
+                }
+            } else {
+                exit_cancelled(work, lot, fact, order_id)?;
+            }
+            Ok(())
+        }
+        OrderEvent::Unknown { .. } => {
+            let ordering = work.key(PriorityClass::Execution, source, stable("unknown"))?;
+            reduce(
+                lot,
+                &PositionEvent::LostAck {
+                    ordering,
+                    order_id: Some(order_id),
+                },
+                Quality::Healthy,
+                &HoldPolicy,
+            )?;
+            Ok(())
+        }
+        OrderEvent::ReconcileResolved {
+            avg_fill_price,
+            counted_fill_ids,
+            ..
+        } => {
+            // The answer states this order's truth later than any of its facts
+            // held back meanwhile: those are superseded, not replayed.
+            lot.memory
+                .deferred
+                .retain(|held| held.intent_id != fact.intent_id);
+            let answer = Answer {
+                order: &fact.intent_id,
+                cumulative: fact.cumulative_filled,
+                remaining: fact.remaining,
+                cancelled: fact.cancelled,
+                average: *avg_fill_price,
+                counted: counted_fill_ids.clone(),
+            };
+            reconcile(work, lot, fact, &answer, "reconciled")
+        }
+    }
+}
+
+/// Applies one reconciliation answer: the lot's broker truth, what the
+/// reducer's records then say it traded, and — once the lot has left
+/// `UNKNOWN_RECOVERY` — the facts held back meanwhile. An answer that leaves
+/// the lot unknown — one its books cannot state, or one the reducer refuses
+/// into recovery — is escalated once per episode.
+fn reconcile(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+    answer: &Answer<'_>,
+    tag: &str,
+) -> Result<(), ManageError> {
+    // An answer that cannot be priced leaves the lot as it is: an unknown cost
+    // is not a known one (`IMP-CODE-RULES` §10).
+    let stated = reconciled_truth(lot, answer)?;
+    let applied = stated.is_some();
+    if let Some(truth) = stated {
+        let ordering = work.key(
+            PriorityClass::Execution,
+            fact.causal_seq,
+            format!("exec:{}:{tag}", fact.event_id),
+        )?;
+        reduce(
+            lot,
+            &PositionEvent::Reconciled {
+                ordering,
+                broker_truth: truth,
+            },
+            Quality::Healthy,
+            &HoldPolicy,
+        )?;
+        note_fills(lot, fact)?;
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        let detail = if applied {
+            format!(
+                "the reconciliation of {} left the lot unresolved",
+                answer.order
+            )
+        } else {
+            format!(
+                "the reconciliation of {} ({} filled, {} cancelled) cannot be stated in this lot's books",
+                answer.order,
+                answer.cumulative.raw(),
+                answer.cancelled.raw()
+            )
+        };
+        escalate(
+            work,
+            &lot.position_id,
+            &mut lot.memory.reconcile_stuck,
+            Cause::Reconcile,
+            HoldReason::ReconcileUnrepresentable,
+            detail,
+        );
+        return Ok(());
+    }
+    lot.memory.reconcile_stuck = false;
+    // Truth the books took lifts a freeze; an answer they could not state
+    // does not.
+    if applied {
+        lot.memory.contradicted = false;
+    }
+    replay_deferred(work, lot)
+}
+
+/// Restates the order's latest reconciliation from the lot's own record of it
+/// after the reducer held the name of shares that answer counted without one:
+/// listed in an attributed truth, the held fill is promoted without moving a
+/// share, and the lot leaves `UNKNOWN_RECOVERY`.
+fn restate_reconcile(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+) -> Result<(), ManageError> {
+    let order_id = OrderId::new(fact.intent_id.clone())?;
+    let (cumulative, remaining, cancelled) = order_record(lot, &fact.intent_id)?.ok_or(
+        ManageError::Internal("a restated fill names no order of the lot"),
+    )?;
+    let reconciled = lot
+        .memory
+        .buys
+        .get(&fact.intent_id)
+        .or_else(|| {
+            lot.memory
+                .exits
+                .get(&fact.intent_id)
+                .map(|ticket| &ticket.order)
+        })
+        .map(|track| track.reconciled_fills.clone())
+        .unwrap_or_default();
+    let of_order = |facts: Option<&stock_position::FillFacts>| {
+        facts.is_some_and(|facts| facts.order_id() == Some(&order_id))
+    };
+    let mut counted: Vec<FillId> = lot
+        .state
+        .fills()
+        .ids()
+        .filter(|id| of_order(lot.state.fills().get(id)))
+        .cloned()
+        .collect();
+    counted.extend(
+        lot.state
+            .pending_fills()
+            .ids()
+            .filter(|id| reconciled.contains(*id) && of_order(lot.state.pending_fills().get(id)))
+            .cloned(),
+    );
+    let answer = Answer {
+        order: &fact.intent_id,
+        cumulative,
+        remaining,
+        cancelled,
+        average: None,
+        counted: Some(counted),
+    };
+    reconcile(work, lot, fact, &answer, "restated")
+}
+
+/// What the reducer's own order records now say the lot has traded, whether a
+/// fill event or a reconciliation said it: the entry's first bought share
+/// starts the bar high-water window, and a take-profit that sold shares moves
+/// the lot up the ladder — once, whichever way its fills arrived.
+fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) -> Result<(), ManageError> {
+    let bought = lot
+        .state
+        .entry()
+        .is_some_and(|entry| entry.order().cumulative_filled().raw() > 0);
+    if bought && lot.memory.first_fill_ns.is_none() {
+        lot.memory.first_fill_ns = Some(fact.occurred_at_ns);
+    }
+    let order_id = OrderId::new(fact.intent_id.clone())?;
+    let sold = lot
+        .state
+        .exit_orders()
+        .get(&order_id)
+        .is_some_and(|exit| exit.filled().raw() > 0);
+    if sold {
+        let cause = lot
+            .memory
+            .exits
+            .get(&fact.intent_id)
+            .map(|ticket| ticket.cause);
+        lot.memory.stage = match (cause, lot.memory.stage) {
+            (Some(Cause::Rule(Rule::TakeProfit1)), LadderStage::InitialRisk) => {
+                LadderStage::Tp1Locked
+            }
+            (Some(Cause::Rule(Rule::TakeProfit2)), LadderStage::Tp1Locked) => LadderStage::Runner,
+            (_, stage) => stage,
+        };
+    }
+    Ok(())
+}
+
+/// A sell the broker, or preflight before it, will not work any further: the
+/// order's cumulative cancelled quantity returns to the lot.
+fn exit_cancelled(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+    order_id: OrderId,
+) -> Result<(), ManageError> {
+    if fact.cancelled.raw() == 0 {
+        return Ok(());
+    }
+    let ordering = work.key(
+        PriorityClass::Execution,
+        fact.causal_seq,
+        format!("exec:{}:exit-cancelled", fact.event_id),
+    )?;
+    reduce(
+        lot,
+        &PositionEvent::ExitOrderCancelled {
+            ordering,
+            order_id,
+            cancelled_qty: fact.cancelled,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    // Shares this sell was to sell are unsold: a human command it answered is
+    // unanswered again, and is acted on when the runner presents it next.
+    lot.memory
+        .protect_commands
+        .retain(|_, answered_by| *answered_by != fact.intent_id);
+    if let OrderEvent::PreflightDenied { reason } | OrderEvent::Rejected { reason } = &fact.event {
+        back_off(lot, &fact.intent_id, reason, fact.occurred_at_ns);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_fill(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+    order_id: &OrderId,
+    fill_id: &FillId,
+    qty: Qty,
+    price: Price,
+) -> Result<(), ManageError> {
+    let restated = restated_fill(lot, fact);
+    if restated && lot.state.fills().get(fill_id).is_some() {
+        // execd's replay of a fill the reconciliation counted and this lot
+        // applied already: nothing new, and its restatement may state another
+        // remainder, which the reducer would read as a contradiction.
+        return Ok(());
+    }
+    let ordering = work.key(
+        PriorityClass::Execution,
+        fact.causal_seq,
+        format!("fill:{fill_id}"),
+    )?;
+    let event = if fact.remaining.raw() > 0 {
+        PositionEvent::PartialFill {
+            ordering,
+            fill_id: fill_id.clone(),
+            order_id: order_id.clone(),
+            side: fact.side,
+            filled_qty: qty,
+            remaining_qty: fact.remaining,
+            price,
+        }
+    } else {
+        PositionEvent::Fill {
+            ordering,
+            fill_id: fill_id.clone(),
+            order_id: order_id.clone(),
+            side: fact.side,
+            qty,
+            price,
+        }
+    };
+    let transition = match reduce(lot, &event, Quality::Healthy, &HoldPolicy) {
+        Ok(transition) => transition,
+        // The same fill stated again moves nothing: the reducer's replay answer.
+        Err(ManageError::Position(PositionError::DuplicateFill(_))) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    reap(work, lot, &transition, CancelReason::ExitWithdrawsBuy)?;
+    if !matches!(
+        transition.reason,
+        ReasonCode::FillApplied | ReasonCode::PartialFillApplied
+    ) {
+        if restated && lot.state.phase() == PositionPhase::UnknownRecovery {
+            // The reducer held the name of shares the reconciliation counted
+            // without one; the same answer, restated, lets it promote it.
+            return restate_reconcile(work, lot, fact);
+        }
+        // Held for attribution: nothing moved, so nothing mutated.
+        return Ok(());
+    }
+    // A fill of this lot: the venue works its orders again, so whatever a
+    // re-issue backoff was waiting out is over.
+    lot.memory.backoff = None;
+    note_fills(lot, fact)?;
+    fill_links(work, lot, fact, fill_id, qty, price)
+}
+
+/// `FILL` → `POSITION_MUTATION` for one applied fill.
+fn fill_links(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+    fill_id: &FillId,
+    qty: Qty,
+    price: Price,
+) -> Result<(), ManageError> {
+    let package = work.package(lot)?;
+    let fingerprint = stock_domain::fingerprint::compute(
+        &package.abi,
+        &framed_digest(
+            EXECUTION_RULE,
+            &[
+                lot.position_id.as_str(),
+                fact.event_id.as_str(),
+                fill_id.as_str(),
+            ],
+        ),
+    );
+    let fill_key = work.key(PriorityClass::Execution, fact.causal_seq, fill_id.as_str())?;
+    let fill_item = StepItem::new(
+        StepKind::Fill,
+        fill_id.as_str(),
+        fingerprint.clone(),
+        fill_key,
+        vec![observation("qty", qty)?, observation("price", price)?],
+    )
+    .map_err(tape_error)?;
+    let fill = TapeLink::new(
+        Some(TapeLink::link_id_for(
+            StepKind::OrderIntent,
+            &fact.intent_id,
+        )),
+        vec![EventId::new(fact.event_id.clone()).map_err(tape_error)?],
+        fill_item,
+    );
+    let mutation_id = format!("{}@{}", lot.position_id, fill_id);
+    let mutation_key = work.key(
+        PriorityClass::Position,
+        fact.causal_seq,
+        mutation_id.clone(),
+    )?;
+    let mutation_item = StepItem::new(
+        StepKind::PositionMutation,
+        mutation_id,
+        fingerprint,
+        mutation_key,
+        vec![observation("qty_after", lot.state.qty())?],
+    )
+    .map_err(tape_error)?;
+    let mutation = TapeLink::new(Some(fill.link_id.clone()), Vec::new(), mutation_item);
+    lot.memory.last_mutation_link = Some(mutation.link_id.clone());
+    work.link(fill);
+    work.link(mutation);
+    Ok(())
+}
+
+/// The candidate and lifecycle consequences of a fact: the entry's first fill,
+/// the lot's close and its outcome link.
+fn settle(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+) -> Result<(), ManageError> {
+    let bought = lot
+        .state
+        .entry()
+        .is_some_and(|entry| entry.order().cumulative_filled().raw() > 0);
+    if bought && !lot.memory.entry.filled {
+        lot.memory.entry.filled = true;
+        work.output(ManageOutput::Candidate(CandidateMove::Active {
+            candidate: lot.memory.candidate_id.clone(),
+        }));
+    }
+    if lot.state.phase() != PositionPhase::Closed || lot.memory.closed {
+        return Ok(());
+    }
+    lot.memory.closed = true;
+    if !lot.memory.entry.filled {
+        work.output(ManageOutput::Candidate(CandidateMove::Released {
+            candidate: lot.memory.candidate_id.clone(),
+            reason: ENTRY_UNFILLED,
+        }));
+    }
+    if let Some(parent) = lot.memory.last_mutation_link.clone() {
+        let package = work.package(lot)?;
+        let fingerprint = stock_domain::fingerprint::compute(
+            &package.abi,
+            &framed_digest(
+                EXECUTION_RULE,
+                &[lot.position_id.as_str(), fact.event_id.as_str(), "outcome"],
+            ),
+        );
+        let ordering = work.key(
+            PriorityClass::Position,
+            fact.causal_seq,
+            lot.position_id.clone(),
+        )?;
+        let item = StepItem::new(
+            StepKind::Outcome,
+            lot.position_id.clone(),
+            fingerprint,
+            ordering,
+            Vec::new(),
+        )
+        .map_err(tape_error)?;
+        work.link(TapeLink::new(Some(parent), Vec::new(), item));
+    }
+    work.output(ManageOutput::Closed {
+        position_id: lot.position_id.clone(),
+    });
+    Ok(())
+}
+
+/// One order's broker figures, as a reconciliation states them.
+struct Answer<'a> {
+    /// The answered order's intent id.
+    order: &'a str,
+    cumulative: Qty,
+    remaining: Qty,
+    cancelled: Qty,
+    /// The broker's average fill price for the order, when it reports one.
+    average: Option<Price>,
+    /// The fills its cumulative counts; `None` = no fill identity stated.
+    counted: Option<Vec<FillId>>,
+}
+
+/// The lot's broker truth after an order-level reconciliation: the answered
+/// order's figures, every other live order's own, and the net of all of them
+/// by order key. `None` when it cannot be stated — a lot with rung orders, a
+/// net below zero, new bought shares without a broker average.
+fn reconciled_truth(
+    lot: &ManagedLot,
+    answer: &Answer<'_>,
+) -> Result<Option<BrokerTruth>, ManageError> {
+    let state = &lot.state;
+    if state
+        .ladder()
+        .rungs()
+        .iter()
+        .any(|rung| rung.order().is_some())
+    {
+        return Ok(None);
+    }
+    let key = answer.order;
+    let average = answer.average;
+    let counted = &answer.counted;
+    let answered = (answer.cumulative, answer.remaining, answer.cancelled);
+    let mut orders = Vec::new();
+    let mut bought: i64 = 0;
+    let mut sold: i64 = 0;
+    let mut bought_changed = false;
+    if let Some(entry) = state.entry() {
+        let progress = entry.order();
+        let named = entry.order_id().as_str() == key;
+        let (cum, rem, can) = if named {
+            answered
+        } else {
+            (
+                progress.cumulative_filled(),
+                progress.remaining_qty(),
+                progress.cancelled_qty(),
+            )
+        };
+        bought_changed = named && cum != progress.cumulative_filled();
+        bought = cum.raw();
+        if named || entry.status().is_open() {
+            orders.push(ReconciledOrder {
+                order_id: entry.order_id().clone(),
+                cumulative_filled: cum,
+                remaining: rem,
+                cancelled: can,
+                counted_fill_ids: if named { counted.clone() } else { None },
+            });
+        }
+    }
+    for (order_id, exit) in state.exit_orders() {
+        let named = order_id.as_str() == key;
+        let (cum, rem, can) = if named {
+            answered
+        } else {
+            (
+                exit.filled(),
+                Qty::new(exit.outstanding_raw(), 0)?,
+                exit.cancelled(),
+            )
+        };
+        sold = sold
+            .checked_add(cum.raw())
+            .ok_or(DomainError::NumericOverflow)?;
+        if named || exit.outstanding_raw() > 0 {
+            orders.push(ReconciledOrder {
+                order_id: order_id.clone(),
+                cumulative_filled: cum,
+                remaining: rem,
+                cancelled: can,
+                counted_fill_ids: if named { counted.clone() } else { None },
+            });
+        }
+    }
+    let net = bought
+        .checked_sub(sold)
+        .ok_or(DomainError::NumericOverflow)?;
+    if net < 0 || !orders.iter().any(|order| order.order_id.as_str() == key) {
+        return Ok(None);
+    }
+    let avg_price = if bought_changed {
+        match average {
+            Some(average) if average.raw() > 0 && average.scale() == state.avg_price().scale() => {
+                average
+            }
+            _ => return Ok(None),
+        }
+    } else {
+        state.avg_price()
+    };
+    Ok(Some(BrokerTruth {
+        qty: Qty::new(net, 0)?,
+        avg_price,
+        orders,
+    }))
+}
+
+// ── bars ─────────────────────────────────────────────────────────────────────
+
+/// One `on_bar` call's inputs.
+struct BarView<'a> {
+    view: &'a TruthView,
+    forecast: Option<Forecast>,
+    bars: &'a BarStore,
+    calendar: &'a dyn MarketCalendar,
+    gates: &'a ManageGates,
+    at: Pit4,
+}
+
+/// The lattice on one closed trigger bar for one lot.
+fn bar_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    input: &BarView<'_>,
+) -> Result<(), ManageError> {
+    let package = work.package(lot)?;
+    let tf = package.trigger_tf;
+    if input.bars.capacity(tf).is_none() {
+        return Err(ManageError::BarStoreUnfit(tf));
+    }
+    let view = input.view;
+    let Some((capability, fact)) = view
+        .facts
+        .iter()
+        .find(|(capability, _)| bar_timeframe(capability) == Some(tf))
+    else {
+        return Ok(());
+    };
+    let Some(bar) = input.bars.latest_completed(&view.instrument, tf) else {
+        return Ok(());
+    };
+    if bar.provenance.occurred_at_ns != fact.occurred_at_ns
+        || bar.provenance.revision != fact.revision
+    {
+        return Ok(());
+    }
+    let end = bar.provenance.occurred_at_ns;
+    if matches!(
+        lot.state.phase(),
+        PositionPhase::Closed | PositionPhase::Exiting
+    ) || lot.state.qty().raw() <= 0
+        || lot.memory.first_fill_ns.is_some_and(|first| end <= first)
+        || lot.memory.last_bar_end_ns.is_some_and(|last| end <= last)
+    {
+        return Ok(());
+    }
+    lot.memory.last_bar_end_ns = Some(end);
+    let now = input.at.decision_at_ns();
+    let account = gates_of(input.gates, lot)?;
+    let judge = Judge::new(input.gates, account, lot, view.session, now);
+    if lot.memory.contradicted {
+        hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    let params = match &package.grid {
+        Grid::Swing(params) => params,
+        Grid::Accumulate => {
+            hold(work, lot, Cause::Lattice, HoldReason::NoStopAccumulate);
+            return Ok(());
+        }
+    };
+    if lot.state.stop().is_none() {
+        return Err(lot.contract("a SWING lot without a stop"));
+    }
+    let close = bar.bar.close();
+    if close.scale() != lot.state.avg_price().scale() {
+        return Err(ManageError::ScaleMismatch(format!(
+            "{} bars are not on {}'s price grid",
+            tf, lot.position_id
+        )));
+    }
+    if deadline_passed(lot, now) {
+        return fallback(work, lot, &judge, account, now);
+    }
+    let quality = worse_of(
+        view.capabilities
+            .get(capability)
+            .map_or(Quality::Missing, |state| state.quality),
+        bar.provenance.quality,
+    );
+    let mut read = vec![fact_event_id(fact).map_err(tape_error)?];
+    let swings = view
+        .facts
+        .get(&CapabilityId(SWINGS.to_owned()))
+        .filter(|swings| actionable(swings.quality));
+    let swing_low = match swings.and_then(|swings| swings.values.get(SWING_LOW).copied()) {
+        Some(low) if low.scale() == close.scale() => Some(low),
+        Some(_) => {
+            return Err(ManageError::ScaleMismatch(format!(
+                "{SWINGS} is not on {}'s price grid",
+                lot.position_id
+            )));
+        }
+        None => None,
+    };
+    if let (Some(swings), Some(_)) = (swings, swing_low) {
+        read.push(fact_event_id(swings).map_err(tape_error)?);
+    }
+    if judge.session_ok {
+        note_session(lot, input.calendar, now);
+        // Only data a decision may read moves the excursion.
+        if actionable(quality) {
+            let seen = if lot
+                .memory
+                .first_fill_ns
+                .is_some_and(|first| bar.bar.ts_ns() >= first)
+            {
+                bar.bar.high()
+            } else {
+                close
+            };
+            lot.memory.high_water = Some(match lot.memory.high_water {
+                Some(high) if high.raw() >= seen.raw() => high,
+                _ => seen,
+            });
+        }
+    }
+    let policy = StrategyPolicy::with_facts(
+        **params,
+        manage_facts(lot, input.calendar, now, input.forecast)?,
+    );
+    let fired = policy.evaluate(&lot.state, &market_event(probe_key(), close, swing_low))?;
+    let Some(fired) = fired else {
+        if judge.session_ok {
+            lot.memory.last_hold = None;
+            if arms(quality) {
+                feed_price(
+                    work,
+                    lot,
+                    now,
+                    view.delivery_seq,
+                    close,
+                    swing_low,
+                    quality,
+                    &read,
+                    &HoldPolicy,
+                )?;
+            }
+        }
+        return Ok(());
+    };
+    let cause = Cause::Rule(fired.rule);
+    let action = action_of(&fired);
+    let working = action != Action::Raise && work.sell_working(lot);
+    let mut held = judge
+        .hold(action, actionable(quality))
+        .or(working.then_some(HoldReason::ExitWorking))
+        .map(|reason| (reason, None));
+    if held.is_none() && action == Action::Protective {
+        held = backoff_holds(lot, &judge.context(), now)
+            .map(|refusal| (HoldReason::ReissueBackoff, Some(refusal)));
+    }
+    // What the durable ledger lets this lot sell (module doc, "Durable
+    // ledger"): a protective exit is cut to it, the others wait for it.
+    let ledger_short = if held.is_none() && action != Action::Raise {
+        let ledger = ledger_check(work, lot, account, cause);
+        match (action, &fired.proposal) {
+            (Action::Protective, _) => ledger <= 0,
+            (_, Proposal::Reduce { qty, .. }) => qty.raw() > ledger,
+            _ => lot.state.qty().raw() > ledger,
+        }
+    } else {
+        false
+    };
+    if let Some((reason, detail)) = held {
+        if reason == HoldReason::ExitWorking && action == Action::Protective {
+            cancel_first(work, lot)?;
+        }
+        hold_with(work, lot, cause, reason, detail);
+        // The price still arms the deadline where an order could have gone —
+        // not outside matching, and not through data no decision may read.
+        if judge.matching_ok && (reason != HoldReason::DataNotActionable || arms(quality)) {
+            feed_price(
+                work,
+                lot,
+                now,
+                view.delivery_seq,
+                close,
+                swing_low,
+                quality,
+                &read,
+                &HoldPolicy,
+            )?;
+        }
+        return Ok(());
+    }
+    if ledger_short {
+        feed_price(
+            work,
+            lot,
+            now,
+            view.delivery_seq,
+            close,
+            swing_low,
+            quality,
+            &read,
+            &HoldPolicy,
+        )?;
+        return Ok(());
+    }
+    lot.memory.last_hold = None;
+    let transition = feed_price(
+        work,
+        lot,
+        now,
+        view.delivery_seq,
+        close,
+        swing_low,
+        quality,
+        &read,
+        &policy,
+    )?;
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts: read,
+        class: PriorityClass::Position,
+        source_seq: view.delivery_seq,
+        at_ns: now,
+        account,
+        context: judge.context(),
+    };
+    absorb(work, lot, &decision, &transition)
+}
+
+// ── marks ────────────────────────────────────────────────────────────────────
+
+/// ③ on one price for one lot, or its deadline fallback.
+fn mark_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    mark: &Mark<'_>,
+    calendar: &dyn MarketCalendar,
+    gates: &ManageGates,
+    at: Pit4,
+) -> Result<(), ManageError> {
+    if matches!(
+        lot.state.phase(),
+        PositionPhase::Closed | PositionPhase::Exiting
+    ) || lot.state.qty().raw() <= 0
+    {
+        return Ok(());
+    }
+    let now = at.decision_at_ns();
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, mark.session, now);
+    if lot.memory.contradicted {
+        hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    let package = work.package(lot)?;
+    let Grid::Swing(params) = &package.grid else {
+        return Ok(());
+    };
+    let stop = lot
+        .state
+        .stop()
+        .ok_or_else(|| lot.contract("a SWING lot without a stop"))?;
+    if mark.price.scale() != lot.state.avg_price().scale() {
+        return Err(ManageError::ScaleMismatch(format!(
+            "a mark of {} is not on its price grid",
+            lot.position_id
+        )));
+    }
+    if deadline_passed(lot, now) {
+        return fallback(work, lot, &judge, account, now);
+    }
+    if mark.price.raw() > stop.raw() {
+        return Ok(());
+    }
+    let cause = Cause::Rule(Rule::ProtectiveStop);
+    // Nothing matches: the breach neither sells nor arms; the next session's
+    // first price decides.
+    if !judge.matching_ok {
+        hold(work, lot, cause, HoldReason::SessionClosed);
+        return Ok(());
+    }
+    note_session(lot, calendar, now);
+    let read = vec![fact_event_id(mark.fact).map_err(tape_error)?];
+    let quality = mark.fact.quality;
+    let armed = lot.state.protection_due_ns().is_some();
+    let held = if !actionable(quality) {
+        Some((HoldReason::DataNotActionable, None))
+    } else if work.sell_working(lot) {
+        cancel_first(work, lot)?;
+        Some((HoldReason::ExitWorking, None))
+    } else {
+        backoff_holds(lot, &judge.context(), now)
+            .map(|refusal| (HoldReason::ReissueBackoff, Some(refusal)))
+    };
+    // A breach the lot cannot act on now arms the deadline, so the fallback
+    // answers it as soon as it can — unless the price is one no decision may
+    // read, which arms nothing.
+    let arm = match held {
+        Some((reason, detail)) => {
+            hold_with(work, lot, cause, reason, detail);
+            Some(reason != HoldReason::DataNotActionable || arms(quality))
+        }
+        None if ledger_check(work, lot, account, cause) <= 0 => Some(true),
+        None => None,
+    };
+    if let Some(arm) = arm {
+        if arm && !armed {
+            feed_price(
+                work,
+                lot,
+                now,
+                mark.delivery_seq,
+                mark.price,
+                None,
+                quality,
+                &read,
+                &HoldPolicy,
+            )?;
+        }
+        return Ok(());
+    }
+    let policy = StrategyPolicy::with_facts(**params, manage_facts(lot, calendar, now, None)?);
+    let fired = policy.evaluate(&lot.state, &market_event(probe_key(), mark.price, None))?;
+    if fired.is_none_or(|fired| fired.rule != Rule::ProtectiveStop) {
+        // The lattice cannot see this breach (a cost at or below the initial
+        // stop leaves it no 1R): the deadline it arms is the answer.
+        if !armed {
+            feed_price(
+                work,
+                lot,
+                now,
+                mark.delivery_seq,
+                mark.price,
+                None,
+                quality,
+                &read,
+                &HoldPolicy,
+            )?;
+        }
+        return Ok(());
+    }
+    lot.memory.last_hold = None;
+    let transition = feed_price(
+        work,
+        lot,
+        now,
+        mark.delivery_seq,
+        mark.price,
+        None,
+        quality,
+        &read,
+        &policy,
+    )?;
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts: read,
+        class: PriorityClass::Position,
+        source_seq: mark.delivery_seq,
+        at_ns: now,
+        account,
+        context: judge.context(),
+    };
+    absorb(work, lot, &decision, &transition)
+}
+
+// ── kill and human commands ──────────────────────────────────────────────────
+
+/// The kill switch for one lot: the reducer's latch and the cancels it asks
+/// for — the lot frozen alone when its books refuse the event ([`contained`]).
+/// A frozen lot's books take nothing but truth, yet its working buys still
+/// stop, whether it was frozen before this kill or by it: their cancel needs
+/// no book, only the venue's record of each order. The reducer's latch
+/// follows once a reconciliation lifts the freeze.
+fn kill_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    engaged: bool,
+    now: i64,
+    what: &str,
+) -> Result<(), ManageError> {
+    if !lot.memory.contradicted {
+        contained(work, lot, Cause::Kill, what, |work, lot| {
+            let ordering = work.key(PriorityClass::Safety, 0, format!("kill:{engaged}@{now}"))?;
+            let transition = reduce(
+                lot,
+                &PositionEvent::Kill { ordering, engaged },
+                Quality::Healthy,
+                &HoldPolicy,
+            )?;
+            reap(work, lot, &transition, CancelReason::KillRestingBuy)
+        })?;
+    }
+    if engaged && lot.memory.contradicted {
+        let working: Vec<String> = lot
+            .memory
+            .buys
+            .iter()
+            .filter(|(_, track)| track.working())
+            .map(|(intent_id, _)| intent_id.clone())
+            .collect();
+        for intent_id in working {
+            want_cancel(work, lot, &intent_id, CancelReason::KillRestingBuy)?;
+        }
+    }
+    Ok(())
+}
+
+/// A human command for the lot's whole quantity or more protects it; one for
+/// less reduces it.
+fn protect_cause(request: &ProtectRequest, lot: &ManagedLot) -> Cause {
+    if request.quantity.raw() >= lot.state.qty().raw() {
+        Cause::HumanProtect
+    } else {
+        Cause::HumanReduce
+    }
+}
+
+fn protect_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    request: &ProtectRequest,
+    session: Option<SessionState>,
+    gates: &ManageGates,
+    at: Pit4,
+) -> Result<(), ManageError> {
+    let now = at.decision_at_ns();
+    if now > request.expires_at_ns
+        || lot
+            .memory
+            .protect_commands
+            .contains_key(&request.command_id)
+        || lot.state.phase().is_terminal()
+    {
+        return Ok(());
+    }
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, session, now);
+    let cause = protect_cause(request, lot);
+    let full = cause == Cause::HumanProtect;
+    if lot.memory.contradicted {
+        hold(work, lot, cause, HoldReason::LotContradiction);
+        return Ok(());
+    }
+    if !judge.matching_ok {
+        hold(work, lot, cause, HoldReason::SessionClosed);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        hold(work, lot, cause, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::Exiting {
+        // The lot is already leaving under a full exit: the command is
+        // answered by that sell, for as long as it works.
+        let leaving = lot
+            .memory
+            .exits
+            .iter()
+            .find(|(_, ticket)| {
+                ticket.order.working()
+                    && matches!(ticket.registered, Purpose::Exit | Purpose::ProtectiveExit)
+            })
+            .map(|(intent_id, _)| intent_id.clone());
+        if let Some(intent_id) = leaving {
+            lot.memory
+                .protect_commands
+                .insert(request.command_id.clone(), intent_id);
+        }
+        return Ok(());
+    }
+    if work.sell_working(lot) {
+        cancel_first(work, lot)?;
+        hold(work, lot, cause, HoldReason::ExitWorking);
+        return Ok(());
+    }
+    let context = judge.context();
+    if let Some(refusal) = backoff_holds(lot, &context, now) {
+        hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
+        return Ok(());
+    }
+    // A lot that holds shares sells what the durable ledger lets it; one that
+    // holds none only withdraws its working buys.
+    if lot.state.qty().raw() > 0 && ledger_check(work, lot, account, cause) <= 0 {
+        return Ok(());
+    }
+    lot.memory.last_hold = None;
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Human,
+        facts: Vec::new(),
+        class: PriorityClass::Safety,
+        source_seq: 0,
+        at_ns: now,
+        account,
+        context,
+    };
+    let answered_by = decision.id(lot);
+    if full {
+        let ordering = work.key(
+            PriorityClass::Safety,
+            0,
+            format!("protect:{}", request.command_id),
+        )?;
+        let transition = reduce(
+            lot,
+            &PositionEvent::ExitRequested {
+                ordering,
+                reason: ExitReason::Protective,
+            },
+            Quality::Healthy,
+            &HoldPolicy,
+        )?;
+        absorb(work, lot, &decision, &transition)?;
+    } else {
+        emit_exit(
+            work,
+            lot,
+            &decision,
+            &Sell {
+                qty: request.quantity,
+                limit: None,
+                purpose: Purpose::ProtectiveExit,
+                registered: Purpose::Reduce,
+                stop_to: None,
+            },
+        )?;
+    }
+    // The command is answered by the sell it issued — or, for a lot with no
+    // share, by the withdrawal alone. A sell that ends unfilled opens it
+    // again (`exit_cancelled`).
+    let answer = if lot.memory.exits.contains_key(&answered_by) {
+        answered_by
+    } else {
+        String::new()
+    };
+    lot.memory
+        .protect_commands
+        .insert(request.command_id.clone(), answer);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_manage_window_is_the_regular_session_and_the_kr_closing_auction() {
+        for session in SessionState::ALL {
+            assert_eq!(
+                manage_window(MarketId::Kr, Some(session)),
+                matches!(session, SessionState::Regular | SessionState::CloseAuction),
+                "KR {session:?}"
+            );
+            assert_eq!(
+                manage_window(MarketId::Us, Some(session)),
+                session == SessionState::Regular,
+                "US {session:?}"
+            );
+        }
+        assert!(!manage_window(MarketId::Kr, None), "an unknown session");
+    }
+
+    /// KR orders match through the closing auction until 15:30; the manage
+    /// window runs to 15:40. US: the regular session.
+    #[test]
+    fn matching_ends_with_the_kr_closing_auction() {
+        let kst = |hms: &str| {
+            chrono::DateTime::parse_from_rfc3339(&format!("2026-09-21T{hms}+09:00"))
+                .expect("instant")
+                .timestamp_nanos_opt()
+                .expect("in range")
+        };
+        let auction = Some(SessionState::CloseAuction);
+        assert!(matching_window(MarketId::Kr, auction, kst("15:29:59")));
+        assert!(!matching_window(MarketId::Kr, auction, kst("15:30:00")));
+        assert!(!matching_window(MarketId::Kr, auction, kst("15:39:59")));
+        assert!(matching_window(
+            MarketId::Kr,
+            Some(SessionState::Regular),
+            kst("10:00:00")
+        ));
+        for session in [
+            SessionState::PreOpen,
+            SessionState::OpenAuction,
+            SessionState::AfterHours,
+            SessionState::Closed,
+            SessionState::Halted,
+        ] {
+            assert!(!matching_window(
+                MarketId::Kr,
+                Some(session),
+                kst("10:00:00")
+            ));
+        }
+        assert!(!matching_window(MarketId::Us, auction, kst("10:00:00")));
+        assert!(!matching_window(MarketId::Kr, None, kst("10:00:00")));
+    }
+
+    /// The lattice's order is the `STRUCTURE_FIRST` priority a `SWING_PM_V1`
+    /// package compiles to: `load` refuses any other.
+    #[test]
+    fn the_lattice_order_is_the_structure_first_priority() {
+        assert_eq!(
+            ExitPriority::StructureFirst.order(),
+            LATTICE_ORDER.as_slice()
+        );
+        assert_ne!(ExitPriority::Accumulate.order(), LATTICE_ORDER.as_slice());
+    }
+
+    /// 1 s, doubled per refusal in a row, capped at 60 s.
+    #[test]
+    fn the_reissue_wait_doubles_to_its_cap() {
+        let seconds = |refusals| backoff_wait_ns(refusals) / 1_000_000_000;
+        assert_eq!(
+            [1, 2, 3, 4, 5, 6, 7, 8].map(seconds),
+            [1, 2, 4, 8, 16, 32, 60, 60]
+        );
+        assert_eq!(seconds(u32::MAX), 60);
+        assert_eq!(seconds(0), 1, "never below the base");
+    }
+
+    /// Only a `STALE` price reaches the reducer among the data no decision may
+    /// read.
+    #[test]
+    fn only_a_stale_price_arms_the_deadline() {
+        for quality in Quality::ALL {
+            assert_eq!(
+                arms(quality),
+                matches!(
+                    quality,
+                    Quality::Healthy | Quality::Degraded | Quality::Stale
+                ),
+                "{quality:?}"
+            );
+        }
+    }
+
+    fn judge(instrument: InstrumentGates, draining: bool) -> Judge {
+        Judge {
+            session_ok: true,
+            matching_ok: true,
+            halted: false,
+            draining,
+            instrument,
+            market: MarketId::Kr,
+            now_ns: 100 * ESCALATE_TIER_NS,
+        }
+    }
+
+    const FRESH: InstrumentGates = InstrumentGates {
+        truth_fresh: true,
+        market_event_ns: Some(100 * ESCALATE_TIER_NS),
+        quote: QuoteState::Usable,
+    };
+
+    /// Every row of the gate table, protective first: nothing but the session
+    /// and the data hold a protective exit, the order gates hold the other two.
+    #[test]
+    fn the_gate_table_row_by_row() {
+        let all = [
+            Action::Protective,
+            Action::Discretionary,
+            Action::Reduce,
+            Action::Raise,
+        ];
+        for action in all {
+            assert_eq!(judge(FRESH, false).hold(action, true), None, "{action:?}");
+            assert_eq!(
+                judge(FRESH, false).hold(action, false),
+                Some(HoldReason::DataNotActionable),
+                "{action:?}"
+            );
+        }
+        let closed = Judge {
+            session_ok: false,
+            ..judge(FRESH, false)
+        };
+        for action in all {
+            assert_eq!(closed.hold(action, false), Some(HoldReason::SessionClosed));
+        }
+        // 15:30–15:40: the lattice may still raise a stop; nothing may sell.
+        let unmatched = Judge {
+            matching_ok: false,
+            ..judge(FRESH, false)
+        };
+        for action in all {
+            let expected = (action != Action::Raise).then_some(HoldReason::SessionClosed);
+            assert_eq!(unmatched.hold(action, true), expected, "{action:?}");
+        }
+        let rows: [(InstrumentGates, bool, HoldReason); 3] = [
+            (FRESH, true, HoldReason::Draining),
+            (
+                InstrumentGates {
+                    truth_fresh: false,
+                    ..FRESH
+                },
+                false,
+                HoldReason::TruthNotFresh,
+            ),
+            (
+                InstrumentGates {
+                    market_event_ns: None,
+                    ..FRESH
+                },
+                false,
+                HoldReason::StaleEscalation,
+            ),
+        ];
+        for (instrument, draining, reason) in rows {
+            let judge = judge(instrument, draining);
+            assert_eq!(judge.hold(Action::Protective, true), None);
+            assert_eq!(judge.hold(Action::Raise, true), None);
+            assert_eq!(judge.hold(Action::Discretionary, true), Some(reason));
+            assert_eq!(judge.hold(Action::Reduce, true), Some(reason));
+        }
+    }
+
+    /// The 30-minute tier: one nanosecond under it passes, at it holds; a
+    /// market event from the future is not a fresh one.
+    #[test]
+    fn stale_escalation_starts_at_thirty_minutes() {
+        let now = 100 * ESCALATE_TIER_NS;
+        let at = |event: i64| {
+            judge(
+                InstrumentGates {
+                    market_event_ns: Some(event),
+                    ..FRESH
+                },
+                false,
+            )
+        };
+        assert_eq!(
+            at(now - ESCALATE_TIER_NS + 1).hold(Action::Reduce, true),
+            None
+        );
+        assert_eq!(
+            at(now - ESCALATE_TIER_NS).hold(Action::Reduce, true),
+            Some(HoldReason::StaleEscalation)
+        );
+        assert_eq!(
+            at(now + 1).hold(Action::Discretionary, true),
+            Some(HoldReason::StaleEscalation)
+        );
+        assert_eq!(
+            at(now - ESCALATE_TIER_NS).hold(Action::Protective, true),
+            None
+        );
+    }
+
+    /// Absent: a `LIMIT` passes and a discretionary `MARKET` does not.
+    /// Unusable: both hold. Protective passes either way.
+    #[test]
+    fn the_quote_gate_follows_preflight_check_13() {
+        let with = |quote| judge(InstrumentGates { quote, ..FRESH }, false);
+        assert_eq!(with(QuoteState::Absent).hold(Action::Reduce, true), None);
+        assert_eq!(
+            with(QuoteState::Absent).hold(Action::Discretionary, true),
+            Some(HoldReason::QuoteUnusable)
+        );
+        assert_eq!(
+            with(QuoteState::Unusable).hold(Action::Reduce, true),
+            Some(HoldReason::QuoteUnusable)
+        );
+        for quote in [QuoteState::Absent, QuoteState::Unusable] {
+            assert_eq!(with(quote).hold(Action::Protective, true), None);
+        }
+    }
+
+    #[test]
+    fn a_finer_atr_rounds_up_onto_the_price_grid() {
+        let atr = |raw, scale| Fixed::new(raw, scale).expect("fixed");
+        assert_eq!(ceil_to_scale(atr(1234, 2), 0).expect("ceil"), atr(13, 0));
+        assert_eq!(ceil_to_scale(atr(1200, 2), 0).expect("exact"), atr(12, 0));
+        assert_eq!(ceil_to_scale(atr(12, 0), 2).expect("finer"), atr(1200, 2));
+    }
+
+    #[test]
+    fn every_cause_round_trips_its_code() {
+        let causes = Rule::ALL.map(Cause::Rule).into_iter().chain([
+            Cause::ProtectionDeadline,
+            Cause::HumanProtect,
+            Cause::HumanReduce,
+            Cause::Lattice,
+            Cause::Reconcile,
+            Cause::Execution,
+            Cause::Kill,
+        ]);
+        for cause in causes {
+            assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);
+            let json = serde_json::to_string(&cause).expect("json");
+            assert_eq!(json, format!("\"{}\"", cause.code()));
+        }
+        assert!(
+            Cause::from_code("PYRAMID").is_err(),
+            "not a rung of this lattice"
+        );
+    }
+
+    #[test]
+    fn hold_reason_codes_are_the_serde_names() {
+        for reason in HoldReason::ALL {
+            assert_eq!(
+                serde_json::to_string(&reason).expect("json"),
+                format!("\"{}\"", reason.code())
+            );
+        }
+    }
+}

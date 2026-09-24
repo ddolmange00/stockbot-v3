@@ -1,0 +1,3538 @@
+//! Golden: position management (`composition::manage`, Shadow runner S-7).
+//!
+//! The lot is the parity fixture's (`stock-position/tests/fixtures/policy_parity.json`):
+//! whole KRW (scale 0, inside the 1-won tick band), 100 shares at 1,500, stop
+//! 1,400 — `R = 100`, `1R = 10,000` — and a daily ATR of 30 frozen at the
+//! entry. The package is the declared-only S04 fixture
+//! (`stock-strategy/tests/fixtures/accept`) with its take-profit keys set to
+//! the §7-1 canonical numbers (40 % at 1R, 50 % at 2R, a 1R trail) by text
+//! substitution; two goldens run the fixture's own values and one a key the
+//! fixture leaves to the pinned definition.
+//!
+//! The draft the scan would have produced and the planner's `CAPITAL_DECISION`
+//! and `ORDER_INTENT` links are built here by hand on the same engine
+//! sequence, so every tape link management issues is checked against the
+//! whole path by `DecisionTape::from_links`. Execution facts come from a small
+//! order model that keeps each order's record the way execd's reducer does.
+//!
+//! The four axes of `plan/impl/IMP-CODE-RULES.md` §11:
+//!
+//! * **happy path** — each §7-1 rung through `on_bar` at the parity values;
+//!   TP1 → TP2 → the runner trail; a protective exit on a mark; a human
+//!   protective command; the tape assembles;
+//! * **boundary** — TP1's floor quantity and tick-up limit; the time stop at
+//!   four and five sessions; the holding limit at 59 and 60 trading days; the
+//!   15- and 30-minute stale tiers; the protection deadline at and past
+//!   1,000 ms; the manage window's end;
+//! * **malformed / missing** — execution facts no lot owns; a fenced writer;
+//!   a stale bar; truth not matched; no quote; an `ACCUMULATE` package; a
+//!   sequence below the one issued; a snapshot whose package is not loaded; a
+//!   decision instant before a lot's engine clock; another market's calendar;
+//! * **restart / duplicate / race** — snapshot and restore mid-run; the same
+//!   fact delivered twice; a fill id stated again; ③ and the clock on one
+//!   breach; a take-profit resting under a breach; two lots breaching
+//!   together; a protective exit refused at preflight; a kill while an entry
+//!   is on its way to the venue; a lot whose books refuse a decision beside
+//!   one that breaches.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use chrono::{DateTime, Datelike, NaiveDate};
+use stock_data::calendar::{MarketCalendar, TradingDaySet, add_trading_days};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::candidate::CandidateId;
+use stock_domain::execution::OrderState;
+use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
+use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Money, Price, Qty};
+use stock_domain::package::PositionPin;
+use stock_domain::quality::Quality;
+use stock_domain::scenario::{
+    Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+};
+use stock_domain::time::{OrderingKey, Pit4};
+use stock_execution::{
+    AccountKey, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent, TimeInForce,
+};
+use stock_host::composition::manage::{
+    AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
+    Forecast, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
+    ManageOutput, ManageRuntime, ManageSnapshot, ManagedLot, Mark, ProtectRequest, QuoteState,
+};
+use stock_host::composition::scan::EntryIntentDraft;
+use stock_host::composition::{BarStore, TruthView};
+use stock_host::execution::ExecutionPlan;
+use stock_position::{
+    FillId, ForecastLean, KillState, LadderStage, OrderId, PositionPhase, PositionState, Purpose,
+    Rule, Side,
+};
+use stock_provider::orchestrator::registry::ProviderId;
+use stock_runtime::event::EventId;
+use stock_runtime::tape::{DecisionStep, DecisionTape, StepItem, StepKind, TapeLink};
+use stock_strategy::ir::CompileContext;
+use stock_strategy::registry::capability::{self, CapabilityId, RuntimeCapability};
+use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
+use stock_stream::facts::NormalizedFact;
+
+// ── packages ────────────────────────────────────────────────────────────────
+
+const S04: &str = "S04_SWING_BREAKOUT";
+
+/// `include_str!` embeds the checkout's bytes, which may be CRLF.
+fn lf(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
+fn verified(source: &str) -> VerifiedPackage {
+    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries must build");
+    let (_, artifacts) = compile_and_lower(source, &ctx)
+        .unwrap_or_else(|error| panic!("fixture must compile: {} {error}", error.code()));
+    load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source")
+}
+
+fn s04_source() -> String {
+    lf(include_str!(
+        "../../stock-strategy/tests/fixtures/accept/S04_SWING_BREAKOUT_declared_only.toml"
+    ))
+}
+
+fn substituted(mut source: String, pairs: &[(&str, &str)]) -> String {
+    for (from, to) in pairs {
+        let next = source.replacen(from, to, 1);
+        assert_ne!(next, source, "{from} is in the fixture");
+        source = next;
+    }
+    source
+}
+
+/// The fixture with the §7-1 canonical take-profit keys — the parity
+/// fixture's thresholds.
+fn canonical_source() -> String {
+    substituted(
+        s04_source(),
+        &[
+            ("tp1_fraction = 0.25", "tp1_fraction = 0.4"),
+            ("tp2_r = 3.0", "tp2_r = 2.0"),
+            ("tp2_fraction = 0.33", "tp2_fraction = 0.5"),
+            ("trail_r = 2.0", "trail_r = 1.0"),
+        ],
+    )
+}
+
+static CANONICAL: LazyLock<VerifiedPackage> = LazyLock::new(|| verified(&canonical_source()));
+static FIXTURE: LazyLock<VerifiedPackage> = LazyLock::new(|| verified(&s04_source()));
+/// Canonical, plus a declared `giveback_frac` — one of the eleven keys the
+/// fixture leaves to the pinned `SWING_PM_V1` definition (0.4 there).
+static GIVEBACK_60: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&substituted(
+        canonical_source(),
+        &[(
+            "holding_limit_trading_days = 60",
+            "holding_limit_trading_days = 60\ngiveback_frac = 0.6",
+        )],
+    ))
+});
+static ACC: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&lf(include_str!(
+        "../../stock-strategy/tests/fixtures/accept/ACC_HIDDEN_GEM_declared_only.toml"
+    )))
+});
+
+// ── numbers and time ────────────────────────────────────────────────────────
+
+const ACCOUNT: &str = "KR-ACCT-1";
+const INSTRUMENT: &str = "KRX:005930";
+const OTHER: &str = "KRX:000660";
+const THIRD: &str = "KRX:035420";
+const NS: i64 = 1_000_000_000;
+const MINUTE: i64 = 60 * NS;
+const BAR: i64 = 15 * MINUTE;
+const ACCOUNT_REVISION: u64 = 7;
+const POSITION_REVISION: u64 = 3;
+
+fn price(raw: i64) -> Price {
+    Price::new(raw, 0).expect("price")
+}
+
+fn shares(raw: i64) -> Qty {
+    Qty::new(raw, 0).expect("qty")
+}
+
+fn kst(date: NaiveDate, hms: &str) -> i64 {
+    DateTime::parse_from_rfc3339(&format!("{date}T{hms}+09:00"))
+        .expect("instant")
+        .timestamp_nanos_opt()
+        .expect("in range")
+}
+
+fn pit(at: i64) -> Pit4 {
+    Pit4::new(at, at, at, at).expect("pit4")
+}
+
+/// Every weekday of 2026-09 … 2026-12 is a KR trading day.
+fn calendar() -> TradingDaySet {
+    weekdays(MarketId::Kr)
+}
+
+/// Every weekday of 2026-09 … 2026-12 is a trading day of `market`.
+fn weekdays(market: MarketId) -> TradingDaySet {
+    let start = NaiveDate::from_ymd_opt(2026, 9, 1).expect("date");
+    let end = NaiveDate::from_ymd_opt(2026, 12, 31).expect("date");
+    let open = start
+        .iter_days()
+        .take_while(|day| *day <= end)
+        .filter(|day| day.weekday().number_from_monday() <= 5)
+        .collect();
+    TradingDaySet::new(
+        market,
+        open,
+        Default::default(),
+        Default::default(),
+        (start, end),
+        "manage-fixture-v1",
+    )
+    .expect("calendar")
+}
+
+/// Monday 2026-09-21: the entry's trading day.
+fn day0() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 9, 21).expect("date")
+}
+
+fn ohlcv(bar: [i64; 4]) -> BTreeMap<String, Fixed> {
+    BTreeMap::from([
+        ("open".into(), price(bar[0])),
+        ("high".into(), price(bar[1])),
+        ("low".into(), price(bar[2])),
+        ("close".into(), price(bar[3])),
+        ("volume".into(), Fixed::new(1_000, 0).expect("volume")),
+    ])
+}
+
+fn fact(
+    provider: &str,
+    route: &str,
+    instrument: &str,
+    at: (i64, i64),
+    values: BTreeMap<String, Fixed>,
+    quality: Quality,
+) -> NormalizedFact {
+    let (occurred, ingested) = at;
+    NormalizedFact {
+        provider: ProviderId::new(provider).expect("provider"),
+        route: route.into(),
+        instrument: instrument.into(),
+        market: MarketId::Kr,
+        occurred_at_ns: occurred,
+        available_at_ns: occurred,
+        ingested_at_ns: ingested,
+        revision: 0,
+        quality,
+        values,
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    }
+}
+
+fn runtime_capability(id: &CapabilityId, quality: Quality, at: i64) -> RuntimeCapability {
+    RuntimeCapability {
+        id: id.clone(),
+        quality,
+        observed_at_ns: at,
+        revision: "0".to_owned(),
+        observations: 200,
+    }
+}
+
+// ── the harness ─────────────────────────────────────────────────────────────
+
+/// One order as execd's record keeps it.
+struct Order {
+    instrument: String,
+    side: Side,
+    qty: i64,
+    filled: i64,
+    cancelled: i64,
+    state: OrderState,
+    broker: Option<OrderId>,
+}
+
+impl Order {
+    fn new(instrument: &str, side: Side, qty: i64) -> Order {
+        Order {
+            instrument: instrument.to_owned(),
+            side,
+            qty,
+            filled: 0,
+            cancelled: 0,
+            state: OrderState::Intent,
+            broker: None,
+        }
+    }
+
+    const fn remaining(&self) -> i64 {
+        self.qty - self.filled - self.cancelled
+    }
+}
+
+/// A lot the harness opened.
+#[derive(Clone, Debug)]
+struct Lot {
+    position_id: String,
+    lot_id: String,
+    entry: String,
+    limit: i64,
+    scenario_link: String,
+}
+
+/// What a lot opens with.
+#[derive(Clone, Copy)]
+struct Open<'a> {
+    tag: &'a str,
+    instrument: &'a str,
+    entry: i64,
+    stop: i64,
+    qty: i64,
+    atr: Option<i64>,
+    structure_lo: Option<i64>,
+}
+
+impl Open<'_> {
+    /// The parity lot: 100 at 1,500, stop 1,400, ATR 30.
+    const fn parity(tag: &str) -> Open<'_> {
+        Open {
+            tag,
+            instrument: INSTRUMENT,
+            entry: 1_500,
+            stop: 1_400,
+            qty: 100,
+            atr: Some(30),
+            structure_lo: None,
+        }
+    }
+}
+
+/// One closed M15 bar and what its view carries besides the prices.
+#[derive(Clone, Copy)]
+struct BarSpec {
+    day: u32,
+    index: i64,
+    ohlc: [i64; 4],
+    swing_low: Option<i64>,
+    forecast: Option<Forecast>,
+    quality: Quality,
+}
+
+impl BarSpec {
+    /// Bar `index` of trading day `day` (index 0 = 09:00–09:15 KST).
+    const fn at(day: u32, index: i64, ohlc: [i64; 4]) -> BarSpec {
+        BarSpec {
+            day,
+            index,
+            ohlc,
+            swing_low: None,
+            forecast: None,
+            quality: Quality::Healthy,
+        }
+    }
+}
+
+struct Harness {
+    packages: Vec<&'static VerifiedPackage>,
+    manage: ManageRuntime,
+    calendar: TradingDaySet,
+    bars: BarStore,
+    seq: u64,
+    causal: u64,
+    delivery: u64,
+    orders: BTreeMap<String, Order>,
+    links: Vec<TapeLink>,
+    gates: ManageGates,
+    /// How old the market event is at every call.
+    market_age: i64,
+    /// Quality of the marks.
+    mark_quality: Quality,
+    /// Durable ledger quantities pinned by a test, by lot id; every other lot's
+    /// ledger follows the lot's own quantity, as a host that settled every
+    /// fill it applied would.
+    ledger_pins: BTreeMap<String, i64>,
+}
+
+impl Harness {
+    fn new(package: &'static VerifiedPackage) -> Harness {
+        Harness::with(vec![package])
+    }
+
+    fn with(packages: Vec<&'static VerifiedPackage>) -> Harness {
+        let manage = ManageRuntime::new(packages.iter().copied()).expect("packages load");
+        Harness {
+            packages,
+            manage,
+            calendar: calendar(),
+            bars: BarStore::from_capabilities(&capability::builtin())
+                .with_capacity(Timeframe::M15, 512)
+                .expect("M15 capacity"),
+            seq: 0,
+            causal: 0,
+            delivery: 0,
+            orders: BTreeMap::new(),
+            links: Vec::new(),
+            gates: ManageGates {
+                writer_fenced: false,
+                draining: false,
+                accounts: BTreeMap::from([(
+                    ACCOUNT.to_owned(),
+                    AccountGates {
+                        account_revision: ACCOUNT_REVISION,
+                        money_scale: 0,
+                        position_revisions: BTreeMap::new(),
+                        ledger_qty: BTreeMap::new(),
+                        instruments: BTreeMap::new(),
+                    },
+                )]),
+            },
+            market_age: 0,
+            mark_quality: Quality::Healthy,
+            ledger_pins: BTreeMap::new(),
+        }
+    }
+
+    /// Pins `lot`'s durable ledger quantity (module doc, "Durable ledger").
+    fn pin_ledger(&mut self, lot: &Lot, qty: i64) {
+        self.ledger_pins.insert(lot.lot_id.clone(), qty);
+    }
+
+    fn at(&self, day: u32, hms: &str) -> i64 {
+        let date = add_trading_days(&self.calendar, day0(), day)
+            .expect("calendar")
+            .expect("in range");
+        kst(date, hms)
+    }
+
+    fn account(&mut self) -> &mut AccountGates {
+        self.gates.accounts.get_mut(ACCOUNT).expect("account gates")
+    }
+
+    fn instrument(&mut self, instrument: &str) -> &mut InstrumentGates {
+        self.account()
+            .instruments
+            .get_mut(instrument)
+            .expect("instrument gates")
+    }
+
+    fn item(&mut self, kind: StepKind, id: &str, class: u8) -> StepItem {
+        self.seq += 1;
+        let key = OrderingKey {
+            engine_delivery_seq: self.seq,
+            priority_class: class,
+            source_seq: 1,
+            stable_id: id.to_owned(),
+        };
+        StepItem::new(kind, id, "a".repeat(64), key, Vec::new()).expect("item")
+    }
+
+    fn open(&mut self, package: &VerifiedPackage, open: Open<'_>) -> Lot {
+        self.try_open(package, open).expect("open_entry")
+    }
+
+    /// The scan's draft, the planner's capital and order links and entry plan
+    /// (`composition::plan` spells the ids the same way), and the lot
+    /// `open_entry` opens from them, at `09:00:01` of day 0.
+    fn try_open(&mut self, package: &VerifiedPackage, open: Open<'_>) -> Result<Lot, ManageError> {
+        let at = self.at(0, "09:00:01");
+        let candidate = CandidateId::new(open.instrument, S04, "1.0.0", open.tag, Horizon::Days, 1)
+            .expect("candidate");
+        let scenario_id = format!("SCN-{}", open.tag);
+        let coordinates = ScenarioCoordinates::new(
+            price(open.entry),
+            Some(price(open.stop)),
+            Some(price(open.entry + 3 * (open.entry - open.stop))),
+            "await".to_owned(),
+            at + 30 * 24 * 60 * MINUTE,
+        )
+        .expect("coordinates");
+        let scenario = ScenarioEnvelope::new(
+            scenario_id.clone(),
+            1,
+            candidate.clone(),
+            Horizon::Days,
+            String::new(),
+            Vec::new(),
+            coordinates,
+            vec![Invalidation {
+                kind: InvalidationKind::PriceStop,
+                spec: "base_low".to_owned(),
+            }],
+            "1.0.0".to_owned(),
+            Vec::new(),
+        )
+        .expect("scenario");
+        let ir = &package.compiled.frozen.ir;
+        let entry_decision = format!("entry:{candidate}@{at}");
+        let pin = PositionPin::new(
+            S04.to_owned(),
+            package.compiled.package_hash.clone(),
+            ir.identity.version.clone(),
+            scenario_id.clone(),
+            1,
+            ir.position_policy.version.clone(),
+            entry_decision.clone(),
+            S04.to_owned(),
+        )
+        .expect("pin");
+        let read = EventId::new(format!(
+            "fact:kr-m15:{}:{at}:0:{}",
+            open.instrument, open.tag
+        ))
+        .expect("fact id");
+        let cand = self.item(
+            StepKind::CandidateTransition,
+            &format!("{candidate}@{at}"),
+            4,
+        );
+        let scn = self.item(
+            StepKind::ScenarioRevision,
+            &format!("{scenario_id}@1@{at}"),
+            2,
+        );
+        let entry = self.item(StepKind::EntryPmIntent, &entry_decision, 2);
+        let decision = DecisionStep::new(
+            vec![read.clone()],
+            vec![cand.clone(), scn.clone(), entry.clone()],
+        )
+        .expect("decision");
+        let cand_link = TapeLink::new(None, vec![read], cand);
+        let scn_link = TapeLink::new(Some(cand_link.link_id.clone()), Vec::new(), scn);
+        let entry_link = TapeLink::new(Some(scn_link.link_id.clone()), Vec::new(), entry);
+        let draft = EntryIntentDraft {
+            candidate_id: candidate.clone(),
+            scenario,
+            pin: pin.clone(),
+            decision: decision.clone(),
+            links: vec![cand_link.clone(), scn_link.clone(), entry_link.clone()],
+        };
+
+        let intent_id = format!("buy:{candidate}@{at}");
+        let lot_id = format!("lot:{candidate}@{at}");
+        let capital = self.item(
+            StepKind::CapitalDecision,
+            &format!("capital:{candidate}@{at}"),
+            2,
+        );
+        let capital_link = TapeLink::new(Some(entry_link.link_id.clone()), Vec::new(), capital);
+        let order = self.item(StepKind::OrderIntent, &intent_id, 1);
+        let order_key = order.ordering().clone();
+        let order_link = TapeLink::new(Some(capital_link.link_id.clone()), Vec::new(), order);
+        let intent = StrategyIntent::new(
+            IntentId::new(intent_id.clone()).expect("intent id"),
+            StrategyId::new(S04).expect("strategy"),
+            pin,
+            Some(LotId::new(lot_id.clone()).expect("lot id")),
+            AccountKey::new(ACCOUNT, MarketId::Kr).expect("account"),
+            InstrumentId::new(open.instrument).expect("instrument"),
+            Side::Buy,
+            shares(open.qty),
+            Some(price(open.entry)),
+            order_key,
+        )
+        .expect("entry intent")
+        .with_provenance(ActionProvenance {
+            book: EconomicBook::Shadow,
+            actor: ActionActor::Auto,
+        });
+        let plan = ExecutionPlan {
+            intents: vec![intent],
+            intent_revision: 1,
+            expected_account_revision: ACCOUNT_REVISION,
+            expected_position_revision: 0,
+            purpose: Purpose::Add,
+            tif: TimeInForce::Day,
+            reservation_price: price(open.entry),
+            fee_budget: Money::new(0, 0).expect("money"),
+            decision,
+        };
+        self.links.extend([
+            cand_link,
+            scn_link.clone(),
+            entry_link,
+            capital_link,
+            order_link,
+        ]);
+        self.orders.insert(
+            intent_id.clone(),
+            Order::new(open.instrument, Side::Buy, open.qty),
+        );
+        self.account()
+            .position_revisions
+            .insert(lot_id.clone(), POSITION_REVISION);
+        self.account().instruments.insert(
+            open.instrument.to_owned(),
+            InstrumentGates {
+                truth_fresh: true,
+                market_event_ns: Some(at),
+                quote: QuoteState::Usable,
+            },
+        );
+        let batch = self.manage.open_entry(
+            &EntryOpening {
+                plan: &plan,
+                draft: &draft,
+                atr: open.atr.map(price),
+                entry_structure_lo: open.structure_lo.map(price),
+            },
+            &self.calendar,
+            &mut self.seq,
+            pit(at),
+        )?;
+        self.absorb(&batch);
+        Ok(Lot {
+            position_id: format!("{ACCOUNT}:{lot_id}"),
+            lot_id,
+            entry: intent_id,
+            limit: open.entry,
+            scenario_link: scn_link.link_id,
+        })
+    }
+
+    /// Records a batch: its links, and an order for each of its plans.
+    fn absorb(&mut self, batch: &ManageBatch) {
+        self.links.extend(batch.links.iter().cloned());
+        for output in &batch.outputs {
+            if let ManageOutput::Plan { plan, .. } = output {
+                let intent = &plan.intents[0];
+                self.orders.insert(
+                    intent.intent_id().as_str().to_owned(),
+                    Order::new(
+                        intent.instrument_id().as_str(),
+                        intent.side(),
+                        intent.qty().raw(),
+                    ),
+                );
+            }
+        }
+    }
+
+    /// One execution fact for `intent`, with the order's record after it.
+    fn fact(&mut self, intent: &str, event: OrderEvent, at: i64) -> ExecutionFact {
+        let order = self.orders.get_mut(intent).expect("a known order");
+        match &event {
+            OrderEvent::PreflightPassed => order.state = OrderState::Preflight,
+            OrderEvent::Submitted { order_id } => {
+                order.broker = Some(order_id.clone());
+                order.state = OrderState::Submitted;
+            }
+            OrderEvent::Ack => order.state = OrderState::Ack,
+            OrderEvent::Fill { qty, .. } => {
+                order.filled += qty.raw();
+                order.state = if order.remaining() == 0 {
+                    OrderState::Filled
+                } else if order.state == OrderState::PendingCancel {
+                    OrderState::PendingCancel
+                } else {
+                    OrderState::Partial
+                };
+            }
+            OrderEvent::CancelRequested => order.state = OrderState::PendingCancel,
+            OrderEvent::CancelAck { cancelled_qty } => {
+                order.cancelled += cancelled_qty.raw();
+                order.state = OrderState::Cancelled;
+            }
+            OrderEvent::CancelRejected => {
+                order.state = if order.filled > 0 {
+                    OrderState::Partial
+                } else {
+                    OrderState::Ack
+                };
+            }
+            OrderEvent::PreflightDenied { .. } | OrderEvent::Rejected { .. } => {
+                order.cancelled += order.remaining();
+                order.state = OrderState::Rejected;
+            }
+            OrderEvent::Unknown { .. } => order.state = OrderState::UnknownRecovery,
+            OrderEvent::ReconcileResolved {
+                observed,
+                order_id,
+                cumulative_filled,
+                observed_cancelled,
+                ..
+            } => {
+                order.filled = cumulative_filled.raw();
+                if let Some(cancelled) = observed_cancelled {
+                    order.cancelled = cancelled.raw();
+                }
+                if order.broker.is_none() {
+                    order.broker.clone_from(order_id);
+                }
+                order.state = *observed;
+            }
+        }
+        self.record(intent, event, at)
+    }
+
+    /// An event that restates the order's record without moving it: the named
+    /// fills `reconcile_observation` replays after a `ReconcileResolved` that
+    /// already counted their shares (`service/durable/chain.rs`).
+    fn restate(&mut self, intent: &str, event: OrderEvent, at: i64) -> ExecutionFact {
+        self.record(intent, event, at)
+    }
+
+    /// `event` as execd records it, beside the order's record as it stands.
+    fn record(&mut self, intent: &str, event: OrderEvent, at: i64) -> ExecutionFact {
+        let order = &self.orders[intent];
+        self.causal += 1;
+        ExecutionFact {
+            causal_seq: self.causal,
+            event_id: format!("ev-{}", self.causal),
+            intent_id: intent.to_owned(),
+            account_id: ACCOUNT.to_owned(),
+            instrument_id: InstrumentId::new(order.instrument.clone()).expect("instrument"),
+            side: order.side,
+            event,
+            occurred_at_ns: at,
+            order_id: order.broker.clone(),
+            state: order.state,
+            cumulative_filled: shares(order.filled),
+            remaining: shares(order.remaining()),
+            cancelled: shares(order.cancelled),
+        }
+    }
+
+    fn exec(&mut self, facts: &[ExecutionFact]) -> ManageBatch {
+        let batch = self
+            .manage
+            .on_execution(facts, &mut self.seq)
+            .expect("on_execution");
+        self.absorb(&batch);
+        batch
+    }
+
+    fn submitted(intent: &str) -> OrderEvent {
+        OrderEvent::Submitted {
+            order_id: OrderId::new(format!("sim:{intent}")).expect("order id"),
+        }
+    }
+
+    /// Preflight, submission and the venue's acknowledgement.
+    fn submit(&mut self, intent: &str, at: i64) -> ManageBatch {
+        let facts = [
+            self.fact(intent, OrderEvent::PreflightPassed, at),
+            self.fact(intent, Harness::submitted(intent), at),
+            self.fact(intent, OrderEvent::Ack, at),
+        ];
+        self.exec(&facts)
+    }
+
+    fn fill_fact(
+        &mut self,
+        intent: &str,
+        fill: &str,
+        qty: i64,
+        at_price: i64,
+        at: i64,
+    ) -> ExecutionFact {
+        self.fact(
+            intent,
+            OrderEvent::Fill {
+                fill_id: FillId::new(fill).expect("fill id"),
+                qty: shares(qty),
+                price: price(at_price),
+                fee: Money::new(0, 0).expect("fee"),
+            },
+            at,
+        )
+    }
+
+    fn fill(&mut self, intent: &str, fill: &str, qty: i64, at_price: i64, at: i64) -> ManageBatch {
+        let fact = self.fill_fact(intent, fill, qty, at_price, at);
+        self.exec(&[fact])
+    }
+
+    /// What `reconcile_observation` records for one order whose broker truth
+    /// it restates (`service/durable/chain.rs`): a `ReconcileResolved`
+    /// counting every observed fill, then each observed fill again as a named
+    /// `Fill` whose shares that answer already counted. `fills` are `(id,
+    /// qty, price)` at one price.
+    fn reconcile(
+        &mut self,
+        intent: &str,
+        observed: OrderState,
+        fills: &[(&str, i64, i64)],
+        cancelled: i64,
+        at: i64,
+    ) -> Vec<ExecutionFact> {
+        let filled = fills.iter().map(|(_, qty, _)| qty).sum::<i64>();
+        let resolved = OrderEvent::ReconcileResolved {
+            observed,
+            order_id: Some(OrderId::new(format!("sim:{intent}")).expect("order id")),
+            cumulative_filled: shares(filled),
+            avg_fill_price: fills.first().map(|(_, _, at_price)| price(*at_price)),
+            observed_cancelled: Some(shares(cancelled)),
+            counted_fill_ids: Some(
+                fills
+                    .iter()
+                    .map(|(id, ..)| FillId::new(*id).expect("fill id"))
+                    .collect(),
+            ),
+        };
+        let mut facts = vec![self.fact(intent, resolved, at)];
+        for (id, qty, at_price) in fills {
+            let named = OrderEvent::Fill {
+                fill_id: FillId::new(*id).expect("fill id"),
+                qty: shares(*qty),
+                price: price(*at_price),
+                fee: Money::new(0, 0).expect("fee"),
+            };
+            facts.push(self.restate(intent, named, at));
+        }
+        facts
+    }
+
+    /// Submits and fills the whole entry at its limit, at `09:00:02` of day 0.
+    fn fill_entry(&mut self, lot: &Lot) -> ManageBatch {
+        let at = self.at(0, "09:00:02");
+        self.submit(&lot.entry, at);
+        let qty = self.orders[&lot.entry].qty;
+        self.fill(
+            &lot.entry,
+            &format!("fill-{}", lot.entry),
+            qty,
+            lot.limit,
+            at,
+        )
+    }
+
+    /// The gates a runner reads before a decision call: market ages, and each
+    /// lot's durable `open_positions` row.
+    fn refresh(&mut self, now: i64) {
+        let age = self.market_age;
+        for gates in self.account().instruments.values_mut() {
+            gates.market_event_ns = Some(now - age);
+        }
+        let rows: Vec<(String, i64)> = self
+            .manage
+            .lots()
+            .map(|lot| {
+                let lot_id = lot.lot_id().as_str().to_owned();
+                let qty = self
+                    .ledger_pins
+                    .get(&lot_id)
+                    .copied()
+                    .unwrap_or(lot.state().qty().raw());
+                (lot_id, qty)
+            })
+            .collect();
+        for (lot_id, qty) in rows {
+            self.account().ledger_qty.insert(lot_id, shares(qty));
+        }
+    }
+
+    fn bar(&mut self, day: u32, index: i64, ohlc: [i64; 4]) -> ManageBatch {
+        self.bar_with(BarSpec::at(day, index, ohlc))
+    }
+
+    fn bar_with(&mut self, spec: BarSpec) -> ManageBatch {
+        let batch = self.try_bar(spec).expect("on_bar");
+        self.absorb(&batch);
+        batch
+    }
+
+    /// Admits the bar to the store, then hands its view to `on_bar` one
+    /// second after the bar closed.
+    fn try_bar(&mut self, spec: BarSpec) -> Result<ManageBatch, ManageError> {
+        let end = self.at(spec.day, "09:00:00") + (spec.index + 1) * BAR;
+        let decision = end + NS;
+        let m15 = CapabilityId("OHLCV.M15".to_owned());
+        let bar = fact(
+            "KIS_WS",
+            "kr-m15",
+            INSTRUMENT,
+            (end, decision),
+            ohlcv(spec.ohlc),
+            Quality::Healthy,
+        );
+        self.bars.admit(&m15, &bar, decision).expect("bar admitted");
+        let mut capabilities =
+            BTreeMap::from([(m15.clone(), runtime_capability(&m15, spec.quality, end))]);
+        let mut facts = BTreeMap::from([(m15, bar)]);
+        if let Some(low) = spec.swing_low {
+            let swings = CapabilityId("STRUCTURE.SWINGS".to_owned());
+            capabilities.insert(
+                swings.clone(),
+                runtime_capability(&swings, Quality::Healthy, end),
+            );
+            facts.insert(
+                swings,
+                fact(
+                    "LEVEL_MAP",
+                    "kr-swings",
+                    INSTRUMENT,
+                    (end, decision),
+                    BTreeMap::from([("swing_low".to_owned(), price(low))]),
+                    Quality::Healthy,
+                ),
+            );
+        }
+        self.delivery += 1;
+        let view = TruthView {
+            market: MarketId::Kr,
+            instrument: INSTRUMENT.to_owned(),
+            delivery_seq: self.delivery,
+            decision_at_ns: decision,
+            session: self.calendar.session_state(decision).ok(),
+            calendar_revision: "manage-fixture-v1".to_owned(),
+            session_revision: "session-v1".to_owned(),
+            semantic_config_hash: "config".to_owned(),
+            clock_healthy: true,
+            capabilities,
+            facts,
+        };
+        self.refresh(decision);
+        self.manage.on_bar(
+            &view,
+            spec.forecast,
+            &self.bars,
+            &self.calendar,
+            &self.gates,
+            &mut self.seq,
+            Pit4::new(end, end, decision, decision).expect("pit4"),
+        )
+    }
+
+    fn mark_fact(&self, instrument: &str, at: i64, last: i64) -> NormalizedFact {
+        fact(
+            "KIS_WS",
+            "kr-s1",
+            instrument,
+            (at - NS, at),
+            BTreeMap::from([("close".to_owned(), price(last))]),
+            self.mark_quality,
+        )
+    }
+
+    fn mark(&mut self, instrument: &str, at: i64, last: i64) -> ManageBatch {
+        let fact = self.mark_fact(instrument, at, last);
+        self.delivery += 1;
+        self.refresh(at);
+        let batch = self
+            .manage
+            .on_mark(
+                &Mark {
+                    fact: &fact,
+                    price: price(last),
+                    session: self.calendar.session_state(at).ok(),
+                    delivery_seq: self.delivery,
+                },
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_mark");
+        self.absorb(&batch);
+        batch
+    }
+
+    fn clock(&mut self, at: i64) -> ManageBatch {
+        self.refresh(at);
+        let batch = self
+            .manage
+            .on_clock(&self.calendar, &self.gates, &mut self.seq, pit(at))
+            .expect("on_clock");
+        self.absorb(&batch);
+        batch
+    }
+
+    fn kill(&mut self, at: i64) -> ManageBatch {
+        let batch = self
+            .manage
+            .on_kill(ACCOUNT, true, &mut self.seq, pit(at))
+            .expect("on_kill");
+        self.absorb(&batch);
+        batch
+    }
+
+    fn protect(&mut self, request: &ProtectRequest, at: i64) -> ManageBatch {
+        self.refresh(at);
+        let session = self.calendar.session_state(at).ok();
+        let batch = self
+            .manage
+            .on_protect(request, session, &self.gates, &mut self.seq, pit(at))
+            .expect("on_protect");
+        self.absorb(&batch);
+        batch
+    }
+
+    fn lot(&self, lot: &Lot) -> &ManagedLot {
+        self.manage.lot(&lot.position_id).expect("the lot")
+    }
+
+    fn state(&self, lot: &Lot) -> &PositionState {
+        self.lot(lot).state()
+    }
+
+    /// Snapshot, a JSON round trip of every row as `position_state` stores
+    /// it, and a new runtime restored from it.
+    fn restart(&mut self) {
+        let snapshot = self.manage.snapshot().expect("snapshot");
+        let lots = snapshot
+            .lots
+            .into_iter()
+            .map(|row| {
+                let state = serde_json::to_string(&row.state).expect("state json");
+                let sidecar = serde_json::to_string(&row.sidecar).expect("sidecar json");
+                LotSnapshot {
+                    state: serde_json::from_str(&state).expect("state restored"),
+                    sidecar: serde_json::from_str(&sidecar).expect("sidecar restored"),
+                    ..row
+                }
+            })
+            .collect();
+        self.manage = ManageRuntime::restore(
+            self.packages.iter().copied(),
+            ManageSnapshot {
+                issued_seq: snapshot.issued_seq,
+                lots,
+            },
+        )
+        .expect("restore");
+    }
+
+    /// Every link issued so far forms one valid tape.
+    fn assert_tape(&self) {
+        DecisionTape::from_links(self.links.iter().cloned()).expect("the links assemble");
+    }
+}
+
+// ── reading outputs ─────────────────────────────────────────────────────────
+
+fn plans(batch: &ManageBatch) -> Vec<(String, Cause, ExecutionPlan)> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Plan {
+                position_id,
+                cause,
+                plan,
+            } => Some((position_id.clone(), *cause, (**plan).clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn held(batch: &ManageBatch) -> Vec<(String, Cause, HoldReason)> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                position_id,
+                cause,
+                reason,
+                ..
+            } => Some((position_id.clone(), *cause, *reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The evidence of every hold of a batch that carries one.
+fn details(batch: &ManageBatch) -> Vec<(HoldReason, String)> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                reason,
+                detail: Some(detail),
+                ..
+            } => Some((*reason, detail.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn cancels(batch: &ManageBatch) -> Vec<(String, CancelReason)> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Cancel {
+                intent_id, reason, ..
+            } => Some((intent_id.clone(), *reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `(purpose, qty, limit)` of a plan's one sell.
+fn sell(plan: &ExecutionPlan) -> (Purpose, i64, Option<i64>) {
+    assert_eq!(plan.intents.len(), 1, "one intent per exit plan");
+    let intent = &plan.intents[0];
+    assert_eq!(intent.side(), Side::Sell);
+    (
+        plan.purpose,
+        intent.qty().raw(),
+        intent.limit().map(Price::raw),
+    )
+}
+
+/// The one plan of a batch.
+fn only_plan(batch: &ManageBatch) -> (Cause, ExecutionPlan) {
+    let mut all = plans(batch);
+    assert_eq!(all.len(), 1, "exactly one plan: {:?}", batch.outputs);
+    let (_, cause, plan) = all.remove(0);
+    (cause, plan)
+}
+
+fn intent_of(plan: &ExecutionPlan) -> String {
+    plan.intents[0].intent_id().as_str().to_owned()
+}
+
+fn pm_link(batch: &ManageBatch) -> Option<&TapeLink> {
+    batch
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::EntryPmIntent)
+}
+
+/// The rung a batch's PM decision names: `pm:<lot>:<cause>:<decision_at_ns>`.
+fn rung(batch: &ManageBatch) -> Option<Rule> {
+    let id = pm_link(batch)?.item.id();
+    let cause = id.rsplit(':').nth(1).expect("pm:<lot>:<cause>:<ns>");
+    Some(Rule::from_code(cause).expect("a rung"))
+}
+
+/// The stop a PM decision moved to: its link's `stop` number.
+fn moved_stop(batch: &ManageBatch) -> Option<i64> {
+    let stop = pm_link(batch)?
+        .item
+        .numeric()
+        .iter()
+        .find(|number| number.label() == "stop")?;
+    Some(i64::try_from(stop.raw()).expect("an i64 price"))
+}
+
+/// A lot with its entry filled.
+fn filled(package: &'static VerifiedPackage, open: Open<'_>) -> (Harness, Lot) {
+    let mut h = Harness::new(package);
+    let lot = h.open(package, open);
+    h.fill_entry(&lot);
+    (h, lot)
+}
+
+fn parity() -> (Harness, Lot) {
+    filled(&CANONICAL, Open::parity("BASE"))
+}
+
+/// A fresh lot and the batch of its first bar.
+fn fire(open: Open<'static>, spec: BarSpec) -> (ManageBatch, Harness, Lot) {
+    let (mut h, lot) = filled(&CANONICAL, open);
+    let batch = h.bar_with(spec);
+    (batch, h, lot)
+}
+
+const TP1_BAR: [i64; 4] = [1_580, 1_605, 1_575, 1_600];
+const GIVEBACK_BAR: [i64; 4] = [1_550, 1_600, 1_540, 1_550];
+const BREACH_BAR: [i64; 4] = [1_450, 1_460, 1_390, 1_395];
+const STALL_BAR: [i64; 4] = [1_505, 1_515, 1_500, 1_510];
+
+/// TP1 on bar 1 of day 0 and its fill at 09:30:05; returns its intent.
+fn take_tp1(h: &mut Harness) -> String {
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    let intent = intent_of(&only_plan(&tp1).1);
+    let at = h.at(0, "09:30:05");
+    h.submit(&intent, at);
+    h.fill(&intent, "fill-tp1", 40, 1_600, at);
+    intent
+}
+
+// ── 1. the lattice, rung by rung ────────────────────────────────────────────
+
+#[test]
+fn each_rung_of_the_lattice_fires_through_the_manage_tick() {
+    let base = Open::parity("BASE");
+
+    // ③ close at or below the stop: the whole lot, protective, at market.
+    let (batch, ..) = fire(base, BarSpec::at(0, 1, BREACH_BAR));
+    assert_eq!(rung(&batch), Some(Rule::ProtectiveStop));
+    assert_eq!(
+        sell(&only_plan(&batch).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+
+    // ③.4 1R reached, half of it handed back.
+    let (batch, ..) = fire(base, BarSpec::at(0, 1, GIVEBACK_BAR));
+    assert_eq!(rung(&batch), Some(Rule::Giveback));
+    assert_eq!(sell(&only_plan(&batch).1), (Purpose::Exit, 100, None));
+
+    // ③.42 an EXIT lean on a loser under its structure — only with the lean.
+    let reverse = Open {
+        structure_lo: Some(1_450),
+        ..Open::parity("REV")
+    };
+    let spec = BarSpec {
+        forecast: Some(Forecast {
+            lean: ForecastLean::Exit,
+            axes: 2,
+        }),
+        ..BarSpec::at(0, 1, [1_460, 1_460, 1_430, 1_440])
+    };
+    let (batch, ..) = fire(reverse, spec);
+    assert_eq!(rung(&batch), Some(Rule::ReverseSignal));
+    assert_eq!(sell(&only_plan(&batch).1), (Purpose::Exit, 100, None));
+    let (batch, ..) = fire(
+        reverse,
+        BarSpec {
+            forecast: None,
+            ..spec
+        },
+    );
+    assert_eq!(rung(&batch), None, "no lean producer, no reverse signal");
+    assert!(batch.outputs.is_empty());
+
+    // ③.43 a confirmed swing low under the mark after 0.5R: 1500 − ⌈1.5⌉.
+    let spec = BarSpec {
+        swing_low: Some(1_500),
+        ..BarSpec::at(0, 1, [1_540, 1_560, 1_530, 1_550])
+    };
+    let (batch, h, lot) = fire(base, spec);
+    assert_eq!(rung(&batch), Some(Rule::StructureBreakeven));
+    assert_eq!(moved_stop(&batch), Some(1_498));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_498)));
+    assert!(plans(&batch).is_empty(), "a raise sends no order");
+
+    // ③.5 no structure, MFE 0.8R: the stop to entry.
+    let (batch, h, lot) = fire(base, BarSpec::at(0, 1, [1_560, 1_580, 1_550, 1_570]));
+    assert_eq!(rung(&batch), Some(Rule::BreakevenArm));
+    assert_eq!(moved_stop(&batch), Some(1_500));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
+
+    // ④ TP1: 40 at the 1R level, the stop to break-even.
+    let (batch, h, lot) = fire(base, BarSpec::at(0, 1, TP1_BAR));
+    assert_eq!(rung(&batch), Some(Rule::TakeProfit1));
+    assert_eq!(
+        sell(&only_plan(&batch).1),
+        (Purpose::Reduce, 40, Some(1_600))
+    );
+    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
+
+    // ⑤ after TP1's fill; ⑥ in the_runner_trail_…; ⑧ in the_time_stop_….
+    let (mut h, lot) = parity();
+    take_tp1(&mut h);
+    assert_eq!(h.lot(&lot).memory().stage(), LadderStage::Tp1Locked);
+    let tp2 = h.bar(0, 2, [1_680, 1_710, 1_670, 1_700]);
+    assert_eq!(rung(&tp2), Some(Rule::TakeProfit2));
+
+    // ⑦ sixty trading days after the entry.
+    let (mut h, lot) = parity();
+    let day60 = h.bar(60, 1, STALL_BAR);
+    assert_eq!(rung(&day60), Some(Rule::HoldingLimit));
+    assert_eq!(sell(&only_plan(&day60).1), (Purpose::Exit, 100, None));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+}
+
+#[test]
+fn the_package_values_drive_the_lattice_not_the_canonical_table() {
+    // Declared: tp1_fraction = 0.25 — 25 of 100, not 40.
+    let (mut h, _) = filled(&FIXTURE, Open::parity("PKG"));
+    let batch = h.bar(0, 1, TP1_BAR);
+    assert_eq!(
+        sell(&only_plan(&batch).1),
+        (Purpose::Reduce, 25, Some(1_600))
+    );
+
+    // Declared: giveback_frac = 0.6 (the pinned definition's is 0.4). Half of
+    // 1R handed back is not enough; the break-even arm fires instead.
+    let (mut h, lot) = filled(&GIVEBACK_60, Open::parity("GIVE"));
+    let batch = h.bar(0, 1, GIVEBACK_BAR);
+    assert_eq!(rung(&batch), Some(Rule::BreakevenArm));
+    assert!(plans(&batch).is_empty());
+    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
+}
+
+// ── 2. TP1 ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn take_profit_1_sells_the_floor_quantity_at_a_tick_up_limit_and_fires_once() {
+    // 2,005 − 1,903: R = 102, the TP1 level 2,107 lies in the 5-won band.
+    let open = Open {
+        entry: 2_005,
+        stop: 1_903,
+        ..Open::parity("TICK")
+    };
+    let (mut h, lot) = filled(&CANONICAL, open);
+    let batch = h.bar(0, 1, [2_100, 2_115, 2_095, 2_110]);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1));
+    assert_eq!(sell(&plan), (Purpose::Reduce, 40, Some(2_110)));
+    assert_eq!(plan.tif, TimeInForce::Day);
+    assert_eq!(plan.reservation_price, price(2_110));
+    assert_eq!(plan.fee_budget, Money::new(0, 0).expect("money"));
+    assert_eq!(plan.intent_revision, 1);
+    assert_eq!(plan.expected_account_revision, ACCOUNT_REVISION);
+    assert_eq!(plan.expected_position_revision, POSITION_REVISION);
+    assert_eq!(
+        h.state(&lot).stop(),
+        Some(price(2_005)),
+        "break-even, on the tick grid"
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
+
+    // The same rung on the next bar while the take-profit works: held, once.
+    let again = h.bar(0, 2, [2_110, 2_120, 2_105, 2_115]);
+    assert!(plans(&again).is_empty(), "TP1 does not fire twice");
+    assert_eq!(
+        held(&again),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::TakeProfit1),
+            HoldReason::ExitWorking
+        )]
+    );
+    let third = h.bar(0, 3, [2_115, 2_120, 2_110, 2_115]);
+    assert!(third.outputs.is_empty(), "the same hold is recorded once");
+}
+
+// ── 3 · 4. TP2, the runner trail, raise-only ────────────────────────────────
+
+/// Through TP1 and TP2 fills: the runner stage, 30 shares, the stop at 1,620.
+fn to_runner(h: &mut Harness, lot: &Lot) {
+    take_tp1(h);
+    let tp2 = h.bar(0, 2, [1_680, 1_710, 1_670, 1_700]);
+    let (cause, plan) = only_plan(&tp2);
+    assert_eq!(cause, Cause::Rule(Rule::TakeProfit2));
+    assert_eq!(
+        sell(&plan),
+        (Purpose::Reduce, 30, Some(1_700)),
+        "half of the 60 left"
+    );
+    assert_eq!(
+        h.state(lot).stop(),
+        Some(price(1_620)),
+        "max(1710 − 1R, 1710 − 3 × ATR 30)"
+    );
+    let intent = intent_of(&plan);
+    let at = h.at(0, "09:45:05");
+    h.submit(&intent, at);
+    h.fill(&intent, "fill-tp2", 30, 1_700, at);
+}
+
+#[test]
+fn take_profit_2_then_the_runner_trail() {
+    let (mut h, lot) = parity();
+    to_runner(&mut h, &lot);
+    assert_eq!(h.lot(&lot).memory().stage(), LadderStage::Runner);
+    assert_eq!(h.state(&lot).qty(), shares(30));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+
+    let trail = h.bar(0, 3, [1_740, 1_760, 1_735, 1_750]);
+    assert_eq!(rung(&trail), Some(Rule::RunnerTrail));
+    assert!(plans(&trail).is_empty());
+    assert_eq!(
+        moved_stop(&trail),
+        Some(1_670),
+        "max(1760 − 100, 1760 − 90)"
+    );
+    assert_eq!(h.state(&lot).stop(), Some(price(1_670)));
+    h.assert_tape();
+}
+
+#[test]
+fn the_runner_trail_only_rises() {
+    let (mut h, lot) = parity();
+    to_runner(&mut h, &lot);
+    h.bar(0, 3, [1_740, 1_760, 1_735, 1_750]);
+    // A lower high: the trail's candidate is the stop itself.
+    let lower = h.bar(0, 4, [1_720, 1_730, 1_700, 1_710]);
+    assert!(lower.outputs.is_empty() && lower.links.is_empty());
+    assert_eq!(h.state(&lot).stop(), Some(price(1_670)));
+    // A new high lifts it again.
+    let higher = h.bar(0, 5, [1_760, 1_790, 1_755, 1_780]);
+    assert_eq!(moved_stop(&higher), Some(1_700));
+}
+
+// ── 5 · 6. the time stop and the holding limit ──────────────────────────────
+
+#[test]
+fn the_time_stop_holds_at_four_sessions_and_exits_at_five() {
+    let (mut h, lot) = parity();
+    for day in 0..5 {
+        let batch = h.bar(day, 1, STALL_BAR);
+        assert!(plans(&batch).is_empty(), "day {day}");
+    }
+    assert_eq!(h.lot(&lot).memory().bars_held(), Some(4));
+    let fifth = h.bar(5, 1, STALL_BAR);
+    assert_eq!(h.lot(&lot).memory().bars_held(), Some(5));
+    let (cause, plan) = only_plan(&fifth);
+    assert_eq!(cause, Cause::Rule(Rule::TimeStop));
+    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+}
+
+#[test]
+fn the_time_stop_spares_a_lot_that_moved_half_an_r() {
+    let (mut h, _) = parity();
+    h.bar(0, 1, [1_540, 1_550, 1_535, 1_545]); // MFE 50 = 0.5R
+    for day in 1..7 {
+        let batch = h.bar(day, 1, STALL_BAR);
+        assert!(plans(&batch).is_empty(), "day {day}");
+    }
+}
+
+#[test]
+fn the_holding_limit_holds_at_59_trading_days_and_exits_at_60() {
+    let (mut h, lot) = parity();
+    assert_eq!(h.lot(&lot).memory().entry_date(), Some(day0()));
+    let day59 = h.bar(59, 1, STALL_BAR);
+    assert!(plans(&day59).is_empty());
+    let day60 = h.bar(60, 1, STALL_BAR);
+    let (cause, plan) = only_plan(&day60);
+    assert_eq!(cause, Cause::Rule(Rule::HoldingLimit));
+    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+}
+
+// ── 7. kill ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_kill_asks_working_entries_to_cancel_and_leaves_protection_alone() {
+    let mut h = Harness::new(&CANONICAL);
+    let resting = h.open(&CANONICAL, Open::parity("RESTING"));
+    let pending = h.open(
+        &CANONICAL,
+        Open {
+            instrument: OTHER,
+            ..Open::parity("PENDING")
+        },
+    );
+    let holding = h.open(
+        &CANONICAL,
+        Open {
+            instrument: THIRD,
+            ..Open::parity("HELD")
+        },
+    );
+    let at = h.at(0, "09:00:02");
+    h.submit(&resting.entry, at);
+    let preflight = h.fact(&pending.entry, OrderEvent::PreflightPassed, at);
+    h.exec(&[preflight]);
+    h.fill_entry(&holding);
+
+    let killed = h.kill(h.at(0, "10:00:00"));
+    assert_eq!(
+        cancels(&killed),
+        vec![(resting.entry.clone(), CancelReason::KillRestingBuy)],
+        "the entry at the venue now; the one still in preflight when it gets there"
+    );
+    for lot in [&resting, &pending, &holding] {
+        assert_eq!(h.state(lot).kill(), KillState::Engaged);
+    }
+
+    // The in-flight entry reaches the venue: its wanted cancel goes, once.
+    let t = h.at(0, "10:00:01");
+    let facts = [
+        h.fact(&pending.entry, Harness::submitted(&pending.entry), t),
+        h.fact(&pending.entry, OrderEvent::Ack, t),
+    ];
+    let reached = h.exec(&facts);
+    assert_eq!(
+        cancels(&reached),
+        vec![(pending.entry.clone(), CancelReason::KillRestingBuy)]
+    );
+    assert!(
+        h.kill(h.at(0, "10:00:02")).outputs.is_empty(),
+        "nothing asked twice"
+    );
+
+    // The held lot's stop is still protected under the kill.
+    let breach = h.mark(THIRD, h.at(0, "10:00:03"), 1_390);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+
+    // The venue refuses the resting entry's cancel: under the kill it is asked
+    // again at once, as the order's next attempt.
+    let t = h.at(0, "10:00:04");
+    let facts = [
+        h.fact(&resting.entry, OrderEvent::CancelRequested, t),
+        h.fact(&resting.entry, OrderEvent::CancelRejected, t),
+    ];
+    let refused = h.exec(&facts);
+    assert_eq!(
+        cancels(&refused),
+        vec![(resting.entry.clone(), CancelReason::KillRestingBuy)]
+    );
+
+    // The second attempt is confirmed: nothing was bought, the lot closes and
+    // the candidate goes back to WATCH.
+    let t = h.at(0, "10:00:05");
+    let facts = [
+        h.fact(&resting.entry, OrderEvent::CancelRequested, t),
+        h.fact(
+            &resting.entry,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(100),
+            },
+            t,
+        ),
+    ];
+    let closed = h.exec(&facts);
+    assert_eq!(h.state(&resting).phase(), PositionPhase::Closed);
+    assert_eq!(h.state(&resting).reservation().reserved_qty(), shares(0));
+    assert_eq!(
+        closed.outputs,
+        vec![
+            ManageOutput::Candidate(CandidateMove::Released {
+                candidate: h.lot(&resting).memory().candidate_id().clone(),
+                reason: ENTRY_UNFILLED,
+            }),
+            ManageOutput::Closed {
+                position_id: resting.position_id.clone()
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_full_exit_withdraws_the_working_entry_remainder() {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("PART"));
+    let at = h.at(0, "09:00:02");
+    h.submit(&lot.entry, at);
+    h.fill(&lot.entry, "fill-part", 60, 1_500, at);
+    assert_eq!(h.state(&lot).qty(), shares(60));
+
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
+    assert_eq!(
+        cancels(&breach),
+        vec![(lot.entry.clone(), CancelReason::ExitWithdrawsBuy)]
+    );
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 60, None),
+        "the shares held, not the ones still to buy"
+    );
+
+    // Refused by the venue, the withdrawal is asked again: a buy left working
+    // under a lot being sold out would buy it back.
+    let t = h.at(0, "10:00:01");
+    let facts = [
+        h.fact(&lot.entry, OrderEvent::CancelRequested, t),
+        h.fact(&lot.entry, OrderEvent::CancelRejected, t),
+    ];
+    let refused = h.exec(&facts);
+    assert_eq!(
+        cancels(&refused),
+        vec![(lot.entry.clone(), CancelReason::ExitWithdrawsBuy)]
+    );
+}
+
+// ── 8. stale market ─────────────────────────────────────────────────────────
+
+#[test]
+fn a_fifteen_minute_market_still_takes_profit_and_a_thirty_minute_one_holds_all_but_protection() {
+    let (mut h, _) = parity();
+    h.market_age = 15 * MINUTE;
+    assert_eq!(
+        only_plan(&h.bar(0, 1, TP1_BAR)).0,
+        Cause::Rule(Rule::TakeProfit1)
+    );
+
+    let (mut h, lot) = parity();
+    h.market_age = 30 * MINUTE;
+    let batch = h.bar(0, 1, TP1_BAR);
+    assert!(plans(&batch).is_empty());
+    assert_eq!(
+        held(&batch),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::TakeProfit1),
+            HoldReason::StaleEscalation
+        )]
+    );
+    let giveback = h.bar(0, 2, GIVEBACK_BAR);
+    assert_eq!(
+        held(&giveback),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::Giveback),
+            HoldReason::StaleEscalation
+        )]
+    );
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
+// ── 9. truth not matched right after a fill ─────────────────────────────────
+
+#[test]
+fn a_take_profit_waits_for_matched_truth_and_protection_does_not() {
+    let (mut h, lot) = parity();
+    h.instrument(INSTRUMENT).truth_fresh = false;
+    let batch = h.bar(0, 1, TP1_BAR);
+    assert_eq!(
+        held(&batch),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::TakeProfit1),
+            HoldReason::TruthNotFresh
+        )]
+    );
+    h.instrument(INSTRUMENT).truth_fresh = true;
+    let matched = h.bar(0, 2, [1_600, 1_610, 1_595, 1_605]);
+    assert_eq!(only_plan(&matched).0, Cause::Rule(Rule::TakeProfit1));
+
+    let (mut h, _) = parity();
+    h.instrument(INSTRUMENT).truth_fresh = false;
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
+// ── 10. facts no lot owns ───────────────────────────────────────────────────
+
+#[test]
+fn an_execution_fact_no_lot_owns_changes_nothing() {
+    let (mut h, lot) = parity();
+    let before = h.lot(&lot).clone();
+    h.orders.insert(
+        "buy:orphan".to_owned(),
+        Order::new(INSTRUMENT, Side::Buy, 10),
+    );
+    let orphan = h.fill_fact("buy:orphan", "fill-orphan", 10, 1_500, h.at(0, "10:00:00"));
+    let batch = h.exec(&[orphan]);
+    assert!(batch.outputs.is_empty() && batch.links.is_empty() && batch.changed.is_empty());
+    assert_eq!(batch.unowned, vec!["buy:orphan".to_owned()]);
+    assert_eq!(h.lot(&lot), &before);
+    assert_eq!(h.manage.lots().count(), 1, "nothing adopted");
+}
+
+// ── 11. restart ─────────────────────────────────────────────────────────────
+
+/// TP1 on bar 1, its fill, then TP2 on bar 2 — optionally restarted between.
+fn script(h: &mut Harness, restart_after_tp1_fill: bool) -> ManageBatch {
+    take_tp1(h);
+    if restart_after_tp1_fill {
+        h.restart();
+    }
+    h.bar(0, 2, [1_680, 1_710, 1_670, 1_700])
+}
+
+#[test]
+fn a_restored_runtime_decides_what_the_continuous_one_decides() {
+    let (mut continuous, _) = parity();
+    let (mut restarted, _) = parity();
+    let a = script(&mut continuous, false);
+    let b = script(&mut restarted, true);
+    assert_eq!(only_plan(&b).0, Cause::Rule(Rule::TakeProfit2));
+    assert_eq!(a, b, "the same plan, intent id, links and changed rows");
+    assert_eq!(continuous.seq, restarted.seq);
+    assert_eq!(
+        continuous.manage.issued_seq(),
+        restarted.manage.issued_seq()
+    );
+    assert_eq!(
+        continuous.manage.snapshot().expect("a"),
+        restarted.manage.snapshot().expect("b")
+    );
+    restarted.assert_tape();
+}
+
+#[test]
+fn a_snapshot_whose_package_is_not_loaded_is_an_orphan() {
+    let (h, _) = parity();
+    let snapshot = h.manage.snapshot().expect("snapshot");
+    let error = ManageRuntime::restore([&*FIXTURE], snapshot).expect_err("orphan");
+    assert_eq!(error.code(), "ORPHAN_LOT");
+}
+
+// ── 12. nothing is applied twice ────────────────────────────────────────────
+
+#[test]
+fn a_fact_delivered_twice_and_a_fill_stated_twice_move_nothing() {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("DUP"));
+    let at = h.at(0, "09:00:02");
+    h.submit(&lot.entry, at);
+    let fill = h.fill_fact(&lot.entry, "fill-dup", 60, 1_500, at);
+    let first = h.exec(std::slice::from_ref(&fill));
+    let kinds: Vec<StepKind> = first.links.iter().map(|link| link.item.kind()).collect();
+    assert_eq!(kinds, vec![StepKind::Fill, StepKind::PositionMutation]);
+    let after = h.lot(&lot).clone();
+    let again = h.exec(std::slice::from_ref(&fill));
+    assert_eq!(again, ManageBatch::default(), "the cursor had passed it");
+    assert_eq!(h.lot(&lot), &after);
+
+    // The remainder's cancel acknowledgement releases 40 exactly once: a
+    // second delivery would release shares the lot no longer reserves.
+    let requested = h.fact(&lot.entry, OrderEvent::CancelRequested, at);
+    let ack = h.fact(
+        &lot.entry,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(40),
+        },
+        at,
+    );
+    h.exec(&[requested, ack.clone()]);
+    assert_eq!(h.state(&lot).reservation().reserved_qty(), shares(0));
+    let after = h.lot(&lot).clone();
+    assert_eq!(h.exec(&[ack]), ManageBatch::default());
+    assert_eq!(h.lot(&lot), &after);
+
+    // The same fill id at a later cursor position: the reducer's replay.
+    let restated = ExecutionFact {
+        causal_seq: 999,
+        event_id: "ev-999".to_owned(),
+        ..fill
+    };
+    let batch = h.exec(&[restated]);
+    assert!(batch.outputs.is_empty() && batch.links.is_empty());
+    assert_eq!(h.state(&lot).qty(), shares(60), "bought once");
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.lot(&lot).applied_cursor(), 999);
+}
+
+#[test]
+fn a_lot_the_lattice_cannot_size_is_still_protected_by_the_deadline() {
+    // Filled at the stop: no 1R, so the lattice proposes nothing — the breach
+    // it cannot see arms the deadline, and the clock sells.
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("GAP"));
+    let at = h.at(0, "09:00:02");
+    h.submit(&lot.entry, at);
+    h.fill(&lot.entry, "fill-gap", 100, 1_400, at);
+    let breach_at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, breach_at, 1_395);
+    assert!(breach.outputs.is_empty() && breach.links.is_empty());
+    assert_eq!(h.state(&lot).protection_due_ns(), Some(breach_at + NS));
+    let missed = h.clock(breach_at + NS + 1);
+    let (cause, plan) = only_plan(&missed);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    h.assert_tape();
+}
+
+#[test]
+fn a_lot_whose_broker_truth_is_unknown_is_frozen() {
+    let (mut h, lot) = parity();
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    let take_profit = intent_of(&only_plan(&tp1).1);
+    let at = h.at(0, "09:30:05");
+    h.submit(&take_profit, at);
+    let lost = h.fact(
+        &take_profit,
+        OrderEvent::Unknown {
+            reason: "TIMEOUT".to_owned(),
+        },
+        at,
+    );
+    h.exec(&[lost]);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::UnknownRecovery);
+
+    let bar = h.bar(0, 2, BREACH_BAR);
+    assert_eq!(
+        bar.outputs,
+        vec![ManageOutput::Held {
+            position_id: lot.position_id.clone(),
+            cause: Cause::Lattice,
+            reason: HoldReason::UnknownRecovery,
+            detail: None,
+        }]
+    );
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
+    assert!(breach.outputs.is_empty(), "the same hold, recorded once");
+    assert_eq!(h.state(&lot).protection_due_ns(), None);
+    let request = ProtectRequest {
+        command_id: "cmd-unknown".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(100),
+        expires_at_ns: h.at(0, "10:05:00"),
+    };
+    let command = h.protect(&request, h.at(0, "10:00:01"));
+    assert_eq!(
+        held(&command),
+        vec![(
+            lot.position_id.clone(),
+            Cause::HumanProtect,
+            HoldReason::UnknownRecovery
+        )]
+    );
+}
+
+#[test]
+fn a_take_profit_filled_by_reconciliation_moves_the_ladder_once() {
+    let (mut h, lot) = parity();
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    let take_profit = intent_of(&only_plan(&tp1).1);
+    let at = h.at(0, "09:30:05");
+    h.submit(&take_profit, at);
+    let lost = h.fact(
+        &take_profit,
+        OrderEvent::Unknown {
+            reason: "TIMEOUT".to_owned(),
+        },
+        at,
+    );
+    h.exec(&[lost]);
+
+    // The broker's order detail: all 40 sold, no fill this book knows.
+    let answer = h.fact(
+        &take_profit,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: None,
+            cumulative_filled: shares(40),
+            avg_fill_price: Some(price(1_600)),
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: Some(Vec::new()),
+        },
+        h.at(0, "09:40:00"),
+    );
+    let batch = h.exec(&[answer]);
+    assert!(
+        batch.links.is_empty(),
+        "shares that arrive by reconciliation carry no mutation link"
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.state(&lot).qty(), shares(60));
+    assert_eq!(h.lot(&lot).memory().stage(), LadderStage::Tp1Locked);
+
+    // TP1 does not fire again on the 60 left; TP2 is next.
+    let above = h.bar(0, 2, [1_600, 1_650, 1_595, 1_640]);
+    assert!(plans(&above).is_empty());
+    let tp2 = h.bar(0, 3, [1_680, 1_710, 1_670, 1_700]);
+    let (cause, plan) = only_plan(&tp2);
+    assert_eq!(cause, Cause::Rule(Rule::TakeProfit2));
+    assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_700)));
+}
+
+#[test]
+fn a_breach_answered_by_the_lattice_leaves_the_clock_nothing_to_send() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    assert_eq!(only_plan(&breach).0, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(h.state(&lot).protection_due_ns(), None);
+    assert!(h.clock(at + 5 * NS).outputs.is_empty(), "one exit, not two");
+    assert_eq!(h.state(&lot).exit_outstanding_raw(), 100);
+}
+
+#[test]
+fn a_breach_the_lattice_cannot_read_falls_back_to_one_protective_exit() {
+    let (mut h, lot) = parity();
+    h.mark_quality = Quality::Stale;
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    assert!(plans(&breach).is_empty());
+    assert_eq!(
+        held(&breach),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::DataNotActionable
+        )]
+    );
+    assert_eq!(
+        h.state(&lot).protection_due_ns(),
+        Some(at + 1_000 * 1_000_000),
+        "armed for PM_PROTECTION_MS"
+    );
+    assert!(
+        h.clock(at + NS).outputs.is_empty(),
+        "at the deadline, not past it"
+    );
+    let missed = h.clock(at + NS + 1);
+    let (cause, plan) = only_plan(&missed);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    let pm = pm_link(&missed).expect("pm link");
+    assert_eq!(
+        pm.market_fact_ids.len(),
+        1,
+        "the fallback names the breach that armed it"
+    );
+    assert!(
+        h.clock(at + 3 * NS).outputs.is_empty(),
+        "the fallback fires once"
+    );
+    h.assert_tape();
+}
+
+// ── 13. human protection ────────────────────────────────────────────────────
+
+#[test]
+fn a_human_command_protects_the_whole_lot_or_reduces_part_of_it() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let request = ProtectRequest {
+        command_id: "cmd-1".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(100),
+        expires_at_ns: at + MINUTE,
+    };
+    let batch = h.protect(&request, at);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::HumanProtect);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_eq!(
+        plan.intents[0]
+            .provenance()
+            .map(|provenance| provenance.actor),
+        Some(ActionActor::Human)
+    );
+    let pm = pm_link(&batch).expect("pm link");
+    assert_eq!(pm.item.ordering().priority_class, 0, "P0 safety");
+    assert!(
+        h.protect(&request, at + NS).outputs.is_empty(),
+        "a command is acted on once"
+    );
+
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let expired = ProtectRequest {
+        command_id: "cmd-old".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(100),
+        expires_at_ns: at - 1,
+    };
+    assert!(h.protect(&expired, at).outputs.is_empty());
+
+    let partial = ProtectRequest {
+        command_id: "cmd-2".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(30),
+        expires_at_ns: at + MINUTE,
+    };
+    let batch = h.protect(&partial, at);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::HumanReduce);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 30, None));
+    assert_eq!(
+        h.state(&lot).phase(),
+        PositionPhase::Reducing,
+        "registered as a REDUCE"
+    );
+    let intent = intent_of(&plan);
+    h.submit(&intent, at);
+    h.fill(&intent, "fill-human", 30, 1_450, at);
+    assert_eq!(h.state(&lot).qty(), shares(70));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+}
+
+// ── 14. phases recover ──────────────────────────────────────────────────────
+
+#[test]
+fn reducing_and_exiting_settle_back_to_open() {
+    let (mut h, lot) = parity();
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
+    let intent = intent_of(&only_plan(&tp1).1);
+    let at = h.at(0, "09:30:05");
+    h.submit(&intent, at);
+    h.fill(&intent, "fill-tp1", 40, 1_600, at);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+
+    // A discretionary exit the broker cancels hands the lattice back.
+    let (mut h, lot) = parity();
+    let giveback = h.bar(0, 1, GIVEBACK_BAR);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+    let intent = intent_of(&only_plan(&giveback).1);
+    let at = h.at(0, "09:30:05");
+    h.submit(&intent, at);
+    let facts = [
+        h.fact(&intent, OrderEvent::CancelRequested, at),
+        h.fact(
+            &intent,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(100),
+            },
+            at,
+        ),
+    ];
+    h.exec(&facts);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert!(h.lot(&lot).memory().working_exits().is_empty());
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
+    assert_eq!(only_plan(&breach).0, Cause::Rule(Rule::ProtectiveStop));
+}
+
+#[test]
+fn a_protective_exit_refused_at_preflight_is_handed_back_and_fires_again() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    let first = intent_of(&only_plan(&breach).1);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+
+    let denied = h.fact(
+        &first,
+        OrderEvent::PreflightDenied {
+            reason: "SESSION_CLOSED".to_owned(),
+        },
+        at + 1,
+    );
+    h.exec(&[denied]);
+    assert_eq!(
+        h.state(&lot).phase(),
+        PositionPhase::Open,
+        "no full exit is working any more"
+    );
+    assert_eq!(h.state(&lot).exit_outstanding_raw(), 0);
+
+    let again = h.mark(INSTRUMENT, at + 2 * NS, 1_385);
+    let (cause, plan) = only_plan(&again);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_ne!(intent_of(&plan), first, "a new intent");
+}
+
+// ── 15. cancel first ────────────────────────────────────────────────────────
+
+#[test]
+fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
+    let (mut h, lot) = parity();
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    let take_profit = intent_of(&only_plan(&tp1).1);
+    h.submit(&take_profit, h.at(0, "09:30:05"));
+
+    // The stop is at break-even now; 1,490 breaches it.
+    let breach_at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, breach_at, 1_490);
+    assert!(plans(&breach).is_empty(), "no sell beside the resting one");
+    assert_eq!(
+        cancels(&breach),
+        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)]
+    );
+    assert_eq!(
+        held(&breach),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::ExitWorking
+        )]
+    );
+
+    // The deadline passes before the broker answers: still waiting, and the
+    // attempt in flight is not doubled.
+    let waiting = h.clock(breach_at + 2 * NS);
+    assert!(plans(&waiting).is_empty() && cancels(&waiting).is_empty());
+    assert_eq!(
+        held(&waiting),
+        vec![(
+            lot.position_id.clone(),
+            Cause::ProtectionDeadline,
+            HoldReason::ExitWorking
+        )]
+    );
+
+    // The venue refuses the first attempt: the take-profit works on and the
+    // cancel is asked again rather than left to stall the protection.
+    let t = breach_at + 3 * NS;
+    let facts = [
+        h.fact(&take_profit, OrderEvent::CancelRequested, t),
+        h.fact(&take_profit, OrderEvent::CancelRejected, t),
+    ];
+    let refused = h.exec(&facts);
+    assert!(plans(&refused).is_empty());
+    assert_eq!(
+        cancels(&refused),
+        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)]
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
+
+    let t = breach_at + 4 * NS;
+    let facts = [
+        h.fact(&take_profit, OrderEvent::CancelRequested, t),
+        h.fact(
+            &take_profit,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(40),
+            },
+            t,
+        ),
+    ];
+    h.exec(&facts);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+
+    let replaced = h.clock(breach_at + 5 * NS);
+    let (cause, plan) = only_plan(&replaced);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+}
+
+// ── 16. one sequence ────────────────────────────────────────────────────────
+
+#[test]
+fn management_continues_the_scan_and_planner_sequence_and_refuses_one_below_it() {
+    let (mut h, lot) = parity();
+    let issued = h.manage.issued_seq();
+    assert_eq!(
+        issued, h.seq,
+        "the draft's, the planner's and management's numbers"
+    );
+    let before = h.lot(&lot).clone();
+    let at = h.at(0, "10:00:00");
+    let fact = h.mark_fact(INSTRUMENT, at, 1_390);
+    let mut stale = issued - 1;
+    let error = h
+        .manage
+        .on_mark(
+            &Mark {
+                fact: &fact,
+                price: price(1_390),
+                session: h.calendar.session_state(at).ok(),
+                delivery_seq: 1,
+            },
+            &h.calendar,
+            &h.gates,
+            &mut stale,
+            pit(at),
+        )
+        .expect_err("a sequence below the one issued");
+    assert_eq!(error.code(), "SEQ_REGRESSION");
+    assert_eq!(stale, issued - 1, "the cursor is untouched");
+    assert_eq!(h.lot(&lot), &before, "nothing applied");
+    assert_eq!(h.manage.issued_seq(), issued);
+
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    assert!(!breach.links.is_empty());
+    for link in &breach.links {
+        assert!(link.item.ordering().engine_delivery_seq > issued);
+    }
+    assert_eq!(h.manage.issued_seq(), h.seq);
+    h.assert_tape();
+}
+
+// ── 17. two lots of one instrument ──────────────────────────────────────────
+
+#[test]
+fn two_lots_breaching_together_exit_one_after_the_other() {
+    let mut h = Harness::new(&CANONICAL);
+    let first = h.open(&CANONICAL, Open::parity("LOTA"));
+    let second = h.open(&CANONICAL, Open::parity("LOTB"));
+    h.fill_entry(&first);
+    h.fill_entry(&second);
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    let all = plans(&breach);
+    assert_eq!(all.len(), 1, "one sell per instrument at a time");
+    assert_eq!(all[0].0, first.position_id);
+    assert_eq!(
+        held(&breach),
+        vec![(
+            second.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::ExitWorking
+        )]
+    );
+    let intent = intent_of(&all[0].2);
+    h.submit(&intent, at + 100);
+    h.fill(&intent, "fill-a-out", 100, 1_390, at + 100);
+    assert_eq!(h.state(&first).phase(), PositionPhase::Closed);
+
+    let next = h.mark(INSTRUMENT, at + NS / 2, 1_389);
+    let all = plans(&next);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].0, second.position_id);
+    assert_eq!(sell(&all[0].2), (Purpose::ProtectiveExit, 100, None));
+    h.assert_tape();
+}
+
+// ── the order-intent pair and the tape ──────────────────────────────────────
+
+#[test]
+fn every_exit_plan_is_paired_with_its_order_intent_link() {
+    let (mut h, lot) = parity();
+    let batch = h.bar(0, 1, TP1_BAR);
+    let (_, plan) = only_plan(&batch);
+    let intent = intent_of(&plan);
+    let pm = pm_link(&batch).expect("pm link");
+    let order = batch
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::OrderIntent)
+        .expect("order link");
+    assert_eq!(
+        order.item.id(),
+        intent,
+        "the link's item id is the plan's intent id"
+    );
+    assert_eq!(order.parent.as_deref(), Some(pm.link_id.as_str()));
+    assert_eq!(
+        plan.intents[0].ordering(),
+        order.item.ordering(),
+        "the intent is keyed as its link"
+    );
+    assert_eq!(pm.item.id(), intent, "pm:<lot>:<RULE>:<decision_at_ns>");
+    let lot_id = h.lot(&lot).lot_id().as_str().to_owned();
+    assert_eq!(
+        intent,
+        format!("pm:{lot_id}:TAKE_PROFIT_1:{}", h.at(0, "09:30:01"))
+    );
+    assert_eq!(pm.parent.as_deref(), Some(lot.scenario_link.as_str()));
+    assert_eq!(
+        pm.after,
+        Some(format!(
+            "POSITION_MUTATION:{}@fill-{}",
+            lot.position_id, lot.entry
+        )),
+        "after the entry fill's mutation"
+    );
+    assert_eq!(plan.decision.item(StepKind::EntryPmIntent), Some(&pm.item));
+    assert_eq!(plan.decision.item(StepKind::OrderIntent), None);
+    assert_eq!(plan.decision.item(StepKind::CapitalDecision), None);
+
+    // Its fill hangs under that order link.
+    let at = h.at(0, "09:30:05");
+    h.submit(&intent, at);
+    let filled = h.fill(&intent, "fill-tp1", 40, 1_600, at);
+    let fill = filled
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::Fill)
+        .expect("fill link");
+    assert_eq!(fill.parent.as_deref(), Some(order.link_id.as_str()));
+    h.assert_tape();
+}
+
+#[test]
+fn a_lot_that_sells_out_ends_in_an_outcome_link() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    let intent = intent_of(&only_plan(&breach).1);
+    h.submit(&intent, at + 1);
+    let out = h.fill(&intent, "fill-out", 100, 1_390, at + 1);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    let outcome = out
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::Outcome)
+        .expect("outcome link");
+    assert_eq!(outcome.item.id(), lot.position_id);
+    assert_eq!(
+        outcome.parent,
+        Some(format!("POSITION_MUTATION:{}@fill-out", lot.position_id))
+    );
+    assert!(out.outputs.contains(&ManageOutput::Closed {
+        position_id: lot.position_id.clone()
+    }));
+    h.assert_tape();
+}
+
+// ── gates the others do not reach ───────────────────────────────────────────
+
+#[test]
+fn the_manage_window_ends_at_15_40() {
+    let (mut h, lot) = parity();
+    // Bar 25 closes 15:30 (the closing auction, inside); bar 26 closes 15:45.
+    let inside = h.bar(0, 25, [1_550, 1_580, 1_545, 1_570]);
+    assert_eq!(rung(&inside), Some(Rule::BreakevenArm));
+    let outside = h.bar(0, 26, TP1_BAR);
+    assert!(plans(&outside).is_empty());
+    assert_eq!(
+        held(&outside),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::TakeProfit1),
+            HoldReason::SessionClosed
+        )]
+    );
+}
+
+#[test]
+fn a_stale_trigger_bar_decides_nothing_but_its_breach_still_arms_the_deadline() {
+    let (mut h, lot) = parity();
+    let batch = h.bar_with(BarSpec {
+        quality: Quality::Stale,
+        ..BarSpec::at(0, 1, BREACH_BAR)
+    });
+    assert!(plans(&batch).is_empty());
+    assert_eq!(
+        held(&batch),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::DataNotActionable
+        )]
+    );
+    assert!(h.state(&lot).protection_due_ns().is_some());
+}
+
+#[test]
+fn draining_admits_protective_exits_only() {
+    let (mut h, lot) = parity();
+    h.gates.draining = true;
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    assert_eq!(
+        held(&tp1),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::TakeProfit1),
+            HoldReason::Draining
+        )]
+    );
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
+    assert_eq!(only_plan(&breach).0, Cause::Rule(Rule::ProtectiveStop));
+}
+
+#[test]
+fn a_discretionary_market_exit_needs_a_quote_and_protection_does_not() {
+    let (mut h, lot) = parity();
+    h.instrument(INSTRUMENT).quote = QuoteState::Absent;
+    let giveback = h.bar(0, 1, GIVEBACK_BAR);
+    assert_eq!(
+        held(&giveback),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::Giveback),
+            HoldReason::QuoteUnusable
+        )]
+    );
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
+    assert_eq!(only_plan(&breach).0, Cause::Rule(Rule::ProtectiveStop));
+}
+
+#[test]
+fn a_fenced_writer_refuses_the_call_and_applies_nothing() {
+    let (mut h, lot) = parity();
+    let before = h.lot(&lot).clone();
+    let seq = h.seq;
+    h.gates.writer_fenced = true;
+    let error = h
+        .try_bar(BarSpec::at(0, 1, BREACH_BAR))
+        .expect_err("fenced");
+    assert_eq!(error.code(), "WRITER_FENCED");
+    assert_eq!(h.lot(&lot), &before);
+    assert_eq!(h.seq, seq);
+}
+
+#[test]
+fn an_accumulate_entry_opens_no_managed_lot() {
+    // ACCUMULATE packages load beside SWING ones …
+    let mut h = Harness::with(vec![&CANONICAL, &ACC]);
+    let lot = h.open(&CANONICAL, Open::parity("SWING"));
+    assert!(h.manage.lot(&lot.position_id).is_some());
+    // … but an entry pinned to one is not this slice's to manage.
+    let mut refused = Harness::new(&ACC);
+    let error = refused
+        .try_open(&ACC, Open::parity("ACC"))
+        .expect_err("ACCUMULATE");
+    assert_eq!(error.code(), "ENTRY_REFUSED");
+    assert_eq!(refused.manage.lots().count(), 0);
+}
+
+#[test]
+fn an_entry_that_ends_unfilled_releases_its_candidate() {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("UNFILLED"));
+    let denied = h.fact(
+        &lot.entry,
+        OrderEvent::PreflightDenied {
+            reason: "KILL".to_owned(),
+        },
+        h.at(0, "09:00:02"),
+    );
+    let batch = h.exec(&[denied]);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    assert_eq!(h.state(&lot).reservation().reserved_qty(), shares(0));
+    assert_eq!(
+        batch.outputs,
+        vec![
+            ManageOutput::Candidate(CandidateMove::Released {
+                candidate: h.lot(&lot).memory().candidate_id().clone(),
+                reason: ENTRY_UNFILLED,
+            }),
+            ManageOutput::Closed {
+                position_id: lot.position_id.clone()
+            },
+        ]
+    );
+    assert!(batch.links.is_empty(), "nothing filled, nothing mutated");
+}
+
+// ── audit round 1: cancels are decided once per call (S1-1) ─────────────────
+
+/// A take-profit resting under a breach, its first cancel sent.
+fn resting_take_profit_under_a_breach() -> (Harness, Lot, String, i64) {
+    let (mut h, lot) = parity();
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    let take_profit = intent_of(&only_plan(&tp1).1);
+    h.submit(&take_profit, h.at(0, "09:30:05"));
+    let breach_at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, breach_at, 1_490);
+    assert_eq!(
+        cancels(&breach),
+        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)]
+    );
+    (h, lot, take_profit, breach_at)
+}
+
+#[test]
+fn a_cancel_refused_then_filled_in_one_batch_is_not_asked_again() {
+    let (mut h, lot, take_profit, breach_at) = resting_take_profit_under_a_breach();
+    let t = breach_at + NS / 2;
+    let facts = [
+        h.fact(&take_profit, OrderEvent::CancelRequested, t),
+        h.fact(&take_profit, OrderEvent::CancelRejected, t),
+        h.fill_fact(&take_profit, "fill-tp-race", 40, 1_600, t),
+    ];
+    let batch = h.exec(&facts);
+    assert!(
+        cancels(&batch).is_empty(),
+        "the order ended FILLED: a cancel for it would refuse the whole tick"
+    );
+    assert_eq!(h.state(&lot).qty(), shares(60));
+    // The breach is still unanswered: the deadline sells what is left.
+    let missed = h.clock(breach_at + 2 * NS);
+    assert_eq!(
+        sell(&only_plan(&missed).1),
+        (Purpose::ProtectiveExit, 60, None)
+    );
+}
+
+#[test]
+fn a_refused_kill_cancel_then_filled_in_one_batch_is_not_asked_again() {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("RACE"));
+    h.submit(&lot.entry, h.at(0, "09:00:02"));
+    let killed = h.kill(h.at(0, "10:00:00"));
+    assert_eq!(
+        cancels(&killed),
+        vec![(lot.entry.clone(), CancelReason::KillRestingBuy)]
+    );
+    let t = h.at(0, "10:00:01");
+    let facts = [
+        h.fact(&lot.entry, OrderEvent::CancelRequested, t),
+        h.fact(&lot.entry, OrderEvent::CancelRejected, t),
+        h.fill_fact(&lot.entry, "fill-race", 100, 1_500, t),
+    ];
+    let batch = h.exec(&facts);
+    assert!(cancels(&batch).is_empty());
+    assert_eq!(h.state(&lot).qty(), shares(100));
+}
+
+#[test]
+fn a_cancel_wanted_before_the_venue_is_not_sent_for_an_order_filled_in_the_same_batch() {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("INFLIGHT"));
+    let preflight = h.fact(&lot.entry, OrderEvent::PreflightPassed, h.at(0, "09:00:02"));
+    h.exec(&[preflight]);
+    let killed = h.kill(h.at(0, "10:00:00"));
+    assert!(cancels(&killed).is_empty(), "not at the venue yet");
+    let t = h.at(0, "10:00:01");
+    let facts = [
+        h.fact(&lot.entry, Harness::submitted(&lot.entry), t),
+        h.fact(&lot.entry, OrderEvent::Ack, t),
+        h.fill_fact(&lot.entry, "fill-inflight", 100, 1_500, t),
+    ];
+    let batch = h.exec(&facts);
+    assert!(cancels(&batch).is_empty());
+    assert_eq!(h.state(&lot).qty(), shares(100));
+}
+
+// ── audit round 1: a lot whose truth is unknown (S1-2) ──────────────────────
+
+/// 60 of the entry filled, then a breach: the exit X for the 60 and the
+/// entry's remainder asked to cancel; X's acknowledgement is then lost.
+fn withdrawn_entry_then_lost_exit() -> (Harness, Lot, String) {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("PART"));
+    let at = h.at(0, "09:00:02");
+    h.submit(&lot.entry, at);
+    h.fill(&lot.entry, "fill-part", 60, 1_500, at);
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
+    let exit = intent_of(&only_plan(&breach).1);
+    assert_eq!(
+        cancels(&breach),
+        vec![(lot.entry.clone(), CancelReason::ExitWithdrawsBuy)]
+    );
+    let t = h.at(0, "10:00:01");
+    h.submit(&exit, t);
+    let facts = [
+        h.fact(
+            &exit,
+            OrderEvent::Unknown {
+                reason: "TIMEOUT".to_owned(),
+            },
+            t,
+        ),
+        h.fact(&lot.entry, OrderEvent::CancelRequested, t),
+    ];
+    h.exec(&facts);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::UnknownRecovery);
+    (h, lot, exit)
+}
+
+#[test]
+fn another_orders_cancel_ack_waits_out_the_unknown_exit() {
+    let (mut h, lot, exit) = withdrawn_entry_then_lost_exit();
+    let ack = h.fact(
+        &lot.entry,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(40),
+        },
+        h.at(0, "10:00:02"),
+    );
+    h.exec(&[ack]);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::UnknownRecovery);
+    let answer = h.reconcile(
+        &exit,
+        OrderState::Filled,
+        &[("fill-x", 60, 1_390)],
+        0,
+        h.at(0, "10:00:03"),
+    );
+    let batch = h.exec(&answer);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    assert_eq!(h.state(&lot).qty(), shares(0));
+    assert_eq!(h.state(&lot).reservation().reserved_qty(), shares(0));
+    assert!(batch.outputs.contains(&ManageOutput::Closed {
+        position_id: lot.position_id.clone()
+    }));
+    h.assert_tape();
+}
+
+#[test]
+fn another_orders_fill_waits_out_the_unknown_exit() {
+    let (mut h, lot, exit) = withdrawn_entry_then_lost_exit();
+    let rest = h.fill_fact(&lot.entry, "fill-rest", 40, 1_500, h.at(0, "10:00:02"));
+    h.exec(&[rest]);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::UnknownRecovery);
+    let answer = h.reconcile(
+        &exit,
+        OrderState::Filled,
+        &[("fill-x", 60, 1_390)],
+        0,
+        h.at(0, "10:00:03"),
+    );
+    h.exec(&answer);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.state(&lot).qty(), shares(40), "100 bought, 60 sold");
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:05"), 1_385);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 40, None)
+    );
+    h.assert_tape();
+}
+
+#[test]
+fn an_execd_restart_reconciles_every_order_and_the_lot_ends_consistent() {
+    let (mut h, lot, exit) = withdrawn_entry_then_lost_exit();
+    let lost = h.fact(
+        &lot.entry,
+        OrderEvent::Unknown {
+            reason: "EXECD_RESTART".to_owned(),
+        },
+        h.at(0, "10:00:02"),
+    );
+    h.exec(&[lost]);
+    h.restart();
+    let entry = h.reconcile(
+        &lot.entry,
+        OrderState::Cancelled,
+        &[("fill-part", 60, 1_500)],
+        40,
+        h.at(0, "10:00:03"),
+    );
+    let (answer, replayed) = entry.split_at(1);
+    h.exec(answer);
+    assert_eq!(
+        h.state(&lot).phase(),
+        PositionPhase::Exiting,
+        "the exit still works as far as anything knows"
+    );
+    // execd's replay of the fill this lot applied long ago restates another
+    // remainder; it is recognised and moves nothing — no reducer event, no
+    // sequence number, no recovery round trip.
+    let seq = h.seq;
+    let restated = h.exec(replayed);
+    assert!(restated.outputs.is_empty() && restated.links.is_empty());
+    assert_eq!(h.seq, seq);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+    h.restart();
+    let exit_answer = h.reconcile(
+        &exit,
+        OrderState::Filled,
+        &[("fill-x", 60, 1_390)],
+        0,
+        h.at(0, "10:00:04"),
+    );
+    h.exec(&exit_answer);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    assert_eq!(h.state(&lot).reservation().reserved_qty(), shares(0));
+    h.assert_tape();
+}
+
+// ── audit round 1: human commands, backoff, the closing auction ────────────
+
+#[test]
+fn a_refused_human_protection_is_handled_again() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let request = ProtectRequest {
+        command_id: "cmd-refused".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(100),
+        expires_at_ns: at + MINUTE,
+    };
+    let first = intent_of(&only_plan(&h.protect(&request, at)).1);
+    let denied = h.fact(
+        &first,
+        OrderEvent::PreflightDenied {
+            reason: "QUOTE_UNUSABLE".to_owned(),
+        },
+        at + 1,
+    );
+    h.exec(&[denied]);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    let again = h.protect(&request, at + 5 * NS);
+    assert_eq!(only_plan(&again).0, Cause::HumanProtect);
+}
+
+#[test]
+fn a_refused_protective_exit_backs_off_before_it_is_issued_again() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    let denied = h.fact(
+        &first,
+        OrderEvent::PreflightDenied {
+            reason: "HALTED".to_owned(),
+        },
+        at + 1,
+    );
+    h.exec(&[denied]);
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), Some(at + 1 + NS));
+    let soon = h.mark(INSTRUMENT, at + NS / 2, 1_389);
+    assert!(plans(&soon).is_empty(), "inside the first second: held");
+    assert_eq!(
+        held(&soon),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::ReissueBackoff
+        )]
+    );
+    assert_eq!(
+        details(&soon),
+        vec![(HoldReason::ReissueBackoff, "HALTED".to_owned())]
+    );
+    // The breach seen during the wait armed the deadline: its fallback issues
+    // the sell once the wait is over.
+    let second_plan = h.mark(INSTRUMENT, at + 2 * NS, 1_388);
+    let (cause, plan) = only_plan(&second_plan);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    let second = intent_of(&plan);
+    let denied = h.fact(
+        &second,
+        OrderEvent::PreflightDenied {
+            reason: "HALTED".to_owned(),
+        },
+        at + 2 * NS + 1,
+    );
+    h.exec(&[denied]);
+    assert_eq!(
+        h.lot(&lot).memory().reissue_after_ns(),
+        Some(at + 4 * NS + 1),
+        "the second refusal in a row waits twice as long"
+    );
+    assert!(
+        plans(&h.mark(INSTRUMENT, at + 3 * NS, 1_387)).is_empty(),
+        "two seconds after the second refusal"
+    );
+    let third = h.mark(INSTRUMENT, at + 5 * NS, 1_386);
+    let (cause, plan) = only_plan(&third);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    // A fill ends the backoff.
+    let third = intent_of(&plan);
+    h.submit(&third, at + 5 * NS);
+    h.fill(&third, "fill-third", 100, 1_386, at + 5 * NS);
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
+}
+
+#[test]
+fn a_backoff_ends_when_what_the_refusal_was_about_changes() {
+    let (mut h, lot) = parity();
+    h.instrument(INSTRUMENT).truth_fresh = false;
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    let denied = h.fact(
+        &first,
+        OrderEvent::PreflightDenied {
+            reason: "TRUTH_NOT_FRESH".to_owned(),
+        },
+        at + 1,
+    );
+    h.exec(&[denied]);
+    assert!(plans(&h.mark(INSTRUMENT, at + NS / 4, 1_389)).is_empty());
+    // Broker truth is restored inside the wait: the next price sells.
+    h.instrument(INSTRUMENT).truth_fresh = true;
+    let restored = h.mark(INSTRUMENT, at + NS / 2, 1_388);
+    assert_eq!(
+        sell(&only_plan(&restored).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
+}
+
+#[test]
+fn a_protective_exit_after_the_closing_auction_waits_for_the_next_open() {
+    let (mut h, lot) = parity();
+    let late = h.mark(INSTRUMENT, h.at(0, "15:35:00"), 1_390);
+    assert!(
+        plans(&late).is_empty(),
+        "no matching between 15:30 and 15:40"
+    );
+    assert_eq!(h.state(&lot).protection_due_ns(), None);
+    let open = h.mark(INSTRUMENT, h.at(1, "09:00:05"), 1_385);
+    assert_eq!(only_plan(&open).0, Cause::Rule(Rule::ProtectiveStop));
+}
+
+#[test]
+fn a_deadline_missed_after_the_closing_auction_fires_at_the_next_open() {
+    let (mut h, lot) = parity();
+    h.mark_quality = Quality::Stale;
+    let at = h.at(0, "15:29:59");
+    h.mark(INSTRUMENT, at, 1_390);
+    assert_eq!(h.state(&lot).protection_due_ns(), Some(at + NS));
+    let closed = h.clock(h.at(0, "15:30:01"));
+    assert!(plans(&closed).is_empty(), "no matching after 15:30");
+    assert_eq!(
+        h.state(&lot).protection_due_ns(),
+        Some(at + NS),
+        "still pending"
+    );
+    let open = h.clock(h.at(1, "09:00:01"));
+    let (cause, plan) = only_plan(&open);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+}
+
+// ── audit round 1: data that cannot arm the deadline (S2-3) ────────────────
+
+#[test]
+fn a_breach_seen_through_conflicted_data_arms_nothing() {
+    let (mut h, lot) = parity();
+    h.mark_quality = Quality::Conflicted;
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    assert!(plans(&breach).is_empty());
+    assert_eq!(h.state(&lot).protection_due_ns(), None);
+    assert!(
+        plans(&h.clock(at + 2 * NS)).is_empty(),
+        "no forced exit a second later"
+    );
+
+    let (mut h, lot) = parity();
+    let bar = h.bar_with(BarSpec {
+        quality: Quality::Conflicted,
+        ..BarSpec::at(0, 1, BREACH_BAR)
+    });
+    assert!(plans(&bar).is_empty());
+    assert_eq!(h.state(&lot).protection_due_ns(), None);
+}
+
+// ── audit round 1: restore and reconcile escalations (S3) ──────────────────
+
+#[test]
+fn a_closed_lot_restores_without_its_package() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let exit = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    h.submit(&exit, at + 1);
+    h.fill(&exit, "fill-out", 100, 1_390, at + 1);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    let snapshot = h.manage.snapshot().expect("snapshot");
+    let restored =
+        ManageRuntime::restore([&*FIXTURE], snapshot).expect("a closed lot needs no package");
+    assert_eq!(
+        restored
+            .lot(&lot.position_id)
+            .map(|restored| restored.state().phase()),
+        Some(PositionPhase::Closed)
+    );
+}
+
+#[test]
+fn an_unrepresentable_reconcile_is_escalated() {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("UNPRICED"));
+    let at = h.at(0, "09:00:02");
+    h.submit(&lot.entry, at);
+    h.fill(&lot.entry, "fill-first", 60, 1_500, at);
+    let lost = h.fact(
+        &lot.entry,
+        OrderEvent::Unknown {
+            reason: "TIMEOUT".to_owned(),
+        },
+        at,
+    );
+    h.exec(&[lost]);
+    // More shares bought, and no average price for them.
+    let answer = h.fact(
+        &lot.entry,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: None,
+            cumulative_filled: shares(100),
+            avg_fill_price: None,
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: None,
+        },
+        h.at(0, "09:10:00"),
+    );
+    let batch = h.exec(std::slice::from_ref(&answer));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(
+        held(&batch),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Reconcile,
+            HoldReason::ReconcileUnrepresentable
+        )],
+        "a stuck recovery is escalated"
+    );
+    // The same episode is not escalated twice.
+    let again = ExecutionFact {
+        causal_seq: answer.causal_seq + 1,
+        event_id: "ev-again".to_owned(),
+        ..answer
+    };
+    h.causal = again.causal_seq;
+    assert!(held(&h.exec(&[again])).is_empty());
+}
+
+// ── audit round 1: the durable lot ledger (S1-3) ────────────────────────────
+
+#[test]
+fn a_lot_ahead_of_its_durable_ledger_sells_only_what_the_ledger_holds() {
+    let (mut h, lot) = parity();
+    h.pin_ledger(&lot, 60);
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    let (_, plan) = only_plan(&breach);
+    assert_eq!(
+        sell(&plan),
+        (Purpose::ProtectiveExit, 60, None),
+        "never above the ledger"
+    );
+    assert_eq!(
+        held(&breach),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::LedgerBehind
+        )]
+    );
+    assert_eq!(
+        details(&breach),
+        vec![(
+            HoldReason::LedgerBehind,
+            "the lot holds 100 shares, the durable lot ledger 60".to_owned()
+        )]
+    );
+    let exit = intent_of(&plan);
+    h.submit(&exit, at + 1);
+    h.fill(&exit, "fill-ledger", 60, 1_390, at + 1);
+    h.pin_ledger(&lot, 0);
+    assert_eq!(h.state(&lot).qty(), shares(40));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+
+    // Nothing left the host lets it sell: held, and escalated only once.
+    let again = h.mark(INSTRUMENT, at + NS, 1_389);
+    assert!(again.outputs.is_empty(), "the same episode");
+    assert!(
+        plans(&h.clock(at + 3 * NS)).is_empty(),
+        "the deadline waits for the ledger"
+    );
+    assert!(h.state(&lot).protection_due_ns().is_some());
+
+    // The ledger catches up: the deadline sells the rest.
+    h.pin_ledger(&lot, 40);
+    let caught_up = h.clock(at + 4 * NS);
+    let (cause, plan) = only_plan(&caught_up);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 40, None));
+    assert!(held(&caught_up).is_empty());
+}
+
+#[test]
+fn a_discretionary_exit_waits_for_the_durable_ledger_and_a_take_profit_it_covers_does_not() {
+    let (mut h, lot) = parity();
+    h.pin_ledger(&lot, 60);
+    let giveback = h.bar(0, 1, GIVEBACK_BAR);
+    assert!(plans(&giveback).is_empty());
+    assert_eq!(
+        held(&giveback),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::Giveback),
+            HoldReason::LedgerBehind
+        )]
+    );
+
+    let (mut h, lot) = parity();
+    h.pin_ledger(&lot, 60);
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    assert_eq!(
+        sell(&only_plan(&tp1).1),
+        (Purpose::Reduce, 40, Some(1_600)),
+        "40 of the 60 the ledger holds"
+    );
+}
+
+// ── lead round: one lot's contradiction is that lot's alone ────────────────
+
+#[test]
+fn a_fill_that_contradicts_a_closed_lot_freezes_that_lot_alone() {
+    let mut h = Harness::new(&CANONICAL);
+    let a = h.open(&CANONICAL, Open::parity("RACEA"));
+    let b = h.open(
+        &CANONICAL,
+        Open {
+            instrument: OTHER,
+            ..Open::parity("RACEB")
+        },
+    );
+    let at = h.at(0, "09:00:02");
+    h.submit(&a.entry, at);
+    h.fill(&a.entry, "fill-a-part", 60, 1_500, at);
+    h.submit(&b.entry, at);
+    // A breaches: its exit sells the 60, the remainder is withdrawn, and the
+    // lot closes.
+    let t = h.at(0, "10:00:00");
+    let exit = intent_of(&only_plan(&h.mark(INSTRUMENT, t, 1_390)).1);
+    let facts = [
+        h.fact(&a.entry, OrderEvent::CancelRequested, t + 1),
+        h.fact(
+            &a.entry,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(40),
+            },
+            t + 1,
+        ),
+    ];
+    h.exec(&facts);
+    h.submit(&exit, t + 2);
+    h.fill(&exit, "fill-a-out", 60, 1_390, t + 2);
+    assert_eq!(h.state(&a).phase(), PositionPhase::Closed);
+
+    // The venue filled the remainder before the cancel took: execd reports it
+    // after the lot closed, in the same batch as B's entry fill.
+    h.orders.get_mut(&a.entry).expect("order").cancelled = 0;
+    let raced = h.fill_fact(&a.entry, "fill-a-raced", 40, 1_500, t + 3);
+    let b_fill = h.fill_fact(&b.entry, "fill-b", 100, 1_500, t + 3);
+    let batch = h.exec(&[raced, b_fill]);
+    assert_eq!(
+        h.state(&a).phase(),
+        PositionPhase::Closed,
+        "the lot keeps its books"
+    );
+    assert_eq!(h.state(&a).qty(), shares(0));
+    assert_eq!(
+        h.state(&b).qty(),
+        shares(100),
+        "the other lot's fact applied"
+    );
+    assert!(!batch.links.is_empty(), "B's fill links went out");
+    assert_eq!(
+        held(&batch),
+        vec![(
+            a.position_id.clone(),
+            Cause::Execution,
+            HoldReason::LotContradiction
+        )]
+    );
+    assert_eq!(
+        details(&batch),
+        vec![(
+            HoldReason::LotContradiction,
+            format!(
+                "FILL of {} (ev-{}): the lot closed before it",
+                a.entry,
+                h.causal - 1
+            )
+        )]
+    );
+    assert!(h.lot(&a).memory().contradicted());
+    assert_eq!(
+        h.lot(&a).applied_cursor(),
+        h.causal - 1,
+        "the cursor moved past it"
+    );
+    let b_exit = h.mark(OTHER, t + 5 * NS, 1_390);
+    assert_eq!(
+        sell(&only_plan(&b_exit).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "and B's exit still goes out"
+    );
+
+    // The broker's own answer about A's entry agrees with the closed books:
+    // the freeze lifts.
+    let answer = h.reconcile(
+        &a.entry,
+        OrderState::Cancelled,
+        &[("fill-a-part", 60, 1_500)],
+        40,
+        t + 6 * NS,
+    );
+    let lifted = h.exec(&answer);
+    assert!(!h.lot(&a).memory().contradicted());
+    assert!(held(&lifted).is_empty());
+}
+
+#[test]
+fn a_held_back_move_that_arrives_after_the_lot_closed_freezes_it_without_refusing_the_call() {
+    let (mut h, lot, exit) = withdrawn_entry_then_lost_exit();
+    let t = h.at(0, "10:00:02");
+    let ack = h.fact(
+        &lot.entry,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(40),
+        },
+        t,
+    );
+    h.orders.get_mut(&lot.entry).expect("order").cancelled = 0;
+    let raced = h.fill_fact(&lot.entry, "fill-raced", 40, 1_500, t);
+    h.exec(&[ack, raced]);
+    let answer = h.reconcile(
+        &exit,
+        OrderState::Filled,
+        &[("fill-x", 60, 1_390)],
+        0,
+        h.at(0, "10:00:03"),
+    );
+    let batch = h.exec(&answer);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    assert!(batch.outputs.contains(&ManageOutput::Closed {
+        position_id: lot.position_id.clone()
+    }));
+    assert_eq!(
+        held(&batch),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Execution,
+            HoldReason::LotContradiction
+        )],
+        "escalated, not refused"
+    );
+    assert!(h.lot(&lot).memory().contradicted());
+    h.assert_tape();
+}
+
+/// The parity lot with a cancel acknowledgement for an entry that filled
+/// whole: its books cannot take it.
+fn contradicted(h: &mut Harness, lot: &Lot, at: i64) -> ManageBatch {
+    let ack = h.fact(
+        &lot.entry,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(40),
+        },
+        at,
+    );
+    h.exec(&[ack])
+}
+
+/// The broker's own answer about the parity lot's entry: what its books say.
+fn consistent_entry(h: &mut Harness, lot: &Lot, at: i64) -> ManageBatch {
+    let fill = format!("fill-{}", lot.entry);
+    let answer = h.reconcile(
+        &lot.entry,
+        OrderState::Filled,
+        &[(fill.as_str(), 100, 1_500)],
+        0,
+        at,
+    );
+    h.exec(&answer)
+}
+
+#[test]
+fn a_lot_whose_books_contradict_the_broker_holds_every_decision_until_a_consistent_reconcile() {
+    let (mut h, lot) = parity();
+    let t = h.at(0, "10:00:00");
+    let refused = contradicted(&mut h, &lot, t);
+    assert_eq!(h.state(&lot).qty(), shares(100), "the lot keeps its books");
+    assert_eq!(
+        held(&refused),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Execution,
+            HoldReason::LotContradiction
+        )]
+    );
+    let (_, detail) = &details(&refused)[0];
+    assert!(
+        detail.starts_with(&format!("CANCEL_ACK of {}", lot.entry)),
+        "{detail}"
+    );
+    // The frozen books take nothing but truth — not even the kill's latch,
+    // which follows once the freeze lifts; working buys would still be asked
+    // to cancel (this lot has none).
+    let killed = h.kill(t + NS / 2);
+    assert!(killed.outputs.is_empty());
+    assert_eq!(h.state(&lot).kill(), KillState::Clear);
+    // Every decision waits for a human, protection included: a breach, a
+    // human command, the lattice.
+    let breach = h.mark(INSTRUMENT, t + NS, 1_390);
+    assert!(plans(&breach).is_empty());
+    assert_eq!(
+        held(&breach),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Lattice,
+            HoldReason::LotContradiction
+        )]
+    );
+    assert_eq!(
+        h.state(&lot).protection_due_ns(),
+        None,
+        "and nothing is armed"
+    );
+    let request = ProtectRequest {
+        command_id: "cmd-contradicted".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(100),
+        expires_at_ns: t + MINUTE,
+    };
+    let command = h.protect(&request, t + 2 * NS);
+    assert!(plans(&command).is_empty());
+    assert_eq!(
+        held(&command),
+        vec![(
+            lot.position_id.clone(),
+            Cause::HumanProtect,
+            HoldReason::LotContradiction
+        )]
+    );
+    assert!(
+        plans(&h.bar(0, 5, TP1_BAR)).is_empty(),
+        "no take-profit either"
+    );
+    // Its later facts wait for the truth too.
+    let later = h.fact(&lot.entry, OrderEvent::CancelRequested, h.at(0, "10:30:02"));
+    h.exec(&[later]);
+    assert_eq!(h.lot(&lot).memory().deferred().len(), 1);
+
+    // Broker truth consistent with the books un-freezes the lot; the entry's
+    // held-back fact is superseded by it.
+    let at = h.at(0, "10:30:03");
+    let lifted = consistent_entry(&mut h, &lot, at);
+    assert!(held(&lifted).is_empty());
+    assert!(!h.lot(&lot).memory().contradicted());
+    assert!(h.lot(&lot).memory().deferred().is_empty());
+    let resumed = h.mark(INSTRUMENT, h.at(0, "10:30:04"), 1_390);
+    assert_eq!(
+        sell(&only_plan(&resumed).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
+#[test]
+fn a_deadline_armed_before_a_contradiction_waits_for_the_truth() {
+    let (mut h, lot) = parity();
+    let t = h.at(0, "10:00:00");
+    h.mark_quality = Quality::Stale;
+    h.mark(INSTRUMENT, t, 1_390);
+    assert_eq!(h.state(&lot).protection_due_ns(), Some(t + NS));
+    contradicted(&mut h, &lot, t + 1);
+    let clock = h.clock(t + 2 * NS);
+    assert!(plans(&clock).is_empty(), "the passed deadline waits too");
+    assert_eq!(
+        held(&clock),
+        vec![(
+            lot.position_id.clone(),
+            Cause::ProtectionDeadline,
+            HoldReason::LotContradiction
+        )]
+    );
+    consistent_entry(&mut h, &lot, t + 3 * NS);
+    let (cause, plan) = only_plan(&h.clock(t + 4 * NS));
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+}
+
+#[test]
+fn a_closed_lot_the_broker_contradicts_is_frozen_not_refused() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let exit = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    h.submit(&exit, at + 1);
+    h.fill(&exit, "fill-out", 100, 1_390, at + 1);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    // The broker says only 90 of the exit filled.
+    let answer = h.reconcile(
+        &exit,
+        OrderState::Cancelled,
+        &[("fill-out-90", 90, 1_390)],
+        10,
+        at + 2,
+    );
+    let batch = h.exec(&answer);
+    assert_eq!(
+        held(&batch),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Execution,
+            HoldReason::LotContradiction
+        )]
+    );
+    assert!(h.lot(&lot).memory().contradicted());
+    assert_eq!(
+        h.state(&lot).phase(),
+        PositionPhase::Closed,
+        "the closed books stay"
+    );
+}
+
+// ── lead round: a decision one lot's books refuse is that lot's alone ──────
+
+/// Two filled parity lots of one instrument, `a` decided first.
+fn two_lots() -> (Harness, Lot, Lot) {
+    let mut h = Harness::new(&CANONICAL);
+    let a = h.open(&CANONICAL, Open::parity("LOTA"));
+    let b = h.open(&CANONICAL, Open::parity("LOTB"));
+    h.fill_entry(&a);
+    h.fill_entry(&b);
+    assert!(a.position_id < b.position_id, "a is decided first");
+    (h, a, b)
+}
+
+/// `lot`'s row as a runner would restore it from a write later than its
+/// runner state: its books' last event is past every number this runtime
+/// issues for a long while, so the reducer refuses every event for the lot.
+fn books_ahead(h: &mut Harness, lot: &Lot) {
+    let mut snapshot = h.manage.snapshot().expect("snapshot");
+    let row = snapshot
+        .lots
+        .iter_mut()
+        .find(|row| row.position_id == lot.position_id)
+        .expect("the lot's row");
+    let mut state = serde_json::to_value(&row.state).expect("state json");
+    state["last_event_seq"]["engine_delivery_seq"] = serde_json::json!(1_u64 << 40);
+    state["last_event_seq"]["stable_id"] = serde_json::json!("a later write");
+    row.state = serde_json::from_value(state).expect("the books stay well formed");
+    h.manage = ManageRuntime::restore(h.packages.iter().copied(), snapshot).expect("restore");
+}
+
+/// The one hold of `batch`: `lot` frozen on a decision of `cause`.
+fn assert_frozen(batch: &ManageBatch, lot: &Lot, cause: Cause) {
+    assert_eq!(
+        held(batch),
+        vec![(lot.position_id.clone(), cause, HoldReason::LotContradiction)]
+    );
+}
+
+#[test]
+fn a_decision_one_lots_books_refuse_freezes_that_lot_and_the_other_still_exits() {
+    let (mut h, a, b) = two_lots();
+    books_ahead(&mut h, &a);
+    let before = h.state(&a).clone();
+    let issued = h.manage.issued_seq();
+    let t = h.at(0, "10:00:00");
+    // Both breach. A's books refuse the clock its breach feeds; B's
+    // protective exit comes out of the same call.
+    let breach = h.mark(INSTRUMENT, t, 1_390);
+    let all = plans(&breach);
+    assert_eq!(all.len(), 1, "{:?}", breach.outputs);
+    assert_eq!(all[0].0, b.position_id);
+    assert_eq!(all[0].1, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&all[0].2), (Purpose::ProtectiveExit, 100, None));
+    assert_eq!(
+        pm_link(&breach)
+            .expect("B's decision")
+            .item
+            .ordering()
+            .engine_delivery_seq,
+        issued + 3,
+        "B's clock, its price, its decision: A's refused one took no number"
+    );
+    assert_frozen(&breach, &a, Cause::Lattice);
+    assert_eq!(
+        details(&breach),
+        vec![(
+            HoldReason::LotContradiction,
+            format!(
+                "MARK at {t}: event ordering key clock:{t} is not after the last applied key \
+                 a later write"
+            )
+        )]
+    );
+    assert!(h.lot(&a).memory().contradicted());
+    assert_eq!(h.state(&a), &before, "A's books as they were");
+    h.assert_tape();
+    // A holds every later decision, and none refuses the call.
+    let again = h.mark(INSTRUMENT, t + NS, 1_380);
+    assert!(plans(&again).is_empty());
+    assert_frozen(&again, &a, Cause::Lattice);
+}
+
+#[test]
+fn every_decision_call_keeps_a_lots_refusal_to_that_lot() {
+    // on_bar: ③ on the trigger bar, B's exit beside A's refusal.
+    let (mut h, a, b) = two_lots();
+    books_ahead(&mut h, &a);
+    let bar = h.bar(0, 1, BREACH_BAR);
+    let all = plans(&bar);
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        (&all[0].0, all[0].1),
+        (&b.position_id, Cause::Rule(Rule::ProtectiveStop))
+    );
+    assert_frozen(&bar, &a, Cause::Lattice);
+    let decided = h.at(0, "09:30:01");
+    assert!(
+        details(&bar)[0]
+            .1
+            .starts_with(&format!("BAR at {decided}: "))
+    );
+
+    // on_clock: both deadlines armed by a stale breach and passed.
+    let (mut h, a, b) = two_lots();
+    let t = h.at(0, "10:00:00");
+    h.mark_quality = Quality::Stale;
+    h.mark(INSTRUMENT, t, 1_390);
+    books_ahead(&mut h, &a);
+    let clock = h.clock(t + 2 * NS);
+    let all = plans(&clock);
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        (&all[0].0, all[0].1),
+        (&b.position_id, Cause::ProtectionDeadline)
+    );
+    assert_frozen(&clock, &a, Cause::ProtectionDeadline);
+    assert!(
+        details(&clock)[0]
+            .1
+            .starts_with(&format!("CLOCK at {}: ", t + 2 * NS))
+    );
+
+    // on_protect: the command's lot alone, answered without a refusal.
+    let (mut h, a, _) = two_lots();
+    books_ahead(&mut h, &a);
+    let request = ProtectRequest {
+        command_id: "cmd-refused".to_owned(),
+        position_id: a.position_id.clone(),
+        quantity: shares(100),
+        expires_at_ns: t + MINUTE,
+    };
+    let command = h.protect(&request, t);
+    assert!(plans(&command).is_empty());
+    assert_frozen(&command, &a, Cause::HumanProtect);
+    assert!(
+        details(&command)[0]
+            .1
+            .starts_with(&format!("PROTECT cmd-refused at {t}: "))
+    );
+
+    // on_mark, cancel first: A's protective decision found B's take-profit
+    // resting and asked it to cancel before A's books refused — the request
+    // goes with the refusal.
+    let mut h = Harness::new(&CANONICAL);
+    let a = h.open(
+        &CANONICAL,
+        Open {
+            stop: 1_450,
+            ..Open::parity("LOTA")
+        },
+    );
+    let b = h.open(
+        &CANONICAL,
+        Open {
+            entry: 1_400,
+            stop: 1_300,
+            ..Open::parity("LOTB")
+        },
+    );
+    h.fill_entry(&a);
+    h.fill_entry(&b);
+    let tp1 = h.bar(0, 1, [1_480, 1_505, 1_475, 1_500]);
+    let (cause, plan) = only_plan(&tp1);
+    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1), "B's 1R");
+    let take_profit = intent_of(&plan);
+    h.submit(&take_profit, h.at(0, "09:30:05"));
+    books_ahead(&mut h, &a);
+    let breach = h.mark(INSTRUMENT, t, 1_440);
+    assert!(cancels(&breach).is_empty(), "{:?}", breach.outputs);
+    assert!(plans(&breach).is_empty());
+    assert_frozen(&breach, &a, Cause::Lattice);
+    assert_eq!(
+        h.lot(&b).memory().working_exits(),
+        vec![take_profit.as_str()]
+    );
+
+    // on_kill: the refused lot's working buy is still asked to cancel, in the
+    // same call as the other lot's.
+    let mut h = Harness::new(&CANONICAL);
+    let a = h.open(&CANONICAL, Open::parity("LOTA"));
+    let b = h.open(&CANONICAL, Open::parity("LOTB"));
+    let at = h.at(0, "09:00:02");
+    h.submit(&a.entry, at);
+    h.submit(&b.entry, at);
+    books_ahead(&mut h, &a);
+    let t = h.at(0, "09:10:00");
+    let killed = h.kill(t);
+    assert_eq!(
+        cancels(&killed),
+        vec![
+            (a.entry.clone(), CancelReason::KillRestingBuy),
+            (b.entry.clone(), CancelReason::KillRestingBuy)
+        ]
+    );
+    assert_frozen(&killed, &a, Cause::Kill);
+    assert!(
+        details(&killed)[0]
+            .1
+            .starts_with(&format!("KILL ENGAGED at {t}: "))
+    );
+    assert_eq!(
+        h.state(&a).kill(),
+        KillState::Clear,
+        "A's latch follows once the freeze lifts"
+    );
+    assert_eq!(h.state(&b).kill(), KillState::Engaged);
+}
+
+/// `on_mark` of a price of the parity instrument under `calendar` and
+/// `gates`.
+fn try_mark(
+    h: &mut Harness,
+    at: i64,
+    price: Price,
+    calendar: &TradingDaySet,
+    gates: &ManageGates,
+) -> Result<ManageBatch, ManageError> {
+    let fact = h.mark_fact(INSTRUMENT, at, price.raw());
+    h.delivery += 1;
+    h.manage.on_mark(
+        &Mark {
+            fact: &fact,
+            price,
+            session: h.calendar.session_state(at).ok(),
+            delivery_seq: h.delivery,
+        },
+        calendar,
+        gates,
+        &mut h.seq,
+        pit(at),
+    )
+}
+
+#[test]
+fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
+    let (mut h, lot) = parity();
+    // A bar the lattice passes on moves the lot's engine clock to its instant.
+    h.bar(0, 5, STALL_BAR);
+    assert_eq!(h.state(&lot).clock_ns(), h.at(0, "10:30:01"));
+    let before = h.lot(&lot).clone();
+    let seq = h.seq;
+    let (back, later) = (h.at(0, "10:00:00"), h.at(0, "10:45:00"));
+    let (kr, us) = (calendar(), weekdays(MarketId::Us));
+    let gates = h.gates.clone();
+    let no_account = ManageGates {
+        accounts: BTreeMap::new(),
+        ..gates.clone()
+    };
+    let mut no_revision = gates.clone();
+    no_revision
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account gates")
+        .position_revisions
+        .clear();
+    let off_grid = Price::new(13_900, 1).expect("price");
+    let breach = price(1_390);
+    for (result, code) in [
+        // Before any lot: the runner's clock went back, another market's
+        // calendar.
+        (
+            try_mark(&mut h, back, breach, &kr, &gates),
+            "INSTANT_REGRESSION",
+        ),
+        (
+            try_mark(&mut h, later, breach, &us, &gates),
+            "CALENDAR_REFUSED",
+        ),
+        // Where the lot's decision first reads them: gates without its
+        // account or its position revision, a price off its grid.
+        (
+            try_mark(&mut h, later, breach, &kr, &no_account),
+            "ACCOUNT_GATES_MISSING",
+        ),
+        (
+            try_mark(&mut h, later, breach, &kr, &no_revision),
+            "POSITION_REVISION_MISSING",
+        ),
+        (
+            try_mark(&mut h, later, off_grid, &kr, &gates),
+            "SCALE_MISMATCH",
+        ),
+    ] {
+        assert_eq!(result.expect_err(code).code(), code);
+    }
+    // The sequence every lot shares runs out inside the lot's decision.
+    h.seq = u64::MAX - 1;
+    let error = try_mark(&mut h, later, breach, &kr, &gates).expect_err("no number left");
+    h.seq = seq;
+    assert_eq!(error.code(), "SEQ_EXHAUSTED");
+    // Trigger bars: one before the lot's clock, one under another market's
+    // calendar.
+    let error = h
+        .try_bar(BarSpec::at(0, 4, STALL_BAR))
+        .expect_err("a bar before the lot's clock");
+    assert_eq!(error.code(), "INSTANT_REGRESSION");
+    h.calendar = us;
+    let error = h
+        .try_bar(BarSpec::at(0, 6, STALL_BAR))
+        .expect_err("a US calendar for a KR view");
+    h.calendar = kr;
+    assert_eq!(error.code(), "CALENDAR_REFUSED");
+    // A bar store that cannot hold the lot's trigger timeframe.
+    let view = TruthView {
+        market: MarketId::Kr,
+        instrument: INSTRUMENT.to_owned(),
+        delivery_seq: h.delivery,
+        decision_at_ns: later,
+        session: h.calendar.session_state(later).ok(),
+        calendar_revision: "manage-fixture-v1".to_owned(),
+        session_revision: "session-v1".to_owned(),
+        semantic_config_hash: "config".to_owned(),
+        clock_healthy: true,
+        capabilities: BTreeMap::new(),
+        facts: BTreeMap::new(),
+    };
+    let error = h
+        .manage
+        .on_bar(
+            &view,
+            None,
+            &BarStore::from_capabilities(&capability::builtin()),
+            &h.calendar,
+            &gates,
+            &mut h.seq,
+            pit(later),
+        )
+        .expect_err("no M15 lane");
+    assert_eq!(error.code(), "BAR_STORE_UNFIT");
+
+    assert_eq!(h.lot(&lot), &before, "nothing applied, no lot frozen");
+    assert_eq!(h.seq, seq);
+    // The lot's own instant is no regression; the runner's own inputs decide
+    // the same breach.
+    h.mark(INSTRUMENT, h.at(0, "10:30:01"), 1_450);
+    let exit = h.mark(INSTRUMENT, later, 1_390);
+    assert_eq!(
+        sell(&only_plan(&exit).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}

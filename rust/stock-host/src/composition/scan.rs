@@ -1868,7 +1868,7 @@ fn sole_identifier(capability: &CapabilityId) -> bool {
 
 /// `fact:<route>:<instrument>:<occurred_at_ns>:<revision>:<sha256>` over
 /// every field `NormalizedFact::same_datum` compares (module doc).
-fn fact_event_id(fact: &NormalizedFact) -> Result<EventId, RuntimeError> {
+pub(crate) fn fact_event_id(fact: &NormalizedFact) -> Result<EventId, RuntimeError> {
     // Destructured so that a field added to the fact fails to compile here
     // instead of silently leaving the identity.
     let NormalizedFact {
