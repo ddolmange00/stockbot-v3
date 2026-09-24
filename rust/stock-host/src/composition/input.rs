@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use stock_domain::market::MarketId;
 use stock_provider::orchestrator::{fault_profile::FaultKind, registry::ProviderId};
 use stock_stream::facts::NormalizedFact;
 
@@ -42,6 +43,19 @@ pub enum RuntimeInput {
         resolved_revision: u32,
         /// Provenance of the resolution (correction notice, operator record).
         resolution_id: String,
+    },
+    /// A market's trading session is over
+    /// ([`RuntimeComposition::close_session`]).
+    ///
+    /// Built by the runner from the calendar and its clock, and journalled so
+    /// that a replay closes the session's last bars exactly where the run did
+    /// instead of reading a wall clock or waiting for the next session's first
+    /// print.
+    SessionClose {
+        /// Market whose session closed.
+        market: MarketId,
+        /// The session's completion on the boot calendar.
+        session_close_ns: i64,
     },
     Tick,
 }
@@ -87,6 +101,10 @@ impl RuntimeComposition {
                 self.resolve_conflict(&route, &instrument, resolved_revision, &resolution_id, now)?;
                 Vec::new()
             }
+            RuntimeInput::SessionClose {
+                market,
+                session_close_ns,
+            } => self.close_session(market, session_close_ns, now)?,
             RuntimeInput::Tick => {
                 self.tick(now)?;
                 Vec::new()

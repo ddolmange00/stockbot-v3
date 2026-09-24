@@ -19,28 +19,32 @@
 //! The four axes of `plan/impl/IMP-CODE-RULES.md` §11:
 //!
 //! * **happy path** — `WATCH → ARMED → TRIGGERED` on one bar, as two steps,
-//!   with a decision prefix `ExecutionPlan` accepts, once every required
-//!   capability is warm;
+//!   with an arm link and a decision prefix `ExecutionPlan` accepts whose tape
+//!   links assemble into it, once every required capability is warm; an
+//!   invalidation's `THESIS_INVALIDATED` row and close; the entry moves after
+//!   the trigger (`ORDER_PENDING`, `ACTIVE`, both releases);
 //! * **boundary** — 199 / 200 stored trigger bars, `close == zone_hi`, the TTL
 //!   at expiry − 1 ns / expiry / expiry + 1 ns in `WATCH`, `ARMED` and
-//!   `TRIGGERED`, a view before the candidate's floor;
+//!   `TRIGGERED`, an order one ns before / at the expiry, a view before the
+//!   candidate's floor, the last sequence value;
 //! * **malformed / missing** — required capabilities never observed, a stale
 //!   trigger bar, zone facts without the guard keys, an undecidable
 //!   invalidation, no Family / another Family, packages that cannot decide
 //!   (canonical guards, calendar-bounded or capacity-less trigger bars, guards
 //!   refusing to evaluate), an exhausted sequence, a view at the wrong
-//!   instant, a superseded view;
+//!   instant, a superseded view, entry moves the kernel refuses;
 //! * **restart / duplicate** — a re-delivered fact, a repeated view, the same
-//!   datum at another ingest instant, a scan restored in a new process, signal
-//!   and delivery order, a signal re-delivered after the close, `NO_NEW` and
-//!   `RETIRED`, restore isolation.
+//!   datum at another ingest instant, a scan restored in a new process (links
+//!   included), signal and delivery order, a signal re-delivered after the
+//!   close, `NO_NEW` and `RETIRED`, restore isolation, arm → disarm → arm and
+//!   a trigger released and fired again (every link id once), an
+//!   `ORDER_PENDING` candidate across a restore.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use chrono::DateTime;
 use serde_json::json;
-use stock_data::feature_registry::builtin_registry;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
 use stock_domain::discovery::DiscoveryAxis;
@@ -66,11 +70,14 @@ use stock_position::Side;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::no_trade::{Counterfactual, NoTradeMemory, NoTradeReason, NoTradeRecord};
-use stock_runtime::tape::StepKind;
+use stock_runtime::tape::{
+    DecisionStep, DecisionTape, StepItem, StepKind, TapeLink, assemble_paths,
+};
 use stock_strategy::ir::{CompileContext, FamilyGate, InvalidationGuard, RuntimeState};
-use stock_strategy::lifecycle::{CandidateRegistry, DiscoverySignal, ScenarioFacts};
+use stock_strategy::lifecycle::{
+    CandidateRegistry, DiscoverySignal, EntryMove, OrderMark, ScenarioFacts,
+};
 use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
-use stock_strategy::registry::policy;
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
 use stock_stream::facts::NormalizedFact;
@@ -89,20 +96,14 @@ const TWIN: &str = "S04_TWIN";
 /// The declared-only S04 source under another strategy id whose entry
 /// triggers on `M30`: its guard bars are `OHLCV.M30`.
 const M30_TWIN: &str = "S04_M30";
+/// The declared-only S04 source under another strategy id whose entry
+/// triggers on `D1`: its guard bars are `OHLCV.D1`, calendar-bounded.
+const D1_TWIN: &str = "S04_D1";
 
 /// Compiles, lowers and re-verifies a package the way activation does.
 fn verified(source: &str) -> VerifiedPackage {
-    let policies = policy::builtin();
-    let capabilities = capability::builtin();
-    let features = builtin_registry().expect("the builtin feature registry must build");
-    let ctx = CompileContext {
-        policies: &policies,
-        capabilities: &capabilities,
-        features: &features,
-        compiler_version: "0.1.0",
-        engine_version: "0.1.0",
-        created_at_ns: 1_758_400_000_000_000_000,
-    };
+    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries must build");
     let (_, artifacts) = compile_and_lower(source, &ctx)
         .unwrap_or_else(|error| panic!("fixture must compile: {} {error}", error.code()));
     load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source")
@@ -134,6 +135,7 @@ fn variant(strategy_id: &str, trigger_tf: &str) -> VerifiedPackage {
 static S04_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| verified(&s04_source()));
 static TWIN_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| variant(TWIN, "M15"));
 static M30_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| variant(M30_TWIN, "M30"));
+static D1_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| variant(D1_TWIN, "D1"));
 static ACC_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
     verified(&lf(include_str!(
         "../../stock-strategy/tests/fixtures/accept/ACC_HIDDEN_GEM_declared_only.toml"
@@ -181,6 +183,18 @@ fn canonical_s04_guards() -> (String, String, String) {
     let entry = table["entry"].as_table().expect("[entry]");
     let guard = |name: &str| entry[name].as_str().expect("guard text").to_string();
     (guard("can_arm"), guard("can_trigger"), guard("invalidate"))
+}
+
+/// S04 under its own identity with the canonical guards grafted on: loaded,
+/// and not ready (`IN_GUARD`).
+fn canonical_s04_member() -> ActiveMember {
+    let (can_arm, can_trigger, invalidate) = canonical_s04_guards();
+    let mut canonical = member(&S04_PACKAGE, RuntimeState::Active);
+    let entry = &mut canonical.verified.compiled.frozen.ir.entry;
+    entry.can_arm = can_arm;
+    entry.can_trigger = can_trigger;
+    entry.invalidate = InvalidationGuard::Expression(invalidate);
+    canonical
 }
 
 // ── common truth ────────────────────────────────────────────────────────────
@@ -333,6 +347,8 @@ fn bar_fact(index: i64, open: i64, high: i64, low: i64, close: i64, volume: i64)
         revision: 0,
         quality: Quality::Healthy,
         values: ohlcv(open, high, low, close, volume),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
     }
 }
 
@@ -364,6 +380,8 @@ fn zone_values(instrument: &str, at: i64, values: BTreeMap<String, Fixed>) -> No
         revision: 0,
         quality: Quality::Healthy,
         values,
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
     }
 }
 
@@ -415,6 +433,8 @@ fn lane_fact(lane: Lane, at: i64) -> NormalizedFact {
         revision: 0,
         quality: Quality::Healthy,
         values: ohlcv(100, 101, 99, 100, 1_000),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
     }
 }
 
@@ -698,6 +718,68 @@ fn entry_intent(output: &ScanOutput) -> &EntryIntentDraft {
     }
 }
 
+/// The tape link of `id`'s arm.
+fn armed<'a>(output: &'a ScanOutput, id: &CandidateId) -> &'a TapeLink {
+    match output {
+        ScanOutput::Armed { candidate_id, link } if candidate_id == id => link,
+        other => panic!("expected {id} to arm, got {other:?}"),
+    }
+}
+
+/// `[Armed, EntryIntent]` of one candidate: an arm and a trigger on one view.
+fn arm_and_trigger<'a>(
+    outputs: &'a [ScanOutput],
+    id: &CandidateId,
+) -> (&'a TapeLink, &'a EntryIntentDraft) {
+    assert_eq!(outputs.len(), 2, "{outputs:?}");
+    let draft = entry_intent(&outputs[1]);
+    assert_eq!(&draft.candidate_id, id);
+    (armed(&outputs[0], id), draft)
+}
+
+/// Every tape link the outputs carry, in output order — what a runner hands
+/// to `commit_tick`.
+fn tape_links(outputs: &[ScanOutput]) -> Vec<TapeLink> {
+    let mut links = Vec::new();
+    for output in outputs {
+        match output {
+            ScanOutput::Armed { link, .. } => links.push((**link).clone()),
+            ScanOutput::EntryIntent(draft) => links.extend(draft.links.iter().cloned()),
+            ScanOutput::NoTrade(_)
+            | ScanOutput::CandidateClosed { .. }
+            | ScanOutput::PackageNotReady { .. } => {}
+        }
+    }
+    links
+}
+
+/// The paths of `links` recorded as a link log in the order given — the order
+/// the scan returned them in, which a runner commits them in — and the same
+/// paths as the links assembled as a set.
+fn logged_paths(links: Vec<TapeLink>) -> Vec<DecisionStep> {
+    let assembled = assemble_paths(&links).expect("the links assemble as a set");
+    let tape = DecisionTape::from_links(links).expect("the links, as returned, are a link log");
+    let paths = tape.paths().expect("the log's paths");
+    assert_eq!(paths, assembled);
+    paths
+}
+
+/// The item ids of a path, root first.
+fn path_ids(step: &DecisionStep) -> Vec<&str> {
+    step.slots()
+        .into_iter()
+        .filter_map(|(_, item)| item.map(StepItem::id))
+        .collect()
+}
+
+/// The `engine_delivery_seq` of each path's tail, in tape order.
+fn tails(paths: &[DecisionStep]) -> Vec<u64> {
+    paths
+        .iter()
+        .map(|path| path.tail_ordering().expect("tail").engine_delivery_seq)
+        .collect()
+}
+
 /// The routes of a read set's fact ids, in order.
 fn read_routes(evidence_refs: &[String]) -> Vec<&str> {
     evidence_refs[1..]
@@ -721,7 +803,9 @@ fn ordering_key(seq: u64) -> OrderingKey {
 
 /// 199 stored bars → `DATA_NOT_READY`; the 200th closing at `zone_hi` →
 /// `ENTRY_NOT_TRIGGERED`; a breakout bar → `ARM` and, stepped again,
-/// `TRIGGER`, with a prefix capital and execution accept.
+/// `TRIGGER`, with a prefix capital and execution accept. The arm is a tape
+/// root of its own keyed first; the draft's links assemble into exactly its
+/// prefix.
 #[test]
 fn a_breakout_arms_and_triggers_on_one_bar_with_a_decision_prefix_execution_accepts() {
     let (mut world, id, ready_at) = ready_world(&s04_only(RuntimeState::Active), WARMUP - 1, far);
@@ -778,10 +862,9 @@ fn a_breakout_arms_and_triggers_on_one_bar_with_a_decision_prefix_execution_acce
         .scan
         .on_view(view, &world.bars, &mut world.seq, *at)
         .expect("scanned");
-    assert_eq!(outputs.len(), 1);
-    let draft = entry_intent(&outputs[0]);
+    let (arm, draft) = arm_and_trigger(&outputs, &id);
     assert_eq!(world.entry(&id), Some(EntryState::Triggered));
-    assert_eq!(world.seq, seq_before + 3);
+    assert_eq!(world.seq, seq_before + 4);
     assert_eq!(world.scan.issued_seq(), world.seq);
     // Two recorded entry moves, WATCH → ARMED and ARMED → TRIGGERED: one
     // revision each, both at the bar's instant.
@@ -801,30 +884,113 @@ fn a_breakout_arms_and_triggers_on_one_bar_with_a_decision_prefix_execution_acce
         "fact:kr-m15:{INSTRUMENT}:{}:0:",
         bar_end(WARMUP + 1)
     )));
-    let entry_decision_id = format!("entry:{}@{}", id, at.decision_at_ns());
-    let links = [
-        (StepKind::CandidateTransition, id.as_str().to_string(), 4),
-        (StepKind::ScenarioRevision, "SCN-1@1".to_string(), 2),
-        (StepKind::EntryPmIntent, entry_decision_id.clone(), 2),
+    // Every item id carries the decision instant; the arm is keyed first.
+    let decided_at = at.decision_at_ns();
+    let entry_decision_id = format!("entry:{id}@{decided_at}");
+    let keyed = [
+        (
+            &arm.item,
+            StepKind::CandidateTransition,
+            format!("entry-arm:{id}@{decided_at}"),
+            4,
+        ),
+        (
+            decision.item(StepKind::CandidateTransition).expect("link"),
+            StepKind::CandidateTransition,
+            format!("{id}@{decided_at}"),
+            4,
+        ),
+        (
+            decision.item(StepKind::ScenarioRevision).expect("link"),
+            StepKind::ScenarioRevision,
+            format!("SCN-1@1@{decided_at}"),
+            2,
+        ),
+        (
+            decision.item(StepKind::EntryPmIntent).expect("link"),
+            StepKind::EntryPmIntent,
+            entry_decision_id.clone(),
+            2,
+        ),
     ];
     let mut previous: Option<OrderingKey> = None;
     let mut fingerprints = BTreeSet::new();
-    for (offset, (kind, link_id, class)) in links.into_iter().enumerate() {
-        let item = decision.item(kind).expect("present link");
-        assert_eq!(item.id(), link_id);
+    for (offset, (item, kind, item_id, class)) in keyed.into_iter().enumerate() {
+        assert_eq!(item.kind(), kind);
+        assert_eq!(item.id(), item_id);
         let ordering = item.ordering();
         assert_eq!(ordering.engine_delivery_seq, seq_before + 1 + offset as u64);
         assert_eq!(ordering.priority_class, class);
         assert_eq!(ordering.source_seq, view.delivery_seq);
-        assert_eq!(ordering.stable_id, link_id);
+        assert_eq!(ordering.stable_id, item_id);
         if let Some(previous) = &previous {
-            assert!(ordering > previous, "{kind} sorts after the link before it");
+            assert!(
+                ordering > previous,
+                "{item_id} sorts after the link before it"
+            );
         }
         previous = Some(ordering.clone());
         assert_eq!(item.semantic_fingerprint().len(), 64);
         fingerprints.insert(item.semantic_fingerprint().to_string());
     }
     assert_eq!(fingerprints.len(), 1, "one decision, one fingerprint");
+
+    // The tape: the arm a root naming the read set; the draft's links the
+    // same three items, root first, each the parent of the next, and they
+    // assemble into exactly the draft's prefix.
+    assert_eq!(
+        arm.link_id,
+        format!("CANDIDATE_TRANSITION:entry-arm:{id}@{decided_at}")
+    );
+    assert_eq!(arm.parent, None);
+    assert_eq!(arm.market_fact_ids, decision.market_fact_ids());
+    let link_ids: Vec<&str> = draft
+        .links
+        .iter()
+        .map(|link| link.link_id.as_str())
+        .collect();
+    assert_eq!(
+        link_ids,
+        [
+            format!("CANDIDATE_TRANSITION:{id}@{decided_at}"),
+            format!("SCENARIO_REVISION:SCN-1@1@{decided_at}"),
+            format!("ENTRY_PM_INTENT:{entry_decision_id}"),
+        ]
+    );
+    let parents: Vec<Option<&str>> = draft
+        .links
+        .iter()
+        .map(|link| link.parent.as_deref())
+        .collect();
+    assert_eq!(parents, [None, Some(link_ids[0]), Some(link_ids[1])]);
+    assert!(
+        tape_links(&outputs).iter().all(|link| link.after.is_none()),
+        "a scan link follows nothing but its parent"
+    );
+    assert_eq!(draft.links[0].market_fact_ids, decision.market_fact_ids());
+    assert!(
+        draft.links[1..]
+            .iter()
+            .all(|link| link.market_fact_ids.is_empty())
+    );
+    for (link, kind) in draft.links.iter().zip([
+        StepKind::CandidateTransition,
+        StepKind::ScenarioRevision,
+        StepKind::EntryPmIntent,
+    ]) {
+        assert_eq!(Some(&link.item), decision.item(kind), "{kind}");
+    }
+    assert_eq!(
+        assemble_paths(&draft.links).expect("assemble"),
+        std::slice::from_ref(decision)
+    );
+    // With the arm, two paths in tail order: the arm's, then the entry's.
+    let paths = logged_paths(tape_links(&outputs));
+    assert_eq!(paths.len(), 2);
+    assert_eq!(path_ids(&paths[0]), [arm.item.id()]);
+    assert_eq!(paths[0].market_fact_ids(), decision.market_fact_ids());
+    assert_eq!(&paths[1], decision);
+    assert_eq!(tails(&paths), [seq_before + 1, seq_before + 4]);
     // `ExecutionPlan`'s prefix precondition (`execution.rs`): an entry link,
     // no capital link, no order link. Its own `order()` runs on this shape in
     // `composition::scan`'s unit test.
@@ -922,8 +1088,7 @@ fn every_required_capability_gates_the_decision() {
     // The same breakout bar stays the latest while the four lanes warm.
     let from = bar_end(WARMUP + 1) + MINUTE;
     let outputs = world.warm_lanes(&[Lane::D1, Lane::W1, Lane::H1, Lane::M30], from);
-    assert_eq!(outputs.len(), 1, "{outputs:?}");
-    let draft = entry_intent(&outputs[0]);
+    let (_, draft) = arm_and_trigger(&outputs, &id);
     let completing = from + (4 * WARMUP - 1) * MICRO;
     assert_eq!(
         draft.pin.entry_decision_id(),
@@ -1045,9 +1210,9 @@ fn the_timer_expires_candidates_without_a_view() {
     // The first one triggers: capital has not taken it by the expiry.
     assert!(matches!(
         world.deliver(breakout_bar(WARMUP + 1)).as_slice(),
-        [ScanOutput::EntryIntent(_)]
+        [ScanOutput::Armed { .. }, ScanOutput::EntryIntent(_)]
     ));
-    assert_eq!(world.seq, 3);
+    assert_eq!(world.seq, 4);
 
     assert!(
         world
@@ -1086,7 +1251,7 @@ fn the_timer_expires_candidates_without_a_view() {
             }
         );
     }
-    assert_eq!(world.seq, 3, "the timer issues no ordering key");
+    assert_eq!(world.seq, 4, "the timer issues no ordering key");
     assert!(world.open_candidates().is_empty());
     assert!(
         world
@@ -1144,6 +1309,341 @@ fn a_caller_closes_a_candidate_and_the_old_signal_does_not_reopen_it() {
     let open = world.open_candidates();
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].discovery_epoch(), 2);
+}
+
+/// An arm that did not trigger is stamped alone — `[Armed, NoTrade]`, the arm
+/// first — and arm, disarm, arm again at one scenario revision gives two arm
+/// links with ids of their own, each carrying its decision instant: the run's
+/// links assemble, one path per arm and the entry's last.
+#[test]
+fn an_arm_after_a_disarm_is_a_link_of_its_own() {
+    let (mut world, id, _) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
+    let first = world.deliver(arming_bar(WARMUP + 1));
+    assert_eq!(first.len(), 2, "{first:?}");
+    let first_arm = armed(&first[0], &id).clone();
+    let first_at = bar_end(WARMUP + 1) + NS;
+    assert_eq!(first_arm.item.id(), format!("entry-arm:{id}@{first_at}"));
+    assert_eq!(first_arm.item.ordering().engine_delivery_seq, 1);
+    let row = no_trade(&first[1]);
+    assert_eq!(row.reasons(), [NoTradeReason::EntryNotTriggered]);
+    assert_eq!(
+        row.missing_condition(),
+        Some("entry.can_trigger: close > zone_hi AND volume > 0")
+    );
+    assert_eq!(world.entry(&id), Some(EntryState::Armed));
+
+    // The arm condition stops holding: back to WATCH, on the reason already
+    // written, stamping nothing.
+    assert!(world.deliver(flat_bar(WARMUP + 2, 100)).is_empty());
+    assert_eq!(world.entry(&id), Some(EntryState::Watch));
+    assert_eq!(world.seq, 1);
+
+    let second = world.deliver(breakout_bar(WARMUP + 3));
+    let (second_arm, draft) = arm_and_trigger(&second, &id);
+    let second_at = bar_end(WARMUP + 3) + NS;
+    assert_eq!(second_arm.item.id(), format!("entry-arm:{id}@{second_at}"));
+    assert_ne!(second_arm.link_id, first_arm.link_id);
+    let mut links = vec![first_arm.clone()];
+    links.extend(tape_links(&second));
+    let paths = logged_paths(links);
+    assert_eq!(paths.len(), 3);
+    assert_eq!(path_ids(&paths[0]), [first_arm.item.id()]);
+    assert_eq!(path_ids(&paths[1]), [second_arm.item.id()]);
+    assert_eq!(&paths[2], &draft.decision);
+    assert_eq!(tails(&paths), [1, 2, 5]);
+}
+
+// ── after the trigger ───────────────────────────────────────────────────────
+
+/// From `TRIGGERED` on, capital and execution move the entry through the
+/// scan, each move the kernel's and each refusal by the kernel's code:
+/// `TRIGGERED → ORDER_PENDING` under the persisted intent (idempotent under
+/// it, `INTENT_CONFLICT` under another), then `ORDER_PENDING → ACTIVE` on the
+/// first fill, after the scenario's expiry as well. The scan neither steps nor
+/// expires an ordered or active candidate: views and the timer past the
+/// expiry leave it where it is.
+#[test]
+fn an_ordered_entry_becomes_active_and_the_scan_leaves_it_alone() {
+    let expiry_of = |ready_at: i64| ready_at + 2 * HOUR;
+    let (mut world, id, ready_at) = ready_world(&s04_only(RuntimeState::Active), WARMUP, expiry_of);
+    let expiry = expiry_of(ready_at);
+    arm_and_trigger(&world.deliver(breakout_bar(WARMUP + 1)), &id);
+    let triggered_at = bar_end(WARMUP + 1) + NS;
+    let revision = world.scan.candidates().get(&id).expect("record").revision();
+
+    // Refused by the kernel, by its codes, changing nothing.
+    let snapshot = world.scan.snapshot();
+    let at = pit(triggered_at);
+    let refusals = [
+        (world.scan.mark_active(&id, at), "ENTRY_STATE_MISMATCH"),
+        (
+            world.scan.release_order(&id, "ORDER_UNFILLED", at),
+            "ENTRY_STATE_MISMATCH",
+        ),
+        (world.scan.mark_ordered(&id, " ", at), "BLANK_INTENT"),
+        (world.scan.release_trigger(&id, " ", at), "BLANK_WHY_NOT"),
+        (
+            world.scan.mark_ordered(&id, "int-1", pit(triggered_at - 1)),
+            "INSTANT_REGRESSION",
+        ),
+    ];
+    for (result, code) in refusals {
+        assert_eq!(result.map_err(|error| error.code()).err(), Some(code));
+    }
+    assert_eq!(world.scan.snapshot(), snapshot);
+
+    let ordered = world.scan.mark_ordered(&id, "int-1", at).expect("ordered");
+    assert_eq!(
+        (ordered.from, ordered.to, ordered.at_ns, ordered.revision),
+        (
+            EntryState::Triggered,
+            EntryState::OrderPending,
+            triggered_at,
+            revision + 1
+        )
+    );
+    let mark = OrderMark {
+        intent_id: "int-1".to_string(),
+        at_ns: triggered_at,
+    };
+    assert_eq!(
+        world.scan.candidates().get(&id).expect("record").order(),
+        Some(&mark)
+    );
+    // The same intent again is the move as recorded; another intent is not.
+    let snapshot = world.scan.snapshot();
+    assert_eq!(
+        world
+            .scan
+            .mark_ordered(&id, "int-1", pit(triggered_at + MINUTE))
+            .expect("idempotent"),
+        ordered
+    );
+    assert_eq!(
+        world
+            .scan
+            .mark_ordered(&id, "int-2", pit(triggered_at + MINUTE))
+            .unwrap_err()
+            .code(),
+        "INTENT_CONFLICT"
+    );
+    assert_eq!(world.scan.snapshot(), snapshot);
+
+    // No view steps it; past the expiry, neither a view nor the timer
+    // expires it.
+    assert!(world.deliver(breakout_bar(WARMUP + 2)).is_empty());
+    assert!(world.deliver(zones(expiry)).is_empty());
+    assert!(
+        world
+            .scan
+            .on_timer(pit(expiry + MINUTE), world.seq)
+            .expect("timer")
+            .is_empty()
+    );
+    assert_eq!(world.entry(&id), Some(EntryState::OrderPending));
+
+    // The fill arrives after the expiry: an order placed before it may fill.
+    let filled_at = expiry + 2 * MINUTE;
+    let active_move = world.scan.mark_active(&id, pit(filled_at)).expect("filled");
+    assert_eq!(
+        (active_move.from, active_move.to, active_move.at_ns),
+        (EntryState::OrderPending, EntryState::Active, filled_at)
+    );
+    let record = world.scan.candidates().get(&id).expect("record");
+    assert_eq!(record.entry(), Some(EntryState::Active));
+    assert_eq!(record.order(), Some(&mark));
+    assert!(record.is_open());
+    assert_eq!(
+        world
+            .scan
+            .mark_active(&id, pit(filled_at))
+            .unwrap_err()
+            .code(),
+        "ENTRY_STATE_MISMATCH"
+    );
+    assert!(world.deliver(zones(filled_at + MINUTE)).is_empty());
+    assert!(
+        world
+            .scan
+            .on_timer(pit(filled_at + 2 * MINUTE), world.seq)
+            .expect("timer")
+            .is_empty()
+    );
+    assert_eq!(world.entry(&id), Some(EntryState::Active));
+}
+
+/// An order is placed on a live scenario only: one ns before the expiry the
+/// entry is ordered, at the expiry the kernel refuses (`ALREADY_EXPIRED`),
+/// and once the TTL has closed the candidate the move finds it closed.
+#[test]
+fn an_order_at_or_after_the_expiry_is_refused() {
+    let expiry_of = |ready_at: i64| ready_at + 2 * HOUR;
+    for (offset, expected) in [
+        (-1, Ok(EntryState::OrderPending)),
+        (0, Err("ALREADY_EXPIRED")),
+    ] {
+        let (mut world, id, ready_at) =
+            ready_world(&s04_only(RuntimeState::Active), WARMUP, expiry_of);
+        arm_and_trigger(&world.deliver(breakout_bar(WARMUP + 1)), &id);
+        let result = world
+            .scan
+            .mark_ordered(&id, "int-1", pit(expiry_of(ready_at) + offset));
+        assert_eq!(
+            result.map(|moved| moved.to).map_err(|error| error.code()),
+            expected,
+            "offset {offset}"
+        );
+    }
+
+    let (mut world, id, ready_at) = ready_world(&s04_only(RuntimeState::Active), WARMUP, expiry_of);
+    arm_and_trigger(&world.deliver(breakout_bar(WARMUP + 1)), &id);
+    let expiry = expiry_of(ready_at);
+    let closed = world.scan.on_timer(pit(expiry), world.seq).expect("timer");
+    assert_eq!(no_trade(&closed[0]).reasons(), [NoTradeReason::Expired]);
+    assert_eq!(
+        world
+            .scan
+            .mark_ordered(&id, "int-1", pit(expiry))
+            .unwrap_err()
+            .code(),
+        "CANDIDATE_CLOSED"
+    );
+}
+
+/// Capital refuses the entry: `release_trigger` takes it back to `WATCH`
+/// with the refusal as its why_not marker, and a later view on which the
+/// guards still hold arms and triggers again — a new decision whose links
+/// share no id with the first one's. An order that ended unfilled
+/// (`release_order`) is the same: back to `WATCH` without its intent, and the
+/// next decision is a third one. The run's twelve links assemble into six
+/// paths.
+#[test]
+fn a_released_entry_fires_again_on_a_later_view_with_links_of_its_own() {
+    let (mut world, id, _) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
+    let ingested = world.ingest(breakout_bar(WARMUP + 1));
+    let (view, at) = &ingested[0];
+    let first = world
+        .scan
+        .on_view(view, &world.bars, &mut world.seq, *at)
+        .expect("scanned");
+    let first_at = at.decision_at_ns();
+    arm_and_trigger(&first, &id);
+    let released = world
+        .scan
+        .release_trigger(&id, "CAPITAL_DENY", *at)
+        .expect("released");
+    assert_eq!(
+        (released.from, released.to),
+        (EntryState::Triggered, EntryState::Watch)
+    );
+    assert_eq!(world.why_not(&id).as_deref(), Some("CAPITAL_DENY"));
+
+    // The view that fired it, scanned again: the decision already taken, not
+    // a retry of the released trigger.
+    let snapshot = world.scan.snapshot();
+    assert!(
+        world
+            .scan
+            .on_view(view, &world.bars, &mut world.seq, *at)
+            .expect("scanned")
+            .is_empty()
+    );
+    assert_eq!(world.scan.snapshot(), snapshot);
+    assert_eq!(world.entry(&id), Some(EntryState::Watch));
+
+    // A later view, the breakout bar still the latest: a second decision.
+    let second_at = first_at + MINUTE;
+    let second = world.deliver(zones(second_at));
+    let (_, second_draft) = arm_and_trigger(&second, &id);
+    assert_eq!(
+        second_draft.pin.entry_decision_id(),
+        format!("entry:{id}@{second_at}")
+    );
+    world
+        .scan
+        .mark_ordered(&id, "int-2", pit(second_at))
+        .expect("ordered");
+    let unfilled_at = second_at + MINUTE;
+    let released = world
+        .scan
+        .release_order(&id, "ORDER_UNFILLED", pit(unfilled_at))
+        .expect("released");
+    assert_eq!(
+        (released.from, released.to),
+        (EntryState::OrderPending, EntryState::Watch)
+    );
+    let record = world.scan.candidates().get(&id).expect("record");
+    assert_eq!(record.order(), None);
+    assert_eq!(record.last_why_not(), Some("ORDER_UNFILLED"));
+
+    let third = world.deliver(zones(unfilled_at + MINUTE));
+    arm_and_trigger(&third, &id);
+
+    let mut links = tape_links(&first);
+    links.extend(tape_links(&second));
+    links.extend(tape_links(&third));
+    assert_eq!(links.len(), 12);
+    let ids: BTreeSet<&str> = links.iter().map(|link| link.link_id.as_str()).collect();
+    assert_eq!(ids.len(), 12, "every link id once");
+    let paths = logged_paths(links);
+    assert_eq!(paths.len(), 6);
+    assert_eq!(tails(&paths), [1, 4, 5, 8, 9, 12]);
+}
+
+/// An `ORDER_PENDING` candidate survives a restore with its order intent: the
+/// restored scan leaves it alone past the expiry exactly as the running one
+/// does, and execution's `mark_active` finds it where it was.
+#[test]
+fn an_ordered_candidate_survives_a_restore() {
+    let set = s04_only(RuntimeState::Active);
+    let expiry_of = |ready_at: i64| ready_at + 2 * HOUR;
+    let (mut world, id, ready_at) = ready_world(&set, WARMUP, expiry_of);
+    arm_and_trigger(&world.deliver(breakout_bar(WARMUP + 1)), &id);
+    let ordered_at = bar_end(WARMUP + 1) + NS;
+    world
+        .scan
+        .mark_ordered(&id, "int-1", pit(ordered_at))
+        .expect("ordered");
+
+    let json = serde_json::to_string(&world.scan.snapshot()).expect("serialize");
+    let mut resumed = World::new(&set);
+    resumed.replay(&world.journal.clone());
+    let snapshot: ScanSnapshot = serde_json::from_str(&json).expect("parse");
+    resumed.seq = snapshot.issued_seq;
+    resumed.scan = ScanRuntime::restore(&set, &capability::builtin(), snapshot).expect("restore");
+    let record = resumed.scan.candidates().get(&id).expect("kept");
+    assert_eq!(record.entry(), Some(EntryState::OrderPending));
+    assert_eq!(
+        record.order(),
+        Some(&OrderMark {
+            intent_id: "int-1".to_string(),
+            at_ns: ordered_at,
+        })
+    );
+
+    let expiry = expiry_of(ready_at);
+    for fact in [breakout_bar(WARMUP + 2), zones(expiry)] {
+        let continuous = world.deliver(fact.clone());
+        assert!(continuous.is_empty());
+        assert_eq!(resumed.deliver(fact), continuous);
+    }
+    for scan in [&mut world.scan, &mut resumed.scan] {
+        assert!(
+            scan.on_timer(pit(expiry + MINUTE), 4)
+                .expect("timer")
+                .is_empty()
+        );
+    }
+    let filled_at = expiry + 2 * MINUTE;
+    let moved: EntryMove = resumed
+        .scan
+        .mark_active(&id, pit(filled_at))
+        .expect("filled");
+    assert_eq!(
+        world.scan.mark_active(&id, pit(filled_at)).expect("filled"),
+        moved
+    );
+    assert_eq!(resumed.scan.snapshot(), world.scan.snapshot());
 }
 
 // ── malformed and missing ───────────────────────────────────────────────────
@@ -1222,36 +1722,108 @@ fn an_undecidable_invalidation_holds_a_triggering_bar() {
     assert_eq!(world.entry(&id), Some(EntryState::Watch));
 }
 
-/// An invalidation closes the candidate with no row — §15 has no code for
-/// it — and the close names what the decision read.
+/// An invalidation writes a `THESIS_INVALIDATED` row — a policy
+/// counterfactual naming the invalidation guard, with what the decision read
+/// and the worst slot quality — and then closes the candidate with the same
+/// evidence, from `WATCH` and from `ARMED` alike, stamping no tape link. The
+/// close is the candidate's last row: later bars write nothing for it, and the
+/// row is one fact in the no-trade memory however often it is replayed.
 #[test]
-fn an_invalidation_closes_the_candidate_with_what_it_read() {
-    let (mut world, id, _) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
-    let outputs = world.deliver(flat_bar(WARMUP + 1, 90));
-    let [
-        ScanOutput::CandidateClosed {
-            id: closed,
-            why,
-            evidence_refs,
-        },
-    ] = outputs.as_slice()
-    else {
-        panic!("one close, got {outputs:?}");
-    };
-    assert_eq!(closed, &id);
-    assert_eq!(*why, CandidateTerminalReason::ThesisInvalidated);
-    assert!(evidence_refs[0].starts_with("read_set:"));
-    assert_eq!(read_routes(evidence_refs), READ_ROUTES);
-    assert!(evidence_refs[3].starts_with(&format!(
-        "fact:kr-m15:{INSTRUMENT}:{}:0:",
-        bar_end(WARMUP + 1)
-    )));
+fn an_invalidation_writes_its_row_then_closes_the_candidate() {
+    for (state, arming) in [(EntryState::Watch, false), (EntryState::Armed, true)] {
+        let (mut world, id, _) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
+        let mut bar = WARMUP + 1;
+        if arming {
+            let outputs = world.deliver(arming_bar(bar));
+            armed(&outputs[0], &id);
+            bar += 1;
+        }
+        assert_eq!(world.entry(&id), Some(state));
+        let seq = world.seq;
+        let outputs = world.deliver(flat_bar(bar, 90));
+        assert_eq!(outputs.len(), 2, "{state}: {outputs:?}");
+        let row = no_trade(&outputs[0]);
+        assert_eq!(row.reasons(), [NoTradeReason::ThesisInvalidated], "{state}");
+        assert_eq!(row.counterfactual(), Counterfactual::Policy, "{state}");
+        assert_eq!(
+            row.missing_condition(),
+            Some("entry.invalidate: close < zone_lo"),
+            "{state}"
+        );
+        assert_eq!(row.data_quality(), Quality::Healthy, "{state}");
+        assert_eq!(row.candidate_id(), &id, "{state}");
+        let decided_at = bar_end(bar) + NS;
+        assert_eq!(row.decided_at_ns(), decided_at, "{state}");
+        assert_eq!(row.strategy_package().strategy_package_id(), S04);
+        assert_eq!(
+            row.strategy_package().package_hash(),
+            S04_PACKAGE.compiled.package_hash
+        );
+        assert!(row.evidence_refs()[0].starts_with("read_set:"), "{state}");
+        assert_eq!(read_routes(row.evidence_refs()), READ_ROUTES, "{state}");
+        assert!(
+            row.evidence_refs()[3]
+                .starts_with(&format!("fact:kr-m15:{INSTRUMENT}:{}:0:", bar_end(bar))),
+            "{state}"
+        );
+        assert_eq!(
+            outputs[1],
+            ScanOutput::CandidateClosed {
+                id: id.clone(),
+                why: CandidateTerminalReason::ThesisInvalidated,
+                evidence_refs: row.evidence_refs().to_vec(),
+            },
+            "{state}"
+        );
+        assert_eq!(world.seq, seq, "{state}: an invalidation stamps no link");
+        let record = world.scan.candidates().get(&id).expect("record");
+        assert_eq!(
+            record.terminal(),
+            Some((CandidateTerminalReason::ThesisInvalidated, decided_at)),
+            "{state}"
+        );
+        assert_eq!(record.last_why_not(), Some("THESIS_INVALIDATED"), "{state}");
+
+        // Closed: neither another invalidating bar nor a breakout writes a
+        // second row.
+        assert!(world.deliver(flat_bar(bar + 1, 90)).is_empty(), "{state}");
+        assert!(world.deliver(breakout_bar(bar + 2)).is_empty(), "{state}");
+        let mut memory = NoTradeMemory::new();
+        memory.record(row.clone()).expect("recorded");
+        memory.record(row.clone()).expect("idempotent");
+        assert_eq!(memory.len(), 1, "{state}");
+    }
+}
+
+/// A scan restored in a new process invalidates exactly as the one that
+/// never stopped: the same row, the same close.
+#[test]
+fn a_restored_scan_invalidates_like_the_continuous_one() {
+    let set = s04_only(RuntimeState::Active);
+    let (mut world, id, ready_at) = ready_world(&set, WARMUP, far);
+    assert_eq!(world.deliver(zones(ready_at + MINUTE)).len(), 1);
+    let json = serde_json::to_string(&world.scan.snapshot()).expect("serialize");
+    let mut resumed = World::new(&set);
+    resumed.replay(&world.journal.clone());
+    let snapshot: ScanSnapshot = serde_json::from_str(&json).expect("parse");
+    resumed.seq = snapshot.issued_seq;
+    resumed.scan = ScanRuntime::restore(&set, &capability::builtin(), snapshot).expect("restore");
+
+    let invalidating = flat_bar(WARMUP + 1, 90);
+    let continuous = world.deliver(invalidating.clone());
     assert_eq!(
-        world.scan.candidates().get(&id).expect("record").terminal(),
-        Some((
-            CandidateTerminalReason::ThesisInvalidated,
-            bar_end(WARMUP + 1) + NS
-        ))
+        no_trade(&continuous[0]).reasons(),
+        [NoTradeReason::ThesisInvalidated]
+    );
+    assert_eq!(resumed.deliver(invalidating), continuous);
+    assert_eq!(resumed.scan.snapshot(), world.scan.snapshot());
+    assert!(
+        !resumed
+            .scan
+            .candidates()
+            .get(&id)
+            .expect("record")
+            .is_open()
     );
 }
 
@@ -1272,7 +1844,7 @@ fn the_family_gate_holds_arming_and_triggering() {
     );
     assert!(matches!(
         world.deliver(breakout_bar(WARMUP + 1)).as_slice(),
-        [ScanOutput::EntryIntent(_)]
+        [ScanOutput::Armed { .. }, ScanOutput::EntryIntent(_)]
     ));
     assert_eq!(world.entry(&id), Some(EntryState::Triggered));
 
@@ -1300,7 +1872,7 @@ fn the_family_gate_holds_arming_and_triggering() {
     // Known from its instant on.
     assert!(matches!(
         world.deliver(breakout_bar(WARMUP + 3)).as_slice(),
-        [ScanOutput::EntryIntent(_)]
+        [ScanOutput::Armed { .. }, ScanOutput::EntryIntent(_)]
     ));
 
     // Declared with UNRESOLVED: no Family passes.
@@ -1315,7 +1887,7 @@ fn the_family_gate_holds_arming_and_triggering() {
     );
     assert!(matches!(
         world.deliver(breakout_bar(WARMUP + 1)).as_slice(),
-        [ScanOutput::EntryIntent(_)]
+        [ScanOutput::Armed { .. }, ScanOutput::EntryIntent(_)]
     ));
 
     // Declared, another Family.
@@ -1361,49 +1933,40 @@ fn the_family_gate_holds_arming_and_triggering() {
 }
 
 /// Members that cannot decide are isolated when the scan loads: the
-/// canonical S04 guards read inputs no producer serves, ACC's trigger bars
-/// are `D1`, which the bar store cannot hold; the package beside them runs. A
-/// capability registry that has drifted isolates only the package that reads
-/// what it lost.
+/// canonical S04 guards read inputs no producer serves; the packages beside
+/// them run — ACC too, although its guard bars are `D1`: whether a bar store
+/// can hold them is the store's answer, per view
+/// (`a_calendar_bounded_trigger_is_the_bar_stores_to_answer`). A capability
+/// registry that has drifted isolates only the package that reads what it
+/// lost.
 #[test]
 fn packages_that_cannot_decide_are_isolated_when_the_scan_loads() {
-    let (can_arm, can_trigger, invalidate) = canonical_s04_guards();
-    let mut canonical = member(&S04_PACKAGE, RuntimeState::Active);
-    let entry = &mut canonical.verified.compiled.frozen.ir.entry;
-    entry.can_arm = can_arm;
-    entry.can_trigger = can_trigger;
-    entry.invalidate = InvalidationGuard::Expression(invalidate);
     let set = active(vec![
-        (S04, canonical),
+        (S04, canonical_s04_member()),
         (ACC, member(&ACC_PACKAGE, RuntimeState::Active)),
         (TWIN, member(&TWIN_PACKAGE, RuntimeState::Active)),
     ]);
     let mut world = World::new(&set);
     let not_ready = world.scan.not_ready().clone();
-    assert_eq!(not_ready.keys().collect::<Vec<_>>(), [ACC, S04]);
+    assert_eq!(not_ready.keys().collect::<Vec<_>>(), [S04]);
     assert!(
         not_ready[S04].starts_with("IN_GUARD: "),
         "{}",
         not_ready[S04]
     );
     assert_eq!(
-        not_ready[ACC],
-        "TRIGGER_TF_NOT_STORABLE: OHLCV.D1 bars have calendar boundaries; \
-         the bar store holds fixed-width timeframes"
+        world.signal(S04, Horizon::Days, base()),
+        [ScanOutput::PackageNotReady {
+            strategy_id: S04.to_string(),
+            error: not_ready[S04].clone(),
+        }]
     );
-    for (strategy_id, horizon) in [(S04, Horizon::Days), (ACC, Horizon::Months)] {
-        assert_eq!(
-            world.signal(strategy_id, horizon, base()),
-            [ScanOutput::PackageNotReady {
-                strategy_id: strategy_id.to_string(),
-                error: not_ready[strategy_id].clone(),
-            }]
-        );
-    }
+    assert!(world.signal(ACC, Horizon::Months, base()).is_empty());
     assert!(world.signal(TWIN, Horizon::Days, base()).is_empty());
     let open = world.open_candidates();
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0].strategy_id(), TWIN);
+    let mut owners: Vec<&str> = open.iter().map(CandidateId::strategy_id).collect();
+    owners.sort_unstable();
+    assert_eq!(owners, [ACC, TWIN]);
 
     let both = active(vec![
         (S04, member(&S04_PACKAGE, RuntimeState::Active)),
@@ -1509,6 +2072,69 @@ fn a_package_the_bar_store_cannot_serve_is_isolated_and_its_expiries_still_apply
     );
 }
 
+/// A package whose guard bars are calendar-bounded (`D1`) loads like any
+/// other; whether its bars can be held is the bar store's answer, per view. A
+/// store given no calendar cannot answer: `BAR_STORE_UNFIT`, the package not
+/// ready for the view and the candidate marked. A store given the boot
+/// calendar can, and holding no `D1` bar yet it answers with a data wait.
+#[test]
+fn a_calendar_bounded_trigger_is_the_bar_stores_to_answer() {
+    let set = active(vec![(D1_TWIN, member(&D1_PACKAGE, RuntimeState::Active))]);
+    let mut world = World::new(&set);
+    assert!(
+        world.scan.not_ready().is_empty(),
+        "{:?}",
+        world.scan.not_ready()
+    );
+    world.warm(WARMUP);
+    let last = bar_end(WARMUP);
+    assert!(world.warm_lanes(&CONTEXT, last + MINUTE).is_empty());
+    world.family(Family::F02BreakoutContinuation, last + MINUTE);
+    assert!(
+        world
+            .signal(D1_TWIN, Horizon::Days, last + 2 * MINUTE)
+            .is_empty()
+    );
+    let id = world.open_candidates()[0].clone();
+    let ready_at = last + 3 * MINUTE;
+    assert!(world.deliver(zones(ready_at)).is_empty());
+    world
+        .scan
+        .on_scenario_facts(&id, s04_facts(far(ready_at)), pit(ready_at))
+        .expect("scenario ready");
+
+    // The runtime's store was given no calendar.
+    assert_eq!(
+        world.deliver(zones(ready_at + MINUTE)),
+        [ScanOutput::PackageNotReady {
+            strategy_id: D1_TWIN.to_string(),
+            error: "BAR_STORE_UNFIT: D1 bars need a market calendar, and this store was given none"
+                .to_string(),
+        }]
+    );
+    assert_eq!(world.why_not(&id).as_deref(), Some("PACKAGE_NOT_READY"));
+
+    // A store given the boot calendar answers; it holds no `D1` bar yet.
+    let calendared = BarStore::from_capabilities(&capability::builtin())
+        .with_calendar(world.truth.calendar_handle(MarketId::Kr))
+        .expect("one calendar for the market");
+    let ingested = world.ingest(zones(ready_at + 2 * MINUTE));
+    let (view, at) = &ingested[0];
+    let outputs = world
+        .scan
+        .on_view(view, &calendared, &mut world.seq, *at)
+        .expect("scanned");
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    let row = no_trade(&outputs[0]);
+    assert_eq!(row.reasons(), [NoTradeReason::DataNotReady]);
+    assert_eq!(row.data_quality(), Quality::Missing);
+    assert_eq!(
+        row.missing_condition(),
+        Some("undecidable inputs: close=MISSING, volume=MISSING")
+    );
+    assert_eq!(world.entry(&id), Some(EntryState::Watch));
+}
+
 /// Guards that refuse to evaluate — a zone price at scale 18 overflows the
 /// comparison with a scale-0 close — make the package not ready for that
 /// view, never a verdict; the candidate is marked, so the first row after the
@@ -1558,10 +2184,12 @@ fn a_refused_evaluation_is_never_a_verdict_and_the_first_row_after_it_is_written
     );
 }
 
-/// The producer never emits a key that does not sort after the one before:
-/// a sequence that would wrap is refused with nothing applied, the same view
-/// then scans normally, a sequence below the one issued is refused before
-/// anything is decided, and the high-water mark survives a restore.
+/// The producer never emits a key that does not sort after the one before.
+/// An arm and a trigger on one view take four sequence values: three left is
+/// refused with nothing applied — not even the arm — and four is enough, the
+/// last link on `u64::MAX` itself; an arm alone takes one. The same view then
+/// scans normally, a sequence below the one issued is refused before anything
+/// is decided, and the high-water mark survives a restore.
 #[test]
 fn a_sequence_that_would_wrap_or_regress_is_refused_with_nothing_applied() {
     let set = s04_only(RuntimeState::Active);
@@ -1569,44 +2197,84 @@ fn a_sequence_that_would_wrap_or_regress_is_refused_with_nothing_applied() {
     let before = world.scan.snapshot();
     let breakout = world.ingest(breakout_bar(WARMUP + 1));
     let (view, at) = &breakout[0];
-    let mut seq = u64::MAX - 2;
+    let mut seq = u64::MAX - 3;
     let refused = world
         .scan
         .on_view(view, &world.bars, &mut seq, *at)
         .unwrap_err();
     assert!(matches!(refused, ScanError::SeqExhausted), "{refused}");
     assert_eq!(refused.code(), "SEQ_EXHAUSTED");
-    assert_eq!(seq, u64::MAX - 2);
+    assert_eq!(seq, u64::MAX - 3);
     assert_eq!(world.scan.snapshot(), before);
     assert_eq!(world.entry(&id), Some(EntryState::Watch));
+
+    // Success boundary, in another process: four values left.
+    let (mut edge, edge_id, _) = ready_world(&set, WARMUP, far);
+    let edge_breakout = edge.ingest(breakout_bar(WARMUP + 1));
+    let (edge_view, edge_at) = &edge_breakout[0];
+    let mut last = u64::MAX - 4;
+    let outputs = edge
+        .scan
+        .on_view(edge_view, &edge.bars, &mut last, *edge_at)
+        .expect("exactly enough");
+    let (arm, draft) = arm_and_trigger(&outputs, &edge_id);
+    assert_eq!(arm.item.ordering().engine_delivery_seq, u64::MAX - 3);
+    assert_eq!(
+        draft
+            .decision
+            .tail_ordering()
+            .expect("tail")
+            .engine_delivery_seq,
+        u64::MAX
+    );
+    assert_eq!((last, edge.scan.issued_seq()), (u64::MAX, u64::MAX));
+
+    // An arm alone: none left is refused, one is enough.
+    for (start, fits) in [(u64::MAX, false), (u64::MAX - 1, true)] {
+        let (mut alone, alone_id, _) = ready_world(&set, WARMUP, far);
+        let arming = alone.ingest(arming_bar(WARMUP + 1));
+        let (view, at) = &arming[0];
+        let mut cursor = start;
+        let result = alone.scan.on_view(view, &alone.bars, &mut cursor, *at);
+        if fits {
+            let outputs = result.expect("one value left");
+            let link = armed(&outputs[0], &alone_id);
+            assert_eq!(link.item.ordering().engine_delivery_seq, u64::MAX);
+            assert_eq!(alone.entry(&alone_id), Some(EntryState::Armed));
+        } else {
+            assert_eq!(result.unwrap_err().code(), "SEQ_EXHAUSTED");
+            assert_eq!(cursor, start);
+            assert_eq!(alone.entry(&alone_id), Some(EntryState::Watch));
+        }
+    }
 
     let outputs = world
         .scan
         .on_view(view, &world.bars, &mut world.seq, *at)
         .expect("scanned");
-    assert!(matches!(outputs.as_slice(), [ScanOutput::EntryIntent(_)]));
-    assert_eq!(world.seq, 3);
+    arm_and_trigger(&outputs, &id);
+    assert_eq!(world.seq, 4);
 
     // One below what the runtime has issued.
     let later = world.ingest(zones(bar_end(WARMUP + 1) + MINUTE));
     let (view, at) = &later[0];
     let snapshot = world.scan.snapshot();
-    assert_eq!(snapshot.issued_seq, 3);
+    assert_eq!(snapshot.issued_seq, 4);
     let mut behind = world.seq - 1;
     let refused = world
         .scan
         .on_view(view, &world.bars, &mut behind, *at)
         .unwrap_err();
     assert_eq!(refused.code(), "SEQ_REGRESSION");
-    assert_eq!(behind, 2);
+    assert_eq!(behind, 3);
     assert_eq!(world.scan.snapshot(), snapshot);
 
     // A restored scan keeps the high-water mark.
     let json = serde_json::to_string(&snapshot).expect("serialize");
     let parsed: ScanSnapshot = serde_json::from_str(&json).expect("parse");
     let mut restored = ScanRuntime::restore(&set, &capability::builtin(), parsed).expect("restore");
-    assert_eq!(restored.issued_seq(), 3);
-    let mut behind = 2;
+    assert_eq!(restored.issued_seq(), 4);
+    let mut behind = 3;
     assert_eq!(
         restored
             .on_view(view, &world.bars, &mut behind, *at)
@@ -1615,7 +2283,7 @@ fn a_sequence_that_would_wrap_or_regress_is_refused_with_nothing_applied() {
         "SEQ_REGRESSION"
     );
     assert_eq!(
-        restored.on_timer(*at, 2).unwrap_err().code(),
+        restored.on_timer(*at, 3).unwrap_err().code(),
         "SEQ_REGRESSION"
     );
 
@@ -1711,7 +2379,7 @@ fn views_of_one_instant_are_one_decision() {
     let (bar_first, bar_first_snapshot) = run(true);
     assert!(matches!(
         zones_first.as_slice(),
-        [ScanOutput::EntryIntent(_)]
+        [ScanOutput::Armed { .. }, ScanOutput::EntryIntent(_)]
     ));
     assert_eq!(zones_first, bar_first);
     assert_eq!(zones_first_snapshot, bar_first_snapshot);
@@ -1808,13 +2476,20 @@ fn the_same_datum_received_later_reads_the_same() {
     let (prompt_row, late_row) = (no_trade(&prompt[0][0]), no_trade(&late[0][0]));
     assert_eq!(prompt_row.reasons(), [NoTradeReason::EntryNotTriggered]);
     assert_eq!(prompt_row.evidence_refs(), late_row.evidence_refs());
-    assert!(matches!(prompt[1].as_slice(), [ScanOutput::EntryIntent(_)]));
-    assert_eq!(prompt[1], late[1], "the same entry intent, link for link");
+    assert!(matches!(
+        prompt[1].as_slice(),
+        [ScanOutput::Armed { .. }, ScanOutput::EntryIntent(_)]
+    ));
+    assert_eq!(
+        prompt[1], late[1],
+        "the same arm and entry intent, link for link"
+    );
 }
 
 /// A scan restored from its snapshot (through JSON) in a new process — new
 /// common truth and a new bar store, rebuilt by replaying the input journal —
-/// answers every later view exactly as the process that never stopped.
+/// answers every later view exactly as the process that never stopped: the
+/// same rows, the same arm and entry, link for link.
 #[test]
 fn a_scan_restored_in_a_new_process_answers_like_the_continuous_one() {
     let set = s04_only(RuntimeState::Active);
@@ -1835,16 +2510,22 @@ fn a_scan_restored_in_a_new_process_answers_like_the_continuous_one() {
         breakout_bar(WARMUP + 1),
         breakout_bar(WARMUP + 2),
     ];
-    let mut produced = 0;
+    let mut produced = Vec::new();
     for fact in later {
         let continuous = world.deliver(fact.clone());
         assert_eq!(resumed.deliver(fact), continuous);
-        produced += continuous.len();
+        produced.extend(continuous);
     }
-    assert!(produced >= 2, "the tail decides something");
+    assert!(produced.len() >= 2, "the tail decides something");
     assert_eq!(resumed.scan.snapshot(), world.scan.snapshot());
     assert_eq!(resumed.seq, world.seq);
     assert_eq!(resumed.entry(&id), Some(EntryState::Triggered));
+    // The tail's links, the same in both processes, assemble: the arm, then
+    // the entry.
+    let links = tape_links(&produced);
+    assert_eq!(links.len(), 4);
+    let paths = logged_paths(links);
+    assert_eq!(tails(&paths), [1, 4]);
 }
 
 /// Discovery signals of two packages in either order give the same outputs
@@ -1893,6 +2574,7 @@ fn signal_order_does_not_change_the_outputs() {
         .iter()
         .map(|output| match output {
             ScanOutput::NoTrade(row) => (row.candidate_id().strategy_id(), "row"),
+            ScanOutput::Armed { candidate_id, .. } => (candidate_id.strategy_id(), "arm"),
             ScanOutput::EntryIntent(draft) => (draft.candidate_id.strategy_id(), "intent"),
             other => panic!("unexpected {other:?}"),
         })
@@ -1902,7 +2584,9 @@ fn signal_order_does_not_change_the_outputs() {
         [
             (S04, "row"),
             (TWIN, "row"),
+            (S04, "arm"),
             (S04, "intent"),
+            (TWIN, "arm"),
             (TWIN, "intent")
         ]
     );
@@ -1914,7 +2598,33 @@ fn signal_order_does_not_change_the_outputs() {
             .ordering()
             .engine_delivery_seq
     };
-    assert_eq!((first_links(&forward[2]), first_links(&forward[3])), (1, 4));
+    assert_eq!((first_links(&forward[3]), first_links(&forward[5])), (2, 6));
+
+    // One view, two candidates: four paths on one tape, each candidate's arm
+    // before its entry and the first candidate's links before the second's,
+    // in the order the outputs carry them.
+    let paths = logged_paths(tape_links(&forward));
+    let roots: Vec<&str> = paths.iter().map(|path| path_ids(path)[0]).collect();
+    let decided_at = bar_end(WARMUP + 1) + NS;
+    let candidates: Vec<String> = [&forward[2], &forward[4]]
+        .into_iter()
+        .map(|output| match output {
+            ScanOutput::Armed { candidate_id, .. } => candidate_id.as_str().to_string(),
+            other => panic!("expected an arm, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        roots,
+        [
+            format!("entry-arm:{}@{decided_at}", candidates[0]),
+            format!("{}@{decided_at}", candidates[0]),
+            format!("entry-arm:{}@{decided_at}", candidates[1]),
+            format!("{}@{decided_at}", candidates[1]),
+        ]
+    );
+    assert_eq!(tails(&paths), [1, 4, 5, 8]);
+    assert_eq!(&paths[1], &entry_intent(&forward[3]).decision);
+    assert_eq!(&paths[3], &entry_intent(&forward[5]).decision);
 }
 
 /// `NO_NEW` and `RETIRED` are loaded and idle: no new candidate, and an open
@@ -1990,10 +2700,11 @@ fn no_new_and_retired_are_loaded_but_idle_with_ttl_only() {
     }
 }
 
-/// A restore keeps the candidates of every loaded package — an ACC candidate
-/// waits although ACC cannot decide — and refuses an open candidate whose
-/// strategy is absent, loaded at another version, or filed under a broken
-/// identity. Families travel in the snapshot, once per instrument.
+/// A restore keeps the candidates of every loaded package — an S04 candidate
+/// waits under guards that cannot decide, an ACC candidate beside it — and
+/// refuses an open candidate whose strategy is absent, loaded at another
+/// version, or filed under a broken identity. Families travel in the
+/// snapshot, once per instrument.
 #[test]
 fn a_restore_keeps_loaded_packages_candidates_and_refuses_orphans() {
     let (world, s04, _) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
@@ -2017,12 +2728,13 @@ fn a_restore_keeps_loaded_packages_candidates_and_refuses_orphans() {
     snapshot.records.extend(kernel.records());
 
     let both = active(vec![
-        (S04, member(&S04_PACKAGE, RuntimeState::Active)),
+        (S04, canonical_s04_member()),
         (ACC, member(&ACC_PACKAGE, RuntimeState::Active)),
     ]);
     let restored = ScanRuntime::restore(&both, &capability::builtin(), snapshot.clone())
-        .expect("ACC is loaded, only not ready");
-    assert!(restored.not_ready()[ACC].starts_with("TRIGGER_TF_NOT_STORABLE: "));
+        .expect("S04 is loaded, only not ready");
+    assert_eq!(restored.not_ready().keys().collect::<Vec<_>>(), [S04]);
+    assert!(restored.not_ready()[S04].starts_with("IN_GUARD: "));
     assert!(restored.candidates().get(&acc).expect("kept").is_open());
     assert!(restored.candidates().get(&s04).expect("kept").is_open());
     assert_eq!(restored.snapshot().families, snapshot.families);

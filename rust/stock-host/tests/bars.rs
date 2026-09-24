@@ -3,14 +3,23 @@
 //! The fixture is the five-bar series of
 //! `rust/stock-data/tests/golden_indicators.rs::five_bars` — true ranges
 //! `[6, 4, 7, 5]`, hand-calculated `wilder_atr(bars, 2) = 5.5`. Reusing it is
-//! the point of the last test: a series assembled from facts by the store must
-//! reach the kernel as the same series, not as something that merely rounds to
-//! the same place.
+//! the point of the fixed-width tests: a series assembled from facts by the
+//! store must reach the kernel as the same series, not as something that merely
+//! rounds to the same place.
+//!
+//! The calendar-bounded lanes (`D1`, `W1`) follow: with a market's calendar
+//! injected, the store reads a bar's interval from that calendar — weekends,
+//! holidays, the 2026-06-03 ad-hoc closure, the ISO week, the year end, the
+//! NYSE early close — and refuses a day it does not know. Last, a fixed-width
+//! bar cut at a session close: stored under its grid start, and only when the
+//! calendar bears the cut out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use chrono::DateTime;
+use chrono::{DateTime, Datelike, NaiveDate};
 use stock_data::bar::Bar;
+use stock_data::calendar::{MarketCalendar, TradingDaySet, UsRuleCalendar};
 use stock_data::feature_registry::MissingReason;
 use stock_data::indicators::wilder_atr;
 use stock_domain::arrow_schema::Timeframe;
@@ -85,6 +94,8 @@ fn bar_fact(index: i64, open: i64, high: i64, low: i64, close: i64, volume: i64)
             ("close".into(), p(close)),
             ("volume".into(), Fixed::new(volume, 0).expect("count")),
         ]),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
     }
 }
 
@@ -429,4 +440,423 @@ fn indicator_over_store_matches_stock_data_kernel_on_fixture() {
         .bars(INSTRUMENT, Timeframe::M1, 4)
         .expect("four warmed");
     assert_eq!(tail, &direct[1..]);
+}
+
+// ── calendar-bounded lanes ──────────────────────────────────────────────────
+
+const HOUR: i64 = 60 * MINUTE;
+const KST: i64 = 9 * HOUR;
+/// New York in late November 2026: EST, UTC-5.
+const EST: i64 = -5 * HOUR;
+
+fn date(text: &str) -> NaiveDate {
+    text.parse().expect("fixture date")
+}
+
+/// Local `hh:mm` on `day`, `offset_ns` from UTC, as a UTC instant.
+fn local(day: &str, hour: u32, minute: u32, offset_ns: i64) -> i64 {
+    date(day)
+        .and_hms_opt(hour, minute, 0)
+        .expect("fixture time")
+        .and_utc()
+        .timestamp_nanos_opt()
+        .expect("in range")
+        - offset_ns
+}
+
+fn kst(day: &str, hour: u32, minute: u32) -> i64 {
+    local(day, hour, minute, KST)
+}
+
+/// KR session table 2026-05-01 ..= 2027-01-27: every weekday open but the
+/// holidays below. 2026-06-03 is listed open; `TradingDaySet::kr`'s ad-hoc
+/// closures shut it anyway.
+fn kr_calendar() -> Arc<dyn MarketCalendar + Send + Sync> {
+    let (first, last) = (date("2026-05-01"), date("2027-01-27"));
+    let holidays = [
+        "2026-05-05",
+        "2026-09-24",
+        "2026-09-25",
+        "2026-12-25",
+        "2026-12-31",
+        "2027-01-01",
+    ]
+    .map(date);
+    let mut open = BTreeSet::new();
+    let mut day = first;
+    while day <= last {
+        if day.weekday().num_days_from_monday() < 5 && !holidays.contains(&day) {
+            open.insert(day);
+        }
+        day = day.succ_opt().expect("next day");
+    }
+    Arc::new(TradingDaySet::kr(open, (first, last), "kr-bars-golden-v1").expect("calendar"))
+}
+
+fn d1() -> CapabilityId {
+    CapabilityId("OHLCV.D1".into())
+}
+
+fn w1() -> CapabilityId {
+    CapabilityId("OHLCV.W1".into())
+}
+
+/// A calendar-bounded bar fact of `market` ending at `end_ns`, published then
+/// and received a second later.
+fn session_fact(market: MarketId, end_ns: i64, close: i64, volume: i64) -> NormalizedFact {
+    let mut fact = bar_fact(0, close, close + 5, close - 5, close, volume);
+    fact.market = market;
+    fact.occurred_at_ns = end_ns;
+    fact.available_at_ns = end_ns;
+    fact.ingested_at_ns = end_ns + NS;
+    fact
+}
+
+fn calendar_store() -> BarStore {
+    BarStore::from_capabilities(&builtin())
+        .with_calendar(kr_calendar())
+        .expect("one KR calendar")
+        .with_calendar(Arc::new(
+            UsRuleCalendar::nyse("nyse-bars-golden-v1").expect("NYSE rules"),
+        ))
+        .expect("one US calendar")
+        .with_capacity(Timeframe::W1, 8)
+        .expect("W1 has no derived minimum")
+}
+
+fn admit(
+    store: &mut BarStore,
+    capability: &CapabilityId,
+    fact: &NormalizedFact,
+) -> Result<Admitted, BarRejected> {
+    store.admit(capability, fact, fact.ingested_at_ns)
+}
+
+/// A daily bar ends at its trading day's session completion and is stored at
+/// that day's regular open; the day after a closure is simply the next bar.
+#[test]
+fn a_daily_bar_ends_at_its_session_completion() {
+    let mut store = calendar_store();
+    let tuesday = session_fact(MarketId::Kr, kst("2026-06-02", 15, 30), 100, 10);
+    let thursday = session_fact(MarketId::Kr, kst("2026-06-04", 15, 30), 104, 20);
+    assert_eq!(admit(&mut store, &d1(), &tuesday), Ok(Admitted::Appended));
+    assert_eq!(admit(&mut store, &d1(), &thursday), Ok(Admitted::Appended));
+    let held = store.bars(INSTRUMENT, Timeframe::D1, 2).expect("two days");
+    assert_eq!(
+        held.iter().map(Bar::ts_ns).collect::<Vec<_>>(),
+        vec![kst("2026-06-02", 9, 0), kst("2026-06-04", 9, 0)],
+        "labelled at each day's open; the closed Wednesday leaves no bar"
+    );
+    let latest = store
+        .latest_completed(INSTRUMENT, Timeframe::D1)
+        .expect("held");
+    assert_eq!(latest.provenance.occurred_at_ns, kst("2026-06-04", 15, 30));
+    // Capacity and warmup are the fixed-width lanes' own rules.
+    assert_eq!(store.capacity(Timeframe::D1), Some(264));
+    assert_eq!(
+        store.warmup_state(INSTRUMENT, Timeframe::D1),
+        WarmupState::Warming { have: 2, need: 264 }
+    );
+
+    // An end that is not the day's completion: the continuous-session close,
+    // one nanosecond either side, the ad-hoc closure, a Saturday, a holiday.
+    for (end, label) in [
+        (
+            kst("2026-06-02", 15, 20),
+            "15:20 is not the day's completion",
+        ),
+        (kst("2026-06-02", 15, 30) - 1, "one nanosecond early"),
+        (kst("2026-06-02", 15, 30) + 1, "one nanosecond late"),
+        (kst("2026-06-03", 15, 30), "the 2026-06-03 ad-hoc closure"),
+        (kst("2026-06-06", 15, 30), "a Saturday"),
+        (kst("2026-05-05", 15, 30), "Children's Day"),
+    ] {
+        assert_eq!(
+            admit(&mut store, &d1(), &session_fact(MarketId::Kr, end, 100, 1)),
+            Err(BarRejected::NotASessionClose {
+                timeframe: Timeframe::D1,
+                occurred_at_ns: end,
+            }),
+            "{label}"
+        );
+    }
+    // A day past the table is unknown — never read as closed or open.
+    assert_eq!(
+        admit(
+            &mut store,
+            &d1(),
+            &session_fact(MarketId::Kr, kst("2027-02-01", 15, 30), 100, 1)
+        ),
+        Err(BarRejected::CalendarUnknown("2027-02-01".into()))
+    );
+
+    // US: the day after Thanksgiving completes at 13:00 ET.
+    let early = session_fact(MarketId::Us, local("2026-11-27", 13, 0, EST), 50, 5);
+    let mut us_store = calendar_store();
+    assert_eq!(admit(&mut us_store, &d1(), &early), Ok(Admitted::Appended));
+    assert_eq!(
+        us_store
+            .latest_completed(INSTRUMENT, Timeframe::D1)
+            .expect("held")
+            .bar
+            .ts_ns(),
+        local("2026-11-27", 9, 30, EST)
+    );
+    let full_close = local("2026-11-27", 16, 0, EST);
+    assert_eq!(
+        admit(
+            &mut us_store,
+            &d1(),
+            &session_fact(MarketId::Us, full_close, 50, 5)
+        ),
+        Err(BarRejected::NotASessionClose {
+            timeframe: Timeframe::D1,
+            occurred_at_ns: full_close,
+        }),
+        "16:00 is not that day's completion"
+    );
+    // None of the refusals reached history.
+    assert_eq!(
+        store.bars(INSTRUMENT, Timeframe::D1, 2).map(<[Bar]>::len),
+        Ok(2)
+    );
+}
+
+/// A weekly bar ends at the completion of its ISO week's last trading day and
+/// is stored at the open of its first: a closure inside, holidays at the end,
+/// the year-end week that crosses into 2027.
+#[test]
+fn a_weekly_bar_spans_its_iso_weeks_trading_days() {
+    let mut store = calendar_store();
+    for (first, last) in [
+        ("2026-06-01", "2026-06-05"), // Wednesday 06-03 closed inside
+        ("2026-09-21", "2026-09-23"), // Chuseok Thursday and Friday
+        ("2026-12-28", "2026-12-30"), // ISO week 53: 12-31 and 01-01 closed
+    ] {
+        let fact = session_fact(MarketId::Kr, kst(last, 15, 30), 100, 1);
+        assert_eq!(
+            admit(&mut store, &w1(), &fact),
+            Ok(Admitted::Appended),
+            "{last}"
+        );
+        assert_eq!(
+            store
+                .latest_completed(INSTRUMENT, Timeframe::W1)
+                .expect("held")
+                .bar
+                .ts_ns(),
+            kst(first, 9, 0),
+            "{first}"
+        );
+    }
+    // A trading day's close that is not the week's last is no weekly close.
+    for end in [
+        kst("2026-06-04", 15, 30),
+        kst("2026-09-22", 15, 30),
+        kst("2026-12-31", 15, 30),
+    ] {
+        assert_eq!(
+            admit(&mut store, &w1(), &session_fact(MarketId::Kr, end, 100, 1)),
+            Err(BarRejected::NotASessionClose {
+                timeframe: Timeframe::W1,
+                occurred_at_ns: end,
+            })
+        );
+    }
+    // The week of 2027-01-25 runs past the table: unknown, even on a day the
+    // table knows.
+    assert_eq!(
+        admit(
+            &mut store,
+            &w1(),
+            &session_fact(MarketId::Kr, kst("2027-01-27", 15, 30), 100, 1)
+        ),
+        Err(BarRejected::CalendarUnknown("2027-01-28".into()))
+    );
+    assert_eq!(
+        store.bars(INSTRUMENT, Timeframe::W1, 3).map(<[Bar]>::len),
+        Ok(3)
+    );
+}
+
+/// A correction of a daily bar is audited exactly like a minute bar's.
+#[test]
+fn a_calendar_lane_corrects_and_audits_like_any_other() {
+    let mut store = calendar_store();
+    let original = session_fact(MarketId::Kr, kst("2026-06-02", 15, 30), 100, 10);
+    assert_eq!(admit(&mut store, &d1(), &original), Ok(Admitted::Appended));
+    let mut corrected = original.clone();
+    corrected.revision = 1;
+    corrected.values.insert("high".into(), p(120));
+    assert_eq!(
+        admit(&mut store, &d1(), &corrected),
+        Ok(Admitted::Revised { from: 0, to: 1 })
+    );
+    assert_eq!(
+        admit(&mut store, &d1(), &original),
+        Ok(Admitted::Superseded { stored: 1 })
+    );
+    let record = &store.revisions()[0];
+    assert_eq!(record.timeframe, Timeframe::D1);
+    assert_eq!(record.occurred_at_ns, kst("2026-06-02", 15, 30));
+    assert_eq!((record.from_revision, record.to_revision), (0, 1));
+}
+
+/// Without a calendar a calendar-bounded lane is refused and cannot answer —
+/// a configuration fault, not warmup — and a second table for one market is
+/// refused because two tables could disagree about a holiday.
+#[test]
+fn without_a_calendar_the_lane_refuses_rather_than_guesses() {
+    let mut bare = warm_store();
+    let tuesday = session_fact(MarketId::Kr, kst("2026-06-02", 15, 30), 100, 10);
+    assert_eq!(
+        admit(&mut bare, &d1(), &tuesday),
+        Err(BarRejected::CalendarBoundedTimeframe(Timeframe::D1))
+    );
+    assert_eq!(
+        bare.bars(INSTRUMENT, Timeframe::D1, 1),
+        Err(BarsUnavailable::CalendarUnset(Timeframe::D1))
+    );
+    assert_eq!(
+        BarsUnavailable::CalendarUnset(Timeframe::D1).missing_reason(),
+        MissingReason::InputRejected
+    );
+    // A US-only store still refuses a KR daily bar: no KR table was given.
+    let mut us_only = BarStore::from_capabilities(&builtin())
+        .with_calendar(Arc::new(
+            UsRuleCalendar::nyse("nyse-bars-golden-v1").expect("NYSE rules"),
+        ))
+        .expect("one calendar");
+    assert_eq!(
+        admit(&mut us_only, &d1(), &tuesday),
+        Err(BarRejected::CalendarBoundedTimeframe(Timeframe::D1))
+    );
+    assert!(
+        BarStore::from_capabilities(&builtin())
+            .with_calendar(kr_calendar())
+            .expect("first")
+            .with_calendar(kr_calendar())
+            .is_err()
+    );
+}
+
+// ── bars cut at a session close ─────────────────────────────────────────────
+
+/// New York in early June 2026: EDT, UTC-4.
+const EDT: i64 = -4 * HOUR;
+
+fn h1() -> CapabilityId {
+    CapabilityId("OHLCV.H1".into())
+}
+
+/// The `session_truncated` flag a derived lane writes on a bar it cut at a
+/// session close (`composition/bars.rs`, "Session close").
+fn cut_fact(market: MarketId, end_ns: i64) -> NormalizedFact {
+    let mut fact = session_fact(market, end_ns, 100, 3);
+    fact.flags.insert("session_truncated".into(), true);
+    fact
+}
+
+fn cut_store() -> BarStore {
+    [Timeframe::S1, Timeframe::M30, Timeframe::H1]
+        .into_iter()
+        .try_fold(calendar_store(), |store, timeframe| {
+            store.with_capacity(timeframe, 8)
+        })
+        .expect("no derived minimum for these")
+}
+
+/// A bar cut at its session's close is stored under its grid interval's start
+/// and keeps the close as its end — KR `[15:00, 16:00)` at 15:30, US
+/// `[15:30, 16:30)` at 16:00, and `[12:30, 13:30)` at the 13:00 early close.
+/// The flag must be borne out by the calendar: an end that is no session's
+/// completion, one on its own grid, a second, a calendar-bounded bar, or a
+/// market without a calendar is refused, and nothing refused is stored.
+#[test]
+fn a_cut_bar_is_stored_at_its_grid_start_and_ends_at_the_close() {
+    let mut store = cut_store();
+    for (market, end, start) in [
+        (
+            MarketId::Kr,
+            kst("2026-06-02", 15, 30),
+            kst("2026-06-02", 15, 0),
+        ),
+        (
+            MarketId::Us,
+            local("2026-06-02", 16, 0, EDT),
+            local("2026-06-02", 15, 30, EDT),
+        ),
+        (
+            MarketId::Us,
+            local("2026-11-27", 13, 0, EST),
+            local("2026-11-27", 12, 30, EST),
+        ),
+    ] {
+        let mut lane = cut_store();
+        assert_eq!(
+            admit(&mut lane, &h1(), &cut_fact(market, end)),
+            Ok(Admitted::Appended),
+            "{market} {end}"
+        );
+        let held = lane
+            .latest_completed(INSTRUMENT, Timeframe::H1)
+            .expect("held");
+        assert_eq!(held.bar.ts_ns(), start, "labelled at the grid start");
+        assert_eq!(held.provenance.occurred_at_ns, end);
+        assert!(held.provenance.session_truncated);
+    }
+    // The same KR hour ending on its own grid is an ordinary bar.
+    let whole = session_fact(MarketId::Kr, kst("2026-06-02", 15, 0), 100, 3);
+    assert_eq!(admit(&mut store, &h1(), &whole), Ok(Admitted::Appended));
+    let held = store
+        .latest_completed(INSTRUMENT, Timeframe::H1)
+        .expect("held");
+    assert_eq!(held.bar.ts_ns(), kst("2026-06-02", 14, 0));
+    assert!(!held.provenance.session_truncated);
+
+    // No session completes at 15:20, nor on the 2026-06-03 closure.
+    for end in [kst("2026-06-02", 15, 20), kst("2026-06-03", 15, 30)] {
+        assert_eq!(
+            admit(&mut store, &h1(), &cut_fact(MarketId::Kr, end)),
+            Err(BarRejected::NotASessionClose {
+                timeframe: Timeframe::H1,
+                occurred_at_ns: end,
+            })
+        );
+    }
+    // A completion on the lane's own grid, and a second: never cut.
+    let close = kst("2026-06-02", 15, 30);
+    for timeframe in [Timeframe::M30, Timeframe::S1] {
+        let capability = CapabilityId(format!("OHLCV.{}", timeframe.code()));
+        assert!(
+            matches!(
+                admit(&mut store, &capability, &cut_fact(MarketId::Kr, close)),
+                Err(BarRejected::Malformed(_))
+            ),
+            "{timeframe}"
+        );
+    }
+    // A daily bar ends at its session's own close.
+    assert!(matches!(
+        admit(&mut store, &d1(), &cut_fact(MarketId::Kr, close)),
+        Err(BarRejected::Malformed(_))
+    ));
+    // Only the calendar places a cut bar's start.
+    let mut us_only = BarStore::from_capabilities(&builtin())
+        .with_calendar(Arc::new(
+            UsRuleCalendar::nyse("nyse-bars-golden-v1").expect("NYSE rules"),
+        ))
+        .and_then(|store| store.with_capacity(Timeframe::H1, 8))
+        .expect("a US store");
+    assert_eq!(
+        admit(&mut us_only, &h1(), &cut_fact(MarketId::Kr, close)),
+        Err(BarRejected::CalendarBoundedTimeframe(Timeframe::H1))
+    );
+    assert_eq!(
+        store.bars(INSTRUMENT, Timeframe::H1, 1).map(<[Bar]>::len),
+        Ok(1),
+        "only the whole hour"
+    );
+    assert!(store.bars(INSTRUMENT, Timeframe::M30, 1).is_err());
+    assert!(store.bars(INSTRUMENT, Timeframe::S1, 1).is_err());
 }

@@ -52,12 +52,21 @@
 //! ([`PipelineCounters::bars_no_trade`], [`PipelineCounters::bars_missing`]) and
 //! logged, so an empty partition is distinguishable from a lost feed.
 //!
-//! On this feed the empty seconds are [`BarStatus::Missing`], not
-//! [`BarStatus::NoTrade`]: `NO_TRADE` requires liveness confirmed in **event**
-//! time across the whole second, and a KIS realtime stream sends nothing at all
-//! between prints — its `PINGPONG` keepalive is a transport frame carrying no
-//! market timestamp. Calling a silent second "empty" would assert an
-//! observation nobody made.
+//! An empty second is [`BarStatus::NoTrade`] only when the feed was confirmed
+//! alive across it in **event** time, and [`BarStatus::Missing`] otherwise.
+//! Liveness is the feed's, not the instrument's: a print of **any** instrument
+//! on the same trade TR carries a market timestamp, and proves that feed alive
+//! at that instant for every instrument it carries
+//! ([`TickAggregator::heartbeat`]). So a quiet instrument on a live feed simply
+//! did not trade — its silent seconds are `NO_TRADE` and its last print keeps
+//! its quality — while a silence of the whole TR longer than
+//! [`PipelineConfig::feed_sla_ns`] is an outage: the seconds it overlaps are
+//! `MISSING`, and a traded second it touches is written `DEGRADED`. Nothing
+//! else is evidence: a KIS realtime stream sends nothing at all between prints,
+//! its `PINGPONG` keepalive is a transport frame carrying no market timestamp,
+//! and a quote or an NXT print is another subscription, which can flow while
+//! the trade TR is dead. Calling a second "empty" on that evidence would assert
+//! an observation nobody made.
 //!
 //! # NXT is observed, not merged
 //!
@@ -903,6 +912,7 @@ impl Pipeline {
                     return Ok(0);
                 }
                 let trade = Trade::try_from(frame.as_ref())?;
+                self.feed_alive(TRADE_TR_ID, trade.occurred_at_ns(), now_ns)?;
                 let Some(trade) = self.canonicalise(trade, Some(SymbolVenue::Krx), TRADE_TR_ID)?
                 else {
                     return Ok(0);
@@ -924,6 +934,7 @@ impl Pipeline {
                     frame.trade_volume(),
                     frame.pit().occurred_at_ns(),
                 )?;
+                self.feed_alive(OVERSEAS_TRADE_TR_ID, trade.occurred_at_ns(), now_ns)?;
                 // The overseas feed tags its venue `OVERSEAS`, which is the
                 // channel, not the exchange. Asking the master for a venue the
                 // frame does not carry would refuse every US print, and
@@ -1069,6 +1080,27 @@ impl Pipeline {
                 None
             }
         }
+    }
+
+    /// A valid print on `tr_id` at the market instant `event_ns` proves that
+    /// feed alive then for every instrument it carries, not only the one that
+    /// printed (module doc, "Which bars are written"). Called before the print
+    /// is attributed: a print the symbol master cannot place still came down
+    /// the feed. An aggregator not yet created has no seconds to cover.
+    fn feed_alive(
+        &mut self,
+        tr_id: &'static str,
+        event_ns: i64,
+        now_ns: i64,
+    ) -> Result<(), StreamError> {
+        for entry in self
+            .aggregators
+            .values_mut()
+            .filter(|entry| entry.tr_id == tr_id)
+        {
+            entry.aggregator.heartbeat(event_ns, now_ns)?;
+        }
+        Ok(())
     }
 
     fn push_trade(

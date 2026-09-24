@@ -113,6 +113,8 @@ fn fact(route: &str, source: &str, t: i64, price: i64) -> NormalizedFact {
         revision: 0,
         quality: Quality::Healthy,
         values: BTreeMap::from([("close".into(), Fixed::new(price, 0).unwrap())]),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
     }
 }
 /// One fact whose three source clocks are stated separately, so a test can say
@@ -137,6 +139,8 @@ fn pit_fact(
         revision,
         quality: Quality::Healthy,
         values: BTreeMap::from([("close".into(), Fixed::new(price, 0).unwrap())]),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
     }
 }
 
@@ -331,6 +335,38 @@ fn bounded_backpressure_returns_ownership_and_does_not_stop_another_capability()
     assert_ne!(quality(&rt, "OHLCV.S1", 5), Quality::Healthy);
     send(&mut rt, fact("kr-bars", "KIS_WS", 6, 100), 6);
     assert_eq!(quality(&rt, "OHLCV.S1", 6), Quality::Healthy);
+}
+
+/// A DEGRADED datum is an observation "usable but below contract", not a
+/// malformed body: common truth serves it — the view carries the datum and
+/// reports DEGRADED — and the provider, which never faulted, reports HEALTHY
+/// again on the next healthy datum. The next quality down is the failure
+/// boundary: a STALE-marked datum is no observation, and nothing is served.
+#[test]
+fn a_degraded_datum_is_served_degraded_and_a_stale_marked_one_is_not_served() {
+    let mut rt = runtime();
+    let id = CapabilityId("OHLCV.S1".into());
+    for t in [1, 2] {
+        send(&mut rt, fact("kr-bars", "KIS_WS", t, 100), t);
+    }
+    assert_eq!(quality(&rt, "OHLCV.S1", 2), Quality::Healthy);
+
+    let mut degraded = fact("kr-bars", "KIS_WS", 3, 101);
+    degraded.quality = Quality::Degraded;
+    send(&mut rt, degraded.clone(), 3);
+    let view = rt.view(Market::Kr, "KRX:005930", 0, start() + 3).unwrap();
+    assert_eq!(view.capabilities[&id].quality, Quality::Degraded);
+    assert_eq!(view.facts.get(&id), Some(&degraded));
+
+    send(&mut rt, fact("kr-bars", "KIS_WS", 4, 102), 4);
+    assert_eq!(quality(&rt, "OHLCV.S1", 4), Quality::Healthy);
+
+    let mut stale = fact("kr-bars", "KIS_WS", 5, 103);
+    stale.quality = Quality::Stale;
+    send(&mut rt, stale, 5);
+    let view = rt.view(Market::Kr, "KRX:005930", 0, start() + 5).unwrap();
+    assert_eq!(view.capabilities[&id].quality, Quality::Missing);
+    assert!(!view.facts.contains_key(&id));
 }
 
 #[test]

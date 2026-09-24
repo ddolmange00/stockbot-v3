@@ -38,22 +38,123 @@
 //! [`BarStore::with_capacity`] or the store answers
 //! [`BarsUnavailable::CapacityUnset`]. Guessing one would be a number with no
 //! producer behind it.
+//!
+//! # Calendar-bounded lanes (`D1`, `W1`)
+//!
+//! A daily or weekly bar has no fixed width, so its interval start cannot be
+//! found by subtraction. With a market's calendar injected
+//! ([`BarStore::with_calendar`] — the boot calendar, never a second table) the
+//! store reads the interval from `stock_data::resample::session_interval`: a
+//! `D1` fact must end at its trading day's session completion (early close
+//! included) and a `W1` fact at the completion of its ISO week's last trading
+//! day, and the stored bar is labelled at the regular open of the first day in
+//! it — the stamp a lake `D1` row carries. A day the calendar does not know is
+//! [`BarRejected::CalendarUnknown`], an end that is not such a close
+//! [`BarRejected::NotASessionClose`]; neither falls back to anything. Without
+//! a calendar the lane stays refused ([`BarRejected::CalendarBoundedTimeframe`])
+//! and cannot answer ([`BarsUnavailable::CalendarUnset`]). Capacity, warmup and
+//! the revision audit are the fixed-width lanes' own.
+//!
+//! # Derived lanes (`S1` → `M1` → declared timeframes)
+//!
+//! [`BarLanes`] is the other half of this file: the pure roll-up the runtime
+//! composition drives with every drained `OHLCV.S1` fact (`truth.rs`). One set
+//! per source route, provider and instrument. `S1` bars aggregate into `M1`,
+//! `M1` into every declared `M5`…`H1` and into `D1`, `D1` into `W1` — the
+//! minute bar is the one source every wider bar comes from, and every
+//! aggregate is `stock_data::resample`'s ([`resample_until`],
+//! [`resample_sessions`]), never a second implementation.
+//!
+//! * **Tape witness.** An interval is final when an `S1` bar starting at or
+//!   after its end arrives — the rule `stock_data::resample` states, with no
+//!   wall clock. The `S1` tape witnesses every lane directly: an `M15`
+//!   interval closes on the first `S1` bar after its end, once its last `M1`
+//!   member (closed by that same bar) is in. A bar is therefore never emitted
+//!   before its interval closed: its witness began after the end, so its
+//!   availability, which the derived bar inherits, is later than that end —
+//!   and a `D1`/`W1` bar appears only once the tape, or a session close, has
+//!   passed the session's completion.
+//! * **Clocks.** `occurred` = the interval end (the close, for an interval
+//!   cut at one — "Session close" below); `available` and `ingested` =
+//!   the latest of the members' and the witness's own clocks — the instant
+//!   every input of the aggregate was knowable, and received. Nothing is read
+//!   from the drain's clock, so a replay of the same facts yields the same
+//!   derived facts, clocks included.
+//! * **Revisions.** A source correction (a higher revision of a member, or a
+//!   member that arrives after its interval was finalized) re-derives the
+//!   interval; when the aggregate changed it is re-emitted with revision + 1 —
+//!   the correction propagates one revision per changed level, so a late `S1`
+//!   correction revises its `M1` bar and every wider bar that holds it. A
+//!   first member of an interval the tape has already passed (a late tick
+//!   into a silent second) finalizes that interval on arrival, as revision 0.
+//!   An interval stays correctable while it is the forming one or one of the
+//!   last [`REVISABLE_INTERVALS`] finalized; a correction older than that is
+//!   [`BarRejected::RevisionWindowClosed`] — reported, never applied, never
+//!   silently dropped.
+//! * **Session close.** The tape alone leaves a session's last intervals
+//!   open until the next session's first bar. A recorded session-close input
+//!   (`RuntimeComposition::close_session`) closes them at the session's
+//!   completion instead ([`BarLanes::close`]): every interval ending at or
+//!   before it is emitted with the close as its witness — `available` = the
+//!   close instant, `ingested` = the instant the input was applied — after
+//!   the `S1` aggregator's own open second has been flushed into the lanes, so
+//!   the session's last second is in its last bars. An interval of a
+//!   fixed-width lane that runs past the close — a KR `H1` bar of
+//!   `[15:00, 16:00)`, a US one of `[15:30, 16:30)` — is **cut** at the close
+//!   when the policy admits nothing between the close and its grid end: no
+//!   member that could still arrive would enter it, so it is whole. Its bar
+//!   keeps the grid start as its label, ends at the close (`occurred` = the
+//!   close, so `occurred <= available` holds) and says so:
+//!   [`BarProvenance::session_truncated`], the fact flag [`SESSION_TRUNCATED`].
+//!   [`BarStore::admit`] checks the flag against the calendar — the end must
+//!   be a session's completion strictly inside a grid interval — and stores
+//!   the bar under the grid start. A cut interval is finalized like any
+//!   other: a correction re-derives it, still cut, and the next session opens
+//!   its own intervals, never this one again. Under a policy that admits
+//!   something after the close (after-hours) the interval is not cut and
+//!   waits for its own end.
+//! * **Scope.** The session policy is the caller's and must be the one the
+//!   `S1` bars were aggregated under. `D1`/`W1` take `RegularOnly` only
+//!   (`stock_data::resample::SessionResampleSpec`), which makes a derived
+//!   daily bar the **continuous-session** aggregate — the closing single-price
+//!   auction is not in it. The platform's daily and weekly bars are therefore
+//!   the exchange's own (a provider route, the lake `D1` partition); a derived
+//!   `D1`/`W1` exists only where a composition explicitly declares it, and
+//!   the boot binds `OHLCV.D1`/`W1` to provider routes otherwise.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use stock_data::bar::Bar;
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
+use stock_data::error::KernelError;
 use stock_data::feature_registry::MissingReason;
-use stock_data::resample::timeframe_minutes;
+use stock_data::resample::{
+    ResampleSpec, SessionPolicy, SessionResampleSpec, fixed_width_ns, resample_sessions,
+    resample_until, session_interval,
+};
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::numeric::Price;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Price};
 use stock_domain::quality::Quality;
+use stock_provider::orchestrator::health::worse_of;
+use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::registry::capability::{CapabilityId, CapabilityRegistry, OHLCV_FAMILY};
 use stock_stream::facts::NormalizedFact;
 
 use super::TruthView;
 
-const NS_PER_SECOND: i64 = 1_000_000_000;
-const NS_PER_MINUTE: i64 = 60 * NS_PER_SECOND;
+/// Finalized intervals a derived lane keeps correctable besides the forming
+/// one (module doc, "Derived lanes").
+///
+/// A source correction reaches the interval its bar belongs to within the
+/// source's own late-grace window (seconds for the `S1` aggregator), which is
+/// far shorter than one derived interval, so a correction lands in the forming
+/// interval or the one finalized just before it. The second slot absorbs the
+/// one sequence that pushes it one step further: a correction into an interval
+/// that never formed (no bar of its own arrived before a later one did) is
+/// finalized on arrival and takes the newest slot.
+const REVISABLE_INTERVALS: usize = 2;
 
 /// Fields a bar fact must carry, in the spelling `NormalizedFact::from_bar`
 /// writes (`stock-stream/src/facts.rs`). `turnover` is deliberately absent:
@@ -77,26 +178,21 @@ pub fn bar_timeframe(capability: &CapabilityId) -> Option<Timeframe> {
 
 /// Width of one bar of `tf`, or `None` when the calendar owns its boundaries.
 ///
-/// `S1` is one second — the same constant `NormalizedFact::from_bar` adds to
-/// reach the interval end. The minute grid comes from [`timeframe_minutes`].
-/// `D1` and `W1` have no fixed width: a holiday or an early close moves their
-/// boundaries, so an interval start cannot be derived by subtraction and this
-/// store will not invent one.
+/// `stock_data::resample::fixed_width_ns`: `S1` is one second — the same
+/// constant `NormalizedFact::from_bar` adds to reach the interval end — and the
+/// minute grid is the resample kernel's. `D1` and `W1` have no fixed width: a
+/// holiday or an early close moves their boundaries, so an interval start
+/// cannot be derived by subtraction; only an injected calendar answers it
+/// (module doc, "Calendar-bounded lanes").
 pub const fn interval_ns(tf: Timeframe) -> Option<i64> {
-    match tf {
-        Timeframe::S1 => Some(NS_PER_SECOND),
-        Timeframe::D1 | Timeframe::W1 => None,
-        _ => match timeframe_minutes(tf) {
-            Some(minutes) => Some(minutes as i64 * NS_PER_MINUTE),
-            None => None,
-        },
-    }
+    fixed_width_ns(tf)
 }
 
 /// Provenance of one stored bar, carried through from the fact unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BarProvenance {
-    /// Interval end (the fact's event clock).
+    /// Interval end (the fact's event clock). For a bar cut at a session
+    /// close, the close — earlier than the grid's own end.
     pub occurred_at_ns: i64,
     /// Instant the completed bar became knowable.
     pub available_at_ns: i64,
@@ -106,7 +202,17 @@ pub struct BarProvenance {
     pub revision: u32,
     /// Quality of the datum the bar came from.
     pub quality: Quality,
+    /// The bar was cut at its session's close: its grid interval runs past
+    /// the close, and the policy admits nothing between the two (module doc,
+    /// "Session close"). The fact carries it as the flag `session_truncated`.
+    pub session_truncated: bool,
 }
+
+/// The fact flag of a bar cut at its session's close
+/// ([`BarProvenance::session_truncated`]), in the same spelling family as the
+/// value names above. Written only when true — a bar that ends on its own
+/// grid carries no flag, so its fact is unchanged.
+const SESSION_TRUNCATED: &str = "session_truncated";
 
 /// One completed bar with its provenance.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,9 +267,33 @@ pub enum BarRejected {
     /// The capability is not `OHLCV.<TF>`.
     #[error("{0} is not a bar capability")]
     NotABarCapability(CapabilityId),
-    /// `D1`/`W1`: the trading calendar owns the interval, not arithmetic.
-    #[error("{0} bar boundaries come from the calendar; this store takes fixed-width timeframes")]
+    /// `D1`/`W1` without the market's calendar: the trading calendar owns the
+    /// interval, not arithmetic, and this store was given none for it.
+    #[error("{0} bar boundaries come from the calendar, and none was given for this market")]
     CalendarBoundedTimeframe(Timeframe),
+    /// The calendar has no verdict for a date the bar's interval needs.
+    #[error("the calendar has no verdict for {0}")]
+    CalendarUnknown(String),
+    /// A `D1` bar that does not end at its trading day's session completion,
+    /// or a `W1` bar that does not end at its ISO week's last one.
+    #[error("a {timeframe} bar ending at {occurred_at_ns} does not end at a session close")]
+    NotASessionClose {
+        /// Timeframe of the bar.
+        timeframe: Timeframe,
+        /// The end the fact claimed.
+        occurred_at_ns: i64,
+    },
+    /// A derived lane's source bar for an interval older than the lane still
+    /// corrects (module doc, "Derived lanes"): reported, not applied.
+    #[error(
+        "the {timeframe} interval holding the bar ending at {occurred_at_ns} is closed to corrections"
+    )]
+    RevisionWindowClosed {
+        /// Timeframe of the lane that refused it.
+        timeframe: Timeframe,
+        /// End of the refused source bar.
+        occurred_at_ns: i64,
+    },
     /// PIT-4 refused the fact at this decision instant.
     #[error("PIT-4 refused the fact: {0}")]
     Pit(String),
@@ -203,6 +333,10 @@ pub enum BarsUnavailable {
     /// No capacity is derived or declared for this timeframe.
     #[error("no capacity is declared for {0}")]
     CapacityUnset(Timeframe),
+    /// A calendar-bounded timeframe in a store given no calendar: its lanes can
+    /// never fill, so waiting is not an answer.
+    #[error("{0} bars need a market calendar, and this store was given none")]
+    CalendarUnset(Timeframe),
     /// A zero-length series is not a question this store answers.
     #[error("a series of zero bars was requested")]
     EmptyWindow,
@@ -247,6 +381,7 @@ impl BarsUnavailable {
             BarsUnavailable::Warmup { .. } => MissingReason::Warmup,
             BarsUnavailable::NoInput { .. } => MissingReason::NoInput,
             BarsUnavailable::CapacityUnset(_)
+            | BarsUnavailable::CalendarUnset(_)
             | BarsUnavailable::EmptyWindow
             | BarsUnavailable::BeyondCapacity { .. } => MissingReason::InputRejected,
         }
@@ -325,16 +460,36 @@ impl Lane {
     }
 }
 
+/// A market calendar a store reads calendar-bounded lanes against.
+#[derive(Clone)]
+struct Calendar(Arc<dyn MarketCalendar + Send + Sync>);
+
+impl core::fmt::Debug for Calendar {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}@{}", self.0.market(), self.0.revision())
+    }
+}
+
+/// Where a lane's interval start comes from.
+enum Boundary {
+    /// A fixed width, subtracted from the end.
+    Width(i64),
+    /// The market's calendar (module doc, "Calendar-bounded lanes").
+    Calendar(Calendar),
+}
+
 /// Completed-bar history per instrument and timeframe.
 ///
-/// Both maps are keyed by [`Timeframe::code`] rather than by the enum:
-/// `Timeframe` derives `Hash` but not `Ord` (`stock-domain/src/lib.rs`
-/// `code_enum!`), and the contract string is the stable key the rest of the
-/// platform already uses in partitions, schemas and capability ids.
+/// The maps are keyed by [`Timeframe::code`] (and `MarketId::code`) rather than
+/// by the enum: `Timeframe` derives `Hash` but not `Ord`
+/// (`stock-domain/src/lib.rs` `code_enum!`), and the contract string is the
+/// stable key the rest of the platform already uses in partitions, schemas and
+/// capability ids.
 #[derive(Debug, Default)]
 pub struct BarStore {
     capacity: BTreeMap<&'static str, usize>,
     warmup: BTreeMap<&'static str, usize>,
+    calendars: BTreeMap<&'static str, Calendar>,
     lanes: BTreeMap<String, BTreeMap<&'static str, Lane>>,
     revisions: VecDeque<RevisionRecord>,
 }
@@ -359,9 +514,27 @@ impl BarStore {
         Self {
             capacity: warmup.clone(),
             warmup,
+            calendars: BTreeMap::new(),
             lanes: BTreeMap::new(),
             revisions: VecDeque::new(),
         }
+    }
+
+    /// Gives the store `calendar` for its market's `D1`/`W1` lanes (module
+    /// doc, "Calendar-bounded lanes") — the boot calendar
+    /// (`RuntimeComposition::calendar_handle`), so the store and common truth
+    /// read one table. A second calendar for the same market is refused: two
+    /// tables could disagree about a holiday.
+    pub fn with_calendar(
+        mut self,
+        calendar: Arc<dyn MarketCalendar + Send + Sync>,
+    ) -> Result<Self, String> {
+        let market = calendar.market();
+        if self.calendars.contains_key(market.code()) {
+            return Err(format!("{market} already has a calendar"));
+        }
+        self.calendars.insert(market.code(), Calendar(calendar));
+        Ok(self)
     }
 
     /// States a capacity for a timeframe the registry pins no minimum for.
@@ -417,8 +590,15 @@ impl BarStore {
     ) -> Result<Admitted, BarRejected> {
         let timeframe = bar_timeframe(capability)
             .ok_or_else(|| BarRejected::NotABarCapability(capability.clone()))?;
-        let width =
-            interval_ns(timeframe).ok_or(BarRejected::CalendarBoundedTimeframe(timeframe))?;
+        let boundary = match interval_ns(timeframe) {
+            Some(width) => Boundary::Width(width),
+            None => Boundary::Calendar(
+                self.calendars
+                    .get(fact.market.code())
+                    .ok_or(BarRejected::CalendarBoundedTimeframe(timeframe))?
+                    .clone(),
+            ),
+        };
         let capacity = self
             .capacity
             .get(timeframe.code())
@@ -439,9 +619,29 @@ impl BarStore {
         // `occurred <= available <= ingested <= decision`. A separate
         // "is it finished" check here would be unreachable by construction.
         let end_ns = fact.occurred_at_ns;
-        let start_ns = end_ns
-            .checked_sub(width)
-            .ok_or_else(|| BarRejected::Malformed("interval start underflows".into()))?;
+        let session_truncated = claims_cut(fact);
+        let start_ns = match (boundary, session_truncated) {
+            (Boundary::Width(width), false) => end_ns
+                .checked_sub(width)
+                .ok_or_else(|| BarRejected::Malformed("interval start underflows".into()))?,
+            // A cut bar's start is its grid interval's, which only the
+            // market's calendar places (module doc, "Session close").
+            (Boundary::Width(_), true) => {
+                let calendar = self
+                    .calendars
+                    .get(fact.market.code())
+                    .ok_or(BarRejected::CalendarBoundedTimeframe(timeframe))?;
+                cut_start(timeframe, calendar.0.as_ref(), end_ns)?
+            }
+            (Boundary::Calendar(calendar), false) => {
+                session_start(timeframe, calendar.0.as_ref(), end_ns)?
+            }
+            (Boundary::Calendar(_), true) => {
+                return Err(BarRejected::Malformed(format!(
+                    "a {timeframe} bar ends at a session's own close and is never cut"
+                )));
+            }
+        };
         let bar = build_bar(fact, start_ns)?;
         let meta = BarProvenance {
             occurred_at_ns: end_ns,
@@ -449,6 +649,7 @@ impl BarStore {
             ingested_at_ns: fact.ingested_at_ns,
             revision: fact.revision,
             quality: fact.quality,
+            session_truncated,
         };
         let lane = self
             .lanes
@@ -524,6 +725,9 @@ impl BarStore {
             .get(timeframe.code())
             .copied()
             .ok_or(BarsUnavailable::CapacityUnset(timeframe))?;
+        if interval_ns(timeframe).is_none() && self.calendars.is_empty() {
+            return Err(BarsUnavailable::CalendarUnset(timeframe));
+        }
         if n == 0 {
             return Err(BarsUnavailable::EmptyWindow);
         }
@@ -632,4 +836,810 @@ fn build_bar(fact: &NormalizedFact, start_ns: i64) -> Result<Bar, BarRejected> {
         turnover,
     )
     .map_err(|error| BarRejected::Malformed(error.to_string()))
+}
+
+/// The interval start of a calendar-bounded bar ending at `end_ns` (module doc,
+/// "Calendar-bounded lanes"): the end must be the interval's own.
+fn session_start(
+    timeframe: Timeframe,
+    calendar: &dyn MarketCalendar,
+    end_ns: i64,
+) -> Result<i64, BarRejected> {
+    let date = local_datetime(end_ns, market_tz(calendar.market())).date_naive();
+    match session_interval(timeframe, calendar, date).map_err(kernel_refusal)? {
+        Some(interval) if interval.end_ns == end_ns => Ok(interval.start_ns),
+        _ => Err(BarRejected::NotASessionClose {
+            timeframe,
+            occurred_at_ns: end_ns,
+        }),
+    }
+}
+
+/// Does the fact say its bar was cut at a session close
+/// ([`SESSION_TRUNCATED`])?
+fn claims_cut(fact: &NormalizedFact) -> bool {
+    fact.flags.get(SESSION_TRUNCATED) == Some(&true)
+}
+
+/// The interval start of a fixed-width bar cut at a session close ending at
+/// `end_ns` (module doc, "Session close"): `end_ns` must be a session's
+/// completion on `calendar` and fall strictly inside a grid interval of
+/// `timeframe` — a bar ending on its own grid was never cut, and neither is a
+/// second, since every close falls on the second grid.
+fn cut_start(
+    timeframe: Timeframe,
+    calendar: &dyn MarketCalendar,
+    end_ns: i64,
+) -> Result<i64, BarRejected> {
+    let never_cut = || {
+        BarRejected::Malformed(format!(
+            "a {timeframe} bar ending at {end_ns} ends on its own grid and was never cut"
+        ))
+    };
+    if timeframe == Timeframe::S1 {
+        return Err(never_cut());
+    }
+    let date = local_datetime(end_ns, market_tz(calendar.market())).date_naive();
+    match session_interval(Timeframe::D1, calendar, date).map_err(kernel_refusal)? {
+        Some(day) if day.end_ns == end_ns => {}
+        _ => {
+            return Err(BarRejected::NotASessionClose {
+                timeframe,
+                occurred_at_ns: end_ns,
+            });
+        }
+    }
+    // The grid does not depend on the policy: every one anchors at the
+    // regular open.
+    let last_ns = end_ns - 1;
+    let (start_ns, grid_end_ns) = ResampleSpec::for_trading_day(
+        Timeframe::S1,
+        timeframe,
+        SessionPolicy::RegularOnly,
+        calendar,
+        last_ns,
+    )
+    .and_then(|spec| spec.bucket_bounds(last_ns))
+    .map_err(kernel_refusal)?;
+    if end_ns >= grid_end_ns {
+        return Err(never_cut());
+    }
+    Ok(start_ns)
+}
+
+/// Does `policy` admit any session state in `[from_ns, to_ns)` on `calendar`?
+/// A session state holds for a whole local minute, so `from_ns` and every
+/// minute start after it are asked; both markets' zones sit on whole-minute
+/// offsets, so a UTC minute start is a local one.
+fn admits_between(
+    policy: SessionPolicy,
+    calendar: &dyn MarketCalendar,
+    from_ns: i64,
+    to_ns: i64,
+) -> Result<bool, BarRejected> {
+    const NS_PER_MINUTE: i64 = 60_000_000_000;
+    let mut at_ns = from_ns;
+    while at_ns < to_ns {
+        if policy.admits(calendar.session_state(at_ns).map_err(kernel_refusal)?) {
+            return Ok(true);
+        }
+        at_ns = (at_ns.div_euclid(NS_PER_MINUTE) + 1) * NS_PER_MINUTE;
+    }
+    Ok(false)
+}
+
+/// A kernel refusal as a bar refusal. An unknown calendar day stays unknown.
+fn kernel_refusal(error: KernelError) -> BarRejected {
+    match error {
+        KernelError::CalendarUnknown(day) => BarRejected::CalendarUnknown(day),
+        other => BarRejected::Malformed(other.to_string()),
+    }
+}
+
+/// The named values [`build_bar`] reads back — the spelling
+/// `NormalizedFact::from_bar` writes.
+fn bar_values(bar: &Bar) -> Result<BTreeMap<String, Fixed>, BarRejected> {
+    let fixed = |raw: i64, scale: u8| {
+        Fixed::new(raw, scale).map_err(|error| BarRejected::Malformed(error.to_string()))
+    };
+    let [open, high, low, close, volume] = REQUIRED_FIELDS;
+    let mut values = BTreeMap::from([
+        (open.to_string(), bar.open()),
+        (high.to_string(), bar.high()),
+        (low.to_string(), bar.low()),
+        (close.to_string(), bar.close()),
+        (volume.to_string(), fixed(bar.volume(), 0)?),
+    ]);
+    if let Some(turnover) = bar.turnover() {
+        values.insert(TURNOVER.to_string(), fixed(turnover, bar.price_scale())?);
+    }
+    Ok(values)
+}
+
+// ── derived lanes ────────────────────────────────────────────────────────────
+
+/// A completed bar with its provenance, owned: what a derived lane holds as a
+/// member and emits as a result.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct HeldBar {
+    /// The bar, labelled at its interval start.
+    pub(super) bar: Bar,
+    /// Clocks, revision and quality; `occurred_at_ns` is the interval end.
+    pub(super) provenance: BarProvenance,
+}
+
+impl HeldBar {
+    /// A drained `OHLCV.S1` fact as a lane's source bar. Only a whole bar of a
+    /// datum that is an observation (`HEALTHY`, `DEGRADED`) is taken — the
+    /// store's own admission rule.
+    pub(super) fn from_s1(fact: &NormalizedFact) -> Result<HeldBar, BarRejected> {
+        match fact.quality {
+            Quality::Healthy | Quality::Degraded => {}
+            other => return Err(BarRejected::Quality(other)),
+        }
+        if claims_cut(fact) {
+            return Err(BarRejected::Malformed(
+                "an S1 bar ends on its own grid and is never cut".into(),
+            ));
+        }
+        let start_ns = interval_ns(Timeframe::S1)
+            .and_then(|width| fact.occurred_at_ns.checked_sub(width))
+            .ok_or_else(|| BarRejected::Malformed("interval start underflows".into()))?;
+        Ok(HeldBar {
+            bar: build_bar(fact, start_ns)?,
+            provenance: BarProvenance {
+                occurred_at_ns: fact.occurred_at_ns,
+                available_at_ns: fact.available_at_ns,
+                ingested_at_ns: fact.ingested_at_ns,
+                revision: fact.revision,
+                quality: fact.quality,
+                session_truncated: false,
+            },
+        })
+    }
+}
+
+/// The fact of a derived bar: the identity of the source bars it came from —
+/// their provider, instrument and market — on the derived `route`, with the
+/// derived bar's own clocks, revision, quality and values, and the
+/// [`SESSION_TRUNCATED`] flag when it was cut at a session close.
+pub(super) fn derived_fact(
+    derived: &HeldBar,
+    provider: &ProviderId,
+    instrument: &str,
+    market: MarketId,
+    route: &str,
+) -> Result<NormalizedFact, BarRejected> {
+    let BarProvenance {
+        occurred_at_ns,
+        available_at_ns,
+        ingested_at_ns,
+        revision,
+        quality,
+        session_truncated,
+    } = derived.provenance;
+    let mut flags = BTreeMap::new();
+    if session_truncated {
+        flags.insert(SESSION_TRUNCATED.to_string(), true);
+    }
+    Ok(NormalizedFact {
+        provider: provider.clone(),
+        route: route.to_string(),
+        instrument: instrument.to_string(),
+        market,
+        occurred_at_ns,
+        available_at_ns,
+        ingested_at_ns,
+        revision,
+        quality,
+        values: bar_values(&derived.bar)?,
+        codes: BTreeMap::new(),
+        flags,
+    })
+}
+
+/// Ascending width, for a stable lane order.
+const fn width_rank(tf: Timeframe) -> u8 {
+    match tf {
+        Timeframe::S1 => 0,
+        Timeframe::M1 => 1,
+        Timeframe::M5 => 2,
+        Timeframe::M15 => 3,
+        Timeframe::M30 => 4,
+        Timeframe::H1 => 5,
+        Timeframe::D1 => 6,
+        Timeframe::W1 => 7,
+    }
+}
+
+/// The timeframes a composition derives and the session policy they are
+/// aggregated under (module doc, "Derived lanes").
+#[derive(Clone, Debug)]
+pub(super) struct LaneSpec {
+    declared: Vec<Timeframe>,
+    policy: SessionPolicy,
+}
+
+impl LaneSpec {
+    /// `timeframes` in any order, a repeat counted once. Refused: an empty
+    /// list, `S1` (the source itself), and `D1`/`W1` under a policy other than
+    /// `RegularOnly`.
+    pub(super) fn new(timeframes: &[Timeframe], policy: SessionPolicy) -> Result<LaneSpec, String> {
+        let mut declared: Vec<Timeframe> = Vec::new();
+        for timeframe in timeframes {
+            if !declared.contains(timeframe) {
+                declared.push(*timeframe);
+            }
+        }
+        declared.sort_by_key(|timeframe| width_rank(*timeframe));
+        if declared.is_empty() {
+            return Err("bar lanes need at least one derived timeframe".into());
+        }
+        if declared.contains(&Timeframe::S1) {
+            return Err("S1 is the source every lane derives from, not a derived timeframe".into());
+        }
+        if declared.contains(&Timeframe::D1) || declared.contains(&Timeframe::W1) {
+            SessionResampleSpec {
+                source_tf: Timeframe::M1,
+                target_tf: Timeframe::D1,
+                session_policy: policy,
+            }
+            .validate()
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(LaneSpec { declared, policy })
+    }
+
+    /// The declared timeframes, narrowest first.
+    pub(super) fn declared(&self) -> &[Timeframe] {
+        &self.declared
+    }
+
+    /// Is `timeframe` emitted as a fact?
+    pub(super) fn declares(&self, timeframe: Timeframe) -> bool {
+        self.declared.contains(&timeframe)
+    }
+
+    /// The declared timeframes a refusal by the `lane` lane leaves without a
+    /// correction: that lane's own and every lane it feeds. `S1` names the
+    /// intake, which feeds everything.
+    pub(super) fn downstream(&self, lane: Timeframe) -> Vec<Timeframe> {
+        self.declared
+            .iter()
+            .copied()
+            .filter(|declared| match lane {
+                Timeframe::S1 | Timeframe::M1 => true,
+                Timeframe::D1 => matches!(declared, Timeframe::D1 | Timeframe::W1),
+                _ => *declared == lane,
+            })
+            .collect()
+    }
+}
+
+/// What one source bar did to a set of lanes.
+#[derive(Debug, Default)]
+pub(super) struct LaneOutput {
+    /// Bars emitted — first versions and revisions — narrowest lane first,
+    /// including the undeclared intermediates (`M1`, and `D1` under `W1`).
+    pub(super) emitted: Vec<(Timeframe, HeldBar)>,
+    /// Lanes that refused the bar they were fed, with why.
+    pub(super) refused: Vec<(Timeframe, BarRejected)>,
+}
+
+impl LaneOutput {
+    /// Records one lane's result and hands on what it emitted.
+    fn take(
+        &mut self,
+        lane: Timeframe,
+        result: Result<Option<HeldBar>, BarRejected>,
+    ) -> Option<HeldBar> {
+        match result {
+            Ok(Some(bar)) => {
+                self.emitted.push((lane, bar));
+                Some(bar)
+            }
+            Ok(None) => None,
+            Err(reason) => {
+                self.refused.push((lane, reason));
+                None
+            }
+        }
+    }
+}
+
+/// The derived lanes of one instrument on one source route and provider:
+/// `S1 → M1`, `M1 →` each declared `M5`…`H1`, `M1 → D1` and `D1 → W1` when
+/// either is declared.
+#[derive(Debug)]
+pub(super) struct BarLanes {
+    minute: DerivedLane,
+    wider: Vec<DerivedLane>,
+    daily: Option<DerivedLane>,
+    weekly: Option<DerivedLane>,
+}
+
+impl BarLanes {
+    pub(super) fn new(spec: &LaneSpec) -> BarLanes {
+        let weekly = spec.declares(Timeframe::W1);
+        BarLanes {
+            minute: DerivedLane::new(Timeframe::S1, Timeframe::M1),
+            wider: spec
+                .declared
+                .iter()
+                .copied()
+                .filter(|timeframe| {
+                    matches!(
+                        timeframe,
+                        Timeframe::M5 | Timeframe::M15 | Timeframe::M30 | Timeframe::H1
+                    )
+                })
+                .map(|timeframe| DerivedLane::new(Timeframe::M1, timeframe))
+                .collect(),
+            daily: (spec.declares(Timeframe::D1) || weekly)
+                .then(|| DerivedLane::new(Timeframe::M1, Timeframe::D1)),
+            weekly: weekly.then(|| DerivedLane::new(Timeframe::D1, Timeframe::W1)),
+        }
+    }
+
+    /// Takes one `S1` bar through every lane, under `spec`'s policy and the
+    /// market's `calendar`.
+    ///
+    /// The bar is the tape: each lane first takes what the lane below it just
+    /// emitted as members, then is advanced by the bar itself — every interval
+    /// ending at or before its start is over, whatever the lane's width. So an
+    /// `M15` interval closes on the first `S1` bar after its end, not one
+    /// minute later when the next `M1` bar is emitted, and it closes only
+    /// after its last `M1` member has been folded in.
+    pub(super) fn push(
+        &mut self,
+        source: HeldBar,
+        spec: &LaneSpec,
+        calendar: &dyn MarketCalendar,
+    ) -> LaneOutput {
+        let witness = Witness {
+            at_ns: source.bar.ts_ns(),
+            provenance: source.provenance,
+            session_close: false,
+        };
+        self.roll(witness, Some(source), spec, calendar)
+    }
+
+    /// The session is over at `close_ns` (module doc, "Session close"): every
+    /// interval ending at or before it closes and is emitted, with no tape bar
+    /// to prove it, and an interval running past it is cut there when nothing
+    /// after the close could still enter it. The proof is the close itself —
+    /// knowable at `close_ns`, received at `received_ns`, the instant the close
+    /// input was applied.
+    pub(super) fn close(
+        &mut self,
+        close_ns: i64,
+        received_ns: i64,
+        spec: &LaneSpec,
+        calendar: &dyn MarketCalendar,
+    ) -> LaneOutput {
+        let witness = Witness {
+            at_ns: close_ns,
+            provenance: BarProvenance {
+                occurred_at_ns: close_ns,
+                available_at_ns: close_ns,
+                ingested_at_ns: received_ns,
+                revision: 0,
+                quality: Quality::Healthy,
+                session_truncated: false,
+            },
+            session_close: true,
+        };
+        self.roll(witness, None, spec, calendar)
+    }
+
+    /// Advances every lane to the witness — members first, bottom up — and
+    /// feeds `member`, when there is one, to the `M1` lane.
+    fn roll(
+        &mut self,
+        witness: Witness,
+        member: Option<HeldBar>,
+        spec: &LaneSpec,
+        calendar: &dyn MarketCalendar,
+    ) -> LaneOutput {
+        let policy = spec.policy;
+        let mut out = LaneOutput::default();
+        let mut minutes = Vec::new();
+        let closed = self.minute.advance(witness, policy, calendar);
+        minutes.extend(out.take(Timeframe::M1, closed));
+        if let Some(member) = member {
+            let corrected = self.minute.push(member, policy, calendar);
+            minutes.extend(out.take(Timeframe::M1, corrected));
+        }
+        for lane in &mut self.wider {
+            for minute in &minutes {
+                let result = lane.push(*minute, policy, calendar);
+                out.take(lane.target, result);
+            }
+            let result = lane.advance(witness, policy, calendar);
+            out.take(lane.target, result);
+        }
+        if let Some(daily) = self.daily.as_mut() {
+            let mut days = Vec::new();
+            for minute in &minutes {
+                let result = daily.push(*minute, policy, calendar);
+                days.extend(out.take(Timeframe::D1, result));
+            }
+            let result = daily.advance(witness, policy, calendar);
+            days.extend(out.take(Timeframe::D1, result));
+            if let Some(weekly) = self.weekly.as_mut() {
+                for day in &days {
+                    let result = weekly.push(*day, policy, calendar);
+                    out.take(Timeframe::W1, result);
+                }
+                let result = weekly.advance(witness, policy, calendar);
+                out.take(Timeframe::W1, result);
+            }
+        }
+        out
+    }
+}
+
+/// What proves time past for the lanes: the start of a source-tape bar, or a
+/// session close.
+#[derive(Clone, Copy, Debug)]
+struct Witness {
+    /// Every instant before this one is over.
+    at_ns: i64,
+    /// The clocks that prove it, which a closed interval inherits.
+    provenance: BarProvenance,
+    /// A recorded session close ([`BarLanes::close`]), which may also cut an
+    /// interval running past it.
+    session_close: bool,
+}
+
+/// One derived timeframe of one instrument (module doc, "Derived lanes").
+#[derive(Debug)]
+struct DerivedLane {
+    source: Timeframe,
+    target: Timeframe,
+    /// The interval the newest members belong to, not yet over.
+    forming: Option<Interval>,
+    /// Finalized intervals that still take corrections, oldest first, at most
+    /// [`REVISABLE_INTERVALS`].
+    finalized: VecDeque<Interval>,
+    /// Start and provenance of the latest source bar that proved time past:
+    /// every interval ending at or before that start is over.
+    horizon: Option<(i64, BarProvenance)>,
+}
+
+/// One interval of a derived lane.
+#[derive(Debug)]
+struct Interval {
+    /// Grid start, the derived bar's label.
+    start_ns: i64,
+    /// Grid end.
+    end_ns: i64,
+    /// The session close the interval was cut at, before its grid end
+    /// (module doc, "Session close"): the derived bar ends there instead.
+    cut_ns: Option<i64>,
+    /// The latest revision of each member bar, by its start.
+    members: BTreeMap<i64, HeldBar>,
+    /// Provenance of the source bar that proved the interval over.
+    witness: Option<BarProvenance>,
+    /// What the lane last emitted for the interval.
+    emitted: Option<HeldBar>,
+}
+
+impl Interval {
+    fn open(start_ns: i64, end_ns: i64, member: HeldBar) -> Interval {
+        Interval {
+            start_ns,
+            end_ns,
+            cut_ns: None,
+            members: BTreeMap::from([(member.bar.ts_ns(), member)]),
+            witness: None,
+            emitted: None,
+        }
+    }
+
+    /// Takes a member bar; `true` when the members changed. A lower revision
+    /// than the one held is ignored, the same one again is a duplicate unless
+    /// its values differ — then it is a conflict, never an overwrite.
+    fn upsert(&mut self, member: HeldBar) -> Result<bool, BarRejected> {
+        if let Some(any) = self.members.values().next()
+            && any.bar.price_scale() != member.bar.price_scale()
+        {
+            return Err(BarRejected::Malformed(format!(
+                "price scale {} does not match the interval's {}",
+                member.bar.price_scale(),
+                any.bar.price_scale()
+            )));
+        }
+        let revision = member.provenance.revision;
+        match self.members.get(&member.bar.ts_ns()) {
+            Some(held) if revision < held.provenance.revision => Ok(false),
+            Some(held) if revision == held.provenance.revision => {
+                if held.bar == member.bar && held.provenance.quality == member.provenance.quality {
+                    Ok(false)
+                } else {
+                    Err(BarRejected::RevisionConflict {
+                        occurred_at_ns: member.provenance.occurred_at_ns,
+                        revision,
+                    })
+                }
+            }
+            _ => {
+                self.members.insert(member.bar.ts_ns(), member);
+                Ok(true)
+            }
+        }
+    }
+}
+
+impl DerivedLane {
+    fn new(source: Timeframe, target: Timeframe) -> DerivedLane {
+        DerivedLane {
+            source,
+            target,
+            forming: None,
+            finalized: VecDeque::new(),
+            horizon: None,
+        }
+    }
+
+    /// A witness — the start of a source-tape bar, or a session close —
+    /// proves every instant before it over: the forming interval closes when
+    /// it ends by then, with the witness's clocks as the proof. A session
+    /// close also cuts the forming interval when it runs past the close
+    /// ([`DerivedLane::cuts`]). An older witness moves the horizon nowhere;
+    /// since the forming interval always ends after the horizon, only a cut
+    /// can still close it.
+    fn advance(
+        &mut self,
+        witness: Witness,
+        policy: SessionPolicy,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<Option<HeldBar>, BarRejected> {
+        if self.horizon.is_none_or(|(seen, _)| seen < witness.at_ns) {
+            self.horizon = Some((witness.at_ns, witness.provenance));
+        }
+        let Some(forming) = self.forming.as_ref() else {
+            return Ok(None);
+        };
+        let cut_ns = if forming.end_ns <= witness.at_ns {
+            None
+        } else if witness.session_close && self.cuts(forming, witness.at_ns, policy, calendar)? {
+            Some(witness.at_ns)
+        } else {
+            return Ok(None);
+        };
+        let Some(mut closing) = self.forming.take() else {
+            return Ok(None);
+        };
+        closing.witness = Some(witness.provenance);
+        closing.cut_ns = cut_ns;
+        self.finalize(closing, policy, calendar)
+    }
+
+    /// Does a session close at `close_ns` cut `interval` (module doc, "Session
+    /// close")? Only an interval of a fixed-width lane that began before the
+    /// close and ends after it, when the policy admits nothing between the
+    /// close and its end — no member that could still arrive would enter the
+    /// aggregate, so the bar is whole at the close. A `D1` interval ends at
+    /// its session's own close, and a `W1` interval spans closes by design:
+    /// neither is ever cut.
+    fn cuts(
+        &self,
+        interval: &Interval,
+        close_ns: i64,
+        policy: SessionPolicy,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<bool, BarRejected> {
+        if interval_ns(self.target).is_none()
+            || interval.start_ns >= close_ns
+            || interval.end_ns <= close_ns
+        {
+            return Ok(false);
+        }
+        Ok(!admits_between(
+            policy,
+            calendar,
+            close_ns,
+            interval.end_ns,
+        )?)
+    }
+
+    /// Takes one member bar; `Some` is a derived bar emitted — a revision of a
+    /// finalized interval, or the first version of one that is over already.
+    fn push(
+        &mut self,
+        member: HeldBar,
+        policy: SessionPolicy,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<Option<HeldBar>, BarRejected> {
+        let (start_ns, end_ns) = self.bounds(member.bar.ts_ns(), policy, calendar)?;
+        // A correction of a finalized interval.
+        if let Some(at) = self
+            .finalized
+            .iter()
+            .position(|interval| interval.start_ns == start_ns)
+        {
+            if !self.finalized[at].upsert(member)? {
+                return Ok(None);
+            }
+            return self.derive(at, policy, calendar);
+        }
+        // A member of the interval still forming.
+        if let Some(forming) = self.forming.as_mut()
+            && forming.start_ns == start_ns
+        {
+            forming.upsert(member)?;
+            return Ok(None);
+        }
+        // An interval that is over and never formed — its first member arrived
+        // after the tape had passed its end. It is finalized on arrival while
+        // the lane still corrects that far back; anything older is refused.
+        if let Some((seen, witness)) = self.horizon
+            && end_ns <= seen
+        {
+            let within = self.finalized.len() < REVISABLE_INTERVALS
+                || self
+                    .finalized
+                    .front()
+                    .is_some_and(|oldest| start_ns > oldest.start_ns);
+            if !within {
+                return Err(BarRejected::RevisionWindowClosed {
+                    timeframe: self.target,
+                    occurred_at_ns: member.provenance.occurred_at_ns,
+                });
+            }
+            let mut late = Interval::open(start_ns, end_ns, member);
+            late.witness = Some(witness);
+            return self.finalize(late, policy, calendar);
+        }
+        match self.forming.as_ref().map(|forming| forming.start_ns) {
+            // Earlier than the forming interval, yet not over: nothing the
+            // lane holds can take it.
+            Some(forming_start) if start_ns < forming_start => {
+                Err(BarRejected::RevisionWindowClosed {
+                    timeframe: self.target,
+                    occurred_at_ns: member.provenance.occurred_at_ns,
+                })
+            }
+            // The next interval. A forming one before it is over — the member
+            // itself starts after its end and is the proof.
+            Some(_) => {
+                let next = Interval::open(start_ns, end_ns, member);
+                let Some(mut closing) = self.forming.replace(next) else {
+                    return Ok(None);
+                };
+                closing.witness = Some(member.provenance);
+                self.finalize(closing, policy, calendar)
+            }
+            None => {
+                self.forming = Some(Interval::open(start_ns, end_ns, member));
+                Ok(None)
+            }
+        }
+    }
+
+    /// `[start, end)` of the interval a member bar starting at `ts_ns` belongs
+    /// to — the resample kernel's own grouping, never a second one.
+    fn bounds(
+        &self,
+        ts_ns: i64,
+        policy: SessionPolicy,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<(i64, i64), BarRejected> {
+        match self.target {
+            Timeframe::D1 | Timeframe::W1 => {
+                let date = local_datetime(ts_ns, market_tz(calendar.market())).date_naive();
+                match session_interval(self.target, calendar, date).map_err(kernel_refusal)? {
+                    Some(interval) if interval.start_ns <= ts_ns && ts_ns < interval.end_ns => {
+                        Ok((interval.start_ns, interval.end_ns))
+                    }
+                    _ => Err(BarRejected::Malformed(format!(
+                        "a {} bar at {ts_ns} lies in no {} interval",
+                        self.source, self.target
+                    ))),
+                }
+            }
+            _ => ResampleSpec::for_trading_day(self.source, self.target, policy, calendar, ts_ns)
+                .and_then(|spec| spec.bucket_bounds(ts_ns))
+                .map_err(kernel_refusal),
+        }
+    }
+
+    /// Files a finalized interval, emits its first derivation, and keeps
+    /// [`REVISABLE_INTERVALS`] of them.
+    fn finalize(
+        &mut self,
+        interval: Interval,
+        policy: SessionPolicy,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<Option<HeldBar>, BarRejected> {
+        let at = self
+            .finalized
+            .partition_point(|held| held.start_ns < interval.start_ns);
+        self.finalized.insert(at, interval);
+        let emitted = self.derive(at, policy, calendar);
+        while self.finalized.len() > REVISABLE_INTERVALS {
+            self.finalized.pop_front();
+        }
+        emitted
+    }
+
+    /// Aggregates finalized interval `at`; `Some` when the result is new or
+    /// differs from what was last emitted for it.
+    fn derive(
+        &mut self,
+        at: usize,
+        policy: SessionPolicy,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<Option<HeldBar>, BarRejected> {
+        let (source_tf, target_tf) = (self.source, self.target);
+        let interval = &mut self.finalized[at];
+        let witness = interval
+            .witness
+            .ok_or_else(|| BarRejected::Malformed("a finalized interval has no witness".into()))?;
+        let members: Vec<Bar> = interval.members.values().map(|member| member.bar).collect();
+        let first_ns = members.first().map_or(interval.start_ns, Bar::ts_ns);
+        let resampled = match target_tf {
+            Timeframe::D1 | Timeframe::W1 => resample_sessions(
+                &members,
+                &SessionResampleSpec {
+                    source_tf,
+                    target_tf,
+                    session_policy: policy,
+                },
+                calendar,
+                interval.end_ns,
+            ),
+            _ => ResampleSpec::for_trading_day(source_tf, target_tf, policy, calendar, first_ns)
+                .and_then(|spec| resample_until(&members, &spec, interval.end_ns)),
+        }
+        .map_err(kernel_refusal)?;
+        let bar = match resampled.bars() {
+            // The policy admitted none of the members: nothing to emit.
+            [] => return Ok(None),
+            [bar] if bar.ts_ns() == interval.start_ns => bar.bar(),
+            _ => {
+                return Err(BarRejected::Malformed(format!(
+                    "the members of the {target_tf} interval at {} aggregate to another interval",
+                    interval.start_ns
+                )));
+            }
+        };
+        let mut available_at_ns = witness.available_at_ns;
+        let mut ingested_at_ns = witness.ingested_at_ns;
+        // The aggregate holds every member, so it takes the worst member
+        // quality. A DEGRADED `S1` bar is the stream aggregator's mark of a
+        // feed outage overlapping that second; the mark carries no reason, so
+        // a lane has nothing to weigh it by and does not guess.
+        let mut quality = Quality::Healthy;
+        for member in interval.members.values() {
+            available_at_ns = available_at_ns.max(member.provenance.available_at_ns);
+            ingested_at_ns = ingested_at_ns.max(member.provenance.ingested_at_ns);
+            quality = worse_of(quality, member.provenance.quality);
+        }
+        let revision = match interval.emitted {
+            None => 0,
+            Some(previous) if previous.bar == bar && previous.provenance.quality == quality => {
+                return Ok(None);
+            }
+            Some(previous) => previous
+                .provenance
+                .revision
+                .checked_add(1)
+                .ok_or_else(|| BarRejected::Malformed("revision overflows".into()))?,
+        };
+        let derived = HeldBar {
+            bar,
+            provenance: BarProvenance {
+                occurred_at_ns: interval.cut_ns.unwrap_or(interval.end_ns),
+                available_at_ns,
+                ingested_at_ns,
+                revision,
+                quality,
+                session_truncated: interval.cut_ns.is_some(),
+            },
+        };
+        interval.emitted = Some(derived);
+        Ok(Some(derived))
+    }
 }

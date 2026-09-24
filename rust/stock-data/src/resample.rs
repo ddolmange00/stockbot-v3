@@ -1,4 +1,6 @@
-//! Session-aligned resampling: 1-minute bars -> a wider intraday timeframe.
+//! Session-aligned resampling: 1-second or 1-minute bars -> a wider intraday
+//! timeframe ([`resample`]), and intraday or daily bars -> the calendar-bounded
+//! daily and weekly bars ([`resample_sessions`]).
 //!
 //! Port of `stockbot/market_data/bars/resample.py` (`resample_minute_bars`) with
 //! its meaning unchanged, and with the bar contract of `plan/S8.md` §B (IN-0055)
@@ -21,6 +23,16 @@
 //!   this kernel emits. Re-aggregating a bucket after a late tick (revision > 0)
 //!   is the live aggregator's job (S8 E), not this pure function's.
 //!
+//! # Source grids
+//!
+//! The source is `S1` or `M1`. `S1 -> M1` is the live roll-up's own step: the
+//! stream aggregates prints into 1-second bars, and every wider bar comes out of
+//! those through this one kernel, so a second tick-to-bar implementation never
+//! exists (`plan/S8.md` §B, "상위 TF SSOT 하나"). A 1-second bar is classified by
+//! the local minute it falls in — the same granularity the live aggregator reads
+//! a print at — so `S1 -> M1` refuses exactly the seconds whose minute the live
+//! `M1` aggregation refuses.
+//!
 //! # Look-ahead safety
 //!
 //! A bucket is emitted only when the input itself witnesses a bar at or after
@@ -33,6 +45,24 @@
 //! passed on the tape regardless of which session the last print belongs to.
 //! That is what makes a policy purely subtractive — narrowing the policy removes
 //! members from bars, never changes which buckets are considered final.
+//!
+//! [`resample_until`] takes that witness as an argument instead: the instant of
+//! a later source bar the caller has observed but does not hand over — the next
+//! bar may belong to another session (a later trading day, the far side of a DST
+//! change) that one call cannot contain. It must be at or after the tape's last
+//! bar; an earlier "witness" would contradict the tape itself.
+//!
+//! # Calendar-bounded bars (`D1`, `W1`)
+//!
+//! A daily or weekly bar has no fixed width: a holiday removes a day, an early
+//! close shortens one. [`session_interval`] reads the interval from the market's
+//! session table and the caller's calendar — `[regular open of the first trading
+//! day, session completion of the last)` — and [`resample_sessions`] aggregates
+//! into it with the same OHLCV rule as the fixed grid. The start is the stamp a
+//! lake `D1` row carries (`stock-migrate` `session_open_ns`); the end is the
+//! instant the day's bar becomes final (`session_complete_minute`, early close
+//! included). A day the calendar does not know is
+//! [`KernelError::CalendarUnknown`], never a closed day.
 //!
 //! # no-trade vs missing feed vs policy
 //!
@@ -48,16 +78,17 @@
 //! including the buckets that ended up emitting nothing at all. A refused bar is
 //! counted, never silently dropped and never folded in as a zero.
 
-use chrono::Offset;
+use chrono::{Datelike, Days, NaiveDate, Offset, TimeZone};
 use chrono_tz::Tz;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 
 use crate::bar::{Bar, check_series};
+use crate::calendar::MarketCalendar;
 use crate::calendar::session::{
     KR_CONTINUOUS_OPEN, LocalMinute, SessionState, US_REGULAR_OPEN, local_datetime, local_minute,
-    market_tz, session_state_at,
+    market_tz, session_complete_minute, session_state_at,
 };
 use crate::error::KernelError;
 
@@ -67,10 +98,10 @@ const NS_PER_DAY: i64 = 86_400_000_000_000;
 
 /// Fixed minute width of a timeframe, or `None` when it has none.
 ///
-/// `S1` is narrower than this kernel's source grid; `D1`/`W1` have no fixed
-/// minute width at all — their boundaries come from the trading calendar
-/// (holidays, early closes), so aggregating them is the session/calendar
-/// kernel's job, not arithmetic on a minute offset.
+/// `S1` is narrower than a minute; `D1`/`W1` have no fixed minute width at
+/// all — their boundaries come from the trading calendar (holidays, early
+/// closes), so aggregating them is [`resample_sessions`]' job, not arithmetic
+/// on a minute offset.
 pub const fn timeframe_minutes(tf: Timeframe) -> Option<u32> {
     match tf {
         Timeframe::M1 => Some(1),
@@ -79,6 +110,22 @@ pub const fn timeframe_minutes(tf: Timeframe) -> Option<u32> {
         Timeframe::M30 => Some(30),
         Timeframe::H1 => Some(60),
         Timeframe::S1 | Timeframe::D1 | Timeframe::W1 => None,
+    }
+}
+
+/// Fixed width of a timeframe in nanoseconds, or `None` when the calendar owns
+/// its boundaries (`D1`, `W1`).
+///
+/// `S1` is one second; the minute grid is [`timeframe_minutes`]'. The one place
+/// a bar interval is derived by subtraction may use this and nothing else.
+pub const fn fixed_width_ns(tf: Timeframe) -> Option<i64> {
+    match tf {
+        Timeframe::S1 => Some(NS_PER_SECOND),
+        _ => match timeframe_minutes(tf) {
+            // At most 60 minutes, so the product is far inside `i64`.
+            Some(minutes) => Some(minutes as i64 * NS_PER_MINUTE),
+            None => None,
+        },
     }
 }
 
@@ -253,10 +300,10 @@ const fn regular_open_minute(market: MarketId) -> LocalMinute {
 /// out of a wrong spec — only an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ResampleSpec {
-    /// Grid of the input bars. Only [`Timeframe::M1`] is supported here.
+    /// Grid of the input bars: [`Timeframe::S1`] or [`Timeframe::M1`].
     pub source_tf: Timeframe,
     /// Grid to aggregate onto. Must be wider than `source_tf` and have a fixed
-    /// minute width (`M5`/`M15`/`M30`/`H1`).
+    /// minute width (`M1`/`M5`/`M15`/`M30`/`H1`).
     pub target_tf: Timeframe,
     /// Which session states may enter a bar. No default; see [`SessionPolicy`].
     pub session_policy: SessionPolicy,
@@ -297,6 +344,60 @@ impl ResampleSpec {
     /// market's zone — can only run in [`resample`].
     pub fn validate(&self) -> Result<(), KernelError> {
         Plan::new(self).map(|_| ())
+    }
+
+    /// The spec of the trading day `at_ns` falls on, with every calendar fact
+    /// read rather than stated: the market's regular open as the anchor, the
+    /// zone's true UTC offset at `at_ns`, and `calendar`'s open-day and
+    /// early-close verdict for that exchange-local date. Left-closed,
+    /// start-labelled, no grace — the live roll-up's settings, where a late
+    /// print arrives as a source revision rather than as a wait.
+    ///
+    /// One spec serves one session: a bucket's members all fall on the date it
+    /// was built for, and a later trading day needs its own. A date `calendar`
+    /// has no verdict for is [`KernelError::CalendarUnknown`], never a closed
+    /// day.
+    pub fn for_trading_day(
+        source_tf: Timeframe,
+        target_tf: Timeframe,
+        session_policy: SessionPolicy,
+        calendar: &dyn MarketCalendar,
+        at_ns: i64,
+    ) -> Result<ResampleSpec, KernelError> {
+        let market = calendar.market();
+        let local = local_datetime(at_ns, market_tz(market));
+        let date = local.date_naive();
+        let is_trading_day = open_verdict(calendar, date)?;
+        let early_close = is_trading_day && early_close_on(calendar, date)?;
+        let spec = ResampleSpec {
+            source_tf,
+            target_tf,
+            session_policy,
+            session: SessionContext {
+                market,
+                is_trading_day,
+                early_close,
+            },
+            session_anchor_offset_ns: i64::from(
+                regular_open_minute(market).minutes_since_midnight(),
+            ) * NS_PER_MINUTE,
+            tz_offset_ns: i64::from(local.offset().fix().local_minus_utc()) * NS_PER_SECOND,
+            interval_closed: IntervalClosed::Left,
+            label: BarLabel::Start,
+            late_tick_grace_ns: 0,
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    /// `[start, end)` of the bucket `ts_ns` falls in on this spec's grid.
+    ///
+    /// The very arithmetic [`resample`] groups by, so a caller that assembles a
+    /// bucket's members itself — the live bar lanes do, one bar at a time —
+    /// cannot group them differently from the kernel that aggregates them.
+    pub fn bucket_bounds(&self, ts_ns: i64) -> Result<(i64, i64), KernelError> {
+        let key = Plan::new(self)?.bucket_of(ts_ns)?;
+        Ok((key.start_ns, key.end_ns))
     }
 }
 
@@ -359,13 +460,16 @@ impl ResampledBar {
     pub const fn excluded_by_policy(&self) -> u32 {
         self.excluded_by_policy
     }
-    /// Bucket width in minutes.
+    /// Bucket width in minutes. For a calendar-bounded bar
+    /// ([`resample_sessions`]) the length of its [`SessionInterval`] — a
+    /// weekly bar spans the nights between its sessions too.
     pub const fn period_minutes(&self) -> u32 {
         self.period_minutes
     }
     /// Finalized-bar revision. Always `0` here: this kernel finalizes a bucket
     /// once and never re-issues it. Re-aggregation after a late correction
-    /// (revision > 0) is the live aggregator's contract (S8 E).
+    /// (revision > 0) is the live roll-up's contract — the tick aggregator for
+    /// `S1`/`M1`, the host's bar lanes above that.
     pub const fn revision(&self) -> u32 {
         self.revision
     }
@@ -414,32 +518,35 @@ struct Plan {
 
 impl Plan {
     fn new(spec: &ResampleSpec) -> Result<Plan, KernelError> {
-        if spec.source_tf != Timeframe::M1 {
+        if !matches!(spec.source_tf, Timeframe::S1 | Timeframe::M1) {
             return Err(KernelError::InvalidParameter {
                 name: "source_tf",
                 reason: format!(
-                    "only M1 source bars are supported in this slice, got {}",
+                    "only S1 and M1 source bars are supported, got {}",
                     spec.source_tf
                 ),
             });
         }
-        // M1 is already guaranteed above; the lookup stays the single source of
-        // the source width so the two cannot drift apart.
-        let source_minutes =
-            timeframe_minutes(spec.source_tf).ok_or_else(|| KernelError::InvalidParameter {
+        // S1/M1 is already guaranteed above; the lookup stays the single source
+        // of the source width so the two cannot drift apart.
+        let source_ns =
+            fixed_width_ns(spec.source_tf).ok_or_else(|| KernelError::InvalidParameter {
                 name: "source_tf",
-                reason: format!("{} has no fixed minute width", spec.source_tf),
+                reason: format!("{} has no fixed width", spec.source_tf),
             })?;
         let target_minutes =
             timeframe_minutes(spec.target_tf).ok_or_else(|| KernelError::InvalidParameter {
                 name: "target_tf",
                 reason: format!(
-                    "{} has no fixed minute width; daily/weekly aggregation belongs to the \
-                     session calendar kernel",
+                    "{} has no fixed minute width; daily/weekly aggregation is \
+                     resample_sessions'",
                     spec.target_tf
                 ),
             })?;
-        if target_minutes <= source_minutes {
+        let period_ns = i64::from(target_minutes)
+            .checked_mul(NS_PER_MINUTE)
+            .ok_or(KernelError::Overflow)?;
+        if period_ns <= source_ns {
             return Err(KernelError::InvalidParameter {
                 name: "target_tf",
                 reason: format!(
@@ -496,9 +603,6 @@ impl Plan {
                 ),
             });
         }
-        let period_ns = i64::from(target_minutes)
-            .checked_mul(NS_PER_MINUTE)
-            .ok_or(KernelError::Overflow)?;
         Ok(Plan {
             period_ns,
             period_minutes: target_minutes,
@@ -588,6 +692,10 @@ impl Plan {
 /// Keying on the pair rather than on `start_ns` alone is what the Python
 /// docstring means by "multi-day input is not merged into one bucket"; the two
 /// instants are derived from the pair and carried along for convenience.
+///
+/// A calendar-bounded bucket ([`resample_sessions`]) is its
+/// [`SessionInterval`] and nothing else: `day_index` and `idx` stay `0`, and
+/// the two instants — disjoint for any two intervals — carry the identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BucketKey {
     day_index: i64,
@@ -672,11 +780,15 @@ impl Acc {
     }
 
     /// The finalized bar, or `None` when the policy admitted no member.
-    fn finish(self, plan: &Plan) -> Result<Option<ResampledBar>, KernelError> {
+    fn finish(
+        self,
+        label: BarLabel,
+        period_minutes: u32,
+    ) -> Result<Option<ResampledBar>, KernelError> {
         let Some(agg) = self.agg else {
             return Ok(None);
         };
-        let ts_ns = match plan.label {
+        let ts_ns = match label {
             BarLabel::Start => self.key.start_ns,
             BarLabel::End => self.key.end_ns,
         };
@@ -693,10 +805,48 @@ impl Acc {
             bar,
             source_bar_count: agg.count,
             excluded_by_policy: self.excluded,
-            period_minutes: plan.period_minutes,
+            period_minutes,
             revision: 0,
         }))
     }
+}
+
+/// Folds `bar` into the last bucket when it has `key`, else opens a new one.
+///
+/// Input is strictly ascending, so bucket keys are non-decreasing: a bar either
+/// extends the open bucket or starts a later one.
+fn absorb_into(
+    buckets: &mut Vec<Acc>,
+    key: BucketKey,
+    bar: &Bar,
+    admitted: bool,
+) -> Result<(), KernelError> {
+    match buckets.last_mut() {
+        Some(acc) if acc.key == key => acc.absorb(bar, admitted),
+        _ => {
+            let mut acc = Acc::new(key);
+            acc.absorb(bar, admitted)?;
+            buckets.push(acc);
+            Ok(())
+        }
+    }
+}
+
+/// `witness_ns` may not precede the tape's own last bar: the tape itself has
+/// witnessed that instant, and an earlier "witness" would contradict it.
+fn check_witness(bars: &[Bar], witness_ns: i64) -> Result<(), KernelError> {
+    if let Some(last) = bars.last()
+        && witness_ns < last.ts_ns()
+    {
+        return Err(KernelError::InvalidParameter {
+            name: "witness_ns",
+            reason: format!(
+                "the tape already witnesses {}, a later instant than {witness_ns}",
+                last.ts_ns()
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Aggregates minute bars onto `spec.target_tf`, emitting **finalized buckets
@@ -716,21 +866,43 @@ impl Acc {
 /// ([`Resampled::excluded_by_policy`], [`ResampledBar::excluded_by_policy`]),
 /// never zero-filled.
 ///
-/// Empty input yields an empty result. An invalid spec is an error even when
-/// there are no bars, matching the Python original's parameter check.
+/// The completion witness is the tape's last bar (module doc, "Look-ahead
+/// safety"). Empty input yields an empty result. An invalid spec is an error
+/// even when there are no bars, matching the Python original's parameter check.
 pub fn resample(bars: &[Bar], spec: &ResampleSpec) -> Result<Resampled, KernelError> {
     let plan = Plan::new(spec)?;
     check_series(bars)?;
-    let Some(last) = bars.last() else {
-        return Ok(Resampled {
+    match bars.last() {
+        // Completion witness: the latest observed bar, never the wall clock.
+        // Policy does not move it — see the module's look-ahead note.
+        Some(last) => aggregate(bars, &plan, last.ts_ns()),
+        None => Ok(Resampled {
             bars: Vec::new(),
             excluded_by_policy: 0,
-        });
-    };
-    // Completion witness: the latest observed bar, never the wall clock. Policy
-    // does not move it — see the module's look-ahead note.
-    let witness_ns = last.ts_ns();
+        }),
+    }
+}
 
+/// [`resample`] with the completion witness stated by the caller: `witness_ns`
+/// is the start of a later source bar the caller has observed and not handed
+/// over (module doc, "Look-ahead safety"). A bucket is final when
+/// `end + late_tick_grace_ns <= witness_ns`.
+///
+/// Every other rule is [`resample`]'s. A witness before the tape's last bar is
+/// refused (`witness_ns`); empty input yields an empty result.
+pub fn resample_until(
+    bars: &[Bar],
+    spec: &ResampleSpec,
+    witness_ns: i64,
+) -> Result<Resampled, KernelError> {
+    let plan = Plan::new(spec)?;
+    check_series(bars)?;
+    check_witness(bars, witness_ns)?;
+    aggregate(bars, &plan, witness_ns)
+}
+
+/// The fixed-grid aggregation behind [`resample`] and [`resample_until`].
+fn aggregate(bars: &[Bar], plan: &Plan, witness_ns: i64) -> Result<Resampled, KernelError> {
     let mut buckets: Vec<Acc> = Vec::new();
     let mut excluded_by_policy: u32 = 0;
     for bar in bars {
@@ -743,16 +915,7 @@ pub fn resample(bars: &[Bar], spec: &ResampleSpec) -> Result<Resampled, KernelEr
                 .checked_add(1)
                 .ok_or(KernelError::Overflow)?;
         }
-        // Input is strictly ascending, so bucket keys are non-decreasing: a bar
-        // either extends the open bucket or starts a later one.
-        match buckets.last_mut() {
-            Some(acc) if acc.key == key => acc.absorb(bar, admitted)?,
-            _ => {
-                let mut acc = Acc::new(key);
-                acc.absorb(bar, admitted)?;
-                buckets.push(acc);
-            }
-        }
+        absorb_into(&mut buckets, key, bar, admitted)?;
     }
 
     let mut out = Vec::with_capacity(buckets.len());
@@ -765,7 +928,7 @@ pub fn resample(bars: &[Bar], spec: &ResampleSpec) -> Result<Resampled, KernelEr
         if witness_ns < final_at_ns {
             continue; // still forming (or not yet witnessed past its end)
         }
-        if let Some(bar) = acc.finish(&plan)? {
+        if let Some(bar) = acc.finish(plan.label, plan.period_minutes)? {
             out.push(bar);
         }
     }
@@ -773,4 +936,305 @@ pub fn resample(bars: &[Bar], spec: &ResampleSpec) -> Result<Resampled, KernelEr
         bars: out,
         excluded_by_policy,
     })
+}
+
+// ── calendar-bounded bars (D1, W1) ───────────────────────────────────────────
+
+/// A calendar-bounded bar interval, `[start_ns, end_ns)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SessionInterval {
+    /// Regular-session open of the first trading day inside the interval: the
+    /// bar's [`BarLabel::Start`] stamp, and the instant a lake `D1` row carries.
+    pub start_ns: i64,
+    /// Session completion of the last trading day
+    /// ([`session_complete_minute`], early close included): the exclusive end,
+    /// and a bar fact's `occurred_at`.
+    pub end_ns: i64,
+    /// First trading day inside the interval.
+    pub first_day: NaiveDate,
+    /// Last trading day inside the interval.
+    pub last_day: NaiveDate,
+}
+
+/// The `D1` or `W1` interval of the exchange-local date `date` on `calendar`.
+///
+/// * `D1` — the day itself. `Ok(None)` when it is closed.
+/// * `W1` — the ISO week (Monday to Sunday) containing `date`, from the open of
+///   its first trading day to the completion of its last. `Ok(None)` when the
+///   week has no trading day. Every day of the week needs a verdict: one
+///   unknown day could move either end, so it makes the whole week unknown.
+///
+/// Unknown is [`KernelError::CalendarUnknown`], never closed. Any other
+/// timeframe is refused (`target_tf`): a fixed-width bar is [`resample`]'s.
+pub fn session_interval(
+    target_tf: Timeframe,
+    calendar: &dyn MarketCalendar,
+    date: NaiveDate,
+) -> Result<Option<SessionInterval>, KernelError> {
+    let (first_day, last_day) = match target_tf {
+        Timeframe::D1 => {
+            if !open_verdict(calendar, date)? {
+                return Ok(None);
+            }
+            (date, date)
+        }
+        Timeframe::W1 => {
+            let days_in = u64::from(date.weekday().num_days_from_monday());
+            let monday = date
+                .checked_sub_days(Days::new(days_in))
+                .ok_or_else(|| out_of_range(date))?;
+            let mut open = Vec::with_capacity(7);
+            for offset in 0..7 {
+                let day = monday
+                    .checked_add_days(Days::new(offset))
+                    .ok_or_else(|| out_of_range(date))?;
+                if open_verdict(calendar, day)? {
+                    open.push(day);
+                }
+            }
+            match (open.first(), open.last()) {
+                (Some(first), Some(last)) => (*first, *last),
+                _ => return Ok(None),
+            }
+        }
+        other => {
+            return Err(KernelError::InvalidParameter {
+                name: "target_tf",
+                reason: format!("{other} has a fixed width; resample aggregates it"),
+            });
+        }
+    };
+    let market = calendar.market();
+    let start_ns = local_instant(market, first_day, regular_open_minute(market))?;
+    let last_close = session_complete_minute(market, early_close_on(calendar, last_day)?);
+    let end_ns = local_instant(market, last_day, last_close)?;
+    Ok(Some(SessionInterval {
+        start_ns,
+        end_ns,
+        first_day,
+        last_day,
+    }))
+}
+
+/// Parameters of calendar-bounded resampling ([`resample_sessions`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SessionResampleSpec {
+    /// Grid of the input bars: `S1` or `M1`, and also `D1` for a `W1` target.
+    pub source_tf: Timeframe,
+    /// `D1` or `W1`.
+    pub target_tf: Timeframe,
+    /// Which session states may enter a bar. [`SessionPolicy::RegularOnly`]
+    /// only: the interval runs from the regular open to the session's
+    /// completion, and continuous matching is the one state that lies inside
+    /// it on both markets — a KR opening-auction print (08:50) precedes the
+    /// bar's own start, and the KR closing window runs past 15:30.
+    pub session_policy: SessionPolicy,
+}
+
+impl SessionResampleSpec {
+    /// Checks the spec on its own. [`resample_sessions`] runs this first.
+    pub fn validate(&self) -> Result<(), KernelError> {
+        let sources: &[Timeframe] = match self.target_tf {
+            Timeframe::D1 => &[Timeframe::S1, Timeframe::M1],
+            Timeframe::W1 => &[Timeframe::S1, Timeframe::M1, Timeframe::D1],
+            other => {
+                return Err(KernelError::InvalidParameter {
+                    name: "target_tf",
+                    reason: format!("{other} is not calendar-bounded; resample aggregates it"),
+                });
+            }
+        };
+        if !sources.contains(&self.source_tf) {
+            return Err(KernelError::InvalidParameter {
+                name: "source_tf",
+                reason: format!(
+                    "{} cannot be aggregated onto {}",
+                    self.source_tf, self.target_tf
+                ),
+            });
+        }
+        if self.session_policy != SessionPolicy::RegularOnly {
+            return Err(KernelError::InvalidParameter {
+                name: "session_policy",
+                reason: "a calendar-bounded bar spans regular open to session completion; only \
+                         RegularOnly admits nothing outside that interval"
+                    .to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// One exchange-local date's calendar facts, as [`resample_sessions`] reads them.
+#[derive(Clone, Copy)]
+struct DayFacts {
+    date: NaiveDate,
+    open: bool,
+    early_close: bool,
+    interval: Option<SessionInterval>,
+}
+
+/// Aggregates `bars` onto `D1` or `W1` intervals ([`session_interval`]),
+/// emitting the buckets whose `end_ns <= witness_ns`, in ascending order.
+///
+/// The same OHLCV rule as [`resample`]: strictly ascending bars of one price
+/// scale, each classified by `calendar`'s verdict for its own date and the
+/// market's session table, refused bars counted — in the bucket whose interval
+/// holds them, and in [`Resampled::excluded_by_policy`] always — never folded
+/// in. The label is the interval start, the width the interval's length.
+/// There is no grace: `witness_ns` is the start of a later source bar the
+/// caller observed, at or after the tape's last (`witness_ns`).
+///
+/// A date `calendar` does not know is [`KernelError::CalendarUnknown`] for the
+/// whole call.
+pub fn resample_sessions(
+    bars: &[Bar],
+    spec: &SessionResampleSpec,
+    calendar: &dyn MarketCalendar,
+    witness_ns: i64,
+) -> Result<Resampled, KernelError> {
+    spec.validate()?;
+    check_series(bars)?;
+    check_witness(bars, witness_ns)?;
+    let market = calendar.market();
+    let tz = market_tz(market);
+    let mut buckets: Vec<Acc> = Vec::new();
+    let mut excluded_by_policy: u32 = 0;
+    // Bars ascend, so their dates never decrease: one cached day is enough.
+    let mut day: Option<DayFacts> = None;
+    for bar in bars {
+        let date = local_datetime(bar.ts_ns(), tz).date_naive();
+        let facts = match day {
+            Some(facts) if facts.date == date => facts,
+            _ => {
+                let open = open_verdict(calendar, date)?;
+                let facts = DayFacts {
+                    date,
+                    open,
+                    early_close: open && early_close_on(calendar, date)?,
+                    interval: if open {
+                        session_interval(spec.target_tf, calendar, date)?
+                    } else {
+                        None
+                    },
+                };
+                day = Some(facts);
+                facts
+            }
+        };
+        let state = session_state_at(
+            market,
+            local_minute(bar.ts_ns(), tz),
+            facts.open,
+            facts.early_close,
+        );
+        let admitted = spec.session_policy.admits(state);
+        let inside = facts
+            .interval
+            .filter(|interval| interval.start_ns <= bar.ts_ns() && bar.ts_ns() < interval.end_ns);
+        if !admitted {
+            excluded_by_policy = excluded_by_policy
+                .checked_add(1)
+                .ok_or(KernelError::Overflow)?;
+        }
+        match inside {
+            Some(interval) => absorb_into(&mut buckets, calendar_key(interval), bar, admitted)?,
+            // Refused and outside every interval: counted above, nothing to hold it.
+            None if !admitted => {}
+            // Unreachable under RegularOnly (continuous matching lies inside its
+            // own day's interval on both markets); refused rather than guessed.
+            None => {
+                return Err(KernelError::InvalidParameter {
+                    name: "bars",
+                    reason: format!(
+                        "the bar at {} is in session but outside its day's interval",
+                        bar.ts_ns()
+                    ),
+                });
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(buckets.len());
+    for acc in buckets {
+        if witness_ns < acc.key.end_ns {
+            continue; // the interval has not been witnessed past its end
+        }
+        let length = acc
+            .key
+            .end_ns
+            .checked_sub(acc.key.start_ns)
+            .ok_or(KernelError::Overflow)?;
+        let period_minutes =
+            u32::try_from(length / NS_PER_MINUTE).map_err(|_| KernelError::Overflow)?;
+        if let Some(bar) = acc.finish(BarLabel::Start, period_minutes)? {
+            out.push(bar);
+        }
+    }
+    Ok(Resampled {
+        bars: out,
+        excluded_by_policy,
+    })
+}
+
+const fn calendar_key(interval: SessionInterval) -> BucketKey {
+    BucketKey {
+        day_index: 0,
+        idx: 0,
+        start_ns: interval.start_ns,
+        end_ns: interval.end_ns,
+    }
+}
+
+/// `calendar`'s open-day verdict for `date`. Unknown is an error, never closed.
+fn open_verdict(calendar: &dyn MarketCalendar, date: NaiveDate) -> Result<bool, KernelError> {
+    calendar
+        .is_open_day(date)
+        .ok_or_else(|| KernelError::CalendarUnknown(date.to_string()))
+}
+
+/// Does the open day `date` close early? Asked through
+/// [`MarketCalendar::trading_day`] at the day's regular open, the one question
+/// every calendar answers with the early-close flag.
+fn early_close_on(calendar: &dyn MarketCalendar, date: NaiveDate) -> Result<bool, KernelError> {
+    let market = calendar.market();
+    let at_ns = local_instant(market, date, regular_open_minute(market))?;
+    match calendar.trading_day(at_ns)? {
+        Some(day) => Ok(day.early_close),
+        None => Err(KernelError::InvalidParameter {
+            name: "calendar",
+            reason: format!("{date} is an open day and has no trading day"),
+        }),
+    }
+}
+
+/// `date` at the local wall-clock `minute` in `market`'s zone, as UTC ns.
+///
+/// `single()` refuses an ambiguous or non-existent local time instead of
+/// picking one — no session boundary sits on a DST transition, so a `None`
+/// means the input is wrong, not that a choice has to be made.
+fn local_instant(
+    market: MarketId,
+    date: NaiveDate,
+    minute: LocalMinute,
+) -> Result<i64, KernelError> {
+    let naive = date
+        .and_hms_opt(u32::from(minute.hour()), u32::from(minute.minute()), 0)
+        .ok_or_else(|| out_of_range(date))?;
+    market_tz(market)
+        .from_local_datetime(&naive)
+        .single()
+        .ok_or_else(|| KernelError::InvalidParameter {
+            name: "date",
+            reason: format!("{naive} is ambiguous or does not exist in {market}"),
+        })?
+        .timestamp_nanos_opt()
+        .ok_or(KernelError::Overflow)
+}
+
+fn out_of_range(date: NaiveDate) -> KernelError {
+    KernelError::InvalidParameter {
+        name: "date",
+        reason: format!("{date} leaves the representable calendar"),
+    }
 }

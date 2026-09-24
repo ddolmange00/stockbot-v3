@@ -239,11 +239,15 @@ fn fixture_trades_become_one_second_bars_in_the_lake() {
     assert_eq!(counters.bars_finalized, 5, "five traded seconds");
     assert_eq!(counters.bars_revised, 0);
     assert_eq!(
-        counters.bars_missing, 2,
-        "005930 stops printing at 09:30:02; the two seconds the flush closes after it were \
-         never confirmed alive, so they are MISSING"
+        counters.bars_no_trade, 1,
+        "005930 stops printing at 09:30:02; 000660's prints on the same feed confirm it alive \
+         across 09:30:03, so that second is NO_TRADE"
     );
-    assert_eq!(counters.bars_no_trade, 0);
+    assert_eq!(
+        counters.bars_missing, 1,
+        "the feed's last print is at 09:30:04, so 005930's 09:30:04 second the flush closes \
+         was never confirmed alive to its end: MISSING"
+    );
     assert_eq!(counters.bar_errors, 0);
     assert_eq!(counters.duplicates, 0);
     assert_eq!(counters.parse_failures, 0);
@@ -547,6 +551,72 @@ fn quiet_seconds_are_unknown_not_zero() {
     assert_eq!(
         rows, 1,
         "a priceless second is counted, never written as zeros"
+    );
+}
+
+/// Liveness is the feed's, not the instrument's. 005930 is quiet for eight
+/// seconds while 000660 prints on the same feed every two: 005930 simply did
+/// not trade — its seconds are NO_TRADE and its print keeps its quality. Then
+/// the whole feed is silent for seven seconds, past the five-second SLA: that
+/// is an outage — the print it follows is DEGRADED and every second inside
+/// it is MISSING, for both instruments.
+#[test]
+fn a_quiet_instrument_on_a_live_feed_did_not_trade() {
+    let root = TempRoot::new("feed-liveness");
+    let mut pipeline = pipeline();
+    let (samsung, hynix) = ("005930", "000660");
+    for (symbol, second, price, volume, accumulated) in [
+        (samsung, 0, 70_000, 12, 150_012),
+        (hynix, 2, 210_500, 5, 62_005),
+        (hynix, 4, 210_400, 9, 62_014),
+        (hynix, 6, 210_450, 3, 62_017),
+        (samsung, 8, 70_020, 7, 150_019),
+        // Nothing on the feed from 09:30:08 to 09:30:15.
+        (samsung, 15, 70_050, 4, 150_023),
+    ] {
+        let hhmmss = format!("0930{second:02}");
+        pipeline
+            .on_frame(
+                &kr_line(symbol, &hhmmss, price, volume, accumulated),
+                ingest(second),
+            )
+            .expect("print");
+    }
+    pipeline
+        .close_bars_until(at(16), ingest(16))
+        .expect("tail closes");
+
+    let units = pipeline.take_ready(ingest(16), true).expect("flush");
+    let mut writer = LakeWriter::new(root.path(), "golden-liveness");
+    commit_units(&mut writer, &units);
+    let quality: Vec<(String, i64, String)> = read_rows(root.path(), &units)
+        .into_iter()
+        .map(|(instrument, ts, _, _, _, quality)| (instrument, ts, quality))
+        .collect();
+    assert_eq!(
+        quality,
+        vec![
+            (hynix.to_string(), at(2), "HEALTHY".to_string()),
+            (hynix.to_string(), at(4), "HEALTHY".to_string()),
+            (hynix.to_string(), at(6), "HEALTHY".to_string()),
+            (samsung.to_string(), at(0), "HEALTHY".to_string()),
+            (samsung.to_string(), at(8), "DEGRADED".to_string()),
+            (samsung.to_string(), at(15), "HEALTHY".to_string()),
+        ],
+        "a print followed by eight quiet seconds on a live feed keeps its quality; the print \
+         a feed-wide silence follows does not"
+    );
+
+    let counters = pipeline.counters();
+    assert_eq!(counters.bars_finalized, 6);
+    assert_eq!(
+        counters.bars_no_trade, 10,
+        "005930 09:30:01-07, 000660 09:30:03, 05 and 07: the feed was alive across each"
+    );
+    assert_eq!(
+        counters.bars_missing, 14,
+        "005930 09:30:09-14 and 000660 09:30:08-15: inside the silence, or past the feed's \
+         last print"
     );
 }
 
@@ -1050,11 +1120,11 @@ fn a_restart_never_overwrites_a_published_revision() {
     let mut pipeline_a = pipeline();
     let mut writer_a = LakeWriter::new(root.path(), "golden-closed");
     pipeline_a
-        .on_frame(&kr_line("093000", 70_000, 12, 150_012), ingest(0))
+        .on_frame(&kr_line("005930", "093000", 70_000, 12, 150_012), ingest(0))
         .expect("print");
     pipeline_a
         .on_frame(
-            &kr_line("093000", 70_040, 8, 150_020),
+            &kr_line("005930", "093000", 70_040, 8, 150_020),
             ingest(0) + 10_000_000,
         )
         .expect("print");
@@ -1082,7 +1152,7 @@ fn a_restart_never_overwrites_a_published_revision() {
     let mut pipeline_b = pipeline();
     let mut writer_b = LakeWriter::new(root.path(), "golden-closed");
     pipeline_b
-        .on_frame(&kr_line("093000", 70_000, 12, 150_012), ingest(0))
+        .on_frame(&kr_line("005930", "093000", 70_000, 12, 150_012), ingest(0))
         .expect("print");
     pipeline_b.close_bars_until(at(1), at(1)).expect("flush");
     let units = pipeline_b.take_ready(at(1), true).expect("flush");
@@ -1127,7 +1197,7 @@ fn a_restart_never_overwrites_a_published_revision() {
 #[test]
 fn an_identical_re_derivation_is_idempotent() {
     let root = TempRoot::new("idempotent-revision");
-    let line = kr_line("093000", 70_000, 12, 150_012);
+    let line = kr_line("005930", "093000", 70_000, 12, 150_012);
 
     let mut pipeline_a = pipeline();
     let mut writer_a = LakeWriter::new(root.path(), "golden-idempotent");
@@ -1160,18 +1230,19 @@ fn an_identical_re_derivation_is_idempotent() {
     );
 }
 
-/// One `H0STCNT0` record built from the fixture layout with the time, price and
-/// volume columns replaced — the fixture has one print per second and this case
-/// needs two inside one.
-fn kr_line(hhmmss: &str, price: i64, volume: i64, accumulated: i64) -> String {
+/// One `H0STCNT0` record built from the fixture layout with the symbol, time,
+/// price and volume columns replaced — the fixture has one print per second
+/// and these cases need two inside one, or a timeline of their own.
+fn kr_line(symbol: &str, hhmmss: &str, price: i64, volume: i64, accumulated: i64) -> String {
     let template = provider_fixture_lines("kis_h0stcnt0_5.txt")
         .first()
         .expect("fixture line")
         .clone();
     let (head, payload) = template.rsplit_once('|').expect("frame has a payload");
     let mut fields: Vec<String> = payload.split('^').map(str::to_string).collect();
-    // Column order is `kis::fields::TRADE_FIELDS`: 1 = STCK_CNTG_HOUR,
-    // 2 = STCK_PRPR, 12 = CNTG_VOL, 13 = ACML_VOL.
+    // Column order is `kis::fields::TRADE_FIELDS`: 0 = MKSC_SHRN_ISCD,
+    // 1 = STCK_CNTG_HOUR, 2 = STCK_PRPR, 12 = CNTG_VOL, 13 = ACML_VOL.
+    fields[0] = symbol.to_string();
     fields[1] = hhmmss.to_string();
     fields[2] = price.to_string();
     fields[12] = volume.to_string();

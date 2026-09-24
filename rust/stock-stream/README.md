@@ -78,9 +78,14 @@
   와 같은 값이고, 이 열이 있어야 세대 병합 뒤에도 행별 배달 지연이 남는다(manifest 의 `committed_at_ns` 는
   세대 전체에 하나뿐이다 → replay `IngestClock::Row` vs `GenerationCommit`). 이미 `bars.v1` 인 파티션은
   계속 v1 로 병합한다(`LakeWriter::without_row_ingest_clock` = 새 파티션도 v1 로 두는 롤백용).
-- **조용한 초는 `MISSING`이지 `NO_TRADE`가 아니다.** `NO_TRADE` 는 그 초 전체의 *이벤트 시각*
-  liveness 확인을 요구하는데, KIS 스트림은 체결 사이에 아무것도 보내지 않는다(PINGPONG 은 시장
-  시각이 없는 전송 프레임).
+- **조용한 초는 feed 가 살아 있었을 때만 `NO_TRADE`다.** `NO_TRADE` 는 그 초 전체의 *이벤트 시각*
+  liveness 확인을 요구하고, liveness 는 종목이 아니라 feed 의 것이다: 같은 체결 TR 의 **어느 종목**이든
+  체결 한 건은 시장 시각을 싣고 그 순간 그 TR 이 나르는 모든 종목의 feed 가 살아 있음을 증명한다
+  (`TickAggregator::heartbeat`, 종목 귀속 전에 호출). 그래서 살아 있는 feed 위의 조용한 종목은 체결이
+  없었을 뿐이고(`NO_TRADE`, 마지막 체결의 품질 유지), TR 전체가 `PipelineConfig::feed_sla_ns` 보다 오래
+  조용하면 장애다(겹친 초 = `MISSING`, 그 구간에 걸친 체결 초 = `DEGRADED`). 그 밖의 것은 증거가 아니다 —
+  KIS 스트림은 체결 사이에 아무것도 보내지 않고 PINGPONG 은 시장 시각이 없는 전송 프레임이며, 호가·NXT
+  체결은 다른 구독이라 체결 TR 이 죽어도 흐를 수 있다.
 - **id 표기는 옵션이고, 세대가 그걸 말한다(S8 E-5b).** `PipelineConfig.resolver` 가 `None`(기본)이면
   provider 심볼이 그대로 `instrument_id` 다 — 오늘 디스크의 모든 세대가 그 표기다. `Some` 이면 체결마다
   `stock_symbol::Resolver` 로 불투명 영구 id 를 찾고, `UNKNOWN`/`AMBIGUOUS` 는 **봉을 만들지 않고**

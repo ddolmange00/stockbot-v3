@@ -15,9 +15,13 @@
 //!    reconnect would look like the source contradicting itself.
 //! 4. **Bars carry the ingest clock too.** The bar path is the only producer of
 //!    facts inside the host, so a clock it drops is a clock no replay has.
+//! 5. **Categories and flags ride the same datum.** `codes` and `flags` are
+//!    gated, compared and serialized with the numbers; a fact that carries
+//!    neither is byte-for-byte the fact it was before either existed.
 
 use std::collections::BTreeMap;
 
+use sha2::{Digest, Sha256};
 use stock_domain::{market::MarketId, numeric::Fixed, quality::Quality, time::Clock};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_stream::facts::NormalizedFact;
@@ -39,6 +43,8 @@ fn fact(occurred: i64, available: i64, ingested: i64) -> NormalizedFact {
         revision: 0,
         quality: Quality::Healthy,
         values: BTreeMap::from([("close".into(), Fixed::new(70_000, 0).expect("scale 0"))]),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
     }
 }
 
@@ -177,5 +183,214 @@ fn a_bar_fact_carries_the_ingest_clock_it_was_given() {
     assert!(
         NormalizedFact::from_bar(&row, provider, "kr-bars".into(), START + NS).is_err(),
         "ingest cannot precede availability"
+    );
+}
+
+// ── codes and flags ──────────────────────────────────────────────────────────
+
+/// A numbers-only fact exactly as the code before `codes`/`flags` existed
+/// serialized it — bytes and SHA-256 captured from that build (fe66a6e7), not
+/// from this one. Every recorded journal, every digest common truth takes over
+/// a fact (`TruthView` revisions and fingerprints) and every fact id depends on
+/// these bytes staying put.
+const LEGACY_JSON: &str = concat!(
+    r#"{"provider":"KIS_WS","route":"kr-bars","instrument":"KRX:005930","market":"KR","#,
+    r#""occurred_at_ns":1790384401000000000,"available_at_ns":1790384402000000000,"#,
+    r#""ingested_at_ns":1790384406000000000,"revision":0,"quality":"HEALTHY","#,
+    r#""values":{"close":{"raw":70100,"scale":0},"volume":{"raw":1200,"scale":0}}}"#,
+);
+const LEGACY_SHA256: &str = "eceeb000382ddf2ee46841fc6834edf5f0270a2481fb0ce3481cbb00bce8d308";
+
+fn sha256(text: &str) -> String {
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+/// A journal line written before the change still loads, and a fact without
+/// codes or flags writes the very bytes it always did. The two maps appear on
+/// the wire only when they hold something.
+#[test]
+fn a_numbers_only_fact_keeps_its_legacy_bytes() {
+    let legacy: NormalizedFact =
+        serde_json::from_str(LEGACY_JSON).expect("a legacy journal line loads");
+    assert!(legacy.codes.is_empty() && legacy.flags.is_empty());
+    let written = serde_json::to_string(&legacy).expect("serializes");
+    assert_eq!(written, LEGACY_JSON);
+    assert_eq!(sha256(&written), LEGACY_SHA256);
+
+    let mut coded = legacy.clone();
+    coded.codes.insert("session".into(), "REGULAR".into());
+    let text = serde_json::to_string(&coded).expect("serializes");
+    assert!(
+        text.ends_with(r#""codes":{"session":"REGULAR"}}"#),
+        "{text}"
+    );
+    assert!(!text.contains("flags"), "an empty map stays off the wire");
+    assert_ne!(sha256(&text), LEGACY_SHA256);
+
+    let mut flagged = legacy.clone();
+    flagged.flags.insert("halted".into(), false);
+    let text = serde_json::to_string(&flagged).expect("serializes");
+    assert!(text.ends_with(r#""flags":{"halted":false}}"#), "{text}");
+    assert!(!text.contains("codes"));
+
+    for fact in [coded, flagged] {
+        let bytes = serde_json::to_vec(&fact).expect("serializes");
+        assert_eq!(
+            serde_json::from_slice::<NormalizedFact>(&bytes).expect("round-trips"),
+            fact
+        );
+    }
+}
+
+/// A fact with no numbers: `values` emptied, the named fields given by `add`.
+fn categorical(add: impl FnOnce(&mut NormalizedFact)) -> NormalizedFact {
+    let mut datum = fact(START, START + NS, START + 2 * NS);
+    datum.values.clear();
+    add(&mut datum);
+    datum
+}
+
+/// Every rule of the datum gate, at the value it accepts and the first value
+/// past it: the field count, names, one map per name, and what a code may be.
+#[test]
+fn codes_and_flags_pass_the_same_gate_as_numbers() {
+    let decision = START + 10 * NS;
+    let ok = |datum: &NormalizedFact, label: &str| {
+        assert!(datum.validate(decision).is_ok(), "{label} must pass");
+    };
+    let refused = |datum: &NormalizedFact, label: &str| {
+        assert!(datum.validate(decision).is_err(), "{label} must be refused");
+    };
+
+    // A code or a flag alone is a datum; nothing at all is not.
+    ok(
+        &categorical(|f| {
+            f.codes.insert("session".into(), "REGULAR".into());
+        }),
+        "a code alone",
+    );
+    ok(
+        &categorical(|f| {
+            f.flags.insert("halted".into(), false);
+        }),
+        "a flag alone",
+    );
+    refused(&categorical(|_| {}), "no field at all");
+
+    // 128 fields across the three maps, then one more.
+    let full = categorical(|f| {
+        for index in 0..64 {
+            f.values
+                .insert(format!("v{index}"), Fixed::new(1, 0).expect("scale 0"));
+            f.codes.insert(format!("c{index}"), "X".into());
+        }
+    });
+    ok(&full, "128 fields");
+    let mut over = full.clone();
+    over.flags.insert("one_more".into(), true);
+    refused(&over, "129 fields");
+
+    // Names: 128 bytes pass, 129 and blank do not — in every map.
+    let long = "n".repeat(128);
+    let longer = "n".repeat(129);
+    ok(
+        &categorical(|f| {
+            f.codes.insert(long.clone(), "X".into());
+        }),
+        "a 128-byte code name",
+    );
+    for name in [longer.as_str(), "", "  "] {
+        refused(
+            &categorical(|f| {
+                f.codes.insert(name.into(), "X".into());
+            }),
+            "a bad code name",
+        );
+        refused(
+            &categorical(|f| {
+                f.flags.insert(name.into(), true);
+            }),
+            "a bad flag name",
+        );
+    }
+
+    // One name, one type.
+    let mut twice = fact(START, START + NS, START + 2 * NS);
+    twice.codes.insert("close".into(), "X".into());
+    refused(&twice, "a name that is both a number and a code");
+    refused(
+        &categorical(|f| {
+            f.codes.insert("x".into(), "A".into());
+            f.flags.insert("x".into(), true);
+        }),
+        "a name that is both a code and a flag",
+    );
+
+    // Code values: non-blank, at most 256 bytes, spellable as a guard literal.
+    for (value, pass, label) in [
+        ("n".repeat(256), true, "256 bytes"),
+        ("n".repeat(257), false, "257 bytes"),
+        (String::new(), false, "empty"),
+        ("   ".into(), false, "blank"),
+        (" A ".into(), true, "padded, kept verbatim"),
+        (
+            "it's".into(),
+            true,
+            "a single quote alone (spelled \"it's\")",
+        ),
+        (
+            r#"say "hi""#.into(),
+            true,
+            "a double quote alone (spelled 'say \"hi\"')",
+        ),
+        (
+            r#"it's "x""#.into(),
+            false,
+            "both quotes: no literal can equal it",
+        ),
+    ] {
+        let datum = categorical(|f| {
+            f.codes.insert("kind".into(), value.clone());
+        });
+        if pass {
+            ok(&datum, label);
+            assert_eq!(datum.codes["kind"], value, "{label}: stored verbatim");
+        } else {
+            refused(&datum, label);
+        }
+    }
+
+    // The PIT gate still applies to a fact that carries no number.
+    let mut early = categorical(|f| {
+        f.flags.insert("halted".into(), true);
+    });
+    early.ingested_at_ns = decision + 1;
+    refused(&early, "a flag received after the decision");
+}
+
+/// Codes and flags are part of the datum: changing either breaks identity,
+/// re-receiving the same ones does not.
+#[test]
+fn identity_covers_codes_and_flags() {
+    let mut first = fact(START, START + NS, START + 2 * NS);
+    first.codes.insert("session".into(), "REGULAR".into());
+    first.flags.insert("halted".into(), false);
+    let mut redelivered = first.clone();
+    redelivered.ingested_at_ns = START + 9 * NS;
+    assert!(first.same_datum(&redelivered));
+
+    let mut recoded = first.clone();
+    recoded
+        .codes
+        .insert("session".into(), "CLOSE_AUCTION".into());
+    assert!(!first.same_datum(&recoded));
+    let mut reflagged = first.clone();
+    reflagged.flags.insert("halted".into(), true);
+    assert!(!first.same_datum(&reflagged));
+    let mut dropped = first.clone();
+    dropped.flags.clear();
+    assert!(
+        !first.same_datum(&dropped),
+        "an absent flag is not a false one"
     );
 }

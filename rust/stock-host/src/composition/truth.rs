@@ -1,23 +1,29 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use serde::Serialize;
-use stock_data::calendar::{SessionState, local_datetime, market_tz};
-use stock_domain::{market::MarketId, quality::Quality};
-use stock_provider::orchestrator::fault_profile::FaultKind;
+use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
+use stock_data::resample::{SessionPolicy, session_interval};
+use stock_domain::{arrow_schema::Timeframe, market::MarketId, quality::Quality};
+use stock_provider::orchestrator::fault_profile::{DamageScope, FaultKind};
 use stock_provider::orchestrator::health::worse_of;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_provider::orchestrator::{ComparisonOutcome, Orchestrator, compare};
 use stock_runtime::config::{CapabilityBinding, digest};
 use stock_runtime::lifecycle::{ConditionStatement, ConditionStatus, ReadyCondition, ServiceKind};
-use stock_strategy::registry::capability::{CapabilityId, RuntimeCapability};
+use stock_strategy::registry::capability::{CapabilityId, OHLCV_FAMILY, RuntimeCapability};
 use stock_stream::facts::NormalizedFact;
 use stock_stream::{
     config::SessionSpec,
-    pipeline::{Pipeline, PipelineConfig},
+    pipeline::{BarRow, Pipeline, PipelineConfig, PipelineCounters},
 };
 
+use super::bars::{BarLanes, BarRejected, HeldBar, LaneOutput, LaneSpec, derived_fact};
 use super::{BootInputs, CompositionError, Result};
 use crate::service::{HostError, ReadinessSource, Time};
+
+/// The source capability of every derived bar lane.
+const SOURCE_BARS: &str = "OHLCV.S1";
 
 type Key = (String, String); // route, instrument
 
@@ -102,14 +108,96 @@ pub enum Admission {
     Backpressured(NormalizedFact),
 }
 
+/// One `OHLCV.S1` route the bar lanes derive from.
+struct SourceRoute {
+    /// Market of the route's binding.
+    market: MarketId,
+    /// Declared timeframe code → the derived route in the same market.
+    targets: BTreeMap<&'static str, String>,
+}
+
+/// The declared bar derivation ([`RuntimeComposition::with_bar_lanes`]).
+struct DerivedBars {
+    spec: LaneSpec,
+    /// Source route → its market and derived routes.
+    routes: BTreeMap<String, SourceRoute>,
+    /// Every derived route. Common truth takes derived bars there and nothing
+    /// else: a provider's own bars on the same capability would be a second
+    /// source of one timeframe (`plan/S8.md` §B IN-0055, "상위 TF SSOT 하나").
+    derived: BTreeSet<String>,
+    /// One lane set per source route, provider and instrument.
+    lanes: BTreeMap<(String, ProviderId, String), BarLanes>,
+}
+
+/// What one lane-set output asks of common truth: the declared bars to queue,
+/// by derived route, and the derived routes to fault.
+struct LanePlan {
+    bars: Vec<(String, HeldBar)>,
+    faults: Vec<(String, FaultKind)>,
+}
+
+impl LanePlan {
+    /// Undeclared intermediates (`M1`, `D1` under `W1`) are not published; a
+    /// refusal faults every declared route at or downstream of the lane that
+    /// refused (`PARTIAL_BATCH` for a correction past the lane's window or a
+    /// day the calendar does not know, `MALFORMED` otherwise).
+    fn of(
+        output: &LaneOutput,
+        targets: &BTreeMap<&'static str, String>,
+        spec: &LaneSpec,
+    ) -> LanePlan {
+        let bars = output
+            .emitted
+            .iter()
+            .filter_map(|(timeframe, bar)| {
+                targets
+                    .get(timeframe.code())
+                    .map(|route| (route.clone(), *bar))
+            })
+            .collect();
+        let mut faults = Vec::new();
+        for (lane, reason) in &output.refused {
+            let kind = match reason {
+                BarRejected::RevisionWindowClosed { .. } | BarRejected::CalendarUnknown(_) => {
+                    FaultKind::PartialBatch
+                }
+                _ => FaultKind::Malformed,
+            };
+            for timeframe in spec.downstream(*lane) {
+                if let Some(route) = targets.get(timeframe.code()) {
+                    faults.push((route.clone(), kind));
+                }
+            }
+        }
+        LanePlan { bars, faults }
+    }
+}
+
+/// One entry of the bounded delivery queue.
+enum Queued {
+    /// A fact, from an adapter, a stream frame or the bar lanes.
+    Fact(NormalizedFact),
+    /// A session close for the bar lanes, queued behind the `S1` bars its
+    /// flush produced so that the lanes see them first
+    /// ([`RuntimeComposition::close_session`]).
+    SessionClose {
+        market: MarketId,
+        close_ns: i64,
+        received_ns: i64,
+    },
+}
+
 pub struct RuntimeComposition {
     pub(super) boot: BootInputs,
     truth: CommonTruth,
-    queue: VecDeque<(u64, NormalizedFact)>,
+    queue: VecDeque<(u64, Queued)>,
     next_seq: u64,
     last_time: Time,
     clock_healthy: bool,
     pipelines: BTreeMap<(String, ProviderId), (String, Pipeline)>,
+    bar_lanes: Option<DerivedBars>,
+    /// Latest session close applied, per market code.
+    closed_sessions: BTreeMap<&'static str, i64>,
 }
 
 impl RuntimeComposition {
@@ -125,7 +213,117 @@ impl RuntimeComposition {
             last_time: now,
             clock_healthy: true,
             pipelines: BTreeMap::new(),
+            bar_lanes: None,
+            closed_sessions: BTreeMap::new(),
         })
+    }
+
+    /// Declares the bar lanes (`bars.rs`, "Derived lanes"): in every market
+    /// with an `OHLCV.S1` binding, each drained `S1` bar is rolled up into
+    /// `M1` and into every timeframe of `timeframes`, and each of those is
+    /// emitted as an `OHLCV.<TF>` fact on the route the boot binds that
+    /// capability to in the same market. A derived fact joins the queue behind
+    /// everything already queued, with the next engine delivery sequence, so
+    /// it is drained — and viewed — after the source fact that produced it and
+    /// within the same drain. It skips the per-route admission bound: its
+    /// producer is the drain itself, which can neither retry nor drop it, and
+    /// one source bar yields at most a first version and a correction per
+    /// declared timeframe. A lane that refuses a source is a row-scoped fault
+    /// on each derived route it leaves uncorrected (`PARTIAL_BATCH` for a
+    /// correction past the lane's window or a day the calendar does not know,
+    /// `MALFORMED` otherwise), never a silent skip.
+    ///
+    /// `timeframes` is the caller's — the bar capabilities the active packages
+    /// declare; nothing else is derived, and a composition that never calls
+    /// this derives nothing. `D1`/`W1` in particular are an explicit choice: a
+    /// derived daily bar is the continuous-session aggregate, not the
+    /// exchange's official bar (`bars.rs`, "Derived lanes"), so the boot binds
+    /// `OHLCV.D1`/`W1` to provider routes unless a composition declares them
+    /// here — and then their routes take derived bars only. `session_policy`
+    /// must be the one the `S1` bars were aggregated under. Refused: a second
+    /// declaration, one after the first input, an empty list, `S1`, `D1`/`W1`
+    /// under a policy other than `RegularOnly`, no `OHLCV.S1` binding at all,
+    /// a declared timeframe with no binding next to an `S1` one, and a derived
+    /// route that does not admit every provider of its source route.
+    pub fn with_bar_lanes(
+        mut self,
+        timeframes: &[Timeframe],
+        session_policy: SessionPolicy,
+    ) -> Result<Self> {
+        if self.bar_lanes.is_some() {
+            return Err(contract("bar lanes are declared once"));
+        }
+        if self.next_seq != 1 || !self.truth.lanes.is_empty() || !self.pipelines.is_empty() {
+            return Err(contract("bar lanes are declared before the first input"));
+        }
+        let spec = LaneSpec::new(timeframes, session_policy).map_err(contract)?;
+        let mut routes = BTreeMap::new();
+        let mut derived = BTreeSet::new();
+        for source in self
+            .boot
+            .config
+            .bindings
+            .iter()
+            .filter(|binding| binding.capability == SOURCE_BARS)
+        {
+            let source_route = self.boot.registry.route(&source.route)?;
+            let mut targets = BTreeMap::new();
+            for timeframe in spec.declared() {
+                let capability = format!("{OHLCV_FAMILY}.{}", timeframe.code());
+                let binding = self
+                    .boot
+                    .config
+                    .bindings
+                    .iter()
+                    .find(|binding| {
+                        binding.market == source.market && binding.capability == capability
+                    })
+                    .ok_or_else(|| {
+                        contract(format!(
+                            "{capability} is derived from {} but has no {} binding",
+                            source.route, source.market
+                        ))
+                    })?;
+                let route = self.boot.registry.route(&binding.route)?;
+                let admits = |provider: &ProviderId| {
+                    route.primary == *provider || route.fallback.contains(provider)
+                };
+                if !admits(&source_route.primary) || !source_route.fallback.iter().all(admits) {
+                    return Err(contract(format!(
+                        "route {} does not admit every provider of {}",
+                        binding.route, source.route
+                    )));
+                }
+                targets.insert(timeframe.code(), binding.route.clone());
+                derived.insert(binding.route.clone());
+            }
+            routes.insert(
+                source.route.clone(),
+                SourceRoute {
+                    market: source.market,
+                    targets,
+                },
+            );
+        }
+        if routes.is_empty() {
+            return Err(contract(format!(
+                "no {SOURCE_BARS} binding to derive bars from"
+            )));
+        }
+        self.bar_lanes = Some(DerivedBars {
+            spec,
+            routes,
+            derived,
+            lanes: BTreeMap::new(),
+        });
+        Ok(self)
+    }
+
+    /// The boot calendar of `market`, shared — what a `BarStore` reads its
+    /// `D1`/`W1` lanes against (`BarStore::with_calendar`), so the store and
+    /// common truth consult one table.
+    pub fn calendar_handle(&self, market: MarketId) -> Arc<dyn MarketCalendar + Send + Sync> {
+        self.boot.calendar_handle(market)
     }
 
     pub fn config_hash(&self) -> Result<String> {
@@ -210,6 +408,17 @@ impl RuntimeComposition {
     /// All adapters, including replay and live-dry, enter this same bounded queue.
     pub fn enqueue(&mut self, fact: NormalizedFact, now: Time) -> Result<Admission> {
         self.tick(now)?;
+        if self
+            .bar_lanes
+            .as_ref()
+            .is_some_and(|lanes| lanes.derived.contains(&fact.route))
+        {
+            return Err(contract(format!(
+                "{} carries bars derived from {SOURCE_BARS}; a fact from outside would be a \
+                 second source of that timeframe",
+                fact.route
+            )));
+        }
         let binding = self.binding(&fact.route)?;
         let route = self.boot.registry.route(&fact.route)?;
         if fact.market != binding.market
@@ -222,7 +431,7 @@ impl RuntimeComposition {
         if self
             .queue
             .iter()
-            .filter(|(_, f)| f.route == fact.route)
+            .filter(|(_, queued)| matches!(queued, Queued::Fact(f) if f.route == fact.route))
             .count()
             >= self.boot.config.queue_capacity
         {
@@ -239,21 +448,44 @@ impl RuntimeComposition {
             )?;
             return Ok(Admission::Backpressured(fact));
         }
+        self.deliver(Queued::Fact(fact))?;
+        Ok(Admission::Queued)
+    }
+
+    /// Appends to the queue under the next engine delivery sequence.
+    fn deliver(&mut self, item: Queued) -> Result<()> {
         let seq = self.next_seq;
         self.next_seq = self
             .next_seq
             .checked_add(1)
             .ok_or_else(|| contract("delivery sequence overflow"))?;
-        self.queue.push_back((seq, fact));
-        Ok(Admission::Queued)
+        self.queue.push_back((seq, item));
+        Ok(())
     }
 
     /// Drains in engine delivery order. Exact duplicates neither decide again
     /// nor earn a recovery observation. Old revisions never replace truth.
+    ///
+    /// Every source bar reaches the declared bar lanes first — before the
+    /// duplicate and old-revision checks, which keep only the latest sample
+    /// per provider: a late correction of an older bar is exactly what a lane
+    /// has to see ([`RuntimeComposition::with_bar_lanes`]).
     pub fn drain(&mut self, now: Time) -> Result<Vec<TruthView>> {
         self.tick(now)?;
         let mut views = Vec::new();
-        while let Some((seq, fact)) = self.queue.pop_front() {
+        while let Some((seq, queued)) = self.queue.pop_front() {
+            let fact = match queued {
+                Queued::Fact(fact) => fact,
+                Queued::SessionClose {
+                    market,
+                    close_ns,
+                    received_ns,
+                } => {
+                    self.close_bar_lanes(market, close_ns, received_ns, now)?;
+                    continue;
+                }
+            };
+            self.derive_bars(&fact, now)?;
             let binding = self.binding(&fact.route)?.clone();
             let key = self.ensure_lane(&fact.route, &fact.instrument)?;
             let lane = self
@@ -284,10 +516,18 @@ impl RuntimeComposition {
             let fresh =
                 now.unix_ns - fact.clock_ns(binding.freshness_clock) <= binding.freshness_ns;
             if lane.pressure_after.is_none_or(|after| seq >= after) {
+                // A DEGRADED datum is a well-formed observation "usable but
+                // below contract" (`Quality::Degraded`), not a malformed body:
+                // scoring it as one would turn a bar the aggregator marked for
+                // an overlapping outage into a batch fault, and the capability
+                // into MISSING with nothing served. The view still reports
+                // it DEGRADED (`worse_of` with the fact's own quality below),
+                // the capability gate still wants HEALTHY, and only a healthy
+                // datum counts as an observation.
                 lane.health.health_mut(&fact.provider)?.on_success(
                     &self.boot.profile,
                     fresh,
-                    fact.quality == Quality::Healthy,
+                    matches!(fact.quality, Quality::Healthy | Quality::Degraded),
                     now.unix_ns,
                 )?;
                 if lane.health.health(&fact.provider)?.state() == Quality::Healthy {
@@ -304,8 +544,15 @@ impl RuntimeComposition {
                     && other.revision == fact.revision
                 {
                     let mut outcome = ComparisonOutcome::EquivalentWithinTolerance;
-                    if other.values.keys().ne(fact.values.keys()) {
+                    if other.values.keys().ne(fact.values.keys())
+                        || other.codes.keys().ne(fact.codes.keys())
+                        || other.flags.keys().ne(fact.flags.keys())
+                    {
                         outcome = ComparisonOutcome::Malformed;
+                    } else if other.codes != fact.codes || other.flags != fact.flags {
+                        // A category or a flag has no tolerance: two providers
+                        // naming different ones disagree, whatever the numbers.
+                        outcome = ComparisonOutcome::MaterialConflict;
                     } else {
                         for (name, value) in &fact.values {
                             let comparison =
@@ -341,6 +588,112 @@ impl RuntimeComposition {
             views.push(self.view(market, &instrument, seq, now.unix_ns)?);
         }
         Ok(views)
+    }
+
+    /// Feeds a drained fact to the bar lanes when its route is a declared
+    /// source ([`RuntimeComposition::with_bar_lanes`]): each declared bar the
+    /// lanes emit is queued behind everything already queued, with the next
+    /// engine delivery sequence, and each lane refusal faults the derived
+    /// routes it leaves uncorrected. Nothing here reads a clock but `now`,
+    /// the drain's own, and only to stamp the fault and check the facts.
+    fn derive_bars(&mut self, fact: &NormalizedFact, now: Time) -> Result<()> {
+        let Some(lanes) = self.bar_lanes.as_mut() else {
+            return Ok(());
+        };
+        let Some(source) = lanes.routes.get(&fact.route) else {
+            return Ok(());
+        };
+        let key = (
+            fact.route.clone(),
+            fact.provider.clone(),
+            fact.instrument.clone(),
+        );
+        let set = lanes
+            .lanes
+            .entry(key)
+            .or_insert_with(|| BarLanes::new(&lanes.spec));
+        let output = match HeldBar::from_s1(fact) {
+            Ok(bar) => set.push(bar, &lanes.spec, self.boot.calendar(fact.market)),
+            // The intake itself refused: every lane misses this bar.
+            Err(reason) => LaneOutput {
+                emitted: Vec::new(),
+                refused: vec![(Timeframe::S1, reason)],
+            },
+        };
+        let plan = LanePlan::of(&output, &source.targets, &lanes.spec);
+        self.publish(plan, &fact.provider, &fact.instrument, fact.market, now)
+    }
+
+    /// Applies a queued session close to every lane set of `market`, in lane
+    /// key order: each interval ending at or before `close_ns` is emitted, and
+    /// each one cut there (`bars.rs`, "Session close").
+    fn close_bar_lanes(
+        &mut self,
+        market: MarketId,
+        close_ns: i64,
+        received_ns: i64,
+        now: Time,
+    ) -> Result<()> {
+        let Some(lanes) = self.bar_lanes.as_mut() else {
+            return Ok(());
+        };
+        let calendar = self.boot.calendar(market);
+        let mut plans = Vec::new();
+        for ((route, provider, instrument), set) in &mut lanes.lanes {
+            let Some(source) = lanes.routes.get(route) else {
+                continue;
+            };
+            if source.market != market {
+                continue;
+            }
+            let output = set.close(close_ns, received_ns, &lanes.spec, calendar);
+            plans.push((
+                LanePlan::of(&output, &source.targets, &lanes.spec),
+                provider.clone(),
+                instrument.clone(),
+            ));
+        }
+        for (plan, provider, instrument) in plans {
+            self.publish(plan, &provider, &instrument, market, now)?;
+        }
+        Ok(())
+    }
+
+    /// Queues the declared bars of one lane-set output behind everything
+    /// already queued, each under the next engine delivery sequence, and
+    /// faults the derived routes its refusals left uncorrected. `now` is the
+    /// drain's, used only to stamp the fault and check the facts.
+    fn publish(
+        &mut self,
+        plan: LanePlan,
+        provider: &ProviderId,
+        instrument: &str,
+        market: MarketId,
+        now: Time,
+    ) -> Result<()> {
+        for (route, bar) in plan.bars {
+            let fact = derived_fact(&bar, provider, instrument, market, &route)
+                .map_err(|error| contract(error.to_string()))?;
+            // Built from facts common truth already admitted, so a refusal here
+            // is a defect in the roll-up, not bad input.
+            fact.validate(now.unix_ns).map_err(contract)?;
+            self.deliver(Queued::Fact(fact))?;
+        }
+        for (route, kind) in plan.faults {
+            let key = self.ensure_lane(&route, instrument)?;
+            let lane = self
+                .truth
+                .lanes
+                .get_mut(&key)
+                .ok_or_else(|| contract("lost truth lane"))?;
+            lane.health.health_mut(provider)?.on_fault_scoped(
+                &self.boot.profile,
+                kind,
+                DamageScope::Row,
+                now.unix_ns,
+            )?;
+        }
+        Ok(())
     }
 
     pub fn view(
@@ -568,11 +921,26 @@ impl RuntimeComposition {
         let before = pipeline.counters();
         pipeline.on_frame(line, now.unix_ns)?;
         let after = pipeline.counters();
-        let mut rows: Vec<_> = pipeline
+        let rows = pipeline
             .take_ready(now.unix_ns, true)?
             .into_iter()
             .flat_map(|u| u.rows)
             .collect();
+        self.admit_rows(route, &provider, (before, after), rows, now)
+    }
+
+    /// Admits the bar rows a stream pipeline made ready, in bar order, as
+    /// `OHLCV.S1` facts on `route`; a pipeline that counted a parse, control
+    /// or bar error between `counters` is a `MALFORMED` fault on that route.
+    fn admit_rows(
+        &mut self,
+        route: &str,
+        provider: &ProviderId,
+        counters: (PipelineCounters, PipelineCounters),
+        mut rows: Vec<BarRow>,
+        now: Time,
+    ) -> Result<Vec<Admission>> {
+        let (before, after) = counters;
         rows.sort_by_key(|r| (r.ts_ns, r.instrument_id.clone(), r.revision));
         if after.parse_failures > before.parse_failures
             || after.control_rejected > before.control_rejected
@@ -582,7 +950,7 @@ impl RuntimeComposition {
             // same provider still has its own observations and recovery streak.
             for ((lane_route, _), lane) in &mut self.truth.lanes {
                 if lane_route == route {
-                    lane.health.health_mut(&provider)?.on_fault(
+                    lane.health.health_mut(provider)?.on_fault(
                         &self.boot.profile,
                         FaultKind::Malformed,
                         now.unix_ns,
@@ -601,6 +969,98 @@ impl RuntimeComposition {
                 self.enqueue(fact, now)
             })
             .collect()
+    }
+
+    /// Closes `market`'s trading session at `session_close_ns` — a recorded
+    /// input (`RuntimeInput::SessionClose`) the runner builds from the
+    /// calendar and its clock, so a replay closes exactly where the run did
+    /// and never consults a wall clock.
+    ///
+    /// Without it the tape alone decides, and a session's last bars wait for
+    /// the next session's first print: the stream aggregator holds its last
+    /// traded second open, and every bar lane its last intervals. The close:
+    ///
+    /// 1. flushes every stream pipeline of the market up to the close
+    ///    (`Pipeline::close_bars_until`) and admits the bars that released —
+    ///    the session's last second among them — as `S1` facts, exactly as a
+    ///    frame's bars are admitted (one refused under backpressure is
+    ///    returned, as always, and re-offered later it reaches the bars it
+    ///    belongs to as a correction);
+    /// 2. then, when bar lanes are declared, queues the close behind those
+    ///    facts, so the lanes see the last second first and then close every
+    ///    interval ending at or before `session_close_ns`, and cut there the
+    ///    one running past it when nothing after the close could enter it
+    ///    (`bars.rs`, "Session close").
+    ///
+    /// `session_close_ns` must be the session completion of a trading day on
+    /// the boot calendar (`stock_data::resample::session_interval`, early
+    /// close included) and not after `now`: a close that precedes its own
+    /// session's end, or names no session, is refused and changes nothing. A
+    /// close at or before the market's latest applied one is a no-op, so the
+    /// same input twice closes once.
+    pub fn close_session(
+        &mut self,
+        market: MarketId,
+        session_close_ns: i64,
+        now: Time,
+    ) -> Result<Vec<Admission>> {
+        self.tick(now)?;
+        if now.unix_ns < session_close_ns {
+            return Err(contract(format!(
+                "the {market} session closing at {session_close_ns} has not ended at {}",
+                now.unix_ns
+            )));
+        }
+        let date = local_datetime(session_close_ns, market_tz(market)).date_naive();
+        match session_interval(Timeframe::D1, self.boot.calendar(market), date)? {
+            Some(day) if day.end_ns == session_close_ns => {}
+            _ => {
+                return Err(contract(format!(
+                    "{session_close_ns} is not the completion of a {market} session"
+                )));
+            }
+        }
+        if self
+            .closed_sessions
+            .get(market.code())
+            .is_some_and(|closed| *closed >= session_close_ns)
+        {
+            return Ok(Vec::new());
+        }
+        self.closed_sessions.insert(market.code(), session_close_ns);
+        let open: Vec<(String, ProviderId)> = self
+            .pipelines
+            .keys()
+            .filter(|(route, _)| {
+                self.binding(route)
+                    .is_ok_and(|binding| binding.market == market)
+            })
+            .cloned()
+            .collect();
+        let mut admissions = Vec::new();
+        for (route, provider) in open {
+            let (_, pipeline) = self
+                .pipelines
+                .get_mut(&(route.clone(), provider.clone()))
+                .ok_or_else(|| contract("lost stream pipeline"))?;
+            let before = pipeline.counters();
+            pipeline.close_bars_until(session_close_ns, now.unix_ns)?;
+            let after = pipeline.counters();
+            let rows = pipeline
+                .take_ready(now.unix_ns, true)?
+                .into_iter()
+                .flat_map(|u| u.rows)
+                .collect();
+            admissions.extend(self.admit_rows(&route, &provider, (before, after), rows, now)?);
+        }
+        if self.bar_lanes.is_some() {
+            self.deliver(Queued::SessionClose {
+                market,
+                close_ns: session_close_ns,
+                received_ns: now.unix_ns,
+            })?;
+        }
+        Ok(admissions)
     }
 
     pub fn readiness(&mut self, now: Time) -> Result<Vec<ConditionStatement>> {

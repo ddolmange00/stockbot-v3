@@ -1,5 +1,16 @@
 //! Normalized facts crossing the stream/common-truth boundary.
-use std::collections::BTreeMap;
+//!
+//! A fact carries its datum as named values in one of three maps — `values`
+//! (fixed-point numbers), `codes` (categorical text) and `flags` (booleans) —
+//! the three value types a strategy guard reads (`NUMBER`, `CODE`, `BOOL`,
+//! `stock_strategy::eval`). A name lives in exactly one map, so a consumer that
+//! looks it up never has to choose between two answers.
+//!
+//! `codes` and `flags` are absent from the wire when empty, so a fact that
+//! carries numbers only serializes to exactly the bytes it did before either
+//! map existed: every recorded journal, every digest taken over a fact and every
+//! fact id stays what it was.
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use stock_domain::{
@@ -37,7 +48,21 @@ pub struct NormalizedFact {
     pub quality: Quality,
     /// Normalized named fixed-point fields. No provider-specific response body.
     pub values: BTreeMap<String, Fixed>,
+    /// Normalized named categorical fields — a guard's `CODE` input, compared
+    /// byte for byte. Stored verbatim: never trimmed, case-folded or mapped.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub codes: BTreeMap<String, String>,
+    /// Normalized named boolean fields — a guard's `BOOL` input.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub flags: BTreeMap<String, bool>,
 }
+
+/// Most named fields one fact may carry, across `values`, `codes` and `flags`.
+const MAX_FIELDS: usize = 128;
+/// Longest field name, in bytes.
+const MAX_NAME_BYTES: usize = 128;
+/// Longest route, instrument or code value, in bytes.
+const MAX_TEXT_BYTES: usize = 256;
 
 impl NormalizedFact {
     /// Validate even typed/injected inputs before admitting them to truth.
@@ -46,20 +71,51 @@ impl NormalizedFact {
     /// clocks must satisfy `occurred <= available <= ingested <= decision`
     /// ([`Pit4`]), so no path can admit a datum from the future or one whose
     /// publication is claimed to precede the event it reports.
+    ///
+    /// The datum itself:
+    ///
+    /// * at least one and at most 128 named fields across the three maps — a
+    ///   fact that states nothing is not an observation;
+    /// * every name non-blank and at most 128 bytes, and in one map only;
+    /// * every code value non-blank, at most 256 bytes, and spellable as a
+    ///   guard string literal. A literal is the text between one kind of quote
+    ///   with no escapes (`'…'` or `"…"`), so a value holding both quote
+    ///   characters is one no guard could ever compare against. An empty code
+    ///   is refused rather than read: absence is the missing key, never an
+    ///   empty string.
     pub fn validate(&self, decision_at_ns: i64) -> Result<(), String> {
+        let fields = self.values.len() + self.codes.len() + self.flags.len();
         if self.route.trim().is_empty()
             || self.instrument.trim().is_empty()
-            || self.route.len() > 256
-            || self.instrument.len() > 256
+            || self.route.len() > MAX_TEXT_BYTES
+            || self.instrument.len() > MAX_TEXT_BYTES
             || self.occurred_at_ns < 0
-            || self.values.is_empty()
-            || self.values.len() > 128
-            || self
-                .values
-                .keys()
-                .any(|key| key.trim().is_empty() || key.len() > 128)
+            || fields == 0
+            || fields > MAX_FIELDS
         {
             return Err("invalid normalized fact".into());
+        }
+        let mut names = BTreeSet::new();
+        for name in self
+            .values
+            .keys()
+            .chain(self.codes.keys())
+            .chain(self.flags.keys())
+        {
+            if name.trim().is_empty() || name.len() > MAX_NAME_BYTES {
+                return Err("invalid normalized fact field name".into());
+            }
+            if !names.insert(name) {
+                return Err(format!("field {name:?} is carried under two value types"));
+            }
+        }
+        for (name, code) in &self.codes {
+            if code.trim().is_empty()
+                || code.len() > MAX_TEXT_BYTES
+                || (code.contains('\'') && code.contains('"'))
+            {
+                return Err(format!("code {name:?} is not a value a guard can compare"));
+            }
         }
         Pit4::new(
             self.occurred_at_ns,
@@ -107,6 +163,8 @@ impl NormalizedFact {
             revision,
             quality,
             values,
+            codes,
+            flags,
         } = self;
         provider == &other.provider
             && route == &other.route
@@ -117,6 +175,8 @@ impl NormalizedFact {
             && revision == &other.revision
             && quality == &other.quality
             && values == &other.values
+            && codes == &other.codes
+            && flags == &other.flags
     }
 
     /// Consume exactly the bar rows produced by `Pipeline::take_ready`.
@@ -159,6 +219,8 @@ impl NormalizedFact {
             revision: row.revision,
             quality: Quality::from_code(&row.quality).map_err(|e| e.to_string())?,
             values,
+            codes: BTreeMap::new(),
+            flags: BTreeMap::new(),
         };
         fact.validate(ingested_at_ns)?;
         Ok(fact)

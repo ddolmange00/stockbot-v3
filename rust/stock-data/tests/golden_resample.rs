@@ -1,5 +1,6 @@
-//! Golden (S8 B, PLAN ladder 20 PURE KERNEL): session-aligned minute-bar
-//! resampling — `stock_data::resample`.
+//! Golden (S8 B, PLAN ladder 20 PURE KERNEL): session-aligned resampling —
+//! `stock_data::resample`: minute (and, since S-4b, second) bars onto the fixed
+//! grid, and the calendar-bounded daily/weekly bars (`resample_sessions`).
 //!
 //! Parity target: `stockbot/market_data/bars/resample.py::resample_minute_bars`
 //! (KST `09:00` anchor, `floor` bucket index from that anchor, completed buckets
@@ -11,12 +12,17 @@
 //! Every expected OHLCV number below is hand-computed from the constructed
 //! series, not copied from an implementation run (`IMP-20-KERNEL.md` §11).
 
+use std::collections::BTreeSet;
+
+use chrono::{Datelike, NaiveDate};
 use stock_data::bar::Bar;
 use stock_data::calendar::session::SessionState;
+use stock_data::calendar::{MarketCalendar, TradingDaySet, UsRuleCalendar};
 use stock_data::error::KernelError;
 use stock_data::resample::{
-    BarLabel, IntervalClosed, ResampleSpec, ResampledBar, SessionContext, SessionPolicy,
-    SessionStateSet, resample, timeframe_minutes,
+    BarLabel, IntervalClosed, ResampleSpec, ResampledBar, SessionContext, SessionInterval,
+    SessionPolicy, SessionResampleSpec, SessionStateSet, fixed_width_ns, resample,
+    resample_sessions, resample_until, session_interval, timeframe_minutes,
 };
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
@@ -893,14 +899,24 @@ fn unsupported_specs_are_refused_not_approximated() {
         }
     };
 
-    // Source must be M1.
-    for tf in [Timeframe::S1, Timeframe::M5, Timeframe::D1] {
+    // Source must be S1 or M1 (`S1` is accepted: `s1_source_*` below).
+    for tf in [Timeframe::M5, Timeframe::H1, Timeframe::D1, Timeframe::W1] {
         bad(
             ResampleSpec {
                 source_tf: tf,
                 ..kr_spec(Timeframe::H1)
             },
             "source_tf",
+        );
+    }
+    // An S1 source still needs a wider fixed-width target.
+    for tf in [Timeframe::S1, Timeframe::D1] {
+        bad(
+            ResampleSpec {
+                source_tf: Timeframe::S1,
+                ..kr_spec(tf)
+            },
+            "target_tf",
         );
     }
     // Target must be wider than the source and have a fixed minute width.
@@ -959,4 +975,624 @@ fn extreme_timestamps_overflow_instead_of_wrapping() {
         resample(&[far], &kr_spec(Timeframe::H1)),
         Err(KernelError::Overflow)
     ));
+}
+
+// ── S1 source ──────────────────────────────────────────────────────────────
+
+/// `S1 -> M1`: three seconds of 09:00 plus the 09:01:00 second that witnesses
+/// the minute over. Hand-computed: open 100 (09:00:00), high 110 (09:00:30),
+/// low 99 (09:00:00), close 102 (09:00:59), volume 1+2+3 = 6.
+#[test]
+fn s1_source_rolls_up_into_minutes_by_hand() {
+    let second = |minute: i64, second: i64| ts(DAY_A, 9, minute, second);
+    let tape = vec![
+        bar(second(0, 0), 100, 104, 99, 103, 1),
+        bar(second(0, 30), 103, 110, 102, 108, 2),
+        bar(second(0, 59), 108, 109, 101, 102, 3),
+        bar(second(1, 0), 102, 102, 102, 102, 4),
+    ];
+    let spec = ResampleSpec {
+        source_tf: Timeframe::S1,
+        ..kr_spec(Timeframe::M1)
+    };
+    let out = run(&tape, &spec);
+    assert_eq!(ts_of(&out), vec![ts(DAY_A, 9, 0, 0)]);
+    let minute = out[0];
+    assert_eq!(
+        (minute.open(), minute.high(), minute.low(), minute.close()),
+        (px(100), px(110), px(99), px(102))
+    );
+    assert_eq!(minute.volume(), 6);
+    assert_eq!(minute.source_bar_count(), 3);
+    assert_eq!(minute.period_minutes(), 1);
+    assert_eq!(minute.revision(), 0);
+
+    // Boundary: 09:00:59 is the minute's own last second, not a witness.
+    assert!(run(&tape[..3], &spec).is_empty());
+
+    // The same seconds straight onto M5 land in the same bucket values.
+    let mut to_m5 = tape[..3].to_vec();
+    to_m5.push(bar(second(5, 0), 102, 102, 102, 102, 4));
+    let m5 = run(
+        &to_m5,
+        &ResampleSpec {
+            source_tf: Timeframe::S1,
+            ..kr_spec(Timeframe::M5)
+        },
+    );
+    assert_eq!(ts_of(&m5), vec![ts(DAY_A, 9, 0, 0)]);
+    assert_eq!(
+        m5[0].bar(),
+        minute.bar(),
+        "one grid rule, whatever the width"
+    );
+    assert_eq!(m5[0].period_minutes(), 5);
+}
+
+/// A second is classified by the local minute it falls in — the granularity
+/// the live aggregator reads a print at — so `RegularOnly` keeps 09:00:00 and
+/// 15:19:59 and refuses the call auction's 08:59:59 and the closing auction's
+/// 15:20:00, counting what it cut.
+#[test]
+fn s1_seconds_are_classified_by_their_minute() {
+    let tape = vec![
+        flat_bar(ts(DAY_A, 8, 59, 59), 100, 1),
+        flat_bar(ts(DAY_A, 9, 0, 0), 200, 2),
+        flat_bar(ts(DAY_A, 15, 19, 59), 300, 4),
+        flat_bar(ts(DAY_A, 15, 20, 0), 400, 8),
+        flat_bar(ts(DAY_A, 15, 21, 0), 500, 16),
+    ];
+    let spec = ResampleSpec {
+        source_tf: Timeframe::S1,
+        ..kr_spec_with(Timeframe::M1, SessionPolicy::RegularOnly)
+    };
+    let out = resample(&tape, &spec).expect("valid series and spec");
+    assert_eq!(
+        ts_of(out.bars()),
+        vec![ts(DAY_A, 9, 0, 0), ts(DAY_A, 15, 19, 0)]
+    );
+    assert_eq!(opens_of(out.bars()), [200, 300].map(px).to_vec());
+    assert_eq!(
+        out.excluded_by_policy(),
+        3,
+        "08:59:59, 15:20:00 and the 15:21:00 witness"
+    );
+}
+
+/// The completion witness as an argument: the instant of a later source bar
+/// the caller observed but does not hand over. It may not precede the tape's
+/// own last bar.
+#[test]
+fn the_completion_witness_can_be_stated() {
+    let hour: Vec<Bar> = (0..60).map(|i| ramp_minute(DAY_A, i)).collect();
+    let spec = kr_spec(Timeframe::H1);
+    assert!(
+        run(&hour, &spec).is_empty(),
+        "the tape alone witnesses 09:59"
+    );
+
+    let out = resample_until(&hour, &spec, ts(DAY_A, 10, 0, 0)).expect("witnessed");
+    assert_eq!(ts_of(out.bars()), vec![ts(DAY_A, 9, 0, 0)]);
+    let h = out.bars()[0];
+    assert_eq!(
+        (h.open(), h.close(), h.volume()),
+        (px(1000), px(1060), 2370)
+    );
+
+    // One nanosecond short of the end is not a witness.
+    let short = resample_until(&hour, &spec, ts(DAY_A, 10, 0, 0) - 1).expect("valid");
+    assert!(short.bars().is_empty());
+    // The tape's own last bar as the witness is `resample`.
+    assert_eq!(
+        resample_until(&hour, &spec, ts(DAY_A, 9, 59, 0)).expect("valid"),
+        resample(&hour, &spec).expect("valid")
+    );
+    // Grace still applies on top of a stated witness.
+    let graced = ResampleSpec {
+        late_tick_grace_ns: 60 * NS_PER_SEC,
+        ..spec
+    };
+    assert!(
+        resample_until(&hour, &graced, ts(DAY_A, 10, 0, 0))
+            .expect("valid")
+            .bars()
+            .is_empty()
+    );
+    assert_eq!(
+        resample_until(&hour, &graced, ts(DAY_A, 10, 1, 0))
+            .expect("valid")
+            .bars()
+            .len(),
+        1
+    );
+    // A witness before the tape's last bar contradicts the tape.
+    assert!(matches!(
+        resample_until(&hour, &spec, ts(DAY_A, 9, 59, 0) - 1),
+        Err(KernelError::InvalidParameter {
+            name: "witness_ns",
+            ..
+        })
+    ));
+    // Nothing to finalize is an empty answer, not an error.
+    let empty = resample_until(&[], &spec, ts(DAY_A, 10, 0, 0)).expect("valid");
+    assert!(empty.bars().is_empty());
+}
+
+#[test]
+fn fixed_width_is_the_one_interval_arithmetic() {
+    assert_eq!(fixed_width_ns(Timeframe::S1), Some(NS_PER_SEC));
+    assert_eq!(fixed_width_ns(Timeframe::M1), Some(NS_PER_MIN));
+    assert_eq!(fixed_width_ns(Timeframe::M15), Some(15 * NS_PER_MIN));
+    assert_eq!(fixed_width_ns(Timeframe::H1), Some(NS_PER_HOUR));
+    assert_eq!(fixed_width_ns(Timeframe::D1), None);
+    assert_eq!(fixed_width_ns(Timeframe::W1), None);
+}
+
+// ── calendar-bounded bars ──────────────────────────────────────────────────
+
+fn date(text: &str) -> NaiveDate {
+    text.parse().expect("fixture date")
+}
+
+/// Local `hh:mm` on `day` in a zone `offset_ns` from UTC, as a UTC instant.
+fn local(day: &str, hour: u32, minute: u32, offset_ns: i64) -> i64 {
+    date(day)
+        .and_hms_opt(hour, minute, 0)
+        .expect("fixture time")
+        .and_utc()
+        .timestamp_nanos_opt()
+        .expect("in range")
+        - offset_ns
+}
+
+fn kst(day: &str, hour: u32, minute: u32) -> i64 {
+    local(day, hour, minute, KST_NS)
+}
+
+/// KR session table 2026-05-01 ..= `range_end`: every weekday is listed open
+/// except the holidays below. 2026-06-03 **is** listed open — the table's own
+/// `KR_AD_HOC_CLOSURES` (the 9th local elections) must close it anyway.
+fn kr_calendar(range_end: &str) -> TradingDaySet {
+    let first = date("2026-05-01");
+    let last = date(range_end);
+    let holidays = [
+        "2026-05-05", // Children's Day
+        "2026-09-24", // Chuseok
+        "2026-09-25", // Chuseok
+        "2026-12-25", // Christmas
+        "2026-12-31", // KRX year-end closure
+        "2027-01-01", // New Year
+    ]
+    .map(date);
+    let mut open = BTreeSet::new();
+    let mut day = first;
+    while day <= last {
+        if day.weekday().num_days_from_monday() < 5 && !holidays.contains(&day) {
+            open.insert(day);
+        }
+        day = day.succ_opt().expect("next day");
+    }
+    TradingDaySet::kr(open, (first, last), "kr-golden-v1").expect("fixture calendar")
+}
+
+fn nyse() -> UsRuleCalendar {
+    UsRuleCalendar::nyse("nyse-golden-v1").expect("NYSE rules")
+}
+
+fn interval(
+    tf: Timeframe,
+    calendar: &dyn MarketCalendar,
+    day: &str,
+) -> Result<Option<SessionInterval>, KernelError> {
+    session_interval(tf, calendar, date(day))
+}
+
+/// Bounds read from the calendar, never from arithmetic: a day is its regular
+/// open to its session completion (early close included); a week is the open
+/// of its first trading day to the completion of its last. Closed is `None`;
+/// unknown is an error.
+#[test]
+fn session_intervals_follow_the_calendar() {
+    let kr = kr_calendar("2027-01-27");
+    let day = |from: &str, to: &str| SessionInterval {
+        start_ns: kst(from, 9, 0),
+        end_ns: kst(to, 15, 30),
+        first_day: date(from),
+        last_day: date(to),
+    };
+
+    // A trading day: 09:00 to 15:30 KST.
+    assert_eq!(
+        interval(Timeframe::D1, &kr, "2026-06-02"),
+        Ok(Some(day("2026-06-02", "2026-06-02")))
+    );
+    // Closed: the ad-hoc closure the table still lists open, a weekend, a holiday.
+    for closed in ["2026-06-03", "2026-06-06", "2026-06-07", "2026-05-05"] {
+        assert_eq!(interval(Timeframe::D1, &kr, closed), Ok(None), "{closed}");
+    }
+    // A week with a closure inside: Monday's open to Friday's close.
+    assert_eq!(
+        interval(Timeframe::W1, &kr, "2026-06-03"),
+        Ok(Some(day("2026-06-01", "2026-06-05")))
+    );
+    // A week whose Thursday and Friday are holidays ends on Wednesday.
+    let chuseok = day("2026-09-21", "2026-09-23");
+    for member in ["2026-09-21", "2026-09-23", "2026-09-25", "2026-09-27"] {
+        assert_eq!(
+            interval(Timeframe::W1, &kr, member),
+            Ok(Some(chuseok)),
+            "{member}"
+        );
+    }
+    // Year end: ISO week 53 of 2026 runs into 2027 and trades Monday to
+    // Wednesday only.
+    let year_end = day("2026-12-28", "2026-12-30");
+    for member in ["2026-12-28", "2026-12-30", "2026-12-31", "2027-01-01"] {
+        assert_eq!(
+            interval(Timeframe::W1, &kr, member),
+            Ok(Some(year_end)),
+            "{member}"
+        );
+    }
+    assert_eq!(interval(Timeframe::D1, &kr, "2026-12-31"), Ok(None));
+    // The next week starts on the first trading day of 2027.
+    assert_eq!(
+        interval(Timeframe::W1, &kr, "2027-01-04"),
+        Ok(Some(day("2027-01-04", "2027-01-08")))
+    );
+    // Unknown: a day past the table, and a week whose tail leaves it — one
+    // unknown day could move the week's end.
+    assert_eq!(
+        interval(Timeframe::D1, &kr, "2027-01-28"),
+        Err(KernelError::CalendarUnknown("2027-01-28".into()))
+    );
+    assert_eq!(
+        interval(Timeframe::D1, &kr, "2027-01-27"),
+        Ok(Some(day("2027-01-27", "2027-01-27"))),
+        "the day itself is still known"
+    );
+    assert_eq!(
+        interval(Timeframe::W1, &kr, "2027-01-25"),
+        Err(KernelError::CalendarUnknown("2027-01-28".into()))
+    );
+
+    // US: the day after Thanksgiving closes at 13:00 ET (EST, UTC-5), and the
+    // week around it skips Thanksgiving itself.
+    let us = nyse();
+    let et = |day: &str, hour: u32, minute: u32| local(day, hour, minute, EST_NS);
+    assert_eq!(
+        interval(Timeframe::D1, &us, "2026-11-27"),
+        Ok(Some(SessionInterval {
+            start_ns: et("2026-11-27", 9, 30),
+            end_ns: et("2026-11-27", 13, 0),
+            first_day: date("2026-11-27"),
+            last_day: date("2026-11-27"),
+        }))
+    );
+    assert_eq!(interval(Timeframe::D1, &us, "2026-11-26"), Ok(None));
+    assert_eq!(
+        interval(Timeframe::W1, &us, "2026-11-25"),
+        Ok(Some(SessionInterval {
+            start_ns: et("2026-11-23", 9, 30),
+            end_ns: et("2026-11-27", 13, 0),
+            first_day: date("2026-11-23"),
+            last_day: date("2026-11-27"),
+        }))
+    );
+
+    // A fixed-width timeframe is resample's, not the calendar's.
+    assert!(matches!(
+        interval(Timeframe::H1, &kr, "2026-06-02"),
+        Err(KernelError::InvalidParameter {
+            name: "target_tf",
+            ..
+        })
+    ));
+}
+
+/// `for_trading_day` states nothing itself: the day's verdict comes from the
+/// calendar, the offset from the zone (DST included), the anchor from the
+/// market table.
+#[test]
+fn a_trading_day_spec_reads_every_calendar_fact() {
+    let kr = kr_calendar("2027-01-27");
+    let spec = ResampleSpec::for_trading_day(
+        Timeframe::S1,
+        Timeframe::M15,
+        SessionPolicy::RegularOnly,
+        &kr,
+        kst("2026-06-02", 12, 0),
+    )
+    .expect("a known day");
+    assert_eq!(
+        spec.session,
+        SessionContext {
+            market: MarketId::Kr,
+            is_trading_day: true,
+            early_close: false,
+        }
+    );
+    assert_eq!(
+        (spec.session_anchor_offset_ns, spec.tz_offset_ns),
+        (KR_OPEN_NS, KST_NS)
+    );
+    assert_eq!(
+        (spec.interval_closed, spec.label, spec.late_tick_grace_ns),
+        (IntervalClosed::Left, BarLabel::Start, 0)
+    );
+    assert_eq!(
+        spec.bucket_bounds(kst("2026-06-02", 9, 7) + 30 * NS_PER_SEC),
+        Ok((kst("2026-06-02", 9, 0), kst("2026-06-02", 9, 15)))
+    );
+    let closure = ResampleSpec::for_trading_day(
+        Timeframe::S1,
+        Timeframe::M1,
+        SessionPolicy::RegularOnly,
+        &kr,
+        kst("2026-06-03", 10, 0),
+    )
+    .expect("a known day");
+    assert!(!closure.session.is_trading_day, "the ad-hoc closure");
+    assert_eq!(
+        ResampleSpec::for_trading_day(
+            Timeframe::S1,
+            Timeframe::M1,
+            SessionPolicy::RegularOnly,
+            &kr,
+            kst("2027-02-01", 10, 0),
+        ),
+        Err(KernelError::CalendarUnknown("2027-02-01".into()))
+    );
+
+    let us = nyse();
+    let early = ResampleSpec::for_trading_day(
+        Timeframe::M1,
+        Timeframe::M30,
+        SessionPolicy::RegularOnly,
+        &us,
+        local("2026-11-27", 11, 0, EST_NS),
+    )
+    .expect("a known day");
+    assert_eq!(
+        (early.session.early_close, early.tz_offset_ns),
+        (true, EST_NS)
+    );
+    assert_eq!(early.session_anchor_offset_ns, US_OPEN_NS);
+    let summer = ResampleSpec::for_trading_day(
+        Timeframe::M1,
+        Timeframe::M30,
+        SessionPolicy::RegularOnly,
+        &us,
+        local("2026-09-22", 11, 0, EDT_NS),
+    )
+    .expect("a known day");
+    assert_eq!(
+        (summer.session.early_close, summer.tz_offset_ns),
+        (false, EDT_NS)
+    );
+    assert_eq!(
+        summer.bucket_bounds(local("2026-09-22", 9, 45, EDT_NS)),
+        Ok((
+            local("2026-09-22", 9, 30, EDT_NS),
+            local("2026-09-22", 10, 0, EDT_NS)
+        ))
+    );
+}
+
+fn daily() -> SessionResampleSpec {
+    SessionResampleSpec {
+        source_tf: Timeframe::M1,
+        target_tf: Timeframe::D1,
+        session_policy: SessionPolicy::RegularOnly,
+    }
+}
+
+fn weekly_from_days() -> SessionResampleSpec {
+    SessionResampleSpec {
+        source_tf: Timeframe::D1,
+        target_tf: Timeframe::W1,
+        session_policy: SessionPolicy::RegularOnly,
+    }
+}
+
+/// `M1 -> D1` over two KR days and the closure between them.
+///
+/// 2026-06-02: 09:00, 12:00 and 15:19 are continuous matching; 15:25 is the
+/// closing auction — inside the day's interval, so it counts against that bar.
+/// 2026-06-03 is closed: its 10:00 print is refused with no interval to hold
+/// it. 2026-06-04 09:00 witnesses the 2nd over and starts its own day.
+///
+/// Hand-computed 2026-06-02: open 100, high 110, low 99, close 102, volume
+/// 10+20+30 = 60, three members, one refused inside, 390 minutes.
+#[test]
+fn daily_bars_span_open_to_session_completion() {
+    let kr = kr_calendar("2027-01-27");
+    let tape = vec![
+        bar(kst("2026-06-02", 9, 0), 100, 105, 99, 104, 10),
+        bar(kst("2026-06-02", 12, 0), 104, 110, 103, 108, 20),
+        bar(kst("2026-06-02", 15, 19), 108, 109, 101, 102, 30),
+        flat_bar(kst("2026-06-02", 15, 25), 120, 5),
+        flat_bar(kst("2026-06-03", 10, 0), 90, 7),
+        bar(kst("2026-06-04", 9, 0), 200, 201, 199, 200, 1),
+    ];
+    let witness = kst("2026-06-04", 9, 0);
+    let out = resample_sessions(&tape, &daily(), &kr, witness).expect("valid");
+    assert_eq!(ts_of(out.bars()), vec![kst("2026-06-02", 9, 0)]);
+    let day = out.bars()[0];
+    assert_eq!(
+        (day.open(), day.high(), day.low(), day.close()),
+        (px(100), px(110), px(99), px(102))
+    );
+    assert_eq!(day.volume(), 60);
+    assert_eq!(day.source_bar_count(), 3);
+    assert_eq!(
+        day.excluded_by_policy(),
+        1,
+        "the 15:25 closing-auction print"
+    );
+    assert_eq!(day.period_minutes(), 390);
+    assert_eq!(
+        out.excluded_by_policy(),
+        2,
+        "15:25 and the closed day's 10:00"
+    );
+
+    // Boundary: the session completion itself witnesses the day; one
+    // nanosecond before it does not.
+    let the_day = &tape[..3];
+    let end = kst("2026-06-02", 15, 30);
+    assert!(
+        resample_sessions(the_day, &daily(), &kr, end - 1)
+            .expect("valid")
+            .bars()
+            .is_empty()
+    );
+    assert_eq!(
+        resample_sessions(the_day, &daily(), &kr, end)
+            .expect("valid")
+            .bars()
+            .len(),
+        1
+    );
+}
+
+/// `D1 -> W1`: the days of a week with a closure inside, and the year-end week
+/// that crosses into 2027. Each bar is labelled at its first day's open and
+/// spans to its last day's completion.
+#[test]
+fn weekly_bars_span_the_trading_days_of_an_iso_week() {
+    let kr = kr_calendar("2027-01-27");
+    let days = |spec: &[(&str, i64, i64, i64, i64, i64)]| -> Vec<Bar> {
+        spec.iter()
+            .map(|(day, o, h, l, c, v)| bar(kst(day, 9, 0), *o, *h, *l, *c, *v))
+            .collect()
+    };
+    let june = days(&[
+        ("2026-06-01", 100, 105, 95, 101, 10),
+        ("2026-06-02", 101, 110, 100, 108, 20),
+        ("2026-06-04", 108, 109, 90, 95, 30),
+        ("2026-06-05", 95, 99, 94, 98, 40),
+    ]);
+    let out =
+        resample_sessions(&june, &weekly_from_days(), &kr, kst("2026-06-08", 9, 0)).expect("valid");
+    assert_eq!(ts_of(out.bars()), vec![kst("2026-06-01", 9, 0)]);
+    let week = out.bars()[0];
+    assert_eq!(
+        (
+            week.open(),
+            week.high(),
+            week.low(),
+            week.close(),
+            week.volume()
+        ),
+        (px(100), px(110), px(90), px(98), 100)
+    );
+    assert_eq!(week.source_bar_count(), 4);
+    assert_eq!(week.period_minutes(), 4 * 1440 + 390);
+    // Friday's close is the week's end: a witness before it finalizes nothing.
+    assert!(
+        resample_sessions(&june, &weekly_from_days(), &kr, kst("2026-06-05", 15, 29))
+            .expect("valid")
+            .bars()
+            .is_empty()
+    );
+
+    let year_end = days(&[
+        ("2026-12-28", 100, 101, 99, 100, 1),
+        ("2026-12-29", 100, 102, 98, 101, 2),
+        ("2026-12-30", 101, 103, 97, 102, 3),
+    ]);
+    let out = resample_sessions(&year_end, &weekly_from_days(), &kr, kst("2027-01-04", 9, 0))
+        .expect("valid");
+    assert_eq!(ts_of(out.bars()), vec![kst("2026-12-28", 9, 0)]);
+    let week = out.bars()[0];
+    assert_eq!((week.close(), week.volume()), (px(102), 6));
+    assert_eq!(
+        week.period_minutes(),
+        2 * 1440 + 390,
+        "Wednesday's close ends it"
+    );
+}
+
+/// NYSE early close: the regular session and the day both end at 13:00 ET, so
+/// a 13:00 print is after-hours — refused, outside the day's interval.
+#[test]
+fn an_early_close_shortens_the_day() {
+    let us = nyse();
+    let et = |day: &str, hour: u32, minute: u32| local(day, hour, minute, EST_NS);
+    let tape = vec![
+        flat_bar(et("2026-11-27", 9, 30), 50, 1),
+        flat_bar(et("2026-11-27", 12, 59), 60, 2),
+        flat_bar(et("2026-11-27", 13, 0), 70, 3),
+    ];
+    let out = resample_sessions(&tape, &daily(), &us, et("2026-11-30", 9, 30)).expect("valid");
+    assert_eq!(ts_of(out.bars()), vec![et("2026-11-27", 9, 30)]);
+    let day = out.bars()[0];
+    assert_eq!((day.close(), day.volume()), (px(60), 3));
+    assert_eq!(day.excluded_by_policy(), 0, "13:00 lies outside the day");
+    assert_eq!(out.excluded_by_policy(), 1);
+    assert_eq!(day.period_minutes(), 210);
+}
+
+/// Refusals: an unknown day in the tape, a stated witness before the tape's
+/// last bar, and every spec the calendar resampler cannot honour.
+#[test]
+fn calendar_resampling_refuses_what_it_cannot_honour() {
+    let kr = kr_calendar("2027-01-27");
+    let unknown = vec![flat_bar(kst("2027-02-01", 10, 0), 100, 1)];
+    assert_eq!(
+        resample_sessions(&unknown, &daily(), &kr, kst("2027-02-02", 9, 0)),
+        Err(KernelError::CalendarUnknown("2027-02-01".into()))
+    );
+    let tape = vec![flat_bar(kst("2026-06-02", 10, 0), 100, 1)];
+    assert!(matches!(
+        resample_sessions(&tape, &daily(), &kr, kst("2026-06-02", 10, 0) - 1),
+        Err(KernelError::InvalidParameter {
+            name: "witness_ns",
+            ..
+        })
+    ));
+
+    let bad = |spec: SessionResampleSpec, field: &'static str| match resample_sessions(
+        &tape,
+        &spec,
+        &kr,
+        kst("2026-06-04", 9, 0),
+    ) {
+        Err(KernelError::InvalidParameter { name, .. }) => assert_eq!(name, field),
+        other => panic!("expected InvalidParameter({field}), got {other:?}"),
+    };
+    for policy in [
+        SessionPolicy::Extended,
+        SessionPolicy::RegularWithAuctions,
+        SessionPolicy::explicit(&[SessionState::Regular]).expect("non-empty"),
+    ] {
+        bad(
+            SessionResampleSpec {
+                session_policy: policy,
+                ..daily()
+            },
+            "session_policy",
+        );
+    }
+    for source in [Timeframe::M5, Timeframe::H1, Timeframe::D1, Timeframe::W1] {
+        bad(
+            SessionResampleSpec {
+                source_tf: source,
+                ..daily()
+            },
+            "source_tf",
+        );
+    }
+    for target in [Timeframe::M15, Timeframe::H1, Timeframe::S1] {
+        bad(
+            SessionResampleSpec {
+                target_tf: target,
+                ..daily()
+            },
+            "target_tf",
+        );
+    }
+    assert!(weekly_from_days().validate().is_ok());
+    assert!(daily().validate().is_ok());
 }

@@ -3,12 +3,13 @@
 //!
 //! The kernel owns every transition; this module decides only what the kernel
 //! cannot: which packages run, which gates and input slots a view feeds, and
-//! how a result becomes an `IMP-70` §15 no-trade row, an entry intent or a
-//! closed candidate. Discovery signals ([`ScanRuntime::on_signal`]), scenario
-//! coordinates ([`ScanRuntime::on_scenario_facts`]) and the Family of an
-//! instrument ([`ScanRuntime::on_family`]) are injected: their producers — the
-//! discovery predicate, the coordinate-label interpreter, the Family classifier
-//! — are not part of this module; `on_family` is the classifier's hook.
+//! how a result becomes an `IMP-70` §15 no-trade row, an entry intent, a
+//! closed candidate or a decision-tape link. Discovery signals
+//! ([`ScanRuntime::on_signal`]), scenario coordinates
+//! ([`ScanRuntime::on_scenario_facts`]) and the Family of an instrument
+//! ([`ScanRuntime::on_family`]) are injected: their producers — the discovery
+//! predicate, the coordinate-label interpreter, the Family classifier — are
+//! not part of this module; `on_family` is the classifier's hook.
 //!
 //! # Packages
 //!
@@ -19,7 +20,7 @@
 //! | `ACTIVE`, guards ready | a new candidate | stepped |
 //! | `NO_NEW` | nothing (empty output) | idle: no observation, no scenario, no step — TTL only |
 //! | `RETIRED` | nothing (empty output) | idle, TTL only |
-//! | `NOT_READY` (guards do not compile, a guard binds an undeclared capability, a bar guard reads a calendar-bounded timeframe the bar store cannot hold) | `PackageNotReady` | idle, TTL only |
+//! | `NOT_READY` (guards do not compile, a guard binds an undeclared capability) | `PackageNotReady` | idle, TTL only |
 //! | identity broken (the IR is not the member it is filed under, the member's package id is not the verified hash, the no-trade pin is refused) | `PackageNotReady` | refused by [`ScanRuntime::restore`] |
 //!
 //! `NO_NEW` = loaded, no discovery, no stepping, TTL only. A package that does
@@ -43,7 +44,7 @@
 //!    before it;
 //! 2. `DISCOVERED` → `OBSERVING` (stepping packages only); `OBSERVING` waits
 //!    for its scenario; `ORDER_PENDING` / `ACTIVE` belong to capital,
-//!    execution and position management;
+//!    execution and position management ("After the trigger");
 //! 3. a candidate already decided at this instant: the same decision mark
 //!    ("Rows and evidence") is a no-op, another one is `VIEW_SUPERSEDED` —
 //!    the whole view is refused rather than a second decision taken or the
@@ -67,24 +68,28 @@
 //! | capability | value | quality |
 //! |---|---|---|
 //! | `OHLCV.<trigger_tf>` | the identifier's field of the latest completed bar in the [`BarStore`] (`open` `high` `low` `close` at the price scale, `volume` at scale 0, `turnover` at the price scale) — only when that bar is the view's own fact for the capability (same interval end and revision) and the lane holds the requirement's `warmup_bars` | the view's capability quality, worsened by the bar's own quality and by package staleness |
-//! | any other | the view's fact value keyed by the identifier; for a capability exactly one identifier binds to (every `FEATURE.*`), the fact's value when the fact carries exactly one | the view's capability quality, worsened by package staleness |
+//! | any other | the view's fact datum keyed by the identifier (`values` → `NUMBER`, `codes` → `CODE`, `flags` → `BOOL`); for a capability exactly one identifier binds to (every `FEATURE.*`), the fact's datum when the fact carries exactly one | the view's capability quality, worsened by package staleness |
 //!
 //! * A slot without a value is `MISSING`, never `HEALTHY`: a missing fact or
 //!   key, a bar the store does not hold, fewer completed bars than
 //!   `warmup_bars`, an absent `turnover`. The guard VM makes every atom that
 //!   reads such a slot undecidable.
 //! * A bar store that cannot answer the question at all — no capacity for the
-//!   timeframe, a window beyond it — is a configuration fault, not missing
-//!   data: the package is not ready for the view (`BAR_STORE_UNFIT`).
+//!   timeframe, a window beyond it, no market calendar for a calendar-bounded
+//!   (`D1`, `W1`) timeframe — is a configuration fault, not missing data: the
+//!   package is not ready for the view (`BAR_STORE_UNFIT`). Whether a
+//!   timeframe can be held is the store's answer, asked per view; a package
+//!   whose guard bars are `D1` loads like any other.
 //! * Package staleness is `CapabilityGate`'s rule for one requirement: the
 //!   capability's `observed_at_ns` older than `max_staleness_ms` at the
 //!   decision instant is `STALE`, later than the decision instant `MISSING`.
-//! * `NormalizedFact::values` are named `Fixed` values, so a slot is found by
-//!   name — `zone_hi` is the value keyed `zone_hi` — never by position, and a
-//!   multi-valued fact without the key supplies nothing. A fact cannot carry a
-//!   `CODE` or `BOOL`, so a guard that types such an input refuses at
-//!   evaluation (`INPUT_TYPE_MISMATCH`, package not ready) — categorical
-//!   inputs are S-4b's.
+//! * A fact carries named `values` (`Fixed` → `NUMBER`), `codes` (text →
+//!   `CODE`) and `flags` (`BOOL`), a name in one of them only, so a slot is
+//!   found by name — `zone_hi` is the datum keyed `zone_hi`, typed by the map
+//!   that holds it — never by position, and a multi-valued fact without the
+//!   key supplies nothing. A guard that types an input differently from the
+//!   datum it gets refuses at evaluation (`INPUT_TYPE_MISMATCH`, package not
+//!   ready).
 //!
 //! # Results
 //!
@@ -94,10 +99,10 @@
 //! | a required capability blocked | `NoTrade` `DATA_NOT_READY` (condition `blocked required capabilities: <id>=<QUALITY>, …`) | unchanged |
 //! | `Wait(DataNotReady)` | `NoTrade` `DATA_NOT_READY` (condition `undecidable inputs: <input>=<QUALITY>, …`) | entry unchanged |
 //! | `Wait(NotTriggered)`, `Wait(Disarmed)` | `NoTrade` `ENTRY_NOT_TRIGGERED` (condition = the false guard) | entry per the kernel table |
-//! | an arm or trigger, Family allowed | `Arm`: nothing, the same input is stepped again; `Trigger`: `EntryIntent` | `ARMED` / `TRIGGERED` |
+//! | an arm or trigger, Family allowed | `Arm`: `Armed` (its tape link), and the same input is stepped again; `Trigger`: `EntryIntent` | `ARMED` / `TRIGGERED` |
 //! | an arm or trigger, no Family fact and `UNRESOLVED` not eligible | `NoTrade` `DATA_NOT_READY` (condition `family=UNRESOLVED`) | unchanged |
 //! | an arm or trigger, Family not eligible | `NoTrade` `FAMILY_MISMATCH` | unchanged |
-//! | `Invalidate` | `CandidateClosed` only — §15 has no code for it | `CLOSED` `THESIS_INVALIDATED` |
+//! | `Invalidate` | `NoTrade` `THESIS_INVALIDATED` (condition = the invalidation guard), `CandidateClosed` | `CLOSED` `THESIS_INVALIDATED` |
 //!
 //! Family eligibility follows `entry.eligible_families`: undeclared = no
 //! check; declared = the instrument's latest injected Family knowable at the
@@ -106,10 +111,11 @@
 //!
 //! No-trade rows are deduplicated per candidate on the why_not code: a row is
 //! written when its code differs from the last one written for the candidate
-//! (the registry's why_not marker), and at the close (`EXPIRED`). The same
-//! reason on consecutive views writes nothing. A view that finds a package
-//! not ready marks its evaluated candidates `PACKAGE_NOT_READY` (never a row),
-//! so the first row after recovery is written again.
+//! (the registry's why_not marker), and at the close (`EXPIRED`,
+//! `THESIS_INVALIDATED`). The same reason on consecutive views writes
+//! nothing. A view that finds a package not ready marks its evaluated
+//! candidates `PACKAGE_NOT_READY` (never a row), so the first row after
+//! recovery is written again.
 //!
 //! # Rows and evidence
 //!
@@ -118,8 +124,8 @@
 //! worst quality of what blocked (gate), of the undecidable inputs (a
 //! `NotSupplied` input or a `HEALTHY` slot without a value counts as
 //! `MISSING`), `MISSING` for an absent Family, the worst slot quality for
-//! `ENTRY_NOT_TRIGGERED` / `FAMILY_MISMATCH`, and for `EXPIRED` the worst
-//! required-capability quality of the view.
+//! `ENTRY_NOT_TRIGGERED` / `FAMILY_MISMATCH` / `THESIS_INVALIDATED`, and for
+//! `EXPIRED` the worst required-capability quality of the view.
 //!
 //! What a decision read is its **read set**: the facts the view carries for
 //! the package's declared capabilities (required ∪ optional), in capability
@@ -135,7 +141,9 @@
 //!
 //! A fact id is `fact:<route>:<instrument>:<occurred_at_ns>:<revision>:<sha256>`,
 //! the digest framing every `NormalizedFact` field except the ingest clock —
-//! the `same_datum` identity.
+//! the `same_datum` identity. `codes` and `flags` are framed after `values`,
+//! one line per entry, so a fact that carries neither has the id it had
+//! before either existed.
 //!
 //! A decided candidate records a **decision mark** for the instant (the
 //! registry's `DecisionMark`): `sha256("scan_decision_mark.v1\n" +
@@ -150,10 +158,11 @@
 //! # Entry intents
 //!
 //! [`EntryIntentDraft`] carries the candidate, its scenario, the
-//! [`PositionPin`] and the [`DecisionStep`] prefix `market facts →
+//! [`PositionPin`], the [`DecisionStep`] prefix `market facts →
 //! CANDIDATE_TRANSITION → SCENARIO_REVISION → ENTRY_PM_INTENT`, with the
 //! capital and order links empty — the prefix `ExecutionPlan` accepts; capital
-//! and execution append the rest.
+//! and execution append the rest — and the same three links as tape links
+//! ("Tape links").
 //!
 //! | pin axis | value |
 //! |---|---|
@@ -164,25 +173,58 @@
 //! | `position_policy_version` | `position_policy.version` |
 //! | `entry_decision_id` | `entry:<candidate_id>@<decision_at_ns>` |
 //!
-//! | link | id | `priority_class` |
-//! |---|---|---|
-//! | `CANDIDATE_TRANSITION` | the candidate id | `CANDIDATE` → P4 |
-//! | `SCENARIO_REVISION` | `<scenario_id>@<revision>` | `SCENARIO` → P2 |
-//! | `ENTRY_PM_INTENT` | `entry_decision_id` | `SCENARIO` → P2: an entry is judged against its scenario revision (`stock-runtime` `event.rs` table) |
+//! # Tape links
 //!
-//! `market_fact_ids` = the read set's fact ids (a decision that read none has
-//! no provenance and makes the package not ready). Each link's
-//! `engine_delivery_seq` is the caller's `seq`, incremented before use: the P2
-//! links after the P4 one still sort later, because the sequence — not the
-//! class — carries the order. A sequence past `u64::MAX` is refused
-//! (`SEQ_EXHAUSTED`), never wrapped, and a supplied `seq` below the highest one
-//! the runtime has issued is refused (`SEQ_REGRESSION`) before anything is
-//! decided; the high-water mark travels in the snapshot. `source_seq` =
-//! `view.delivery_seq`, `stable_id` = the link id, `semantic_fingerprint` =
-//! `decision_semantic_fingerprint.v1(package ABI, read-set digest)`.
+//! A decision that arms or triggers is stamped on the decision tape
+//! (`stock_runtime::tape`, rule `golden_decision_tape.v2`): an arm as the
+//! link of [`ScanOutput::Armed`], a root of its own; a trigger as the draft's
+//! three links, each the parent of the next. The scan returns links beside
+//! its outputs and persists none. Read in output order, the links of one call
+//! are in the order they were issued, each key after the one before, so a
+//! runner records them as they come (`DecisionTape::push_link`).
 //!
-//! An `ARM` step writes the registry's transition record only; stamping ARM
-//! transitions onto the decision tape is the tape producer's (S-8).
+//! | link | item id | parent | `priority_class` |
+//! |---|---|---|---|
+//! | arm: `CANDIDATE_TRANSITION` | `entry-arm:<candidate_id>@<decision_at_ns>` | none | `CANDIDATE` → P4 |
+//! | `CANDIDATE_TRANSITION` | `<candidate_id>@<decision_at_ns>` | none | `CANDIDATE` → P4 |
+//! | `SCENARIO_REVISION` | `<scenario_id>@<revision>@<decision_at_ns>` | the candidate link | `SCENARIO` → P2 |
+//! | `ENTRY_PM_INTENT` | `entry_decision_id` | the scenario link | `SCENARIO` → P2: an entry is judged against its scenario revision (`stock-runtime` `event.rs` table) |
+//!
+//! Every item id carries the decision instant, and a candidate is decided at
+//! most once per instant, so an id is unique in a run although a candidate
+//! may arm, disarm and arm again, or trigger again after a release ("After the
+//! trigger"). `link_id` = `<KIND_CODE>:<item id>`
+//! (`TapeLink::new`). A root's `market_fact_ids` are the read set's fact ids
+//! (a decision that read none has no provenance and makes the package not
+//! ready); the links under it name none, so the path carries the root's. The
+//! draft's `DecisionStep` and its links are built from one set of items:
+//! `assemble_paths(&draft.links)` is exactly `[draft.decision]`.
+//!
+//! Each link's `engine_delivery_seq` is the caller's `seq`, incremented before
+//! use — an arm's before the trigger's on the same view: the P2 links after a
+//! P4 one still sort later, because the sequence — not the class — carries
+//! the order. A sequence past `u64::MAX` is refused (`SEQ_EXHAUSTED`), never
+//! wrapped, and a supplied `seq` below the highest one the runtime has issued
+//! is refused (`SEQ_REGRESSION`) before anything is decided; the high-water
+//! mark travels in the snapshot. `source_seq` = `view.delivery_seq`,
+//! `stable_id` = the item id, `semantic_fingerprint` =
+//! `decision_semantic_fingerprint.v1(package ABI, read-set digest)` — one
+//! decision, one fingerprint.
+//!
+//! # After the trigger
+//!
+//! From `TRIGGERED` on, the entry belongs to capital and execution, which move
+//! it through the registry's four entry moves, passed through with the
+//! kernel's refusal codes: [`ScanRuntime::mark_ordered`] (`TRIGGERED →
+//! ORDER_PENDING` under the persisted order intent),
+//! [`ScanRuntime::release_trigger`] (`TRIGGERED → WATCH` after a refusal),
+//! [`ScanRuntime::mark_active`] (`ORDER_PENDING → ACTIVE` on the first fill)
+//! and [`ScanRuntime::release_order`] (`ORDER_PENDING → WATCH` when the order
+//! ended unfilled). The scan neither steps nor expires `ORDER_PENDING` and
+//! `ACTIVE`: an order placed before the expiry may fill after it. A release
+//! stores its reason as the why_not marker and leaves the entry at `WATCH`;
+//! a later view on which the guards still hold arms and triggers again — a
+//! new decision, with its own links and `entry_decision_id`.
 //!
 //! # Failure isolation
 //!
@@ -207,10 +249,11 @@
 //! [`ScanRuntime::snapshot`] is the registry's wire snapshot, the issued
 //! sequence high-water mark and the latest Family per instrument
 //! ([`ScanSnapshot`]); [`ScanRuntime::restore`] rebuilds the runtime over it.
-//! Candidates of a package that is loaded but does not step (`NO_NEW`,
-//! `RETIRED`, `NOT_READY`) are kept, idle with TTL; an open candidate whose
-//! strategy is absent from the active set, loaded at another version, or
-//! filed under a broken identity is refused (`ORPHAN_CANDIDATE`).
+//! An `ORDER_PENDING` or `ACTIVE` record keeps its order intent. Candidates
+//! of a package that is loaded but does not step (`NO_NEW`, `RETIRED`,
+//! `NOT_READY`) are kept, idle with TTL; an open candidate whose strategy is
+//! absent from the active set, loaded at another version, or filed under a
+//! broken identity is refused (`ORPHAN_CANDIDATE`).
 //!
 //! # Not decided here
 //!
@@ -240,7 +283,7 @@ use stock_runtime::RuntimeError;
 use stock_runtime::config::digest;
 use stock_runtime::event::{EventId, EventPayloadKind};
 use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
-use stock_runtime::tape::{DecisionStep, StepItem, StepKind};
+use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
 use stock_runtime::trial::PackagePin;
 use stock_strategy::eval::{
     EntryDecision, EntryPrograms, EvalContext, EvalInput, Guard, InputSlot, QualityOrMissing,
@@ -251,7 +294,7 @@ use stock_strategy::ir::{
 };
 use stock_strategy::lifecycle::{
     CandidateRecord, CandidateRecordWire, CandidateRegistry, CandidateTransition, DiscoverySignal,
-    EntryAction, EntryStep, LifecycleError, ScenarioFacts, ScenarioRefusal, WaitReason,
+    EntryAction, EntryMove, EntryStep, LifecycleError, ScenarioFacts, ScenarioRefusal, WaitReason,
     on_candidate_ready, step_entry,
 };
 use stock_strategy::registry::capability::{
@@ -261,7 +304,7 @@ use stock_strategy::registry::inputs::{BINDINGS, InputSource};
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_stream::facts::NormalizedFact;
 
-use super::{BarStore, BarsUnavailable, TruthView, bar_timeframe, interval_ns};
+use super::{BarStore, BarsUnavailable, TruthView, bar_timeframe};
 
 /// The why_not marker a package-refused view leaves on the candidates it
 /// could not decide, so the first row after recovery is written again. Not a
@@ -285,6 +328,10 @@ pub struct EntryIntentDraft {
     pub pin: PositionPin,
     /// `market facts → candidate → scenario → entry intent`.
     pub decision: DecisionStep,
+    /// The same three items as tape links, root first, each the parent of the
+    /// next (module doc, "Tape links"): `assemble_paths(&links)` is
+    /// `[decision]`.
+    pub links: Vec<TapeLink>,
 }
 
 /// What a scan call produced, in the order it happened.
@@ -292,6 +339,12 @@ pub struct EntryIntentDraft {
 pub enum ScanOutput {
     /// A §15 no-trade row.
     NoTrade(Box<NoTradeRecord>),
+    /// `WATCH → ARMED`, and the tape link that records it: a root
+    /// `CANDIDATE_TRANSITION` of its own (module doc, "Tape links").
+    Armed {
+        candidate_id: CandidateId,
+        link: Box<TapeLink>,
+    },
     /// A triggered entry.
     EntryIntent(Box<EntryIntentDraft>),
     /// A candidate ended, with what the closing decision read (module doc,
@@ -545,15 +598,6 @@ fn guards(
             }
         }
     }
-    for capability in bindings.values() {
-        if let Some(timeframe) = bar_timeframe(capability)
-            && interval_ns(timeframe).is_none()
-        {
-            return Err(format!(
-                "TRIGGER_TF_NOT_STORABLE: {capability} bars have calendar boundaries; the bar store holds fixed-width timeframes"
-            ));
-        }
-    }
     Ok(Guards { programs, bindings })
 }
 
@@ -791,6 +835,65 @@ impl ScanRuntime {
         })
     }
 
+    /// `TRIGGERED → ORDER_PENDING` under `intent_id` (module doc, "After the
+    /// trigger"): capital's call once it granted the entry and persisted the
+    /// order intent. `CandidateRegistry::mark_ordered`, its refusals as they
+    /// are — `ALREADY_EXPIRED` at or after the scenario's expiry, idempotent
+    /// under the same intent, `INTENT_CONFLICT` under another.
+    pub fn mark_ordered(
+        &mut self,
+        candidate: &CandidateId,
+        intent_id: &str,
+        at: Pit4,
+    ) -> Result<EntryMove, ScanError> {
+        Ok(self
+            .candidates
+            .mark_ordered(candidate, at.decision_at_ns(), intent_id)?)
+    }
+
+    /// `TRIGGERED → WATCH` (module doc, "After the trigger"): capital's call
+    /// after it refused the entry. `reason` becomes the why_not marker the
+    /// scan's rows are deduplicated on. `CandidateRegistry::release_trigger`,
+    /// its refusals as they are.
+    pub fn release_trigger(
+        &mut self,
+        candidate: &CandidateId,
+        reason: &str,
+        at: Pit4,
+    ) -> Result<EntryMove, ScanError> {
+        Ok(self
+            .candidates
+            .release_trigger(candidate, at.decision_at_ns(), reason)?)
+    }
+
+    /// `ORDER_PENDING → ACTIVE` (module doc, "After the trigger"): execution's
+    /// call on the entry order's first fill. `CandidateRegistry::mark_active`,
+    /// its refusals as they are.
+    pub fn mark_active(
+        &mut self,
+        candidate: &CandidateId,
+        at: Pit4,
+    ) -> Result<EntryMove, ScanError> {
+        Ok(self
+            .candidates
+            .mark_active(candidate, at.decision_at_ns())?)
+    }
+
+    /// `ORDER_PENDING → WATCH` (module doc, "After the trigger"): execution's
+    /// call when the entry order ended with no fill. `reason` becomes the
+    /// why_not marker. `CandidateRegistry::release_order`, its refusals as
+    /// they are.
+    pub fn release_order(
+        &mut self,
+        candidate: &CandidateId,
+        reason: &str,
+        at: Pit4,
+    ) -> Result<EntryMove, ScanError> {
+        Ok(self
+            .candidates
+            .release_order(candidate, at.decision_at_ns(), reason)?)
+    }
+
     /// Scans a drained batch of one instant: each instrument is decided on
     /// its last view (highest `delivery_seq`), instruments in id order. Every
     /// instrument is planned before any is applied, so a refusal leaves the
@@ -1004,12 +1107,19 @@ impl ScanRuntime {
             CandidatePlan::Decide {
                 mark,
                 steps,
+                armed,
                 finish,
             } => {
                 for step in &steps {
                     self.candidates.apply_entry_step(id, step, now)?;
                 }
                 self.candidates.note_decision(id, now, &mark)?;
+                if let Some(link) = armed {
+                    outputs.push(ScanOutput::Armed {
+                        candidate_id: id.clone(),
+                        link,
+                    });
+                }
                 match finish {
                     Finish::Wait { code, row } => {
                         let changed = self.candidates.note_why_not(id, code.code())?;
@@ -1023,12 +1133,15 @@ impl ScanRuntime {
                         }
                     }
                     Finish::Trigger(draft) => outputs.push(ScanOutput::EntryIntent(draft)),
-                    Finish::Invalidate { evidence } => {
+                    Finish::Invalidate { row, evidence } => {
+                        self.candidates
+                            .note_why_not(id, NoTradeReason::ThesisInvalidated.code())?;
                         self.candidates.close(
                             id,
                             CandidateTerminalReason::ThesisInvalidated,
                             now,
                         )?;
+                        outputs.push(ScanOutput::NoTrade(row));
                         outputs.push(ScanOutput::CandidateClosed {
                             id: id.clone(),
                             why: CandidateTerminalReason::ThesisInvalidated,
@@ -1098,6 +1211,8 @@ enum CandidatePlan {
     Decide {
         mark: String,
         steps: Vec<EntryStep>,
+        /// The arm's tape link, when the first step armed.
+        armed: Option<Box<TapeLink>>,
         finish: Finish,
     },
 }
@@ -1110,7 +1225,9 @@ enum Finish {
         row: Option<Box<NoTradeRecord>>,
     },
     Trigger(Box<EntryIntentDraft>),
+    /// The `THESIS_INVALIDATED` row, always written: it is the close.
     Invalidate {
+        row: Box<NoTradeRecord>,
         evidence: Vec<String>,
     },
 }
@@ -1143,10 +1260,22 @@ struct ReadSet {
 
 impl ReadSet {
     fn refs(&self) -> Vec<String> {
-        let mut refs = vec![format!("read_set:{}", self.digest)];
-        refs.extend(self.fact_ids.iter().map(|id| id.as_str().to_string()));
-        refs
+        read_set_refs(&self.fact_ids)
     }
+}
+
+/// The evidence a decision over `fact_ids` cites (module doc, "Rows and
+/// evidence"): `read_set:<digest>` over the fact ids in their read-set order,
+/// then the fact ids. Capital's rows for a draft cite the read set its trigger
+/// decided on through this (`super::plan`).
+pub(crate) fn read_set_refs(fact_ids: &[EventId]) -> Vec<String> {
+    let mut read = Framed::new(READ_SET_RULE);
+    for id in fact_ids {
+        read.line(id.as_str());
+    }
+    let mut refs = vec![format!("read_set:{}", read.finish())];
+    refs.extend(fact_ids.iter().map(|id| id.as_str().to_string()));
+    refs
 }
 
 /// The package's read set on the view: the facts of its declared
@@ -1351,6 +1480,7 @@ fn plan_decision(
     let decide = |finish| CandidatePlan::Decide {
         mark: read.mark.clone(),
         steps: Vec::new(),
+        armed: None,
         finish,
     };
 
@@ -1397,11 +1527,13 @@ fn plan_decision(
         return Ok(decide(finish));
     }
     // `WATCH` × `Triggered` arms; the same input is stepped again from
-    // `ARMED` as a second, separate step.
-    let second = if matches!(first.action(), EntryAction::Arm) {
-        Some(step(first.to())?)
+    // `ARMED` as a second, separate step. The arm's link takes its sequence
+    // value before any link of the second step.
+    let (armed, second) = if matches!(first.action(), EntryAction::Arm) {
+        let link = arm_link(package, record, read, context, cursor)?;
+        (Some(Box::new(link)), Some(step(first.to())?))
     } else {
-        None
+        (None, None)
     };
     let last = second.as_ref().unwrap_or(&first);
     let finish = match last.action() {
@@ -1424,6 +1556,16 @@ fn plan_decision(
             package, record, scenario, read, context, cursor,
         )?)),
         EntryAction::Invalidate => Finish::Invalidate {
+            row: no_trade(
+                package,
+                record,
+                &context.at,
+                NoTradeReason::ThesisInvalidated,
+                read.refs(),
+                slot_quality,
+                invalidation_guard(guards)?,
+            )
+            .map_err(PlanFailure::Package)?,
             evidence: read.refs(),
         },
         EntryAction::Arm => {
@@ -1439,6 +1581,7 @@ fn plan_decision(
     Ok(CandidatePlan::Decide {
         mark: read.mark.clone(),
         steps,
+        armed,
         finish,
     })
 }
@@ -1671,21 +1814,36 @@ fn fact_slot(
         .and_then(|fact| fact_value(fact, identifier, capability));
     match value {
         Some(value) => InputSlot {
-            value: Some(Value::Number(value)),
+            value: Some(value),
             quality: capability_quality(capability, requirement, view, now),
         },
         None => missing(),
     }
 }
 
-/// The value keyed by the identifier; for a capability exactly one identifier
-/// binds to, the fact's only value.
-fn fact_value(fact: &NormalizedFact, identifier: &str, capability: &CapabilityId) -> Option<Fixed> {
-    if let Some(value) = fact.values.get(identifier) {
-        return Some(*value);
+/// The datum keyed by the identifier, typed by the map that holds it; for a
+/// capability exactly one identifier binds to, the fact's only datum.
+fn fact_value(fact: &NormalizedFact, identifier: &str, capability: &CapabilityId) -> Option<Value> {
+    let number = |value: &Fixed| Value::Number(*value);
+    let code = |text: &String| Value::Code(text.clone());
+    let flag = |flag: &bool| Value::Bool(*flag);
+    let keyed = fact
+        .values
+        .get(identifier)
+        .map(number)
+        .or_else(|| fact.codes.get(identifier).map(code))
+        .or_else(|| fact.flags.get(identifier).map(flag));
+    if keyed.is_some() {
+        return keyed;
     }
-    if fact.values.len() == 1 && sole_identifier(capability) {
-        return fact.values.values().next().copied();
+    if fact.values.len() + fact.codes.len() + fact.flags.len() == 1 && sole_identifier(capability) {
+        return fact
+            .values
+            .values()
+            .next()
+            .map(number)
+            .or_else(|| fact.codes.values().next().map(code))
+            .or_else(|| fact.flags.values().next().map(flag));
     }
     None
 }
@@ -1724,6 +1882,8 @@ fn fact_event_id(fact: &NormalizedFact) -> Result<EventId, RuntimeError> {
         revision,
         quality,
         values,
+        codes,
+        flags,
     } = fact;
     let mut datum = String::new();
     let mut field = |name: &str, value: &str| {
@@ -1747,6 +1907,14 @@ fn fact_event_id(fact: &NormalizedFact) -> Result<EventId, RuntimeError> {
             "value",
             &format!("{}:{name}={}/{}", name.len(), value.raw(), value.scale()),
         );
+    }
+    // After `values`, one line per entry: nothing is added for a fact that
+    // carries neither map, so its id is the one it always had.
+    for (name, code) in codes {
+        field("code", &format!("{}:{name}={code}", name.len()));
+    }
+    for (name, flag) in flags {
+        field("flag", &format!("{}:{name}={flag}", name.len()));
     }
     EventId::new(format!(
         "fact:{route}:{instrument}:{occurred_at_ns}:{revision}:{}",
@@ -1791,6 +1959,21 @@ fn false_guard(guards: &Guards, decision: &EntryDecision) -> Result<String, Plan
         )));
     };
     Ok(format!("{}: {}", guard.field(), program.source()))
+}
+
+/// The invalidation guard that held and closed the candidate.
+fn invalidation_guard(guards: &Guards) -> Result<String, PlanFailure> {
+    let program = guards
+        .programs
+        .invalidate()
+        .ok_or(PlanFailure::Fatal(ScanError::Internal(
+            "an invalidation without an invalidation guard",
+        )))?;
+    Ok(format!(
+        "{}: {}",
+        Guard::Invalidate.field(),
+        program.source()
+    ))
 }
 
 /// One §15 row of the package (`CODE: message` on refusal).
@@ -1851,7 +2034,7 @@ fn expiry_row(
     .map_err(ScanError::RowRefused)
 }
 
-// ── entry intents ────────────────────────────────────────────────────────────
+// ── entry intents and tape links ─────────────────────────────────────────────
 
 fn entry_intent(
     package: &Package,
@@ -1861,14 +2044,9 @@ fn entry_intent(
     context: &Context<'_>,
     cursor: &mut u64,
 ) -> Result<EntryIntentDraft, PlanFailure> {
-    if read.fact_ids.is_empty() {
-        return Err(refused(
-            "NO_MARKET_FACT",
-            "the entry decision read no market fact",
-        ));
-    }
+    let market_fact_ids = decision_facts(read)?;
     let strategy_id = package.ir.identity.strategy_id.as_str();
-    let entry_decision_id = format!("entry:{}@{}", record.id(), context.at.decision_at_ns());
+    let decided_at_ns = context.at.decision_at_ns();
     let pin = PositionPin::new(
         strategy_id.to_string(),
         package.package_hash.clone(),
@@ -1876,15 +2054,14 @@ fn entry_intent(
         scenario.scenario_id().to_string(),
         scenario.revision(),
         package.ir.position_policy.version.clone(),
-        entry_decision_id.clone(),
+        entry_decision_id(record.id().as_str(), decided_at_ns),
         strategy_id.to_string(),
     )
     .map_err(|error| refused("POSITION_PIN_REFUSED", error))?;
-    let fingerprint = stock_domain::fingerprint::compute(&package.abi, &read.digest);
-    let decision = decision_step(
-        read.fact_ids.clone(),
-        entry_links(record.id().as_str(), scenario, &entry_decision_id),
-        &fingerprint,
+    let (decision, links) = entry_prefix(
+        market_fact_ids,
+        entry_links(record.id().as_str(), scenario, decided_at_ns),
+        &fingerprint(package, read),
         context.view.delivery_seq,
         cursor,
     )?;
@@ -1893,61 +2070,141 @@ fn entry_intent(
         scenario: scenario.clone(),
         pin,
         decision,
+        links,
     })
 }
 
-/// The three prefix links of an entry decision: kind, id, payload class.
+/// The arm's tape link, a root `CANDIDATE_TRANSITION` of its own (module doc,
+/// "Tape links").
+fn arm_link(
+    package: &Package,
+    record: &CandidateRecord,
+    read: &ReadSet,
+    context: &Context<'_>,
+    cursor: &mut u64,
+) -> Result<TapeLink, PlanFailure> {
+    let market_fact_ids = decision_facts(read)?;
+    let id = format!("entry-arm:{}@{}", record.id(), context.at.decision_at_ns());
+    let item = keyed_item(
+        StepKind::CandidateTransition,
+        id,
+        EventPayloadKind::Candidate,
+        &fingerprint(package, read),
+        context.view.delivery_seq,
+        cursor,
+    )?;
+    Ok(TapeLink::new(None, market_fact_ids, item))
+}
+
+/// `entry:<candidate_id>@<decision_at_ns>`: the pin's `entry_decision_id` and
+/// the `ENTRY_PM_INTENT` item id.
+fn entry_decision_id(candidate_id: &str, decided_at_ns: i64) -> String {
+    format!("entry:{candidate_id}@{decided_at_ns}")
+}
+
+/// What a root link names: the read set's fact ids. A decision that read
+/// none has no provenance.
+fn decision_facts(read: &ReadSet) -> Result<Vec<EventId>, PlanFailure> {
+    if read.fact_ids.is_empty() {
+        return Err(refused(
+            "NO_MARKET_FACT",
+            "the decision read no market fact",
+        ));
+    }
+    Ok(read.fact_ids.clone())
+}
+
+/// `decision_semantic_fingerprint.v1(package ABI, read-set digest)`.
+fn fingerprint(package: &Package, read: &ReadSet) -> String {
+    stock_domain::fingerprint::compute(&package.abi, &read.digest)
+}
+
+/// The three prefix links of an entry decision: kind, item id, payload class
+/// (module doc, "Tape links").
 fn entry_links(
     candidate_id: &str,
     scenario: &ScenarioEnvelope,
-    entry_decision_id: &str,
+    decided_at_ns: i64,
 ) -> [(StepKind, String, EventPayloadKind); 3] {
     [
         (
             StepKind::CandidateTransition,
-            candidate_id.to_string(),
+            format!("{candidate_id}@{decided_at_ns}"),
             EventPayloadKind::Candidate,
         ),
         (
             StepKind::ScenarioRevision,
-            format!("{}@{}", scenario.scenario_id(), scenario.revision()),
+            format!(
+                "{}@{}@{decided_at_ns}",
+                scenario.scenario_id(),
+                scenario.revision()
+            ),
             EventPayloadKind::Scenario,
         ),
         (
             StepKind::EntryPmIntent,
-            entry_decision_id.to_string(),
+            entry_decision_id(candidate_id, decided_at_ns),
             EventPayloadKind::Scenario,
         ),
     ]
 }
 
-/// A decision step over `links`, each link keyed by the next sequence value
-/// (module doc, "Entry intents").
-fn decision_step(
+/// One link's item, keyed by the next sequence value (module doc, "Tape
+/// links").
+fn keyed_item(
+    kind: StepKind,
+    id: String,
+    payload: EventPayloadKind,
+    fingerprint: &str,
+    source_seq: u64,
+    cursor: &mut u64,
+) -> Result<StepItem, PlanFailure> {
+    *cursor = cursor
+        .checked_add(1)
+        .ok_or(PlanFailure::Fatal(ScanError::SeqExhausted))?;
+    let ordering = OrderingKey {
+        engine_delivery_seq: *cursor,
+        priority_class: payload.priority_class().as_u8(),
+        source_seq,
+        stable_id: id.clone(),
+    };
+    StepItem::new(kind, id, fingerprint, ordering, Vec::new())
+        .map_err(|error| refused("DECISION_STEP_REFUSED", error))
+}
+
+/// The prefix `links` form, keyed in order, as the path a draft carries and
+/// as its tape links: one set of items, the first link a root naming
+/// `market_fact_ids`, each later one caused by the one before it.
+fn entry_prefix(
     market_fact_ids: Vec<EventId>,
     links: [(StepKind, String, EventPayloadKind); 3],
     fingerprint: &str,
     source_seq: u64,
     cursor: &mut u64,
-) -> Result<DecisionStep, PlanFailure> {
+) -> Result<(DecisionStep, Vec<TapeLink>), PlanFailure> {
     let mut items = Vec::with_capacity(links.len());
     for (kind, id, payload) in links {
-        *cursor = cursor
-            .checked_add(1)
-            .ok_or(PlanFailure::Fatal(ScanError::SeqExhausted))?;
-        let ordering = OrderingKey {
-            engine_delivery_seq: *cursor,
-            priority_class: payload.priority_class().as_u8(),
+        items.push(keyed_item(
+            kind,
+            id,
+            payload,
+            fingerprint,
             source_seq,
-            stable_id: id.clone(),
-        };
-        items.push(
-            StepItem::new(kind, id, fingerprint, ordering, Vec::new())
-                .map_err(|error| refused("DECISION_STEP_REFUSED", error))?,
-        );
+            cursor,
+        )?);
     }
-    DecisionStep::new(market_fact_ids, items)
-        .map_err(|error| refused("DECISION_STEP_REFUSED", error))
+    let decision = DecisionStep::new(market_fact_ids.clone(), items.clone())
+        .map_err(|error| refused("DECISION_STEP_REFUSED", error))?;
+    let mut tape: Vec<TapeLink> = Vec::with_capacity(items.len());
+    let mut root_facts = market_fact_ids;
+    for item in items {
+        let link = match tape.last() {
+            None => TapeLink::new(None, core::mem::take(&mut root_facts), item),
+            Some(parent) => TapeLink::new(Some(parent.link_id.clone()), Vec::new(), item),
+        };
+        tape.push(link);
+    }
+    Ok((decision, tape))
 }
 
 #[cfg(test)]
@@ -2031,29 +2288,39 @@ mod tests {
         }
     }
 
-    /// The producer and the consumer meet: the prefix `decision_step` builds
+    /// The producer and the consumers meet: the prefix `entry_prefix` builds
     /// passes `ExecutionPlan::order`'s decision-prefix check
-    /// (`execution.rs`: an entry link, no capital link, no order link), and
-    /// the same prefix with a capital link already in it does not.
+    /// (`execution.rs`: an entry link, no capital link, no order link), its
+    /// tape links assemble into exactly that prefix, and the same prefix with
+    /// a capital link already in it does not pass.
     #[test]
     fn the_scan_prefix_passes_the_execution_plan_check() {
         let scenario = scenario();
-        let entry_decision_id = "entry:KRX:005930:S04_SWING_BREAKOUT@1.0.0:BASE:DAYS:1@5";
+        let candidate_id = scenario.candidate_id().as_str();
+        let decision_id = entry_decision_id(candidate_id, 5);
+        assert_eq!(
+            decision_id,
+            "entry:KRX:005930:S04_SWING_BREAKOUT@1.0.0:BASE:DAYS:1@5"
+        );
         let fact = EventId::new("fact:kr-m15:KRX:005930:5:0:ab").expect("fact id");
         let mut cursor = 41;
-        let decision = decision_step(
+        let (decision, links) = entry_prefix(
             vec![fact.clone()],
-            entry_links(
-                scenario.candidate_id().as_str(),
-                &scenario,
-                entry_decision_id,
-            ),
+            entry_links(candidate_id, &scenario, 5),
             &"a".repeat(64),
             7,
             &mut cursor,
         )
         .expect("prefix");
         assert_eq!(cursor, 44);
+        assert_eq!(
+            decision.item(StepKind::EntryPmIntent).map(StepItem::id),
+            Some(decision_id.as_str())
+        );
+        assert_eq!(
+            stock_runtime::tape::assemble_paths(&links).expect("assemble"),
+            std::slice::from_ref(&decision)
+        );
         let pin = PositionPin::new(
             STRATEGY.to_string(),
             "b".repeat(64),
@@ -2061,7 +2328,7 @@ mod tests {
             scenario.scenario_id().to_string(),
             scenario.revision(),
             "1.0.0".to_string(),
-            entry_decision_id.to_string(),
+            decision_id.clone(),
             STRATEGY.to_string(),
         )
         .expect("pin");
@@ -2186,6 +2453,8 @@ mod tests {
                 .iter()
                 .map(|(name, raw)| ((*name).to_string(), Fixed::new(*raw, 0).expect("fixed")))
                 .collect(),
+            codes: BTreeMap::new(),
+            flags: BTreeMap::new(),
         }
     }
 
@@ -2198,7 +2467,7 @@ mod tests {
         let zones = CapabilityId("STRUCTURE.ZONES".to_string());
         let feature = CapabilityId("FEATURE.sma_20".to_string());
         let trend = CapabilityId("REGIME.TREND".to_string());
-        let value = |raw| Some(Fixed::new(raw, 0).expect("fixed"));
+        let value = |raw| Some(Value::Number(Fixed::new(raw, 0).expect("fixed")));
         assert_eq!(
             fact_value(&fact(&[("zone_hi", 7)]), "zone_hi", &zones),
             value(7)
@@ -2216,6 +2485,75 @@ mod tests {
             fact_value(&fact(&[("state", 3)]), "trend_state", &trend),
             value(3)
         );
+    }
+
+    /// A categorical or boolean datum reaches its slot typed by the map that
+    /// holds it — `CODE`, `BOOL` — and a lone one serves a sole identifier the
+    /// same way a lone number does; a fact with a second datum beside it does
+    /// not.
+    #[test]
+    fn a_code_or_a_flag_reaches_its_slot_typed() {
+        let zones = CapabilityId("STRUCTURE.ZONES".to_string());
+        let trend = CapabilityId("REGIME.TREND".to_string());
+        let mut datum = fact(&[("zone_hi", 7)]);
+        datum
+            .codes
+            .insert("zone_kind".to_string(), "BASE".to_string());
+        datum.flags.insert("zone_broken".to_string(), true);
+        assert_eq!(
+            fact_value(&datum, "zone_kind", &zones),
+            Some(Value::Code("BASE".to_string()))
+        );
+        assert_eq!(
+            fact_value(&datum, "zone_broken", &zones),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(fact_value(&datum, "zone_lo", &zones), None);
+        let mut lone = fact(&[]);
+        lone.codes.insert("state".to_string(), "UP".to_string());
+        assert_eq!(
+            fact_value(&lone, "trend_state", &trend),
+            Some(Value::Code("UP".to_string()))
+        );
+        let mut lone_flag = fact(&[]);
+        lone_flag.flags.insert("state".to_string(), false);
+        assert_eq!(
+            fact_value(&lone_flag, "trend_state", &trend),
+            Some(Value::Bool(false))
+        );
+        let mut two = lone.clone();
+        two.flags.insert("stale".to_string(), true);
+        assert_eq!(fact_value(&two, "trend_state", &trend), None);
+    }
+
+    /// A fact without codes or flags keeps the id it had before either map
+    /// existed — the literal was computed by the code before the change, and
+    /// again by an independent re-implementation of the framing — and a code
+    /// or a flag is part of the datum.
+    #[test]
+    fn a_fact_without_codes_or_flags_keeps_its_id() {
+        let mut legacy = fact(&[("close", 70_100), ("volume", 1_200)]);
+        legacy.provider =
+            stock_provider::orchestrator::registry::ProviderId::new("KIS_WS").expect("provider");
+        legacy.route = "kr-bars".to_string();
+        legacy.occurred_at_ns = 1_790_384_401_000_000_000;
+        legacy.available_at_ns = 1_790_384_402_000_000_000;
+        legacy.ingested_at_ns = 1_790_384_406_000_000_000;
+        assert_eq!(
+            fact_event_id(&legacy).expect("id").as_str(),
+            "fact:kr-bars:KRX:005930:1790384401000000000:0:\
+             e75361946f11975ecf442bbf024bad66b3860aa189f78e73c1f0eb998d803415"
+        );
+        let mut coded = legacy.clone();
+        coded
+            .codes
+            .insert("session".to_string(), "REGULAR".to_string());
+        let mut flagged = legacy.clone();
+        flagged.flags.insert("halted".to_string(), false);
+        let ids = [&legacy, &coded, &flagged].map(|fact| fact_event_id(fact).expect("id"));
+        assert_ne!(ids[0], ids[1], "a code is part of the datum");
+        assert_ne!(ids[0], ids[2], "a flag is part of the datum");
+        assert_ne!(ids[1], ids[2]);
     }
 
     /// A fact id leaves the ingest clock out: the same datum received twice

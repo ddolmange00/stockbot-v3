@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -134,6 +135,18 @@ impl BootInputs {
         match market {
             MarketId::Kr => &self.kr,
             MarketId::Us => &self.us,
+        }
+    }
+
+    /// The same calendar, owned and shareable — for a bar store that must read
+    /// its `D1`/`W1` lanes against the boot table and no other.
+    pub(super) fn calendar_handle(
+        &self,
+        market: MarketId,
+    ) -> Arc<dyn MarketCalendar + Send + Sync> {
+        match market {
+            MarketId::Kr => Arc::new(self.kr.clone()),
+            MarketId::Us => Arc::new(self.us.clone()),
         }
     }
 }
