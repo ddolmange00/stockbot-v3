@@ -8,6 +8,14 @@
 - **2.1.0(이 커밋)**: 정크본드 금리 = 한국은행 ECOS 시장금리 일별(817Y002 — KIS 금리 종합은 같은 날짜 값이 달라 제거) 800거래일 채움 · 대기 판정을 원자료로 · KRX 시작 전 거래일은 일별 행을 쓰지 않음. 09-23 일별 57.7(7지표: 모멘텀 13.8 · 주가 강도 64.5 · 시장 폭 36.2 · 풋/콜 83.4 · 변동성 91.0 · 정크본드 77.6 · 안전자산 37.4), 1년 백분위 46.2 — 데스크 게이지·팝오버 확인.
 - 검증: 맥 전체 pytest 20,040 통과(8371deb7) · Rust 워크스페이스·표면 테스트·clippy·fmt(0a7d4ed2) · 영향 테스트 55 통과(이 커밋) · 성능 게이트 88/88. 잔여 = `plan/DAT.md` DAT-22(스케줄 등록 · 첫 장 실측 · 발행 시각).
 
+## 2026-09-24~25 — Shadow 러너 3차 wave 2~3: 부품·조립·배선 완료(대표님 "권장대로 … 남은 계획 전부")
+
+- **부품(S-6·S-7·S-8·S-9)**: stock-position 진입 lot·청산 장부(190f2d90) · runtime.sqlite 세대 9(d2f305f7) · decision tape = link log + why_not 9번째 `THESIS_INVALIDATED`(bdbe0a52, STRATEGY §11·§16) · SLA v3·알림 v2·SNTP 중앙값(1e341c3e) · 전략 문법 닫힘·정책 호환표·후보 주문 전이(f18fb8f4) · 데이터 lane·스캔 tape 링크·feed liveness(015b30e5) · 체결 모델 `realistic_fill.v2`·보호 청산 preflight 예외·`commit_tick` seam(2a60f297) · 계획 생산자 `plan.rs`(1af6614b) · 관리 tick `manage.rs`(429aefc4, lot 단위 실패 격리) · 테스트 플레이크 2(fe66a6e7).
+- **S-4b 생산자**: 장중 누적·세션 시간 시계·RVOL·돌파 기하(879a5c23) · 레지스트리·팩토리 `SWING_SCENARIO_FACTORY_V1`·Family v0·`evaluate_aged`(e19d29ab) · 발견 정책 `discovery.policy_ref`(bb118b8f) · 돌파 검출기·key levels(ecfbff83) · 정본 S04 컴파일(fb53faf0; guard 실행형·target NONE·warmup/staleness = 생산자 창·정규장 시간).
+- **조립·배선**: execd 드라이버·lake 시장 feed(88e1bd45) · 섀도우 계좌 장부·lot 단위 preflight check 12·세 arm 종료 시 기록(d85bab50) · 러너 `composition::runner` + 일봉 소스·파생 사실·발견 플래너(ee599045) · 호가 lake `quotes.v1`·`LakeQuotes`(d91a55da) · `--shadow-config` 로 runtime·execd 가동 배선(d85de102) · 장중 S1 tail·거래소 호가(f9f9bee2) · stockctl packages(0a998d71) · LIVE-1 KIS would-submit payload 현행화(855d302a, 실전송 0).
+- **검수**: 2026-09-24 22시 전까지 슬라이스별 opus 독립 감사(S-6·S-7·seam·packages 등, 채택 결함 전부 반영) → 대표님 지침 개정(2026-09-24: DEV = 영향 테스트 + lead diff, 마일스톤 고위험 = Codex + Muse Spark xhigh 1회) 이후 DEV 확인만. 마일스톤 교차 검수 = Codex `attempted-unavailable`(로컬 릴레이 17841 거부) · Muse Spark 1분 만에 저메모리로 중단 — 미실행.
+- **맥 회귀(f9f9bee2)**: cargo 워크스페이스 실패 = stock-host `cutover` 9·`process_service` 9(Windows 전용 프로세스 테스트, 맥 환경 — 손대지 않은 HEAD 동일) · 그 외 0 · clippy = 기존 cfg(not windows) 7건 · fmt clean · pytest 전수 실패 1 = `tests/unit/test_refresh_desk_market_data.py::test_blank_axis_result_does_not_look_freshly_updated`(sqlite "unable to open database file", 파일 단독 실행 37 통과, 맥 `ulimit -n` 256 — 이번 세션 Python 변경 0, 범위 밖).
+
 ## 2026-09-24 — Shadow 러너 3차 S-4a Candidate/Scenario/Entry 커널 + 스캔 조립(대표님 '권장대로 진행하고 마무리까지')
 
 - **S-4 재브리핑(2026-09-23)**: 원설계 전제가 실물과 달랐다(정본 S04 는 컴파일 단계 결정론 거부 · lake replay 는 S1 파티션만·BarStore 는 D1/W1 거부 · 발견 술어·시나리오 팩토리·Family 분류기 Rust 부재) → S-4a(커널 + 조립, 신호·좌표·Family 는 주입) / S-4b(생산자, E 뒤) 분할 + 결정 6건 권장 → 대표님 '권장대로'.

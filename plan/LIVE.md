@@ -5,7 +5,7 @@
 
 ## 6. LIVE — 실거래 게이트 (전부 통과 + 대표님 명시 승인 전 실주문 0)
 
-- [ ] LIVE-1 `[100·C]` 발주 TR_ID 현행화(`TTTC0802U` → `TTTC0012U` + `EXCG_ID_DVSN_CD`) KIS 문서 대조 — dry-run 어댑터(`stock-execd` KIS 주문 파싱 = Rust, S8 D)에서 would-submit payload 로 검증, 실전송 0.
+- [ ] LIVE-1 `[100·C]` 발주 TR_ID 현행화(`TTTC0802U` → `TTTC0012U` + `EXCG_ID_DVSN_CD`) KIS 문서 대조 — dry-run 어댑터(`stock-execd` KIS 주문 파싱 = Rust, S8 D)에서 would-submit payload 로 검증, 실전송 0. **Rust would-submit 반영 2026-09-25(855d302a)**: 공식 저장소 `koreainvestment/open-trading-api`@b4e62497 대조 = 매수 `TTTC0012U`·매도 `TTTC0011U`·9 필드(`EXCG_ID_DVSN_CD`=KRX·`SLL_TYPE` 매도 01·`CNDT_PRIC` 빈 값). 잔여 `[U]` = KIS 가 이 본문을 받는지(실전송 필요)·order-cash 의 NXT·`ORD_DVSN` 전체 목록·시장가 가격 0·매도 `SLL_TYPE`(공식 매도 예시는 빈 값) · legacy Python 클라이언트는 옛 요청 유지(H 퇴역 대상).
 - [ ] LIVE-2 `[100·C]` 두 장부 명목 현금 이중 계산 → 현금 예약(STR-2 계좌 독립으로 구조 해소 여부 확인) · core 집행기 kill_switch 연동(`runtime.sqlite` `capital_reservations`·`kill_switch`).
 - [ ] LIVE-10 `[100·C]` `us_order_runner` open-risk 집계 현재 스톱 기준 → 진입 동결 R 통일 · 일손실/DD 임계는 STR-22 표시화에 맞춤 · US kill 경로 cwd 상대 → 절대화(구 러너는 95 에서 폐기, 요구는 `stock-runtime` MarketId::US 공통 엔진으로 승계).
 - [ ] LIVE-3 `[100·C]` 집행 권한 모드 5종(`STRATEGY.md` §14 `REPLAY/SHADOW/LIVE_DRY_RUN/LIMITED_LIVE/PRODUCTION_LIVE`, 코드 = `ExecutionMode`)·쓰기 파티션·부트 가드 계약(현재 live/counterfactual 2종). 운영 게이트(무인 안정성·parity)와 전략 게이트(§11 Tier) 분리 승격.
