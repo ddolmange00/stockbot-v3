@@ -411,9 +411,6 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut last_ping = now.monotonic_ns;
     let mut previous = String::new();
     let output = health_output();
-    // OPS-15: only the runtime writer owns telemetry. The collector resumes its
-    // sequence from the last durable sample of this session and restores alert
-    // dedup state, so a restart continues the evidence instead of restarting it.
     // OPS-15: only the runtime writer owns telemetry. Every process boot is its own
     // sample series (`session:boot`): the soak reducer requires one boot with
     // sequence numbers from zero, monotonic time restarts with the process, and a
@@ -431,7 +428,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 &boot_id,
                 SAMPLE_INTERVAL_NS,
             )?;
-            let mut alerter = crate::observability::SlaAlerter::new(SAMPLE_INTERVAL_NS as i64)?;
+            let mut alerter = crate::observability::SlaAlerter::new();
             alerter.restore(&host.alerts()?)?;
             Some((sampler, alerter, now.unix_ns))
         }
@@ -479,7 +476,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         host.soak_samples_since(sampler.run_id(), now.unix_ns - SLA_WINDOW_NS)?;
                     let report = stock_runtime::sla::evaluate(
                         &window,
-                        &stock_runtime::sla::SlaBudget::v2(),
+                        &stock_runtime::sla::SlaBudget::v3(),
                         &sampler.measured(),
                         now.unix_ns,
                     )

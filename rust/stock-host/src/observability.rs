@@ -14,28 +14,32 @@
 //! | `open_handles` | `GetProcessHandleCount` |
 //! | `threads_and_tasks` | `Thread32First`/`Thread32Next` filtered to this pid |
 //! | `cpu_ppm` | `GetProcessTimes` kernel+user delta ÷ wall delta ÷ logical CPUs |
-//! | `wal_bytes` | `<state-dir>/*.sqlite-wal` file sizes, summed |
+//! | `wal_bytes` | `<state-dir>/*.sqlite-wal` file sizes, summed; `null` when the directory or a file could not be read |
 //! | `queue_depth` | [`Snapshot::pending`] + [`Snapshot::unacked_frames`] |
 //! | `decision_p95_ns` / `decision_p99_ns` | nearest-rank over a fixed ring of **host service-loop step** durations |
+//! | `semantic.position` / `semantic.reaction` | [`Sampler::note_position`] / [`Sampler::note_reaction`]: one latency histogram per interval of the §2-b workload durations the runner times on the engine's monotonic clock — every observation counted, none dropped |
 //! | `clock_healthy` | [`Snapshot::clock`] — the OPS-17 verdict: local wall/monotonic self-consistency AND an in-budget, current authoritative (SNTP) offset |
 //! | everything else | **not measured** — see below |
 //!
-//! The two percentiles are the host loop and nothing else. They are published
-//! under `stock_runtime::sla::SlaAxis::Host`, never as §2-b's POSITION,
-//! REACTION or THROUGHPUT: those are three different causal workloads
+//! The two host percentiles are the host loop and nothing else. They are
+//! published under `stock_runtime::sla::SlaAxis::Host`, never as §2-b's
+//! POSITION, REACTION or THROUGHPUT: those are three different causal workloads
 //! (position change → intent, market change → candidate re-evaluation,
-//! whole-universe processing), none of which this process observes yet. Their
-//! metrics exist and report `NOT_MEASURED` with `NO_PRODUCER`.
+//! whole-universe processing). POSITION and REACTION have their own entry
+//! points and their own histograms; an interval in which nobody timed them is
+//! published as unobserved, and its verdict is `NOT_MEASURED` with
+//! `NO_OBSERVATIONS` — which is every interval until the runner calls them.
+//! THROUGHPUT has no entry point and reports `NO_PRODUCER`.
 //!
 //! `arrow_bytes`, `cache_bytes`, `parquet_bytes`, `provider_requests`,
-//! `websocket_subscriptions`, `orphan_count` and the three §2-b workload
-//! latencies have no producer in this process yet. The gauges are reported as
-//! zero because [`ResourceGauges`] has no optional field — and that zero is
-//! never left silent: the first sample of a run records one [`SoakIncident`]
-//! per unmeasured axis ([`SoakIncidentKind::ExplainedOperational`], so it does
-//! not reset the soak window), and [`Sampler::measured`] leaves those metrics
-//! out of the set [`stock_runtime::sla::evaluate`] is willing to compare. An
-//! axis nobody produces reports `NOT_MEASURED`, not `PASS`.
+//! `websocket_subscriptions`, `orphan_count` and the THROUGHPUT latency have no
+//! producer in this process yet. The gauges are reported as zero because
+//! [`ResourceGauges`] has no optional field — and that zero is never left
+//! silent: the first sample of a run records one [`SoakIncident`] per
+//! unmeasured axis ([`SoakIncidentKind::ExplainedOperational`], so it does not
+//! reset the soak window), and [`Sampler::measured`] leaves those metrics out of
+//! the set [`stock_runtime::sla::evaluate`] is willing to compare. An axis
+//! nobody produces reports `NOT_MEASURED`, not `PASS`.
 //!
 //! A *failed* reading is treated the same way and separately: when
 //! `K32GetProcessMemoryInfo` returns `FALSE`, the sample carries
@@ -57,11 +61,12 @@
 //!
 //! ```json
 //! {
-//!   "schema": "sla_report.v2",
+//!   "schema": "sla_report.v3",
 //!   "generated_at_ns": 1750000000000000000,
 //!   "verdicts": [ { "axis": "MEMORY", "metric": "RSS_BYTES", "status": "PASS",
 //!                   "observed": 104857600, "budget": 209715200,
-//!                   "gap": null, "evidence_ref": "soak-sample:run:12" } ],
+//!                   "gap": null, "evidence_ref": "soak-sample:run:12",
+//!                   "latest_breach": false } ],
 //!   "memory": { "rss": { "peak_bytes": 0, "p95_bytes": 0,
 //!                        "slope_mib_per_hour": 0.0 },
 //!               "private_commit": null },
@@ -83,7 +88,7 @@
 //! [`store`], the `DurableExecution` methods that use it are
 //! `service/durable/telemetry.rs`, and the alert side is [`SlaAlerter`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -94,7 +99,8 @@ use stock_runtime::alert::{
 };
 use stock_runtime::sla::{MeasuredMetrics, SlaMetric, SlaReport, SlaStatus, SlaVerdict};
 use stock_runtime::soak::{
-    ResourceGauges, SampleOrigin, SoakCounters, SoakIncident, SoakIncidentKind, SoakSample,
+    LatencyHistogram, LatencyRing, ResourceGauges, SampleOrigin, SemanticLatencies, SoakCounters,
+    SoakIncident, SoakIncidentKind, SoakSample,
 };
 
 use crate::service::{HostError, Result, Snapshot, Time};
@@ -104,13 +110,16 @@ pub const HEALTH_DIR: &str = "health";
 /// Published SLA report file name.
 pub const SLA_FILE: &str = "sla.json";
 
-/// How many tick durations the latency ring keeps.
+/// How many host service-loop steps the step ring keeps.
 ///
-/// One sample interval of 50 ms ticks is 6 000 entries per five minutes, and
-/// keeping the whole interval would make the ring's size a function of the
-/// interval. 4 096 is the power of two nearest to five minutes of 50 ms ticks
-/// under one allocation of `u64`s (32 KiB), and a p99 over 4 096 observations
-/// has 41 observations above it — enough for the percentile to mean something.
+/// At the 50 ms tick, `IMP-90` §11's longest sample interval (five minutes) is
+/// 6 000 steps and the 60 s interval this host samples at is 1 200. 4 096 is the
+/// power of two nearest to the five-minute count, one 32 KiB allocation of
+/// `u64`s, and covers 204.8 s of steps — every step since the previous 60 s
+/// sample and the ones before it. A nearest-rank p99 over 4 096 steps has 40
+/// above it (`⌊4 096 / 100⌋`), enough for the percentile to mean something.
+/// The §2-b workload latencies are histograms and keep every observation; this
+/// window bounds only the host step.
 pub const LATENCY_WINDOW: usize = 4_096;
 
 /// Default retention horizon for [`store::prune_before`]: seven days.
@@ -341,20 +350,20 @@ mod other_probe {
 /// each reports itself under.
 ///
 /// The first six are [`ResourceGauges`] fields that are structurally zero. The
-/// last three are `ARCHITECTURE.md` §2-b's causal workloads: they have no
-/// gauge at all, and they are on this list so that every sample carries the
-/// evidence that POSITION, REACTION and THROUGHPUT were **not observed** — the
-/// alternative being that a reader assumes the host loop's percentiles stood in
-/// for them, which is exactly what they must never do.
-const UNWIRED_AXES: [&str; 9] = [
+/// last is `ARCHITECTURE.md` §2-b's THROUGHPUT workload: it has no gauge at
+/// all, and it is on this list so that every run carries the evidence that it
+/// was **not observed** — the alternative being that a reader assumes the host
+/// loop's percentiles stood in for it, which is exactly what they must never
+/// do. POSITION and REACTION are not here: they have a producer
+/// ([`Sampler::note_position`], [`Sampler::note_reaction`]) and every sample
+/// says for itself whether anything was timed.
+const UNWIRED_AXES: [&str; 7] = [
     "arrow_bytes",
     "cache_bytes",
     "parquet_bytes",
     "provider_requests",
     "websocket_subscriptions",
     "orphan_count",
-    "position_intent_latency",
-    "reaction_latency",
     "universe_scan_latency",
 ];
 
@@ -368,8 +377,12 @@ pub struct Sampler {
     interval_ns: u64,
     sequence: u64,
     last_sample_mono_ns: Option<i64>,
-    latency: Vec<u64>,
-    latency_at: usize,
+    /// Host service-loop steps: a sliding window, never emptied.
+    host_step: LatencyRing,
+    /// §2-b POSITION latencies of the current interval.
+    position: LatencyHistogram,
+    /// §2-b REACTION latencies of the current interval.
+    reaction: LatencyHistogram,
     counters: SoakCounters,
     cpu: Option<(u64, i64)>,
     execution_connected: bool,
@@ -434,6 +447,8 @@ impl Sampler {
                 "sampler needs a run, release, host, boot and a non-zero interval",
             ));
         }
+        let host_step = LatencyRing::new(LATENCY_WINDOW)
+            .map_err(|_| HostError::Contract("latency ring needs a non-zero capacity"))?;
         Ok(Sampler {
             state_dir: state_dir.to_path_buf(),
             run_id: run_id.to_string(),
@@ -443,8 +458,9 @@ impl Sampler {
             interval_ns,
             sequence: 0,
             last_sample_mono_ns: None,
-            latency: Vec::with_capacity(LATENCY_WINDOW),
-            latency_at: 0,
+            host_step,
+            position: LatencyHistogram::EMPTY,
+            reaction: LatencyHistogram::EMPTY,
             counters: SoakCounters::default(),
             cpu: None,
             execution_connected: false,
@@ -473,23 +489,37 @@ impl Sampler {
     ///
     /// Hand this to [`stock_runtime::sla::evaluate`]: everything outside it
     /// reports `NOT_MEASURED` with `NO_PRODUCER` instead of passing on a zero
-    /// nobody wrote. `RESTARTS` is in the set because [`Sampler::resume`]
-    /// counts them; the other five counters are not, because nothing in this
-    /// slice increments them.
+    /// nobody wrote. `WAL_BYTES` is in it because the reading exists; a sample
+    /// whose WAL could not be read carries no reading, and the window it is in
+    /// reports `GAUGE_UNAVAILABLE` rather than a zero.
     ///
-    /// The three §2-b workload latencies are not in the set either, and cannot
-    /// be: `POSITION_INTENT_LATENCY_NS`, `REACTION_LATENCY_NS` and
-    /// `UNIVERSE_SCAN_LATENCY_NS` have no series in [`SoakSample`] at all, so
-    /// they stay `NOT_MEASURED` even against a `MeasuredMetrics::all()`. The
-    /// host loop's own percentiles are `HOST_STEP_*`, on `SlaAxis::Host`, and
-    /// are never offered as a substitute for one of the three.
+    /// No run-wide counter is in the set. Nothing in this process counts
+    /// `restarts`: every process boot is its own sample series (`session:boot`,
+    /// `local.rs`), so a restart ends one series and begins the next instead of
+    /// incrementing a counter inside either, and the supervisor's own restart
+    /// count is not wired here. The deadline, duplicate-order and
+    /// reconcile-divergence counters have entry points below but no caller yet.
+    /// Each reads zero because nobody counted, and a zero nobody counted must
+    /// not pass a zero budget.
+    ///
+    /// POSITION and REACTION are in the set because this collector has their
+    /// producer — [`Sampler::note_position`] and [`Sampler::note_reaction`] —
+    /// and every sample states how many observations its interval had. A window
+    /// nobody timed them in therefore reports `NOT_MEASURED` with
+    /// `NO_OBSERVATIONS`, never a pass. `UNIVERSE_SCAN_LATENCY_NS` is not in the
+    /// set and cannot be: [`SoakSample`] has no series for it. The host loop's
+    /// own percentiles are `HOST_STEP_*`, on `SlaAxis::Host`, and are never
+    /// offered as a substitute for any of the three.
     pub fn measured(&self) -> MeasuredMetrics {
         let mut measured = MeasuredMetrics::none()
+            .with(SlaMetric::PositionIntentP95Ns)
+            .with(SlaMetric::PositionIntentP99Ns)
+            .with(SlaMetric::ReactionP95Ns)
+            .with(SlaMetric::ReactionP99Ns)
             .with(SlaMetric::HostStepP95Ns)
             .with(SlaMetric::HostStepP99Ns)
             .with(SlaMetric::QueueDepth)
-            .with(SlaMetric::WalBytes)
-            .with(SlaMetric::Restarts);
+            .with(SlaMetric::WalBytes);
         if self.memory_available {
             measured = measured
                 .with(SlaMetric::RssBytes)
@@ -502,9 +532,30 @@ impl Sampler {
         measured
     }
 
+    /// Times one §2-b POSITION event: a position change reaching its intent.
+    ///
+    /// `elapsed_ns` is the difference of two **engine monotonic** instants — the
+    /// change arriving and the intent leaving. A wall-clock difference is not a
+    /// duration: it jumps with every clock correction (`IMP-90` §8), and the
+    /// wall clock is evidence beside a sample, never the number in it.
+    ///
+    /// The observation lands in the current interval's histogram; the next
+    /// sample publishes it and starts the interval over. However many arrive,
+    /// every one is counted.
+    pub fn note_position(&mut self, elapsed_ns: u64) {
+        self.position.record(elapsed_ns);
+    }
+
+    /// Times one §2-b REACTION event: a market change reaching the candidate
+    /// re-evaluation it triggers. The clock rule of [`Sampler::note_position`]
+    /// applies unchanged.
+    pub fn note_reaction(&mut self, elapsed_ns: u64) {
+        self.reaction.record(elapsed_ns);
+    }
+
     /// Records that a position-management deadline was missed.
     ///
-    /// The five counters below have no caller in this slice; they exist so the
+    /// The four counters below have no caller in this slice; they exist so the
     /// producer that lands next has somewhere to report to, and until then
     /// [`Sampler::measured`] keeps their metrics out of the comparison.
     pub fn note_pm_deadline_miss(&mut self) {
@@ -534,17 +585,19 @@ impl Sampler {
 
     /// Observes one tick, and produces a sample once per interval.
     ///
-    /// Every call feeds `tick_elapsed_ns` into the latency ring, so the
-    /// percentiles cover every tick rather than only the sampled ones. The
-    /// returned sample is the caller's to persist and reduce; nothing is written
-    /// here.
+    /// Every call feeds `tick_elapsed_ns` into the host step ring, so the
+    /// percentiles cover every tick rather than only the sampled ones. A sample
+    /// also closes the two §2-b workload histograms: its `semantic` field is the
+    /// interval since the previous sample, and the next interval starts empty.
+    /// The returned sample is the caller's to persist and reduce; nothing is
+    /// written here.
     pub fn observe(
         &mut self,
         now: Time,
         snapshot: &Snapshot,
         tick_elapsed_ns: u64,
     ) -> Option<SoakSample> {
-        self.push_latency(tick_elapsed_ns);
+        self.host_step.note(tick_elapsed_ns);
         // A connection that comes back after going away is a reconnect.
         if snapshot.execution_connected && !self.execution_connected {
             self.counters.reconnects = self.counters.reconnects.saturating_add(1);
@@ -562,6 +615,9 @@ impl Sampler {
         if now.monotonic_ns < 0 || now.unix_ns < 0 {
             return None;
         }
+        // The ring was fed at the top of this call, so it holds this tick at
+        // least; an empty ring would be no sample, never a zero percentile.
+        let (p95, p99) = self.host_step.quantiles()?;
         let mut incidents = Vec::new();
         let memory = self.probe.memory();
         self.memory_available = memory.gap().is_none();
@@ -600,7 +656,10 @@ impl Sampler {
             gap(axis, "no producer in this process", &mut incidents);
         }
 
-        let (p95, p99) = self.latency_percentiles();
+        let semantic = SemanticLatencies {
+            position: std::mem::take(&mut self.position),
+            reaction: std::mem::take(&mut self.reaction),
+        };
         let sample = SoakSample {
             origin: SampleOrigin::RecordedHost,
             run_id: self.run_id.clone(),
@@ -630,7 +689,7 @@ impl Sampler {
                 threads_and_tasks: threads.value().unwrap_or(0),
                 provider_requests: 0,
                 websocket_subscriptions: 0,
-                wal_bytes: wal.value().unwrap_or(0),
+                wal_bytes: wal.value(),
                 parquet_bytes: 0,
                 // The `ResourceGauges` field names predate the axis split; what
                 // the ring holds is the host service-loop step, which is what
@@ -638,6 +697,7 @@ impl Sampler {
                 decision_p95_ns: p95,
                 decision_p99_ns: p99,
             },
+            semantic,
             counters: self.counters.clone(),
             orphan_count: 0,
             incidents,
@@ -669,32 +729,6 @@ impl Sampler {
         // crate builds for, which is exactly the publish semantics wanted.
         std::fs::rename(&temporary, &destination)?;
         Ok(destination)
-    }
-
-    fn push_latency(&mut self, elapsed_ns: u64) {
-        if self.latency.len() < LATENCY_WINDOW {
-            self.latency.push(elapsed_ns);
-            return;
-        }
-        self.latency[self.latency_at] = elapsed_ns;
-        self.latency_at = (self.latency_at + 1) % LATENCY_WINDOW;
-    }
-
-    /// Nearest-rank p95 and p99 of the tick durations in the ring.
-    ///
-    /// The same nearest-rank rule `MemorySummary` uses, so "p95" means one
-    /// thing across the two modules. An empty ring reports `(0, 0)`; it cannot
-    /// happen through [`Sampler::observe`], which pushes before it samples.
-    fn latency_percentiles(&self) -> (u64, u64) {
-        if self.latency.is_empty() {
-            return (0, 0);
-        }
-        let mut sorted = self.latency.clone();
-        sorted.sort_unstable();
-        let rank = |numerator: usize, denominator: usize| {
-            sorted[sorted.len() - sorted.len() * numerator / denominator - 1]
-        };
-        (rank(1, 20), rank(1, 100))
     }
 
     /// CPU share since the previous reading, in parts per million of all
@@ -775,43 +809,53 @@ fn queue_depth(snapshot: &Snapshot) -> u64 {
 /// reference, hands it to the kernel and hands the touched rows back for the
 /// caller to persist.
 ///
-/// It used to keep a `last_raised` map of its own and skip the raise entirely
-/// inside the cooldown. That suppressed the *count* along with the message, and
-/// `IN-0038` asks for the opposite ("cooldown 으로 dedup 하고 count 를 누적"):
-/// the answer to "how many samples saw this budget breached?" must not be "how
-/// many times did we mention it". The cooldown now lives in the kernel, every
-/// sighting lands on the row, and `SlaAlerter::deliveries` carries what the
-/// policy says to send.
+/// A sighting is an **edge**, not a sample. The report is a 24-hour window, and
+/// a verdict stays FAIL for as long as the window remembers the breach: one
+/// duplicate order keeps `DUPLICATE_ORDERS` failing all day. Raising every
+/// sample would turn that single event into a sighting a minute — re-delivered
+/// every cooldown and escalated to `PAGING` within the hour as if it were a
+/// cause that would not clear. So a verdict is raised when it **becomes** FAIL,
+/// and afterwards only while its latest interval itself breaks the budget
+/// ([`stock_runtime::sla::SlaVerdict::latest_breach`]): a level still over, a
+/// count that rose again, an interval whose own latency is over. The window's
+/// lasting FAIL is the health file's to show, not the alert's to repeat.
 ///
 /// There is no sink. `plan/OPS.md` OPS-17 is explicit that Telegram is a sink
 /// and that a delivery failure may not delete the row, so this type produces
 /// the rows and the executable delivers them afterwards.
+#[derive(Default)]
 pub struct SlaAlerter {
     ledger: AlertLedger,
     deliveries: Vec<RaiseOutcome>,
+    /// Each metric's status in the previous report, for telling a verdict that
+    /// became FAIL from one that stayed FAIL. A restart starts it empty, as it
+    /// starts the sample window empty.
+    previous: BTreeMap<SlaMetric, SlaStatus>,
 }
 
 impl SlaAlerter {
-    /// A ledger whose cooldown is `cooldown_ns`, normally
-    /// `Sampler::interval_ns`, and whose escalation timeout and storm budget
-    /// are the kernel's v1 priors (`AlertPolicy::v1`, both unmeasured).
+    /// An alerter under the kernel's default delivery policy — `AlertPolicy`'s
+    /// `v2`: ten-minute cooldown and storm windows, a 30-minute escalation step,
+    /// ten new causes per window.
     ///
-    /// # Errors
-    ///
-    /// [`HostError::Contract`] for a negative cooldown;
-    /// [`HostError::Lifecycle`] when the kernel refuses the policy.
-    pub fn new(cooldown_ns: i64) -> Result<SlaAlerter> {
-        if cooldown_ns < 0 {
-            return Err(HostError::Contract("alert cooldown cannot be negative"));
+    /// The cooldown is the policy's, not the sampling interval's: the SLA is
+    /// evaluated every sample, and a breach still happening at every one of
+    /// them is counted at every one but delivered at most once per cooldown.
+    pub fn new() -> SlaAlerter {
+        SlaAlerter::default()
+    }
+
+    /// An alerter under an explicit policy.
+    pub fn with_policy(policy: AlertPolicy) -> SlaAlerter {
+        SlaAlerter {
+            ledger: AlertLedger::with_policy(policy),
+            ..SlaAlerter::default()
         }
-        Ok(SlaAlerter {
-            ledger: AlertLedger::with_policy(AlertPolicy::new(
-                cooldown_ns,
-                stock_runtime::alert::ESCALATION_TIMEOUT_NS_V1,
-                stock_runtime::alert::STORM_BUDGET_V1,
-            )?),
-            deliveries: Vec::new(),
-        })
+    }
+
+    /// The delivery policy this alerter applies.
+    pub const fn policy(&self) -> &AlertPolicy {
+        self.ledger.policy()
     }
 
     /// The root-cause fingerprint of one failing verdict.
@@ -823,13 +867,22 @@ impl SlaAlerter {
         format!("sla.{}.{}", verdict.axis.code(), verdict.metric.code())
     }
 
-    /// Raises every failing verdict.
+    /// Raises every verdict that became FAIL, and every FAIL whose latest
+    /// interval itself breaks its budget.
     ///
     /// Severity is `CRITICAL`: a breached SLA budget on the trading host is a
     /// live correctness concern (`IN-0038`'s "trading correctness or safety is
     /// affected now"), and `PAGING` is reserved for the operator-waking classes
     /// this module cannot judge — the policy still escalates *into* it when a
-    /// breach will not clear.
+    /// breach keeps recurring.
+    ///
+    /// The evidence names the metric and its budget, plus the observed value
+    /// when that value moves only when something happens (a level's peak, a
+    /// count). A window statistic — a slope, a drift, a latency quantile —
+    /// changes at nearly every sample and stays out, and so does the sample
+    /// reference of a recurrence: the row's `count` and `last_seen_ns` already
+    /// say it recurred, and a reference per sample would grow the row without
+    /// bound for as long as the breach lasts.
     ///
     /// Returns every row the call touched, for the caller to persist **before**
     /// attempting any delivery: the verdict's own row, whose count moved even
@@ -844,15 +897,26 @@ impl SlaAlerter {
     pub fn raise(&mut self, report: &SlaReport, now_ns: i64) -> Result<Vec<AlertRecord>> {
         let mut raised = Vec::new();
         self.deliveries.clear();
-        for verdict in report.failures() {
+        for verdict in &report.verdicts {
+            let was = self.previous.insert(verdict.metric, verdict.status);
+            if verdict.status != SlaStatus::Fail {
+                continue;
+            }
+            let became_fail = was != Some(SlaStatus::Fail);
+            if !became_fail && !verdict.latest_breach {
+                continue;
+            }
             let fingerprint = SlaAlerter::fingerprint(verdict);
-            let mut evidence = vec![EvidenceRef::new(format!(
-                "sla:{}:observed={}:budget={}",
-                verdict.metric.code(),
-                verdict.observed.unwrap_or_default(),
-                verdict.budget.unwrap_or_default()
-            ))?];
-            if let Some(reference) = &verdict.evidence_ref {
+            let budget = verdict.budget.unwrap_or_default();
+            let named = match verdict.observed {
+                Some(observed) if !verdict.metric.is_window_statistic() => format!(
+                    "sla:{}:observed={observed}:budget={budget}",
+                    verdict.metric.code()
+                ),
+                _ => format!("sla:{}:budget={budget}", verdict.metric.code()),
+            };
+            let mut evidence = vec![EvidenceRef::new(named)?];
+            if became_fail && let Some(reference) = &verdict.evidence_ref {
                 evidence.push(EvidenceRef::new(reference.clone())?);
             }
             let outcome: RaiseOutcome = self.ledger.raise(
@@ -1014,7 +1078,10 @@ pub mod store {
         Ok(samples)
     }
 
-    /// The highest-sequence sample of `run_id`, for [`super::Sampler::resume`].
+    /// The highest-sequence sample of `run_id`, or `None` for a run with none.
+    ///
+    /// Nothing in the runtime reads it today: every process boot is its own
+    /// sample series (`local.rs`), so no sequence is resumed from the store.
     ///
     /// # Errors
     ///

@@ -5,24 +5,29 @@
 //! [`crate::soak`] answers "did a five-day window hold?" after the fact. This
 //! module answers the question the running host has to answer every few
 //! minutes: **against the declared budget, where does the process stand right
-//! now?** It reads the same [`SoakSample`] rows, reuses [`MemorySummary`] for
-//! every reduction, and adds nothing but the comparison.
+//! now?** It reads the same [`SoakSample`] rows, reuses [`MemorySummary`] and
+//! [`LatencyHistogram`] for every reduction, and adds nothing but the
+//! comparison.
 //!
-//! Three rules shape it:
+//! Four rules shape it:
 //!
 //! * **`NOT_MEASURED` is not `PASS`.** A budget nobody fixed, a window too
-//!   short to regress, a gauge whose producer is not wired — each is its own
-//!   [`SlaStatus::NotMeasured`] with a named [`SlaGap`]. Nothing here can turn
-//!   "we did not look" into "it was fine".
-//! * **No invented numbers.** [`SlaBudget::v1`] carries only the limits the
-//!   canon actually fixes: `IMP-90` Acceptance's four zero-tolerance counts
-//!   (duplicate order, orphan, unexplained reconcile divergence, unexpected
-//!   restart — the same four [`crate::soak::SoakFailure`] already refuses).
-//!   Every size and latency limit is `None` with a `NOT_FIXED` note, because
-//!   `ARCHITECTURE.md` §2-b says in as many words that the SLA numbers are
-//!   fixed after benchmarking, and `IN-0011` §18 lists the axes to measure
-//!   without a single threshold. A plausible-looking constant here would be a
-//!   number nobody derived.
+//!   short to regress, a gauge whose producer is not wired, a workload that
+//!   never ran in the window — each is its own [`SlaStatus::NotMeasured`] with a
+//!   named [`SlaGap`]. Nothing here can turn "we did not look" into "it was
+//!   fine", and zero observations are never a latency of zero.
+//! * **No invented numbers.** Every limit says where it came from.
+//!   [`SlaBudget::v1`] carries only the limits the canon fixes: `IMP-90`
+//!   Acceptance's four zero-tolerance counts (duplicate order, orphan,
+//!   unexplained reconcile divergence, unexpected restart — the same four
+//!   [`crate::soak::SoakFailure`] already refuses). [`SlaBudget::v2`] pins the
+//!   host loop, memory and WAL from a measured idle baseline.
+//!   [`SlaBudget::v3`] adds the two §2-b workload latencies as declared,
+//!   unmeasured priors `[U]` derived from the host tick and the bar cadence,
+//!   and the zero deadline-miss rule `IN-0097` states. Anything else stays
+//!   `None` with a `NOT_FIXED` note: `ARCHITECTURE.md` §2-b fixes SLA numbers
+//!   after benchmarking, and a plausible-looking constant with no derivation is
+//!   a number nobody derived.
 //! * **Which axes have a producer is an input, not a guess.** [`evaluate`]
 //!   takes a [`MeasuredMetrics`] set from the collector. A counter that is
 //!   structurally zero because nothing increments it reports `NOT_MEASURED`,
@@ -31,28 +36,31 @@
 //!   three different causal workloads — whole-universe processing, market
 //!   change → candidate re-evaluation, position change → intent. No percentile
 //!   of the host's own service loop is any of them, so that loop has its own
-//!   axis ([`SlaAxis::Host`]) and each semantic axis carries its own metric,
-//!   which stays [`SlaStatus::NotMeasured`] until a producer exists for it.
+//!   axis ([`SlaAxis::Host`]). POSITION and REACTION read their own latency
+//!   histograms from [`SoakSample::semantic`] and are judged on the window's
+//!   merged histogram, so every observation weighs the same; THROUGHPUT has no
+//!   series at all and stays [`SlaStatus::NotMeasured`] until something times a
+//!   full pass.
 //!
 //! Purity is the crate's: no clock, no I/O. `generated_at_ns` arrives as an
 //! argument, the same way every other instant in this crate does.
 //!
-//! The published shape is `sla_report.v2`; its file contract lives with the
-//! host collector that writes it (`stock_host::observability`).
+//! The published shape is [`SLA_REPORT_SCHEMA`]; its file contract lives with
+//! the host collector that writes it (`stock_host::observability`).
 
 use std::collections::BTreeSet;
 
-use crate::soak::{MemorySummary, SoakError, SoakSample};
+use crate::soak::{LatencyHistogram, MemorySummary, Quantile, SoakError, SoakSample};
 
 /// Schema tag of the published report. Changing any field changes this string.
 ///
-/// `v2` is the correction of the axis semantics: the three metrics that used to
-/// be published under POSITION, REACTION and THROUGHPUT are host service-loop
-/// measurements and are published under [`SlaAxis::Host`], while the three
-/// semantic axes carry their own metrics. A reader of a `v1` file would take
-/// `DECISION_P95_NS`/`POSITION` as a statement about position handling, which it
-/// never was.
-pub const SLA_REPORT_SCHEMA: &str = "sla_report.v2";
+/// `v3`: POSITION and REACTION each carry a p95 and a p99 metric judged on the
+/// window's merged latency histogram ([`SoakSample::semantic`]), a window in
+/// which such a workload never ran reports the `NO_OBSERVATIONS` gap, and every
+/// verdict says whether the latest interval itself breaks its budget
+/// ([`SlaVerdict::latest_breach`]). An older reader would meet metric codes, a
+/// gap and a field it does not know, which is why the tag moved.
+pub const SLA_REPORT_SCHEMA: &str = "sla_report.v3";
 
 /// Hours a daily drift projection covers.
 const HOURS_PER_DAY: i64 = 24;
@@ -119,6 +127,14 @@ enum MetricKind {
     /// excess over the budget is a failure — a duplicate order that the p95
     /// absorbs is still a duplicate order.
     Counter,
+    /// A §2-b workload's latency, one [`LatencyHistogram`] per interval. The
+    /// window is judged on the merged histogram, so every observation weighs the
+    /// same whichever interval it fell in: `observed` is the window's quantile
+    /// and a breach of it fails. An interval whose own quantile broke the
+    /// budget while the window's held is a [`SlaStatus::Warn`]. Intervals in
+    /// which the workload never ran add nothing; a window in which it never ran
+    /// at all is [`SlaGap::NoObservations`].
+    Quantile,
 }
 
 /// One quantity compared against one budget.
@@ -126,21 +142,27 @@ enum MetricKind {
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
 pub enum SlaMetric {
-    /// Position change → intent latency, nanoseconds (§2-b POSITION).
+    /// Position change → intent latency, nearest-rank p95 of the window's
+    /// merged histogram, nanoseconds (§2-b POSITION, [`SoakSample::semantic`]).
+    #[serde(rename = "POSITION_INTENT_P95_NS")]
+    PositionIntentP95Ns,
+    /// Position change → intent latency, window p99, nanoseconds.
+    #[serde(rename = "POSITION_INTENT_P99_NS")]
+    PositionIntentP99Ns,
+    /// Market change → candidate re-evaluation latency, nearest-rank p95 of the
+    /// window's merged histogram, nanoseconds (§2-b REACTION).
+    #[serde(rename = "REACTION_P95_NS")]
+    ReactionP95Ns,
+    /// Market change → candidate re-evaluation latency, window p99,
+    /// nanoseconds.
+    #[serde(rename = "REACTION_P99_NS")]
+    ReactionP99Ns,
+    /// Whole-universe processing time, nanoseconds (§2-b THROUGHPUT).
     ///
-    /// No [`SlaMetric::series`], because [`SoakSample`] carries no such
-    /// observation: the workload that would produce it — a position change
-    /// arriving, a management intent leaving — has no collector yet. It is
-    /// declared so the axis reports `NOT_MEASURED` with a named gap instead of
-    /// borrowing a number from another workload.
-    #[serde(rename = "POSITION_INTENT_LATENCY_NS")]
-    PositionIntentLatencyNs,
-    /// Market change → candidate re-evaluation latency, nanoseconds (§2-b
-    /// REACTION). No producer; see [`SlaMetric::PositionIntentLatencyNs`].
-    #[serde(rename = "REACTION_LATENCY_NS")]
-    ReactionLatencyNs,
-    /// Whole-universe processing time, nanoseconds (§2-b THROUGHPUT). No
-    /// producer; see [`SlaMetric::PositionIntentLatencyNs`].
+    /// No series, because [`SoakSample`] carries no such observation: nothing
+    /// times a full-universe pass yet. It is declared so the axis reports
+    /// `NOT_MEASURED` with a named gap instead of borrowing a number from
+    /// another workload.
     #[serde(rename = "UNIVERSE_SCAN_LATENCY_NS")]
     UniverseScanLatencyNs,
     /// Nearest-rank p95 of the per-sample host service-loop step, nanoseconds.
@@ -196,9 +218,11 @@ pub enum SlaMetric {
 
 impl SlaMetric {
     /// Every metric, in report order. The order is the JSON order.
-    pub const ALL: [SlaMetric; 19] = [
-        SlaMetric::PositionIntentLatencyNs,
-        SlaMetric::ReactionLatencyNs,
+    pub const ALL: [SlaMetric; 21] = [
+        SlaMetric::PositionIntentP95Ns,
+        SlaMetric::PositionIntentP99Ns,
+        SlaMetric::ReactionP95Ns,
+        SlaMetric::ReactionP99Ns,
         SlaMetric::UniverseScanLatencyNs,
         SlaMetric::HostStepP95Ns,
         SlaMetric::HostStepP99Ns,
@@ -221,8 +245,8 @@ impl SlaMetric {
     /// Which axis this metric belongs to.
     pub const fn axis(self) -> SlaAxis {
         match self {
-            SlaMetric::PositionIntentLatencyNs => SlaAxis::Position,
-            SlaMetric::ReactionLatencyNs => SlaAxis::Reaction,
+            SlaMetric::PositionIntentP95Ns | SlaMetric::PositionIntentP99Ns => SlaAxis::Position,
+            SlaMetric::ReactionP95Ns | SlaMetric::ReactionP99Ns => SlaAxis::Reaction,
             SlaMetric::UniverseScanLatencyNs => SlaAxis::Throughput,
             SlaMetric::HostStepP95Ns | SlaMetric::HostStepP99Ns | SlaMetric::QueueDepth => {
                 SlaAxis::Host
@@ -246,8 +270,10 @@ impl SlaMetric {
     /// Stable contract string.
     pub const fn code(self) -> &'static str {
         match self {
-            SlaMetric::PositionIntentLatencyNs => "POSITION_INTENT_LATENCY_NS",
-            SlaMetric::ReactionLatencyNs => "REACTION_LATENCY_NS",
+            SlaMetric::PositionIntentP95Ns => "POSITION_INTENT_P95_NS",
+            SlaMetric::PositionIntentP99Ns => "POSITION_INTENT_P99_NS",
+            SlaMetric::ReactionP95Ns => "REACTION_P95_NS",
+            SlaMetric::ReactionP99Ns => "REACTION_P99_NS",
             SlaMetric::UniverseScanLatencyNs => "UNIVERSE_SCAN_LATENCY_NS",
             SlaMetric::HostStepP95Ns => "HOST_STEP_P95_NS",
             SlaMetric::HostStepP99Ns => "HOST_STEP_P99_NS",
@@ -270,9 +296,11 @@ impl SlaMetric {
 
     const fn kind(self) -> MetricKind {
         match self {
-            SlaMetric::PositionIntentLatencyNs
-            | SlaMetric::ReactionLatencyNs
-            | SlaMetric::UniverseScanLatencyNs
+            SlaMetric::PositionIntentP95Ns
+            | SlaMetric::PositionIntentP99Ns
+            | SlaMetric::ReactionP95Ns
+            | SlaMetric::ReactionP99Ns => MetricKind::Quantile,
+            SlaMetric::UniverseScanLatencyNs
             | SlaMetric::HostStepP95Ns
             | SlaMetric::HostStepP99Ns
             | SlaMetric::QueueDepth
@@ -294,12 +322,15 @@ impl SlaMetric {
 
     /// The series this metric reduces, or `None` when there is none.
     ///
-    /// `None` has two causes and the verdict names both: a derived metric
-    /// (slope, drift) is computed from the series it derives from, and a metric
-    /// with no producer — the three §2-b workload latencies — has no series at
-    /// all and reports [`SlaGap::NoProducer`]. The second case is why this is
-    /// not an exhaustive match: a metric can only pass once a real observation
-    /// carries it.
+    /// `None` has three causes: a derived metric (slope, drift) is computed from
+    /// the series it derives from; a latency reads a histogram through
+    /// [`SlaMetric::latency`]; and a metric with no producer — THROUGHPUT — has
+    /// no series at all and reports [`SlaGap::NoProducer`]. The last case is why
+    /// this is not an exhaustive match: a metric can only pass once a real
+    /// observation carries it.
+    ///
+    /// Read only after [`SlaMetric::readable`] held for every sample, so a
+    /// failed reading never reaches a series as a zero.
     fn series(self) -> Option<fn(&SoakSample) -> u64> {
         Some(match self {
             SlaMetric::HostStepP95Ns => |s: &SoakSample| s.gauges.decision_p95_ns,
@@ -307,7 +338,8 @@ impl SlaMetric {
             SlaMetric::QueueDepth => |s: &SoakSample| s.gauges.queue_depth,
             SlaMetric::RssBytes => |s: &SoakSample| s.rss_bytes,
             SlaMetric::PrivateCommitBytes => |s: &SoakSample| s.private_commit_bytes,
-            SlaMetric::WalBytes => |s: &SoakSample| s.gauges.wal_bytes,
+            // Every sample passed `readable`, which requires a reading here.
+            SlaMetric::WalBytes => |s: &SoakSample| s.gauges.wal_bytes.unwrap_or(0),
             SlaMetric::DuplicateOrders => |s: &SoakSample| s.counters.duplicate_orders,
             SlaMetric::Restarts => |s: &SoakSample| s.counters.restarts,
             SlaMetric::OrphanCount => |s: &SoakSample| s.orphan_count,
@@ -319,6 +351,52 @@ impl SlaMetric {
             _ => return None,
         })
     }
+
+    /// The histogram a [`MetricKind::Quantile`] metric reads and the quantile
+    /// it takes, or `None` for every other metric.
+    fn latency(self) -> Option<(IntervalLatency, Quantile)> {
+        Some(match self {
+            SlaMetric::PositionIntentP95Ns => (position_latency as IntervalLatency, Quantile::P95),
+            SlaMetric::PositionIntentP99Ns => (position_latency as IntervalLatency, Quantile::P99),
+            SlaMetric::ReactionP95Ns => (reaction_latency as IntervalLatency, Quantile::P95),
+            SlaMetric::ReactionP99Ns => (reaction_latency as IntervalLatency, Quantile::P99),
+            _ => return None,
+        })
+    }
+
+    /// Whether one sample carries a usable reading for this metric.
+    ///
+    /// A resident set or private commit of zero bytes is a failed reading, and
+    /// so is a WAL size the collector could not read. Any such sample makes the
+    /// whole window a measurement gap for the metric: downgrading a failed
+    /// reading to a passing zero is the silent zero this module refuses.
+    fn readable(self, sample: &SoakSample) -> bool {
+        if self == SlaMetric::WalBytes {
+            return sample.gauges.wal_bytes.is_some();
+        }
+        self.axis() != SlaAxis::Memory
+            || (sample.rss_bytes != 0 && sample.private_commit_bytes != 0)
+    }
+
+    /// Whether this metric is a statistic of the whole window that moves as the
+    /// window slides — a slope, a drift, a latency quantile — rather than a
+    /// level or a count that changes only when something happens. Its value
+    /// differs at nearly every sample, so an alert keeps it out of the evidence
+    /// it accumulates.
+    pub const fn is_window_statistic(self) -> bool {
+        matches!(self.kind(), MetricKind::Slope | MetricKind::Quantile)
+    }
+}
+
+/// Reads one interval's latency histogram out of a sample.
+type IntervalLatency = fn(&SoakSample) -> &LatencyHistogram;
+
+fn position_latency(sample: &SoakSample) -> &LatencyHistogram {
+    &sample.semantic.position
+}
+
+fn reaction_latency(sample: &SoakSample) -> &LatencyHistogram {
+    &sample.semantic.reaction
 }
 
 /// Where a verdict stands.
@@ -377,6 +455,11 @@ pub enum SlaGap {
     /// The collector declared no producer for this metric.
     #[serde(rename = "NO_PRODUCER")]
     NoProducer,
+    /// A producer exists and the window is long enough, but the workload never
+    /// ran in it: no interval carries a latency. Zero observations are not a
+    /// latency of zero, so there is nothing to compare.
+    #[serde(rename = "NO_OBSERVATIONS")]
+    NoObservations,
     /// A producer exists but reported an impossible value (a resident set of
     /// zero bytes), so the series is a measurement gap, not a reading.
     #[serde(rename = "GAUGE_UNAVAILABLE")]
@@ -432,6 +515,15 @@ impl MeasuredMetrics {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlaBudget {
+    /// POSITION: position change → intent, per-interval p95, nanoseconds.
+    pub max_position_intent_p95_ns: Option<u64>,
+    /// POSITION: per-interval p99, nanoseconds.
+    pub max_position_intent_p99_ns: Option<u64>,
+    /// REACTION: market change → candidate re-evaluation, per-interval p95,
+    /// nanoseconds.
+    pub max_reaction_p95_ns: Option<u64>,
+    /// REACTION: per-interval p99, nanoseconds.
+    pub max_reaction_p99_ns: Option<u64>,
     /// HOST: service-loop step p95, nanoseconds.
     pub max_host_step_p95_ns: Option<u64>,
     /// HOST: service-loop step p99, nanoseconds.
@@ -485,15 +577,19 @@ impl SlaBudget {
     /// * `max_memory_slope_bytes_per_hour`, `max_24h_drift_bytes` — `IMP-90`
     ///   §12 forbids "linear unbounded growth" while explicitly allowing a
     ///   bounded cache sawtooth, which is a shape, not a number.
-    /// * `max_pm_deadline_misses`, `max_execution_deadline_misses` — `IMP-90`
-    ///   Acceptance says "PM/execution SLA budget PASS" and leaves the budget
-    ///   to `OPS-15`/`IN-0097`, which is still open.
+    /// * `max_position_intent_*`, `max_reaction_*`,
+    ///   `max_pm_deadline_misses`, `max_execution_deadline_misses` — `v3`
+    ///   declares them.
     ///
     /// The verdicts those produce are [`SlaStatus::NotMeasured`] with
     /// [`SlaGap::BudgetNotFixed`], which is the honest answer until `OPS-15`
     /// closes with real benchmark numbers.
     pub const fn v1() -> SlaBudget {
         SlaBudget {
+            max_position_intent_p95_ns: None,
+            max_position_intent_p99_ns: None,
+            max_reaction_p95_ns: None,
+            max_reaction_p99_ns: None,
             max_host_step_p95_ns: None,
             max_host_step_p99_ns: None,
             max_queue_depth: None,
@@ -527,8 +623,13 @@ impl SlaBudget {
     ///
     /// Slope and 24h drift stay `None`: ten minutes cannot measure a day, so they
     /// are fixed only by a ≥24 h run. The four zero-tolerance counts are canon.
+    /// The two §2-b workload latencies and the deadline counts are `v3`'s.
     pub const fn v2() -> SlaBudget {
         SlaBudget {
+            max_position_intent_p95_ns: None,
+            max_position_intent_p99_ns: None,
+            max_reaction_p95_ns: None,
+            max_reaction_p99_ns: None,
             max_host_step_p95_ns: Some(10_000_000),
             max_host_step_p99_ns: Some(25_000_000),
             max_queue_depth: Some(64),
@@ -546,20 +647,52 @@ impl SlaBudget {
         }
     }
 
+    /// `v2` plus the two §2-b workloads the host can now time and the deadline
+    /// rule `IN-0097` states outright (owner decision 2026-09-24: the best
+    /// theoretical values now, calibration later).
+    ///
+    /// | metric | budget | derivation |
+    /// |---|---|---|
+    /// | POSITION p95 | 100 ms | 2× the 50 ms host tick (`stock-host/src/local.rs` `TICK`) |
+    /// | POSITION p99 | 250 ms | 5× the host tick |
+    /// | REACTION p95 | 1 s | the S1 bar interval: a re-evaluation slower than bars arrive grows its queue without bound |
+    /// | REACTION p99 | 2 s | two S1 bar intervals |
+    /// | PM deadline misses | 0 | `IN-0097`: "PM/execution deadline 초과는 평균이 좋아도 FAIL" |
+    /// | execution deadline misses | 0 | same |
+    ///
+    /// The four latencies are **priors, not measurements** `[U]`: they are
+    /// derived from the host's own cadence and the bar cadence, not from a
+    /// market-hours run, and nothing may call them calibrated until the
+    /// `OPS-15` live-load benchmark has replaced them. The two zeros are a rule,
+    /// not a benchmark: one miss fails however good every latency is.
+    pub const fn v3() -> SlaBudget {
+        SlaBudget {
+            max_position_intent_p95_ns: Some(100_000_000),
+            max_position_intent_p99_ns: Some(250_000_000),
+            max_reaction_p95_ns: Some(1_000_000_000),
+            max_reaction_p99_ns: Some(2_000_000_000),
+            max_pm_deadline_misses: Some(0),
+            max_execution_deadline_misses: Some(0),
+            ..SlaBudget::v2()
+        }
+    }
+
     /// The limit for one metric, as an `i64` (slopes and drifts are signed).
     ///
     /// Unsigned limits above [`i64::MAX`] saturate; at byte and nanosecond
     /// scale that is 292 years and 8 exbibytes, so the clamp cannot change a
     /// real verdict.
     pub fn limit(&self, metric: SlaMetric) -> Option<i64> {
-        let unsigned = |value: Option<u64>| value.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
+        let unsigned = |value: Option<u64>| value.map(saturating_i64);
         match metric {
-            // The three §2-b workloads have no field: a budget is a number
-            // compared against an observation, and until each workload has a
-            // producer there is nothing to compare. They report NO_PRODUCER.
-            SlaMetric::PositionIntentLatencyNs
-            | SlaMetric::ReactionLatencyNs
-            | SlaMetric::UniverseScanLatencyNs => None,
+            SlaMetric::PositionIntentP95Ns => unsigned(self.max_position_intent_p95_ns),
+            SlaMetric::PositionIntentP99Ns => unsigned(self.max_position_intent_p99_ns),
+            SlaMetric::ReactionP95Ns => unsigned(self.max_reaction_p95_ns),
+            SlaMetric::ReactionP99Ns => unsigned(self.max_reaction_p99_ns),
+            // THROUGHPUT has no field: a budget is a number compared against an
+            // observation, and until a full-universe pass is timed there is
+            // nothing to compare. It reports NO_PRODUCER.
+            SlaMetric::UniverseScanLatencyNs => None,
             SlaMetric::HostStepP95Ns => unsigned(self.max_host_step_p95_ns),
             SlaMetric::HostStepP99Ns => unsigned(self.max_host_step_p99_ns),
             SlaMetric::QueueDepth => unsigned(self.max_queue_depth),
@@ -598,8 +731,16 @@ pub struct SlaVerdict {
     pub budget: Option<i64>,
     /// Why nothing was compared, when nothing was.
     pub gap: Option<SlaGap>,
-    /// The collector evidence of the sample that produced `observed`.
+    /// The collector evidence of the sample the verdict points at: the peak of
+    /// a level, the last sample of a count, the worst interval of a latency.
     pub evidence_ref: Option<String>,
+    /// Whether the most recent interval itself breaks the budget — the cause
+    /// is happening now, not only remembered by the window. A level: its latest
+    /// reading is over. A cumulative count: it rose in that interval while
+    /// over. A latency: that interval's own quantile is over. A slope or drift
+    /// has no interval of its own and never sets it; nor does a verdict that
+    /// compared nothing.
+    pub latest_breach: bool,
 }
 
 /// [`MemorySummary`] in the report's wire shape.
@@ -640,7 +781,7 @@ pub struct SlaMemory {
     pub private_commit: Option<MemoryAxis>,
 }
 
-/// The published verdict set — `sla_report.v1`.
+/// The published verdict set — [`SLA_REPORT_SCHEMA`].
 ///
 /// Field order is the JSON key order and the contract the health surface reads:
 /// `schema`, `generated_at_ns`, `verdicts`, `memory`, `samples`.
@@ -700,9 +841,9 @@ fn worst_of(statuses: impl Iterator<Item = SlaStatus>) -> SlaStatus {
 
 /// Compares a window of samples against the declared budget.
 ///
-/// Reuses [`MemorySummary::over`] for every reduction — peak, nearest-rank p95
-/// and the least-squares slope are computed once, in [`crate::soak`], and this
-/// module only compares them.
+/// Reuses [`MemorySummary::over`] and [`LatencyHistogram`] for every reduction —
+/// peak, nearest-rank quantiles and the least-squares slope are computed once,
+/// in [`crate::soak`], and this module only compares them.
 ///
 /// `measured` names the metrics whose producer exists; anything outside it is
 /// [`SlaGap::NoProducer`], so a structurally-zero counter can never pass.
@@ -776,6 +917,32 @@ pub fn evaluate(
     })
 }
 
+/// How an observation over the budget is judged.
+#[derive(Copy, Clone, Debug)]
+enum Breach {
+    /// Any excess fails: a count or a slope.
+    Fails,
+    /// `observed` is the worst sample of a level; the window's own p95 of the
+    /// level tells a transient ([`SlaStatus::Warn`]) from a failure.
+    AbsorbedBy(i64),
+    /// `observed` is the window's event-weighted quantile and alone decides a
+    /// failure; an interval whose own quantile broke the budget while the
+    /// window held is a [`SlaStatus::Warn`].
+    WorstInterval(i64),
+}
+
+/// What the most recent interval says on its own ([`SlaVerdict::latest_breach`]).
+#[derive(Copy, Clone, Debug)]
+enum Latest {
+    /// Its reading, compared with the budget as it is.
+    Reading(i64),
+    /// A cumulative count: a breach only if it rose in that interval.
+    Rise { now: i64, before: i64 },
+    /// Nothing of its own to compare: a window statistic, or an interval in
+    /// which the workload never ran.
+    Nothing,
+}
+
 /// Builds one verdict. Every `NOT_MEASURED` branch names its own gap.
 fn verdict(
     metric: SlaMetric,
@@ -795,6 +962,7 @@ fn verdict(
         budget: limit,
         gap: Some(gap),
         evidence_ref: None,
+        latest_breach: false,
     };
     if !measured.contains(metric) {
         return unmeasured(SlaGap::NoProducer, None);
@@ -804,16 +972,13 @@ fn verdict(
     let (Some(rss), Some(private_commit)) = (rss, private_commit) else {
         return unmeasured(SlaGap::WindowTooShort, None);
     };
-    // A resident set or private commit of zero bytes is a failed reading, not a
-    // reading of zero. Downgrading it to a passing gauge is the silent zero.
-    if samples
-        .iter()
-        .any(|s| s.rss_bytes == 0 || s.private_commit_bytes == 0)
-        && axis == SlaAxis::Memory
-    {
+    if samples.iter().any(|sample| !metric.readable(sample)) {
         return unmeasured(SlaGap::GaugeUnavailable, None);
     }
-    let (observed, evidence_ref) = match metric.kind() {
+    // Two samples at least: the regressions above exist.
+    let last = &samples[samples.len() - 1];
+    let before = &samples[samples.len() - 2];
+    let (observed, evidence_ref, breach, latest) = match metric.kind() {
         MetricKind::Slope => {
             let summary = match metric {
                 SlaMetric::RssSlopeBytesPerHour | SlaMetric::Rss24hDriftBytes => rss,
@@ -825,15 +990,33 @@ fn verdict(
                 }
                 _ => 1,
             };
-            (bytes_per_hour(summary.slope_mib_per_hour, hours), None)
+            (
+                bytes_per_hour(summary.slope_mib_per_hour, hours),
+                None,
+                Breach::Fails,
+                Latest::Nothing,
+            )
         }
         MetricKind::Counter => {
-            // Cumulative: the last sample is the run total.
-            let last = samples.len() - 1;
-            let read = metric.series().map_or(0, |series| series(&samples[last]));
+            let Some(series) = metric.series() else {
+                return unmeasured(SlaGap::NoProducer, None);
+            };
+            // Cumulative: the last sample is the run total. Orphans are the one
+            // count observed afresh at each sample rather than accumulated.
+            let now = saturating_i64(series(last));
+            let latest = if metric == SlaMetric::OrphanCount {
+                Latest::Reading(now)
+            } else {
+                Latest::Rise {
+                    now,
+                    before: saturating_i64(series(before)),
+                }
+            };
             (
-                Some(i64::try_from(read).unwrap_or(i64::MAX)),
-                samples[last].evidence_refs.first().cloned(),
+                Some(now),
+                last.evidence_refs.first().cloned(),
+                Breach::Fails,
+                latest,
             )
         }
         MetricKind::Gauge => {
@@ -848,7 +1031,49 @@ fn verdict(
                 .iter()
                 .find(|sample| series(sample) == peak)
                 .and_then(|sample| sample.evidence_refs.first().cloned());
-            (Some(i64::try_from(peak).unwrap_or(i64::MAX)), evidence)
+            (
+                Some(saturating_i64(peak)),
+                evidence,
+                Breach::AbsorbedBy(saturating_i64(summary.p95_bytes)),
+                Latest::Reading(saturating_i64(series(last))),
+            )
+        }
+        MetricKind::Quantile => {
+            let Some((interval, quantile)) = metric.latency() else {
+                return unmeasured(SlaGap::NoProducer, None);
+            };
+            // Merged, so an interval with a thousand observations weighs a
+            // thousand times one with a single observation. An interval in
+            // which the workload never ran adds nothing, and a window in which
+            // it never ran at all is not a latency of zero.
+            let mut window = LatencyHistogram::EMPTY;
+            let mut worst: Option<(u64, &SoakSample)> = None;
+            for sample in samples {
+                let histogram = interval(sample);
+                let Some(value) = histogram.quantile(quantile) else {
+                    continue;
+                };
+                window.merge(histogram);
+                if worst.is_none_or(|(held, _)| value > held) {
+                    worst = Some((value, sample));
+                }
+            }
+            let (Some(window_value), Some((worst_value, worst_sample))) =
+                (window.quantile(quantile), worst)
+            else {
+                return unmeasured(SlaGap::NoObservations, None);
+            };
+            let latest = interval(last)
+                .quantile(quantile)
+                .map_or(Latest::Nothing, |value| {
+                    Latest::Reading(saturating_i64(value))
+                });
+            (
+                Some(saturating_i64(window_value)),
+                worst_sample.evidence_refs.first().cloned(),
+                Breach::WorstInterval(saturating_i64(worst_value)),
+                latest,
+            )
         }
     };
     let Some(limit) = limit else {
@@ -860,23 +1085,26 @@ fn verdict(
             budget: None,
             gap: Some(SlaGap::BudgetNotFixed),
             evidence_ref,
+            latest_breach: false,
         };
     };
     let Some(observed_value) = observed else {
         return unmeasured(SlaGap::WindowTooShort, None);
     };
-    let status = if observed_value <= limit {
-        SlaStatus::Pass
-    } else if metric.kind() == MetricKind::Gauge
-        && metric
-            .series()
-            .and_then(|series| MemorySummary::over(samples, series))
-            .is_some_and(|summary| i64::try_from(summary.p95_bytes).unwrap_or(i64::MAX) <= limit)
-    {
+    let status = match breach {
+        _ if observed_value <= limit => match breach {
+            // The window held; one interval of it did not.
+            Breach::WorstInterval(worst) if worst > limit => SlaStatus::Warn,
+            _ => SlaStatus::Pass,
+        },
         // The peak broke the budget and the p95 absorbed it: transient.
-        SlaStatus::Warn
-    } else {
-        SlaStatus::Fail
+        Breach::AbsorbedBy(p95) if p95 <= limit => SlaStatus::Warn,
+        _ => SlaStatus::Fail,
+    };
+    let latest_breach = match latest {
+        Latest::Reading(value) => value > limit,
+        Latest::Rise { now, before } => now > limit && now > before,
+        Latest::Nothing => false,
     };
     SlaVerdict {
         axis,
@@ -886,7 +1114,14 @@ fn verdict(
         budget: Some(limit),
         gap: None,
         evidence_ref,
+        latest_breach,
     }
+}
+
+/// An unsigned reading or limit in the report's signed unit, saturating at
+/// [`i64::MAX`] for the reason [`SlaBudget::limit`] gives.
+fn saturating_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
 }
 
 /// MiB/hour → bytes over `hours`, rounded to the nearest byte.

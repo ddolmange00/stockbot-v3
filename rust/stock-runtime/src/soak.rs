@@ -1,11 +1,16 @@
 //! Pure IMP-90 sample reduction. All times, counters and evidence come from the
 //! caller. A fixture report is never evidence of an actual five-day host run.
 //! Counters are cumulative across process restarts, not process-local deltas.
+//!
+//! The two accumulators here, [`LatencyHistogram`] and [`LatencyRing`], are
+//! pure in the same sense: they are handed durations and never read a clock,
+//! so the collector that feeds them owns every instant.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::release::{EvidenceRef, ReleaseBundleIdentity};
 use crate::restore::RestoreDrillReport;
+use crate::sla::{MeasuredMetrics, SlaMetric};
 
 /// Required uninterrupted observation window, in monotonic nanoseconds.
 pub const FIVE_DAYS_NS: u64 = 5 * 24 * 60 * 60 * 1_000_000_000;
@@ -73,6 +78,41 @@ pub struct SoakSpec {
     pub max_private_commit_bytes: u64,
     /// Release-specific prerequisite evidence. References are not fetched here.
     pub prerequisites: BTreeMap<SoakPrerequisite, EvidenceRef>,
+    /// The metrics the collector that took the samples actually produces
+    /// (`stock_host::observability::Sampler::measured`). An acceptance axis
+    /// judged from a count nobody took is not accepted
+    /// ([`SoakSpec::unmeasured_axes`]): `IMP-90` forbids claiming a run was
+    /// stable on metrics that did not exist.
+    pub measured: MeasuredMetrics,
+}
+
+/// The acceptance axes [`SoakReport::reduce`] judges from a counted quantity,
+/// each named by the SLA metric its producer is declared under.
+///
+/// A count of zero on one of these is a statement only when something was
+/// counting. Duplicate orders, orphan workers and unexplained reconcile
+/// divergences are `IMP-90` Acceptance lines, the two deadline counts are its
+/// "PM/execution SLA budget", and an unexpected restart resets the window
+/// (§13).
+pub const COUNTED_ACCEPTANCE_AXES: [SlaMetric; 6] = [
+    SlaMetric::DuplicateOrders,
+    SlaMetric::Restarts,
+    SlaMetric::OrphanCount,
+    SlaMetric::ReconcileDivergences,
+    SlaMetric::PmDeadlineMisses,
+    SlaMetric::ExecutionDeadlineMisses,
+];
+
+impl SoakSpec {
+    /// The counted acceptance axes the collector declared no producer for, in
+    /// [`COUNTED_ACCEPTANCE_AXES`] order. A window with any of them can be
+    /// reduced and reported, never accepted.
+    pub fn unmeasured_axes(&self) -> Vec<SlaMetric> {
+        COUNTED_ACCEPTANCE_AXES
+            .into_iter()
+            .filter(|metric| !self.measured.contains(*metric))
+            .collect()
+    }
 }
 
 /// Run-wide monotonically increasing counters; a restart cannot erase history.
@@ -174,6 +214,11 @@ pub struct SoakSample {
     pub private_commit_bytes: u64,
     /// Host/process resource gauges from the same observation.
     pub gauges: ResourceGauges,
+    /// `ARCHITECTURE.md` §2-b POSITION and REACTION latency over the interval
+    /// that ends at this sample. Required like every other field: a row written
+    /// before these axes existed is refused rather than read as "nothing was
+    /// observed", which it never said.
+    pub semantic: SemanticLatencies,
     /// Run-wide counters, preserved across restarts.
     pub counters: SoakCounters,
     /// Orphans observed now; the reducer retains the maximum, not just the last.
@@ -204,14 +249,348 @@ pub struct ResourceGauges {
     pub provider_requests: u64,
     /// Active logical subscriptions.
     pub websocket_subscriptions: u64,
-    /// SQLite WAL bytes.
-    pub wal_bytes: u64,
+    /// SQLite WAL bytes, or `None` when the collector could not read them. A
+    /// missing WAL file is a real zero (SQLite removes it on a clean
+    /// checkpoint); a state directory that could not be read is not.
+    pub wal_bytes: Option<u64>,
     /// Parquet bytes.
     pub parquet_bytes: u64,
     /// Decision latency p95, nanoseconds.
     pub decision_p95_ns: u64,
     /// Decision latency p99, nanoseconds.
     pub decision_p99_ns: u64,
+}
+
+/// Which latency quantile a caller asks a [`LatencyHistogram`] for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Quantile {
+    /// Nearest-rank 95th percentile.
+    P95,
+    /// Nearest-rank 99th percentile.
+    P99,
+}
+
+impl Quantile {
+    /// One observation in `per` may rank above the quantile.
+    const fn per(self) -> u64 {
+        match self {
+            Quantile::P95 => 20,
+            Quantile::P99 => 100,
+        }
+    }
+}
+
+/// The 1-based nearest rank of a quantile over `n` observations:
+/// `n − ⌊n / per⌋`, which is `⌈q·n⌉`. The one rank rule every percentile in
+/// this module uses, so "p95" means one thing across all of them.
+const fn nearest_rank(n: u64, per: u64) -> u64 {
+    n - n / per
+}
+
+/// Nearest-rank quantile of an ascending, non-empty series.
+fn nearest_in_sorted(sorted: &[u64], quantile: Quantile) -> u64 {
+    let n = sorted.len();
+    sorted[n - n / quantile.per() as usize - 1]
+}
+
+/// Sub-buckets per power of two in a [`LatencyHistogram`].
+const SUB_BUCKET_BITS: u32 = 4;
+const SUB_BUCKETS: u64 = 1 << SUB_BUCKET_BITS;
+/// Values below this are a bucket of their own, one nanosecond wide.
+const EXACT_BELOW: u64 = 2 * SUB_BUCKETS;
+
+/// Layout tag every serialized [`LatencyHistogram`] carries. A histogram
+/// written under another bucket rule is refused rather than read with the
+/// wrong bucket widths; changing the rule changes this string.
+pub const LATENCY_HISTOGRAM_LAYOUT: &str = "log2_sub16.v1";
+
+/// The bucket a duration falls in.
+///
+/// Durations below 32 ns are exact. Above that every power of two
+/// `[2^k, 2^(k+1))` is cut into 16 equal buckets, so a bucket is at most
+/// `1/16` as wide as its own lower bound. Integer arithmetic only: the same
+/// duration lands in the same bucket on every host, and 976 buckets cover
+/// every `u64`.
+fn bucket_of(value_ns: u64) -> u16 {
+    if value_ns < EXACT_BELOW {
+        return value_ns as u16;
+    }
+    let msb = 63 - value_ns.leading_zeros();
+    let shift = msb - SUB_BUCKET_BITS;
+    ((u64::from(shift) + 1) * SUB_BUCKETS + ((value_ns >> shift) - SUB_BUCKETS)) as u16
+}
+
+/// Smallest duration in a bucket.
+fn bucket_lower(bucket: u16) -> u64 {
+    let bucket = u64::from(bucket);
+    if bucket < EXACT_BELOW {
+        return bucket;
+    }
+    (SUB_BUCKETS + bucket % SUB_BUCKETS) << (bucket / SUB_BUCKETS - 1)
+}
+
+/// Largest duration in a bucket — the value a quantile reports.
+fn bucket_upper(bucket: u16) -> u64 {
+    let lower = bucket_lower(bucket);
+    let bucket = u64::from(bucket);
+    if bucket < EXACT_BELOW {
+        return lower;
+    }
+    lower + ((1_u64 << (bucket / SUB_BUCKETS - 1)) - 1)
+}
+
+/// The latency of one workload over one sample interval, as a histogram of
+/// every observation in it — `ARCHITECTURE.md` §2-b POSITION or REACTION,
+/// `IMP-90` §11 "decision latency p95/p99".
+///
+/// A histogram and not a pair of percentiles, for two reasons:
+///
+/// * **Nothing is dropped.** Every observation lands in a bucket, so the count
+///   and the quantiles describe the same set however many observations an
+///   interval holds. A bounded list of recent values would keep the count and
+///   lose the old slow ones — a pass read off a sample that forgot its breach.
+/// * **Intervals merge.** A window's quantile is the quantile of the merged
+///   histograms, so an interval with a thousand observations weighs a thousand
+///   times one with a single observation. A percentile of per-interval
+///   percentiles cannot do that.
+///
+/// The price is resolution, bounded and on the safe side: a quantile reports
+/// the largest duration of the bucket the rank falls in, which overstates the
+/// true value by less than 1/16 (6.25 %, inside 2^(1/8) ≈ 9.05 %) and never
+/// understates it. An interval in which the workload never ran is the empty
+/// histogram: no observation, no quantile, never a zero.
+///
+/// The counts are private; a value is built by [`LatencyHistogram::record`]
+/// and [`LatencyHistogram::merge`], or read back from JSON through the checks
+/// of [`LatencyHistogramWire`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "LatencyHistogramWire", into = "LatencyHistogramWire")]
+pub struct LatencyHistogram {
+    counts: BTreeMap<u16, u64>,
+}
+
+impl LatencyHistogram {
+    /// The interval in which the workload never ran.
+    pub const EMPTY: LatencyHistogram = LatencyHistogram {
+        counts: BTreeMap::new(),
+    };
+
+    /// Counts one duration, nanoseconds. The caller owns the clock.
+    pub fn record(&mut self, elapsed_ns: u64) {
+        let count = self.counts.entry(bucket_of(elapsed_ns)).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
+    /// Adds every observation of `other`. Order-free: merging A then B equals
+    /// merging B then A, bucket by bucket.
+    pub fn merge(&mut self, other: &LatencyHistogram) {
+        for (&bucket, &count) in &other.counts {
+            let held = self.counts.entry(bucket).or_insert(0);
+            *held = held.saturating_add(count);
+        }
+    }
+
+    /// Every observation counted.
+    pub fn observations(&self) -> u64 {
+        self.counts
+            .values()
+            .fold(0_u64, |total, count| total.saturating_add(*count))
+    }
+
+    /// Whether nothing was observed.
+    pub fn is_empty(&self) -> bool {
+        self.counts.is_empty()
+    }
+
+    /// The nearest-rank quantile: the largest duration of the bucket holding
+    /// the `⌈q·n⌉`-th observation. `None` when nothing was observed.
+    pub fn quantile(&self, quantile: Quantile) -> Option<u64> {
+        let rank = nearest_rank(self.observations(), quantile.per());
+        let mut seen = 0_u64;
+        self.counts.iter().find_map(|(&bucket, &count)| {
+            seen = seen.saturating_add(count);
+            (seen >= rank).then(|| bucket_upper(bucket))
+        })
+    }
+
+    /// Nearest-rank p95, nanoseconds; `None` when nothing was observed.
+    pub fn p95_ns(&self) -> Option<u64> {
+        self.quantile(Quantile::P95)
+    }
+
+    /// Nearest-rank p99, nanoseconds; `None` when nothing was observed.
+    pub fn p99_ns(&self) -> Option<u64> {
+        self.quantile(Quantile::P99)
+    }
+
+    /// `(lowest, highest, count)` of every non-empty bucket, ascending.
+    pub fn buckets(&self) -> impl Iterator<Item = (u64, u64, u64)> + '_ {
+        self.counts
+            .iter()
+            .map(|(&bucket, &count)| (bucket_lower(bucket), bucket_upper(bucket), count))
+    }
+}
+
+/// Serde form of [`LatencyHistogram`]: the layout tag, the total, and the
+/// non-empty buckets as `[lowest duration, count]`. Every field is re-validated
+/// on the way in.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LatencyHistogramWire {
+    /// [`LATENCY_HISTOGRAM_LAYOUT`].
+    pub layout: String,
+    /// Every observation in the interval; the sum of the bucket counts.
+    pub observations: u64,
+    /// `[lowest duration of the bucket, count]`, ascending, counts ≥ 1.
+    pub buckets: Vec<(u64, u64)>,
+}
+
+impl TryFrom<LatencyHistogramWire> for LatencyHistogram {
+    type Error = SoakError;
+
+    /// # Errors
+    ///
+    /// [`SoakError::Invalid`] for another layout, a bucket boundary this layout
+    /// does not have, buckets out of order or repeated, an empty bucket, or a
+    /// total that is not the sum of the buckets.
+    fn try_from(wire: LatencyHistogramWire) -> Result<Self, Self::Error> {
+        if wire.layout != LATENCY_HISTOGRAM_LAYOUT {
+            return Err(SoakError::Invalid(format!(
+                "latency histogram: layout {:?} is not {LATENCY_HISTOGRAM_LAYOUT}",
+                wire.layout
+            )));
+        }
+        let mut counts = BTreeMap::new();
+        let mut total = 0_u64;
+        let mut previous: Option<u64> = None;
+        for (lower, count) in wire.buckets {
+            let bucket = bucket_of(lower);
+            if bucket_lower(bucket) != lower {
+                return Err(SoakError::Invalid(format!(
+                    "latency histogram: {lower} ns is not a bucket boundary"
+                )));
+            }
+            if previous.is_some_and(|previous| previous >= lower) {
+                return Err(SoakError::Invalid(
+                    "latency histogram: buckets out of order or repeated".into(),
+                ));
+            }
+            if count == 0 {
+                return Err(SoakError::Invalid(
+                    "latency histogram: an empty bucket is not written".into(),
+                ));
+            }
+            total = total.checked_add(count).ok_or_else(|| {
+                SoakError::Invalid("latency histogram: bucket counts overflow".into())
+            })?;
+            counts.insert(bucket, count);
+            previous = Some(lower);
+        }
+        if total != wire.observations {
+            return Err(SoakError::Invalid(format!(
+                "latency histogram: {} observations declared, {total} in the buckets",
+                wire.observations
+            )));
+        }
+        Ok(LatencyHistogram { counts })
+    }
+}
+
+impl From<LatencyHistogram> for LatencyHistogramWire {
+    fn from(histogram: LatencyHistogram) -> Self {
+        LatencyHistogramWire {
+            layout: LATENCY_HISTOGRAM_LAYOUT.to_string(),
+            observations: histogram.observations(),
+            buckets: histogram
+                .counts
+                .iter()
+                .map(|(&bucket, &count)| (bucket_lower(bucket), count))
+                .collect(),
+        }
+    }
+}
+
+/// The two `ARCHITECTURE.md` §2-b workloads the host times end to end, each over
+/// the interval that ends at its sample.
+///
+/// THROUGHPUT — whole-universe processing — has no slot: nothing times it yet,
+/// and [`crate::sla`] reports its metric `NO_PRODUCER` rather than let it borrow
+/// one of these.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticLatencies {
+    /// Position change → intent (§2-b POSITION).
+    pub position: LatencyHistogram,
+    /// Market change → candidate re-evaluation (§2-b REACTION).
+    pub reaction: LatencyHistogram,
+}
+
+impl SemanticLatencies {
+    /// Neither workload ran in the interval.
+    pub const UNOBSERVED: SemanticLatencies = SemanticLatencies {
+        position: LatencyHistogram::EMPTY,
+        reaction: LatencyHistogram::EMPTY,
+    };
+}
+
+/// The host service-loop window behind [`ResourceGauges::decision_p95_ns`] and
+/// [`ResourceGauges::decision_p99_ns`]: the last `capacity` step durations.
+///
+/// Bounded because every queue and cache is (`IMP-40` §3). Once full, each new
+/// step replaces the oldest, and the quantiles are exact over what is held — a
+/// sliding window over recent steps, read at every sample and never emptied.
+/// The §2-b workloads do not use it: an interval's workload latency must count
+/// every observation, which is what [`LatencyHistogram`] is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LatencyRing {
+    retained: Vec<u64>,
+    next: usize,
+    capacity: usize,
+}
+
+impl LatencyRing {
+    /// An empty ring that holds at most `capacity` durations.
+    ///
+    /// # Errors
+    ///
+    /// [`SoakError::Invalid`] for a capacity of zero: a ring that can hold
+    /// nothing has no quantile to give.
+    pub fn new(capacity: usize) -> Result<LatencyRing, SoakError> {
+        if capacity == 0 {
+            return Err(SoakError::Invalid(
+                "a latency ring needs room for one observation".into(),
+            ));
+        }
+        Ok(LatencyRing {
+            retained: Vec::with_capacity(capacity),
+            next: 0,
+            capacity,
+        })
+    }
+
+    /// Records one duration, nanoseconds. The caller owns the clock.
+    pub fn note(&mut self, elapsed_ns: u64) {
+        if self.retained.len() < self.capacity {
+            self.retained.push(elapsed_ns);
+            return;
+        }
+        self.retained[self.next] = elapsed_ns;
+        self.next = (self.next + 1) % self.capacity;
+    }
+
+    /// Nearest-rank p95 and p99 of the durations held, or `None` when the
+    /// ring holds none.
+    pub fn quantiles(&self) -> Option<(u64, u64)> {
+        if self.retained.is_empty() {
+            return None;
+        }
+        let mut sorted = self.retained.clone();
+        sorted.sort_unstable();
+        Some((
+            nearest_in_sorted(&sorted, Quantile::P95),
+            nearest_in_sorted(&sorted, Quantile::P99),
+        ))
+    }
 }
 
 /// Regression over every sample, plus nearest-rank p95 and peak.
@@ -266,7 +645,7 @@ impl MemorySummary {
         }
         Some(MemorySummary {
             peak_bytes: sorted[sorted.len() - 1],
-            p95_bytes: sorted[sorted.len() - sorted.len() / 20 - 1],
+            p95_bytes: nearest_in_sorted(&sorted, Quantile::P95),
             slope_mib_per_hour: numerator / denominator,
         })
     }
@@ -304,6 +683,10 @@ pub enum SoakResult {
     FixtureWindowSatisfied,
     /// Valid observations, but less than five days of contiguous coverage.
     Incomplete,
+    /// Valid observations, but at least one counted acceptance axis had no
+    /// producer ([`SoakReport::unmeasured`]): however long the window, a zero
+    /// nobody counted cannot be accepted.
+    NotMeasured,
     /// Safety/budget failure; retain evidence and begin a fresh run after repair.
     ResetRequired,
 }
@@ -322,6 +705,7 @@ pub struct SoakReport {
     max_orphan_count: u64,
     incidents: Vec<SoakIncident>,
     failures: Vec<SoakFailure>,
+    unmeasured: Vec<SlaMetric>,
     result: SoakResult,
     evidence_refs: Vec<EvidenceRef>,
 }
@@ -471,8 +855,14 @@ impl SoakReport {
                 failures.push(reason);
             }
         }
+        // A failure outranks an unmeasured axis: a positive count is evidence
+        // whoever declared it. An unmeasured axis outranks a short window,
+        // because more days cannot make it acceptable.
+        let unmeasured = spec.unmeasured_axes();
         let result = if !failures.is_empty() {
             SoakResult::ResetRequired
+        } else if !unmeasured.is_empty() {
+            SoakResult::NotMeasured
         } else if elapsed_ns < FIVE_DAYS_NS {
             SoakResult::Incomplete
         } else if spec.origin == SampleOrigin::OfflineFixture {
@@ -494,6 +884,7 @@ impl SoakReport {
             max_orphan_count,
             incidents,
             failures,
+            unmeasured,
             result,
             evidence_refs: refs.into_iter().collect(),
         })
@@ -522,6 +913,10 @@ impl SoakReport {
     /// All failed safety/acceptance axes.
     pub fn failures(&self) -> &[SoakFailure] {
         &self.failures
+    }
+    /// Counted acceptance axes the collector had no producer for.
+    pub fn unmeasured(&self) -> &[SlaMetric] {
+        &self.unmeasured
     }
     /// Maximum orphans observed, including transient orphans.
     pub const fn max_orphan_count(&self) -> u64 {

@@ -32,7 +32,9 @@
 //! absence is [`crate::service::ClockHealth`]'s decision, and it is fail-closed:
 //! unknown, stale and skewed all block new risk while leaving protective,
 //! reduce, exit, reconcile, drain and kill callable.
+use std::collections::BTreeMap;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -43,11 +45,15 @@ use crate::service::{HostError, Result};
 /// IMP-90 §11). The boot takes its first measurement immediately.
 pub const MEASUREMENT_INTERVAL_NS: i64 = 60_000_000_000;
 
-/// Five consecutive missed measurements before a held one stops counting as
-/// current. The tolerance exists so that ordinary packet loss does not block
-/// trading, and it is bounded so that a time source that has genuinely gone
-/// away does. `[U]` — derived from the sample interval, not measured.
-pub const DEFAULT_MAX_AGE_NS: i64 = MEASUREMENT_INTERVAL_NS * 5;
+/// Fifteen consecutive missed measurements (15 minutes) before a held one stops
+/// counting as current. The tolerance exists so that ordinary packet loss does
+/// not block trading, and it is bounded so that a time source that has
+/// genuinely gone away does. `[U]` prior, derived rather than measured: a
+/// crystal oscillator within 100 ppm drifts at most 90 ms in 15 minutes — an
+/// order below [`DEFAULT_SKEW_BUDGET_NS`] — and 15 minutes is also where
+/// `IMP-40` §17 stops new entries on stale market data, so the two staleness
+/// clocks agree.
+pub const DEFAULT_MAX_AGE_NS: i64 = MEASUREMENT_INTERVAL_NS * 15;
 
 /// `[U]` — **unmeasured**. IN-0014 P0-6 requires "허용 skew 예산" but names no
 /// number, and this repository holds no prior for one. One second is the
@@ -58,7 +64,10 @@ pub const DEFAULT_MAX_AGE_NS: i64 = MEASUREMENT_INTERVAL_NS * 5;
 pub const DEFAULT_SKEW_BUDGET_NS: i64 = 1_000_000_000;
 
 const DEFAULT_TIMEOUT_NS: i64 = 2_000_000_000;
-const DEFAULT_MAX_RTT_NS: i64 = 250_000_000;
+/// An SNTP offset is uncertain by at most half the round trip (RFC 5905 §8), so
+/// 200 ms bounds the error at 100 ms — the one-way delay Microsoft's support
+/// boundary assumes for a 1 s accuracy target. `[U]` prior, not measured.
+const DEFAULT_MAX_RTT_NS: i64 = 200_000_000;
 
 /// RFC 4330 §4: the SNTP message is 48 octets; an authenticated reply appends a
 /// key identifier and message digest, which this client does not verify and
@@ -83,6 +92,7 @@ const NANOS_PER_SEC_U64: u64 = 1_000_000_000;
 /// health document, so each one names a distinct operator action.
 pub const NO_SERVER_DECLARED: &str = "CLOCK_SYNC_NO_SERVER_DECLARED";
 pub const SERVER_UNRESOLVED: &str = "CLOCK_SYNC_SERVER_UNRESOLVED";
+pub const RESOLVE_TIMEOUT: &str = "CLOCK_SYNC_RESOLVE_TIMEOUT";
 pub const SOCKET_UNAVAILABLE: &str = "CLOCK_SYNC_SOCKET_UNAVAILABLE";
 pub const SEND_FAILED: &str = "CLOCK_SYNC_SEND_FAILED";
 pub const NO_REPLY: &str = "CLOCK_SYNC_NO_REPLY";
@@ -106,11 +116,11 @@ pub const SERVER_TIME_UNUSABLE: &str = "CLOCK_SYNC_SERVER_TIME_UNUSABLE";
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct ClockSyncPolicy {
-    /// `host:port` of every server that may answer. All of them are asked and
-    /// the lowest round trip wins, because the shortest path carries the
-    /// smallest offset error.
+    /// `host:port` of every server that may answer. All of them are asked; with
+    /// three or more answers the median offset wins, with fewer the shortest
+    /// round trip (`select`).
     pub servers: Vec<String>,
-    /// Send/receive deadline per server.
+    /// Name-lookup, send and receive deadline per server.
     pub timeout_ns: i64,
     /// Widest round trip whose offset estimate is still accepted.
     pub max_rtt_ns: i64,
@@ -124,9 +134,16 @@ pub struct ClockSyncPolicy {
 impl Default for ClockSyncPolicy {
     fn default() -> Self {
         Self {
+            // Four independent operators that publish free public NTP for any
+            // use (RFC 8633 §3.2 asks for at least four sources, §3.6 for ones
+            // the operator permits): losing one or two still leaves an answer.
+            // Some public services smear leap seconds; a smear departs from UTC
+            // by at most 0.5 s, inside the 1 s budget below.
             servers: vec![
                 "time.windows.com:123".to_string(),
                 "time.nist.gov:123".to_string(),
+                "time.cloudflare.com:123".to_string(),
+                "time.google.com:123".to_string(),
             ],
             timeout_ns: DEFAULT_TIMEOUT_NS,
             max_rtt_ns: DEFAULT_MAX_RTT_NS,
@@ -138,16 +155,24 @@ impl Default for ClockSyncPolicy {
 
 impl ClockSyncPolicy {
     /// A declared-but-unusable policy refuses the deployment instead of
-    /// silently blocking every new position forever: an empty server list or a
-    /// non-positive deadline can never produce a HEALTHY verdict, and an
-    /// operator has to learn that from the boot, not from a month of refusals.
+    /// silently blocking every new position forever, and an operator has to
+    /// learn that from the boot, not from a month of refusals. Each refusal is
+    /// a policy that can never produce a HEALTHY verdict:
+    ///
+    /// * an empty server list, or a non-positive deadline or round trip;
+    /// * a skew budget of zero or less — every SNTP offset is uncertain by half
+    ///   its round trip (RFC 5905 §8), so no real measurement is ever exactly
+    ///   zero;
+    /// * a maximum age shorter than [`MEASUREMENT_INTERVAL_NS`] — a measurement
+    ///   would go stale before the next one is due, so the clock would be STALE
+    ///   between every pair of measurements.
     pub fn verify(&self) -> Result<()> {
         if self.servers.is_empty()
             || self.servers.iter().any(String::is_empty)
             || self.timeout_ns <= 0
             || self.max_rtt_ns <= 0
-            || self.skew_budget_ns < 0
-            || self.max_age_ns <= 0
+            || self.skew_budget_ns <= 0
+            || self.max_age_ns < MEASUREMENT_INTERVAL_NS
         {
             return Err(HostError::Contract(
                 "deployment clock_sync fields out of contract",
@@ -279,57 +304,132 @@ pub fn interpret(
     })
 }
 
+/// Looks a `host:port` up. A plain function so a golden can stand in a
+/// resolver that hangs.
+type Resolver = fn(&str) -> std::io::Result<Vec<SocketAddr>>;
+
+fn system_resolver(server: &str) -> std::io::Result<Vec<SocketAddr>> {
+    server.to_socket_addrs().map(Iterator::collect)
+}
+
+/// A name lookup still running, and the channel its answer arrives on.
+type PendingLookup = mpsc::Receiver<std::io::Result<Vec<SocketAddr>>>;
+
 /// The SNTP client itself: policy in, one verdict or one reason code out.
+///
+/// It keeps two pieces of state between measurements, both bounded by the
+/// declared server list: the servers that answered with a kiss-o'-death and
+/// are not asked again until the policy window has passed, and the name
+/// lookups that outlived their deadline and are still running.
 pub struct ClockSyncProbe {
     policy: ClockSyncPolicy,
+    /// Server → the monotonic instant it may be asked again.
+    silenced: BTreeMap<String, i64>,
+    /// Server → its lookup still running past its deadline. At most one each.
+    lookups: BTreeMap<String, PendingLookup>,
+    resolver: Resolver,
 }
 
 impl ClockSyncProbe {
-    pub const fn new(policy: ClockSyncPolicy) -> Self {
-        Self { policy }
+    pub fn new(policy: ClockSyncPolicy) -> Self {
+        Self::with_resolver(policy, system_resolver)
     }
 
-    /// Asks every declared server and keeps the answer that travelled the
-    /// shortest path. `monotonic_ns` is the caller's monotonic reading at the
-    /// start of the exchange; it dates the verdict and never comes from the
-    /// wall clock being judged.
+    fn with_resolver(policy: ClockSyncPolicy, resolver: Resolver) -> Self {
+        Self {
+            policy,
+            silenced: BTreeMap::new(),
+            lookups: BTreeMap::new(),
+            resolver,
+        }
+    }
+
+    /// Asks every declared server and keeps one answer (`select`: the median
+    /// offset of three or more, else the shortest round trip).
+    /// `monotonic_ns` is the caller's monotonic reading at the start of the
+    /// exchange; it dates the verdict and the kiss-o'-death silences, and
+    /// never comes from the wall clock being judged.
+    ///
+    /// A server that answered with a kiss-o'-death is not asked again for
+    /// `max_age_ns` (RFC 5905 §7.4: a client told DENY, RSTR or RATE must stop
+    /// or slow down); until then it counts as refusing for that reason.
     ///
     /// When no server answers, the reason from the first one asked is returned:
     /// refusing to invent a number is the whole point of this module.
     pub fn measure(
-        &self,
+        &mut self,
         monotonic_ns: i64,
     ) -> std::result::Result<ClockSyncVerdict, &'static str> {
         let mut first_failure = None;
-        let mut best: Option<ClockSyncVerdict> = None;
-        for server in &self.policy.servers {
-            match self.ask(server, monotonic_ns) {
+        let mut answers = Vec::new();
+        for server in self.policy.servers.clone() {
+            if self
+                .silenced
+                .get(&server)
+                .is_some_and(|until| monotonic_ns < *until)
+            {
+                first_failure.get_or_insert(KISS_OF_DEATH);
+                continue;
+            }
+            match self.ask(&server, monotonic_ns) {
                 Ok(verdict) => {
-                    if best
-                        .as_ref()
-                        .is_none_or(|held| verdict.rtt_ns < held.rtt_ns)
-                    {
-                        best = Some(verdict);
-                    }
+                    self.silenced.remove(&server);
+                    answers.push(verdict);
                 }
                 Err(reason) => {
+                    if reason == KISS_OF_DEATH {
+                        let until = monotonic_ns.saturating_add(self.policy.max_age_ns);
+                        self.silenced.insert(server, until);
+                    }
                     first_failure.get_or_insert(reason);
                 }
             }
         }
-        best.ok_or(first_failure.unwrap_or(NO_SERVER_DECLARED))
+        select(answers).ok_or(first_failure.unwrap_or(NO_SERVER_DECLARED))
+    }
+
+    /// The server's first address, looked up off this thread under the policy
+    /// deadline.
+    ///
+    /// A lookup that outlives its deadline keeps running and keeps its slot:
+    /// the next measurement waits on that same lookup again instead of starting
+    /// a second one, so a resolver that hangs costs one deadline per
+    /// measurement and holds at most one thread per server.
+    fn resolve(&mut self, server: &str) -> std::result::Result<SocketAddr, &'static str> {
+        let pending = match self.lookups.remove(server) {
+            Some(pending) => pending,
+            None => {
+                let (send, receive) = mpsc::sync_channel(1);
+                let resolver = self.resolver;
+                let name = server.to_string();
+                std::thread::Builder::new()
+                    .name("clock-sync-resolve".to_string())
+                    .spawn(move || {
+                        // The probe may have been dropped while the lookup ran;
+                        // an answer nobody waits for is let go with its thread.
+                        let _ = send.send(resolver(&name));
+                    })
+                    .map_err(|_| SERVER_UNRESOLVED)?;
+                receive
+            }
+        };
+        let deadline = Duration::from_nanos(self.policy.timeout_ns.unsigned_abs());
+        match pending.recv_timeout(deadline) {
+            Ok(Ok(addresses)) => addresses.into_iter().next().ok_or(SERVER_UNRESOLVED),
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => Err(SERVER_UNRESOLVED),
+            Err(RecvTimeoutError::Timeout) => {
+                self.lookups.insert(server.to_string(), pending);
+                Err(RESOLVE_TIMEOUT)
+            }
+        }
     }
 
     fn ask(
-        &self,
+        &mut self,
         server: &str,
         monotonic_ns: i64,
     ) -> std::result::Result<ClockSyncVerdict, &'static str> {
-        let address = server
-            .to_socket_addrs()
-            .map_err(|_| SERVER_UNRESOLVED)?
-            .next()
-            .ok_or(SERVER_UNRESOLVED)?;
+        let address = self.resolve(server)?;
         let any = if address.is_ipv4() {
             SocketAddr::from(([0, 0, 0, 0], 0))
         } else {
@@ -362,6 +462,32 @@ impl ClockSyncProbe {
     }
 }
 
+/// The one answer a measurement reports.
+///
+/// With three or more answers the median offset wins — for an even count, the
+/// middle answer with the shorter round trip. A falseticker, a server whose
+/// clock is wrong however short its path, sits at one end of the order and
+/// cannot move the middle: this is the simplest form of RFC 5905's selection
+/// (intersection) idea, trusting what the majority agrees on. With one or two
+/// answers there is no majority, and the shortest round trip wins, because
+/// the shortest path carries the smallest offset error (RFC 5905 §8: at most
+/// half the round trip). Ties keep the declaration order.
+fn select(mut answers: Vec<ClockSyncVerdict>) -> Option<ClockSyncVerdict> {
+    if answers.len() < 3 {
+        return answers.into_iter().min_by_key(|answer| answer.rtt_ns);
+    }
+    answers.sort_by_key(|answer| answer.offset_ns);
+    let middle = answers.len() / 2;
+    let chosen = if answers.len().is_multiple_of(2)
+        && answers[middle - 1].rtt_ns <= answers[middle].rtt_ns
+    {
+        middle - 1
+    } else {
+        middle
+    };
+    Some(answers.swap_remove(chosen))
+}
+
 /// The measurement loop, off the service tick.
 ///
 /// A blocking socket read belongs on its own thread: an unreachable time server
@@ -375,7 +501,7 @@ pub struct ClockSyncWorker {
 impl ClockSyncWorker {
     /// Measures once immediately, then every `MEASUREMENT_INTERVAL_NS`.
     /// `origin` is the instant the caller's monotonic frame counts from.
-    pub fn spawn(probe: ClockSyncProbe, origin: std::time::Instant) -> Self {
+    pub fn spawn(mut probe: ClockSyncProbe, origin: std::time::Instant) -> Self {
         let (send, samples) = std::sync::mpsc::sync_channel(1);
         let interval = Duration::from_nanos(MEASUREMENT_INTERVAL_NS.unsigned_abs());
         std::thread::spawn(move || {
@@ -449,4 +575,220 @@ fn from_ntp(raw: u64) -> std::result::Result<i64, &'static str> {
         .and_then(|s| s.checked_add(nanos))
         .ok_or(SERVER_TIME_UNUSABLE)?;
     i64::try_from(total).map_err(|_| SERVER_TIME_UNUSABLE)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    use super::*;
+
+    const MS: i64 = 1_000_000;
+
+    fn answer(source: &str, offset_ns: i64, rtt_ns: i64) -> ClockSyncVerdict {
+        ClockSyncVerdict {
+            source: source.to_string(),
+            offset_ns,
+            rtt_ns,
+            measured_mono_ns: 0,
+            measured_unix_ns: 0,
+        }
+    }
+
+    /// Three servers, one ten minutes wrong on the shortest path: the median
+    /// ignores it on either side. Under the shortest-round-trip rule it would
+    /// have won both times.
+    #[test]
+    fn three_answers_take_the_median_offset_and_a_falseticker_is_ignored() {
+        for liar in [600_000 * MS, -600_000 * MS] {
+            let picked = select(vec![
+                answer("a", 4 * MS, 40 * MS),
+                answer("liar", liar, MS),
+                answer("b", 6 * MS, 30 * MS),
+            ])
+            .expect("three answers");
+            assert_ne!(picked.source, "liar", "{liar}");
+            assert!(picked.offset_ns.abs() < 10 * MS, "{picked:?}");
+        }
+        // The middle of the offset order, whatever the declaration order.
+        let picked = select(vec![
+            answer("high", 9 * MS, MS),
+            answer("low", MS, MS),
+            answer("mid", 5 * MS, 90 * MS),
+        ])
+        .expect("three answers");
+        assert_eq!(picked.source, "mid");
+    }
+
+    /// Four answers have two middles; the one with the shorter path wins, and a
+    /// tie keeps the lower offset.
+    #[test]
+    fn four_answers_take_the_middle_pair_member_with_the_shorter_path() {
+        let answers = |left_rtt, right_rtt| {
+            vec![
+                answer("liar", 600_000 * MS, MS),
+                answer("a", 2 * MS, 50 * MS),
+                answer("left", 4 * MS, left_rtt),
+                answer("right", 6 * MS, right_rtt),
+            ]
+        };
+        // Sorted by offset: a, left, right, liar — the middles are left and right.
+        assert_eq!(select(answers(30 * MS, 20 * MS)).unwrap().source, "right");
+        assert_eq!(select(answers(20 * MS, 30 * MS)).unwrap().source, "left");
+        assert_eq!(select(answers(20 * MS, 20 * MS)).unwrap().source, "left");
+    }
+
+    /// Below three there is no majority to trust, and the shortest path wins.
+    #[test]
+    fn fewer_than_three_answers_take_the_shortest_path() {
+        let two = select(vec![
+            answer("far", MS, 80 * MS),
+            answer("near", 7 * MS, 10 * MS),
+        ]);
+        assert_eq!(two.unwrap().source, "near");
+        let tie = select(vec![
+            answer("first", MS, 10 * MS),
+            answer("second", 2 * MS, 10 * MS),
+        ]);
+        assert_eq!(
+            tie.unwrap().source,
+            "first",
+            "a tie keeps declaration order"
+        );
+        assert_eq!(
+            select(vec![answer("only", 3 * MS, 99 * MS)])
+                .unwrap()
+                .source,
+            "only"
+        );
+        assert_eq!(select(Vec::new()), None);
+    }
+
+    /// `verify` refuses the two policies that can never be HEALTHY, each at its
+    /// boundary.
+    #[test]
+    fn verify_refuses_a_budget_nothing_meets_and_an_age_shorter_than_one_measurement() {
+        let policy = |skew_budget_ns, max_age_ns| ClockSyncPolicy {
+            skew_budget_ns,
+            max_age_ns,
+            ..ClockSyncPolicy::default()
+        };
+        assert!(ClockSyncPolicy::default().verify().is_ok());
+        assert!(policy(1, MEASUREMENT_INTERVAL_NS).verify().is_ok());
+        assert!(
+            policy(0, MEASUREMENT_INTERVAL_NS).verify().is_err(),
+            "skew 0"
+        );
+        assert!(
+            policy(-1, MEASUREMENT_INTERVAL_NS).verify().is_err(),
+            "skew < 0"
+        );
+        assert!(
+            policy(1, MEASUREMENT_INTERVAL_NS - 1).verify().is_err(),
+            "an age one nanosecond shorter than a measurement interval"
+        );
+    }
+
+    /// A loopback server that answers every request with a kiss-o'-death and
+    /// counts the requests.
+    fn kiss_of_death_server() -> (String, Arc<AtomicUsize>) {
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("a loopback socket");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("a read timeout");
+        let address = socket.local_addr().expect("an address").to_string();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            let mut request = [0_u8; MAX_REPLY_BYTES];
+            while let Ok((_, peer)) = socket.recv_from(&mut request) {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut reply = [0_u8; PACKET_BYTES];
+                reply[0] = 0b00_100_100; // LI 0, VN 4, mode 4 (server)
+                reply[1] = 0; // stratum 0: kiss-o'-death
+                reply[12..16].copy_from_slice(b"RATE");
+                if socket.send_to(&reply, peer).is_err() {
+                    return;
+                }
+            }
+        });
+        (address, asked)
+    }
+
+    /// A kiss-o'-death silences that server for the policy window, and only
+    /// that long.
+    #[test]
+    fn a_kiss_of_death_silences_the_server_for_the_policy_window() {
+        let (address, asked) = kiss_of_death_server();
+        let window = MEASUREMENT_INTERVAL_NS;
+        let mut probe = ClockSyncProbe::new(ClockSyncPolicy {
+            servers: vec![address],
+            max_age_ns: window,
+            ..ClockSyncPolicy::default()
+        });
+        assert_eq!(probe.measure(0), Err(KISS_OF_DEATH));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        // Inside the window the server is not asked, and still says why.
+        assert_eq!(probe.measure(window - 1), Err(KISS_OF_DEATH));
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "a silenced server was asked"
+        );
+
+        // At the end of the window it is asked again.
+        assert_eq!(probe.measure(window), Err(KISS_OF_DEATH));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    static SLOW_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A resolver that answers after 1.5 s, and counts how often it was asked.
+    fn slow_resolver(_: &str) -> std::io::Result<Vec<SocketAddr>> {
+        SLOW_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1_500));
+        Ok(vec![SocketAddr::from(([127, 0, 0, 1], 123))])
+    }
+
+    /// A lookup that hangs costs one deadline, not the measurement, and holds
+    /// one thread however often the probe asks; once it finishes, its answer is
+    /// used.
+    #[test]
+    fn a_hanging_lookup_costs_one_deadline_and_holds_one_thread() {
+        let server = "slow.invalid:123";
+        let mut probe = ClockSyncProbe::with_resolver(
+            ClockSyncPolicy {
+                servers: vec![server.to_string()],
+                timeout_ns: 20 * MS,
+                ..ClockSyncPolicy::default()
+            },
+            slow_resolver,
+        );
+        let started = Instant::now();
+        assert_eq!(probe.resolve(server), Err(RESOLVE_TIMEOUT));
+        assert!(
+            started.elapsed() < Duration::from_millis(1_000),
+            "the probe waited for the lookup: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(probe.resolve(server), Err(RESOLVE_TIMEOUT));
+        assert_eq!(
+            SLOW_LOOKUPS.load(Ordering::SeqCst),
+            1,
+            "a second lookup started while the first was running"
+        );
+        // The same lookup finishes and is used; no second one ever starts.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let resolved = loop {
+            match probe.resolve(server) {
+                Err(RESOLVE_TIMEOUT) if Instant::now() < deadline => continue,
+                other => break other,
+            }
+        };
+        assert_eq!(resolved, Ok(SocketAddr::from(([127, 0, 0, 1], 123))));
+        assert_eq!(SLOW_LOOKUPS.load(Ordering::SeqCst), 1);
+    }
 }

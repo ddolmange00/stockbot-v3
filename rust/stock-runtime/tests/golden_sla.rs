@@ -5,10 +5,12 @@
 //! and every boundary is checked at the limit, one above it and one below.
 use stock_runtime::sla::*;
 use stock_runtime::soak::{
-    MemorySummary, ResourceGauges, SampleOrigin, SoakCounters, SoakError, SoakSample,
+    LatencyHistogram, MemorySummary, ResourceGauges, SampleOrigin, SemanticLatencies, SoakCounters,
+    SoakError, SoakSample,
 };
 
 const MINUTE: u64 = 60_000_000_000;
+const MS: u64 = 1_000_000;
 const MIB: u64 = 1_048_576;
 const IDENTITY: &str = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
 
@@ -25,7 +27,12 @@ fn sample(sequence: u64) -> SoakSample {
         clock_healthy: true,
         rss_bytes: 100 * MIB,
         private_commit_bytes: 200 * MIB,
-        gauges: ResourceGauges::default(),
+        // A collector that read the WAL and found none: a real zero.
+        gauges: ResourceGauges {
+            wal_bytes: Some(0),
+            ..ResourceGauges::default()
+        },
+        semantic: SemanticLatencies::UNOBSERVED,
         counters: SoakCounters::default(),
         orphan_count: 0,
         incidents: vec![],
@@ -36,6 +43,42 @@ fn sample(sequence: u64) -> SoakSample {
 fn window(len: u64) -> Vec<SoakSample> {
     (0..len).map(sample).collect()
 }
+
+/// A histogram of `values`.
+fn histogram(values: impl IntoIterator<Item = u64>) -> LatencyHistogram {
+    let mut histogram = LatencyHistogram::EMPTY;
+    for value in values {
+        histogram.record(value);
+    }
+    histogram
+}
+
+/// What a quantile reports for `value`: the top of its bucket.
+fn top(value: u64) -> i64 {
+    i64::try_from(histogram([value]).p95_ns().expect("one observation")).expect("in range")
+}
+
+/// One interval of twenty observations, nineteen at `p95` and one at `p99`, so
+/// the 19th smallest is the p95 and the 20th the p99 — each reported as the
+/// top of its bucket. Checked here so no golden rests on a fixture that says
+/// something else.
+fn interval(p95: u64, p99: u64) -> LatencyHistogram {
+    let latency = histogram(std::iter::repeat_n(p95, 19).chain([p99]));
+    assert_eq!(latency.observations(), 20);
+    assert_eq!(
+        (latency.p95_ns(), latency.p99_ns()),
+        (Some(top(p95) as u64), Some(top(p99) as u64))
+    );
+    latency
+}
+
+/// The four §2-b workload metrics, in report order.
+const SEMANTIC: [SlaMetric; 4] = [
+    SlaMetric::PositionIntentP95Ns,
+    SlaMetric::PositionIntentP99Ns,
+    SlaMetric::ReactionP95Ns,
+    SlaMetric::ReactionP99Ns,
+];
 
 fn find(report: &SlaReport, metric: SlaMetric) -> &SlaVerdict {
     report
@@ -508,12 +551,17 @@ fn the_published_shape_is_the_documented_contract() {
             "budget",
             "gap",
             "evidence_ref",
+            "latest_breach",
         ],
     );
+    assert_eq!(value["schema"], "sla_report.v3");
+    assert_eq!(value["verdicts"][0]["latest_breach"], false);
     assert_eq!(value["verdicts"][0]["axis"], "POSITION");
-    assert_eq!(value["verdicts"][0]["metric"], "POSITION_INTENT_LATENCY_NS");
+    assert_eq!(value["verdicts"][0]["metric"], "POSITION_INTENT_P95_NS");
     assert_eq!(value["verdicts"][0]["status"], "NOT_MEASURED");
-    assert_eq!(value["verdicts"][0]["gap"], "NO_PRODUCER");
+    assert_eq!(value["verdicts"][0]["gap"], "NO_OBSERVATIONS");
+    assert_eq!(value["verdicts"][4]["metric"], "UNIVERSE_SCAN_LATENCY_NS");
+    assert_eq!(value["verdicts"][4]["gap"], "NO_PRODUCER");
 }
 
 /// Asserts that `keys` appear in this order in the serialized bytes.
@@ -605,19 +653,29 @@ fn not_measured_outranks_pass_and_fail_outranks_everything() {
 
 // ------------------------------------------- §2-b axes are three workloads
 
+/// The host verdicts of a report, for comparing two reports on that axis alone.
+fn host_verdicts(report: &SlaReport) -> Vec<SlaVerdict> {
+    report
+        .verdicts
+        .iter()
+        .filter(|verdict| verdict.axis == SlaAxis::Host)
+        .cloned()
+        .collect()
+}
+
 /// `ARCHITECTURE.md` §2-b names three causal workloads, and a percentile of the
 /// host's own service loop is none of them.
 ///
-/// The golden holds the whole rule at once: each of POSITION, REACTION and
-/// THROUGHPUT has its own metric, none of those metrics shares a series with
-/// another, and none can be talked into a `PASS` — not by declaring it measured,
-/// not by a full window, not by a host loop that is comfortably inside its own
-/// budget. The host loop reports separately, under its own axis, and says so.
+/// The golden holds the whole rule at once: POSITION and REACTION each carry
+/// exactly their own two metrics and THROUGHPUT its one, none of them shares a
+/// series with another or with the host loop, and none can be talked into a
+/// `PASS` by anything but its own observations — not by declaring it measured,
+/// not by a full window, not by a host loop comfortably inside its budget.
 #[test]
-fn semantic_sla_axes_are_independent_and_unwired_is_not_measured() {
+fn semantic_sla_axes_are_independent_and_unobserved_is_not_measured() {
     let mut samples = window(20);
     for sample in &mut samples {
-        // A host loop well inside the v2 budget: 0.1 ms p95, 0.2 ms p99, empty
+        // A host loop well inside the budget: 0.1 ms p95, 0.2 ms p99, empty
         // queue. None of this is evidence about the three workloads.
         sample.gauges.decision_p95_ns = 100_000;
         sample.gauges.decision_p99_ns = 200_000;
@@ -626,33 +684,53 @@ fn semantic_sla_axes_are_independent_and_unwired_is_not_measured() {
 
     // `all()` is the most generous input there is: every metric declared
     // measured by the collector.
-    let report = evaluate(&samples, &SlaBudget::v2(), &MeasuredMetrics::all(), 1).unwrap();
+    let report = evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
 
-    let semantic = [
-        (SlaAxis::Position, SlaMetric::PositionIntentLatencyNs),
-        (SlaAxis::Reaction, SlaMetric::ReactionLatencyNs),
-        (SlaAxis::Throughput, SlaMetric::UniverseScanLatencyNs),
-    ];
-    for (axis, metric) in semantic {
-        let verdict = find(&report, metric);
-        assert_eq!(verdict.axis, axis, "{}", metric.code());
-        assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
-        assert_eq!(verdict.gap, Some(SlaGap::NoProducer), "{verdict:?}");
-        assert_eq!(verdict.observed, None, "nothing observed it");
-        assert_eq!(verdict.budget, None, "nothing can be budgeted either");
+    for (axis, metrics) in [
+        (
+            SlaAxis::Position,
+            vec![
+                SlaMetric::PositionIntentP95Ns,
+                SlaMetric::PositionIntentP99Ns,
+            ],
+        ),
+        (
+            SlaAxis::Reaction,
+            vec![SlaMetric::ReactionP95Ns, SlaMetric::ReactionP99Ns],
+        ),
+    ] {
         assert_eq!(
-            report.axis_status(axis),
-            SlaStatus::NotMeasured,
-            "{} is carried by exactly one metric, and it is unmeasured",
+            report
+                .verdicts
+                .iter()
+                .filter(|v| v.axis == axis)
+                .map(|v| v.metric)
+                .collect::<Vec<_>>(),
+            metrics,
+            "{} carries its own two metrics and no other workload's",
             axis.code()
         );
-        assert_eq!(
-            report.verdicts.iter().filter(|v| v.axis == axis).count(),
-            1,
-            "{} must not collect a metric from another workload",
-            axis.code()
-        );
+        for metric in metrics {
+            let verdict = find(&report, metric);
+            assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
+            assert_eq!(verdict.gap, Some(SlaGap::NoObservations), "{verdict:?}");
+            assert_eq!(verdict.observed, None, "nothing observed it");
+            assert!(verdict.budget.is_some(), "the v3 budget is still reported");
+        }
+        assert_eq!(report.axis_status(axis), SlaStatus::NotMeasured);
     }
+    let throughput = find(&report, SlaMetric::UniverseScanLatencyNs);
+    assert_eq!(throughput.axis, SlaAxis::Throughput);
+    assert_eq!(throughput.gap, Some(SlaGap::NoProducer), "{throughput:?}");
+    assert_eq!(throughput.budget, None, "nothing can be budgeted either");
+    assert_eq!(
+        report
+            .verdicts
+            .iter()
+            .filter(|v| v.axis == SlaAxis::Throughput)
+            .count(),
+        1
+    );
 
     // The host loop is measured, passes, and is on its own axis.
     for metric in [
@@ -670,35 +748,433 @@ fn semantic_sla_axes_are_independent_and_unwired_is_not_measured() {
     // six axes were never observed.
     assert_eq!(report.status(), SlaStatus::NotMeasured);
 
-    // The three share no series with any other metric: giving the host loop a
-    // catastrophic reading moves the HOST axis and leaves the three untouched.
-    for sample in &mut samples {
+    // A catastrophic host loop moves the HOST axis and leaves the three alone.
+    let mut broken_samples = samples.clone();
+    for sample in &mut broken_samples {
         sample.gauges.decision_p95_ns = 10 * 60 * 1_000_000_000;
         sample.gauges.decision_p99_ns = 10 * 60 * 1_000_000_000;
         sample.gauges.queue_depth = 4_096;
     }
-    let broken = evaluate(&samples, &SlaBudget::v2(), &MeasuredMetrics::all(), 1).unwrap();
+    let broken = evaluate(
+        &broken_samples,
+        &SlaBudget::v3(),
+        &MeasuredMetrics::all(),
+        1,
+    )
+    .unwrap();
     assert_eq!(broken.axis_status(SlaAxis::Host), SlaStatus::Fail);
-    for (axis, metric) in semantic {
-        assert_eq!(find(&broken, metric).status, SlaStatus::NotMeasured);
-        assert_eq!(broken.axis_status(axis), SlaStatus::NotMeasured);
+    for metric in SEMANTIC {
+        assert_eq!(find(&broken, metric).gap, Some(SlaGap::NoObservations));
+    }
+    assert_eq!(
+        broken.axis_status(SlaAxis::Throughput),
+        SlaStatus::NotMeasured
+    );
+
+    // A timed POSITION moves POSITION alone: REACTION is still unobserved, and
+    // the HOST verdicts are exactly the ones the untimed window produced.
+    for sample in &mut samples {
+        sample.semantic.position = interval(10 * MS, 20 * MS);
+    }
+    let timed = evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
+    assert_eq!(timed.axis_status(SlaAxis::Position), SlaStatus::Pass);
+    assert_eq!(timed.axis_status(SlaAxis::Reaction), SlaStatus::NotMeasured);
+    assert_eq!(host_verdicts(&timed), host_verdicts(&report));
+}
+
+// ------------------------------------------- §2-b POSITION and REACTION
+
+/// With a producer declared and a full window, a workload nobody timed is
+/// `NOT_MEASURED` with its own gap — never `PASS`, never a latency of zero.
+/// One observed interval anywhere is the next boundary: then it is compared.
+#[test]
+fn a_workload_nobody_timed_is_not_measured_and_one_interval_is_enough() {
+    let report = evaluate(&window(10), &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
+    for (metric, limit) in
+        SEMANTIC
+            .into_iter()
+            .zip([100_000_000, 250_000_000, 1_000_000_000, 2_000_000_000])
+    {
+        let verdict = find(&report, metric);
+        assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
+        assert_eq!(verdict.gap, Some(SlaGap::NoObservations), "{verdict:?}");
+        assert_eq!(verdict.observed, None);
+        assert_eq!(verdict.budget, Some(limit), "{}", metric.code());
+        assert_eq!(verdict.evidence_ref, None);
+        assert!(!verdict.latest_breach);
+    }
+
+    let mut samples = window(10);
+    samples[4].semantic.position = interval(MS, MS);
+    let report = evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
+    let verdict = find(&report, SlaMetric::PositionIntentP95Ns);
+    assert_eq!(verdict.status, SlaStatus::Pass);
+    assert_eq!(verdict.observed, Some(top(MS)), "the top of 1 ms's bucket");
+    assert_eq!(
+        verdict.evidence_ref.as_deref(),
+        Some("soak-sample:sla-window:4"),
+        "the evidence is the interval that carried the observation"
+    );
+    assert_eq!(
+        report.axis_status(SlaAxis::Reaction),
+        SlaStatus::NotMeasured
+    );
+}
+
+/// Each budget passes the last bucket wholly inside it and fails the next one;
+/// a duration equal to the budget sits in the bucket that straddles it and
+/// fails, because a quantile reports the top of its bucket and never less than
+/// the truth. A breach of one quantile leaves the other alone.
+#[test]
+fn each_semantic_budget_turns_at_the_bucket_that_straddles_it() {
+    let budget = SlaBudget::v3();
+    let report_for = |position: LatencyHistogram, reaction: LatencyHistogram| {
+        let mut samples = window(10);
+        for sample in &mut samples {
+            sample.semantic = SemanticLatencies {
+                position: position.clone(),
+                reaction: reaction.clone(),
+            };
+        }
+        evaluate(&samples, &budget, &MeasuredMetrics::all(), 1).unwrap()
+    };
+    let quiet = || interval(MS, MS);
+    let status = |report: &SlaReport, metric| find(report, metric).status;
+
+    // POSITION p95 = 100 ms: [96 468 992, 100 663 295] straddles it.
+    let inside = report_for(interval(96_468_991, 96_468_991), quiet());
+    assert_eq!(
+        status(&inside, SlaMetric::PositionIntentP95Ns),
+        SlaStatus::Pass
+    );
+    assert_eq!(
+        find(&inside, SlaMetric::PositionIntentP95Ns).observed,
+        Some(96_468_991)
+    );
+    for over in [96_468_992, 100 * MS] {
+        let report = report_for(interval(over, over), quiet());
+        let verdict = find(&report, SlaMetric::PositionIntentP95Ns);
+        assert_eq!(verdict.status, SlaStatus::Fail, "{over}");
+        assert_eq!(verdict.observed, Some(100_663_295), "{over}");
+        assert_eq!(
+            status(&report, SlaMetric::PositionIntentP99Ns),
+            SlaStatus::Pass
+        );
+    }
+
+    // POSITION p99 = 250 ms: [243 269 632, 251 658 239] straddles it.
+    let inside = report_for(interval(50 * MS, 243_269_631), quiet());
+    assert_eq!(
+        status(&inside, SlaMetric::PositionIntentP99Ns),
+        SlaStatus::Pass
+    );
+    let over = report_for(interval(50 * MS, 243_269_632), quiet());
+    assert_eq!(
+        status(&over, SlaMetric::PositionIntentP99Ns),
+        SlaStatus::Fail
+    );
+    assert_eq!(
+        status(&over, SlaMetric::PositionIntentP95Ns),
+        SlaStatus::Pass
+    );
+
+    // REACTION p95 = 1 s: [973 078 528, 1 006 632 959] straddles it.
+    let inside = report_for(quiet(), interval(973_078_527, 973_078_527));
+    assert_eq!(status(&inside, SlaMetric::ReactionP95Ns), SlaStatus::Pass);
+    let over = report_for(quiet(), interval(973_078_528, 973_078_528));
+    assert_eq!(status(&over, SlaMetric::ReactionP95Ns), SlaStatus::Fail);
+    assert_eq!(status(&over, SlaMetric::ReactionP99Ns), SlaStatus::Pass);
+    assert_eq!(
+        over.axis_status(SlaAxis::Position),
+        SlaStatus::Pass,
+        "a REACTION breach is not a POSITION one"
+    );
+
+    // REACTION p99 = 2 s: [1 946 157 056, 2 013 265 919] straddles it.
+    let inside = report_for(quiet(), interval(500 * MS, 1_946_157_055));
+    assert_eq!(status(&inside, SlaMetric::ReactionP99Ns), SlaStatus::Pass);
+    let over = report_for(quiet(), interval(500 * MS, 1_946_157_056));
+    assert_eq!(status(&over, SlaMetric::ReactionP99Ns), SlaStatus::Fail);
+    assert_eq!(status(&over, SlaMetric::ReactionP95Ns), SlaStatus::Pass);
+}
+
+/// An interval nobody timed is skipped, not read as zero: one slow interval
+/// among nineteen quiet ones is the whole observed window, and it fails.
+#[test]
+fn unobserved_intervals_do_not_dilute_a_breach() {
+    let mut samples = window(20);
+    samples[7].semantic.position = interval(150 * MS, 150 * MS);
+    let report = evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
+    let verdict = find(&report, SlaMetric::PositionIntentP95Ns);
+    assert_eq!(verdict.status, SlaStatus::Fail, "{verdict:?}");
+    assert_eq!(verdict.observed, Some(top(150 * MS)));
+    assert_eq!(
+        verdict.evidence_ref.as_deref(),
+        Some("soak-sample:sla-window:7")
+    );
+}
+
+/// The window is judged on its observations, not on its intervals. Nineteen
+/// intervals of ten fast observations and one interval of slow ones: with ten
+/// slow observations the window's p95 is still fast (a WARN for the slow
+/// interval), with eleven it is slow and the window fails. A burst of a
+/// thousand slow observations fails however many quiet intervals surround it
+/// — a percentile of per-interval percentiles would have called it a warning.
+#[test]
+fn a_burst_is_weighed_by_its_observations_not_by_its_interval() {
+    let fast = 50 * MS;
+    let slow = 150 * MS;
+    let window_with = |slow_observations: usize| {
+        let mut samples = window(20);
+        for sample in &mut samples {
+            sample.semantic.position = histogram(std::iter::repeat_n(fast, 10));
+        }
+        samples[12].semantic.position = histogram(std::iter::repeat_n(slow, slow_observations));
+        evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap()
+    };
+
+    // 190 fast + 10 slow: rank ⌈0.95 · 200⌉ = 190 is fast.
+    let absorbed = window_with(10);
+    let verdict = find(&absorbed, SlaMetric::PositionIntentP95Ns);
+    assert_eq!(verdict.status, SlaStatus::Warn, "{verdict:?}");
+    assert_eq!(verdict.observed, Some(top(fast)), "the window's own p95");
+    assert_eq!(
+        verdict.evidence_ref.as_deref(),
+        Some("soak-sample:sla-window:12"),
+        "the evidence is the interval that broke the budget"
+    );
+
+    // 190 fast + 11 slow: rank ⌈0.95 · 201⌉ = 191 is slow.
+    let broken = window_with(11);
+    let verdict = find(&broken, SlaMetric::PositionIntentP95Ns);
+    assert_eq!(verdict.status, SlaStatus::Fail, "{verdict:?}");
+    assert_eq!(verdict.observed, Some(top(slow)));
+
+    // The burst.
+    let burst = window_with(1_000);
+    assert_eq!(
+        find(&burst, SlaMetric::PositionIntentP95Ns).status,
+        SlaStatus::Fail
+    );
+}
+
+/// A breach the window's observations absorb is a warning; one they do not
+/// absorb is a failure.
+#[test]
+fn a_transient_semantic_breach_warns_and_a_sustained_one_fails() {
+    let mut samples = window(20);
+    for sample in &mut samples {
+        sample.semantic.reaction = interval(500 * MS, 500 * MS);
+    }
+    samples[3].semantic.reaction = interval(1_500 * MS, 1_500 * MS);
+    let report = evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
+    let verdict = find(&report, SlaMetric::ReactionP95Ns);
+    assert_eq!(verdict.status, SlaStatus::Warn, "{verdict:?}");
+    assert_eq!(
+        verdict.observed,
+        Some(top(500 * MS)),
+        "the window's p95 held"
+    );
+    assert_eq!(
+        verdict.evidence_ref.as_deref(),
+        Some("soak-sample:sla-window:3"),
+        "the interval that did not"
+    );
+
+    for sample in &mut samples {
+        sample.semantic.reaction = interval(1_500 * MS, 1_500 * MS);
+    }
+    let report = evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
+    assert_eq!(
+        find(&report, SlaMetric::ReactionP95Ns).status,
+        SlaStatus::Fail
+    );
+}
+
+/// `IN-0097`: "PM/execution deadline 초과는 평균이 좋아도 FAIL". Zero misses
+/// pass; one miss of either kind fails the report while every latency is well
+/// inside its budget.
+#[test]
+fn one_deadline_miss_fails_however_good_the_latency() {
+    let mut samples = window(20);
+    for sample in &mut samples {
+        sample.semantic = SemanticLatencies {
+            position: interval(MS, 2 * MS),
+            reaction: interval(10 * MS, 20 * MS),
+        };
+    }
+    let budget = SlaBudget::v3();
+    let clean = evaluate(&samples, &budget, &MeasuredMetrics::all(), 1).unwrap();
+    for metric in [
+        SlaMetric::PmDeadlineMisses,
+        SlaMetric::ExecutionDeadlineMisses,
+    ] {
+        let verdict = find(&clean, metric);
+        assert_eq!(verdict.status, SlaStatus::Pass, "{verdict:?}");
+        assert_eq!((verdict.observed, verdict.budget), (Some(0), Some(0)));
+    }
+    assert_eq!(clean.axis_status(SlaAxis::Position), SlaStatus::Pass);
+    assert_eq!(clean.axis_status(SlaAxis::Reaction), SlaStatus::Pass);
+
+    for metric in [
+        SlaMetric::PmDeadlineMisses,
+        SlaMetric::ExecutionDeadlineMisses,
+    ] {
+        let mut missed = samples.clone();
+        // Cumulative counters: the run total lives in the last sample.
+        let total = &mut missed[19].counters;
+        match metric {
+            SlaMetric::PmDeadlineMisses => total.pm_deadline_misses = 1,
+            _ => total.execution_deadline_misses = 1,
+        }
+        let report = evaluate(&missed, &budget, &MeasuredMetrics::all(), 1).unwrap();
+        let verdict = find(&report, metric);
+        assert_eq!(verdict.status, SlaStatus::Fail, "{verdict:?}");
+        assert_eq!(verdict.observed, Some(1));
+        assert_eq!(report.status(), SlaStatus::Fail);
+        assert_eq!(
+            report.failures().map(|v| v.metric).collect::<Vec<_>>(),
+            vec![metric],
+            "the deadline count is the only failure"
+        );
+        assert_eq!(report.axis_status(SlaAxis::Position), SlaStatus::Pass);
     }
 }
 
-// ------------------------------------------------ v2: the measured budget
+// -------------------------------------------------- the latest interval
+
+/// `latest_breach` says whether the most recent interval itself breaks the
+/// budget — the input an alert needs to tell a cause still happening from one
+/// the 24-hour window only remembers.
+#[test]
+fn latest_breach_is_the_latest_interval_on_its_own() {
+    let budget = SlaBudget {
+        max_queue_depth: Some(100),
+        ..SlaBudget::v3()
+    };
+    let breach = |samples: &[SoakSample], metric| {
+        find(
+            &evaluate(samples, &budget, &MeasuredMetrics::all(), 1).unwrap(),
+            metric,
+        )
+        .latest_breach
+    };
+
+    // A level: its latest reading, whatever the window's peak.
+    let mut samples = window(20);
+    for sample in &mut samples {
+        sample.gauges.queue_depth = 10;
+    }
+    samples[5].gauges.queue_depth = 900;
+    assert!(
+        !breach(&samples, SlaMetric::QueueDepth),
+        "an old spike is remembered, not current"
+    );
+    samples[19].gauges.queue_depth = 101;
+    assert!(breach(&samples, SlaMetric::QueueDepth));
+    samples[19].gauges.queue_depth = 100;
+    assert!(!breach(&samples, SlaMetric::QueueDepth), "at the budget");
+
+    // A cumulative count: only if it rose in the latest interval.
+    let mut samples = window(20);
+    samples[19].counters.duplicate_orders = 1;
+    assert!(breach(&samples, SlaMetric::DuplicateOrders), "0 → 1 now");
+    let mut samples = window(20);
+    for sample in samples.iter_mut().skip(10) {
+        sample.counters.duplicate_orders = 1;
+    }
+    assert!(
+        !breach(&samples, SlaMetric::DuplicateOrders),
+        "one duplicate an hour ago is still failing the window, and is not new"
+    );
+    samples[19].counters.duplicate_orders = 2;
+    assert!(breach(&samples, SlaMetric::DuplicateOrders), "1 → 2 now");
+
+    // Orphans are observed afresh at every sample: still there is still a breach.
+    let mut samples = window(20);
+    for sample in samples.iter_mut().skip(10) {
+        sample.orphan_count = 1;
+    }
+    assert!(breach(&samples, SlaMetric::OrphanCount));
+
+    // A latency: the latest interval's own quantile; an interval nobody timed
+    // says nothing.
+    let mut samples = window(20);
+    samples[3].semantic.position = interval(150 * MS, 150 * MS);
+    assert!(!breach(&samples, SlaMetric::PositionIntentP95Ns));
+    samples[19].semantic.position = interval(150 * MS, 150 * MS);
+    assert!(breach(&samples, SlaMetric::PositionIntentP95Ns));
+
+    // A slope has no interval of its own.
+    let mut samples = window(60);
+    for (index, sample) in samples.iter_mut().enumerate() {
+        sample.rss_bytes = 100 * MIB + index as u64 * MIB;
+    }
+    let slope_budget = SlaBudget {
+        max_memory_slope_bytes_per_hour: Some(0),
+        ..SlaBudget::v3()
+    };
+    let report = evaluate(&samples, &slope_budget, &MeasuredMetrics::all(), 1).unwrap();
+    let slope = find(&report, SlaMetric::RssSlopeBytesPerHour);
+    assert_eq!(slope.status, SlaStatus::Fail);
+    assert!(!slope.latest_breach);
+}
+
+// ------------------------------------------------------------ an unread WAL
+
+/// A WAL size the collector could not read is a gap for the whole window, not
+/// a zero that passes; a real zero (no WAL file) passes.
+#[test]
+fn an_unread_wal_is_a_gauge_gap_not_a_passing_zero() {
+    let mut samples = window(10);
+    let report = evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
+    let wal = find(&report, SlaMetric::WalBytes);
+    assert_eq!(wal.status, SlaStatus::Pass, "a real zero");
+    assert_eq!(wal.observed, Some(0));
+
+    samples[6].gauges.wal_bytes = None;
+    let report = evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
+    let wal = find(&report, SlaMetric::WalBytes);
+    assert_eq!(wal.status, SlaStatus::NotMeasured, "{wal:?}");
+    assert_eq!(wal.gap, Some(SlaGap::GaugeUnavailable));
+    assert_eq!(wal.observed, None);
+}
+
+// ------------------------------------------ v2 and v3: the declared budgets
 
 const IDLE_BASELINE: &str = include_str!("fixtures/sla_idle_baseline_2026-09-22.json");
 
-/// Exactly what the sampler in `stock-host` declares measured on a Windows host
-/// with the process memory API available (no producer for the lake/provider
-/// gauges, no deadline-miss producers yet).
-fn host_measured() -> MeasuredMetrics {
+/// The 2026-09-22 recording, read with one explicit statement added: its
+/// intervals timed neither §2-b workload.
+///
+/// That statement is exact — nothing could time them when it was recorded —
+/// and it is made here, in the golden, on purpose. The row shape itself refuses
+/// the recording as stored (`golden_soak_semantic.rs`), because a row without
+/// `semantic` does not say "nothing was observed" and the decoder will not say
+/// it on the row's behalf. Its WAL readings are numbers and read as such.
+fn idle_baseline_without_semantic_observations() -> Vec<SoakSample> {
+    let mut rows: Vec<serde_json::Value> = serde_json::from_str(IDLE_BASELINE).expect("JSON");
+    let unobserved = serde_json::to_value(SemanticLatencies::UNOBSERVED).expect("serialize");
+    for row in &mut rows {
+        let previous = row
+            .as_object_mut()
+            .expect("a row is an object")
+            .insert("semantic".into(), unobserved.clone());
+        assert_eq!(previous, None, "the recording predates the field");
+    }
+    serde_json::from_value(serde_json::Value::Array(rows)).expect("the stated rows decode")
+}
+
+/// The gauges the 2026-09-22 recording carries real readings for. Which
+/// metrics the host collector declares measured is pinned against
+/// `Sampler::measured()` itself, in `stock-host` `tests/observability.rs`,
+/// rather than against a copy of it here.
+fn recorded_gauges() -> MeasuredMetrics {
     MeasuredMetrics::none()
         .with(SlaMetric::HostStepP95Ns)
         .with(SlaMetric::HostStepP99Ns)
         .with(SlaMetric::QueueDepth)
         .with(SlaMetric::WalBytes)
-        .with(SlaMetric::Restarts)
         .with(SlaMetric::RssBytes)
         .with(SlaMetric::PrivateCommitBytes)
         .with(SlaMetric::RssSlopeBytesPerHour)
@@ -728,17 +1204,59 @@ fn v2_pins_the_idle_baseline_budget_and_leaves_day_scale_axes_unfixed() {
     ] {
         assert_eq!(budget.limit(metric), Some(0), "{metric:?}");
     }
+    // The workload latencies and the deadline counts are v3's.
+    for metric in SEMANTIC.into_iter().chain([
+        SlaMetric::PmDeadlineMisses,
+        SlaMetric::ExecutionDeadlineMisses,
+    ]) {
+        assert_eq!(budget.limit(metric), None, "{metric:?}");
+    }
 }
 
-/// The run the budget was pinned from must pass it: eleven real samples from
-/// runtime+execd under stockctl (2026-09-22, debug build, idle). Day-scale
-/// axes stay NOT_MEASURED because their budget is not fixed, never PASS.
+/// `v3` is `v2` plus the four declared workload priors and the two zero
+/// deadline counts — and nothing else moves.
 #[test]
-fn the_idle_baseline_run_passes_v2_on_every_measured_axis() {
-    let samples: Vec<SoakSample> = serde_json::from_str(IDLE_BASELINE).expect("fixture decodes");
+fn v3_is_v2_plus_the_workload_priors_and_zero_deadline_misses() {
+    let budget = SlaBudget::v3();
+    assert_eq!(budget.max_position_intent_p95_ns, Some(100_000_000));
+    assert_eq!(budget.max_position_intent_p99_ns, Some(250_000_000));
+    assert_eq!(budget.max_reaction_p95_ns, Some(1_000_000_000));
+    assert_eq!(budget.max_reaction_p99_ns, Some(2_000_000_000));
+    assert_eq!(budget.max_pm_deadline_misses, Some(0));
+    assert_eq!(budget.max_execution_deadline_misses, Some(0));
+    assert_eq!(
+        SlaBudget {
+            max_position_intent_p95_ns: None,
+            max_position_intent_p99_ns: None,
+            max_reaction_p95_ns: None,
+            max_reaction_p99_ns: None,
+            max_pm_deadline_misses: None,
+            max_execution_deadline_misses: None,
+            ..budget
+        },
+        SlaBudget::v2(),
+        "every other limit is v2's"
+    );
+    assert_eq!(
+        budget.limit(SlaMetric::UniverseScanLatencyNs),
+        None,
+        "THROUGHPUT is still not budgeted: nothing times it"
+    );
+}
+
+/// The run the v2 budget was pinned from must pass it on every host gauge,
+/// under v2 and under v3 alike: eleven real samples from runtime+execd under
+/// stockctl (2026-09-22, debug build, idle). Day-scale axes stay NOT_MEASURED
+/// because their budget is not fixed, never PASS. What the production
+/// collector says about the rest of the report is its own golden
+/// (`stock-host` `tests/observability.rs`).
+#[test]
+fn the_idle_baseline_run_passes_every_host_gauge_under_v2_and_v3() {
+    let samples = idle_baseline_without_semantic_observations();
     assert_eq!(samples.len(), 11);
     let last = samples.last().unwrap().wall_time_ns;
-    let report = evaluate(&samples, &SlaBudget::v2(), &host_measured(), last).unwrap();
+    let v2 = evaluate(&samples, &SlaBudget::v2(), &recorded_gauges(), last).unwrap();
+    let report = evaluate(&samples, &SlaBudget::v3(), &recorded_gauges(), last).unwrap();
     for metric in [
         SlaMetric::HostStepP95Ns,
         SlaMetric::HostStepP99Ns,
@@ -746,9 +1264,9 @@ fn the_idle_baseline_run_passes_v2_on_every_measured_axis() {
         SlaMetric::RssBytes,
         SlaMetric::PrivateCommitBytes,
         SlaMetric::WalBytes,
-        SlaMetric::Restarts,
     ] {
         assert_eq!(find(&report, metric).status, SlaStatus::Pass, "{metric:?}");
+        assert_eq!(find(&report, metric), find(&v2, metric), "{metric:?}");
     }
     for metric in [
         SlaMetric::RssSlopeBytesPerHour,
@@ -758,4 +1276,5 @@ fn the_idle_baseline_run_passes_v2_on_every_measured_axis() {
     ] {
         assert_ne!(find(&report, metric).status, SlaStatus::Pass, "{metric:?}");
     }
+    assert_eq!(report.status(), SlaStatus::NotMeasured);
 }

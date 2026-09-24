@@ -10,6 +10,7 @@ use stock_runtime::event::EventId;
 use stock_runtime::release::ReleaseBundleIdentity;
 use stock_runtime::replay::{ORDERING_RULE_V1, ReplayHashDraft, ReplayHashInput};
 use stock_runtime::restore::*;
+use stock_runtime::sla::MeasuredMetrics;
 use stock_runtime::soak::*;
 use stock_runtime::{
     CapitalOpening, DecisionTape, ReplayHash, StepItem, StepKind, TapeLink, TerminalAccounting,
@@ -215,6 +216,7 @@ fn spec(identity: ReleaseBundleIdentity) -> SoakSpec {
         .into_iter()
         .map(|p| (p, evidence(&format!("fixture:prerequisite:{p:?}"))))
         .collect(),
+        measured: MeasuredMetrics::all(),
     }
 }
 
@@ -233,6 +235,7 @@ fn samples(identity: &ReleaseBundleIdentity, count: usize) -> Vec<SoakSample> {
             rss_bytes: 100 * MIB,
             private_commit_bytes: 200 * MIB,
             gauges: ResourceGauges::default(),
+            semantic: SemanticLatencies::UNOBSERVED,
             counters: SoakCounters::default(),
             orphan_count: 0,
             incidents: vec![],

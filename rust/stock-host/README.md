@@ -522,7 +522,12 @@ must pass:
    `offset = ((t2-t1)+(t3-t4))/2`, `delay = (t4-t1)-(t3-t2)`). It runs on its own
    thread, once at boot and then once per sample interval, so a slow or absent
    time server never delays the tick that renews the lease. All declared servers
-   are asked and the lowest round trip wins. A reply is refused — never averaged
+   are asked; with three or more answers the median offset wins (one wrong server
+   sits at an end of the order and cannot move it; an even count takes the middle
+   answer with the shorter round trip), with one or two the shortest round trip
+   wins. A server that answered with a kiss-o'-death is not asked again for
+   `max_age_ns`, and a name lookup has the exchange deadline (`timeout_ns`,
+   refused as `CLOCK_SYNC_RESOLVE_TIMEOUT`). A reply is refused — never averaged
    in, never rounded to zero — when it is shorter than 48 octets, is not mode 4,
    is not version 3/4, carries LI = 3 (server unsynchronised), stratum 0
    (kiss-o'-death) or a reserved stratum, does not echo the exact originate
@@ -553,19 +558,23 @@ absent; an empty server list or a non-positive deadline refuses the boot):
 
 ```json
 "clock_sync": {
-  "servers": ["time.windows.com:123", "time.nist.gov:123"],
+  "servers": ["time.windows.com:123", "time.nist.gov:123", "time.cloudflare.com:123", "time.google.com:123"],
   "timeout_ns": 2000000000,
-  "max_rtt_ns": 250000000,
+  "max_rtt_ns": 200000000,
   "skew_budget_ns": 1000000000,
-  "max_age_ns": 300000000000
+  "max_age_ns": 900000000000
 }
 ```
 
 `skew_budget_ns` = 1 s is **`[U]` — unmeasured**. IN-0014 P0-6 requires an
 allowed skew budget and names no number, and this repository holds no prior for
 one; 1 s is the declared starting value and fixing it after measurement is a
-manifest edit, not a code change. `max_age_ns` = five sample intervals, derived
-from `MEASUREMENT_INTERVAL_NS`, not measured. On a domain-joined machine declare
+manifest edit, not a code change. The other defaults are `[U]` priors derived,
+not measured: `max_age_ns` = fifteen sample intervals (a 100 ppm oscillator drifts
+at most 90 ms in 15 minutes, and 15 minutes is where IMP-40 §17 stops new entries
+on stale data); `max_rtt_ns` = 200 ms bounds the SNTP offset error at 100 ms
+(RFC 5905 §8, half the round trip); four independent public servers (RFC 8633
+§3.2, §3.6). On a domain-joined machine declare
 the domain controller; on an isolated host declare the local time appliance.
 Only `stock-runtime` runs the producer: it owns the one admission point for new
 risk. `stock-execd` drives intents that are already durably admitted and

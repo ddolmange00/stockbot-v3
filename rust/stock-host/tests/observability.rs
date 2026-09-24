@@ -11,17 +11,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use stock_domain::error::DomainError;
 use stock_domain::sqlite::{self, WriterConnection, WriterId};
 use stock_host::observability::{
-    HEALTH_DIR, Measured, OsProbe, ProcessMemory, ProcessProbe, SAMPLE_RETENTION_NS, SLA_FILE,
-    Sampler, SlaAlerter, store,
+    HEALTH_DIR, LATENCY_WINDOW, Measured, OsProbe, ProcessMemory, ProcessProbe,
+    SAMPLE_RETENTION_NS, SLA_FILE, Sampler, SlaAlerter, store,
 };
 use stock_host::service::{ClockHealth, ClockSyncStatus, ExternalClock, Snapshot, Time};
-use stock_runtime::alert::{AlertState, Delivery, SuppressionReason};
+use stock_runtime::alert::{
+    AlertPolicy, AlertState, COOLDOWN_NS_V2, Delivery, DeliveryReason, EvidenceRef, Severity,
+    SuppressionReason,
+};
 use stock_runtime::lifecycle::{PendingWork, ServiceKind, ServiceState};
 use stock_runtime::sla::{
-    MeasuredMetrics, SlaBudget, SlaGap, SlaMetric, SlaReport, SlaStatus, evaluate,
+    MeasuredMetrics, SlaAxis, SlaBudget, SlaGap, SlaMetric, SlaReport, SlaStatus, SlaVerdict,
+    evaluate,
 };
 use stock_runtime::soak::{
-    ResourceGauges, SampleOrigin, SoakCounters, SoakIncidentKind, SoakSample,
+    LatencyHistogram, ResourceGauges, SampleOrigin, SemanticLatencies, SoakCounters,
+    SoakIncidentKind, SoakSample,
 };
 
 const MINUTE_NS: u64 = 60_000_000_000;
@@ -127,7 +132,9 @@ fn sampler(scratch: &Scratch, interval_ns: u64) -> Sampler {
 }
 
 /// Bytes in every `*.sqlite-wal` under `directory`, computed independently of
-/// the sampler so the assertion is a comparison and not a tautology.
+/// the sampler so the assertion is a comparison and not a tautology. Only the
+/// Windows measurement golden reads it.
+#[cfg(windows)]
 fn wal_bytes(directory: &Path) -> u64 {
     std::fs::read_dir(directory)
         .expect("state directory")
@@ -177,13 +184,52 @@ fn synthetic(run: &str, sequence: u64, rss_bytes: u64) -> SoakSample {
         clock_healthy: true,
         rss_bytes,
         private_commit_bytes: 200 * MIB,
-        gauges: ResourceGauges::default(),
+        // A collector that read the WAL and found none: a real zero.
+        gauges: ResourceGauges {
+            wal_bytes: Some(0),
+            ..ResourceGauges::default()
+        },
+        semantic: SemanticLatencies::UNOBSERVED,
         counters: SoakCounters::default(),
         orphan_count: 0,
         incidents: vec![],
         evidence_refs: vec![format!("soak-sample:{run}:{sequence}")],
     }
 }
+
+/// An instant on the sampler's clock, `monotonic_ns` after its origin.
+fn at(monotonic_ns: i64) -> Time {
+    Time {
+        monotonic_ns,
+        unix_ns: 1_700_000_000_000_000_000 + monotonic_ns,
+    }
+}
+
+/// The one verdict a report holds for `metric`.
+fn find(report: &SlaReport, metric: SlaMetric) -> &SlaVerdict {
+    report
+        .verdicts
+        .iter()
+        .find(|verdict| verdict.metric == metric)
+        .expect("every metric has exactly one verdict")
+}
+
+/// A histogram of `values`, for comparing what the collector recorded.
+fn histogram(values: impl IntoIterator<Item = u64>) -> LatencyHistogram {
+    let mut histogram = LatencyHistogram::EMPTY;
+    for value in values {
+        histogram.record(value);
+    }
+    histogram
+}
+
+/// The four §2-b workload metrics the sampler produces.
+const SEMANTIC: [SlaMetric; 4] = [
+    SlaMetric::PositionIntentP95Ns,
+    SlaMetric::PositionIntentP99Ns,
+    SlaMetric::ReactionP95Ns,
+    SlaMetric::ReactionP99Ns,
+];
 
 // ------------------------------------------------------------- real measurement
 
@@ -228,7 +274,7 @@ fn the_sampler_reads_this_process_and_the_wal_on_disk() {
         "threads: {}",
         sample.gauges.threads_and_tasks
     );
-    assert_eq!(sample.gauges.wal_bytes, expected_wal);
+    assert_eq!(sample.gauges.wal_bytes, Some(expected_wal));
     // pending_orders 3 + capital_reservations 2 + unacked 4.
     assert_eq!(sample.gauges.queue_depth, 9);
     assert_eq!(sample.gauges.decision_p95_ns, 250_000);
@@ -442,10 +488,8 @@ fn an_unwired_axis_reports_itself_once_per_run() {
         "provider_requests",
         "websocket_subscriptions",
         "orphan_count",
-        // The three §2-b workloads have no gauge at all; the gap is the whole
-        // evidence that POSITION, REACTION and THROUGHPUT were not observed.
-        "position_intent_latency",
-        "reaction_latency",
+        // THROUGHPUT has no gauge at all; the gap is the whole evidence that
+        // it was not observed.
         "universe_scan_latency",
     ] {
         assert!(
@@ -460,15 +504,22 @@ fn an_unwired_axis_reports_itself_once_per_run() {
             "{axis} is not in the measured set"
         );
     }
-    for metric in [
-        SlaMetric::PositionIntentLatencyNs,
-        SlaMetric::ReactionLatencyNs,
-        SlaMetric::UniverseScanLatencyNs,
-    ] {
+    assert!(
+        !sampler
+            .measured()
+            .contains(SlaMetric::UniverseScanLatencyNs),
+        "THROUGHPUT has no producer in this process"
+    );
+    // POSITION and REACTION have one: they are measured, and no sample calls
+    // them unwired — each sample states its own observation count instead.
+    for metric in SEMANTIC {
+        assert!(sampler.measured().contains(metric), "{}", metric.code());
+    }
+    for axis in ["position", "reaction"] {
         assert!(
-            !sampler.measured().contains(metric),
-            "{} has no producer in this process",
-            metric.code()
+            !first.incidents.iter().any(|i| i.id.contains(axis)),
+            "{axis} has a producer and is not declared unmeasured: {:?}",
+            first.incidents
         );
     }
     let second = sampler
@@ -496,8 +547,211 @@ fn an_unwired_axis_reports_itself_once_per_run() {
     assert_eq!(ids.len(), total, "incident ids collide");
 }
 
-/// Resuming a run continues the sequence, keeps the counters and counts the
-/// restart. A reboot ends the window instead of being absorbed into it.
+// ------------------------------------------------- §2-b POSITION and REACTION
+
+/// POSITION and REACTION are published per interval: what was noted between
+/// two samples is published by the second and only by it, and an interval
+/// nobody timed says so instead of reporting a zero.
+#[test]
+fn workload_latencies_are_published_per_interval() {
+    let scratch = Scratch::new("semantic");
+    let mut sampler = sampler(&scratch, MINUTE_NS);
+
+    // Notes before the first sample belong to the first interval.
+    for ms in 1..=20 {
+        sampler.note_position(ms * 1_000_000);
+    }
+    sampler.note_reaction(700_000_000);
+    let first = sampler
+        .observe(at(0), &snapshot(false, 0, 0), 100)
+        .expect("first sample");
+    assert_eq!(
+        first.semantic.position,
+        histogram((1..=20).map(|ms| ms * 1_000_000)),
+        "every note of the interval, exactly as recorded"
+    );
+    assert_eq!(first.semantic.position.observations(), 20);
+    assert_eq!(first.semantic.reaction, histogram([700_000_000]));
+    // The host percentile is the tick, not a workload latency.
+    assert_eq!(first.gauges.decision_p95_ns, 100);
+
+    // A note inside the interval waits for the interval's own sample.
+    sampler.note_reaction(5);
+    assert!(
+        sampler
+            .observe(at(1), &snapshot(false, 0, 0), 100)
+            .is_none()
+    );
+    sampler.note_reaction(9);
+    let second = sampler
+        .observe(at(MINUTE_NS as i64), &snapshot(false, 0, 0), 100)
+        .expect("second sample");
+    assert_eq!(
+        second.semantic.position,
+        LatencyHistogram::EMPTY,
+        "nobody timed POSITION in this interval"
+    );
+    assert_eq!(second.semantic.reaction, histogram([5, 9]));
+    assert_eq!(
+        (
+            second.semantic.reaction.p95_ns(),
+            second.semantic.reaction.p99_ns()
+        ),
+        (Some(9), Some(9)),
+        "durations below 32 ns are exact"
+    );
+
+    let third = sampler
+        .observe(at(2 * MINUTE_NS as i64), &snapshot(false, 0, 0), 100)
+        .expect("third sample");
+    assert_eq!(third.semantic, SemanticLatencies::UNOBSERVED);
+}
+
+/// The same notes give the same sample, in whatever order they arrived.
+#[test]
+fn workload_quantiles_are_deterministic() {
+    let scratch = Scratch::new("determinism");
+    let values: Vec<u64> = (0..500u64).map(|i| (i * 7_919) % 1_000_003).collect();
+    let run = |order: &[u64]| {
+        let mut sampler = sampler(&scratch, MINUTE_NS);
+        for value in order {
+            sampler.note_reaction(*value);
+            sampler.note_position(*value / 2);
+        }
+        sampler
+            .observe(at(0), &snapshot(false, 0, 0), 100)
+            .expect("a sample")
+            .semantic
+    };
+    let forward = run(&values);
+    let reversed: Vec<u64> = values.iter().rev().copied().collect();
+    assert_eq!(run(&reversed), forward);
+    assert_eq!(run(&values), forward, "same notes, same sample");
+    assert_eq!(forward.reaction.observations(), 500);
+    assert_eq!(forward.position.observations(), 500);
+}
+
+/// Every observation of an interval counts, however many arrive: 41 slow ones
+/// among thousands of fast ones keep the p99 slow at exactly the counts where a
+/// bounded list of `LATENCY_WINDOW` recent values would have started
+/// forgetting them and reported a pass.
+#[test]
+fn a_workload_interval_never_forgets_a_slow_observation() {
+    let scratch = Scratch::new("never-forgets");
+    let slow = 10_000_000_000_u64;
+    let fast = 1_000_000_u64;
+    let slow_top = histogram([slow]).p99_ns();
+    for extra in [0, 1, 2] {
+        let mut sampler = sampler(&scratch, MINUTE_NS);
+        for _ in 0..41 {
+            sampler.note_position(slow);
+        }
+        for _ in 0..LATENCY_WINDOW - 41 + extra {
+            sampler.note_position(fast);
+        }
+        let sample = sampler
+            .observe(at(0), &snapshot(false, 0, 0), 100)
+            .expect("a sample");
+        assert_eq!(
+            sample.semantic.position.observations(),
+            (LATENCY_WINDOW + extra) as u64,
+            "every observation is counted"
+        );
+        // p99 rank = n − ⌊n / 100⌋: with 41 slow at the top it is a slow one.
+        assert_eq!(
+            sample.semantic.position.p99_ns(),
+            slow_top,
+            "{extra} past the old bound, the slow observations are all still there"
+        );
+    }
+}
+
+/// The runtime today: nothing calls `note_position` or `note_reaction`, so
+/// under the budget the executable evaluates, both workloads are NOT_MEASURED
+/// with NO_OBSERVATIONS — never PASS. Timing one POSITION event is the next
+/// boundary: then POSITION is compared and REACTION still is not.
+#[test]
+fn an_untimed_workload_is_not_measured_under_the_production_budget() {
+    let scratch = Scratch::new("untimed");
+    let mut sampler = sampler(&scratch, MINUTE_NS);
+    let mut window: Vec<SoakSample> = (0..3)
+        .map(|minute| {
+            sampler
+                .observe(at(minute * MINUTE_NS as i64), &snapshot(false, 0, 0), 100)
+                .expect("a sample")
+        })
+        .collect();
+    let measured = sampler.measured();
+    let report = evaluate(&window, &SlaBudget::v3(), &measured, 1).unwrap();
+    for metric in SEMANTIC {
+        let verdict = find(&report, metric);
+        assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
+        assert_eq!(verdict.gap, Some(SlaGap::NoObservations), "{verdict:?}");
+        assert!(verdict.budget.is_some(), "the v3 budget is reported");
+    }
+    assert_eq!(
+        find(&report, SlaMetric::UniverseScanLatencyNs).gap,
+        Some(SlaGap::NoProducer)
+    );
+    for axis in [SlaAxis::Position, SlaAxis::Reaction, SlaAxis::Throughput] {
+        assert_eq!(report.axis_status(axis), SlaStatus::NotMeasured);
+    }
+
+    sampler.note_position(3_000_000);
+    window.push(
+        sampler
+            .observe(at(3 * MINUTE_NS as i64), &snapshot(false, 0, 0), 100)
+            .expect("a sample"),
+    );
+    let report = evaluate(&window, &SlaBudget::v3(), &measured, 1).unwrap();
+    assert_eq!(report.axis_status(SlaAxis::Position), SlaStatus::Pass);
+    assert_eq!(
+        report.axis_status(SlaAxis::Reaction),
+        SlaStatus::NotMeasured
+    );
+}
+
+/// RESTARTS has no producer in the collector: every boot is its own sample
+/// series, so nothing increments the counter and every sample carries a
+/// structural zero. Under the budget the executable evaluates it is
+/// NOT_MEASURED with NO_PRODUCER beside the canon's zero budget — never a PASS.
+#[test]
+fn restarts_are_not_measured_until_something_counts_them() {
+    let scratch = Scratch::new("restarts");
+    let mut sampler = sampler(&scratch, MINUTE_NS);
+    assert!(!sampler.measured().contains(SlaMetric::Restarts));
+    let window: Vec<SoakSample> = (0..3)
+        .map(|minute| {
+            sampler
+                .observe(at(minute * MINUTE_NS as i64), &snapshot(true, 0, 0), 100)
+                .expect("a sample")
+        })
+        .collect();
+    assert!(window.iter().all(|sample| sample.counters.restarts == 0));
+    let report = evaluate(&window, &SlaBudget::v3(), &sampler.measured(), 1).unwrap();
+    let restarts = find(&report, SlaMetric::Restarts);
+    assert_eq!(restarts.status, SlaStatus::NotMeasured, "{restarts:?}");
+    assert_eq!(restarts.gap, Some(SlaGap::NoProducer), "{restarts:?}");
+    assert_eq!(restarts.observed, None);
+    assert_eq!(restarts.budget, Some(0));
+    // No run-wide counter is declared measured, and no durability verdict can
+    // pass on a zero nobody counted.
+    for metric in [
+        SlaMetric::DuplicateOrders,
+        SlaMetric::Restarts,
+        SlaMetric::OrphanCount,
+        SlaMetric::ReconcileDivergences,
+        SlaMetric::PmDeadlineMisses,
+        SlaMetric::ExecutionDeadlineMisses,
+    ] {
+        assert!(!sampler.measured().contains(metric), "{}", metric.code());
+        assert_ne!(find(&report, metric).status, SlaStatus::Pass);
+    }
+}
+
+/// Samples round-trip through the store byte for byte, runs do not leak into
+/// each other, a second sample under one sequence number is refused, the series
+/// cannot be rewritten, and retention prunes by wall time.
 #[test]
 fn samples_round_trip_and_prune_by_retention() {
     let scratch = Scratch::new("store");
@@ -641,10 +895,14 @@ fn publish_writes_the_documented_contract_atomically() {
 
 // --------------------------------------------------------- durable-before-notify
 
-/// Five days of linear growth fails the slope budget, becomes exactly one
-/// durable alert row, and a second sighting inside the cooldown adds nothing.
+/// Five days of linear growth fails the slope budget and becomes exactly one
+/// durable alert row. The next report fails for as long as the window
+/// remembers the growth, and nothing is raised again: a slope has no latest
+/// interval of its own, so a verdict that stayed FAIL is the health file's to
+/// show. The row names the metric and its budget, not a value that moves with
+/// every sample.
 #[test]
-fn a_five_day_slope_failure_is_one_durable_alert_row() {
+fn a_five_day_slope_failure_is_one_durable_alert_row_raised_once() {
     let scratch = Scratch::new("alert");
     let mut writer = scratch.runtime_writer();
 
@@ -675,8 +933,7 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
     assert_eq!(failures, vec![SlaMetric::RssSlopeBytesPerHour]);
     assert_eq!(report.status(), SlaStatus::Fail);
 
-    let cooldown_ns = step_ns as i64;
-    let mut alerter = SlaAlerter::new(cooldown_ns).expect("a cooldown");
+    let mut alerter = SlaAlerter::new();
     let raised = alerter
         .raise(&report, 1_000)
         .expect("the failure is raised");
@@ -687,16 +944,76 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
         raised[0].fingerprint().as_str(),
         "sla.MEMORY.RSS_SLOPE_BYTES_PER_HOUR"
     );
+    assert_eq!(
+        alerter.deliveries()[0].delivery,
+        Delivery::Deliver(DeliveryReason::First)
+    );
+    assert_eq!(
+        raised[0].evidence_refs()[0].as_str(),
+        "sla:RSS_SLOPE_BYTES_PER_HOUR:budget=524288",
+        "a slope moves with every sample and stays out of the evidence"
+    );
     for record in &raised {
         writer
             .write_transaction(|tx| store::record_alert(tx, record))
             .expect("durable before any sink");
     }
+
+    // The next sample's report still fails; nothing is raised or persisted.
+    for later in [1_000 + MINUTE_NS as i64, 1_000 + COOLDOWN_NS_V2] {
+        assert!(
+            alerter.raise(&report, later).expect("raise").is_empty(),
+            "a FAIL the window only remembers is not raised again"
+        );
+        assert!(alerter.deliveries().is_empty());
+    }
+    let stored = writer.read(store::alerts).expect("read back");
+    assert_eq!(stored.len(), 1, "one row per fingerprint");
+    assert_eq!(stored[0].count(), 1);
+}
+
+/// A breach that is still happening — a level over its budget at every sample —
+/// is raised at every sample: one durable row whose count moves every time,
+/// delivered once per cooldown, restored exactly after a restart, and never
+/// deleted.
+#[test]
+fn a_breach_still_happening_is_one_row_counted_every_sample() {
+    let scratch = Scratch::new("still");
+    let mut writer = scratch.runtime_writer();
+    let window: Vec<SoakSample> = (0..10)
+        .map(|sequence| synthetic("still-run", sequence, 100 * MIB))
+        .collect();
+    let budget = SlaBudget {
+        max_rss_bytes: Some(MIB),
+        ..SlaBudget::v1()
+    };
+    let report = evaluate(&window, &budget, &MeasuredMetrics::all(), 1_000).unwrap();
+    let rss = find(&report, SlaMetric::RssBytes);
+    assert_eq!(rss.status, SlaStatus::Fail);
+    assert!(rss.latest_breach, "the latest sample is over the budget");
+
+    let mut alerter = SlaAlerter::new();
+    let cooldown_ns = alerter.policy().cooldown_ns();
+    assert_eq!(cooldown_ns, COOLDOWN_NS_V2);
+    let raised = alerter.raise(&report, 1_000).expect("raised");
+    assert_eq!(raised.len(), 1);
     assert_eq!(
-        writer.read(store::alerts).expect("read back").len(),
-        1,
-        "one row per fingerprint"
+        raised[0]
+            .evidence_refs()
+            .iter()
+            .map(EvidenceRef::as_str)
+            .collect::<Vec<_>>(),
+        vec![
+            "sla:RSS_BYTES:observed=104857600:budget=1048576",
+            "soak-sample:still-run:0"
+        ],
+        "a level's peak is a value worth naming, and the first sighting names its sample"
     );
+    for record in &raised {
+        writer
+            .write_transaction(|tx| store::record_alert(tx, record))
+            .expect("durable before any sink");
+    }
 
     // Inside the cooldown: nothing is delivered, but the sighting is counted
     // and written. `IN-0038` accumulates the count through the dedup window —
@@ -706,6 +1023,11 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
         .expect("still inside the cooldown");
     assert_eq!(suppressed.len(), 1, "the row moved and must be persisted");
     assert_eq!(suppressed[0].count(), 2, "the sighting is counted");
+    assert_eq!(
+        suppressed[0].evidence_refs().len(),
+        2,
+        "a recurrence adds no reference"
+    );
     assert_eq!(
         alerter
             .deliveries()
@@ -720,22 +1042,14 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
             .write_transaction(|tx| store::record_alert(tx, record))
             .expect("durable before any sink");
     }
-    assert_eq!(
-        writer.read(store::alerts).unwrap().len(),
-        1,
-        "one row per fingerprint"
-    );
 
-    // Outside the cooldown: the same row, one more sighting, delivered again.
+    // A cooldown after the last delivery: the same row, delivered again.
     let again = alerter
         .raise(&report, 1_000 + cooldown_ns)
         .expect("outside the cooldown");
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].count(), 3);
-    assert!(
-        alerter.deliveries()[0].delivery.is_delivered(),
-        "the cooldown window has passed"
-    );
+    assert!(alerter.deliveries()[0].delivery.is_delivered());
     assert_eq!(again[0].alert_id(), raised[0].alert_id());
     assert_eq!(
         again[0].first_seen_ns(),
@@ -747,7 +1061,6 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
         .expect("advance the row");
     let stored = writer.read(store::alerts).expect("read back");
     assert_eq!(stored.len(), 1, "a storm is one row");
-    assert_eq!(stored[0].count(), 3);
     assert_eq!(stored[0], again[0], "the row round trips");
 
     // An operator acknowledges the row, and that decision is durable.
@@ -774,12 +1087,11 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
     assert_eq!(stored, vec![acknowledged.clone()]);
 
     // A restart restores the row exactly: count, state and incident binding.
-    let mut resumed = SlaAlerter::new(cooldown_ns).unwrap();
+    let mut resumed = SlaAlerter::new();
     resumed.restore(&stored).expect("rows are re-admitted");
     assert_eq!(resumed.records().count(), 1);
     let row = resumed.records().next().expect("a row").clone();
     assert_eq!(row, acknowledged, "the restored row is the stored row");
-    assert_eq!(row.count(), 3, "the count survives the restart");
     assert_eq!(
         row.state(),
         AlertState::Acked,
@@ -790,8 +1102,9 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
         Some("INC-2026-09-22-01"),
         "the incident binding survives the restart"
     );
-    // The cooldown resumes from the stored row: the same still-failing report
-    // is counted but not re-delivered the moment the process comes back.
+    // The breach is still happening, so the restarted alerter raises it; the
+    // cadence resumes from the stored row's last sighting, so it is counted
+    // and not re-delivered the moment the process comes back.
     let resumed_rows = resumed
         .raise(&report, row.last_seen_ns() + cooldown_ns - 1)
         .expect("inside the resumed cooldown");
@@ -819,6 +1132,70 @@ fn a_five_day_slope_failure_is_one_durable_alert_row() {
     assert!(rewritten.is_err(), "count only rises: {rewritten:?}");
 }
 
+/// The executable's loop, sample by sample: one duplicate order fails the
+/// 24-hour window for the rest of the day, and it is raised once — when the
+/// verdict becomes FAIL — not at every sample the window still remembers it,
+/// which would re-deliver it every cooldown and page on it within the hour. A
+/// second duplicate is new and raised again, without escalation: two events
+/// ninety minutes apart are not a cause that will not clear.
+#[test]
+fn a_single_breach_is_raised_once_and_a_new_one_again() {
+    let mut samples: Vec<SoakSample> = (0..120)
+        .map(|sequence| synthetic("edge-run", sequence, 100 * MIB))
+        .collect();
+    for sample in samples.iter_mut().skip(10) {
+        sample.counters.duplicate_orders = 1;
+    }
+    for sample in samples.iter_mut().skip(100) {
+        sample.counters.duplicate_orders = 2;
+    }
+    let mut alerter = SlaAlerter::new();
+    let mut raised_at = Vec::new();
+    for end in 2..=samples.len() {
+        let window = &samples[..end];
+        let now = window[end - 1].wall_time_ns;
+        let report = evaluate(window, &SlaBudget::v1(), &MeasuredMetrics::all(), now).unwrap();
+        if !alerter.raise(&report, now).expect("raise").is_empty() {
+            raised_at.push(end - 1);
+        }
+    }
+    assert_eq!(raised_at, vec![10, 100]);
+    let row = alerter.records().next().expect("a row");
+    assert_eq!(row.count(), 2);
+    assert_eq!(row.severity(), Severity::Critical, "not escalated");
+}
+
+/// A level that broke its budget long enough to fail the window, then came back
+/// under it: raised at every sample while it was over, and not once after —
+/// although the window keeps failing on the samples it remembers.
+#[test]
+fn a_fail_the_window_only_remembers_is_not_raised_again() {
+    let samples: Vec<SoakSample> = (0..40)
+        .map(|sequence| {
+            let rss = if sequence < 20 { 100 * MIB } else { 10 * MIB };
+            synthetic("remembered-run", sequence, rss)
+        })
+        .collect();
+    let budget = SlaBudget {
+        max_rss_bytes: Some(50 * MIB),
+        ..SlaBudget::v1()
+    };
+    let mut alerter = SlaAlerter::new();
+    let mut raised_at = Vec::new();
+    let mut last_status = SlaStatus::NotMeasured;
+    for end in 2..=samples.len() {
+        let window = &samples[..end];
+        let now = window[end - 1].wall_time_ns;
+        let report = evaluate(window, &budget, &MeasuredMetrics::all(), now).unwrap();
+        last_status = find(&report, SlaMetric::RssBytes).status;
+        if !alerter.raise(&report, now).expect("raise").is_empty() {
+            raised_at.push(end - 1);
+        }
+    }
+    assert_eq!(raised_at, (1..20).collect::<Vec<usize>>());
+    assert_eq!(last_status, SlaStatus::Fail, "the window still fails");
+}
+
 /// A passing report raises nothing at all.
 #[test]
 fn a_report_without_failures_raises_no_alert() {
@@ -827,9 +1204,43 @@ fn a_report_without_failures_raises_no_alert() {
         .collect();
     let report = evaluate(&window, &SlaBudget::v1(), &MeasuredMetrics::all(), 1).unwrap();
     assert_eq!(report.status(), SlaStatus::NotMeasured);
-    let mut alerter = SlaAlerter::new(0).unwrap();
+    let mut alerter = SlaAlerter::new();
     assert!(alerter.raise(&report, 1).unwrap().is_empty());
     assert_eq!(alerter.records().count(), 0);
+}
+
+/// The executable's alerter runs the kernel's default policy, v2: its cooldown
+/// is ten minutes, not the one-minute interval the SLA is sampled at, so a
+/// breach that persists through ten samples is delivered once, not ten times.
+#[test]
+fn the_host_alerter_runs_the_v2_policy() {
+    let alerter = SlaAlerter::new();
+    assert_eq!(alerter.policy(), &AlertPolicy::v2());
+    assert_eq!(COOLDOWN_NS_V2, 10 * MINUTE_NS as i64);
+
+    let window: Vec<SoakSample> = (0..10)
+        .map(|sequence| synthetic("breach-run", sequence, 100 * MIB))
+        .collect();
+    let budget = SlaBudget {
+        max_rss_bytes: Some(MIB),
+        ..SlaBudget::v1()
+    };
+    let report = evaluate(&window, &budget, &MeasuredMetrics::all(), 1).unwrap();
+    assert_eq!(
+        report.failures().map(|v| v.metric).collect::<Vec<_>>(),
+        vec![SlaMetric::RssBytes]
+    );
+    let mut alerter = SlaAlerter::new();
+    let mut delivered = Vec::new();
+    for minute in 0..=10 {
+        let now = minute * MINUTE_NS as i64;
+        alerter.raise(&report, now).expect("raise");
+        if alerter.deliveries()[0].delivery.is_delivered() {
+            delivered.push(minute);
+        }
+    }
+    assert_eq!(delivered, vec![0, 10], "one delivery per ten-minute window");
+    assert_eq!(alerter.records().next().expect("a row").count(), 11);
 }
 
 /// A sampler cannot be built without the identity a sample needs.
@@ -848,5 +1259,130 @@ fn an_incomplete_sampler_identity_is_refused() {
             "{run:?}/{release:?}/{host:?}/{boot:?}/{interval} must be refused"
         );
     }
-    assert!(SlaAlerter::new(-1).is_err(), "a negative cooldown");
+}
+
+// ------------------------------------------------ the production measured set
+
+/// The real 2026-09-22 idle recording (runtime+execd under stockctl, debug
+/// build), kept with the SLA goldens in `stock-runtime`.
+const IDLE_BASELINE: &str =
+    include_str!("../../stock-runtime/tests/fixtures/sla_idle_baseline_2026-09-22.json");
+
+/// The collector's own measured set — `Sampler::measured()`, not a copy of it —
+/// over the real idle recording, under the budget the executable evaluates.
+/// Every host gauge passes; everything this collector does not produce, or
+/// produced nothing for, is NOT_MEASURED with its own gap, never PASS.
+///
+/// The recording predates the §2-b rows, so it is read with one explicit
+/// statement added: its intervals timed neither workload — exact, since
+/// nothing could time them then. A fresh sampler has not failed a memory
+/// reading, so its set is the one a Windows host with the process memory API
+/// declares.
+#[test]
+fn the_production_measured_set_over_the_idle_baseline() {
+    let scratch = Scratch::new("baseline");
+    let measured = sampler(&scratch, MINUTE_NS).measured();
+    let mut rows: Vec<serde_json::Value> = serde_json::from_str(IDLE_BASELINE).expect("JSON");
+    let unobserved = serde_json::to_value(SemanticLatencies::UNOBSERVED).expect("serialize");
+    for row in &mut rows {
+        let previous = row
+            .as_object_mut()
+            .expect("a row is an object")
+            .insert("semantic".into(), unobserved.clone());
+        assert_eq!(previous, None, "the recording predates the field");
+    }
+    let samples: Vec<SoakSample> =
+        serde_json::from_value(serde_json::Value::Array(rows)).expect("the stated rows decode");
+    let last = samples.last().expect("eleven rows").wall_time_ns;
+    let report = evaluate(&samples, &SlaBudget::v3(), &measured, last).unwrap();
+
+    for metric in [
+        SlaMetric::HostStepP95Ns,
+        SlaMetric::HostStepP99Ns,
+        SlaMetric::QueueDepth,
+        SlaMetric::RssBytes,
+        SlaMetric::PrivateCommitBytes,
+        SlaMetric::WalBytes,
+    ] {
+        assert_eq!(find(&report, metric).status, SlaStatus::Pass, "{metric:?}");
+    }
+    for metric in SEMANTIC {
+        let verdict = find(&report, metric);
+        assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
+        assert_eq!(verdict.gap, Some(SlaGap::NoObservations), "{verdict:?}");
+    }
+    for metric in [
+        SlaMetric::DuplicateOrders,
+        SlaMetric::Restarts,
+        SlaMetric::OrphanCount,
+        SlaMetric::ReconcileDivergences,
+        SlaMetric::PmDeadlineMisses,
+        SlaMetric::ExecutionDeadlineMisses,
+        SlaMetric::UniverseScanLatencyNs,
+    ] {
+        let verdict = find(&report, metric);
+        assert_eq!(verdict.status, SlaStatus::NotMeasured, "{verdict:?}");
+        assert_eq!(verdict.gap, Some(SlaGap::NoProducer), "{verdict:?}");
+        assert_eq!(verdict.observed, None, "a zero nobody counted is not read");
+    }
+    for metric in [
+        SlaMetric::RssSlopeBytesPerHour,
+        SlaMetric::PrivateCommitSlopeBytesPerHour,
+        SlaMetric::Rss24hDriftBytes,
+        SlaMetric::PrivateCommit24hDriftBytes,
+    ] {
+        assert_eq!(
+            find(&report, metric).gap,
+            Some(SlaGap::BudgetNotFixed),
+            "{metric:?}"
+        );
+    }
+    assert_eq!(report.status(), SlaStatus::NotMeasured);
+}
+
+// ---------------------------------------------------------------- the WAL
+
+/// A state directory the collector cannot read is no WAL reading — `null` in
+/// the sample, an incident on the record and a measurement gap in the verdict
+/// — never a WAL of zero bytes. A readable directory without a WAL file is a
+/// real zero.
+#[test]
+fn an_unreadable_state_directory_is_no_wal_reading() {
+    let scratch = Scratch::new("wal");
+    let missing = scratch.path().join("not-there");
+    let mut blind = Sampler::new(
+        &missing,
+        "wal-run",
+        IDENTITY,
+        "test-host",
+        "test-boot",
+        MINUTE_NS,
+    )
+    .expect("a sampler");
+    let first = blind
+        .observe(at(0), &snapshot(false, 0, 0), 100)
+        .expect("first sample");
+    assert_eq!(first.gauges.wal_bytes, None);
+    assert!(
+        first.incidents.iter().any(|i| i.id.contains("wal_bytes")),
+        "the failure is on the record: {:?}",
+        first.incidents
+    );
+    let second = blind
+        .observe(at(MINUTE_NS as i64), &snapshot(false, 0, 0), 100)
+        .expect("second sample");
+    let report = evaluate(&[first, second], &SlaBudget::v3(), &blind.measured(), 1).unwrap();
+    let wal = find(&report, SlaMetric::WalBytes);
+    assert_eq!(wal.status, SlaStatus::NotMeasured, "{wal:?}");
+    assert_eq!(wal.gap, Some(SlaGap::GaugeUnavailable));
+
+    let mut sighted = sampler(&scratch, MINUTE_NS);
+    let sample = sighted
+        .observe(at(0), &snapshot(false, 0, 0), 100)
+        .expect("a sample");
+    assert_eq!(
+        sample.gauges.wal_bytes,
+        Some(0),
+        "no WAL file is a real zero"
+    );
 }
