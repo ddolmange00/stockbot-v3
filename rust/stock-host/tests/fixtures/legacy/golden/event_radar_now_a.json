@@ -115,7 +115,7 @@
         "id": "DART:20260923000222",
         "importance": "CRITICAL",
         "interpretation": {
-          "blank_reason": "원문 추출 사실 없음(문서 상태 NOT_FETCHED) · 원문 AI 요약 없음(NOT_READY) · 방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
           "direction_risk": null,
           "document_status": "NOT_FETCHED",
           "key_changes": null,
@@ -225,7 +225,7 @@
         "id": "DART:20260923000111",
         "importance": "HIGH",
         "interpretation": {
-          "blank_reason": "방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "blank_reason": "방향·리스크 판단 없음 — 생산자 미제공",
           "direction_risk": null,
           "document_status": "PARSED",
           "key_changes": [
@@ -369,7 +369,7 @@
         "id": "SEC:AAPL:0000320193-26-000100",
         "importance": "MEDIUM",
         "interpretation": {
-          "blank_reason": "원문 추출 사실 없음(문서 상태 PARSED) · 원문 AI 요약 없음(PENDING) · 방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
           "direction_risk": null,
           "document_status": "PARSED",
           "key_changes": null,
@@ -484,7 +484,7 @@
         "id": "DART:20260922000444",
         "importance": "HIGH",
         "interpretation": {
-          "blank_reason": "원문 추출 사실 없음(문서 상태 PARSED) · 원문 AI 요약 없음(PENDING) · 방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
           "direction_risk": null,
           "document_status": "PARSED",
           "key_changes": null,
@@ -524,7 +524,7 @@
         "id": "DART:20260922000333",
         "importance": "INFO",
         "interpretation": {
-          "blank_reason": "원문 추출 사실 없음(문서 상태 PARSED) · 원문 AI 요약 없음(PENDING) · 방향·리스크 생산자 없음(분류 칩만 — D4)",
+          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
           "direction_risk": null,
           "document_status": "PARSED",
           "key_changes": null,

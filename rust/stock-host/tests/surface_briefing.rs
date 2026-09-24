@@ -641,7 +641,8 @@ fn the_event_radar_top5_and_source_based_interpretation() {
     assert_eq!(buyback["symbols"][0]["name"], "삼성전자");
     let dilution = item("DART:20260923000222");
     assert_eq!(dilution["interpretation"]["meaning"], Value::Null);
-    assert!(reason(&dilution["interpretation"]).contains("원문 AI 요약 없음(NOT_READY)"));
+    assert!(reason(&dilution["interpretation"]).contains("원문 AI 요약 없음"));
+    assert_eq!(dilution["interpretation"]["status"], "NOT_READY");
     let figure = item("FIGURE:p-high");
     assert_eq!(figure["market"], Value::Null);
     assert_eq!(

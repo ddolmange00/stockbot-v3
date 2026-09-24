@@ -1340,7 +1340,7 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
             .get("importance_raw")
             .cloned()
             .unwrap_or(Value::Null);
-        reasons.push("생산자 중요도 미제공(원문 importance_raw 만) · 예상 숫자 없음(비-US 일정)");
+        reasons.push("생산자 중요도 미제공 · 미국 밖 일정이라 예상 숫자 없음");
         let id = text_of(foreign.get("event_id")).unwrap_or_else(|| {
             format!(
                 "{market}:MACRO:{}:{}",
@@ -1751,10 +1751,9 @@ fn disclosure_item(view: &View<'_>, row: &Map<String, Value>) -> Item {
         .collect();
     let mut interpretation_reasons = Reasons::default();
     let key_changes = if findings.is_empty() {
-        interpretation_reasons.push(format!(
-            "원문 추출 사실 없음(문서 상태 {})",
-            text_of(row.get("document_status")).unwrap_or_else(|| "미상".to_string())
-        ));
+        // The document status travels as its own field (`document_status`); the
+        // sentence carries no producer code (plan/UI.md §15 "코드는 자연어로").
+        interpretation_reasons.push("원문 추출 사실 없음");
         Value::Null
     } else {
         Value::Array(findings)
@@ -1775,14 +1774,12 @@ fn disclosure_item(view: &View<'_>, row: &Map<String, Value>) -> Item {
             })
         }
         None => {
-            interpretation_reasons.push(format!(
-                "원문 AI 요약 없음({})",
-                status.as_deref().unwrap_or("상태 미상")
-            ));
+            // The digest status travels as `status`.
+            interpretation_reasons.push("원문 AI 요약 없음");
             Value::Null
         }
     };
-    interpretation_reasons.push("방향·리스크 생산자 없음(분류 칩만 — D4)");
+    interpretation_reasons.push("방향·리스크 판단 없음 — 생산자 미제공");
     let title = row.get("title").cloned().unwrap_or(Value::Null);
     let interpretation = json!({
         "what": title,
