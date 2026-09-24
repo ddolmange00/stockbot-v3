@@ -23,12 +23,14 @@
 //!    up to the start of the journal replay (step 3) and no later.
 //! 3. Common truth is built with the declared bar lanes, the weekly roll-up
 //!    and the derived facts ([`Derivations`]), the derivation over it
-//!    (`derive.rs`), and the sources: the lake feeds, the daily feeds
-//!    ([`DailyFeed`]) and the named ones, each skipped past what the newest
-//!    carry counted (a daily feed's other generation spliced at its
-//!    watermark). Then it is rebuilt from the journal ("The journal"): every
-//!    step recorded since the start of today — local midnight in each
-//!    account's market, the earliest of them — is applied again at its
+//!    (`derive.rs`), and the sources: the lake feeds, the tails
+//!    ([`TailFeed`]), the daily feeds ([`DailyFeed`]) and the named ones, each
+//!    skipped past what the newest carry counted (a daily feed's other
+//!    generation spliced at its watermark; a tail handed back, as the journal
+//!    replays, every fact of today it gave). Then it is rebuilt from the
+//!    journal ("The journal"): every step recorded since the start of today
+//!    — local midnight in each account's market, the earliest of them, never
+//!    after the date a tail reads — is applied again at its
 //!    recorded instant and drained through the tick's own loop (bar store,
 //!    derivation, derived facts), deciding nothing: the decisions are in the
 //!    generation-9 snapshot. Before those steps, the daily feeds' facts that
@@ -53,7 +55,10 @@
 //! instant, with no intake between them.
 //!
 //! 1. **Inputs.** The daily feeds probed for a newer generation (at most once
-//!    per [`DAILY_PROBE_NS`]); the backlog a full queue handed back first, then
+//!    per [`DAILY_PROBE_NS`]) and the tails' partitions read for what the
+//!    collector committed since (at most once per `lake_tail::TAIL_PROBE_NS`;
+//!    a partition that cannot be read is reported, `TAIL_FEED_NOT_READ`, and
+//!    the tick goes on); the backlog a full queue handed back first, then
 //!    every source's next input due at `now` in availability order (the
 //!    recorded ingest instant, then the source name), then — once every
 //!    source is drained to `now` — each market's `SessionClose` due from the
@@ -157,7 +162,9 @@
 //! a package that joins an open run (activated across a restart) is declared
 //! when the run is adopted. It is **registered** at the seal
 //! (`HostService::record_trial`) with the lake generations the run actually
-//! read and the seal instant as the end of its window.
+//! read — of a partition a tail follows, the newest generation it read, a
+//! snapshot of every row before it — and the seal instant as the end of its
+//! window.
 //!
 //! # SLA samples
 //!
@@ -217,6 +224,7 @@ use stock_stream::pipeline::BARS_DATASET;
 
 use super::derive::Derivation;
 use super::lake_daily::LakeDailySource;
+use super::lake_tail::{LakeTailSource, TailPin};
 use super::manage::{
     AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, HoldReason, InstrumentGates,
     LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput, ManageRuntime,
@@ -229,7 +237,7 @@ use super::plan::{
 use super::scan::{EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot};
 use super::{
     BarRejected, BarStore, BootInputs, IngestClock, LakeReplaySource, MarketSource,
-    RuntimeComposition, RuntimeInput, TruthView, bar_timeframe,
+    RuntimeComposition, RuntimeInput, SourceError, SourceProvenance, TruthView, bar_timeframe,
 };
 use crate::execution::{
     AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint,
@@ -253,11 +261,14 @@ pub const RESTART_RELEASE: &str = "TRIGGER_UNPLANNED_AT_RESTART";
 const JOURNAL_PAGE: usize = 1_024;
 
 /// The source names of the backlog and of the calendar's session closes; a
-/// named source may not take either, nor start with [`LAKE_PREFIX`] or
-/// [`DAILY_PREFIX`].
+/// named source may not take either, nor start with [`LAKE_PREFIX`],
+/// [`DAILY_PREFIX`] or [`TAIL_PREFIX`].
 const BACKLOG_SOURCE: &str = "backlog";
 const CALENDAR_SOURCE: &str = "calendar";
 const LAKE_PREFIX: &str = "lake:";
+
+/// The prefix of a tail's source name, `tail:<market>`.
+const TAIL_PREFIX: &str = "tail:";
 
 /// `SourceProvenance::kind` of a lake partition.
 const LAKE_KIND: &str = "LAKE_REPLAY";
@@ -325,11 +336,25 @@ pub struct LakeFeed {
     pub ingest: IngestClock,
 }
 
+/// One market's `S1` prints as the collector commits them
+/// ([`LakeTailSource`], `lake_tail.rs`): every bucket partition of the
+/// session's date, read again as its generation moves — a source named
+/// `tail:<market>`, whose place a restart finds in today's journal.
+#[derive(Clone, Debug)]
+pub struct TailFeed {
+    /// The market whose day is followed.
+    pub market: MarketId,
+    /// The `OHLCV.S1` route its facts enter common truth under.
+    pub route: String,
+    /// The provider they are attributed to.
+    pub provider: ProviderId,
+}
+
 /// A market source the caller built (the live pipeline, a test tape), named
 /// for its journal cursor.
 pub struct NamedSource {
     /// The cursor's name: unique, neither `backlog` nor `calendar`, never
-    /// `lake:…` or `daily:…`.
+    /// `lake:…`, `daily:…` or `tail:…`.
     pub name: String,
     /// The source.
     pub source: Box<dyn MarketSource>,
@@ -425,10 +450,14 @@ pub struct RunnerConfig {
     /// sizes an entry only on a quote preflight accepts ([`PlanPolicy::v1`])
     /// and management calls a lot's quote usable by the same age. Positive.
     pub quote_max_age_ns: i64,
-    /// The lake root the feeds, the daily feeds and the history are read from.
+    /// The lake root the feeds, the tails, the daily feeds and the history
+    /// are read from.
     pub lake_root: Option<PathBuf>,
     /// The partitions replayed as today's market, each a source `lake:<partition>`.
     pub feeds: Vec<LakeFeed>,
+    /// The day's partitions followed as they are committed, at most one tail
+    /// per market and none on the route of a lake feed.
+    pub tails: Vec<TailFeed>,
     /// The provider's daily bars, at most one feed per market.
     pub daily_feeds: Vec<DailyFeed>,
     /// Past sessions' partitions: the bar store's warmup, never common truth.
@@ -1137,9 +1166,33 @@ impl InjectedWire {
 
 // ── internal state ───────────────────────────────────────────────────────────
 
+/// A slot's source: bytes pinned when it was opened (a lake feed, a daily
+/// feed's month, a named source), or a tail that reads what is committed as
+/// it goes.
+enum Feed {
+    Pinned(Box<dyn MarketSource>),
+    Tail(Box<LakeTailSource>),
+}
+
+impl MarketSource for Feed {
+    fn next(&mut self, upto: Time) -> std::result::Result<Option<RuntimeInput>, SourceError> {
+        match self {
+            Feed::Pinned(source) => source.next(upto),
+            Feed::Tail(tail) => tail.next(upto),
+        }
+    }
+
+    fn provenance(&self) -> SourceProvenance {
+        match self {
+            Feed::Pinned(source) => source.provenance(),
+            Feed::Tail(tail) => tail.provenance(),
+        }
+    }
+}
+
 /// One market source and its cursor.
 struct Slot {
-    source: Box<dyn MarketSource>,
+    source: Feed,
     /// `SourceProvenance::digest` of the bytes it reads.
     provenance: String,
     /// The lake generation it replays, for trials; `None` for another kind.
@@ -1164,8 +1217,8 @@ struct DailySlot {
 
 /// A session of one market.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Session {
-    date: NaiveDate,
+pub(super) struct Session {
+    pub(super) date: NaiveDate,
     open_ns: i64,
     close_ns: i64,
     /// The first minute at or after the close outside every matching phase.
@@ -1271,6 +1324,9 @@ pub struct Runner {
     unrecorded: Generations,
     /// Lake generations the history warmup read.
     history: Generations,
+    /// The partitions the tails pinned a generation of: each keeps only its
+    /// newest generation in a run's reads ([`note_generation`]).
+    tail_partitions: BTreeSet<String>,
     exits_first: bool,
     /// A commit failed and the scan and management have not been restored
     /// from the file since: the next tick restores them before anything else.
@@ -1345,8 +1401,8 @@ fn session_on(calendar: &dyn MarketCalendar, date: NaiveDate) -> Result<Option<S
 }
 
 /// The session `at_ns` belongs to: today's until it is over, else the next
-/// trading day's.
-fn session_of(calendar: &dyn MarketCalendar, at_ns: i64) -> Result<Session> {
+/// trading day's. The runs and the tails (`lake_tail.rs`) keep this one rule.
+pub(super) fn session_of(calendar: &dyn MarketCalendar, at_ns: i64) -> Result<Session> {
     let today = local_date(calendar.market(), at_ns);
     for offset in 0..=SESSION_SEARCH_DAYS {
         let date = today
@@ -1382,8 +1438,9 @@ fn input_instant(input: &RuntimeInput, now: Time) -> i64 {
 }
 
 /// Local midnight of `at_ns`'s date in `market`: where today's journal
-/// starts (module doc, "Boot").
-fn day_start(market: MarketId, at_ns: i64) -> Result<i64> {
+/// starts (module doc, "Boot"), and the first date a tail reads
+/// (`lake_tail.rs`).
+pub(super) fn day_start(market: MarketId, at_ns: i64) -> Result<i64> {
     local_date(market, at_ns)
         .and_hms_opt(0, 0, 0)
         .and_then(|midnight| midnight.and_local_timezone(market_tz(market)).earliest())
@@ -1500,14 +1557,15 @@ impl Runner {
     /// every other call is a read. Refused: another mode than Shadow, no
     /// account, two accounts of one market, a fee schedule of another market,
     /// a blank release identity or trial provenance, a non-positive quote
-    /// tolerance, an account the runtime never initialized, a lake feed or a
-    /// daily feed without a lake root, a daily feed of a market no account
-    /// trades or two of one market, a daily feed whose month and the month
-    /// before hold no committed generation, a source name taken twice or
-    /// reserved, a source whose bytes are not the ones the journal counted (a
-    /// daily feed's other generation is spliced instead), a weekly roll-up or
-    /// a derivation common truth or the bar store cannot run, and a journal
-    /// that does not replay.
+    /// tolerance, an account the runtime never initialized, a lake feed, a
+    /// tail or a daily feed without a lake root, a daily feed or a tail of a
+    /// market no account trades or two of one market, a lake feed on a tail's
+    /// route, a daily feed whose month and the month before hold no committed
+    /// generation, a source name taken twice or reserved, a source whose bytes
+    /// are not the ones the journal counted (a daily feed's other generation
+    /// is spliced instead) and a tail the journal counted as another, a weekly
+    /// roll-up or a derivation common truth or the bar store cannot run, and a
+    /// journal that does not replay.
     pub fn boot(host: &mut HostService, mut config: RunnerConfig, now: Time) -> Result<Runner> {
         if config.mode != ExecutionMode::Shadow {
             return Err(HostError::Contract("the runner runs Shadow only"));
@@ -1560,6 +1618,21 @@ impl Runner {
             }
             if !daily_markets.insert(feed.market.code()) {
                 return Err(HostError::Contract("one daily feed per market"));
+            }
+        }
+        let mut tail_markets = BTreeSet::new();
+        for tail in &config.tails {
+            if !markets.contains(tail.market.code()) {
+                return Err(HostError::Contract("a tail's market has no account"));
+            }
+            if !tail_markets.insert(tail.market.code()) {
+                return Err(HostError::Contract("one tail per market"));
+            }
+            // Two sources of one route's prints: every bar would arrive twice.
+            if config.feeds.iter().any(|feed| feed.route == tail.route) {
+                return Err(HostError::Contract(
+                    "a lake feed replays the route a tail follows",
+                ));
             }
         }
         let ctx = crate::packages::context(now.unix_ns)
@@ -1684,7 +1757,27 @@ impl Runner {
             insert_source(
                 &mut sources,
                 format!("{LAKE_PREFIX}{}", feed.partition),
-                Box::new(source),
+                Feed::Pinned(Box::new(source)),
+                None,
+            )?;
+        }
+        for feed in &config.tails {
+            let root = config
+                .lake_root
+                .as_deref()
+                .ok_or(HostError::Contract("a tail needs a lake root"))?;
+            let tail = LakeTailSource::open(
+                root,
+                feed.market,
+                &feed.route,
+                feed.provider.clone(),
+                truth.calendar_handle(feed.market),
+            )
+            .map_err(composition)?;
+            insert_source(
+                &mut sources,
+                format!("{TAIL_PREFIX}{}", feed.market.code()),
+                Feed::Tail(Box::new(tail)),
                 None,
             )?;
         }
@@ -1697,7 +1790,7 @@ impl Runner {
             insert_source(
                 &mut sources,
                 format!("{DAILY_PREFIX}{}", feed.market.code()),
-                Box::new(source),
+                Feed::Pinned(Box::new(source)),
                 Some(daily),
             )?;
         }
@@ -1707,10 +1800,11 @@ impl Runner {
                 || named.name == CALENDAR_SOURCE
                 || named.name.starts_with(LAKE_PREFIX)
                 || named.name.starts_with(DAILY_PREFIX)
+                || named.name.starts_with(TAIL_PREFIX)
             {
                 return Err(HostError::Contract("a source name is blank or reserved"));
             }
-            insert_source(&mut sources, named.name, named.source, None)?;
+            insert_source(&mut sources, named.name, Feed::Pinned(named.source), None)?;
         }
         // The daily feeds' facts an earlier day applied: today's journal does
         // not hold them, and common truth needs them (module doc, "Boot").
@@ -1720,7 +1814,18 @@ impl Runner {
                 continue;
             };
             slot.watermark_ns = cursor.watermark_ns;
-            let taken = if cursor.provenance == slot.provenance {
+            let taken = if let Feed::Tail(_) = slot.source {
+                // A tail's place is the facts today's journal took from it,
+                // handed back as the journal replays (`Runner::replay`); what
+                // it follows must be what the journal counted.
+                if cursor.provenance != slot.provenance {
+                    return Err(composition(format!(
+                        "source {name} is not the tail the journal counted"
+                    )));
+                }
+                slot.next = cursor.next;
+                Vec::new()
+            } else if cursor.provenance == slot.provenance {
                 // Only a daily feed's are kept: a day of prints is not.
                 let mut taken = Vec::new();
                 for _ in 0..cursor.next {
@@ -1812,6 +1917,7 @@ impl Runner {
             pending: carry.pending.clone(),
             unrecorded: Generations::new(),
             history,
+            tail_partitions: BTreeSet::new(),
             exits_first: false,
             resync_due: false,
             last_carry,
@@ -1827,7 +1933,9 @@ impl Runner {
 
     /// Applies every `STEP` recorded since `window` to common truth, the bar
     /// store and the derivation — the tick's own drain ([`Runner::drain_truth`])
-    /// — deciding nothing.
+    /// — deciding nothing. Every fact a tail gave, whatever became of it, goes
+    /// back to that tail as taken (`LakeTailSource::resume`): today's journal
+    /// is where a tail stands.
     fn replay(
         &mut self,
         host: &HostService,
@@ -1862,6 +1970,14 @@ impl Runner {
                 };
                 let at = truth_time(now);
                 for journaled in inputs {
+                    if let RuntimeInput::Fact { fact } = &journaled.input
+                        && let Some(Slot {
+                            source: Feed::Tail(tail),
+                            ..
+                        }) = self.sources.get_mut(&journaled.source)
+                    {
+                        tail.resume(fact);
+                    }
                     if warmed(&journaled.input) {
                         continue;
                     }
@@ -2114,6 +2230,7 @@ impl Runner {
 
         // ① ② ③ inputs, journal, drain — the derivations included.
         self.probe_daily(now, &mut report);
+        self.refresh_tails(now, &mut report);
         let applied = self.drain_inputs(now, budget, &mut report)?;
         let drained = !applied.is_empty();
         let views = if drained {
@@ -2309,6 +2426,25 @@ impl Runner {
         }
     }
 
+    /// Lets every tail read what the collector committed since its last probe
+    /// (`LakeTailSource::refresh`, at most once per `TAIL_PROBE_NS`). A tail
+    /// that could not read a partition keeps what it read and is reported
+    /// (`TAIL_FEED_NOT_READ`): the tick goes on — management of open lots
+    /// never waits behind a partition that cannot be read.
+    fn refresh_tails(&mut self, now: Time, report: &mut TickReport) {
+        for (name, slot) in &mut self.sources {
+            if let Feed::Tail(tail) = &mut slot.source
+                && let Err(error) = tail.refresh(now)
+            {
+                report.refuse(
+                    "lake_tail",
+                    "TAIL_FEED_NOT_READ",
+                    format!("{name}: {error}"),
+                );
+            }
+        }
+    }
+
     /// One daily feed's probe ([`Runner::probe_daily`]).
     fn reopen_daily(&mut self, root: &Path, name: &str, now: Time) -> Result<()> {
         let Some(daily) = self.sources.get(name).and_then(|slot| slot.daily.as_ref()) else {
@@ -2451,6 +2587,7 @@ impl Runner {
                 .ok_or(HostError::Contract("a picked source has no input"))?;
             let index = slot.next;
             slot.next += 1;
+            let mut pinned = None;
             if let RuntimeInput::Fact { fact } = &input {
                 slot.watermark_ns = Some(
                     slot.watermark_ns
@@ -2462,6 +2599,12 @@ impl Runner {
                         .or_default()
                         .insert(generation.clone());
                 }
+                if let Feed::Tail(tail) = &slot.source {
+                    pinned = tail.last_pin().cloned().map(|pin| (fact.market, pin));
+                }
+            }
+            if let Some((market, pin)) = pinned {
+                self.pin_tail(market, &pin);
             }
             let outcome = self.apply(input.clone(), now, report);
             halted = matches!(outcome, Outcome::Backpressured { .. });
@@ -2502,6 +2645,18 @@ impl Runner {
             }
         }
         Ok(journal)
+    }
+
+    /// Records that a tail's fact was read from `pin`'s generation: the
+    /// generation joins the reads of `market`'s runs, replacing an older one
+    /// of its partition ([`note_generation`]).
+    fn pin_tail(&mut self, market: MarketId, pin: &TailPin) {
+        self.tail_partitions.insert(pin.partition().to_owned());
+        note_generation(
+            self.unrecorded.entry(market.code()).or_default(),
+            pin.generation_id().to_owned(),
+            &self.tail_partitions,
+        );
     }
 
     /// Applies one input to common truth; facts the queue hands back go to
@@ -3430,7 +3585,9 @@ impl Runner {
             if let Some(market) = markets.get(account)
                 && let Some(fresh) = read.get(market.code())
             {
-                run.generations.extend(fresh.iter().cloned());
+                for id in fresh {
+                    note_generation(&mut run.generations, id.clone(), &self.tail_partitions);
+                }
             }
         }
     }
@@ -3447,7 +3604,9 @@ impl Runner {
             if let Some(market) = self.market_of(account)
                 && let Some(fresh) = self.unrecorded.get(market.code())
             {
-                generations.extend(fresh.iter().cloned());
+                for id in fresh {
+                    note_generation(&mut generations, id.clone(), &self.tail_partitions);
+                }
             }
             runs.insert(
                 run.run_id.clone(),
@@ -3827,16 +3986,55 @@ fn identity(source: &dyn MarketSource) -> Result<(String, Option<String>)> {
     Ok((provenance.digest().map_err(composition)?, generation))
 }
 
+/// Adds the lake generation `id` to a run's reads. A partition a tail pinned
+/// ([`Runner::pin_tail`]) keeps only its newest generation there: the
+/// streaming writer's generation is a snapshot holding every row of the ones
+/// before it (`stock_stream::pipeline::LakeWriter`), so the newest pins every
+/// row taken from the partition — and a day of commits every few seconds would
+/// otherwise pile up in every carry. Every other generation is kept as read.
+fn note_generation(set: &mut BTreeSet<String>, id: String, tails: &BTreeSet<String>) {
+    let Some((partition, generation)) =
+        generation_address(&id).filter(|(partition, _)| tails.contains(partition))
+    else {
+        set.insert(id);
+        return;
+    };
+    let mut newest = true;
+    set.retain(|held| match generation_address(held) {
+        Some((other, held_generation)) if other == partition => {
+            newest &= held_generation < generation;
+            held_generation >= generation
+        }
+        _ => true,
+    });
+    if newest {
+        set.insert(id);
+    }
+}
+
+/// The partition and generation a `bars` generation id names
+/// (`LakeGenerationRef::generation_id`); `None` for any other id.
+fn generation_address(id: &str) -> Option<(String, u64)> {
+    let wire: serde_json::Value = serde_json::from_str(id).ok()?;
+    if wire.get("dataset")?.as_str()? != BARS_DATASET {
+        return None;
+    }
+    Some((
+        wire.get("partition")?.as_str()?.to_owned(),
+        wire.get("generation")?.as_u64()?,
+    ))
+}
+
 fn insert_source(
     sources: &mut BTreeMap<String, Slot>,
     name: String,
-    source: Box<dyn MarketSource>,
+    source: Feed,
     daily: Option<DailySlot>,
 ) -> Result<()> {
     if sources.contains_key(&name) {
         return Err(HostError::Contract("a source is named twice"));
     }
-    let (provenance, generation) = identity(source.as_ref())?;
+    let (provenance, generation) = identity(&source)?;
     sources.insert(
         name,
         Slot {
@@ -3857,7 +4055,7 @@ impl Slot {
     /// month, spliced at the watermark ([`DailyFeed`]).
     fn replace(&mut self, source: Box<dyn MarketSource>, daily: DailySlot) -> Result<()> {
         let (provenance, generation) = identity(source.as_ref())?;
-        self.source = source;
+        self.source = Feed::Pinned(source);
         self.provenance = provenance;
         self.generation = generation;
         self.daily = Some(daily);

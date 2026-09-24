@@ -4,8 +4,9 @@
 //! on stdin (`local.rs`). That is enough for a drill and for a journal replay,
 //! and it is not a market: the bars this platform commits to the lake
 //! (`stock_stream::pipeline::LakeWriter`) had no path back into common truth.
-//! [`MarketSource`] is that path, and [`LakeReplaySource`] is its first
-//! implementation.
+//! [`MarketSource`] is that path, [`LakeReplaySource`] is its first
+//! implementation, and [`LakeTailSource`](super::lake_tail::LakeTailSource)
+//! follows the day's partitions as the collector commits them.
 //!
 //! # What a source may and may not do
 //!
@@ -46,7 +47,7 @@ use serde::Serialize;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::digest;
 use stock_stream::facts::NormalizedFact;
-use stock_stream::pipeline::{BARS_DATASET, BARS_V1, BARS_V2, read_committed_bars};
+use stock_stream::pipeline::{BARS_DATASET, BARS_V1, BARS_V2, CommittedBars, read_committed_bars};
 
 use super::{CompositionError, RuntimeComposition, RuntimeInput, TruthView};
 use crate::service::Time;
@@ -122,6 +123,10 @@ pub enum SourceError {
     /// A stored row could not become a normalized fact.
     #[error("stored row refused: {0}")]
     Row(String),
+    /// Partitions a tail could not read this round, `partition: reason`
+    /// each; every other partition was read.
+    #[error("partitions not read: {}", .0.join("; "))]
+    Unread(Vec<String>),
     /// The lake or its decoder refused.
     #[error(transparent)]
     Stream(#[from] stock_stream::error::StreamError),
@@ -131,6 +136,37 @@ pub enum SourceError {
     /// Provenance could not be serialized.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+}
+
+/// Refuses a committed `bars` generation `ingest` cannot be read from: a
+/// schema this crate does not read, the row clock asked of `bars.v1` (which
+/// never recorded it), and a generation with no commit instant under the
+/// commit clock.
+pub(super) fn readable(committed: &CommittedBars, ingest: IngestClock) -> Result<(), SourceError> {
+    if !BARS_SCHEMAS.contains(&committed.schema_version.as_str()) {
+        return Err(SourceError::Contract(format!(
+            "{} is none of {}",
+            committed.schema_version,
+            BARS_SCHEMAS.join(", ")
+        )));
+    }
+    match ingest {
+        // `bars.v1` has `ts_ns` and `pit_available_at_ns`; the instant the
+        // streaming process received the row was never written down.
+        IngestClock::Row if committed.schema_version == BARS_V1 => {
+            Err(SourceError::ProvenanceMissing(format!(
+                "{BARS_V1} carries no per-row ingest clock, so the receipt instant of these \
+                 rows was never recorded"
+            )))
+        }
+        IngestClock::GenerationCommit if committed.committed_at_ns <= 0 => {
+            Err(SourceError::ProvenanceMissing(format!(
+                "generation {} records no commit instant",
+                committed.generation
+            )))
+        }
+        IngestClock::Row | IngestClock::GenerationCommit => Ok(()),
+    }
 }
 
 /// A bounded, replayable origin of runtime inputs.
@@ -190,31 +226,7 @@ impl LakeReplaySource {
                  they were admitted exist to replay"
             ))
         })?;
-        if !BARS_SCHEMAS.contains(&committed.schema_version.as_str()) {
-            return Err(SourceError::Contract(format!(
-                "{} is none of {}",
-                committed.schema_version,
-                BARS_SCHEMAS.join(", ")
-            )));
-        }
-        match ingest {
-            // `bars.v1` has `ts_ns` and `pit_available_at_ns`; the instant the
-            // streaming process received the row was never written down.
-            IngestClock::Row if committed.schema_version == BARS_V1 => {
-                return Err(SourceError::ProvenanceMissing(format!(
-                    "{BARS_V1} carries no per-row ingest clock, so the receipt instant of these \
-                     rows was never recorded"
-                )));
-            }
-            IngestClock::Row => {}
-            IngestClock::GenerationCommit if committed.committed_at_ns <= 0 => {
-                return Err(SourceError::ProvenanceMissing(format!(
-                    "generation {} records no commit instant",
-                    committed.generation
-                )));
-            }
-            IngestClock::GenerationCommit => {}
-        }
+        readable(&committed, ingest)?;
 
         // Manifest order is the lake's own stable order — `(instrument_id,
         // ts_ns, revision)`, the bar identity of `IMP-50-DATA.md` §8 — so the

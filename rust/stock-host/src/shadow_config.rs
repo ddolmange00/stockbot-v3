@@ -45,8 +45,8 @@
 //!                         "valid_from_ns": 0, "valid_to_ns": null } }
 //!   ],
 //!   "runner": {
-//!     "feeds": [ { "partition": "market=KR/tf=S1/date=2026-09-22/bucket=00",
-//!                  "route": "kr-s1", "provider": "KIS_WS", "ingest": "ROW" } ],
+//!     "feeds": [ { "kind": "TAIL", "market": "KR", "route": "kr-s1",
+//!                  "provider": "KIS_WS" } ],
 //!     "daily_feeds": [ { "market": "KR", "route": "kr-d1", "provider": "KIS_WS",
 //!                        "ingest": "ROW" } ],
 //!     "history": [],
@@ -83,11 +83,23 @@
 //! change is not written again, so the tolerance must sit well above that —
 //! 30 s, six commit intervals, is the stated prior.
 //!
-//! `runner.quotes` names the runner's book: `LAKE` is [`LakeQuotes`] over the
+//! `runner.feeds` names the day's prints, each feed by its `kind`: `TAIL`
+//! follows the market's `S1` partitions of the session's date as the
+//! collector commits them (`lake_tail.rs` `LakeTailSource`, every bucket
+//! present, the rows' own receipt clock) — what a runtime started before the
+//! open trades on — and `REPLAY` replays one dated partition's generation as
+//! committed when the runner boots (`partition`, `ingest`), for a drill or a
+//! replay of a past day. One tail per market, and never a `REPLAY` on a
+//! tail's route: every bar would arrive twice.
+//!
+//! `runner.quotes` names the book: `LAKE` is [`LakeQuotes`] over the
 //! `quotes` dataset `stock-stream --quotes` commits (normally below the same
 //! lake root; `buckets` is the collector's bucket count, 16 by default), and
 //! `NONE` is [`NoQuotes`] — no book, so no Shadow entry is ever planned; it is
-//! a statement, never a fallback.
+//! a statement, never a fallback. Execd's venue reads the same book onto its
+//! tape (`ShadowMarketFeed::with_book`, held to `quote_max_age_ns`), so the
+//! planner and the venue's preflight and fills see one book; under `NONE` the
+//! tape is bars-only.
 //!
 //! # Validated at load
 //!
@@ -100,10 +112,11 @@
 //! schedule this build carries for that market (named by its version tag, so
 //! no rate is restated here); at least one instrument, none twice, each venue
 //! symbol of the venue's market; every feed route bound by the boot document
-//! to the capability it carries (`OHLCV.S1` for the lake feeds and the
-//! history, `OHLCV.D1` of the feed's market for the daily ones); a daily feed
-//! and the daily history on a market with an account, one daily feed per
-//! market; every derived fact one the host derives, none twice; every trial
+//! to the capability it carries (`OHLCV.S1` for the lake feeds, the tails and
+//! the history, `OHLCV.D1` of the feed's market for the daily ones); a tail, a
+//! daily feed and the daily history on a market with an account, one tail and
+//! one daily feed per market, no `REPLAY` feed on a tail's route; every
+//! derived fact one the host derives, none twice; every trial
 //! axis stated; a `LAKE` book's root a directory and its bucket count within
 //! `1..=MAX_BUCKETS`. Common truth is then assembled once with the declared bar
 //! lanes, weekly roll-up and derived facts, so a combination it cannot run is
@@ -171,7 +184,7 @@ use crate::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use crate::composition::quotes::LakeQuotes;
 use crate::composition::runner::{
     DailyBackfill, DailyFeed, Derivations, LakeFeed, LaneDeclaration, NoQuotes, PinnedBoot,
-    QuoteSource, RunnerAccount, RunnerConfig, TickBudget, TickReport, TrialProvenance,
+    QuoteSource, RunnerAccount, RunnerConfig, TailFeed, TickBudget, TickReport, TrialProvenance,
 };
 use crate::composition::{BootInputs, IngestClock, RuntimeComposition};
 use crate::execution::driver::{
@@ -239,7 +252,7 @@ struct InstrumentDecl {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunnerDecl {
-    feeds: Vec<LakeFeedDecl>,
+    feeds: Vec<FeedDecl>,
     daily_feeds: Vec<DailyFeedDecl>,
     history: Vec<LakeFeedDecl>,
     #[serde(deserialize_with = "stated")]
@@ -258,6 +271,28 @@ struct LakeFeedDecl {
     route: String,
     provider: String,
     ingest: IngestDecl,
+}
+
+/// One of the runner's `S1` feeds (`runner.feeds`), named by its `kind`.
+#[derive(Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+enum FeedDecl {
+    /// [`LakeFeed`]: one dated partition's committed generation, replayed.
+    #[serde(rename = "REPLAY")]
+    Replay {
+        partition: String,
+        route: String,
+        provider: String,
+        ingest: IngestDecl,
+    },
+    /// [`TailFeed`]: the market's partitions of the session's date, read as
+    /// the collector commits them, under the rows' own receipt clock.
+    #[serde(rename = "TAIL")]
+    Tail {
+        market: MarketId,
+        route: String,
+        provider: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -398,13 +433,21 @@ enum Quotes {
 }
 
 impl Quotes {
+    /// The collector's book the file names; `None` for `NONE`.
+    fn lake(&self) -> Result<Option<LakeQuotes>> {
+        match self {
+            Quotes::Lake { root, buckets } => {
+                Ok(Some(LakeQuotes::with_buckets(root.clone(), *buckets)?))
+            }
+            Quotes::Absent => Ok(None),
+        }
+    }
+
     /// The source the runner reads.
     fn source(&self) -> Result<Box<dyn QuoteSource>> {
-        Ok(match self {
-            Quotes::Lake { root, buckets } => {
-                Box::new(LakeQuotes::with_buckets(root.clone(), *buckets)?)
-            }
-            Quotes::Absent => Box::new(NoQuotes),
+        Ok(match self.lake()? {
+            Some(book) => Box::new(book),
+            None => Box::new(NoQuotes),
         })
     }
 }
@@ -460,6 +503,7 @@ pub struct ShadowConfig {
     shadow_accounts: ShadowAccountConfig,
     instruments: Vec<(InstrumentId, VenueSymbol)>,
     feeds: Vec<LakeFeed>,
+    tails: Vec<TailFeed>,
     daily_feeds: Vec<DailyFeed>,
     history: Vec<LakeFeed>,
     daily_history: Option<DailyHistoryConfig>,
@@ -689,11 +733,53 @@ impl ShadowConfig {
                 ingest: declared.ingest.clock(),
             })
         };
-        let feeds = runner
-            .feeds
-            .into_iter()
-            .map(lake_feed)
-            .collect::<Result<Vec<_>>>()?;
+        let mut feeds = Vec::new();
+        let mut tails: Vec<TailFeed> = Vec::new();
+        for declared in runner.feeds {
+            match declared {
+                FeedDecl::Replay {
+                    partition,
+                    route,
+                    provider,
+                    ingest,
+                } => feeds.push(lake_feed(LakeFeedDecl {
+                    partition,
+                    route,
+                    provider,
+                    ingest,
+                })?),
+                FeedDecl::Tail {
+                    market,
+                    route,
+                    provider: id,
+                } => {
+                    if !markets.contains(market.code()) {
+                        return Err(refuse("shadow config: a tail's market has no account"));
+                    }
+                    if tails.iter().any(|tail| tail.market == market) {
+                        return Err(refuse("shadow config: one tail per market"));
+                    }
+                    if !binds(&bindings, &route, PRINTS, &BTreeSet::from([market.code()])) {
+                        return Err(refuse(
+                            "shadow config: a tail's route binds no OHLCV.S1 of its market",
+                        ));
+                    }
+                    tails.push(TailFeed {
+                        market,
+                        route,
+                        provider: provider(id)?,
+                    });
+                }
+            }
+        }
+        if feeds
+            .iter()
+            .any(|feed| tails.iter().any(|tail| tail.route == feed.route))
+        {
+            return Err(refuse(
+                "shadow config: a REPLAY feed replays the route a TAIL follows",
+            ));
+        }
         let history = runner
             .history
             .into_iter()
@@ -869,6 +955,7 @@ impl ShadowConfig {
             shadow_accounts,
             instruments,
             feeds,
+            tails,
             daily_feeds,
             history,
             daily_history,
@@ -945,10 +1032,10 @@ impl ShadowConfig {
 
     /// The runtime's [`RunnerConfig`] at `now`, under the deployment's
     /// `release_identity`: the pinned boot, the accounts and their fee
-    /// schedules, the quote tolerance, the lake feeds, daily feeds, history,
-    /// bar lanes and derivations as stated, the [`DiscoveryPlanner`], the
-    /// stated book and the daily backfill through the last trading day before
-    /// `now`'s market-local date.
+    /// schedules, the quote tolerance, the lake feeds, tails, daily feeds,
+    /// history, bar lanes and derivations as stated, the [`DiscoveryPlanner`],
+    /// the stated book and the daily backfill through the last trading day
+    /// before `now`'s market-local date.
     pub fn runner_config(&self, release_identity: &str, now: Time) -> Result<RunnerConfig> {
         let daily: Option<Box<dyn DailyBackfill>> = match &self.daily_history {
             None => None,
@@ -996,6 +1083,7 @@ impl ShadowConfig {
             quote_max_age_ns: self.quote_max_age_ns,
             lake_root: Some(self.lake_root.clone()),
             feeds: self.feeds.clone(),
+            tails: self.tails.clone(),
             daily_feeds: self.daily_feeds.clone(),
             history: self.history.clone(),
             sources: Vec::new(),
@@ -1012,8 +1100,10 @@ impl ShadowConfig {
 
     /// Execd's driver for the venue of `session`: the venue declared here,
     /// the universe's symbols, the lake-fed tape with daily impact hints on
-    /// the boot calendar, every account opened with its stated cash and every
-    /// (account, instrument) of the venue's market watched.
+    /// the boot calendar and the runner's book on its points (`runner.quotes`:
+    /// both processes read one book, held to one tolerance), every account
+    /// opened with its stated cash and every (account, instrument) of the
+    /// venue's market watched.
     fn driver(
         &self,
         calendar: &Arc<dyn MarketCalendar + Send + Sync>,
@@ -1038,7 +1128,7 @@ impl ShadowConfig {
                 .declare_symbol(instrument, symbol.clone())
                 .map_err(composition)?;
         }
-        let feed = ShadowMarketFeed::with_buckets(
+        let mut feed = ShadowMarketFeed::with_buckets(
             &self.lake_root,
             venue.market,
             Arc::clone(calendar),
@@ -1046,6 +1136,11 @@ impl ShadowConfig {
             venue.s1_buckets,
         )
         .map_err(composition)?;
+        if let Some(book) = self.quotes.lake()? {
+            feed = feed
+                .with_book(Box::new(book), self.quote_max_age_ns)
+                .map_err(composition)?;
+        }
         let mut driver =
             ExecdDriver::new(adapter, feed, &self.shadow_accounts).map_err(host_error)?;
         for account in &self.accounts {

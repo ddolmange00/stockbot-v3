@@ -34,12 +34,36 @@
 //! when. The feed lays its four prices out by the common bar-path convention
 //! ([`bar_path`]) at the quarter marks of the second ([`POINT_OFFSETS_NS`]), each
 //! point printing `floor(volume / 4)` shares ([`POINTS_PER_BAR`]) under
-//! [`TradeOrigin::BarClose`], so every fill priced on it is `BAR_ONLY`
-//! (`IMP-80` §5). All three are `[U]` conventions. There is no book: no quote is
-//! invented, so a resting limit fills only on a print through it and a market
-//! order trades against the print (`realistic_fill.v2`). A second that did not
+//! [`TradeOrigin::BarClose`], so every fill priced on a print is `BAR_ONLY`
+//! (`IMP-80` §5). All three are `[U]` conventions. A second that did not
 //! trade has no row in the lake (the pipeline writes `TRADED` bars only), so it
 //! becomes no point — never a zero.
+//!
+//! # The book
+//!
+//! A feed built [`ShadowMarketFeed::with_book`] hands every point the book the
+//! collector committed (the `quotes` dataset, `stock_stream::quotes`) as it was
+//! knowable at the point's instant — the runner's own reader (`LakeQuotes`,
+//! `composition/quotes.rs`), so the planner, the venue's preflight and its fills
+//! see one book: the newest row with `pit_available_at_ns` at or before the
+//! point, `NORMAL` → `HEALTHY`, `STALE` → `STALE`, `LOCKED` → `DEGRADED`, and a
+//! `CROSSED`, `ONE_SIDED` or `EMPTY` book no book at all (never the one before
+//! it). The collector writes a book only when it changed, so points after the
+//! last one keep it — and it ages. Every point carries the book's own event
+//! instant ([`MarketSnapshot::with_book_at`]), which preflight dates the quote
+//! at, so check 13 holds the book to the deployment's quote tolerance
+//! (`StaleThresholds::quote_ns`) at its true age. The fill models have no age:
+//! a book older than that tolerance at a point is stated `STALE` there, so no
+//! fill prices on it (the order trades against the print instead). A MARKET
+//! order on a book prices off the touch and the displayed size, and a LIMIT
+//! order meets the book at its price — crossing the displayed opposite size,
+//! or joining the queue shown at its own (`realistic_fill.v2`). The tape's
+//! prints stay bar prints. A feed without a book states none: a resting limit
+//! fills only on a print through it, a market order trades against the print,
+//! and check 13 refuses a non-protective `MARKET` order (`QUOTE_REQUIRED`). A
+//! book that cannot be read is reported ([`FeedAdvance::degraded`], once per
+//! instrument and advance) and the instrument's points of that advance carry
+//! none.
 //!
 //! The session phase of a point is the market calendar's state at the bar's
 //! second ([`phase_of`]). The pipeline aggregates regular-session prints only
@@ -70,8 +94,10 @@
 //! the same points, and every generation read is recorded
 //! ([`FeedAdvance::partitions`], [`ShadowMarketFeed::provenance`]) so a replay can
 //! be pinned to it. [`ShadowMarketFeed::tape_digest`] chains every point handed
-//! to the venue, so two runs — or a run and its restart — can be shown to have
-//! priced on the same tape without keeping the tape twice.
+//! to the venue, its book included, so two runs — or a run and its restart —
+//! can be shown to have priced on the same tape without keeping the tape twice.
+//! A book committed after the point it would have joined went on the tape is
+//! not added to it: like a late bar, the venue already showed that instant.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -93,10 +119,11 @@ use stock_domain::lake::{
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, Qty};
 use stock_domain::quality::Quality;
-use stock_execution::{MarketPoint, Ppm, SessionPhase, Trade, TradeOrigin};
+use stock_execution::{MarketPoint, Ppm, QuoteSnapshot, SessionPhase, Trade, TradeOrigin};
 use stock_stream::pipeline::{BARS_DATASET, BarRow, CommittedBars, read_committed_bars};
 
 use super::{MarketSnapshot, ShadowExecutionAdapter};
+use crate::composition::runner::QuoteSource;
 use crate::service::Time;
 
 /// One S1 interval.
@@ -157,6 +184,17 @@ pub enum FeedError {
         /// What the lake said.
         reason: String,
     },
+    /// The book of a point could not be read or stated; the point carries
+    /// none.
+    #[error("book of {instrument} at {at_ns}: {reason}")]
+    Book {
+        /// Instrument of the point.
+        instrument: String,
+        /// The point's instant.
+        at_ns: i64,
+        /// What went wrong.
+        reason: String,
+    },
     /// An instant or a date the feed has to compute does not exist.
     #[error("shadow market feed: {0}")]
     Contract(String),
@@ -213,7 +251,8 @@ pub fn bar_path(bar: &BarRow) -> [i64; POINTS_PER_BAR] {
 }
 
 /// The points one committed S1 bar becomes, at `session`, with the impact hint
-/// each point's instant supports.
+/// and the book each point's instant supports — the book with the instant it
+/// was observed (module doc, "The book": `None` on a tape without one).
 ///
 /// Every point prints `floor(volume / 4)` shares at its price
 /// ([`TradeOrigin::BarClose`]); when that is zero the point carries no print at
@@ -225,11 +264,13 @@ pub fn bar_path(bar: &BarRow) -> [i64; POINTS_PER_BAR] {
 ///
 /// [`FeedError::Bar`] for a row that cannot be true — an unknown quality code,
 /// a non-positive price, a high below the open or close, a low above them, a
-/// negative volume, or an instant that leaves `i64`.
+/// negative volume, or an instant that leaves `i64` — and for a book at
+/// another price scale than the bar's or observed after its point.
 pub fn bar_points(
     bar: &BarRow,
     session: SessionPhase,
     hints: &[Option<ImpactHint>; POINTS_PER_BAR],
+    books: &[Option<(QuoteSnapshot, i64)>; POINTS_PER_BAR],
 ) -> Result<[MarketSnapshot; POINTS_PER_BAR], FeedError> {
     let quality = Quality::from_code(&bar.quality)
         .map_err(|error| FeedError::bar(bar, format!("quality: {error}")))?;
@@ -257,10 +298,11 @@ pub fn bar_points(
     }
     let share = bar.volume / POINTS_PER_BAR as i64;
     let mut points = Vec::with_capacity(POINTS_PER_BAR);
-    for ((raw, offset), hint) in bar_path(bar)
+    for (((raw, offset), hint), book) in bar_path(bar)
         .into_iter()
         .zip(POINT_OFFSETS_NS)
         .zip(hints.iter())
+        .zip(books.iter())
     {
         let at_ns = bar
             .ts_ns
@@ -280,7 +322,7 @@ pub fn bar_points(
         };
         let point = MarketPoint::new(
             at_ns,
-            None,
+            book.map(|(quote, _)| quote),
             trade,
             session,
             None,
@@ -288,7 +330,13 @@ pub fn bar_points(
             hint.map(|hint| hint.volatility),
         )
         .map_err(|error| FeedError::bar(bar, error.to_string()))?;
-        points.push(MarketSnapshot::new(point, quality));
+        points.push(match book {
+            Some((_, observed_at_ns)) => {
+                MarketSnapshot::with_book_at(point, quality, *observed_at_ns)
+                    .map_err(|error| FeedError::bar(bar, error.to_string()))?
+            }
+            None => MarketSnapshot::new(point, quality),
+        });
     }
     points
         .try_into()
@@ -671,6 +719,11 @@ pub struct FeedAdvance {
     pub points_admitted: usize,
     /// Of those, points that carry no impact hint.
     pub hints_missing: usize,
+    /// Of those, points that carry a book (module doc, "The book").
+    pub points_quoted: usize,
+    /// Books stated `STALE` at a point because they were older than the
+    /// quote tolerance at its instant.
+    pub books_past_tolerance: usize,
     /// Session-close markers handed to the venue.
     pub markers: usize,
     /// Bars knowable at `now` and held back by [`MAX_BARS_PER_ADVANCE`].
@@ -823,10 +876,20 @@ impl InstrumentTape {
 fn chain_point(digest: &mut Sha256, snapshot: &MarketSnapshot) {
     let point = snapshot.point();
     let trade = point.trade();
+    let book = snapshot.book();
     let parts = [
         point.at_ns().to_string(),
         point.session().code().to_string(),
         snapshot.quality().code().to_string(),
+        book.map_or_else(String::new, |(book, _)| book.bid().raw().to_string()),
+        book.map_or_else(String::new, |(book, _)| book.ask().raw().to_string()),
+        book.map_or_else(String::new, |(book, _)| book.ask().scale().to_string()),
+        book.map_or_else(String::new, |(book, _)| book.bid_size().raw().to_string()),
+        book.map_or_else(String::new, |(book, _)| book.ask_size().raw().to_string()),
+        book.map_or_else(String::new, |(book, _)| book.quality().code().to_string()),
+        book.map_or_else(String::new, |(_, observed_at_ns)| {
+            observed_at_ns.to_string()
+        }),
         trade.map_or_else(String::new, |trade| trade.price().raw().to_string()),
         trade.map_or_else(String::new, |trade| trade.price().scale().to_string()),
         trade.map_or_else(String::new, |trade| trade.size().raw().to_string()),
@@ -875,6 +938,96 @@ fn session_close_ns(
     local(u32::from(complete.hour()), u32::from(complete.minute())).map(Some)
 }
 
+/// The collector's book on the tape (module doc, "The book").
+struct Book {
+    quotes: Box<dyn QuoteSource + Send>,
+    /// The deployment's quote tolerance (`StaleThresholds::quote_ns`).
+    max_age_ns: i64,
+    /// Instruments whose book could not be read in this advance: reported
+    /// once, and not asked for again until the next advance — their points
+    /// carry none.
+    unread: BTreeSet<String>,
+}
+
+/// The book one point carries.
+struct Stated {
+    book: QuoteSnapshot,
+    /// The book's own event instant: what preflight dates the quote at.
+    observed_at_ns: i64,
+    /// Older than the tolerance at the point, so stated `STALE` there.
+    aged: bool,
+}
+
+impl Book {
+    /// The book a point of `instrument` at `at_ns` carries, when there is
+    /// one. `scale` is the bar's price scale, which a point's book shares.
+    fn at(
+        &mut self,
+        market: MarketId,
+        instrument: &InstrumentId,
+        scale: u8,
+        at_ns: i64,
+    ) -> Result<Option<Stated>, FeedError> {
+        if self.unread.contains(instrument.as_str()) {
+            return Ok(None);
+        }
+        let stated = self.state(market, instrument, scale, at_ns);
+        if stated.is_err() {
+            self.unread.insert(instrument.as_str().to_string());
+        }
+        stated
+    }
+
+    /// [`Book::at`], asked.
+    fn state(
+        &mut self,
+        market: MarketId,
+        instrument: &InstrumentId,
+        scale: u8,
+        at_ns: i64,
+    ) -> Result<Option<Stated>, FeedError> {
+        let refuse = |reason: String| FeedError::Book {
+            instrument: instrument.as_str().to_string(),
+            at_ns,
+            reason,
+        };
+        let Some(quote) = self
+            .quotes
+            .quote(market, instrument.as_str(), at_ns)
+            .map_err(|error| refuse(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        if quote.bid().scale() != scale {
+            return Err(refuse(format!(
+                "the book states prices at scale {}, the bar at {scale}",
+                quote.bid().scale()
+            )));
+        }
+        let aged = at_ns.saturating_sub(quote.as_of_ns()) > self.max_age_ns;
+        let quality = if aged {
+            Quality::Stale
+        } else {
+            quote.quality()
+        };
+        QuoteSnapshot::new(
+            quote.bid(),
+            quote.ask(),
+            quote.bid_size(),
+            quote.ask_size(),
+            quality,
+        )
+        .map(|book| {
+            Some(Stated {
+                book,
+                observed_at_ns: quote.as_of_ns(),
+                aged,
+            })
+        })
+        .map_err(|error| refuse(error.to_string()))
+    }
+}
+
 /// Lake S1 bars → [`ShadowExecutionAdapter::observe_market`], for the
 /// instruments registered with it.
 pub struct ShadowMarketFeed {
@@ -883,6 +1036,8 @@ pub struct ShadowMarketFeed {
     buckets: u16,
     calendar: Arc<dyn MarketCalendar + Send + Sync>,
     hints: Box<dyn ImpactHints + Send>,
+    /// The book on the points; `None`: the tape states none.
+    book: Option<Book>,
     tapes: BTreeMap<String, InstrumentTape>,
     /// The generation each S1 partition of `reads_date` was last read at.
     reads: BTreeMap<String, PartitionPin>,
@@ -939,10 +1094,38 @@ impl ShadowMarketFeed {
             buckets,
             calendar,
             hints,
+            book: None,
             tapes: BTreeMap::new(),
             reads: BTreeMap::new(),
             reads_date: None,
         })
+    }
+
+    /// The feed with the collector's book on its points (module doc, "The
+    /// book"): each point carries what `quotes` answers at its instant —
+    /// `LakeQuotes` over the `quotes` dataset in a deployment, the runner's
+    /// own reader — stated `STALE` where it is older than `max_age_ns`, the
+    /// deployment's quote tolerance (`StaleThresholds::quote_ns`).
+    ///
+    /// # Errors
+    ///
+    /// [`FeedError::Contract`] for a tolerance that is not positive.
+    pub fn with_book(
+        mut self,
+        quotes: Box<dyn QuoteSource + Send>,
+        max_age_ns: i64,
+    ) -> Result<ShadowMarketFeed, FeedError> {
+        if max_age_ns <= 0 {
+            return Err(FeedError::Contract(format!(
+                "a book's age tolerance of {max_age_ns} ns is not positive"
+            )));
+        }
+        self.book = Some(Book {
+            quotes,
+            max_age_ns,
+            unread: BTreeSet::new(),
+        });
+        Ok(self)
     }
 
     /// The market whose bars this feed reads.
@@ -975,10 +1158,11 @@ impl ShadowMarketFeed {
     }
 
     /// `sha256` over every point this feed handed the venue for `instrument`,
-    /// in order; `None` for an instrument that is not registered.
+    /// in order, its book included; `None` for an instrument that is not
+    /// registered.
     ///
-    /// The quote and auction fields are not chained: this feed never states
-    /// either.
+    /// The auction fields are not chained: this feed never states an auction
+    /// price.
     pub fn tape_digest(&self, instrument: &InstrumentId) -> Option<String> {
         self.tapes
             .get(instrument.as_str())
@@ -1052,6 +1236,9 @@ impl ShadowMarketFeed {
         let mut report = FeedAdvance::default();
         let date = local_datetime(now.unix_ns, market_tz(self.market)).date_naive();
         self.refresh(date, &mut report);
+        if let Some(book) = self.book.as_mut() {
+            book.unread.clear();
+        }
 
         let calendar = Arc::clone(&self.calendar);
         let market = self.market;
@@ -1062,8 +1249,12 @@ impl ShadowMarketFeed {
                 now.unix_ns,
                 &mut budget,
                 adapter,
-                &*calendar,
-                &mut *self.hints,
+                Sources {
+                    market,
+                    calendar: &*calendar,
+                    hints: &mut *self.hints,
+                    book: self.book.as_mut(),
+                },
                 &mut report,
             )?;
             close_session(tape, now.unix_ns, market, adapter, &*calendar, &mut report)?;
@@ -1138,14 +1329,21 @@ impl ShadowMarketFeed {
     }
 }
 
+/// What a released bar's points are stated from besides the bar.
+struct Sources<'a> {
+    market: MarketId,
+    calendar: &'a dyn MarketCalendar,
+    hints: &'a mut dyn ImpactHints,
+    book: Option<&'a mut Book>,
+}
+
 /// Releases `tape`'s knowable seconds, in order, within `budget`.
 fn release(
     tape: &mut InstrumentTape,
     now_ns: i64,
     budget: &mut usize,
     adapter: &mut ShadowExecutionAdapter,
-    calendar: &dyn MarketCalendar,
-    hints: &mut dyn ImpactHints,
+    mut sources: Sources<'_>,
     report: &mut FeedAdvance,
 ) -> Result<(), FeedError> {
     loop {
@@ -1171,7 +1369,7 @@ fn release(
             return Ok(());
         };
         tape.released.insert(ts, row.revision);
-        let session = match calendar.session_state(ts) {
+        let session = match sources.calendar.session_state(ts) {
             Ok(state) => phase_of(state),
             Err(error) => {
                 report.bars_unclassified += 1;
@@ -1182,19 +1380,38 @@ fn release(
             }
         };
         let mut point_hints = [None; POINTS_PER_BAR];
-        for (slot, offset) in point_hints.iter_mut().zip(POINT_OFFSETS_NS) {
+        let mut point_books = [None; POINTS_PER_BAR];
+        for ((hint, book), offset) in point_hints
+            .iter_mut()
+            .zip(point_books.iter_mut())
+            .zip(POINT_OFFSETS_NS)
+        {
             let at_ns = ts
                 .checked_add(offset)
                 .ok_or_else(|| FeedError::bar(&row, "point instant leaves i64"))?;
-            *slot = match hints.hint(&tape.instrument, at_ns) {
+            *hint = match sources.hints.hint(&tape.instrument, at_ns) {
                 Ok(hint) => hint,
                 Err(error) => {
                     report.degraded.push(error.to_string());
                     None
                 }
             };
+            let Some(source) = sources.book.as_deref_mut() else {
+                continue;
+            };
+            *book = match source.at(sources.market, &tape.instrument, row.price_scale, at_ns) {
+                Ok(Some(stated)) => {
+                    report.books_past_tolerance += usize::from(stated.aged);
+                    Some((stated.book, stated.observed_at_ns))
+                }
+                Ok(None) => None,
+                Err(error) => {
+                    report.degraded.push(error.to_string());
+                    None
+                }
+            };
         }
-        let points = match bar_points(&row, session, &point_hints) {
+        let points = match bar_points(&row, session, &point_hints, &point_books) {
             Ok(points) => points,
             Err(error) => {
                 report.bars_malformed += 1;
@@ -1204,8 +1421,9 @@ fn release(
         };
         report.bars_released += 1;
         for snapshot in points {
-            if tape.admit(adapter, snapshot, report)? && snapshot.point().volume_hint().is_none() {
-                report.hints_missing += 1;
+            if tape.admit(adapter, snapshot, report)? {
+                report.hints_missing += usize::from(snapshot.point().volume_hint().is_none());
+                report.points_quoted += usize::from(snapshot.point().quote().is_some());
             }
         }
     }

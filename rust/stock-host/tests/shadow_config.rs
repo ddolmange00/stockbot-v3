@@ -400,7 +400,7 @@ impl Deploy {
                                  "valid_from_ns": 0, "valid_to_ns": null}
             }],
             "runner": {
-                "feeds": [{"partition": PARTITION, "route": "kr-s1",
+                "feeds": [{"kind": "REPLAY", "partition": PARTITION, "route": "kr-s1",
                            "provider": "KIS_WS", "ingest": "ROW"}],
                 "daily_feeds": [{"market": "KR", "route": "kr-d1",
                                  "provider": "KIS_WS", "ingest": "ROW"}],
@@ -434,6 +434,11 @@ impl Deploy {
         std::fs::write(&path, &bytes).expect("config written");
         ShadowConfig::load(&path, &digest(&bytes))
     }
+}
+
+/// The runner's `S1` feed as a tail of the day's KR partitions.
+fn tail_feed() -> Value {
+    json!({"kind": "TAIL", "market": "KR", "route": "kr-s1", "provider": "KIS_WS"})
 }
 
 /// `document` without the key `pointer` names.
@@ -665,6 +670,7 @@ fn every_required_key_is_refused_when_missing() {
         "/instruments/0/venue_symbol",
         "/runner",
         "/runner/feeds",
+        "/runner/feeds/0/kind",
         "/runner/feeds/0/partition",
         "/runner/feeds/0/route",
         "/runner/feeds/0/provider",
@@ -714,6 +720,17 @@ fn every_required_key_is_refused_when_missing() {
     .collect();
     keys.push((&with_lanes, "/runner/bar_lanes/timeframes"));
     keys.push((&with_lanes, "/runner/bar_lanes/session_policy"));
+    let with_tail = with(&complete, "/runner/feeds/0", tail_feed());
+    for pointer in [
+        "/runner/feeds/0/market",
+        "/runner/feeds/0/route",
+        "/runner/feeds/0/provider",
+    ] {
+        keys.push((&with_tail, pointer));
+    }
+    deploy
+        .load(&with_tail)
+        .expect("the document with a tail loads");
     deploy
         .load(&with_lanes)
         .expect("the document with bar lanes loads");
@@ -741,6 +758,7 @@ fn every_value_out_of_contract_is_refused() {
     let account = complete["accounts"][0].clone();
     let instrument = complete["instruments"][0].clone();
     let daily_feed = complete["runner"]["daily_feeds"][0].clone();
+    let replay_feed = complete["runner"]["feeds"][0].clone();
     let (replay_boot, replay_sha) = deploy.boot(ExecutionMode::Replay);
     let replay = with(
         &with(&complete, "/boot/path", json!(replay_boot)),
@@ -865,6 +883,38 @@ fn every_value_out_of_contract_is_refused() {
             "provider id is blank",
         ),
         ("/runner/feeds/0/ingest", json!("WALL"), "unknown variant"),
+        ("/runner/feeds/0/kind", json!("STREAM"), "unknown variant"),
+        (
+            "/runner/feeds/0",
+            json!({"kind": "TAIL", "market": "KR", "route": "kr-s1", "provider": "KIS_WS",
+                   "ingest": "ROW"}),
+            "unknown field `ingest`",
+        ),
+        (
+            "/runner/feeds/0",
+            json!({"kind": "TAIL", "market": "US", "route": "kr-s1", "provider": "KIS_WS"}),
+            "a tail's market has no account",
+        ),
+        (
+            "/runner/feeds/0",
+            json!({"kind": "TAIL", "market": "KR", "route": "kr-d1", "provider": "KIS_WS"}),
+            "a tail's route binds no OHLCV.S1 of its market",
+        ),
+        (
+            "/runner/feeds/0",
+            json!({"kind": "TAIL", "market": "KR", "route": "kr-s1", "provider": " "}),
+            "provider id is blank",
+        ),
+        (
+            "/runner/feeds",
+            json!([tail_feed(), tail_feed()]),
+            "one tail per market",
+        ),
+        (
+            "/runner/feeds",
+            json!([tail_feed(), replay_feed]),
+            "a REPLAY feed replays the route a TAIL follows",
+        ),
         (
             "/runner/daily_feeds/0/market",
             json!("US"),
@@ -1340,4 +1390,104 @@ fn the_runtime_built_from_the_config_runs_a_session() {
         serde_json::to_vec_pretty(&artifact).expect("artifact bytes"),
     )
     .expect("artifact written");
+}
+
+/// The same day built from a config whose runner follows the day on a tail
+/// (`{"kind": "TAIL", …}`) rather than replaying the dated partition: the
+/// runtime reads the day's bucket partitions as the collector left them, its
+/// five prints reach the journal once each under `tail:KR`, each tick taking
+/// the ones that became due, and the run's trial pins the partition read.
+#[test]
+fn a_tail_config_follows_the_day_the_collector_committed() {
+    let deploy = Deploy::new();
+    let config = deploy
+        .load(&with(&deploy.document(), "/runner/feeds/0", tail_feed()))
+        .expect("a tail config loads");
+    let state = Temp::new();
+    deploy_s04(&state.0);
+    let boot_at = time(day(8, 55, 0));
+    let mut runtime = HostService::open(
+        &state.0,
+        ServiceKind::Runtime,
+        "shadow-config",
+        boot_at,
+        lease(),
+        DAY,
+    )
+    .expect("the runtime opens");
+    runtime.note_clock_sync(Ok(synchronized(boot_at)), &clock_policy(), boot_at);
+    config
+        .initialize_accounts(&mut runtime, boot_at)
+        .expect("the account opens");
+    let runner_config = config
+        .runner_config(RELEASE, boot_at)
+        .expect("the runner's config");
+    assert!(runner_config.feeds.is_empty(), "no dated partition");
+    let [tail] = runner_config.tails.as_slice() else {
+        panic!("one tail")
+    };
+    assert_eq!(
+        (tail.market, tail.route.as_str(), tail.provider.as_str()),
+        (MarketId::Kr, "kr-s1", "KIS_WS")
+    );
+    let mut runner =
+        Runner::boot(&mut runtime, runner_config, boot_at).expect("the runner boots on a tail");
+
+    let mut clock = Script(boot_at);
+    let mut inputs = Vec::new();
+    let mut seal = None;
+    for (name, at) in [
+        ("daily", day(9, 0, 1)),
+        ("prints", day(9, 2, 0)),
+        ("later-prints", day(9, 20, 3)),
+        ("close", day(15, 30, 0)),
+        ("seal", day(15, 40, 0)),
+    ] {
+        clock.0 = time(at);
+        let report = runner
+            .tick(&mut runtime, &mut clock, config.budget())
+            .unwrap_or_else(|error| panic!("the {name} tick failed: {error:?}"));
+        assert!(
+            report.refused.is_none() && report.refusals.is_empty(),
+            "{name}: {:?} {:?}",
+            report.refused,
+            report.refusals
+        );
+        inputs.push((name, report.inputs));
+        seal = Some(report);
+    }
+    assert_eq!(
+        inputs,
+        [
+            ("daily", september().len()),
+            ("prints", 2),
+            ("later-prints", 3),
+            ("close", 1),
+            ("seal", 0),
+        ],
+        "the prints as they became due, as the replay of the partition gives them"
+    );
+    let journal = journaled(&state.0);
+    assert_eq!(journal.get("tail:KR").copied(), Some(5));
+    assert_eq!(journal.get(&format!("lake:{PARTITION}")), None);
+
+    let seal = seal.expect("the seal tick");
+    assert_eq!(seal.trials.len(), 1);
+    let db = Connection::open(state.0.join("runtime.sqlite")).expect("runtime.sqlite");
+    let text: String = db
+        .query_row("SELECT spec_json FROM trial_registry", [], |row| row.get(0))
+        .expect("the trial row");
+    let spec: Value = serde_json::from_str(&text).expect("a spec");
+    let generations: Vec<&str> = spec["data_generations"]
+        .as_array()
+        .expect("generations")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        generations
+            .iter()
+            .any(|g| g.contains(PARTITION) && g.contains("\"generation\":1")),
+        "the partition the tail read: {generations:?}"
+    );
 }

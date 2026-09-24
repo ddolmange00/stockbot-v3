@@ -33,10 +33,11 @@ use stock_domain::sqlite::LeasePolicy;
 use stock_domain::time::OrderingKey;
 use stock_execution::{
     AccountKey, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, FeeSchedule, IntentId, LotId, ModelVersions,
-    Ppm, REALISTIC_FILL_RULE_ID, SessionPhase, StaleThresholds, StrategyId, StrategyIntent,
-    StressProfile, TimeInForce, TradeOrigin, WARN_TIER_NS,
+    Ppm, QuoteSnapshot, REALISTIC_FILL_RULE_ID, SessionPhase, StaleThresholds, StrategyId,
+    StrategyIntent, StressProfile, TimeInForce, TradeOrigin, WARN_TIER_NS,
 };
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
+use stock_host::composition::quotes::LakeQuotes;
 use stock_host::execution::driver::{
     DriverReport, EXECD_OUTSTANDING_FRAMES, ExecdDriver, MAX_DRIVES_PER_TICK, OUTBOX_BUDGET,
     RECONCILE_INTERVAL_NS, RECONCILE_VALIDITY_NS, ShadowAccountConfig, reconcile_frames,
@@ -51,11 +52,13 @@ use stock_host::execution::{
 };
 use stock_host::service::{HostService, Time};
 use stock_position::{Purpose, Side};
+use stock_provider::quote::QuoteQualityKind;
 use stock_runtime::event::EventId;
 use stock_runtime::lifecycle::ServiceKind as K;
 use stock_runtime::replay::ReplayMode;
 use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
+use stock_stream::quotes::{QuoteCommitUnit, QuoteRow, QuoteWriter, quotes_partition};
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -807,8 +810,9 @@ fn entry(intent_id: &str, instrument: &InstrumentId, limit: i64, revision: u64) 
 
 /// An up bar is laid `O, L, H, C` and a down bar `O, H, L, C`, at the quarter
 /// marks of its own second; every point prints `floor(volume / 4)` under the
-/// bar origin, with the bar's quality, the given session and the hint of its
-/// own instant. There is no quote.
+/// bar origin, with the bar's quality, the given session and the hint and the
+/// book of its own instant — none where there is none — the book dated when it
+/// was observed, never after its point.
 #[test]
 fn a_bar_becomes_four_points_in_bar_path_order_at_the_quarter_marks() {
     let hint = ImpactHint {
@@ -823,18 +827,54 @@ fn a_bar_becomes_four_points_in_bar_path_order_at_the_quarter_marks() {
     let level = bar(INSTRUMENT, 7, (70_000, 70_000, 70_000, 70_000), 8);
     assert_eq!(bar_path(&level), [70_000; 4]);
 
+    let book = QuoteSnapshot::new(
+        price(69_900),
+        price(70_000),
+        qty(50),
+        qty(4),
+        Quality::Healthy,
+    )
+    .unwrap();
+    // Observed at the bar's first quarter mark, carried to its second.
+    let observed = sec(7) + POINT_OFFSETS_NS[1];
     let points = bar_points(
         &up,
         SessionPhase::Regular,
         &[Some(hint), Some(hint), None, Some(hint)],
+        &[None, Some((book, observed - 1)), None, None],
     )
     .unwrap();
+    assert_eq!(points[1].book(), Some((book, observed - 1)));
+    assert!(
+        bar_points(
+            &up,
+            SessionPhase::Regular,
+            &[None; 4],
+            &[None, Some((book, observed)), None, None],
+        )
+        .is_ok(),
+        "a book observed at its point"
+    );
+    assert!(
+        bar_points(
+            &up,
+            SessionPhase::Regular,
+            &[None; 4],
+            &[None, Some((book, observed + 1)), None, None],
+        )
+        .is_err(),
+        "a book observed after its point is refused"
+    );
     for (index, snapshot) in points.iter().enumerate() {
         let point = snapshot.point();
         assert_eq!(point.at_ns(), sec(7) + POINT_OFFSETS_NS[index]);
         assert!(point.at_ns() < sec(8), "every point is inside its second");
         assert_eq!(point.session(), SessionPhase::Regular);
-        assert!(point.quote().is_none(), "a bar has no book to state");
+        assert_eq!(
+            point.quote(),
+            (index == 1).then_some(book),
+            "the book of its own instant, and none where there is none"
+        );
         let trade = point.trade().unwrap();
         assert_eq!(trade.price(), price(bar_path(&up)[index]));
         assert_eq!(trade.size(), qty(100), "floor(403 / 4)");
@@ -851,7 +891,13 @@ fn a_bar_becomes_four_points_in_bar_path_order_at_the_quarter_marks() {
 
     let mut degraded = up.clone();
     degraded.quality = "DEGRADED".to_string();
-    let points = bar_points(&degraded, SessionPhase::ClosingAuction, &[None; 4]).unwrap();
+    let points = bar_points(
+        &degraded,
+        SessionPhase::ClosingAuction,
+        &[None; 4],
+        &[None; 4],
+    )
+    .unwrap();
     assert!(points.iter().all(|p| p.quality() == Quality::Degraded
         && p.point().session() == SessionPhase::ClosingAuction
         && p.point().auction_price().is_none()));
@@ -862,18 +908,19 @@ fn a_bar_becomes_four_points_in_bar_path_order_at_the_quarter_marks() {
 #[test]
 fn fewer_than_four_shares_print_nothing_and_a_row_that_cannot_be_true_is_refused() {
     let four = bar(INSTRUMENT, 0, (PRICE, PRICE, PRICE, PRICE), 4);
-    let points = bar_points(&four, SessionPhase::Regular, &[None; 4]).unwrap();
+    let points = bar_points(&four, SessionPhase::Regular, &[None; 4], &[None; 4]).unwrap();
     assert!(
         points
             .iter()
             .all(|p| p.point().trade().unwrap().size() == qty(1))
     );
     let three = bar(INSTRUMENT, 0, (PRICE, PRICE, PRICE, PRICE), 3);
-    let points = bar_points(&three, SessionPhase::Regular, &[None; 4]).unwrap();
+    let points = bar_points(&three, SessionPhase::Regular, &[None; 4], &[None; 4]).unwrap();
     assert!(points.iter().all(|p| p.point().trade().is_none()));
     assert_eq!(points[3].point().at_ns(), sec(0) + POINT_OFFSETS_NS[3]);
 
-    let refused = |row: BarRow| bar_points(&row, SessionPhase::Regular, &[None; 4]).is_err();
+    let refused =
+        |row: BarRow| bar_points(&row, SessionPhase::Regular, &[None; 4], &[None; 4]).is_err();
     assert!(
         refused(bar(INSTRUMENT, 0, (70_000, 70_100, 70_050, 70_000), 8)),
         "low above open"
@@ -2627,4 +2674,366 @@ fn another_orders_events_leave_a_lots_revision_and_its_manage_exit_passes() {
     let submitted = rig.tick(&mut driver, sec(13) + 500_000_000);
     assert_eq!(submitted.submissions, 1, "{:?}", rig.events("int-manage"));
     assert_eq!(rig.order_state("int-manage"), "ACK");
+}
+
+// ── the book on the tape ────────────────────────────────────────────────────
+
+/// The venue's quote tolerance (`venue()`'s `StaleThresholds::quote_ns`): the
+/// book on the tape is held to the same number.
+const BOOK_TOLERANCE: i64 = 60 * SECOND;
+
+/// The collector's end-of-second book of second `second`, `(price, size)` a
+/// side: the book's event 100 ms into its second, received 100 ms later.
+fn book_row(second: i64, bid: (i64, i64), ask: (i64, i64)) -> QuoteRow {
+    QuoteRow {
+        instrument_id: INSTRUMENT.to_string(),
+        market: "KR".to_string(),
+        venue: "KRX".to_string(),
+        ts_ns: sec(second),
+        occurred_at_ns: sec(second) + 100_000_000,
+        bid_price: Some(bid.0),
+        bid_size: Some(bid.1),
+        ask_price: Some(ask.0),
+        ask_size: Some(ask.1),
+        price_scale: Some(0),
+        quality: QuoteQualityKind::Normal,
+        pit_available_at_ns: sec(second) + 200_000_000,
+        ingested_at_ns: sec(second) + 200_000_000,
+        source_id: SOURCE_ID.to_string(),
+        revision: 0,
+    }
+}
+
+/// An empty book of second `second`: nothing quoted on either side.
+fn empty_book(second: i64) -> QuoteRow {
+    QuoteRow {
+        bid_price: None,
+        bid_size: None,
+        ask_price: None,
+        ask_size: None,
+        price_scale: None,
+        quality: QuoteQualityKind::Empty,
+        ..book_row(second, (1, 1), (1, 1))
+    }
+}
+
+/// Commits `rows` to `INSTRUMENT`'s partition of the `quotes` dataset, as the
+/// collector's own writer does.
+fn commit_book(lake: &Path, rows: Vec<QuoteRow>) {
+    QuoteWriter::new(lake, "execd-driver-golden")
+        .commit(&QuoteCommitUnit {
+            partition: quotes_partition(
+                MarketId::Kr,
+                &day().to_string(),
+                INSTRUMENT,
+                INTRADAY_DEFAULT_BUCKETS,
+            )
+            .unwrap(),
+            rows,
+            source_revisions: Vec::new(),
+        })
+        .unwrap();
+}
+
+/// [`driver`] with the lake's book on its tape — the runner's own reader
+/// (`LakeQuotes`), held to the venue's tolerance — as `ShadowExecd` builds it
+/// from a `LAKE` book.
+fn booked_driver(lake: &Path) -> ExecdDriver {
+    let feed = feed_over(lake, Box::new(LakeDailyHints::new(lake, MarketId::Kr)))
+        .with_book(Box::new(LakeQuotes::new(lake)), BOOK_TOLERANCE)
+        .unwrap();
+    let mut driver = ExecdDriver::new(shadow_venue(), feed, &accounts()).unwrap();
+    driver.watch(ACCOUNT, instrument());
+    driver
+}
+
+/// `(tick, report)` of every tick of a scenario, one JSON line each, left in
+/// `target/tmp/execd_driver/<name>.jsonl` for a person to read again.
+fn artifact(name: &str, reports: &[(String, DriverReport)]) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("execd_driver");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut lines = String::new();
+    for (tick, report) in reports {
+        lines.push_str(&serde_json::json!({ "tick": tick, "report": report }).to_string());
+        lines.push('\n');
+    }
+    std::fs::write(dir.join(format!("{name}.jsonl")), lines).unwrap();
+}
+
+impl Rig {
+    /// `precision_tier` of `intent`'s REALISTIC arm, once the order sealed.
+    fn realistic_precision(&self, intent: &str) -> String {
+        self.db(K::Execd)
+            .query_row(
+                "SELECT json_extract(result_json, '$.precision_tier') \
+                 FROM execution_shadow_results WHERE intent_id=?1 AND arm='REALISTIC'",
+                [intent],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+}
+
+/// Seconds `0..seconds` flat at `PRICE`, second 8 trading through `LIMIT`.
+fn tape_through(seconds: i64) -> Vec<BarRow> {
+    (0..seconds)
+        .map(|second| match second {
+            8 => bar(INSTRUMENT, 8, (PRICE, PRICE, LIMIT - 100, LIMIT), 400),
+            _ => flat(INSTRUMENT, second),
+        })
+        .collect()
+}
+
+/// The lot `int-lot` of `SHARES`, bought at `LIMIT` on the second-8 print
+/// through it, then a MARKET SELL of it for `purpose` committed before
+/// second `sell_at`.5 and ticked for `after` more seconds: every tick's
+/// report, by name.
+fn sell_on_the_book(
+    rig: &mut Rig,
+    driver: &mut ExecdDriver,
+    purpose: Purpose,
+    sell_at: i64,
+    after: i64,
+) -> Vec<(String, DriverReport)> {
+    let mut reports = vec![("open".to_string(), rig.tick(driver, sec(2)))];
+    rig.enter(&instrument(), &["int-lot"], LIMIT);
+    for second in 5..=9 {
+        reports.push((
+            format!("entry-{second}"),
+            rig.tick(driver, sec(second) + 500_000_000),
+        ));
+    }
+    assert_eq!(rig.order_state("int-lot"), "FILLED");
+    let revision = rig.account_revision();
+    let lot = rig.lot_revision("lot-int-lot");
+    let mut sell = exit("int-sell", "lot-int-lot", SHARES, None, revision, lot);
+    sell.purpose = purpose;
+    rig.commit(vec![sell], Vec::new());
+    for second in sell_at..=sell_at + after {
+        reports.push((
+            format!("sell-{second}"),
+            rig.tick(driver, sec(second) + 500_000_000),
+        ));
+    }
+    reports
+}
+
+/// A discretionary MARKET SELL passes preflight check 13 on the book the tape
+/// carries and trades against it — the bid less the square-root impact of its
+/// ten shares (a few won), rounded down onto the 100-won grid — so the
+/// REALISTIC arm rests on the quote. With the book source and no book
+/// committed, the same sell is refused `QUOTE_REQUIRED`, as on a bars-only
+/// tape. Both runs' driver reports are left in
+/// `target/tmp/execd_driver/book_market_sell{,_without_book}.jsonl`.
+#[test]
+fn a_discretionary_market_sell_trades_against_the_book_and_without_one_is_refused() {
+    const BID: i64 = PRICE - 500;
+    let mut rig = Rig::new();
+    commit_rows(&rig.lake, &s1_partition(INSTRUMENT), tape_through(20));
+    commit_daily(&rig.lake, history(INSTRUMENT, 21));
+    commit_book(
+        &rig.lake,
+        (0..20)
+            .map(|second| book_row(second, (BID, 400), (PRICE, 400)))
+            .collect(),
+    );
+    let mut driver = booked_driver(&rig.lake);
+    let reports = sell_on_the_book(&mut rig, &mut driver, Purpose::Exit, 10, 3);
+    artifact("book_market_sell", &reports);
+
+    let events = rig.events("int-sell");
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.contains("PreflightDenied")),
+        "{events:?}"
+    );
+    assert_eq!(rig.order_state("int-sell"), "FILLED");
+    let fills = rig.fills("int-sell");
+    assert_eq!(fills.len(), 1, "the bid shows 400: one fill");
+    assert_eq!(
+        (fills[0].1, fills[0].2),
+        (SHARES, BID - 100),
+        "the bid less its impact, rounded down onto the grid — not the print"
+    );
+    assert_eq!(rig.realistic_precision("int-sell"), "QUOTE");
+    assert_eq!(rig.held(), 0, "the lot is closed");
+    assert!(
+        reports
+            .iter()
+            .all(|(_, report)| report.feed.degraded.is_empty()),
+        "the book was read at every point"
+    );
+    assert!(
+        reports
+            .iter()
+            .any(|(_, report)| report.feed.points_quoted > 0)
+    );
+
+    let mut bare = Rig::new();
+    commit_rows(&bare.lake, &s1_partition(INSTRUMENT), tape_through(20));
+    commit_daily(&bare.lake, history(INSTRUMENT, 21));
+    let mut driver = booked_driver(&bare.lake);
+    let reports = sell_on_the_book(&mut bare, &mut driver, Purpose::Exit, 10, 1);
+    artifact("book_market_sell_without_book", &reports);
+    assert_eq!(bare.order_state("int-sell"), "REJECTED");
+    let events = bare.events("int-sell");
+    assert!(
+        events.iter().any(|event| event.contains("QUOTE_REQUIRED")),
+        "{events:?}"
+    );
+    assert!(
+        reports
+            .iter()
+            .all(|(_, report)| report.feed.points_quoted == 0)
+    );
+}
+
+/// A LIMIT BUY at the offer meets the book at its own price: it takes what the
+/// offer displays there, point by point and never more, each fill at its limit
+/// — where a bars-only tape prints only at the limit, and a bar summary at the
+/// limit fills nothing (`realistic_fill.v2`). Left in
+/// `target/tmp/execd_driver/book_limit_at_offer{,_without_book}.jsonl`.
+#[test]
+fn a_limit_buy_at_the_offer_takes_what_the_book_shows_at_its_price() {
+    const OFFER: i64 = 4;
+    let run = |book: bool, name: &str| {
+        let mut rig = Rig::new();
+        commit_rows(
+            &rig.lake,
+            &s1_partition(INSTRUMENT),
+            (0..20).map(|second| flat(INSTRUMENT, second)).collect(),
+        );
+        if book {
+            commit_book(
+                &rig.lake,
+                (0..20)
+                    .map(|second| book_row(second, (PRICE - 100, 50), (PRICE, OFFER)))
+                    .collect(),
+            );
+        }
+        let mut driver = booked_driver(&rig.lake);
+        let mut reports = vec![("open".to_string(), rig.tick(&mut driver, sec(2)))];
+        rig.enter(&instrument(), &["int-offer"], PRICE);
+        for second in 5..=9 {
+            reports.push((
+                format!("tick-{second}"),
+                rig.tick(&mut driver, sec(second) + 500_000_000),
+            ));
+        }
+        artifact(name, &reports);
+        rig
+    };
+
+    let booked = run(true, "book_limit_at_offer");
+    assert_eq!(booked.order_state("int-offer"), "FILLED");
+    let fills = booked.fills("int-offer");
+    let mut sizes: Vec<i64> = fills.iter().map(|fill| fill.1).collect();
+    sizes.sort_unstable();
+    assert_eq!(
+        sizes,
+        [SHARES - 2 * OFFER, OFFER, OFFER],
+        "the offer shows four a point: 4, 4, then the last 2"
+    );
+    assert!(fills.iter().all(|fill| fill.2 == PRICE), "at its own price");
+    assert_eq!(booked.realistic_precision("int-offer"), "QUOTE");
+
+    let bare = run(false, "book_limit_at_offer_without_book");
+    assert_eq!(bare.order_state("int-offer"), "ACK", "it rests");
+    assert!(bare.fills("int-offer").is_empty());
+}
+
+impl Rig {
+    /// The warnings preflight recorded on `intent`'s `PreflightPassed` event.
+    fn preflight_warnings(&self, intent: &str) -> Vec<String> {
+        let event: String = self
+            .db(K::Execd)
+            .query_row(
+                "SELECT event_json FROM execution_events WHERE event_id=?1",
+                [format!("{intent}:preflight")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+        event["preflight"]["warnings"]
+            .as_array()
+            .expect("a passed preflight records its permit")
+            .iter()
+            .map(|warning| warning.as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+/// The collector writes a book only when it changes, so the tape keeps the
+/// last one — and preflight holds it to its own age. At 09:01:09.5 the last
+/// book (09:00:09.1) is 60.4 s old, though the newest point (09:01:08.75)
+/// carried it at 59.65 s, inside the venue's 60 s tolerance: a discretionary
+/// MARKET SELL is refused `QUOTE_STALE`, and a protective one passes with
+/// `QUOTE_PAST_TOLERANCE` and trades against the next print — the book is
+/// past the tolerance at that point, `STALE` there, so no fill prices on it.
+/// A book that empties is no book at all, never the one before it: the
+/// discretionary sell is refused `QUOTE_REQUIRED`. Left in
+/// `target/tmp/execd_driver/book_{aged_discretionary,aged_protective,emptied}.jsonl`.
+#[test]
+fn a_book_is_held_to_its_own_age_and_an_empty_one_is_no_book() {
+    const SELL_AT: i64 = 69;
+    let run = |books: Vec<QuoteRow>, purpose: Purpose, after: i64| {
+        let mut rig = Rig::new();
+        commit_rows(&rig.lake, &s1_partition(INSTRUMENT), tape_through(90));
+        commit_daily(&rig.lake, history(INSTRUMENT, 21));
+        commit_book(&rig.lake, books);
+        let mut driver = booked_driver(&rig.lake);
+        let reports = sell_on_the_book(&mut rig, &mut driver, purpose, SELL_AT, after);
+        (rig, reports)
+    };
+    let quiet: Vec<QuoteRow> = (0..10)
+        .map(|second| book_row(second, (PRICE - 500, 400), (PRICE, 400)))
+        .collect();
+
+    let (discretionary, reports) = run(quiet.clone(), Purpose::Exit, 0);
+    artifact("book_aged_discretionary", &reports);
+    assert_eq!(discretionary.order_state("int-sell"), "REJECTED");
+    let events = discretionary.events("int-sell");
+    assert!(
+        events.iter().any(|event| event.contains("QUOTE_STALE")),
+        "{events:?}"
+    );
+    let (_, sell) = reports.last().unwrap();
+    assert_eq!(
+        (sell.feed.books_past_tolerance, sell.feed.points_quoted),
+        (0, sell.feed.points_admitted - sell.feed.markers),
+        "every point carried the book, none past the tolerance at its own instant"
+    );
+
+    let (protective, reports) = run(quiet.clone(), Purpose::ProtectiveExit, 1);
+    artifact("book_aged_protective", &reports);
+    assert_eq!(
+        protective.preflight_warnings("int-sell"),
+        ["QUOTE_PAST_TOLERANCE", "PROTECTIVE_OVERRIDE"]
+    );
+    assert_eq!(protective.order_state("int-sell"), "FILLED");
+    let fills = protective.fills("int-sell");
+    assert_eq!(
+        (fills.len(), fills[0].2),
+        (1, PRICE - 100),
+        "the print less its impact, not the stale book's bid"
+    );
+    let (_, filled) = reports.last().unwrap();
+    assert!(filled.feed.books_past_tolerance > 0, "{:?}", filled.feed);
+
+    let mut emptied = quiet;
+    emptied.push(empty_book(10));
+    let (empty, reports) = run(emptied, Purpose::Exit, 0);
+    artifact("book_emptied", &reports);
+    assert_eq!(empty.order_state("int-sell"), "REJECTED");
+    let events = empty.events("int-sell");
+    assert!(
+        events.iter().any(|event| event.contains("QUOTE_REQUIRED")),
+        "{events:?}"
+    );
+    // The sell's tick put seconds 9..=68 on the tape: second 9's four points
+    // and 10.000 still carry the last two-sided book; from 10.250 on — the
+    // empty book is knowable at 10.200 — no point carries one.
+    let (_, sell) = reports.last().unwrap();
+    assert_eq!(sell.feed.points_quoted, 5, "{:?}", sell.feed);
 }

@@ -60,7 +60,7 @@ use stock_host::composition::manage::HoldReason;
 use stock_host::composition::runner::{
     DailyBackfill, DailyFeed, Derivations, JsonlDecisionInputs, LakeFeed, LaneDeclaration,
     NamedSource, NoDecisionInputs, NoQuotes, PinnedBoot, QuoteSource, Runner, RunnerAccount,
-    RunnerConfig, TickBudget, TickReport, TrialProvenance,
+    RunnerConfig, TailFeed, TickBudget, TickReport, TrialProvenance,
 };
 use stock_host::composition::{
     Admitted, BarStore, BootDocument, CalendarInput, IngestClock, KrCalendarInput, MarketSource,
@@ -718,6 +718,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             provider: provider("KIS_WS"),
             ingest: IngestClock::Row,
         }],
+        tails: Vec::new(),
         daily_feeds: vec![DailyFeed {
             market: MarketId::Kr,
             route: "kr-d1".into(),
@@ -1033,10 +1034,17 @@ impl Rig {
     /// runtime service dropped, the service opened and connected again, a new
     /// runner booted.
     fn restart(&mut self, at: i64) {
+        let config = self.config();
+        self.restart_with(at, config);
+    }
+
+    /// [`Rig::restart`], the new runner booted from `config`.
+    fn restart_with(&mut self, at: i64, config: RunnerConfig) {
         drop(self.runner.take());
         drop(self.runtime.take());
         self.open_runtime(time(at));
-        self.boot(at + MS);
+        self.boot_with(config, at + MS)
+            .expect("the runner boots again");
     }
 
     fn entry(&mut self) -> Option<EntryState> {
@@ -1720,4 +1728,260 @@ fn past_sessions_warm_the_bar_store_and_nothing_else() {
     assert!(bars.bars(INSTRUMENT, Timeframe::M15, 4).is_ok());
     let report = rig.tick(day(9, 0, 1));
     assert_eq!(report.inputs, 0, "history is not today's market");
+}
+
+// ── the tail ────────────────────────────────────────────────────────────────
+
+/// One `S1` bar of `instrument` at `ts` and `revision`, knowable and received
+/// at `received`.
+fn tail_bar(instrument: &str, ts: i64, revision: u32, received: i64) -> BarRow {
+    BarRow {
+        instrument_id: instrument.to_string(),
+        revision,
+        pit_available_at_ns: received,
+        ingested_at_ns: Some(received),
+        ..print(ts, 10_000 + i64::from(revision))
+    }
+}
+
+/// The day as the collector commits it: three flushes of two bucket
+/// partitions (`KRX:005930` in bucket 03, `KRX:000660` in 02). The second
+/// carries a correction of an earlier second; the third a bar received long
+/// after the tick that first reads its generation.
+fn flushes() -> [Vec<BarRow>; 3] {
+    let at = |s: u32, ms: i64| day(9, 0, s) + ms * MS;
+    [
+        vec![
+            tail_bar(INSTRUMENT, at(0, 0), 0, at(1, 0)),
+            tail_bar(OTHER, at(0, 0), 0, at(1, 500)),
+            tail_bar(INSTRUMENT, at(1, 0), 0, at(2, 0)),
+            tail_bar(OTHER, at(1, 0), 0, at(2, 500)),
+        ],
+        vec![
+            tail_bar(INSTRUMENT, at(2, 0), 0, at(3, 200)),
+            tail_bar(INSTRUMENT, at(1, 0), 1, at(4, 0)),
+            tail_bar(OTHER, at(2, 0), 0, at(4, 500)),
+            tail_bar(INSTRUMENT, at(3, 0), 0, at(5, 0)),
+        ],
+        vec![
+            tail_bar(OTHER, at(3, 0), 0, at(7, 0)),
+            tail_bar(INSTRUMENT, at(4, 0), 0, at(8, 0)),
+            tail_bar(INSTRUMENT, at(5, 0), 0, at(30, 0)),
+        ],
+    ]
+}
+
+/// One flush of the collector's writer: each partition's next generation.
+fn flush(writer: &mut LakeWriter, rows: &[BarRow]) {
+    let mut units: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
+    for row in rows {
+        let bucket = if row.instrument_id == INSTRUMENT {
+            3
+        } else {
+            2
+        };
+        units
+            .entry(format!(
+                "market=KR/tf=S1/date=2026-09-22/bucket={bucket:02}"
+            ))
+            .or_default()
+            .push(row.clone());
+    }
+    for (partition, rows) in units {
+        writer
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("a new generation");
+    }
+}
+
+/// The runner of a runtime started before the open on a tail of the day:
+/// nothing but the prints, the account and the S04 package.
+fn tail_config(rig: &Rig) -> RunnerConfig {
+    let mut config = rig.config();
+    config.feeds = Vec::new();
+    config.tails = vec![TailFeed {
+        market: MarketId::Kr,
+        route: "kr-s1".into(),
+        provider: provider("KIS_WS"),
+    }];
+    config.sources = Vec::new();
+    config.daily_feeds = Vec::new();
+    config.daily = None;
+    config.derivations = Derivations::default();
+    config.inputs = Box::new(NoDecisionInputs);
+    config.quotes = Box::new(NoQuotes);
+    config
+}
+
+/// Every input journaled from `source`, in journal order, with its step's
+/// tick and instant.
+fn journal_of(rig: &Rig, source: &str) -> Vec<Value> {
+    let db = rig.db("runtime.sqlite");
+    let mut stmt = db
+        .prepare(
+            "SELECT runner_journal.journal_seq, \
+                    json_extract(runner_journal.recorded_json, '$.tick_seq'), \
+                    json_extract(runner_journal.recorded_json, '$.now.unix_ns'), \
+                    input.value \
+             FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') AS input \
+             WHERE json_extract(input.value, '$.source') = ?1 \
+             ORDER BY runner_journal.journal_seq, input.key",
+        )
+        .unwrap();
+    stmt.query_map([source], |r| {
+        let journaled: String = r.get(3)?;
+        Ok(json!({
+            "journal_seq": r.get::<_, i64>(0)?,
+            "tick_seq": r.get::<_, i64>(1)?,
+            "applied_at_ns": r.get::<_, i64>(2)?,
+            "journaled": serde_json::from_str::<Value>(&journaled).expect("an input"),
+        }))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// `(instrument, event instant, revision)` of a journaled fact.
+fn fact_id(entry: &Value) -> (String, i64, i64) {
+    let fact = &entry["journaled"]["input"]["fact"];
+    (
+        fact["instrument"].as_str().expect("instrument").to_owned(),
+        fact["occurred_at_ns"].as_i64().expect("occurred"),
+        fact["revision"].as_i64().expect("revision"),
+    )
+}
+
+/// The day on a tail, the runtime booted at 08:50 before any commit and — when
+/// `restart` — dropped and booted again between the second and the third
+/// flush: the tail's journal and the lake generations the run's trial pinned.
+fn follow_the_day(restart: bool) -> (Vec<Value>, Vec<String>) {
+    let lake = Temp::new();
+    let mut rig = Rig::new(&lake.0);
+    let config = tail_config(&rig);
+    rig.boot_with(config, day(8, 50, 0))
+        .expect("the runner boots before the day's first commit");
+    assert_eq!(rig.tick(day(8, 55, 0)).inputs, 0, "no data yet");
+    let mut writer = LakeWriter::new(lake.0.clone(), "runner-tail-golden");
+    let [first, second, third] = flushes();
+    flush(&mut writer, &first);
+    assert_eq!(rig.tick(day(9, 0, 3)).inputs, 4);
+    flush(&mut writer, &second);
+    assert_eq!(rig.tick(day(9, 0, 6)).inputs, 4);
+    if restart {
+        let config = tail_config(&rig);
+        rig.restart_with(day(9, 0, 7), config);
+    }
+    flush(&mut writer, &third);
+    assert_eq!(
+        rig.tick(day(9, 0, 10)).inputs,
+        2,
+        "the bar received at 09:00:30 is not due"
+    );
+    assert_eq!(rig.tick(day(9, 0, 31)).inputs, 1);
+    rig.tick(day(15, 30, 0));
+    let seal = rig.tick(day(15, 40, 0));
+    assert_eq!(
+        seal.trials.len(),
+        1,
+        "the run is sealed and its trial registered"
+    );
+    let spec: Value = serde_json::from_str(&rig.strings("SELECT spec_json FROM trial_registry")[0])
+        .expect("a spec");
+    let generations = spec["data_generations"]
+        .as_array()
+        .expect("generations")
+        .iter()
+        .map(|id| id.as_str().expect("an id").to_owned())
+        .collect();
+    (journal_of(&rig, "tail:KR"), generations)
+}
+
+/// A runtime started at 08:50, before the collector's first commit, follows
+/// the day on a tail: every bar of three generations of two bucket partitions
+/// reaches its journal exactly once, in the order it became knowable — the
+/// correction of an earlier second included, the bar received late only once
+/// it is due — and a runtime dropped and booted again mid-morning journals
+/// the same inputs. The run's trial pins the newest generation of each
+/// partition, which holds every bar it read. The journal is left in
+/// `target/tmp/runner/lake_tail_journal.jsonl`.
+#[test]
+fn a_runtime_booted_before_the_open_follows_the_day_as_it_is_committed() {
+    let (restarted, generations) = follow_the_day(true);
+    let (continuous, continuous_generations) = follow_the_day(false);
+
+    let expected: Vec<(String, i64, i64)> = {
+        let mut rows: Vec<BarRow> = flushes().into_iter().flatten().collect();
+        rows.sort_by_key(|row| row.pit_available_at_ns);
+        rows.iter()
+            .map(|row| {
+                (
+                    row.instrument_id.clone(),
+                    row.ts_ns + NS,
+                    i64::from(row.revision),
+                )
+            })
+            .collect()
+    };
+    let ids: Vec<(String, i64, i64)> = restarted.iter().map(fact_id).collect();
+    assert_eq!(
+        ids, expected,
+        "every committed bar once, as it became knowable"
+    );
+    assert_eq!(
+        ids.iter().collect::<BTreeSet<_>>().len(),
+        ids.len(),
+        "never twice"
+    );
+    for entry in &restarted {
+        let fact = &entry["journaled"]["input"]["fact"];
+        assert!(
+            fact["ingested_at_ns"].as_i64() <= entry["applied_at_ns"].as_i64(),
+            "never before its receipt: {entry}"
+        );
+        assert_eq!(entry["journaled"]["outcome"]["code"], json!("APPLIED"));
+    }
+    let strip = |journal: &[Value]| -> Vec<Value> {
+        journal
+            .iter()
+            .map(|entry| entry["journaled"].clone())
+            .collect()
+    };
+    assert_eq!(
+        strip(&restarted),
+        strip(&continuous),
+        "the restart journals exactly what the uninterrupted runtime journals"
+    );
+
+    let prints: Vec<&String> = generations
+        .iter()
+        .filter(|id| id.contains("tf=S1"))
+        .collect();
+    assert_eq!(
+        prints.len(),
+        2,
+        "one generation per partition: {generations:?}"
+    );
+    for bucket in ["bucket=02", "bucket=03"] {
+        assert!(
+            prints
+                .iter()
+                .any(|id| id.contains(bucket) && id.contains("\"generation\":3")),
+            "{bucket}'s newest generation: {generations:?}"
+        );
+    }
+    assert_eq!(generations, continuous_generations);
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runner");
+    std::fs::create_dir_all(&dir).expect("artifact directory");
+    let mut lines = String::new();
+    for entry in &restarted {
+        lines.push_str(&entry.to_string());
+        lines.push('\n');
+    }
+    std::fs::write(dir.join("lake_tail_journal.jsonl"), lines).expect("artifact written");
 }

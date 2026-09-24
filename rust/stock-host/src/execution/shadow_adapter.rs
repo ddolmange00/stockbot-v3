@@ -41,7 +41,12 @@
 //! with displayed sizes, a session phase and the impact hints. A
 //! [`MarketSnapshot`] is the single datum both are derived from, so the gate and
 //! the fill can never be told two different stories about one instant
-//! (`IMP-CODE-RULES.md` §5: an adapter normalizes, it does not decide).
+//! (`IMP-CODE-RULES.md` §5: an adapter normalizes, it does not decide). The
+//! quote's as-of clock is the instant its book was observed
+//! ([`MarketSnapshot::book`]): the point's own for a book seen there, the
+//! book's publication for one a tape carries forward
+//! ([`MarketSnapshot::with_book_at`]) — a venue publishes a book only when it
+//! changes — so preflight check 13 holds a book to its true age.
 //!
 //! Nothing is filled in. A tape with no point at or before the host's instant is
 //! a refusal, not an empty book; a `STALE` or `MISSING` quality travels into
@@ -109,7 +114,7 @@ use stock_execution::{
     AllocationRule, Arm, BrokerFill, BrokerSnapshot, CancelCause, CapitalAccountSnapshot,
     ExecutedAllocation, FeeSchedule, FillAllocator, FillContext, FillIntent, FillModel,
     FillOutcome, IdealFillModel, InstrumentStatus, LotId, MarketPath, MarketPoint, MarketState,
-    ModelVersions, OrderEvent, OrderIntent, OrderKind, OrderRecord, PreflightQuote,
+    ModelVersions, OrderEvent, OrderIntent, OrderKind, OrderRecord, PreflightQuote, QuoteSnapshot,
     RealisticFillModel, Remainder, SessionPhase, ShadowTradeResult, StaleThresholds, StressProfile,
     StressedFillModel, TimeInForce, net_intents, reduce_order,
 };
@@ -197,20 +202,71 @@ fn refuse(field: &str, reason: impl Into<String>) -> DomainError {
 ///
 /// Wraps a [`MarketPoint`] rather than restating bid/ask/last/volume/session:
 /// the fill models already own that vocabulary, and a second copy would let the
-/// gate and the fill disagree about one instant. The extra axis is the
+/// gate and the fill disagree about one instant. The extra axes are the
 /// **observation quality** — the quality of the market-data lane as a whole,
 /// which [`MarketState`] reads and which a quote's own
-/// [`Quality`](stock_domain::quality::Quality) does not answer.
+/// [`Quality`](stock_domain::quality::Quality) does not answer — and the
+/// instant the point's book was observed, which preflight dates its quote at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarketSnapshot {
     point: MarketPoint,
     quality: Quality,
+    /// When the book on the point was observed ([`MarketSnapshot::book`]).
+    book_at_ns: i64,
 }
 
 impl MarketSnapshot {
-    /// Records one observation.
+    /// Records one observation. A book on `point` was observed at the point.
     pub const fn new(point: MarketPoint, quality: Quality) -> MarketSnapshot {
-        MarketSnapshot { point, quality }
+        MarketSnapshot {
+            point,
+            quality,
+            book_at_ns: point.at_ns(),
+        }
+    }
+
+    /// Records one observation whose book was observed at `book_at_ns`, at or
+    /// before the point: a book the tape carries forward from its last
+    /// publication. Preflight holds the book to its age from that instant, not
+    /// from the point's.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a point without a book, and for a
+    /// book observed after the point.
+    pub fn with_book_at(
+        point: MarketPoint,
+        quality: Quality,
+        book_at_ns: i64,
+    ) -> Result<MarketSnapshot, DomainError> {
+        if point.quote().is_none() {
+            return Err(refuse(
+                "market_snapshot.book_at_ns",
+                "a point without a book has no book instant",
+            ));
+        }
+        if book_at_ns > point.at_ns() {
+            return Err(refuse(
+                "market_snapshot.book_at_ns",
+                format!(
+                    "a book observed at {book_at_ns} cannot be on a point at {}",
+                    point.at_ns()
+                ),
+            ));
+        }
+        Ok(MarketSnapshot {
+            point,
+            quality,
+            book_at_ns,
+        })
+    }
+
+    /// The book on the point, and the instant it was observed.
+    pub const fn book(&self) -> Option<(QuoteSnapshot, i64)> {
+        match self.point.quote() {
+            Some(book) => Some((book, self.book_at_ns)),
+            None => None,
+        }
     }
 
     /// The evidence, in the fill models' own vocabulary.
@@ -1689,15 +1745,16 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
             snapshot.at_ns(),
         )
         .map_err(|deny| deny.to_string())?;
-        let quote = match snapshot.point().quote() {
+        // Dated at the book's own observation, so check 13 judges its age.
+        let quote = match snapshot.book() {
             None => None,
-            Some(book) => Some(
+            Some((book, observed_at_ns)) => Some(
                 PreflightQuote::new(
                     book.bid(),
                     book.ask(),
                     book.bid_size(),
                     book.ask_size(),
-                    snapshot.at_ns(),
+                    observed_at_ns,
                     book.quality(),
                 )
                 .map_err(|deny| deny.to_string())?,

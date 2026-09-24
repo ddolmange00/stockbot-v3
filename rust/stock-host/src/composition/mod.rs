@@ -7,6 +7,7 @@ pub mod discovery;
 mod dispatch;
 mod input;
 pub mod lake_daily;
+pub mod lake_tail;
 pub mod manage;
 pub mod plan;
 pub mod quotes;

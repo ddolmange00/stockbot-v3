@@ -744,7 +744,7 @@ there is no forced-success timeout. An unreleased lease marks a dirty restart.
 An abrupt process death leaves its SQLite lease to expire under the existing
 policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
 
-## Shadow runner (`composition/{runner,derive,lake_daily,discovery}.rs`)
+## Shadow runner (`composition/{runner,derive,lake_daily,lake_tail,discovery}.rs`)
 
 `Runner` is the runtime process's Shadow decision loop over the parts in
 `composition/` — the only one of them that talks to `HostService`.
@@ -758,9 +758,10 @@ policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
   a live tick (no re-deciding), then `note_state_recovered`. The runner is the
   host's `ReadinessSource`.
 - `Runner::tick(&mut host, &mut clock, TickBudget)`, bounded, one
-  `commit_tick`: market inputs (lake feeds, the current month's provider D1
-  partition re-read when a new generation commits, calendar `SessionClose`)
-  are journaled and applied; each drained view goes `bars.observe` →
+  `commit_tick`: market inputs (lake feeds, tails, the current month's
+  provider D1 partition re-read when a new generation commits, calendar
+  `SessionClose`) are journaled and applied; each drained view goes
+  `bars.observe` →
   `derive::Derivation::on_view` → `publish_derived` → drain again; execution
   events → `manage.on_execution`; manage decides for existing lots first
   (bar / mark / clock / kill / human protect); the package's `DecisionInputs`
@@ -791,6 +792,27 @@ policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
   breaking the row contract are errors. A book reaches the runner only after
   the collector's commit (`batch_interval_ns`, 5 s default), so the quote's
   age at the runner includes that delay.
+- `lake_tail` (`TailFeed`, a source `tail:<market>`): the day's `S1` prints
+  as the collector commits them — what a runtime started before the open
+  trades on; a lake feed replays one dated generation pinned at boot.
+  `LakeTailSource` reads every `bucket=…` partition of
+  `bars/market=<M>/tf=S1/date=<D>`, `D` the date of the session the instant
+  belongs to (today's until it is over, then the next trading day's; never
+  back), probing each `CURRENT` at most once per `TAIL_PROBE_NS` = 1 s `[U]`
+  (the collector commits every 5 s) and decoding the partitions whose
+  generation moved. Every row once, as `NormalizedFact::from_bar` under the
+  row's own receipt clock (`bars.v2`), in the replay order (availability, then
+  identity), each once its ingest instant is due — a re-read snapshot hands out
+  only identities not taken, and a correction of an earlier second comes when
+  knowable, as a replay emits it. A date not started or a partition without
+  `CURRENT` is no data; a generation that cannot be read (lake failure, a file
+  that did not verify, a schema other than `bars.v1`/`bars.v2`, a `bars.v1`
+  generation, a row that cannot be a fact) is refused whole, reported
+  `TAIL_FEED_NOT_READ` while the tick goes on, and read again once its
+  `CURRENT` moves. A restart hands the tail back every fact of today's
+  journal under its name, so it continues after them. A run's trial pins,
+  per partition a tail read, only the newest generation (a snapshot of every
+  row before it). One tail per market, none on a lake feed's route.
 - `lake_daily`: provider D1 rows (`market=<M>/tf=D1/period=YYYY-MM`) become
   `OHLCV.D1` facts at the calendar's session completion (available =
   `pit_available_at_ns`); W1 is `resample_sessions` over that lane
@@ -906,8 +928,32 @@ points at the quarter seconds, O→L→H→C when the close is at or above the o
 else O→H→L→C (a bar-path convention, `[U]`), each printing `floor(volume / 4)`
 shares `[U]` at `BarOnly` precision. A second with no trade is no point
 (never zero-filled); the session close adds a `CLOSED` point; one advance reads
-at most `MAX_BARS_PER_ADVANCE` = 4,096 bars; the tape digest and the lake
-generations read are on the report. Impact hints for MARKET orders come from
+at most `MAX_BARS_PER_ADVANCE` = 4,096 bars; the tape digest (the book
+included) and the lake generations read are on the report.
+
+`ShadowMarketFeed::with_book(quotes, max_age_ns)` puts the collector's book
+on every point: the `QuoteSource` answer at the point's instant — `LakeQuotes`,
+the runner's own reader of the `quotes` dataset, so the planner and the
+venue's preflight and fills see one book (the newest row knowable at the
+point, `NORMAL`/`STALE`/`LOCKED` → `HEALTHY`/`STALE`/`DEGRADED`, a
+`CROSSED`/`ONE_SIDED`/`EMPTY` book none at all, never the one before it).
+The collector writes a book only when it changes, so later points keep the
+last one, each dated at the book's own event instant
+(`MarketSnapshot::with_book_at`): preflight dates the quote there, so check 13
+holds a carried book to `max_age_ns` (the deployment's quote tolerance) at its
+true age — a discretionary order is refused `QUOTE_STALE`, a protective
+`MARKET` `SELL` passes with `QUOTE_PAST_TOLERANCE`. The fill models have no
+age, so a book older than `max_age_ns` at a point is stated `STALE` there and
+no fill prices on it (`books_past_tolerance` counts them). With a book a
+MARKET order prices off the touch and its displayed size and a LIMIT meets the
+book at its price (crossing the displayed opposite size, or joining the queue
+shown at its own); the prints stay bar prints. A book that cannot be read is
+reported (`degraded`, once per
+instrument and advance) and the instrument's points of that advance carry
+none; without a book the tape states none and check 13 refuses a
+non-protective `MARKET` order (`QUOTE_REQUIRED`).
+
+Impact hints for MARKET orders come from
 `LakeDailyHints` — daily volume = the floor of the mean of the last 20
 completed D1 volumes, volatility = the sample σ of their 20 daily log returns
 (ppm), only D1 rows knowable at the point's instant — or from `NoImpactHints`;
@@ -952,11 +998,17 @@ processes read the same bytes or refuse to start. It holds what both must
 agree on — each account's opening cash (the runtime's
 `initialize_execution_account` and the venue's `ShadowAccountConfig`), the one
 `quote_max_age_ns` (`RunnerConfig::quote_max_age_ns` and the venue's
-`StaleThresholds::quote_ns`), the boot document whose calendar both read — and
-each side's own part: the runner's lake feeds, daily feeds, history, daily
-backfill, bar lanes, derivations, trial axes and book; the venue's market, lot
+`StaleThresholds::quote_ns`), the book both read (`runner.quotes`), the boot
+document whose calendar both read — and
+each side's own part: the runner's `S1` feeds, daily feeds, history, daily
+backfill, bar lanes, derivations and trial axes; the venue's market, lot
 size, latencies, stress profile, routing and S1 bucket count; the instrument
-universe with its venue symbols. Every key is required (`daily_history` and
+universe with its venue symbols. `runner.feeds` names each feed by its `kind`:
+`{"kind": "TAIL", "market", "route", "provider"}` follows the market's day as
+the collector commits it (`TailFeed`, the live deployment's), and
+`{"kind": "REPLAY", "partition", "route", "provider", "ingest"}` replays one
+dated partition's generation as committed at boot; one tail per market, no
+`REPLAY` on a tail's route. Every key is required (`daily_history` and
 `bar_lanes` take an explicit `null`), unknown keys are refused, paths are
 absolute and nothing defaults: a KR deployment continuing the legacy Shadow
 states its 20,000,000 KRW capital (`stockbot/app/runtime/shadow_lifecycle.py:271-302`).
@@ -971,8 +1023,10 @@ market-local date); the runner's decision inputs (`DiscoveryPlanner`), with no
 named source. `runner.quotes` names the book: `{"source": "LAKE", "lake_root",
 "buckets"}` is `LakeQuotes` over the `quotes` dataset `stock-stream --quotes`
 commits (normally below the same lake root; `buckets` is the collector's, 16
-by default), `{"source": "NONE"}` is `NoQuotes` — no book, so no Shadow entry
-is ever planned (a statement, never a fallback). `quote_max_age_ns` is a `[U]`
+by default) — the runner's, and on execd's tape (`ShadowMarketFeed::with_book`
+under `quote_max_age_ns`) — and `{"source": "NONE"}` is `NoQuotes` — no book,
+so no Shadow entry is ever planned and the venue's tape is bars-only (a
+statement, never a fallback). `quote_max_age_ns` is a `[U]`
 declared input: a book reaches the runner 1–8 s after its event (the second's
 close plus the collector's 5 s commit) and an unchanged book is not written
 again, so it must sit well above that — 30 s, six commit intervals, is the
@@ -992,7 +1046,8 @@ from `runtime.sqlite`.
 
 **Execd.** `ShadowExecd` answers for one trading session at a time: the
 `ShadowVenue` with that session's end on the boot calendar, the lake-fed
-`ShadowMarketFeed` with `LakeDailyHints`, and the `ExecdDriver` over both,
+`ShadowMarketFeed` with `LakeDailyHints` and, under a `LAKE` book, the
+runner's book on its points, and the `ExecdDriver` over both,
 every account opened with its stated cash, every universe symbol declared and
 every (account, instrument) watched. Each loop, after the transport work:
 `roll`, then `tick`. At the first tick of a later market-local date a new venue
@@ -1012,11 +1067,14 @@ and registered trials — only when there is one), `SHADOW_EXECD_TICK` (the
 truth), `SHADOW_VENUE_ROLLOVER`, `SHADOW_STEP_FAILED` and
 `SHADOW_BOOT_REFUSED` (once per episode). Not wired here: the venue's kill
 latch (no execd-side producer; the runtime's admission already refuses new
-risk under kill) and a live S1 tail (a lake feed replays the generation
-committed when the runner boots). The venue's tape stays bars-only, so its
-preflight has no book: check 13 passes a `LIMIT` order without one and refuses
-a non-protective `MARKET` order (`QUOTE_REQUIRED`). Starting the processes
-with the flag is a cutover step. Goldens: `tests/shadow_config.rs`.
+risk under kill). Starting the processes with the flag is a cutover step.
+Goldens: `tests/shadow_config.rs` (a `TAIL` config follows the day the
+collector committed), `tests/lake_tail.rs` (the tail's contract),
+`tests/runner.rs` (a runtime booted before the first commit follows three
+generations, a restart included, journal left in
+`target/tmp/runner/lake_tail_journal.jsonl`) and `tests/execd_driver.rs`
+(the book on the venue's tape, driver reports left in
+`target/tmp/execd_driver/book_*.jsonl`).
 
 ## Shadow execution adapter (`execution/shadow_adapter.rs`, IMP-80)
 
@@ -1024,7 +1082,10 @@ with the flag is a cutover step. Goldens: `tests/shadow_config.rs`.
 three seam questions and nothing else: `preflight` projects one injected
 `MarketSnapshot` into the four `PreflightInput` observations (a `STALE`/`MISSING`
 lane and a quote-less continuous point travel through unchanged, so the gate
-denies rather than the adapter guessing); `build_payload` emits the KIS
+denies rather than the adapter guessing; the quote is dated at its book's own
+observation — the point's for `MarketSnapshot::new`, the stated instant for
+`MarketSnapshot::with_book_at` — so check 13 judges a carried book's true
+age); `build_payload` emits the KIS
 `order-cash` request as KIS's official examples state it
 (`koreainvestment/open-trading-api` `examples_llm/domestic_stock/order_cash/order_cash.py`
 at `b4e62497`, 2026-08-26) — envelope `path`/`method`/`tr_id` with the
