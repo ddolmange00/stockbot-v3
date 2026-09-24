@@ -27,6 +27,13 @@ const MAX_CANCEL_REASON_BYTES: usize = 256;
 /// execd driver; to be replaced by measured venue cancel latency from Shadow.
 pub(super) const CANCEL_REDRIVE_INTERVAL_NS: i64 = 1_000_000_000;
 
+/// How long execd leaves a working order before it asks the venue again what
+/// became of it (`ExecutionAdapter::progress`). `[U]` prior: one second — the
+/// S1 bar cadence the Shadow tape advances by, so a poll sooner than that
+/// cannot find new evidence; a venue that pushes its fills instead answers
+/// every poll with nothing.
+pub(super) const PROGRESS_INTERVAL_NS: i64 = 1_000_000_000;
+
 /// A cancel names a valid intent and says why, briefly.
 pub(super) fn validate_cancel(intent_id: &str, reason: &str) -> Result<()> {
     stock_execution::IntentId::new(intent_id)
@@ -481,8 +488,13 @@ impl DurableExecution {
         match record.state() {
             OrderState::Intent | OrderState::Preflight => {}
             OrderState::PendingCancel => return self.drive_cancel(id, adapter, now, fault),
+            OrderState::Ack | OrderState::Partial => {
+                self.cancel_asked.remove(id);
+                return self.drive_progress(id, adapter, now, fault);
+            }
             _ => {
                 self.cancel_asked.remove(id);
+                self.progress_asked.remove(id);
                 return Ok(());
             }
         }
@@ -752,6 +764,102 @@ impl DurableExecution {
         }
     }
 
+    /// Asks the venue what became of a working order (`ACK`/`PARTIAL`, no
+    /// cancel in flight) and applies its answer, exactly as `drive_cancel`
+    /// applies a cancel's: fills, then — past the order's deadline — the
+    /// venue's `CancelRequested` and `CancelAck` for the remainder, each event
+    /// in its own transaction under an id that carries the record revision the
+    /// venue was asked about, so a poll after a crash half way through asks
+    /// about the new revision instead of replaying the old answer.
+    ///
+    /// Asked no sooner than [`PROGRESS_INTERVAL_NS`] after the last poll. A poll
+    /// the venue does not answer changes nothing and is a contract refusal —
+    /// nothing was sent, so there is nothing ambiguous to recover.
+    fn drive_progress(
+        &mut self,
+        id: &str,
+        adapter: &mut impl ExecutionAdapter,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        if self
+            .progress_asked
+            .get(id)
+            .is_some_and(|asked| now.monotonic_ns.saturating_sub(*asked) < PROGRESS_INTERVAL_NS)
+        {
+            return Ok(());
+        }
+        let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        let revision = record.revision();
+        chain::crash(fault, CrashPoint::BeforeAdapter)?;
+        self.progress_asked.insert(id.to_owned(), now.monotonic_ns);
+        let response = adapter.progress(&record, now.unix_ns);
+        chain::crash(fault, CrashPoint::AfterAdapter)?;
+        match response {
+            Err(_) => Err(HostError::Contract("adapter progress unavailable")),
+            Ok(events) if events.len() > 16 => self.event(
+                &format!("{id}:progress-overflow:{revision}"),
+                id,
+                OrderEvent::Unknown {
+                    reason: "adapter progress exceeds bounded batch".into(),
+                },
+                now,
+                CrashPoint::None,
+            ),
+            Ok(events) => {
+                for (index, event) in events.into_iter().enumerate() {
+                    self.intake(
+                        &format!("{id}:progress:{revision}:{index}"),
+                        id,
+                        event,
+                        now,
+                        fault,
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Working orders (`ACK`/`PARTIAL`) the venue is due to be asked about, in
+    /// id order: never polled by this process, or last polled at least
+    /// [`PROGRESS_INTERVAL_NS`] ago. Apart from `drive_queue` so a driver can
+    /// put new intents and cancels first.
+    pub fn progress_queue(&self, now: Time) -> Result<Vec<String>> {
+        self.owner(ServiceKind::Execd)?;
+        let working = self.writer.read(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT order_id FROM orders WHERE state IN ('ACK','PARTIAL')")?;
+            Ok(stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?)
+        })?;
+        Ok(working
+            .into_iter()
+            .filter(|id| {
+                self.progress_asked.get(id).is_none_or(|asked| {
+                    now.monotonic_ns.saturating_sub(*asked) >= PROGRESS_INTERVAL_NS
+                })
+            })
+            .collect())
+    }
+
+    /// Every order record execd holds, in intent order — what a restarted venue
+    /// seats back into its own book (`ShadowExecutionAdapter::restore_order`).
+    pub fn execution_orders(&self) -> Result<Vec<stock_execution::OrderRecord>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT intent_id FROM execution_intents ORDER BY intent_id")?;
+            let ids = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            ids.iter()
+                .map(|id| chain::load(conn, id).map(|(_, record)| record))
+                .collect()
+        })?)
+    }
+
     /// Intents execd still owes a drive, in id order: never submitted
     /// (`INTENT`/`PREFLIGHT` — except a live-dry order whose would-submit is
     /// already recorded, which is never submitted), waiting for the venue's
@@ -908,6 +1016,15 @@ impl DurableExecution {
                 continue;
             }
             let Some(observed) = observed else {
+                // An order preflight refused never reached the venue: no broker
+                // order id, nothing filled. No listing names it, whatever its scope,
+                // so its absence is agreement, not divergence.
+                if record.order_id().is_none()
+                    && record.state().is_terminal()
+                    && record.cumulative_filled().raw() == 0
+                {
+                    continue;
+                }
                 // A sealed order is expected to be absent from an open-order listing;
                 // its absence from a complete listing, or any working order's absence,
                 // is the broker disagreeing with the book.

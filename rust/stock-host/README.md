@@ -792,6 +792,56 @@ generation 9).
   capsule for a trial and mode) and refuse them as `Contract`: a research
   conflict never fences the trading writer.
 
+## Execd driver and the Shadow market feed (`execution/{driver,market_feed}.rs`)
+
+`ExecdDriver::tick(host, now)` is the execd process's bounded work per tick; it
+has no clock of its own. On its first tick it seats a restarted venue from
+execd's own order records (`ShadowExecutionAdapter::restore_order`) and the
+stored three-arm results. Each tick it advances the feed to `now` (never
+beyond — no look-ahead), restates execution truth for the pairs that are due,
+then drives `drive_queue(now)` (new intents, cancels) and
+`progress_queue(now)` (working orders the venue is polled about, every
+`PROGRESS_INTERVAL_NS` = 1 s `[U]`), at most `MAX_DRIVES_PER_TICK` = 16.
+Reconcile runs before the drives and again after every venue answer, not on a
+timer alone: every execution event puts the pair's truth back to `RECOVERING`,
+and preflight admits only protective exits on `RECOVERING`, so a second order
+on the same instrument in one tick would otherwise be refused for good. The
+timer is `RECONCILE_INTERVAL_NS` = 5 s `[U]` and an observation is valid for
+three intervals. A drive starts only while the outbox has room for it
+(`OUTBOX_BUDGET` = 64 − 18 frames), and each reconcile is priced before it
+runs (two events per working order plus one): half a reconcile would strand
+orders. Reconcile answers are named
+`shadow-reconcile:<account>:<instrument>:<observed_at_ns>:<n>`, unique across
+restarts (a restarted venue that numbered its answers from 1 again made execd
+fence itself on a reused id).
+
+The venue prices a working order as the tape grows, not once at submission:
+`ExecutionAdapter::progress(order, now)` (default: no news) re-walks the
+order on the tape up to `now` and answers only what execd's record lacks, so
+a resting LIMIT fills on a later trade-through and a MARKET on a later print.
+An order refused at preflight (`REJECTED`, no broker id) is left out of the
+venue's order list without marking its pair `DIVERGED_UNKNOWN`.
+
+`ShadowMarketFeed` reads committed `S1` lake partitions read-only. A bar goes
+on the tape when it is knowable — `max(pit_available_at_ns, the end of its
+second)` — and never ahead of an earlier bar; it becomes `POINTS_PER_BAR` = 4
+points at the quarter seconds, O→L→H→C when the close is at or above the open,
+else O→H→L→C (a bar-path convention, `[U]`), each printing `floor(volume / 4)`
+shares `[U]` at `BarOnly` precision. A second with no trade is no point
+(never zero-filled); the session close adds a `CLOSED` point; one advance reads
+at most `MAX_BARS_PER_ADVANCE` = 4,096 bars; the tape digest and the lake
+generations read are on the report. Impact hints for MARKET orders come from
+`LakeDailyHints` — daily volume = the floor of the mean of the last 20
+completed D1 volumes, volatility = the sample σ of their 20 daily log returns
+(ppm), only D1 rows knowable at the point's instant — or from `NoImpactHints`;
+without hints a MARKET order fills nothing at that point and waits (counted on
+the report, never invented).
+
+Open: the stored three-arm row is still written at submission, so a resting
+order's later fills are not in it (finalising it when the order seals is a
+schema decision); the process wiring — one venue per session, the account
+observation, the kill latch, the watch list, execd's calendar — is `local.rs`'s.
+
 ## Shadow execution adapter (`execution/shadow_adapter.rs`, IMP-80)
 
 `ShadowExecutionAdapter` is the first non-test `ExecutionAdapter`. It answers the

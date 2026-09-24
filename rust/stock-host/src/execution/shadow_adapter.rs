@@ -1043,6 +1043,178 @@ impl ShadowExecutionAdapter {
         );
         Ok(())
     }
+
+    /// The headline arm of `order`, priced on the tape up to `now_ns` from the
+    /// instant it was submitted.
+    ///
+    /// No point after `now_ns` is read, and of the points before the submission
+    /// only the last one is kept — all the walk reads there is the last touch
+    /// the order could have seen. A fill's identity is its sequence among the
+    /// fills of this walk, and the walk is causal, so the fills of a shorter
+    /// tape are the leading fills of a longer one: a fill the venue reported
+    /// before is reported under the same id again.
+    fn headline_through(
+        &self,
+        order: &OrderRecord,
+        submitted_at_ns: i64,
+        now_ns: i64,
+    ) -> Result<FillOutcome, DomainError> {
+        let intent = order.intent();
+        let tape = self
+            .tapes
+            .get(intent.instrument_id().as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let end = tape.partition_point(|snapshot| snapshot.at_ns() <= now_ns);
+        let start = tape[..end]
+            .partition_point(|snapshot| snapshot.at_ns() < submitted_at_ns)
+            .saturating_sub(1);
+        let points: Vec<MarketPoint> = tape[start..end].iter().map(MarketSnapshot::point).collect();
+        let path =
+            MarketPath::new(points).map_err(|error| refuse("market_path", error.to_string()))?;
+        let ctx = FillContext::new(
+            self.venue.decision_latency_ns,
+            self.venue.submit_latency_ns,
+            self.venue.fees.clone(),
+            self.venue.session_end_ns,
+            None,
+        )
+        .map_err(|error| refuse("fill_context", error.to_string()))?;
+        RealisticFillModel::new()
+            .evaluate(&FillIntent::from((intent, submitted_at_ns)), &path, &ctx)
+            .map_err(|error| refuse("fill_model", error.to_string()))
+    }
+
+    /// What `outcome` says that `order` does not hold yet: the fills it lacks,
+    /// in venue order, then — when the outcome cancelled the remainder and every
+    /// lacking fill fits in this batch — `CancelRequested` and `CancelAck` for
+    /// exactly what is working after them. A batch never exceeds the chain's
+    /// bound; fills that do not fit are the next poll's news.
+    fn news_for(
+        &self,
+        order: &OrderRecord,
+        outcome: &FillOutcome,
+    ) -> Result<Vec<OrderEvent>, DomainError> {
+        let intent = order.intent();
+        let money_scale = self
+            .account(intent.account_id())?
+            .snapshot()
+            .cash_available()
+            .scale();
+        let mut events = Vec::new();
+        let mut fresh = 0_i64;
+        let mut complete = true;
+        for (sequence, fill) in outcome.fills().iter().enumerate() {
+            let fill_id = FillId::new(framed_digest(&[
+                intent.intent_id(),
+                Arm::Realistic.code(),
+                &sequence.to_string(),
+            ]))
+            .map_err(|error| refuse("simulated_fill.fill_id", error.to_string()))?;
+            if order.fills().contains(&fill_id) {
+                continue;
+            }
+            if events.len() + 2 >= MAX_EVENTS {
+                complete = false;
+                break;
+            }
+            fresh = fresh
+                .checked_add(fill.qty().raw())
+                .ok_or_else(|| refuse("simulated_fill.qty", "quantity left i64"))?;
+            events.push(OrderEvent::Fill {
+                fill_id,
+                qty: fill.qty(),
+                price: fill.price(),
+                fee: fee_at_scale(fill.fee(), money_scale)?,
+            });
+        }
+        let remaining = order
+            .remaining()
+            .raw()
+            .checked_sub(fresh)
+            .filter(|left| *left >= 0)
+            .ok_or_else(|| refuse("progress.fills", "the venue filled more than was working"))?;
+        if complete && remaining > 0 && matches!(outcome.remainder(), Remainder::Cancelled(_)) {
+            events.push(OrderEvent::CancelRequested);
+            events.push(OrderEvent::CancelAck {
+                cancelled_qty: Qty::new(remaining, 0)?,
+            });
+        }
+        Ok(events)
+    }
+
+    /// Seats one of execd's durable records into this venue's book — how a
+    /// restarted venue learns what it had been holding
+    /// (`HostService::execution_orders`), so that its `ALL_ORDERS` answer names
+    /// every order again.
+    ///
+    /// An order with no broker order id never reached the venue and is not
+    /// seated. An order execd lost track of (`UNKNOWN_RECOVERY`) is re-derived
+    /// from its submission when this venue knows that instant (its three-arm
+    /// result was restored): the answer is what the venue would have said had
+    /// it never been interrupted, priced on the tape up to `now_ns`. Without the
+    /// instant the venue never answered for it, and it is not seated. Every
+    /// other order is seated as execd recorded it, with the fills its ledger
+    /// names. An order already in the book is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a fill whose fee the ledger never
+    /// learned, or a record the reducer refuses to rebuild.
+    pub fn restore_order(&mut self, record: &OrderRecord, now_ns: i64) -> Result<(), DomainError> {
+        let intent = record.intent();
+        let Some(order_id) = record.order_id() else {
+            return Ok(());
+        };
+        if self.book.contains_key(intent.intent_id()) {
+            return Ok(());
+        }
+        if record.state() == OrderState::UnknownRecovery {
+            let Some(submitted_at_ns) = self.submissions.get(intent.intent_id()).copied() else {
+                return Ok(());
+            };
+            let rebuild = |record: &OrderRecord, event: OrderEvent| {
+                reduce_order(record, &event)
+                    .map(|transition| transition.next)
+                    .map_err(|error| refuse("restore_order", error.to_string()))
+            };
+            let opened = OrderRecord::new(intent.clone())
+                .map_err(|error| refuse("restore_order", error.to_string()))?;
+            let submitted = rebuild(
+                &rebuild(&opened, OrderEvent::PreflightPassed)?,
+                OrderEvent::Submitted {
+                    order_id: order_id.clone(),
+                },
+            )?;
+            let headline = self.headline_through(&submitted, submitted_at_ns, now_ns)?;
+            let events = self.events_for(&submitted, &headline)?;
+            return self.mirror(&submitted, &events);
+        }
+        let mut fills = Vec::with_capacity(record.fills().len());
+        for fill_id in record.fills().ids() {
+            let facts = record
+                .fills()
+                .get(fill_id)
+                .ok_or_else(|| refuse("restore_order.fills", "a listed fill has no facts"))?;
+            fills.push(ObservedFill {
+                fill_id: fill_id.clone(),
+                qty: facts.qty(),
+                price: facts.price(),
+                fee: facts
+                    .fee()
+                    .ok_or_else(|| refuse("restore_order.fee", "a fill whose fee is unknown"))?,
+            });
+        }
+        self.book.insert(
+            intent.intent_id().to_string(),
+            SimulatedOrder {
+                account_id: intent.account_id().to_string(),
+                instrument: intent.instrument_id().clone(),
+                record: record.clone(),
+                fills,
+            },
+        );
+        Ok(())
+    }
 }
 
 impl ExecutionAdapter for ShadowExecutionAdapter {
@@ -1255,6 +1427,38 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                     cancelled_qty: Qty::new(remaining, 0)?,
                 });
             }
+            self.mirror(order, &events)?;
+            Ok(events)
+        };
+        answer().map_err(|error| error.to_string())
+    }
+
+    /// Re-prices a working order on the tape as it stands at `now_ns` and
+    /// answers with what execd's record lacks: the venue decides fills as the
+    /// market reaches them, never ahead of it. The three-arm result stays the
+    /// one `simulate` wrote — the durable table is its authority — and only the
+    /// headline arm is walked here.
+    fn progress(
+        &mut self,
+        order: &OrderRecord,
+        now_ns: i64,
+    ) -> std::result::Result<Vec<OrderEvent>, String> {
+        let mut answer = || -> Result<Vec<OrderEvent>, DomainError> {
+            let submitted_at_ns = self
+                .submissions
+                .get(order.intent().intent_id())
+                .copied()
+                .ok_or_else(|| {
+                    refuse(
+                        "progress.submitted_at_ns",
+                        format!(
+                            "{} was never submitted to this venue",
+                            order.intent().intent_id()
+                        ),
+                    )
+                })?;
+            let headline = self.headline_through(order, submitted_at_ns, now_ns)?;
+            let events = self.news_for(order, &headline)?;
             self.mirror(order, &events)?;
             Ok(events)
         };

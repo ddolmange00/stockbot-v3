@@ -1,0 +1,1268 @@
+//! The Shadow venue's market tape, read from the lake (`plan/impl/IMP-80-SHADOW.md`
+//! §3, §5, §6; `WAVE3_CONTRACT` "Execd process").
+//!
+//! [`ShadowExecutionAdapter`] prices an order against the [`MarketSnapshot`]s it
+//! was handed through `observe_market`, and until now only a test ever handed it
+//! any. [`ShadowMarketFeed`] is the producer: it reads the committed `bars`
+//! partitions the streaming process writes (`stock_stream::pipeline::LakeWriter`),
+//! read-only and through the same decoder the runtime's `LakeReplaySource` uses
+//! ([`read_committed_bars`]), and turns every S1 bar into the points a bar-only
+//! tape can honestly state.
+//!
+//! # No look-ahead
+//!
+//! A bar enters the tape at the first [`ShadowMarketFeed::advance`] whose `now`
+//! has reached the instant the bar became knowable — its `pit_available_at_ns`
+//! ("when we learned the bar was complete"), and never before the second it
+//! summarizes has ended — and never ahead of an earlier second the committed
+//! generation already names (in-order release). Its points are stamped inside
+//! that second, so every point on the tape is in the past of the `now` it was
+//! admitted at: an order submitted at `now` can only trade against seconds that
+//! close after it.
+//!
+//! Each second enters the tape once, as the revision that became knowable first
+//! (lowest `pit_available_at_ns`, then lowest revision). A correction committed
+//! after the second is on the tape is counted
+//! ([`FeedAdvance::revisions_ignored`]) and not applied: the venue already showed
+//! the original, and a tape that rewrote its past would make a fill depend on
+//! when it was priced. The rule is restart-invariant — a feed rebuilt from the
+//! same generations with a later `now` admits the same revisions.
+//!
+//! # One bar, four points
+//!
+//! A bar records which prices printed in its second and how much traded, never
+//! when. The feed lays its four prices out by the common bar-path convention
+//! ([`bar_path`]) at the quarter marks of the second ([`POINT_OFFSETS_NS`]), each
+//! point printing `floor(volume / 4)` shares ([`POINTS_PER_BAR`]) under
+//! [`TradeOrigin::BarClose`], so every fill priced on it is `BAR_ONLY`
+//! (`IMP-80` §5). All three are `[U]` conventions. There is no book: no quote is
+//! invented, so a resting limit fills only on a print through it and a market
+//! order trades against the print (`realistic_fill.v2`). A second that did not
+//! trade has no row in the lake (the pipeline writes `TRADED` bars only), so it
+//! becomes no point — never a zero.
+//!
+//! The session phase of a point is the market calendar's state at the bar's
+//! second ([`phase_of`]). The pipeline aggregates regular-session prints only
+//! (`PipelineConfig::for_session`), so the phase is `REGULAR` in practice; a bar
+//! from any other state keeps that state, and an auction point carries no
+//! auction price because a bar cannot say which print was the match (`IMP-80`
+//! §6: it then fills nothing).
+//!
+//! When the calendar says the session is complete, the feed adds one price-less
+//! `CLOSED` point at that instant ([`FeedAdvance::markers`]): the tape then
+//! states that the session ended, so a resting `DAY` order reaches its deadline
+//! on the venue and preflight sees a closed market instead of the last
+//! continuous second.
+//!
+//! # Impact hints
+//!
+//! A market order's price carries the square-root impact term, which needs the
+//! name's daily volume and volatility; a point without them fills a market order
+//! nothing (`LIQUIDITY_HINT_MISSING`) and the order waits for a point that has
+//! them. The source is injected ([`ImpactHints`]); [`LakeDailyHints`] computes
+//! them from committed `D1` partitions, and [`NoImpactHints`] states that there
+//! is none. Hints are never invented: a point whose source has nothing carries
+//! none, and [`FeedAdvance::hints_missing`] counts it.
+//!
+//! # Determinism
+//!
+//! No clock is read. The same generations and the same sequence of `now` produce
+//! the same points, and every generation read is recorded
+//! ([`FeedAdvance::partitions`], [`ShadowMarketFeed::provenance`]) so a replay can
+//! be pinned to it. [`ShadowMarketFeed::tape_digest`] chains every point handed
+//! to the venue, so two runs — or a run and its restart — can be shown to have
+//! priced on the same tape without keeping the tape twice.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use chrono::{Datelike, Months, NaiveDate, TimeZone};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use stock_data::calendar::{
+    MarketCalendar, SessionState, local_datetime, market_tz, session_complete_minute,
+};
+use stock_data::regime::{ANNUALIZATION_TRADING_DAYS, realized_vol};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::error::DomainError;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::lake::{
+    INTRADAY_DEFAULT_BUCKETS, MAX_BUCKETS, bars_partition, bars_partition_bucketed,
+};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Price, Qty};
+use stock_domain::quality::Quality;
+use stock_execution::{MarketPoint, Ppm, SessionPhase, Trade, TradeOrigin};
+use stock_stream::pipeline::{BARS_DATASET, BarRow, CommittedBars, read_committed_bars};
+
+use super::{MarketSnapshot, ShadowExecutionAdapter};
+use crate::service::Time;
+
+/// One S1 interval.
+const SECOND_NS: i64 = 1_000_000_000;
+
+/// Points one S1 bar becomes on the tape.
+pub const POINTS_PER_BAR: usize = 4;
+
+/// Where inside its second each of a bar's points is stamped: the quarter marks.
+///
+/// `[U]` — a convention, not an observation: a bar does not record when inside
+/// its second each price printed, and spacing the points evenly claims nothing
+/// more than their order. All four fall before the second ends, which is what
+/// keeps them in the past of the instant the bar became knowable.
+pub const POINT_OFFSETS_NS: [i64; POINTS_PER_BAR] = [0, 250_000_000, 500_000_000, 750_000_000];
+
+/// Completed sessions the impact hints average over — the mean daily volume and
+/// the close-to-close volatility (`HINT_SESSIONS` returns need
+/// `HINT_SESSIONS + 1` closes). The window of the platform's `avg_volume_20`
+/// and `rv20` (`stock_data::indicators::avg_volume`,
+/// `stock_data::regime::RV_SHORT_WINDOW`).
+pub const HINT_SESSIONS: usize = 20;
+
+/// Calendar months of `D1` partitions a hint reads, today's month included.
+/// A `D1` partition is one month (`stock_domain::lake::bars_period`), and three
+/// months always hold the `HINT_SESSIONS + 1` sessions before any date.
+pub const HINT_MONTHS: u32 = 3;
+
+/// Most bars one [`ShadowMarketFeed::advance`] releases across every instrument.
+///
+/// `[U]` — a host liveness bound, not a trading parameter: steady state releases
+/// one bar per traded second per instrument, so the bound only bites on a
+/// catch-up (a registration or a restart mid-session), which it spreads over
+/// ticks instead of stalling the execd loop that renews the lease. What it held
+/// back is [`FeedAdvance::backlog`].
+pub const MAX_BARS_PER_ADVANCE: usize = 4_096;
+
+/// Why the feed could not state something.
+#[derive(Debug, thiserror::Error)]
+pub enum FeedError {
+    /// A committed row cannot be stated as market points.
+    #[error("bar {instrument} at {ts_ns} revision {revision}: {reason}")]
+    Bar {
+        /// Instrument of the row.
+        instrument: String,
+        /// Its second.
+        ts_ns: i64,
+        /// Its revision.
+        revision: u32,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// The lake refused a read.
+    #[error("lake partition {partition}: {reason}")]
+    Lake {
+        /// Partition below the `bars` dataset.
+        partition: String,
+        /// What the lake said.
+        reason: String,
+    },
+    /// An instant or a date the feed has to compute does not exist.
+    #[error("shadow market feed: {0}")]
+    Contract(String),
+    /// The venue refused a point the feed built. The feed keeps its own tape
+    /// strictly ascending, so this is a defect, not a data condition.
+    #[error(transparent)]
+    Venue(#[from] DomainError),
+}
+
+impl FeedError {
+    fn bar(row: &BarRow, reason: impl Into<String>) -> FeedError {
+        FeedError::Bar {
+            instrument: row.instrument_id.clone(),
+            ts_ns: row.ts_ns,
+            revision: row.revision,
+            reason: reason.into(),
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────── bar → points
+
+/// The fill models' phase for a calendar state.
+///
+/// `AFTER_HOURS` is a different venue with its own book, which the fill models
+/// deliberately have no phase for (`SessionPhase`), so it is `CLOSED` here: a
+/// print there is never a fill on the regular book. `HALTED` never comes from a
+/// calendar; it is mapped for completeness.
+pub const fn phase_of(state: SessionState) -> SessionPhase {
+    match state {
+        SessionState::Regular => SessionPhase::Regular,
+        SessionState::OpenAuction => SessionPhase::OpeningAuction,
+        SessionState::CloseAuction => SessionPhase::ClosingAuction,
+        SessionState::PreOpen => SessionPhase::PreOpen,
+        SessionState::AfterHours | SessionState::Closed => SessionPhase::Closed,
+        SessionState::Halted => SessionPhase::Halt,
+    }
+}
+
+/// The order a bar's four prices are laid on the tape: `O, L, H, C` when the
+/// bar closed at or above its open, `O, H, L, C` when it closed below.
+///
+/// `[U]` — the common bar-path convention of bar-driven backtesters (an up bar
+/// dips before it rallies, a down bar rallies before it falls), not an
+/// observation. It does not depend on any order's side: one tape per instrument
+/// is shared by every order on it, a buy and a sell alike, so a side-dependent
+/// path could not be stated at all.
+pub fn bar_path(bar: &BarRow) -> [i64; POINTS_PER_BAR] {
+    if bar.close >= bar.open {
+        [bar.open, bar.low, bar.high, bar.close]
+    } else {
+        [bar.open, bar.high, bar.low, bar.close]
+    }
+}
+
+/// The points one committed S1 bar becomes, at `session`, with the impact hint
+/// each point's instant supports.
+///
+/// Every point prints `floor(volume / 4)` shares at its price
+/// ([`TradeOrigin::BarClose`]); when that is zero the point carries no print at
+/// all rather than an invented size, so a bar that traded fewer than four
+/// shares states its second and nothing fillable. The snapshot quality is the
+/// bar's own (`HEALTHY`, or `DEGRADED` when an outage overlapped the second).
+///
+/// # Errors
+///
+/// [`FeedError::Bar`] for a row that cannot be true — an unknown quality code,
+/// a non-positive price, a high below the open or close, a low above them, a
+/// negative volume, or an instant that leaves `i64`.
+pub fn bar_points(
+    bar: &BarRow,
+    session: SessionPhase,
+    hints: &[Option<ImpactHint>; POINTS_PER_BAR],
+) -> Result<[MarketSnapshot; POINTS_PER_BAR], FeedError> {
+    let quality = Quality::from_code(&bar.quality)
+        .map_err(|error| FeedError::bar(bar, format!("quality: {error}")))?;
+    for (name, raw) in [
+        ("open", bar.open),
+        ("high", bar.high),
+        ("low", bar.low),
+        ("close", bar.close),
+    ] {
+        if raw <= 0 {
+            return Err(FeedError::bar(bar, format!("{name} {raw} is not a price")));
+        }
+    }
+    if bar.high < bar.open.max(bar.close) || bar.low > bar.open.min(bar.close) {
+        return Err(FeedError::bar(
+            bar,
+            format!(
+                "high {} and low {} do not bound open {} and close {}",
+                bar.high, bar.low, bar.open, bar.close
+            ),
+        ));
+    }
+    if bar.volume < 0 {
+        return Err(FeedError::bar(bar, format!("volume {} < 0", bar.volume)));
+    }
+    let share = bar.volume / POINTS_PER_BAR as i64;
+    let mut points = Vec::with_capacity(POINTS_PER_BAR);
+    for ((raw, offset), hint) in bar_path(bar)
+        .into_iter()
+        .zip(POINT_OFFSETS_NS)
+        .zip(hints.iter())
+    {
+        let at_ns = bar
+            .ts_ns
+            .checked_add(offset)
+            .ok_or_else(|| FeedError::bar(bar, "point instant leaves i64"))?;
+        let trade = if share > 0 {
+            let price = Price::new(raw, bar.price_scale)
+                .map_err(|error| FeedError::bar(bar, format!("price: {error}")))?;
+            let size = Qty::new(share, 0)
+                .map_err(|error| FeedError::bar(bar, format!("size: {error}")))?;
+            Some(
+                Trade::new(price, size, TradeOrigin::BarClose)
+                    .map_err(|error| FeedError::bar(bar, error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let point = MarketPoint::new(
+            at_ns,
+            None,
+            trade,
+            session,
+            None,
+            hint.map(|hint| hint.volume),
+            hint.map(|hint| hint.volatility),
+        )
+        .map_err(|error| FeedError::bar(bar, error.to_string()))?;
+        points.push(MarketSnapshot::new(point, quality));
+    }
+    points
+        .try_into()
+        .map_err(|_| FeedError::bar(bar, "a bar is four points"))
+}
+
+// ─────────────────────────────────────────────────────────── impact hints
+
+/// The two liquidity inputs of the square-root impact law a market order is
+/// priced with (`stock_execution::impact_ppm`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ImpactHint {
+    /// Mean daily traded volume, whole shares — the law's `V`, in the unit of
+    /// order quantity. Always positive: a zero mean is no liquidity figure.
+    pub volume: Qty,
+    /// Daily close-to-close volatility, ppm of price — the law's `σ`.
+    pub volatility: Ppm,
+}
+
+/// Where impact hints come from.
+pub trait ImpactHints {
+    /// The hint for a point of `instrument` at `at_ns`, from data knowable at
+    /// `at_ns` only; `Ok(None)` when the source has none — never a default.
+    ///
+    /// # Errors
+    ///
+    /// [`FeedError`] when the source could not be read at all. The feed then
+    /// admits the point without a hint and records why.
+    fn hint(
+        &mut self,
+        instrument: &InstrumentId,
+        at_ns: i64,
+    ) -> Result<Option<ImpactHint>, FeedError>;
+
+    /// Every partition generation this source has read, in read order.
+    fn provenance(&self) -> Vec<PartitionPin>;
+}
+
+/// No hint source: every point is admitted without hints, so a market order on
+/// this tape waits (`LIQUIDITY_HINT_MISSING`) — the fill model's honest answer
+/// to a venue that states no liquidity.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoImpactHints;
+
+impl ImpactHints for NoImpactHints {
+    fn hint(&mut self, _: &InstrumentId, _: i64) -> Result<Option<ImpactHint>, FeedError> {
+        Ok(None)
+    }
+
+    fn provenance(&self) -> Vec<PartitionPin> {
+        Vec::new()
+    }
+}
+
+/// One committed `D1` session of one instrument.
+#[derive(Clone, Copy, Debug)]
+struct DailyRow {
+    date: NaiveDate,
+    revision: u32,
+    close: i64,
+    scale: u8,
+    volume: i64,
+    available_at_ns: i64,
+}
+
+/// One month partition of `D1` rows, pinned to the generation it was read at.
+#[derive(Debug)]
+struct DailyMonth {
+    /// The trading date this read was made for; a new date re-reads the month.
+    read_for: NaiveDate,
+    /// Whether every row of the generation was read. An unreadable partition
+    /// or a quarantined file may hide the latest sessions, and a window that
+    /// silently slid back over them would state an old liquidity as today's.
+    complete: bool,
+    rows: BTreeMap<String, Vec<DailyRow>>,
+}
+
+/// Impact hints from committed `D1` partitions (`market=<M>/tf=D1/period=<YYYY-MM>`).
+///
+/// For a point of an instrument at `at`, with `today` the market-local date of
+/// `at`, the window is the last `HINT_SESSIONS + 1` sessions with a `D1` row
+/// whose trading date is before `today` **and** whose `pit_available_at_ns` is
+/// at or before `at` — the completed sessions this system knew at that instant
+/// (a correction takes the highest revision among the knowable ones). Fewer
+/// than `HINT_SESSIONS + 1` such sessions: no hint.
+///
+/// ```text
+/// volume     = floor( Σ volume(last 20 sessions) / 20 )                  shares, > 0
+/// volatility = ceil( rv20 / (100 · √252) · 10⁶ )                         ppm
+/// rv20       = stock_data::regime::realized_vol(last 21 closes, 20)
+///            = 100 · √252 · stdev_{ddof=1}( ln(C_i / C_{i−1}), i = 1..20 )
+/// ```
+///
+/// so `volatility` is the sample standard deviation of the last 20 daily log
+/// returns, in ppm, rounded up (a larger σ never flatters a market fill), and
+/// the window and estimator are the platform's `rv20`. This is the "name's daily
+/// volatility" `stock_data::quant::slippage::square_root_impact_bps` expects as
+/// `sigma_daily_bps` (1 bp = 100 ppm), and `volume` is its `adv` in shares —
+/// the unit `stock_execution::impact_ppm` divides order quantity by. The legacy
+/// Python Shadow never had these inputs: it approximated σ by `ATR / arrival`
+/// and passed no ADV at all (`stockbot/app/runtime/shadow_lifecycle.py`), so
+/// its market fills carried no size term.
+///
+/// Every month partition is read once per trading date and pinned to that
+/// generation ([`ImpactHints::provenance`]); a day whose sessions are all
+/// knowable is computed once. What it keeps is bounded by the months and the
+/// instruments of the current date.
+pub struct LakeDailyHints {
+    root: PathBuf,
+    market: MarketId,
+    months: BTreeMap<String, DailyMonth>,
+    /// The generation each month partition was last read at.
+    reads: BTreeMap<String, PartitionPin>,
+    /// Instrument → the value once every candidate session before
+    /// `settled_for` was knowable, with the instant from which that holds.
+    settled: BTreeMap<String, (i64, Option<ImpactHint>)>,
+    settled_for: Option<NaiveDate>,
+}
+
+impl LakeDailyHints {
+    /// Hints for `market` from the lake rooted at `root` (the canonical root the
+    /// bars writer commits to).
+    pub fn new(root: impl Into<PathBuf>, market: MarketId) -> LakeDailyHints {
+        LakeDailyHints {
+            root: root.into(),
+            market,
+            months: BTreeMap::new(),
+            reads: BTreeMap::new(),
+            settled: BTreeMap::new(),
+            settled_for: None,
+        }
+    }
+
+    /// The `D1` partition that holds `date`.
+    fn partition(&self, date: NaiveDate) -> Result<String, FeedError> {
+        let domain = bars_partition(self.market, Timeframe::D1, &date.to_string())
+            .map_err(|error| FeedError::Contract(format!("D1 partition of {date}: {error}")))?;
+        stock_lake::layout::from_domain_partition(BARS_DATASET, &domain).map_err(|error| {
+            FeedError::Lake {
+                partition: domain,
+                reason: error.to_string(),
+            }
+        })
+    }
+
+    /// Reads `partition` for `today` unless it already was.
+    ///
+    /// A read that fails is pinned as unreadable for `today` — no rows — and
+    /// reported once: retrying it for every point would not make it readable
+    /// and would bury the report.
+    fn load(&mut self, partition: &str, today: NaiveDate) -> Result<(), FeedError> {
+        if self
+            .months
+            .get(partition)
+            .is_some_and(|month| month.read_for == today)
+        {
+            return Ok(());
+        }
+        let committed = match read_committed_bars(&self.root, partition) {
+            Ok(committed) => committed,
+            Err(error) => {
+                let mut pin = PartitionPin::of(partition, None);
+                pin.unreadable = Some(error.to_string());
+                self.reads.insert(partition.to_string(), pin);
+                self.months.insert(
+                    partition.to_string(),
+                    DailyMonth {
+                        read_for: today,
+                        complete: false,
+                        rows: BTreeMap::new(),
+                    },
+                );
+                return Err(FeedError::Lake {
+                    partition: partition.to_string(),
+                    reason: error.to_string(),
+                });
+            }
+        };
+        let pin = PartitionPin::of(partition, committed.as_ref());
+        let complete = pin.quarantined.is_empty();
+        let tz = market_tz(self.market);
+        let mut rows: BTreeMap<String, Vec<DailyRow>> = BTreeMap::new();
+        for row in committed.iter().flat_map(|bars| bars.rows.iter()) {
+            rows.entry(row.instrument_id.clone())
+                .or_default()
+                .push(DailyRow {
+                    date: local_datetime(row.ts_ns, tz).date_naive(),
+                    revision: row.revision,
+                    close: row.close,
+                    scale: row.price_scale,
+                    volume: row.volume,
+                    available_at_ns: row.pit_available_at_ns,
+                });
+        }
+        self.reads.insert(partition.to_string(), pin);
+        self.months.insert(
+            partition.to_string(),
+            DailyMonth {
+                read_for: today,
+                complete,
+                rows,
+            },
+        );
+        Ok(())
+    }
+
+    /// The sessions of `instrument` before `today`, one row per date — the
+    /// highest revision among those knowable at `at_ns` — and the instant from
+    /// which every candidate row is knowable; `None` when a month of the window
+    /// could not be read whole.
+    fn window(
+        &mut self,
+        instrument: &InstrumentId,
+        today: NaiveDate,
+        at_ns: i64,
+    ) -> Result<Option<(Vec<DailyRow>, i64)>, FeedError> {
+        let first = today
+            .with_day(1)
+            .ok_or_else(|| FeedError::Contract(format!("{today} has no first day")))?;
+        let mut by_date: BTreeMap<NaiveDate, DailyRow> = BTreeMap::new();
+        let mut all_known_at = i64::MIN;
+        for back in 0..HINT_MONTHS {
+            let month = first
+                .checked_sub_months(Months::new(back))
+                .ok_or_else(|| FeedError::Contract(format!("no month {back} before {first}")))?;
+            let partition = self.partition(month)?;
+            self.load(&partition, today)?;
+            let Some(month) = self.months.get(&partition) else {
+                return Ok(None);
+            };
+            if !month.complete {
+                return Ok(None);
+            }
+            let Some(rows) = month.rows.get(instrument.as_str()) else {
+                continue;
+            };
+            for row in rows.iter().filter(|row| row.date < today) {
+                all_known_at = all_known_at.max(row.available_at_ns);
+                if row.available_at_ns > at_ns {
+                    continue;
+                }
+                by_date
+                    .entry(row.date)
+                    .and_modify(|held| {
+                        if row.revision > held.revision {
+                            *held = *row;
+                        }
+                    })
+                    .or_insert(*row);
+            }
+        }
+        Ok(Some((by_date.into_values().collect(), all_known_at)))
+    }
+}
+
+/// The hint the last `HINT_SESSIONS + 1` sessions of `window` support, or
+/// `None` — see [`LakeDailyHints`] for the formula.
+fn daily_hint(window: &[DailyRow]) -> Result<Option<ImpactHint>, FeedError> {
+    let Some(start) = window.len().checked_sub(HINT_SESSIONS + 1) else {
+        return Ok(None);
+    };
+    let sessions = &window[start..];
+    let mut total: i128 = 0;
+    for row in &sessions[1..] {
+        if row.volume < 0 {
+            return Ok(None);
+        }
+        total += i128::from(row.volume);
+    }
+    let mean = total / HINT_SESSIONS as i128;
+    let Ok(mean) = i64::try_from(mean) else {
+        return Ok(None);
+    };
+    if mean <= 0 {
+        return Ok(None);
+    }
+    let mut closes = Vec::with_capacity(sessions.len());
+    for row in sessions {
+        // A close that cannot be a price makes the window unusable, not wrong.
+        let Ok(close) = Price::new(row.close, row.scale) else {
+            return Ok(None);
+        };
+        closes.push(close);
+    }
+    // Mixed scales or a non-positive close: the kernel answers nothing, and
+    // neither does the hint.
+    let Ok(Some(rv_pct)) = realized_vol(&closes, HINT_SESSIONS) else {
+        return Ok(None);
+    };
+    let sigma_ppm = (rv_pct / 100.0 / ANNUALIZATION_TRADING_DAYS.sqrt() * 1_000_000.0).ceil();
+    if !sigma_ppm.is_finite() || sigma_ppm < 0.0 || sigma_ppm >= i64::MAX as f64 {
+        return Ok(None);
+    }
+    let volatility = Ppm::new(sigma_ppm as i64)
+        .map_err(|error| FeedError::Contract(format!("volatility hint: {error}")))?;
+    Ok(Some(ImpactHint {
+        volume: Qty::new(mean, 0)?,
+        volatility,
+    }))
+}
+
+impl ImpactHints for LakeDailyHints {
+    fn hint(
+        &mut self,
+        instrument: &InstrumentId,
+        at_ns: i64,
+    ) -> Result<Option<ImpactHint>, FeedError> {
+        let today = local_datetime(at_ns, market_tz(self.market)).date_naive();
+        if self.settled_for != Some(today) {
+            self.settled.clear();
+            self.settled_for = Some(today);
+        }
+        let key = instrument.as_str().to_string();
+        if let Some((from_ns, hint)) = self.settled.get(&key)
+            && at_ns >= *from_ns
+        {
+            return Ok(*hint);
+        }
+        let Some((window, all_known_at)) = self.window(instrument, today, at_ns)? else {
+            // A month could not be read whole; the reads are pinned for the
+            // date, so that stays true until the date changes.
+            self.settled.insert(key, (i64::MIN, None));
+            return Ok(None);
+        };
+        let hint = daily_hint(&window)?;
+        if at_ns >= all_known_at {
+            // Every candidate session was knowable: nothing later today changes
+            // this value, because the month reads are pinned for the date.
+            self.settled.insert(key, (all_known_at, hint));
+        }
+        Ok(hint)
+    }
+
+    fn provenance(&self) -> Vec<PartitionPin> {
+        self.reads.values().cloned().collect()
+    }
+}
+
+// ─────────────────────────────────────────────────────────── the feed
+
+/// Exactly which committed bytes one read saw.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PartitionPin {
+    /// Partition below the `bars` dataset.
+    pub partition: String,
+    /// Generation `CURRENT` named, or `None` when nothing is committed yet.
+    pub generation: Option<u64>,
+    /// Schema version of that generation.
+    pub schema_version: Option<String>,
+    /// Commit instant of that generation.
+    pub committed_at_ns: Option<i64>,
+    /// Rows the generation holds (every instrument of the partition).
+    pub rows: usize,
+    /// Files that did not verify, `path: reason` — rows missing from this read.
+    pub quarantined: Vec<String>,
+    /// Why the read itself failed, when it did (then nothing was read).
+    pub unreadable: Option<String>,
+}
+
+impl PartitionPin {
+    fn of(partition: &str, committed: Option<&CommittedBars>) -> PartitionPin {
+        PartitionPin {
+            partition: partition.to_string(),
+            generation: committed.map(|bars| bars.generation),
+            schema_version: committed.map(|bars| bars.schema_version.clone()),
+            committed_at_ns: committed.map(|bars| bars.committed_at_ns),
+            rows: committed.map_or(0, |bars| bars.rows.len()),
+            quarantined: committed.map_or_else(Vec::new, |bars| bars.quarantined.clone()),
+            unreadable: None,
+        }
+    }
+}
+
+/// What one [`ShadowMarketFeed::advance`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct FeedAdvance {
+    /// Bars that went onto the tape.
+    pub bars_released: usize,
+    /// Points handed to the venue, session-close markers included.
+    pub points_admitted: usize,
+    /// Of those, points that carry no impact hint.
+    pub hints_missing: usize,
+    /// Session-close markers handed to the venue.
+    pub markers: usize,
+    /// Bars knowable at `now` and held back by [`MAX_BARS_PER_ADVANCE`].
+    pub backlog: usize,
+    /// Revisions committed after their second was already on the tape.
+    pub revisions_ignored: usize,
+    /// Seconds first committed after a later second was on the tape.
+    pub late_bars: usize,
+    /// Points dropped because the tape was already past their instant.
+    pub points_behind_tape: usize,
+    /// Bars the calendar could not place in a session.
+    pub bars_unclassified: usize,
+    /// Rows that cannot be true ([`bar_points`]).
+    pub bars_malformed: usize,
+    /// Generations read during this advance.
+    pub partitions: Vec<PartitionPin>,
+    /// What could not be read or stated, and why.
+    pub degraded: Vec<String>,
+}
+
+/// One registered instrument's position on its tape.
+#[derive(Debug)]
+struct InstrumentTape {
+    instrument: InstrumentId,
+    /// Market-local trading date the pending seconds belong to.
+    date: Option<NaiveDate>,
+    /// Generation `pending` was built from (`None`: nothing committed yet).
+    generation: Option<u64>,
+    /// Whether `generation` has been read at all for `date`.
+    loaded: bool,
+    /// Seconds not yet on the tape: second → the row that became knowable first.
+    pending: BTreeMap<i64, BarRow>,
+    /// Seconds on the tape, with the revision that went on.
+    released: BTreeMap<i64, u32>,
+    /// Rows counted once as ignored revisions or late bars.
+    skipped: BTreeSet<(i64, u32)>,
+    /// Instant of the last point handed to the venue.
+    last_at_ns: Option<i64>,
+    /// The session close of `date`, resolved once per date.
+    close: Option<(NaiveDate, SessionClose)>,
+    /// Every point handed to the venue, chained ([`ShadowMarketFeed::tape_digest`]).
+    digest: Sha256,
+}
+
+/// Where a tape stands against its date's session close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionClose {
+    /// The session completes at this instant; its marker is not on the tape yet.
+    At(i64),
+    /// The marker is on the tape, or the tape was already past the close.
+    Marked,
+    /// Not a trading day, or the calendar has no verdict for it: no marker.
+    NoSession,
+}
+
+impl InstrumentTape {
+    fn new(instrument: InstrumentId) -> InstrumentTape {
+        InstrumentTape {
+            instrument,
+            date: None,
+            generation: None,
+            loaded: false,
+            pending: BTreeMap::new(),
+            released: BTreeMap::new(),
+            skipped: BTreeSet::new(),
+            last_at_ns: None,
+            close: None,
+            digest: Sha256::new(),
+        }
+    }
+
+    /// Rebuilds the pending seconds from one committed generation of `date`.
+    fn load(
+        &mut self,
+        date: NaiveDate,
+        committed: Option<&CommittedBars>,
+        report: &mut FeedAdvance,
+    ) {
+        if self.date != Some(date) {
+            self.date = Some(date);
+            self.released.clear();
+            self.skipped.clear();
+        }
+        self.loaded = true;
+        self.generation = committed.map(|bars| bars.generation);
+        let last_released = self.released.keys().next_back().copied();
+        let mut pending: BTreeMap<i64, BarRow> = BTreeMap::new();
+        for row in committed
+            .iter()
+            .flat_map(|bars| bars.rows.iter())
+            .filter(|row| row.instrument_id == self.instrument.as_str())
+        {
+            if let Some(revision) = self.released.get(&row.ts_ns) {
+                if row.revision != *revision && self.skipped.insert((row.ts_ns, row.revision)) {
+                    report.revisions_ignored += 1;
+                }
+                continue;
+            }
+            if last_released.is_some_and(|last| row.ts_ns < last) {
+                if self.skipped.insert((row.ts_ns, row.revision)) {
+                    report.late_bars += 1;
+                }
+                continue;
+            }
+            let first = |row: &BarRow| (row.pit_available_at_ns, row.revision);
+            match pending.entry(row.ts_ns) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(row.clone());
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    if first(row) < first(slot.get()) {
+                        slot.insert(row.clone());
+                    }
+                }
+            }
+        }
+        self.pending = pending;
+    }
+
+    /// The instant a pending second may enter the tape: when its row became
+    /// knowable, and never before the second ended.
+    fn knowable_at(row: &BarRow) -> Option<i64> {
+        row.ts_ns
+            .checked_add(SECOND_NS)
+            .map(|end| end.max(row.pit_available_at_ns))
+    }
+
+    /// Hands one point to the venue unless the tape is already past it.
+    fn admit(
+        &mut self,
+        adapter: &mut ShadowExecutionAdapter,
+        snapshot: MarketSnapshot,
+        report: &mut FeedAdvance,
+    ) -> Result<bool, FeedError> {
+        if self.last_at_ns.is_some_and(|last| snapshot.at_ns() <= last) {
+            report.points_behind_tape += 1;
+            return Ok(false);
+        }
+        adapter.observe_market(&self.instrument, snapshot)?;
+        self.last_at_ns = Some(snapshot.at_ns());
+        chain_point(&mut self.digest, &snapshot);
+        report.points_admitted += 1;
+        Ok(true)
+    }
+}
+
+/// Adds one point to a tape digest: every field the fill models and preflight
+/// read, length-framed, an absent field as an empty part (so a missing hint and
+/// a zero never read alike).
+fn chain_point(digest: &mut Sha256, snapshot: &MarketSnapshot) {
+    let point = snapshot.point();
+    let trade = point.trade();
+    let parts = [
+        point.at_ns().to_string(),
+        point.session().code().to_string(),
+        snapshot.quality().code().to_string(),
+        trade.map_or_else(String::new, |trade| trade.price().raw().to_string()),
+        trade.map_or_else(String::new, |trade| trade.price().scale().to_string()),
+        trade.map_or_else(String::new, |trade| trade.size().raw().to_string()),
+        trade.map_or_else(String::new, |trade| trade.origin().code().to_string()),
+        point
+            .volume_hint()
+            .map_or_else(String::new, |hint| hint.raw().to_string()),
+        point
+            .volatility_hint()
+            .map_or_else(String::new, |hint| hint.get().to_string()),
+    ];
+    for part in parts {
+        digest.update(part.len().to_string().as_bytes());
+        digest.update(b":");
+        digest.update(part.as_bytes());
+    }
+}
+
+/// The instant `market`'s session on `date` completes, or `None` when the
+/// calendar says `date` is not a trading day.
+fn session_close_ns(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    date: NaiveDate,
+) -> Result<Option<i64>, FeedError> {
+    let tz = market_tz(market);
+    let local = |hour: u32, minute: u32| -> Result<i64, FeedError> {
+        let naive = date
+            .and_hms_opt(hour, minute, 0)
+            .ok_or_else(|| FeedError::Contract(format!("{date} {hour}:{minute} does not exist")))?;
+        tz.from_local_datetime(&naive)
+            .single()
+            .and_then(|at| at.timestamp_nanos_opt())
+            .ok_or_else(|| {
+                FeedError::Contract(format!("{date} {hour}:{minute} is not one instant"))
+            })
+    };
+    let noon = local(12, 0)?;
+    let Some(day) = calendar
+        .trading_day(noon)
+        .map_err(|error| FeedError::Contract(format!("calendar: {error}")))?
+    else {
+        return Ok(None);
+    };
+    let complete = session_complete_minute(market, day.early_close);
+    local(u32::from(complete.hour()), u32::from(complete.minute())).map(Some)
+}
+
+/// Lake S1 bars → [`ShadowExecutionAdapter::observe_market`], for the
+/// instruments registered with it.
+pub struct ShadowMarketFeed {
+    root: PathBuf,
+    market: MarketId,
+    buckets: u16,
+    calendar: Arc<dyn MarketCalendar + Send + Sync>,
+    hints: Box<dyn ImpactHints + Send>,
+    tapes: BTreeMap<String, InstrumentTape>,
+    /// The generation each S1 partition of `reads_date` was last read at.
+    reads: BTreeMap<String, PartitionPin>,
+    reads_date: Option<NaiveDate>,
+}
+
+impl ShadowMarketFeed {
+    /// A feed of `market`'s S1 bars under the canonical lake `root`, placed in
+    /// sessions by `calendar` (the boot table the runtime reads its `D1`/`W1`
+    /// lanes against) and hinted by `hints`. Partitions are bucketed as the
+    /// streaming pipeline writes them ([`INTRADAY_DEFAULT_BUCKETS`]).
+    ///
+    /// # Errors
+    ///
+    /// [`FeedError::Contract`] when the calendar describes another market.
+    pub fn new(
+        root: impl Into<PathBuf>,
+        market: MarketId,
+        calendar: Arc<dyn MarketCalendar + Send + Sync>,
+        hints: Box<dyn ImpactHints + Send>,
+    ) -> Result<ShadowMarketFeed, FeedError> {
+        ShadowMarketFeed::with_buckets(root, market, calendar, hints, INTRADAY_DEFAULT_BUCKETS)
+    }
+
+    /// [`ShadowMarketFeed::new`] for a lake whose writer uses `buckets` hash
+    /// buckets per intraday partition (`PipelineConfig::bucket_count`).
+    ///
+    /// # Errors
+    ///
+    /// [`FeedError::Contract`] when the calendar describes another market, or
+    /// `buckets` is outside `1..=MAX_BUCKETS` (no writer can have used it).
+    pub fn with_buckets(
+        root: impl Into<PathBuf>,
+        market: MarketId,
+        calendar: Arc<dyn MarketCalendar + Send + Sync>,
+        hints: Box<dyn ImpactHints + Send>,
+        buckets: u16,
+    ) -> Result<ShadowMarketFeed, FeedError> {
+        if buckets == 0 || buckets > MAX_BUCKETS {
+            return Err(FeedError::Contract(format!(
+                "{buckets} buckets per partition is outside 1..={MAX_BUCKETS}"
+            )));
+        }
+        if calendar.market() != market {
+            return Err(FeedError::Contract(format!(
+                "a {} calendar cannot place {} bars",
+                calendar.market().code(),
+                market.code()
+            )));
+        }
+        Ok(ShadowMarketFeed {
+            root: root.into(),
+            market,
+            buckets,
+            calendar,
+            hints,
+            tapes: BTreeMap::new(),
+            reads: BTreeMap::new(),
+            reads_date: None,
+        })
+    }
+
+    /// The market whose bars this feed reads.
+    pub const fn market(&self) -> MarketId {
+        self.market
+    }
+
+    /// Starts feeding `instrument`. From the next [`ShadowMarketFeed::advance`]
+    /// its committed seconds of the day so far enter the tape (a catch-up), then
+    /// each new second as it becomes knowable. Returns whether it is new.
+    pub fn register(&mut self, instrument: InstrumentId) -> bool {
+        let key = instrument.as_str().to_string();
+        if self.tapes.contains_key(&key) {
+            return false;
+        }
+        self.tapes.insert(key, InstrumentTape::new(instrument));
+        true
+    }
+
+    /// Whether `instrument` is registered.
+    pub fn is_registered(&self, instrument: &InstrumentId) -> bool {
+        self.tapes.contains_key(instrument.as_str())
+    }
+
+    /// Instant of the last point this feed handed the venue for `instrument`.
+    pub fn last_point_ns(&self, instrument: &InstrumentId) -> Option<i64> {
+        self.tapes
+            .get(instrument.as_str())
+            .and_then(|tape| tape.last_at_ns)
+    }
+
+    /// `sha256` over every point this feed handed the venue for `instrument`,
+    /// in order; `None` for an instrument that is not registered.
+    ///
+    /// The quote and auction fields are not chained: this feed never states
+    /// either.
+    pub fn tape_digest(&self, instrument: &InstrumentId) -> Option<String> {
+        self.tapes
+            .get(instrument.as_str())
+            .map(|tape| hex::encode(tape.digest.clone().finalize()))
+    }
+
+    /// The generation every partition this feed and its hint source read for
+    /// the current date was last read at, S1 first. Every read as it happens
+    /// is in [`FeedAdvance::partitions`].
+    pub fn provenance(&self) -> Vec<PartitionPin> {
+        let mut pins: Vec<PartitionPin> = self.reads.values().cloned().collect();
+        pins.extend(self.hints.provenance());
+        pins
+    }
+
+    /// The S1 partition `instrument`'s bars of `date` are committed to.
+    fn partition(&self, date: NaiveDate, instrument: &InstrumentId) -> Result<String, FeedError> {
+        let domain = bars_partition_bucketed(
+            self.market,
+            Timeframe::S1,
+            &date.to_string(),
+            instrument.as_str(),
+            self.buckets,
+        )
+        .map_err(|error| {
+            FeedError::Contract(format!(
+                "S1 partition of {} on {date}: {error}",
+                instrument.as_str()
+            ))
+        })?;
+        stock_lake::layout::from_domain_partition(BARS_DATASET, &domain).map_err(|error| {
+            FeedError::Lake {
+                partition: domain,
+                reason: error.to_string(),
+            }
+        })
+    }
+
+    /// The generation `CURRENT` names for `partition` now.
+    fn current(&self, partition: &str) -> Result<Option<u64>, FeedError> {
+        let lake = |error: stock_lake::LakeError| FeedError::Lake {
+            partition: partition.to_string(),
+            reason: error.to_string(),
+        };
+        let dir =
+            stock_lake::layout::partition_dir(&self.root, BARS_DATASET, partition).map_err(lake)?;
+        stock_lake::layout::read_current(&dir).map_err(lake)
+    }
+
+    /// Brings the venue's tape of every registered instrument up to `now`.
+    ///
+    /// Re-reads a partition only when its `CURRENT` moved (a live writer
+    /// committed) or the trading date changed; releases, in instrument order,
+    /// every second knowable at `now` in second order, at most
+    /// [`MAX_BARS_PER_ADVANCE`] in all; then adds the session-close marker of
+    /// every instrument whose session is complete and whose earlier seconds are
+    /// all on the tape. A partition that cannot be read, a hint source that
+    /// cannot be read and a row that cannot be true are recorded in the report
+    /// and skipped — the other instruments move on.
+    ///
+    /// # Errors
+    ///
+    /// [`FeedError`] when the venue refuses a point (a defect: the feed keeps
+    /// every instrument's tape strictly ascending) or an instant cannot be
+    /// computed.
+    pub fn advance(
+        &mut self,
+        adapter: &mut ShadowExecutionAdapter,
+        now: Time,
+    ) -> Result<FeedAdvance, FeedError> {
+        let mut report = FeedAdvance::default();
+        let date = local_datetime(now.unix_ns, market_tz(self.market)).date_naive();
+        self.refresh(date, &mut report);
+
+        let calendar = Arc::clone(&self.calendar);
+        let market = self.market;
+        let mut budget = MAX_BARS_PER_ADVANCE;
+        for tape in self.tapes.values_mut() {
+            release(
+                tape,
+                now.unix_ns,
+                &mut budget,
+                adapter,
+                &*calendar,
+                &mut *self.hints,
+                &mut report,
+            )?;
+            close_session(tape, now.unix_ns, market, adapter, &*calendar, &mut report)?;
+        }
+        Ok(report)
+    }
+
+    /// Re-reads, per partition, what changed since the last advance.
+    fn refresh(&mut self, date: NaiveDate, report: &mut FeedAdvance) {
+        if self.reads_date != Some(date) {
+            self.reads.clear();
+            self.reads_date = Some(date);
+        }
+        let mut by_partition: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (key, tape) in &self.tapes {
+            match self.partition(date, &tape.instrument) {
+                Ok(partition) => by_partition.entry(partition).or_default().push(key.clone()),
+                Err(error) => report.degraded.push(error.to_string()),
+            }
+        }
+        for (partition, keys) in by_partition {
+            let current = match self.current(&partition) {
+                Ok(current) => current,
+                Err(error) => {
+                    report.degraded.push(error.to_string());
+                    continue;
+                }
+            };
+            let stale: Vec<String> = keys
+                .into_iter()
+                .filter(|key| {
+                    self.tapes.get(key).is_some_and(|tape| {
+                        tape.date != Some(date) || !tape.loaded || tape.generation != current
+                    })
+                })
+                .collect();
+            if stale.is_empty() {
+                continue;
+            }
+            let committed = match current {
+                None => None,
+                Some(_) => match read_committed_bars(&self.root, &partition) {
+                    Ok(committed) => committed,
+                    Err(error) => {
+                        report.degraded.push(
+                            FeedError::Lake {
+                                partition: partition.clone(),
+                                reason: error.to_string(),
+                            }
+                            .to_string(),
+                        );
+                        continue;
+                    }
+                },
+            };
+            let pin = PartitionPin::of(&partition, committed.as_ref());
+            if !pin.quarantined.is_empty() {
+                report.degraded.push(format!(
+                    "{partition} generation {:?} quarantined {} file(s)",
+                    pin.generation,
+                    pin.quarantined.len()
+                ));
+            }
+            self.reads.insert(partition.clone(), pin.clone());
+            report.partitions.push(pin);
+            for key in stale {
+                if let Some(tape) = self.tapes.get_mut(&key) {
+                    tape.load(date, committed.as_ref(), report);
+                }
+            }
+        }
+    }
+}
+
+/// Releases `tape`'s knowable seconds, in order, within `budget`.
+fn release(
+    tape: &mut InstrumentTape,
+    now_ns: i64,
+    budget: &mut usize,
+    adapter: &mut ShadowExecutionAdapter,
+    calendar: &dyn MarketCalendar,
+    hints: &mut dyn ImpactHints,
+    report: &mut FeedAdvance,
+) -> Result<(), FeedError> {
+    loop {
+        let Some((&ts, row)) = tape.pending.first_key_value() else {
+            return Ok(());
+        };
+        let knowable = InstrumentTape::knowable_at(row)
+            .ok_or_else(|| FeedError::bar(row, "second end leaves i64"))?;
+        if knowable > now_ns {
+            // In-order release: a later second never overtakes this one.
+            return Ok(());
+        }
+        if *budget == 0 {
+            report.backlog += tape
+                .pending
+                .values()
+                .filter(|row| InstrumentTape::knowable_at(row).is_some_and(|at| at <= now_ns))
+                .count();
+            return Ok(());
+        }
+        *budget -= 1;
+        let Some(row) = tape.pending.remove(&ts) else {
+            return Ok(());
+        };
+        tape.released.insert(ts, row.revision);
+        let session = match calendar.session_state(ts) {
+            Ok(state) => phase_of(state),
+            Err(error) => {
+                report.bars_unclassified += 1;
+                report
+                    .degraded
+                    .push(FeedError::bar(&row, format!("calendar: {error}")).to_string());
+                continue;
+            }
+        };
+        let mut point_hints = [None; POINTS_PER_BAR];
+        for (slot, offset) in point_hints.iter_mut().zip(POINT_OFFSETS_NS) {
+            let at_ns = ts
+                .checked_add(offset)
+                .ok_or_else(|| FeedError::bar(&row, "point instant leaves i64"))?;
+            *slot = match hints.hint(&tape.instrument, at_ns) {
+                Ok(hint) => hint,
+                Err(error) => {
+                    report.degraded.push(error.to_string());
+                    None
+                }
+            };
+        }
+        let points = match bar_points(&row, session, &point_hints) {
+            Ok(points) => points,
+            Err(error) => {
+                report.bars_malformed += 1;
+                report.degraded.push(error.to_string());
+                continue;
+            }
+        };
+        report.bars_released += 1;
+        for snapshot in points {
+            if tape.admit(adapter, snapshot, report)? && snapshot.point().volume_hint().is_none() {
+                report.hints_missing += 1;
+            }
+        }
+    }
+}
+
+/// Adds `tape`'s session-close marker once the session of its date is complete
+/// at `now` and every earlier second is on the tape.
+///
+/// The close is resolved from the calendar once per date: a date the calendar
+/// has no verdict for is reported once and gets no marker, because a marker is
+/// a statement that the session ended and nothing says it did.
+fn close_session(
+    tape: &mut InstrumentTape,
+    now_ns: i64,
+    market: MarketId,
+    adapter: &mut ShadowExecutionAdapter,
+    calendar: &dyn MarketCalendar,
+    report: &mut FeedAdvance,
+) -> Result<(), FeedError> {
+    let Some(date) = tape.date else {
+        return Ok(());
+    };
+    let state = match tape.close {
+        Some((resolved, state)) if resolved == date => state,
+        _ => {
+            let state = match session_close_ns(calendar, market, date) {
+                Ok(Some(close_ns)) => SessionClose::At(close_ns),
+                Ok(None) => SessionClose::NoSession,
+                Err(error) => {
+                    report.degraded.push(error.to_string());
+                    SessionClose::NoSession
+                }
+            };
+            tape.close = Some((date, state));
+            state
+        }
+    };
+    let SessionClose::At(close_ns) = state else {
+        return Ok(());
+    };
+    if now_ns < close_ns
+        || tape
+            .pending
+            .first_key_value()
+            .is_some_and(|(ts, _)| *ts < close_ns)
+    {
+        return Ok(());
+    }
+    tape.close = Some((date, SessionClose::Marked));
+    let marker = MarketPoint::new(close_ns, None, None, SessionPhase::Closed, None, None, None)
+        .map_err(|error| FeedError::Contract(format!("session-close marker: {error}")))?;
+    if tape.admit(
+        adapter,
+        MarketSnapshot::new(marker, Quality::Healthy),
+        report,
+    )? {
+        report.markers += 1;
+    }
+    Ok(())
+}

@@ -703,11 +703,19 @@ pub(crate) fn runtime_truth(
         matched &= record.unattributed_filled().raw() == 0
             && record.pending_attribution().is_empty()
             && record.state() != stock_domain::execution::OrderState::UnknownRecovery;
-        if !matches!(
-            record.state(),
-            stock_domain::execution::OrderState::Intent
-                | stock_domain::execution::OrderState::Preflight
-        ) {
+        // An order preflight refused never reached the venue (no broker order
+        // id, nothing filled): no listing names it, so it is judged like one
+        // that was never submitted — execd's rule.
+        let never_submitted = record.order_id().is_none()
+            && record.state().is_terminal()
+            && record.cumulative_filled().raw() == 0;
+        if !never_submitted
+            && !matches!(
+                record.state(),
+                stock_domain::execution::OrderState::Intent
+                    | stock_domain::execution::OrderState::Preflight
+            )
+        {
             let present = observation.orders.iter().any(|o| {
                 o.intent_id == *id
                     && Some(&o.broker_order_id) == record.order_id()

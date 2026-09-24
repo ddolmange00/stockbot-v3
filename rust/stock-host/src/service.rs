@@ -933,6 +933,20 @@ impl HostService {
         self.durable.drive_queue(now)
     }
 
+    /// Execd only: the working orders (`ACK`/`PARTIAL`) the venue is due to be
+    /// asked about at `now`, in id order. `drive_execution` on one asks the
+    /// venue what became of it (`ExecutionAdapter::progress`); listed apart
+    /// from `drive_queue` so new intents and cancels can go first.
+    pub fn progress_queue(&self, now: Time) -> Result<Vec<String>> {
+        self.durable.progress_queue(now)
+    }
+
+    /// Execd only: every order record it holds, read-only, in intent order —
+    /// what a restarted venue seats back into its own book.
+    pub fn execution_orders(&self) -> Result<Vec<stock_execution::OrderRecord>> {
+        self.durable.execution_orders()
+    }
+
     // ── runner seam (Shadow runner wave 2) ──────────────────────────────────
 
     /// One account's capital and every new-risk gate, read-only

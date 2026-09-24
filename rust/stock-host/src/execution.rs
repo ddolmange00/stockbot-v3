@@ -1,6 +1,8 @@
 //! Durable execution composition. Only HostService's fenced writer calls the
 //! storage functions. Adapters supply observations, never connections or SQL.
+pub mod driver;
 mod execd;
+pub mod market_feed;
 mod runtime;
 mod shadow_adapter;
 mod storage;
@@ -280,6 +282,29 @@ pub trait ExecutionAdapter {
     /// Like `simulate`, this has no physical side effect in any mode this build
     /// supports; a live adapter is where a real cancel request would be sent.
     fn cancel(&mut self, order: &OrderRecord) -> std::result::Result<Vec<OrderEvent>, String>;
+
+    /// What the venue did with a working order since execd last heard of it
+    /// (`IMP-40` §13, `IMP-80` §2, §5, §7), as of `now_ns`.
+    ///
+    /// `order` is execd's durable record of an order the venue holds — `ACK` or
+    /// `PARTIAL`, with no cancel in flight. The answer is broker truth relative
+    /// to that record, in the order it happened: every fill the record does not
+    /// hold yet, then — when the order's deadline passed on the venue —
+    /// `CancelRequested` and `CancelAck` for exactly what is still working after
+    /// those fills. Nothing new: an empty answer. It may rest on nothing the
+    /// venue learned after `now_ns`. `Err` is a poll that went unanswered, which
+    /// says nothing about the order: it stays as it is and is asked again.
+    ///
+    /// A venue that pushes its news instead — a live broker's execution
+    /// notices, through `HostService::intake_execution` — answers nothing here,
+    /// which is the default. Like `simulate`, no physical side effect.
+    fn progress(
+        &mut self,
+        _order: &OrderRecord,
+        _now_ns: i64,
+    ) -> std::result::Result<Vec<OrderEvent>, String> {
+        Ok(Vec::new())
+    }
 
     /// The `IMP-80` §9 three-arm results the last `simulate` produced for
     /// `intent_id`, when this adapter prices arms at all.

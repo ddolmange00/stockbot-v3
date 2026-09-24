@@ -1,0 +1,2243 @@
+//! Execd driver goldens (Shadow runner wave 3, R2): the lake-fed Shadow venue
+//! driven through the public `HostService` seam, one bounded tick at a time.
+//!
+//! The market is a real lake written by the streaming process's own writer
+//! (`stock_stream::pipeline::LakeWriter`) and read back through the committed
+//! generation; the two services are real `HostService`s over one directory, with
+//! frames moved between them as the transport would move them. Every behaviour
+//! is pinned at its success boundary and at the very next failure boundary.
+//!
+//! The session day is 2026-09-15 (KST), 09:00:00 is the regular open, and a bar
+//! of second `s` becomes knowable `KNOWABLE_AFTER_NS` after its second starts,
+//! as the pipeline stamps a bar it closed itself.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+use chrono::{Datelike, NaiveDate, Weekday};
+use rusqlite::Connection;
+use stock_data::calendar::{MarketCalendar, SessionState, TradingDaySet};
+use stock_data::cost::KrCostModel;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
+use stock_domain::instrument::{InstrumentId, VenueSymbol};
+use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, bars_partition, bars_partition_bucketed};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Money, Price, Qty};
+use stock_domain::package::PositionPin;
+use stock_domain::quality::Quality;
+use stock_domain::sqlite::LeasePolicy;
+use stock_domain::time::OrderingKey;
+use stock_execution::{
+    AccountKey, CapitalAccountSnapshot, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, FeeSchedule,
+    IntentId, LotId, ModelVersions, Ppm, REALISTIC_FILL_RULE_ID, SessionPhase, StaleThresholds,
+    StrategyId, StrategyIntent, StressProfile, TimeInForce, TradeOrigin, WARN_TIER_NS,
+};
+use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
+use stock_host::execution::driver::{
+    DriverReport, EXECD_OUTSTANDING_FRAMES, ExecdDriver, MAX_DRIVES_PER_TICK, OUTBOX_BUDGET,
+    RECONCILE_INTERVAL_NS, RECONCILE_VALIDITY_NS, reconcile_frames,
+};
+use stock_host::execution::market_feed::{
+    HINT_SESSIONS, ImpactHint, ImpactHints, LakeDailyHints, NoImpactHints, POINT_OFFSETS_NS,
+    ShadowMarketFeed, bar_path, bar_points, phase_of,
+};
+use stock_host::execution::{
+    AccountObservation, CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, ObservationScope,
+    ReconcileObservation, RunLink, RunOpening, ShadowExecutionAdapter, ShadowVenue, TickCommit,
+};
+use stock_host::service::{HostService, Time};
+use stock_position::{Purpose, Side};
+use stock_runtime::event::EventId;
+use stock_runtime::lifecycle::ServiceKind as K;
+use stock_runtime::replay::ReplayMode;
+use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
+use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
+
+// ── fixtures ────────────────────────────────────────────────────────────────
+
+const SECOND: i64 = 1_000_000_000;
+const ACCOUNT: &str = "KR-ACCT-1";
+const INSTRUMENT: &str = "KR:005930";
+const OTHER: &str = "KR:000660";
+const OPENING: i64 = 100_000_000;
+/// A price on the KRX grid (100-won tick between 50,000 and 200,000).
+const PRICE: i64 = 70_000;
+const SHARES: i64 = 10;
+const FEE_BUDGET: i64 = 1_000;
+/// When a bar becomes knowable, counted from the start of its second: the
+/// second has ended and the pipeline has closed it.
+const KNOWABLE_AFTER_NS: i64 = 1_200_000_000;
+const RUN: &str = "run-execd";
+
+/// The session day every golden trades on (a Tuesday).
+fn day() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 9, 15).unwrap()
+}
+
+/// 09:00:00 KST of `day()` in unix nanoseconds (00:00:00 UTC).
+fn open_ns() -> i64 {
+    day()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_nanos_opt()
+        .unwrap()
+}
+
+/// 15:30:00 KST of `day()` — the KR session completes.
+fn close_ns() -> i64 {
+    open_ns() + (6 * 3_600 + 30 * 60) * SECOND
+}
+
+/// Second `s` of the session.
+fn sec(s: i64) -> i64 {
+    open_ns() + s * SECOND
+}
+
+fn instrument() -> InstrumentId {
+    InstrumentId::new(INSTRUMENT).unwrap()
+}
+
+fn other() -> InstrumentId {
+    InstrumentId::new(OTHER).unwrap()
+}
+
+fn kr() -> AccountKey {
+    AccountKey::new(ACCOUNT, MarketId::Kr).unwrap()
+}
+
+fn money(raw: i64) -> Money {
+    Money::new(raw, 0).unwrap()
+}
+
+fn qty(raw: i64) -> Qty {
+    Qty::new(raw, 0).unwrap()
+}
+
+fn price(raw: i64) -> Price {
+    Price::new(raw, 0).unwrap()
+}
+
+fn ordering(seq: u64) -> OrderingKey {
+    OrderingKey {
+        engine_delivery_seq: seq,
+        priority_class: 0,
+        source_seq: seq,
+        stable_id: format!("evt-{seq:04}"),
+    }
+}
+
+fn pin(strategy: &str) -> PositionPin {
+    PositionPin::new(
+        format!("pkg-{strategy}"),
+        "b".repeat(64),
+        "1.0.0".to_string(),
+        format!("scn-{strategy}"),
+        3,
+        "pm.v1".to_string(),
+        format!("dec-{strategy}"),
+        strategy.to_string(),
+    )
+    .unwrap()
+}
+
+/// The KR session table over every weekday of June–September 2026.
+fn calendar() -> Arc<dyn MarketCalendar + Send + Sync> {
+    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+    let end = NaiveDate::from_ymd_opt(2026, 9, 30).unwrap();
+    let open_days: BTreeSet<NaiveDate> = start
+        .iter_days()
+        .take_while(|date| *date <= end)
+        .filter(|date| !matches!(date.weekday(), Weekday::Sat | Weekday::Sun))
+        .collect();
+    Arc::new(TradingDaySet::kr(open_days, (start, end), "execd-driver-golden").unwrap())
+}
+
+// ── the lake ────────────────────────────────────────────────────────────────
+
+/// The S1 partition `instrument`'s bars of `day()` are committed to.
+fn s1_partition(instrument: &str) -> String {
+    let domain = bars_partition_bucketed(
+        MarketId::Kr,
+        Timeframe::S1,
+        &day().to_string(),
+        instrument,
+        INTRADAY_DEFAULT_BUCKETS,
+    )
+    .unwrap();
+    stock_lake::layout::from_domain_partition("bars", &domain).unwrap()
+}
+
+/// One traded second: `(open, high, low, close)`, `volume`, knowable
+/// `KNOWABLE_AFTER_NS` into its second.
+fn bar(instrument: &str, second: i64, ohlc: (i64, i64, i64, i64), volume: i64) -> BarRow {
+    let (open, high, low, close) = ohlc;
+    BarRow {
+        instrument_id: instrument.to_string(),
+        market: "KR".to_string(),
+        ts_ns: sec(second),
+        open,
+        high,
+        low,
+        close,
+        price_scale: 0,
+        volume,
+        turnover: None,
+        pit_available_at_ns: sec(second) + KNOWABLE_AFTER_NS,
+        quality: "HEALTHY".to_string(),
+        source_id: SOURCE_ID.to_string(),
+        revision: 0,
+        ingested_at_ns: Some(sec(second) + KNOWABLE_AFTER_NS),
+    }
+}
+
+/// A flat second at `PRICE`.
+fn flat(instrument: &str, second: i64) -> BarRow {
+    bar(instrument, second, (PRICE, PRICE, PRICE, PRICE), 400)
+}
+
+/// Commits `rows` to `partition` under `lake`.
+fn commit_rows(lake: &Path, partition: &str, rows: Vec<BarRow>) {
+    LakeWriter::new(lake, "execd-driver-golden")
+        .commit(&CommitUnit {
+            partition: partition.to_string(),
+            rows,
+            source_revisions: Vec::new(),
+        })
+        .unwrap();
+}
+
+/// One `D1` session of `instrument`: labelled at its 09:00 open, knowable at
+/// 16:00 of its own date.
+fn daily(instrument: &str, date: NaiveDate, close: i64, volume: i64) -> BarRow {
+    let label = date
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_nanos_opt()
+        .unwrap();
+    let mut row = bar(instrument, 0, (close, close, close, close), volume);
+    row.ts_ns = label;
+    row.pit_available_at_ns = label + 7 * 3_600 * SECOND;
+    row.ingested_at_ns = Some(row.pit_available_at_ns);
+    row
+}
+
+/// Commits `rows` of `D1` sessions, one generation per month partition.
+fn commit_daily(lake: &Path, rows: Vec<BarRow>) {
+    let mut months: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
+    for row in rows {
+        let date = chrono::DateTime::from_timestamp_nanos(row.ts_ns)
+            .date_naive()
+            .to_string();
+        let domain = bars_partition(MarketId::Kr, Timeframe::D1, &date).unwrap();
+        let partition = stock_lake::layout::from_domain_partition("bars", &domain).unwrap();
+        months.entry(partition).or_default().push(row);
+    }
+    for (partition, rows) in months {
+        commit_rows(lake, &partition, rows);
+    }
+}
+
+/// The `count` weekdays before `day()`, oldest first.
+fn sessions_before(count: usize) -> Vec<NaiveDate> {
+    let mut dates = Vec::new();
+    let mut date = day();
+    while dates.len() < count {
+        date = date.pred_opt().unwrap();
+        if !matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+            dates.push(date);
+        }
+    }
+    dates.reverse();
+    dates
+}
+
+/// `count` sessions of `instrument` before `day()`: closes wander around
+/// `PRICE`, volumes climb, so every window has its own mean and σ.
+fn history(instrument: &str, count: usize) -> Vec<BarRow> {
+    sessions_before(count)
+        .into_iter()
+        .enumerate()
+        .map(|(index, date)| {
+            let index = i64::try_from(index).unwrap();
+            let close =
+                PRICE + [0, 700, -400, 1_100, -900, 300][usize::try_from(index % 6).unwrap()];
+            daily(instrument, date, close, 1_000_000 + 10_000 * index)
+        })
+        .collect()
+}
+
+/// The hint the formula states for `window` (oldest first, 21 rows), computed
+/// here independently of the feed: floor of the mean of the last 20 volumes,
+/// and the ceiling of the sample σ of the 20 log returns in ppm.
+fn expected_hint(window: &[BarRow]) -> ImpactHint {
+    assert_eq!(window.len(), HINT_SESSIONS + 1);
+    let volume: i64 = window[1..].iter().map(|row| row.volume).sum::<i64>() / 20;
+    let returns: Vec<f64> = window
+        .windows(2)
+        .map(|pair| (pair[1].close as f64 / pair[0].close as f64).ln())
+        .collect();
+    let mean = returns.iter().sum::<f64>() / returns.len() as f64;
+    let variance =
+        returns.iter().map(|r| (r - mean) * (r - mean)).sum::<f64>() / (returns.len() - 1) as f64;
+    ImpactHint {
+        volume: qty(volume),
+        volatility: Ppm::new((variance.sqrt() * 1_000_000.0).ceil() as i64).unwrap(),
+    }
+}
+
+// ── the venue ───────────────────────────────────────────────────────────────
+
+fn venue() -> ShadowVenue {
+    let fees = KrCostModel::default_2026().unwrap();
+    let versions = ModelVersions::new(REALISTIC_FILL_RULE_ID, fees.version().as_str()).unwrap();
+    ShadowVenue::new(
+        FeeSchedule::Kr(fees),
+        StressProfile::new(
+            Ppm::new(2_000_000).unwrap(),
+            Ppm::new(2_000_000).unwrap(),
+            Ppm::new(2_000_000).unwrap(),
+            Ppm::new(1_000).unwrap(),
+        )
+        .unwrap(),
+        versions,
+        StaleThresholds::new(
+            WARN_TIER_NS,
+            ENTRY_BLOCK_TIER_NS,
+            ESCALATE_TIER_NS,
+            60 * SECOND,
+        )
+        .unwrap(),
+        KrOrderRouting::new("SHADOW-BOOK", "01", "TTTC0802U", "TTTC0801U").unwrap(),
+        0,
+        0,
+        close_ns(),
+        1,
+    )
+    .unwrap()
+}
+
+/// A venue that knows the account and both tickers, and nothing of the market.
+fn shadow_venue() -> ShadowExecutionAdapter {
+    let mut venue = ShadowExecutionAdapter::new(venue());
+    venue.observe_account(AccountObservation::new(
+        CapitalAccountSnapshot::new(ACCOUNT, MarketId::Kr, money(OPENING), money(0), 0, 0).unwrap(),
+        Quality::Healthy,
+    ));
+    for (id, ticker) in [(INSTRUMENT, "005930"), (OTHER, "000660")] {
+        venue
+            .declare_symbol(
+                &InstrumentId::new(id).unwrap(),
+                VenueSymbol::new(MarketId::Kr, ticker, 0, None).unwrap(),
+            )
+            .unwrap();
+    }
+    venue
+}
+
+fn feed_over(lake: &Path, hints: Box<dyn ImpactHints + Send>) -> ShadowMarketFeed {
+    ShadowMarketFeed::new(lake, MarketId::Kr, calendar(), hints).unwrap()
+}
+
+/// The driver a Shadow execd runs: the lake-fed venue, hints from the lake's
+/// `D1` partitions, the account's instrument watched.
+fn driver(lake: &Path) -> ExecdDriver {
+    let feed = feed_over(lake, Box::new(LakeDailyHints::new(lake, MarketId::Kr)));
+    let mut driver = ExecdDriver::new(shadow_venue(), feed);
+    driver.watch(ACCOUNT, instrument());
+    driver
+}
+
+// ── the two services ────────────────────────────────────────────────────────
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "stock-host-execd-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, AtomicOrdering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("LEAK {:?}: {error}", self.0);
+        }
+    }
+}
+
+/// A lease long enough for a golden to move the clock by minutes in one step;
+/// the lease itself is `service.rs`'s to test.
+fn lease() -> LeasePolicy {
+    LeasePolicy::new(12 * 3_600 * SECOND, 3_600 * SECOND, 5_000).unwrap()
+}
+
+fn clock_policy() -> ClockSyncPolicy {
+    ClockSyncPolicy {
+        servers: vec!["127.0.0.1:123".to_string()],
+        timeout_ns: 1_000_000,
+        max_rtt_ns: 1_000_000,
+        skew_budget_ns: 1_000,
+        max_age_ns: i64::MAX,
+    }
+}
+
+/// The runtime and execd over one directory, and a lake beside them. Field
+/// order is load-bearing: the hosts drop before `Temp` removes the directory.
+struct Rig {
+    runtime: Option<HostService>,
+    execd: Option<HostService>,
+    /// Unix instant of the last host call.
+    unix_ns: i64,
+    dir: Temp,
+    lake: PathBuf,
+}
+
+/// Where every rig's monotonic clock reads zero: a day before the session, so
+/// it is positive at every instant a golden uses (the host only compares it).
+fn mono_origin() -> i64 {
+    open_ns() - 24 * 3_600 * SECOND
+}
+
+impl Rig {
+    /// Both services opened at `start`, connected, the account initialized,
+    /// and the runtime's clock synchronized. The lake is `lake` when given (a
+    /// golden that compares two rigs over one market), else the rig's own.
+    fn at(start: i64, lake: Option<&Path>) -> Rig {
+        let dir = Temp::new();
+        let lake = lake.map_or_else(|| dir.0.join("lake"), Path::to_path_buf);
+        std::fs::create_dir_all(&lake).unwrap();
+        let mut rig = Rig {
+            runtime: None,
+            execd: None,
+            unix_ns: start,
+            dir,
+            lake,
+        };
+        let now = rig.now();
+        let mut runtime =
+            HostService::open(&rig.dir.0, K::Runtime, "execd-golden", now, lease(), 8_000).unwrap();
+        runtime.note_clock_sync(
+            Ok(ClockSyncVerdict {
+                source: "127.0.0.1:123".to_string(),
+                offset_ns: 0,
+                rtt_ns: 1,
+                measured_mono_ns: now.monotonic_ns,
+                measured_unix_ns: now.unix_ns,
+            }),
+            &clock_policy(),
+            now,
+        );
+        rig.runtime = Some(runtime);
+        rig.open_execd();
+        let now = rig.step();
+        rig.runtime()
+            .initialize_execution_account(&kr(), money(OPENING), now)
+            .unwrap();
+        rig
+    }
+
+    /// A rig opened a minute before the open.
+    fn new() -> Rig {
+        Rig::at(open_ns() - 60 * SECOND, None)
+    }
+
+    fn open_execd(&mut self) {
+        let now = self.step();
+        self.execd = Some(
+            HostService::open(&self.dir.0, K::Execd, "execd-golden", now, lease(), 8_000).unwrap(),
+        );
+        let now = self.step();
+        let hello_runtime = self.runtime().begin_connection(now).unwrap();
+        let hello_execd = self.execd().begin_connection(now).unwrap();
+        self.runtime().receive_frame(hello_execd, now).unwrap();
+        self.execd().receive_frame(hello_runtime, now).unwrap();
+    }
+
+    /// Drops execd and opens the same file again — a process restart.
+    fn restart_execd(&mut self) {
+        drop(self.execd.take());
+        self.open_execd();
+    }
+
+    fn now(&self) -> Time {
+        Time {
+            monotonic_ns: self.unix_ns - mono_origin(),
+            unix_ns: self.unix_ns,
+        }
+    }
+
+    /// One nanosecond on.
+    fn step(&mut self) -> Time {
+        self.unix_ns += 1;
+        self.now()
+    }
+
+    /// Moves the clock to `unix_ns`, which must not be in the past.
+    fn to(&mut self, unix_ns: i64) -> Time {
+        assert!(unix_ns >= self.unix_ns, "the rig's clock never goes back");
+        self.unix_ns = unix_ns;
+        self.now()
+    }
+
+    fn runtime(&mut self) -> &mut HostService {
+        self.runtime.as_mut().unwrap()
+    }
+
+    fn execd(&mut self) -> &mut HostService {
+        self.execd.as_mut().unwrap()
+    }
+
+    /// Moves every committed frame both ways until both outboxes are empty.
+    fn pump(&mut self) {
+        for _ in 0..64 {
+            let now = self.step();
+            let mut moved = false;
+            for frame in self.runtime().replay(now).unwrap() {
+                moved = true;
+                if let Some(ack) = self.execd().receive_frame(frame, now).unwrap() {
+                    self.runtime().receive_frame(ack, now).unwrap();
+                }
+            }
+            for frame in self.execd().replay(now).unwrap() {
+                moved = true;
+                if let Some(ack) = self.runtime().receive_frame(frame, now).unwrap() {
+                    self.execd().receive_frame(ack, now).unwrap();
+                }
+            }
+            if !moved {
+                return;
+            }
+        }
+        panic!("execution frames never settled");
+    }
+
+    /// One driver tick at `unix_ns`, then every frame it produced delivered.
+    fn tick(&mut self, driver: &mut ExecdDriver, unix_ns: i64) -> DriverReport {
+        let now = self.to(unix_ns);
+        let report = driver.tick(self.execd(), now).unwrap();
+        self.pump();
+        report
+    }
+
+    fn db(&self, kind: K) -> Connection {
+        Connection::open(self.dir.0.join(if kind == K::Runtime {
+            "runtime.sqlite"
+        } else {
+            "execution.sqlite"
+        }))
+        .unwrap()
+    }
+
+    fn account_revision(&self) -> u64 {
+        self.db(K::Runtime)
+            .query_row(
+                "SELECT revision FROM execution_accounts WHERE account_id=?1",
+                [ACCOUNT],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|value| u64::try_from(value).unwrap())
+            .unwrap()
+    }
+
+    /// `(cash, reserved)` of the account, as the runtime books it.
+    fn capital(&self) -> (i64, i64) {
+        self.db(K::Runtime)
+            .query_row(
+                "SELECT cash_raw,reserved_raw FROM execution_accounts WHERE account_id=?1",
+                [ACCOUNT],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    fn order_state(&self, intent: &str) -> String {
+        self.db(K::Execd)
+            .query_row(
+                "SELECT state FROM orders WHERE order_id=?1",
+                [intent],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Broker truth for `(ACCOUNT, instrument)` on `kind`'s side, if any.
+    fn truth(&self, kind: K, instrument: &str) -> Option<String> {
+        self.db(kind)
+            .query_row(
+                "SELECT state FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+                [ACCOUNT, instrument],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    /// Everything two equally driven rigs must agree on.
+    fn books(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        let execd = self.db(K::Execd);
+        let mut stmt = execd
+            .prepare("SELECT order_id,state,filled_qty_raw FROM orders ORDER BY order_id")
+            .unwrap();
+        rows.extend(
+            stmt.query_map([], |r| {
+                Ok(format!(
+                    "order {}|{}|{}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap),
+        );
+        let mut stmt = execd
+            .prepare(
+                "SELECT intent_id,arm,result_json,market_path_hash,payload_hash \
+                 FROM execution_shadow_results ORDER BY intent_id,arm",
+            )
+            .unwrap();
+        rows.extend(
+            stmt.query_map([], |r| {
+                Ok(format!(
+                    "arm {}|{}|{}|{}|{}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap),
+        );
+        for kind in [K::Execd, K::Runtime] {
+            let db = self.db(kind);
+            let mut stmt = db
+                .prepare(
+                    "SELECT account_id,instrument_id,observation_id,state,observed_at_ns \
+                     FROM execution_truth ORDER BY account_id,instrument_id",
+                )
+                .unwrap();
+            rows.extend(
+                stmt.query_map([], |r| {
+                    Ok(format!(
+                        "truth {kind:?} {}|{}|{}|{}|{}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?
+                    ))
+                })
+                .unwrap()
+                .map(Result::unwrap),
+            );
+        }
+        rows.push(format!("capital {:?}", self.capital()));
+        rows
+    }
+
+    /// Commits one runner tick carrying `plans` (each paired with its decision
+    /// on the tape) and `cancels`, then delivers its frames.
+    fn commit(&mut self, plans: Vec<ExecutionPlan>, cancels: Vec<CancelRequest>) -> Vec<String> {
+        let state = self.runtime().runner_state().unwrap();
+        let mut seq = state.issued_seq;
+        let mut links = Vec::new();
+        for plan in &plans {
+            let intent = plan.intents[0].intent_id().as_str().to_string();
+            let mut parent: Option<String> = None;
+            for (kind, item) in [
+                (StepKind::CandidateTransition, format!("cand-{intent}")),
+                (StepKind::ScenarioRevision, format!("scn-{intent}")),
+                (StepKind::EntryPmIntent, format!("epi-{intent}")),
+                (StepKind::OrderIntent, intent.clone()),
+            ] {
+                seq += 1;
+                let facts = if parent.is_none() {
+                    vec![EventId::new(format!("fact-{item}")).unwrap()]
+                } else {
+                    Vec::new()
+                };
+                let link = TapeLink::new(
+                    parent.clone(),
+                    facts,
+                    StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
+                );
+                parent = Some(link.link_id.clone());
+                links.push(RunLink {
+                    run_id: RUN.into(),
+                    link,
+                });
+            }
+        }
+        let tick = TickCommit {
+            tick_seq: state.last_tick_seq + 1,
+            issued_seq: seq,
+            runs: if plans.is_empty() {
+                Vec::new()
+            } else {
+                vec![RunOpening {
+                    run_id: RUN.into(),
+                    account_id: ACCOUNT.into(),
+                    replay_mode: ReplayMode::Shadow,
+                    release_identity: "a".repeat(64),
+                }]
+            },
+            links,
+            plans,
+            cancels,
+            ..TickCommit::default()
+        };
+        let now = self.step();
+        let receipt = self
+            .runtime()
+            .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+            .unwrap();
+        self.pump();
+        receipt.admitted
+    }
+
+    /// Commits LIMIT BUY entries of `SHARES` at `limit` on `instrument`.
+    fn enter(&mut self, instrument: &InstrumentId, intents: &[&str], limit: i64) -> Vec<String> {
+        let revision = self.account_revision();
+        let plans = intents
+            .iter()
+            .map(|intent| entry(intent, instrument, limit, revision))
+            .collect();
+        self.commit(plans, Vec::new())
+    }
+
+    /// Broker truth stated by hand for an instrument no order has touched — how
+    /// a golden makes new risk admissible on an instrument the driver does not
+    /// watch yet.
+    fn reconcile_empty(&mut self, instrument: &InstrumentId) {
+        let now = self.step();
+        self.execd()
+            .reconcile_execution(
+                ReconcileObservation {
+                    observation_id: format!("by-hand:{}:{}", instrument.as_str(), now.unix_ns),
+                    account_id: ACCOUNT.to_string(),
+                    instrument_id: instrument.clone(),
+                    observed_at_ns: now.unix_ns,
+                    valid_until_ns: now.unix_ns + RECONCILE_VALIDITY_NS,
+                    position_qty: Some(qty(0)),
+                    orders: Vec::new(),
+                    scope: ObservationScope::AllOrders,
+                },
+                now,
+            )
+            .unwrap();
+        self.pump();
+    }
+}
+
+fn decision(tag: &str) -> DecisionStep {
+    let item = |kind: StepKind, seq: u64| {
+        StepItem::new(
+            kind,
+            format!("{tag}-{}", kind.code()),
+            "c".repeat(64),
+            ordering(seq),
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    DecisionStep::new(
+        vec![EventId::new(format!("fact-{tag}")).unwrap()],
+        vec![
+            item(StepKind::CandidateTransition, 1),
+            item(StepKind::ScenarioRevision, 2),
+            item(StepKind::EntryPmIntent, 3),
+        ],
+    )
+    .unwrap()
+}
+
+/// One LIMIT BUY of `SHARES` at `limit`.
+fn entry(intent_id: &str, instrument: &InstrumentId, limit: i64, revision: u64) -> ExecutionPlan {
+    let intent = StrategyIntent::new(
+        IntentId::new(intent_id).unwrap(),
+        StrategyId::new("S04").unwrap(),
+        pin("S04"),
+        Some(LotId::new(format!("lot-{intent_id}")).unwrap()),
+        kr(),
+        instrument.clone(),
+        Side::Buy,
+        qty(SHARES),
+        Some(price(limit)),
+        ordering(1),
+    )
+    .unwrap()
+    .with_provenance(ActionProvenance {
+        book: EconomicBook::Shadow,
+        actor: ActionActor::Auto,
+    });
+    ExecutionPlan {
+        intents: vec![intent],
+        intent_revision: 1,
+        expected_account_revision: revision,
+        expected_position_revision: 0,
+        purpose: Purpose::Add,
+        tif: TimeInForce::Day,
+        reservation_price: price(limit),
+        fee_budget: money(FEE_BUDGET),
+        decision: decision(intent_id),
+    }
+}
+
+// ── bar → points ────────────────────────────────────────────────────────────
+
+/// An up bar is laid `O, L, H, C` and a down bar `O, H, L, C`, at the quarter
+/// marks of its own second; every point prints `floor(volume / 4)` under the
+/// bar origin, with the bar's quality, the given session and the hint of its
+/// own instant. There is no quote.
+#[test]
+fn a_bar_becomes_four_points_in_bar_path_order_at_the_quarter_marks() {
+    let hint = ImpactHint {
+        volume: qty(1_000_000),
+        volatility: Ppm::new(20_000).unwrap(),
+    };
+    let up = bar(INSTRUMENT, 7, (70_000, 70_300, 69_800, 70_200), 403);
+    assert_eq!(bar_path(&up), [70_000, 69_800, 70_300, 70_200]);
+    let down = bar(INSTRUMENT, 7, (70_200, 70_300, 69_800, 70_000), 403);
+    assert_eq!(bar_path(&down), [70_200, 70_300, 69_800, 70_000]);
+    // A flat bar closes at its open: the up-bar order.
+    let level = bar(INSTRUMENT, 7, (70_000, 70_000, 70_000, 70_000), 8);
+    assert_eq!(bar_path(&level), [70_000; 4]);
+
+    let points = bar_points(
+        &up,
+        SessionPhase::Regular,
+        &[Some(hint), Some(hint), None, Some(hint)],
+    )
+    .unwrap();
+    for (index, snapshot) in points.iter().enumerate() {
+        let point = snapshot.point();
+        assert_eq!(point.at_ns(), sec(7) + POINT_OFFSETS_NS[index]);
+        assert!(point.at_ns() < sec(8), "every point is inside its second");
+        assert_eq!(point.session(), SessionPhase::Regular);
+        assert!(point.quote().is_none(), "a bar has no book to state");
+        let trade = point.trade().unwrap();
+        assert_eq!(trade.price(), price(bar_path(&up)[index]));
+        assert_eq!(trade.size(), qty(100), "floor(403 / 4)");
+        assert_eq!(trade.origin(), TradeOrigin::BarClose);
+        assert_eq!(snapshot.quality(), Quality::Healthy);
+    }
+    assert_eq!(points[0].point().volume_hint(), Some(qty(1_000_000)));
+    assert_eq!(
+        points[0].point().volatility_hint(),
+        Some(Ppm::new(20_000).unwrap())
+    );
+    assert_eq!(points[2].point().volume_hint(), None, "no hint, no default");
+    assert_eq!(points[2].point().volatility_hint(), None);
+
+    let mut degraded = up.clone();
+    degraded.quality = "DEGRADED".to_string();
+    let points = bar_points(&degraded, SessionPhase::ClosingAuction, &[None; 4]).unwrap();
+    assert!(points.iter().all(|p| p.quality() == Quality::Degraded
+        && p.point().session() == SessionPhase::ClosingAuction
+        && p.point().auction_price().is_none()));
+}
+
+/// Four shares print one each; three print nothing — a point states its second
+/// and no invented size. A row that cannot be true is refused, never repaired.
+#[test]
+fn fewer_than_four_shares_print_nothing_and_a_row_that_cannot_be_true_is_refused() {
+    let four = bar(INSTRUMENT, 0, (PRICE, PRICE, PRICE, PRICE), 4);
+    let points = bar_points(&four, SessionPhase::Regular, &[None; 4]).unwrap();
+    assert!(
+        points
+            .iter()
+            .all(|p| p.point().trade().unwrap().size() == qty(1))
+    );
+    let three = bar(INSTRUMENT, 0, (PRICE, PRICE, PRICE, PRICE), 3);
+    let points = bar_points(&three, SessionPhase::Regular, &[None; 4]).unwrap();
+    assert!(points.iter().all(|p| p.point().trade().is_none()));
+    assert_eq!(points[3].point().at_ns(), sec(0) + POINT_OFFSETS_NS[3]);
+
+    let refused = |row: BarRow| bar_points(&row, SessionPhase::Regular, &[None; 4]).is_err();
+    assert!(
+        refused(bar(INSTRUMENT, 0, (70_000, 70_100, 70_050, 70_000), 8)),
+        "low above open"
+    );
+    assert!(
+        refused(bar(INSTRUMENT, 0, (70_000, 69_900, 69_800, 70_000), 8)),
+        "high below open"
+    );
+    assert!(
+        refused(bar(INSTRUMENT, 0, (0, 70_000, 0, 70_000), 8)),
+        "a zero price"
+    );
+    assert!(
+        refused(bar(INSTRUMENT, 0, (PRICE, PRICE, PRICE, PRICE), -1)),
+        "negative volume"
+    );
+    let mut unknown = four.clone();
+    unknown.quality = "FINE".to_string();
+    assert!(refused(unknown), "an unknown quality code");
+    // The boundary just inside: a bar whose low equals its close is true.
+    assert!(!refused(bar(
+        INSTRUMENT,
+        0,
+        (70_100, 70_100, 70_000, 70_000),
+        8
+    )));
+}
+
+/// The fill models' phase for every calendar state: after-hours is another
+/// venue, so it is `CLOSED`.
+#[test]
+fn a_calendar_state_maps_to_the_fill_models_phase() {
+    let cases = [
+        (SessionState::Regular, SessionPhase::Regular),
+        (SessionState::OpenAuction, SessionPhase::OpeningAuction),
+        (SessionState::CloseAuction, SessionPhase::ClosingAuction),
+        (SessionState::PreOpen, SessionPhase::PreOpen),
+        (SessionState::AfterHours, SessionPhase::Closed),
+        (SessionState::Closed, SessionPhase::Closed),
+        (SessionState::Halted, SessionPhase::Halt),
+    ];
+    assert_eq!(cases.len(), SessionState::ALL.len());
+    for (state, phase) in cases {
+        assert_eq!(phase_of(state), phase, "{state:?}");
+    }
+}
+
+// ── the tape ────────────────────────────────────────────────────────────────
+
+/// A second enters the tape only once it is knowable, never ahead of an earlier
+/// second the generation names, and a second with no row (no trade) becomes no
+/// point at all.
+#[test]
+fn the_tape_holds_only_knowable_seconds_in_order_and_never_fills_a_gap() {
+    let rig = Rig::new();
+    let mut rows = vec![
+        flat(INSTRUMENT, 0),
+        flat(INSTRUMENT, 1),
+        // Second 2 did not trade: no row.
+        flat(INSTRUMENT, 3),
+        flat(INSTRUMENT, 4),
+        flat(INSTRUMENT, 5),
+    ];
+    // Second 4 was closed late (knowable 3 s into it); second 5 is knowable
+    // before it.
+    rows[3].pit_available_at_ns = sec(4) + 3 * SECOND;
+    commit_rows(&rig.lake, &s1_partition(INSTRUMENT), rows);
+
+    let mut venue = shadow_venue();
+    let mut feed = feed_over(&rig.lake, Box::new(NoImpactHints));
+    assert!(feed.register(instrument()));
+    assert!(!feed.register(instrument()), "registration is idempotent");
+    let at = |unix_ns: i64| Time {
+        monotonic_ns: unix_ns - open_ns(),
+        unix_ns,
+    };
+
+    // Before the first second is knowable: nothing.
+    let report = feed
+        .advance(&mut venue, at(sec(0) + KNOWABLE_AFTER_NS - 1))
+        .unwrap();
+    assert_eq!(report.points_admitted, 0);
+    assert_eq!(report.partitions.len(), 1, "the partition was read once");
+    assert_eq!(feed.last_point_ns(&instrument()), None);
+
+    // Its boundary instant: second 0 is on the tape, second 1 is not.
+    let report = feed
+        .advance(&mut venue, at(sec(0) + KNOWABLE_AFTER_NS))
+        .unwrap();
+    assert_eq!((report.bars_released, report.points_admitted), (1, 4));
+    assert!(
+        report.partitions.is_empty(),
+        "an unchanged generation is not re-read"
+    );
+    assert_eq!(
+        feed.last_point_ns(&instrument()),
+        Some(sec(0) + POINT_OFFSETS_NS[3])
+    );
+    assert_eq!(report.hints_missing, 4);
+
+    // Second 5 is knowable, second 4 is not: in-order release holds at 3.
+    let report = feed
+        .advance(&mut venue, at(sec(5) + KNOWABLE_AFTER_NS))
+        .unwrap();
+    assert_eq!(
+        report.bars_released, 2,
+        "seconds 1 and 3; the gap stays a gap"
+    );
+    assert_eq!(
+        feed.last_point_ns(&instrument()),
+        Some(sec(3) + POINT_OFFSETS_NS[3])
+    );
+    let report = feed.advance(&mut venue, at(sec(4) + 3 * SECOND)).unwrap();
+    assert_eq!(report.bars_released, 2, "seconds 4 and 5, in order");
+    assert_eq!(
+        feed.last_point_ns(&instrument()),
+        Some(sec(5) + POINT_OFFSETS_NS[3])
+    );
+    // Nothing more exists: nothing more is admitted.
+    let report = feed.advance(&mut venue, at(sec(30))).unwrap();
+    assert_eq!(report.points_admitted, 0);
+}
+
+/// A bar can never enter the tape before its own second has ended, whatever
+/// its stamp says, so no point is ever later than the `now` it was admitted at.
+#[test]
+fn a_bar_stamped_knowable_inside_its_own_second_still_waits_for_the_second_to_end() {
+    let rig = Rig::new();
+    let mut early = flat(INSTRUMENT, 0);
+    early.pit_available_at_ns = sec(0) + 100_000_000;
+    commit_rows(&rig.lake, &s1_partition(INSTRUMENT), vec![early]);
+    let mut venue = shadow_venue();
+    let mut feed = feed_over(&rig.lake, Box::new(NoImpactHints));
+    feed.register(instrument());
+    let at = |unix_ns: i64| Time {
+        monotonic_ns: unix_ns - open_ns(),
+        unix_ns,
+    };
+    let report = feed.advance(&mut venue, at(sec(1) - 1)).unwrap();
+    assert_eq!(report.points_admitted, 0);
+    let report = feed.advance(&mut venue, at(sec(1))).unwrap();
+    assert_eq!(report.points_admitted, 4);
+}
+
+/// A correction committed after its second is on the tape is counted and not
+/// applied; a feed rebuilt later from the same generations takes the revision
+/// that was knowable first, so it rebuilds the same tape.
+#[test]
+fn a_revision_after_release_is_ignored_and_a_rebuilt_feed_rebuilds_the_same_tape() {
+    let rig = Rig::new();
+    let partition = s1_partition(INSTRUMENT);
+    commit_rows(
+        &rig.lake,
+        &partition,
+        (0..10).map(|second| flat(INSTRUMENT, second)).collect(),
+    );
+    let at = |unix_ns: i64| Time {
+        monotonic_ns: unix_ns - open_ns(),
+        unix_ns,
+    };
+
+    let mut venue = shadow_venue();
+    let mut feed = feed_over(&rig.lake, Box::new(NoImpactHints));
+    feed.register(instrument());
+    for second in [2, 4, 6] {
+        feed.advance(&mut venue, at(sec(second))).unwrap();
+    }
+    // Second 3 was corrected after it went on the tape.
+    let mut corrected = bar(INSTRUMENT, 3, (PRICE, 70_500, PRICE, 70_500), 800);
+    corrected.revision = 1;
+    corrected.pit_available_at_ns = sec(3) + KNOWABLE_AFTER_NS + 300_000_000;
+    commit_rows(&rig.lake, &partition, vec![corrected]);
+    let report = feed.advance(&mut venue, at(sec(11))).unwrap();
+    assert_eq!(report.revisions_ignored, 1);
+    assert_eq!(report.partitions.len(), 1, "the new generation was read");
+    let report = feed.advance(&mut venue, at(sec(12))).unwrap();
+    assert_eq!(report.revisions_ignored, 0, "counted once");
+
+    // Rebuilt from scratch once both revisions are knowable.
+    let mut rebuilt_venue = shadow_venue();
+    let mut rebuilt = feed_over(&rig.lake, Box::new(NoImpactHints));
+    rebuilt.register(instrument());
+    let report = rebuilt.advance(&mut rebuilt_venue, at(sec(12))).unwrap();
+    assert_eq!(report.bars_released, 10);
+    assert_eq!(
+        rebuilt.tape_digest(&instrument()),
+        feed.tape_digest(&instrument()),
+        "the same seconds, the same revisions, the same tape"
+    );
+    assert_eq!(
+        rebuilt.last_point_ns(&instrument()),
+        feed.last_point_ns(&instrument())
+    );
+}
+
+/// The release bound spreads a catch-up over advances, in order, and says how
+/// much it held back.
+#[test]
+fn a_catch_up_is_bounded_per_advance_and_says_what_it_held_back() {
+    let rig = Rig::new();
+    let seconds =
+        i64::try_from(stock_host::execution::market_feed::MAX_BARS_PER_ADVANCE).unwrap() + 3;
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..seconds)
+            .map(|second| flat(INSTRUMENT, second))
+            .collect(),
+    );
+    let mut venue = shadow_venue();
+    let mut feed = feed_over(&rig.lake, Box::new(NoImpactHints));
+    feed.register(instrument());
+    let now = Time {
+        monotonic_ns: seconds * SECOND,
+        unix_ns: sec(seconds + 2),
+    };
+    let first = feed.advance(&mut venue, now).unwrap();
+    assert_eq!(
+        first.bars_released,
+        stock_host::execution::market_feed::MAX_BARS_PER_ADVANCE
+    );
+    assert_eq!(first.backlog, 3);
+    let second = feed.advance(&mut venue, now).unwrap();
+    assert_eq!((second.bars_released, second.backlog), (3, 0));
+    assert_eq!(
+        feed.last_point_ns(&instrument()),
+        Some(sec(seconds - 1) + POINT_OFFSETS_NS[3])
+    );
+}
+
+/// Once the session is complete and every earlier second is on the tape, one
+/// price-less `CLOSED` point states it, at the calendar's close instant.
+#[test]
+fn the_session_close_is_stated_once_after_the_last_second() {
+    let rig = Rig::at(close_ns() - 60 * SECOND, None);
+    let last = (close_ns() - open_ns()) / SECOND - 12 * 60;
+    let mut late = flat(INSTRUMENT, last);
+    // 15:18:00, knowable only after the close.
+    late.pit_available_at_ns = close_ns() + 2 * SECOND;
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        vec![flat(INSTRUMENT, last - 1), late],
+    );
+    let mut venue = shadow_venue();
+    let mut feed = feed_over(&rig.lake, Box::new(NoImpactHints));
+    feed.register(instrument());
+    let at = |unix_ns: i64| Time {
+        monotonic_ns: unix_ns - open_ns(),
+        unix_ns,
+    };
+    let before = feed.advance(&mut venue, at(close_ns() - 1)).unwrap();
+    assert_eq!((before.bars_released, before.markers), (1, 0));
+    // The close has passed, but a second before it is still to come.
+    let held = feed.advance(&mut venue, at(close_ns() + SECOND)).unwrap();
+    assert_eq!((held.bars_released, held.markers), (0, 0));
+    let closed = feed
+        .advance(&mut venue, at(close_ns() + 2 * SECOND))
+        .unwrap();
+    assert_eq!((closed.bars_released, closed.markers), (1, 1));
+    assert_eq!(feed.last_point_ns(&instrument()), Some(close_ns()));
+    let again = feed
+        .advance(&mut venue, at(close_ns() + 3 * SECOND))
+        .unwrap();
+    assert_eq!(again.markers, 0, "stated once");
+}
+
+/// A day the calendar says is closed gets no close marker.
+#[test]
+fn a_closed_day_is_never_stated_as_a_session_that_ended() {
+    let saturday = NaiveDate::from_ymd_opt(2026, 9, 19).unwrap();
+    let evening = saturday
+        .and_hms_opt(12, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_nanos_opt()
+        .unwrap();
+    let rig = Rig::at(evening, None);
+    let mut venue = shadow_venue();
+    let mut feed = feed_over(&rig.lake, Box::new(NoImpactHints));
+    feed.register(instrument());
+    let report = feed
+        .advance(
+            &mut venue,
+            Time {
+                monotonic_ns: 1,
+                unix_ns: evening,
+            },
+        )
+        .unwrap();
+    assert_eq!((report.points_admitted, report.markers), (0, 0));
+    assert_eq!(feed.last_point_ns(&instrument()), None);
+}
+
+// ── impact hints ────────────────────────────────────────────────────────────
+
+/// The hint is the mean volume of the last 20 sessions before today and the
+/// sample σ of their 20 log returns, from rows knowable at the point's instant.
+#[test]
+fn impact_hints_come_from_the_last_twenty_knowable_sessions_before_today() {
+    let rig = Rig::new();
+    let rows = history(INSTRUMENT, 30);
+    commit_daily(&rig.lake, rows.clone());
+    let mut hints = LakeDailyHints::new(&rig.lake, MarketId::Kr);
+    let hint = hints.hint(&instrument(), open_ns()).unwrap().unwrap();
+    assert_eq!(hint, expected_hint(&rows[rows.len() - 21..]));
+    assert!(hint.volume.raw() > 1_000_000 && hint.volatility.get() > 0);
+    // Every month of the window is pinned to the generation it was read at —
+    // one pin per month, however many points asked.
+    hints.hint(&instrument(), open_ns() + SECOND).unwrap();
+    let pins = hints.provenance();
+    assert_eq!(
+        pins.len(),
+        usize::try_from(stock_host::execution::market_feed::HINT_MONTHS).unwrap()
+    );
+    assert!(pins.iter().all(|pin| pin.partition.contains("tf=D1")));
+    assert!(pins.iter().filter(|pin| pin.generation.is_some()).count() >= 2);
+
+    // A row for today is not a completed session, even when stamped knowable.
+    let mut today = daily(INSTRUMENT, day(), 90_000, 9_999_999);
+    today.pit_available_at_ns = open_ns() - SECOND;
+    commit_daily(&rig.lake, vec![today]);
+    let mut hints = LakeDailyHints::new(&rig.lake, MarketId::Kr);
+    assert_eq!(hints.hint(&instrument(), open_ns()).unwrap(), Some(hint));
+}
+
+/// Exactly `HINT_SESSIONS + 1` sessions give a hint and one fewer gives none;
+/// a session not yet knowable at the point's instant is not in the window.
+#[test]
+fn a_hint_needs_twenty_one_sessions_and_never_reads_a_session_before_it_is_knowable() {
+    let rig = Rig::new();
+    let rows = history(INSTRUMENT, 21);
+    commit_daily(&rig.lake, rows[1..].to_vec());
+    let mut hints = LakeDailyHints::new(&rig.lake, MarketId::Kr);
+    assert_eq!(
+        hints.hint(&instrument(), open_ns()).unwrap(),
+        None,
+        "20 sessions"
+    );
+
+    let rig = Rig::new();
+    commit_daily(&rig.lake, rows.clone());
+    let mut hints = LakeDailyHints::new(&rig.lake, MarketId::Kr);
+    assert_eq!(
+        hints.hint(&instrument(), open_ns()).unwrap(),
+        Some(expected_hint(&rows))
+    );
+
+    // The latest session becomes knowable only at 09:00:05 today: before that
+    // the window is one session short.
+    let rig = Rig::new();
+    let mut late = rows.clone();
+    late.last_mut().unwrap().pit_available_at_ns = sec(5);
+    commit_daily(&rig.lake, late);
+    let mut hints = LakeDailyHints::new(&rig.lake, MarketId::Kr);
+    assert_eq!(hints.hint(&instrument(), sec(5) - 1).unwrap(), None);
+    assert_eq!(
+        hints.hint(&instrument(), sec(5)).unwrap(),
+        Some(expected_hint(&rows))
+    );
+}
+
+/// A point without hints is admitted without them and counted; with a `D1`
+/// history it carries them.
+#[test]
+fn a_point_without_hints_is_counted_and_a_point_with_history_carries_them() {
+    let rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        vec![flat(INSTRUMENT, 0), flat(INSTRUMENT, 1)],
+    );
+    let at = Time {
+        monotonic_ns: 1,
+        unix_ns: sec(3),
+    };
+    let mut venue = shadow_venue();
+    let mut feed = feed_over(
+        &rig.lake,
+        Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
+    );
+    feed.register(instrument());
+    let bare = feed.advance(&mut venue, at).unwrap();
+    assert_eq!((bare.points_admitted, bare.hints_missing), (8, 8));
+
+    let rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        vec![flat(INSTRUMENT, 0), flat(INSTRUMENT, 1)],
+    );
+    commit_daily(&rig.lake, history(INSTRUMENT, 21));
+    let mut venue = shadow_venue();
+    let mut feed = feed_over(
+        &rig.lake,
+        Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
+    );
+    feed.register(instrument());
+    let hinted = feed.advance(&mut venue, at).unwrap();
+    assert_eq!((hinted.points_admitted, hinted.hints_missing), (8, 0));
+    // What was read, S1 first: the partition and the generation the tape came
+    // from, then the D1 months the hints came from.
+    let pins = feed.provenance();
+    assert_eq!(pins[0].partition, s1_partition(INSTRUMENT));
+    assert_eq!(pins[0].generation, hinted.partitions[0].generation);
+    assert!(pins[0].generation.is_some());
+    assert!(pins[1..].iter().all(|pin| pin.partition.contains("tf=D1")));
+}
+
+/// A partition that cannot be read is reported and skipped — the other
+/// instruments move on — and a hint source that cannot be read leaves the
+/// points without hints, reported once rather than once per point.
+#[test]
+fn an_unreadable_partition_is_reported_once_and_the_rest_of_the_tape_moves_on() {
+    let rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        vec![flat(INSTRUMENT, 0), flat(INSTRUMENT, 1)],
+    );
+    commit_daily(&rig.lake, history(INSTRUMENT, 21));
+    let corrupt = |partition: &str| {
+        let dir = stock_lake::layout::partition_dir(&rig.lake, "bars", partition).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(stock_lake::layout::CURRENT_FILE),
+            "not a generation",
+        )
+        .unwrap();
+    };
+    corrupt(&s1_partition(OTHER));
+    let september = bars_partition(MarketId::Kr, Timeframe::D1, &day().to_string()).unwrap();
+    corrupt(&stock_lake::layout::from_domain_partition("bars", &september).unwrap());
+
+    let mut venue = shadow_venue();
+    let mut feed = feed_over(
+        &rig.lake,
+        Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
+    );
+    feed.register(instrument());
+    feed.register(other());
+    let at = |unix_ns: i64| Time {
+        monotonic_ns: 1,
+        unix_ns,
+    };
+    let report = feed.advance(&mut venue, at(sec(3))).unwrap();
+    assert_eq!(report.points_admitted, 8, "INSTRUMENT's tape moved on");
+    assert_eq!(report.hints_missing, 8, "a month it cannot read: no hint");
+    let s1 = report
+        .degraded
+        .iter()
+        .filter(|reason| reason.contains(&s1_partition(OTHER)))
+        .count();
+    let d1 = report
+        .degraded
+        .iter()
+        .filter(|reason| reason.contains("tf=D1"))
+        .count();
+    assert_eq!((s1, d1), (1, 1), "{:?}", report.degraded);
+    assert_eq!(feed.last_point_ns(&other()), None);
+    // The unreadable S1 partition is tried again next advance; the month
+    // stays pinned unreadable for the date and is not reported again.
+    let again = feed.advance(&mut venue, at(sec(4))).unwrap();
+    assert!(
+        again
+            .degraded
+            .iter()
+            .all(|reason| !reason.contains("tf=D1"))
+    );
+    assert_eq!(
+        again
+            .degraded
+            .iter()
+            .filter(|reason| reason.contains(&s1_partition(OTHER)))
+            .count(),
+        1
+    );
+    assert!(
+        feed.provenance()
+            .iter()
+            .any(|pin| pin.partition.contains("tf=D1") && pin.unreadable.is_some())
+    );
+}
+
+// ── the driver ──────────────────────────────────────────────────────────────
+
+/// The first tick hands truth back for every watched pair, which is what makes
+/// the first entry on it admissible at all.
+#[test]
+fn the_first_tick_reconciles_every_watched_pair_and_new_risk_becomes_admissible() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..5).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    assert_eq!(rig.truth(K::Runtime, INSTRUMENT), None);
+    let report = rig.tick(&mut driver, sec(2));
+    assert!(report.reconcile_run());
+    assert_eq!(report.reconciled.len(), 1);
+    assert_eq!(
+        report.reconciled[0].observation_id,
+        format!("shadow-reconcile:{ACCOUNT}:{INSTRUMENT}:{}:0", sec(2))
+    );
+    assert_eq!(report.points_admitted(), 4, "second 0 only");
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
+    let admitted = rig.enter(&instrument(), &["int-first"], PRICE);
+    assert_eq!(admitted, vec!["int-first".to_string()]);
+}
+
+/// Entries on one instrument in one tick all reach the venue: truth is
+/// restated after each answer, so none is judged on `RECOVERING` truth (which
+/// would refuse it at preflight, for good). The outbox budget bounds the tick —
+/// once a restatement finds no room, nothing more is driven — and the next
+/// tick restates first and drives the rest.
+#[test]
+fn entries_on_one_instrument_in_one_tick_all_reach_the_venue_within_the_outbox_budget() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..10).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    let names: Vec<String> = (0..20).map(|n| format!("int-{n:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(rig.enter(&instrument(), &refs, PRICE).len(), 20);
+
+    // Each answer is restated before the next drive, and a restatement replays
+    // every working order of the pair, so the outbox fills faster with every
+    // entry: the budget, not the per-tick cap, ends this tick.
+    let now = rig.to(sec(3));
+    let first = driver.tick(rig.execd(), now).unwrap();
+    assert_eq!(first.queued, 20);
+    assert!(
+        (2..MAX_DRIVES_PER_TICK).contains(&first.drives),
+        "{} drives",
+        first.drives
+    );
+    assert_eq!(
+        (first.intents_driven, first.submissions),
+        (first.drives, first.drives)
+    );
+    assert!(first.refused.is_empty(), "{:?}", first.refused);
+    assert_eq!(first.deferred, 20 - first.drives);
+    assert_eq!(
+        first.reconciled.len() + first.reconcile_deferred,
+        first.drives,
+        "every answer restated, or owed"
+    );
+    let outstanding = rig.execd().snapshot().unacked_frames;
+    assert!(
+        outstanding <= EXECD_OUTSTANDING_FRAMES,
+        "the tick never met execd's own bound: {outstanding}"
+    );
+    // The restatement owed next is priced before it is made: working orders
+    // are replayed one by one, so its cost grows with every entry.
+    let owed = driver
+        .venue_mut()
+        .observe(ACCOUNT, &instrument(), now.unix_ns, RECONCILE_VALIDITY_NS)
+        .unwrap();
+    assert_eq!(
+        reconcile_frames(&owed),
+        1 + 2 * u64::try_from(first.drives).unwrap()
+    );
+    assert!(
+        outstanding > OUTBOX_BUDGET
+            || outstanding + reconcile_frames(&owed) > EXECD_OUTSTANDING_FRAMES,
+        "a tick stops only for lack of room: {outstanding}"
+    );
+    rig.pump();
+    for name in &names[..first.drives] {
+        assert_eq!(rig.order_state(name), "ACK", "{name}");
+    }
+    for name in &names[first.drives..] {
+        assert_eq!(rig.order_state(name), "INTENT", "{name}");
+    }
+
+    // Later ticks drive the rest; none is ever judged on stale truth.
+    let mut second = 4;
+    loop {
+        let now = rig.now();
+        if rig.execd().drive_queue(now).unwrap().is_empty() {
+            break;
+        }
+        assert!(second < 30, "the queue never drained");
+        let report = rig.tick(&mut driver, sec(second));
+        assert!(report.drives >= 1, "{report:?}");
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert_eq!(report.submissions + report.polls, report.drives);
+        second += 1;
+    }
+    for name in &names {
+        assert_eq!(rig.order_state(name), "ACK", "{name}");
+    }
+    // A restatement the last tick owed is made first thing on the next.
+    rig.tick(&mut driver, sec(second));
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
+}
+
+/// Drives the venue refuses enqueue nothing, so the per-tick cap is what
+/// bounds them: `MAX_DRIVES_PER_TICK`, the rest left queued.
+#[test]
+fn a_tick_drives_at_most_sixteen_intents_and_leaves_the_rest_queued() {
+    // Twenty refused drives, then one fewer than the cap.
+    for (count, driven, deferred) in [
+        (20, MAX_DRIVES_PER_TICK, 20 - MAX_DRIVES_PER_TICK),
+        (MAX_DRIVES_PER_TICK - 1, MAX_DRIVES_PER_TICK - 1, 0),
+    ] {
+        let mut rig = Rig::new();
+        commit_rows(
+            &rig.lake,
+            &s1_partition(OTHER),
+            (0..10).map(|s| flat(OTHER, s)).collect(),
+        );
+        let mut execd = driver(&rig.lake);
+        rig.tick(&mut execd, sec(2));
+        rig.reconcile_empty(&other());
+        let names: Vec<String> = (0..count).map(|n| format!("int-{n:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(rig.enter(&other(), &refs, PRICE).len(), count);
+
+        // The tape does not carry OTHER yet: every drive is refused, frame-free.
+        let report = rig.tick(&mut execd, sec(3));
+        assert_eq!(report.queued, count);
+        assert_eq!(
+            (report.drives, report.deferred),
+            (driven, deferred),
+            "{count}"
+        );
+        assert_eq!(report.refused.len(), driven);
+        assert_eq!(report.submissions, 0);
+        for name in &names {
+            assert_eq!(rig.order_state(name), "INTENT", "{name}");
+        }
+    }
+}
+
+/// The venue prices a submission on the tape as it stands at the drive instant
+/// and never on a second knowable later: the arms' evidence names the tape it
+/// was priced on, and it ends before `now`.
+#[test]
+fn the_venue_prices_on_the_tape_up_to_now_and_never_beyond() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..10).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(1) + 500_000_000);
+    rig.enter(&instrument(), &["int-tape"], PRICE);
+    let now = sec(5) + 500_000_000;
+    let report = rig.tick(&mut driver, now);
+    assert_eq!(report.submissions, 1);
+    let results = rig.execd().shadow_results().unwrap();
+    let arms = results
+        .iter()
+        .find(|arms| arms.intent_id() == "int-tape")
+        .unwrap();
+    assert_eq!(arms.simulated_at_ns(), now);
+    // Seconds 0..=4 are knowable at 09:00:05.5 (second 4 at 09:00:05.2);
+    // second 5 is not (09:00:06.2).
+    let tape = format!(
+        "market_path:{INSTRUMENT}:{}..{}:20",
+        sec(0),
+        sec(4) + POINT_OFFSETS_NS[3]
+    );
+    assert!(
+        arms.headline().evidence_refs().contains(&tape),
+        "{:?}",
+        arms.headline().evidence_refs()
+    );
+    assert!(sec(4) + POINT_OFFSETS_NS[3] < now);
+    assert_eq!(
+        driver.feed().last_point_ns(&instrument()),
+        Some(sec(4) + POINT_OFFSETS_NS[3])
+    );
+}
+
+/// A runtime cancel reaches execd as a frame; the next tick drives it to the
+/// venue, the venue acknowledges the remainder, and the reservation comes back.
+#[test]
+fn a_cancel_attempt_is_driven_to_the_venue_and_releases_the_reservation() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..10).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.enter(&instrument(), &["int-cancel"], PRICE);
+    rig.tick(&mut driver, sec(3));
+    assert_eq!(rig.order_state("int-cancel"), "ACK");
+    let (_, reserved) = rig.capital();
+    assert_eq!(reserved, SHARES * PRICE + FEE_BUDGET);
+
+    rig.commit(
+        Vec::new(),
+        vec![CancelRequest {
+            intent_id: "int-cancel".to_string(),
+            reason: "golden cancel".to_string(),
+        }],
+    );
+    assert_eq!(rig.order_state("int-cancel"), "PENDING_CANCEL");
+    let report = rig.tick(&mut driver, sec(4));
+    assert_eq!(report.cancels_driven, 1);
+    assert_eq!(report.intents_driven, 0);
+    assert_eq!(rig.order_state("int-cancel"), "CANCELLED");
+    assert_eq!(
+        rig.capital(),
+        (OPENING, 0),
+        "released only by the CancelAck"
+    );
+    assert!(
+        report.reconcile_run(),
+        "the venue answered: truth is handed back"
+    );
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
+    // Answered: the next tick has nothing to drive.
+    assert_eq!(rig.tick(&mut driver, sec(5)).drives, 0);
+}
+
+/// An intent on an instrument the tape does not carry yet is refused by the
+/// venue — and nothing moves — while the driver learns the instrument; the
+/// next tick's tape carries it and the intent is priced.
+#[test]
+fn an_intent_on_an_instrument_the_tape_lacks_is_refused_once_then_priced() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..10).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    commit_rows(
+        &rig.lake,
+        &s1_partition(OTHER),
+        (0..10).map(|s| flat(OTHER, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.reconcile_empty(&other());
+    assert_eq!(rig.enter(&other(), &["int-other"], PRICE).len(), 1);
+
+    let refused = rig.tick(&mut driver, sec(3));
+    assert_eq!(refused.refused.len(), 1);
+    assert_eq!(refused.refused[0].intent_id, "int-other");
+    assert!(
+        refused.refused[0].reason.contains("observation"),
+        "{:?}",
+        refused.refused
+    );
+    assert_eq!(rig.order_state("int-other"), "INTENT");
+    assert!(driver.feed().is_registered(&other()));
+    assert!(
+        driver.watched().contains(&(ACCOUNT.to_string(), other())),
+        "the pair is watched from now on"
+    );
+
+    let priced = rig.tick(&mut driver, sec(4));
+    assert!(priced.refused.is_empty(), "{:?}", priced.refused);
+    assert_eq!(priced.submissions, 1);
+    assert_eq!(rig.order_state("int-other"), "ACK");
+    // The refused intent never reached the venue, so its pair was not held
+    // back: its truth was stated before the drive and restated after it.
+    let stated: Vec<&str> = priced
+        .reconciled
+        .iter()
+        .map(|r| r.observation_id.as_str())
+        .collect();
+    assert_eq!(
+        stated,
+        vec![
+            format!("shadow-reconcile:{ACCOUNT}:{OTHER}:{}:0", sec(4)).as_str(),
+            format!("shadow-reconcile:{ACCOUNT}:{OTHER}:{}:1", sec(4)).as_str(),
+        ]
+    );
+    assert_eq!(priced.reconcile_deferred, 0);
+}
+
+/// A feed refuses what no writer can have produced: a calendar of another
+/// market, a bucket count outside the lake's bounds.
+#[test]
+fn a_feed_refuses_a_foreign_calendar_or_an_impossible_bucket_count() {
+    let rig = Rig::new();
+    let bucketed = |buckets: u16| {
+        ShadowMarketFeed::with_buckets(
+            &rig.lake,
+            MarketId::Kr,
+            calendar(),
+            Box::new(NoImpactHints),
+            buckets,
+        )
+        .is_ok()
+    };
+    assert!(!bucketed(0));
+    assert!(bucketed(1));
+    assert!(bucketed(stock_domain::lake::MAX_BUCKETS));
+    assert!(!bucketed(stock_domain::lake::MAX_BUCKETS + 1));
+    let us: Arc<dyn MarketCalendar + Send + Sync> =
+        Arc::new(stock_data::calendar::UsRuleCalendar::nyse("execd-driver-golden").unwrap());
+    assert!(ShadowMarketFeed::new(&rig.lake, MarketId::Kr, us, Box::new(NoImpactHints)).is_err());
+}
+
+/// A pair is reconciled on the first tick, again only once the interval has
+/// passed, and at the end of any tick in which the venue answered for it.
+#[test]
+fn reconcile_follows_its_interval_and_every_venue_answer() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..20).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    assert!(rig.tick(&mut driver, sec(2)).reconcile_run());
+    assert!(!rig.tick(&mut driver, sec(3)).reconcile_run(), "not due");
+    let boundary = sec(2) + RECONCILE_INTERVAL_NS;
+    assert!(
+        !rig.tick(&mut driver, boundary - 1).reconcile_run(),
+        "one ns short"
+    );
+    assert!(
+        rig.tick(&mut driver, boundary).reconcile_run(),
+        "due at the interval"
+    );
+
+    rig.enter(&instrument(), &["int-dirty"], PRICE);
+    let answered = rig.tick(&mut driver, boundary + SECOND);
+    assert_eq!(answered.submissions, 1);
+    assert!(answered.reconcile_run(), "the venue answered for the pair");
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
+    assert!(!rig.tick(&mut driver, boundary + 2 * SECOND).reconcile_run());
+}
+
+/// A restarted execd's venue numbers its answers from one again; the driver
+/// names each by its instant, so a restart never reuses a name for other truth
+/// (which execd refuses by fencing). The restored driver also seats the durable
+/// three-arm results back into its venue on its first tick.
+#[test]
+fn a_restarted_driver_never_reuses_an_observation_name_and_restores_the_arms() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..20).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut first = driver(&rig.lake);
+    rig.tick(&mut first, sec(2));
+    rig.enter(&instrument(), &["int-restore"], PRICE);
+    rig.tick(&mut first, sec(3));
+    let held = first.venue().arms("int-restore").cloned().unwrap();
+    drop(first);
+    rig.restart_execd();
+
+    // A restarted process watching nothing yet: the restore alone.
+    let feed = feed_over(&rig.lake, Box::new(NoImpactHints));
+    let mut restored = ExecdDriver::new(shadow_venue(), feed);
+    let report = rig.tick(&mut restored, sec(4));
+    assert_eq!(report.restored, 1);
+    assert_eq!(restored.venue().arms("int-restore"), Some(&held));
+    assert_eq!(
+        restored.venue().submitted_at_ns("int-restore"),
+        Some(sec(3))
+    );
+
+    // An instrument with no history reconciles cleanly under the new process,
+    // and so does the one whose resting order the venue seated back and polled.
+    restored.watch(ACCOUNT, other());
+    let report = rig.tick(&mut restored, sec(5));
+    let reconciled: Vec<&str> = report
+        .reconciled
+        .iter()
+        .map(|r| r.instrument_id.as_str())
+        .collect();
+    assert_eq!(reconciled, vec![OTHER, INSTRUMENT], "pair order");
+    assert!(!rig.execd().snapshot().fenced);
+    assert_eq!(rig.truth(K::Runtime, OTHER).as_deref(), Some("MATCHED"));
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
+}
+
+/// A wall clock that steps back is never used to restate truth with an older
+/// instant: the due reconcile waits for the clock to pass the last one.
+#[test]
+fn a_reconcile_never_restates_truth_at_an_instant_it_already_used() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..5).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    let first = rig.tick(&mut driver, sec(2));
+    assert_eq!(first.reconciled.len(), 1);
+    // The engine clock moves a whole interval on; the wall clock stepped back
+    // to just before the instant the last answer described.
+    let still = Time {
+        monotonic_ns: rig.now().monotonic_ns + RECONCILE_INTERVAL_NS,
+        unix_ns: sec(2) - 1,
+    };
+    let report = driver.tick(rig.execd(), still).unwrap();
+    assert!(!report.reconcile_run());
+    assert_eq!(report.reconcile_clock_skipped, 1);
+    assert!(!rig.execd().snapshot().fenced);
+
+    // The next boundary: the same instant again is a second answer about it,
+    // under its own name.
+    let same = Time {
+        monotonic_ns: still.monotonic_ns + 1,
+        unix_ns: sec(2),
+    };
+    let report = driver.tick(rig.execd(), same).unwrap();
+    assert_eq!(report.reconciled.len(), 1);
+    assert_eq!(
+        report.reconciled[0].observation_id,
+        format!("shadow-reconcile:{ACCOUNT}:{INSTRUMENT}:{}:1", sec(2))
+    );
+    assert!(!rig.execd().snapshot().fenced);
+}
+
+/// Two rigs driven alike over one market produce the same reports tick by tick
+/// and the same books on both sides.
+#[test]
+fn two_rigs_driven_alike_produce_the_same_reports_and_books() {
+    let shared = Temp::new();
+    let lake = shared.0.join("lake");
+    std::fs::create_dir_all(&lake).unwrap();
+    commit_rows(
+        &lake,
+        &s1_partition(INSTRUMENT),
+        (0..30)
+            .map(|s| {
+                bar(
+                    INSTRUMENT,
+                    s,
+                    (PRICE, PRICE + 200, PRICE - 200, PRICE + 100),
+                    4_000,
+                )
+            })
+            .collect(),
+    );
+    commit_daily(&lake, history(INSTRUMENT, 25));
+    let run = || {
+        let mut rig = Rig::at(open_ns() - 60 * SECOND, Some(&lake));
+        let mut driver = driver(&lake);
+        let mut reports = vec![rig.tick(&mut driver, sec(2))];
+        rig.enter(&instrument(), &["int-a", "int-b"], PRICE - 100);
+        reports.push(rig.tick(&mut driver, sec(4)));
+        rig.commit(
+            Vec::new(),
+            vec![CancelRequest {
+                intent_id: "int-a".to_string(),
+                reason: "golden cancel".to_string(),
+            }],
+        );
+        reports.push(rig.tick(&mut driver, sec(6)));
+        reports.push(rig.tick(&mut driver, sec(12)));
+        (
+            reports,
+            rig.books(),
+            driver.feed().tape_digest(&instrument()),
+        )
+    };
+    let (reports, books, tape) = run();
+    let (twin_reports, twin_books, twin_tape) = run();
+    assert_eq!(reports, twin_reports);
+    assert_eq!(books, twin_books);
+    assert_eq!(tape, twin_tape);
+    assert!(tape.is_some());
+    assert_eq!(reports[1].submissions, 2);
+    assert_eq!(reports[2].cancels_driven, 1);
+}
+
+// ── the venue after submission ──────────────────────────────────────────────
+
+/// A protective MARKET SELL of `shares` out of lot `lot`.
+fn protective_exit(intent_id: &str, lot: &str, shares: i64, revision: u64) -> ExecutionPlan {
+    let intent = StrategyIntent::new(
+        IntentId::new(intent_id).unwrap(),
+        StrategyId::new("S04").unwrap(),
+        pin("S04"),
+        Some(LotId::new(lot).unwrap()),
+        kr(),
+        instrument(),
+        Side::Sell,
+        qty(shares),
+        None,
+        ordering(1),
+    )
+    .unwrap()
+    .with_provenance(ActionProvenance {
+        book: EconomicBook::Shadow,
+        actor: ActionActor::Auto,
+    });
+    ExecutionPlan {
+        intents: vec![intent],
+        intent_revision: 1,
+        expected_account_revision: revision,
+        expected_position_revision: 0,
+        purpose: Purpose::ProtectiveExit,
+        tif: TimeInForce::Day,
+        reservation_price: price(PRICE),
+        fee_budget: money(FEE_BUDGET),
+        decision: decision(intent_id),
+    }
+}
+
+impl Rig {
+    /// `(broker_fill_id, qty, price)` of every fill execd booked for `intent`.
+    fn fills(&self, intent: &str) -> Vec<(String, i64, i64)> {
+        let db = self.db(K::Execd);
+        let mut stmt = db
+            .prepare(
+                "SELECT broker_fill_id,qty_raw,price_raw FROM fills \
+                 WHERE order_id=?1 ORDER BY broker_fill_id",
+            )
+            .unwrap();
+        stmt.query_map([intent], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// Shares the runtime holds, over every lot of the account.
+    fn held(&self) -> i64 {
+        self.db(K::Runtime)
+            .query_row(
+                "SELECT COALESCE(sum(qty_raw),0) FROM open_positions WHERE account_id=?1",
+                [ACCOUNT],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// What two runs that end in the same market must agree on, whatever
+    /// reconciles or restarts happened on the way: execd's orders and fills, the
+    /// runtime's lots and capital.
+    fn economics(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        let execd = self.db(K::Execd);
+        let mut stmt = execd
+            .prepare("SELECT order_id,state,filled_qty_raw FROM orders ORDER BY order_id")
+            .unwrap();
+        rows.extend(
+            stmt.query_map([], |r| {
+                Ok(format!(
+                    "order {}|{}|{}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap),
+        );
+        let mut stmt = execd
+            .prepare(
+                "SELECT broker_fill_id,order_id,qty_raw,price_raw,fee_raw FROM fills \
+                 ORDER BY broker_fill_id",
+            )
+            .unwrap();
+        rows.extend(
+            stmt.query_map([], |r| {
+                Ok(format!(
+                    "fill {}|{}|{}|{}|{}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap),
+        );
+        let runtime = self.db(K::Runtime);
+        let mut stmt = runtime
+            .prepare(
+                "SELECT position_id,qty_raw,avg_price_raw FROM open_positions ORDER BY position_id",
+            )
+            .unwrap();
+        rows.extend(
+            stmt.query_map([], |r| {
+                Ok(format!(
+                    "lot {}|{}|{}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap),
+        );
+        rows.push(format!("capital {:?}", self.capital()));
+        rows
+    }
+}
+
+/// Flat seconds at `PRICE`, a touch of `LIMIT` at second 7 and a print through
+/// it at second 8.
+const LIMIT: i64 = PRICE - 100;
+
+fn through_tape(instrument: &str) -> Vec<BarRow> {
+    (0..20)
+        .map(|second| match second {
+            // A bar that reaches the limit and no further: its print at the
+            // limit is a bar summary, which fills nothing.
+            7 => bar(instrument, 7, (PRICE, PRICE, LIMIT, PRICE), 400),
+            // A bar that trades through it (closes below its open: O, H, L, C).
+            8 => bar(instrument, 8, (PRICE, PRICE, LIMIT - 100, LIMIT), 400),
+            _ => flat(instrument, second),
+        })
+        .collect()
+}
+
+/// A resting LIMIT BUY fills only when a print trades through its price, at its
+/// own price — never on a touch, and never before the second that trades
+/// through is knowable, although the lake already holds it.
+#[test]
+fn a_resting_limit_fills_only_once_a_print_trades_through_it_and_never_earlier() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.enter(&instrument(), &["int-rest"], LIMIT);
+    let submitted = rig.tick(&mut driver, sec(5) + 500_000_000);
+    assert_eq!((submitted.submissions, submitted.fills), (1, 0));
+    assert_eq!(rig.order_state("int-rest"), "ACK");
+
+    // Seconds 5 and 6 print above the limit; second 7 touches it; second 8
+    // trades through it but is not knowable until 09:00:09.2.
+    for second in [6, 7, 8] {
+        let report = rig.tick(&mut driver, sec(second) + 500_000_000);
+        assert_eq!(report.polls, 1, "second {second}");
+        assert_eq!(report.fills, 0, "second {second}");
+        assert_eq!(rig.order_state("int-rest"), "ACK", "second {second}");
+    }
+    let filled = rig.tick(&mut driver, sec(9) + 500_000_000);
+    assert_eq!(
+        (filled.polls, filled.fills, filled.filled_qty),
+        (1, 1, SHARES)
+    );
+    assert_eq!(rig.order_state("int-rest"), "FILLED");
+    let fills = rig.fills("int-rest");
+    assert_eq!(fills.len(), 1);
+    assert_eq!(
+        (fills[0].1, fills[0].2),
+        (SHARES, LIMIT),
+        "at its own limit"
+    );
+    assert_eq!(rig.held(), SHARES);
+    assert!(
+        filled.reconcile_run(),
+        "the venue answered: truth handed back"
+    );
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
+    // Sealed: nothing more to ask.
+    let after = rig.tick(&mut driver, sec(11));
+    assert_eq!((after.polls, after.fills), (0, 0));
+}
+
+/// A protective MARKET SELL trades against the next print, priced with the
+/// square-root impact and rounded against it, once the tape carries the
+/// impact hints; before they are knowable it waits — the fill model's honest
+/// answer — and fills at the first hinted point.
+#[test]
+fn a_protective_market_sell_waits_for_the_hints_and_then_trades_against_the_print() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..60)
+            .map(|s| {
+                if s == 8 {
+                    bar(INSTRUMENT, 8, (PRICE, PRICE, LIMIT - 100, LIMIT), 400)
+                } else {
+                    flat(INSTRUMENT, s)
+                }
+            })
+            .collect(),
+    );
+    // The last session before today becomes knowable only at 09:00:30.
+    let mut history = history(INSTRUMENT, 21);
+    history.last_mut().unwrap().pit_available_at_ns = sec(30);
+    commit_daily(&rig.lake, history);
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.enter(&instrument(), &["int-lot"], LIMIT);
+    for second in 5..=9 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-lot"), "FILLED");
+
+    let revision = rig.account_revision();
+    rig.commit(
+        vec![protective_exit("int-exit", "lot-int-lot", SHARES, revision)],
+        Vec::new(),
+    );
+    let submitted = rig.tick(&mut driver, sec(10) + 500_000_000);
+    assert_eq!(submitted.submissions, 1);
+    assert_eq!(rig.order_state("int-exit"), "ACK");
+    let mut waited = 0;
+    for second in 11..=30 {
+        let report = rig.tick(&mut driver, sec(second) + 500_000_000);
+        assert_eq!(report.fills, 0, "second {second}: no hint, no fill");
+        waited += report.hints_missing();
+    }
+    assert!(waited > 0, "the points it waited on carried no hints");
+    assert_eq!(rig.order_state("int-exit"), "ACK");
+    // Second 30 is the first hinted second; knowable at 09:00:31.2.
+    let traded = rig.tick(&mut driver, sec(31) + 500_000_000);
+    assert_eq!((traded.fills, traded.filled_qty), (1, SHARES));
+    assert_eq!(rig.order_state("int-exit"), "FILLED");
+    let fills = rig.fills("int-exit");
+    assert!(
+        fills[0].2 < PRICE && fills[0].2 > PRICE - 1_000,
+        "the print less impact, rounded down onto the grid: {}",
+        fills[0].2
+    );
+    assert_eq!(fills[0].2 % 100, 0, "on the KRX grid");
+    assert_eq!(rig.held(), 0, "the lot is closed");
+}
+
+/// A resting DAY order expires at the session close the tape states, and only
+/// then: the venue's `CancelAck` releases the reservation.
+#[test]
+fn a_resting_order_expires_at_the_session_close() {
+    let start = close_ns() - 12 * 60 * SECOND;
+    let mut rig = Rig::at(start, None);
+    let first = (start - open_ns()) / SECOND;
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (first..first + 120).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, start + 10 * SECOND);
+    rig.enter(&instrument(), &["int-day"], PRICE - 1_000);
+    rig.tick(&mut driver, start + 70 * SECOND);
+    assert_eq!(rig.order_state("int-day"), "ACK");
+    for at in [close_ns() - 5 * 60 * SECOND, close_ns() - SECOND] {
+        rig.tick(&mut driver, at);
+        assert_eq!(rig.order_state("int-day"), "ACK");
+    }
+    let (_, reserved) = rig.capital();
+    assert!(reserved > 0);
+    let closed = rig.tick(&mut driver, close_ns());
+    assert_eq!(closed.feed.markers, 1);
+    assert_eq!(rig.order_state("int-day"), "CANCELLED");
+    assert_eq!(
+        rig.capital(),
+        (OPENING, 0),
+        "released by the venue's CancelAck"
+    );
+}
+
+/// A working order is asked about at most once per poll interval.
+#[test]
+fn a_working_order_is_asked_about_at_most_once_per_interval() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.enter(&instrument(), &["int-poll"], LIMIT - 1_000);
+    rig.tick(&mut driver, sec(3));
+    let asked = rig.tick(&mut driver, sec(4) + 500_000_000);
+    assert_eq!(asked.polls, 1);
+    let soon = rig.tick(&mut driver, sec(5) + 499_999_999);
+    assert_eq!(soon.polls, 0, "one nanosecond short of the interval");
+    let due = rig.tick(&mut driver, sec(5) + 500_000_000);
+    assert_eq!(due.polls, 1);
+}
+
+/// An execd that restarts while an order rests continues exactly as the one
+/// that did not: the venue seats its book and results back, rebuilds the tape,
+/// and prices the order into the same fill.
+#[test]
+fn a_restarted_execd_prices_a_resting_order_exactly_as_the_uninterrupted_one() {
+    let shared = Temp::new();
+    let lake = shared.0.join("lake");
+    std::fs::create_dir_all(&lake).unwrap();
+    commit_rows(&lake, &s1_partition(INSTRUMENT), through_tape(INSTRUMENT));
+    let run = |restart: bool| {
+        let mut rig = Rig::at(open_ns() - 60 * SECOND, Some(&lake));
+        let mut driver = driver(&lake);
+        rig.tick(&mut driver, sec(2));
+        rig.enter(&instrument(), &["int-restart"], LIMIT);
+        rig.tick(&mut driver, sec(5) + 500_000_000);
+        rig.tick(&mut driver, sec(6) + 500_000_000);
+        if restart {
+            drop(driver);
+            rig.to(sec(7));
+            rig.restart_execd();
+            driver = self::driver(&lake);
+        }
+        let mut reports = Vec::new();
+        for second in 7..=10 {
+            reports.push(rig.tick(&mut driver, sec(second) + 500_000_000));
+        }
+        (rig.economics(), reports, rig.order_state("int-restart"))
+    };
+    let (straight, _, state) = run(false);
+    let (restarted, reports, restarted_state) = run(true);
+    assert_eq!(state, "FILLED");
+    assert_eq!(restarted_state, "FILLED");
+    assert_eq!(
+        straight, restarted,
+        "the same fill, the same lot, the same capital"
+    );
+    assert_eq!(reports[0].restored, 1);
+    assert_eq!(reports[0].restored_orders, 1);
+    assert!(reports.iter().all(|report| report.refused.is_empty()));
+}
+
+/// An order preflight refused never reached the venue; the venue's complete
+/// answer rightly omits it, and the instrument's truth stays `MATCHED`.
+#[test]
+fn an_order_refused_at_preflight_never_diverges_its_instrument() {
+    let start = close_ns() - 60 * SECOND;
+    let mut rig = Rig::at(start, None);
+    let first = (start - open_ns()) / SECOND - 15 * 60;
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (first..first + 30).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    let closed = rig.tick(&mut driver, close_ns() + 5 * SECOND);
+    assert_eq!(closed.feed.markers, 1);
+    rig.enter(&instrument(), &["int-late"], PRICE);
+    let refused = rig.tick(&mut driver, close_ns() + 6 * SECOND);
+    assert_eq!((refused.intents_driven, refused.submissions), (1, 0));
+    assert_eq!(rig.order_state("int-late"), "REJECTED");
+    let later = rig.tick(&mut driver, close_ns() + 11 * SECOND);
+    assert!(later.reconcile_run());
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
+}

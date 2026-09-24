@@ -49,6 +49,11 @@ pub(super) struct DurableExecution {
     /// (`chain::CANCEL_REDRIVE_INTERVAL_NS`). A process's own memory: a
     /// restart turns every `PENDING_CANCEL` into `UNKNOWN_RECOVERY` anyway.
     cancel_asked: BTreeMap<String, i64>,
+    /// Execd: when (engine monotonic ns) the venue was last polled for each
+    /// working order's news — the poll interval
+    /// (`chain::PROGRESS_INTERVAL_NS`). A process's own memory: a restart polls
+    /// every working order at once, which only repeats an answer.
+    progress_asked: BTreeMap<String, i64>,
 }
 
 impl DurableExecution {
@@ -160,6 +165,7 @@ impl DurableExecution {
             kind,
             tapes: BTreeMap::new(),
             cancel_asked: BTreeMap::new(),
+            progress_asked: BTreeMap::new(),
         };
         host.recover_chain(now)?;
         if host.counts()?.1 > MAX_UNACKED {
