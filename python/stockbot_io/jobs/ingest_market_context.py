@@ -94,7 +94,8 @@ KRX_ATTEMPTS_PER_SESSION = 2
 #: KRX 호출 사이 쉼(초) — 한 번에 7MB 안팎이 오는 조회라 몰아서 부르지 않는다.
 KRX_PAUSE_S = 0.2
 #: krx 기본 거래일 수 — 매일 실행이 지난 5거래일을 다시 받아, 아침에 아직 발행되지 않은 날을 다음 실행이 채운다.
-KRX_DEFAULT_SESSIONS = 5
+#: 산출의 일별 행이 KRX 원자료를 기다리는 창과 같은 값이어야 한다(`kr_fear_greed.KRX_RECHECK_SESSIONS`).
+KRX_DEFAULT_SESSIONS = kr_fear_greed.KRX_RECHECK_SESSIONS
 #: 한 날짜 조회가 실패하면 더 시도하는 횟수와 쉼(초, 시도마다 늘린다).
 KRX_RETRIES = 2
 KRX_RETRY_S = 2.0

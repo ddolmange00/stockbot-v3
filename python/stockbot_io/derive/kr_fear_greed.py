@@ -27,12 +27,16 @@ kospi-fear-greed-index.co.kr 은 CNN 과 같은 7지표 이름과 20점 구간�
   않고, 창을 덮는 이력이어도 창 안 표본이 225(90%) 이상일 때만 쓴다 — 짧은 이력의 점수를 영구히 남기지 않으면서,
   과거를 다시 받을 수 없는 원자료(KIS 금리)의 빠진 날 하나가 이후 250거래일의 일별 점수를 막지 않게.
 * 입력은 lake 와 같은 규칙으로 읽는다 — 같은 순간의 값이 커밋된 것과 이번 실행 것이 다르면 커밋된 첫 수신이
-  이긴다(job 병합이 이번 값을 쓰지 않으므로, 점수도 lake 에 남는 값으로만 만든다).
+  이긴다(job 병합이 이번 값을 쓰지 않으므로, 점수도 lake 에 남는 값으로만 만든다). 값 없음(MISSING) 첫 수신도
+  자리를 잡는다.
 * 풋/콜·정크본드는 하루 한 번 정해지는 값(일별 원자료)이라 실시간 지수에는 마지막 거래일의 점수가 들어간다 —
   그날 원자료가 아직 안 왔으면 한 거래일 앞의 점수까지만(더 오래된 점수는 쓰지 않는다, 쓴 날은 job manifest 에).
-* 일별 행은 따로 오는 일별 원자료(KRX 폭·풋/콜, KIS 금리)를 기다린다: 가장 최근 거래일에 그 지표 점수가 없는데
-  그 앞 거래일에는 있었으면, 그날 일별 행은 쓰지 않고 다음 실행이 다시 본다(그다음 거래일 종가가 들어오면 있는
-  지표로 쓴다) — 수집 job 이 도는 순서에 따라 일별 행의 구성이 달라지지 않게.
+* 일별 행은 KOSPI 종가와 따로 오는 일별 원자료를 기다린다 — 그 지표가 앞선 거래일에 점수가 있었는데 이 거래일에
+  없으면 이 거래일의 일별 행은 쓰지 않고 다음 실행이 다시 본다. 기다리는 거래일 수 = 그 원천을 다시 받을 수 있는
+  동안: KRX 폭·풋/콜은 krx job 이 매일 다시 받는 최근 ``KRX_RECHECK_SESSIONS``(5)거래일, 다시 받을 수 없는 KIS 금리는
+  가장 최근 거래일만. 그 창을 지나면 있는 지표로 쓴다 — 수집 job 의 순서나 하루 이틀의 실패가 일별 행의 구성을
+  바꾸지 않게. KRX 원자료가 lake 에 하나도 없으면(첫 채움 전) 일별 행을 아예 쓰지 않는다 — 한 번 쓴 날은 다시 쓰지
+  않으므로 채움 전에 쓰면 이력 전체가 KRX 지표 없이 굳는다.
 * 정크본드 금리차는 KIS 가 현재값만 주므로 과거가 매일 쌓이고, 이력이 창을 덮을 때까지 점수가 없다. 금리차는
   소수 6자리로 반올림한다 — 같은 금리차(예: 10.504-4.702 와 10.491-4.689)가 부동소수 오차로 다른 순위가 되지
   않게.
@@ -80,12 +84,16 @@ COMPONENTS = (
 )
 #: 하루 한 번 정해지는 지표 — 실시간 지수에는 마지막 거래일의 점수가 들어간다.
 DAILY_ONLY = ("put_call", "junk_bond")
-#: KOSPI 종가와 따로 오는 일별 원자료의 지표 → (Session 필드, 원천) — 가장 최근 거래일의 일별 행이 기다린다.
+#: krx job 이 매일 다시 받는 최근 거래일 수(`ingest_market_context` 의 krx 기본값) — KRX 원자료를 기다리는 창.
+KRX_RECHECK_SESSIONS = 5
+#: KOSPI 종가와 따로 오는 일별 원자료의 지표 → (Session 필드, 원천, 기다리는 최근 거래일 수).
 LATE_DAILY = {
-    "breadth": ("breadth", "KRX 유가증권 일별(상승·하락 종목 수)"),
-    "put_call": ("pcr", "KRX 옵션 일별"),
-    "junk_bond": ("credit", "KIS 회사채 금리차"),
+    "breadth": ("breadth", "KRX 유가증권 일별(상승·하락 종목 수)", KRX_RECHECK_SESSIONS),
+    "put_call": ("pcr", "KRX 옵션 일별", KRX_RECHECK_SESSIONS),
+    "junk_bond": ("credit", "KIS 회사채 금리차", 1),
 }
+#: 다시 받을 수 있는 원천(KRX)의 Session 필드 — lake 에 하나도 없으면 일별 행을 쓰지 않는다.
+REFETCHABLE = ("breadth", "pcr")
 #: 산출 행의 판본(1.0.0 = 지표 5개 방식 · 2.0.0 = 모듈 설명).
 DERIVED_VERSION = "2.0.0"
 MA_MOMENTUM = 125
@@ -255,9 +263,13 @@ def _quality(count: int) -> str:
     return "HEALTHY" if count >= HEALTHY_COMPONENTS else "DEGRADED"
 
 
+def _spread(bbb: float | None, aa: float | None) -> float | None:
+    return None if bbb is None or aa is None else round(bbb - aa, SPREAD_DIGITS)
+
+
 def _history(rows: Iterable[dict[str, Any]]) -> tuple[list[Session], set[int]]:
     """lake 행 → 일봉 세션(KOSPI 종가가 있는 날) + 이미 있는 일별 지수(이 판본)의 ts."""
-    daily: dict[str, dict[str, float]] = {}
+    daily: dict[str, dict[str, float | None]] = {}
     done: set[int] = set()
     for row in rows:
         if row.get("instrument_id") != "MKT:KR":
@@ -269,11 +281,9 @@ def _history(rows: Iterable[dict[str, Any]]) -> tuple[list[Session], set[int]]:
             continue
         slot = DAILY_INPUTS.get(feature_id)
         if slot is not None:
-            value = _number(row)
-            if value is not None:
-                # 첫 수신이 이긴다(커밋된 행이 먼저 온다) — lake 병합과 같은 규칙.
-                day = _kst(int(row["ts_ns"])).date().isoformat()
-                daily.setdefault(day, {}).setdefault(slot, value)
+            # 첫 수신이 이긴다(커밋된 행이 먼저 온다, 값 없음도 자리를 잡는다) — lake 병합과 같은 규칙.
+            day = _kst(int(row["ts_ns"])).date().isoformat()
+            daily.setdefault(day, {}).setdefault(slot, _number(row))
     sessions = [
         Session(
             day=day,
@@ -282,14 +292,10 @@ def _history(rows: Iterable[dict[str, Any]]) -> tuple[list[Session], set[int]]:
             etf=values.get("etf"),
             breadth=_ratio(values.get("adv"), values.get("dec")),
             pcr=values.get("pcr"),
-            credit=(
-                round(values["bbb"] - values["aa"], SPREAD_DIGITS)
-                if "bbb" in values and "aa" in values
-                else None
-            ),
+            credit=_spread(values.get("bbb"), values.get("aa")),
         )
         for day, values in sorted(daily.items())
-        if "kospi" in values
+        if values.get("kospi") is not None
     ]
     return sessions, done
 
@@ -330,17 +336,21 @@ def _missing_reason(name: str, now: Session, past: list[Session]) -> str:
     if name == "breadth":
         return "KOSPI 상승·하락 종목 수 없음"
     if name in DAILY_ONLY:
-        field, source = LATE_DAILY[name]
+        field, source, _wait = LATE_DAILY[name]
         window = past[-RANK_WINDOW:]
-        filled = sum(1 for s in window if getattr(s, field) is not None)
+        raw = [getattr(s, field) for s in window]
+        # 순위에 드는 값 = 풋/콜은 5거래일이 다 있는 평균, 정크본드는 그날 금리차.
+        average = PUT_CALL_AVERAGE if name == "put_call" else 1
+        filled = sum(
+            1
+            for j in range(average - 1, len(raw))
+            if all(v is not None for v in raw[j - average + 1 : j + 1])
+        )
         if filled < MIN_RANK:
-            return f"{source} 이력 부족(최근 {RANK_WINDOW}거래일 중 {filled}일 — 점수는 {MIN_RANK}일부터)"
-        # 이어 붙이는 두 거래일의 점수가 모두 없다 = 그 두 날(풋/콜은 5거래일 평균까지)의 원자료가 빠졌다.
-        gaps = [
-            s.day
-            for s in window[-(PUT_CALL_AVERAGE + CARRY_SESSIONS - 1) :]
-            if getattr(s, field) is None
-        ]
+            return f"{source} 이력 부족(최근 {RANK_WINDOW}거래일 중 {filled}개 — 점수는 {MIN_RANK}개부터)"
+        # 이어 붙이는 두 거래일의 점수가 모두 없다 = 그 두 날(풋/콜은 그 5거래일 평균까지)의 원자료가 빠졌다.
+        span = average + CARRY_SESSIONS - 1
+        gaps = [s.day for s, v in zip(window[-span:], raw[-span:], strict=True) if v is None]
         return f"{source} — 최근 거래일 원자료 빠짐({', '.join(gaps)})"
     if name == "volatility" and now.vkospi is None:
         return "VKOSPI 현재값 없음"
@@ -362,28 +372,37 @@ def derive(
     sessions, done = _history([*committed, *incoming])
     report = NormalizedFeatures()
 
-    # 일별 — 아직 없는 거래일만. 가장 최근 거래일은 따로 오는 일별 원자료가 늦으면 기다린다(모듈 설명).
+    # 일별 — 아직 없는 거래일만. 따로 오는 일별 원자료가 늦으면 기다린다(모듈 설명).
     written = waiting = 0
-    daily_scores = component_scores(sessions, daily=True)
-    late = (
-        [
-            name
-            for name in LATE_DAILY
-            if daily_scores[-2][name] is not None and daily_scores[-1][name] is None
-        ]
-        if len(sessions) >= 2
-        else []
-    )
-    for i, (session, scores) in enumerate(zip(sessions, daily_scores, strict=True)):
+    krx_seen = any(getattr(s, field) is not None for s in sessions for field in REFETCHABLE)
+    if sessions and not krx_seen:
+        report.skipped.append(
+            f"{DAILY_ID}: KRX 일별 원자료(폭·풋/콜)가 lake 에 없다 — 첫 채움(--provider krx"
+            " --history-sessions 725 --derive) 전에는 일별 행을 쓰지 않는다"
+        )
+    daily_sessions = sessions if krx_seen else []
+    daily_scores = component_scores(daily_sessions, daily=True)
+    n = len(daily_sessions)
+    # 지표마다 처음 점수가 난 거래일 — 그 뒤에 점수가 없는 날이 원자료를 기다린다.
+    scored_from = {
+        name: next((i for i, row in enumerate(daily_scores) if row[name] is not None), n)
+        for name in LATE_DAILY
+    }
+    for i, (session, scores) in enumerate(zip(daily_sessions, daily_scores, strict=True)):
         at = session_open_ns(MARKET, session.day)
         if at in done:
             continue
-        if late and i == len(sessions) - 1:
-            waiting = 1
+        late = [
+            name
+            for name, (_field, _source, wait) in LATE_DAILY.items()
+            if i >= n - wait and scores[name] is None and scored_from[name] < i
+        ]
+        if late:
+            waiting += 1
             sources = ", ".join(LATE_DAILY[name][1] for name in late)
             report.skipped.append(
                 f"{DAILY_ID} {session.day}: {sources} 원자료 미수신 — 다음 실행이 다시 본다"
-                "(다음 거래일 종가가 들어오면 있는 지표로 쓴다)"
+                "(KRX 는 최근 5거래일, KIS 금리는 최근 거래일까지 기다린 뒤 있는 지표로 쓴다)"
             )
             continue
         value, count = index_of(scores)
@@ -416,8 +435,8 @@ def derive(
                     )
                 )
         written += 1
-    kept = len(done & {session_open_ns(MARKET, s.day) for s in sessions})
-    short = len(sessions) - written - waiting - kept
+    kept = len(done & {session_open_ns(MARKET, s.day) for s in daily_sessions})
+    short = len(daily_sessions) - written - waiting - kept
     if short:
         report.skipped.append(
             f"{DAILY_ID}: {short}거래일 — 창을 덮는 이력(창 {RANK_WINDOW}거래일 · 표본 {DAILY_MIN_RANK} 이상)의"
@@ -489,6 +508,7 @@ __all__ = [
     "DAILY_ONLY",
     "DERIVED_VERSION",
     "INDEX_ID",
+    "KRX_RECHECK_SESSIONS",
     "LATE_DAILY",
     "Session",
     "component_scores",
