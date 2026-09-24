@@ -238,6 +238,7 @@ stable reason:
 - LIQUIDITY_DENY
 - EXPIRED
 - COMPETING_OPPORTUNITY
+- THESIS_INVALIDATED (진입 전 시나리오 무효화 — POLICY_COUNTERFACTUAL 만; 대표님 결정 2026-09-24, 끝에 추가해 기존 8종 순서 불변)
 
 미진입도 forward outcome을 나중에 연구할 수 있게 timestamp/evidence 보존.
 

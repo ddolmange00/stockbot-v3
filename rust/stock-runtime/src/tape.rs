@@ -1,7 +1,6 @@
 //! Golden Decision Tape (`plan/impl/IMP-70-VALIDATION.md` §10).
 //!
-//! One [`DecisionStep`] is the whole causal chain behind a single decision, in
-//! the order §10 writes it:
+//! A run's decision links follow one another in the order §10 writes them:
 //!
 //! ```text
 //! market_fact_ids
@@ -15,24 +14,57 @@
 //!   -> outcome
 //! ```
 //!
-//! A [`DecisionTape`] is an append-only sequence of those steps plus the
-//! terminal accounting of the run, and [`DecisionTape::compare`] answers the
-//! only question the tape exists for: did two runs decide the same thing?
-//! §10 fixes the five axes that question decomposes into — event count, exact
-//! causal order, semantic fingerprint, allowed numeric tolerance, terminal
-//! accounting invariant — and [`TapeDiff`] carries exactly those five.
+//! but they do not form one chain per decision. A live run interleaves its
+//! candidates, fills one order in parts, and decides on a position from the
+//! scenario revision the position was opened on. So each [`TapeLink`] names
+//! the link that caused it (`parent`) and, where a cause lies outside its own
+//! path, the link it must follow (`after`): a run's links form a forest.
+//!
+//! A [`DecisionTape`] is that forest **as a log** — every link in the order
+//! the run issued it, each [`OrderingKey`] strictly after the last — plus the
+//! terminal accounting of the run. [`DecisionTape::push_link`] is the only way
+//! a link joins it, and it proves each link against the links already there.
+//! A root-to-leaf path is a [`DecisionStep`]; [`DecisionTape::paths`] and
+//! [`assemble_paths`] derive paths, and no tape records one.
+//!
+//! [`DecisionTape::compare`] answers the only question the tape exists for:
+//! did two runs decide the same thing? §10 fixes the five axes that question
+//! decomposes into — event count, exact causal order, semantic fingerprint,
+//! allowed numeric tolerance, terminal accounting invariant — and [`TapeDiff`]
+//! carries exactly those five, link by link.
 //!
 //! # Why the order is enforced and not merely recorded
 //!
-//! A tape whose step has a fill but no order intent is not a tape with a
-//! missing field; it is a claim that capital moved without a decision behind
-//! it. `PLAN.md` S8 §G accepts this work on "동일 Tape + ABI/seed → 동일 intent
+//! A path with a fill but no order intent is not a path with a missing field;
+//! it is a claim that capital moved without a decision behind it. `PLAN.md`
+//! S8 §G accepts this work on "동일 Tape + ABI/seed → 동일 intent
 //! hash", which is only meaningful if a tape cannot record a causally
 //! impossible run in the first place. So both halves of §10's "exact causal
 //! order" are checked in [`DecisionStep::new`] rather than asserted by a
 //! reviewer reading the JSON: the prerequisite chain
 //! ([`TapeError::CausalOrder`]) and the order the present links actually ran in
-//! ([`TapeError::StepOrderingRegression`]).
+//! ([`TapeError::StepOrderingRegression`]). [`DecisionTape::push_link`] applies
+//! both to the path of every link it records, so every prefix of every path on
+//! a tape is a valid step.
+//!
+//! # Why the tape is a log of links
+//!
+//! A link on the way to several leaves — the candidate and scenario of an
+//! order that filled twice — lies on several paths. A tape that recorded paths
+//! would hold one copy per path, and the copies could disagree: a different
+//! fingerprint in one, an order under a different parent in each, a prefix
+//! recorded alone and again inside its completion. A log holds every link
+//! once, so there is no copy to disagree with, and deserializing a tape is
+//! replaying its log through [`DecisionTape::push_link`], which re-proves
+//! every rule a live run was held to. The log is also the order `IN-0021`
+//! makes deterministic: one engine sequence, one number per link, so two links
+//! on one [`OrderingKey`] are refused wherever they sit.
+//!
+//! [`TapeLink::after`] carries the causal edge a tree cannot hold. A
+//! position-management decision is caused by the scenario revision its
+//! position was opened on, and it must also follow the position's latest
+//! mutation, which lies on another path. With `after` naming that mutation,
+//! an exit decided before the entry filled cannot be recorded.
 //!
 //! [`StepKind::CapitalDecision`] and [`StepKind::Outcome`] are the two links
 //! that are *not* prerequisites: a run may be replayed with the capital brain
@@ -59,7 +91,7 @@
 //! `golden_tape_replay::tape_framing_matches_stock_domain_rule` pins its shape
 //! against a literal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 use stock_domain::numeric::MAX_SCALE;
@@ -70,9 +102,12 @@ use crate::event::EventId;
 
 /// Rule id that leads every [`DecisionTape::causal_hash`] input.
 ///
-/// Changing the framing changes this string, so two rules can never collide on
-/// one digest.
-pub const TAPE_RULE_ID: &str = "golden_decision_tape.v1";
+/// Changing the framing, or the rule a tape is admitted under, changes this
+/// string, so two rules can never collide on one digest: a digest also says
+/// which admission rule produced the tape it hashes. `v2` is the link log —
+/// links in issuance order, each framed with its parent, its `after` and its
+/// own market facts (module docs, [`DecisionTape::causal_hash`]).
+pub const TAPE_RULE_ID: &str = "golden_decision_tape.v2";
 
 /// Rule id that leads every [`TerminalAccounting::accounting_hash`] input.
 pub const TERMINAL_ACCOUNTING_RULE_ID: &str = "terminal_accounting.v1";
@@ -252,49 +287,6 @@ impl StepKind {
             | StepKind::OrderIntent
             | StepKind::Fill
             | StepKind::PositionMutation => true,
-        }
-    }
-
-    /// The three comparison field paths of this link, as
-    /// `[presence, id, ordering]`.
-    ///
-    /// They are `&'static str` because [`TapeDiff::first_causal_divergence`]
-    /// names a field without allocating, and they are literals rather than
-    /// concatenations because a divergence report is grepped.
-    pub const fn paths(self) -> [&'static str; 3] {
-        match self {
-            StepKind::CandidateTransition => [
-                "candidate_transition.presence",
-                "candidate_transition.id",
-                "candidate_transition.ordering",
-            ],
-            StepKind::ScenarioRevision => [
-                "scenario_revision.presence",
-                "scenario_revision.id",
-                "scenario_revision.ordering",
-            ],
-            StepKind::EntryPmIntent => [
-                "entry_pm_intent.presence",
-                "entry_pm_intent.id",
-                "entry_pm_intent.ordering",
-            ],
-            StepKind::CapitalDecision => [
-                "capital_decision.presence",
-                "capital_decision.id",
-                "capital_decision.ordering",
-            ],
-            StepKind::OrderIntent => [
-                "order_intent.presence",
-                "order_intent.id",
-                "order_intent.ordering",
-            ],
-            StepKind::Fill => ["fill.presence", "fill.id", "fill.ordering"],
-            StepKind::PositionMutation => [
-                "position_mutation.presence",
-                "position_mutation.id",
-                "position_mutation.ordering",
-            ],
-            StepKind::Outcome => ["outcome.presence", "outcome.id", "outcome.ordering"],
         }
     }
 }
@@ -616,10 +608,14 @@ fn ordering_hash_value(ordering: &OrderingKey) -> String {
 
 // ── steps ────────────────────────────────────────────────────────────────────
 
-/// One decision and everything that caused it (`IMP-70` §10).
+/// One causal path and the market facts behind it (`IMP-70` §10): a root
+/// candidate transition down to one link, at most one link per kind.
 ///
 /// Fields are private and [`DecisionStep::new`] is the only way to build one,
-/// so a step that records a fill without an order intent cannot exist.
+/// so a step that records a fill without an order intent cannot exist. A tape
+/// records links, not steps: [`DecisionTape::paths`] derives its steps. A
+/// producer holding a single chain — a scan's entry prefix, the prefix an
+/// execution plan carries — builds its step directly.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "DecisionStepWire")]
 pub struct DecisionStep {
@@ -718,8 +714,8 @@ impl DecisionStep {
     /// - [`TapeError::StepOrderingRegression`] if the present links do not run
     ///   in causal order: each one's [`OrderingKey`] must be strictly after the
     ///   previous present link's. Equality is refused for the same reason
-    ///   [`DecisionTape::push`] refuses it — two links at one causal position
-    ///   is an ambiguity, not an order.
+    ///   [`DecisionTape::push_link`] refuses a second link on one key — two
+    ///   links at one causal position is an ambiguity, not an order.
     ///
     /// `market_fact_ids` are **not** order-checked. They are the inputs a
     /// decision was derived from, not links the engine processed in sequence;
@@ -842,20 +838,12 @@ impl DecisionStep {
             .count()
     }
 
-    /// Lowest causal key among the present links.
+    /// Highest causal key among the present links — the key of the link the
+    /// path ends on, which is the order [`DecisionTape::paths`] lists paths in.
     ///
     /// A step always has at least one link ([`TapeError::EmptyStep`]), so this
     /// is never `None` for a constructed step; the `Option` exists only because
-    /// the minimum of a possibly-empty iterator is one.
-    pub fn head_ordering(&self) -> Option<&OrderingKey> {
-        StepKind::ALL
-            .into_iter()
-            .filter_map(|kind| self.item(kind))
-            .map(StepItem::ordering)
-            .min()
-    }
-
-    /// Highest causal key among the present links.
+    /// the maximum of a possibly-empty iterator is one.
     pub fn tail_ordering(&self) -> Option<&OrderingKey> {
         StepKind::ALL
             .into_iter()
@@ -863,10 +851,92 @@ impl DecisionStep {
             .map(StepItem::ordering)
             .max()
     }
+}
 
-    /// Framed hash input for this step.
+// ── links ────────────────────────────────────────────────────────────────────
+
+/// One decision link as its producer issued it: the [`StepItem`], the link
+/// that caused it, the link it must follow, and the market facts its decision
+/// read.
+///
+/// A producer emits links, never paths. [`DecisionTape::push_link`] proves
+/// each one against the links recorded before it, and [`assemble_paths`]
+/// against the rest of a set; no rule below is a property of one link alone,
+/// so the fields are public like a draft's.
+///
+/// * `link_id` — `<KIND_CODE>:<item id>` ([`TapeLink::link_id_for`]). A link
+///   is identified by what it names, so a second link naming the same item is
+///   a duplicate, not a sibling.
+/// * `parent` — the `link_id` of the link that caused this one; `None` for a
+///   root. The parent is recorded before this link and its [`StepKind`] comes
+///   strictly first.
+/// * `after` — the `link_id` of a causal predecessor outside this link's own
+///   path; `None` when the parent is the only one. It is recorded before this
+///   link and is none of its ancestors. A position-management decision names
+///   the latest `POSITION_MUTATION` of the position it manages here, so an
+///   exit cannot be recorded before the position exists.
+/// * `market_fact_ids` — the facts this link's decision read, and only those.
+///   A root names at least one: every path starts at the facts it was derived
+///   from. A later link may name none.
+/// * `item` — the link itself.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TapeLink {
+    /// `<KIND_CODE>:<item id>`.
+    pub link_id: String,
+    /// The causing link's `link_id`; `None` for a root.
+    pub parent: Option<String>,
+    /// A causal predecessor outside this link's own path, by `link_id`.
+    pub after: Option<String>,
+    /// The market facts this link's decision read.
+    pub market_fact_ids: Vec<EventId>,
+    /// The link.
+    pub item: StepItem,
+}
+
+impl TapeLink {
+    /// Builds a link whose `link_id` is spelled from `item`, the one spelling
+    /// [`DecisionTape::push_link`] accepts, following nothing but its parent.
+    pub fn new(parent: Option<String>, market_fact_ids: Vec<EventId>, item: StepItem) -> TapeLink {
+        TapeLink {
+            link_id: TapeLink::link_id_for(item.kind(), item.id()),
+            parent,
+            after: None,
+            market_fact_ids,
+            item,
+        }
+    }
+
+    /// This link, following `after` as well as its parent.
+    pub fn with_after(mut self, after: impl Into<String>) -> TapeLink {
+        self.after = Some(after.into());
+        self
+    }
+
+    /// The `link_id` of the link that names `item_id` as a `kind`:
+    /// `<KIND_CODE>:<item id>`.
+    ///
+    /// A producer that kept only an item id — the scenario revision a position
+    /// was opened on, the position's latest mutation — names that link with
+    /// this.
+    pub fn link_id_for(kind: StepKind, item_id: &str) -> String {
+        format!("{}:{item_id}", kind.code())
+    }
+
+    /// Framed hash input for this link: its identity, both causal references
+    /// and its own market facts — not the facts of a path through it, so a
+    /// fact read by one link never looks like a fact read by another.
     fn hash_value(&self) -> String {
         let mut buf = String::new();
+        buf.push_str("link_id=");
+        framed(&mut buf, &self.link_id);
+        buf.push('\n');
+        buf.push_str("parent=");
+        framed_option(&mut buf, self.parent.as_deref());
+        buf.push('\n');
+        buf.push_str("after=");
+        framed_option(&mut buf, self.after.as_deref());
+        buf.push('\n');
         buf.push_str("market_fact_count=");
         framed(&mut buf, &self.market_fact_ids.len().to_string());
         buf.push('\n');
@@ -875,15 +945,60 @@ impl DecisionStep {
             framed(&mut buf, id.as_str());
             buf.push('\n');
         }
-        for (kind, item) in self.slots() {
-            buf.push_str(kind.field());
-            buf.push('=');
-            let value = item.map(StepItem::hash_value);
-            framed_option(&mut buf, value.as_deref());
-            buf.push('\n');
-        }
+        buf.push_str("item=");
+        framed(&mut buf, &self.item.hash_value());
+        buf.push('\n');
         buf
     }
+}
+
+/// The step `chain` spells, root first: its links' items, and their market
+/// facts in path order, each fact kept at its first appearance.
+fn step_of(chain: &[&TapeLink]) -> Result<DecisionStep, TapeError> {
+    let mut seen: BTreeSet<&EventId> = BTreeSet::new();
+    let mut market_fact_ids: Vec<EventId> = Vec::new();
+    for link in chain {
+        for fact in &link.market_fact_ids {
+            if seen.insert(fact) {
+                market_fact_ids.push(fact.clone());
+            }
+        }
+    }
+    let items = chain.iter().map(|link| link.item.clone()).collect();
+    DecisionStep::new(market_fact_ids, items)
+}
+
+/// Derives the paths of a set of links, whatever order the set arrived in —
+/// links read back from storage, links from several producers.
+///
+/// Identity is judged first, over the whole set in `link_id` order, so which
+/// duplicate is named never depends on arrival order. The links are then
+/// recorded in the order their keys say they were issued (ties by `link_id`)
+/// through [`DecisionTape::push_link`], so a set is held to every rule a live
+/// tape is, two links on one key included, and the paths are that tape's
+/// [`DecisionTape::paths`].
+///
+/// # Errors
+///
+/// [`TapeError::DuplicateLinkId`] for the smallest `link_id` carried twice,
+/// before anything else; then whatever [`DecisionTape::push_link`] refuses for
+/// the first link, in key order, that breaks a rule. A parent issued after its
+/// child is, from the child's side, a parent not recorded before it
+/// ([`TapeError::UnknownParent`]).
+pub fn assemble_paths(links: &[TapeLink]) -> Result<Vec<DecisionStep>, TapeError> {
+    let mut ids: Vec<&str> = links.iter().map(|link| link.link_id.as_str()).collect();
+    ids.sort_unstable();
+    if let Some(pair) = ids.windows(2).find(|pair| pair[0] == pair[1]) {
+        return Err(TapeError::DuplicateLinkId(pair[0].to_string()));
+    }
+    let mut issued: Vec<&TapeLink> = links.iter().collect();
+    issued.sort_by(|left, right| {
+        left.item
+            .ordering()
+            .cmp(right.item.ordering())
+            .then_with(|| left.link_id.cmp(&right.link_id))
+    });
+    DecisionTape::from_links(issued.into_iter().cloned())?.paths()
 }
 
 // ── terminal accounting ──────────────────────────────────────────────────────
@@ -1173,8 +1288,8 @@ impl TerminalAccounting {
 /// One link's fingerprint seen from both runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FingerprintDivergence {
-    /// Step this link belongs to.
-    pub step_index: usize,
+    /// Position of the link in both logs.
+    pub link_index: usize,
     /// Which link.
     pub kind: StepKind,
     /// Fingerprint the left tape recorded.
@@ -1211,8 +1326,8 @@ pub enum NumericDivergenceKind {
 /// One numeric label that diverged beyond tolerance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NumericDivergence {
-    /// Step this link belongs to.
-    pub step_index: usize,
+    /// Position of the link in both logs.
+    pub link_index: usize,
     /// Which link.
     pub kind: StepKind,
     /// The label.
@@ -1253,20 +1368,23 @@ pub enum TerminalAccountingDivergence {
     Fields(Vec<TerminalFieldDivergence>),
 }
 
-/// The five comparison axes of `IMP-70` §10.
+/// The five comparison axes of `IMP-70` §10, over the two link logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TapeDiff {
     /// Axis 1 — `(left, right)` when the two runs recorded a different number
     /// of decision links.
     pub event_count_mismatch: Option<(usize, usize)>,
-    /// Axis 2 — the first `(step index, field path)` where the causal shape
-    /// differs: a link present in one run and absent in the other, a different
-    /// id, a different causal key, or a different market-fact head.
+    /// Axis 2 — the first `(link index, field)` where the causal record
+    /// differs, the fields in [`CAUSAL_FIELDS`] order: another link issued at
+    /// that position (`link_id`), another cause (`parent`), another predecessor
+    /// (`after`), other market facts read (`market_fact_ids`), or another
+    /// causal key (`ordering`). `link_count` when one log ends first.
     pub first_causal_divergence: Option<(usize, &'static str)>,
-    /// Axis 3 — links both runs recorded whose semantic fingerprints differ.
+    /// Axis 3 — links of one kind at one position whose semantic fingerprints
+    /// differ.
     pub fingerprint_divergences: Vec<FingerprintDivergence>,
-    /// Axis 4 — numeric labels whose gap exceeds the allowed tolerance. Labels
-    /// inside tolerance are absent.
+    /// Axis 4 — numeric labels of links of one kind at one position whose gap
+    /// exceeds the allowed tolerance. Labels inside tolerance are absent.
     pub numeric_divergences: Vec<NumericDivergence>,
     /// Axis 5 — terminal accounting agreement. Two *unsealed* runs are a
     /// divergence, not agreement: an unfinished run is not evidence.
@@ -1284,11 +1402,16 @@ impl TapeDiff {
     }
 }
 
+/// The fields of one link [`DecisionTape::compare`] reads the causal record
+/// from, in the order a divergence is looked for — the names
+/// [`TapeDiff::first_causal_divergence`] reports, besides `link_count`.
+pub const CAUSAL_FIELDS: [&str; 5] = ["link_id", "parent", "after", "market_fact_ids", "ordering"];
+
 /// One link's fingerprint, located in the tape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FingerprintEntry<'a> {
-    /// Step this link belongs to.
-    pub step_index: usize,
+    /// Position of the link in the log.
+    pub link_index: usize,
     /// Which link.
     pub kind: StepKind,
     /// The link's `decision_semantic_fingerprint.v1`.
@@ -1297,22 +1420,29 @@ pub struct FingerprintEntry<'a> {
 
 // ── tape ─────────────────────────────────────────────────────────────────────
 
-/// An append-only sequence of [`DecisionStep`]s plus the terminal accounting of
-/// the run (`IMP-70` §10).
+/// The log of a run's decision links, in the order the run issued them, plus
+/// the terminal accounting of the run (`IMP-70` §10).
 ///
-/// There is no way to remove or rewrite a step: the whole value of a golden
-/// tape is that it is what the run actually did.
+/// The log is the tape's whole content. [`Self::push_link`] is the only way a
+/// link joins it; paths are derived ([`Self::paths`]), never recorded, so a
+/// link on several paths exists once (module docs). There is no way to remove
+/// or rewrite a link: the whole value of a golden tape is that it is what the
+/// run actually did.
 #[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "DecisionTapeWire")]
 pub struct DecisionTape {
-    /// Steps in causal order.
-    steps: Vec<DecisionStep>,
+    /// Links in issuance order, each key strictly after the one before.
+    links: Vec<TapeLink>,
     /// Terminal accounting, once the run's books are closed.
     terminal: Option<TerminalAccounting>,
     /// The opening the terminal accounting was proved against. Present exactly
     /// when `terminal` is: the proof travels with the claim, so a restored tape
     /// re-proves conservation instead of trusting the document.
     opening: Option<CapitalOpening>,
+    /// `link_id` → position in `links`. Derived from `links` and never
+    /// written: the replay that deserializes a tape rebuilds it.
+    #[serde(skip)]
+    index: BTreeMap<String, usize>,
 }
 
 /// Untrusted shape of [`DecisionTape`]; only reachable through `TryFrom`.
@@ -1320,7 +1450,7 @@ pub struct DecisionTape {
 #[serde(deny_unknown_fields)]
 struct DecisionTapeWire {
     #[serde(default)]
-    steps: Vec<DecisionStep>,
+    links: Vec<TapeLink>,
     #[serde(default)]
     terminal: Option<TerminalAccounting>,
     #[serde(default)]
@@ -1331,13 +1461,11 @@ impl TryFrom<DecisionTapeWire> for DecisionTape {
     type Error = TapeError;
 
     fn try_from(wire: DecisionTapeWire) -> Result<Self, Self::Error> {
-        // Re-pushed rather than assigned: a deserialized tape passes exactly
-        // the same monotonic check a live one does, so a hand-edited document
-        // cannot smuggle in a step that went backwards in causal order.
-        let mut tape = DecisionTape::new();
-        for step in wire.steps {
-            tape.push(step)?;
-        }
+        // Replayed rather than assigned: every link of a deserialized tape is
+        // proved against the links before it exactly as a live one was, so a
+        // hand-edited document can neither reorder the log nor give a link a
+        // parent, a predecessor or a path it did not have.
+        let mut tape = DecisionTape::from_links(wire.links)?;
         // The seal goes through the same proof a live run does
         // (`GPT-AUTO-CHECK-0016` P0-1): a hand-written document cannot become a
         // completed run merely by being syntactically well-formed.
@@ -1367,38 +1495,153 @@ impl DecisionTape {
         DecisionTape::default()
     }
 
-    /// Appends a step.
+    /// Builds an unsealed tape by recording `links` through
+    /// [`Self::push_link`] in the order given — the order the run issued them,
+    /// which is the order a stored log reads back in by key.
     ///
     /// # Errors
     ///
-    /// [`TapeError::OrderingRegression`] if the step's lowest causal key is not
-    /// strictly after the previous step's highest one. `IN-0021` makes
-    /// [`OrderingKey`] the only scheduling order there is, so a tape whose
-    /// steps go backwards in that key is not a record of a run this engine
-    /// could have produced. Equality is refused too: two steps at one causal
-    /// position is the ambiguity [`crate::queue::Overload::Duplicate`] already
-    /// refuses upstream.
+    /// Whatever [`Self::push_link`] refuses for the first link that breaks a
+    /// rule. Nothing is reordered here: the order is part of what is proved.
+    pub fn from_links(
+        links: impl IntoIterator<Item = TapeLink>,
+    ) -> Result<DecisionTape, TapeError> {
+        let mut tape = DecisionTape::new();
+        for link in links {
+            tape.push_link(link)?;
+        }
+        Ok(tape)
+    }
+
+    /// Records the next link the run issued.
     ///
-    /// [`TapeError::Sealed`] if the terminal accounting was already recorded —
-    /// a sealed tape is closed.
-    pub fn push(&mut self, step: DecisionStep) -> Result<(), TapeError> {
+    /// # Errors
+    ///
+    /// In this order, and a refused link leaves the tape exactly as it was:
+    ///
+    /// 1. [`TapeError::Sealed`] once the books are closed.
+    /// 2. [`TapeError::InvalidField`] at `tape_link.link_id` for an id that is
+    ///    not [`TapeLink::link_id_for`] its own item, then
+    ///    [`TapeError::DuplicateLinkId`] for an id already recorded — a second
+    ///    copy of a link, identical or not, is never a second link.
+    /// 3. [`TapeError::OrderingRegression`] for a key that is not strictly
+    ///    after the last link's. `IN-0021` makes [`OrderingKey`] the one order
+    ///    links are issued in, and two links on one key — at a leaf or anywhere
+    ///    else — are the ambiguity [`crate::queue::Overload::Duplicate`]
+    ///    already refuses upstream.
+    /// 4. [`TapeError::InvalidField`] at `tape_link.market_fact_ids` for a root
+    ///    that names no market fact.
+    /// 5. [`TapeError::UnknownParent`] for a parent not recorded before this
+    ///    link, then [`TapeError::LinkKindOrder`] for a parent whose kind does
+    ///    not come strictly before this link's.
+    /// 6. [`TapeError::UnknownAfter`] for an `after` not recorded before this
+    ///    link, then [`TapeError::InvalidField`] at `tape_link.after` for one
+    ///    that is already an ancestor of this link: its parent chain says so,
+    ///    and a second way to say it is a second thing to disagree.
+    /// 7. Whatever [`DecisionStep::new`] refuses for the path from the root
+    ///    down to this link — [`TapeError::CausalOrder`] for a path that skips
+    ///    a required link, such as a fill whose parent is not an order. Each
+    ///    link's path is proved when the link is recorded, so every prefix of
+    ///    every path on the tape is a valid step.
+    pub fn push_link(&mut self, link: TapeLink) -> Result<(), TapeError> {
         if self.terminal.is_some() {
             return Err(TapeError::Sealed);
         }
-        if let Some(previous) = self.steps.last() {
-            // Both are `Some` for any constructed step (`TapeError::EmptyStep`).
-            if let (Some(previous_tail), Some(head)) =
-                (previous.tail_ordering(), step.head_ordering())
-                && head <= previous_tail
-            {
-                return Err(TapeError::OrderingRegression {
-                    previous: previous_tail.clone(),
-                    pushed: head.clone(),
+        if link.link_id != TapeLink::link_id_for(link.item.kind(), link.item.id()) {
+            return Err(TapeError::invalid(
+                "tape_link.link_id",
+                &format!(
+                    "{} must be <KIND_CODE>:<item id> of its own item",
+                    link.link_id
+                ),
+            ));
+        }
+        if self.index.contains_key(&link.link_id) {
+            return Err(TapeError::DuplicateLinkId(link.link_id));
+        }
+        if let Some(last) = self.links.last()
+            && link.item.ordering() <= last.item.ordering()
+        {
+            return Err(TapeError::OrderingRegression {
+                previous: last.item.ordering().clone(),
+                pushed: link.item.ordering().clone(),
+            });
+        }
+        if link.parent.is_none() && link.market_fact_ids.is_empty() {
+            return Err(TapeError::invalid(
+                "tape_link.market_fact_ids",
+                &format!(
+                    "root {} names no market fact: every path starts at the facts it was derived from",
+                    link.link_id
+                ),
+            ));
+        }
+        let path = self.path_to(&link)?;
+        if let [.., parent, _] = path.as_slice()
+            && parent.item.kind() >= link.item.kind()
+        {
+            return Err(TapeError::LinkKindOrder {
+                parent: parent.link_id.clone(),
+                child: link.link_id.clone(),
+                parent_kind: parent.item.kind().code(),
+                child_kind: link.item.kind().code(),
+            });
+        }
+        if let Some(after) = link.after.as_deref() {
+            if !self.index.contains_key(after) {
+                return Err(TapeError::UnknownAfter {
+                    link: link.link_id.clone(),
+                    after: after.to_string(),
                 });
             }
+            if path.iter().any(|ancestor| ancestor.link_id == after) {
+                return Err(TapeError::invalid(
+                    "tape_link.after",
+                    &format!(
+                        "{after} is already an ancestor of {}: after names a predecessor outside the link's own path",
+                        link.link_id
+                    ),
+                ));
+            }
         }
-        self.steps.push(step);
+        step_of(&path)?;
+        self.index.insert(link.link_id.clone(), self.links.len());
+        self.links.push(link);
         Ok(())
+    }
+
+    /// The path from the root down to `link`, root first. Every link on it
+    /// but `link` itself is already recorded.
+    ///
+    /// # Errors
+    ///
+    /// [`TapeError::UnknownParent`] for a parent that is not recorded. Only
+    /// `link`'s own parent can be: a recorded link had its parent proved when
+    /// it was recorded, and a parent is always recorded before its child, so
+    /// the walk only ever moves back along the log.
+    fn path_to<'a>(&'a self, link: &'a TapeLink) -> Result<Vec<&'a TapeLink>, TapeError> {
+        let mut path = vec![link];
+        let mut current = link;
+        while let Some(parent_id) = current.parent.as_deref() {
+            let Some(&position) = self.index.get(parent_id) else {
+                return Err(TapeError::UnknownParent {
+                    link: current.link_id.clone(),
+                    parent: parent_id.to_string(),
+                });
+            };
+            current = &self.links[position];
+            path.push(current);
+        }
+        path.reverse();
+        Ok(path)
+    }
+
+    /// Every `link_id` some recorded link names as its parent.
+    fn parents(&self) -> BTreeSet<&str> {
+        self.links
+            .iter()
+            .filter_map(|link| link.parent.as_deref())
+            .collect()
     }
 
     /// Proves `IMP-40` §8 capital conservation, records the terminal accounting
@@ -1434,22 +1677,46 @@ impl DecisionTape {
         Ok(())
     }
 
-    /// The steps, in causal order.
-    pub fn steps(&self) -> &[DecisionStep] {
-        &self.steps
+    /// The links, in issuance order.
+    pub fn links(&self) -> &[TapeLink] {
+        &self.links
     }
 
-    /// How many steps the tape holds.
+    /// The tape's paths: one [`DecisionStep`] per leaf — a link no other link
+    /// names as its parent — from its root down to it, in the order the
+    /// leaves were issued, which is the order of their keys. A link on several
+    /// paths appears in each; its market facts join each path at their first
+    /// appearance.
+    ///
+    /// # Errors
+    ///
+    /// What [`DecisionStep::new`] refuses — which [`Self::push_link`] already
+    /// proved of every path, so a tape built through it never fails here.
+    pub fn paths(&self) -> Result<Vec<DecisionStep>, TapeError> {
+        let parents = self.parents();
+        self.links
+            .iter()
+            .filter(|link| !parents.contains(link.link_id.as_str()))
+            .map(|leaf| self.path_to(leaf).and_then(|path| step_of(&path)))
+            .collect()
+    }
+
+    /// How many paths the tape holds — one per leaf.
     pub fn step_count(&self) -> usize {
-        self.steps.len()
+        let parents = self.parents();
+        self.links
+            .iter()
+            .filter(|link| !parents.contains(link.link_id.as_str()))
+            .count()
     }
 
-    /// §10 axis 1 — how many decision links the run recorded.
+    /// §10 axis 1 — how many decision links the run recorded. A link counts
+    /// once, however many paths it lies on.
     ///
     /// Market fact ids are inputs, not decisions, and are not counted here;
     /// they take part in [`Self::causal_hash`] and in the causal comparison.
     pub fn event_count(&self) -> usize {
-        self.steps.iter().map(DecisionStep::item_count).sum()
+        self.links.len()
     }
 
     /// The terminal accounting, if the tape was sealed.
@@ -1468,12 +1735,16 @@ impl DecisionTape {
         self.terminal.is_some()
     }
 
-    /// Lower-case sha256 hex chaining every step into one digest.
+    /// Lower-case sha256 hex chaining every link into one digest, in log
+    /// order.
     ///
-    /// Each step's digest takes the previous digest as an input, so a step
+    /// Each link's digest takes the previous digest as an input, so a link
     /// inserted, removed or reordered anywhere changes the result — a plain
-    /// digest over a concatenation would not distinguish two tapes that hold
-    /// the same steps in a different order once the per-step framing is equal.
+    /// digest over a concatenation would not distinguish two logs that hold
+    /// the same links in a different order once the per-link framing is
+    /// equal. A link is framed with its `link_id`, `parent`, `after`, its own
+    /// market facts and its item, so a fact moved from one link to another
+    /// changes the digest even where every path would read the same facts.
     ///
     /// The terminal accounting is deliberately **not** an input: it has its own
     /// [`TerminalAccounting::accounting_hash`], and `IMP-70` §12 carries the
@@ -1491,7 +1762,7 @@ impl DecisionTape {
             buf.push('\n');
             hex::encode(Sha256::digest(buf.as_bytes()))
         };
-        for (index, step) in self.steps.iter().enumerate() {
+        for (index, link) in self.links.iter().enumerate() {
             let mut buf = String::new();
             buf.push_str(TAPE_RULE_ID);
             buf.push('\n');
@@ -1501,41 +1772,41 @@ impl DecisionTape {
             buf.push_str("index=");
             framed(&mut buf, &index.to_string());
             buf.push('\n');
-            buf.push_str("step=");
-            framed(&mut buf, &step.hash_value());
+            buf.push_str("link=");
+            framed(&mut buf, &link.hash_value());
             buf.push('\n');
             previous = hex::encode(Sha256::digest(buf.as_bytes()));
         }
         previous
     }
 
-    /// Every recorded link's semantic fingerprint, in causal order.
+    /// Every recorded link's semantic fingerprint, in log order.
     pub fn semantic_fingerprints(&self) -> Vec<FingerprintEntry<'_>> {
-        let mut out = Vec::new();
-        for (step_index, step) in self.steps.iter().enumerate() {
-            for (kind, item) in step.slots() {
-                if let Some(item) = item {
-                    out.push(FingerprintEntry {
-                        step_index,
-                        kind,
-                        fingerprint: item.semantic_fingerprint(),
-                    });
-                }
-            }
-        }
-        out
+        self.links
+            .iter()
+            .enumerate()
+            .map(|(link_index, link)| FingerprintEntry {
+                link_index,
+                kind: link.item.kind(),
+                fingerprint: link.item.semantic_fingerprint(),
+            })
+            .collect()
     }
 
-    /// Compares two runs on the five axes of `IMP-70` §10.
+    /// Compares two runs on the five axes of `IMP-70` §10, link by link in log
+    /// order.
     ///
-    /// All five axes are always evaluated over the steps both tapes have, so
+    /// All five axes are always evaluated over the links both logs have, so
     /// one divergence never hides another; only the *causal* axis is reported
-    /// as "first", because after the causal shape diverges the later positions
-    /// no longer denote the same decisions.
+    /// as "first", because after the causal record diverges the later
+    /// positions no longer denote the same decisions. Fingerprints and numbers
+    /// are compared between links of one kind at one position: links of two
+    /// kinds are not two versions of one decision, and the causal axis already
+    /// names the position.
     ///
-    /// The shared prefix is scanned before the lengths are compared, so a tape
-    /// that diverges at step 0 *and* stops early reports step 0 — the earliest
-    /// real divergence — rather than the position where it ran out of steps.
+    /// The shared prefix is scanned before the lengths are compared, so a log
+    /// that diverges at link 0 *and* stops early reports link 0 — the earliest
+    /// real divergence — rather than the position where it ran out of links.
     pub fn compare(&self, other: &DecisionTape, tolerance: &NumericTolerance) -> TapeDiff {
         let event_count_mismatch = (self.event_count() != other.event_count())
             .then(|| (self.event_count(), other.event_count()));
@@ -1544,59 +1815,48 @@ impl DecisionTape {
         let mut fingerprint_divergences = Vec::new();
         let mut numeric_divergences = Vec::new();
 
-        for (step_index, (left_step, right_step)) in
-            self.steps.iter().zip(other.steps.iter()).enumerate()
-        {
-            if first_causal_divergence.is_none()
-                && left_step.market_fact_ids() != right_step.market_fact_ids()
-            {
-                first_causal_divergence = Some((step_index, "market_fact_ids"));
+        for (link_index, (left, right)) in self.links.iter().zip(other.links.iter()).enumerate() {
+            if first_causal_divergence.is_none() {
+                let agree = [
+                    left.link_id == right.link_id,
+                    left.parent == right.parent,
+                    left.after == right.after,
+                    left.market_fact_ids == right.market_fact_ids,
+                    left.item.ordering() == right.item.ordering(),
+                ];
+                first_causal_divergence = CAUSAL_FIELDS
+                    .into_iter()
+                    .zip(agree)
+                    .find(|&(_, agree)| !agree)
+                    .map(|(field, _)| (link_index, field));
             }
-            for (kind, left_item) in left_step.slots() {
-                let right_item = right_step.item(kind);
-                let [presence, id_path, ordering_path] = kind.paths();
-                match (left_item, right_item) {
-                    (None, None) => {}
-                    (Some(_), None) | (None, Some(_)) => {
-                        if first_causal_divergence.is_none() {
-                            first_causal_divergence = Some((step_index, presence));
-                        }
-                    }
-                    (Some(left), Some(right)) => {
-                        if first_causal_divergence.is_none() && left.id() != right.id() {
-                            first_causal_divergence = Some((step_index, id_path));
-                        }
-                        if first_causal_divergence.is_none() && left.ordering() != right.ordering()
-                        {
-                            first_causal_divergence = Some((step_index, ordering_path));
-                        }
-                        if left.semantic_fingerprint() != right.semantic_fingerprint() {
-                            fingerprint_divergences.push(FingerprintDivergence {
-                                step_index,
-                                kind,
-                                left: left.semantic_fingerprint().to_string(),
-                                right: right.semantic_fingerprint().to_string(),
-                            });
-                        }
-                        compare_numeric(
-                            step_index,
-                            kind,
-                            left,
-                            right,
-                            tolerance,
-                            &mut numeric_divergences,
-                        );
-                    }
-                }
+            let kind = left.item.kind();
+            if kind != right.item.kind() {
+                continue;
             }
+            if left.item.semantic_fingerprint() != right.item.semantic_fingerprint() {
+                fingerprint_divergences.push(FingerprintDivergence {
+                    link_index,
+                    kind,
+                    left: left.item.semantic_fingerprint().to_string(),
+                    right: right.item.semantic_fingerprint().to_string(),
+                });
+            }
+            compare_numeric(
+                link_index,
+                kind,
+                &left.item,
+                &right.item,
+                tolerance,
+                &mut numeric_divergences,
+            );
         }
 
-        // Length last (`GPT-AUTO-CHECK-0019` P1-3): a tape that both diverges
-        // at step 0 and is shorter has its first divergence at step 0, and
+        // Length last (`GPT-AUTO-CHECK-0019` P1-3): a log that both diverges
+        // at link 0 and is shorter has its first divergence at link 0, and
         // filling the field in advance would hide it behind the missing tail.
-        if first_causal_divergence.is_none() && self.step_count() != other.step_count() {
-            first_causal_divergence =
-                Some((self.step_count().min(other.step_count()), "step_count"));
+        if first_causal_divergence.is_none() && self.links.len() != other.links.len() {
+            first_causal_divergence = Some((self.links.len().min(other.links.len()), "link_count"));
         }
 
         TapeDiff {
@@ -1611,7 +1871,7 @@ impl DecisionTape {
 
 /// §10 axis 4 for one pair of links.
 fn compare_numeric(
-    step_index: usize,
+    link_index: usize,
     kind: StepKind,
     left: &StepItem,
     right: &StepItem,
@@ -1644,7 +1904,7 @@ fn compare_numeric(
             (Some(left_value), Some(right_value)) => {
                 if left_value.scale() != right_value.scale() {
                     out.push(NumericDivergence {
-                        step_index,
+                        link_index,
                         kind,
                         label: label.to_string(),
                         left_raw: Some(left_value.raw()),
@@ -1659,7 +1919,7 @@ fn compare_numeric(
                 let delta = left_value.raw().abs_diff(right_value.raw());
                 if delta > allowed {
                     out.push(NumericDivergence {
-                        step_index,
+                        link_index,
                         kind,
                         label: label.to_string(),
                         left_raw: Some(left_value.raw()),
@@ -1672,7 +1932,7 @@ fn compare_numeric(
                 }
             }
             (None, Some(right_value)) => out.push(NumericDivergence {
-                step_index,
+                link_index,
                 kind,
                 label: label.to_string(),
                 left_raw: None,
@@ -1680,7 +1940,7 @@ fn compare_numeric(
                 detail: NumericDivergenceKind::MissingLeft,
             }),
             (Some(left_value), None) => out.push(NumericDivergence {
-                step_index,
+                link_index,
                 kind,
                 label: label.to_string(),
                 left_raw: Some(left_value.raw()),

@@ -12,12 +12,12 @@
 //! seen is an opinion, and `STRATEGY.md` §11 bans opinions from this record:
 //! *UI/LLM 은 설명할 뿐 이유를 창작하지 않는다*.
 //!
-//! The reason vocabulary is [`NoTradeReason`], §15's eight stable reasons, and
-//! this enum is the **source of truth for those eight strings**. The shadow
+//! The reason vocabulary is [`NoTradeReason`], §15's nine stable reasons, and
+//! this enum is the **source of truth for those nine strings**. The shadow
 //! comparison in `stock-execution` carries them as
 //! `DecisionSide::why_not: Vec<String>` and compares them as an ordered
 //! sequence without knowing what any of them mean; nothing over there may mint
-//! a ninth code. [`NoTradeRecord::why_not`] produces that sequence and
+//! a code of its own. [`NoTradeRecord::why_not`] produces that sequence and
 //! [`NoTradeReason::from_code`] reads it back, so the two crates cannot drift
 //! into two vocabularies.
 //!
@@ -70,13 +70,15 @@
 //!
 //! # SPEC_CONFLICT — class ↔ reason
 //!
-//! §11 names the three classes and `IMP-70` §15 names the eight reasons;
-//! neither document maps one onto the other. Writing the full table here would
-//! freeze a contract this module does not author, so only the two implications
-//! §11's own wording carries are enforced: a capital counterfactual is *자본
-//! 경쟁 탈락*, so it must carry [`NoTradeReason::CapitalDeny`] or
-//! [`NoTradeReason::CompetingOpportunity`]; an execution counterfactual is
-//! *주문했으나 미체결·부분 체결*, so it must name the order. Every other
+//! §11 names the three classes and `IMP-70` §15 names the nine reasons;
+//! neither document publishes the full table from one onto the other. Writing
+//! it here would freeze a contract this module does not author, so only the
+//! three implications §11's own wording carries are enforced: a capital
+//! counterfactual is *자본 경쟁 탈락*, so it must carry
+//! [`NoTradeReason::CapitalDeny`] or [`NoTradeReason::CompetingOpportunity`];
+//! an execution counterfactual is *주문했으나 미체결·부분 체결*, so it must name
+//! the order; and [`NoTradeReason::ThesisInvalidated`] is *반사실은
+//! `POLICY_COUNTERFACTUAL` 만*, so no other class may carry it. Every other
 //! combination is accepted — a `SAFETY_DENY` policy counterfactual, for
 //! instance — and the complete table stays an open §11 question. The
 //! alternative, refusing everything not in a table invented here, would drop
@@ -136,16 +138,20 @@ fn non_blank(field: &str, value: String) -> Result<String, TrialError> {
 
 // ── reason vocabulary ────────────────────────────────────────────────────────
 
-/// One of `IMP-70` §15's eight stable no-trade reasons.
+/// One of `IMP-70` §15's nine stable no-trade reasons.
 ///
-/// This enum owns the eight contract strings. They are stable in the same
+/// This enum owns the nine contract strings. They are stable in the same
 /// sense as every other `code()` in the workspace: a stored record, a shadow
 /// comparison and a research query all bind to the string, so a rename is a
 /// contract change and not a refactor.
 ///
-/// The list is closed. A refusal that fits none of the eight is not given a
-/// ninth code here — it is a gap in §15 to be raised, because an `OTHER`
-/// bucket would absorb exactly the refusals nobody understands yet.
+/// The list is closed. A refusal that fits none of the nine is not given a
+/// new code here — it is a gap in §15 to be raised, because an `OTHER` bucket
+/// would absorb exactly the refusals nobody understands yet. A code joins only
+/// through a §15 revision and only at the end, so that neither
+/// [`NoTradeReason::ALL`] nor the derived `Ord` moves a code already stored:
+/// the ninth, `THESIS_INVALIDATED`, joined that way (대표님 decision
+/// 2026-09-24, `STRATEGY.md` §11).
 #[derive(
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -177,6 +183,16 @@ pub enum NoTradeReason {
     /// Capital went to another candidate that was ranked ahead of this one.
     #[serde(rename = "COMPETING_OPPORTUNITY")]
     CompetingOpportunity,
+    /// The scenario's thesis was invalidated before entry: the package's
+    /// `entry.invalidate` guard fired, and the candidate closed instead of
+    /// entering. Only a [`Counterfactual::Policy`] may carry it — the
+    /// invalidation rule is the strategy's own condition, and whether it kept
+    /// the strategy out of losers is measured apart from the trigger rule
+    /// (`STRATEGY.md` §11). The evidence axis is
+    /// [`NoTradeRecord::missing_condition`], holding the invalidation condition
+    /// as the package wrote it.
+    #[serde(rename = "THESIS_INVALIDATED")]
+    ThesisInvalidated,
 }
 
 impl NoTradeReason {
@@ -184,7 +200,7 @@ impl NoTradeReason {
     ///
     /// The order is part of the contract: reports and goldens iterate `ALL`,
     /// so a reordering would silently renumber every stored aggregate.
-    pub const ALL: [NoTradeReason; 8] = [
+    pub const ALL: [NoTradeReason; 9] = [
         NoTradeReason::DataNotReady,
         NoTradeReason::FamilyMismatch,
         NoTradeReason::EntryNotTriggered,
@@ -193,6 +209,7 @@ impl NoTradeReason {
         NoTradeReason::LiquidityDeny,
         NoTradeReason::Expired,
         NoTradeReason::CompetingOpportunity,
+        NoTradeReason::ThesisInvalidated,
     ];
 
     /// Stable contract string. This crate is where it is defined.
@@ -206,6 +223,7 @@ impl NoTradeReason {
             NoTradeReason::LiquidityDeny => "LIQUIDITY_DENY",
             NoTradeReason::Expired => "EXPIRED",
             NoTradeReason::CompetingOpportunity => "COMPETING_OPPORTUNITY",
+            NoTradeReason::ThesisInvalidated => "THESIS_INVALIDATED",
         }
     }
 
@@ -743,7 +761,8 @@ impl NoTradeRecord {
     ///
     /// [`TrialError::InvalidField`] is also how every class rule refuses: a
     /// class without the axis it owes, or an axis without the class that owes
-    /// it (the module's class table), a `CAPITAL_COUNTERFACTUAL` that carries
+    /// it (the module's class table), a `THESIS_INVALIDATED` on any class but
+    /// `POLICY_COUNTERFACTUAL`, a `CAPITAL_COUNTERFACTUAL` that carries
     /// neither `CAPITAL_DENY` nor `COMPETING_OPPORTUNITY`, and a
     /// `competing_opportunity` that is absent, unexpected, or the record's own
     /// candidate.
@@ -878,6 +897,16 @@ impl NoTradeRecord {
             }
             (_, None) => None,
         };
+        if reasons.contains(&NoTradeReason::ThesisInvalidated)
+            && counterfactual != Counterfactual::Policy
+        {
+            return Err(TrialError::invalid(
+                "no_trade_record.counterfactual",
+                &format!(
+                    "THESIS_INVALIDATED is a POLICY_COUNTERFACTUAL only, not {counterfactual}"
+                ),
+            ));
+        }
         if counterfactual == Counterfactual::Capital
             && !reasons.contains(&NoTradeReason::CapitalDeny)
             && !reasons.contains(&NoTradeReason::CompetingOpportunity)

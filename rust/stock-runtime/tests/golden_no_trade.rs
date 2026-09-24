@@ -3,7 +3,7 @@
 //! 기억*, `PLAN.md` S8 §G).
 //!
 //! What is pinned here is what a reviewer cannot check by reading: that the
-//! eight §15 codes survive the round trip a shadow comparison puts them
+//! nine §15 codes survive the round trip a shadow comparison puts them
 //! through, that a refusal without evidence or without a reason cannot be
 //! stored at all, that a `DATA_NOT_READY` claim carries the quality axis it is
 //! claimed on, that the pinned package is the strategy the candidate id names,
@@ -15,9 +15,10 @@
 //! The second half pins `STRATEGY.md` §11's counterfactual classification: the
 //! three class codes, the one evidence axis each class owes and the two it may
 //! not carry (`missing_condition` / `capital_denial` / `order_ref`), the
-//! candidate a `COMPETING_OPPORTUNITY` must name and may not be, and the
-//! partition `by_counterfactual` reports Discovery / Strategy / Capital /
-//! Execution quality from.
+//! candidate a `COMPETING_OPPORTUNITY` must name and may not be, the policy
+//! class a `THESIS_INVALIDATED` may sit on and no other, and the partition
+//! `by_counterfactual` reports Discovery / Strategy / Capital / Execution
+//! quality from.
 
 use stock_domain::candidate::CandidateId;
 use stock_domain::instrument::InstrumentId;
@@ -88,6 +89,10 @@ const MISSING_CONDITION: &str = "orb.range_break_confirmed";
 
 /// The order an `EXECUTION_COUNTERFACTUAL` names.
 const ORDER_REF: &str = "order://run-1/ord-7";
+
+/// The condition a `THESIS_INVALIDATED` row names in `missing_condition`: the
+/// package's `entry.invalidate` guard as written.
+const INVALIDATION: &str = "entry.invalidate: close < scenario.invalidation_price";
 
 /// Money at the fixture's one scale: two decimals, integer minor units.
 fn money(raw: i64) -> Money {
@@ -172,6 +177,16 @@ fn execution_record(instrument_code: &str, epoch: u32, decision_ns: i64) -> NoTr
         .expect("execution record")
 }
 
+/// A thesis invalidated before entry: the policy class, the invalidation
+/// condition as the evidence axis.
+fn thesis_draft(instrument_code: &str, epoch: u32, decision_ns: i64) -> NoTradeRecordDraft {
+    NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::ThesisInvalidated],
+        missing_condition: Some(INVALIDATION.to_string()),
+        ..draft(instrument_code, epoch, decision_ns)
+    }
+}
+
 /// The baseline refusal: entry never triggered, data healthy.
 fn record(instrument_code: &str, decision_ns: i64) -> NoTradeRecord {
     record_with(
@@ -247,10 +262,10 @@ const CAPITAL_RECORD_JSON: &str = r#"{
 
 // ── §15 reason vocabulary ────────────────────────────────────────────────────
 
-/// The eight codes are the record's identity on the wire and in every shadow
+/// The nine codes are the record's identity on the wire and in every shadow
 /// comparison; each must survive `code -> enum -> code` unchanged.
 #[test]
-fn the_eight_reason_codes_round_trip() {
+fn the_nine_reason_codes_round_trip() {
     for reason in NoTradeReason::ALL {
         assert_eq!(
             NoTradeReason::from_code(reason.code()).expect("known code"),
@@ -285,12 +300,21 @@ fn all_pins_the_imp70_section_15_order() {
             "LIQUIDITY_DENY",
             "EXPIRED",
             "COMPETING_OPPORTUNITY",
+            "THESIS_INVALIDATED",
         ]
     );
-    assert_eq!(NoTradeReason::ALL.len(), 8);
+    assert_eq!(NoTradeReason::ALL.len(), 9);
+
+    // The ninth joined at the end (대표님 2026-09-24): the first eight keep
+    // their positions, and the derived `Ord` is the `ALL` order, so neither an
+    // aggregate iterating `ALL` nor a `BTreeMap` keyed by reason renumbers.
+    assert_eq!(NoTradeReason::ALL[7], NoTradeReason::CompetingOpportunity);
+    assert_eq!(NoTradeReason::ALL[8], NoTradeReason::ThesisInvalidated);
+    assert!(NoTradeReason::ALL.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
-/// A ninth code is not a new reason to be absorbed; the list is closed.
+/// A code outside the nine is not a new reason to be absorbed; the list is
+/// closed, and a near miss of the ninth is no more a code than any other.
 #[test]
 fn an_unknown_reason_code_is_refused() {
     assert!(matches!(
@@ -298,6 +322,20 @@ fn an_unknown_reason_code_is_refused() {
         Err(TrialError::UnknownCode(code)) if code == "WAIT_TRIGGER"
     ));
     assert!(serde_json::from_str::<NoTradeReason>("\"NO_REASON\"").is_err());
+    for near_miss in [
+        "THESIS_INVALIDATION",
+        "thesis_invalidated",
+        "THESIS_INVALIDATED ",
+    ] {
+        assert!(
+            matches!(
+                NoTradeReason::from_code(near_miss),
+                Err(TrialError::UnknownCode(ref code)) if code == near_miss
+            ),
+            "{near_miss:?}"
+        );
+        assert!(serde_json::from_str::<NoTradeReason>(&format!("\"{near_miss}\"")).is_err());
+    }
 }
 
 /// The sequence `stock-execution`'s `DecisionSide::why_not` carries. That
@@ -1158,9 +1196,10 @@ fn a_capital_counterfactual_must_carry_a_capital_reason() {
     assert_eq!(competing.counterfactual(), Counterfactual::Capital);
 }
 
-/// The other two classes stay unconstrained on the reason axis: §11 and §15
-/// publish no table, and refusing a combination neither document forbids would
-/// drop refusals that really happened (module `SPEC_CONFLICT`).
+/// Beyond the implications §11 states, the policy and execution classes stay
+/// unconstrained on the reason axis: §11 and §15 publish no table, and
+/// refusing a combination neither document forbids would drop refusals that
+/// really happened (module `SPEC_CONFLICT`).
 #[test]
 fn an_uncontracted_class_reason_pair_is_accepted() {
     let safety_policy = record_with(
@@ -1182,6 +1221,158 @@ fn an_uncontracted_class_reason_pair_is_accepted() {
         liquidity_execution.counterfactual(),
         Counterfactual::Execution
     );
+}
+
+/// The ninth code (대표님 2026-09-24): a thesis invalidated before entry is the
+/// strategy's own condition, so it is a policy counterfactual whose evidence
+/// is the invalidation condition — and it is read back under its own reason
+/// and inside the policy partition.
+#[test]
+fn a_thesis_invalidated_refusal_is_a_policy_counterfactual() {
+    let row = NoTradeRecord::new(thesis_draft(SAMSUNG, 7, 100_000)).expect("policy row");
+    assert_eq!(row.counterfactual(), Counterfactual::Policy);
+    assert_eq!(row.why_not(), vec!["THESIS_INVALIDATED"]);
+    assert_eq!(row.missing_condition(), Some(INVALIDATION));
+    assert_eq!(row.capital_denial(), None);
+    assert_eq!(row.order_ref(), None);
+
+    let json = serde_json::to_string(&row).expect("serialize");
+    assert!(
+        json.contains("\"reasons\":[\"THESIS_INVALIDATED\"]"),
+        "{json}"
+    );
+    let back: NoTradeRecord = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, row);
+
+    // It sits beside the other policy reasons the engine emitted, in order.
+    let with_trigger = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![
+            NoTradeReason::EntryNotTriggered,
+            NoTradeReason::ThesisInvalidated,
+        ],
+        ..thesis_draft(SAMSUNG, 8, 100_000)
+    })
+    .expect("two policy reasons");
+    assert_eq!(
+        with_trigger.why_not(),
+        vec!["ENTRY_NOT_TRIGGERED", "THESIS_INVALIDATED"]
+    );
+
+    let mut memory = NoTradeMemory::new();
+    memory.record(row).expect("thesis row");
+    memory
+        .record(capital_record(HYNIX, 7, 150_000))
+        .expect("capital row");
+    let thesis = memory.by_reason(NoTradeReason::ThesisInvalidated);
+    assert_eq!(thesis.len(), 1);
+    assert_eq!(memory.by_counterfactual(Counterfactual::Policy), thesis);
+}
+
+/// `THESIS_INVALIDATED` ⇒ `POLICY_COUNTERFACTUAL` (`STRATEGY.md` §11 *반사실은
+/// POLICY_COUNTERFACTUAL 만*). Each refused row below satisfies every other
+/// rule of its class, so the pairing is the only thing refused; and the same
+/// row without the ninth code is legal, which is the success boundary.
+#[test]
+fn thesis_invalidated_is_refused_on_the_capital_and_execution_classes() {
+    let capital = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::CapitalDeny, NoTradeReason::ThesisInvalidated],
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(
+        matches!(
+            capital,
+            Err(TrialError::InvalidField { ref field, ref reason })
+                if field == "no_trade_record.counterfactual"
+                    && reason.contains("POLICY_COUNTERFACTUAL only")
+                    && reason.contains("CAPITAL_COUNTERFACTUAL")
+        ),
+        "{capital:?}"
+    );
+
+    let execution = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::ThesisInvalidated],
+        ..execution_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(
+        matches!(
+            execution,
+            Err(TrialError::InvalidField { ref field, ref reason })
+                if field == "no_trade_record.counterfactual"
+                    && reason.contains("EXECUTION_COUNTERFACTUAL")
+        ),
+        "{execution:?}"
+    );
+
+    // Alone on a capital row it is the same refusal: the pairing is judged
+    // before the capital class's own reason rule.
+    let alone = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::ThesisInvalidated],
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(
+        matches!(
+            alone,
+            Err(TrialError::InvalidField { ref field, .. })
+                if field == "no_trade_record.counterfactual"
+        ),
+        "{alone:?}"
+    );
+
+    // Without the ninth code both rows are legal.
+    let capital_row = NoTradeRecord::new(capital_draft(SAMSUNG, 7, 100_000)).expect("capital");
+    assert!(!capital_row.has_reason(NoTradeReason::ThesisInvalidated));
+    let execution_row = execution_record(SAMSUNG, 7, 100_000);
+    assert!(!execution_row.has_reason(NoTradeReason::ThesisInvalidated));
+}
+
+/// The evidence axis is the policy class's own: a thesis invalidated with no
+/// condition named is the claim without the evidence.
+#[test]
+fn thesis_invalidated_must_name_the_invalidation_condition() {
+    let unnamed = NoTradeRecord::new(NoTradeRecordDraft {
+        missing_condition: None,
+        ..thesis_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        unnamed,
+        Err(TrialError::InvalidField { ref field, .. })
+            if field == "no_trade_record.missing_condition"
+    ));
+
+    let blank = NoTradeRecord::new(NoTradeRecordDraft {
+        missing_condition: Some("  ".to_string()),
+        ..thesis_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        blank,
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "no_trade_record.missing_condition" && reason == "must not be blank"
+    ));
+}
+
+/// A stored row goes through the same rule: the ninth code on a capital row is
+/// refused on the way in, and on a policy row it parses.
+#[test]
+fn a_stored_row_cannot_carry_thesis_invalidated_off_the_policy_class() {
+    let capital = CAPITAL_RECORD_JSON.replace(
+        "[\"CAPITAL_DENY\", \"COMPETING_OPPORTUNITY\"]",
+        "[\"CAPITAL_DENY\", \"COMPETING_OPPORTUNITY\", \"THESIS_INVALIDATED\"]",
+    );
+    assert_ne!(
+        capital, CAPITAL_RECORD_JSON,
+        "the reasons must be on the wire"
+    );
+    let error = serde_json::from_str::<NoTradeRecord>(&capital).expect_err("thesis on capital");
+    assert!(
+        error.to_string().contains("POLICY_COUNTERFACTUAL only"),
+        "unexpected error: {error}"
+    );
+
+    let policy = RECORD_JSON.replace("[\"ENTRY_NOT_TRIGGERED\"]", "[\"THESIS_INVALIDATED\"]");
+    assert_ne!(policy, RECORD_JSON, "the reasons must be on the wire");
+    let parsed: NoTradeRecord = serde_json::from_str(&policy).expect("policy thesis row");
+    assert_eq!(parsed.reasons(), &[NoTradeReason::ThesisInvalidated]);
+    assert_eq!(parsed.counterfactual(), Counterfactual::Policy);
 }
 
 /// *주문했으나 미체결·부분 체결* is a statement about an order, so the order is

@@ -17,7 +17,7 @@
 //! - [`queue`]    — `BoundedQueue`, `PriorityClass` P0..P5, overload policy, coalesce
 //! - [`schedule`] — deterministic drain order across classes, starvation budget
 //! - [`pressure`] — NORMAL → PRESSURE → CRITICAL ladder and what each level permits
-//! - [`tape`]     — Golden Decision Tape: causal step chain, chained hash, five-axis compare
+//! - [`tape`]     — Golden Decision Tape: a link log in strict OrderingKey order (`push_link`), root-to-leaf paths as a derived view, chained hash, five-axis compare
 //! - [`replay`]   — replay modes, the §11 replay hash, `ReproCapsule`, determinism verdict
 //! - [`trial`]    — `TrialSpec`/registry, purge/embargo, target-before-stop labelling
 //! - [`lake_pins`] — deterministic, evidence-bound GC pins from trial/repro references
@@ -27,7 +27,7 @@
 //! - [`reaper`]   — the orphan reaper's three-condition rule, by ownership not by name
 //! - [`uncertainty`] — §14 effective n, clustering, CI, DSR, PBO over one cohort
 //! - [`promotion`] — §16 evidence bundle, §11 tier/cohort/MinBTL gates, §17 champion slot
-//! - [`no_trade`]  — §15 no-trade memory: the eight refusal codes, `STRATEGY.md`
+//! - [`no_trade`]  — §15 no-trade memory: the nine refusal codes, `STRATEGY.md`
 //!   §11's three counterfactual classes, the evidence a refusal preserves and
 //!   the one-shot forward outcome
 //! - [`alert`]    — durable alert rows with fingerprint dedup, and the incident review gate
@@ -116,7 +116,7 @@ pub use replay::{
 };
 pub use tape::{
     CapitalOpening, DecisionStep, DecisionTape, NumericObservation, NumericTolerance, StepItem,
-    StepKind, TapeDiff, TerminalAccounting,
+    StepKind, TapeDiff, TapeLink, TerminalAccounting, assemble_paths,
 };
 pub use trial::{
     BarStatus, CensorReason, DataRole, ExecutionSpecHash, IntervalMeta, LABEL_GENERATOR_VERSION,

@@ -2,7 +2,7 @@
 //! (`plan/impl/IMP-70-VALIDATION.md` §9~§12, `PLAN.md` S8 §G, `IN-0021`).
 //!
 //! The rows worth pinning here are the ones a reviewer cannot check by reading:
-//! that a causally impossible step cannot be recorded at all, that a comparison
+//! that a causally impossible step or link cannot be recorded at all, that a comparison
 //! locates a divergence at the exact link rather than merely saying "different",
 //! that every one of the sixteen axes (fourteen §11 + two IN-0083) reaches the digest, and that
 //! the framing cannot be talked into a collision by a value containing a
@@ -26,7 +26,8 @@ use stock_runtime::replay::{
 };
 use stock_runtime::tape::{
     CapitalOpening, DecisionStep, DecisionTape, NumericDivergenceKind, NumericObservation,
-    NumericTolerance, StepItem, StepKind, TerminalAccounting, TerminalAccountingDivergence,
+    NumericTolerance, StepItem, StepKind, TapeLink, TerminalAccounting,
+    TerminalAccountingDivergence,
 };
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
@@ -81,34 +82,99 @@ fn item_with(
     .expect("step item")
 }
 
-/// The full causal chain of one decision, links seeded from `base`.
-fn full_step(base: u64) -> DecisionStep {
-    DecisionStep::new(
+/// `items` as one chain of links, each the parent of the next; the root reads
+/// `facts` and the links below it read nothing new.
+fn linked(facts: Vec<EventId>, items: Vec<StepItem>) -> Vec<TapeLink> {
+    let mut links: Vec<TapeLink> = Vec::new();
+    let mut facts = Some(facts);
+    for item in items {
+        let parent = links.last().map(|link| link.link_id.clone());
+        links.push(TapeLink::new(
+            parent,
+            facts.take().unwrap_or_default(),
+            item,
+        ));
+    }
+    links
+}
+
+/// The full causal chain of one decision, links seeded from `base` and named
+/// after it, so that two chains on one tape never share a link id.
+fn full_chain(base: u64) -> Vec<TapeLink> {
+    linked(
         vec![event("fact-a"), event("fact-b")],
         vec![
-            item(StepKind::CandidateTransition, "cand-1", &hex64('a'), base),
-            item(StepKind::ScenarioRevision, "scn-1", &hex64('b'), base + 1),
-            item(StepKind::EntryPmIntent, "intent-1", &hex64('c'), base + 2),
+            item(
+                StepKind::CandidateTransition,
+                &format!("cand-{base}"),
+                &hex64('a'),
+                base,
+            ),
+            item(
+                StepKind::ScenarioRevision,
+                &format!("scn-{base}"),
+                &hex64('b'),
+                base + 1,
+            ),
+            item(
+                StepKind::EntryPmIntent,
+                &format!("intent-{base}"),
+                &hex64('c'),
+                base + 2,
+            ),
             item_with(
                 StepKind::CapitalDecision,
-                "cap-1",
+                &format!("cap-{base}"),
                 &hex64('d'),
                 base + 3,
                 vec![number("reserved", 1_250_000, 2)],
             ),
             item_with(
                 StepKind::OrderIntent,
-                "ord-1",
+                &format!("ord-{base}"),
                 &hex64('e'),
                 base + 4,
                 vec![number("qty", 10, 0), number("limit_price", 71_500, 0)],
             ),
-            item(StepKind::Fill, "fill-1", &hex64('f'), base + 5),
-            item(StepKind::PositionMutation, "pos-1", &hex64('0'), base + 6),
-            item(StepKind::Outcome, "out-1", &hex64('1'), base + 7),
+            item(
+                StepKind::Fill,
+                &format!("fill-{base}"),
+                &hex64('f'),
+                base + 5,
+            ),
+            item(
+                StepKind::PositionMutation,
+                &format!("pos-{base}"),
+                &hex64('0'),
+                base + 6,
+            ),
+            item(
+                StepKind::Outcome,
+                &format!("out-{base}"),
+                &hex64('1'),
+                base + 7,
+            ),
         ],
     )
-    .expect("full step")
+}
+
+/// A tape recording `links` in the order given.
+fn tape_of(links: impl IntoIterator<Item = TapeLink>) -> DecisionTape {
+    DecisionTape::from_links(links).expect("links in issuance order")
+}
+
+/// A single root link: `id` at `seq`, having read `fact`.
+fn root(id: &str, fact: &str, seq: u64) -> TapeLink {
+    TapeLink::new(
+        None,
+        vec![event(fact)],
+        item(StepKind::CandidateTransition, id, &hex64('a'), seq),
+    )
+}
+
+/// The unsealed record of two full chains, bases 10 and 30.
+fn two_chains() -> DecisionTape {
+    tape_of(full_chain(10).into_iter().chain(full_chain(30)))
 }
 
 fn terminal() -> TerminalAccounting {
@@ -128,9 +194,7 @@ fn opening_of(total: i128) -> CapitalOpening {
 }
 
 fn tape() -> DecisionTape {
-    let mut tape = DecisionTape::new();
-    tape.push(full_step(10)).expect("push first");
-    tape.push(full_step(30)).expect("push second");
+    let mut tape = two_chains();
     tape.seal(terminal(), &opening()).expect("seal");
     tape
 }
@@ -199,7 +263,7 @@ fn framed(buf: &mut String, value: &str) {
 // ── §10 axis 1/2: event count and exact causal order ─────────────────────────
 
 #[test]
-fn same_steps_twice_are_byte_identical_and_compare_clean() {
+fn same_links_twice_are_byte_identical_and_compare_clean() {
     let left = tape();
     let right = tape();
     assert_eq!(left.causal_hash(), right.causal_hash());
@@ -214,13 +278,9 @@ fn same_steps_twice_are_byte_identical_and_compare_clean() {
 }
 
 #[test]
-fn causal_hash_depends_on_step_order() {
-    let mut forward = DecisionTape::new();
-    forward.push(full_step(10)).expect("push");
-    forward.push(full_step(30)).expect("push");
-
-    let mut single = DecisionTape::new();
-    single.push(full_step(10)).expect("push");
+fn causal_hash_depends_on_every_link() {
+    let forward = two_chains();
+    let single = tape_of(full_chain(10));
 
     assert_ne!(forward.causal_hash(), single.causal_hash());
     assert_ne!(forward.causal_hash(), DecisionTape::new().causal_hash());
@@ -228,33 +288,17 @@ fn causal_hash_depends_on_step_order() {
 
 #[test]
 fn causal_hash_is_framed_against_market_fact_injection() {
-    let injected = DecisionStep::new(
-        vec![event("fact-a\nmarket_fact_id=fact-b")],
-        vec![item(
-            StepKind::CandidateTransition,
-            "cand-1",
-            &hex64('a'),
-            10,
-        )],
-    )
-    .expect("step");
-    let split = DecisionStep::new(
-        vec![event("fact-a"), event("fact-b")],
-        vec![item(
-            StepKind::CandidateTransition,
-            "cand-1",
-            &hex64('a'),
-            10,
-        )],
-    )
-    .expect("step");
+    let reading = |facts: Vec<EventId>| {
+        tape_of([TapeLink::new(
+            None,
+            facts,
+            item(StepKind::CandidateTransition, "cand-1", &hex64('a'), 10),
+        )])
+    };
+    let injected = reading(vec![event("fact-a\nmarket_fact_id=fact-b")]);
+    let split = reading(vec![event("fact-a"), event("fact-b")]);
 
-    let mut left = DecisionTape::new();
-    left.push(injected).expect("push");
-    let mut right = DecisionTape::new();
-    right.push(split).expect("push");
-
-    assert_ne!(left.causal_hash(), right.causal_hash());
+    assert_ne!(injected.causal_hash(), split.causal_hash());
 }
 
 #[test]
@@ -547,11 +591,13 @@ fn step_item_refuses_blank_id_bad_fingerprint_and_duplicate_label() {
 
 #[test]
 fn ordering_key_regression_push_is_refused() {
-    let mut tape = DecisionTape::new();
-    tape.push(full_step(30)).expect("push later step first");
+    let mut tape = tape_of(full_chain(30));
+    let before = tape.clone();
     let err = tape
-        .push(full_step(10))
-        .expect_err("a step that goes backwards in ordering key");
+        .push_link(full_chain(10).remove(0))
+        .expect_err("a link that goes backwards in ordering key");
+    // Both keys the refusal names are link keys: the last one on the tape (the
+    // outcome at 37) and the refused candidate at 10.
     match err {
         TapeError::OrderingRegression { previous, pushed } => {
             assert_eq!(previous.engine_delivery_seq, 37);
@@ -559,37 +605,45 @@ fn ordering_key_regression_push_is_refused() {
         }
         other => panic!("got {other}"),
     }
-    assert_eq!(tape.step_count(), 1, "the refused step must not be kept");
+    assert_eq!(tape, before, "the refused link must not be kept");
 }
 
 #[test]
 fn ordering_key_equal_push_is_refused() {
-    // Two steps at one causal position is the ambiguity the queue already
-    // refuses upstream; a tape may not resolve it by a hidden rule either.
-    let mut tape = DecisionTape::new();
-    tape.push(full_step(10)).expect("push");
-    let overlapping = DecisionStep::new(
+    // Two links on one causal position is the ambiguity the queue already
+    // refuses upstream; a tape may not resolve it by a hidden rule either. The
+    // candidate lands on exactly the key the chain's outcome holds.
+    let mut tape = tape_of(full_chain(10));
+    let overlapping = TapeLink::new(
+        None,
         vec![event("fact-a")],
-        vec![item(
+        StepItem::new(
             StepKind::CandidateTransition,
             "cand-9",
-            &hex64('a'),
-            17,
-        )],
-    )
-    .expect("step");
-    let err = tape.push(overlapping).expect_err("equal ordering key");
-    assert!(
-        matches!(err, TapeError::OrderingRegression { .. }),
-        "got {err}"
+            hex64('a'),
+            ordering(17, "OUTCOME-17"),
+            Vec::new(),
+        )
+        .expect("step item"),
     );
+    let err = tape.push_link(overlapping).expect_err("equal ordering key");
+    assert_eq!(
+        err,
+        TapeError::OrderingRegression {
+            previous: ordering(17, "OUTCOME-17"),
+            pushed: ordering(17, "OUTCOME-17"),
+        }
+    );
+    assert_eq!(tape.event_count(), 8, "the refused link must not be kept");
 }
 
 #[test]
-fn a_sealed_tape_takes_no_further_step_or_seal() {
+fn a_sealed_tape_takes_no_further_link_or_seal() {
     let mut sealed = tape();
     assert_eq!(
-        sealed.push(full_step(50)).expect_err("push after seal"),
+        sealed
+            .push_link(full_chain(50).remove(0))
+            .expect_err("push after seal"),
         TapeError::Sealed
     );
     assert_eq!(
@@ -606,36 +660,17 @@ fn a_sealed_tape_takes_no_further_step_or_seal() {
 fn fingerprint_change_is_located_exactly() {
     let left = tape();
 
-    let mut right = DecisionTape::new();
-    right.push(full_step(10)).expect("push");
-    let mutated = DecisionStep::new(
-        vec![event("fact-a"), event("fact-b")],
-        vec![
-            item(StepKind::CandidateTransition, "cand-1", &hex64('a'), 30),
-            item(StepKind::ScenarioRevision, "scn-1", &hex64('b'), 31),
-            item(StepKind::EntryPmIntent, "intent-1", &hex64('c'), 32),
-            item_with(
-                StepKind::CapitalDecision,
-                "cap-1",
-                &hex64('d'),
-                33,
-                vec![number("reserved", 1_250_000, 2)],
-            ),
-            item_with(
-                StepKind::OrderIntent,
-                "ord-1",
-                // Same id, same ordering, same numbers — only the meaning moved.
-                &hex64('9'),
-                34,
-                vec![number("qty", 10, 0), number("limit_price", 71_500, 0)],
-            ),
-            item(StepKind::Fill, "fill-1", &hex64('f'), 35),
-            item(StepKind::PositionMutation, "pos-1", &hex64('0'), 36),
-            item(StepKind::Outcome, "out-1", &hex64('1'), 37),
-        ],
-    )
-    .expect("step");
-    right.push(mutated).expect("push");
+    let mut links: Vec<TapeLink> = full_chain(10).into_iter().chain(full_chain(30)).collect();
+    // The second chain's order: same id, same key, same numbers — only the
+    // meaning moved.
+    links[12].item = item_with(
+        StepKind::OrderIntent,
+        "ord-30",
+        &hex64('9'),
+        34,
+        vec![number("qty", 10, 0), number("limit_price", 71_500, 0)],
+    );
+    let mut right = tape_of(links);
     right.seal(terminal(), &opening()).expect("seal");
 
     let diff = left.compare(&right, &NumericTolerance::exact());
@@ -646,7 +681,7 @@ fn fingerprint_change_is_located_exactly() {
     );
     assert_eq!(diff.fingerprint_divergences.len(), 1);
     let divergence = &diff.fingerprint_divergences[0];
-    assert_eq!(divergence.step_index, 1);
+    assert_eq!(divergence.link_index, 12);
     assert_eq!(divergence.kind, StepKind::OrderIntent);
     assert_eq!(divergence.left, hex64('e'));
     assert_eq!(divergence.right, hex64('9'));
@@ -654,222 +689,112 @@ fn fingerprint_change_is_located_exactly() {
 }
 
 #[test]
-fn semantic_fingerprints_are_listed_in_causal_order() {
+fn semantic_fingerprints_are_listed_in_log_order() {
     let tape = tape();
     let entries = tape.semantic_fingerprints();
     assert_eq!(entries.len(), 16);
-    assert_eq!(entries[0].step_index, 0);
+    assert_eq!(entries[0].link_index, 0);
     assert_eq!(entries[0].kind, StepKind::CandidateTransition);
     assert_eq!(entries[7].kind, StepKind::Outcome);
-    assert_eq!(entries[8].step_index, 1);
+    assert_eq!(entries[8].link_index, 8);
     assert_eq!(entries[8].kind, StepKind::CandidateTransition);
 }
 
-// ── §10 axis 2: causal shape divergence ──────────────────────────────────────
+// ── §10 axis 2: causal record divergence ─────────────────────────────────────
 
 #[test]
 fn a_missing_link_is_reported_as_the_first_causal_divergence() {
-    let mut left = DecisionTape::new();
-    left.push(full_step(10)).expect("push");
+    let left = tape_of(full_chain(10));
 
-    let mut right = DecisionTape::new();
-    right
-        .push(
-            DecisionStep::new(
-                vec![event("fact-a"), event("fact-b")],
-                vec![
-                    item(StepKind::CandidateTransition, "cand-1", &hex64('a'), 10),
-                    item(StepKind::ScenarioRevision, "scn-1", &hex64('b'), 11),
-                    item(StepKind::EntryPmIntent, "intent-1", &hex64('c'), 12),
-                    item_with(
-                        StepKind::OrderIntent,
-                        "ord-1",
-                        &hex64('e'),
-                        14,
-                        vec![number("qty", 10, 0), number("limit_price", 71_500, 0)],
-                    ),
-                    item(StepKind::Fill, "fill-1", &hex64('f'), 15),
-                    item(StepKind::PositionMutation, "pos-1", &hex64('0'), 16),
-                    item(StepKind::Outcome, "out-1", &hex64('1'), 17),
-                ],
-            )
-            .expect("step without a capital decision"),
-        )
-        .expect("push");
+    // The same decision with the capital brain out of the loop: the order is
+    // caused by the intent itself.
+    let mut links = full_chain(10);
+    links.remove(3);
+    links[3].parent = Some(links[2].link_id.clone());
+    let right = tape_of(links);
 
     let diff = left.compare(&right, &NumericTolerance::exact());
     assert_eq!(diff.event_count_mismatch, Some((8, 7)));
-    assert_eq!(
-        diff.first_causal_divergence,
-        Some((0, "capital_decision.presence"))
-    );
+    assert_eq!(diff.first_causal_divergence, Some((3, "link_id")));
+    // Past the missing link each position holds links of two kinds, which are
+    // not two versions of one decision: no fingerprint or number is compared.
+    assert!(diff.fingerprint_divergences.is_empty(), "{diff:?}");
+    assert!(diff.numeric_divergences.is_empty(), "{diff:?}");
+}
+
+#[test]
+fn a_different_parent_is_a_causal_divergence() {
+    let left = tape_of(full_chain(10));
+
+    // Every link where it was, but the order caused by the intent while the
+    // capital decision stays a leaf of its own.
+    let mut links = full_chain(10);
+    links[4].parent = Some(links[2].link_id.clone());
+    let right = tape_of(links);
+
+    let diff = left.compare(&right, &NumericTolerance::exact());
+    assert_eq!(diff.event_count_mismatch, None);
+    assert_eq!(diff.first_causal_divergence, Some((4, "parent")));
+    assert_eq!(left.step_count(), 1);
+    assert_eq!(right.step_count(), 2, "the capital decision is now a leaf");
 }
 
 #[test]
 fn a_different_id_and_a_different_market_fact_are_causal_divergences() {
-    let mut left = DecisionTape::new();
-    left.push(
-        DecisionStep::new(
-            vec![event("fact-a")],
-            vec![item(
-                StepKind::CandidateTransition,
-                "cand-1",
-                &hex64('a'),
-                10,
-            )],
-        )
-        .expect("step"),
-    )
-    .expect("push");
-
-    let mut right = DecisionTape::new();
-    right
-        .push(
-            DecisionStep::new(
-                vec![event("fact-a")],
-                vec![item(
-                    StepKind::CandidateTransition,
-                    "cand-2",
-                    &hex64('a'),
-                    10,
-                )],
-            )
-            .expect("step"),
-        )
-        .expect("push");
+    let left = tape_of([root("cand-1", "fact-a", 10)]);
     assert_eq!(
-        left.compare(&right, &NumericTolerance::exact())
-            .first_causal_divergence,
-        Some((0, "candidate_transition.id"))
+        left.compare(
+            &tape_of([root("cand-2", "fact-a", 10)]),
+            &NumericTolerance::exact()
+        )
+        .first_causal_divergence,
+        Some((0, "link_id"))
     );
-
-    let mut other_fact = DecisionTape::new();
-    other_fact
-        .push(
-            DecisionStep::new(
-                vec![event("fact-z")],
-                vec![item(
-                    StepKind::CandidateTransition,
-                    "cand-1",
-                    &hex64('a'),
-                    10,
-                )],
-            )
-            .expect("step"),
-        )
-        .expect("push");
     assert_eq!(
-        left.compare(&other_fact, &NumericTolerance::exact())
-            .first_causal_divergence,
+        left.compare(
+            &tape_of([root("cand-1", "fact-z", 10)]),
+            &NumericTolerance::exact()
+        )
+        .first_causal_divergence,
         Some((0, "market_fact_ids"))
     );
 }
 
 #[test]
 fn a_different_ordering_key_is_a_causal_divergence() {
-    let mut left = DecisionTape::new();
-    left.push(
-        DecisionStep::new(
-            vec![event("fact-a")],
-            vec![item(
-                StepKind::CandidateTransition,
-                "cand-1",
-                &hex64('a'),
-                10,
-            )],
-        )
-        .expect("step"),
-    )
-    .expect("push");
-
-    let mut right = DecisionTape::new();
-    right
-        .push(
-            DecisionStep::new(
-                vec![event("fact-a")],
-                vec![item(
-                    StepKind::CandidateTransition,
-                    "cand-1",
-                    &hex64('a'),
-                    11,
-                )],
-            )
-            .expect("step"),
-        )
-        .expect("push");
+    let left = tape_of([root("cand-1", "fact-a", 10)]);
+    let right = tape_of([root("cand-1", "fact-a", 11)]);
 
     assert_eq!(
         left.compare(&right, &NumericTolerance::exact())
             .first_causal_divergence,
-        Some((0, "candidate_transition.ordering"))
+        Some((0, "ordering"))
     );
 }
 
 #[test]
-fn a_shorter_tape_is_reported_as_a_step_count_divergence() {
+fn a_shorter_log_is_reported_as_a_link_count_divergence() {
     let long = tape();
-    let mut short = DecisionTape::new();
-    short.push(full_step(10)).expect("push");
+    let mut short = tape_of(full_chain(10));
     short.seal(terminal(), &opening()).expect("seal");
 
     let diff = long.compare(&short, &NumericTolerance::exact());
     assert_eq!(diff.event_count_mismatch, Some((16, 8)));
-    assert_eq!(diff.first_causal_divergence, Some((1, "step_count")));
+    assert_eq!(diff.first_causal_divergence, Some((8, "link_count")));
     assert!(diff.terminal_accounting.is_ok());
 }
 
 #[test]
 fn an_earlier_divergence_wins_over_a_length_mismatch() {
-    // `GPT-AUTO-CHECK-0019` P1-3: a tape that both diverges at step 0 and stops
-    // early must report step 0, not the position where it ran out of steps.
-    let mut left = DecisionTape::new();
-    left.push(
-        DecisionStep::new(
-            vec![event("fact-a")],
-            vec![item(
-                StepKind::CandidateTransition,
-                "cand-1",
-                &hex64('a'),
-                10,
-            )],
-        )
-        .expect("step"),
-    )
-    .expect("push");
-    left.push(
-        DecisionStep::new(
-            vec![event("fact-b")],
-            vec![item(
-                StepKind::CandidateTransition,
-                "cand-2",
-                &hex64('a'),
-                20,
-            )],
-        )
-        .expect("step"),
-    )
-    .expect("push");
-
-    let mut right = DecisionTape::new();
-    right
-        .push(
-            DecisionStep::new(
-                vec![event("fact-z")],
-                vec![item(
-                    StepKind::CandidateTransition,
-                    "cand-9",
-                    &hex64('a'),
-                    10,
-                )],
-            )
-            .expect("step"),
-        )
-        .expect("push");
+    // `GPT-AUTO-CHECK-0019` P1-3: a log that both diverges at link 0 and stops
+    // early must report link 0, not the position where it ran out of links.
+    let left = tape_of([root("cand-1", "fact-a", 10), root("cand-2", "fact-b", 20)]);
+    let right = tape_of([root("cand-9", "fact-z", 10)]);
 
     let diff = left.compare(&right, &NumericTolerance::exact());
     assert_eq!(
         diff.first_causal_divergence,
-        Some((0, "market_fact_ids")),
+        Some((0, "link_id")),
         "the earliest real divergence, not the missing tail"
     );
     // The length mismatch is still reported, on its own axis.
@@ -879,7 +804,7 @@ fn an_earlier_divergence_wins_over_a_length_mismatch() {
 
 // ── §10 axis 4: numeric tolerance ────────────────────────────────────────────
 
-/// One-step tapes differing only in the `qty` of the order intent.
+/// Four-link tapes differing only in the `qty` of the order intent.
 fn numeric_pair(
     left_raw: i128,
     left_scale: u8,
@@ -887,7 +812,7 @@ fn numeric_pair(
     right_scale: u8,
 ) -> (DecisionTape, DecisionTape) {
     let build = |raw: i128, scale: u8| {
-        let step = DecisionStep::new(
+        let mut tape = tape_of(linked(
             vec![event("fact-a")],
             vec![
                 item(StepKind::CandidateTransition, "cand-1", &hex64('a'), 10),
@@ -901,10 +826,7 @@ fn numeric_pair(
                     vec![number("qty", raw, scale)],
                 ),
             ],
-        )
-        .expect("step");
-        let mut tape = DecisionTape::new();
-        tape.push(step).expect("push");
+        ));
         // Both runs are closed: the numeric axis is what these goldens are
         // about, and an unsealed pair would diverge on axis 5 instead.
         tape.seal(terminal(), &opening()).expect("seal");
@@ -933,7 +855,7 @@ fn numeric_outside_tolerance_reports_the_delta_and_the_allowance() {
     let diff = left.compare(&right, &tolerance);
     assert_eq!(diff.numeric_divergences.len(), 1);
     let divergence = &diff.numeric_divergences[0];
-    assert_eq!(divergence.step_index, 0);
+    assert_eq!(divergence.link_index, 3);
     assert_eq!(divergence.kind, StepKind::OrderIntent);
     assert_eq!(divergence.label, "qty");
     assert_eq!(divergence.left_raw, Some(1_000));
@@ -977,37 +899,21 @@ fn a_rescaled_number_is_a_divergence_and_is_never_silently_converted() {
 
 #[test]
 fn a_label_only_one_run_recorded_is_a_divergence() {
-    let with_label = {
-        let step = DecisionStep::new(
+    let scored = |numeric: Vec<NumericObservation>| {
+        tape_of([TapeLink::new(
+            None,
             vec![event("fact-a")],
-            vec![item_with(
+            item_with(
                 StepKind::CandidateTransition,
                 "cand-1",
                 &hex64('a'),
                 10,
-                vec![number("score", 55, 0)],
-            )],
-        )
-        .expect("step");
-        let mut tape = DecisionTape::new();
-        tape.push(step).expect("push");
-        tape
+                numeric,
+            ),
+        )])
     };
-    let without_label = {
-        let step = DecisionStep::new(
-            vec![event("fact-a")],
-            vec![item(
-                StepKind::CandidateTransition,
-                "cand-1",
-                &hex64('a'),
-                10,
-            )],
-        )
-        .expect("step");
-        let mut tape = DecisionTape::new();
-        tape.push(step).expect("push");
-        tape
-    };
+    let with_label = scored(vec![number("score", 55, 0)]);
+    let without_label = scored(Vec::new());
 
     let tolerance = NumericTolerance::with_default(u128::MAX);
     let diff = with_label.compare(&without_label, &tolerance);
@@ -1055,9 +961,7 @@ fn terminal_accounting_invariant_holds_and_fails_closed() {
 #[test]
 fn terminal_accounting_divergence_names_every_axis_that_moved() {
     let left = tape();
-    let mut right = DecisionTape::new();
-    right.push(full_step(10)).expect("push");
-    right.push(full_step(30)).expect("push");
+    let mut right = two_chains();
     right
         .seal(
             TerminalAccounting::new(8_000, 1_000, 1_100, 0, -21, -79, 2).expect("terminal"),
@@ -1081,9 +985,7 @@ fn terminal_accounting_divergence_names_every_axis_that_moved() {
 #[test]
 fn an_unsealed_tape_is_not_zero_books() {
     let sealed = tape();
-    let mut unsealed = DecisionTape::new();
-    unsealed.push(full_step(10)).expect("push");
-    unsealed.push(full_step(30)).expect("push");
+    let unsealed = two_chains();
 
     let diff = sealed.compare(&unsealed, &NumericTolerance::exact());
     assert_eq!(
@@ -1096,9 +998,7 @@ fn an_unsealed_tape_is_not_zero_books() {
     assert!(!diff.is_identical());
 
     // `GPT-AUTO-CHECK-0016` P0-2: two unclosed runs are not agreement either.
-    let mut other_unsealed = DecisionTape::new();
-    other_unsealed.push(full_step(10)).expect("push");
-    other_unsealed.push(full_step(30)).expect("push");
+    let other_unsealed = two_chains();
     let diff = unsealed.compare(&other_unsealed, &NumericTolerance::exact());
     assert_eq!(
         diff.terminal_accounting,
@@ -1120,8 +1020,7 @@ fn a_broken_terminal_accounting_cannot_be_sealed() {
     // `GPT-AUTO-CHECK-0016` P0-1 / IN-0023: 8,000 + 1,000 + 1,100 + 0 - 20 - 80
     // is 10,000, so an opening of 9,000 does not balance and the run may not
     // become a completed one.
-    let mut direct = DecisionTape::new();
-    direct.push(full_step(10)).expect("push");
+    let mut direct = tape_of(full_chain(10));
     assert_eq!(
         direct
             .seal(terminal(), &opening_of(9_000))
@@ -1144,8 +1043,7 @@ fn a_broken_terminal_accounting_cannot_be_sealed() {
     );
 
     // External flows are part of the equation: 9,500 + 700 - 200 == 10,000.
-    let mut flows = DecisionTape::new();
-    flows.push(full_step(10)).expect("push");
+    let mut flows = tape_of(full_chain(10));
     flows
         .seal(
             terminal(),
@@ -1173,7 +1071,7 @@ fn a_broken_terminal_accounting_cannot_be_sealed() {
     // no terminal accounting seals nothing.
     let no_opening = json.replacen(",\"opening\":{", ",\"unused\":{", 1);
     assert!(serde_json::from_str::<DecisionTape>(&no_opening).is_err());
-    let hand_written = r#"{"steps":[],"terminal":null,"opening":{"opening_cash":0,"external_inflows":0,"external_outflows":0,"scale":2}}"#;
+    let hand_written = r#"{"links":[],"terminal":null,"opening":{"opening_cash":0,"external_inflows":0,"external_outflows":0,"scale":2}}"#;
     let err = serde_json::from_str::<DecisionTape>(hand_written).expect_err("opening without seal");
     assert!(err.to_string().contains("seals nothing"), "got {err}");
 }
@@ -1215,30 +1113,36 @@ fn tape_wire_round_trips() {
 fn tape_wire_refuses_unknown_fields_and_smuggled_shapes() {
     let json = serde_json::to_string(&tape()).expect("serialize");
 
-    let with_unknown = json.replacen("{\"steps\"", "{\"trust_me\":1,\"steps\"", 1);
+    let with_unknown = json.replacen("{\"links\"", "{\"trust_me\":1,\"links\"", 1);
     let err = serde_json::from_str::<DecisionTape>(&with_unknown).expect_err("unknown field");
     assert!(err.to_string().contains("trust_me"), "got {err}");
 
-    // A link filed under the wrong slot is refused rather than relocated.
-    let relocated = json.replacen(
-        "\"fill\":{\"kind\":\"FILL\"",
-        "\"fill\":{\"kind\":\"OUTCOME\"",
+    // An item relabelled under its link is refused rather than trusted: the
+    // link id still names the kind the item was issued as.
+    let relabelled = json.replacen(
+        "\"item\":{\"kind\":\"FILL\"",
+        "\"item\":{\"kind\":\"OUTCOME\"",
         1,
     );
-    let err = serde_json::from_str::<DecisionTape>(&relocated).expect_err("slot mismatch");
-    assert!(err.to_string().contains("step kind mismatch"), "got {err}");
+    assert_ne!(relabelled, json, "the fill must be on the wire");
+    let err = serde_json::from_str::<DecisionTape>(&relabelled).expect_err("kind relabelled");
+    assert!(
+        err.to_string()
+            .contains("FILL:fill-10 must be <KIND_CODE>:<item id>"),
+        "got {err}"
+    );
 }
 
 #[test]
 fn tape_wire_revalidates_the_ordering_rule() {
-    // Hand-built: two steps whose ordering keys go backwards. A tape that only
+    // Hand-built: two links whose ordering keys go backwards. A tape that only
     // assigned the vector would accept this.
     let json = r#"{
-      "steps": [
-        {"market_fact_ids":["fact-a"],
-         "candidate_transition":{"kind":"CANDIDATE_TRANSITION","id":"cand-2","semantic_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ordering":{"engine_delivery_seq":30,"priority_class":2,"source_seq":30,"stable_id":"s2"},"numeric":[]}},
-        {"market_fact_ids":["fact-a"],
-         "candidate_transition":{"kind":"CANDIDATE_TRANSITION","id":"cand-1","semantic_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ordering":{"engine_delivery_seq":10,"priority_class":2,"source_seq":10,"stable_id":"s1"},"numeric":[]}}
+      "links": [
+        {"link_id":"CANDIDATE_TRANSITION:cand-2","parent":null,"after":null,"market_fact_ids":["fact-a"],
+         "item":{"kind":"CANDIDATE_TRANSITION","id":"cand-2","semantic_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ordering":{"engine_delivery_seq":30,"priority_class":2,"source_seq":30,"stable_id":"s2"},"numeric":[]}},
+        {"link_id":"CANDIDATE_TRANSITION:cand-1","parent":null,"after":null,"market_fact_ids":["fact-a"],
+         "item":{"kind":"CANDIDATE_TRANSITION","id":"cand-1","semantic_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ordering":{"engine_delivery_seq":10,"priority_class":2,"source_seq":10,"stable_id":"s1"},"numeric":[]}}
       ],
       "terminal": null
     }"#;
@@ -1390,9 +1294,7 @@ fn repro_capsule_matches_only_its_own_tape() {
     let capsule = ReproCapsule::try_from(capsule_draft()).expect("capsule");
     assert!(capsule.matches(&tape()));
 
-    let mut different_books = DecisionTape::new();
-    different_books.push(full_step(10)).expect("push");
-    different_books.push(full_step(30)).expect("push");
+    let mut different_books = two_chains();
     different_books
         .seal(
             TerminalAccounting::new(8_001, 1_000, 1_100, 0, -20, -80, 2).expect("terminal"),
@@ -1404,9 +1306,7 @@ fn repro_capsule_matches_only_its_own_tape() {
         "same decisions, different books is not a reproduction"
     );
 
-    let mut unsealed = DecisionTape::new();
-    unsealed.push(full_step(10)).expect("push");
-    unsealed.push(full_step(30)).expect("push");
+    let unsealed = two_chains();
     assert!(!capsule.matches(&unsealed));
 }
 
@@ -1608,15 +1508,20 @@ fn replay_hash_parse_refuses_a_malformed_digest() {
 
 #[test]
 fn decision_tape_pinned_causal_hash() {
+    // Pinned under rule `golden_decision_tape.v2`: the link log, each link
+    // framed with its id, parent, `after`, its own facts and its item. Both
+    // digests moved with the rule on purpose, and an independent
+    // re-implementation of the framing gives the same two values;
+    // `golden_tape_paths` re-derives the genesis and a two-link tape in-test.
     assert_eq!(
         DecisionTape::new().causal_hash(),
-        "e63f9551a352a313490201c0a0f10e9665fd945a45f7ff52fb8a0f37fbdf4d15",
+        "9f052439f6841d3ae375207b5d071c0c8a468859a87a9eef96ef7067a5cc87d3",
         "empty-tape genesis digest"
     );
     assert_eq!(
         tape().causal_hash(),
-        "20c85fc0d4aa775b78cc8bb2289f86f6cd0aa531f830c8348dd1e1624dedcb8c",
-        "two-step tape digest"
+        "79562da08c43f25ebf8369685c69e484b4942ebddf58cacaffa6e9e9687826a0",
+        "two-chain, sixteen-link tape digest"
     );
     assert_eq!(
         terminal().accounting_hash(),
@@ -1806,9 +1711,7 @@ fn determinism_reproduced_when_hash_and_tape_agree() {
 #[test]
 fn same_replay_hash_with_a_different_tape_is_a_determinism_failure() {
     let hash = ReplayHash::derive(&replay_input(replay_draft()));
-    let mut drifted = DecisionTape::new();
-    drifted.push(full_step(10)).expect("push");
-    drifted.push(full_step(30)).expect("push");
+    let mut drifted = two_chains();
     drifted
         .seal(
             TerminalAccounting::new(7_999, 1_000, 1_100, 0, -20, -80, 2).expect("terminal"),
@@ -1836,8 +1739,7 @@ fn different_replay_hashes_are_not_a_determinism_claim() {
     other.seed = 99;
     let right = ReplayHash::derive(&replay_input(other));
 
-    let mut drifted = DecisionTape::new();
-    drifted.push(full_step(10)).expect("push");
+    let drifted = tape_of(full_chain(10));
 
     let verdict =
         DeterminismVerdict::check(&left, &tape(), &right, &drifted, &NumericTolerance::exact());
@@ -1858,12 +1760,7 @@ fn two_unsealed_runs_are_not_a_determinism_claim() {
     // `GPT-AUTO-CHECK-0016` P0-2: same replay hash, byte-identical decisions,
     // but neither run closed its books — that is not a reproduction.
     let hash = ReplayHash::derive(&replay_input(replay_draft()));
-    let unsealed = || {
-        let mut tape = DecisionTape::new();
-        tape.push(full_step(10)).expect("push");
-        tape.push(full_step(30)).expect("push");
-        tape
-    };
+    let unsealed = two_chains;
     let left = unsealed();
     let right = unsealed();
     assert_eq!(

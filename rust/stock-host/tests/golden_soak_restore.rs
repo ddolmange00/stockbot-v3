@@ -12,7 +12,7 @@ use stock_runtime::replay::{ORDERING_RULE_V1, ReplayHashDraft, ReplayHashInput};
 use stock_runtime::restore::*;
 use stock_runtime::soak::*;
 use stock_runtime::{
-    CapitalOpening, DecisionStep, DecisionTape, ReplayHash, StepItem, StepKind, TerminalAccounting,
+    CapitalOpening, DecisionTape, ReplayHash, StepItem, StepKind, TapeLink, TerminalAccounting,
 };
 
 #[path = "support/fault_soak.rs"]
@@ -25,28 +25,28 @@ const MIB: u64 = 1_048_576;
 fn replay(record: &OrderRecord) -> DecisionTape {
     // Decision fingerprints are derived from the state actually read back.
     let fingerprint = hex::encode(Sha256::digest(serde_json::to_vec(record).unwrap()));
+    // One chain of eight links, each caused by the one before it; only the
+    // root reads the restored fact.
     let mut tape = DecisionTape::new();
-    tape.push(
-        DecisionStep::new(
-            vec![EventId::new("restored-fact").unwrap()],
-            StepKind::ALL
-                .iter()
-                .enumerate()
-                .map(|(i, kind)| {
-                    StepItem::new(
-                        *kind,
-                        kind.code(),
-                        &fingerprint,
-                        ordering(i as u64 + 1),
-                        vec![],
-                    )
-                    .unwrap()
-                })
-                .collect(),
+    let mut parent = None;
+    for (i, kind) in StepKind::ALL.iter().enumerate() {
+        let item = StepItem::new(
+            *kind,
+            kind.code(),
+            &fingerprint,
+            ordering(i as u64 + 1),
+            vec![],
         )
-        .unwrap(),
-    )
-    .unwrap();
+        .unwrap();
+        let facts = if i == 0 {
+            vec![EventId::new("restored-fact").unwrap()]
+        } else {
+            vec![]
+        };
+        let link = TapeLink::new(parent.take(), facts, item);
+        parent = Some(link.link_id.clone());
+        tape.push_link(link).unwrap();
+    }
     tape.seal(
         TerminalAccounting::new(1_000, 0, 0, 0, 0, 0, 0).unwrap(),
         &CapitalOpening::new(1_000, 0, 0, 0).unwrap(),

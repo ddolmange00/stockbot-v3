@@ -260,14 +260,59 @@ pub enum TapeError {
     #[error("duplicate numeric label: {0}")]
     DuplicateNumericLabel(String),
 
-    /// A step was appended whose lowest ordering key is not strictly after the
-    /// previous step's highest one (`IN-0021`).
+    /// A link was recorded whose ordering key is not strictly after the key of
+    /// the last link on the tape (`IN-0021`, rule `golden_decision_tape.v2`).
     #[error("ordering key regression: pushed {pushed:?} is not after {previous:?}")]
     OrderingRegression {
-        /// Highest ordering key already on the tape.
+        /// Ordering key of the last link already on the tape.
         previous: OrderingKey,
-        /// Lowest ordering key of the refused step.
+        /// Ordering key of the refused link.
         pushed: OrderingKey,
+    },
+
+    /// A second tape link under a `link_id` already recorded.
+    ///
+    /// Refused rather than merged: a link is identified by the item it names,
+    /// and a tape cannot tell a repeat the producer should not have emitted
+    /// from a different link claiming the same identity.
+    #[error("duplicate tape link id: {0}")]
+    DuplicateLinkId(String),
+
+    /// A tape link names a parent that is not recorded before it — a decision
+    /// whose cause the run did not record, or recorded only afterwards.
+    #[error("tape link {link} names parent {parent}, which is not recorded before it")]
+    UnknownParent {
+        /// The link whose parent is missing.
+        link: String,
+        /// The parent id it named.
+        parent: String,
+    },
+
+    /// A tape link names an `after` predecessor that is not recorded before
+    /// it — a position-management decision that claims to follow a position
+    /// mutation which has not happened.
+    #[error("tape link {link} follows {after}, which is not recorded before it")]
+    UnknownAfter {
+        /// The link whose predecessor is missing.
+        link: String,
+        /// The predecessor id it named.
+        after: String,
+    },
+
+    /// A tape link's kind does not come strictly after its parent's in
+    /// `StepKind` order — a fill caused by a fill, an order caused by a fill.
+    #[error(
+        "tape link {child} ({child_kind}) cannot be caused by {parent} ({parent_kind}): a child's kind comes strictly after its parent's"
+    )]
+    LinkKindOrder {
+        /// The parent link.
+        parent: String,
+        /// The child link.
+        child: String,
+        /// Contract code of the parent's kind.
+        parent_kind: &'static str,
+        /// Contract code of the child's kind.
+        child_kind: &'static str,
     },
 
     /// A terminal accounting failed `IMP-40` §8 capital conservation against
