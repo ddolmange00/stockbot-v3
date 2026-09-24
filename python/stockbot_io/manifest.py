@@ -80,6 +80,8 @@ class JobManifest:
     id_scheme: str = "raw"
     #: symbol master 가 판정하지 못해 커밋에서 빠진 심볼과 사유. 조용히 버리지 않는다.
     unresolved_symbols: list[str] = field(default_factory=list)
+    #: 행으로 만들지 않은 항목과 사유(시장 맥락 job — 창 밖 수신·값 없음·이미 커밋된 다른 값 등).
+    skipped: list[str] = field(default_factory=list)
     #: 커밋 뒤 같은 파티션에 돌린 lake gc 의 결과(`run_partition_gc`). `None` = 부르지도 않았다 —
     #: dry-run · 커밋 없음 · `--no-gc`. 어느 쪽인지는 `dry_run`·`committed` 가 말한다.
     #: pin 상태를 모르면 `{"skipped": …}` 로 보존하고, 실패는 `{"error": …}` 다. 어느 쪽이든

@@ -27,6 +27,24 @@
   - (IN-0031) 충돌 격리 3등급 = tolerance-equivalent / material / malformed · material = 자동 winner 금지, authority 별 정책(REQUIRED → ABSTAIN) · 충돌 해소 규칙도 versioned·replay 포함.
   - (IN-0046) provider 예산: registry 에 req/sec·concurrent·일/월 quota·월 비용 + budget priority(REQUIRED live truth > active enrichment > optional research) · retry 는 shared limiter 로 quota storm 차단 · 비용 초과 예상 시 optional 부터 degrade.
   - (IN-0091) provider 장애 drill: timeout·429·auth fail·malformed·stale cache·partial batch·fallback 충돌을 fault profile 로 정의하고 profile 마다 어느 capability 가 DEGRADED/STALE/NOT_READY 인지 기대표 고정 · 무관 capability 와 보유 포지션 보호는 계속 동작, 원복 hysteresis 검증 · drill 은 shadow/live-dry 에서 주기 실행.
+- [ ] DAT-22 `[R]` 시장 맥락 feature 수집(KIS 시세·CNN) → lake `features` → 데스크 위젯·러너 관찰(대표님 2026-09-24 "kis api잘 뜯어서 필요한 데이터 가져와 … 매매에도 배선시키자 국장뿐 아니라 해외도 같이" · "그 데이터들 전부 자동매매 봇에 들어가야 해"). 판단 가중 0 — 러너는 선택 capability 로 읽고 결정 테이프에 각인만 하며, 가중은 L1 측정 뒤 별도 결정.
+  - 저장(완료, d2): `lake/features/features/market=<KR|US>/scope=MARKET/period=<ts_ns 의 UTC 달>` · `instrument_id` = `MKT:KR`·`MKT:US`(닫힌 집합, 러너 합의 2026-09-24) · 키 = (instrument_id, ts_ns, feature_id, feature_version) · 행 규칙 = `stock_domain::feature_rows`(kind 별 값 열 · 쓰기 품질 HEALTHY/DEGRADED ↔ MISSING/UNSUPPORTED, STALE 은 읽는 쪽 판정 · 원천 충돌은 행을 쓰지 않고 job manifest `skipped` · 2000 ≤ ts ≤ available < 2100 · 한 커밋 한 키 한 값) · **추가만 허용**(커밋된 행을 빼거나 바꾸면 바인딩 거부, 같은 순간 정정은 표현 불가 — 첫 수신이 남음) · 바인딩 `stockcore.lake_commit_features`/`lake_read_features`/`market_features_partition`.
+  - 명명 규칙: `<시장>_<계열>_<이름>` — 계열 = `mkt`(시장 수준 지수·게이지) · `breadth`(종목 수) · `preopen`(장전 예상) · `flow`(수급) · `rate`(금리). 러너 capability 이름은 이 id 에서 기계적으로 유도(runtime 소유).
+  - 시각 의미: 장중 스냅샷 `ts_ns` = 응답 수신 시각(KIS 응답에 시각 필드 없음) · 일봉 `ts_ns` = 그 거래일 정규장 개장(봉 라벨 규칙), 값 = 그날 종가, **요청일보다 앞선 거래일만**(장중 당일 행은 확정 아님) · CNN `ts_ns` = CNN 이 밝힌 시각 · 모든 행 `available_at_ns` = 응답 수신 시각.
+  - v1 feature(2026-09-24 KIS 실호출 확인분):
+
+    | feature_id | kind(단위) | 원천 | 묶음·주기 | 낡음(읽는 쪽 제안) |
+    |---|---|---|---|---|
+    | `kr_breadth_{kospi,kosdaq}_{adv,dec,unch,limit_up,limit_down}` | QTY(종목 수) | KIS `FHPUP02100000` 0001·1001 | intraday · 장중 5분 | 15분 |
+    | `kr_breadth_{kospi,kosdaq}_adv_ratio` | RATIO(0~1, 상승/(상승+하락)) | 같은 응답에서 산출 | intraday | 15분 |
+    | `kr_mkt_vkospi` · `kr_mkt_kospi` · `kr_mkt_kosdaq` | STAT(지수 수준) | KIS `FHPUP02120000` 0503·0001·1001 일별 100거래일 | daily · 매일 07:30 KST | 36시간 |
+    | `kr_preopen_{kospi,kosdaq}_exp_change_pct` | RATIO(%) | KIS `FHKUP11750000` | preopen · 08:30~09:00 창 안에서만 | 창 끝까지 |
+    | `kr_preopen_{kospi,kosdaq}_exp_{adv,unch,dec}` | QTY | 같은 응답 | preopen | 창 끝까지 |
+    | `us_mkt_fear_greed_cnn` | STAT(0~100) | CNN graphdata(현재 + 1년 일별) | 매시 | 36시간 |
+    | `us_mkt_fear_greed_cnn_{momentum,strength,breadth,put_call,volatility,junk_bond,safe_haven}` | STAT(0~100) | 같은 응답의 구성 7지표 현재 점수 | 매시 | 36시간 |
+
+  - 실측으로 보류(조회 조건 확인 전 수집 안 함): VKOSPI 장중(KIS 현재값 = 전일 종가 — 장중 갱신 없음) · 채권금리 `FHPST07020000`(output2 앞 11행 필드 밀림, 국고 3/10년·회사채 포함 — 정상 행만 가능) · 풋/콜 `FHPIF05030100`(행사가 100개만, ATM 구간 누락) · 프로그램매매 `FHPPG04600101`(당일 대신 전일 19:36~20:05 행) · 시장별 투자자 `FHPTJ04030000`(문서 예시 999/S001 만 값, 코드 뜻 미확인) · 신고가·신저가(`FHPST01870000` 은 순위 30행 — 개수 아님).
+  - 잔여: ① KOSPI 공포·탐욕 7지표 합성(`kr_mkt_fear_greed_kospi`, 1년 백분위·등가중 — 모멘텀·VKOSPI 는 위 일봉, 폭은 누적 필요, 풋/콜·신용·안전자산은 위 보류 해소 뒤) ② 데스크 위젯(stock-surface lake 읽기 조회 모델) ③ 스케줄 등록(Windows 작업 스케줄러 = 대표님 승인 대상) ④ 러너 배선(runtime 소유, S-8 뒤: 외부 feature 레지스트리 → lake 읽기 PIT → 선택 capability read set → 결정 테이프 → L1) ⑤ `semantic_abi.v1.json` `lake.layout` 항목에 시장 범위 feature 레이아웃 반영(계약 항목 — runtime 소유자와 같은 커밋) ⑥ 5분 주기 계보(`source_revisions`) 누적 크기 실측 뒤 압축 여부.
 - [ ] DAT-1 `[R]` 외국인·기관 순매수의 **종목 단면** 예측력 자체 검증(외부 문헌 부재). 통과 전 가중 0(구 AB-0002·S12-c).
 - [ ] DAT-2 `[R]` 섹터 RS 수치축(대표님 2026-09-15): 종목→섹터 매칭 후 섹터별 구성종목 수익률 평균(KRX 지수 불요, 일변화율). 대조 소스 = 아카이브 index_bars·KIS `FHPUP02140000`. 활성 패키지가 등급 4축 required 로 선언하면 `[100]`.
 - [ ] DAT-3 `[R]` KIS 신용잔고 일별추이 provider(구 RD-8.11①). 반대매매 압력 가설. 나머지 4종(ETF NAV·배당일정·체결강도·우선주 괴리)은 STR-9 배당일정만 취함.

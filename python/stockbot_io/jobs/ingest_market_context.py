@@ -1,0 +1,296 @@
+"""One-shot market-context ingest: KIS quote TRs or CNN → lake `features` (`plan/DAT.md` DAT-22).
+
+    python -m stockbot_io.jobs.ingest_market_context --provider kis --set intraday \\
+        --lake-root data/lake/features --token-cache-dir data/state [--dry-run | --commit]
+    python -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
+
+Default is dry-run (manifest to stdout, nothing written). Exit 0 = success/dry-run (also when a set
+produced no rows for a stated reason, e.g. the pre-open window is closed); 2 = provider or
+normalisation failure; 3 = lake failure.
+
+KIS keys come from the environment variable names ``KIS_QUOTE_APP_KEY`` · ``KIS_QUOTE_APP_SECRET`` ·
+``KIS_QUOTE_ENV`` · ``KIS_QUOTE_BASE_URL`` only (no env file is read); the token cache is the one
+the legacy runner uses (``--token-cache-dir``), so the per-key issuance limit is shared, not doubled.
+
+A generation is a snapshot of its partition (one UTC month of one market), so every commit reads
+the current generation and merges onto it: the first receipt of a key stands, a re-observation of
+the same value is dropped, and a different value for a committed key is not written — it is listed
+in the manifest ``skipped`` field (``features.v1`` cannot restate an instant). Several ``--set``
+values run in one process and one commit per partition, so the sets never race each other. gc runs
+after a durable commit under the same pin rules as the other jobs (``--pin-*``, ``--no-gc``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import stockcore
+
+from ..manifest import (
+    JobManifest,
+    add_gc_arguments,
+    gc_grace_ns_of,
+    run_partition_gc,
+    write_manifest,
+)
+from ..normalize.bars import NormalizeError
+from ..normalize.features import NormalizedFeatures
+from ..providers.base import ProviderError, RawRequest, source_revisions
+from ..providers.kis import KisQuoteClient, QuoteCredentials
+from ..providers.kr.kis_market_context import SETS, KisMarketContextProvider
+from ..providers.us.cnn_fear_greed import CnnFearGreedProvider
+
+DATASET = "features"
+EXIT_OK, EXIT_PROVIDER, EXIT_LAKE = 0, 2, 3
+WRITER_ID = "stockbot_io.market_context"
+KST = timezone(timedelta(hours=9))
+#: 값 비교에 쓰는 열 — 같으면 재관측(수신 시각만 다름), 다르면 첫 수신과 충돌.
+VALUE_COLUMNS = ("value_kind", "value", "value_raw", "value_scale", "quality")
+#: manifest 에 옮겨 적는 충돌 줄 상한(나머지는 건수로).
+MAX_CONFLICT_LINES = 50
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--provider", required=True, choices=["kis", "cnn"])
+    parser.add_argument(
+        "--set", dest="sets", action="append", choices=SETS, help="kis 묶음(여러 번 가능)"
+    )
+    parser.add_argument("--lake-root", required=True, help="lake features 루트(data/lake/features)")
+    parser.add_argument(
+        "--token-cache-dir", help="KIS 토큰 캐시 디렉터리(레거시 러너와 같은 data/state)"
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", dest="dry_run", action="store_true")
+    mode.add_argument("--commit", dest="dry_run", action="store_false")
+    parser.set_defaults(dry_run=True)
+    add_gc_arguments(parser)
+    return parser
+
+
+def key_of(row: dict[str, Any]) -> tuple[str, int, str, str]:
+    return row["instrument_id"], int(row["ts_ns"]), row["feature_id"], row["feature_version"]
+
+
+def merge_rows(
+    existing: list[dict[str, Any]], incoming: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int, int, list[str]]:
+    """커밋된 행 + 새 행. 반환 = (스냅샷, 추가 수, 재관측 수, 충돌 줄).
+
+    첫 수신이 남는다: 같은 키·같은 값은 재관측(수신 시각만 다름)이라 버리고, 같은 키·다른 값은 쓰지
+    않고 충돌로 적는다 — 커밋된 행을 바꾸는 커밋은 바인딩이 거부한다(추가만 허용).
+    """
+    merged = list(existing)
+    known = {key_of(row): row for row in existing}
+    added = reobserved = 0
+    conflicts: list[str] = []
+    for row in incoming:
+        key = key_of(row)
+        first = known.get(key)
+        if first is None:
+            merged.append(row)
+            known[key] = row
+            added += 1
+        elif all(first[column] == row[column] for column in VALUE_COLUMNS):
+            reobserved += 1
+        else:
+            conflicts.append(
+                f"{row['feature_id']} @ {row['ts_ns']}: 첫 수신 "
+                f"{_value_text(first)} 유지 — 새 값 {_value_text(row)} 은 쓰지 않음"
+            )
+    merged.sort(key=lambda row: (row["feature_id"], int(row["ts_ns"])))
+    return merged, added, reobserved, conflicts
+
+
+def _value_text(row: dict[str, Any]) -> str:
+    if row["value"] is not None:
+        return repr(row["value"])
+    if row["value_raw"] is not None:
+        return f"{row['value_raw']}e-{row['value_scale']}"
+    return row["quality"]
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    client: httpx.Client | None = None,
+    environ: dict[str, str] | None = None,
+    now_ns: Callable[[], int] = time.time_ns,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    args = build_parser().parse_args(argv)
+    if args.provider == "kis" and not args.sets:
+        print("[ingest_market_context] --provider kis 는 --set 이 필요하다", file=sys.stderr)
+        return EXIT_PROVIDER
+    if args.provider == "cnn" and args.sets:
+        print("[ingest_market_context] --set 은 kis 전용이다", file=sys.stderr)
+        return EXIT_PROVIDER
+    lake_root = Path(args.lake_root)
+    if lake_root.name != DATASET:
+        # canonical 루트를 주면 lake/canonical/features 가 생긴다 — features 는 lake/features 에만.
+        print(
+            f"[ingest_market_context] --lake-root 는 …/{DATASET} 여야 한다: {lake_root}",
+            file=sys.stderr,
+        )
+        return EXIT_LAKE
+    started = now_ns()
+    market = "KR" if args.provider == "kis" else "US"
+    zone = KST if market == "KR" else UTC
+    date_iso = datetime.fromtimestamp(started / 1_000_000_000, zone).date().isoformat()
+    timeframe = "+".join(args.sets) if args.sets else "cnn"
+    provider_name = "kis_quote" if args.provider == "kis" else "cnn_fear_greed"
+    version = (
+        KisMarketContextProvider.version if args.provider == "kis" else CnnFearGreedProvider.version
+    )
+    report = NormalizedFeatures()
+    revisions: list[str] = []
+
+    def emit(code, rows, partition="", *, generation=None, gc=None, error=None, skipped=None):
+        manifest = JobManifest(
+            job_id=f"market-context-{args.provider}-{started}-{uuid.uuid4().hex}",
+            provider=provider_name,
+            version=version,
+            market=market,
+            timeframe=timeframe,
+            date=date_iso,
+            lake_root=str(lake_root),
+            partition=partition,
+            rows=len(rows),
+            generation=generation,
+            committed=generation is not None,
+            dry_run=args.dry_run,
+            started_at_ns=started,
+            finished_at_ns=now_ns(),
+            exit_code=code,
+            source_revisions=sorted(set(revisions)),
+            degraded_rows=sum(row["quality"] == "DEGRADED" for row in rows),
+            id_scheme="market_scope",
+            skipped=list(report.skipped if skipped is None else skipped),
+            gc=gc,
+            error=error,
+        )
+        if args.dry_run:
+            print(json.dumps(manifest.to_dict(), ensure_ascii=False, sort_keys=True))
+        else:
+            try:
+                write_manifest(lake_root, manifest)
+            except OSError:
+                print("[ingest_market_context] job manifest write failed", file=sys.stderr)
+                return EXIT_LAKE
+            print(
+                f"[ingest_market_context] {partition or '-'} rows={len(rows)} "
+                f"generation={generation} exit={code}"
+            )
+        if error:
+            print(f"[ingest_market_context] {error}", file=sys.stderr)
+        return code
+
+    owned = client is None
+    http_client = client if client is not None else httpx.Client()
+    try:
+        try:
+            if args.provider == "kis":
+                kis = KisQuoteClient(
+                    QuoteCredentials.from_env(environ),
+                    http_client,
+                    token_cache_dir=Path(args.token_cache_dir) if args.token_cache_dir else None,
+                    sleep=sleep,
+                )
+                for feature_set in args.sets:
+                    provider = KisMarketContextProvider(kis, feature_set=feature_set, now_ns=now_ns)
+                    raw = provider.fetch(RawRequest(market, date_iso))
+                    part = provider.normalize_report(raw)
+                    report.rows.extend(part.rows)
+                    report.skipped.extend(part.skipped)
+                    revisions.extend(source_revisions(raw))
+            else:
+                provider = CnnFearGreedProvider(http_client, now_ns=now_ns)
+                raw = provider.fetch(RawRequest(market, date_iso))
+                report = provider.normalize_report(raw)
+                revisions.extend(source_revisions(raw))
+            groups: dict[str, list[dict[str, Any]]] = {}
+            for row in report.rows:
+                partition = stockcore.market_features_partition(market, row["ts_ns"])
+                groups.setdefault(partition, []).append(row)
+        except (ProviderError, NormalizeError, ValueError) as exc:
+            # ProviderError·NormalizeError 문구에는 키·토큰이 없다(생성 지점이 TR·HTTP·msg_cd 만 싣는다).
+            return emit(EXIT_PROVIDER, [], error=f"{type(exc).__name__}: {exc}")
+
+        if not groups:
+            return emit(EXIT_OK, [])
+        if args.dry_run:
+            return max(emit(EXIT_OK, rows, partition) for partition, rows in sorted(groups.items()))
+
+        for partition, rows in sorted(groups.items()):
+            try:
+                current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
+                existing: list[dict[str, Any]] = []
+                committed_revisions: list[str] = []
+                if current is not None:
+                    outcome = stockcore.lake_read_features(str(lake_root), partition)
+                    if outcome["quarantined"] or outcome["generation"] != current:
+                        raise RuntimeError("격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다")
+                    existing = outcome["rows"]
+                    committed_revisions = outcome["source_revisions"]
+                snapshot, added, reobserved, conflicts = merge_rows(existing, rows)
+                skipped = list(report.skipped)
+                if reobserved:
+                    skipped.append(f"재관측 {reobserved}행 — 같은 값, 첫 수신 유지")
+                skipped.extend(conflicts[:MAX_CONFLICT_LINES])
+                if len(conflicts) > MAX_CONFLICT_LINES:
+                    skipped.append(
+                        f"충돌 {len(conflicts) - MAX_CONFLICT_LINES}행 더 — 첫 수신 유지"
+                    )
+                generation = current
+                if added:
+                    result = stockcore.lake_commit_features(
+                        str(lake_root),
+                        partition,
+                        snapshot,
+                        writer_id=WRITER_ID,
+                        source_revisions=sorted(set(revisions) | set(committed_revisions)),
+                        expected_prev=current or 0,
+                    )
+                    generation = int(result["generation"])
+            except (ValueError, RuntimeError, OSError) as exc:
+                return emit(EXIT_LAKE, rows, partition, error=f"{type(exc).__name__}: {exc}")
+            gc_report = (
+                run_partition_gc(
+                    lake_root,
+                    DATASET,
+                    partition,
+                    label="ingest_market_context",
+                    grace_ns=gc_grace_ns_of(args.gc_grace_hours),
+                    now_ns=now_ns(),
+                    pin_registry=Path(args.pin_registry) if args.pin_registry else None,
+                    pin_evidence=Path(args.pin_evidence) if args.pin_evidence else None,
+                    pin_binding_sha256=args.pin_binding_sha256,
+                    pin_authority_db=Path(args.pin_authority_db) if args.pin_authority_db else None,
+                )
+                if added and not args.no_gc
+                else None
+            )
+            code = emit(
+                EXIT_OK, rows, partition, generation=generation, gc=gc_report, skipped=skipped
+            )
+            if code:
+                return code
+        return EXIT_OK
+    finally:
+        if owned:
+            http_client.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

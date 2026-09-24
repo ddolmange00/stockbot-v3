@@ -315,7 +315,7 @@
 | Z3 | 7/12 | 차트 | **파이프라인 노선도** | REQUESTED → WATCHING → READY → ENTERED, 옆 선로에 INVALIDATED·EXPIRED(수만) — 역마다 건수 |
 | Z4 | 5/12 | 표 | **대기 목록** | 종목 · 전략 · 진입 밴드 · 현재가 · 진입까지 % · 만료까지 · 가격 신선도 — [표 \| 레이더] |
 | Z5 | 8/12 | 표 | **보유·관리** | 종목 · 슬리브 · 수량 · 진입가 · 현재가 · 손익(원·R) · 손절(최초→현재) · 1차 익절 · 다음 관리 행동 · 가격 사다리 게이지 |
-| Z6 | 4/12 | 표 | **왜 못 샀나** | 사유별 막대(IMP-70 §15 8종) → 종목 목록 |
+| Z6 | 4/12 | 표 | **왜 못 샀나** | 사유별 막대(IMP-70 §15 9종) → 종목 목록 |
 | Z7 | 7/12 | 표 | **오늘 타임라인** | BAND · FILL · EXIT · DENY · RESCUE · RETEST_HOLD 로그, 유형 칩 필터 |
 | Z8 | 5/12 | 요약 | **슬리브 성과 · 검증 한 줄** | 슬리브별 청산 수·승률·평균 R·PF·MDD, core 적립 상태 → 복기·검증 |
 
@@ -326,7 +326,7 @@
 | Z3 파이프라인 | 노선도: 역 = 상태 레인, 역 위 숫자 = 건수, 선 굵기 = 최근 1시간 이동량. 실측 09-23: WATCHING 188 · READY 17 · ENTERED 60 · EXPIRED 2,318 · INVALIDATED 4,801 — 전체 7,384건의 96%가 종결 레인이므로 종결 레인은 **건수만**, 목록은 요청 시 페이지 단위 | `/api/auto` pipeline.lanes(7) → `ui.pipeline_lanes.v1`(건수 + 레인별 상위 50) | 역 클릭 · 선 hover = 해당 레인 강조 | P-04 레인 |
 | Z4 대기 목록 | WATCHING/READY 행만. 가상 스크롤. 진입까지 거리 오름차순 기본. 만료까지 카운트다운. 가격이 오래됐으면 행 흐림 + STALE. [레이더] 보기 = 각도 전략(플레이북), 반지름 진입까지 거리, 밝기 가격 신선도 | `/api/auto` watching.rows(259: symbol·playbook·state·entry1·entry2·stop·target·zone_lo·zone_hi·expires_at·current_price·current_price_stale·entry_distance_pct) → `ui.scenario_detail.v1` 목록형 | 행/점 클릭 · 방향키·Enter | P-02 시나리오 |
 | Z5 보유·관리 | 행마다 가로 가격 사다리 게이지: 손절 ─ 진입 ─ 현재(점) ─ 1차 목표 ─ 목표, 손절이 진입 위면 "본전 보호" 표시. 손절은 올라가기만 하는 규칙이라 최초→현재 화살표 표시 | `/api/auto` positions.rows(10: qty·entry·current·stop·initial_stop·per_share_risk·stop_state·tp1_done·stop_above_entry·daily_atr), 미장 3행 → `ui.position_row.v1` | 행 클릭 · 종목명 클릭 | P-03 포지션 · P-01 |
-| Z6 왜 못 샀나 | 사유별 건수 막대. 어휘 = IMP-70 §15 8종(DATA_NOT_READY · FAMILY_MISMATCH · ENTRY_NOT_TRIGGERED · SAFETY_DENY · CAPITAL_DENY · LIQUIDITY_DENY · EXPIRED · COMPETING_OPPORTUNITY). **현재 생산자는 구 어휘**(level_respect·rvol_confirm 등) → "구 어휘" 칩과 함께 그대로 표시 | `/api/auto` why_not(250행·counts_by_reason) → `ui.counterfactual.v1` | 막대 클릭 | P-05 사유 |
+| Z6 왜 못 샀나 | 사유별 건수 막대. 어휘 = IMP-70 §15 9종(DATA_NOT_READY · FAMILY_MISMATCH · ENTRY_NOT_TRIGGERED · SAFETY_DENY · CAPITAL_DENY · LIQUIDITY_DENY · EXPIRED · COMPETING_OPPORTUNITY · THESIS_INVALIDATED — 진입 전 시나리오 무효화, 2026-09-24 대표님 결정). **현재 생산자는 구 어휘**(level_respect·rvol_confirm 등) → "구 어휘" 칩과 함께 그대로 표시 | `/api/auto` why_not(250행·counts_by_reason) → `ui.counterfactual.v1` | 막대 클릭 | P-05 사유 |
 | Z7 타임라인 | 관제 통신 로그 모양: 시각 · 유형 · 종목 · 제목 · 사유. 새 행은 위에서 밀려 들어옴(줄 추가만, 전체 재작성 금지) | `/api/auto` timeline(194행·counts_by_kind) → `ui.journal_event.v1` 스트림 | 행 클릭 = 관련 포지션/시나리오 | P-03 · P-02 |
 | Z8 성과·검증 한 줄 | 슬리브 표(청산 수·승률·순 평균 R·PF·MDD) + core 적립 상태(`blank_reason` 원문) + "복기·검증 →" | `/api/auto` sleeve_perf(5행)·core → `ui.automation.v1` | "복기·검증 →" | — |
 
@@ -955,7 +955,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 필드 목록이 계약에 없는 칸 — P-06 "영향 종목 · 반응"의 `kr_next_session`, P-07 의 수급·분석·미장 행. 지금은 범용 구조 렌더러로 생산자 키 원문을 보인다. 필드는 P-06(단계 3)·P-07(단계 7) 계약에서 정한다.
 - P-07 수급 단위 — 생산자 `sector_flow.py` 는 native `KIS_TR_PBMN`(순매수 거래대금, 백만원은 실응답 산술로만 확인·공식 문서 미확인)이라 적었다. 화면은 단위 코드 원문만 보인다. D 수급처럼 서버 `unit`·`unit_basis`·`unit_verified` 로 올린다.
 - 실데이터에서 F(핵심 이벤트 5) → P-06 경로 — 확인에 쓴 데이터(09-23 export)에 오늘 사건이 0건이라 픽스처로만 확인했다.
-- 공포·탐욕 게이지(시장판) — 국장 = 지금은 생산자 야간 합성 게이지(야간선물·토큰화 perp·美 선물·VIX·GDR 등가 평균, `night_market.compose_fear_greed`)라 KOSPI 공포·탐욕이 아니다. KOSPI 7지표(모멘텀·가격 강도·폭·풋/콜·VKOSPI·안전자산·신용, CNN 방식) 합성과 미장 CNN 지수는 KIS·CNN 수집기 → lake `features` → 서버 조회 모델로 만든다(`plan/DAT.md` DAT-17~, 봇 배선은 Rust 런타임 관찰 전용). 야간 합성 게이지는 "야간 심리(개장 전)"로 이름을 바꿔 야간 구획으로 옮긴다.
+- 공포·탐욕 게이지(시장판) — 국장 = 지금은 생산자 야간 합성 게이지(야간선물·토큰화 perp·美 선물·VIX·GDR 등가 평균, `night_market.compose_fear_greed`)라 KOSPI 공포·탐욕이 아니다. KOSPI 7지표(모멘텀·가격 강도·폭·풋/콜·VKOSPI·안전자산·신용, CNN 방식) 합성과 미장 CNN 지수는 KIS·CNN 수집기 → lake `features` → 서버 조회 모델로 만든다(`plan/DAT.md` DAT-22, 봇 배선은 Rust 런타임 관찰 전용). 야간 합성 게이지는 "야간 심리(개장 전)"로 이름을 바꿔 야간 구획으로 옮긴다.
 - §15 에 적은 계약 공백: P-07 구성 종목·관련 이벤트(단계 7) · D 행 클릭 → 이벤트 수급 필터 · F 의 뉴스 강조(D2 와 충돌) · 국장 NXT 장전/장후 분리(S8 세션 생산자) · 미장 후보 항목별 계약(단계 4) · 캘린더 중요도(생산자 미제공).
 
 ### 편성 제안 (승인 뒤 호출)

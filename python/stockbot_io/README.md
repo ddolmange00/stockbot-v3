@@ -20,10 +20,15 @@ provider 수집 **one-shot job** 패키지(S8 E-4c). `ARCHITECTURE.md`:56 의 "P
 
 ```text
 providers/base.py            ProviderAdapter Protocol · RawRequest/RawBatch/RawPayload · 계보(source_revisions)
+providers/kis.py             KIS 시세 전용 REST 클라이언트(quote-split 키 · 시세 경로/TR 만 · 레거시와 같은 토큰 캐시)
 providers/kr/krx_daily.py    KRX Open API 일봉(sto/stk_bydd_trd · sto/ksq_bydd_trd)
+providers/kr/kis_market_context.py  KIS 국내 시장 맥락 feature(시장 폭 · VKOSPI/KOSPI/KOSDAQ 일봉 · 장전 예상)
+providers/us/cnn_fear_greed.py      CNN Fear & Greed 지수 · 구성 7지표 feature
 normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_ns = 개장 · PIT) + 기간 파티션 병합
+normalize/features.py        features.v1 12열 행 부품(kind 별 값 열 · MISSING 표기) + 수·개수 파서
 jobs/ingest_bars.py          one-shot CLI
-manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 뒤 gc(세 job 공통)
+jobs/ingest_market_context.py  시장 맥락 one-shot CLI(KIS·CNN → lake features, 병합 = 첫 수신 유지)
+manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 뒤 gc(job 공통)
 ```
 
 ## 실행
@@ -125,6 +130,23 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 | pin 게이트 | 현재 root-bound 권위 검증과 dataset+partition 매핑이 모두 있어야 gc를 실행한다(위 표) | replay·trial 이 이름한 세대를 모르는 채로 지우면 재생이 깨진다. 모르면 보존이 fail-safe 다 |
 | gc 실패 | 종료코드를 바꾸지 않는다(0 유지). manifest `gc` = `{"error": …}` + stderr | 커밋은 이미 durable 하다. 청소 실패로 실패를 보고하면 스케줄러가 멀쩡히 들어간 하루치를 다시 넣으려 한다. 그렇다고 삼키지도 않는다 |
 | `_quarantine/*` | 수집 job 은 지우지 않는다(`QUARANTINE_RETAIN_NS`) | 격리물은 "이 파일을 믿을 수 없다"는 사건 증거다. 운영 grace 기본값은 아직 미결정(`plan/S8.md` §E 잔여)이라 결정 전까지 증거를 지우는 주체가 되지 않는다 |
+
+## 시장 맥락 feature (`plan/DAT.md` DAT-22)
+
+```bash
+KIS_QUOTE_APP_KEY=… KIS_QUOTE_APP_SECRET=… KIS_QUOTE_ENV=prod KIS_QUOTE_BASE_URL=https://openapi.koreainvestment.com:9443   .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider kis --set intraday [--set daily] [--set preopen]   --lake-root data/lake/features --token-cache-dir data/state [--dry-run | --commit] [gc 인자]
+.venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
+```
+
+| 항목 | 규칙 | 이유 |
+|---|---|---|
+| 저장 | `lake/features/features/market=<KR\|US>/scope=MARKET/period=<ts_ns 의 UTC 달>`, `instrument_id` = `MKT:KR`·`MKT:US` | 러너가 `MKT:<종목 시장>` 키로 읽는다. 5분 주기 시장 행이 종목 범위 행을 다시 쓰지 않게 scope 분리 |
+| KIS 키 | 환경변수 이름 `KIS_QUOTE_*` 4개만, 계좌 변수가 있으면 시작하지 않음 | 시세 전용 키만(주문 능력 0 — GET · 시세 경로 · `FH`/`HH` TR 만) |
+| 토큰 | `--token-cache-dir` 의 `kis_token.<env>.<fp16>.json`(레거시 러너와 같은 파일·형식·잠금) | 같은 앱키의 발급 한도(분당 1회)를 두 코드가 나눠 쓴다 |
+| 묶음 | `intraday` = 시장 폭(수신 시각) · `daily` = 요청일 **이전** 거래일 종가(개장 시각 라벨) · `preopen` = 08:30~09:00 KST 창 안에서만 | 장중 당일 행은 확정 종가가 아니고, 창 밖 예상값은 지난 값이다 |
+| 병합 | 지금 generation 을 읽어 합친다 — 같은 키 같은 값 = 재관측(버림), 같은 키 다른 값 = 첫 수신 유지 + manifest `skipped` | 한 커밋 = 그 달 전체 스냅샷이고 바인딩은 추가만 허용한다 |
+| 여러 묶음 | `--set` 여러 개 = 한 프로세스 · 파티션당 한 커밋 | 묶음끼리 CAS 경쟁하지 않는다 |
+| 루트 | `--lake-root` 마지막 이름이 `features` 가 아니면 종료코드 3 | canonical 루트 아래 `features` 가 생기는 것을 막는다 |
 
 ## 알려진 한계
 

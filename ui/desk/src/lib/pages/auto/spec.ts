@@ -54,7 +54,7 @@ const MARKET_ZONES: ZoneSpec[] = [
     name: '왜 못 샀나',
     width: 4,
     kind: '표',
-    content: '사유별 막대(IMP-70 §15 8종) → 종목 목록. 현재 생산자가 구 어휘면 "구 어휘" 칩과 함께 그대로 표시',
+    content: '사유별 막대(IMP-70 §15 9종) → 종목 목록. 현재 생산자가 구 어휘면 "구 어휘" 칩과 함께 그대로 표시',
     data: 'ui.counterfactual.v1',
     popup: '막대 클릭 → P-05 사유',
   },
