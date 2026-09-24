@@ -1,4 +1,7 @@
-//! Thin process boundary: clock, stdin/Ctrl-C, and local named pipes only.
+//! Thin process boundary: clock, stdin/Ctrl-C, local named pipes, and — with
+//! `--shadow-config` — one bounded step per loop of the Shadow runner
+//! (runtime) or the Shadow venue's driver (execd), both built by
+//! `crate::shadow_config`.
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -9,11 +12,13 @@ use stock_runtime::lifecycle::{
 };
 use tokio::sync::mpsc;
 
+use crate::composition::runner::{Runner, TickBudget};
 use crate::composition::{BootInputs, RuntimeComposition, RuntimeInput};
 use crate::cutover::Deployment;
 use crate::service::{
     Clock, HostError, HostService, ReadinessSource, Request, Result, StopSource, Time,
 };
+use crate::shadow_config::{ShadowConfig, ShadowExecd};
 
 const TICK: Duration = Duration::from_millis(50);
 const IPC_TIMEOUT_NS: i64 = 2_000_000_000;
@@ -41,12 +46,22 @@ impl Clock for OsClock {
     }
 }
 
-struct BootEvidence(Option<RuntimeComposition>);
-impl ReadinessSource for BootEvidence {
+/// The host's readiness source: the Shadow runner (`--shadow-config`), the
+/// pinned boot composition alone (`--boot`), or neither.
+enum Evidence {
+    Absent,
+    Boot(Box<RuntimeComposition>),
+    Runner {
+        runner: Box<Runner>,
+        budget: TickBudget,
+    },
+}
+impl ReadinessSource for Evidence {
     fn observe(&mut self, kind: ServiceKind, now: Time) -> Result<Vec<ConditionStatement>> {
-        match &mut self.0 {
-            Some(runtime) => runtime.observe(kind, now),
-            None => Ok(Vec::new()), // absent config cannot satisfy readiness
+        match self {
+            Evidence::Boot(runtime) => runtime.observe(kind, now),
+            Evidence::Runner { runner, .. } => runner.observe(kind, now),
+            Evidence::Absent => Ok(Vec::new()), // absent config cannot satisfy readiness
         }
     }
 }
@@ -74,7 +89,7 @@ enum DataCommand {
     Data { input: RuntimeInput },
 }
 
-const USAGE: &str = "usage: <service> <state-directory> --deployment MANIFEST [--authority-root PATH] [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID]";
+const USAGE: &str = "usage: <service> <state-directory> --deployment MANIFEST [--authority-root PATH] [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID] [--shadow-config PATH --shadow-config-sha256 HASH]";
 
 struct Options {
     directory: PathBuf,
@@ -88,6 +103,10 @@ struct Options {
     #[cfg(windows)]
     human: Option<crate::human_ipc::windows::HumanPipeOptions>,
     boot: Option<(PathBuf, String)>,
+    /// `shadow_config.v1` and the digest its bytes must hash to
+    /// (`crate::shadow_config`): the runtime and execd are started with the
+    /// same pair.
+    shadow: Option<(PathBuf, String)>,
 }
 struct PipeOptions {
     namespace: String,
@@ -109,6 +128,8 @@ fn options() -> Result<Options> {
     let mut boot_hash = None;
     let mut deployment = None;
     let mut authority_root = None;
+    let mut shadow_path = None;
+    let mut shadow_hash = None;
     while let Some(flag) = args.next() {
         let value = args
             .next()
@@ -128,6 +149,8 @@ fn options() -> Result<Options> {
             "--boot-sha256" => &mut boot_hash,
             "--deployment" => &mut deployment,
             "--authority-root" => &mut authority_root,
+            "--shadow-config" => &mut shadow_path,
+            "--shadow-config-sha256" => &mut shadow_hash,
             _ => return Err(HostError::Contract("unknown service option")),
         };
         if slot.replace(value).is_some() {
@@ -182,6 +205,31 @@ fn options() -> Result<Options> {
     let deployment = deployment.ok_or(HostError::Contract(
         "--deployment MANIFEST is required; a service without it can never reach READY",
     ))?;
+    let boot = match (boot_path, boot_hash) {
+        (None, None) => None,
+        (Some(path), Some(hash)) => Some((path.into(), hash)),
+        _ => {
+            return Err(HostError::Contract(
+                "boot path and sha256 are both required",
+            ));
+        }
+    };
+    let shadow = match (shadow_path, shadow_hash) {
+        (None, None) => None,
+        (Some(path), Some(hash)) => Some((path.into(), hash)),
+        _ => {
+            return Err(HostError::Contract(
+                "shadow config path and sha256 are both required",
+            ));
+        }
+    };
+    // The shadow config pins the boot document the runner runs on; a second
+    // one beside it would be a second source of the same truth.
+    if boot.is_some() && shadow.is_some() {
+        return Err(HostError::Contract(
+            "the shadow config pins the boot document; --boot is refused beside it",
+        ));
+    }
     Ok(Options {
         authority_root: authority_root.map_or_else(|| directory.clone(), PathBuf::from),
         directory,
@@ -190,15 +238,8 @@ fn options() -> Result<Options> {
         pipe,
         #[cfg(windows)]
         human,
-        boot: match (boot_path, boot_hash) {
-            (None, None) => None,
-            (Some(path), Some(hash)) => Some((path.into(), hash)),
-            _ => {
-                return Err(HostError::Contract(
-                    "boot path and sha256 are both required",
-                ));
-            }
-        },
+        boot,
+        shadow,
     })
 }
 
@@ -279,6 +320,53 @@ fn code(error: &HostError) -> &'static str {
     }
 }
 
+/// What a Shadow log line says about `error`: `Contract` and `Composition`
+/// carry host-authored messages (the runner's and the kernels' own
+/// diagnostics) and are printed; every other error stays its code.
+fn detail(error: &HostError) -> String {
+    match error {
+        HostError::Contract(reason) => (*reason).to_owned(),
+        HostError::Composition(message) => message.clone(),
+        other => code(other).to_owned(),
+    }
+}
+
+/// A Shadow boot that refused (the runner's or the venue's): the reason is
+/// logged with its detail before the process refuses to start, since the
+/// startup line prints the code alone.
+fn shadow_boot<T>(stage: &str, built: Result<T>) -> Result<T> {
+    built.inspect_err(|error| {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "SHADOW_BOOT_REFUSED", "stage": stage, "code": code(error),
+                "detail": detail(error),
+            })
+        );
+    })
+}
+
+/// A Shadow step's failure (the runner's tick, execd's rollover or driver
+/// tick). A fenced writer or a durable failure is returned: the process stops
+/// and its supervisor restarts it. Anything else is logged once per episode
+/// and the next tick starts over (the runner restores from `runtime.sqlite`
+/// first; a rollover that failed leaves the old venue working).
+fn shadow_failure(error: HostError, stage: &str, logged: &mut Option<String>) -> Result<()> {
+    if matches!(error, HostError::Fenced | HostError::Domain(_)) {
+        return Err(error);
+    }
+    let line = serde_json::json!({
+        "event": "SHADOW_STEP_FAILED", "stage": stage, "code": code(&error),
+        "detail": detail(&error),
+    })
+    .to_string();
+    if logged.as_deref() != Some(line.as_str()) {
+        eprintln!("{line}");
+        *logged = Some(line);
+    }
+    Ok(())
+}
+
 // Detached stdin thread cannot hold up Ctrl-C shutdown waiting on Tokio's
 // blocking stdin pool. Input and delivery are bounded; EOF is not a stop signal.
 fn commands() -> mpsc::Receiver<Command> {
@@ -335,6 +423,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     .map_err(|e| HostError::Composition(e.to_string()))?,
             )
         }
+        None => None,
+    };
+    // The Shadow composition both execution services build from one file,
+    // validated here with the boot document it pins (`crate::shadow_config`).
+    let shadow = match options.shadow {
+        Some((path, hash)) => Some(ShadowConfig::load(&path, &hash)?),
         None => None,
     };
     // Validate ACL/endpoints before creating state or claiming ownership.
@@ -395,11 +489,57 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut observed_connected = host.snapshot().execution_connected;
     let resample_ns = (deployment.max_age_ns() / 4).max(TICK.as_nanos() as i64);
     let mut input = commands();
-    let mut evidence = BootEvidence(
-        boot.map(|boot| RuntimeComposition::new(boot, now))
-            .transpose()
-            .map_err(|e| HostError::Composition(e.to_string()))?,
-    );
+    // The Shadow runner (runtime) or venue (execd), after open, cutover and
+    // the clock-sync worker, at a fresh instant: every host call so far was
+    // made at `now`, and the host refuses a monotonic step back.
+    let mut evidence = match (&shadow, boot) {
+        (Some(config), _) if kind == ServiceKind::Runtime => {
+            let at = clock.sample()?;
+            let release = deployment.compatibility().release_identity;
+            let runner = shadow_boot(
+                "runner",
+                config.initialize_accounts(&mut host, at).and_then(|()| {
+                    Runner::boot(&mut host, config.runner_config(&release, at)?, at)
+                }),
+            )?;
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),
+                    "release_identity": release, "tick_seq": runner.tick_seq(),
+                    "issued_seq": runner.issued_seq(),
+                })
+            );
+            Evidence::Runner {
+                runner: Box::new(runner),
+                budget: config.budget(),
+            }
+        }
+        (_, Some(boot)) => Evidence::Boot(Box::new(
+            RuntimeComposition::new(boot, now)
+                .map_err(|e| HostError::Composition(e.to_string()))?,
+        )),
+        _ => Evidence::Absent,
+    };
+    let mut shadow_execd = match shadow {
+        Some(config) if kind == ServiceKind::Execd => {
+            let config_sha256 = config.sha256().to_owned();
+            let execd = shadow_boot("venue", ShadowExecd::new(config, &host, clock.sample()?))?;
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "SHADOW_VENUE_OPENED", "config_sha256": config_sha256,
+                    "session": execd.session(), "watched": execd.driver().watched().len(),
+                })
+            );
+            Some(execd)
+        }
+        _ => None,
+    };
+    // The last failure logged per Shadow stage, and the last rollover: each is
+    // logged once per episode.
+    let (mut runner_fault, mut rollover_fault, mut driver_fault) = (None, None, None);
+    let mut last_rollover = None;
     let mut stop = Stop(false);
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -526,8 +666,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     Ok(snapshot) => output.publish(serde_json::to_string(&snapshot)?),
                     Err(_) => eprintln!("control request refused"),
                 },
-                Command::Data(DataCommand::Data { input }) => {
-                    if let Some(runtime) = &mut evidence.0 {
+                Command::Data(DataCommand::Data { input }) => match &mut evidence {
+                    Evidence::Boot(runtime) => {
                         let refused = runtime
                             .apply(input, now)
                             .map_err(|e| HostError::Composition(e.to_string()))?;
@@ -540,10 +680,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             "type":"COMMON_TRUTH", "config_hash":runtime.config_hash().map_err(|e| HostError::Composition(e.to_string()))?,
                             "views":views,"backpressured":refused
                         }))?);
-                    } else {
+                    }
+                    // The runner journals every input it applies; a console
+                    // input would enter common truth outside the journal.
+                    Evidence::Runner { .. } => {
+                        eprintln!("data refused: the Shadow runner owns common truth");
+                    }
+                    Evidence::Absent => {
                         eprintln!("data refused: pinned runtime boot inputs are required");
                     }
-                }
+                },
             }
         }
         if let Some(transport) = transport.as_mut() {
@@ -598,6 +744,72 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     transport.close(epoch)?;
                     generation = None;
                 }
+            }
+        }
+        // The Shadow runner's one bounded tick, last: it samples the clock
+        // itself, after every host call this iteration made at `now`, and the
+        // frames it commits go out on the next iteration's transport step.
+        if let Evidence::Runner { runner, budget } = &mut evidence {
+            match runner.tick(&mut host, &mut clock, *budget) {
+                Ok(report) => {
+                    if let Some((sampler, _, _)) = telemetry.as_mut() {
+                        for &elapsed in &report.reaction_ns {
+                            sampler.note_reaction(elapsed);
+                        }
+                        for &elapsed in &report.position_ns {
+                            sampler.note_position(elapsed);
+                        }
+                    }
+                    match crate::shadow_config::runner_log(&report) {
+                        Ok(Some(line)) => eprintln!("{line}"),
+                        Ok(None) => {}
+                        Err(_) => eprintln!("shadow runner tick log line refused"),
+                    }
+                    runner_fault = None;
+                }
+                Err(error) => {
+                    if let Err(error) = shadow_failure(error, "runner", &mut runner_fault) {
+                        output.publish(serde_json::to_string(&host.snapshot())?);
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        // Execd's Shadow venue, after the transport work, at the transport's
+        // instant: a new session's venue first — a rollover that fails leaves
+        // the old venue working — then the driver's bounded step.
+        if let Some(execd) = shadow_execd.as_mut() {
+            let rolled = match execd.roll(&host, now) {
+                Ok(rollover) => {
+                    if let Some(rollover) = rollover
+                        && last_rollover.as_ref() != Some(&rollover)
+                    {
+                        match crate::shadow_config::rollover_log(&rollover) {
+                            Ok(line) => eprintln!("{line}"),
+                            Err(_) => eprintln!("shadow venue rollover log line refused"),
+                        }
+                        last_rollover = Some(rollover);
+                    }
+                    rollover_fault = None;
+                    Ok(())
+                }
+                Err(error) => shadow_failure(error, "venue_rollover", &mut rollover_fault),
+            };
+            let stepped = rolled.and_then(|()| match execd.tick(&mut host, now) {
+                Ok(report) => {
+                    match crate::shadow_config::execd_log(&report) {
+                        Ok(Some(line)) => eprintln!("{line}"),
+                        Ok(None) => {}
+                        Err(_) => eprintln!("shadow execd tick log line refused"),
+                    }
+                    driver_fault = None;
+                    Ok(())
+                }
+                Err(error) => shadow_failure(error, "execd_driver", &mut driver_fault),
+            });
+            if let Err(error) = stepped {
+                output.publish(serde_json::to_string(&host.snapshot())?);
+                return Err(error);
             }
         }
         let encoded = serde_json::to_string(&host.snapshot())?;
@@ -692,6 +904,11 @@ async fn surface(options: Options) -> Result<()> {
     }
     if options.boot.is_some() {
         return Err(HostError::Contract("boot inputs belong to runtime"));
+    }
+    if options.shadow.is_some() {
+        return Err(HostError::Contract(
+            "the shadow config belongs to runtime and execd",
+        ));
     }
     if options.pipe.is_some() {
         return Err(HostError::Contract(

@@ -173,8 +173,8 @@
 //! The discovery predicate, the scenario coordinates and the Family classifier
 //! ([`DecisionInputs`]: `discovery.rs` `DiscoveryPlanner`, or injected lines),
 //! the provider's daily history ([`DailyBackfill`]: `lake_daily.rs`), the
-//! book ([`QuoteSource`]; a lake replay has none), execd's driver and the
-//! process loop (`local.rs`).
+//! book ([`QuoteSource`]: `quotes.rs` `LakeQuotes`, the collector's `quotes`
+//! dataset), execd's driver and the process loop (`local.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -679,11 +679,13 @@ impl DecisionInputs for JsonlDecisionInputs {
     }
 }
 
-/// The top of book of an instrument at a decision instant — the live feed's
-/// book. A lake replay carries none: with [`NoQuotes`] the planner refuses
-/// every Shadow entry `DATA_NOT_READY` ("quote absent", `plan.rs` gate 3) and
-/// management sees every quote absent, so protective `MARKET` exits and
-/// resting `LIMIT`s still pass.
+/// The top of book of an instrument at a decision instant — the collector's
+/// book as the lake holds it (`quotes.rs` `LakeQuotes` over the `quotes`
+/// dataset `stock-stream --quotes` commits). Without one — [`NoQuotes`], or
+/// no book knowable yet — the planner refuses the Shadow entry
+/// `DATA_NOT_READY` ("quote absent", `plan.rs` gate 3) and management sees
+/// the quote absent, so protective `MARKET` exits and resting `LIMIT`s still
+/// pass.
 pub trait QuoteSource {
     /// The book of `instrument` as of `at_ns`, when there is one.
     fn quote(
@@ -694,7 +696,7 @@ pub trait QuoteSource {
     ) -> Result<Option<PreflightQuote>>;
 }
 
-/// No book.
+/// No book: no Shadow entry is ever planned.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoQuotes;
 

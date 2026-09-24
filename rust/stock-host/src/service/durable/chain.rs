@@ -922,16 +922,6 @@ impl DurableExecution {
             .collect())
     }
 
-    /// Every order record execd holds, in intent order: the records of
-    /// [`Self::execution_book`].
-    pub fn execution_orders(&self) -> Result<Vec<stock_execution::OrderRecord>> {
-        Ok(self
-            .execution_book()?
-            .into_iter()
-            .map(|booked| booked.record)
-            .collect())
-    }
-
     /// Every order execd holds, in intent order, as a restarted venue seats it
     /// back (`ShadowExecutionAdapter::restore_order`): the handoff with its
     /// plan, the record, execd's attribution of the fills to the plan's lots,

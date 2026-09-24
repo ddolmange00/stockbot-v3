@@ -1,0 +1,1398 @@
+//! The Shadow deployment's one config file (`shadow_config.v1`): what the
+//! runtime and execd processes must agree on, loaded and validated before
+//! either opens a database, and the process-side composition built from it —
+//! the runtime's account openings and its [`RunnerConfig`], execd's venue,
+//! lake-fed tape and [`ExecdDriver`], one venue per trading session.
+//! Shadow only: nothing here holds a credential, reaches a broker or changes
+//! a mode, a kill switch or an environment.
+//!
+//! # Why one file
+//!
+//! Three things have a reader in each process, and books that start apart
+//! never agree:
+//!
+//! | value | runtime reads it as | execd reads it as |
+//! |---|---|---|
+//! | an account's opening cash | `HostService::initialize_execution_account` | `ShadowAccountConfig`: the venue's book |
+//! | `quote_max_age_ns` | `RunnerConfig::quote_max_age_ns` (the planner sizes, management calls a quote usable) | `StaleThresholds::quote_ns` (preflight check 13) |
+//! | the boot document | common truth, the bar store, the runner's sessions | the tape's sessions and the venue's session end |
+//!
+//! Both services are started with the same `--shadow-config <path>
+//! --shadow-config-sha256 <digest>`: each refuses a file whose bytes are not
+//! the digest, so the two cannot read two versions of it.
+//!
+//! # The document
+//!
+//! Every key is required — `daily_history` and `bar_lanes` take an explicit
+//! `null` — and an unknown key is refused; a `venue_symbol` is `VenueSymbol`'s
+//! own wire shape. Paths are absolute: a relative one would depend on the
+//! directory the supervisor happens to start in.
+//!
+//! ```json
+//! {
+//!   "schema": "shadow_config.v1",
+//!   "boot": { "path": "C:/stock/deploy/boot.json", "sha256": "<64 hex>" },
+//!   "lake_root": "C:/stock/data/lake/canonical",
+//!   "quote_max_age_ns": 30000000000,
+//!   "accounts": [
+//!     { "market": "KR", "account_id": "KR-SHADOW-1",
+//!       "opening_cash": { "raw": 20000000, "scale": 0 },
+//!       "fee_schedule": "KR-CASH-2026-01" }
+//!   ],
+//!   "instruments": [
+//!     { "instrument_id": "KRX:005930",
+//!       "venue_symbol": { "market": "KR", "symbol": "005930",
+//!                         "valid_from_ns": 0, "valid_to_ns": null } }
+//!   ],
+//!   "runner": {
+//!     "feeds": [ { "partition": "market=KR/tf=S1/date=2026-09-22/bucket=00",
+//!                  "route": "kr-s1", "provider": "KIS_WS", "ingest": "ROW" } ],
+//!     "daily_feeds": [ { "market": "KR", "route": "kr-d1", "provider": "KIS_WS",
+//!                        "ingest": "ROW" } ],
+//!     "history": [],
+//!     "daily_history": { "market": "KR", "route": "kr-d1", "provider": "KIS_WS",
+//!                        "ingest": "ROW", "from": "2022-01-03" },
+//!     "bar_lanes": { "timeframes": ["M15", "M30", "H1"],
+//!                    "session_policy": "REGULAR_ONLY" },
+//!     "derivations": { "weekly_from_daily": true,
+//!                      "facts": ["SESSION.ACTIVITY"], "tape_from_ns": 0 },
+//!     "trial": { "universe_snapshot": "...", "corporate_action_revision": "...",
+//!                "preregistered_change_axis": "NONE" },
+//!     "quotes": { "source": "LAKE", "lake_root": "C:/stock/data/lake/canonical",
+//!                 "buckets": 16 }
+//!   },
+//!   "venue": {
+//!     "market": "KR", "lot_size": 1,
+//!     "decision_latency_ns": 0, "submit_latency_ns": 0,
+//!     "stress": { "spread_mult_ppm": 2000000, "liquidity_div_ppm": 2000000,
+//!                 "latency_mult_ppm": 2000000, "adverse_move_ppm": 1000 },
+//!     "routing": { "cano": "SHADOW-BOOK", "account_product_code": "01" },
+//!     "s1_buckets": 16
+//!   }
+//! }
+//! ```
+//!
+//! The opening cash is stated, never defaulted. The legacy Python Shadow's
+//! capital is 20,000,000 KRW — `DEFAULT_SHADOW_RISK_BUDGET_KRW` 100,000 as
+//! 0.5 % risk per trade (`stockbot/app/runtime/shadow_lifecycle.py:271-302`) —
+//! and a KR deployment that continues it states that figure. The stress
+//! profile, the latencies and the lot size are `[U]` declared inputs
+//! (`STRATEGY.md` §15), as `ShadowVenue` requires, and so is
+//! `quote_max_age_ns`: a book reaches the runner 1–8 s after its event (the
+//! second's close plus the collector's 5 s commit) and a book that did not
+//! change is not written again, so the tolerance must sit well above that —
+//! 30 s, six commit intervals, is the stated prior.
+//!
+//! `runner.quotes` names the runner's book: `LAKE` is [`LakeQuotes`] over the
+//! `quotes` dataset `stock-stream --quotes` commits (normally below the same
+//! lake root; `buckets` is the collector's bucket count, 16 by default), and
+//! `NONE` is [`NoQuotes`] — no book, so no Shadow entry is ever planned; it is
+//! a statement, never a fallback.
+//!
+//! # Validated at load
+//!
+//! Before any database or transport opens: the file's digest; the boot
+//! document under its own pin, and that it is a `SHADOW` composition; the lake
+//! root is a directory; `quote_max_age_ns` is positive; the venue trades KR
+//! (the only market whose `order-cash` body is sourced), its lot size, latencies,
+//! stress profile, routing and `s1_buckets`; at least one account, each of the
+//! venue's market, one per market, cash not negative, its `fee_schedule` a
+//! schedule this build carries for that market (named by its version tag, so
+//! no rate is restated here); at least one instrument, none twice, each venue
+//! symbol of the venue's market; every feed route bound by the boot document
+//! to the capability it carries (`OHLCV.S1` for the lake feeds and the
+//! history, `OHLCV.D1` of the feed's market for the daily ones); a daily feed
+//! and the daily history on a market with an account, one daily feed per
+//! market; every derived fact one the host derives, none twice; every trial
+//! axis stated; a `LAKE` book's root a directory and its bucket count within
+//! `1..=MAX_BUCKETS`. Common truth is then assembled once with the declared bar
+//! lanes, weekly roll-up and derived facts, so a combination it cannot run is
+//! refused here too.
+//!
+//! # Derived, not stated
+//!
+//! * The release identity is the deployment's `ReleaseBundle`
+//!   (`Deployment::compatibility`), handed to [`ShadowConfig::runner_config`].
+//! * The trial's `execution_model_version` is `REALISTIC_FILL_RULE_ID` and its
+//!   `cost_model_version` the venue's fee schedule version: the venue stamps
+//!   its results with the same two ([`ModelVersions`]), so a trial and the
+//!   results it is judged on cannot name two models.
+//! * The venue's stale tiers are `STRATEGY.md` §17's
+//!   ([`StaleThresholds::lifecycle_17`]) with `quote_max_age_ns`.
+//! * The daily backfill (`LakeDailyBackfill`) reads the universe's
+//!   instruments of its market from `from` through the last trading day before
+//!   the boot's market-local date: that day's bar is received after its
+//!   close, so no later one can be knowable at the replay's start, and its
+//!   month is the newest the provider can have committed.
+//! * The runner's decision inputs are the package-selected
+//!   [`DiscoveryPlanner`] and it has no named source.
+//!
+//! # One venue per session
+//!
+//! A venue works `DAY` orders to one session end (`FillContext`). execd's
+//! [`ShadowExecd`] therefore answers for one trading session at a time: the
+//! session of the market-local date it is built on — the next trading day's
+//! when that date has none — or, when execd still holds an order working at
+//! the venue, the session that order was submitted in, so a restarted venue
+//! expires it on its own deadline rather than working it into another day.
+//! At the first tick of a later market-local date ([`ShadowExecd::roll`]) a
+//! new venue takes over for the session of that date, with the same accounts,
+//! symbols and watched pairs, and seats execd's book back on its first tick —
+//! unless an order submitted in the old session still works at the venue: the
+//! old venue then stays until that order ends, judged again every
+//! [`RECONCILE_INTERVAL_NS`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Deserializer, Serialize};
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
+use stock_data::cost::{KrCostModel, UsCostModel};
+use stock_data::resample::{SessionPolicy, session_interval};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::instrument::{InstrumentId, VenueSymbol};
+use stock_domain::lake::MAX_BUCKETS;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Money;
+use stock_domain::sqlite::research::Recorded;
+use stock_execution::{
+    AccountKey, FeeSchedule, ModelVersions, Ppm, REALISTIC_FILL_RULE_ID, StaleThresholds,
+    StressProfile,
+};
+use stock_provider::orchestrator::registry::ProviderId;
+use stock_runtime::config::{CapabilityBinding, digest};
+
+use crate::composition::derive::DERIVED_CAPABILITIES;
+use crate::composition::discovery::DiscoveryPlanner;
+use crate::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
+use crate::composition::quotes::LakeQuotes;
+use crate::composition::runner::{
+    DailyBackfill, DailyFeed, Derivations, LakeFeed, LaneDeclaration, NoQuotes, PinnedBoot,
+    QuoteSource, RunnerAccount, RunnerConfig, TickBudget, TickReport, TrialProvenance,
+};
+use crate::composition::{BootInputs, IngestClock, RuntimeComposition};
+use crate::execution::driver::{
+    BookedOrder, DriverError, DriverReport, ExecdDriver, RECONCILE_INTERVAL_NS, ShadowAccountConfig,
+};
+use crate::execution::market_feed::{LakeDailyHints, ShadowMarketFeed};
+use crate::execution::{KrOrderRouting, ShadowExecutionAdapter, ShadowVenue};
+use crate::service::{HostError, HostService, Result, Time};
+
+/// Schema id of the document.
+pub const SHADOW_CONFIG_SCHEMA: &str = "shadow_config.v1";
+
+/// How far ahead a session is looked for, and how far back the daily
+/// backfill's last day, in calendar days — the runner's own bound: a calendar
+/// with no trading day within two weeks has no session to run.
+const SESSION_SEARCH_DAYS: u64 = 14;
+
+/// `HostService::capital_view`'s refusal for an account the runtime never
+/// opened (`service/durable/runner.rs`): the one case in which
+/// [`ShadowConfig::initialize_accounts`] opens it.
+const ACCOUNT_NOT_INITIALIZED: &str = "capital account is not initialized";
+
+const PRINTS: &str = "OHLCV.S1";
+const DAILY: &str = "OHLCV.D1";
+
+// ── the document ─────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    schema: String,
+    boot: BootRef,
+    lake_root: PathBuf,
+    quote_max_age_ns: i64,
+    accounts: Vec<AccountDecl>,
+    instruments: Vec<InstrumentDecl>,
+    runner: RunnerDecl,
+    venue: VenueDecl,
+}
+
+/// The boot document, and the digest it is pinned to.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootRef {
+    path: PathBuf,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountDecl {
+    market: MarketId,
+    account_id: String,
+    opening_cash: Money,
+    fee_schedule: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstrumentDecl {
+    instrument_id: String,
+    venue_symbol: VenueSymbol,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunnerDecl {
+    feeds: Vec<LakeFeedDecl>,
+    daily_feeds: Vec<DailyFeedDecl>,
+    history: Vec<LakeFeedDecl>,
+    #[serde(deserialize_with = "stated")]
+    daily_history: Option<DailyHistoryDecl>,
+    #[serde(deserialize_with = "stated")]
+    bar_lanes: Option<LanesDecl>,
+    derivations: DerivationsDecl,
+    trial: TrialDecl,
+    quotes: QuotesDecl,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LakeFeedDecl {
+    partition: String,
+    route: String,
+    provider: String,
+    ingest: IngestDecl,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DailyFeedDecl {
+    market: MarketId,
+    route: String,
+    provider: String,
+    ingest: IngestDecl,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DailyHistoryDecl {
+    market: MarketId,
+    route: String,
+    provider: String,
+    ingest: IngestDecl,
+    from: NaiveDate,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum IngestDecl {
+    Row,
+    GenerationCommit,
+}
+
+impl IngestDecl {
+    const fn clock(self) -> IngestClock {
+        match self {
+            IngestDecl::Row => IngestClock::Row,
+            IngestDecl::GenerationCommit => IngestClock::GenerationCommit,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LanesDecl {
+    timeframes: Vec<Timeframe>,
+    session_policy: SessionPolicyDecl,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum SessionPolicyDecl {
+    RegularOnly,
+    RegularWithAuctions,
+    Extended,
+}
+
+impl SessionPolicyDecl {
+    const fn policy(self) -> SessionPolicy {
+        match self {
+            SessionPolicyDecl::RegularOnly => SessionPolicy::RegularOnly,
+            SessionPolicyDecl::RegularWithAuctions => SessionPolicy::RegularWithAuctions,
+            SessionPolicyDecl::Extended => SessionPolicy::Extended,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DerivationsDecl {
+    weekly_from_daily: bool,
+    facts: Vec<String>,
+    tape_from_ns: i64,
+}
+
+/// The trial axes the runtime cannot prove; the two model versions are
+/// derived (module doc, "Derived, not stated").
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrialDecl {
+    universe_snapshot: String,
+    corporate_action_revision: String,
+    preregistered_change_axis: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VenueDecl {
+    market: MarketId,
+    lot_size: i64,
+    decision_latency_ns: i64,
+    submit_latency_ns: i64,
+    stress: StressDecl,
+    routing: RoutingDecl,
+    s1_buckets: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StressDecl {
+    spread_mult_ppm: i64,
+    liquidity_div_ppm: i64,
+    latency_mult_ppm: i64,
+    adverse_move_ppm: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoutingDecl {
+    cano: String,
+    account_product_code: String,
+}
+
+/// A key that must be present, `null` included: serde otherwise reads an
+/// omitted `Option` key as `None`, and an omission would pass for a statement.
+fn stated<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+/// The book the runner sizes entries on (`runner.quotes`), named by its
+/// `source`.
+#[derive(Deserialize)]
+#[serde(tag = "source", deny_unknown_fields)]
+enum QuotesDecl {
+    /// [`LakeQuotes`] over the `quotes` dataset below `lake_root`, in the
+    /// collector's layout of `buckets` hash buckets per partition.
+    #[serde(rename = "LAKE")]
+    Lake { lake_root: PathBuf, buckets: u16 },
+    /// [`NoQuotes`]: no book, so no Shadow entry is ever planned.
+    #[serde(rename = "NONE")]
+    Absent {},
+}
+
+/// The runner's book, validated.
+#[derive(Clone, Debug)]
+enum Quotes {
+    Lake { root: PathBuf, buckets: u16 },
+    Absent,
+}
+
+impl Quotes {
+    /// The source the runner reads.
+    fn source(&self) -> Result<Box<dyn QuoteSource>> {
+        Ok(match self {
+            Quotes::Lake { root, buckets } => {
+                Box::new(LakeQuotes::with_buckets(root.clone(), *buckets)?)
+            }
+            Quotes::Absent => Box::new(NoQuotes),
+        })
+    }
+}
+
+// ── the validated config ─────────────────────────────────────────────────────
+
+/// One account, as both processes open it.
+#[derive(Clone, Debug)]
+struct Account {
+    key: AccountKey,
+    opening: Money,
+    fees: FeeSchedule,
+}
+
+/// The daily backfill, less its last day (module doc, "Derived, not stated").
+#[derive(Clone, Debug)]
+struct DailyHistoryConfig {
+    market: MarketId,
+    route: String,
+    provider: ProviderId,
+    ingest: IngestClock,
+    from: NaiveDate,
+}
+
+/// Everything the venue is declared with, less its session end.
+#[derive(Clone, Debug)]
+struct VenueConfig {
+    market: MarketId,
+    fees: FeeSchedule,
+    stress: StressProfile,
+    versions: ModelVersions,
+    routing: KrOrderRouting,
+    decision_latency_ns: i64,
+    submit_latency_ns: i64,
+    lot_size: i64,
+    s1_buckets: u16,
+}
+
+/// A loaded, validated `shadow_config.v1` (module doc).
+#[derive(Clone)]
+pub struct ShadowConfig {
+    sha256: String,
+    /// The boot document's bytes and the digest they are pinned to.
+    boot_bytes: Vec<u8>,
+    boot_sha256: String,
+    queue_capacity: usize,
+    /// The boot document's calendar of every account's market.
+    calendars: BTreeMap<&'static str, Arc<dyn MarketCalendar + Send + Sync>>,
+    lake_root: PathBuf,
+    quote_max_age_ns: i64,
+    stale: StaleThresholds,
+    accounts: Vec<Account>,
+    shadow_accounts: ShadowAccountConfig,
+    instruments: Vec<(InstrumentId, VenueSymbol)>,
+    feeds: Vec<LakeFeed>,
+    daily_feeds: Vec<DailyFeed>,
+    history: Vec<LakeFeed>,
+    daily_history: Option<DailyHistoryConfig>,
+    bar_lanes: Option<LaneDeclaration>,
+    derivations: Derivations,
+    trial: TrialProvenance,
+    quotes: Quotes,
+    venue: VenueConfig,
+}
+
+impl core::fmt::Debug for ShadowConfig {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ShadowConfig")
+            .field("sha256", &self.sha256)
+            .field("accounts", &self.accounts)
+            .field("instruments", &self.instruments)
+            .field("quote_max_age_ns", &self.quote_max_age_ns)
+            .finish_non_exhaustive()
+    }
+}
+
+fn refuse(reason: &'static str) -> HostError {
+    HostError::Contract(reason)
+}
+
+fn composition(error: impl core::fmt::Display) -> HostError {
+    HostError::Composition(error.to_string())
+}
+
+fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
+    local_datetime(at_ns, market_tz(market)).date_naive()
+}
+
+/// The schedule `version` names for `market`, when this build carries it.
+fn fee_schedule(market: MarketId, version: &str) -> Result<FeeSchedule> {
+    let schedule = match market {
+        MarketId::Kr => KrCostModel::default_2026().map(FeeSchedule::Kr),
+        MarketId::Us => UsCostModel::default_2026().map(FeeSchedule::Us),
+    }
+    .map_err(composition)?;
+    if fee_version(&schedule) != version {
+        return Err(refuse(
+            "shadow config: fee_schedule names no schedule this build carries for the account's market",
+        ));
+    }
+    Ok(schedule)
+}
+
+fn fee_version(schedule: &FeeSchedule) -> &str {
+    match schedule {
+        FeeSchedule::Kr(model) => model.version().as_str(),
+        FeeSchedule::Us(model) => model.version().as_str(),
+    }
+}
+
+fn provider(id: String) -> Result<ProviderId> {
+    ProviderId::new(id).map_err(|_| refuse("shadow config: a provider id is blank"))
+}
+
+/// The venue's stress profile, when every figure is one.
+fn stress_profile(declared: &StressDecl) -> Option<StressProfile> {
+    StressProfile::new(
+        Ppm::new(declared.spread_mult_ppm).ok()?,
+        Ppm::new(declared.liquidity_div_ppm).ok()?,
+        Ppm::new(declared.latency_mult_ppm).ok()?,
+        Ppm::new(declared.adverse_move_ppm).ok()?,
+    )
+    .ok()
+}
+
+/// Whether the boot binds `route` to `capability` on a market of `markets`.
+fn binds(
+    bindings: &[CapabilityBinding],
+    route: &str,
+    capability: &str,
+    markets: &BTreeSet<&'static str>,
+) -> bool {
+    bindings.iter().any(|binding| {
+        binding.route == route
+            && binding.capability == capability
+            && markets.contains(binding.market.code())
+    })
+}
+
+impl ShadowConfig {
+    /// Reads the document at `path`, refuses it unless its bytes hash to
+    /// `sha256`, and validates it (module doc, "Validated at load"). Nothing
+    /// is opened but the document, the boot document and the lake root's
+    /// metadata.
+    pub fn load(path: &Path, sha256: &str) -> Result<ShadowConfig> {
+        let bytes = std::fs::read(path)?;
+        if digest(&bytes) != sha256 {
+            return Err(refuse("shadow config digest mismatch"));
+        }
+        let document: Document = serde_json::from_slice(&bytes)?;
+        if document.schema != SHADOW_CONFIG_SCHEMA {
+            return Err(refuse("shadow config: schema is not shadow_config.v1"));
+        }
+
+        // The boot document, under its own pin.
+        if !document.boot.path.is_absolute() {
+            return Err(refuse("shadow config: boot.path must be absolute"));
+        }
+        let boot_bytes = std::fs::read(&document.boot.path)?;
+        let boot = BootInputs::load(&boot_bytes, &document.boot.sha256).map_err(composition)?;
+        if boot.config().mode != ExecutionMode::Shadow {
+            return Err(refuse(
+                "shadow config: the boot document is not a SHADOW composition",
+            ));
+        }
+        let queue_capacity = boot.config().queue_capacity;
+        let bindings = boot.config().bindings.clone();
+
+        if !document.lake_root.is_absolute() || !document.lake_root.is_dir() {
+            return Err(refuse(
+                "shadow config: lake_root must be an absolute path to a directory",
+            ));
+        }
+        let stale = StaleThresholds::lifecycle_17(document.quote_max_age_ns)
+            .map_err(|_| refuse("shadow config: quote_max_age_ns must be positive"))?;
+
+        // The venue, less its fee schedule (its account's) and session end.
+        let venue = document.venue;
+        if venue.market != MarketId::Kr {
+            return Err(refuse(
+                "shadow config: the venue builds the KR order-cash payload only",
+            ));
+        }
+        if venue.lot_size < 1 {
+            return Err(refuse(
+                "shadow config: venue.lot_size must be at least one share",
+            ));
+        }
+        if venue.decision_latency_ns < 0 || venue.submit_latency_ns < 0 {
+            return Err(refuse(
+                "shadow config: venue latencies must not be negative",
+            ));
+        }
+        let stress = stress_profile(&venue.stress).ok_or_else(|| {
+            refuse(
+                "shadow config: venue.stress is not a stress profile (multipliers at least 1,000,000 ppm, nothing negative)",
+            )
+        })?;
+        let routing =
+            KrOrderRouting::new(venue.routing.cano, venue.routing.account_product_code)
+                .map_err(|_| refuse("shadow config: venue.routing must name the shadow book"))?;
+        if venue.s1_buckets == 0 || venue.s1_buckets > MAX_BUCKETS {
+            return Err(refuse(
+                "shadow config: venue.s1_buckets is outside 1..=MAX_BUCKETS",
+            ));
+        }
+
+        // The accounts.
+        if document.accounts.is_empty() {
+            return Err(refuse(
+                "shadow config: accounts must name at least one account",
+            ));
+        }
+        let mut accounts = Vec::with_capacity(document.accounts.len());
+        let mut shadow_accounts = ShadowAccountConfig::new();
+        let mut markets = BTreeSet::new();
+        for declared in document.accounts {
+            let key = AccountKey::new(declared.account_id, declared.market)
+                .map_err(|_| refuse("shadow config: an account id is blank"))?;
+            if declared.market != venue.market {
+                return Err(refuse(
+                    "shadow config: every account trades the venue's market",
+                ));
+            }
+            if !markets.insert(declared.market.code()) {
+                return Err(refuse("shadow config: one account per market"));
+            }
+            shadow_accounts = shadow_accounts
+                .with_account(key.account_id(), declared.opening_cash)
+                .map_err(|_| refuse("shadow config: an account opens with negative cash"))?;
+            accounts.push(Account {
+                fees: fee_schedule(declared.market, &declared.fee_schedule)?,
+                key,
+                opening: declared.opening_cash,
+            });
+        }
+        let venue_fees = accounts
+            .iter()
+            .find(|account| account.key.market() == venue.market)
+            .map(|account| account.fees.clone())
+            .ok_or_else(|| refuse("shadow config: every account trades the venue's market"))?;
+        let versions = ModelVersions::new(REALISTIC_FILL_RULE_ID, fee_version(&venue_fees))
+            .map_err(composition)?;
+
+        // The universe the venue trades.
+        if document.instruments.is_empty() {
+            return Err(refuse(
+                "shadow config: instruments must name the universe the venue trades",
+            ));
+        }
+        let mut instruments = Vec::with_capacity(document.instruments.len());
+        let mut seen = BTreeSet::new();
+        for declared in document.instruments {
+            let id = InstrumentId::new(declared.instrument_id)
+                .map_err(|_| refuse("shadow config: an instrument id is blank"))?;
+            if !seen.insert(id.as_str().to_owned()) {
+                return Err(refuse("shadow config: an instrument is declared twice"));
+            }
+            if declared.venue_symbol.market() != venue.market {
+                return Err(refuse(
+                    "shadow config: every venue symbol is of the venue's market",
+                ));
+            }
+            instruments.push((id, declared.venue_symbol));
+        }
+
+        // The runner's sources.
+        let runner = document.runner;
+        let lake_feed = |declared: LakeFeedDecl| -> Result<LakeFeed> {
+            if declared.partition.trim().is_empty() {
+                return Err(refuse("shadow config: a lake feed names no partition"));
+            }
+            if !binds(&bindings, &declared.route, PRINTS, &markets) {
+                return Err(refuse(
+                    "shadow config: a lake feed's route binds no OHLCV.S1 of an account's market",
+                ));
+            }
+            Ok(LakeFeed {
+                partition: declared.partition,
+                route: declared.route,
+                provider: provider(declared.provider)?,
+                ingest: declared.ingest.clock(),
+            })
+        };
+        let feeds = runner
+            .feeds
+            .into_iter()
+            .map(lake_feed)
+            .collect::<Result<Vec<_>>>()?;
+        let history = runner
+            .history
+            .into_iter()
+            .map(lake_feed)
+            .collect::<Result<Vec<_>>>()?;
+        let mut daily_feeds = Vec::with_capacity(runner.daily_feeds.len());
+        let mut daily_markets = BTreeSet::new();
+        for declared in runner.daily_feeds {
+            if !markets.contains(declared.market.code()) {
+                return Err(refuse(
+                    "shadow config: a daily feed's market has no account",
+                ));
+            }
+            if !daily_markets.insert(declared.market.code()) {
+                return Err(refuse("shadow config: one daily feed per market"));
+            }
+            if !binds(
+                &bindings,
+                &declared.route,
+                DAILY,
+                &BTreeSet::from([declared.market.code()]),
+            ) {
+                return Err(refuse(
+                    "shadow config: a daily feed's route binds no OHLCV.D1 of its market",
+                ));
+            }
+            daily_feeds.push(DailyFeed {
+                market: declared.market,
+                route: declared.route,
+                provider: provider(declared.provider)?,
+                ingest: declared.ingest.clock(),
+            });
+        }
+        let daily_history = match runner.daily_history {
+            None => None,
+            Some(declared) => {
+                if !markets.contains(declared.market.code()) {
+                    return Err(refuse(
+                        "shadow config: daily_history's market has no account",
+                    ));
+                }
+                if !binds(
+                    &bindings,
+                    &declared.route,
+                    DAILY,
+                    &BTreeSet::from([declared.market.code()]),
+                ) {
+                    return Err(refuse(
+                        "shadow config: daily_history's route binds no OHLCV.D1 of its market",
+                    ));
+                }
+                Some(DailyHistoryConfig {
+                    market: declared.market,
+                    route: declared.route,
+                    provider: provider(declared.provider)?,
+                    ingest: declared.ingest.clock(),
+                    from: declared.from,
+                })
+            }
+        };
+        let bar_lanes = runner.bar_lanes.map(|lanes| LaneDeclaration {
+            timeframes: lanes.timeframes,
+            policy: lanes.session_policy.policy(),
+        });
+        let mut facts: Vec<&'static str> = Vec::with_capacity(runner.derivations.facts.len());
+        for name in &runner.derivations.facts {
+            let known = DERIVED_CAPABILITIES
+                .iter()
+                .copied()
+                .find(|capability| *capability == name.as_str())
+                .ok_or_else(|| {
+                    refuse(
+                        "shadow config: derivations.facts names a capability the host does not derive",
+                    )
+                })?;
+            if facts.contains(&known) {
+                return Err(refuse(
+                    "shadow config: derivations.facts names a capability twice",
+                ));
+            }
+            facts.push(known);
+        }
+        if runner.derivations.tape_from_ns < 0 {
+            return Err(refuse(
+                "shadow config: derivations.tape_from_ns is not an instant",
+            ));
+        }
+        let derivations = Derivations {
+            weekly_from_daily: runner.derivations.weekly_from_daily,
+            facts,
+            tape_from_ns: runner.derivations.tape_from_ns,
+        };
+        let axes = runner.trial;
+        if [
+            &axes.universe_snapshot,
+            &axes.corporate_action_revision,
+            &axes.preregistered_change_axis,
+        ]
+        .iter()
+        .any(|axis| axis.trim().is_empty())
+        {
+            return Err(refuse("shadow config: every runner.trial axis is stated"));
+        }
+        let trial = TrialProvenance {
+            universe_snapshot: axes.universe_snapshot,
+            corporate_action_revision: axes.corporate_action_revision,
+            execution_model_version: versions.fill_model_version().to_owned(),
+            cost_model_version: versions.cost_model_version().to_owned(),
+            preregistered_change_axis: axes.preregistered_change_axis,
+        };
+        let quotes = match runner.quotes {
+            QuotesDecl::Lake { lake_root, buckets } => {
+                if !lake_root.is_absolute() || !lake_root.is_dir() {
+                    return Err(refuse(
+                        "shadow config: runner.quotes.lake_root must be an absolute path to a directory",
+                    ));
+                }
+                if buckets == 0 || buckets > MAX_BUCKETS {
+                    return Err(refuse(
+                        "shadow config: runner.quotes.buckets is outside 1..=MAX_BUCKETS",
+                    ));
+                }
+                Quotes::Lake {
+                    root: lake_root,
+                    buckets,
+                }
+            }
+            QuotesDecl::Absent {} => Quotes::Absent,
+        };
+
+        // Common truth, assembled once as the runner assembles it: a lane,
+        // roll-up or derivation it cannot run is refused before a database
+        // opens. Its calendars are the boot table both processes read.
+        let mut truth = RuntimeComposition::new(
+            boot,
+            Time {
+                monotonic_ns: 0,
+                unix_ns: 0,
+            },
+        )
+        .map_err(composition)?;
+        if let Some(lanes) = &bar_lanes {
+            truth = truth
+                .with_bar_lanes(&lanes.timeframes, lanes.policy)
+                .map_err(composition)?;
+        }
+        if derivations.weekly_from_daily {
+            truth = truth.with_weekly_from_daily().map_err(composition)?;
+        }
+        if !derivations.facts.is_empty() {
+            truth = truth
+                .with_derived_facts(&derivations.facts)
+                .map_err(composition)?;
+        }
+        let calendars = accounts
+            .iter()
+            .map(|account| {
+                let market = account.key.market();
+                (market.code(), truth.calendar_handle(market))
+            })
+            .collect();
+
+        Ok(ShadowConfig {
+            sha256: sha256.to_owned(),
+            boot_bytes,
+            boot_sha256: document.boot.sha256,
+            queue_capacity,
+            calendars,
+            lake_root: document.lake_root,
+            quote_max_age_ns: document.quote_max_age_ns,
+            stale,
+            accounts,
+            shadow_accounts,
+            instruments,
+            feeds,
+            daily_feeds,
+            history,
+            daily_history,
+            bar_lanes,
+            derivations,
+            trial,
+            quotes,
+            venue: VenueConfig {
+                market: venue.market,
+                fees: venue_fees,
+                stress,
+                versions,
+                routing,
+                decision_latency_ns: venue.decision_latency_ns,
+                submit_latency_ns: venue.submit_latency_ns,
+                lot_size: venue.lot_size,
+                s1_buckets: venue.s1_buckets,
+            },
+        })
+    }
+
+    /// The digest the document was loaded under.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    /// One runner tick's bound: the boot's queue capacity, the most a
+    /// drained queue holds of one route.
+    pub const fn budget(&self) -> TickBudget {
+        TickBudget {
+            inputs: self.queue_capacity,
+        }
+    }
+
+    /// The venue's stale tiers: §17's, with `quote_max_age_ns` — the
+    /// tolerance [`ShadowConfig::runner_config`] hands the planner too.
+    pub const fn stale_thresholds(&self) -> StaleThresholds {
+        self.stale
+    }
+
+    /// The calendar of `market` from the boot document.
+    fn calendar(&self, market: MarketId) -> Result<Arc<dyn MarketCalendar + Send + Sync>> {
+        self.calendars
+            .get(market.code())
+            .cloned()
+            .ok_or_else(|| refuse("shadow config: no account trades that market"))
+    }
+
+    /// Runtime, before `Runner::boot`: opens every account the runtime has
+    /// not opened yet with its stated cash, and refuses — writing nothing,
+    /// fencing nothing — an account the runtime opened with other cash: the
+    /// runtime's opening is immutable, and a venue booked from this file
+    /// would disagree with it forever.
+    pub fn initialize_accounts(&self, host: &mut HostService, now: Time) -> Result<()> {
+        for account in &self.accounts {
+            match host.capital_view(&account.key, now) {
+                Ok(view) => {
+                    if (view.opening.raw(), view.opening.scale())
+                        != (account.opening.raw(), account.opening.scale())
+                    {
+                        return Err(refuse(
+                            "shadow config: an account's opening cash is not the one the runtime opened it with",
+                        ));
+                    }
+                }
+                Err(HostError::Contract(reason)) if reason == ACCOUNT_NOT_INITIALIZED => {
+                    host.initialize_execution_account(&account.key, account.opening, now)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// The runtime's [`RunnerConfig`] at `now`, under the deployment's
+    /// `release_identity`: the pinned boot, the accounts and their fee
+    /// schedules, the quote tolerance, the lake feeds, daily feeds, history,
+    /// bar lanes and derivations as stated, the [`DiscoveryPlanner`], the
+    /// stated book and the daily backfill through the last trading day before
+    /// `now`'s market-local date.
+    pub fn runner_config(&self, release_identity: &str, now: Time) -> Result<RunnerConfig> {
+        let daily: Option<Box<dyn DailyBackfill>> = match &self.daily_history {
+            None => None,
+            Some(history) => {
+                let calendar = self.calendar(history.market)?;
+                let to = last_session_before(calendar.as_ref(), now.unix_ns)?;
+                let boot =
+                    BootInputs::load(&self.boot_bytes, &self.boot_sha256).map_err(composition)?;
+                let instruments = self
+                    .instruments
+                    .iter()
+                    .filter(|(_, symbol)| symbol.market() == history.market)
+                    .map(|(id, _)| id.as_str().to_owned())
+                    .collect();
+                let backfill = LakeDailyBackfill::new(
+                    &boot,
+                    DailyHistory {
+                        root: self.lake_root.clone(),
+                        market: history.market,
+                        route: history.route.clone(),
+                        provider: history.provider.clone(),
+                        ingest: history.ingest,
+                        instruments,
+                        from: history.from,
+                        to,
+                    },
+                )
+                .map_err(composition)?;
+                Some(Box::new(backfill))
+            }
+        };
+        Ok(RunnerConfig {
+            boot: PinnedBoot {
+                bytes: self.boot_bytes.clone(),
+                sha256: self.boot_sha256.clone(),
+            },
+            accounts: self
+                .accounts
+                .iter()
+                .map(|account| RunnerAccount {
+                    key: account.key.clone(),
+                    fees: account.fees.clone(),
+                })
+                .collect(),
+            quote_max_age_ns: self.quote_max_age_ns,
+            lake_root: Some(self.lake_root.clone()),
+            feeds: self.feeds.clone(),
+            daily_feeds: self.daily_feeds.clone(),
+            history: self.history.clone(),
+            sources: Vec::new(),
+            bar_lanes: self.bar_lanes.clone(),
+            derivations: self.derivations.clone(),
+            release_identity: release_identity.to_owned(),
+            mode: ExecutionMode::Shadow,
+            trial: self.trial.clone(),
+            inputs: Box::new(DiscoveryPlanner),
+            quotes: self.quotes.source()?,
+            daily,
+        })
+    }
+
+    /// Execd's driver for the venue of `session`: the venue declared here,
+    /// the universe's symbols, the lake-fed tape with daily impact hints on
+    /// the boot calendar, every account opened with its stated cash and every
+    /// (account, instrument) of the venue's market watched.
+    fn driver(
+        &self,
+        calendar: &Arc<dyn MarketCalendar + Send + Sync>,
+        session: VenueSession,
+    ) -> Result<ExecdDriver> {
+        let venue = &self.venue;
+        let declared = ShadowVenue::new(
+            venue.fees.clone(),
+            venue.stress,
+            venue.versions.clone(),
+            self.stale,
+            venue.routing.clone(),
+            venue.decision_latency_ns,
+            venue.submit_latency_ns,
+            session.end_ns,
+            venue.lot_size,
+        )
+        .map_err(composition)?;
+        let mut adapter = ShadowExecutionAdapter::new(declared);
+        for (instrument, symbol) in &self.instruments {
+            adapter
+                .declare_symbol(instrument, symbol.clone())
+                .map_err(composition)?;
+        }
+        let feed = ShadowMarketFeed::with_buckets(
+            &self.lake_root,
+            venue.market,
+            Arc::clone(calendar),
+            Box::new(LakeDailyHints::new(&self.lake_root, venue.market)),
+            venue.s1_buckets,
+        )
+        .map_err(composition)?;
+        let mut driver =
+            ExecdDriver::new(adapter, feed, &self.shadow_accounts).map_err(host_error)?;
+        for account in &self.accounts {
+            if account.key.market() != venue.market {
+                continue;
+            }
+            for (instrument, _) in &self.instruments {
+                driver.watch(account.key.account_id(), instrument.clone());
+            }
+        }
+        Ok(driver)
+    }
+}
+
+/// The last trading day before `at_ns`'s market-local date on `calendar`.
+fn last_session_before(calendar: &dyn MarketCalendar, at_ns: i64) -> Result<NaiveDate> {
+    let mut date = local_date(calendar.market(), at_ns);
+    for _ in 0..SESSION_SEARCH_DAYS {
+        date = date
+            .pred_opt()
+            .ok_or_else(|| refuse("shadow config: no day before the boot's date"))?;
+        if session_interval(Timeframe::D1, calendar, date)
+            .map_err(composition)?
+            .is_some()
+        {
+            return Ok(date);
+        }
+    }
+    Err(refuse(
+        "shadow config: no trading day within two weeks before the boot's date",
+    ))
+}
+
+/// A driver's failure as the host's: its own host error unchanged (a fence
+/// and a durable failure stay what they are), the tape's and the venue's as
+/// composition refusals.
+fn host_error(error: DriverError) -> HostError {
+    match error {
+        DriverError::Host(error) => error,
+        other => composition(other),
+    }
+}
+
+// ── execd: one venue per session ─────────────────────────────────────────────
+
+/// The trading session a venue answers for (module doc, "One venue per
+/// session").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct VenueSession {
+    /// The session's market-local date.
+    pub date: NaiveDate,
+    /// Its completion on the boot calendar (`session_interval(D1)`, an early
+    /// close included): the deadline of every `DAY` order the venue works.
+    pub end_ns: i64,
+}
+
+/// The session of `at_ns`'s market-local date on `calendar`, or of the next
+/// trading day when that date has none.
+fn venue_session(calendar: &dyn MarketCalendar, at_ns: i64) -> Result<VenueSession> {
+    let mut date = local_date(calendar.market(), at_ns);
+    for _ in 0..=SESSION_SEARCH_DAYS {
+        if let Some(interval) =
+            session_interval(Timeframe::D1, calendar, date).map_err(composition)?
+        {
+            return Ok(VenueSession {
+                date,
+                end_ns: interval.end_ns,
+            });
+        }
+        date = date
+            .succ_opt()
+            .ok_or_else(|| refuse("shadow venue: no day after the last one searched"))?;
+    }
+    Err(refuse("shadow venue: no trading day within two weeks"))
+}
+
+/// The submission instant of the oldest order execd holds that still works at
+/// the venue — submitted and not terminal — if any.
+fn working_since(book: &[BookedOrder]) -> Option<i64> {
+    book.iter()
+        .filter(|order| !order.record.state().is_terminal())
+        .filter_map(|order| order.submitted_at_ns)
+        .min()
+}
+
+/// What [`ShadowExecd::roll`] did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Rollover {
+    /// The venue of `to` took over from the venue of `from`.
+    Rolled {
+        /// The session that ended.
+        from: VenueSession,
+        /// The session the new venue answers for.
+        to: VenueSession,
+    },
+    /// `session` is over, but an order submitted at `working_since_ns` still
+    /// works at its venue: the venue stays until it ends.
+    Held {
+        /// The session the venue still answers for.
+        session: VenueSession,
+        /// Submission instant of the oldest order still working.
+        working_since_ns: i64,
+    },
+}
+
+/// Execd's Shadow composition (module doc, "One venue per session").
+pub struct ShadowExecd {
+    config: ShadowConfig,
+    calendar: Arc<dyn MarketCalendar + Send + Sync>,
+    session: VenueSession,
+    driver: ExecdDriver,
+    /// Engine instant a rollover was last held at: it is judged again only
+    /// [`RECONCILE_INTERVAL_NS`] later.
+    held_at_mono: Option<i64>,
+}
+
+impl ShadowExecd {
+    /// Execd's driver at `now`: the venue of `now`'s session — or of the
+    /// session the oldest order execd still works was submitted in — over
+    /// `config`.
+    pub fn new(config: ShadowConfig, host: &HostService, now: Time) -> Result<ShadowExecd> {
+        let calendar = config.calendar(config.venue.market)?;
+        let at = working_since(&host.execution_book()?).unwrap_or(now.unix_ns);
+        let session = venue_session(calendar.as_ref(), at)?;
+        let driver = config.driver(&calendar, session)?;
+        Ok(ShadowExecd {
+            config,
+            calendar,
+            session,
+            driver,
+            held_at_mono: None,
+        })
+    }
+
+    /// The session the venue answers for.
+    pub const fn session(&self) -> VenueSession {
+        self.session
+    }
+
+    /// The driver.
+    pub const fn driver(&self) -> &ExecdDriver {
+        &self.driver
+    }
+
+    /// At the first call on a later market-local date than the venue's
+    /// session, replaces the venue with one for the session of `now` —
+    /// same accounts, symbols and watched pairs, execd's book seated back at
+    /// its first tick — unless an order submitted in the old session still
+    /// works at the venue ([`Rollover::Held`], judged again every
+    /// [`RECONCILE_INTERVAL_NS`]). `None` when nothing was due or judged.
+    pub fn roll(&mut self, host: &HostService, now: Time) -> Result<Option<Rollover>> {
+        if local_date(self.calendar.market(), now.unix_ns) <= self.session.date {
+            return Ok(None);
+        }
+        if self
+            .held_at_mono
+            .is_some_and(|at| now.monotonic_ns.saturating_sub(at) < RECONCILE_INTERVAL_NS)
+        {
+            return Ok(None);
+        }
+        if let Some(working_since_ns) = working_since(&host.execution_book()?) {
+            self.held_at_mono = Some(now.monotonic_ns);
+            return Ok(Some(Rollover::Held {
+                session: self.session,
+                working_since_ns,
+            }));
+        }
+        let session = venue_session(self.calendar.as_ref(), now.unix_ns)?;
+        let mut driver = self.config.driver(&self.calendar, session)?;
+        for (account, instrument) in self.driver.watched() {
+            driver.watch(&account, instrument);
+        }
+        let from = std::mem::replace(&mut self.session, session);
+        self.driver = driver;
+        self.held_at_mono = None;
+        Ok(Some(Rollover::Rolled { from, to: session }))
+    }
+
+    /// One driver step at `now` (`ExecdDriver::tick`).
+    pub fn tick(&mut self, host: &mut HostService, now: Time) -> Result<DriverReport> {
+        self.driver.tick(host, now).map_err(host_error)
+    }
+}
+
+// ── log lines ────────────────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct RunnerLine<'a> {
+    event: &'static str,
+    at_ns: i64,
+    tick_seq: Option<u64>,
+    refused: Option<&'static str>,
+    refusals: &'a [String],
+    escalations: Vec<EscalationLine<'a>>,
+    candidates_closed: Vec<ClosedLine<'a>>,
+    sealed: Vec<SealedLine<'a>>,
+    trials: Vec<TrialLine<'a>>,
+}
+
+#[derive(Serialize)]
+struct EscalationLine<'a> {
+    position_id: &'a str,
+    cause: &'static str,
+    reason: &'static str,
+    detail: &'a str,
+}
+
+#[derive(Serialize)]
+struct ClosedLine<'a> {
+    candidate_id: &'a str,
+    why: &'static str,
+    evidence_refs: &'a [String],
+}
+
+#[derive(Serialize)]
+struct SealedLine<'a> {
+    run_id: &'a str,
+    account_id: &'a str,
+    causal_hash: &'a str,
+    accounting_hash: &'a str,
+}
+
+#[derive(Serialize)]
+struct TrialLine<'a> {
+    run_id: &'a str,
+    strategy_id: &'a str,
+    trial_spec_hash: &'a str,
+    recorded: &'static str,
+}
+
+/// One runner tick as a structured log line (`SHADOW_RUNNER_TICK`) when it
+/// carries what an operator acts on: a refused commit, a producer refusal, a
+/// management escalation, a closed candidate, a sealed run or a registered
+/// trial. `None` for a tick that carries none of them.
+pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
+    if report.refused.is_none()
+        && report.refusals.is_empty()
+        && report.escalations.is_empty()
+        && report.candidates_closed.is_empty()
+        && report.sealed.is_empty()
+        && report.trials.is_empty()
+    {
+        return Ok(None);
+    }
+    serde_json::to_string(&RunnerLine {
+        event: "SHADOW_RUNNER_TICK",
+        at_ns: report.now.unix_ns,
+        tick_seq: report.tick_seq,
+        refused: report.refused,
+        refusals: &report.refusals,
+        escalations: report
+            .escalations
+            .iter()
+            .map(|escalation| EscalationLine {
+                position_id: &escalation.position_id,
+                cause: escalation.cause.code(),
+                reason: escalation.reason.code(),
+                detail: &escalation.detail,
+            })
+            .collect(),
+        candidates_closed: report
+            .candidates_closed
+            .iter()
+            .map(|closed| ClosedLine {
+                candidate_id: closed.candidate_id.as_str(),
+                why: closed.why.code(),
+                evidence_refs: &closed.evidence_refs,
+            })
+            .collect(),
+        sealed: report
+            .sealed
+            .iter()
+            .map(|sealed| SealedLine {
+                run_id: &sealed.run_id,
+                account_id: &sealed.account_id,
+                causal_hash: &sealed.causal_hash,
+                accounting_hash: &sealed.accounting_hash,
+            })
+            .collect(),
+        trials: report
+            .trials
+            .iter()
+            .map(|trial| TrialLine {
+                run_id: &trial.run_id,
+                strategy_id: &trial.strategy_id,
+                trial_spec_hash: &trial.trial_spec_hash,
+                recorded: match trial.recorded {
+                    Recorded::Inserted => "INSERTED",
+                    Recorded::AlreadyRecorded => "ALREADY_RECORDED",
+                },
+            })
+            .collect(),
+    })
+    .map(Some)
+}
+
+#[derive(Serialize)]
+struct ExecdLine<'a> {
+    event: &'static str,
+    report: &'a DriverReport,
+}
+
+/// One execd step as a structured log line (`SHADOW_EXECD_TICK`, the whole
+/// [`DriverReport`]) when it did more than move the tape and restate routine
+/// truth: a drive, a restore, a refusal, a deferral, a clock-skipped
+/// reconcile, a session-close marker, a tape backlog or anything the feed
+/// could not state. `None` otherwise — the tape and the reconciles are in
+/// `execution.sqlite`.
+pub fn execd_log(report: &DriverReport) -> serde_json::Result<Option<String>> {
+    let feed = &report.feed;
+    let notable = report.drives > 0
+        || report.restored > 0
+        || report.restored_orders > 0
+        || report.deferred > 0
+        || !report.refused.is_empty()
+        || !report.reconcile_refused.is_empty()
+        || report.reconcile_deferred > 0
+        || report.reconcile_clock_skipped > 0
+        || feed.markers > 0
+        || feed.backlog > 0
+        || feed.revisions_ignored > 0
+        || feed.late_bars > 0
+        || feed.points_behind_tape > 0
+        || feed.bars_unclassified > 0
+        || feed.bars_malformed > 0
+        || !feed.degraded.is_empty();
+    if !notable {
+        return Ok(None);
+    }
+    serde_json::to_string(&ExecdLine {
+        event: "SHADOW_EXECD_TICK",
+        report,
+    })
+    .map(Some)
+}
+
+#[derive(Serialize)]
+struct RolloverLine<'a> {
+    event: &'static str,
+    rollover: &'a Rollover,
+}
+
+/// A venue rollover as a structured log line (`SHADOW_VENUE_ROLLOVER`).
+pub fn rollover_log(rollover: &Rollover) -> serde_json::Result<String> {
+    serde_json::to_string(&RolloverLine {
+        event: "SHADOW_VENUE_ROLLOVER",
+        rollover,
+    })
+}

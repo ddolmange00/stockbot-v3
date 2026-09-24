@@ -13,5 +13,6 @@ pub mod recovery;
 pub mod research;
 pub mod safety;
 pub mod service;
+pub mod shadow_config;
 pub mod supervisor;
 pub mod surface_http;

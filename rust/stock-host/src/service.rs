@@ -941,12 +941,6 @@ impl HostService {
         self.durable.progress_queue(now)
     }
 
-    /// Execd only: every order record it holds, read-only, in intent order —
-    /// what a restarted venue seats back into its own book.
-    pub fn execution_orders(&self) -> Result<Vec<stock_execution::OrderRecord>> {
-        self.durable.execution_orders()
-    }
-
     // ── runner seam (Shadow runner wave 2) ──────────────────────────────────
 
     /// One account's capital and every new-risk gate, read-only

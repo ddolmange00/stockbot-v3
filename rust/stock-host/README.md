@@ -66,6 +66,11 @@ Runtime-only flags: `--human-pipe <namespace> --human-sid <operator SID>
 `--boot <runtime boot inputs> --boot-sha256 <hash>` pin the provider/capability
 composition. Execd refuses both groups.
 
+Both execution services take `--shadow-config <path> --shadow-config-sha256
+<hash>` ([Shadow deployment config](#shadow-deployment-config-shadow_configrs---shadow-config)):
+the runtime then runs the Shadow runner and execd the Shadow venue. Without it
+both behave as above.
+
 ## `stockctl packages` — the strategy registry in `runtime.sqlite`
 
 ```text
@@ -131,9 +136,10 @@ gates for its target.
 | `STALE_REVISION` / `UNKNOWN_REVISION` | the expected revision is not active / the rollback target was never activated |
 | `CORRUPT` / `STORAGE` / `REGISTRIES` | the ledger contradicts itself / SQLite failed / the builtin registries did not build |
 
-The runner does not read the active set yet; its boot is to build the context
-it passes to `store::load_active` with `packages::context`, so the packages
-activated here verify there.
+The runtime's Shadow runner reads the active set at boot through
+`HostService::active_set(packages::context(now))` — the same context the
+packages were registered under here — so what is activated here is what it
+loads, re-verified.
 
 ## stock-surface — the read model process
 
@@ -534,7 +540,7 @@ proves it. Do not reorder.
 | 3 | **Autostart residue is gone**: the Startup folder, `Run`/`RunOnce` and the **Task Scheduler store** (`%SystemRoot%\System32\Tasks`, walked recursively) are all scanned, and a marker in any of them refuses the boot. A store that cannot be **enumerated** refuses too. Individual definitions that cannot be **read** — Task Scheduler writes a per-task DACL (`SYSTEM`, `Administrators`, `NT TASK\<task>`; inheritance blocked) that it re-applies, so granting read on the folder does not open them; measured here: 296 definitions, 233 readable, 63 refused — are covered by one administrator command: `stockctl legacy-attest <state-dir>` reads **every** definition or exits 1, and seals what it read into `<state-dir>/legacy_attestation.v1.json` (`legacy_attestation.v1`: host fingerprint, store root, marker-list digest, per-file path/size/mtime/sha256/marker verdict, whole-document `sealed_sha256`). There is no allow list: an ordinary scan may skip a refused definition only while the seal accounts for exactly it. **Re-seal** whenever a sealed definition's size or last-write time changes (Windows Update servicing its own tasks does this), whenever `legacy_markers` changes, or on a different host — each of those returns the scan to `legacy_scan_incomplete` until `legacy-attest` is run again. The seal does not expire; the set comparison is its validity. | `stockctl start` refuses (`legacy_autostart_detected`, or `legacy_scan_incomplete` with the reason in `legacy.errors`); the registry walk refuses an unreadable hive, an over-long value and an enumeration that ends early. `stockctl legacy-attest` exits 1 naming the definitions it could not read, and writes nothing; a sealed definition that carries a marker is reported and still refuses the boot. A manual `schtasks /query /fo LIST /v \| findstr /i stockbot` is development evidence only — it is not completion authority for stage 95. Declaring `legacy_autostart_dirs` in `stockctl.toml` relocates the Startup-folder scan only: the task store is observed on every scan and its seal consulted whatever the configuration says (`legacy_task_store` may relocate it for a test platform, never skip it — `GPT-AUTO-CHECK-0059` P0-2). `legacy_task_store` (in `stockctl.toml` and in `host_deployment.v1`) names **where** the store is, never what may be skipped. |
 | 4 | **Deployment manifest** (`host_deployment.v1`): `release_bundle` with the real `stock-runtime.exe`/`stock-execd.exe` digests, `legacy_root` = the repository that owns the retired Python deployment (must resolve), credential ownership as installed. Pass `--authority-root <repo>/data/state` so the marker lands where the fence reads. | `Deployment::load` refuses an unresolvable `legacy_root`, a dirty bundle or a credential contract violation. |
 | 5 | `stockctl start <state-dir> --config stockctl.toml` — runtime boots first (verify rollback → inventory → cutover → open → verify_storage → select_release → observe_host), then execd, then the read model. | Marker exists: `<authority-root>\rust-authority.v1`. The runtime's own cold-boot inventory observes the task store through the same function as the supervisor's scan, so a service started **by hand** refuses on an unobserved store too (`cold boot inventory is incomplete`). Fence latched: `.venv\Scripts\python.exe -c "from stockbot.shared.legacy_retirement import rust_selected; print(rust_selected())"` → `True`; `python -m stockbot.app.runner` → `LegacyAuthorityRetired`. |
-| 6 | `stockctl health` — `stockctl.json` SERVING with `legacy_scan_incomplete=false` and `legacy_attestation=not_needed` or `matched(N)`, both execution services RUNNING with `host_safety_verified=true` and `stock-surface.json` `STARTING`. `READY` is **not** reachable in this slice (`CALENDAR_LOADED`, `COMMON_TRUTH_HEALTH`, execd broker conditions have no producer yet) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy, and on `LEGACY_UNKNOWN` — a document that does not publish `legacy_scan_incomplete` is read as incomplete, and one that does not publish `legacy.attested` reports `legacy_attestation=unknown`). `absent(N unread)` means step 3's `legacy-attest` has not been run; `mismatch` means it must be run again. |
+| 6 | `stockctl health` — `stockctl.json` SERVING with `legacy_scan_incomplete=false` and `legacy_attestation=not_needed` or `matched(N)`, both execution services RUNNING with `host_safety_verified=true` and `stock-surface.json` `STARTING`. `READY` is **not** reachable in this slice (execd's broker conditions have no producer yet; `CALENDAR_LOADED` and `COMMON_TRUTH_HEALTH` have one only while the runtime runs the Shadow runner, `--shadow-config`) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy, and on `LEGACY_UNKNOWN` — a document that does not publish `legacy_scan_incomplete` is read as incomplete, and one that does not publish `legacy.attested` reports `legacy_attestation=unknown`). `absent(N unread)` means step 3's `legacy-attest` has not been run; `mismatch` means it must be run again. |
 | 7 | **Rollback** = `stockctl stop`. Reviving the Python authority is an owner decision, never automatic: the fence stays latched while any of `rust-authority.v1`, `runtime.sqlite`, `execution.sqlite` exists in the state root. | `legacy_retirement.py` (`_AUTHORITY_ARTIFACTS`). |
 
 ### Rolling back to a previous ReleaseBundle
@@ -696,7 +702,8 @@ capital-reserved, and gating those would strand them.
   `stockcore.{record_trial,record_capsule}`, which opens the same file under the
   same lease rules and is refused while this host holds it.
 - `local.rs`: clock sampling, the clock-sync worker thread, local pipe task and
-  bounded control/health I/O.
+  bounded control/health I/O; with `--shadow-config`, one runner tick
+  (runtime) or one venue roll and driver tick (execd) per loop.
   Execution uses its own task/queues; telemetry/surface is not in its dependency
   path. Partial writes retain the stock-ipc connection-poisoning behavior.
 
@@ -711,10 +718,12 @@ is 50 ms and connection/partial-frame deadline is 2 seconds; these are host
 liveness defaults, not trading parameters.
 
 Runtime schema readiness follows migration + SQLite quick_check. Empty domain
-state can be recovered locally; nonempty state requires an injected recovery
-producer. Calendar/common truth and execd credential/broker-read/reconcile/mode
-evidence have **no production producer in this slice**. The default OS adapter
-supplies none: runtime remains RECOVERING, execd STARTING. Connected IPC alone
+state can be recovered locally; nonempty state requires a recovery producer:
+the Shadow runner (`--shadow-config`) states `STATE_RECOVERED` once it rebuilt
+its state from the file, and its common truth answers `CALENDAR_LOADED` and
+`COMMON_TRUTH_HEALTH`. Execd credential/broker-read/reconcile/mode evidence has
+**no production producer in this slice**, and without the runner the default
+OS adapter supplies none: runtime remains RECOVERING, execd STARTING. Connected IPC alone
 cannot make either READY. Evidence is a complete current snapshot; producers
 must withdraw expired evidence. Execd loss withdraws runtime broker truth and
 handshake and degrades a previously ready instance.
@@ -924,8 +933,90 @@ reconcile seals after a restart. The table shape is unchanged. The runtime's
 `open_positions.state_revision` counts the same fills per lot, so a manage exit
 decided on it meets the venue's figure.
 
-Open: the process wiring — one venue per session, the account config, the kill
-latch, the watch list, execd's calendar — is `local.rs`'s.
+The process wiring — one venue per session, the account config, the watch list
+and execd's calendar — is the Shadow deployment config's (below); the venue's
+kill latch is not wired.
+
+## Shadow deployment config (`shadow_config.rs`, `--shadow-config`)
+
+`stock-runtime` and `stock-execd` are started with the same pair:
+
+```text
+--shadow-config <shadow_config.v1 path> --shadow-config-sha256 <sha256 of its bytes>
+```
+
+Both flags or neither; `stock-surface` refuses them, and the runtime refuses
+`--boot` beside them (the file pins the boot document). The file is read,
+hashed and validated before any database or transport opens, so the two
+processes read the same bytes or refuse to start. It holds what both must
+agree on — each account's opening cash (the runtime's
+`initialize_execution_account` and the venue's `ShadowAccountConfig`), the one
+`quote_max_age_ns` (`RunnerConfig::quote_max_age_ns` and the venue's
+`StaleThresholds::quote_ns`), the boot document whose calendar both read — and
+each side's own part: the runner's lake feeds, daily feeds, history, daily
+backfill, bar lanes, derivations, trial axes and book; the venue's market, lot
+size, latencies, stress profile, routing and S1 bucket count; the instrument
+universe with its venue symbols. Every key is required (`daily_history` and
+`bar_lanes` take an explicit `null`), unknown keys are refused, paths are
+absolute and nothing defaults: a KR deployment continuing the legacy Shadow
+states its 20,000,000 KRW capital (`stockbot/app/runtime/shadow_lifecycle.py:271-302`).
+The schema, an example and the full validation list are the module doc.
+
+Derived, not stated: the release identity (the deployment's ReleaseBundle);
+the trial's `execution_model_version` (`realistic_fill.v2`) and
+`cost_model_version` (the venue fee schedule's version tag, which is also how
+the file names the schedule — no rate is restated); the venue's §17 stale
+tiers; the daily backfill's last day (the last trading day before the boot's
+market-local date); the runner's decision inputs (`DiscoveryPlanner`), with no
+named source. `runner.quotes` names the book: `{"source": "LAKE", "lake_root",
+"buckets"}` is `LakeQuotes` over the `quotes` dataset `stock-stream --quotes`
+commits (normally below the same lake root; `buckets` is the collector's, 16
+by default), `{"source": "NONE"}` is `NoQuotes` — no book, so no Shadow entry
+is ever planned (a statement, never a fallback). `quote_max_age_ns` is a `[U]`
+declared input: a book reaches the runner 1–8 s after its event (the second's
+close plus the collector's 5 s commit) and an unchanged book is not written
+again, so it must sit well above that — 30 s, six commit intervals, is the
+stated prior.
+
+**Runtime.** After open, cutover and the clock-sync worker, every account the
+runtime has not opened is opened with its stated cash; an account opened with
+other cash refuses the boot, writing nothing and fencing nothing. Then
+`Runner::boot`, and the runner is the host's `ReadinessSource` (the stdin
+`DATA` command is refused: the runner journals every input it applies). Each
+loop ends with one `Runner::tick` under the boot's queue capacity — after the
+transport step, since the runner samples the clock itself and the host refuses
+a monotonic step back — and its REACTION/POSITION samples go to the
+`Sampler`. A fenced writer or a durable failure stops the process for its
+supervisor to restart; any other error is logged and the next tick restores
+from `runtime.sqlite`.
+
+**Execd.** `ShadowExecd` answers for one trading session at a time: the
+`ShadowVenue` with that session's end on the boot calendar, the lake-fed
+`ShadowMarketFeed` with `LakeDailyHints`, and the `ExecdDriver` over both,
+every account opened with its stated cash, every universe symbol declared and
+every (account, instrument) watched. Each loop, after the transport work:
+`roll`, then `tick`. At the first tick of a later market-local date a new venue
+takes over for that date's session (the next trading day's when it has none)
+with the same accounts, symbols and watched pairs, and seats execd's book back
+on its first tick — unless an order submitted in the old session still works
+at the venue, which keeps the old venue until it ends (judged again every
+`RECONCILE_INTERVAL_NS`). A process started while such an order works opens on
+that order's session, so the order expires on its own deadline instead of
+being worked into another day.
+
+Structured stderr lines, one JSON object each: `SHADOW_RUNNER_BOOTED` and
+`SHADOW_VENUE_OPENED` (with the config digest), `SHADOW_RUNNER_TICK` (a
+refused commit, producer refusals, escalations, closed candidates, sealed runs
+and registered trials — only when there is one), `SHADOW_EXECD_TICK` (the
+`DriverReport`, when it did more than move the tape and restate routine
+truth), `SHADOW_VENUE_ROLLOVER`, `SHADOW_STEP_FAILED` and
+`SHADOW_BOOT_REFUSED` (once per episode). Not wired here: the venue's kill
+latch (no execd-side producer; the runtime's admission already refuses new
+risk under kill) and a live S1 tail (a lake feed replays the generation
+committed when the runner boots). The venue's tape stays bars-only, so its
+preflight has no book: check 13 passes a `LIMIT` order without one and refuses
+a non-protective `MARKET` order (`QUOTE_REQUIRED`). Starting the processes
+with the flag is a cutover step. Goldens: `tests/shadow_config.rs`.
 
 ## Shadow execution adapter (`execution/shadow_adapter.rs`, IMP-80)
 
@@ -1016,8 +1107,8 @@ cargo fmt --all --check
 git diff --check
 ```
 
-Remaining: production recovery/calendar/common-truth producers; credential and
-broker read/reconcile adapters; real order/feedback domain consumers; SCM
+Remaining: recovery/calendar/common-truth producers beyond the Shadow runner
+(`--shadow-config`); credential and broker read/reconcile adapters; real order/feedback domain consumers; SCM
 identity/deployment/recovery; the supervised read model's own endpoint (the §14
 HTTP/WS server exists only as the standalone `serve` mode over the legacy
 importer) and its `human.sqlite` writer; HumanCommand audit/stockctl integration; retention/compaction of historical IPC and reconcile receipts;
