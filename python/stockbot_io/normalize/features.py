@@ -46,8 +46,10 @@ def feature_row(
     scale: int | None = None,
     sample_n: int | None = 1,
     quality: str | None = None,
+    version: str = FEATURE_VERSION,
 ) -> dict[str, Any]:
-    """`features.v1` 12열 dict. 값이 없으면 `MISSING`(명시한 `quality` 가 우선)."""
+    """`features.v1` 12열 dict. 값이 없으면 `MISSING`(명시한 `quality` 가 우선). ``version`` = 그 feature 의
+    산출 판본(방식이 바뀐 feature 만 올린다 — 같은 순간의 옛 판본 행은 그대로 남는다)."""
     if kind in FLOAT_KINDS:
         present = value is not None
         columns: dict[str, Any] = {"value": value, "value_raw": None, "value_scale": None}
@@ -60,7 +62,7 @@ def feature_row(
         "instrument_id": MARKET_SCOPE[market],
         "ts_ns": int(ts_ns),
         "feature_id": feature_id,
-        "feature_version": FEATURE_VERSION,
+        "feature_version": version,
         "value_kind": kind,
         **columns,
         "sample_n": sample_n if present else None,

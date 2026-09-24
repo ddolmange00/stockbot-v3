@@ -5,7 +5,8 @@
    * 서버 판정).
    * - 미장 = CNN Fear & Greed: 지수 · CNN 시각 · 추이 · 구성 7지표(CNN 방법론의 이름).
    * - 국장 = KOSPI 공포·탐욕(서버 산출 `stockbot_io.derive.kr_fear_greed` — 장중 수집마다 실시간 지수, 거래일마다 일별): 지수 ·
-   *   산출 지표 수 · 일별 추이 · 지표 7개 중 산출 5개. 풋/콜 · 정크본드는 원자료가 없어 "산출 안 함"(0 이나 50 으로 채우지 않는다).
+   *   산출 지표 수 · 일별 추이 · 7지표(풋/콜 = KRX 옵션 일별 · 정크본드 = KIS 회사채 금리차). 값이 없는 지표는 0 이나 50 으로
+   *   채우지 않고 "—" — 값이 없는 사유는 서버가 주지 않으므로 화면이 지어내지 않는다.
    * 지표 이름과 무엇을 재는지만 싣고 해석 문장은 싣지 않는다.
    */
   import { desk } from '../../data/client.svelte';
@@ -20,8 +21,8 @@
 
   let { entry, market }: { entry: OverlayEntry; market: 'KR' | 'US' } = $props();
 
-  /** [feature id 꼬리, 이름, 무엇을 재는지] — 산출하지 않는 지표는 셋째 칸이 산출하지 않는 사유. */
-  type Component = readonly [key: string, name: string, what: string, computed: boolean];
+  /** [feature id 꼬리, 이름, 무엇을 재는지]. */
+  type Component = readonly [key: string, name: string, what: string];
 
   interface Spec {
     title: string;
@@ -37,13 +38,13 @@
       series: 'us_mkt_fear_greed_cnn',
       unit: '개',
       components: [
-        ['momentum', '모멘텀', 'S&P 500 과 125일 평균의 거리', true],
-        ['strength', '주가 강도', '52주 신고가·신저가 종목 수', true],
-        ['breadth', '시장 폭', '상승·하락 종목 거래량', true],
-        ['put_call', '풋/콜', '풋·콜 옵션 거래 비율', true],
-        ['volatility', '변동성', 'VIX 와 50일 평균', true],
-        ['junk_bond', '정크본드 수요', '투자등급·정크본드 금리차', true],
-        ['safe_haven', '안전자산 수요', '주식·채권 20일 수익률 차', true],
+        ['momentum', '모멘텀', 'S&P 500 과 125일 평균의 거리'],
+        ['strength', '주가 강도', '52주 신고가·신저가 종목 수'],
+        ['breadth', '시장 폭', '상승·하락 종목 거래량'],
+        ['put_call', '풋/콜', '풋·콜 옵션 거래 비율'],
+        ['volatility', '변동성', 'VIX 와 50일 평균'],
+        ['junk_bond', '정크본드 수요', '투자등급·정크본드 금리차'],
+        ['safe_haven', '안전자산 수요', '주식·채권 20일 수익률 차'],
       ],
     },
     KR: {
@@ -51,13 +52,13 @@
       series: 'kr_mkt_fear_greed_kospi_daily',
       unit: '거래일',
       components: [
-        ['momentum', '모멘텀', 'KOSPI ÷ 125거래일 평균 — 지난 250거래일 안 순위', true],
-        ['strength', '주가 강도', 'KOSPI 의 250거래일 종가 범위 안 위치(종목별 52주 신고가·신저가 수 대신)', true],
-        ['breadth', '시장 폭', 'KOSPI 상승·하락 종목 수 차 ÷ 합(당일)', true],
-        ['put_call', '풋/콜', 'KOSPI200 옵션 풋·콜 거래량 원자료 미수집 — 산출 안 함', false],
-        ['volatility', '변동성', 'VKOSPI ÷ 50거래일 평균 — 지난 250거래일 안 순위(높을수록 공포)', true],
-        ['junk_bond', '정크본드 수요', '회사채·국고채 금리차 원자료 미수집 — 산출 안 함', false],
-        ['safe_haven', '안전자산 수요', 'KOSPI 와 국고채10년 ETF 의 20거래일 수익률 차 — 지난 250거래일 안 순위', true],
+        ['momentum', '모멘텀', 'KOSPI ÷ 125거래일 평균 — 지난 250거래일 안 순위'],
+        ['strength', '주가 강도', 'KOSPI 의 250거래일 종가 범위 안 위치(종목별 52주 신고가·신저가 수 대신)'],
+        ['breadth', '시장 폭', 'KOSPI 상승·하락 종목 수 차 ÷ 합(장중 = KIS 현재 · 일별 = KRX 종가 기준)'],
+        ['put_call', '풋/콜', 'KOSPI200 옵션 정규장 풋 ÷ 콜 거래량(KRX 일별)의 5거래일 평균 — 지난 250거래일 안 순위(높을수록 공포). 실시간 지수에는 마지막 거래일 점수'],
+        ['volatility', '변동성', 'VKOSPI ÷ 50거래일 평균 — 지난 250거래일 안 순위(높을수록 공포)'],
+        ['junk_bond', '정크본드 수요', '회사채 BBB- 3년 − AA- 3년 금리차(KIS 금리 종합 — 과거 금리를 주지 않아 날마다 받아 쌓는다) — 지난 250거래일 안 순위(넓을수록 공포). 실시간 지수에는 마지막 거래일 점수'],
+        ['safe_haven', '안전자산 수요', 'KOSPI 와 국고채10년 ETF 의 20거래일 수익률 차 — 지난 250거래일 안 순위'],
       ],
     },
   };
@@ -109,16 +110,12 @@
     {/if}
     <p class="sec">구성 7지표 <span class="scale">0 공포 · 100 탐욕</span></p>
     <ul class="comp">
-      {#each spec.components as [key, name, what, computed] (key)}
-        {@const c = computed && data ? fearGreedPart(data, market, pick, key) : null}
-        <li class:dim={c?.stale ?? false} class:off={!computed}>
+      {#each spec.components as [key, name, what] (key)}
+        {@const c = data ? fearGreedPart(data, market, pick, key) : null}
+        <li class:dim={c?.stale ?? false}>
           <span class="cn" use:tip={what}>{name}</span>
-          {#if computed}
-            <span class="cbar" aria-hidden="true"><span style:width="{c && c.value !== null ? c.value : 0}%"></span></span>
-            <span class="cv tnum">{c && c.value !== null ? c.value.toFixed(1) : '—'}</span>
-          {:else}
-            <span class="cx" use:tip={what}>산출 안 함</span>
-          {/if}
+          <span class="cbar" aria-hidden="true"><span style:width="{c && c.value !== null ? c.value : 0}%"></span></span>
+          <span class="cv tnum">{c && c.value !== null ? c.value.toFixed(1) : '—'}</span>
         </li>
       {/each}
     </ul>
@@ -155,8 +152,7 @@
   .scale,
   .gone,
   .basis,
-  .sl,
-  .cx {
+  .sl {
     font-size: var(--fs-12);
     color: var(--ink3);
   }
@@ -217,17 +213,9 @@
     align-items: center;
   }
 
-  .comp li.off {
-    grid-template-columns: 92px minmax(0, 1fr);
-  }
-
   .cn {
     font-size: var(--fs-13);
     color: var(--ink2);
-  }
-
-  .off .cn {
-    color: var(--ink3);
   }
 
   .cbar {

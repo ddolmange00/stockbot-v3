@@ -215,6 +215,8 @@ fn kr_values_follow_the_sessions_the_collector_judged() {
     let sep23_open = at("2026-09-23T00:00:00Z"); // the daily close label of Wed
     let rows = [
         count("kr_breadth_kospi_adv", close_at, 400),
+        // The KRX close count of Wed, written the next morning under Wed's open label.
+        count("kr_breadth_kospi_adv_close", sep23_open, 311),
         row(MarketId::Kr, "kr_mkt_fear_greed_kospi", midday_at, 40.0),
         row(
             MarketId::Kr,
@@ -247,6 +249,11 @@ fn kr_values_follow_the_sessions_the_collector_judged() {
     // close is the one expected — 36 hours old or not.
     assert_eq!(verdict("2026-09-24T01:30:00Z"), (closed, stale, false));
     assert_eq!(verdict("2026-09-24T13:00:00Z"), (closed, stale, false));
+    // The KRX close count is a daily value (the Wed close is the one expected), not the board.
+    let data = built(&repo, at("2026-09-24T01:30:00Z"));
+    let close_count = &data["markets"]["KR"]["latest"]["kr_breadth_kospi_adv_close"];
+    assert_eq!(close_count["stale_rule"], "kr_daily");
+    assert_eq!(close_count["stale"], false);
     // Fri 10:00 with no verdict: a session day as far as this reader knows — the
     // Wed close is 15 minutes old at most in the session, so stale.
     assert_eq!(verdict("2026-09-25T01:00:00Z").0, stale);
@@ -265,6 +272,51 @@ fn kr_values_follow_the_sessions_the_collector_judged() {
     assert_eq!(verdict("2026-09-28T07:00:00Z").0, stale);
     // Tue 09:00: Monday's daily close was due at 07:30.
     assert!(verdict("2026-09-29T00:00:00Z").2);
+}
+
+#[test]
+fn a_restated_version_wins_at_the_same_instant() {
+    let repo = Repo::new("version");
+    let day = at("2026-09-22T00:00:00Z");
+    let earlier = at("2026-09-21T00:00:00Z");
+    commit(
+        &repo,
+        MarketId::Kr,
+        &[
+            row(MarketId::Kr, "kr_mkt_fear_greed_kospi_daily", earlier, 40.0),
+            // Restated without a value: the instant leaves the series instead of showing 40.0.
+            FeatureRow {
+                feature_version: "2.0.0",
+                value: None,
+                sample_n: None,
+                quality: "MISSING",
+                available_at_ns: earlier + HOUR,
+                ..row(MarketId::Kr, "kr_mkt_fear_greed_kospi_daily", earlier, 0.0)
+            },
+            row(MarketId::Kr, "kr_mkt_fear_greed_kospi_daily", day, 52.1),
+            // The restatement arrives later (as it does in the lake), so an earliest-receipt
+            // preference ahead of the version would pick the old value.
+            FeatureRow {
+                feature_version: "2.0.0",
+                available_at_ns: day + HOUR,
+                ..row(MarketId::Kr, "kr_mkt_fear_greed_kospi_daily", day, 48.3)
+            },
+        ],
+        0,
+    );
+    let data = built(&repo, at("2026-09-22T03:00:00Z"));
+    let kr = &data["markets"]["KR"];
+    assert_eq!(kr["latest"]["kr_mkt_fear_greed_kospi_daily"]["value"], 48.3);
+    let points = kr["series"]["kr_mkt_fear_greed_kospi_daily"]["points"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        points.len(),
+        1,
+        "one point per instant, none where the restatement has no value"
+    );
+    assert_eq!(points[0][1], 48.3, "the restated method's value");
 }
 
 #[test]

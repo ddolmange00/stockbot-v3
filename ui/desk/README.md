@@ -93,7 +93,7 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
   (`data/market_context.ts` 가드 + `fearGreedOf` · `lakeIndexOf` · `krBreadth` · `krPreopen` — 값·나이·장 마감 판정·대비율·
   백분위는 서버 값 그대로, 낡은 값은 흐리게 + 지연, 장이 닫혀 마지막 장의 값이면 "마감"). 게이지를 누르면 누른 마우스 옆 공포·탐욕
   팝오버(`shell/overlays/FearGreedPopover.svelte` — 국장 KOSPI · 미장 CNN: 점수 · 기준 시각 · 일별 추이 `widgets/Sparkline.svelte` +
-  직전 대비 · 백분위 · 구성 7지표, 키보드로 열면 게이지 옆), VKOSPI 칸을 누르면 `shell/overlays/LakeIndexPopover.svelte`(지금 값 ·
+  직전 대비 · 백분위 · 구성 7지표 — 값이 없는 지표는 "—"(사유를 화면이 짓지 않는다), 키보드로 열면 게이지 옆), VKOSPI 칸을 누르면 `shell/overlays/LakeIndexPopover.svelte`(지금 값 ·
   전일 대비율 · 일별 추이 · 백분위).
 - 구획: A 시장(`zones/TempZone.svelte`, 누르면 P-08) — `ui.index_strip.v1` 을 한 줄 호가판으로: 국장 묶음 | 미장 묶음(묶음 폭 = 칸 수
   비례, 칸이 모자라면 줄 안에서만 가로로 밀고 세로로 쌓지 않는다). 현물 아래 파생 — KOSPI ← 야간선물 · perp, S&P 500 ← ES,

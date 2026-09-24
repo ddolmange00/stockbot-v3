@@ -7,6 +7,8 @@
         --history-sessions 700 --derive kr_fear_greed --lake-root data/lake/features \\
         --token-cache-dir data/state --commit
     python -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
+    python -m stockbot_io.jobs.ingest_market_context --provider krx [--history-sessions 725] \\
+        [--derive kr_fear_greed] --lake-root data/lake/features --commit
 
 Default is dry-run (manifest to stdout, nothing written). Exit 0 = success/dry-run (also when a set
 produced no rows for a stated reason, e.g. a holiday or a closed window); 2 = provider or
@@ -17,6 +19,16 @@ KIS keys come from the environment variable names ``KIS_QUOTE_APP_KEY`` · ``KIS
 the legacy runner uses (``--token-cache-dir``, required for kis), so the per-key issuance limit is
 shared, not doubled. Whether this run issued a token and any cache write failure land in the
 manifest ``token`` field.
+
+``--provider krx`` reads the KRX Open API options and KOSPI stock daily trading
+(`stockbot_io.providers.kr.krx_market_context` — KOSPI200 put/call volumes, KOSPI advancers and
+decliners at the close) one session per request, newest first, for the ``--history-sessions``
+sessions before the run date (default 5 — a daily run asks the last five sessions again, so a day
+not yet published in the morning is taken by a later run; days already in the lake merge as
+re-observations; a backfill asks for more). A failed request is tried ``KRX_RETRIES`` more times.
+The key comes from the environment variable ``--api-key-env`` names (``KRX_OPENAPI_KEY``; only
+``KRX_*`` names); a day without rows (holiday, not yet published) is skipped with its reason, and a
+run that finds no session at all is a provider failure (exit 2).
 
 ``--derive kr_fear_greed`` computes the KOSPI fear-greed rows (`stockbot_io.derive.kr_fear_greed`)
 from the committed ``MKT:KR`` history (the last ``HISTORY_MONTHS`` monthly partitions) plus this
@@ -34,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import uuid
@@ -55,13 +68,14 @@ from ..manifest import (
 )
 from ..normalize.bars import NormalizeError
 from ..normalize.features import NormalizedFeatures
-from ..providers.base import ProviderError, RawRequest, source_revisions
+from ..providers.base import ProviderError, RawBatch, RawRequest, source_revisions
 from ..providers.kis import KisQuoteClient, QuoteCredentials
 from ..providers.kr.kis_market_context import (
     DEFAULT_HISTORY_SESSIONS,
     SETS,
     KisMarketContextProvider,
 )
+from ..providers.kr.krx_market_context import KrxMarketContextProvider
 from ..providers.us.cnn_fear_greed import CnnFearGreedProvider
 
 DATASET = "features"
@@ -75,13 +89,25 @@ MAX_CONFLICT_LINES = 50
 #: `--derive` 가 읽는 이력 — 요청 달과 그 앞 달들(일봉 700거래일 ≈ 34개월을 덮는다).
 HISTORY_MONTHS = 36
 DERIVES = ("kr_fear_greed",)
+#: KRX 일별 — 요청이 비는 날(휴장·미발행)을 건너뛰며 거슬러 가는 최대 평일 수의 배수.
+KRX_ATTEMPTS_PER_SESSION = 2
+#: KRX 호출 사이 쉼(초) — 한 번에 7MB 안팎이 오는 조회라 몰아서 부르지 않는다.
+KRX_PAUSE_S = 0.2
+#: krx 기본 거래일 수 — 매일 실행이 지난 5거래일을 다시 받아, 아침에 아직 발행되지 않은 날을 다음 실행이 채운다.
+KRX_DEFAULT_SESSIONS = 5
+#: 한 날짜 조회가 실패하면 더 시도하는 횟수와 쉼(초, 시도마다 늘린다).
+KRX_RETRIES = 2
+KRX_RETRY_S = 2.0
+#: krx 키 환경변수 이름의 머리 — 다른 비밀(KIS 앱 시크릿 등)을 KRX 요청 헤더로 보내지 않게.
+KRX_ENV_PREFIX = "KRX_"
+PROVIDER_NAMES = {"kis": "kis_quote", "cnn": "cnn_fear_greed", "krx": "krx_openapi"}
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--provider", required=True, choices=["kis", "cnn"])
+    parser.add_argument("--provider", required=True, choices=["kis", "cnn", "krx"])
     parser.add_argument(
         "--set", dest="sets", action="append", choices=SETS, help="kis 묶음(여러 번 가능)"
     )
@@ -92,8 +118,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--history-sessions",
         type=int,
-        default=DEFAULT_HISTORY_SESSIONS,
-        help="daily 묶음이 거슬러 받는 거래일 수(첫 채움 700, 평소 100)",
+        default=None,
+        help=(
+            f"거슬러 받는 거래일 수 — kis daily 묶음(기본 {DEFAULT_HISTORY_SESSIONS}, 첫 채움 700) ·"
+            f" krx(기본 {KRX_DEFAULT_SESSIONS}, 첫 채움 725)"
+        ),
+    )
+    parser.add_argument(
+        "--api-key-env",
+        default="KRX_OPENAPI_KEY",
+        help=(
+            f"krx 키를 담은 환경변수 이름({KRX_ENV_PREFIX} 로 시작 — 값은 KRX 요청 헤더로만 보내고"
+            " 출력·기록하지 않는다)"
+        ),
     )
     parser.add_argument(
         "--derive", dest="derives", action="append", choices=DERIVES, help="산출(여러 번 가능)"
@@ -139,6 +176,21 @@ def merge_rows(
             )
     merged.sort(key=lambda row: (row["feature_id"], int(row["ts_ns"])))
     return merged, added, reobserved, conflicts
+
+
+def krx_fetch(
+    provider: KrxMarketContextProvider, request: RawRequest, sleep: Callable[[float], None]
+) -> RawBatch:
+    """한 날짜 — 실패하면 `KRX_RETRIES` 번 더(쉼을 늘리며), 그래도 실패하면 그 오류로 끝낸다."""
+    attempt = 0
+    while True:
+        try:
+            return provider.fetch(request)
+        except ProviderError:
+            attempt += 1
+            if attempt > KRX_RETRIES:
+                raise
+            sleep(KRX_RETRY_S * attempt)
 
 
 def history_partitions(market: str, started_ns: int) -> list[str]:
@@ -201,7 +253,19 @@ def main(
         )
         return EXIT_PROVIDER
     if args.provider == "cnn" and (args.sets or args.derives):
-        print("[ingest_market_context] --set·--derive 는 kis 전용이다", file=sys.stderr)
+        print("[ingest_market_context] --set·--derive 는 kis·krx 전용이다", file=sys.stderr)
+        return EXIT_PROVIDER
+    if args.provider == "krx" and args.sets:
+        print("[ingest_market_context] --set 은 kis 전용이다", file=sys.stderr)
+        return EXIT_PROVIDER
+    if args.provider == "krx" and not args.api_key_env.startswith(KRX_ENV_PREFIX):
+        print(
+            f"[ingest_market_context] --api-key-env 는 {KRX_ENV_PREFIX} 로 시작해야 한다",
+            file=sys.stderr,
+        )
+        return EXIT_PROVIDER
+    if args.history_sessions is not None and args.history_sessions < 1:
+        print("[ingest_market_context] --history-sessions 는 1 이상이어야 한다", file=sys.stderr)
         return EXIT_PROVIDER
     lake_root = Path(args.lake_root)
     if lake_root.name != DATASET or lake_root.parent.name != "lake":
@@ -212,17 +276,29 @@ def main(
         )
         return EXIT_LAKE
     started = now_ns()
-    market = "KR" if args.provider == "kis" else "US"
+    market = "US" if args.provider == "cnn" else "KR"
     zone = KST if market == "KR" else UTC
     date_iso = datetime.fromtimestamp(started / 1_000_000_000, zone).date().isoformat()
-    timeframe = "+".join([*(args.sets or []), *(args.derives or [])]) or "cnn"
-    provider_name = "kis_quote" if args.provider == "kis" else "cnn_fear_greed"
-    version = (
-        KisMarketContextProvider.version if args.provider == "kis" else CnnFearGreedProvider.version
-    )
+    sets = ["options+stocks"] if args.provider == "krx" else (args.sets or [])
+    timeframe = "+".join([*sets, *(args.derives or [])]) or "cnn"
+    provider_name = PROVIDER_NAMES[args.provider]
+    version = {
+        "kis": KisMarketContextProvider.version,
+        "cnn": CnnFearGreedProvider.version,
+        "krx": KrxMarketContextProvider.version,
+    }[args.provider]
     report = NormalizedFeatures()
+    # 계보: 실행 전체(job manifest) · 파티션마다 그 파티션 행을 만든 원문만(커밋 generation).
     revisions: list[str] = []
+    lineage: dict[str, set[str]] = {}
     token: dict[str, Any] | None = None
+
+    def collected(raw: RawBatch, rows: list[dict[str, Any]]) -> None:
+        batch = source_revisions(raw)
+        revisions.extend(batch)
+        for row in rows:
+            partition = stockcore.market_features_partition(market, row["ts_ns"])
+            lineage.setdefault(partition, set()).update(batch)
 
     def emit(code, rows, partition="", *, generation=None, gc=None, error=None, skipped=None):
         # rows = dry-run 이면 만든 행, 커밋이면 새로 들어간 행(재관측·충돌 제외).
@@ -283,13 +359,13 @@ def main(
                             kis,
                             feature_set=feature_set,
                             now_ns=now_ns,
-                            history_sessions=args.history_sessions,
+                            history_sessions=args.history_sessions or DEFAULT_HISTORY_SESSIONS,
                         )
                         raw = provider.fetch(RawRequest(market, date_iso))
                         part = provider.normalize_report(raw)
                         report.rows.extend(part.rows)
                         report.skipped.extend(part.skipped)
-                        revisions.extend(source_revisions(raw))
+                        collected(raw, part.rows)
                 finally:
                     token = {"issued": kis.issued_token, "cache_error": kis.cache_error}
                     if kis.cache_error:
@@ -298,11 +374,41 @@ def main(
                             " — 다음 실행이 다시 발급한다",
                             file=sys.stderr,
                         )
+            elif args.provider == "krx":
+                env = os.environ if environ is None else environ
+                krx = KrxMarketContextProvider(
+                    env.get(args.api_key_env, ""), http_client, now_ns=now_ns
+                )
+                want = args.history_sessions or KRX_DEFAULT_SESSIONS
+                day = datetime.fromisoformat(date_iso).date() - timedelta(days=1)
+                got = tries = 0
+                # 한 날짜씩 받아 곧바로 행으로 줄인다(원문을 모아 두지 않는다 — 하루 7MB 안팎).
+                while got < want and tries < want * KRX_ATTEMPTS_PER_SESSION + 10:
+                    if day.weekday() < 5:
+                        if tries:
+                            sleep(KRX_PAUSE_S)
+                        raw = krx_fetch(krx, RawRequest(market, day.isoformat()), sleep)
+                        part = krx.normalize_report(raw)
+                        report.rows.extend(part.rows)
+                        report.skipped.extend(part.skipped)
+                        collected(raw, part.rows)
+                        got += bool(part.rows)
+                        tries += 1
+                    day -= timedelta(days=1)
+                if not got:
+                    raise ProviderError(
+                        f"KRX 일별 0거래일 — 평일 {tries}번이 모두 빈 응답(휴장·미발행이 이만큼"
+                        " 이어질 수 없다: 원천·키 확인)"
+                    )
+                if got < want:
+                    report.skipped.append(
+                        f"KRX 일별 {got}/{want}거래일만 받음 — 평일 {tries}번 시도"
+                    )
             else:
                 provider = CnnFearGreedProvider(http_client, now_ns=now_ns)
                 raw = provider.fetch(RawRequest(market, date_iso))
                 report = provider.normalize_report(raw)
-                revisions.extend(source_revisions(raw))
+                collected(raw, report.rows)
             groups: dict[str, list[dict[str, Any]]] = {}
             for row in report.rows:
                 partition = stockcore.market_features_partition(market, row["ts_ns"])
@@ -365,7 +471,9 @@ def main(
                         partition,
                         snapshot,
                         writer_id=WRITER_ID,
-                        source_revisions=sorted(set(revisions) | set(committed_revisions)),
+                        source_revisions=sorted(
+                            lineage.get(partition, set()) | set(committed_revisions)
+                        ),
                         expected_prev=current or 0,
                     )
                     generation = int(result["generation"])

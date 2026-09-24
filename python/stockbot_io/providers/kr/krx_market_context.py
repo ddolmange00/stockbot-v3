@@ -1,0 +1,222 @@
+"""KRX Open API 시장 맥락 provider — 한 거래일의 옵션 일별매매(`drv/opt_bydd_trd`)와 유가증권 일별매매
+(`sto/stk_bydd_trd`)로 시장 범위 feature(`MKT:KR`)를 만든다(`plan/DAT.md` DAT-22).
+
+요청 한 번 = 한 거래일(``basDd``), 호출 둘. 호출은 일봉 provider 의 `krx_daily.fetch_block` 을 같이 쓴다(헤더 ``AUTH_KEY``,
+응답 = ``{"OutBlock_1": [...]}`` 값은 전부 문자열, 오류 응답에는 ``OutBlock_1`` 이 없고 ``respCode``/``respMsg`` 만 온다).
+
+* 옵션 — 2026-09-24 실호출(2026-09-23 기준 16,724행)로 확인한 행 필드: ``PROD_NM``(상품 — "코스피200 옵션" · "코스피200
+  위클리(목) 옵션" · "코스피200 위클리(월) 옵션" · "미니코스피200 옵션" · "코스닥150 …") · ``RGHT_TP_NM``(CALL · PUT) ·
+  ``ISU_NM``(KOSPI200 상품은 끝이 "(정규)" · "(야간)" — 야간 거래가 따로 오는 것은 2025-06 부터, "(정규)" 꼬리는
+  2023-10-04 까지 실측) · ``ACC_TRDVOL``(거래량, 계약 — 거래 없는 종목은 "0") · ``BAS_DD``. 그 거래일 **정규장** KOSPI200
+  옵션(월물 + 위클리 둘 — 미니·코스닥150 제외)의 ``kr_opt_k200_put_volume`` · ``kr_opt_k200_call_volume`` (QTY, 계약)과
+  ``kr_opt_k200_put_call`` (RATIO = 풋 ÷ 콜 거래량 — 콜이 0 이면 값 없음). 월물의 정규장 행이 없거나, 목록의 상품이 왔는데
+  정규장 행이 하나도 없으면 상품 이름·정규장 표기가 바뀐 것일 수 있으므로 오류다(0 이나 일부 상품만의 비율로 접지
+  않는다). 목록 밖의 "코스피200 … 옵션" 상품은 세지 않고 사유만 남긴다. 위클리는 없는 날이 있다(2025-05-02 실측 —
+  목요일물 행 없음).
+* 유가증권 — 종목마다 ``MKT_NM``("KOSPI") · ``CMPPREVDD_PRC``(전일 대비, 원). 그 거래일 종가 기준 KOSPI 상승·하락 종목 수
+  ``kr_breadth_kospi_adv_close`` · ``kr_breadth_kospi_dec_close`` (QTY) — 공포·탐욕 일별 시장 폭의 원자료(장중 폭 = KIS 업종
+  현재지수). 2026-09-23 실측 942행에서 상승 311 · 하락 548 = 같은 날 장 마감 뒤 KIS 업종 현재지수(0001)의
+  ``ascn_issu_cnt``·``down_issu_cnt`` 와 같다. 보합은 세는 범위가 KIS 와 달라(KRX 83 · KIS 55) 싣지 않는다. 전일 대비가 비어
+  있는 종목("" · "-")은 세지 않고 수를 사유로 남긴다.
+
+``ts_ns`` = 그 거래일 정규장 개장(일봉 라벨 규칙), ``available_at_ns`` = 응답 수신 시각. 빈 응답(휴장·미발행)은 행 없이
+사유만 남긴다.
+
+판단 권한 0: 개수·비율만 옮긴다(5거래일 평균·점수화는 `stockbot_io.derive.kr_fear_greed`).
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import httpx
+
+from ...normalize.bars import NormalizeError, session_open_ns
+from ...normalize.features import NormalizedFeatures, count_of, feature_row, finite_of
+from ..base import ProviderError, RawBatch, RawPayload, RawRequest, as_text
+from .krx_daily import ROWS_KEY, fetch_block
+
+PROVIDER_ID = "krx_openapi"
+PROVIDER_VERSION = "1.0.0"
+MARKET = "KR"
+OPTIONS = "drv/opt_bydd_trd"
+STOCKS = "sto/stk_bydd_trd"
+#: 한 거래일에 부르는 엔드포인트(순서대로).
+ENDPOINTS = (OPTIONS, STOCKS)
+DEFAULT_TIMEOUT_S = 30.0
+#: KOSPI200 옵션 월물 — 거래일마다 있어야 하는 상품.
+MONTHLY = "코스피200 옵션"
+#: KOSPI200 옵션 상품(월물 + 위클리 둘). 미니·코스닥150 은 다른 기초자산·계약 단위라 넣지 않는다.
+PRODUCTS = frozenset({MONTHLY, "코스피200 위클리(목) 옵션", "코스피200 위클리(월) 옵션"})
+REGULAR = "(정규)"
+PUT_VOLUME = "kr_opt_k200_put_volume"
+CALL_VOLUME = "kr_opt_k200_call_volume"
+PUT_CALL = "kr_opt_k200_put_call"
+ADV_CLOSE = "kr_breadth_kospi_adv_close"
+DEC_CLOSE = "kr_breadth_kospi_dec_close"
+
+
+class KrxMarketContextProvider:
+    """`ProviderAdapter` 구현 — 요청 하나 = 한 거래일."""
+
+    provider_id = PROVIDER_ID
+    version = PROVIDER_VERSION
+
+    def __init__(
+        self,
+        api_key: str,
+        client: httpx.Client,
+        *,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        now_ns: Any = time.time_ns,
+    ) -> None:
+        if not api_key:
+            raise ProviderError("KRX API 키가 비어 있다")
+        self._api_key = api_key
+        self._client = client
+        self._timeout_s = timeout_s
+        self._now_ns = now_ns
+
+    def fetch(self, request: RawRequest) -> RawBatch:
+        """그 거래일 옵션·유가증권 일별매매. HTTP·형식 실패는 :class:`ProviderError`."""
+        if request.market != MARKET:
+            raise ProviderError(
+                f"{PROVIDER_ID} 시장 맥락은 {MARKET} 만 다룬다 (요청: {request.market})"
+            )
+        bas_dd = request.date_iso.replace("-", "")
+        if len(bas_dd) != 8 or not bas_dd.isdigit():
+            raise ProviderError(f"date 는 YYYY-MM-DD 여야 한다: {request.date_iso}")
+        payloads = tuple(
+            fetch_block(
+                self._client,
+                self._api_key,
+                endpoint,
+                {"basDd": bas_dd},
+                timeout_s=self._timeout_s,
+                now_ns=self._now_ns,
+                label=f"{endpoint}:{bas_dd}",
+            )
+            for endpoint in ENDPOINTS
+        )
+        return RawBatch(self.provider_id, self.version, request, payloads)
+
+    def normalize(self, raw: RawBatch) -> list[dict[str, Any]]:
+        return self.normalize_report(raw).rows
+
+    def normalize_report(self, raw: RawBatch) -> NormalizedFeatures:
+        report = NormalizedFeatures()
+        date_iso = raw.request.date_iso
+        for payload in raw.payloads:
+            endpoint = payload.endpoint.partition(":")[0]
+            if not payload.body[ROWS_KEY]:
+                report.skipped.append(f"{date_iso}: {endpoint} 0행 — 휴장 또는 미발행")
+            elif endpoint == OPTIONS:
+                _options(payload, date_iso, report)
+            elif endpoint == STOCKS:
+                _breadth(payload, date_iso, report)
+            else:  # fetch 가 만든 endpoint 만 온다 — 다른 값은 원문 손상이다
+                raise NormalizeError(f"모르는 응답: {payload.endpoint}")
+        return report
+
+
+def _rows(payload: RawPayload, date_iso: str) -> list[tuple[str, dict[str, Any]]]:
+    """(위치, 행) — 모든 행이 요청한 거래일의 것인지 먼저 본다."""
+    bas_dd = date_iso.replace("-", "")
+    out = []
+    for index, row in enumerate(payload.body[ROWS_KEY]):
+        where = f"{payload.endpoint}[{index}]"
+        if as_text(row.get("BAS_DD")) != bas_dd:
+            raise NormalizeError(
+                f"{where}: BAS_DD={row.get('BAS_DD')!r} — 요청일 {bas_dd} 이 아니다"
+            )
+        out.append((where, row))
+    return out
+
+
+def _options(payload: RawPayload, date_iso: str, report: NormalizedFeatures) -> None:
+    volumes = {"PUT": 0, "CALL": 0}
+    regular: dict[str, int] = {}
+    listed: set[str] = set()
+    unknown: set[str] = set()
+    for where, row in _rows(payload, date_iso):
+        product = as_text(row.get("PROD_NM"))
+        if product not in PRODUCTS:
+            if product.startswith("코스피200") and product.endswith("옵션"):
+                unknown.add(product)
+            continue
+        listed.add(product)
+        if not as_text(row.get("ISU_NM")).endswith(REGULAR):
+            continue
+        side = as_text(row.get("RGHT_TP_NM"))
+        if side not in volumes:
+            raise NormalizeError(f"{where}: RGHT_TP_NM={side!r} (CALL·PUT 가 아니다)")
+        volumes[side] += count_of(row.get("ACC_TRDVOL"), f"{where} ACC_TRDVOL")
+        regular[product] = regular.get(product, 0) + 1
+    bare = sorted(listed - set(regular))
+    if MONTHLY not in regular or bare:
+        raise NormalizeError(
+            f"{payload.endpoint}: KOSPI200 정규장 옵션 행 없음(월물 {regular.get(MONTHLY, 0)}행"
+            f"{f' · 정규장 행 없는 상품 {bare}' if bare else ''}) — 상품 이름·정규장 표기가 바뀌었을 수 있다"
+        )
+    for product in sorted(unknown):
+        report.skipped.append(
+            f"{date_iso}: 목록 밖 KOSPI200 옵션 상품 {product!r} — 풋/콜에 넣지 않음"
+        )
+    at = session_open_ns(MARKET, date_iso)
+    received = payload.fetched_at_ns
+    put, call = volumes["PUT"], volumes["CALL"]
+    report.rows.append(feature_row(MARKET, PUT_VOLUME, at, received, kind="QTY", raw=put, scale=0))
+    report.rows.append(
+        feature_row(MARKET, CALL_VOLUME, at, received, kind="QTY", raw=call, scale=0)
+    )
+    if call:
+        report.rows.append(
+            feature_row(
+                MARKET, PUT_CALL, at, received, kind="RATIO", value=put / call, sample_n=put + call
+            )
+        )
+    else:
+        report.rows.append(feature_row(MARKET, PUT_CALL, at, received, kind="RATIO"))
+        report.skipped.append(f"{date_iso}: 콜 거래량 0 — 풋/콜 값 없음(MISSING 행)")
+
+
+def _breadth(payload: RawPayload, date_iso: str, report: NormalizedFeatures) -> None:
+    adv = dec = blank = 0
+    for where, row in _rows(payload, date_iso):
+        if as_text(row.get("MKT_NM")) != "KOSPI":
+            raise NormalizeError(
+                f"{where}: MKT_NM={row.get('MKT_NM')!r} — 유가증권 일별에 KOSPI 가 아닌 행"
+            )
+        text = as_text(row.get("CMPPREVDD_PRC")).strip()
+        if text in ("", "-"):
+            blank += 1
+            continue
+        change = finite_of(text, f"{where} CMPPREVDD_PRC")
+        if change > 0:
+            adv += 1
+        elif change < 0:
+            dec += 1
+    if blank:
+        report.skipped.append(f"{date_iso}: 전일 대비가 빈 종목 {blank}개 — 상승·하락에 넣지 않음")
+    at = session_open_ns(MARKET, date_iso)
+    received = payload.fetched_at_ns
+    report.rows.append(feature_row(MARKET, ADV_CLOSE, at, received, kind="QTY", raw=adv, scale=0))
+    report.rows.append(feature_row(MARKET, DEC_CLOSE, at, received, kind="QTY", raw=dec, scale=0))
+
+
+__all__ = [
+    "ADV_CLOSE",
+    "CALL_VOLUME",
+    "DEC_CLOSE",
+    "ENDPOINTS",
+    "MONTHLY",
+    "OPTIONS",
+    "PRODUCTS",
+    "PROVIDER_ID",
+    "PROVIDER_VERSION",
+    "PUT_CALL",
+    "PUT_VOLUME",
+    "STOCKS",
+    "KrxMarketContextProvider",
+]

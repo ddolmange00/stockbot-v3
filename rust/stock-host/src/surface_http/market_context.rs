@@ -11,7 +11,11 @@
 //! month's `CURRENT` (a few bytes) for the current UTC month and the twelve
 //! before it, and reads a partition again only when its generation moved; the
 //! latest value per feature, the series and the collector's closed days are
-//! rebuilt only then too, so a tick only judges age against the clock. A
+//! rebuilt only then too, so a tick only judges age against the clock. When a
+//! feature was restated under a higher `feature_version` (a changed method — the
+//! lake keeps both), the higher version wins at the same instant, in the latest
+//! value and in the series — a restated instant without a value leaves no point
+//! rather than letting the older value show through. A
 //! quarantined file is not skipped silently: the market's source entry turns
 //! `UNREADABLE` and says why.
 //!
@@ -26,14 +30,17 @@
 //! weekday it never judged counts as a session day, so a dead collector still reads
 //! as stale:
 //!
-//! * values that only move in the session (`kr_session`) — market breadth, the intraday prints
+//! * values that only move in the session (`kr_session`) — market breadth (the KIS board
+//!   counts), the intraday prints
 //!   (`*_last`), the real-time KOSPI fear-greed index and its components — are 15
 //!   minutes old at most during the session (09:00–15:40 KST). Outside it the latest
 //!   value must be the close of the last session that ended (collected at 15:30 or
 //!   later that day): then it is not stale but `market_closed`, which the desk labels
 //!   as the close;
 //! * daily closes (`kr_daily` — VKOSPI, KOSPI, KOSDAQ, their day changes, the bond
-//!   ETF, the daily fear-greed index) are written the next morning, so the close
+//!   ETF, the KRX option volumes and put/call, the KRX close counts of advancers and
+//!   decliners (`kr_breadth_*_close`), the KIS bond rates, the daily fear-greed index)
+//!   are written the next morning, so the close
 //!   expected by now is the last session before today (before 08:00 KST, the one
 //!   before that); an older one is stale.
 //!
@@ -41,6 +48,7 @@
 //! expectations (bound to their window), the collector's day verdicts and the
 //! optional per-day fear-greed components are left out of it.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -89,11 +97,16 @@ const KR_DAILY_READY: u32 = 8 * 60;
 
 /// KR values that move only while the KRX session is open.
 fn kr_session_bound(feature_id: &str) -> bool {
-    feature_id.starts_with("kr_breadth_")
+    (feature_id.starts_with("kr_breadth_") && !kr_close_count(feature_id))
         || (feature_id.starts_with("kr_mkt_")
             && (feature_id.ends_with("_last") || feature_id.ends_with("_last_change_pct")))
         || (feature_id.starts_with("kr_mkt_fear_greed_kospi")
             && !feature_id.starts_with("kr_mkt_fear_greed_kospi_daily"))
+}
+
+/// The KRX close counts of advancers and decliners (a daily value, not the board).
+fn kr_close_count(feature_id: &str) -> bool {
+    feature_id.starts_with("kr_breadth_") && feature_id.ends_with("_close")
 }
 
 /// KR daily closes: the value is that session's close, `ts_ns` its open label.
@@ -108,6 +121,9 @@ fn kr_daily(feature_id: &str) -> bool {
             | "kr_mkt_kosdaq_change_pct"
             | "kr_mkt_ktb10y_etf"
     ) || feature_id.starts_with("kr_mkt_fear_greed_kospi_daily")
+        || feature_id.starts_with("kr_opt_")
+        || feature_id.starts_with("kr_rate_")
+        || kr_close_count(feature_id)
 }
 
 /// Values that count toward the market's `health`: not the pre-open expectations
@@ -222,6 +238,8 @@ fn kr_daily_stale(ts_ns: i64, now_ns: i64, closed: &BTreeSet<NaiveDate>) -> bool
 #[derive(Clone, Debug)]
 struct Row {
     feature_id: String,
+    /// `major.minor.patch` of the method that produced the value.
+    version: (u32, u32, u32),
     ts_ns: i64,
     value_kind: String,
     value: Option<f64>,
@@ -262,12 +280,12 @@ impl MarketRead {
         let mut closed = BTreeSet::new();
         for row in rows {
             let slot = latest.entry(row.feature_id.as_str()).or_insert(row);
-            if (row.ts_ns, -row.available_at_ns) > (slot.ts_ns, -slot.available_at_ns) {
+            if (row.ts_ns, row.version, -row.available_at_ns)
+                > (slot.ts_ns, slot.version, -slot.available_at_ns)
+            {
                 *slot = row;
             }
-            if row.value.is_some()
-                && let Some(&name) = SERIES_FEATURES.iter().find(|&&name| name == row.feature_id)
-            {
+            if let Some(&name) = SERIES_FEATURES.iter().find(|&&name| name == row.feature_id) {
                 series.entry(name).or_default().push(row);
             }
             if row.feature_id == KR_OPEN_DAY && row.value_raw == Some(0) {
@@ -281,8 +299,11 @@ impl MarketRead {
         self.series = series
             .into_iter()
             .map(|(name, mut points)| {
-                points.sort_by_key(|row| (row.ts_ns, row.available_at_ns));
+                // One point per instant: the highest version, then its earliest receipt —
+                // and none when that one has no value (an older version does not show through).
+                points.sort_by_key(|row| (row.ts_ns, Reverse(row.version), row.available_at_ns));
                 points.dedup_by_key(|row| row.ts_ns);
+                points.retain(|row| row.value.is_some());
                 let start = points.len().saturating_sub(SERIES_POINTS);
                 (
                     name,
@@ -413,6 +434,7 @@ fn load(root: &Path, partition: &str) -> Result<(u64, Vec<Row>), String> {
         .into_iter()
         .map(|row| Row {
             feature_id: row.feature_id.to_string(),
+            version: version_of(row.feature_version),
             ts_ns: row.ts_ns,
             value_kind: row.value_kind.to_string(),
             value: row.value,
@@ -424,6 +446,16 @@ fn load(root: &Path, partition: &str) -> Result<(u64, Vec<Row>), String> {
         })
         .collect();
     Ok((outcome.generation, rows))
+}
+
+/// `major.minor.patch` → numbers; the row rules already refuse a malformed one.
+fn version_of(text: &str) -> (u32, u32, u32) {
+    let mut parts = text.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
 }
 
 fn iso(ns: i64) -> Value {

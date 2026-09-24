@@ -472,11 +472,14 @@ success. Per market: the latest row of every feature (value columns by kind,
 `ts`, `available_at`, quality, `stale`, `market_closed`) and a series for VKOSPI,
 KOSPI, KOSDAQ, the daily KOSPI fear-greed index and the CNN index (260 points,
 change from the previous point, percentile rank within the window), rebuilt only
-when a partition's generation moved. Each value names its age rule
+when a partition's generation moved; a feature restated under a higher
+`feature_version` wins at the same instant (restated without a value, the instant
+leaves no series point). Each value names its age rule
 (`stale_rule`): KR follows the KRX sessions of `stock_data::calendar::session`
 and the collector's `kr_mkt_open_day` holiday verdicts (values that move only in
 the session are 15 minutes old at most in it and the last session's close
-outside it, marked `market_closed`; daily closes are due the morning after;
+outside it, marked `market_closed`; daily closes — the KRX close counts of
+advancers and decliners (`kr_breadth_*_close`) among them — are due the morning after;
 pre-open expectations stand until the open), the US values 36 hours. The
 market's `health` leaves out the pre-open expectations, the day verdicts and the
 optional daily fear-greed components.

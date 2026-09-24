@@ -68,6 +68,51 @@ _VOLUME_FIELD = "ACC_TRDVOL"
 _TURNOVER_FIELD = "ACC_TRDVAL"
 
 
+def fetch_block(
+    client: httpx.Client,
+    api_key: str,
+    endpoint: str,
+    params: dict[str, str],
+    *,
+    timeout_s: float,
+    now_ns: Any,
+    label: str | None = None,
+) -> RawPayload:
+    """KRX Open API 한 번(이 모듈과 시장 맥락 `krx_market_context.py` 가 같이 쓴다) — 헤더 인증, 오류 응답 판정,
+    ``OutBlock_1`` 형식 확인. HTTP·형식 실패는 :class:`ProviderError`. ``label`` = 원문 계보의 endpoint 이름(기본 =
+    ``endpoint``)."""
+    try:
+        response = client.get(
+            BASE_URL + endpoint,
+            params=params,
+            headers={"AUTH_KEY": api_key},
+            timeout=timeout_s,
+        )
+    except httpx.HTTPError as exc:  # 네트워크·타임아웃 — 키는 메시지에 없다
+        raise ProviderError(f"{endpoint}: HTTP 전송 실패 ({type(exc).__name__})") from exc
+    fetched_at_ns = int(now_ns())
+    if response.status_code != 200:
+        raise ProviderError(f"{endpoint}: HTTP {response.status_code}")
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise ProviderError(f"{endpoint}: 비-JSON 응답 (HTTP 200)") from exc
+    if not isinstance(body, dict):
+        raise ProviderError(f"{endpoint}: 응답이 객체가 아니다 ({type(body).__name__})")
+    if ROWS_KEY not in body:
+        # 오류 응답은 respCode/respMsg 만 온다. 빈 목록으로 중화하지 않는다.
+        detail = as_text(body.get("respMsg")) or as_text(body.get("respCode")) or "사유 없음"
+        raise ProviderError(f"{endpoint}: {ROWS_KEY} 부재 ({detail})")
+    require_rows(body[ROWS_KEY], endpoint)
+    return RawPayload(
+        endpoint=label or endpoint,
+        params=params,
+        body=body,
+        sha256=payload_sha256(body),
+        fetched_at_ns=fetched_at_ns,
+    )
+
+
 class KrxDailyProvider:
     """KRX Open API 일봉 어댑터 (`ProviderAdapter` 구현)."""
 
@@ -98,41 +143,17 @@ class KrxDailyProvider:
         if len(bas_dd) != 8 or not bas_dd.isdigit():
             raise ProviderError(f"date 는 YYYY-MM-DD 여야 한다: {request.date_iso}")
 
-        payloads: list[RawPayload] = []
-        for endpoint in ENDPOINTS:
-            params = {"basDd": bas_dd}
-            try:
-                response = self._client.get(
-                    BASE_URL + endpoint,
-                    params=params,
-                    headers={"AUTH_KEY": self._api_key},
-                    timeout=self._timeout_s,
-                )
-            except httpx.HTTPError as exc:  # 네트워크·타임아웃 — 키는 메시지에 없다
-                raise ProviderError(f"{endpoint}: HTTP 전송 실패 ({type(exc).__name__})") from exc
-            fetched_at_ns = int(self._now_ns())
-            if response.status_code != 200:
-                raise ProviderError(f"{endpoint}: HTTP {response.status_code}")
-            try:
-                body = response.json()
-            except ValueError as exc:
-                raise ProviderError(f"{endpoint}: 비-JSON 응답 (HTTP 200)") from exc
-            if not isinstance(body, dict):
-                raise ProviderError(f"{endpoint}: 응답이 객체가 아니다 ({type(body).__name__})")
-            if ROWS_KEY not in body:
-                # 오류 응답은 respCode/respMsg 만 온다. 빈 목록으로 중화하지 않는다.
-                detail = as_text(body.get("respMsg")) or as_text(body.get("respCode")) or "사유 없음"
-                raise ProviderError(f"{endpoint}: {ROWS_KEY} 부재 ({detail})")
-            require_rows(body[ROWS_KEY], endpoint)
-            payloads.append(
-                RawPayload(
-                    endpoint=endpoint,
-                    params=params,
-                    body=body,
-                    sha256=payload_sha256(body),
-                    fetched_at_ns=fetched_at_ns,
-                )
+        payloads = [
+            fetch_block(
+                self._client,
+                self._api_key,
+                endpoint,
+                {"basDd": bas_dd},
+                timeout_s=self._timeout_s,
+                now_ns=self._now_ns,
             )
+            for endpoint in ENDPOINTS
+        ]
         return RawBatch(
             provider_id=self.provider_id,
             version=self.version,
@@ -234,4 +255,5 @@ __all__ = [
     "ROWS_KEY",
     "TIMEFRAME",
     "KrxDailyProvider",
+    "fetch_block",
 ]

@@ -1,6 +1,6 @@
 """KIS 국내 시장 맥락 provider — 시장 범위 feature(`MKT:KR`)를 모은다(`plan/DAT.md` DAT-22).
 
-세 묶음(`--set`)이고 묶음마다 부르는 TR 과 시각 규칙이 다르다. TR·필드는 2026-09-24 실호출로
+네 묶음(`--set`)이고 묶음마다 부르는 TR 과 시각 규칙이 다르다. TR·필드는 2026-09-24 실호출로
 확인한 것만 쓴다(시세 키, `scratchpad` 실측 — 경로·파라미터는 KIS 공식 예제 저장소
 `koreainvestment/open-trading-api` `examples_llm` 과 같다):
 
@@ -15,6 +15,11 @@
   `FHKST03010100`(148070)의 종가(지수는 그날 KIS 전일 대비율도). 한 번에 100거래일이 오고 ``history_sessions`` 만큼 날짜를 거슬러 이어
   받는다. **요청일보다 앞선 거래일만** 쓴다 — 장중 호출의 당일 행은 확정 종가가 아니다(같은 키에 값이
   바뀌면 lake 가 거부한다). ``ts_ns`` = 그 거래일 정규장 개장(봉 라벨 규칙과 같다), 값 = 그날 종가.
+* ``rates`` — 금리 종합 `FHPST07020000`(분류 "0" = 국내 — "1" 로 부르면 국내 앞 행들의 칸이 밀려 온다, 2026-09-24
+  실측)의 국고채 3년 · 회사채 AA- 3년 · 회사채 BBB- 3년 금리(%)를 그 금리 날짜(요청일 이전만)의 행으로 — 정크본드
+  수요(BBB- 빼기 AA- 금리차)의 원자료, 코드마다 이름을 대조하고 0 이하는 값으로 받지 않는다. KIS 는 현재값만 주므로
+  과거는 매일 쌓이고 빠진 날은 다시 받을 수 없다. 한 실행 안의 묶음은 하나가 실패하면 모두 실패하므로 ``daily`` 와 떼어
+  따로 부른다(금리 조회 실패가 종가를 막지 않게, 종가 실패가 그날 금리를 잃게 하지 않게).
 * ``preopen`` — 예상체결 지수 `FHKUP11750000` 의 KOSPI·KOSDAQ 예상 등락률·예상 상승/보합/하락 종목 수.
   거래일 장전 동시호가(08:30~09:00 KST) 안에서만 행을 만든다. ``ts_ns`` = 응답 수신 시각.
 
@@ -44,9 +49,9 @@ from ..base import ProviderError, RawBatch, RawPayload, RawRequest, payload_sha2
 from ..kis import KisQuoteClient
 
 PROVIDER_ID = "kis_quote"
-PROVIDER_VERSION = "1.1.0"
+PROVIDER_VERSION = "1.2.0"
 MARKET = "KR"
-SETS = ("intraday", "daily", "preopen")
+SETS = ("intraday", "daily", "preopen", "rates")
 
 HOLIDAY = ("/uapi/domestic-stock/v1/quotations/chk-holiday", "CTCA0903R")
 INDEX_PRICE = ("/uapi/domestic-stock/v1/quotations/inquire-index-price", "FHPUP02100000")
@@ -54,6 +59,19 @@ INDEX_DAILY = ("/uapi/domestic-stock/v1/quotations/inquire-index-daily-price", "
 EXPECTED_INDEX = ("/uapi/domestic-stock/v1/quotations/exp-total-index", "FHKUP11750000")
 STOCK_PRICE = ("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100")
 STOCK_DAILY = ("/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice", "FHKST03010100")
+RATES = ("/uapi/domestic-stock/v1/quotations/comp-interest", "FHPST07020000")
+RATE_PARAMS = {
+    "FID_COND_MRKT_DIV_CODE": "I",
+    "FID_COND_SCR_DIV_CODE": "20702",
+    "FID_DIV_CLS_CODE": "0",
+    "FID_DIV_CLS_CODE1": "",
+}
+#: 금리 코드 → (feature id, 이름에 있어야 할 글자). 코드가 다른 금리를 가리키게 되면 이름 대조가 거부한다.
+RATE_CODES = {
+    "Y0101": ("kr_rate_ktb_3y", "국고채 3년"),
+    "Y0102": ("kr_rate_corp_aa_3y", "AA-"),
+    "Y0103": ("kr_rate_corp_bbb_3y", "BBB-"),
+}
 
 #: 시장 폭을 모으는 보드(업종코드 → feature id 안의 이름).
 BREADTH_BOARDS = {"0001": "kospi", "1001": "kosdaq"}
@@ -163,6 +181,8 @@ class KisMarketContextProvider:
             for code in DAILY_INDICES:
                 payloads.extend(self._index_pages(code, ymd))
             payloads.extend(self._etf_pages(ymd))
+        elif self._set == "rates":
+            payloads.append(self._call(RATES, "domestic", dict(RATE_PARAMS)))
         else:
             payloads.append(
                 self._call(
@@ -305,6 +325,8 @@ class KisMarketContextProvider:
                 )
             elif tr_id == STOCK_DAILY[1]:
                 _collect_daily(payload, KTB_ETF_DAILY, "stck_clpr", ymd, daily)
+            elif tr_id == RATES[1]:
+                _rates(payload, ymd, report)
             elif tr_id == EXPECTED_INDEX[1]:
                 _expected(payload, report)
             else:  # fetch 가 만든 endpoint 만 온다 — 다른 값은 원문 손상이다
@@ -527,6 +549,50 @@ def _daily_rows(
                 )
 
 
+def _rates(payload: RawPayload, cutoff: str, report: NormalizedFeatures) -> None:
+    """금리 종합 → 코드별 그 금리 날짜의 행. 요청일(장중일 수 있음) 이후 날짜는 확정 금리가 아니라 쓰지 않는다."""
+    where = payload.endpoint
+    rows = _output(payload.body, "output2", where)
+    if not isinstance(rows, list):
+        raise NormalizeError(f"{where}: output2 가 목록이 아니다")
+    by_code = {
+        str(row.get("bcdt_code") or "").strip(): row for row in rows if isinstance(row, dict)
+    }
+    for code, (feature_id, label) in RATE_CODES.items():
+        row = by_code.get(code)
+        if row is None:
+            report.skipped.append(f"{where}: 금리 {code}({label}) 행 없음")
+            continue
+        name = str(row.get("hts_kor_isnm") or "")
+        if label not in name:
+            raise NormalizeError(
+                f"{where}: {code} 이름 {name!r} 에 {label!r} 가 없다 — 칸이 밀렸거나 코드가 바뀌었다"
+            )
+        ymd = str(row.get("stck_bsop_date") or "").strip()
+        if len(ymd) != 8 or not ymd.isdigit():
+            raise NormalizeError(f"{where}: {code} stck_bsop_date={ymd!r}")
+        if ymd >= cutoff:
+            report.skipped.append(
+                f"{feature_id}: 금리 날짜 {ymd} 가 요청일 이후 — 확정 금리가 아니라 쓰지 않음"
+            )
+            continue
+        rate = finite_of(row.get("bond_mnrt_prpr"), f"{where} {code} bond_mnrt_prpr")
+        if rate <= 0:
+            report.skipped.append(f"{feature_id}: 금리 {rate} — 0 이하는 값으로 받지 않음")
+            continue
+        day_iso = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}"
+        report.rows.append(
+            feature_row(
+                MARKET,
+                feature_id,
+                session_open_ns(MARKET, day_iso),
+                payload.fetched_at_ns,
+                kind="STAT",
+                value=float(rate),
+            )
+        )
+
+
 def _expected(payload: RawPayload, report: NormalizedFeatures) -> None:
     where = payload.endpoint
     at = payload.fetched_at_ns
@@ -574,6 +640,7 @@ __all__ = [
     "OPEN_DAY",
     "PROVIDER_ID",
     "PROVIDER_VERSION",
+    "RATE_CODES",
     "SETS",
     "KisMarketContextProvider",
     "in_intraday",

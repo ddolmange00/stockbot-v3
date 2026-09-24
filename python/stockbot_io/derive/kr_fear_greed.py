@@ -11,21 +11,36 @@ kospi-fear-greed-index.co.kr 은 CNN 과 같은 7지표 이름과 20점 구간�
 모멘텀 momentum          KOSPI ÷ 125거래일 평균 - 1                          250거래일 분포 안 백분위
 주가 강도 strength       KOSPI 의 250거래일 종가 범위 안 위치(0~1)            × 100
 시장 폭 breadth          KOSPI (상승 - 하락) ÷ (상승 + 하락) 종목 수           50 × (1 + 값)
+                         (장중 = KIS 업종 현재지수 · 일별 = KRX 종가 기준)
+풋/콜 put_call           KOSPI200 옵션 정규장 풋 ÷ 콜 거래량(KRX 일별)의       100 - 백분위
+                         5거래일 평균
 변동성 volatility        VKOSPI ÷ 50거래일 평균 - 1                           100 - 백분위
+정크본드 수요 junk_bond   회사채 BBB- 3년 - AA- 3년 금리차(KIS 금리 종합)        100 - 백분위
 안전자산 수요 safe_haven  KOSPI 20거래일 수익률 - 국고채10년 ETF 20거래일 수익률  백분위
-풋/콜 · 정크본드          원자료 미수집                                        산출 안 함
 ======================  ===============================================  =========================
 
 * 주가 강도의 본뜻(52주 신고가·신저가 종목 수)과 시장 폭의 본뜻(상승·하락 거래량 누적)은 종목 일봉이
-  필요하다. 그 일봉이 lake 에 없어 지수 위치·당일 종목 수로 대신한다(DAT-22 잔여).
+  필요하다. 그 일봉이 lake 에 없어 지수 위치·종목 수로 대신한다(DAT-22 잔여).
 * 백분위 = 창(그 시점까지 250거래일, 자기 포함) 안의 중간 순위 — (더 작은 값 수 + 같은 값 수 ÷ 2) ÷ 창
   표본 × 100. 같은 값이 이어지는 구간(평탄한 변동성 등)이 0 이나 100 으로 쏠리지 않게 한다. 실시간은 창
-  표본 120 이상이면 점수를 내고, 일별 행은 창이 250 으로 꽉 찬 때만 쓴다 — 일별 행은 다시 쓰지 않으므로
-  이력이 짧아 창이 덜 찬 점수를 영구히 남기지 않는다.
+  표본 120 이상이면 점수를 낸다. 일별 행은 다시 쓰지 않으므로 원자료 이력이 창(250거래일)보다 짧으면 쓰지
+  않고, 창을 덮는 이력이어도 창 안 표본이 225(90%) 이상일 때만 쓴다 — 짧은 이력의 점수를 영구히 남기지 않으면서,
+  과거를 다시 받을 수 없는 원자료(KIS 금리)의 빠진 날 하나가 이후 250거래일의 일별 점수를 막지 않게.
 * 입력은 lake 와 같은 규칙으로 읽는다 — 같은 순간의 값이 커밋된 것과 이번 실행 것이 다르면 커밋된 첫 수신이
   이긴다(job 병합이 이번 값을 쓰지 않으므로, 점수도 lake 에 남는 값으로만 만든다).
+* 풋/콜·정크본드는 하루 한 번 정해지는 값(일별 원자료)이라 실시간 지수에는 마지막 거래일의 점수가 들어간다 —
+  그날 원자료가 아직 안 왔으면 한 거래일 앞의 점수까지만(더 오래된 점수는 쓰지 않는다, 쓴 날은 job manifest 에).
+* 일별 행은 따로 오는 일별 원자료(KRX 폭·풋/콜, KIS 금리)를 기다린다: 가장 최근 거래일에 그 지표 점수가 없는데
+  그 앞 거래일에는 있었으면, 그날 일별 행은 쓰지 않고 다음 실행이 다시 본다(그다음 거래일 종가가 들어오면 있는
+  지표로 쓴다) — 수집 job 이 도는 순서에 따라 일별 행의 구성이 달라지지 않게.
+* 정크본드 금리차는 KIS 가 현재값만 주므로 과거가 매일 쌓이고, 이력이 창을 덮을 때까지 점수가 없다. 금리차는
+  소수 6자리로 반올림한다 — 같은 금리차(예: 10.504-4.702 와 10.491-4.689)가 부동소수 오차로 다른 순위가 되지
+  않게.
 * 지수 = 산출된 지표 점수의 산술 평균, ``sample_n`` = 지표 수. 3개 미만이면 값이 없다(MISSING 행).
-  4개 이상 = HEALTHY, 3개 = DEGRADED.
+  5개 이상 = HEALTHY, 3~4개 = DEGRADED.
+* 산출 행의 판본 = ``DERIVED_VERSION``(2.0.0 — 풋/콜·정크본드 추가 · 일별 폭 = KRX 종가 기준 · 일별 창 규칙 ·
+  일별 원자료 대기). 판본이 lake 키에 들어가므로 옛 판본 행(1.0.0, 지표 5개 방식)은 남고 같은 날의 새 판본 행이
+  따로 쌓인다 — 읽는 쪽은 같은 순간이면 높은 판본을 쓴다.
 
 행 두 갈래:
 
@@ -33,9 +48,8 @@ kospi-fear-greed-index.co.kr 은 CNN 과 같은 7지표 이름과 20점 구간�
   장중 현재값(``*_last``·폭)으로 계산한다. 과거 창 = lake 의 일봉(요청일 이전), 현재 점 = 현재값. ``ts_ns`` =
   KOSPI 현재값을 받은 시각.
 * **일별** ``kr_mkt_fear_greed_kospi_daily`` + 산출된 지표만 ``kr_mkt_fear_greed_kospi_daily_<지표>`` — 각
-  거래일 종가로 계산한 같은 지수(폭은 그날 15:30 이후 마지막 수집값이 있을 때만). ``ts_ns`` = 그 거래일 개장(일봉
-  라벨 규칙), 이미 있는 날은 다시 쓰지 않는다. 빠진 지표는 행을 쓰지 않으므로 읽는 쪽은 지수와 같은 ``ts_ns``
-  의 지표 행만 그 지수의 구성으로 본다.
+  거래일 종가로 계산한 같은 지수. ``ts_ns`` = 그 거래일 개장(일봉 라벨 규칙), 이미 있는 날은 다시 쓰지 않는다.
+  빠진 지표는 행을 쓰지 않으므로 읽는 쪽은 지수와 같은 ``ts_ns`` 의 지표 행만 그 지수의 구성으로 본다.
 
 판단 권한 0: 매매 임계나 해석은 여기서 만들지 않는다. 점수만 만든다.
 """
@@ -54,24 +68,54 @@ from ..normalize.features import NormalizedFeatures, feature_row
 MARKET = "KR"
 INDEX_ID = "kr_mkt_fear_greed_kospi"
 DAILY_ID = "kr_mkt_fear_greed_kospi_daily"
-#: 산출하는 지표(피처 id 꼬리). 풋/콜·정크본드는 원자료가 없어 목록에 없다.
-COMPONENTS = ("momentum", "strength", "breadth", "volatility", "safe_haven")
+#: 산출하는 지표(피처 id 꼬리) — 7지표 순서.
+COMPONENTS = (
+    "momentum",
+    "strength",
+    "breadth",
+    "put_call",
+    "volatility",
+    "junk_bond",
+    "safe_haven",
+)
+#: 하루 한 번 정해지는 지표 — 실시간 지수에는 마지막 거래일의 점수가 들어간다.
+DAILY_ONLY = ("put_call", "junk_bond")
+#: KOSPI 종가와 따로 오는 일별 원자료의 지표 → (Session 필드, 원천) — 가장 최근 거래일의 일별 행이 기다린다.
+LATE_DAILY = {
+    "breadth": ("breadth", "KRX 유가증권 일별(상승·하락 종목 수)"),
+    "put_call": ("pcr", "KRX 옵션 일별"),
+    "junk_bond": ("credit", "KIS 회사채 금리차"),
+}
+#: 산출 행의 판본(1.0.0 = 지표 5개 방식 · 2.0.0 = 모듈 설명).
+DERIVED_VERSION = "2.0.0"
 MA_MOMENTUM = 125
+PUT_CALL_AVERAGE = 5
 RANGE_WINDOW = 250
 MA_VOLATILITY = 50
 RETURN_LAG = 20
 RANK_WINDOW = 250
 MIN_RANK = 120
-#: 일별 행이 요구하는 창 표본(꽉 찬 창).
-DAILY_MIN_RANK = RANK_WINDOW
+#: 일별 행이 요구하는 창 안 표본(창 250 의 90%) — 원자료 이력이 창을 덮은 뒤에.
+DAILY_MIN_RANK = 225
+#: 실시간 지수에 일별 지표 점수를 이어 붙일 때 거슬러 보는 거래일(마지막 거래일과 그 앞 하루).
+CARRY_SESSIONS = 2
+#: 금리차 반올림 자리 — 부동소수 뺄셈 오차가 같은 금리차를 다른 값으로 만들지 않게.
+SPREAD_DIGITS = 6
 MIN_COMPONENTS = 3
-HEALTHY_COMPONENTS = 4
+HEALTHY_COMPONENTS = 5
 
 KST = timezone(timedelta(hours=9))
-#: 일별 폭으로 쓰는 수집값의 최소 시각(KST) — 종가 단일가가 끝난 뒤.
-CLOSE_BREADTH_FROM = (15, 30)
 
-DAILY_INPUTS = {"kr_mkt_kospi": "kospi", "kr_mkt_vkospi": "vkospi", "kr_mkt_ktb10y_etf": "etf"}
+DAILY_INPUTS = {
+    "kr_mkt_kospi": "kospi",
+    "kr_mkt_vkospi": "vkospi",
+    "kr_mkt_ktb10y_etf": "etf",
+    "kr_breadth_kospi_adv_close": "adv",
+    "kr_breadth_kospi_dec_close": "dec",
+    "kr_opt_k200_put_call": "pcr",
+    "kr_rate_corp_aa_3y": "aa",
+    "kr_rate_corp_bbb_3y": "bbb",
+}
 LIVE_INPUTS = {
     "kr_mkt_kospi_last": "kospi",
     "kr_mkt_vkospi_last": "vkospi",
@@ -88,7 +132,12 @@ class Session:
     kospi: float | None
     vkospi: float | None
     etf: float | None
+    #: (상승 - 하락) ÷ (상승 + 하락) — KOSPI 종목 수.
     breadth: float | None
+    #: KOSPI200 옵션 풋 ÷ 콜 거래량(그날).
+    pcr: float | None = None
+    #: 회사채 BBB- 3년 금리 빼기 AA- 3년 금리(%p, 그날).
+    credit: float | None = None
 
 
 def _number(row: dict[str, Any]) -> float | None:
@@ -105,12 +154,27 @@ def _kst(ts_ns: int) -> datetime:
     return datetime.fromtimestamp(ts_ns / 1_000_000_000, UTC).astimezone(KST)
 
 
-def _rank(raw: list[float | None], i: int, min_rank: int) -> float | None:
+def _ratio(adv: float | None, dec: float | None) -> float | None:
+    if adv is None or dec is None or adv + dec <= 0:
+        return None
+    return (adv - dec) / (adv + dec)
+
+
+def _first(raw: list[float | None]) -> int:
+    """처음 값이 있는 자리(없으면 길이)."""
+    return next((i for i, y in enumerate(raw) if y is not None), len(raw))
+
+
+def _rank(raw: list[float | None], i: int, *, daily: bool, first: int) -> float | None:
+    """``raw[i]`` 의 창 안 중간 순위 백분위. ``first`` = ``raw`` 에서 처음 값이 있는 자리."""
     x = raw[i]
     if x is None:
         return None
     window = [y for y in raw[max(0, i - RANK_WINDOW + 1) : i + 1] if y is not None]
-    if len(window) < min_rank:
+    if daily:
+        if i - first + 1 < RANK_WINDOW or len(window) < DAILY_MIN_RANK:
+            return None
+    elif len(window) < MIN_RANK:
         return None
     below = sum(1 for y in window if y < x)
     equal = sum(1 for y in window if y == x)
@@ -122,18 +186,21 @@ def _full(values: list[float | None]) -> list[float] | None:
 
 
 def component_scores(
-    sessions: list[Session], *, min_rank: int = MIN_RANK
+    sessions: list[Session], *, daily: bool = False
 ) -> list[dict[str, float | None]]:
     """세션 순서(오래된 것부터)대로 지표 점수. 각 점의 창은 그 점까지다(미래 값을 쓰지 않는다).
-    ``min_rank`` = 백분위를 내는 최소 창 표본(실시간 120 · 일별 250)."""
+    ``daily`` = 일별 행 규칙(이력이 창을 덮고 창 안 표본 225 이상), 아니면 실시간(창 안 표본 120 이상)."""
     n = len(sessions)
     k = [s.kospi for s in sessions]
     v = [s.vkospi for s in sessions]
     e = [s.etf for s in sessions]
+    pcr = [s.pcr for s in sessions]
+    credit = [s.credit for s in sessions]
     momentum: list[float | None] = [None] * n
     strength: list[float | None] = [None] * n
     volatility: list[float | None] = [None] * n
     safe: list[float | None] = [None] * n
+    put_call: list[float | None] = [None] * n
     for i in range(n):
         if i >= MA_MOMENTUM - 1 and (w := _full(k[i - MA_MOMENTUM + 1 : i + 1])):
             momentum[i] = w[-1] / fmean(w) - 1.0
@@ -148,16 +215,29 @@ def component_scores(
             if all(x is not None and x > 0 for x in ends):
                 k1, k0, e1, e0 = ends  # type: ignore[misc]
                 safe[i] = (k1 / k0 - 1.0) - (e1 / e0 - 1.0)
+        if i >= PUT_CALL_AVERAGE - 1 and (w := _full(pcr[i - PUT_CALL_AVERAGE + 1 : i + 1])):
+            put_call[i] = fmean(w)
+
+    def ranks(raw: list[float | None]) -> list[float | None]:
+        first = _first(raw)
+        return [_rank(raw, i, daily=daily, first=first) for i in range(n)]
+
+    momentum_ranks, volatility_ranks, safe_ranks = ranks(momentum), ranks(volatility), ranks(safe)
+    put_call_ranks, credit_ranks = ranks(put_call), ranks(credit)
     out: list[dict[str, float | None]] = []
     for i, session in enumerate(sessions):
-        vol_rank = _rank(volatility, i, min_rank)
+        vol_rank = volatility_ranks[i]
+        pc_rank = put_call_ranks[i]
+        credit_rank = credit_ranks[i]
         out.append(
             {
-                "momentum": _rank(momentum, i, min_rank),
+                "momentum": momentum_ranks[i],
                 "strength": None if strength[i] is None else strength[i] * 100.0,
                 "breadth": None if session.breadth is None else 50.0 * (1.0 + session.breadth),
+                "put_call": None if pc_rank is None else 100.0 - pc_rank,
                 "volatility": None if vol_rank is None else 100.0 - vol_rank,
-                "safe_haven": _rank(safe, i, min_rank),
+                "junk_bond": None if credit_rank is None else 100.0 - credit_rank,
+                "safe_haven": safe_ranks[i],
             }
         )
     return out
@@ -176,47 +256,37 @@ def _quality(count: int) -> str:
 
 
 def _history(rows: Iterable[dict[str, Any]]) -> tuple[list[Session], set[int]]:
-    """lake 행 → 일봉 세션(KOSPI 종가가 있는 날) + 이미 있는 일별 지수의 ts."""
+    """lake 행 → 일봉 세션(KOSPI 종가가 있는 날) + 이미 있는 일별 지수(이 판본)의 ts."""
     daily: dict[str, dict[str, float]] = {}
-    breadth: dict[str, tuple[int, float]] = {}
-    counts: dict[tuple[int, str], int] = {}
     done: set[int] = set()
     for row in rows:
         if row.get("instrument_id") != "MKT:KR":
             continue
         feature_id = row["feature_id"]
-        ts = int(row["ts_ns"])
         if feature_id == DAILY_ID:
-            done.add(ts)
+            if row.get("feature_version") == DERIVED_VERSION:
+                done.add(int(row["ts_ns"]))
             continue
         slot = DAILY_INPUTS.get(feature_id)
         if slot is not None:
             value = _number(row)
             if value is not None:
                 # 첫 수신이 이긴다(커밋된 행이 먼저 온다) — lake 병합과 같은 규칙.
-                daily.setdefault(_kst(ts).date().isoformat(), {}).setdefault(slot, value)
-            continue
-        if feature_id in BREADTH_INPUTS:
-            count = _number(row)
-            if count is not None:
-                counts.setdefault((ts, feature_id), int(count))
-    for (ts, feature_id), adv in counts.items():
-        if feature_id != "kr_breadth_kospi_adv":
-            continue
-        dec = counts.get((ts, "kr_breadth_kospi_dec"))
-        local = _kst(ts)
-        if dec is None or adv + dec == 0 or (local.hour, local.minute) < CLOSE_BREADTH_FROM:
-            continue
-        day = local.date().isoformat()
-        if day not in breadth or breadth[day][0] < ts:
-            breadth[day] = (ts, (adv - dec) / (adv + dec))
+                day = _kst(int(row["ts_ns"])).date().isoformat()
+                daily.setdefault(day, {}).setdefault(slot, value)
     sessions = [
         Session(
             day=day,
             kospi=values.get("kospi"),
             vkospi=values.get("vkospi"),
             etf=values.get("etf"),
-            breadth=breadth[day][1] if day in breadth else None,
+            breadth=_ratio(values.get("adv"), values.get("dec")),
+            pcr=values.get("pcr"),
+            credit=(
+                round(values["bbb"] - values["aa"], SPREAD_DIGITS)
+                if "bbb" in values and "aa" in values
+                else None
+            ),
         )
         for day, values in sorted(daily.items())
         if "kospi" in values
@@ -240,8 +310,8 @@ def _live(rows: Iterable[dict[str, Any]]) -> tuple[int, Session] | None:
     adv = latest.get("kr_breadth_kospi_adv")
     dec = latest.get("kr_breadth_kospi_dec")
     breadth = None
-    if adv is not None and dec is not None and adv[0] == dec[0] and adv[1] + dec[1] > 0:
-        breadth = (adv[1] - dec[1]) / (adv[1] + dec[1])
+    if adv is not None and dec is not None and adv[0] == dec[0]:
+        breadth = _ratio(adv[1], dec[1])
 
     def pick(feature_id: str) -> float | None:
         hit = latest.get(feature_id)
@@ -256,14 +326,27 @@ def _live(rows: Iterable[dict[str, Any]]) -> tuple[int, Session] | None:
     )
 
 
-def _missing_reason(name: str, now: Session, history: int) -> str:
+def _missing_reason(name: str, now: Session, past: list[Session]) -> str:
     if name == "breadth":
         return "KOSPI 상승·하락 종목 수 없음"
+    if name in DAILY_ONLY:
+        field, source = LATE_DAILY[name]
+        window = past[-RANK_WINDOW:]
+        filled = sum(1 for s in window if getattr(s, field) is not None)
+        if filled < MIN_RANK:
+            return f"{source} 이력 부족(최근 {RANK_WINDOW}거래일 중 {filled}일 — 점수는 {MIN_RANK}일부터)"
+        # 이어 붙이는 두 거래일의 점수가 모두 없다 = 그 두 날(풋/콜은 5거래일 평균까지)의 원자료가 빠졌다.
+        gaps = [
+            s.day
+            for s in window[-(PUT_CALL_AVERAGE + CARRY_SESSIONS - 1) :]
+            if getattr(s, field) is None
+        ]
+        return f"{source} — 최근 거래일 원자료 빠짐({', '.join(gaps)})"
     if name == "volatility" and now.vkospi is None:
         return "VKOSPI 현재값 없음"
     if name == "safe_haven" and now.etf is None:
         return "국고채10년 ETF 현재가 없음"
-    return f"일봉 이력 부족(요청일 이전 {history}거래일)"
+    return f"일봉 이력 부족(요청일 이전 {len(past)}거래일)"
 
 
 def derive(
@@ -279,12 +362,29 @@ def derive(
     sessions, done = _history([*committed, *incoming])
     report = NormalizedFeatures()
 
-    # 일별 — 아직 없는 거래일만.
-    written = 0
-    daily_scores = component_scores(sessions, min_rank=DAILY_MIN_RANK)
-    for session, scores in zip(sessions, daily_scores, strict=True):
+    # 일별 — 아직 없는 거래일만. 가장 최근 거래일은 따로 오는 일별 원자료가 늦으면 기다린다(모듈 설명).
+    written = waiting = 0
+    daily_scores = component_scores(sessions, daily=True)
+    late = (
+        [
+            name
+            for name in LATE_DAILY
+            if daily_scores[-2][name] is not None and daily_scores[-1][name] is None
+        ]
+        if len(sessions) >= 2
+        else []
+    )
+    for i, (session, scores) in enumerate(zip(sessions, daily_scores, strict=True)):
         at = session_open_ns(MARKET, session.day)
         if at in done:
+            continue
+        if late and i == len(sessions) - 1:
+            waiting = 1
+            sources = ", ".join(LATE_DAILY[name][1] for name in late)
+            report.skipped.append(
+                f"{DAILY_ID} {session.day}: {sources} 원자료 미수신 — 다음 실행이 다시 본다"
+                "(다음 거래일 종가가 들어오면 있는 지표로 쓴다)"
+            )
             continue
         value, count = index_of(scores)
         if value is None:
@@ -299,20 +399,29 @@ def derive(
                 value=value,
                 sample_n=count,
                 quality=_quality(count),
+                version=DERIVED_VERSION,
             )
         )
         for name in COMPONENTS:
             if scores[name] is not None:
                 report.rows.append(
                     feature_row(
-                        MARKET, f"{DAILY_ID}_{name}", at, now_ns, kind="STAT", value=scores[name]
+                        MARKET,
+                        f"{DAILY_ID}_{name}",
+                        at,
+                        now_ns,
+                        kind="STAT",
+                        value=scores[name],
+                        version=DERIVED_VERSION,
                     )
                 )
         written += 1
-    short = len(sessions) - written - len(done & {session_open_ns(MARKET, s.day) for s in sessions})
+    kept = len(done & {session_open_ns(MARKET, s.day) for s in sessions})
+    short = len(sessions) - written - waiting - kept
     if short:
         report.skipped.append(
-            f"{DAILY_ID}: {short}거래일 — 꽉 찬 창({DAILY_MIN_RANK}거래일)의 지표 {MIN_COMPONENTS}개 미만"
+            f"{DAILY_ID}: {short}거래일 — 창을 덮는 이력(창 {RANK_WINDOW}거래일 · 표본 {DAILY_MIN_RANK} 이상)의"
+            f" 지표 {MIN_COMPONENTS}개 미만"
         )
 
     # 실시간 — 이번 실행이 KOSPI 현재값을 받았을 때만.
@@ -322,16 +431,38 @@ def derive(
     at, now = live
     past = [s for s in sessions if s.day < now.day]
     scores = component_scores([*past, now])[-1]
+    if past:
+        # 하루 한 번 정해지는 지표는 마지막 거래일의 점수(지금 점에는 그 원자료가 없다) — 그날 원자료가 늦으면
+        # 한 거래일 앞 점수까지.
+        recent = component_scores(past)[-CARRY_SESSIONS:]
+        for name in DAILY_ONLY:
+            if scores[name] is not None:
+                continue
+            for back, prior in enumerate(reversed(recent)):
+                if prior[name] is not None:
+                    scores[name] = prior[name]
+                    if back:
+                        report.skipped.append(
+                            f"{INDEX_ID}_{name}: {past[-1].day} {LATE_DAILY[name][1]} 원자료 미수신"
+                            f" — {past[-1 - back].day} 점수를 씀"
+                        )
+                    break
     value, count = index_of(scores)
     for name in COMPONENTS:
         score = scores[name]
         feature_id = f"{INDEX_ID}_{name}"
-        report.rows.append(feature_row(MARKET, feature_id, at, now_ns, kind="STAT", value=score))
+        report.rows.append(
+            feature_row(
+                MARKET, feature_id, at, now_ns, kind="STAT", value=score, version=DERIVED_VERSION
+            )
+        )
         if score is None:
-            reason = _missing_reason(name, now, len(past))
+            reason = _missing_reason(name, now, past)
             report.skipped.append(f"{feature_id}: {reason} — 값 없음(MISSING 행)")
     if value is None:
-        report.rows.append(feature_row(MARKET, INDEX_ID, at, now_ns, kind="STAT"))
+        report.rows.append(
+            feature_row(MARKET, INDEX_ID, at, now_ns, kind="STAT", version=DERIVED_VERSION)
+        )
         report.skipped.append(
             f"{INDEX_ID}: 지표 {count}개 — {MIN_COMPONENTS}개 미만이라 값 없음(MISSING 행)"
         )
@@ -346,6 +477,7 @@ def derive(
                 value=value,
                 sample_n=count,
                 quality=_quality(count),
+                version=DERIVED_VERSION,
             )
         )
     return report
@@ -354,7 +486,10 @@ def derive(
 __all__ = [
     "COMPONENTS",
     "DAILY_ID",
+    "DAILY_ONLY",
+    "DERIVED_VERSION",
     "INDEX_ID",
+    "LATE_DAILY",
     "Session",
     "component_scores",
     "derive",

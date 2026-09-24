@@ -54,7 +54,7 @@
   /** 시장 줄 끝 게이지 = lake 의 공포·탐욕(DAT-22) — 국장 KOSPI(서버 산출) · 미장 CNN. */
   const GAUGE_LABEL: Readonly<Record<'KR' | 'US', string>> = { KR: 'KOSPI 공포·탐욕', US: 'CNN 공포·탐욕' };
   const GAUGE_TIP: Readonly<Record<'KR' | 'US', string>> = {
-    KR: '서버 산출(모멘텀 · 주가 강도 · 시장 폭 · 변동성 · 안전자산 수요 — 풋/콜 · 정크본드는 원자료 미수집), 장중 실시간 — 0 공포 · 100 탐욕',
+    KR: '서버 산출 7지표(모멘텀 · 주가 강도 · 시장 폭 · 풋/콜 · 변동성 · 정크본드 수요 · 안전자산 수요), 장중 실시간 — 0 공포 · 100 탐욕',
     US: 'CNN Fear & Greed(수집 job → lake) — 0 공포 · 100 탐욕',
   };
   const mc = $derived(desk.marketContext.env?.data ?? null);
