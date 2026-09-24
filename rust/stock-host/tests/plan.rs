@@ -1,0 +1,2345 @@
+//! Planner goldens (Shadow runner S-6): capital planning and arbitration of
+//! the scan's triggers (`stock_host::composition::plan`).
+//!
+//! Every gate is pinned at its success boundary and at the very next failure
+//! boundary; the sizing numbers are computed by hand in the comments; the
+//! batch is checked for permutation invariance, restart parity, the tape it
+//! extends, and — through the public `HostService` of `support/world.rs` — for
+//! what the tick contract promises about it: every plan is admitted, and the
+//! writer is not fenced (`WAVE2_CONTRACT` §3).
+
+#[path = "support/world.rs"]
+mod world;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use chrono::{FixedOffset, TimeZone};
+use stock_data::calendar::{SessionState, local_minute, market_tz, session_state_at};
+use stock_data::cost::{KrCostModel, UsCostModel};
+use stock_domain::candidate::{CandidateId, CandidateState};
+use stock_domain::capital::CapitalPolicy;
+use stock_domain::discovery::DiscoveryAxis;
+use stock_domain::entry::EntryState;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::family::Family;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Money, Price, Qty, RoundMode};
+use stock_domain::package::PositionPin;
+use stock_domain::quality::Quality;
+use stock_domain::scenario::{
+    Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+};
+use stock_domain::time::{OrderingKey, Pit4};
+use stock_execution::{AccountKey, FeeSchedule, PreflightQuote, TimeInForce};
+use stock_host::composition::plan::{
+    CandidateDirective, InstrumentFacts, MAX_STOP_WIDTH_BP, PlanAccount, PlanBatch, PlanError,
+    PlanInput, PlanMarket, PlanPolicy, SkippedDraft, UNCLASSIFIED_SECTOR, entry_intent_id,
+    entry_lot_id, plan,
+};
+use stock_host::composition::scan::EntryIntentDraft;
+use stock_host::execution::{
+    CapitalView, CrashPoint, KillView, ObservationScope, ReconcileObservation, RunLink, RunOpening,
+    TickCommit,
+};
+use stock_position::arbitration::{AccountId, AccountSnapshot, PositionExposure, SectorId};
+use stock_position::{Purpose, Side};
+use stock_runtime::event::EventId;
+use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord};
+use stock_runtime::replay::ReplayMode;
+use stock_runtime::tape::{DecisionStep, DecisionTape, StepItem, StepKind, TapeLink};
+use stock_strategy::ir::{CompileContext, RuntimeState};
+use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DecisionMark, OrderMark};
+use stock_strategy::registry::store::{ActiveMember, ActiveSet};
+use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
+
+// ── the packages ────────────────────────────────────────────────────────────
+
+const S04: &str = "S04_SWING_BREAKOUT";
+const ACC: &str = "ACC_HIDDEN_GEM";
+const VERSION: &str = "1.0.0";
+
+/// Compiles, lowers and re-verifies a declared-only fixture the way
+/// activation does.
+fn verified(source: &str) -> VerifiedPackage {
+    let source = source.replace("\r\n", "\n");
+    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries must build");
+    let (_, artifacts) = compile_and_lower(&source, &ctx)
+        .unwrap_or_else(|error| panic!("fixture must compile: {} {error}", error.code()));
+    load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source")
+}
+
+/// S04: `RISK_BASED` / `NAV_RISK_0P5PCT_V1`, a price stop, `DAYS`.
+static S04_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(include_str!(
+        "../../stock-strategy/tests/fixtures/accept/S04_SWING_BREAKOUT_declared_only.toml"
+    ))
+});
+
+/// ACC: `TARGET_WEIGHT`, no price stop, `MONTHS` (`STRATEGY.md` §7-2).
+static ACC_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(include_str!(
+        "../../stock-strategy/tests/fixtures/accept/ACC_HIDDEN_GEM_declared_only.toml"
+    ))
+});
+
+/// The fixture `strategy` names.
+fn package(strategy: &str) -> &'static VerifiedPackage {
+    match strategy {
+        S04 => LazyLock::force(&S04_PACKAGE),
+        ACC => LazyLock::force(&ACC_PACKAGE),
+        other => panic!("no fixture for {other}"),
+    }
+}
+
+fn package_hash() -> String {
+    S04_PACKAGE.compiled.package_hash.clone()
+}
+
+/// `strategy`'s active member, its `capital_policy` replaced by `policy`.
+fn member(strategy: &str, policy: Option<CapitalPolicy>) -> ActiveMember {
+    let verified = package(strategy);
+    let mut member = ActiveMember {
+        package_id: verified.compiled.package_hash.clone(),
+        runtime_state: RuntimeState::Active,
+        verified: verified.clone(),
+    };
+    if let Some(policy) = policy {
+        member.verified.compiled.frozen.ir.capital_policy = policy;
+    }
+    member
+}
+
+// ── time ────────────────────────────────────────────────────────────────────
+
+const NS: i64 = 1_000_000_000;
+const MINUTE: i64 = 60 * NS;
+const DAY: i64 = 24 * 60 * MINUTE;
+
+/// 2026-09-22 (a Tuesday) at `h:m:s` KST, in ns.
+fn kst(h: u32, m: u32, s: u32) -> i64 {
+    FixedOffset::east_opt(9 * 3600)
+        .expect("KST offset")
+        .with_ymd_and_hms(2026, 9, 22, h, m, s)
+        .single()
+        .expect("a KST instant")
+        .timestamp_nanos_opt()
+        .expect("in range")
+}
+
+/// The default decision instant: 10:00:00 KST, inside the regular session.
+fn at_default() -> i64 {
+    kst(10, 0, 0)
+}
+
+fn pit(at: i64) -> Pit4 {
+    Pit4::new(at, at, at, at).expect("pit")
+}
+
+// ── drafts ──────────────────────────────────────────────────────────────────
+
+fn price(raw: i64) -> Price {
+    Price::new(raw, 0).expect("price")
+}
+
+fn money(raw: i64) -> Money {
+    Money::new(raw, 0).expect("money")
+}
+
+fn key(seq: u64, class: u8, id: &str) -> OrderingKey {
+    OrderingKey {
+        engine_delivery_seq: seq,
+        priority_class: class,
+        source_seq: 7,
+        stable_id: id.to_string(),
+    }
+}
+
+/// A scenario's geometry.
+#[derive(Clone, Copy)]
+struct Geometry {
+    entry: i64,
+    stop: Option<i64>,
+    target: Option<i64>,
+}
+
+/// Entry 10 000, stop 9 500, target 12 000.
+const BASE_GEOMETRY: Geometry = Geometry {
+    entry: 10_000,
+    stop: Some(9_500),
+    target: Some(12_000),
+};
+
+/// ACC's geometry: an entry, no price stop, no target.
+const STOPLESS: Geometry = Geometry {
+    entry: 10_000,
+    stop: None,
+    target: None,
+};
+
+/// The scan's trigger of `candidate` at `at` — the draft, its registry record
+/// and nothing else — under the fixture its strategy names. Its three links
+/// take `seq + 1 ..= seq + 3`.
+///
+/// The record is at revision 6, which counts every move a record of any entry
+/// state shows (observation, scenario, the four entry moves up to `ACTIVE`),
+/// so a test may move its entry state and still restore it.
+fn trigger(
+    candidate: &CandidateId,
+    geometry: Geometry,
+    at: i64,
+    seq: u64,
+) -> (EntryIntentDraft, CandidateRecordWire) {
+    let strategy = candidate.strategy_id();
+    let version = candidate.strategy_version();
+    let scenario_id = format!(
+        "SCN-{}-{}",
+        candidate.instrument_id(),
+        candidate.structural_scope()
+    );
+    let coordinates = ScenarioCoordinates::new(
+        price(geometry.entry),
+        geometry.stop.map(price),
+        geometry.target.map(price),
+        "await_break_accept".to_string(),
+        at + 5 * DAY,
+    )
+    .expect("coordinates");
+    let scenario = ScenarioEnvelope::new(
+        scenario_id.clone(),
+        1,
+        candidate.clone(),
+        candidate.horizon(),
+        String::new(),
+        Vec::new(),
+        coordinates,
+        vec![Invalidation {
+            kind: InvalidationKind::Thesis,
+            spec: "rvol_collapse".to_string(),
+        }],
+        version.to_string(),
+        Vec::new(),
+    )
+    .expect("scenario");
+    let entry_id = format!("entry:{candidate}@{at}");
+    let pin = PositionPin::new(
+        strategy.to_string(),
+        package(strategy).compiled.package_hash.clone(),
+        version.to_string(),
+        scenario_id.clone(),
+        1,
+        version.to_string(),
+        entry_id.clone(),
+        strategy.to_string(),
+    )
+    .expect("pin");
+    let fingerprint = "a".repeat(64);
+    let item = |kind: StepKind, id: String, seq: u64, class: u8| {
+        StepItem::new(
+            kind,
+            id.clone(),
+            fingerprint.clone(),
+            key(seq, class, &id),
+            Vec::new(),
+        )
+        .expect("item")
+    };
+    let cand = item(
+        StepKind::CandidateTransition,
+        format!("{candidate}@{at}"),
+        seq + 1,
+        4,
+    );
+    let scn = item(
+        StepKind::ScenarioRevision,
+        format!("{scenario_id}@1@{at}"),
+        seq + 2,
+        2,
+    );
+    let entry = item(StepKind::EntryPmIntent, entry_id, seq + 3, 2);
+    let fact = EventId::new(format!(
+        "fact:kr-m15:{}:{at}:0:ab",
+        candidate.instrument_id()
+    ))
+    .expect("fact id");
+    let decision = DecisionStep::new(
+        vec![fact.clone()],
+        vec![cand.clone(), scn.clone(), entry.clone()],
+    )
+    .expect("the scan's prefix");
+    let root = TapeLink::new(None, vec![fact], cand);
+    let middle = TapeLink::new(Some(root.link_id.clone()), Vec::new(), scn);
+    let leaf = TapeLink::new(Some(middle.link_id.clone()), Vec::new(), entry);
+    let record = CandidateRecordWire {
+        id: candidate.clone(),
+        state: CandidateState::ScenarioReady,
+        discovery_axis: DiscoveryAxis::Structural,
+        created: pit(at - DAY),
+        revision: 6,
+        observing_at_ns: Some(at - DAY),
+        scenario: Some(scenario.clone()),
+        ready_at_ns: Some(at - DAY),
+        entry: Some(EntryState::Triggered),
+        last_step_at_ns: Some(at),
+        decision: Some(DecisionMark {
+            at_ns: at,
+            read: "b".repeat(64),
+        }),
+        last_why_not: None,
+        order: None,
+        terminal: None,
+    };
+    let draft = EntryIntentDraft {
+        candidate_id: candidate.clone(),
+        scenario,
+        pin,
+        decision,
+        links: vec![root, middle, leaf],
+    };
+    (draft, record)
+}
+
+/// An S04 candidate (`DAYS`).
+fn candidate(instrument: &str, scope: &str) -> CandidateId {
+    CandidateId::new(instrument, S04, VERSION, scope, Horizon::Days, 1).expect("candidate id")
+}
+
+/// An ACC candidate (`MONTHS`).
+fn acc_candidate(instrument: &str) -> CandidateId {
+    CandidateId::new(instrument, ACC, VERSION, "BASE", Horizon::Months, 1).expect("candidate id")
+}
+
+// ── account, market, policy ─────────────────────────────────────────────────
+
+const ACCOUNT: &str = "KR-ACCT-1";
+const REVISION: u64 = 7;
+
+/// The quote tolerance of the tests' venue preflight: `support/world.rs`
+/// configures its `StaleThresholds` with 60 s.
+const QUOTE_TOLERANCE: i64 = 60 * NS;
+
+/// What the execution outbox takes with nothing unacknowledged: the host's
+/// bound of 64 frames.
+const EMPTY_OUTBOX: usize = 64;
+
+/// A KR account at revision 7: `cash` free, `pending` reserved, `held`
+/// instruments at their cost basis, every instrument of `fresh` reconciled.
+fn account(cash: i64, pending: i64, held: &[(&str, i64)]) -> PlanAccount {
+    let positions = held
+        .iter()
+        .map(|(instrument, notional)| {
+            PositionExposure::new(
+                stock_domain::instrument::InstrumentId::new(*instrument).expect("instrument"),
+                SectorId::new(UNCLASSIFIED_SECTOR).expect("sector"),
+                money(*notional),
+            )
+            .expect("exposure")
+        })
+        .collect();
+    PlanAccount {
+        account: AccountKey::new(ACCOUNT, MarketId::Kr).expect("account"),
+        snapshot: AccountSnapshot::new(
+            AccountId::new(ACCOUNT).expect("account id"),
+            REVISION,
+            money(cash),
+            money(pending),
+            positions,
+        )
+        .expect("snapshot"),
+        kill: KillView::Absent,
+        paused: false,
+        clock_blocks_new_risk: false,
+        draining: false,
+        fresh_instruments: BTreeSet::new(),
+        occupied_instruments: held.iter().map(|(i, _)| (*i).to_string()).collect(),
+        registered_intents: BTreeSet::new(),
+    }
+}
+
+/// A 10-bp book, bid 10 000 / ask 10 010, as of `as_of`.
+fn quote_as_of(as_of: i64) -> PreflightQuote {
+    PreflightQuote::new(
+        price(10_000),
+        price(10_010),
+        Qty::new(1_000, 0).expect("qty"),
+        Qty::new(1_000, 0).expect("qty"),
+        as_of,
+        Quality::Healthy,
+    )
+    .expect("quote")
+}
+
+/// The book a second before `at`.
+fn quote(at: i64) -> PreflightQuote {
+    quote_as_of(at - NS)
+}
+
+/// Regular session, a market event a second old, a healthy tight book, no
+/// ADV, no sector, Family F02 (breakout, 300 bp).
+fn facts(at: i64) -> InstrumentFacts {
+    InstrumentFacts {
+        market: MarketId::Kr,
+        session: Some(SessionState::Regular),
+        last_market_event_ns: Some(at - NS),
+        quote: Some(quote(at)),
+        adv_turnover: None,
+        sector: None,
+        family: Some(Family::F02BreakoutContinuation),
+    }
+}
+
+fn kr_fees() -> FeeSchedule {
+    FeeSchedule::Kr(KrCostModel::default_2026().expect("KR fees"))
+}
+
+fn policy() -> PlanPolicy {
+    PlanPolicy::v1(kr_fees(), QUOTE_TOLERANCE).expect("policy")
+}
+
+/// One planner call's inputs, owned.
+struct Case {
+    at: i64,
+    seq: u64,
+    mode: ExecutionMode,
+    active: ActiveSet,
+    account: PlanAccount,
+    market: PlanMarket,
+    policy: PlanPolicy,
+    frame_budget: usize,
+    drafts: Vec<EntryIntentDraft>,
+    records: Vec<CandidateRecordWire>,
+}
+
+impl Case {
+    /// 10 000 000 KRW free cash, nothing reserved or held, S04 active, an
+    /// empty outbox.
+    fn new(at: i64) -> Case {
+        Case {
+            at,
+            seq: 0,
+            mode: ExecutionMode::Shadow,
+            active: ActiveSet {
+                revision: 1,
+                members: BTreeMap::from([(S04.to_string(), member(S04, None))]),
+            },
+            account: account(10_000_000, 0, &[]),
+            market: PlanMarket::default(),
+            policy: policy(),
+            frame_budget: EMPTY_OUTBOX,
+            drafts: Vec::new(),
+            records: Vec::new(),
+        }
+    }
+
+    /// Adds an S04 trigger of `instrument`/`scope` ([`Case::add_id`]).
+    fn add(&mut self, instrument: &str, scope: &str, geometry: Geometry) -> CandidateId {
+        self.add_id(candidate(instrument, scope), geometry)
+    }
+
+    /// Adds a trigger of `id`, its facts and its reconciled truth; the
+    /// draft's links take the next three sequence values.
+    fn add_id(&mut self, id: CandidateId, geometry: Geometry) -> CandidateId {
+        let (draft, record) = trigger(&id, geometry, self.at, self.seq);
+        self.seq += 3;
+        self.drafts.push(draft);
+        self.records.push(record);
+        let instrument = id.instrument_id().to_string();
+        self.market
+            .instruments
+            .entry(instrument.clone())
+            .or_insert_with(|| facts(self.at));
+        self.account.fresh_instruments.insert(instrument);
+        id
+    }
+
+    /// Activates ACC beside S04, its capital policy replaced by `policy`.
+    fn activate_acc(&mut self, policy: Option<CapitalPolicy>) {
+        self.active
+            .members
+            .insert(ACC.to_string(), member(ACC, policy));
+    }
+
+    fn facts(&mut self, instrument: &str) -> &mut InstrumentFacts {
+        self.market
+            .instruments
+            .get_mut(instrument)
+            .expect("the instrument has facts")
+    }
+
+    fn registry(&self) -> CandidateRegistry {
+        CandidateRegistry::restore(self.records.clone()).expect("the records restore")
+    }
+
+    /// The planner's input over `drafts` and `candidates`.
+    fn input<'a>(
+        &'a self,
+        drafts: &'a [EntryIntentDraft],
+        candidates: &'a CandidateRegistry,
+    ) -> PlanInput<'a> {
+        PlanInput {
+            drafts,
+            candidates,
+            active: &self.active,
+            account: &self.account,
+            market: &self.market,
+            policy: &self.policy,
+            mode: self.mode,
+            at: pit(self.at),
+            frame_budget: self.frame_budget,
+        }
+    }
+
+    /// Plans, and hands back the cursor after the batch.
+    fn run(&self) -> Result<(PlanBatch, u64), PlanError> {
+        self.run_with(&self.drafts, &self.registry())
+    }
+
+    fn run_with(
+        &self,
+        drafts: &[EntryIntentDraft],
+        candidates: &CandidateRegistry,
+    ) -> Result<(PlanBatch, u64), PlanError> {
+        let mut seq = self.seq;
+        let batch = plan(&self.input(drafts, candidates), &mut seq)?;
+        Ok((batch, seq))
+    }
+
+    fn ok(&self) -> PlanBatch {
+        self.run().expect("the batch plans").0
+    }
+}
+
+// ── reading the batch ───────────────────────────────────────────────────────
+
+fn numbers(link: &TapeLink) -> BTreeMap<String, (i128, u8)> {
+    link.item
+        .numeric()
+        .iter()
+        .map(|n| (n.label().to_string(), (n.raw(), n.scale())))
+        .collect()
+}
+
+fn capital_links(batch: &PlanBatch) -> Vec<&TapeLink> {
+    batch
+        .links
+        .iter()
+        .filter(|link| link.item.kind() == StepKind::CapitalDecision)
+        .collect()
+}
+
+fn row_of<'a>(batch: &'a PlanBatch, id: &CandidateId) -> &'a NoTradeRecord {
+    batch
+        .no_trades
+        .iter()
+        .find(|row| row.candidate_id() == id)
+        .expect("a row for the candidate")
+}
+
+fn release(id: &CandidateId, reason: NoTradeReason) -> CandidateDirective {
+    CandidateDirective::ReleaseTrigger {
+        candidate: id.clone(),
+        reason,
+    }
+}
+
+fn ordered(id: &CandidateId, at: i64) -> CandidateDirective {
+    CandidateDirective::MarkOrdered {
+        candidate: id.clone(),
+        intent_id: entry_intent_id(id, at),
+    }
+}
+
+fn intents(batch: &PlanBatch) -> Vec<String> {
+    batch
+        .plans
+        .iter()
+        .map(|plan| plan.intents[0].intent_id().as_str().to_string())
+        .collect()
+}
+
+/// A refusal before arbitration: one policy row with `reason`, a release,
+/// no plan, no link, the cursor untouched.
+fn assert_refused(case: &Case, id: &CandidateId, reason: NoTradeReason) -> NoTradeRecord {
+    let (batch, seq) = case.run().expect("the batch plans");
+    assert!(batch.plans.is_empty(), "no plan");
+    assert!(batch.links.is_empty(), "no capital link before arbitration");
+    assert!(batch.allocation.is_none(), "nothing reached arbitration");
+    assert_eq!(seq, case.seq, "no sequence value issued");
+    assert_eq!(batch.directives, vec![release(id, reason)]);
+    let row = row_of(&batch, id).clone();
+    assert_eq!(row.reasons(), [reason]);
+    assert_eq!(row.counterfactual(), Counterfactual::Policy);
+    assert!(row.missing_condition().is_some());
+    row
+}
+
+// ── the normal plan ─────────────────────────────────────────────────────────
+
+/// The hand-computed plan of one breakout trigger.
+///
+/// ```text
+/// capital_base = 10 000 000          1R = 50 bp = 50 000
+/// limit  = tick_floor(10 000 × 1.03) = 10 300   (tick 10 in 5 000–20 000)
+/// risk   = 10 300 − 9 500 = 800      width = 800 / 10 300 = 7.8 % ≤ 8 %
+/// reward = 12 000 − 10 300 = 1 700  rr = 2.125 ∈ [1.5, 3.0)   final_mult = 0.5
+/// qty    = floor(10 000 000 × 50 × 0.5 / (10 000 × 800)) = floor(31.25) = 31
+/// cap    = floor(2 000 000 / 10 300) = 194   (no clip)
+/// fee    = ceil(31 × 10 300 × 0.00015) + (31 − 1) = ceil(47.895) + 30 = 78
+/// ```
+#[test]
+fn one_trigger_is_sized_by_hand_and_ordered() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let (batch, seq) = case.run().expect("plans");
+
+    assert_eq!(batch.plans.len(), 1);
+    let plan = &batch.plans[0];
+    let intent = &plan.intents[0];
+    assert_eq!(intent.intent_id().as_str(), entry_intent_id(&id, at));
+    assert_eq!(
+        intent.lot_id().map(|lot| lot.as_str().to_string()),
+        Some(entry_lot_id(&id, at))
+    );
+    assert_eq!(intent.side(), Side::Buy);
+    assert_eq!(intent.qty(), Qty::new(31, 0).unwrap());
+    assert_eq!(intent.limit(), Some(price(10_300)));
+    assert_eq!(intent.pin(), &case.drafts[0].pin);
+    assert_eq!(intent.account().account_id(), ACCOUNT);
+    assert_eq!(plan.reservation_price, price(10_300));
+    assert_eq!(plan.fee_budget, money(78));
+    assert_eq!(plan.expected_account_revision, REVISION);
+    assert_eq!(plan.expected_position_revision, 0);
+    assert_eq!(plan.intent_revision, 1);
+    assert_eq!(plan.purpose, Purpose::Add);
+    assert_eq!(plan.tif, TimeInForce::Day);
+    assert_eq!(
+        plan.decision, case.drafts[0].decision,
+        "the scan's prefix, unchanged"
+    );
+    assert_eq!(batch.directives, vec![ordered(&id, at)]);
+    assert!(batch.no_trades.is_empty());
+    assert!(batch.skipped.is_empty());
+
+    let allocation = batch.allocation.as_ref().expect("one arbitration");
+    assert_eq!(allocation.decided_at_ns, at);
+    assert_eq!(
+        allocation.allocation_id,
+        format!("allocation:{}", allocation.record.input_digest)
+    );
+    assert_eq!(allocation.record.snapshot_revision, REVISION);
+    let grant = &allocation.record.grants[0];
+    assert!(grant.is_granted());
+    assert_eq!(grant.granted(), money(31 * 10_300 + 78));
+
+    // CAPITAL_DECISION under the entry link, ORDER_INTENT under it, the
+    // cursor advanced by exactly the two.
+    assert_eq!(seq, case.seq + 2);
+    let [capital, order] = batch.links.as_slice() else {
+        panic!("two links: {:?}", batch.links);
+    };
+    let entry_link = &case.drafts[0].links[2];
+    assert_eq!(capital.parent.as_deref(), Some(entry_link.link_id.as_str()));
+    assert_eq!(capital.item.kind(), StepKind::CapitalDecision);
+    assert_eq!(capital.item.id(), format!("capital:{id}@{at}"));
+    assert_eq!(capital.item.ordering().engine_delivery_seq, case.seq + 1);
+    assert_eq!(capital.item.ordering().priority_class, 2);
+    assert_eq!(capital.item.ordering().source_seq, 7);
+    assert_eq!(
+        capital.item.semantic_fingerprint(),
+        entry_link.item.semantic_fingerprint()
+    );
+    assert!(capital.after.is_none() && capital.market_fact_ids.is_empty());
+    assert_eq!(order.parent.as_deref(), Some(capital.link_id.as_str()));
+    assert_eq!(order.item.kind(), StepKind::OrderIntent);
+    assert_eq!(order.item.id(), entry_intent_id(&id, at));
+    assert_eq!(order.item.ordering().engine_delivery_seq, case.seq + 2);
+    assert_eq!(order.item.ordering().priority_class, 1);
+    assert_eq!(
+        intent.ordering(),
+        order.item.ordering(),
+        "the intent is keyed as its link"
+    );
+
+    let capital = numbers(capital);
+    assert_eq!(capital["qty"], (31, 0));
+    assert_eq!(capital["limit"], (10_300, 0));
+    assert_eq!(capital["requested"], (319_378, 0));
+    assert_eq!(capital["granted"], (319_378, 0));
+    assert_eq!(capital["budget_1r"], (50_000, 0));
+    assert_eq!(capital["final_mult"], (500_000, 6));
+    assert_eq!(
+        capital["adv_absent"],
+        (1, 0),
+        "no ADV: not clipped, stamped"
+    );
+    assert!(!capital.contains_key("spread_unobserved"));
+    let order = numbers(order);
+    assert_eq!(order["qty"], (31, 0));
+    assert_eq!(order["fee_budget"], (78, 0));
+}
+
+/// The chase cap follows the Family: breakout 300 bp, recovery 150 bp,
+/// pullback 100 bp — and a Family no playbook maps, or none, the tightest.
+/// The limit is floored onto the tick grid, never above the cap. A stop 500
+/// below the entry stays inside 8 % of every limit here.
+#[test]
+fn the_chase_cap_follows_the_family_and_floors_onto_the_grid() {
+    let at = at_default();
+    let limit = |family: Option<Family>, entry: i64| {
+        let mut case = Case::new(at);
+        case.add(
+            "KRX:005930",
+            "BASE",
+            Geometry {
+                entry,
+                stop: Some(entry - 500),
+                target: None,
+            },
+        );
+        case.facts("KRX:005930").family = family;
+        case.ok().plans[0].intents[0]
+            .limit()
+            .expect("a limit")
+            .raw()
+    };
+    assert_eq!(limit(Some(Family::F02BreakoutContinuation), 10_000), 10_300);
+    assert_eq!(limit(Some(Family::F08ReclaimRecovery), 10_000), 10_150);
+    assert_eq!(limit(Some(Family::F04PullbackContinuation), 10_000), 10_100);
+    assert_eq!(limit(Some(Family::F07RangeState), 10_000), 10_100);
+    assert_eq!(limit(Some(Family::Unresolved), 10_000), 10_100);
+    assert_eq!(limit(None, 10_000), 10_100);
+    // 19 700 × 1.03 = 20 291 → the 50-won band floors it to 20 250.
+    assert_eq!(limit(Some(Family::F02BreakoutContinuation), 19_700), 20_250);
+}
+
+// ── reward/risk and the stop ────────────────────────────────────────────────
+
+/// `(target − limit) / risk` with limit 10 300 and risk 800: 1.5 exactly is
+/// sized at ×0.5 and one won less refuses (`HARD_GATE`); 3.0 exactly is ×1.0
+/// (qty 62) and one won less is ×0.5 (qty 31); no target is ×1.0.
+#[test]
+fn reward_risk_floors_at_one_and_a_half_and_halves_below_three() {
+    let at = at_default();
+    let run = |target: Option<i64>| {
+        let mut case = Case::new(at);
+        let id = case.add(
+            "KRX:005930",
+            "BASE",
+            Geometry {
+                target,
+                ..BASE_GEOMETRY
+            },
+        );
+        (case, id)
+    };
+    let qty = |target| {
+        let (case, _) = run(target);
+        case.ok().plans[0].intents[0].qty().raw()
+    };
+    assert_eq!(qty(Some(11_500)), 31, "rr 1.5: ×0.5");
+    assert_eq!(qty(Some(12_699)), 31, "rr 2.99875: ×0.5");
+    assert_eq!(qty(Some(12_700)), 62, "rr 3.0: ×1.0");
+    assert_eq!(qty(None), 62, "no target: neutral");
+
+    let (case, id) = run(Some(11_499));
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(row.missing_condition().unwrap().contains("below 1.5"));
+}
+
+/// The stop may sit at most 8 % of the limit below it (`STRATEGY.md` §6
+/// `STOP_TOO_WIDE`), compared in integers. With limit 10 300, stop 9 476 is
+/// 824 below = exactly 800 bp of the limit and plans:
+/// qty = floor(10 000 000 × 50 × 0.5 / (10 000 × 824)) = floor(30.34) = 30.
+/// Stop 9 475 is one won wider and is refused `SAFETY_DENY`.
+#[test]
+fn a_stop_wider_than_eight_percent_is_refused() {
+    assert_eq!(MAX_STOP_WIDTH_BP, 800);
+    let at = at_default();
+    let run = |stop: i64| {
+        let mut case = Case::new(at);
+        let id = case.add(
+            "KRX:005930",
+            "BASE",
+            Geometry {
+                stop: Some(stop),
+                ..BASE_GEOMETRY
+            },
+        );
+        (case, id)
+    };
+    let (edge, _) = run(9_476);
+    let batch = edge.ok();
+    assert_eq!(batch.plans[0].intents[0].limit(), Some(price(10_300)));
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 30);
+
+    let (wide, id) = run(9_475);
+    let row = assert_refused(&wide, &id, NoTradeReason::SafetyDeny);
+    assert_eq!(row.data_quality(), Quality::Healthy);
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .starts_with("STOP_TOO_WIDE: stop 9475 is 825 below limit 10300"),
+        "{:?}",
+        row.missing_condition()
+    );
+}
+
+/// A limit that does not clear the stop has no risk to size against:
+/// refused, never divided by zero. Reached by an off-grid sub-won entry whose
+/// cap the tick grid floors below its stop.
+#[test]
+fn a_limit_at_or_below_the_stop_is_refused() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let scale2 = |raw: i64| Price::new(raw, 2).unwrap();
+    case.account.snapshot = AccountSnapshot::new(
+        AccountId::new(ACCOUNT).unwrap(),
+        REVISION,
+        Money::new(1_000_000_000, 2).unwrap(),
+        Money::new(0, 2).unwrap(),
+        Vec::new(),
+    )
+    .unwrap();
+    let id = candidate("KRX:000001", "PENNY");
+    let (mut draft, record) = trigger(&id, BASE_GEOMETRY, at, 0);
+    // Entry 1.50, stop 1.49: 1.50 × 1.01 = 1.515 → floored to the 1-won grid = 1.00.
+    let coordinates = ScenarioCoordinates::new(
+        scale2(150),
+        Some(scale2(149)),
+        None,
+        "await".to_string(),
+        at + 5 * DAY,
+    )
+    .unwrap();
+    draft.scenario = ScenarioEnvelope::new(
+        draft.scenario.scenario_id().to_string(),
+        1,
+        id.clone(),
+        Horizon::Days,
+        String::new(),
+        Vec::new(),
+        coordinates,
+        draft.scenario.invalidation().to_vec(),
+        VERSION.to_string(),
+        Vec::new(),
+    )
+    .unwrap();
+    let mut record = record;
+    record.scenario = Some(draft.scenario.clone());
+    case.seq = 3;
+    case.drafts.push(draft);
+    case.records.push(record);
+    let mut facts = facts(at);
+    facts.family = None;
+    case.market
+        .instruments
+        .insert("KRX:000001".to_string(), facts);
+    case.account
+        .fresh_instruments
+        .insert("KRX:000001".to_string());
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .contains("is not above stop")
+    );
+}
+
+// ── the account gates ───────────────────────────────────────────────────────
+
+/// A named account gate and how to close it.
+type Gate = (&'static str, fn(&mut PlanAccount));
+
+/// Kill engaged or unreadable, new risk paused, clock health, draining: each
+/// refuses every draft with `SAFETY_DENY` and plans nothing; an absent or
+/// clear kill passes.
+#[test]
+fn account_safety_refuses_every_draft() {
+    let at = at_default();
+    let base = || {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        (case, id)
+    };
+    for kill in [KillView::Absent, KillView::Clear] {
+        let (mut case, _) = base();
+        case.account.kill = kill;
+        assert_eq!(case.ok().plans.len(), 1, "{kill:?} admits new risk");
+    }
+    let gates: [Gate; 5] = [
+        ("ENGAGED", |a| a.kill = KillView::Engaged),
+        ("UNREADABLE", |a| a.kill = KillView::Unreadable),
+        ("paused", |a| a.paused = true),
+        ("clock", |a| a.clock_blocks_new_risk = true),
+        ("draining", |a| a.draining = true),
+    ];
+    for (word, gate) in gates {
+        let (mut case, id) = base();
+        gate(&mut case.account);
+        let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+        assert!(
+            row.missing_condition().unwrap().contains(word),
+            "{word}: {:?}",
+            row.missing_condition()
+        );
+        assert_eq!(row.data_quality(), Quality::Healthy);
+    }
+}
+
+// ── the instrument gates ────────────────────────────────────────────────────
+
+/// New risk only in the regular session, read off the KR calendar table:
+/// 08:59:59 is the opening auction, 09:00:00 and 15:19:59 are regular,
+/// 15:20:00 is the closing auction; a calendar with no verdict refuses.
+#[test]
+fn new_risk_enters_only_in_the_regular_session() {
+    let session = |at: i64| {
+        let market = MarketId::Kr;
+        session_state_at(market, local_minute(at, market_tz(market)), true, false)
+    };
+    let run = |at: i64, verdict: Option<SessionState>| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").session = verdict;
+        (case, id)
+    };
+    for (h, m, s, admitted) in [
+        (8, 59, 59, false),
+        (9, 0, 0, true),
+        (15, 19, 59, true),
+        (15, 20, 0, false),
+    ] {
+        let at = kst(h, m, s);
+        let (case, id) = run(at, Some(session(at)));
+        if admitted {
+            assert_eq!(session(at), SessionState::Regular);
+            assert_eq!(case.ok().plans.len(), 1, "{h:02}:{m:02}:{s:02}");
+        } else {
+            let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+            assert!(
+                row.missing_condition()
+                    .unwrap()
+                    .contains("new risk only in REGULAR")
+            );
+        }
+    }
+    let (case, id) = run(at_default(), None);
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .contains("no session verdict")
+    );
+}
+
+/// Broker truth not `MATCHED` and valid refuses, as `reserve` would.
+#[test]
+fn an_instrument_without_fresh_truth_is_refused() {
+    let mut case = Case::new(at_default());
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    case.account.fresh_instruments.clear();
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(row.missing_condition().unwrap().contains("not MATCHED"));
+}
+
+/// One position per instrument: held, with a working BUY, or sized earlier
+/// in the same batch — the later draft by entry key is refused.
+#[test]
+fn duplicates_are_refused_three_ways() {
+    let at = at_default();
+
+    let mut held = Case::new(at);
+    let id = held.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    held.account = account(10_000_000, 0, &[("KRX:005930", 1_000_000)]);
+    held.account
+        .fresh_instruments
+        .insert("KRX:005930".to_string());
+    let row = assert_refused(&held, &id, NoTradeReason::SafetyDeny);
+    assert!(row.missing_condition().unwrap().contains("already held"));
+
+    let mut working = Case::new(at);
+    let id = working.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    working
+        .account
+        .occupied_instruments
+        .insert("KRX:005930".to_string());
+    let row = assert_refused(&working, &id, NoTradeReason::SafetyDeny);
+    assert!(row.missing_condition().unwrap().contains("working BUY"));
+
+    let mut batch = Case::new(at);
+    let first = batch.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let second = batch.add("KRX:005930", "RETEST", BASE_GEOMETRY);
+    let planned = batch.ok();
+    assert_eq!(intents(&planned), [entry_intent_id(&first, at)]);
+    assert_eq!(
+        planned.directives,
+        vec![
+            ordered(&first, at),
+            release(&second, NoTradeReason::SafetyDeny)
+        ]
+    );
+    let row = row_of(&planned, &second);
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .contains(&format!("sized earlier in this batch by {first}"))
+    );
+}
+
+/// No price stop: the 1R has no denominator — `SAFETY_DENY` (`HARD_GATE`).
+#[test]
+fn a_scenario_without_a_stop_is_refused() {
+    let mut case = Case::new(at_default());
+    let id = case.add(
+        "KRX:005930",
+        "BASE",
+        Geometry {
+            stop: None,
+            ..BASE_GEOMETRY
+        },
+    );
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(row.missing_condition().unwrap().contains("no price stop"));
+}
+
+/// The market event's age: 15 minutes less one nanosecond passes, 15
+/// minutes is `DATA_NOT_READY` / `STALE`; none observed or one from the
+/// future is `MISSING`.
+#[test]
+fn a_market_fifteen_minutes_old_is_not_ready() {
+    let at = at_default();
+    let run = |event: Option<i64>| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").last_market_event_ns = event;
+        (case, id)
+    };
+    let (fresh, _) = run(Some(at - 15 * MINUTE + 1));
+    assert_eq!(fresh.ok().plans.len(), 1);
+    for (event, quality) in [
+        (Some(at - 15 * MINUTE), Quality::Stale),
+        (None, Quality::Missing),
+        (Some(at + 1), Quality::Missing),
+    ] {
+        let (case, id) = run(event);
+        let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
+        assert_eq!(row.data_quality(), quality, "{event:?}");
+    }
+}
+
+/// A quote is required outside replay: absent, not `HEALTHY` or from the
+/// future is `DATA_NOT_READY`. A replay without a quote passes, stamped
+/// `spread_unobserved`.
+#[test]
+fn a_quote_is_required_except_in_replay() {
+    let at = at_default();
+    let run = |quote: Option<PreflightQuote>, mode: ExecutionMode| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").quote = quote;
+        case.mode = mode;
+        (case, id)
+    };
+    let (case, id) = run(None, ExecutionMode::Shadow);
+    let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
+    assert_eq!(row.data_quality(), Quality::Missing);
+    let (case, id) = run(None, ExecutionMode::LiveDryRun);
+    assert_refused(&case, &id, NoTradeReason::DataNotReady);
+    let degraded = PreflightQuote::new(
+        price(10_000),
+        price(10_010),
+        Qty::new(1, 0).unwrap(),
+        Qty::new(1, 0).unwrap(),
+        at - NS,
+        Quality::Degraded,
+    )
+    .unwrap();
+    let (case, id) = run(Some(degraded), ExecutionMode::Shadow);
+    let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
+    assert_eq!(row.data_quality(), Quality::Degraded);
+    let (case, id) = run(Some(quote_as_of(at + 1)), ExecutionMode::Shadow);
+    assert_refused(&case, &id, NoTradeReason::DataNotReady);
+
+    let (replay, _) = run(None, ExecutionMode::Replay);
+    let batch = replay.ok();
+    assert_eq!(batch.plans.len(), 1);
+    assert_eq!(
+        numbers(capital_links(&batch)[0])["spread_unobserved"],
+        (1, 0)
+    );
+    let (with_quote, _) = run(Some(quote(at)), ExecutionMode::Replay);
+    assert!(!numbers(capital_links(&with_quote.ok())[0]).contains_key("spread_unobserved"));
+}
+
+/// The quote is held to the policy's tolerance — the one the venue's
+/// preflight applies (check 13), so an order preflight would refuse for its
+/// quote's age is never granted: a quote exactly 60 s old plans, one
+/// nanosecond older is `DATA_NOT_READY` / `STALE`. The tolerance is the
+/// policy's: under 10 s a 30-second-old quote refuses.
+#[test]
+fn a_quote_older_than_the_venue_tolerance_is_not_ready() {
+    let at = at_default();
+    let run = |as_of: i64, tolerance: i64| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").quote = Some(quote_as_of(as_of));
+        case.policy = PlanPolicy::v1(kr_fees(), tolerance).expect("policy");
+        (case, id)
+    };
+    let (edge, _) = run(at - QUOTE_TOLERANCE, QUOTE_TOLERANCE);
+    assert_eq!(edge.ok().plans.len(), 1);
+
+    let (stale, id) = run(at - QUOTE_TOLERANCE - 1, QUOTE_TOLERANCE);
+    let row = assert_refused(&stale, &id, NoTradeReason::DataNotReady);
+    assert_eq!(row.data_quality(), Quality::Stale);
+    assert_eq!(
+        row.missing_condition(),
+        Some("quote 60000000001ns old, the venue's preflight accepts 60000000000ns")
+    );
+
+    let (tight, id) = run(at - 30 * NS, 10 * NS);
+    let row = assert_refused(&tight, &id, NoTradeReason::DataNotReady);
+    assert_eq!(row.data_quality(), Quality::Stale);
+}
+
+/// Spread against the mid: bid 9 975 / ask 10 025 is 50 bp exactly and
+/// passes; ask 10 026 is wider and is `LIQUIDITY_DENY`.
+#[test]
+fn a_spread_wider_than_fifty_bp_is_refused() {
+    let at = at_default();
+    let run = |ask: i64| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").quote = Some(
+            PreflightQuote::new(
+                price(9_975),
+                price(ask),
+                Qty::new(100, 0).unwrap(),
+                Qty::new(100, 0).unwrap(),
+                at - NS,
+                Quality::Healthy,
+            )
+            .unwrap(),
+        );
+        (case, id)
+    };
+    let (exact, _) = run(10_025);
+    assert_eq!(exact.ok().plans.len(), 1);
+    let (wide, id) = run(10_026);
+    let row = assert_refused(&wide, &id, NoTradeReason::LiquidityDeny);
+    assert!(row.missing_condition().unwrap().contains("50 bp"));
+}
+
+// ── size limits ─────────────────────────────────────────────────────────────
+
+/// ADV 1 %: ADV 20 600 000 caps the order at 206 000 = 20 shares at 10 300
+/// (the 1R size is 31); ADV 1 029 999 leaves 10 299, below one share —
+/// `LIQUIDITY_DENY` (the market's depth, not the cash, refuses); ADV
+/// 1 030 000 leaves exactly one share.
+#[test]
+fn adv_participation_clips_the_size_and_refuses_below_one_share() {
+    let at = at_default();
+    let run = |adv: i64| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").adv_turnover = Some(money(adv));
+        (case, id)
+    };
+    let (clipped, _) = run(20_600_000);
+    let batch = clipped.ok();
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 20);
+    let capital = numbers(capital_links(&batch)[0]);
+    assert_eq!(capital["adv_cap_qty"], (20, 0));
+    assert!(!capital.contains_key("adv_absent"));
+
+    let (one, _) = run(1_030_000);
+    assert_eq!(one.ok().plans[0].intents[0].qty().raw(), 1);
+    let (none, id) = run(1_029_999);
+    let row = assert_refused(&none, &id, NoTradeReason::LiquidityDeny);
+    assert!(row.missing_condition().unwrap().contains("ADV"));
+}
+
+/// The notional cap is 20 % of the capital base. A pullback entry of 10 000
+/// with a stop of 9 999 has limit 10 100 and risk 101, so the 1R size of a
+/// 10 100 000 base is 500 shares; the cap is exactly 2 020 000 = 200 × 10 100
+/// — granted to the won. Five won less of base caps it at 2 019 999, which
+/// the 200th share would exceed by one won: 199. A base whose cap is below
+/// one share (50 000 → 10 000) refuses (`CAPITAL_DENY`, policy).
+#[test]
+fn the_notional_cap_is_twenty_percent_to_the_won() {
+    let at = at_default();
+    let tight = Geometry {
+        entry: 10_000,
+        stop: Some(9_999),
+        target: None,
+    };
+    let run = |cash: i64| {
+        let mut case = Case::new(at);
+        case.account = account(cash, 0, &[]);
+        let id = case.add("KRX:005930", "BASE", tight);
+        case.facts("KRX:005930").family = Some(Family::F04PullbackContinuation);
+        (case, id)
+    };
+    let (exact, _) = run(10_100_000);
+    let batch = exact.ok();
+    assert_eq!(batch.plans[0].intents[0].limit(), Some(price(10_100)));
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 200);
+    let grant = &batch.allocation.as_ref().unwrap().record.grants[0];
+    assert!(
+        grant.is_granted(),
+        "exactly 20 % is inside the instrument ceiling"
+    );
+    assert_eq!(numbers(capital_links(&batch)[0])["qty"], (200, 0));
+
+    let (over, _) = run(10_099_995);
+    assert_eq!(over.ok().plans[0].intents[0].qty().raw(), 199);
+
+    let (small, id) = run(50_000);
+    let row = assert_refused(&small, &id, NoTradeReason::CapitalDeny);
+    assert!(row.missing_condition().unwrap().contains("notional cap"));
+}
+
+/// A 1R budget below one share refuses before arbitration, as a policy
+/// counterfactual: nothing was requested, so there is no capital denial.
+#[test]
+fn a_budget_below_one_share_is_a_policy_capital_denial() {
+    let mut case = Case::new(at_default());
+    case.account = account(10_000, 0, &[]);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    assert!(row.capital_denial().is_none());
+    assert!(row.missing_condition().unwrap().contains("below one share"));
+}
+
+// ── the fee budget ──────────────────────────────────────────────────────────
+
+/// What the shadow venue charges one `BUY` fill of `qty` at `limit`: the
+/// schedule's exact fee (`FeeSchedule::fill_fee`) rounded up to the won, as
+/// `execution::shadow_adapter` books every fill.
+fn venue_fee(fees: &FeeSchedule, limit: i64, qty: i64) -> i64 {
+    let exact = fees
+        .fill_fee(Side::Buy, price(limit), Qty::new(qty, 0).expect("qty"))
+        .expect("a fee");
+    let unit = 10_i64.pow(u32::from(exact.scale()));
+    exact
+        .round_to_tick(unit, RoundMode::Up)
+        .and_then(|fee| fee.normalize_to(0))
+        .expect("a fee in won")
+        .raw()
+}
+
+/// The fee budget covers every way the order can fill. The venue charges
+/// each fill its own fee rounded up to the won, so a split order costs more
+/// than a whole one: 30 shares at 10 300 cost ceil(46.35) = 47 in one fill,
+/// 3 × ceil(15.45) = 48 in three fills of ten, 30 × ceil(1.545) = 60 in
+/// thirty fills of one. The budget is ceil(46.35) + 29 = 76, and the costliest
+/// split of the 30 shares — found by trying every one — is 60.
+///
+/// Sizing: a 9 600 000 base with the base geometry gives
+/// floor(9 600 000 × 50 × 0.5 / (10 000 × 800)) = 30.
+#[test]
+fn the_fee_budget_covers_every_split_of_the_order() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    case.account = account(9_600_000, 0, &[]);
+    case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    let plan = &batch.plans[0];
+    assert_eq!(plan.intents[0].qty().raw(), 30);
+    assert_eq!(plan.fee_budget, money(76));
+    assert_eq!(
+        numbers(capital_links(&batch)[0])["requested"],
+        (30 * 10_300 + 76, 0)
+    );
+
+    let fees = &case.policy.fees;
+    let fee = |qty: usize| venue_fee(fees, 10_300, i64::try_from(qty).expect("small"));
+    assert_eq!(fee(30), 47);
+    assert_eq!(
+        3 * fee(10),
+        48,
+        "three fills of ten cost more than one of thirty"
+    );
+    assert_eq!(30 * fee(1), 60);
+    // worst[n] = the costliest split of n shares into fills at the limit.
+    let mut worst: Vec<i64> = vec![0];
+    for n in 1..=30_usize {
+        let costliest = (1..=n)
+            .map(|k| worst[n - k] + fee(k))
+            .max()
+            .expect("a split");
+        worst.push(costliest);
+    }
+    assert_eq!(worst[30], 60);
+    assert!(worst[30] <= plan.fee_budget.raw());
+}
+
+// ── arbitration ─────────────────────────────────────────────────────────────
+
+/// A request the account cannot pay even alone: `CAPITAL_DENY`, a capital
+/// counterfactual carrying the arbitration's precise denial, released.
+///
+/// The base is held at 10 000 000 by a position so every request sizes at
+/// 31 shares = 319 378 with its fee; free cash is 300 000.
+#[test]
+fn a_request_short_of_cash_alone_is_a_capital_denial() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    case.account = account(300_000, 0, &[("KRX:999999", 9_700_000)]);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let (batch, seq) = case.run().unwrap();
+    assert!(batch.plans.is_empty());
+    assert_eq!(
+        batch.directives,
+        vec![release(&id, NoTradeReason::CapitalDeny)]
+    );
+    let row = row_of(&batch, &id);
+    assert_eq!(row.counterfactual(), Counterfactual::Capital);
+    assert_eq!(row.reasons(), [NoTradeReason::CapitalDeny]);
+    let denial = row.capital_denial().expect("the capital axis");
+    assert_eq!(denial.reason_code(), "INSUFFICIENT_CASH");
+    assert_eq!(denial.requested(), money(319_378));
+    assert_eq!(denial.granted(), money(0));
+    assert!(row.competing_opportunity().is_none());
+    let allocation = batch.allocation.as_ref().unwrap();
+    assert!(
+        row.evidence_refs()
+            .contains(&format!("allocation:{}", allocation.record.allocation_hash))
+    );
+    // The refused request still leaves its capital decision on the tape.
+    let [capital] = batch.links.as_slice() else {
+        panic!("one capital link");
+    };
+    assert_eq!(numbers(capital)["granted"], (0, 0));
+    assert_eq!(seq, case.seq + 1);
+}
+
+/// Two requests of 319 378 on 500 000 of cash: the first by entry key is
+/// granted; the second, granted alone, lost to it — `[CAPITAL_DENY,
+/// COMPETING_OPPORTUNITY]` naming the first.
+#[test]
+fn a_request_that_lost_to_an_earlier_one_names_its_competitor() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    case.account = account(500_000, 0, &[("KRX:999999", 9_500_000)]);
+    let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let second = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 1);
+    assert_eq!(
+        batch.directives,
+        vec![
+            ordered(&first, at),
+            release(&second, NoTradeReason::CompetingOpportunity)
+        ]
+    );
+    let row = row_of(&batch, &second);
+    assert_eq!(row.counterfactual(), Counterfactual::Capital);
+    assert_eq!(
+        row.reasons(),
+        [
+            NoTradeReason::CapitalDeny,
+            NoTradeReason::CompetingOpportunity
+        ]
+    );
+    assert_eq!(row.competing_opportunity(), Some(&first));
+    assert_eq!(
+        row.capital_denial().unwrap().reason_code(),
+        "INSUFFICIENT_CASH"
+    );
+    let grants = &batch.allocation.as_ref().unwrap().record.grants;
+    assert!(grants[0].is_granted() && !grants[1].is_granted());
+}
+
+/// The batch is a set: every order of three to five requests plans the same
+/// bytes — allocation, rows, plans, links, moves — and advances the cursor
+/// by the same amount, with the outbox empty and with room for two plans.
+#[test]
+fn every_permutation_of_the_requests_plans_the_same_batch() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    // 1 000 000 of cash: three of five 319 378 requests fit.
+    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
+    let instruments = [
+        "KRX:005930",
+        "KRX:000660",
+        "KRX:035420",
+        "KRX:051910",
+        "KRX:068270",
+    ];
+    for instrument in instruments {
+        case.add(instrument, "BASE", BASE_GEOMETRY);
+    }
+    let registry = case.registry();
+    let (reference, reference_seq) = case.run().unwrap();
+    assert_eq!(reference.plans.len(), 3);
+    assert_eq!(reference.no_trades.len(), 2);
+    assert_eq!(reference_seq, case.seq + 3 * 2 + 2);
+    let bytes = |batch: &PlanBatch| {
+        serde_json::to_string(&(
+            &batch.plans,
+            &batch.no_trades,
+            &batch.links,
+            batch.allocation.as_ref().map(|a| &a.record),
+        ))
+        .unwrap()
+    };
+    for budget in [EMPTY_OUTBOX, 2] {
+        for size in 3..=5 {
+            let drafts: Vec<EntryIntentDraft> = case.drafts[..size].to_vec();
+            let mut sub = Case::new(at);
+            sub.account = case.account.clone();
+            sub.market = case.market.clone();
+            sub.seq = case.seq;
+            sub.frame_budget = budget;
+            let (expected, expected_seq) = sub.run_with(&drafts, &registry).unwrap();
+            assert!(expected.plans.len() <= budget);
+            let mut indices: Vec<usize> = (0..size).collect();
+            permutations(&mut indices, 0, &mut |order| {
+                let shuffled: Vec<EntryIntentDraft> =
+                    order.iter().map(|&i| drafts[i].clone()).collect();
+                let (batch, seq) = sub.run_with(&shuffled, &registry).unwrap();
+                assert_eq!(batch, expected, "budget {budget}, order {order:?}");
+                assert_eq!(bytes(&batch), bytes(&expected));
+                assert_eq!(seq, expected_seq);
+            });
+        }
+    }
+}
+
+fn permutations(items: &mut Vec<usize>, k: usize, visit: &mut dyn FnMut(&[usize])) {
+    if k == items.len() {
+        visit(items);
+        return;
+    }
+    for i in k..items.len() {
+        items.swap(k, i);
+        permutations(items, k + 1, visit);
+        items.swap(k, i);
+    }
+}
+
+/// Every plan of one batch carries the snapshot's revision: `commit_tick`
+/// checks the batch against that one revision and applies the plans in order
+/// (the reservation advances it once per plan inside the transaction).
+#[test]
+fn every_plan_of_a_batch_expects_the_snapshot_revision() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    for instrument in ["KRX:005930", "KRX:000660", "KRX:035420"] {
+        case.add(instrument, "BASE", BASE_GEOMETRY);
+    }
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 3);
+    for plan in &batch.plans {
+        assert_eq!(plan.expected_account_revision, REVISION);
+    }
+}
+
+/// Every plan is paired with the `ORDER_INTENT` link of its tick whose item
+/// id is the plan's intent id — the id `ExecutionPlan::order` submits under,
+/// by which `commit_tick` pairs a plan with its link — hung under the plan's
+/// own capital decision, under its draft's entry intent.
+#[test]
+fn every_plan_is_paired_with_its_order_intent_link() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let ids: Vec<CandidateId> = ["KRX:005930", "KRX:000660", "KRX:035420"]
+        .iter()
+        .map(|instrument| case.add(instrument, "BASE", BASE_GEOMETRY))
+        .collect();
+    let batch = case.ok();
+    let orders: Vec<&TapeLink> = batch
+        .links
+        .iter()
+        .filter(|link| link.item.kind() == StepKind::OrderIntent)
+        .collect();
+    assert_eq!(batch.plans.len(), 3);
+    assert_eq!(orders.len(), batch.plans.len(), "one order link per plan");
+    for ((plan, order), (id, draft)) in batch
+        .plans
+        .iter()
+        .zip(&orders)
+        .zip(ids.iter().zip(&case.drafts))
+    {
+        let intent = plan.intents[0].intent_id().as_str();
+        assert_eq!(order.item.id(), intent);
+        assert_eq!(intent, entry_intent_id(id, at));
+        let capital = batch
+            .links
+            .iter()
+            .find(|link| Some(link.link_id.as_str()) == order.parent.as_deref())
+            .expect("the order hangs under a capital decision of the batch");
+        assert_eq!(capital.item.kind(), StepKind::CapitalDecision);
+        assert_eq!(
+            capital.parent.as_deref(),
+            Some(draft.links[2].link_id.as_str())
+        );
+    }
+}
+
+// ── the outbox budget ───────────────────────────────────────────────────────
+
+/// The execution outbox takes `frame_budget` more intents this tick: at most
+/// that many plans are granted, in arbitration order, and every later request
+/// is refused `SAFETY_DENY` (`OUTBOX_BACKPRESSURE`) and released before
+/// arbitration — no capital decision, no share of the allocation — so
+/// `commit_tick` never meets a batch the outbox refuses. With no room at all
+/// nothing is arbitrated and no sequence value is issued.
+#[test]
+fn the_outbox_budget_caps_the_plans_and_refuses_the_rest() {
+    let at = at_default();
+    let three = |budget: usize| {
+        let mut case = Case::new(at);
+        case.frame_budget = budget;
+        let ids: Vec<CandidateId> = ["KRX:005930", "KRX:000660", "KRX:035420"]
+            .iter()
+            .map(|instrument| case.add(instrument, "BASE", BASE_GEOMETRY))
+            .collect();
+        (case, ids)
+    };
+    for budget in [3, EMPTY_OUTBOX] {
+        assert_eq!(three(budget).0.ok().plans.len(), 3, "room for {budget}");
+    }
+
+    let (case, ids) = three(2);
+    let (batch, seq) = case.run().unwrap();
+    assert_eq!(
+        intents(&batch),
+        [entry_intent_id(&ids[0], at), entry_intent_id(&ids[1], at)]
+    );
+    assert_eq!(
+        batch.directives,
+        vec![
+            ordered(&ids[0], at),
+            ordered(&ids[1], at),
+            release(&ids[2], NoTradeReason::SafetyDeny)
+        ]
+    );
+    let [row] = batch.no_trades.as_slice() else {
+        panic!("one row: {:?}", batch.no_trades);
+    };
+    assert_eq!(row.candidate_id(), &ids[2]);
+    assert_eq!(row.counterfactual(), Counterfactual::Policy);
+    assert_eq!(row.reasons(), [NoTradeReason::SafetyDeny]);
+    assert!(row.capital_denial().is_none());
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .starts_with("OUTBOX_BACKPRESSURE"),
+        "{:?}",
+        row.missing_condition()
+    );
+    let grants = &batch.allocation.as_ref().unwrap().record.grants;
+    assert_eq!(
+        grants.len(),
+        2,
+        "the allocation states only what reaches the venue"
+    );
+    assert_eq!(capital_links(&batch).len(), 2);
+    assert_eq!(seq, case.seq + 4);
+
+    let (case, ids) = three(0);
+    let (batch, seq) = case.run().unwrap();
+    assert!(batch.plans.is_empty() && batch.links.is_empty());
+    assert!(batch.allocation.is_none());
+    assert_eq!(seq, case.seq);
+    assert_eq!(
+        batch.directives,
+        ids.iter()
+            .map(|id| release(id, NoTradeReason::SafetyDeny))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(batch.no_trades.len(), 3);
+}
+
+/// A request arbitration refuses uses none of the budget. With room for one
+/// plan and 700 000 of cash on a 10 000 000 base:
+///
+/// ```text
+/// A  pullback 10 000 / 9 999: limit 10 100, 1R size 495, notional cap 198
+///    requested = 198 × 10 100 + ceil(299.97) + 197 = 2 000 297   refused, cash
+/// B  base geometry: 319 378                                        granted
+/// C  base geometry: 319 378 — cash would cover it                 cut
+/// ```
+///
+/// A keeps its capital row, B is planned, C is refused `OUTBOX_BACKPRESSURE`;
+/// the prefix is decided as it was.
+#[test]
+fn a_refused_request_uses_none_of_the_outbox_budget() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    case.frame_budget = 1;
+    case.account = account(700_000, 0, &[("KRX:999999", 9_300_000)]);
+    let short = case.add(
+        "KRX:005930",
+        "BASE",
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_999),
+            target: None,
+        },
+    );
+    case.facts("KRX:005930").family = Some(Family::F04PullbackContinuation);
+    let granted = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+    let cut = case.add("KRX:035420", "BASE", BASE_GEOMETRY);
+    let (batch, seq) = case.run().unwrap();
+
+    assert_eq!(intents(&batch), [entry_intent_id(&granted, at)]);
+    assert_eq!(
+        batch.directives,
+        vec![
+            release(&short, NoTradeReason::CapitalDeny),
+            ordered(&granted, at),
+            release(&cut, NoTradeReason::SafetyDeny)
+        ]
+    );
+    let denied = row_of(&batch, &short);
+    assert_eq!(denied.counterfactual(), Counterfactual::Capital);
+    let denial = denied.capital_denial().expect("the capital axis");
+    assert_eq!(denial.reason_code(), "INSUFFICIENT_CASH");
+    assert_eq!(denial.requested(), money(2_000_297));
+    assert!(denied.competing_opportunity().is_none());
+    let cut_row = row_of(&batch, &cut);
+    assert!(
+        cut_row
+            .missing_condition()
+            .unwrap()
+            .starts_with("OUTBOX_BACKPRESSURE")
+    );
+    let grants = &batch.allocation.as_ref().unwrap().record.grants;
+    assert_eq!(grants.len(), 2);
+    assert!(!grants[0].is_granted() && grants[1].is_granted());
+    assert_eq!(capital_links(&batch).len(), 2);
+    assert_eq!(seq, case.seq + 3, "A's capital decision, B's two links");
+}
+
+// ── the tape ────────────────────────────────────────────────────────────────
+
+/// The planner's links extend the scan's: replayed after them in key order
+/// they form one valid tape whose paths end where each decision did —
+/// granted at its order intent, refused in arbitration at its capital
+/// decision, refused before it at its entry.
+#[test]
+fn the_links_extend_the_scans_tape_in_key_order() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    case.account = account(500_000, 0, &[("KRX:999999", 9_500_000)]);
+    let granted = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let lost = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+    let stopless = case.add(
+        "KRX:035420",
+        "BASE",
+        Geometry {
+            stop: None,
+            ..BASE_GEOMETRY
+        },
+    );
+    let (batch, seq) = case.run().unwrap();
+    let mut links: Vec<TapeLink> = case
+        .drafts
+        .iter()
+        .flat_map(|draft| draft.links.clone())
+        .collect();
+    links.extend(batch.links.clone());
+    let issued: Vec<u64> = batch
+        .links
+        .iter()
+        .map(|link| link.item.ordering().engine_delivery_seq)
+        .collect();
+    assert_eq!(issued, [case.seq + 1, case.seq + 2, case.seq + 3]);
+    assert_eq!(seq, case.seq + 3);
+    links.sort_by(|a, b| a.item.ordering().cmp(b.item.ordering()));
+    let tape = DecisionTape::from_links(links).expect("one valid tape");
+    let leaves: BTreeMap<String, StepKind> = tape
+        .paths()
+        .unwrap()
+        .iter()
+        .map(|path| {
+            let entry = path.item(StepKind::EntryPmIntent).unwrap().id().to_string();
+            let leaf = StepKind::ALL
+                .into_iter()
+                .rev()
+                .find(|kind| path.item(*kind).is_some())
+                .unwrap();
+            (entry, leaf)
+        })
+        .collect();
+    assert_eq!(
+        leaves[&format!("entry:{granted}@{at}")],
+        StepKind::OrderIntent
+    );
+    assert_eq!(
+        leaves[&format!("entry:{lost}@{at}")],
+        StepKind::CapitalDecision
+    );
+    assert_eq!(
+        leaves[&format!("entry:{stopless}@{at}")],
+        StepKind::EntryPmIntent
+    );
+}
+
+// ── candidate standing ──────────────────────────────────────────────────────
+
+/// A registered intent is not submitted again: the candidate is moved to
+/// `ORDER_PENDING` under it and nothing else happens.
+#[test]
+fn a_registered_intent_is_never_submitted_again() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    case.account
+        .registered_intents
+        .insert(entry_intent_id(&id, at));
+    let (batch, seq) = case.run().unwrap();
+    assert!(batch.plans.is_empty() && batch.links.is_empty() && batch.no_trades.is_empty());
+    assert!(batch.allocation.is_none());
+    assert_eq!(batch.directives, vec![ordered(&id, at)]);
+    assert_eq!(seq, case.seq);
+}
+
+/// A draft its record no longer backs is left alone: ordered already under
+/// its intent (`ALREADY_ORDERED`), back at `WATCH` (`STALE_DRAFT`) or at or
+/// after its expiry (`EXPIRED_DRAFT`, the scan's TTL closes it).
+#[test]
+fn a_draft_its_record_no_longer_backs_is_skipped() {
+    let at = at_default();
+    let run = |edit: &dyn Fn(&mut CandidateRecordWire, &CandidateId)| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        edit(&mut case.records[0], &id);
+        let (batch, seq) = case.run().unwrap();
+        assert!(batch.plans.is_empty() && batch.directives.is_empty());
+        assert!(batch.no_trades.is_empty() && batch.links.is_empty());
+        assert_eq!(seq, case.seq);
+        batch.skipped
+    };
+    let ordered_already = run(&|record, id| {
+        record.entry = Some(EntryState::OrderPending);
+        record.order = Some(OrderMark {
+            intent_id: entry_intent_id(id, at),
+            at_ns: at,
+        });
+    });
+    assert_eq!(ordered_already[0].code, "ALREADY_ORDERED");
+    let watching = run(&|record, _| record.entry = Some(EntryState::Watch));
+    assert_eq!(watching[0].code, "STALE_DRAFT");
+    let later = run(&|record, _| record.last_step_at_ns = Some(at + 1));
+    assert_eq!(later[0].code, "STALE_DRAFT");
+    let skipped: Vec<SkippedDraft> = {
+        let mut case = Case::new(at);
+        case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        let registry = CandidateRegistry::new();
+        case.run_with(&case.drafts, &registry).unwrap().0.skipped
+    };
+    assert_eq!(skipped[0].code, "STALE_DRAFT");
+}
+
+/// Every refused trigger writes its row. Releasing a refused trigger stores
+/// the refusal's code as the candidate's why_not marker, and the kernel
+/// clears that marker when the entry triggers again, so a trigger refused on
+/// a later tick is a new decision with a row of its own — and a record that
+/// still carries the refusal's code is refused with its row all the same.
+#[test]
+fn every_refused_trigger_writes_its_row() {
+    let run = |at: i64, marker: Option<&str>| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.account.kill = KillView::Engaged;
+        case.records[0].last_why_not = marker.map(str::to_string);
+        let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+        (case, id, row)
+    };
+    let first = kst(10, 0, 0);
+    let (case, id, row) = run(first, None);
+    assert_eq!(row.decided_at_ns(), first);
+    // The runner applies the release: WATCH, the refusal's code as marker.
+    let mut registry = case.registry();
+    registry
+        .release_trigger(&id, first, NoTradeReason::SafetyDeny.code())
+        .expect("the trigger is released");
+    let released = registry.get(&id).expect("the record");
+    assert_eq!(released.entry(), Some(EntryState::Watch));
+    assert_eq!(released.last_why_not(), Some("SAFETY_DENY"));
+
+    let later = kst(10, 5, 0);
+    let (_, _, again) = run(later, None);
+    assert_eq!(again.decided_at_ns(), later);
+    let (_, _, marked) = run(later, Some("SAFETY_DENY"));
+    assert_eq!(marked, again, "the marker changes nothing");
+}
+
+/// Rows cite the read set the trigger decided on, then the account snapshot,
+/// under the draft's package pin, decided at the instant.
+#[test]
+fn rows_cite_the_trigger_read_set_and_the_account() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    case.account.paused = true;
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    let refs = row.evidence_refs();
+    assert!(refs[0].starts_with("read_set:"), "{refs:?}");
+    assert_eq!(
+        refs[1],
+        case.drafts[0].decision.market_fact_ids()[0].as_str()
+    );
+    assert_eq!(refs[2], format!("account:{ACCOUNT}@{REVISION}"));
+    assert_eq!(refs.len(), 3);
+    assert_eq!(row.decided_at_ns(), at);
+    assert_eq!(row.strategy_package().package_hash(), package_hash());
+    assert_eq!(row.strategy_package().strategy_package_id(), S04);
+}
+
+// ── restart ─────────────────────────────────────────────────────────────────
+
+/// A restarted runner planning the same tick from its snapshot — the
+/// registry restored from its wire records, the same account and facts —
+/// decides the same batch, byte for byte.
+#[test]
+fn a_restart_plans_the_same_batch() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    case.account = account(700_000, 0, &[("KRX:999999", 9_300_000)]);
+    case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+    case.add(
+        "KRX:035420",
+        "BASE",
+        Geometry {
+            target: Some(11_499),
+            ..BASE_GEOMETRY
+        },
+    );
+    let continuous = case.run().unwrap();
+    let restored = CandidateRegistry::restore(case.registry().records()).unwrap();
+    let drafts: Vec<EntryIntentDraft> = case.drafts.clone();
+    let restarted = case.run_with(&drafts, &restored).unwrap();
+    assert_eq!(continuous, restarted);
+    assert_eq!(
+        serde_json::to_string(&continuous.0.plans).unwrap(),
+        serde_json::to_string(&restarted.0.plans).unwrap()
+    );
+}
+
+// ── one draft's refusal, and the runner's contract ─────────────────────────
+
+/// A draft this planner cannot size is that draft's refusal, never the
+/// batch's: an ACC trigger (`TARGET_WEIGHT`, `STRATEGY.md` §7-2) between two
+/// S04 triggers is refused `SAFETY_DENY` with its row and released, and both
+/// S04 triggers plan exactly as they would alone.
+#[test]
+fn a_draft_the_planner_cannot_size_is_refused_beside_plannable_ones() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    case.activate_acc(None);
+    let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let acc = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
+    let last = case.add("KRX:035420", "BASE", BASE_GEOMETRY);
+    let (batch, seq) = case.run().expect("the batch plans");
+
+    assert_eq!(
+        intents(&batch),
+        [entry_intent_id(&first, at), entry_intent_id(&last, at)]
+    );
+    for plan in &batch.plans {
+        assert_eq!(plan.intents[0].qty().raw(), 31, "sized as alone");
+        assert_eq!(plan.fee_budget, money(78));
+    }
+    assert_eq!(
+        batch.directives,
+        vec![
+            ordered(&first, at),
+            release(&acc, NoTradeReason::SafetyDeny),
+            ordered(&last, at)
+        ]
+    );
+    let [row] = batch.no_trades.as_slice() else {
+        panic!("one row: {:?}", batch.no_trades);
+    };
+    assert_eq!(row.candidate_id(), &acc);
+    assert_eq!(row.counterfactual(), Counterfactual::Policy);
+    assert_eq!(row.reasons(), [NoTradeReason::SafetyDeny]);
+    assert_eq!(row.strategy_package().strategy_package_id(), ACC);
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .starts_with("UNSUPPORTED_CAPITAL_POLICY: ACC_HIDDEN_GEM sizes by TARGET_WEIGHT"),
+        "{:?}",
+        row.missing_condition()
+    );
+    let grants = &batch.allocation.as_ref().unwrap().record.grants;
+    assert_eq!(
+        grants.len(),
+        2,
+        "the refused draft never reaches arbitration"
+    );
+    assert_eq!(seq, case.seq + 4);
+}
+
+/// A draft spoiled one way, added beside a healthy S04 trigger.
+struct Spoiled {
+    /// What the refused row's condition contains.
+    word: &'static str,
+    reason: NoTradeReason,
+    quality: Quality,
+    add: fn(&mut Case) -> CandidateId,
+}
+
+/// Each condition of one draft's own package or data refuses that draft —
+/// its row, its release — while the healthy trigger beside it plans: a
+/// package sized by `FIXED_NOTIONAL`, a risk budget with no rate, no facts,
+/// another market's facts, an ADV off the account's scale, a negative ADV, a
+/// chase limit that leaves `i64`.
+#[test]
+fn each_condition_of_one_draft_refuses_only_that_draft() {
+    let at = at_default();
+    let spoiled = [
+        Spoiled {
+            word: "UNSUPPORTED_CAPITAL_POLICY: ACC_HIDDEN_GEM sizes by FIXED_NOTIONAL",
+            reason: NoTradeReason::SafetyDeny,
+            quality: Quality::Healthy,
+            add: |case| {
+                case.activate_acc(Some(
+                    CapitalPolicy::fixed_notional("FIXED_1M_V1").expect("policy"),
+                ));
+                case.add_id(acc_candidate("KRX:000660"), STOPLESS)
+            },
+        },
+        Spoiled {
+            word: "UNSUPPORTED_RISK_BUDGET: NAV_RISK_1PCT_V1 of ACC_HIDDEN_GEM",
+            reason: NoTradeReason::SafetyDeny,
+            quality: Quality::Healthy,
+            add: |case| {
+                case.activate_acc(Some(
+                    CapitalPolicy::risk_based(
+                        "NAV_RISK_1PCT_V1",
+                        "SWING_3_TRANCHE_V1",
+                        "STRUCTURAL_INVALIDATION_V1",
+                    )
+                    .expect("policy"),
+                ));
+                case.add_id(acc_candidate("KRX:000660"), BASE_GEOMETRY)
+            },
+        },
+        Spoiled {
+            word: "no market facts for KRX:000660",
+            reason: NoTradeReason::DataNotReady,
+            quality: Quality::Missing,
+            add: |case| {
+                let id = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+                case.market.instruments.remove("KRX:000660");
+                id
+            },
+        },
+        Spoiled {
+            word: "MARKET_MISMATCH",
+            reason: NoTradeReason::DataNotReady,
+            quality: Quality::Unsupported,
+            add: |case| {
+                let id = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+                case.facts("KRX:000660").market = MarketId::Us;
+                id
+            },
+        },
+        Spoiled {
+            word: "SCALE_MISMATCH",
+            reason: NoTradeReason::DataNotReady,
+            quality: Quality::Unsupported,
+            add: |case| {
+                let id = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+                case.facts("KRX:000660").adv_turnover =
+                    Some(Money::new(100_000_000, 2).expect("money"));
+                id
+            },
+        },
+        Spoiled {
+            word: "ADV -1 of KRX:000660 is negative",
+            reason: NoTradeReason::DataNotReady,
+            quality: Quality::Conflicted,
+            add: |case| {
+                let id = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+                case.facts("KRX:000660").adv_turnover = Some(money(-1));
+                id
+            },
+        },
+        Spoiled {
+            word: "the BREAKOUT chase limit of entry 9000000000000000000 cannot be placed",
+            reason: NoTradeReason::SafetyDeny,
+            quality: Quality::Healthy,
+            add: |case| {
+                let entry = 9_000_000_000_000_000_000;
+                case.add(
+                    "KRX:000660",
+                    "BASE",
+                    Geometry {
+                        entry,
+                        stop: Some(entry - 500),
+                        target: None,
+                    },
+                )
+            },
+        },
+    ];
+    for spoil in spoiled {
+        let word = spoil.word;
+        let mut case = Case::new(at);
+        let healthy = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        let refused = (spoil.add)(&mut case);
+        let (batch, seq) = case
+            .run()
+            .unwrap_or_else(|error| panic!("{word}: the batch plans: {error}"));
+        assert_eq!(intents(&batch), [entry_intent_id(&healthy, at)], "{word}");
+        assert_eq!(
+            batch.directives,
+            vec![ordered(&healthy, at), release(&refused, spoil.reason)],
+            "{word}"
+        );
+        let [row] = batch.no_trades.as_slice() else {
+            panic!("{word}: one row: {:?}", batch.no_trades);
+        };
+        assert_eq!(row.candidate_id(), &refused, "{word}");
+        assert_eq!(row.counterfactual(), Counterfactual::Policy, "{word}");
+        assert_eq!(row.reasons(), [spoil.reason], "{word}");
+        assert_eq!(row.data_quality(), spoil.quality, "{word}");
+        assert!(
+            row.missing_condition().unwrap().contains(word),
+            "{word}: {:?}",
+            row.missing_condition()
+        );
+        assert_eq!(seq, case.seq + 2, "{word}: only the healthy draft's links");
+    }
+}
+
+/// Breaks of the runner's contract refuse the whole batch, nothing planned
+/// and the cursor untouched — no later tick could cure them: a pin naming
+/// another package hash, a package the active set does not hold, a mode that
+/// may not hand an order off, a draft not decided at the instant, a cursor
+/// behind the drafts' links, one candidate twice, a snapshot of another
+/// account, another market's fees, a quote tolerance that is not positive.
+#[test]
+fn contract_breaks_refuse_the_whole_batch() {
+    let at = at_default();
+    let fails = |case: &Case, code: &str| {
+        let registry = case.registry();
+        let mut seq = case.seq;
+        let error = plan(&case.input(&case.drafts, &registry), &mut seq).expect_err("refused");
+        assert_eq!(error.code(), code, "{error}");
+        assert_eq!(seq, case.seq, "the cursor is untouched");
+    };
+    let base = || {
+        let mut case = Case::new(at);
+        case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case
+    };
+
+    let mut pinned = base();
+    pinned.drafts[0].pin = PositionPin::new(
+        S04.to_string(),
+        "c".repeat(64),
+        VERSION.to_string(),
+        pinned.drafts[0].scenario.scenario_id().to_string(),
+        1,
+        VERSION.to_string(),
+        pinned.drafts[0].pin.entry_decision_id().to_string(),
+        S04.to_string(),
+    )
+    .unwrap();
+    fails(&pinned, "PACKAGE_MISMATCH");
+    let mut absent = base();
+    absent.active.members.clear();
+    fails(&absent, "PACKAGE_MISMATCH");
+
+    for mode in [ExecutionMode::LimitedLive, ExecutionMode::ProductionLive] {
+        let mut live = base();
+        live.mode = mode;
+        fails(&live, "UNSUPPORTED_MODE");
+    }
+
+    let mut later = base();
+    later.at += 1;
+    fails(&later, "DRAFT_MALFORMED");
+    let mut behind = base();
+    behind.seq -= 1;
+    fails(&behind, "SEQ_REGRESSION");
+    let mut twice = base();
+    twice.drafts.push(twice.drafts[0].clone());
+    fails(&twice, "DRAFT_MALFORMED");
+
+    let mut foreign = base();
+    foreign.account.snapshot = AccountSnapshot::new(
+        AccountId::new("KR-ACCT-2").unwrap(),
+        REVISION,
+        money(10_000_000),
+        money(0),
+        Vec::new(),
+    )
+    .unwrap();
+    fails(&foreign, "ACCOUNT_CONTRACT");
+    let mut us_fees = base();
+    us_fees.policy.fees = FeeSchedule::Us(UsCostModel::default_2026().unwrap());
+    fails(&us_fees, "ACCOUNT_CONTRACT");
+
+    let mut blind = base();
+    blind.policy.quote_max_age_ns = 0;
+    fails(&blind, "POLICY_CONTRACT");
+    for tolerance in [0, -1] {
+        let error = PlanPolicy::v1(kr_fees(), tolerance).expect_err("refused");
+        assert_eq!(error.code(), "POLICY_CONTRACT", "{tolerance}");
+    }
+    assert_eq!(PlanPolicy::v1(kr_fees(), 1).unwrap().quote_max_age_ns, 1);
+}
+
+/// The runtime's read seam maps onto the planner's account: free cash, the
+/// hard reservations as pending exposure, each held instrument at its cost
+/// basis in the sector the facts name, every gate as read.
+#[test]
+fn the_capital_view_maps_onto_the_planner_account() {
+    let at = at_default();
+    let mut market = PlanMarket::default();
+    let mut held = facts(at);
+    held.sector = Some(SectorId::new("SEMICONDUCTOR").unwrap());
+    market.instruments.insert("KRX:000660".to_string(), held);
+    let view = CapitalView {
+        account_id: ACCOUNT.to_string(),
+        market: MarketId::Kr,
+        scale: 0,
+        opening: money(10_000_000),
+        cash_available: money(6_000_000),
+        hard_reserved: money(1_000_000),
+        deployed: money(3_000_000),
+        open_fee_basis: money(0),
+        realized_pnl: money(0),
+        deployed_by_instrument: BTreeMap::from([
+            ("KRX:000660".to_string(), money(2_000_000)),
+            ("KRX:005380".to_string(), money(1_000_000)),
+        ]),
+        pending_buy_by_instrument: BTreeMap::from([("KRX:035420".to_string(), money(1_000_000))]),
+        account_revision: 12,
+        kill: KillView::Unreadable,
+        paused: true,
+        clock_blocks_new_risk: true,
+        draining: false,
+        fresh_instruments: BTreeSet::from(["KRX:005930".to_string()]),
+        occupied_instruments: BTreeSet::from([
+            "KRX:000660".to_string(),
+            "KRX:005380".to_string(),
+            "KRX:035420".to_string(),
+        ]),
+        registered_intents: BTreeSet::from(["buy:x".to_string()]),
+    };
+    let account = PlanAccount::from_view(&view, &market).unwrap();
+    assert_eq!(
+        account.account,
+        AccountKey::new(ACCOUNT, MarketId::Kr).unwrap()
+    );
+    assert_eq!(account.snapshot.snapshot_revision(), 12);
+    assert_eq!(account.snapshot.cash_available(), money(6_000_000));
+    assert_eq!(account.snapshot.pending_exposure(), money(1_000_000));
+    assert_eq!(account.snapshot.capital_base().unwrap(), money(10_000_000));
+    let sectors: Vec<(&str, &str)> = account
+        .snapshot
+        .positions()
+        .iter()
+        .map(|p| (p.instrument().as_str(), p.sector().as_str()))
+        .collect();
+    assert_eq!(
+        sectors,
+        [
+            ("KRX:000660", "SEMICONDUCTOR"),
+            ("KRX:005380", UNCLASSIFIED_SECTOR)
+        ]
+    );
+    assert_eq!(account.kill, KillView::Unreadable);
+    assert!(account.paused && account.clock_blocks_new_risk && !account.draining);
+    assert_eq!(account.fresh_instruments, view.fresh_instruments);
+    assert_eq!(account.occupied_instruments, view.occupied_instruments);
+    assert_eq!(account.registered_intents, view.registered_intents);
+}
+
+// ── the durable seam ────────────────────────────────────────────────────────
+
+/// A one-won book at 1 029 / 1 030 as of `at`.
+fn book(at: i64) -> PreflightQuote {
+    PreflightQuote::new(
+        price(1_029),
+        price(1_030),
+        Qty::new(1_000, 0).unwrap(),
+        Qty::new(1_000, 0).unwrap(),
+        at,
+        Quality::Healthy,
+    )
+    .unwrap()
+}
+
+/// Reconciles `instrument` for the World's KR account at the current step.
+fn reconcile(world: &mut world::World, instrument: &str) {
+    let now = world.tick();
+    let observation = ReconcileObservation {
+        observation_id: format!("obs-{instrument}-{}", now.unix_ns),
+        account_id: world::ACCOUNT_KR.to_string(),
+        instrument_id: stock_domain::instrument::InstrumentId::new(instrument).unwrap(),
+        observed_at_ns: now.unix_ns,
+        valid_until_ns: now.unix_ns + NS,
+        position_qty: Some(Qty::new(0, 0).unwrap()),
+        orders: Vec::new(),
+        scope: ObservationScope::AllOrders,
+    };
+    world.execd().reconcile_execution(observation, now).unwrap();
+    world.pump();
+}
+
+/// The planner's batch commits as one tick through the public `HostService`:
+/// the tick is numbered after the last recorded one, both plans are admitted
+/// against the one revision they carry, the capital they reserve is what was
+/// requested, the links and the allocation are written, and the writer is not
+/// fenced. Then a single plan through `submit_execution_plan` is admitted the
+/// same way.
+///
+/// The session fact is injected as the runner would inject it; the calendar
+/// boundary is pinned by `new_risk_enters_only_in_the_regular_session`.
+#[test]
+fn the_batch_commits_through_the_host_without_fencing_it() {
+    let mut world = world::World::new();
+    world.initialize(&world::kr());
+    let instruments = ["KR:005930", "KR:000660"];
+    for instrument in instruments {
+        reconcile(&mut world, instrument);
+    }
+    let now = world.tick();
+    let at = now.unix_ns;
+    let view = world.runtime().capital_view(&world::kr(), now).unwrap();
+    let revision = view.account_revision;
+
+    let mut case = Case::new(at);
+    // Entry 1 000, stop 950, no target: limit 1 030, risk 80 (7.8 % of the
+    // limit), qty = floor(10 000 000 × 50 / (10 000 × 80)) = 625,
+    // fee = ceil(625 × 1 030 × 0.00015) + 624 = ceil(96.5625) + 624 = 721.
+    let geometry = Geometry {
+        entry: 1_000,
+        stop: Some(950),
+        target: None,
+    };
+    let ids: Vec<CandidateId> = instruments
+        .iter()
+        .map(|instrument| case.add(instrument, "BASE", geometry))
+        .collect();
+    for instrument in instruments {
+        let facts = case.facts(instrument);
+        facts.quote = Some(book(at));
+        facts.last_market_event_ns = Some(at);
+    }
+    case.account = PlanAccount::from_view(&view, &case.market).unwrap();
+    let (batch, seq) = case.run().unwrap();
+    assert_eq!(batch.plans.len(), 2);
+    for plan in &batch.plans {
+        assert_eq!(plan.expected_account_revision, revision);
+        assert_eq!(plan.intents[0].qty().raw(), 625);
+        assert_eq!(plan.fee_budget, money(721));
+    }
+
+    let run = "run-plan-1".to_string();
+    let mut links: Vec<RunLink> = case
+        .drafts
+        .iter()
+        .flat_map(|draft| draft.links.clone())
+        .chain(batch.links.clone())
+        .map(|link| RunLink {
+            run_id: run.clone(),
+            link,
+        })
+        .collect();
+    links.sort_by(|a, b| a.link.item.ordering().cmp(b.link.item.ordering()));
+    let tick_seq = world
+        .runtime()
+        .runner_state()
+        .expect("the runner state reads")
+        .last_tick_seq
+        + 1;
+    let commit = TickCommit {
+        tick_seq,
+        issued_seq: seq,
+        runs: vec![RunOpening {
+            run_id: run,
+            account_id: world::ACCOUNT_KR.to_string(),
+            replay_mode: ReplayMode::Shadow,
+            release_identity: "release-test".to_string(),
+        }],
+        links,
+        no_trades: batch.no_trades.clone(),
+        allocations: batch.allocation.clone().into_iter().collect(),
+        plans: batch.plans.clone(),
+        ..TickCommit::default()
+    };
+    let now = world.tick();
+    let receipt = world
+        .runtime()
+        .commit_tick(commit, ExecutionMode::Shadow, now, CrashPoint::None)
+        .expect("the planned tick commits");
+    assert_eq!(receipt.tick_seq, tick_seq);
+    assert!(!receipt.replayed);
+    let intents: Vec<String> = ids.iter().map(|id| entry_intent_id(id, at)).collect();
+    assert_eq!(receipt.admitted, intents);
+    let order_links: Vec<&str> = batch
+        .links
+        .iter()
+        .filter(|link| link.item.kind() == StepKind::OrderIntent)
+        .map(|link| link.item.id())
+        .collect();
+    assert_eq!(
+        receipt.admitted, order_links,
+        "order() submits under the ORDER_INTENT link's item id"
+    );
+    assert_eq!(receipt.issued_seq, seq);
+    assert!(!world.runtime().snapshot().fenced);
+
+    let now = world.now();
+    let after = world.runtime().capital_view(&world::kr(), now).unwrap();
+    let requested = 2 * (625 * 1_030 + 721);
+    assert_eq!(after.hard_reserved, money(requested));
+    assert_eq!(after.cash_available, money(world::OPENING - requested));
+    assert_eq!(after.account_revision, revision + 2);
+    for intent in &intents {
+        assert!(after.registered_intents.contains(intent));
+    }
+    world.pump();
+    assert_eq!(
+        world.count(
+            stock_runtime::lifecycle::ServiceKind::Execd,
+            "SELECT count(*) FROM execution_intents"
+        ),
+        2,
+        "execd received both intents"
+    );
+
+    // One more trigger, planned on the new picture and submitted alone.
+    reconcile(&mut world, "KR:035720");
+    let now = world.tick();
+    let at = now.unix_ns;
+    let view = world.runtime().capital_view(&world::kr(), now).unwrap();
+    let mut single = Case::new(at);
+    single.seq = seq;
+    let id = single.add("KR:035720", "BASE", geometry);
+    single.facts("KR:035720").quote = Some(book(at));
+    single.facts("KR:035720").last_market_event_ns = Some(at);
+    single.account = PlanAccount::from_view(&view, &single.market).unwrap();
+    let (planned, _) = single.run().unwrap();
+    let [plan] = planned.plans.as_slice() else {
+        panic!("one plan: {planned:?}");
+    };
+    let now = world.tick();
+    let submitted = world
+        .runtime()
+        .submit_execution_plan(plan.clone(), ExecutionMode::Shadow, now, CrashPoint::None)
+        .expect("the planned intent is admitted");
+    assert_eq!(submitted, entry_intent_id(&id, at));
+    let order = planned
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::OrderIntent)
+        .expect("the plan's order link");
+    assert_eq!(submitted, order.item.id());
+    assert!(!world.runtime().snapshot().fenced);
+}
