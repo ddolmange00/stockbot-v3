@@ -15,8 +15,16 @@
 //! Shadow runner evaluates against a candidate's frozen trigger
 //! (`stockbot/entry/conditions.py`, `stockbot/scenario/invalidation.py`).
 
+//! [`breakout`] ports the legacy daily breakout detectors the S04 discovery
+//! rule runs (52-week momentum, rectangle; `stockbot/strategies/signals/specialists/`),
+//! and [`key_levels`] assembles the level-map sources those setups stop on
+//! (prior bars, weekly swings, moving averages, trendlines, detector levels)
+//! and resolves the base low below an entry the way `trade_plan.py` does.
+
+pub mod breakout;
 pub mod breakout_geometry;
 pub mod cluster;
+pub mod key_levels;
 pub mod level_map;
 pub mod swings;
 pub mod trendline;
