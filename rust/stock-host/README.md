@@ -640,6 +640,66 @@ there is no forced-success timeout. An unreleased lease marks a dirty restart.
 An abrupt process death leaves its SQLite lease to expire under the existing
 policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
 
+## Runner seam (`service/durable/{runner,tick,research}.rs`, `execution/{tick,view}.rs`)
+
+The Shadow runner's planners are pure; the runner reaches `runtime.sqlite` only
+through these `HostService` calls (the tables are `stock-domain/migrations/lifecycle.sql`,
+generation 9).
+
+- **Reads never write and never fence.** They run on the writer's own
+  connection: `capital_view(account, now)` (the account snapshot and its
+  revision, kill `Absent`/`Clear`/`Engaged`/`Unreadable`, paused, clock health,
+  draining, and the instruments with fresh truth, held or with an open BUY, and
+  already registered intents), `open_lots`, `working_orders`
+  (`cancel_requested` = a cancel attempt is in flight),
+  `execution_events_after(cursor, limit)` (limit 1..=1024),
+  `unresolved_protect_handoffs`, and `runner_state()` — the engine sequence
+  high-water mark, every candidate record and position state with its row
+  version, the latest Family per instrument, the unsealed runs, the last
+  journal number and the last tick number.
+- **One tick, one transaction** (`commit_tick`): journal entries, candidate and
+  position rows (compare-and-swap on the row version read), Family facts,
+  no-trade rows, the capital allocation, runs opened, tape links (pushed run by
+  run in `OrderingKey` order), execution plans (reserved and handed to execd)
+  and cancels. A tick is judged before it is written: a plan that forms no order
+  or fails a reserve precondition against the batch, an overflowing
+  reservation, a stale row version, a backwards link, or a plan without its
+  `ORDER_INTENT` link (same tick, or already recorded in an open run of its
+  account) is `HostError::Contract` with nothing written and the writer
+  untouched. Only a failure inside the transaction fences.
+- **Tick identity.** `tick_seq` counts from 1 and strictly increases. The last
+  tick that wrote something leaves its number, digest and receipt in
+  `idempotency_keys`: the same tick handed in again returns its receipt
+  (`replayed: true`) and writes nothing; the same number with other content, a
+  lower number or 0 is refused. Rows a retried tick repeats (an intent, run,
+  link, allocation, no-trade row) are compared byte for byte and skipped.
+  `issued_seq` is the single `engine_delivery_seq` high-water mark: never below
+  the stored mark, and every new link numbered above the old mark and at or
+  below the new one.
+- **Cancels are attempts, never releases.** `Wire::Cancel{intent_id, reason,
+  attempt}`: attempt n+1 only while the order is working and after a
+  `CancelRejected` was applied for every earlier attempt; execd refuses an
+  out-of-order attempt and treats a replay of an answered one as a no-op; each
+  attempt is settled in the transaction of the event that answers it
+  (`CANCEL_REFUSED`, `ACKNOWLEDGED`, `MOOT`). A `PENDING_CANCEL` is asked again
+  no sooner than `CANCEL_REDRIVE_INTERVAL_NS` = 1 s `[U]` (a backstop against a
+  lost venue answer, not a pacing rule). Capital is released only by a
+  `CancelAck`.
+- **Execd** learns what a received `Intent` or `Cancel` frame asked of it from
+  `drive_queue(now)` (never submitted, awaiting a cancel answer past the
+  re-drive interval, or holding an admissible cancel attempt) and runs each
+  through `drive_execution`. Every `ExecutionUpdate` carries its
+  `PreflightRecord` (warning codes, `needs_operator`), so a protective exit that
+  passed without a usable quote keeps `QUOTE_ABSENT`/`PROTECTIVE_OVERRIDE` on
+  the durable record.
+- `seal_run(run_id, opening, now)` closes a run's tape and returns
+  `(causal_hash, accounting_hash)`; a log that does not replay or books that do
+  not balance are refused with nothing written. `note_state_recovered` records a
+  restart. `record_trial`/`record_capsule` judge conflicts with a read first (a
+  known hash with another spec or instant, a capsule without its trial, a second
+  capsule for a trial and mode) and refuse them as `Contract`: a research
+  conflict never fences the trading writer.
+
 ## Shadow execution adapter (`execution/shadow_adapter.rs`, IMP-80)
 
 `ShadowExecutionAdapter` is the first non-test `ExecutionAdapter`. It answers the
@@ -669,8 +729,14 @@ replayed through the same `reduce_order`, so no second state machine exists.
 
 Declared, unmeasured parameters (`STRATEGY.md` §15, all `[U]`): the caller states
 the `StressProfile`, both latencies, the session end, the broker lot size and the
-`StaleThresholds`; the arms inherit `QUEUE_SHARE_PPM` 25% and `MAX_CARRY_POINTS`
-5 from `stock-execution`; per-fill fees are rounded **up** to the account's money
+`StaleThresholds`; the REALISTIC arm follows `realistic_fill.v2`
+(`REALISTIC_FILL_RULE_ID`: a print through the limit fills it at the limit up to
+that print's size, a print at the limit fills only past the queue ahead —
+RiskAverse update — and an unobservable queue fills nothing; a market order
+without a usable quote trades against the point's print, one without its impact
+hints fills nothing at that point and stays working, and an auction without its
+price fills nothing) with the `MAX_CARRY_POINTS` 5 prior from `stock-execution`;
+per-fill fees are rounded **up** to the account's money
 scale, a stated convention until §15 U7 measures the real one. No arm result is
 `calibrated` before `IMP-80` §8.
 

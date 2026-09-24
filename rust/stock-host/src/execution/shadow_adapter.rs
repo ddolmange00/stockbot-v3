@@ -10,13 +10,14 @@
 //! early in [`ExecutionMode::LiveDryRun`](stock_domain::exec_mode::ExecutionMode),
 //! so the payload and the fill are separately observable.
 //!
-//! # The three methods
+//! # The four methods
 //!
 //! | method | input it is given | what it produces |
 //! |---|---|---|
 //! | `preflight` | the handoff and the host's instant | the four [`PreflightInput`] observations, projected from one [`MarketSnapshot`] |
 //! | `build_payload` | the [`OrderIntent`] | the KIS `order-cash` request, field for field |
 //! | `simulate` | execd's [`OrderRecord`] | the REALISTIC arm as [`OrderEvent`]s, with all three arms kept as [`ArmResults`] |
+//! | `cancel` | execd's [`OrderRecord`] in `PENDING_CANCEL` | the venue's fills execd has not recorded, then `CancelAck` for whatever is still working |
 //!
 //! # One observation, two projections
 //!
@@ -452,7 +453,7 @@ struct SimulatedOrder {
 
 // ────────────────────────────────────────────────────────────── the adapter
 
-/// A counterfactual venue that answers the three [`ExecutionAdapter`] questions.
+/// A counterfactual venue that answers the four [`ExecutionAdapter`] questions.
 pub struct ShadowExecutionAdapter {
     venue: ShadowVenue,
     kill: KillState,
@@ -998,9 +999,18 @@ impl ShadowExecutionAdapter {
     /// Replays the emitted events onto the venue's own mirror of the order, so
     /// [`ShadowExecutionAdapter::observe`] answers from the same reducer execd
     /// runs rather than from a second, hand-written state machine.
+    ///
+    /// The fills the venue already reported for this order stay on the mirror:
+    /// a later answer (a cancel) adds to them, it does not restate the order's
+    /// history, and an order listed without the fills behind its cumulative
+    /// would never reconcile.
     fn mirror(&mut self, order: &OrderRecord, events: &[OrderEvent]) -> Result<(), DomainError> {
         let mut record = order.clone();
-        let mut fills = Vec::new();
+        let mut fills = self
+            .book
+            .get(order.intent().intent_id())
+            .map(|simulated| simulated.fills.clone())
+            .unwrap_or_default();
         for event in events {
             if let OrderEvent::Fill {
                 fill_id,
@@ -1008,6 +1018,7 @@ impl ShadowExecutionAdapter {
                 price,
                 fee,
             } = event
+                && !fills.iter().any(|fill| &fill.fill_id == fill_id)
             {
                 fills.push(ObservedFill {
                     fill_id: fill_id.clone(),
@@ -1203,6 +1214,51 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
             Ok(events)
         };
         run().map_err(|error| error.to_string())
+    }
+
+    /// The counterfactual venue decides an order's fills once, at submission
+    /// (`simulate`), so its book holds exactly the fills it already reported. A
+    /// cancel of a working order therefore acknowledges the whole remainder.
+    ///
+    /// Answered from the venue's own book, not from execd's record: a fill the
+    /// venue holds and execd has not yet recorded is stated first — the broker
+    /// telling execd the order traded — and only what is still unfilled after
+    /// it is acknowledged. An order the venue had filled completely is refused
+    /// by exactly that statement (no `CancelAck` at all). A restarted adapter
+    /// has no book: execd's durable record is then the venue's whole knowledge
+    /// of the order, since every fill `simulate` produced was recorded there.
+    fn cancel(&mut self, order: &OrderRecord) -> std::result::Result<Vec<OrderEvent>, String> {
+        let mut answer = || -> Result<Vec<OrderEvent>, DomainError> {
+            let mut events = Vec::new();
+            let mut remaining = order.remaining().raw();
+            if let Some(venue) = self.book.get(order.intent().intent_id()) {
+                for fill in &venue.fills {
+                    if order.fills().contains(&fill.fill_id) {
+                        continue;
+                    }
+                    remaining = remaining
+                        .checked_sub(fill.qty.raw())
+                        .filter(|left| *left >= 0)
+                        .ok_or_else(|| {
+                            refuse("cancel.remaining", "the venue filled more than was working")
+                        })?;
+                    events.push(OrderEvent::Fill {
+                        fill_id: fill.fill_id.clone(),
+                        qty: fill.qty,
+                        price: fill.price,
+                        fee: fill.fee,
+                    });
+                }
+            }
+            if remaining > 0 {
+                events.push(OrderEvent::CancelAck {
+                    cancelled_qty: Qty::new(remaining, 0)?,
+                });
+            }
+            self.mirror(order, &events)?;
+            Ok(events)
+        };
+        answer().map_err(|error| error.to_string())
     }
 
     fn shadow_results(&self, intent_id: &str) -> Option<&ArmResults> {

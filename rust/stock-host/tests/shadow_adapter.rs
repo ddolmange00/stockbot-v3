@@ -35,15 +35,16 @@ use stock_execution::{
 };
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::execution::{
-    AccountObservation, CrashPoint, ExecutionPlan, KIS_ORD_DVSN_LIMIT, KIS_ORD_DVSN_MARKET,
-    KIS_ORDER_CASH_PATH, KrOrderRouting, MarketSnapshot, ObservationScope, ShadowExecutionAdapter,
-    ShadowVenue,
+    AccountObservation, CancelRequest, CrashPoint, ExecutionPlan, KIS_ORD_DVSN_LIMIT,
+    KIS_ORD_DVSN_MARKET, KIS_ORDER_CASH_PATH, KrOrderRouting, MarketSnapshot, ObservationScope,
+    RunLink, RunOpening, ShadowExecutionAdapter, ShadowVenue, TickCommit,
 };
 use stock_host::service::{HostError, HostService, Time};
 use stock_position::{Purpose, Side};
 use stock_runtime::event::EventId;
 use stock_runtime::lifecycle::ServiceKind as K;
-use stock_runtime::tape::{DecisionStep, StepItem, StepKind};
+use stock_runtime::replay::ReplayMode;
+use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -155,6 +156,65 @@ fn decision(tag: &str) -> DecisionStep {
     .unwrap()
 }
 
+/// The run this file's plans are recorded on.
+const RUN: &str = "run-shadow";
+
+/// A tick of `plans` and `cancels` as the runner commits one: numbered after
+/// the last recorded tick, carrying the engine cursor, and each plan paired on
+/// the decision tape with the `ORDER_INTENT` link of its decision (candidate
+/// root, scenario, entry intent, order intent) — the pairing
+/// `HostService::commit_tick` requires.
+fn tick_of(
+    world: &mut World,
+    plans: Vec<ExecutionPlan>,
+    cancels: Vec<CancelRequest>,
+) -> TickCommit {
+    let state = world.runtime().runner_state().unwrap();
+    let mut seq = state.issued_seq;
+    let mut links = Vec::new();
+    for plan in &plans {
+        let intent = plan.intents[0].intent_id().as_str().to_string();
+        let mut parent: Option<String> = None;
+        for (kind, item) in [
+            (StepKind::CandidateTransition, format!("cand-{intent}")),
+            (StepKind::ScenarioRevision, format!("scn-{intent}")),
+            (StepKind::EntryPmIntent, format!("epi-{intent}")),
+            (StepKind::OrderIntent, intent.clone()),
+        ] {
+            seq += 1;
+            let facts = if parent.is_none() {
+                vec![EventId::new(format!("fact-{item}")).unwrap()]
+            } else {
+                Vec::new()
+            };
+            let link = TapeLink::new(
+                parent.clone(),
+                facts,
+                StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
+            );
+            parent = Some(link.link_id.clone());
+            links.push(RunLink {
+                run_id: RUN.into(),
+                link,
+            });
+        }
+    }
+    TickCommit {
+        tick_seq: state.last_tick_seq + 1,
+        issued_seq: seq,
+        runs: vec![RunOpening {
+            run_id: RUN.into(),
+            account_id: ACCOUNT.into(),
+            replay_mode: ReplayMode::Shadow,
+            release_identity: "a".repeat(64),
+        }],
+        links,
+        plans,
+        cancels,
+        ..TickCommit::default()
+    }
+}
+
 /// One BUY plan, market when `limit` is `None`.
 fn plan(
     intent_id: &str,
@@ -208,8 +268,18 @@ fn stress() -> StressProfile {
 }
 
 fn venue() -> ShadowVenue {
+    venue_with_quote_tolerance(60_000_000_000)
+}
+
+/// The venue with a declared quote tolerance — the age past which preflight
+/// calls a quote stale (check 13).
+fn venue_with_quote_tolerance(quote_ns: i64) -> ShadowVenue {
     let fees = KrCostModel::default_2026().unwrap();
-    let versions = ModelVersions::new("fill_model.shadow.v1", fees.version().as_str()).unwrap();
+    let versions = ModelVersions::new(
+        stock_execution::fill_model::REALISTIC_FILL_RULE_ID,
+        fees.version().as_str(),
+    )
+    .unwrap();
     ShadowVenue::new(
         FeeSchedule::Kr(fees),
         stress(),
@@ -218,7 +288,7 @@ fn venue() -> ShadowVenue {
             WARN_TIER_NS,
             ENTRY_BLOCK_TIER_NS,
             ESCALATE_TIER_NS,
-            60_000_000_000,
+            quote_ns,
         )
         .unwrap(),
         KrOrderRouting::new("SHADOW-BOOK", "01", "TTTC0802U", "TTTC0801U").unwrap(),
@@ -234,7 +304,11 @@ fn venue() -> ShadowVenue {
 /// yet. Latency is zero so a golden states the instant a fill happened rather
 /// than deriving it.
 fn shadow_adapter() -> ShadowExecutionAdapter {
-    let mut adapter = ShadowExecutionAdapter::new(venue());
+    adapter_on(venue())
+}
+
+fn adapter_on(venue: ShadowVenue) -> ShadowExecutionAdapter {
+    let mut adapter = ShadowExecutionAdapter::new(venue);
     adapter.observe_account(AccountObservation::new(
         CapitalAccountSnapshot::new(ACCOUNT, MarketId::Kr, money(OPENING), money(0), 0, 0).unwrap(),
         Quality::Healthy,
@@ -665,8 +739,9 @@ fn market_order_fills_at_realistic_cost_and_the_three_arms_diverge_deterministic
 }
 
 /// `IMP-80` §5: `touch = fill` is banned. A limit below the whole tape rests,
-/// and a limit that a print reaches takes only its modelled queue share, so the
-/// runtime books a **partial** lot rather than the whole order.
+/// and a limit that a print reaches takes only what the print leaves after the
+/// queue ahead of it, so the runtime books a **partial** lot rather than the
+/// whole order.
 #[test]
 fn limit_order_no_touch_stays_open_and_partial_fill_allocates_lots() {
     // (a) the price never comes to the limit, and the tape ends before the
@@ -698,9 +773,9 @@ fn limit_order_no_touch_stays_open_and_partial_fill_allocates_lots() {
         qty(0)
     );
 
-    // (b) a print at the limit fills only QUEUE_SHARE_PPM of it. The print is
-    //     40 shares against a 100-share order, so the queue share is 10 and the
-    //     lot the runtime opens holds exactly that.
+    // (b) the order joins behind 30 shares shown at the bid; a later 40-share
+    //     print at the limit goes to that queue first and the order takes the
+    //     10 left over, so the lot the runtime opens holds exactly that.
     let mut world = World::new();
     let mut adapter = shadow_adapter();
     let (partial, result) = run_buy(
@@ -709,62 +784,13 @@ fn limit_order_no_touch_stays_open_and_partial_fill_allocates_lots() {
         "int-partial",
         100,
         Some(price(BID)),
-        |at| {
-            vec![
-                MarketSnapshot::new(
-                    MarketPoint::new(
-                        at,
-                        Some(
-                            QuoteSnapshot::new(
-                                price(BID),
-                                price(PRICE),
-                                qty(10_000),
-                                qty(10_000),
-                                Quality::Healthy,
-                            )
-                            .unwrap(),
-                        ),
-                        Some(Trade::new(price(BID), qty(40), TradeOrigin::Tick).unwrap()),
-                        SessionPhase::Regular,
-                        None,
-                        Some(qty(1_000_000)),
-                        Some(Ppm::new(20_000).unwrap()),
-                    )
-                    .unwrap(),
-                    Quality::Healthy,
-                ),
-                // The book moves away and the only print is above the limit,
-                // so the remainder finds no further evidence of a fill.
-                MarketSnapshot::new(
-                    MarketPoint::new(
-                        at + 1,
-                        Some(
-                            QuoteSnapshot::new(
-                                price(PRICE),
-                                price(PRICE + 10),
-                                qty(10_000),
-                                qty(10_000),
-                                Quality::Healthy,
-                            )
-                            .unwrap(),
-                        ),
-                        Some(Trade::new(price(PRICE + 10), qty(40), TradeOrigin::Tick).unwrap()),
-                        SessionPhase::Regular,
-                        None,
-                        Some(qty(1_000_000)),
-                        Some(Ppm::new(20_000).unwrap()),
-                    )
-                    .unwrap(),
-                    Quality::Healthy,
-                ),
-            ]
-        },
+        partial_tape,
     );
     result.unwrap();
     assert_eq!(world.order_state(&partial), "PARTIAL");
     let fills = world.fills(&partial);
     assert_eq!(fills.len(), 1);
-    assert_eq!(fills[0].1, 10, "25% of a 40-share print");
+    assert_eq!(fills[0].1, 10, "a 40-share print less the 30 queued ahead");
     let lots = world.lots();
     assert_eq!(lots.len(), 1, "one lot, attributed to the filled quantity");
     assert_eq!(lots[0].1, 10);
@@ -772,6 +798,360 @@ fn limit_order_no_touch_stays_open_and_partial_fill_allocates_lots() {
         adapter.arms(&partial).unwrap().headline().filled_qty(),
         qty(10)
     );
+}
+
+/// A BUY limited at the bid joins behind the 30 shares shown there; a 40-share
+/// print at the limit then goes to that queue first and leaves the order 10
+/// (`realistic_fill.v2`: price-time priority off an L1 tape); the book then
+/// moves away and its only print is above the limit, so nothing more fills.
+fn partial_tape(at: i64) -> Vec<MarketSnapshot> {
+    let point = |at_ns: i64, bid: i64, ask: i64, bid_size: i64, print: Option<i64>| {
+        MarketSnapshot::new(
+            MarketPoint::new(
+                at_ns,
+                Some(
+                    QuoteSnapshot::new(
+                        price(bid),
+                        price(ask),
+                        qty(bid_size),
+                        qty(10_000),
+                        Quality::Healthy,
+                    )
+                    .unwrap(),
+                ),
+                print.map(|p| Trade::new(price(p), qty(40), TradeOrigin::Tick).unwrap()),
+                SessionPhase::Regular,
+                None,
+                Some(qty(1_000_000)),
+                Some(Ppm::new(20_000).unwrap()),
+            )
+            .unwrap(),
+            Quality::Healthy,
+        )
+    };
+    vec![
+        point(at, BID, PRICE, 30, None),
+        point(at + 1, BID, PRICE, 30, Some(BID)),
+        point(at + 2, PRICE, PRICE + 10, 10_000, Some(PRICE + 10)),
+    ]
+}
+
+/// `IMP-40` §13 on the real venue: a cancel of a resting limit acknowledges its
+/// whole remainder, a cancel of a partially filled one acknowledges only what
+/// is still working, and in both cases the venue's own broker answer afterwards
+/// still lists the order with every fill behind its cumulative — so the book
+/// and the venue reconcile `MATCHED` after the cancel.
+#[test]
+fn a_cancel_releases_exactly_the_remainder_and_the_venue_still_reconciles() {
+    for (intent, shares, limit, filled) in [
+        ("int-cancel-rest", SHARES, 900, 0_i64),
+        ("int-cancel-part", 100, BID, 10),
+    ] {
+        let mut world = World::new();
+        let mut adapter = shadow_adapter();
+        let tape: fn(i64) -> Vec<MarketSnapshot> = if filled == 0 {
+            |at| {
+                vec![
+                    regular(at, BID, PRICE, 10_000, Quality::Healthy),
+                    regular(at + 1, BID, PRICE, 10_000, Quality::Healthy),
+                ]
+            }
+        } else {
+            partial_tape
+        };
+        let (id, result) = run_buy(
+            &mut world,
+            &mut adapter,
+            intent,
+            shares,
+            Some(price(limit)),
+            tape,
+        );
+        result.unwrap();
+        assert_eq!(
+            world.order_state(&id),
+            if filled == 0 { "ACK" } else { "PARTIAL" }
+        );
+
+        let tick = tick_of(
+            &mut world,
+            Vec::new(),
+            vec![CancelRequest {
+                intent_id: id.clone(),
+                reason: "operator cancel".into(),
+            }],
+        );
+        let now = world.tick();
+        world
+            .runtime()
+            .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+            .unwrap();
+        world.pump();
+        assert_eq!(world.order_state(&id), "PENDING_CANCEL");
+        let now = world.tick();
+        world.drive(&id, &mut adapter, now).unwrap();
+        assert_eq!(world.order_state(&id), "CANCELLED", "{intent}");
+        let (kept, fills): (i64, i64) = world
+            .db(K::Execd)
+            .query_row(
+                "SELECT (SELECT sum(qty_raw) FROM fills WHERE order_id=?1), \
+                        (SELECT count(*) FROM fills WHERE order_id=?1)",
+                [&id],
+                |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, filled, "the fill keeps its shares");
+        assert_eq!(fills, i64::from(filled > 0));
+        assert_eq!(
+            world.count(K::Runtime, "SELECT reserved_raw FROM execution_accounts"),
+            0,
+            "{intent}: the acknowledged remainder is released"
+        );
+
+        world.reconcile(&mut adapter);
+        assert_eq!(
+            world.count(
+                K::Runtime,
+                "SELECT count(*) FROM execution_truth WHERE state='MATCHED'"
+            ),
+            1,
+            "{intent}: the venue still lists the order with its fills"
+        );
+    }
+}
+
+/// A protective MARKET SELL of `shares` from lot `lot`, against the account
+/// revision the runtime holds now.
+fn protective_exit(world: &World, intent_id: &str, lot: &str, shares: i64) -> ExecutionPlan {
+    let intent = StrategyIntent::new(
+        IntentId::new(intent_id).unwrap(),
+        StrategyId::new("S04").unwrap(),
+        pin("S04"),
+        Some(LotId::new(lot).unwrap()),
+        kr(),
+        instrument(),
+        Side::Sell,
+        qty(shares),
+        None,
+        ordering(1),
+    )
+    .unwrap()
+    .with_provenance(ActionProvenance {
+        book: EconomicBook::Shadow,
+        actor: ActionActor::Auto,
+    });
+    ExecutionPlan {
+        intents: vec![intent],
+        intent_revision: 1,
+        expected_account_revision: world.account_revision(),
+        expected_position_revision: 0,
+        purpose: Purpose::ProtectiveExit,
+        tif: TimeInForce::Day,
+        reservation_price: price(PRICE),
+        fee_budget: money(FEE_BUDGET),
+        decision: decision(intent_id),
+    }
+}
+
+/// A point with an optional book, an optional print and optional impact hints.
+fn point(at_ns: i64, quote: Option<Quality>, print: bool, hints: bool) -> MarketSnapshot {
+    MarketSnapshot::new(
+        MarketPoint::new(
+            at_ns,
+            quote.map(|quality| {
+                QuoteSnapshot::new(price(BID), price(PRICE), qty(10_000), qty(10_000), quality)
+                    .unwrap()
+            }),
+            print.then(|| Trade::new(price(BID), qty(10_000), TradeOrigin::Tick).unwrap()),
+            SessionPhase::Regular,
+            None,
+            hints.then(|| qty(1_000_000)),
+            hints.then(|| Ppm::new(20_000).unwrap()),
+        )
+        .unwrap(),
+        Quality::Healthy,
+    )
+}
+
+/// What preflight recorded on the order's `PreflightPassed` event.
+fn preflight_warnings(world: &World, id: &str) -> Vec<String> {
+    let event: String = world
+        .db(K::Execd)
+        .query_row(
+            "SELECT event_json FROM execution_events WHERE event_id=?1",
+            [format!("{id}:preflight")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+    event["preflight"]["warnings"]
+        .as_array()
+        .expect("a passed preflight records its permit")
+        .iter()
+        .map(|warning| warning.as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Safety-audit finding B, end to end on the real venue: a protective MARKET
+/// SELL that preflight lets past a quote it cannot use never lands in
+/// `UNKNOWN_RECOVERY`. Each shape ends as a fill or as an open order that a
+/// cancel or the session end closes, the permit's warnings are durable on its
+/// `PreflightPassed` event, and afterwards the same lot takes a new protective
+/// exit.
+///
+/// | book at the exit | preflight warnings | venue |
+/// |---|---|---|
+/// | no quote, a print | `QUOTE_ABSENT` | fills off the print |
+/// | no quote, no print | `QUOTE_ABSENT` | rests; cancelled |
+/// | no quote, no print, session over | `QUOTE_ABSENT` | expires |
+/// | a `DEGRADED` quote and a print | `QUOTE_UNHEALTHY` | fills off the print |
+/// | a quote past tolerance, a fresh one next | `QUOTE_PAST_TOLERANCE` | fills at the bid |
+/// | a healthy book with no impact hints | none | rests; cancelled |
+#[test]
+fn a_protective_market_sell_without_a_usable_quote_fills_or_closes_and_never_goes_unknown() {
+    enum End {
+        Filled,
+        Cancelled,
+        Expired,
+    }
+    type Tape = fn(i64) -> Vec<MarketSnapshot>;
+    let cases: [(&str, i64, Tape, &[&str], End); 6] = [
+        (
+            "print-only",
+            60_000_000_000,
+            |at| vec![point(at, None, true, true)],
+            &["QUOTE_ABSENT", "PROTECTIVE_OVERRIDE"],
+            End::Filled,
+        ),
+        (
+            "empty",
+            60_000_000_000,
+            |at| vec![point(at, None, false, true)],
+            &["QUOTE_ABSENT", "PROTECTIVE_OVERRIDE"],
+            End::Cancelled,
+        ),
+        (
+            "empty-to-close",
+            60_000_000_000,
+            |at| {
+                vec![
+                    point(at, None, false, true),
+                    point(SESSION_END_NS + 1, None, false, true),
+                ]
+            },
+            &["QUOTE_ABSENT", "PROTECTIVE_OVERRIDE"],
+            End::Expired,
+        ),
+        (
+            "degraded",
+            60_000_000_000,
+            |at| vec![point(at, Some(Quality::Degraded), true, true)],
+            &["QUOTE_UNHEALTHY", "PROTECTIVE_OVERRIDE"],
+            End::Filled,
+        ),
+        (
+            "past-tolerance",
+            1,
+            |at| {
+                vec![
+                    point(at - 2, Some(Quality::Healthy), false, true),
+                    point(at + 1, Some(Quality::Healthy), true, true),
+                ]
+            },
+            &["QUOTE_PAST_TOLERANCE", "PROTECTIVE_OVERRIDE"],
+            End::Filled,
+        ),
+        (
+            "hintless",
+            60_000_000_000,
+            |at| vec![point(at, Some(Quality::Healthy), true, false)],
+            &[],
+            End::Cancelled,
+        ),
+    ];
+    for (name, tolerance, tape, warnings, end) in cases {
+        let mut world = World::new();
+        let mut adapter = adapter_on(venue_with_quote_tolerance(tolerance));
+        let (open, result) = run_buy(&mut world, &mut adapter, "int-lot", SHARES, None, |at| {
+            vec![regular(at, BID, PRICE, 10_000, Quality::Healthy)]
+        });
+        result.unwrap();
+        assert_eq!(world.order_state(&open), "FILLED", "{name}");
+        // Broker truth matched, so the only override the exit's permit records
+        // is check 13's: the book it went without.
+        world.reconcile(&mut adapter);
+
+        let exit = protective_exit(&world, "int-exit", "lot-int-lot", 4);
+        let tick = tick_of(&mut world, vec![exit], Vec::new());
+        let now = world.tick();
+        let receipt = world
+            .runtime()
+            .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+            .unwrap();
+        assert_eq!(receipt.admitted, vec!["int-exit".to_string()], "{name}");
+        world.pump();
+        let now = world.reserve();
+        for snapshot in tape(now.unix_ns) {
+            adapter.observe_market(&instrument(), snapshot).unwrap();
+        }
+        world.drive("int-exit", &mut adapter, now).unwrap();
+        assert_eq!(preflight_warnings(&world, "int-exit"), warnings, "{name}");
+
+        let held = match end {
+            End::Filled => {
+                assert_eq!(world.order_state("int-exit"), "FILLED", "{name}");
+                SHARES - 4
+            }
+            End::Expired => {
+                assert_eq!(world.order_state("int-exit"), "CANCELLED", "{name}");
+                SHARES
+            }
+            End::Cancelled => {
+                assert_eq!(
+                    world.order_state("int-exit"),
+                    "ACK",
+                    "{name}: it rests: {:?}",
+                    world.events("int-exit")
+                );
+                let tick = tick_of(
+                    &mut world,
+                    Vec::new(),
+                    vec![CancelRequest {
+                        intent_id: "int-exit".into(),
+                        reason: "replace the protective exit".into(),
+                    }],
+                );
+                let now = world.tick();
+                world
+                    .runtime()
+                    .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+                    .unwrap();
+                world.pump();
+                let now = world.tick();
+                world.drive("int-exit", &mut adapter, now).unwrap();
+                assert_eq!(world.order_state("int-exit"), "CANCELLED", "{name}");
+                SHARES
+            }
+        };
+        assert!(
+            world
+                .events("int-exit")
+                .iter()
+                .all(|event| !event.contains("\"Unknown\"")),
+            "{name}: never UNKNOWN_RECOVERY: {:?}",
+            world.events("int-exit")
+        );
+
+        // The lot takes a new protective exit: nothing is left pending on it.
+        let again = protective_exit(&world, "int-exit-2", "lot-int-lot", held);
+        let tick = tick_of(&mut world, vec![again], Vec::new());
+        let now = world.tick();
+        let receipt = world
+            .runtime()
+            .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+            .unwrap();
+        assert_eq!(receipt.admitted, vec!["int-exit-2".to_string()], "{name}");
+    }
 }
 
 /// `IMP-80` §6: an auction call and a halted instrument are not a regular book.

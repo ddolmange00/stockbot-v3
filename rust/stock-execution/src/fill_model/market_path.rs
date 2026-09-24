@@ -13,8 +13,11 @@
 //! precision to be reported separately. [`PrecisionTier`] is that second number:
 //! it is **derived** from the tape (see [`MarketPath::precision_tier`]), never
 //! asserted by a caller, and it travels on every
-//! [`FillOutcome`](super::FillOutcome). There is deliberately no `EXACT`
-//! variant to promote a result to.
+//! [`FillOutcome`](super::FillOutcome). An arm may only lower it, when a fill
+//! rests on weaker evidence than the tape as a whole: a fill priced or
+//! triggered by a point's print because the point had no usable quote rests on
+//! the print's tier, and a resting limit filled by a bar close rests on
+//! `BAR_ONLY`. There is deliberately no `EXACT` variant to promote a result to.
 //!
 //! # Why `SessionPhase` is declared here
 //!
@@ -135,6 +138,17 @@ code_enum! {
         Tick => "TICK",
         /// A price taken from an aggregated bar.
         BarClose => "BAR_CLOSE",
+    }
+}
+
+impl TradeOrigin {
+    /// The precision a price of this origin supports: a tick is a print, a bar
+    /// close is a bar.
+    pub(crate) const fn precision_tier(self) -> PrecisionTier {
+        match self {
+            TradeOrigin::Tick => PrecisionTier::TradeOnly,
+            TradeOrigin::BarClose => PrecisionTier::BarOnly,
+        }
     }
 }
 
@@ -422,10 +436,7 @@ impl MarketPoint {
             return Some(PrecisionTier::Quote);
         }
         if let Some(trade) = self.trade {
-            return Some(match trade.origin() {
-                TradeOrigin::Tick => PrecisionTier::TradeOnly,
-                TradeOrigin::BarClose => PrecisionTier::BarOnly,
-            });
+            return Some(trade.origin().precision_tier());
         }
         self.auction_price.map(|_| PrecisionTier::TradeOnly)
     }
@@ -531,5 +542,22 @@ pub(crate) const fn opposite_size(side: stock_position::Side, quote: QuoteSnapsh
     match side {
         stock_position::Side::Buy => quote.ask_size,
         stock_position::Side::Sell => quote.bid_size,
+    }
+}
+
+/// The best price on the order's own side: the bid a buy would queue behind,
+/// the offer a sell would.
+pub(crate) const fn own_touch(side: stock_position::Side, quote: QuoteSnapshot) -> Price {
+    match side {
+        stock_position::Side::Buy => quote.bid,
+        stock_position::Side::Sell => quote.ask,
+    }
+}
+
+/// Displayed size at [`own_touch`] — the queue a limit at that price joins.
+pub(crate) const fn own_size(side: stock_position::Side, quote: QuoteSnapshot) -> Qty {
+    match side {
+        stock_position::Side::Buy => quote.bid_size,
+        stock_position::Side::Sell => quote.ask_size,
     }
 }

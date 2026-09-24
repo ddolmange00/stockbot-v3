@@ -1,5 +1,6 @@
+use std::collections::BTreeMap;
 use std::path::Path;
-mod control;
+pub(crate) mod control;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
@@ -10,10 +11,14 @@ use stock_ipc::{
     Channel, Execution, Frame, FrameHeader, HEADER_BYTES, Handshake, Health, Session, SessionEvent,
 };
 use stock_runtime::lifecycle::{PendingWork, ServiceKind};
+use stock_runtime::tape::DecisionTape;
 
 use super::{HostError, Result, Time, Wire};
 mod chain;
+mod research;
+mod runner;
 mod telemetry;
+mod tick;
 
 const CHANNEL: ipc::Channel = ipc::Channel::Execution;
 const SCOPE: &str = "stock-host.reconcile.v1";
@@ -33,6 +38,17 @@ pub(super) struct DurableExecution {
     writer: WriterConnection,
     session: Session<Execution>,
     kind: ServiceKind,
+    /// The committed decision tape of each open run this process has added
+    /// links to, so a tick's new links are proved against it without
+    /// replaying the stored log every tick. Replaced only after a tick
+    /// commits and dropped when the run is sealed; a fresh process starts
+    /// empty and replays a run's log the first time it touches the run.
+    tapes: BTreeMap<String, DecisionTape>,
+    /// Execd: when (engine monotonic ns) the venue was last asked to cancel
+    /// each order still in `PENDING_CANCEL` — the re-drive backoff
+    /// (`chain::CANCEL_REDRIVE_INTERVAL_NS`). A process's own memory: a
+    /// restart turns every `PENDING_CANCEL` into `UNKNOWN_RECOVERY` anyway.
+    cancel_asked: BTreeMap<String, i64>,
 }
 
 impl DurableExecution {
@@ -142,6 +158,8 @@ impl DurableExecution {
             writer,
             session,
             kind,
+            tapes: BTreeMap::new(),
+            cancel_asked: BTreeMap::new(),
         };
         host.recover_chain(now)?;
         if host.counts()?.1 > MAX_UNACKED {
@@ -335,10 +353,15 @@ impl DurableExecution {
         })?)
     }
 
+    /// Whether this file holds no state a process has to recover before it
+    /// may act on it. For the runtime that includes the runner's generation-9
+    /// snapshot — candidates, Families, position states, an issued sequence and
+    /// runs not sealed yet — because a runner that did not restore them would
+    /// decide again what it already decided.
     pub fn empty_domain(&self) -> Result<bool> {
         Ok(self.writer.read(|conn| {
             let sql = match self.kind {
-                ServiceKind::Runtime => "SELECT (SELECT count(*) FROM open_positions) + (SELECT count(*) FROM open_orders) + (SELECT count(*) FROM capital_reservations) + (SELECT count(*) FROM pending_buys)",
+                ServiceKind::Runtime => "SELECT (SELECT count(*) FROM open_positions) + (SELECT count(*) FROM open_orders) + (SELECT count(*) FROM capital_reservations) + (SELECT count(*) FROM pending_buys) + (SELECT count(*) FROM candidate_record) + (SELECT count(*) FROM instrument_family) + (SELECT count(*) FROM position_state) + (SELECT count(*) FROM engine_sequence) + (SELECT count(*) FROM decision_run r WHERE NOT EXISTS (SELECT 1 FROM decision_tape_seal s WHERE s.run_id=r.run_id))",
                 ServiceKind::Execd => "SELECT (SELECT count(*) FROM orders) + (SELECT count(*) FROM fills) + (SELECT count(*) FROM execution_reconcile)",
                 ServiceKind::Surface => return Err(invalid("unsupported service")),
             };
@@ -369,6 +392,32 @@ fn invalid(reason: &str) -> DomainError {
         field: "host durable execution".into(),
         reason: reason.into(),
     }
+}
+
+/// Allocates the next outbound frame for `body` on a staged copy of the
+/// session; the caller commits the frame and then adopts the copy.
+///
+/// Durable admission is legal before a (re)connect: without an authenticated
+/// peer the same checkpoint advances without pretending one is present, and
+/// the frame goes out as replay after the next handshake.
+fn stage(staged: &mut Session<Execution>, body: &[u8]) -> Result<Frame> {
+    if staged.health() == Health::Connected {
+        return Ok(staged.send(body)?);
+    }
+    let seq = staged
+        .last_sent_seq()
+        .checked_add(1)
+        .ok_or(HostError::Contract("sequence exhausted"))?;
+    let frame = Frame::new(Channel::Execution, seq, body)?;
+    *staged = Session::restore(SessionCheckpoint::new(
+        Channel::Execution,
+        staged.session_id(),
+        seq,
+        staged.last_acked_seq(),
+        staged.peer_last_acked(),
+        staged.last_received_seq(),
+    )?)?;
+    Ok(frame)
 }
 
 fn validate_id(id: &str) -> Result<()> {
@@ -449,6 +498,9 @@ fn record(
             Wire::Intent { .. } => "EXECUTION_INTENT",
             Wire::ExecutionUpdate { .. } => "EXECUTION_EVENT",
             Wire::ExecutionTruth { .. } => "EXECUTION_TRUTH",
+            // Open until execd settles it with what answered it
+            // (`chain::settle_cancel`); the runtime's copy only proves it was sent.
+            Wire::Cancel { .. } => "CANCEL_REQUESTED",
             _ => return Err(invalid("unsupported durable operation")),
         };
         // A durable request is not a successful broker read/reconcile. No

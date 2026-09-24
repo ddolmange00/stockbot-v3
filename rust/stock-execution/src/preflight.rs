@@ -20,10 +20,12 @@
 //! one rule: **an unknown value is a deny, never a pass.** A `None` quote where
 //! one is required, a [`Quality`] that is not `HEALTHY`, an
 //! [`InstrumentStatus::Unknown`], an arithmetic overflow and a timestamp that
-//! runs backwards all produce a [`PreflightDeny`]. Nothing is rounded, clamped
-//! or defaulted on the way through: a limit price off the tick grid is refused
-//! rather than snapped, because a silently snapped price is an order the
-//! strategy never asked for.
+//! runs backwards all produce a [`PreflightDeny`]. Where a protective exit is
+//! let past one of those conditions it is never silent: its permit carries
+//! [`Warn::ProtectiveOverride`]. Nothing is rounded, clamped or defaulted on
+//! the way through: a limit price off the tick grid is refused rather than
+//! snapped, because a silently snapped price is an order the strategy never
+//! asked for.
 //!
 //! # Check order
 //!
@@ -48,7 +50,7 @@
 //! | 10 | `TICK_LOT` | a quantity off the lot grid, a price off the tick grid |
 //! | 11 | `BUYING_POWER` | a buy larger than uncommitted cash |
 //! | 12 | `POSITION_REVISION` | an intent built on a superseded position revision |
-//! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required |
+//! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required — except under a protective `MARKET` `SELL`, which passes carrying the quote's state |
 //!
 //! Checks 3 and 4 sit next to check 2 because all three ask the same question —
 //! *is our picture of this account and this position true enough to trade on?*
@@ -290,8 +292,13 @@ impl DenyReason {
 code_enum! {
     /// A condition that did not refuse the order but must travel with it.
     ///
-    /// A warning is never a downgraded deny: every warning here describes a
-    /// permit that IMP-40 §17 explicitly allows.
+    /// A warning is never a downgraded deny for the order that carries it:
+    /// every warning here describes a permit a frozen rule allows — the IMP-40
+    /// §17 stale and kill carve-outs, and check 13's protective market sell
+    /// (`STRATEGY.md` §8 "청산 무접촉", §14 "시장가는 … 보호 청산에만", `plan/LIVE.md`
+    /// IN-0059 "보호 축소/청산과 신규 위험 게이트 분리"). The `QUOTE_*` warnings
+    /// name conditions that *are* denies for every other order; for the one
+    /// order check 13 exempts they record what it was sent without.
     pub enum Warn {
         /// Kill is engaged; this order passed only because it reduces risk.
         KillRiskReducingOnly => "KILL_RISK_REDUCING_ONLY",
@@ -312,6 +319,19 @@ code_enum! {
         /// Market data is stale past the escalation tier (§17 "30m operator
         /// escalation"); an operator must be told even though this order passed.
         OperatorEscalation => "OPERATOR_ESCALATION",
+        /// A protective `MARKET` `SELL` passed with no quote at all — the
+        /// condition that is [`DenyReason::QuoteRequired`] for every other
+        /// market order (check 13).
+        QuoteAbsent => "QUOTE_ABSENT",
+        /// A protective `MARKET` `SELL` passed on a quote older than the quote
+        /// tolerance — the condition that is [`DenyReason::QuoteStale`] for
+        /// every other order (check 13).
+        QuotePastTolerance => "QUOTE_PAST_TOLERANCE",
+        /// A protective `MARKET` `SELL` passed on a quote whose [`Quality`] is
+        /// not `HEALTHY` — the condition that is
+        /// [`DenyReason::QuoteQualityNotHealthy`] for every other order
+        /// (check 13).
+        QuoteUnhealthy => "QUOTE_UNHEALTHY",
     }
 }
 
@@ -459,11 +479,11 @@ pub struct PreflightIntent {
 
 impl PreflightIntent {
     /// Builds the view, refusing only what no check could meaningfully report
-    /// on: a blank identifier, and a `Market` order that carries a limit price.
+    /// on: a blank identifier.
     ///
-    /// A non-positive quantity and a `Limit` order without a price are **not**
-    /// refused here — they are checks 9 and 10, and a caller must be able to see
-    /// which gate stopped them.
+    /// A non-positive quantity, a `Limit` order without a price and a `Market`
+    /// order that carries one are **not** refused here — they are checks 9 and
+    /// 10, and a caller must be able to see which gate stopped them.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         intent_id: &str,
@@ -561,9 +581,21 @@ impl PreflightIntent {
     ///
     /// Only [`Purpose::ProtectiveExit`] qualifies: a discretionary `Exit` and a
     /// planned `Reduce` are ordinary risk-reducing orders and do not get the
-    /// stale override.
+    /// stale override or the quote override of check 13.
     pub const fn is_protective(&self) -> bool {
         matches!(self.purpose, Purpose::ProtectiveExit)
+    }
+
+    /// Whether check 13 may pass this order on a quote it cannot use: a
+    /// protective exit, sent as a `MARKET` `SELL`.
+    ///
+    /// All three conditions are needed. A `LIMIT` order carries its own price
+    /// and keeps the rule that a supplied quote must be usable; a `BUY` is
+    /// never a protective exit, and a market buy is sized against the ask.
+    const fn quote_exempt(&self) -> bool {
+        self.is_protective()
+            && matches!(self.side, Side::Sell)
+            && matches!(self.kind, PreflightOrderKind::Market)
     }
 }
 
@@ -1099,7 +1131,7 @@ pub struct ApprovalEvidence {
 
 impl ApprovalEvidence {
     /// Records the evidence exactly as it was found. Nothing is inferred:
-    /// a blank `approved_by` stays blank and is refused at check 3.
+    /// a blank `approved_by` stays blank and is refused at check 5.
     pub fn new(
         enable_trading: bool,
         confirm_live: bool,
@@ -1188,7 +1220,7 @@ pub fn preflight(
     check_tick_lot(intent, broker)?;
     check_buying_power(intent, quote, account)?;
     check_position_revision(intent, account)?;
-    check_quote_freshness(intent, market, quote, now)?;
+    check_quote_freshness(intent, market, quote, now, &mut warnings)?;
 
     Ok(PreflightPermit {
         route,
@@ -1526,7 +1558,7 @@ fn check_market_freshness(
                     format!("market data quality is {}", other.code()),
                 ));
             }
-            warnings.push(Warn::ProtectiveOverride);
+            push_once(warnings, Warn::ProtectiveOverride);
         }
     }
 
@@ -1800,22 +1832,62 @@ fn check_position_revision(
 
 /// Check 13 — quote presence, age and quality.
 ///
-/// A market order always needs a quote. A limit order carries its own price and
-/// may pass without one; but a quote that *is* supplied is held to the same
+/// A market order needs a quote. A limit order carries its own price and may
+/// pass without one; but a quote that *is* supplied is held to the same
 /// standard either way, because a known-bad book is not evidence of anything.
+///
+/// # The protective market sell
+///
+/// One order passes a quote it cannot use: a [`Purpose::ProtectiveExit`] sent
+/// as a `MARKET` `SELL` ([`PreflightIntent::quote_exempt`]). It prices nothing
+/// against the book — check 11 skips a sell and a market order has no limit to
+/// place — so an absent, old or unhealthy quote does not decide whether it may
+/// go, only that it goes without one. Refusing it would leave the stop
+/// unexecutable at the moment the feed failed. The frozen rules keep exits out
+/// of the data gates: `STRATEGY.md` §8 kill row ("청산·보호 SELL 은 kill 게이트
+/// 밖") and stale row (the stale tiers stop new entries and pyramiding, "청산
+/// 무접촉"), §14 ("시장가는 … 보호 청산에만"), `plan/LIVE.md` IN-0059 ("보호
+/// 축소/청산과 신규 위험 게이트 분리") and IMP-40 §17 ("protective policy는
+/// fallback path"). §8's degradation row fails *new risk* closed on an
+/// untrusted price; it does not hold a protective exit. Each condition it passes is recorded
+/// — [`Warn::QuoteAbsent`], [`Warn::QuotePastTolerance`],
+/// [`Warn::QuoteUnhealthy`] — followed by [`Warn::ProtectiveOverride`], so the
+/// permit states what the exit left without.
+///
+/// The carve-out covers the book and nothing else:
+///
+/// * a quote dated after `now` is still [`DenyReason::ClockOrderViolation`], and
+///   an age that leaves `i64` is still [`DenyReason::NumericOverflow`] — a
+///   timestamp that runs backwards is evidence against the decision clock, not
+///   a poor book, and check 8 refuses the same on the market event for every
+///   purpose;
+/// * every earlier check has already run on it: account identity, position
+///   truth and ownership, mode and approval, session and capability,
+///   instrument status, the market clock, quantity and lot, and position
+///   revision refuse it exactly as before;
+/// * a discretionary `EXIT`, a planned `REDUCE`, every `LIMIT` order and every
+///   `BUY` keep all three refusals.
 fn check_quote_freshness(
     intent: &PreflightIntent,
     market: &MarketState,
     quote: Option<&PreflightQuote>,
     now: PreflightClock,
+    warnings: &mut Vec<Warn>,
 ) -> Result<(), PreflightDeny> {
+    let exempt = intent.quote_exempt();
+
     let Some(quote) = quote else {
         return match intent.kind() {
+            PreflightOrderKind::Limit => Ok(()),
+            PreflightOrderKind::Market if exempt => {
+                warnings.push(Warn::QuoteAbsent);
+                push_once(warnings, Warn::ProtectiveOverride);
+                Ok(())
+            }
             PreflightOrderKind::Market => Err(PreflightDeny::new(
                 DenyReason::QuoteRequired,
                 "a MARKET order requires a quote".to_string(),
             )),
-            PreflightOrderKind::Limit => Ok(()),
         };
     };
 
@@ -1835,18 +1907,33 @@ fn check_quote_freshness(
             ),
         ));
     }
+    // Every other order stops at the first condition, age before quality. The
+    // exempt order runs both and records each one that holds, so a quote that
+    // is old *and* unhealthy is stated as both.
     let tolerance = market.stale().quote_ns();
+    let mut overridden = false;
     if age_ns > tolerance {
-        return Err(PreflightDeny::new(
-            DenyReason::QuoteStale,
-            format!("quote {age_ns}ns old, tolerance {tolerance}ns"),
-        ));
+        if !exempt {
+            return Err(PreflightDeny::new(
+                DenyReason::QuoteStale,
+                format!("quote {age_ns}ns old, tolerance {tolerance}ns"),
+            ));
+        }
+        warnings.push(Warn::QuotePastTolerance);
+        overridden = true;
     }
     if quote.quality() != Quality::Healthy {
-        return Err(PreflightDeny::new(
-            DenyReason::QuoteQualityNotHealthy,
-            format!("quote quality is {}", quote.quality().code()),
-        ));
+        if !exempt {
+            return Err(PreflightDeny::new(
+                DenyReason::QuoteQualityNotHealthy,
+                format!("quote quality is {}", quote.quality().code()),
+            ));
+        }
+        warnings.push(Warn::QuoteUnhealthy);
+        overridden = true;
+    }
+    if overridden {
+        push_once(warnings, Warn::ProtectiveOverride);
     }
     Ok(())
 }

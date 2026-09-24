@@ -1,0 +1,269 @@
+//! One runner tick's durable effects, committed by `HostService::commit_tick` in
+//! a single `runtime.sqlite` transaction (`WAVE2_CONTRACT` §0 step 7, §3), and
+//! the snapshot a restarted runner continues from (`HostService::runner_state`).
+//!
+//! The runner's pure planners produce these values; nothing here is computed by
+//! the host. What the host adds is the atomic unit: every row and every outbox
+//! frame of one tick commits together or not at all, and a refusal found before
+//! the transaction writes nothing and does not fence the writer. The tables are
+//! `stock-domain/migrations/lifecycle.sql` (runtime generation 9); the JSON
+//! document of each row is the kernel's own serde shape, and the key columns
+//! beside it are derived from that same value, never supplied separately.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use stock_execution::LotId;
+use stock_position::PositionState;
+use stock_position::arbitration::AllocationRecord;
+use stock_runtime::no_trade::NoTradeRecord;
+use stock_runtime::replay::ReplayMode;
+use stock_runtime::tape::TapeLink;
+use stock_strategy::lifecycle::CandidateRecordWire;
+
+use super::ExecutionPlan;
+use crate::composition::scan::FamilyFact;
+
+/// Cancel the working order `intent_id` became (`IMP-40` §13, §17).
+///
+/// A request, never a release: execd moves the order to `PENDING_CANCEL`, the
+/// venue answers, and only a broker `CancelAck` frees capital. The host numbers
+/// the request as the order's next cancel attempt: one attempt is in flight at a
+/// time, and a new one is admitted only after the venue refused the last
+/// (`CancelRejected`) and the order is working again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CancelRequest {
+    /// The order to cancel.
+    pub intent_id: String,
+    /// Why, as the runner states it (non-blank, at most 256 bytes).
+    pub reason: String,
+}
+
+/// A candidate record the tick changed, with the row version it was read at.
+///
+/// `candidate_record.row_version` is the row's compare-and-swap identity:
+/// `None` claims the candidate is new (no row may exist yet), `Some(v)` claims
+/// the row is still at `v`, and the commit writes `v + 1`. A claim the stored
+/// row contradicts is refused before the transaction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CandidateCommit {
+    /// The kernel's record, `CandidateRegistry::records` shape.
+    pub record: CandidateRecordWire,
+    /// The row version the runner read, `None` for a new candidate.
+    pub expected_row_version: Option<u64>,
+}
+
+/// One committed capital arbitration (`IMP-70` §8 "one transaction commit").
+///
+/// Committing the same inputs twice is a retry that would move the capital
+/// twice: a second `input_digest` under another id is refused, the identical
+/// row under its own id is a no-op.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AllocationCommit {
+    /// The allocation's id (the runner's `CAPITAL_DECISION` identity).
+    pub allocation_id: String,
+    /// The decision instant, `Pit4::decision_at_ns` of the batch.
+    pub decided_at_ns: i64,
+    /// The arbitration's document; non-authoritative until
+    /// `Allocation::verify` replays it against its inputs.
+    pub record: AllocationRecord,
+}
+
+/// A decision run opened this tick — one tape per run of one account
+/// (`IMP-70` §10). Opening the identical run again is a no-op.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RunOpening {
+    /// The run.
+    pub run_id: String,
+    /// The account whose tape it is.
+    pub account_id: String,
+    /// `IMP-70` §9 mode, engraved on the run. The live Shadow runner records
+    /// [`ReplayMode::Shadow`].
+    pub replay_mode: ReplayMode,
+    /// The ReleaseBundle identity the run executes.
+    pub release_identity: String,
+}
+
+/// One tape link of one run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RunLink {
+    /// The run the link belongs to.
+    pub run_id: String,
+    /// The link, as its producer returned it (`WAVE2_CONTRACT` §2).
+    pub link: TapeLink,
+}
+
+/// A position state the tick changed, with the row version it was read at
+/// (`None` = the position is new).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PositionCommit {
+    /// `position_state.position_id`.
+    pub position_id: String,
+    /// The account.
+    pub account_id: String,
+    /// The lot the state manages.
+    pub lot_id: LotId,
+    /// The reducer's state; its pin and instrument never change.
+    pub state: PositionState,
+    /// The runner's management memory beside the state.
+    pub sidecar: serde_json::Value,
+    /// How far into `HostService::execution_events_after` the state has
+    /// applied; never rewinds.
+    pub applied_cursor: u64,
+    /// The row version the runner read, `None` for a new position.
+    pub expected_row_version: Option<u64>,
+}
+
+/// Everything one tick commits.
+///
+/// `tick_seq` is the tick's identity: the runner numbers its ticks, strictly
+/// increasing over the file's life (`RunnerState::last_tick_seq` + 1 after a
+/// restart). A tick that writes something records its number, its digest and
+/// its receipt. Handing the last recorded tick in again byte for byte — the
+/// retry after a commit whose answer was lost — writes nothing and returns
+/// that receipt with `replayed` set; the same number with other content, or a
+/// number at or below the last recorded one, is refused. A tick that writes
+/// nothing leaves no mark.
+///
+/// `issued_seq` is the runner's single `engine_delivery_seq` cursor after the
+/// tick (`WAVE2_CONTRACT` §1). It may not be below the stored high-water mark;
+/// equal means the tick issued no number, so it may carry no new tape link;
+/// above it is written in the same transaction, and every new link's number
+/// must lie above the old mark and at or below the new one.
+///
+/// `plans` are applied in order, and for one account they all carry the
+/// `expected_account_revision` the tick's capital view reported: the batch was
+/// decided against one account snapshot (`IN-0035`), and `commit_tick` checks
+/// that snapshot once. Every plan must already pass `ExecutionPlan::order()` and
+/// the reserve preconditions; a plan that does not is refused before any write.
+///
+/// Tape links are recorded run by run in `OrderingKey` order, whatever order
+/// `links` lists them in: each is pushed onto its run's tape
+/// (`DecisionTape::push_link`), so its parent and its `after` are links of
+/// the run with earlier keys, stored already or new in the same tick. Every
+/// plan is paired with the `ORDER_INTENT` link whose item id is its intent id,
+/// in this tick or already recorded in an open run of the plan's account: a
+/// plan the decision tape does not show is refused.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TickCommit {
+    /// The runner's tick number, at least 1.
+    pub tick_seq: u64,
+    /// The engine sequence high-water mark after this tick.
+    pub issued_seq: u64,
+    /// What the runner journaled this tick, in order (`runner_journal`).
+    pub journal: Vec<serde_json::Value>,
+    /// Candidate records the tick changed.
+    pub candidates: Vec<CandidateCommit>,
+    /// The latest Family per instrument decided this tick.
+    pub families: Vec<FamilyFact>,
+    /// No-trade records the tick produced, each without a forward outcome.
+    pub no_trades: Vec<NoTradeRecord>,
+    /// Capital arbitrations committed this tick.
+    pub allocations: Vec<AllocationCommit>,
+    /// Decision runs opened this tick.
+    pub runs: Vec<RunOpening>,
+    /// Tape links, in any order: they are recorded in `OrderingKey` order.
+    pub links: Vec<RunLink>,
+    /// Position states the tick changed.
+    pub positions: Vec<PositionCommit>,
+    /// Execution plans to reserve and hand to execd, in arbitration order.
+    pub plans: Vec<ExecutionPlan>,
+    /// Cancels to send to execd.
+    pub cancels: Vec<CancelRequest>,
+}
+
+/// What one committed tick wrote.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TickReceipt {
+    /// The tick this receipt answers.
+    pub tick_seq: u64,
+    /// `true` when the tick was already recorded and this is its original
+    /// receipt, returned again with nothing written.
+    pub replayed: bool,
+    /// The engine sequence high-water mark stored after the tick.
+    pub issued_seq: u64,
+    /// The `journal_seq` of each journal entry, in order.
+    pub journal_seqs: Vec<u64>,
+    /// The row version each changed candidate now has.
+    pub candidate_versions: BTreeMap<String, u64>,
+    /// The row version each changed position now has.
+    pub position_versions: BTreeMap<String, u64>,
+    /// Tape links written by this tick.
+    pub links_written: usize,
+    /// Tape links already recorded byte for byte — an idempotent retry.
+    pub links_already_recorded: usize,
+    /// Intent ids reserved and handed off by this tick, in plan order.
+    pub admitted: Vec<String>,
+    /// Intent ids whose identical request was already registered: an idempotent
+    /// retry, nothing written for them.
+    pub already_registered: Vec<String>,
+    /// Intent ids a cancel was sent for, in request order.
+    pub cancels: Vec<String>,
+}
+
+/// A stored candidate record and its row version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCandidate {
+    /// The record.
+    pub record: CandidateRecordWire,
+    /// `candidate_record.row_version`, the CAS identity of the next commit.
+    pub row_version: u64,
+}
+
+/// A stored position state and its row version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredPosition {
+    /// `position_state.position_id`.
+    pub position_id: String,
+    /// The account.
+    pub account_id: String,
+    /// The lot.
+    pub lot_id: LotId,
+    /// The reducer's state.
+    pub state: PositionState,
+    /// The runner's management memory.
+    pub sidecar: serde_json::Value,
+    /// How far the state has applied.
+    pub applied_cursor: u64,
+    /// `position_state.row_version`.
+    pub row_version: u64,
+}
+
+/// A decision run with no seal yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenRun {
+    /// The run.
+    pub run_id: String,
+    /// The account.
+    pub account_id: String,
+    /// Its mode.
+    pub replay_mode: ReplayMode,
+    /// The ReleaseBundle identity it executes.
+    pub release_identity: String,
+    /// When it was opened.
+    pub opened_at_ns: i64,
+}
+
+/// Everything a restarted runner continues from, read from `runtime.sqlite`
+/// generation 9 in one pass (`WAVE2_CONTRACT` §6 S-8: the journal is the
+/// authority, these rows are the snapshot).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunnerState {
+    /// `engine_sequence.issued`; 0 = nothing issued yet.
+    pub issued_seq: u64,
+    /// Every candidate record, closed ones included, by candidate id.
+    pub candidates: Vec<StoredCandidate>,
+    /// The latest Family of every instrument, by instrument id.
+    pub families: Vec<FamilyFact>,
+    /// Every position state, closed ones included, by position id.
+    pub positions: Vec<StoredPosition>,
+    /// Runs not sealed yet, by run id.
+    pub open_runs: Vec<OpenRun>,
+    /// The last journal entry's `journal_seq`, `None` when nothing was ever
+    /// journaled.
+    pub last_journal_seq: Option<u64>,
+    /// The last recorded tick's `tick_seq`; 0 when none was recorded. The next
+    /// tick is numbered above it.
+    pub last_tick_seq: u64,
+}

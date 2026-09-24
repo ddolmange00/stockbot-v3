@@ -4,6 +4,8 @@ mod execd;
 mod runtime;
 mod shadow_adapter;
 mod storage;
+mod tick;
+mod view;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,14 @@ pub use shadow_adapter::{
     KrOrderRouting, MarketSnapshot, ShadowExecutionAdapter, ShadowVenue,
 };
 pub(crate) use storage::*;
+pub use tick::{
+    AllocationCommit, CancelRequest, CandidateCommit, OpenRun, PositionCommit, RunLink, RunOpening,
+    RunnerState, StoredCandidate, StoredPosition, TickCommit, TickReceipt,
+};
+pub use view::{
+    CapitalView, ExecutionEventRecord, KillView, LotAttribution, OpenLot, ProtectHandoff,
+    WorkingOrder,
+};
 
 pub(crate) type Result<T> = std::result::Result<T, DomainError>;
 
@@ -147,6 +157,43 @@ pub struct ExecutionUpdate {
     pub expected_revision: u64,
     pub event: OrderEvent,
     pub occurred_at_ns: i64,
+    /// The permit an order went on (`IMP-40` §10), on the two events that act
+    /// on one — `PreflightPassed` and `Submitted` — and on no other. Absent
+    /// from the document when absent, so every earlier event reads unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<PreflightRecord>,
+}
+
+/// What preflight let an order past: the permit's warnings in the order they
+/// were found, and whether an operator must be told.
+///
+/// A protective `MARKET` `SELL` passes check 13 without a usable quote
+/// (`QUOTE_ABSENT`, `QUOTE_PAST_TOLERANCE`, `QUOTE_UNHEALTHY`, then
+/// `PROTECTIVE_OVERRIDE`), and a stale market or an engaged kill leave their own
+/// warnings; `OrderEvent::PreflightPassed` carries no field, so this is where
+/// that evidence stays durable — in the event's own `event_json`, beside the
+/// order it let through.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightRecord {
+    /// `stock_execution::Warn::code` of each warning, in the order preflight
+    /// found them. Contract strings, because `Warn` is serialize-only.
+    pub warnings: Vec<String>,
+    /// `PreflightPermit::needs_operator`.
+    pub needs_operator: bool,
+}
+
+impl From<&stock_execution::PreflightPermit> for PreflightRecord {
+    fn from(permit: &stock_execution::PreflightPermit) -> PreflightRecord {
+        PreflightRecord {
+            warnings: permit
+                .warnings
+                .iter()
+                .map(|warning| warning.code().to_owned())
+                .collect(),
+            needs_operator: permit.needs_operator(),
+        }
+    }
 }
 
 /// Adapter-supplied account/instrument truth. No missing observation is ever
@@ -217,6 +264,23 @@ pub trait ExecutionAdapter {
     ) -> std::result::Result<serde_json::Value, String>;
     fn simulate(&mut self, order: &OrderRecord) -> std::result::Result<Vec<OrderEvent>, String>;
 
+    /// The venue's answer to a cancel of `order`, which execd has already moved
+    /// to `PENDING_CANCEL` (`IMP-40` §13, §17).
+    ///
+    /// The answer is broker truth about the order, in the order it happened:
+    /// fills the venue executed before the cancel reached it (execd has not seen
+    /// them yet), then `CancelAck` for exactly the remainder that was still
+    /// working, or `CancelRejected` when the venue refuses and keeps the order
+    /// working. An order the venue had already filled completely is answered
+    /// with its fills and no acknowledgement — the cancel is refused by the
+    /// broker stating the fill. `Err` is an answer that never arrived: execd
+    /// records it as `UNKNOWN_RECOVERY` and only reconciliation resolves it, so
+    /// no capital is released on it.
+    ///
+    /// Like `simulate`, this has no physical side effect in any mode this build
+    /// supports; a live adapter is where a real cancel request would be sent.
+    fn cancel(&mut self, order: &OrderRecord) -> std::result::Result<Vec<OrderEvent>, String>;
+
     /// The `IMP-80` §9 three-arm results the last `simulate` produced for
     /// `intent_id`, when this adapter prices arms at all.
     ///
@@ -237,8 +301,9 @@ pub struct PreflightInput {
 }
 
 /// Injected deterministic crash points. BeforeCommit rolls back the whole
-/// reservation/handoff or fill/ACK transaction; other boundaries keep exactly
-/// the already-committed prefix. No test-only shortcut performs domain effects.
+/// reservation/handoff, fill/ACK or tick transaction; other boundaries keep
+/// exactly the already-committed prefix. No test-only shortcut performs domain
+/// effects.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CrashPoint {
     #[default]
@@ -249,6 +314,9 @@ pub enum CrashPoint {
     BeforeAdapter,
     AfterAdapter,
     AfterEvent,
+    /// `commit_tick`'s transaction committed and the process dies before the
+    /// caller hears of it: every row of the tick is durable, the call is `Err`.
+    AfterCommit,
 }
 pub(crate) fn crash(at: CrashPoint, expected: CrashPoint) -> Result<()> {
     if at == expected {

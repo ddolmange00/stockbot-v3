@@ -12,16 +12,23 @@
 //! decision quality and execution quality can be told apart, and promotion
 //! (LIVE-8) reads the pessimistic two:
 //!
-//! | arm | latency | price | size | refuses |
+//! | arm | latency | price | size | a datum the tape lacks |
 //! |---|---|---|---|---|
-//! | [`IdealFillModel`] | none | mid / limit | unlimited | nothing; degrades precision instead |
-//! | [`RealisticFillModel`] | decision + submit | opposite touch + impact, rounded against us | displayed size, carried over points | a quote-less point, a hint-less point |
-//! | [`StressedFillModel`] | latency x k | spread x k, then as realistic | displayed size / k | as realistic |
+//! | [`IdealFillModel`] | none | mid / limit | unlimited | no usable quote: the print, at the print's precision; no auction price: nothing at that point |
+//! | [`RealisticFillModel`] | decision + submit | opposite touch + impact, rounded against us; a resting limit fills at its own price | displayed size, carried over points; a resting limit takes print volume past the queue ahead of it ([`REALISTIC_FILL_RULE_ID`]) | no usable quote: a MARKET takes the print + impact, a LIMIT rests and fills only through; no impact hint, or no auction price: nothing at that point |
+//! | [`StressedFillModel`] | latency x k | spread x k, then as realistic | as realistic, / k | as realistic |
 //!
 //! Every arm reports [`FillOutcome::precision`] and never the word "EXACT"
-//! (`IMP-80` §5). Where evidence is missing the model **refuses**
-//! ([`FillModelError`]) rather than substituting a value — a fabricated fill is
-//! the one failure mode that makes a Shadow P&L worthless.
+//! (`IMP-80` §5). Where evidence is missing the model leaves the order
+//! unfilled, with a note that says why, and where the input cannot be read it
+//! **refuses** ([`FillModelError`]) — it never substitutes a value, because a
+//! fabricated fill is the one failure mode that makes a Shadow P&L worthless.
+//!
+//! A *usable* quote is one whose quality is `HEALTHY` — the bar preflight
+//! check 13 holds a supplied quote to. Every arm reads only a usable quote: a
+//! MARKET order without one executes against the point's print, because a
+//! market order does not wait for a book, and a LIMIT order without one cannot
+//! be judged marketable and waits for a print through its price.
 //!
 //! # Conservation
 //!
@@ -40,6 +47,7 @@ use stock_data::tick::round_to_market_tick;
 use stock_domain::error::DomainError;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{MAX_SCALE, Money, Price, Qty, RoundMode};
+use stock_domain::quality::Quality;
 use stock_position::Side;
 use thiserror::Error;
 
@@ -98,7 +106,7 @@ pub use market_path::{
     MarketPath, MarketPoint, PrecisionTier, QuoteSnapshot, SessionPhase, Trade, TradeOrigin,
 };
 pub use realistic::{
-    BOUCHAUD_Y_PPM, MAX_CARRY_POINTS, QUEUE_SHARE_PPM, RealisticFillModel, TAKER_IMPACT_PPM,
+    BOUCHAUD_Y_PPM, MAX_CARRY_POINTS, REALISTIC_FILL_RULE_ID, RealisticFillModel, TAKER_IMPACT_PPM,
     impact_ppm,
 };
 pub use stressed::{StressProfile, StressedFillModel};
@@ -236,25 +244,64 @@ code_enum! {
         /// The auction had no size datum, so the whole remainder was assumed
         /// to match. An assumption, stated.
         AuctionSizeUnknown => "AUCTION_SIZE_UNKNOWN",
+        /// A live order met an auction call whose price the tape does not
+        /// carry. The auction may well have matched it, but nothing about that
+        /// was observed and `IMP-80` §6 forbids reading it off the regular
+        /// book, so the point filled nothing and the order stayed live.
+        AuctionUnobserved => "AUCTION_UNOBSERVED",
         /// The opposite touch at the effective instant differed from the one at
         /// submission: the latency window moved the price.
         LatencyMove => "LATENCY_MOVE",
-        /// A size-aware impact term was added to the touch.
+        /// A size-aware impact term was added to the touch, or to the print a
+        /// MARKET order without a usable quote took.
         MarketImpactApplied => "MARKET_IMPACT_APPLIED",
+        /// A MARKET order met a continuous point with no quote, or with one
+        /// that is not `HEALTHY`: it took that point's print — price plus
+        /// impact, capped at the print's size — and nothing where the point
+        /// printed nothing. The outcome's precision is the print's tier.
+        MarketWithoutQuote => "MARKET_WITHOUT_QUOTE",
+        /// A MARKET order met a point with no volume or no volatility hint.
+        /// Its price carries the impact term, and a missing datum is not a
+        /// zero: that point filled nothing and the order stayed live.
+        LiquidityHintMissing => "LIQUIDITY_HINT_MISSING",
+        /// A LIMIT order met a continuous point with no quote, or with one that
+        /// is not `HEALTHY`: nothing says it could have crossed, so it rested,
+        /// and the point said nothing about the queue at its price
+        /// ([`REALISTIC_FILL_RULE_ID`]).
+        LimitWithoutQuote => "LIMIT_WITHOUT_QUOTE",
         /// The quoted spread was widened by a [`StressProfile`].
         SpreadWidened => "SPREAD_WIDENED",
-        /// Displayed size was divided by a [`StressProfile`].
+        /// Displayed size — and what a resting limit or a quote-less MARKET
+        /// order takes from a print — was divided by a [`StressProfile`].
         LiquidityReduced => "LIQUIDITY_REDUCED",
-        /// A resting limit took only its modelled share of a print
-        /// ([`QUEUE_SHARE_PPM`]).
-        QueueShareApplied => "QUEUE_SHARE_APPLIED",
+        /// The point a limit first met also printed at or through its price.
+        /// Whether that print came before or after the order arrived is not on
+        /// the tape, so it is not counted ([`REALISTIC_FILL_RULE_ID`]).
+        PrintAtArrivalIgnored => "PRINT_AT_ARRIVAL_IGNORED",
+        /// A print at a resting limit's own price went first to the size ahead
+        /// of the order — the size shown when it joined, capped by every later
+        /// sight of its price — and the order took only what the print left
+        /// over, if anything ([`REALISTIC_FILL_RULE_ID`]).
+        QueueAheadConsumed => "QUEUE_AHEAD_CONSUMED",
+        /// A print traded through a resting limit. Price-time priority empties
+        /// the order's price level first, so the order filled at its limit, up
+        /// to that print's size ([`REALISTIC_FILL_RULE_ID`]).
+        LimitTradedThrough => "LIMIT_TRADED_THROUGH",
+        /// A print at a resting limit's own price was not counted: no usable
+        /// quote had shown that price at the best yet, so the size ahead of the
+        /// order was never shown ([`REALISTIC_FILL_RULE_ID`]).
+        QueueUnobservable => "QUEUE_UNOBSERVABLE",
+        /// A bar summary at a resting limit's own price was not counted: an
+        /// interval cannot be ordered against a queue (`IMP-80` §5,
+        /// [`REALISTIC_FILL_RULE_ID`]).
+        BarPrintAtLimit => "BAR_PRINT_AT_LIMIT",
         /// A resting limit filled and the stressed arm assumes the market kept
         /// moving against it by [`StressProfile::adverse_move`]
         /// (`IMP-80` §5 adverse-selection arm).
         AdverseSelectionAssumed => "ADVERSE_SELECTION_ASSUMED",
         /// A marketable limit crossed the spread and took the touch.
         LimitCrossedSpread => "LIMIT_CROSSED_SPREAD",
-        /// The price never came back to the limit within the tape.
+        /// A resting limit met a point with no print at or through its price.
         PriceMovedAway => "PRICE_MOVED_AWAY",
         /// A MARKET remainder outlived [`MAX_CARRY_POINTS`].
         MarketCarryExhausted => "MARKET_CARRY_EXHAUSTED",
@@ -270,7 +317,10 @@ code_enum! {
 ///
 /// There is no variant that means "carried on with a default". A refusal leaves
 /// the caller with no outcome at all, which is the only honest answer when the
-/// tape cannot support one (`IMP-CODE-RULES.md` §10).
+/// input cannot be read or the tape contradicts itself (`IMP-CODE-RULES.md`
+/// §10). A datum the tape merely lacks — a quote, a liquidity hint, an auction
+/// price — is not a refusal: the point prices nothing, a note says why, and the
+/// order stays live.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FillModelError {
     /// A field failed its own validation.
@@ -287,34 +337,6 @@ pub enum FillModelError {
     NonMonotonicPath {
         /// Index of the first offending point.
         index: usize,
-    },
-
-    /// A live order reached an auction with no `auction_price`. `IMP-80` §6
-    /// forbids filling it from the regular book, and skipping it would
-    /// understate a MARKET order that certainly matched, so neither is done.
-    #[error("auction at {at_ns} has no auction_price; a regular-book fill is forbidden")]
-    NoAuctionData {
-        /// Instant of the auction point.
-        at_ns: i64,
-    },
-
-    /// The realistic and stressed arms reached an executable point with no
-    /// quote. Displayed size is their whole size model; without it a fill would
-    /// be invented (`IMP-80` §5, `STRATEGY.md` §14).
-    #[error("arm {arm} needs a quote at {at_ns}; the tape has none")]
-    QuoteRequired {
-        /// Instant of the quote-less point.
-        at_ns: i64,
-        /// Arm that refused.
-        arm: Arm,
-    },
-
-    /// The impact model reached a point with no `volume_hint` or no
-    /// `volatility_hint`. A missing liquidity datum is not a zero.
-    #[error("impact model needs volume and volatility hints at {at_ns}")]
-    MissingLiquidityHint {
-        /// Instant of the hint-less point.
-        at_ns: i64,
     },
 
     /// Two fixed-point values that must share a scale did not.
@@ -881,9 +903,12 @@ pub trait FillModel {
     ///
     /// # Errors
     ///
-    /// [`FillModelError`] whenever the tape cannot support an honest answer —
-    /// an auction with no price, a quote-less point for a size-aware arm, a
-    /// malformed input. Never a substituted value.
+    /// [`FillModelError`] whenever the input cannot support an honest answer —
+    /// arithmetic out of range, a malformed value, a kernel refusal. Never a
+    /// substituted value. A quote, a liquidity hint or an auction price the
+    /// tape lacks is not an error: see [`Reason::MarketWithoutQuote`],
+    /// [`Reason::LimitWithoutQuote`], [`Reason::LiquidityHintMissing`] and
+    /// [`Reason::AuctionUnobserved`].
     fn evaluate(
         &self,
         intent: &FillIntent,
@@ -909,6 +934,32 @@ pub(crate) fn note_precision(notes: &mut Vec<Reason>, tier: PrecisionTier) {
         PrecisionTier::TradeOnly => push_note(notes, Reason::PrecisionTradeOnly),
         PrecisionTier::BarOnly => push_note(notes, Reason::PrecisionBarOnly),
     }
+}
+
+/// Lowers `precision` to `tier` when a fill rests on evidence worse than the
+/// path was credited with, and records the note that says so. Never raises it.
+pub(crate) fn degrade_precision(
+    precision: &mut PrecisionTier,
+    notes: &mut Vec<Reason>,
+    tier: PrecisionTier,
+) {
+    if tier.rank() > precision.rank() {
+        *precision = tier;
+        note_precision(notes, tier);
+    }
+}
+
+/// The quote an order may read: present, and `HEALTHY`.
+///
+/// `HEALTHY` is the standard preflight check 13 holds a supplied quote to. In
+/// the Shadow chain the one order that gets past preflight on a lesser quote is
+/// a protective market sell, and pricing it off that same quote would carry the
+/// doubt preflight recorded into a number that reads like a measurement. A
+/// replay that has no quotes at all reaches every arm the same way.
+pub(crate) fn usable_quote(point: &MarketPoint) -> Option<QuoteSnapshot> {
+    point
+        .quote()
+        .filter(|quote| quote.quality() == Quality::Healthy)
 }
 
 /// How a walk over the tape ended, once the loop is done.

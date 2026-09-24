@@ -24,16 +24,33 @@
 //! ```
 //!
 //! A BUY of 100 therefore pays `71,600 + ceil(71,600 x 200 / 1e6) = 71,615`,
-//! snapped **up** to the 100 KRW grid: **71,700**.
+//! snapped **up** to the 100 KRW grid: **71,700**. A SELL fill pays
+//! `notional x 215` (commission 15 + tax 200 at scale 5).
+//!
+//! # Resting limits (`realistic_fill.v2`)
+//!
+//! A limit meets the book at the first continuous point: its queue is the
+//! displayed size on its own side when the limit *is* that side's best price,
+//! `0` when it improves on it, unobservable when it sits deeper or the point has
+//! no usable (`HEALTHY`) quote. Every later print through the limit fills it up
+//! to the print's size; every later tick print at the limit goes to the queue
+//! first; after each point's print, the size that point shows at the limit
+//! caps the queue (a queue never shown takes the first size shown). With
+//! latency `150 ms` every order below meets the book at `t(1)`.
 //!
 //! # What is asserted
 //!
 //! Three arms x MARKET/LIMIT; the conservation equation on every outcome; the
-//! partial-fill carry; all four TIF/deadline rules; the auction refusal; zero
+//! partial-fill carry; all four TIF/deadline rules; an auction without its
+//! price (no fill, order kept) and one with it; zero
 //! fills through a halt and a fill after it resumes; the close auction against
-//! the daily close; the quote-less degradation (ideal only); the three-arm cost
-//! ordering; determinism; and the impact/queue constants themselves, so that
-//! changing one fails a golden instead of quietly repricing a year of Shadow.
+//! the daily close; the resting-limit queue rule at each boundary, buy and
+//! sell, including how a later size shortens it and never lengthens it; a
+//! LIMIT with no usable quote; a MARKET order with no usable quote against the
+//! next print, and one with no impact hints; the quote-less degradation; the
+//! three-arm cost ordering with and without a quote; determinism; and the
+//! impact constants and the rule id themselves, so that changing one fails a
+//! golden instead of quietly repricing a year of Shadow.
 
 use stock_data::cost::KrCostModel;
 use stock_domain::instrument::InstrumentId;
@@ -42,9 +59,9 @@ use stock_domain::quality::Quality;
 use stock_execution::fill_model::{
     Arm, BOUCHAUD_Y_PPM, CancelCause, FeeSchedule, FillContext, FillIntent, FillKind, FillModel,
     FillModelError, FillOutcome, IdealFillModel, MAX_CARRY_POINTS, MarketPath, MarketPoint, PPM,
-    Ppm, PrecisionTier, QUEUE_SHARE_PPM, QuoteSnapshot, RealisticFillModel, Reason, Remainder,
-    SessionPhase, StressProfile, StressedFillModel, TAKER_IMPACT_PPM, Trade, TradeOrigin,
-    impact_ppm,
+    Ppm, PrecisionTier, QuoteSnapshot, REALISTIC_FILL_RULE_ID, RealisticFillModel, Reason,
+    Remainder, SessionPhase, StressProfile, StressedFillModel, TAKER_IMPACT_PPM, Trade,
+    TradeOrigin, impact_ppm,
 };
 use stock_execution::idempotency::IdempotencyKey;
 use stock_execution::order::{OrderIntent, OrderKind, PackagePin, ScenarioPin, TimeInForce};
@@ -209,6 +226,75 @@ fn limit_buy(qty: i64, limit: i64, tif: TimeInForce) -> FillIntent {
     .expect("intent")
 }
 
+fn limit_sell(qty: i64, limit: i64, tif: TimeInForce) -> FillIntent {
+    FillIntent::new(
+        Side::Sell,
+        FillKind::Limit { limit: won(limit) },
+        shares(qty),
+        tif,
+        NOW_NS,
+    )
+    .expect("intent")
+}
+
+fn market_sell(qty: i64, tif: TimeInForce) -> FillIntent {
+    FillIntent::new(Side::Sell, FillKind::Market, shares(qty), tif, NOW_NS).expect("intent")
+}
+
+/// A single printed trade.
+fn tick(price: i64, size: i64) -> Trade {
+    Trade::new(won(price), shares(size), TradeOrigin::Tick).expect("trade")
+}
+
+/// A bar close standing in for a print.
+fn bar(price: i64, size: i64) -> Trade {
+    Trade::new(won(price), shares(size), TradeOrigin::BarClose).expect("trade")
+}
+
+/// A quote whose quality is stated, for the usable-quote goldens.
+fn graded_quote(bid: i64, ask: i64, size: i64, quality: Quality) -> QuoteSnapshot {
+    QuoteSnapshot::new(won(bid), won(ask), shares(size), shares(size), quality).expect("quote")
+}
+
+/// A continuous point whose quote feed is down: no book, the impact hints, and
+/// a print when one is given.
+fn quoteless(at_ns: i64, trade: Option<Trade>) -> MarketPoint {
+    MarketPoint::new(
+        at_ns,
+        None,
+        trade,
+        SessionPhase::Regular,
+        None,
+        Some(shares(VOLUME_HINT)),
+        Some(ppm(VOLATILITY_PPM)),
+    )
+    .expect("point")
+}
+
+/// A continuous point with a book, the hints and an optional print.
+fn book_point(at_ns: i64, quote_snapshot: QuoteSnapshot, trade: Option<Trade>) -> MarketPoint {
+    MarketPoint::new(
+        at_ns,
+        Some(quote_snapshot),
+        trade,
+        SessionPhase::Regular,
+        None,
+        Some(shares(VOLUME_HINT)),
+        Some(ppm(VOLATILITY_PPM)),
+    )
+    .expect("point")
+}
+
+/// A resting-limit tape: the order joins behind `join` at `t(1)`, then each
+/// later point shows `join` again with the print given, at `t(2)`, `t(3)`, …
+fn resting_tape(join: QuoteSnapshot, prints: &[Trade]) -> MarketPath {
+    let mut points = vec![regular(t(1), join)];
+    for (offset, trade) in (2..).zip(prints) {
+        points.push(regular_with_print(t(offset), join, *trade));
+    }
+    path(points)
+}
+
 /// The stress level these goldens are written against. Stated here, never
 /// compiled into the arm (`STRATEGY.md` §15: no unverified default).
 fn stress() -> StressProfile {
@@ -351,21 +437,22 @@ fn ideal_limit_buy_inside_the_band_fills_at_the_limit() {
     assert!(outcome.notes().is_empty(), "notes {:?}", outcome.notes());
 }
 
-/// REALISTIC LIMIT, resting: no print at the limit would mean no fill, so the
-/// fill comes from a print, and only [`QUEUE_SHARE_PPM`] of it is ours.
+/// REALISTIC LIMIT, resting: the order joins at `t(1)` and fills only from a
+/// print that comes after it. 71,500 improves on the 71,400 bid, so nothing is
+/// queued ahead and the whole 150 printed at `t(2)` is available.
 #[test]
-fn realistic_limit_buy_takes_only_its_queue_share_of_a_print() {
-    let tape = path(vec![regular_with_print(
-        t(1),
-        quote(71_400, 71_600, 500, 500),
-        Trade::new(won(71_500), shares(400), TradeOrigin::Tick).expect("trade"),
-    )]);
+fn realistic_limit_buy_rests_then_fills_from_a_later_print() {
+    let tape = resting_tape(quote(71_400, 71_600, 500, 500), &[tick(71_500, 150)]);
     let intent = limit_buy(100, 71_500, TimeInForce::Day);
     let outcome = evaluate(&RealisticFillModel::new(), &intent, &tape);
 
-    // 400 printed x 25% = 100 ours; the order wanted exactly 100.
-    assert_eq!(fill_rows(&outcome), vec![(t(1), 100, 71_500, 107_250_000)]);
-    assert_eq!(outcome.notes(), [Reason::QueueShareApplied]);
+    // 100 x 71,500 = 7,150,000; x 0.00015 = 1,072.50 KRW.
+    assert_eq!(fill_rows(&outcome), vec![(t(2), 100, 71_500, 107_250_000)]);
+    assert_eq!(outcome.remainder(), Remainder::Filled);
+    assert_eq!(
+        outcome.notes(),
+        [Reason::PriceMovedAway, Reason::QueueAheadConsumed]
+    );
 }
 
 /// REALISTIC LIMIT, marketable: it crosses and takes the offer, capped by the
@@ -379,28 +466,26 @@ fn realistic_limit_buy_above_the_offer_crosses_the_spread() {
     assert_eq!(outcome.notes(), [Reason::LimitCrossedSpread]);
 }
 
-/// STRESSED LIMIT: the queue share is halved and the adverse-selection
+/// STRESSED LIMIT: the same print, halved — the queue ahead is a market fact
+/// and is not stressed, what reaches the order is — and the adverse-selection
 /// assumption is reported rather than baked into the price.
 #[test]
-fn stressed_limit_buy_halves_the_queue_share_and_reports_adverse_selection() {
-    let tape = path(vec![regular_with_print(
-        t(1),
-        quote(71_400, 71_600, 500, 500),
-        Trade::new(won(71_500), shares(400), TradeOrigin::Tick).expect("trade"),
-    )]);
+fn stressed_limit_buy_takes_half_of_the_print_and_reports_adverse_selection() {
+    let tape = resting_tape(quote(71_400, 71_600, 500, 500), &[tick(71_500, 150)]);
     let intent = limit_buy(100, 71_500, TimeInForce::Day);
     let model = StressedFillModel::new(stress());
     let outcome = evaluate(&model, &intent, &tape);
 
-    // 400 x 25% / 2 = 50. 50 x 71,500 = 3,575,000; x 0.00015 = 536.25 KRW.
-    assert_eq!(fill_rows(&outcome), vec![(t(1), 50, 71_500, 53_625_000)]);
+    // 150 / 2 = 75. 75 x 71,500 = 5,362,500; x 0.00015 = 804.375 KRW.
+    assert_eq!(fill_rows(&outcome), vec![(t(2), 75, 71_500, 80_437_500)]);
     assert_eq!(outcome.remainder(), Remainder::Open);
     assert_eq!(
         outcome.notes(),
         [
             Reason::SpreadWidened,
             Reason::LiquidityReduced,
-            Reason::QueueShareApplied,
+            Reason::PriceMovedAway,
+            Reason::QueueAheadConsumed,
             Reason::AdverseSelectionAssumed,
             Reason::PathEndsBeforeDeadline
         ]
@@ -426,6 +511,839 @@ fn a_limit_the_price_moved_away_from_never_fills() {
         outcome.notes(),
         [Reason::PriceMovedAway, Reason::PathEndsBeforeDeadline]
     );
+}
+
+// ───────────────────────────────────── resting limits (realistic_fill.v2)
+
+/// A print through the limit empties the order's price level first: the order
+/// fills at its own limit up to the print's size, whatever was queued ahead.
+/// The same size printed *at* the limit goes to the 500 ahead instead.
+#[test]
+fn a_print_through_the_limit_fills_up_to_its_size_whatever_is_queued_ahead() {
+    // 71,400 is the bid, 500 displayed: 500 ahead of the order.
+    let join = quote(71_400, 71_600, 500, 500);
+    let intent = limit_buy(100, 71_400, TimeInForce::Day);
+    let model = RealisticFillModel::new();
+
+    // Exactly the remainder: filled, at 71,400 and not at the 71,300 print.
+    // 100 x 71,400 = 7,140,000; x 0.00015 = 1,071.00 KRW.
+    let full = evaluate(&model, &intent, &resting_tape(join, &[tick(71_300, 100)]));
+    assert_eq!(fill_rows(&full), vec![(t(2), 100, 71_400, 107_100_000)]);
+    assert_eq!(full.remainder(), Remainder::Filled);
+    assert_eq!(
+        full.notes(),
+        [Reason::PriceMovedAway, Reason::LimitTradedThrough]
+    );
+
+    // One share short: the print's size is the bound. 99 x 71,400 x 0.00015.
+    let short = evaluate(&model, &intent, &resting_tape(join, &[tick(71_300, 99)]));
+    assert_eq!(fill_rows(&short), vec![(t(2), 99, 71_400, 106_029_000)]);
+    assert_eq!(short.remainder(), Remainder::Open);
+
+    // The same 100 at the limit rather than through it: the queue takes it.
+    let at = evaluate(&model, &intent, &resting_tape(join, &[tick(71_400, 100)]));
+    assert_eq!(at.filled(), shares(0));
+    assert_eq!(
+        at.notes(),
+        [
+            Reason::PriceMovedAway,
+            Reason::QueueAheadConsumed,
+            Reason::PathEndsBeforeDeadline
+        ]
+    );
+}
+
+/// A print at the limit goes to the queue ahead first. With 100 displayed at
+/// the bid when the order joined, the order's share of a print is
+/// `print - 100`, never less than nothing.
+#[test]
+fn a_print_at_the_limit_fills_only_what_the_queue_ahead_leaves() {
+    let join = quote(71_400, 71_600, 100, 100);
+    let intent = limit_buy(100, 71_400, TimeInForce::Day);
+
+    for (printed, expected) in [
+        (60, vec![]),
+        // The boundary: a print exactly the size of the queue clears it and
+        // reaches nobody behind it; one share more reaches the order.
+        (100, vec![]),
+        (101, vec![(t(2), 1, 71_400, 1_071_000)]),
+        // 160 - 100 = 60. 60 x 71,400 = 4,284,000; x 0.00015 = 642.60 KRW.
+        (160, vec![(t(2), 60, 71_400, 64_260_000)]),
+    ] {
+        let outcome = evaluate(
+            &RealisticFillModel::new(),
+            &intent,
+            &resting_tape(join, &[tick(71_400, printed)]),
+        );
+        assert_eq!(fill_rows(&outcome), expected, "print of {printed}");
+        assert_eq!(outcome.remainder(), Remainder::Open, "print of {printed}");
+        assert_eq!(
+            outcome.notes(),
+            [
+                Reason::PriceMovedAway,
+                Reason::QueueAheadConsumed,
+                Reason::PathEndsBeforeDeadline
+            ],
+            "print of {printed}"
+        );
+    }
+}
+
+/// 71,500 improves on the 71,400 bid: nobody was displayed at that price, so
+/// the order is first in line. The same 40 printed at the bid, behind the 40
+/// displayed there, never reaches it.
+#[test]
+fn a_limit_that_improves_on_the_best_has_nothing_ahead_of_it() {
+    let improved = evaluate(
+        &RealisticFillModel::new(),
+        &limit_buy(100, 71_500, TimeInForce::Day),
+        &resting_tape(quote(71_400, 71_600, 500, 500), &[tick(71_500, 40)]),
+    );
+    // 40 x 71,500 = 2,860,000; x 0.00015 = 429.00 KRW.
+    assert_eq!(fill_rows(&improved), vec![(t(2), 40, 71_500, 42_900_000)]);
+
+    let behind = evaluate(
+        &RealisticFillModel::new(),
+        &limit_buy(100, 71_400, TimeInForce::Day),
+        &resting_tape(quote(71_400, 71_600, 40, 500), &[tick(71_400, 40)]),
+    );
+    assert_eq!(behind.filled(), shares(0));
+}
+
+/// 71,300 sits below the 71,400 bid, where an L1 tape shows no size: a print
+/// at 71,300 cannot be shown to reach the order. Once a quote shows 71,300 at
+/// the best, all 20 shown there are taken to be ahead of the order, and the
+/// next print at 71,300 fills what they leave. A best that falls below the
+/// limit shows nobody resting at it, so the queue is empty; and a print through
+/// the limit fills it whatever was known.
+#[test]
+fn a_limit_deeper_than_the_best_takes_the_first_size_shown_as_its_queue() {
+    let intent = limit_buy(100, 71_300, TimeInForce::Day);
+    let model = RealisticFillModel::new();
+
+    let shown_later = path(vec![
+        regular(t(1), quote(71_400, 71_600, 500, 500)),
+        regular_with_print(t(2), quote(71_400, 71_600, 500, 500), tick(71_300, 1_000)),
+        regular(t(3), quote(71_300, 71_500, 20, 500)),
+        regular_with_print(t(4), quote(71_300, 71_500, 20, 500), tick(71_300, 50)),
+    ]);
+    let outcome = evaluate(&model, &intent, &shown_later);
+    // 50 printed, 20 ahead: 30 x 71,300 = 2,139,000; x 0.00015 = 320.85 KRW.
+    assert_eq!(fill_rows(&outcome), vec![(t(4), 30, 71_300, 32_085_000)]);
+    assert_eq!(outcome.remainder(), Remainder::Open);
+    assert_eq!(
+        outcome.notes(),
+        [
+            Reason::PriceMovedAway,
+            Reason::QueueUnobservable,
+            Reason::QueueAheadConsumed,
+            Reason::PathEndsBeforeDeadline
+        ]
+    );
+
+    // The bid falls to 71,200: nobody rests at 71,300, so the 40 printed there
+    // next are all the order's. 40 x 71,300 = 2,852,000.
+    let emptied = path(vec![
+        regular(t(1), quote(71_400, 71_600, 500, 500)),
+        regular(t(2), quote(71_200, 71_400, 500, 500)),
+        regular_with_print(t(3), quote(71_200, 71_400, 500, 500), tick(71_300, 40)),
+    ]);
+    let outcome = evaluate(&model, &intent, &emptied);
+    assert_eq!(fill_rows(&outcome), vec![(t(3), 40, 71_300, 42_780_000)]);
+
+    // Never shown, then traded through: the whole order at 71,300.
+    let through = path(vec![
+        regular(t(1), quote(71_400, 71_600, 500, 500)),
+        regular_with_print(t(2), quote(71_100, 71_400, 500, 500), tick(71_200, 1_000)),
+    ]);
+    let outcome = evaluate(&model, &intent, &through);
+    // 100 x 71,300 = 7,130,000; x 0.00015 = 1,069.50 KRW.
+    assert_eq!(fill_rows(&outcome), vec![(t(2), 100, 71_300, 106_950_000)]);
+    assert_eq!(outcome.remainder(), Remainder::Filled);
+}
+
+/// The risk-averse queue: every later sight of the limit's price at the best
+/// caps the queue at the size shown, and a size that grows never lengthens it
+/// — whoever arrived after the order stands behind it. A point's print is
+/// applied before the size that point shows, so one print never shortens the
+/// queue twice.
+#[test]
+fn the_queue_ahead_shrinks_with_the_size_shown_and_never_grows() {
+    let intent = limit_buy(100, 71_400, TimeInForce::Day);
+    let model = RealisticFillModel::new();
+
+    // 100 ahead; the bid then shows 30, so at most 30 are: 50 printed leaves
+    // 20 for the order. 20 x 71,400 = 1,428,000; x 0.00015 = 214.20 KRW.
+    let shrunk = evaluate(
+        &model,
+        &intent,
+        &path(vec![
+            regular(t(1), quote(71_400, 71_600, 100, 100)),
+            regular(t(2), quote(71_400, 71_600, 30, 100)),
+            regular_with_print(t(3), quote(71_400, 71_600, 30, 100), tick(71_400, 50)),
+        ]),
+    );
+    assert_eq!(fill_rows(&shrunk), vec![(t(3), 20, 71_400, 21_420_000)]);
+
+    // 30 ahead; the bid then shows 500. The same 50 still leaves 20.
+    let grown = evaluate(
+        &model,
+        &intent,
+        &path(vec![
+            regular(t(1), quote(71_400, 71_600, 30, 100)),
+            regular(t(2), quote(71_400, 71_600, 500, 100)),
+            regular_with_print(t(3), quote(71_400, 71_600, 500, 100), tick(71_400, 50)),
+        ]),
+    );
+    assert_eq!(fill_rows(&grown), vec![(t(3), 20, 71_400, 21_420_000)]);
+
+    // 100 ahead; one point prints 40 and shows 30. The print goes first
+    // (100 -> 60, nothing for the order), then the size caps the queue at 30,
+    // so the next 40 leaves 10. Reading the size first would have filled 10
+    // at t(2) and 40 at t(3) off the same depletion.
+    let ordered = evaluate(
+        &model,
+        &intent,
+        &path(vec![
+            regular(t(1), quote(71_400, 71_600, 100, 100)),
+            regular_with_print(t(2), quote(71_400, 71_600, 30, 100), tick(71_400, 40)),
+            regular_with_print(t(3), quote(71_400, 71_600, 30, 100), tick(71_400, 40)),
+        ]),
+    );
+    assert_eq!(fill_rows(&ordered), vec![(t(3), 10, 71_400, 10_710_000)]);
+
+    // 30 ahead, then a point with no usable quote: nothing there re-reads the
+    // queue, and a tick at the limit still works it off — 50 printed leave 20,
+    // on the print alone. 20 x 71,400 = 1,428,000; x 0.00015 = 214.20 KRW.
+    let unquoted = evaluate(
+        &model,
+        &intent,
+        &path(vec![
+            regular(t(1), quote(71_400, 71_600, 30, 100)),
+            quoteless(t(2), Some(tick(71_400, 50))),
+        ]),
+    );
+    assert_eq!(fill_rows(&unquoted), vec![(t(2), 20, 71_400, 21_420_000)]);
+    assert_eq!(unquoted.precision(), PrecisionTier::TradeOnly);
+    assert_eq!(
+        unquoted.notes(),
+        [
+            Reason::PrecisionTradeOnly,
+            Reason::PriceMovedAway,
+            Reason::LimitWithoutQuote,
+            Reason::QueueAheadConsumed,
+            Reason::PathEndsBeforeDeadline
+        ]
+    );
+}
+
+/// A limit that crosses for part of its size is in the book from that point:
+/// its remainder rests at the limit, better than the 71,400 bid, with nobody
+/// ahead, so a print at the limit on the very next point is its own.
+#[test]
+fn a_limit_that_crosses_in_part_rests_its_remainder_from_that_point() {
+    let outcome = evaluate(
+        &RealisticFillModel::new(),
+        &limit_buy(300, 71_600, TimeInForce::Day),
+        &path(vec![
+            regular(t(1), quote(71_400, 71_600, 500, 100)),
+            regular_with_print(t(2), quote(71_400, 71_700, 500, 100), tick(71_600, 50)),
+        ]),
+    );
+
+    // 100 taken at the offer, then 50 of the print at the limit.
+    // 100 x 71,600 = 7,160,000 and 50 x 71,600 = 3,580,000; x 0.00015 each.
+    assert_eq!(
+        fill_rows(&outcome),
+        vec![
+            (t(1), 100, 71_600, 107_400_000),
+            (t(2), 50, 71_600, 53_700_000),
+        ]
+    );
+    assert_eq!(outcome.remainder(), Remainder::Open);
+    assert_eq!(
+        outcome.notes(),
+        [
+            Reason::LimitCrossedSpread,
+            Reason::QueueAheadConsumed,
+            Reason::PathEndsBeforeDeadline
+        ]
+    );
+}
+
+/// A limit that meets no usable quote — a replay of bars alone, or a book that
+/// is not `HEALTHY` — cannot be judged marketable and is never refused: it
+/// rests with its queue unobservable, a print at the limit fills nothing, and
+/// a print through it fills it at that print's tier.
+#[test]
+fn a_limit_without_a_usable_quote_rests_and_fills_only_through() {
+    let intent = limit_buy(100, 71_500, TimeInForce::Day);
+    let model = RealisticFillModel::new();
+
+    // Bars only: a bar at the limit fills nothing; a bar below it is a trade
+    // through it — the whole order at 71,500, on bar evidence.
+    let bars = path(vec![
+        quoteless(t(1), Some(bar(71_600, 1_000))),
+        quoteless(t(2), Some(bar(71_500, 1_000))),
+        quoteless(t(3), Some(bar(71_400, 1_000))),
+    ]);
+    let filled = evaluate(&model, &intent, &bars);
+    assert_eq!(fill_rows(&filled), vec![(t(3), 100, 71_500, 107_250_000)]);
+    assert_eq!(filled.precision(), PrecisionTier::BarOnly);
+    assert_eq!(
+        filled.notes(),
+        [
+            Reason::PrecisionBarOnly,
+            Reason::LimitWithoutQuote,
+            Reason::PriceMovedAway,
+            Reason::BarPrintAtLimit,
+            Reason::LimitTradedThrough
+        ]
+    );
+    let at_limit = evaluate(
+        &model,
+        &intent,
+        &path(vec![
+            quoteless(t(1), Some(bar(71_600, 1_000))),
+            quoteless(t(2), Some(bar(71_500, 1_000))),
+        ]),
+    );
+    assert_eq!(at_limit.filled(), shares(0));
+    assert_eq!(at_limit.remainder(), Remainder::Open);
+
+    // Ticks and no book: at the limit the queue was never shown; through it
+    // the fill stands at trade precision. 60 x 71,500 = 4,290,000.
+    let ticks = evaluate(
+        &model,
+        &intent,
+        &path(vec![
+            quoteless(t(1), None),
+            quoteless(t(2), Some(tick(71_500, 1_000))),
+            quoteless(t(3), Some(tick(71_400, 60))),
+        ]),
+    );
+    assert_eq!(fill_rows(&ticks), vec![(t(3), 60, 71_500, 64_350_000)]);
+    assert_eq!(ticks.precision(), PrecisionTier::TradeOnly);
+    assert!(ticks.notes().contains(&Reason::QueueUnobservable));
+
+    // A STALE book whose offer would make a 71,600 limit marketable is not
+    // read: no cross, and the next print through the limit fills it at the
+    // limit, on the print alone. 100 x 71,600 = 7,160,000.
+    let stale = evaluate(
+        &model,
+        &limit_buy(100, 71_600, TimeInForce::Day),
+        &path(vec![
+            book_point(
+                t(1),
+                graded_quote(71_400, 71_600, 500, Quality::Stale),
+                None,
+            ),
+            book_point(
+                t(2),
+                graded_quote(71_400, 71_600, 500, Quality::Stale),
+                Some(tick(71_500, 1_000)),
+            ),
+        ]),
+    );
+    assert_eq!(fill_rows(&stale), vec![(t(2), 100, 71_600, 107_400_000)]);
+    assert_eq!(stale.precision(), PrecisionTier::TradeOnly);
+    assert_eq!(
+        stale.notes(),
+        [
+            Reason::LimitWithoutQuote,
+            Reason::PriceMovedAway,
+            Reason::LimitTradedThrough,
+            Reason::PrecisionTradeOnly
+        ]
+    );
+
+    for model in arms() {
+        assert!(
+            model.evaluate(&intent, &bars, &ctx()).is_ok(),
+            "arm {} must not refuse a quote-less limit",
+            model.arm()
+        );
+    }
+}
+
+/// A bar close is not a print the queue can be worked against: at the limit it
+/// fills nothing where a tick of the same size fills in full. Through the
+/// limit it is still a trade that happened, so it fills — and the outcome says
+/// it rests on a bar.
+#[test]
+fn a_bar_close_at_the_limit_is_not_counted_and_one_through_it_is_bar_grade() {
+    let join = quote(71_400, 71_600, 500, 500);
+    // Improves on the bid: nothing ahead, so only the print's origin decides.
+    let intent = limit_buy(100, 71_500, TimeInForce::Day);
+    let model = RealisticFillModel::new();
+
+    let at_bar = evaluate(&model, &intent, &resting_tape(join, &[bar(71_500, 1_000)]));
+    assert_eq!(at_bar.filled(), shares(0));
+    assert_eq!(
+        at_bar.notes(),
+        [
+            Reason::PriceMovedAway,
+            Reason::BarPrintAtLimit,
+            Reason::PathEndsBeforeDeadline
+        ]
+    );
+
+    let at_tick = evaluate(&model, &intent, &resting_tape(join, &[tick(71_500, 1_000)]));
+    assert_eq!(fill_rows(&at_tick), vec![(t(2), 100, 71_500, 107_250_000)]);
+    assert_eq!(at_tick.precision(), PrecisionTier::Quote);
+
+    let through_bar = evaluate(&model, &intent, &resting_tape(join, &[bar(71_400, 1_000)]));
+    assert_eq!(
+        fill_rows(&through_bar),
+        vec![(t(2), 100, 71_500, 107_250_000)]
+    );
+    assert_eq!(through_bar.precision(), PrecisionTier::BarOnly);
+    assert_eq!(
+        through_bar.notes(),
+        [
+            Reason::PriceMovedAway,
+            Reason::LimitTradedThrough,
+            Reason::PrecisionBarOnly
+        ]
+    );
+}
+
+/// The sell side, mirrored: the queue is the displayed offer, a print *above*
+/// a sell limit is through it, and a sell below the offer improves on it.
+/// A sell pays commission and tax: `notional x 215` at scale 5.
+#[test]
+fn a_resting_sell_mirrors_the_buy() {
+    let join = quote(71_400, 71_600, 100, 100);
+    let model = RealisticFillModel::new();
+
+    // At the offer, 100 ahead: 160 - 100 = 60. 60 x 71,600 = 4,296,000.
+    let queued = evaluate(
+        &model,
+        &limit_sell(100, 71_600, TimeInForce::Day),
+        &resting_tape(join, &[tick(71_600, 160)]),
+    );
+    assert_eq!(fill_rows(&queued), vec![(t(2), 60, 71_600, 923_640_000)]);
+
+    // Through: 100 printed at 71,700 fills the whole order at 71,600.
+    let through = evaluate(
+        &model,
+        &limit_sell(100, 71_600, TimeInForce::Day),
+        &resting_tape(join, &[tick(71_700, 100)]),
+    );
+    assert_eq!(
+        fill_rows(&through),
+        vec![(t(2), 100, 71_600, 1_539_400_000)]
+    );
+
+    // Improves on the offer: nothing ahead. 40 x 71,500 = 2,860,000.
+    let improved = evaluate(
+        &model,
+        &limit_sell(100, 71_500, TimeInForce::Day),
+        &resting_tape(join, &[tick(71_500, 40)]),
+    );
+    assert_eq!(fill_rows(&improved), vec![(t(2), 40, 71_500, 614_900_000)]);
+
+    // Deeper than the offer: the size ahead was never shown.
+    let deeper = evaluate(
+        &model,
+        &limit_sell(100, 71_700, TimeInForce::Day),
+        &resting_tape(join, &[tick(71_700, 1_000)]),
+    );
+    assert_eq!(deeper.filled(), shares(0));
+    assert!(deeper.notes().contains(&Reason::QueueUnobservable));
+}
+
+/// The queue ahead is worked off across prints, and the order fills behind it:
+/// 100 ahead; 60 leaves 40; 70 clears it and leaves 30 for the order; then 50,
+/// then the last 20 of a 50.
+#[test]
+fn the_queue_ahead_is_worked_off_across_prints() {
+    let outcome = evaluate(
+        &RealisticFillModel::new(),
+        &limit_buy(100, 71_400, TimeInForce::Day),
+        &resting_tape(
+            quote(71_400, 71_600, 100, 100),
+            &[
+                tick(71_400, 60),
+                tick(71_400, 70),
+                tick(71_400, 50),
+                tick(71_400, 50),
+            ],
+        ),
+    );
+
+    assert_eq!(
+        fill_rows(&outcome),
+        vec![
+            (t(3), 30, 71_400, 32_130_000),
+            (t(4), 50, 71_400, 53_550_000),
+            (t(5), 20, 71_400, 21_420_000),
+        ]
+    );
+    assert_eq!(outcome.remainder(), Remainder::Filled);
+    assert_eq!(
+        outcome.notes(),
+        [Reason::PriceMovedAway, Reason::QueueAheadConsumed]
+    );
+}
+
+/// The point a limit joins at cannot say whether its print came before the
+/// order arrived, so the tie goes against the order — at the limit or through
+/// it. One point later the same print is evidence.
+#[test]
+fn a_print_on_the_point_a_limit_joins_at_is_not_counted() {
+    let join = quote(71_400, 71_600, 500, 500);
+    let intent = limit_buy(100, 71_500, TimeInForce::Day);
+
+    for print in [tick(71_500, 400), tick(71_300, 400)] {
+        let outcome = evaluate(
+            &RealisticFillModel::new(),
+            &intent,
+            &path(vec![regular_with_print(t(1), join, print)]),
+        );
+        assert_eq!(outcome.filled(), shares(0), "print at {:?}", print.price());
+        assert_eq!(outcome.remainder(), Remainder::Open);
+        assert_eq!(
+            outcome.notes(),
+            [
+                Reason::PrintAtArrivalIgnored,
+                Reason::PathEndsBeforeDeadline
+            ]
+        );
+    }
+
+    let later = evaluate(
+        &RealisticFillModel::new(),
+        &intent,
+        &resting_tape(join, &[tick(71_500, 400)]),
+    );
+    assert_eq!(fill_rows(&later), vec![(t(2), 100, 71_500, 107_250_000)]);
+}
+
+/// `IMP-80` §7: IOC and FOK take what is immediately executable. A limit that
+/// cannot cross is not; the print beside it on the same point is not liquidity
+/// it met.
+#[test]
+fn a_limit_ioc_or_fok_that_cannot_cross_fills_nothing() {
+    let tape = path(vec![regular_with_print(
+        t(1),
+        quote(71_400, 71_600, 500, 500),
+        tick(71_500, 400),
+    )]);
+    for (tif, cause) in [
+        (TimeInForce::Ioc, CancelCause::Ioc),
+        (TimeInForce::Fok, CancelCause::Fok),
+    ] {
+        let outcome = evaluate(
+            &RealisticFillModel::new(),
+            &limit_buy(100, 71_500, tif),
+            &tape,
+        );
+        assert!(outcome.fills().is_empty(), "{cause}");
+        assert_eq!(outcome.remainder(), Remainder::Cancelled(cause));
+    }
+}
+
+/// The stressed arm divides what reaches the order and never the queue ahead,
+/// so on every resting tape it takes no more than the realistic arm, at the
+/// same limit price.
+#[test]
+fn the_stressed_arm_never_takes_more_from_a_print_than_the_realistic_arm() {
+    let join = quote(71_400, 71_600, 100, 100);
+    let cases = [
+        // At the limit, 100 ahead: 60 vs 30.
+        (
+            limit_buy(100, 71_400, TimeInForce::Day),
+            vec![tick(71_400, 160)],
+            vec![(t(2), 60, 71_400, 64_260_000)],
+            vec![(t(2), 30, 71_400, 32_130_000)],
+        ),
+        // Through: 100 vs 50.
+        (
+            limit_buy(100, 71_400, TimeInForce::Day),
+            vec![tick(71_300, 100)],
+            vec![(t(2), 100, 71_400, 107_100_000)],
+            vec![(t(2), 50, 71_400, 53_550_000)],
+        ),
+        // Nothing ahead, two prints: 40 + 40 vs 20 + 20.
+        (
+            limit_buy(100, 71_500, TimeInForce::Day),
+            vec![tick(71_500, 40), tick(71_500, 40)],
+            vec![
+                (t(2), 40, 71_500, 42_900_000),
+                (t(3), 40, 71_500, 42_900_000),
+            ],
+            vec![
+                (t(2), 20, 71_500, 21_450_000),
+                (t(3), 20, 71_500, 21_450_000),
+            ],
+        ),
+        // The sell at the offer: 60 vs 30.
+        (
+            limit_sell(100, 71_600, TimeInForce::Day),
+            vec![tick(71_600, 160)],
+            vec![(t(2), 60, 71_600, 923_640_000)],
+            vec![(t(2), 30, 71_600, 461_820_000)],
+        ),
+    ];
+    for (intent, prints, realistic_rows, stressed_rows) in cases {
+        let tape = resting_tape(join, &prints);
+        let realistic = evaluate(&RealisticFillModel::new(), &intent, &tape);
+        let stressed = evaluate(&StressedFillModel::new(stress()), &intent, &tape);
+
+        assert_eq!(fill_rows(&realistic), realistic_rows);
+        assert_eq!(fill_rows(&stressed), stressed_rows);
+        assert!(
+            stressed.filled().raw() <= realistic.filled().raw(),
+            "stressed {} > realistic {}",
+            stressed.filled().raw(),
+            realistic.filled().raw()
+        );
+        assert!(stressed.notes().contains(&Reason::AdverseSelectionAssumed));
+    }
+}
+
+// ───────────────────────────────────── MARKET without a usable quote
+
+/// A protective market sell that preflight passed with the quote feed down:
+/// it executes against the next print, at the print price less the impact
+/// term, and never refuses for want of a book.
+#[test]
+fn a_market_sell_without_a_quote_takes_the_next_print() {
+    let tape = path(vec![
+        quoteless(t(1), None),
+        quoteless(t(2), Some(tick(71_500, 1_000))),
+    ]);
+    let intent = market_sell(100, TimeInForce::Day);
+
+    // 71,500 - ceil(71,500 x 200 / 1e6) = 71,485 -> down to 71,400.
+    // 100 x 71,400 = 7,140,000; x 215 = 1,535,100,000.
+    let realistic = evaluate(&RealisticFillModel::new(), &intent, &tape);
+    assert_eq!(
+        fill_rows(&realistic),
+        vec![(t(2), 100, 71_400, 1_535_100_000)]
+    );
+    assert_eq!(realistic.remainder(), Remainder::Filled);
+    assert_eq!(realistic.precision(), PrecisionTier::TradeOnly);
+    assert_eq!(
+        realistic.notes(),
+        [
+            Reason::PrecisionTradeOnly,
+            Reason::MarketWithoutQuote,
+            Reason::MarketImpactApplied
+        ]
+    );
+
+    let ideal = evaluate(&IdealFillModel::new(), &intent, &tape);
+    assert_eq!(fill_rows(&ideal), vec![(t(2), 100, 71_500, 1_537_250_000)]);
+    assert_eq!(
+        ideal.notes(),
+        [Reason::PrecisionTradeOnly, Reason::MarketWithoutQuote]
+    );
+
+    // No spread to widen; the print's 1,000 halves to 500, still enough.
+    let stressed = evaluate(&StressedFillModel::new(stress()), &intent, &tape);
+    assert_eq!(
+        fill_rows(&stressed),
+        vec![(t(2), 100, 71_400, 1_535_100_000)]
+    );
+    assert_eq!(
+        stressed.notes(),
+        [
+            Reason::PrecisionTradeOnly,
+            Reason::MarketWithoutQuote,
+            Reason::LiquidityReduced,
+            Reason::MarketImpactApplied
+        ]
+    );
+}
+
+/// No print after the order, no fill: the order stays open, and once the tape
+/// covers the session end it dies there. Nothing is priced off thin air.
+#[test]
+fn a_market_order_with_no_print_after_it_stays_unfilled() {
+    let tape = path(vec![quoteless(t(1), None), quoteless(t(2), None)]);
+    let intent = market_sell(100, TimeInForce::Day);
+
+    for model in arms() {
+        let outcome = evaluate(model.as_ref(), &intent, &tape);
+        assert!(outcome.fills().is_empty(), "arm {}", model.arm());
+        assert_eq!(outcome.remainder(), Remainder::Open, "arm {}", model.arm());
+        // No priced point at all: the most conservative label.
+        assert_eq!(outcome.precision(), PrecisionTier::BarOnly);
+        assert!(outcome.notes().contains(&Reason::MarketWithoutQuote));
+    }
+    let realistic = evaluate(&RealisticFillModel::new(), &intent, &tape);
+    assert_eq!(
+        realistic.notes(),
+        [
+            Reason::PrecisionBarOnly,
+            Reason::MarketWithoutQuote,
+            Reason::PathEndsBeforeDeadline
+        ]
+    );
+
+    let at_session_end = RealisticFillModel::new()
+        .evaluate(&intent, &tape, &ctx_with(t(2), None))
+        .expect("outcome");
+    assert_conserved(&at_session_end, 100);
+    assert_eq!(
+        at_session_end.remainder(),
+        Remainder::Cancelled(CancelCause::SessionEnd)
+    );
+}
+
+/// A quote that is not `HEALTHY` is not a price: the MARKET order takes the
+/// print instead, and the outcome drops to print precision. A `HEALTHY` quote
+/// on the same point keeps the book rule exactly as before.
+#[test]
+fn a_market_order_prices_off_the_print_when_the_quote_is_not_healthy() {
+    let intent = market_buy(100, TimeInForce::Day);
+    for quality in Quality::ALL {
+        let tape = path(vec![book_point(
+            t(1),
+            graded_quote(71_400, 71_600, 500, quality),
+            Some(tick(71_500, 1_000)),
+        )]);
+        let realistic = evaluate(&RealisticFillModel::new(), &intent, &tape);
+        let ideal = evaluate(&IdealFillModel::new(), &intent, &tape);
+
+        if quality == Quality::Healthy {
+            // The offer plus impact, and the mid.
+            assert_eq!(
+                fill_rows(&realistic),
+                vec![(t(1), 100, 71_700, 107_550_000)]
+            );
+            assert_eq!(realistic.precision(), PrecisionTier::Quote);
+            assert_eq!(realistic.notes(), [Reason::MarketImpactApplied]);
+            assert_eq!(fill_rows(&ideal), vec![(t(1), 100, 71_500, 107_250_000)]);
+            assert_eq!(ideal.precision(), PrecisionTier::Quote);
+        } else {
+            // 71,500 + ceil(71,500 x 200 / 1e6) = 71,515 -> up to 71,600.
+            assert_eq!(
+                fill_rows(&realistic),
+                vec![(t(1), 100, 71_600, 107_400_000)],
+                "{quality}"
+            );
+            assert_eq!(realistic.precision(), PrecisionTier::TradeOnly, "{quality}");
+            assert_eq!(
+                realistic.notes(),
+                [
+                    Reason::MarketWithoutQuote,
+                    Reason::PrecisionTradeOnly,
+                    Reason::MarketImpactApplied
+                ],
+                "{quality}"
+            );
+            assert_eq!(
+                fill_rows(&ideal),
+                vec![(t(1), 100, 71_500, 107_250_000)],
+                "{quality}"
+            );
+            assert_eq!(ideal.precision(), PrecisionTier::TradeOnly, "{quality}");
+        }
+    }
+}
+
+/// Each point's print is one slice: the remainder carries to the next print
+/// and pays impact on its own size, and the carry budget still stops the walk.
+/// IOC takes the first print's size and no more; FOK takes nothing short.
+#[test]
+fn a_quote_less_market_order_carries_across_prints_within_the_budget() {
+    let tape = path(vec![
+        quoteless(t(1), Some(tick(71_500, 100))),
+        quoteless(t(2), Some(tick(71_600, 100))),
+        quoteless(t(3), Some(tick(71_700, 100))),
+    ]);
+    let outcome = evaluate(
+        &RealisticFillModel::new(),
+        &market_buy(300, TimeInForce::Day),
+        &tape,
+    );
+    // 300 -> 274 ppm on 71,500 = +20 -> 71,520 -> 71,600
+    // 200 -> 242 ppm on 71,600 = +18 -> 71,618 -> 71,700
+    // 100 -> 200 ppm on 71,700 = +15 -> 71,715 -> 71,800
+    assert_eq!(
+        fill_rows(&outcome),
+        vec![
+            (t(1), 100, 71_600, 107_400_000),
+            (t(2), 100, 71_700, 107_550_000),
+            (t(3), 100, 71_800, 107_700_000),
+        ]
+    );
+    assert_eq!(outcome.remainder(), Remainder::Filled);
+
+    let long = path(
+        (1..=6)
+            .map(|n| quoteless(t(n), Some(tick(71_500, 100))))
+            .collect(),
+    );
+    let outcome = evaluate(
+        &RealisticFillModel::new(),
+        &market_buy(600, TimeInForce::Day),
+        &long,
+    );
+    assert_eq!(outcome.fills().len(), MAX_CARRY_POINTS);
+    assert_eq!(
+        outcome.remainder(),
+        Remainder::Cancelled(CancelCause::CarryExhausted)
+    );
+
+    let short_print = path(vec![
+        quoteless(t(1), Some(tick(71_500, 60))),
+        quoteless(t(2), Some(tick(71_500, 1_000))),
+    ]);
+    // 100 -> 200 ppm -> 71,515 -> 71,600; only the 60 printed.
+    let ioc = evaluate(
+        &RealisticFillModel::new(),
+        &market_buy(100, TimeInForce::Ioc),
+        &short_print,
+    );
+    assert_eq!(fill_rows(&ioc), vec![(t(1), 60, 71_600, 64_440_000)]);
+    assert_eq!(ioc.remainder(), Remainder::Cancelled(CancelCause::Ioc));
+    let fok = evaluate(
+        &RealisticFillModel::new(),
+        &market_buy(100, TimeInForce::Fok),
+        &short_print,
+    );
+    assert!(fok.fills().is_empty());
+    assert_eq!(fok.remainder(), Remainder::Cancelled(CancelCause::Fok));
+}
+
+/// Without a quote the arms still order by cost: the ideal print, the print
+/// plus impact, and the stressed arm — which has no spread to widen — at the
+/// realistic price, never better.
+#[test]
+fn the_three_arms_stay_cost_ordered_without_a_quote() {
+    let tape = path(vec![quoteless(t(1), Some(tick(71_500, 1_000)))]);
+    for intent in [
+        market_buy(100, TimeInForce::Day),
+        market_sell(100, TimeInForce::Day),
+    ] {
+        let outcomes: Vec<FillOutcome> = arms()
+            .into_iter()
+            .map(|model| evaluate(model.as_ref(), &intent, &tape))
+            .collect();
+        for outcome in &outcomes {
+            assert_eq!(outcome.filled(), shares(100), "all three must fill whole");
+        }
+        let notionals: Vec<i128> = outcomes
+            .iter()
+            .map(|outcome| outcome.notional_raw().expect("notional"))
+            .collect();
+        let ordered = match intent.side() {
+            Side::Buy => notionals[0] <= notionals[1] && notionals[1] <= notionals[2],
+            Side::Sell => notionals[0] >= notionals[1] && notionals[1] >= notionals[2],
+        };
+        assert!(
+            ordered,
+            "{:?}: ideal {} / realistic {} / stressed {}",
+            intent.side(),
+            notionals[0],
+            notionals[1],
+            notionals[2]
+        );
+    }
 }
 
 // ───────────────────────────────────────────────── partial fill / carry
@@ -593,33 +1511,82 @@ fn a_tape_that_ends_before_the_order_reports_no_evidence() {
 
 // ───────────────────────────────────────────────── session structure
 
-/// No auction price, no auction fill, and no falling back to the book.
+/// No auction price, no auction fill, and no falling back to the book beside
+/// it — but no lost order either. The point fills nothing and says why; the
+/// order stays live and fills at the next continuous point, or, when the tape
+/// covers the session end (a closing call with no price on the tape), is
+/// cancelled there like any `DAY` remainder. Every arm alike.
 #[test]
-fn an_auction_without_a_price_is_refused_by_every_arm() {
-    let tape = path(vec![
+fn an_auction_without_a_price_fills_nothing_and_keeps_the_order_live() {
+    let unpriced = |at_ns: i64, session: SessionPhase| {
         MarketPoint::new(
-            t(1),
+            at_ns,
             Some(quote(71_400, 71_600, 500, 500)),
             None,
-            SessionPhase::OpeningAuction,
+            session,
             None,
             Some(shares(VOLUME_HINT)),
             Some(ppm(VOLATILITY_PPM)),
         )
-        .expect("point"),
-    ]);
+        .expect("point")
+    };
     let intent = market_buy(100, TimeInForce::Day);
 
+    // The opening call has no price; the order fills at the first regular
+    // point, each arm at its own price.
+    let then_regular = path(vec![
+        unpriced(t(1), SessionPhase::OpeningAuction),
+        regular(t(2), quote(71_400, 71_600, 500, 500)),
+    ]);
+    let expected = [
+        (Arm::Ideal, 71_500, 107_250_000),
+        (Arm::Realistic, 71_700, 107_550_000),
+        (Arm::Stressed, 71_800, 107_700_000),
+    ];
+    for (model, (arm, price, fee)) in arms().into_iter().zip(expected) {
+        let outcome = evaluate(model.as_ref(), &intent, &then_regular);
+        assert_eq!(outcome.arm(), arm);
+        assert_eq!(
+            fill_rows(&outcome),
+            vec![(t(2), 100, price, fee)],
+            "arm {arm}"
+        );
+        assert_eq!(
+            outcome.notes().first(),
+            Some(&Reason::AuctionUnobserved),
+            "arm {arm}"
+        );
+    }
+
+    // The closing call has no price and the tape covers the session end: the
+    // remainder dies there, and no arm invents the match.
+    let closing = path(vec![
+        unpriced(t(1), SessionPhase::ClosingAuction),
+        bare(t(2), SessionPhase::Closed),
+    ]);
     for model in arms() {
-        let err = model
-            .evaluate(&intent, &tape, &ctx())
-            .expect_err("auction with no price");
-        assert_eq!(err, FillModelError::NoAuctionData { at_ns: t(1) });
+        let outcome = model
+            .evaluate(&intent, &closing, &ctx_with(t(2), None))
+            .expect("outcome");
+        assert_conserved(&outcome, 100);
+        assert!(outcome.fills().is_empty(), "arm {}", model.arm());
+        assert_eq!(
+            outcome.remainder(),
+            Remainder::Cancelled(CancelCause::SessionEnd),
+            "arm {}",
+            model.arm()
+        );
+        assert_eq!(
+            outcome.notes(),
+            [Reason::AuctionUnobserved, Reason::ClosedSessionIgnored],
+            "arm {}",
+            model.arm()
+        );
     }
 }
 
 /// With a price, the auction fills at that one price and says that the size was
-/// an assumption.
+/// an assumption — in every arm.
 #[test]
 fn an_auction_fills_at_the_auction_price_and_flags_the_unknown_size() {
     let tape = path(vec![auction(
@@ -628,18 +1595,27 @@ fn an_auction_fills_at_the_auction_price_and_flags_the_unknown_size() {
         Some(71_000),
     )]);
     let intent = market_buy(100, TimeInForce::Day);
-    let outcome = evaluate(&RealisticFillModel::new(), &intent, &tape);
 
-    assert_eq!(fill_rows(&outcome), vec![(t(1), 100, 71_000, 106_500_000)]);
-    assert_eq!(outcome.precision(), PrecisionTier::TradeOnly);
-    assert_eq!(
-        outcome.notes(),
-        [
-            Reason::PrecisionTradeOnly,
-            Reason::AuctionFill,
-            Reason::AuctionSizeUnknown
-        ]
-    );
+    for model in arms() {
+        let outcome = evaluate(model.as_ref(), &intent, &tape);
+        assert_eq!(
+            fill_rows(&outcome),
+            vec![(t(1), 100, 71_000, 106_500_000)],
+            "arm {}",
+            model.arm()
+        );
+        assert_eq!(outcome.precision(), PrecisionTier::TradeOnly);
+        assert_eq!(
+            outcome.notes(),
+            [
+                Reason::PrecisionTradeOnly,
+                Reason::AuctionFill,
+                Reason::AuctionSizeUnknown
+            ],
+            "arm {}",
+            model.arm()
+        );
+    }
 }
 
 /// Halt, VI and price lock all suppress matching; the order survives and fills
@@ -767,10 +1743,13 @@ fn latency_makes_the_order_meet_a_later_and_worse_quote() {
 
 // ───────────────────────────────────────────────── precision tiers
 
-/// A quote-less tape degrades the ideal arm's label and stops the other two
-/// outright: displayed size is their whole size model.
+/// A quote-less, hint-less tape degrades the label and is refused by no arm.
+/// The ideal arm fills a MARKET order at the print; the size-aware arms cannot
+/// put the impact term on it and leave the order live; a LIMIT order rests
+/// with its queue unobservable, and the print beside its arrival is not
+/// counted.
 #[test]
-fn a_quote_less_tape_is_ideal_only_and_degrades_to_trade_precision() {
+fn a_quote_less_hint_less_tape_degrades_precision_and_never_refuses() {
     let tape = path(vec![print_only(
         t(1),
         SessionPhase::Regular,
@@ -783,19 +1762,45 @@ fn a_quote_less_tape_is_ideal_only_and_degrades_to_trade_precision() {
     let ideal = evaluate(&IdealFillModel::new(), &intent, &tape);
     assert_eq!(ideal.precision(), PrecisionTier::TradeOnly);
     assert_eq!(fill_rows(&ideal), vec![(t(1), 100, 71_500, 107_250_000)]);
-    assert_eq!(ideal.notes(), [Reason::PrecisionTradeOnly]);
+    assert_eq!(
+        ideal.notes(),
+        [Reason::PrecisionTradeOnly, Reason::MarketWithoutQuote]
+    );
 
-    for (model, arm) in [
-        (
-            Box::new(RealisticFillModel::new()) as Box<dyn FillModel>,
-            Arm::Realistic,
-        ),
-        (Box::new(StressedFillModel::new(stress())), Arm::Stressed),
+    let limit = limit_buy(100, 71_500, TimeInForce::Day);
+    for model in [
+        Box::new(RealisticFillModel::new()) as Box<dyn FillModel>,
+        Box::new(StressedFillModel::new(stress())),
     ] {
-        let err = model
-            .evaluate(&intent, &tape, &ctx())
-            .expect_err("no quote");
-        assert_eq!(err, FillModelError::QuoteRequired { at_ns: t(1), arm });
+        let market = evaluate(model.as_ref(), &intent, &tape);
+        assert!(market.fills().is_empty(), "arm {}", model.arm());
+        assert_eq!(market.remainder(), Remainder::Open);
+        assert_eq!(
+            market.notes(),
+            [
+                Reason::PrecisionTradeOnly,
+                Reason::MarketWithoutQuote,
+                Reason::LiquidityHintMissing,
+                Reason::PathEndsBeforeDeadline
+            ],
+            "arm {}",
+            model.arm()
+        );
+
+        let resting = evaluate(model.as_ref(), &limit, &tape);
+        assert!(resting.fills().is_empty(), "arm {}", model.arm());
+        assert_eq!(resting.remainder(), Remainder::Open);
+        assert_eq!(
+            resting.notes(),
+            [
+                Reason::PrecisionTradeOnly,
+                Reason::LimitWithoutQuote,
+                Reason::PrintAtArrivalIgnored,
+                Reason::PathEndsBeforeDeadline
+            ],
+            "arm {}",
+            model.arm()
+        );
     }
 }
 
@@ -813,7 +1818,10 @@ fn a_bar_only_tape_degrades_further_still() {
     let outcome = evaluate(&IdealFillModel::new(), &intent, &tape);
 
     assert_eq!(outcome.precision(), PrecisionTier::BarOnly);
-    assert_eq!(outcome.notes(), [Reason::PrecisionBarOnly]);
+    assert_eq!(
+        outcome.notes(),
+        [Reason::PrecisionBarOnly, Reason::MarketWithoutQuote]
+    );
     assert!(
         !PrecisionTier::ALL
             .iter()
@@ -871,7 +1879,9 @@ fn the_three_arms_are_cost_monotone() {
     }
 }
 
-/// The same inputs give the same outcome, byte for byte.
+/// The same inputs give the same outcome, byte for byte — including a resting
+/// limit whose queue state is carried from point to point, and a quote-less
+/// MARKET order walking prints.
 #[test]
 fn the_same_inputs_give_the_same_outcome() {
     let tape = path(vec![
@@ -883,19 +1893,42 @@ fn the_same_inputs_give_the_same_outcome() {
             Trade::new(won(71_600), shares(400), TradeOrigin::Tick).expect("trade"),
         ),
     ]);
-    let intent = market_buy(300, TimeInForce::Day);
+    let resting = resting_tape(
+        quote(71_400, 71_600, 100, 100),
+        &[tick(71_400, 60), tick(71_400, 160), tick(71_300, 30)],
+    );
+    let quote_less = path(vec![
+        quoteless(t(1), None),
+        quoteless(t(2), Some(tick(71_500, 120))),
+        quoteless(t(3), Some(tick(71_400, 120))),
+    ]);
+    let shrinking = path(vec![
+        regular(t(1), quote(71_400, 71_600, 100, 100)),
+        regular_with_print(t(2), quote(71_400, 71_600, 30, 100), tick(71_400, 40)),
+        quoteless(t(3), Some(tick(71_400, 40))),
+        regular_with_print(t(4), quote(71_300, 71_500, 500, 500), tick(71_300, 80)),
+    ]);
 
-    for model in arms() {
-        let first = model.evaluate(&intent, &tape, &ctx()).expect("first");
-        let second = model.evaluate(&intent, &tape, &ctx()).expect("second");
-        assert_eq!(first, second, "arm {} must be deterministic", model.arm());
+    for (intent, tape) in [
+        (market_buy(300, TimeInForce::Day), &tape),
+        (limit_buy(100, 71_400, TimeInForce::Day), &resting),
+        (market_sell(200, TimeInForce::Day), &quote_less),
+        (limit_buy(100, 71_400, TimeInForce::Day), &shrinking),
+        (limit_buy(100, 71_500, TimeInForce::Day), &quote_less),
+    ] {
+        for model in arms() {
+            let first = model.evaluate(&intent, tape, &ctx()).expect("first");
+            let second = model.evaluate(&intent, tape, &ctx()).expect("second");
+            assert_eq!(first, second, "arm {} must be deterministic", model.arm());
+        }
     }
 }
 
 // ───────────────────────────────────────────────── the constants
 
-/// The impact and queue constants are pinned. Changing one is a repricing of
-/// every Shadow result, so it fails here first.
+/// The impact constants and the rule id are pinned. Changing a constant, or
+/// the rule the goldens above describe, is a repricing of every Shadow result,
+/// so it fails here first — and a new rule is a new id, never the old one.
 #[test]
 fn the_model_constants_are_pinned() {
     assert_eq!(
@@ -906,12 +1939,12 @@ fn the_model_constants_are_pinned() {
         BOUCHAUD_Y_PPM, 500_000,
         "0.5, from slippage::DEFAULT_BOUCHAUD_Y"
     );
-    assert_eq!(
-        QUEUE_SHARE_PPM, 250_000,
-        "25% of a print, declared prior [U]"
-    );
     assert_eq!(MAX_CARRY_POINTS, 5, "modelling budget, declared prior [U]");
     assert_eq!(PPM, 1_000_000);
+    assert_eq!(
+        REALISTIC_FILL_RULE_ID, "realistic_fill.v2",
+        "risk-averse price-time queue for limits; prints for quote-less MARKET; no refusal for a missing quote or hint"
+    );
 }
 
 /// The square-root law, at the five sizes the goldens above rely on.
@@ -939,12 +1972,16 @@ fn the_impact_law_is_square_root_in_size() {
     assert_eq!(four, 2 * one);
 }
 
-/// A missing liquidity hint is a refusal, never a zero.
+/// A missing liquidity hint is never a zero, and never a reason to lose the
+/// order either: the point cannot be priced, fills nothing and says why, and
+/// the first point that has the hints prices the order. A tape that never has
+/// them leaves it open, then cancelled at the session end once the tape covers
+/// it.
 #[test]
-fn a_market_order_without_liquidity_hints_is_refused() {
-    let tape = path(vec![
+fn a_market_order_without_impact_hints_waits_for_a_point_that_has_them() {
+    let hint_less = |at_ns: i64| {
         MarketPoint::new(
-            t(1),
+            at_ns,
             Some(quote(71_400, 71_600, 500, 500)),
             None,
             SessionPhase::Regular,
@@ -952,12 +1989,47 @@ fn a_market_order_without_liquidity_hints_is_refused() {
             None,
             None,
         )
-        .expect("point"),
+        .expect("point")
+    };
+    let intent = market_buy(100, TimeInForce::Day);
+
+    let later = path(vec![
+        hint_less(t(1)),
+        regular(t(2), quote(71_400, 71_600, 500, 500)),
     ]);
-    let err = RealisticFillModel::new()
-        .evaluate(&market_buy(100, TimeInForce::Day), &tape, &ctx())
-        .expect_err("no hints");
-    assert_eq!(err, FillModelError::MissingLiquidityHint { at_ns: t(1) });
+    let realistic = evaluate(&RealisticFillModel::new(), &intent, &later);
+    assert_eq!(
+        fill_rows(&realistic),
+        vec![(t(2), 100, 71_700, 107_550_000)]
+    );
+    assert_eq!(
+        realistic.notes(),
+        [Reason::LiquidityHintMissing, Reason::MarketImpactApplied]
+    );
+    let stressed = evaluate(&StressedFillModel::new(stress()), &intent, &later);
+    assert_eq!(fill_rows(&stressed), vec![(t(2), 100, 71_800, 107_700_000)]);
+    // The ideal arm has no impact term: the first point is a price to it.
+    let ideal = evaluate(&IdealFillModel::new(), &intent, &later);
+    assert_eq!(fill_rows(&ideal), vec![(t(1), 100, 71_500, 107_250_000)]);
+
+    let never = path(vec![hint_less(t(1)), hint_less(t(2))]);
+    let open = evaluate(&RealisticFillModel::new(), &intent, &never);
+    assert!(open.fills().is_empty());
+    assert_eq!(open.remainder(), Remainder::Open);
+    assert_eq!(
+        open.notes(),
+        [Reason::LiquidityHintMissing, Reason::PathEndsBeforeDeadline]
+    );
+    let expired = RealisticFillModel::new()
+        .evaluate(&intent, &never, &ctx_with(t(2), None))
+        .expect("outcome");
+    assert_conserved(&expired, 100);
+    assert!(expired.fills().is_empty());
+    assert_eq!(
+        expired.remainder(),
+        Remainder::Cancelled(CancelCause::SessionEnd)
+    );
+    assert!(expired.notes().contains(&Reason::LiquidityHintMissing));
 }
 
 // ───────────────────────────────────────────────── malformed input

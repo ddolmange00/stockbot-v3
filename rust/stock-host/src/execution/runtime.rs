@@ -2,7 +2,7 @@ use super::*;
 use crate::execution::ObservationScope;
 use crate::human::parse;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use stock_domain::error::DomainError;
 use stock_domain::numeric::Qty;
 use stock_execution::{ExecutionEffect, FillAllocator, LotLedger};
@@ -54,56 +54,197 @@ pub(crate) fn initialize_account(
     Ok(())
 }
 
+/// What durable admission does with one plan, decided without writing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// The identical request is already registered: an idempotent retry that
+    /// writes nothing.
+    Registered,
+    /// Admissible. `amount` is the cash a BUY reserves (notional plus fee
+    /// budget); zero for a SELL.
+    Admit { amount: i64 },
+    /// Refused, with the reason `reserve` fails with.
+    Refuse(&'static str),
+}
+
+/// What earlier plans of the same tick hold that the stored rows do not show
+/// yet. Empty inside the tick's transaction, where the rows already show it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Consumed {
+    /// Cash reserved per account by earlier BUYs of the batch.
+    pub cash: BTreeMap<String, i64>,
+    /// `(account, instrument)` pairs an earlier SELL of the batch opens an
+    /// order in.
+    pub selling: BTreeSet<(String, String)>,
+}
+
+/// The reserve preconditions, read-only.
+///
+/// `commit_tick` and `submit_plan` run this for every plan *before* their
+/// transaction, so a refusal writes nothing and does not fence the writer;
+/// `reserve` runs it again inside the transaction, where a refusal is a defect
+/// and fences. The two can only disagree if the stored rows changed in
+/// between, which the single writer rules out. Arithmetic the plan's own
+/// figures can overflow (its revision, its reservation) is a refusal too, not
+/// a storage error.
+///
+/// `revision_offset` is how many plans of this account the transaction already
+/// applied — each advances the account revision by one — so every plan of one
+/// batch carries the revision the batch was decided against.
+pub(crate) fn admission(
+    conn: &Connection,
+    handoff: &IntentHandoff,
+    now: i64,
+    revision_offset: u64,
+    consumed: &Consumed,
+) -> Result<Admission> {
+    let order = &handoff.order;
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT request_json FROM execution_intents WHERE intent_id=?1",
+            [order.intent_id()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(stored) = stored {
+        return Ok(if stored == json(handoff)? {
+            Admission::Registered
+        } else {
+            Admission::Refuse("intent identity reused with different request")
+        });
+    }
+    let account: Option<(String, u8, i64, i64)> = conn
+        .query_row(
+            "SELECT market,scale,cash_raw,revision FROM execution_accounts WHERE account_id=?1",
+            [order.account_id()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((market, scale, cash, revision)) = account else {
+        return Ok(Admission::Refuse("capital account is not initialized"));
+    };
+    let revision = u64::try_from(revision).map_err(|_| invalid("account revision is negative"))?;
+    let expected = handoff
+        .plan
+        .expected_account_revision
+        .checked_add(revision_offset);
+    if market != handoff.account().market().code()
+        || scale != handoff.plan.reservation_price.scale()
+        || expected != Some(revision)
+    {
+        return Ok(Admission::Refuse(
+            "capital account scope, scale or revision mismatch",
+        ));
+    }
+    if order.side() == Side::Buy {
+        let (kill, paused) = crate::service::durable::control::kill_view(conn, order.account_id());
+        if kill.blocks_new_risk()
+            || !fresh(
+                conn,
+                order.account_id(),
+                order.instrument_id().as_str(),
+                now,
+            )?
+        {
+            return Ok(Admission::Refuse(
+                "new risk requires fresh reconcile and disengaged kill",
+            ));
+        }
+        // Defence in depth (`WAVE2_CONTRACT` §6): the runner refuses a paused
+        // account first, so the normal path never reaches this.
+        if paused {
+            return Ok(Admission::Refuse("new risk is paused for this account"));
+        }
+        let Ok((_, amount)) = buy_reservation(handoff) else {
+            return Ok(Admission::Refuse(
+                "the reservation does not form: its notional or fee budget overflows",
+            ));
+        };
+        let held = consumed.cash.get(order.account_id()).copied().unwrap_or(0);
+        if cash
+            .checked_sub(held)
+            .is_none_or(|available| amount > available)
+        {
+            return Ok(Admission::Refuse("insufficient available capital"));
+        }
+        return Ok(Admission::Admit { amount });
+    }
+    // A second reduce cannot promise shares already committed to an open
+    // sell. Match lot, pin, account and instrument, not only the net balance.
+    let books = books(conn, order.account_id(), order.instrument_id())?;
+    for intent in &handoff.plan.intents {
+        if intent.side() != Side::Sell {
+            continue;
+        }
+        let Some(lot_id) = intent.lot_id() else {
+            return Ok(Admission::Refuse("sell without lot"));
+        };
+        let Some(lot) = books.values().find_map(|b| b.lot(lot_id)) else {
+            return Ok(Admission::Refuse("sell without owned position"));
+        };
+        if lot.management_owner() != intent.pin() || lot.qty().raw() < intent.qty().raw() {
+            return Ok(Admission::Refuse("sell pin or quantity mismatch"));
+        }
+    }
+    let pending:i64=conn.query_row("SELECT count(*) FROM open_orders WHERE account_id=?1 AND instrument_id=?2 AND side='SELL' AND state NOT IN ('FILLED','CANCELLED','REJECTED')",params![order.account_id(),order.instrument_id().as_str()],|r|r.get(0))?;
+    if pending != 0
+        || consumed.selling.contains(&(
+            order.account_id().to_owned(),
+            order.instrument_id().as_str().to_owned(),
+        ))
+    {
+        return Ok(Admission::Refuse(
+            "pending sell must settle before replacement",
+        ));
+    }
+    Ok(Admission::Admit { amount: 0 })
+}
+
+/// The `HARD_RESERVED` reservation a BUY takes and the cash it locks: the
+/// reserved notional plus the fee budget.
+fn buy_reservation(handoff: &IntentHandoff) -> Result<(Reservation, i64)> {
+    let reservation = Reservation::new(
+        ReservationClass::HardReserved,
+        handoff.order.qty(),
+        handoff.plan.reservation_price,
+    )
+    .map_err(invalid)?
+    .transition(SagaState::Prepared)
+    .map_err(invalid)?;
+    let amount = reservation
+        .hard_reserved_notional()
+        .map_err(invalid)?
+        .raw()
+        .checked_add(handoff.plan.fee_budget.raw())
+        .ok_or_else(|| invalid("reservation overflow"))?;
+    Ok((reservation, amount))
+}
+
+/// Reserves capital and registers the intent, inside the caller's transaction.
+///
+/// The preconditions are [`admission`]'s; a refusal here is a defect — the
+/// caller either pre-judged it (`commit_tick`) or accepts that it fences
+/// (`submit_execution_plan`). `revision_offset` is [`admission`]'s.
 pub(crate) fn reserve(
     tx: &Transaction<'_>,
     handoff: &IntentHandoff,
     now: i64,
     fault: CrashPoint,
+    revision_offset: u64,
 ) -> Result<()> {
+    handoff.validate()?;
+    let amount = match admission(tx, handoff, now, revision_offset, &Consumed::default())? {
+        Admission::Registered => return Ok(()),
+        Admission::Refuse(reason) => return Err(invalid(reason)),
+        Admission::Admit { amount } => amount,
+    };
     if !insert_intent(tx, handoff, now)? {
-        return Ok(());
+        return Err(invalid("intent registered between admission and reserve"));
     }
     let order = &handoff.order;
-    let (market, scale, cash, revision): (String, u8, i64, i64) = tx.query_row(
-        "SELECT market,scale,cash_raw,revision FROM execution_accounts WHERE account_id=?1",
-        [order.account_id()],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
-    let revision = u64::try_from(revision).map_err(|_| invalid("account revision is negative"))?;
-    if market != handoff.account().market().code()
-        || scale != handoff.plan.reservation_price.scale()
-        || revision != handoff.plan.expected_account_revision
-    {
-        return Err(invalid("capital account scope, scale or revision mismatch"));
-    }
+    let scale = handoff.plan.reservation_price.scale();
     if order.side() == Side::Buy {
-        let killed: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM kill_switch WHERE account_id=?1 AND engaged=1)",
-            [order.account_id()],
-            |r| r.get(0),
-        )?;
-        if killed || !fresh(tx, order.account_id(), order.instrument_id().as_str(), now)? {
-            return Err(invalid(
-                "new risk requires fresh reconcile and disengaged kill",
-            ));
-        }
-        let reservation = Reservation::new(
-            ReservationClass::HardReserved,
-            order.qty(),
-            handoff.plan.reservation_price,
-        )
-        .map_err(invalid)?
-        .transition(SagaState::Prepared)
-        .map_err(invalid)?;
-        let amount = reservation
-            .hard_reserved_notional()
-            .map_err(invalid)?
-            .raw()
-            .checked_add(handoff.plan.fee_budget.raw())
-            .ok_or_else(|| invalid("reservation overflow"))?;
-        if amount > cash {
-            return Err(invalid("insufficient available capital"));
-        }
+        let (reservation, _) = buy_reservation(handoff)?;
         tx.execute(
             "INSERT INTO execution_reservations VALUES (?1,?2,?3)",
             params![
@@ -112,7 +253,7 @@ pub(crate) fn reserve(
                 handoff.plan.fee_budget.raw()
             ],
         )?;
-        tx.execute("INSERT INTO capital_reservations VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'HARD_RESERVED','PREPARED',?9,?10)",params![order.intent_id(),order.account_id(),handoff.plan.intents[0].strategy_id().as_str(),order.scenario_pin().scenario_id(),order.scenario_pin().scenario_revision(),amount,scale,if market=="KR" {"KRW"} else {"USD"},now,i64::MAX])?;
+        tx.execute("INSERT INTO capital_reservations VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'HARD_RESERVED','PREPARED',?9,?10)",params![order.intent_id(),order.account_id(),handoff.plan.intents[0].strategy_id().as_str(),order.scenario_pin().scenario_id(),order.scenario_pin().scenario_revision(),amount,scale,if handoff.account().market()==stock_domain::market::MarketId::Kr {"KRW"} else {"USD"},now,i64::MAX])?;
         tx.execute(
             "INSERT INTO pending_buys VALUES (?1,?2,?3,?1,?1,?4,?5,NULL,?6)",
             params![
@@ -126,26 +267,6 @@ pub(crate) fn reserve(
         )?;
         tx.execute("UPDATE execution_accounts SET cash_raw=cash_raw-?2,reserved_raw=reserved_raw+?2,revision=revision+1 WHERE account_id=?1",params![order.account_id(),amount])?;
     } else {
-        // A second reduce cannot promise shares already committed to an open
-        // sell. Match lot, pin, account and instrument, not only the net balance.
-        let books = books(tx, order.account_id(), order.instrument_id())?;
-        for intent in &handoff.plan.intents {
-            if intent.side() != Side::Sell {
-                continue;
-            }
-            let lot_id = intent.lot_id().ok_or_else(|| invalid("sell without lot"))?;
-            let lot = books
-                .values()
-                .find_map(|b| b.lot(lot_id))
-                .ok_or_else(|| invalid("sell without owned position"))?;
-            if lot.management_owner() != intent.pin() || lot.qty().raw() < intent.qty().raw() {
-                return Err(invalid("sell pin or quantity mismatch"));
-            }
-        }
-        let pending:i64=tx.query_row("SELECT count(*) FROM open_orders WHERE account_id=?1 AND instrument_id=?2 AND side='SELL' AND state NOT IN ('FILLED','CANCELLED','REJECTED')",params![order.account_id(),order.instrument_id().as_str()],|r|r.get(0))?;
-        if pending != 0 {
-            return Err(invalid("pending sell must settle before replacement"));
-        }
         tx.execute(
             "UPDATE execution_accounts SET revision=revision+1 WHERE account_id=?1",
             [order.account_id()],

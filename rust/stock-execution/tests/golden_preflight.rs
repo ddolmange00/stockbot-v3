@@ -15,7 +15,8 @@
 //! The suite covers each of the thirteen checks of `IMP-40` §10 with at least
 //! one deny, both permit routes, the three stale tiers of §17 with their exact
 //! boundaries, the kill/protective carve-outs, the ownership and reconcile
-//! gates of `STRATEGY.md` §14 and IMP-40 §18, the determinism of the check
+//! gates of `STRATEGY.md` §14 and IMP-40 §18, the protective `MARKET` `SELL`
+//! that check 13 lets past an unusable quote, the determinism of the check
 //! order, and — in [`every_deny_reason_is_produced_by_a_golden`] — every
 //! variant of [`DenyReason`].
 
@@ -1068,6 +1069,18 @@ fn the_protective_override_is_recorded_once() {
     );
 }
 
+#[test]
+fn the_protective_override_is_recorded_once_across_checks_2_and_8() {
+    // Check 2 (account truth not HEALTHY) and check 8 (market quality
+    // MISSING) each let a protective exit past; the permit names it once.
+    let case = Case {
+        intent: IntentSpec::sell(Purpose::ProtectiveExit),
+        market: market_at(SEC_NS, Quality::Missing, KillState::Clear),
+        ..case_account_truth_degraded()
+    };
+    assert_eq!(case.permit().warnings, vec![Warn::ProtectiveOverride]);
+}
+
 // ───────────────────────────────────── checks 7 and 8 — qty, lot, tick
 
 #[test]
@@ -1237,6 +1250,575 @@ fn a_degraded_quote_is_denied() {
 fn a_quote_from_the_future_is_denied() {
     let case = case_quote(fresh_quote(Quality::Healthy, NOW_NS + 1));
     assert_eq!(case.deny().reason, DenyReason::ClockOrderViolation);
+}
+
+// ───── check 13 — the protective MARKET SELL (IMP-40 §17, `STRATEGY.md` §8)
+//
+// A stop must not wait for the quote feed. A `PROTECTIVE_EXIT` sent as a
+// `MARKET` `SELL` passes an absent, old or unhealthy quote and names what it
+// passed; the same quote still refuses a discretionary `EXIT`, a planned
+// `REDUCE`, every `LIMIT` order and every `BUY` with the reasons above.
+//
+// The provider labels book conditions (`stock_provider::quote::QuoteQuality`:
+// NORMAL / LOCKED / CROSSED / ONE_SIDED / EMPTY / STALE); the gate sees only
+// what an adapter can build a `PreflightQuote` from. A crossed book and an
+// empty book cannot be built at all, so the only form in which either can
+// reach the gate is no quote. A locked book can be built, and reaches the gate
+// as whatever `Quality` its adapter folds `LOCKED` into — every non-`HEALTHY`
+// fold is exercised below.
+
+/// A `MARKET` sell of the fixture's 100 shares for `purpose`.
+fn market_sell(purpose: Purpose) -> IntentSpec {
+    IntentSpec {
+        kind: PreflightOrderKind::Market,
+        limit_price: None,
+        ..IntentSpec::sell(purpose)
+    }
+}
+
+fn case_market_sell(purpose: Purpose, quote: Option<PreflightQuote>) -> Case {
+    Case {
+        intent: market_sell(purpose),
+        quote,
+        ..Case::base()
+    }
+}
+
+/// The two sell purposes that keep every refusal of check 13.
+const ORDINARY_SELLS: [Purpose; 2] = [Purpose::Exit, Purpose::Reduce];
+
+/// Every sell purpose.
+const ALL_SELLS: [Purpose; 3] = [Purpose::ProtectiveExit, Purpose::Exit, Purpose::Reduce];
+
+/// The five qualities check 13 refuses for any order but the protective
+/// market sell.
+fn unhealthy_qualities() -> Vec<Quality> {
+    Quality::ALL
+        .into_iter()
+        .filter(|quality| *quality != Quality::Healthy)
+        .collect()
+}
+
+/// A book at 71,400 / 71,500, or — `locked` — at 71,500 / 71,500.
+fn book(locked: bool, quality: Quality, as_of_ns: i64) -> PreflightQuote {
+    let bid = if locked { won(71_500) } else { won(71_400) };
+    PreflightQuote::new(
+        bid,
+        won(71_500),
+        shares(500),
+        shares(500),
+        as_of_ns,
+        quality,
+    )
+    .expect("quote")
+}
+
+#[test]
+fn a_protective_market_sell_with_no_quote_permits_and_names_it() {
+    let permit = case_market_sell(Purpose::ProtectiveExit, None).permit();
+    assert_eq!(permit.route, Route::Shadow);
+    assert_eq!(
+        permit.warnings,
+        vec![Warn::QuoteAbsent, Warn::ProtectiveOverride]
+    );
+    assert_eq!(permit.checks, CheckId::ALL);
+    assert!(
+        !permit.needs_operator(),
+        "a missing quote alone pages no one"
+    );
+}
+
+#[test]
+fn an_ordinary_market_sell_with_no_quote_is_still_denied() {
+    for purpose in ORDINARY_SELLS {
+        let deny = case_market_sell(purpose, None).deny();
+        assert_eq!(deny.reason, DenyReason::QuoteRequired, "{}", purpose.code());
+        assert_eq!(deny.reason.check(), Some(CheckId::QuoteFreshness));
+        assert!(!deny.escalate);
+    }
+}
+
+/// The success boundary: a quote the tolerance still accepts is no override,
+/// so nothing is recorded for any purpose.
+#[test]
+fn a_quote_exactly_at_the_tolerance_is_silent_for_every_market_sell() {
+    let edge = Some(book(false, Quality::Healthy, NOW_NS - QUOTE_TOLERANCE_NS));
+    for purpose in ALL_SELLS {
+        assert!(
+            case_market_sell(purpose, edge).permit().warnings.is_empty(),
+            "{}",
+            purpose.code()
+        );
+    }
+}
+
+/// The failure boundary one nanosecond on.
+#[test]
+fn one_nanosecond_past_the_tolerance_permits_only_the_protective_market_sell() {
+    let past = Some(book(
+        false,
+        Quality::Healthy,
+        NOW_NS - QUOTE_TOLERANCE_NS - 1,
+    ));
+    assert_eq!(
+        case_market_sell(Purpose::ProtectiveExit, past)
+            .permit()
+            .warnings,
+        vec![Warn::QuotePastTolerance, Warn::ProtectiveOverride]
+    );
+    for purpose in ORDINARY_SELLS {
+        assert_eq!(
+            case_market_sell(purpose, past).deny().reason,
+            DenyReason::QuoteStale,
+            "{}",
+            purpose.code()
+        );
+    }
+}
+
+/// Every non-`HEALTHY` quality, on a normal book and on a locked one.
+#[test]
+fn an_unhealthy_quote_permits_only_the_protective_market_sell() {
+    for locked in [false, true] {
+        for quality in unhealthy_qualities() {
+            let quote = Some(book(locked, quality, NOW_NS));
+            assert_eq!(
+                case_market_sell(Purpose::ProtectiveExit, quote)
+                    .permit()
+                    .warnings,
+                vec![Warn::QuoteUnhealthy, Warn::ProtectiveOverride],
+                "locked {locked}, {}",
+                quality.code()
+            );
+            for purpose in ORDINARY_SELLS {
+                assert_eq!(
+                    case_market_sell(purpose, quote).deny().reason,
+                    DenyReason::QuoteQualityNotHealthy,
+                    "locked {locked}, {}, {}",
+                    quality.code(),
+                    purpose.code()
+                );
+            }
+        }
+    }
+}
+
+/// `LOCKED` is a provider label, not a gate input: a locked book its adapter
+/// kept `HEALTHY` passes check 13 for every purpose, as it did before the
+/// carve-out.
+#[test]
+fn a_healthy_locked_book_is_not_itself_a_refusal() {
+    let locked = Some(book(true, Quality::Healthy, NOW_NS));
+    for purpose in ALL_SELLS {
+        assert!(
+            case_market_sell(purpose, locked)
+                .permit()
+                .warnings
+                .is_empty(),
+            "{}",
+            purpose.code()
+        );
+    }
+}
+
+#[test]
+fn a_crossed_or_empty_book_is_no_quote_by_construction() {
+    // Crossed: 71,600 bid over a 71,500 ask. Empty: no price on either side —
+    // the provider's `EMPTY`, which its consumer folds into `MISSING`.
+    for (bid, ask, quality) in [
+        (won(71_600), won(71_500), Quality::Conflicted),
+        (won(0), won(0), Quality::Missing),
+    ] {
+        let err = PreflightQuote::new(bid, ask, shares(0), shares(0), NOW_NS, quality)
+            .expect_err("no such quote");
+        assert_eq!(err.reason, DenyReason::MalformedSnapshot);
+    }
+    assert_eq!(
+        case_market_sell(Purpose::ProtectiveExit, None)
+            .permit()
+            .warnings,
+        vec![Warn::QuoteAbsent, Warn::ProtectiveOverride]
+    );
+    for purpose in ORDINARY_SELLS {
+        assert_eq!(
+            case_market_sell(purpose, None).deny().reason,
+            DenyReason::QuoteRequired,
+            "{}",
+            purpose.code()
+        );
+    }
+}
+
+/// Both conditions are named for the protective exit; an ordinary sell still
+/// stops at the first one, age before quality.
+#[test]
+fn an_old_and_unhealthy_quote_is_named_twice_and_refuses_an_ordinary_sell_once() {
+    let quote = Some(book(
+        false,
+        Quality::Conflicted,
+        NOW_NS - QUOTE_TOLERANCE_NS - 1,
+    ));
+    assert_eq!(
+        case_market_sell(Purpose::ProtectiveExit, quote)
+            .permit()
+            .warnings,
+        vec![
+            Warn::QuotePastTolerance,
+            Warn::QuoteUnhealthy,
+            Warn::ProtectiveOverride
+        ]
+    );
+    assert_eq!(
+        case_market_sell(Purpose::Exit, quote).deny().reason,
+        DenyReason::QuoteStale
+    );
+}
+
+/// The carve-out is for a poor book, not for a clock that runs backwards or an
+/// age that cannot be computed.
+#[test]
+fn a_broken_quote_clock_still_denies_the_protective_market_sell() {
+    let current = Some(book(false, Quality::Healthy, NOW_NS));
+    assert!(
+        case_market_sell(Purpose::ProtectiveExit, current)
+            .permit()
+            .warnings
+            .is_empty()
+    );
+
+    let ahead = Some(book(false, Quality::Healthy, NOW_NS + 1));
+    assert_eq!(
+        case_market_sell(Purpose::ProtectiveExit, ahead)
+            .deny()
+            .reason,
+        DenyReason::ClockOrderViolation
+    );
+
+    // `NOW_NS − i64::MIN` leaves `i64`.
+    let unreadable = Some(book(false, Quality::Healthy, i64::MIN));
+    assert_eq!(
+        case_market_sell(Purpose::ProtectiveExit, unreadable)
+            .deny()
+            .reason,
+        DenyReason::NumericOverflow
+    );
+}
+
+/// The carve-out is check 13's alone. Each case is the protective market sell
+/// with no quote — the order the first golden of this section permits — plus
+/// one condition another check owns, and that check still refuses it with its
+/// own reason and its own escalation bit.
+///
+/// There is no held-quantity row: preflight has no held-quantity input. The
+/// nearest it can see are a holding that is not ours and an intent built on a
+/// superseded position revision, both below.
+#[test]
+fn every_other_check_still_refuses_the_protective_market_sell() {
+    let exit = || market_sell(Purpose::ProtectiveExit);
+    let with_intent = |intent: IntentSpec| Case {
+        intent,
+        ..Case::base()
+    };
+    let cases: Vec<(&str, Case, DenyReason, bool)> = vec![
+        (
+            "another account",
+            with_intent(IntentSpec {
+                account_id: "ACC-KR-2",
+                ..exit()
+            }),
+            DenyReason::AccountSnapshotMismatch,
+            false,
+        ),
+        (
+            "no position truth",
+            case_truth(None, exit()),
+            DenyReason::PositionTruthMissing,
+            true,
+        ),
+        (
+            "an external orphan",
+            case_truth(Some(external_orphan()), exit()),
+            DenyReason::OwnershipBlocked,
+            false,
+        ),
+        (
+            "live without approval",
+            with_intent(IntentSpec {
+                execution_mode: ExecutionMode::LimitedLive,
+                ..exit()
+            }),
+            DenyReason::ApprovalMissing,
+            false,
+        ),
+        (
+            "a closed session",
+            Case {
+                intent: exit(),
+                ..case_session_closed()
+            },
+            DenyReason::SessionClosed,
+            false,
+        ),
+        (
+            "no order capability",
+            Case {
+                intent: exit(),
+                ..case_order_capability_down()
+            },
+            DenyReason::OrderCapabilityDown,
+            false,
+        ),
+        (
+            "a halted instrument",
+            Case {
+                intent: exit(),
+                ..case_instrument_status(InstrumentStatus::Halted)
+            },
+            DenyReason::InstrumentHalted,
+            false,
+        ),
+        (
+            "an unknown instrument status",
+            Case {
+                intent: exit(),
+                ..case_instrument_status(InstrumentStatus::Unknown)
+            },
+            DenyReason::InstrumentStatusUnknown,
+            false,
+        ),
+        (
+            "a market event after now",
+            Case {
+                intent: exit(),
+                ..case_market_event_in_the_future()
+            },
+            DenyReason::ClockOrderViolation,
+            false,
+        ),
+        (
+            "a zero quantity",
+            with_intent(IntentSpec {
+                qty: shares(0),
+                ..exit()
+            }),
+            DenyReason::QtyNotPositive,
+            false,
+        ),
+        (
+            "105 shares on a lot of 10",
+            with_intent(IntentSpec {
+                qty: shares(105),
+                ..exit()
+            }),
+            DenyReason::QtyNotLotAligned,
+            false,
+        ),
+        (
+            "a fractional quantity",
+            with_intent(IntentSpec {
+                qty: Qty::new(10_050, 2).expect("qty"),
+                ..exit()
+            }),
+            DenyReason::QtyNotLotAligned,
+            false,
+        ),
+        (
+            "a market order carrying a price",
+            with_intent(IntentSpec {
+                limit_price: Some(won(71_500)),
+                ..exit()
+            }),
+            DenyReason::LimitPriceUnexpected,
+            false,
+        ),
+        (
+            "a superseded position revision",
+            with_intent(IntentSpec {
+                expected_position_revision: 6,
+                ..exit()
+            }),
+            DenyReason::StalePositionRevision,
+            false,
+        ),
+    ];
+    for (name, case, expected, escalate) in cases {
+        let deny = Case {
+            quote: None,
+            ..case
+        }
+        .deny();
+        assert_eq!(deny.reason, expected, "{name}");
+        assert_eq!(deny.escalate, escalate, "{name}");
+        assert_ne!(deny.reason.check(), Some(CheckId::QuoteFreshness), "{name}");
+    }
+}
+
+/// The feed failures the carve-out exists for, on top of the protective
+/// carve-outs that were already there: every earlier warning is kept and the
+/// override is stated once.
+#[test]
+fn the_quote_carve_out_stacks_on_the_existing_protective_carve_outs() {
+    let exit = market_sell(Purpose::ProtectiveExit);
+
+    // `STRATEGY.md` §8: "청산·보호 SELL 은 kill 게이트 밖".
+    let killed = Case {
+        intent: exit.clone(),
+        quote: None,
+        ..case_kill_engaged()
+    };
+    assert_eq!(
+        killed.permit().warnings,
+        vec![
+            Warn::KillRiskReducingOnly,
+            Warn::QuoteAbsent,
+            Warn::ProtectiveOverride
+        ]
+    );
+
+    // The market feed silent for 30 minutes and no quote: the exit goes, and
+    // an operator is paged.
+    let silent = Case {
+        quote: None,
+        ..case_stale(ESCALATE_TIER_NS, exit.clone())
+    };
+    let permit = silent.permit();
+    assert_eq!(
+        permit.warnings,
+        vec![
+            Warn::StaleWarn,
+            Warn::ProtectiveOverride,
+            Warn::OperatorEscalation,
+            Warn::QuoteAbsent
+        ]
+    );
+    assert!(permit.needs_operator());
+
+    // Unreadable account truth is already the protection fallback's (check 2).
+    let unreadable = Case {
+        intent: exit.clone(),
+        quote: None,
+        ..case_account_truth_degraded()
+    };
+    assert_eq!(
+        unreadable.permit().warnings,
+        vec![Warn::ProtectiveOverride, Warn::QuoteAbsent]
+    );
+
+    // `UNKNOWN_RECONCILED`: new risk blocked, protective exit allowed (check 3).
+    let unreconciled = Case {
+        quote: None,
+        ..case_truth(Some(unknown_reconciled()), exit)
+    };
+    assert_eq!(
+        unreconciled.permit().warnings,
+        vec![Warn::ProtectiveOverride, Warn::QuoteAbsent]
+    );
+}
+
+/// A market buy is sized against the ask, so it is never exempt — not even
+/// under a protective purpose, which on the buy side is no exit at all.
+#[test]
+fn a_market_buy_keeps_every_quote_refusal() {
+    for purpose in [Purpose::Add, Purpose::ProtectiveExit] {
+        let buy = |quote: Option<PreflightQuote>| Case {
+            intent: IntentSpec {
+                purpose,
+                kind: PreflightOrderKind::Market,
+                limit_price: None,
+                ..IntentSpec::base()
+            },
+            quote,
+            ..Case::base()
+        };
+        let past = book(false, Quality::Healthy, NOW_NS - QUOTE_TOLERANCE_NS - 1);
+        assert_eq!(
+            buy(None).deny().reason,
+            DenyReason::QuoteRequired,
+            "{}",
+            purpose.code()
+        );
+        assert_eq!(
+            buy(Some(past)).deny().reason,
+            DenyReason::QuoteStale,
+            "{}",
+            purpose.code()
+        );
+        assert_eq!(
+            buy(Some(book(false, Quality::Degraded, NOW_NS)))
+                .deny()
+                .reason,
+            DenyReason::QuoteQualityNotHealthy,
+            "{}",
+            purpose.code()
+        );
+        // 100 x 71,500 = 7,150,000 = the budget: the buy itself is fine.
+        assert!(
+            buy(Some(book(false, Quality::Healthy, NOW_NS)))
+                .permit()
+                .warnings
+                .is_empty(),
+            "{}",
+            purpose.code()
+        );
+    }
+}
+
+/// A protective `LIMIT` sell carries its own price and keeps the rule that a
+/// supplied quote must be usable; with no quote it passes, as every limit
+/// order does.
+#[test]
+fn a_protective_limit_sell_keeps_the_limit_rules() {
+    let limit = |quote: Option<PreflightQuote>| Case {
+        intent: IntentSpec::sell(Purpose::ProtectiveExit),
+        quote,
+        ..Case::base()
+    };
+    assert!(limit(None).permit().warnings.is_empty());
+    assert_eq!(
+        limit(Some(book(
+            false,
+            Quality::Healthy,
+            NOW_NS - QUOTE_TOLERANCE_NS - 1
+        )))
+        .deny()
+        .reason,
+        DenyReason::QuoteStale
+    );
+    assert_eq!(
+        limit(Some(book(false, Quality::Degraded, NOW_NS)))
+            .deny()
+            .reason,
+        DenyReason::QuoteQualityNotHealthy
+    );
+}
+
+/// Warning codes are contract strings, and none of them is also a refusal's
+/// code, so a log line always says which of the two happened.
+#[test]
+fn warn_codes_are_the_documented_vocabulary() {
+    assert_eq!(
+        Warn::ALL.map(Warn::code),
+        [
+            "KILL_RISK_REDUCING_ONLY",
+            "MARKET_QUALITY_DEGRADED",
+            "STALE_WARN",
+            "PROTECTIVE_OVERRIDE",
+            "RECONCILE_LAGGING",
+            "OPERATOR_ESCALATION",
+            "QUOTE_ABSENT",
+            "QUOTE_PAST_TOLERANCE",
+            "QUOTE_UNHEALTHY",
+        ]
+    );
+    for warn in Warn::ALL {
+        assert!(
+            DenyReason::ALL
+                .iter()
+                .all(|reason| reason.code() != warn.code()),
+            "{} is also a deny code",
+            warn.code()
+        );
+    }
 }
 
 // ────────────────────────────────── construction-time refusals

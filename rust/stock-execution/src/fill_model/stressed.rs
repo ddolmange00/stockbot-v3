@@ -2,7 +2,8 @@
 //! (`IMP-80` §9 `STRESSED`, `STRATEGY.md` §11 3-arm).
 //!
 //! Mechanically it *is* [`RealisticFillModel`](super::RealisticFillModel): the
-//! same book walk, the same impact law, the same queue rule, run with the
+//! same book walk, the same impact law, the same queue rule
+//! ([`REALISTIC_FILL_RULE_ID`](super::REALISTIC_FILL_RULE_ID)), run with the
 //! crate-private `Knobs` taken from a [`StressProfile`]. Nothing is
 //! re-implemented, so the two arms can differ in severity and never in
 //! behaviour.
@@ -11,8 +12,8 @@
 //!
 //! | lever | effect |
 //! |---|---|
-//! | `spread_mult_ppm` | the paid half-spread is multiplied by `k`; the taken side moves away from the mid |
-//! | `liquidity_div_ppm` | displayed size, and a resting limit's queue share, are divided by `k` |
+//! | `spread_mult_ppm` | the paid half-spread is multiplied by `k`; the taken side moves away from the mid. A MARKET order priced off a print has no spread to widen and pays the realistic price |
+//! | `liquidity_div_ppm` | displayed size, the print a quote-less MARKET order takes, and what a resting limit takes from a print are divided by `k`; the queue ahead is a market fact and is not |
 //! | `latency_mult_ppm` | `decision + submit` latency is multiplied by `k`, so the order meets a later point |
 //! | `adverse_move_ppm` | the assumed adverse move after a resting-limit fill |
 //!

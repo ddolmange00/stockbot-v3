@@ -8,9 +8,36 @@ use stock_runtime::lifecycle::ServiceKind;
 use stock_surface::{AccountId, ActorAuth, EntityKind};
 
 use super::DurableExecution;
-use crate::execution::{Resolution, resolve_protect_handoffs};
+use crate::execution::{KillView, Resolution, resolve_protect_handoffs};
 use crate::human::{invalid, json, parse};
 use crate::service::{HostError, Result, Time, Wire};
+
+/// The account's durable controls as every new-risk gate reads them.
+///
+/// `STRATEGY.md` §8: an account nobody ever put a control on is
+/// [`KillView::Absent`] — inactive — while rows that cannot be read, contradict
+/// each other or contradict the receipt that produced them are
+/// [`KillView::Unreadable`], which the gates treat as engaged. The pause follows
+/// the same rule: no control row is no pause, an unreadable one is a pause in
+/// force. The reader is [`account`], the one `HostService::account_control`
+/// uses; only its "absent" answer is interpreted differently here.
+pub(crate) fn kill_view(conn: &Connection, account_id: &str) -> (KillView, bool) {
+    match AccountId::new(account_id)
+        .map_err(invalid)
+        .and_then(|id| account(conn, &id))
+    {
+        Ok(None) => (KillView::Absent, false),
+        Ok(Some(control)) => (
+            if control.kill_engaged {
+                KillView::Engaged
+            } else {
+                KillView::Clear
+            },
+            control.paused,
+        ),
+        Err(_) => (KillView::Unreadable, true),
+    }
+}
 
 fn account(
     conn: &Connection,

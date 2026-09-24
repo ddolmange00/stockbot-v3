@@ -17,6 +17,184 @@ use stock_execution::{
 };
 use stock_runtime::lifecycle::ServiceKind;
 
+/// Longest reason a cancel request may carry.
+const MAX_CANCEL_REASON_BYTES: usize = 256;
+
+/// How long execd leaves a cancel the venue has not answered before it asks
+/// the venue again (`PENDING_CANCEL` re-drive). `[U]` prior: one second — the
+/// REACTION p95 budget (`WAVE2_CONTRACT` §6, S-9), so an unanswered cancel is
+/// re-asked at most once per reaction budget instead of on every loop of the
+/// execd driver; to be replaced by measured venue cancel latency from Shadow.
+pub(super) const CANCEL_REDRIVE_INTERVAL_NS: i64 = 1_000_000_000;
+
+/// A cancel names a valid intent and says why, briefly.
+pub(super) fn validate_cancel(intent_id: &str, reason: &str) -> Result<()> {
+    stock_execution::IntentId::new(intent_id)
+        .map_err(|_| HostError::Contract("invalid cancel intent id"))?;
+    if reason.trim().is_empty() || reason.len() > MAX_CANCEL_REASON_BYTES {
+        return Err(HostError::Contract(
+            "cancel reason must be non-blank and at most 256 bytes",
+        ));
+    }
+    Ok(())
+}
+
+/// The durable identity of attempt `attempt` to cancel `intent_id`. The
+/// attempt is the text after the last `:` and is digits only, so no two
+/// `(intent, attempt)` pairs spell one identity whatever an intent id holds.
+pub(super) fn cancel_identity(intent_id: &str, attempt: u32) -> String {
+    format!("cancel:{intent_id}:{attempt}")
+}
+
+/// One cancel attempt's receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CancelAttempt {
+    /// Its number, from 1.
+    pub attempt: u32,
+    /// Recorded and not yet answered.
+    pub open: bool,
+}
+
+/// Every cancel attempt recorded for `intent`, in attempt order. Attempts are
+/// numbered from 1 without gaps (execd refuses one out of order), so their
+/// receipts are read by exact identity until the first that is missing.
+pub(super) fn cancel_attempts(
+    conn: &Connection,
+    intent: &str,
+) -> std::result::Result<Vec<CancelAttempt>, DomainError> {
+    let mut attempts = Vec::new();
+    for attempt in 1..=u32::MAX {
+        let row: Option<(Option<String>, Option<i64>)> = conn
+            .query_row(
+                "SELECT outcome, settled_at_ns FROM idempotency_keys WHERE idempotency_key=?1",
+                [key(&cancel_identity(intent, attempt))],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((outcome, settled)) = row else {
+            break;
+        };
+        attempts.push(CancelAttempt {
+            attempt,
+            open: outcome.as_deref() == Some("CANCEL_REQUESTED") && settled.is_none(),
+        });
+    }
+    Ok(attempts)
+}
+
+/// How many times the venue refused to cancel `intent`, as the execution
+/// events this file applied state it: each `CancelRejected` answers — and
+/// closes — one attempt.
+pub(super) fn refused_cancels(
+    conn: &Connection,
+    intent: &str,
+) -> std::result::Result<u32, DomainError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT event_json FROM execution_events WHERE intent_id=?1 ORDER BY causal_seq",
+    )?;
+    let mut rows = stmt.query([intent])?;
+    let mut refused = 0_u32;
+    while let Some(row) = rows.next()? {
+        let update: ExecutionUpdate = chain::decode(&row.get::<_, String>(0)?)?;
+        if update.event == OrderEvent::CancelRejected {
+            refused = refused
+                .checked_add(1)
+                .ok_or_else(|| chain::invalid("cancel refusals exceed u32"))?;
+        }
+    }
+    Ok(refused)
+}
+
+/// Records what answered the open cancel attempt of `intent` on its receipt:
+/// the outcome and the instant. The receipt's scope and request hash never
+/// change, so a replay of the original frame is still recognised as the same
+/// request. No open attempt: nothing to settle.
+fn settle_cancel(
+    tx: &Transaction<'_>,
+    intent: &str,
+    outcome: &str,
+    now: i64,
+) -> std::result::Result<(), DomainError> {
+    let Some(open) = cancel_attempts(tx, intent)?.into_iter().find(|a| a.open) else {
+        return Ok(());
+    };
+    tx.execute(
+        "UPDATE idempotency_keys SET outcome=?2, settled_at_ns=?3 \
+         WHERE idempotency_key=?1 AND outcome='CANCEL_REQUESTED' AND settled_at_ns IS NULL",
+        params![key(&cancel_identity(intent, open.attempt)), outcome, now],
+    )?;
+    Ok(())
+}
+
+/// How a sealed order answered a cancel request: cancelled, or already filled
+/// or rejected so that there was nothing left to cancel.
+const fn sealed_cancel_outcome(state: OrderState) -> &'static str {
+    match state {
+        OrderState::Cancelled => "CANCEL_ACKNOWLEDGED",
+        _ => "CANCEL_MOOT",
+    }
+}
+
+/// What an execd event did to its order's open cancel attempt, inside the
+/// event's own transaction — so a crash after the event leaves the attempt
+/// exactly where the uninterrupted run leaves it. A sealed order answers the
+/// attempt; a `CancelRejected` that leaves the order working refuses it; an
+/// order waiting at the venue or for broker truth leaves it open, to be
+/// applied again once the order works again.
+fn settle_after_event(
+    tx: &Transaction<'_>,
+    update: &ExecutionUpdate,
+    now: i64,
+) -> std::result::Result<(), DomainError> {
+    let (_, record) = chain::load(tx, &update.intent_id)?;
+    match record.state() {
+        OrderState::Filled | OrderState::Cancelled | OrderState::Rejected => settle_cancel(
+            tx,
+            &update.intent_id,
+            sealed_cancel_outcome(record.state()),
+            now,
+        ),
+        OrderState::Submitted | OrderState::Ack | OrderState::Partial
+            if update.event == OrderEvent::CancelRejected =>
+        {
+            settle_cancel(tx, &update.intent_id, "CANCEL_REFUSED", now)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Execd's receipt of cancel attempt `attempt` of `intent`, in the
+/// transaction that recorded it. The order must be one this execd holds — its
+/// intent frame precedes its cancels on the one ordered stream — and attempts
+/// arrive in order with every earlier one answered, because the runtime sends
+/// the next only after the venue refused the last. A replayed frame of an
+/// answered attempt changes nothing. An order already sealed answers the
+/// attempt at once.
+fn receive_cancel(
+    tx: &Transaction<'_>,
+    intent: &str,
+    attempt: u32,
+    now: i64,
+) -> std::result::Result<(), DomainError> {
+    let (_, record) = chain::load(tx, intent)?;
+    let attempts = cancel_attempts(tx, intent)?;
+    let Some(this) = attempts.iter().find(|a| a.attempt == attempt) else {
+        return Err(chain::invalid("cancel attempt out of order"));
+    };
+    if !this.open {
+        return Ok(());
+    }
+    if u32::try_from(attempts.len()).ok() != Some(attempt)
+        || attempts.iter().any(|a| a.open && a.attempt != attempt)
+    {
+        return Err(chain::invalid("cancel attempt out of order"));
+    }
+    if record.state().is_terminal() {
+        settle_cancel(tx, intent, sealed_cancel_outcome(record.state()), now)?;
+    }
+    Ok(())
+}
+
 impl DurableExecution {
     fn owner(&self, kind: ServiceKind) -> Result<()> {
         if self.kind != kind {
@@ -34,6 +212,20 @@ impl DurableExecution {
             Wire::ExecutionUpdate { update } => format!("event:{}", update.event_id),
             Wire::ExecutionTruth { observation } => format!("truth:{}", observation.observation_id),
             Wire::HumanHandoff { handoff } => format!("human:{}", handoff.command_id()),
+            // One identity per attempt: a replayed frame is the same attempt, and
+            // the runtime numbers a new attempt only after the venue refused
+            // the last one.
+            Wire::Cancel {
+                intent_id,
+                reason,
+                attempt,
+            } => {
+                validate_cancel(intent_id, reason)?;
+                if *attempt == 0 {
+                    return Err(HostError::Contract("cancel attempts are numbered from 1"));
+                }
+                cancel_identity(intent_id, *attempt)
+            }
             _ => return Err(HostError::Contract("not a durable execution message")),
         })
     }
@@ -53,6 +245,15 @@ impl DurableExecution {
             (ServiceKind::Execd, Wire::Intent { handoff }) => {
                 chain::accept(tx, handoff, now.unix_ns)
             }
+            // The request itself is the receipt `record` just wrote. An order
+            // still working moves to PENDING_CANCEL after this transaction
+            // (`DurableExecution::advance_cancel`).
+            (
+                ServiceKind::Execd,
+                Wire::Cancel {
+                    intent_id, attempt, ..
+                },
+            ) => receive_cancel(tx, intent_id, *attempt, now.unix_ns),
             (ServiceKind::Runtime, Wire::ExecutionUpdate { update }) => {
                 if update.occurred_at_ns > now.unix_ns {
                     return Err(chain::invalid("future execution event"));
@@ -87,26 +288,7 @@ impl DurableExecution {
             return Err(HostError::Contract("execution outbox backpressure"));
         }
         let mut staged = self.session.clone();
-        let frame = if staged.health() == Health::Connected {
-            staged.send(&body)?
-        } else {
-            // Durable admission is legal before reconnect. Advance the same
-            // checkpoint without pretending an authenticated peer is present.
-            let seq = staged
-                .last_sent_seq()
-                .checked_add(1)
-                .ok_or(HostError::Contract("sequence exhausted"))?;
-            let frame = Frame::new(Channel::Execution, seq, &body)?;
-            staged = Session::restore(SessionCheckpoint::new(
-                Channel::Execution,
-                staged.session_id(),
-                seq,
-                staged.last_acked_seq(),
-                staged.peer_last_acked(),
-                staged.last_received_seq(),
-            )?)?;
-            frame
-        };
+        let frame = stage(&mut staged, &body)?;
         self.writer.write_transaction(|tx| {
             effect(tx)?;
             record(tx, &id, &body, now.unix_ns)?;
@@ -150,6 +332,15 @@ impl DurableExecution {
             mode,
         };
         request.validate()?;
+        // The reserve preconditions are judged before the write: a refused
+        // plan is the caller's contract, not a failure of the durable layer —
+        // no row, no frame, no fence. `reserve` judges them again inside the
+        // transaction, where a refusal is a defect.
+        if let chain::Admission::Refuse(reason) = self.writer.read(|conn| {
+            chain::admission(conn, &request, now.unix_ns, 0, &chain::Consumed::default())
+        })? {
+            return Err(HostError::Contract(reason));
+        }
         let id = request.order.intent_id().to_owned();
         self.enqueue_chain(
             &Wire::Intent {
@@ -157,7 +348,7 @@ impl DurableExecution {
             },
             now,
             fault,
-            |tx| chain::reserve(tx, &request, now.unix_ns, fault),
+            |tx| chain::reserve(tx, &request, now.unix_ns, fault, 0),
         )?;
         Ok(id)
     }
@@ -167,6 +358,21 @@ impl DurableExecution {
         id: &str,
         intent: &str,
         event: OrderEvent,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        self.event_with(id, intent, event, None, now, fault)
+    }
+
+    /// [`Self::event`] carrying the permit the order went on — the
+    /// `PreflightPassed` and `Submitted` events. A semantic retry keeps the
+    /// permit the first attempt recorded.
+    fn event_with(
+        &mut self,
+        id: &str,
+        intent: &str,
+        event: OrderEvent,
+        preflight: Option<crate::execution::PreflightRecord>,
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
@@ -196,6 +402,7 @@ impl DurableExecution {
             expected_revision: record.revision(),
             event,
             occurred_at_ns: now.unix_ns,
+            preflight,
         };
         self.enqueue_chain(
             &Wire::ExecutionUpdate {
@@ -203,7 +410,10 @@ impl DurableExecution {
             },
             now,
             fault,
-            |tx| chain::execd_event(tx, &update),
+            |tx| {
+                chain::execd_event(tx, &update)?;
+                settle_after_event(tx, &update, now.unix_ns)
+            },
         )
     }
 
@@ -266,9 +476,15 @@ impl DurableExecution {
         fault: CrashPoint,
     ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
+        self.advance_cancel(id, now)?;
         let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
-        if !matches!(record.state(), OrderState::Intent | OrderState::Preflight) {
-            return Ok(());
+        match record.state() {
+            OrderState::Intent | OrderState::Preflight => {}
+            OrderState::PendingCancel => return self.drive_cancel(id, adapter, now, fault),
+            _ => {
+                self.cancel_asked.remove(id);
+                return Ok(());
+            }
         }
         let prepared = adapter
             .preflight(&request, now.unix_ns)
@@ -309,22 +525,26 @@ impl DurableExecution {
             &ApprovalEvidence::none(),
             PreflightClock::new(now.unix_ns),
         );
-        if let Err(deny) = permit {
-            return self.event(
-                &format!("{id}:preflight-denied"),
-                id,
-                OrderEvent::PreflightDenied {
-                    reason: chain::json(&deny)?,
-                },
-                now,
-                fault,
-            );
-        }
+        let permit = match permit {
+            Ok(permit) => crate::execution::PreflightRecord::from(&permit),
+            Err(deny) => {
+                return self.event(
+                    &format!("{id}:preflight-denied"),
+                    id,
+                    OrderEvent::PreflightDenied {
+                        reason: chain::json(&deny)?,
+                    },
+                    now,
+                    fault,
+                );
+            }
+        };
         if record.state() == OrderState::Intent {
-            self.event(
+            self.event_with(
                 &format!("{id}:preflight"),
                 id,
                 OrderEvent::PreflightPassed,
+                Some(permit.clone()),
                 now,
                 CrashPoint::None,
             )?;
@@ -362,12 +582,15 @@ impl DurableExecution {
         if request.mode == ExecutionMode::LiveDryRun {
             return Ok(());
         }
-        self.event(
+        // The permit this submission stood on: after a crash between
+        // PreflightPassed and here, preflight ran again and this is its answer.
+        self.event_with(
             &format!("{id}:submit"),
             id,
             OrderEvent::Submitted {
                 order_id: chain::assigned_id(&request)?,
             },
+            Some(permit),
             now,
             CrashPoint::None,
         )?;
@@ -412,6 +635,191 @@ impl DurableExecution {
                 Ok(())
             }
         }
+    }
+
+    /// Turns execd's open cancel attempt for `id` into order events, as far as
+    /// the order's state admits (`IMP-40` §13, §17).
+    ///
+    /// A working order (`SUBMITTED`/`ACK`/`PARTIAL`) takes `CancelRequested`
+    /// and moves to `PENDING_CANCEL` — which releases nothing; the runtime hears
+    /// of it as an ordinary execution update. An order in `PENDING_CANCEL` is
+    /// waiting for the venue, and one in `UNKNOWN_RECOVERY` for broker truth:
+    /// the attempt stays open and is applied again once reconciliation puts the
+    /// order back to working. The event id carries the attempt and the record
+    /// revision, so an attempt applied again after a reconcile is a new event
+    /// rather than a replay of the first. A sealed order was answered when it
+    /// sealed (`settle_after_event`, `receive_cancel`); settling it here only
+    /// repeats that.
+    ///
+    /// Called on receipt of the `Cancel` frame and again at every drive, so a
+    /// failure or a crash between the receipt and this step only delays it.
+    pub fn advance_cancel(&mut self, id: &str, now: Time) -> Result<()> {
+        self.owner(ServiceKind::Execd)?;
+        let open = self.writer.read(|conn| {
+            Ok(cancel_attempts(conn, id)?
+                .into_iter()
+                .find(|attempt| attempt.open))
+        })?;
+        let Some(open) = open else {
+            return Ok(());
+        };
+        let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        match record.state() {
+            OrderState::Submitted | OrderState::Ack | OrderState::Partial => {
+                // A new PENDING_CANCEL episode: the venue is asked at once.
+                self.cancel_asked.remove(id);
+                self.event(
+                    &format!(
+                        "{id}:cancel-requested:{}:{}",
+                        open.attempt,
+                        record.revision()
+                    ),
+                    id,
+                    OrderEvent::CancelRequested,
+                    now,
+                    CrashPoint::None,
+                )
+            }
+            OrderState::Filled | OrderState::Cancelled | OrderState::Rejected => {
+                let outcome = sealed_cancel_outcome(record.state());
+                Ok(self
+                    .writer
+                    .write_transaction(|tx| settle_cancel(tx, id, outcome, now.unix_ns))?)
+            }
+            OrderState::Intent
+            | OrderState::Preflight
+            | OrderState::PendingCancel
+            | OrderState::UnknownRecovery => Ok(()),
+        }
+    }
+
+    /// Asks the venue to cancel an order in `PENDING_CANCEL` and applies its
+    /// answer, exactly as `drive` applies a submission's.
+    ///
+    /// The answer's events are broker truth (fills, `CancelAck`,
+    /// `CancelRejected`), and each one settles the attempt in its own
+    /// transaction when it answers it; an answer that never arrives is
+    /// `UNKNOWN_RECOVERY` and holds every reservation. A venue that has not
+    /// answered is asked again no sooner than [`CANCEL_REDRIVE_INTERVAL_NS`]
+    /// after the last ask.
+    fn drive_cancel(
+        &mut self,
+        id: &str,
+        adapter: &mut impl ExecutionAdapter,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        if self.cancel_asked.get(id).is_some_and(|asked| {
+            now.monotonic_ns.saturating_sub(*asked) < CANCEL_REDRIVE_INTERVAL_NS
+        }) {
+            return Ok(());
+        }
+        let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        let attempt = record.revision();
+        chain::crash(fault, CrashPoint::BeforeAdapter)?;
+        self.cancel_asked.insert(id.to_owned(), now.monotonic_ns);
+        let response = adapter.cancel(&record);
+        chain::crash(fault, CrashPoint::AfterAdapter)?;
+        match response {
+            Err(error) => self.event(
+                &format!("{id}:cancel-ambiguous:{attempt}"),
+                id,
+                OrderEvent::Unknown { reason: error },
+                now,
+                CrashPoint::None,
+            ),
+            Ok(events) if events.len() > 16 => self.event(
+                &format!("{id}:cancel-overflow:{attempt}"),
+                id,
+                OrderEvent::Unknown {
+                    reason: "adapter cancel response exceeds bounded batch".into(),
+                },
+                now,
+                CrashPoint::None,
+            ),
+            Ok(events) => {
+                for (index, event) in events.into_iter().enumerate() {
+                    self.intake(
+                        &format!("{id}:cancel-response:{attempt}:{index}"),
+                        id,
+                        event,
+                        now,
+                        fault,
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Intents execd still owes a drive, in id order: never submitted
+    /// (`INTENT`/`PREFLIGHT` — except a live-dry order whose would-submit is
+    /// already recorded, which is never submitted), waiting for the venue's
+    /// answer to a cancel (`PENDING_CANCEL`, once [`CANCEL_REDRIVE_INTERVAL_NS`]
+    /// has passed since the venue was last asked), or holding an open cancel
+    /// attempt the order's state now admits or has made moot. The execd loop
+    /// drives these; an order waiting for reconciliation is not among them.
+    pub fn drive_queue(&self, now: Time) -> Result<Vec<String>> {
+        self.owner(ServiceKind::Execd)?;
+        let (mut queue, pending) = self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT o.order_id FROM orders o WHERE o.state IN ('INTENT','PREFLIGHT') \
+                 AND NOT (o.execution_mode='LIVE_DRY_RUN' \
+                          AND EXISTS(SELECT 1 FROM execution_would_submits w WHERE w.intent_id=o.order_id))",
+            )?;
+            let mut queue = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?;
+            let mut stmt = conn.prepare("SELECT order_id FROM orders WHERE state='PENDING_CANCEL'")?;
+            let pending = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            // Open attempts, named by their receipts: a range of the key index
+            // (every cancel receipt and nothing else sorts between the prefix
+            // and the prefix with its final `:` stepped to `;`). The intent is
+            // everything between the prefix and the attempt number
+            // (`cancel_identity`).
+            let prefix = key("cancel:");
+            let end = key("cancel;");
+            let mut stmt = conn.prepare(
+                "SELECT idempotency_key FROM idempotency_keys \
+                 WHERE idempotency_key >= ?1 AND idempotency_key < ?2 \
+                 AND outcome='CANCEL_REQUESTED' AND settled_at_ns IS NULL",
+            )?;
+            let open = stmt
+                .query_map(params![prefix, end], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for receipt in open {
+                let Some((intent, _)) = receipt[prefix.len()..].rsplit_once(':') else {
+                    return Err(chain::invalid("cancel receipt without an attempt number"));
+                };
+                let state: Option<String> = conn
+                    .query_row(
+                        "SELECT state FROM orders WHERE order_id=?1",
+                        [intent],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if state.as_deref().is_some_and(|state| {
+                    matches!(
+                        state,
+                        "SUBMITTED" | "ACK" | "PARTIAL" | "FILLED" | "CANCELLED" | "REJECTED"
+                    )
+                }) {
+                    queue.insert(intent.to_owned());
+                }
+            }
+            Ok((queue, pending))
+        })?;
+        for id in pending {
+            let due = self.cancel_asked.get(&id).is_none_or(|asked| {
+                now.monotonic_ns.saturating_sub(*asked) >= CANCEL_REDRIVE_INTERVAL_NS
+            });
+            if due {
+                queue.insert(id);
+            }
+        }
+        Ok(queue.into_iter().collect())
     }
 
     /// Every durable `IMP-80` §13 three-arm result this file holds.

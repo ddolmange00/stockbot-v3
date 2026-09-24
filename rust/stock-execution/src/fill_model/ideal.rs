@@ -17,16 +17,25 @@
 //! structural rule the other arms do: no fill inside a halt, VI or price lock;
 //! no fill in an auction without an auction price; no fill from a closed
 //! session's print (`IMP-80` §6).
+//!
+//! It reads a quote only when it is usable — the same test the realistic arm
+//! applies: without one a MARKET order fills at the point's print
+//! ([`Reason::MarketWithoutQuote`]) and a LIMIT order bands off that print
+//! ([`Reason::LimitWithoutQuote`]), and the precision drops to the print's
+//! tier. Pricing the ideal arm off a quote the realistic arm refused would let
+//! the bound sit on the wrong side of the arm it bounds. It has no impact term,
+//! so it needs no liquidity hint, and a point the realistic arm cannot price
+//! for want of one is still a price here — the bound stays a bound.
 
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_position::Side;
 
-use super::market_path::{MarketPath, MarketPoint};
+use super::market_path::{MarketPath, MarketPoint, PrecisionTier, opposite_touch};
 use super::{
     Arm, CancelCause, FillContext, FillIntent, FillKind, FillModel, FillModelError, FillOutcome,
-    Reason, Remainder, SessionPhase, SimFill, WalkEnd, note_precision, push_note,
-    resolve_remainder, shares, tick_nearest,
+    Reason, Remainder, SessionPhase, SimFill, WalkEnd, degrade_precision, note_precision,
+    push_note, resolve_remainder, shares, tick_nearest, usable_quote,
 };
 use crate::order::TimeInForce;
 
@@ -53,7 +62,7 @@ impl FillModel for IdealFillModel {
         path: &MarketPath,
         ctx: &FillContext,
     ) -> Result<FillOutcome, FillModelError> {
-        let precision = path.precision_tier();
+        let mut precision = path.precision_tier();
         let mut notes = Vec::new();
         note_precision(&mut notes, precision);
 
@@ -77,7 +86,7 @@ impl FillModel for IdealFillModel {
             }
             saw_point = true;
 
-            let price = executable_price(intent, point, market, &mut notes)?;
+            let price = executable_price(intent, point, market, &mut precision, &mut notes)?;
             let immediate = matches!(intent.tif(), TimeInForce::Ioc | TimeInForce::Fok);
 
             if let Some(price) = price {
@@ -125,13 +134,14 @@ impl FillModel for IdealFillModel {
 ///
 /// # Errors
 ///
-/// [`FillModelError::NoAuctionData`] when a live order reaches an auction the
-/// tape gives no price for (`IMP-80` §6); arithmetic refusals from the tick
-/// grid.
+/// Arithmetic refusals from the mid and the tick grid. An auction the tape
+/// gives no price for is not one: it is [`None`], with
+/// [`Reason::AuctionUnobserved`].
 fn executable_price(
     intent: &FillIntent,
     point: &MarketPoint,
     market: MarketId,
+    precision: &mut PrecisionTier,
     notes: &mut Vec<Reason>,
 ) -> Result<Option<Price>, FillModelError> {
     let session = point.session();
@@ -141,10 +151,11 @@ fn executable_price(
         return Ok(None);
     }
     if session.is_auction() {
+        // Optimistic is not fictional: an auction whose price the tape does not
+        // carry is a match nobody observed, and the book is not its stand-in.
         let Some(auction) = point.auction_price() else {
-            return Err(FillModelError::NoAuctionData {
-                at_ns: point.at_ns(),
-            });
+            push_note(notes, Reason::AuctionUnobserved);
+            return Ok(None);
         };
         return Ok(auction_fill(intent, auction, notes));
     }
@@ -162,48 +173,54 @@ fn executable_price(
         return Ok(None);
     }
 
-    // Continuous matching. A quote gives a band; a lone print is a band of one
-    // point; neither gives this arm a size limit.
-    let Some((low, high, opposite)) = band(intent.side(), point) else {
-        return Ok(None);
-    };
-
+    // Continuous matching. Neither a quote nor a print gives this arm a size
+    // limit.
     match intent.kind() {
         FillKind::Market => {
-            // Mid where there is a book, the print where there is not. The mid
-            // floors before snapping to the nearest tick, so the pair
+            // Mid where there is a usable book, the print where there is not.
+            // The mid floors before snapping to the nearest tick, so the pair
             // (floor, nearest) is a single documented rule rather than two
             // roundings that could disagree across arms.
-            let reference = match point.quote() {
-                Some(quote) => {
-                    let mid = (i128::from(quote.bid().raw()) + i128::from(quote.ask().raw())) / 2;
-                    let raw =
-                        i64::try_from(mid).map_err(|_| FillModelError::Overflow("ideal.mid"))?;
-                    tick_nearest(market, Price::new(raw, quote.ask().scale())?)?
-                }
-                None => opposite,
+            if let Some(quote) = usable_quote(point) {
+                let mid = (i128::from(quote.bid().raw()) + i128::from(quote.ask().raw())) / 2;
+                let raw = i64::try_from(mid).map_err(|_| FillModelError::Overflow("ideal.mid"))?;
+                return Ok(Some(tick_nearest(
+                    market,
+                    Price::new(raw, quote.ask().scale())?,
+                )?));
+            }
+            push_note(notes, Reason::MarketWithoutQuote);
+            let Some(trade) = point.trade() else {
+                return Ok(None);
             };
-            Ok(Some(reference))
+            degrade_precision(precision, notes, trade.origin().precision_tier());
+            Ok(Some(trade.price()))
         }
         FillKind::Limit { limit } => {
-            Ok(limit_fill(intent.side(), limit, low, high, opposite, notes))
+            // A usable book gives a band; without one a lone print is a band
+            // of one point, and a fill off it stands at the print's precision.
+            if let Some(quote) = usable_quote(point) {
+                return Ok(limit_fill(
+                    intent.side(),
+                    limit,
+                    quote.bid(),
+                    quote.ask(),
+                    opposite_touch(intent.side(), quote),
+                    notes,
+                ));
+            }
+            push_note(notes, Reason::LimitWithoutQuote);
+            let Some(trade) = point.trade() else {
+                return Ok(None);
+            };
+            let print = trade.price();
+            let fill = limit_fill(intent.side(), limit, print, print, print, notes);
+            if fill.is_some() {
+                degrade_precision(precision, notes, trade.origin().precision_tier());
+            }
+            Ok(fill)
         }
     }
-}
-
-/// `(band_low, band_high, opposite_touch)` for a continuous point, or [`None`]
-/// when the point shows no price at all.
-fn band(side: Side, point: &MarketPoint) -> Option<(Price, Price, Price)> {
-    if let Some(quote) = point.quote() {
-        return Some((
-            quote.bid(),
-            quote.ask(),
-            super::market_path::opposite_touch(side, quote),
-        ));
-    }
-    point
-        .trade()
-        .map(|trade| (trade.price(), trade.price(), trade.price()))
 }
 
 /// Auction fill: the single auction price, taken in full, if the limit allows.

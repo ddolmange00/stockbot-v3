@@ -1,0 +1,582 @@
+//! The runner's read seam on the runtime writer (Shadow runner wave 2): the
+//! capital view and the execution reads the runner plans from, and the
+//! snapshot a restarted runner continues from. The tick the runner commits is
+//! `tick.rs`.
+//!
+//! **Reads never write and never fence.** They run on the writer's own
+//! connection, which is the only writer of `runtime.sqlite`, so a read cannot
+//! interleave with a write of this process. A read that fails is returned as it
+//! failed; the caller decides.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use stock_domain::error::DomainError;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Money;
+use stock_execution::{AccountKey, ExecutionEffect, FillAllocator, OrderRecord, reduce_order};
+use stock_position::FillId;
+use stock_runtime::human::HumanHandoff;
+use stock_runtime::lifecycle::ServiceKind;
+
+use super::DurableExecution;
+use super::chain::{cancel_attempts, refused_cancels};
+use crate::execution::{
+    self as chain, CapitalView, ExecutionEventRecord, ExecutionUpdate, IntentHandoff,
+    LotAttribution, OpenLot, OpenRun, ProtectHandoff, RunnerState, StoredCandidate, StoredPosition,
+    WorkingOrder,
+};
+use crate::human::parse;
+use crate::service::{HostError, Result};
+
+/// Most execution events one [`DurableExecution::execution_events_after`] page
+/// returns. The runner drains in pages; each page replays the reducer once per
+/// intent it touches.
+pub(crate) const MAX_EVENT_PAGE: usize = 1024;
+
+/// The durable account figures behind a [`CapitalView`], before the host adds
+/// the clock and lifecycle gates it owns.
+type AccountRow = (String, u8, i64, i64, i64, i64, i64, i64, i64);
+
+impl DurableExecution {
+    pub(super) fn runtime_seam(&self) -> Result<()> {
+        if self.kind != ServiceKind::Runtime {
+            return Err(HostError::Contract(
+                "the runner seam belongs to the runtime writer",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The durable part of [`CapitalView`] at `now_ns` (freshness is judged at
+    /// that instant). `clock_blocks_new_risk` and `draining` are left `false`
+    /// for the host to fill in: they are facts about the process, not the file.
+    pub fn capital_view(&self, account: &AccountKey, now_ns: i64) -> Result<CapitalView> {
+        self.runtime_seam()?;
+        let id = account.account_id();
+        let row: Option<AccountRow> = self.writer.read(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT market,scale,opening_raw,cash_raw,reserved_raw,deployed_raw,\
+                     open_fee_basis_raw,realized_pnl_raw,revision \
+                     FROM execution_accounts WHERE account_id=?1",
+                    [id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                            r.get(8)?,
+                        ))
+                    },
+                )
+                .optional()?)
+        })?;
+        let Some((market, scale, opening, cash, reserved, deployed, fee_basis, pnl, revision)) =
+            row
+        else {
+            return Err(HostError::Contract("capital account is not initialized"));
+        };
+        if market != account.market().code() {
+            return Err(HostError::Contract(
+                "capital account belongs to another market",
+            ));
+        }
+        let market = MarketId::from_code(&market)?;
+        let money = |raw: i64| Money::new(raw, scale);
+        Ok(self.writer.read(|conn| {
+            let (kill, paused) = super::control::kill_view(conn, id);
+            let mut deployed_by_instrument = BTreeMap::new();
+            let mut occupied_instruments = BTreeSet::new();
+            for lot in open_lot_journal(conn, id)? {
+                if lot.cost_basis.scale() != scale {
+                    return Err(chain::invalid("lot cost basis scale differs from the account"));
+                }
+                let entry = deployed_by_instrument
+                    .entry(lot.instrument_id.as_str().to_owned())
+                    .or_insert(0_i64);
+                *entry = entry
+                    .checked_add(lot.cost_basis.raw())
+                    .ok_or_else(|| chain::invalid("deployed overflow"))?;
+                occupied_instruments.insert(lot.instrument_id.as_str().to_owned());
+            }
+            let mut pending_buy_by_instrument = BTreeMap::new();
+            let mut stmt = conn.prepare(
+                "SELECT i.instrument_id, r.amount_raw FROM capital_reservations r \
+                 JOIN execution_intents i ON i.intent_id=r.reservation_id \
+                 WHERE r.account_id=?1 AND r.state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED')",
+            )?;
+            let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (instrument, amount) = row?;
+                let entry = pending_buy_by_instrument.entry(instrument).or_insert(0_i64);
+                *entry = entry
+                    .checked_add(amount)
+                    .ok_or_else(|| chain::invalid("reservation overflow"))?;
+            }
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT instrument_id FROM open_orders WHERE account_id=?1 AND side='BUY' \
+                 AND state NOT IN ('FILLED','CANCELLED','REJECTED')",
+            )?;
+            for instrument in stmt.query_map([id], |r| r.get::<_, String>(0))? {
+                occupied_instruments.insert(instrument?);
+            }
+            let mut stmt = conn.prepare(
+                "SELECT instrument_id FROM execution_truth WHERE account_id=?1 AND state='MATCHED' \
+                 AND observed_at_ns <= ?2 AND valid_until_ns >= ?2",
+            )?;
+            let fresh_instruments = stmt
+                .query_map(params![id, now_ns], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+            let mut stmt =
+                conn.prepare("SELECT intent_id FROM execution_intents WHERE account_id=?1")?;
+            let registered_intents = stmt
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+            Ok(CapitalView {
+                account_id: id.to_owned(),
+                market,
+                scale,
+                opening: money(opening)?,
+                cash_available: money(cash)?,
+                hard_reserved: money(reserved)?,
+                deployed: money(deployed)?,
+                open_fee_basis: money(fee_basis)?,
+                realized_pnl: money(pnl)?,
+                deployed_by_instrument: deployed_by_instrument
+                    .into_iter()
+                    .map(|(k, v)| Ok((k, money(v)?)))
+                    .collect::<std::result::Result<_, DomainError>>()?,
+                pending_buy_by_instrument: pending_buy_by_instrument
+                    .into_iter()
+                    .map(|(k, v)| Ok((k, money(v)?)))
+                    .collect::<std::result::Result<_, DomainError>>()?,
+                account_revision: u64::try_from(revision)
+                    .map_err(|_| chain::invalid("account revision is negative"))?,
+                kill,
+                paused,
+                clock_blocks_new_risk: false,
+                draining: false,
+                fresh_instruments,
+                occupied_instruments,
+                registered_intents,
+            })
+        })?)
+    }
+
+    /// Every open lot of `account`, by instrument then lot id.
+    pub fn open_lots(&self, account: &AccountKey) -> Result<Vec<OpenLot>> {
+        self.runtime_seam()?;
+        Ok(self
+            .writer
+            .read(|conn| open_lot_journal(conn, account.account_id()))?)
+    }
+
+    /// Every registered order of `account` that is not terminal, by intent id.
+    pub fn working_orders(&self, account: &AccountKey) -> Result<Vec<WorkingOrder>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT intent_id FROM open_orders WHERE account_id=?1 \
+                 AND state NOT IN ('FILLED','CANCELLED','REJECTED') ORDER BY intent_id",
+            )?;
+            let ids = stmt
+                .query_map([account.account_id()], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut orders = Vec::with_capacity(ids.len());
+            for id in ids {
+                let (handoff, record) = chain::load(conn, &id)?;
+                let attempts = cancel_attempts(conn, &id)?.len();
+                let cancel_requested = u32::try_from(attempts)
+                    .map_err(|_| chain::invalid("cancel attempts exceed u32"))?
+                    > refused_cancels(conn, &id)?;
+                let order = &handoff.order;
+                orders.push(WorkingOrder {
+                    intent_id: id,
+                    instrument_id: order.instrument_id().clone(),
+                    side: order.side(),
+                    purpose: handoff.plan.purpose,
+                    kind: order.kind(),
+                    qty: order.qty(),
+                    remaining: record.remaining(),
+                    filled: record.cumulative_filled(),
+                    state: record.state(),
+                    limit_price: order.limit_price(),
+                    order_id: record.order_id().cloned(),
+                    lots: plan_lots(&handoff),
+                    cancel_requested,
+                    revision: record.revision(),
+                });
+            }
+            Ok(orders)
+        })?)
+    }
+
+    /// Execution events the runtime applied after `cursor`, in its commit order,
+    /// at most `limit` of them (`1..=MAX_EVENT_PAGE`).
+    pub fn execution_events_after(
+        &self,
+        cursor: u64,
+        limit: usize,
+    ) -> Result<Vec<ExecutionEventRecord>> {
+        self.runtime_seam()?;
+        if limit == 0 || limit > MAX_EVENT_PAGE {
+            return Err(HostError::Contract(
+                "an execution event page holds 1..=1024 events",
+            ));
+        }
+        let cursor = i64::try_from(cursor)
+            .map_err(|_| HostError::Contract("execution event cursor exceeds i64"))?;
+        let limit = i64::try_from(limit).map_err(|_| HostError::Contract("page too large"))?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT causal_seq,event_json FROM execution_events \
+                 WHERE causal_seq > ?1 ORDER BY causal_seq LIMIT ?2",
+            )?;
+            let page = stmt
+                .query_map(params![cursor, limit], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let Some(last) = page.last().map(|(seq, _)| *seq) else {
+                return Ok(Vec::new());
+            };
+            let wanted: BTreeSet<i64> = page.iter().map(|(seq, _)| *seq).collect();
+            let mut intents = BTreeSet::new();
+            for (_, body) in &page {
+                intents.insert(chain::decode::<ExecutionUpdate>(body)?.intent_id);
+            }
+            // One reducer replay per intent, from the order's first event up to
+            // the page's last, capturing the record after each wanted event.
+            let mut found = BTreeMap::new();
+            for intent in intents {
+                replay_intent(conn, &intent, last, &wanted, &mut found)?;
+            }
+            page.into_iter()
+                .map(|(seq, _)| {
+                    found
+                        .remove(&seq)
+                        .ok_or_else(|| chain::invalid("execution event missing from its replay"))
+                })
+                .collect()
+        })?)
+    }
+
+    /// Human protective handoffs not yet discharged by a fill, a reconcile or an
+    /// expiry, in the order they were accepted.
+    pub fn unresolved_protect_handoffs(&self) -> Result<Vec<ProtectHandoff>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT h.handoff_json FROM human_execution_handoffs h \
+                 LEFT JOIN human_handoff_resolutions r ON r.command_id=h.command_id \
+                 WHERE r.command_id IS NULL ORDER BY h.rowid",
+            )?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut handoffs = Vec::new();
+            for row in rows {
+                if let HumanHandoff::Protect {
+                    command_id,
+                    account,
+                    position,
+                    quantity,
+                    expires_at_ns,
+                } = parse::<HumanHandoff>(&row)?
+                {
+                    handoffs.push(ProtectHandoff {
+                        command_id: command_id.as_str().to_owned(),
+                        account_id: account.as_str().to_owned(),
+                        position,
+                        quantity,
+                        expires_at_ns,
+                    });
+                }
+            }
+            Ok(handoffs)
+        })?)
+    }
+
+    /// Everything a restarted runner continues from ([`RunnerState`]): the
+    /// engine sequence, every candidate record with its row version, the
+    /// latest Family per instrument, every position state with its cursor and
+    /// row version, the runs not sealed yet, the last journal number and the
+    /// last recorded tick number.
+    pub fn runner_state(&self) -> Result<RunnerState> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let issued_seq = super::tick::stored_issued(conn)?.unwrap_or(0);
+            let mut stmt = conn.prepare(
+                "SELECT record_json,row_version FROM candidate_record ORDER BY candidate_id",
+            )?;
+            let candidates = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                .map(|row| {
+                    let (record, version) = row?;
+                    Ok(StoredCandidate {
+                        record: chain::decode(&record)?,
+                        row_version: u64::try_from(version)
+                            .map_err(|_| chain::invalid("candidate row version is negative"))?,
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, DomainError>>()?;
+            let mut stmt =
+                conn.prepare("SELECT fact_json FROM instrument_family ORDER BY instrument_id")?;
+            let families = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .map(|row| chain::decode(&row?))
+                .collect::<std::result::Result<Vec<_>, DomainError>>()?;
+            let mut stmt = conn.prepare(
+                "SELECT position_id,account_id,lot_id,applied_cursor,row_version,state_json,\
+                 sidecar_json FROM position_state ORDER BY position_id",
+            )?;
+            let positions = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                })?
+                .map(|row| {
+                    let (position_id, account_id, lot, cursor, version, state, sidecar) = row?;
+                    Ok(StoredPosition {
+                        position_id,
+                        account_id,
+                        lot_id: stock_execution::LotId::new(lot).map_err(chain::invalid)?,
+                        state: chain::decode(&state)?,
+                        sidecar: chain::decode(&sidecar)?,
+                        applied_cursor: u64::try_from(cursor)
+                            .map_err(|_| chain::invalid("applied cursor is negative"))?,
+                        row_version: u64::try_from(version)
+                            .map_err(|_| chain::invalid("position row version is negative"))?,
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, DomainError>>()?;
+            let mut stmt = conn.prepare(
+                "SELECT r.run_id,r.account_id,r.replay_mode,r.release_identity,r.opened_at_ns \
+                 FROM decision_run r WHERE NOT EXISTS \
+                 (SELECT 1 FROM decision_tape_seal s WHERE s.run_id=r.run_id) ORDER BY r.run_id",
+            )?;
+            let open_runs = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                })?
+                .map(|row| {
+                    let (run_id, account_id, mode, release_identity, opened_at_ns) = row?;
+                    Ok(OpenRun {
+                        run_id,
+                        account_id,
+                        replay_mode: serde_json::from_value(serde_json::Value::String(mode))
+                            .map_err(chain::invalid)?,
+                        release_identity,
+                        opened_at_ns,
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, DomainError>>()?;
+            // Retention never deletes the newest entry (lifecycle.sql
+            // runner_journal_keeps_its_newest_entry), so the highest number
+            // held is the highest number ever issued.
+            let last_journal_seq = conn
+                .query_row("SELECT max(journal_seq) FROM runner_journal", [], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })?
+                .map(|seq| {
+                    u64::try_from(seq).map_err(|_| chain::invalid("journal number is negative"))
+                })
+                .transpose()?;
+            let last_tick_seq =
+                super::tick::last_tick(conn)?.map_or(0, |(_, receipt)| receipt.tick_seq);
+            Ok(RunnerState {
+                issued_seq,
+                candidates,
+                families,
+                positions,
+                open_runs,
+                last_journal_seq,
+                last_tick_seq,
+            })
+        })?)
+    }
+}
+
+/// Every open lot of `account` from the lot journal, joined to its
+/// `open_positions` row for the revision and opening instant.
+fn open_lot_journal(
+    conn: &Connection,
+    account: &str,
+) -> std::result::Result<Vec<OpenLot>, DomainError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT instrument_id FROM execution_intents WHERE account_id=?1 \
+         ORDER BY instrument_id",
+    )?;
+    let instruments = stmt
+        .query_map([account], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut lots = Vec::new();
+    for instrument in instruments {
+        let instrument = InstrumentId::new(instrument)?;
+        let mut open = Vec::new();
+        for ledger in chain::books(conn, account, &instrument)?.values() {
+            open.extend(
+                ledger
+                    .lots()
+                    .iter()
+                    .filter(|lot| lot.qty().raw() > 0)
+                    .cloned(),
+            );
+        }
+        open.sort_by(|a, b| a.lot_id().cmp(b.lot_id()));
+        for lot in open {
+            let position_id = format!("{account}:{}", lot.lot_id().as_str());
+            let (revision, opened_at_ns): (i64, i64) = conn
+                .query_row(
+                    "SELECT state_revision,opened_at_ns FROM open_positions WHERE position_id=?1",
+                    [&position_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| chain::invalid("open lot has no open_positions row"))?;
+            lots.push(OpenLot {
+                position_id,
+                lot_id: lot.lot_id().clone(),
+                instrument_id: instrument.clone(),
+                qty: lot.qty(),
+                avg_cost: lot.avg_cost(),
+                cost_basis: lot.cost_basis(),
+                entry_fee_basis: lot.entry_fee_basis(),
+                pin: lot.management_owner().clone(),
+                position_revision: u64::try_from(revision)
+                    .map_err(|_| chain::invalid("position revision is not positive"))?,
+                opened_at_ns,
+                opened_by_fill_ids: lot.opened_by_fill_ids().to_vec(),
+            });
+        }
+    }
+    Ok(lots)
+}
+
+/// The lots a plan's intents name, in plan order.
+fn plan_lots(handoff: &IntentHandoff) -> Vec<stock_execution::LotId> {
+    handoff
+        .plan
+        .intents
+        .iter()
+        .filter_map(|intent| intent.lot_id().cloned())
+        .collect()
+}
+
+/// Replays one intent's events through the order reducer up to `through`,
+/// recording the record after every event in `wanted`.
+fn replay_intent(
+    conn: &Connection,
+    intent: &str,
+    through: i64,
+    wanted: &BTreeSet<i64>,
+    found: &mut BTreeMap<i64, ExecutionEventRecord>,
+) -> std::result::Result<(), DomainError> {
+    let (handoff, _) = chain::load(conn, intent)?;
+    let order = &handoff.order;
+    let mut record = OrderRecord::new(order.clone()).map_err(chain::invalid)?;
+    let mut stmt = conn.prepare(
+        "SELECT causal_seq,event_json FROM execution_events \
+         WHERE intent_id=?1 AND causal_seq <= ?2 ORDER BY causal_seq",
+    )?;
+    let events = stmt
+        .query_map(params![intent, through], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for (seq, body) in events {
+        let update: ExecutionUpdate = chain::decode(&body)?;
+        let next = reduce_order(&record, &update.event).map_err(chain::invalid)?;
+        record = next.next;
+        if !wanted.contains(&seq) {
+            continue;
+        }
+        let mut allocations = Vec::new();
+        for effect in &next.effects {
+            let (ExecutionEffect::SettleFill { fill_id, .. }
+            | ExecutionEffect::AttributeFill { fill_id, .. }) = effect
+            else {
+                continue;
+            };
+            allocations.extend(lot_attribution(conn, order.account_id(), fill_id)?);
+        }
+        found.insert(
+            seq,
+            ExecutionEventRecord {
+                causal_seq: u64::try_from(seq)
+                    .map_err(|_| chain::invalid("negative execution event sequence"))?,
+                event_id: update.event_id,
+                intent_id: update.intent_id,
+                account_id: order.account_id().to_owned(),
+                instrument_id: order.instrument_id().clone(),
+                side: order.side(),
+                purpose: handoff.plan.purpose,
+                event: update.event,
+                occurred_at_ns: update.occurred_at_ns,
+                order_id: record.order_id().cloned(),
+                state: record.state(),
+                cumulative_filled: record.cumulative_filled(),
+                remaining: record.remaining(),
+                cancelled: record.cancelled(),
+                allocations,
+                lots: plan_lots(&handoff),
+                preflight: update.preflight,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// How the durable lot journal attributed one fill.
+fn lot_attribution(
+    conn: &Connection,
+    account: &str,
+    fill_id: &FillId,
+) -> std::result::Result<Vec<LotAttribution>, DomainError> {
+    let allocator: String = conn
+        .query_row(
+            "SELECT allocator_json FROM execution_lot_events WHERE account_id=?1 AND fill_id=?2",
+            params![account, fill_id.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| chain::invalid("settled fill has no lot journal row"))?;
+    let allocator: FillAllocator = chain::decode(&allocator)?;
+    allocator
+        .applied(fill_id)
+        .ok_or_else(|| chain::invalid("lot journal row does not carry its fill"))?
+        .iter()
+        .map(|allocation| {
+            Ok(LotAttribution {
+                lot_id: allocation
+                    .lot_id()
+                    .cloned()
+                    .ok_or_else(|| chain::invalid("a lot-less allocation reached the journal"))?,
+                side: allocation.side(),
+                qty: allocation.allocated_qty(),
+                fee: allocation.allocated_fee(),
+                pin: allocation.pin().clone(),
+            })
+        })
+        .collect()
+}

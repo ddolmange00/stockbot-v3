@@ -1,6 +1,6 @@
 //! IMP-60 composition; time, stop and readiness are explicit inputs.
 //! Transport receipt is never evidence of broker reconciliation.
-mod durable;
+pub(crate) mod durable;
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
@@ -15,8 +15,9 @@ use stock_runtime::lifecycle::{
 };
 
 use crate::execution::{
-    CrashPoint, ExecutionAdapter, ExecutionPlan, ExecutionUpdate, IntentHandoff,
-    ReconcileObservation,
+    CapitalView, CrashPoint, ExecutionAdapter, ExecutionEventRecord, ExecutionPlan,
+    ExecutionUpdate, IntentHandoff, OpenLot, ProtectHandoff, ReconcileObservation, RunnerState,
+    TickCommit, TickReceipt, WorkingOrder,
 };
 use crate::safety::{Compatibility, HostObservation};
 use durable::DurableExecution;
@@ -44,6 +45,9 @@ pub enum HostError {
 }
 
 pub type Result<T> = std::result::Result<T, HostError>;
+
+/// Evidence reference of the `STATE_RECOVERED` statement the runner produces.
+const STATE_RECOVERED_BY_RUNNER: &str = "runner state rebuilt from runtime.sqlite";
 
 /// One OS-boundary sample. Durations use monotonic time, SQLite uses Unix time.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -233,6 +237,18 @@ pub enum Wire {
     HumanHandoff {
         handoff: stock_runtime::human::HumanHandoff,
     },
+    /// Runtime → execd: cancel the working order `intent_id` became (`IMP-40`
+    /// §13, §17). A request, never a release: execd moves the order to
+    /// `PENDING_CANCEL`, the venue answers at a drive, and only a broker
+    /// `CancelAck` releases capital. `attempt` numbers the requests for one
+    /// order from 1; the runtime sends the next only after the venue refused
+    /// the last (`CancelRejected`), and each attempt is its own durable
+    /// request, so a replayed frame is recognised and a new attempt is not.
+    Cancel {
+        intent_id: String,
+        reason: String,
+        attempt: u32,
+    },
 }
 
 impl Wire {
@@ -246,6 +262,7 @@ impl Wire {
                 | Self::ExecutionUpdate { .. }
                 | Self::ExecutionTruth { .. }
                 | Self::HumanHandoff { .. }
+                | Self::Cancel { .. }
         ) {
             return Err(HostError::Contract("data must be durably enqueued"));
         }
@@ -323,6 +340,10 @@ pub struct HostService {
     /// `verify_storage` ran since the last `observe_host`; the sample reuses that check
     /// instead of running `quick_check` twice on the tick thread.
     storage_checked: bool,
+    /// The runner reported that it rebuilt its state from this file
+    /// ([`HostService::note_state_recovered`]). A fact of this process's life:
+    /// a restart is a new process that has recovered nothing yet.
+    state_recovered: bool,
 }
 
 impl HostService {
@@ -399,6 +420,7 @@ impl HostService {
             selected: None,
             host_observation: None,
             storage_checked: false,
+            state_recovered: false,
         };
         host.refresh_counts()?;
         host.observe(Vec::new(), now)?;
@@ -779,12 +801,17 @@ impl HostService {
             | Wire::Intent { .. }
             | Wire::ExecutionUpdate { .. }
             | Wire::ExecutionTruth { .. }
-            | Wire::HumanHandoff { .. } => {
-                // Execd consumes reconcile, intents and human handoffs; the runtime
-                // consumes execution events and broker truth. Nothing crosses over.
+            | Wire::HumanHandoff { .. }
+            | Wire::Cancel { .. } => {
+                // Execd consumes reconcile, intents, cancels and human handoffs;
+                // the runtime consumes execution events and broker truth. Nothing
+                // crosses over.
                 if matches!(
                     wire,
-                    Wire::Reconcile { .. } | Wire::Intent { .. } | Wire::HumanHandoff { .. }
+                    Wire::Reconcile { .. }
+                        | Wire::Intent { .. }
+                        | Wire::HumanHandoff { .. }
+                        | Wire::Cancel { .. }
                 ) != (self.fsm.kind() == ServiceKind::Execd)
                 {
                     return Err(HostError::Contract(
@@ -793,6 +820,18 @@ impl HostService {
                 }
                 let result = self.durable.receive(frame, now);
                 let seq = self.storage_result(result)?;
+                // The request is durable; the order takes it now if it can.
+                // If it cannot (the outbox is full), the receipt stays open and
+                // `drive_queue` lists the order until a drive applies it — so a
+                // failure here is not a reason to refuse a frame that is already
+                // committed, or to drop the session. A storage failure still
+                // fences, as every durable failure does.
+                if let Wire::Cancel { intent_id, .. } = &wire
+                    && let Err(error @ HostError::Domain(_)) =
+                        self.durable.advance_cancel(intent_id, now)
+                {
+                    self.storage_result(Err::<(), _>(error))?;
+                }
                 Some(
                     Wire::Ack {
                         session_id: self.durable.session_id().into(),
@@ -845,7 +884,10 @@ impl HostService {
     /// or discretionary exit is not. The block is at admission rather than at
     /// `drive_execution`, because an intent that is already durably committed
     /// and capital-reserved has to be driven to a terminal state; refusing to
-    /// drive it would strand it.
+    /// drive it would strand it. The reserve preconditions (capital, revision,
+    /// kill, pause, fresh broker truth, an owned lot for a sell) are judged
+    /// before the write too, so each refusal is a `HostError::Contract` with no
+    /// row written and the writer not fenced.
     pub fn submit_execution_plan(
         &mut self,
         plan: ExecutionPlan,
@@ -880,6 +922,193 @@ impl HostService {
         let result = self.durable.drive(intent_id, adapter, now, fault);
         self.storage_result(result)?;
         self.refresh_counts_or_fence()
+    }
+
+    /// Execd only: the intents `drive_execution` still owes a call at `now`, in
+    /// id order — never submitted, waiting for the venue's answer to a cancel
+    /// (no sooner than the re-drive interval after the venue was last asked),
+    /// or holding a cancel attempt their state now admits. This is how the
+    /// execd loop learns what a received `Intent` or `Cancel` frame asked of it.
+    pub fn drive_queue(&self, now: Time) -> Result<Vec<String>> {
+        self.durable.drive_queue(now)
+    }
+
+    // ── runner seam (Shadow runner wave 2) ──────────────────────────────────
+
+    /// One account's capital and every new-risk gate, read-only
+    /// ([`CapitalView`]). Never fences: a refused or failed read is returned
+    /// and the writer is untouched. `now` is the instant freshness and the clock
+    /// are judged at.
+    pub fn capital_view(
+        &self,
+        account: &stock_execution::AccountKey,
+        now: Time,
+    ) -> Result<CapitalView> {
+        let mut view = self.durable.capital_view(account, now.unix_ns)?;
+        view.clock_blocks_new_risk = self.clock_health(now).blocks_new_risk();
+        view.draining = !self.fsm.state().accepts_readiness_observation();
+        Ok(view)
+    }
+
+    /// Every open lot of `account` ([`OpenLot`]), read-only.
+    pub fn open_lots(&self, account: &stock_execution::AccountKey) -> Result<Vec<OpenLot>> {
+        self.durable.open_lots(account)
+    }
+
+    /// Every non-terminal order of `account` ([`WorkingOrder`]), read-only.
+    pub fn working_orders(
+        &self,
+        account: &stock_execution::AccountKey,
+    ) -> Result<Vec<WorkingOrder>> {
+        self.durable.working_orders(account)
+    }
+
+    /// Execution events the runtime applied after `cursor`, in its commit
+    /// order, at most `limit` (`1..=1024`) — the input of the runner's
+    /// `manage.on_execution` step. Read-only.
+    pub fn execution_events_after(
+        &self,
+        cursor: u64,
+        limit: usize,
+    ) -> Result<Vec<ExecutionEventRecord>> {
+        self.durable.execution_events_after(cursor, limit)
+    }
+
+    /// Human protective handoffs nothing has discharged yet, read-only.
+    pub fn unresolved_protect_handoffs(&self) -> Result<Vec<ProtectHandoff>> {
+        self.durable.unresolved_protect_handoffs()
+    }
+
+    /// Commits one runner tick in one `runtime.sqlite` transaction
+    /// ([`TickCommit`]).
+    ///
+    /// The last recorded tick handed in again byte for byte is answered first,
+    /// with its receipt and nothing written, whatever changed since. Every
+    /// refusal is decided before the transaction and costs nothing: no row, no
+    /// frame, no fence — `HostError::Contract`. The host's own gates come next:
+    /// while draining only `PROTECTIVE_EXIT` plans are admitted, and a plan
+    /// that adds risk is refused while clock health blocks new risk. Cancels
+    /// are not gated by purpose: a cancel changes no position and releases
+    /// capital only on the broker's `CancelAck`, but cancelling a protective
+    /// exit leaves its lot unprotected, which is the runner's decision to own.
+    /// A failure inside the transaction is a defect and fences the writer like
+    /// any durable failure.
+    pub fn commit_tick(
+        &mut self,
+        commit: TickCommit,
+        mode: stock_domain::exec_mode::ExecutionMode,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<TickReceipt> {
+        self.guard(now)?;
+        if self.fsm.kind() != ServiceKind::Runtime {
+            return Err(HostError::Contract("only the runtime commits ticks"));
+        }
+        let replayed = self.durable.replayed_tick(&commit, mode);
+        if let Some(receipt) = self.storage_result(replayed)? {
+            return Ok(receipt);
+        }
+        let draining = !self.fsm.state().accepts_readiness_observation();
+        for plan in &commit.plans {
+            if draining && plan.purpose != stock_position::Purpose::ProtectiveExit {
+                return Err(HostError::Contract(
+                    "service is draining: only protective exits are admitted",
+                ));
+            }
+            if plan.purpose.is_new_risk() && self.clock.blocks_new_risk() {
+                return Err(HostError::Contract(
+                    "clock health degraded: new risk is blocked",
+                ));
+            }
+        }
+        let result = self.durable.commit_tick(&commit, mode, now, fault);
+        let receipt = self.storage_result(result)?;
+        self.refresh_counts_or_fence()?;
+        Ok(receipt)
+    }
+
+    /// Everything a restarted runner continues from ([`RunnerState`]),
+    /// read-only: the engine sequence, candidate records, Families, position
+    /// states, unsealed runs and the last journal number.
+    pub fn runner_state(&self) -> Result<RunnerState> {
+        self.durable.runner_state()
+    }
+
+    /// Closes the decision tape of `run_id` against `opening` and returns
+    /// `(causal_hash, accounting_hash)` (`IMP-70` §10, `IMP-40` §8). A run
+    /// whose stored log does not replay, or whose books do not balance against
+    /// `opening`, is refused with nothing written; a sealed run takes no more
+    /// links and cannot be sealed again.
+    pub fn seal_run(
+        &mut self,
+        run_id: &str,
+        opening: stock_runtime::tape::CapitalOpening,
+        now: Time,
+    ) -> Result<(String, String)> {
+        self.guard(now)?;
+        let result = self.durable.seal_run(run_id, &opening, now);
+        self.storage_result(result)
+    }
+
+    /// The runner's `STATE_RECOVERED` statement (`IMP-60` §8): it has rebuilt
+    /// its state from this file, so a runtime whose domain is not empty can
+    /// become READY. Until it says so, only an empty domain counts as
+    /// recovered. Runtime only; the statement holds for the rest of this
+    /// process's life.
+    pub fn note_state_recovered(&mut self, now: Time) -> Result<()> {
+        self.guard(now)?;
+        if self.fsm.kind() != ServiceKind::Runtime {
+            return Err(HostError::Contract(
+                "only the runtime recovers runner state",
+            ));
+        }
+        self.state_recovered = true;
+        if self.fsm.state().accepts_readiness_observation() {
+            self.evidence.record(statement(
+                ReadyCondition::StateRecovered,
+                true,
+                STATE_RECOVERED_BY_RUNNER,
+                self.host_instant(now),
+            )?)?;
+            self.fsm.observe(&self.evidence, now.monotonic_ns)?;
+        }
+        Ok(())
+    }
+
+    /// Registers one research trial on the runtime writer (`STRATEGY.md` §11),
+    /// idempotently by `TrialSpecHash`.
+    ///
+    /// `recorded_at_ns` is part of the registered row, so a retry repeats the
+    /// instant of the first registration. What the stored rows refuse — the
+    /// same hash under another specification or another instant — is judged
+    /// by a read before the write and returned as `HostError::Contract`: a
+    /// research registration never fences the trading writer. Only a failure
+    /// of the write itself does.
+    pub fn record_trial(
+        &mut self,
+        spec: &stock_runtime::TrialSpec,
+        recorded_at_ns: i64,
+        now: Time,
+    ) -> Result<stock_domain::sqlite::research::Recorded> {
+        self.guard(now)?;
+        let result = self.durable.record_trial(spec, recorded_at_ns);
+        self.storage_result(result)
+    }
+
+    /// Stores one reproducibility capsule against its registered trial
+    /// (`IN-0098`), idempotently by `(trial_spec_hash, replay_mode)`, under the
+    /// same retry and refusal rules as [`HostService::record_trial`]: a capsule
+    /// whose trial is not registered, or a different capsule for the same
+    /// trial and mode, is a contract refusal.
+    pub fn record_capsule(
+        &mut self,
+        capsule: &stock_runtime::ReproCapsule,
+        recorded_at_ns: i64,
+        now: Time,
+    ) -> Result<stock_domain::sqlite::research::Recorded> {
+        self.guard(now)?;
+        let result = self.durable.record_capsule(capsule, recorded_at_ns);
+        self.storage_result(result)
     }
 
     /// Durable `IMP-80` §13 three-arm Shadow results, in intent order.
@@ -995,8 +1224,16 @@ impl HostService {
                 self.host_instant(now),
             )?)?;
             // Empty local domain state is fully recovered by reading it; existing
-            // positions/orders require a real recovery producer's assertion.
-            if self.durable.empty_domain()? {
+            // positions/orders require the runner's assertion that it rebuilt
+            // them (`note_state_recovered`).
+            if self.state_recovered {
+                evidence.record(statement(
+                    ReadyCondition::StateRecovered,
+                    true,
+                    STATE_RECOVERED_BY_RUNNER,
+                    self.host_instant(now),
+                )?)?;
+            } else if self.durable.empty_domain()? {
                 evidence.record(statement(
                     ReadyCondition::StateRecovered,
                     true,

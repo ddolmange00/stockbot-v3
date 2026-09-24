@@ -100,8 +100,8 @@ pub use fill::{
 pub use fill_model::{
     Arm, CancelCause, FeeSchedule, FillContext, FillIntent, FillKind, FillModel, FillModelError,
     FillOutcome, IdealFillModel, MarketPath, MarketPoint, PPM, Ppm, PrecisionTier, QuoteSnapshot,
-    RealisticFillModel, Reason, Remainder, SessionPhase, SimFill, StressProfile, StressedFillModel,
-    Trade, TradeOrigin, impact_ppm,
+    REALISTIC_FILL_RULE_ID, RealisticFillModel, Reason, Remainder, SessionPhase, SimFill,
+    StressProfile, StressedFillModel, Trade, TradeOrigin, impact_ppm,
 };
 pub use idempotency::{IDEMPOTENCY_RULE_ID, IdempotencyDisposition, IdempotencyKey};
 pub use lot::{LotApplied, LotError, LotId, LotLedger, LotReconcile, PIN_FIELDS, PositionLot};

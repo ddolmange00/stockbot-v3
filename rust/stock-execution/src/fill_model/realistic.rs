@@ -21,10 +21,79 @@
 //!   carries to the next point, up to [`MAX_CARRY_POINTS`];
 //! * **fees** — per fill, from `stock_data::cost` (`STRATEGY.md` §10).
 //!
-//! A resting limit is the case `IMP-80` §5 singles out: `touch = fill` is
-//! banned. Here a resting limit fills **only when a print occurs at or through
-//! its price**, and then takes only [`QUEUE_SHARE_PPM`] of that print, because
-//! the displayed size at our own price is the queue *ahead* of us, not ours.
+//! # What the tape may be missing
+//!
+//! A *usable* quote is one whose quality is `HEALTHY`. The walk never refuses
+//! for want of a datum: it prices what the tape supports and leaves the rest of
+//! the order live.
+//!
+//! * **MARKET without a usable quote.** A market order does not wait for a
+//!   book; it trades against whatever trades. It takes the point's **print** in
+//!   place of the touch: the same impact term on the print price, the same
+//!   rounding against the order, the print's size in place of displayed size,
+//!   the same carry. A point that printed nothing gives it nothing, and the
+//!   outcome's precision drops to the print's tier
+//!   ([`Reason::MarketWithoutQuote`]).
+//! * **MARKET without the impact hints.** Every MARKET price carries the impact
+//!   term, and a missing volume or volatility is not a zero: the point fills
+//!   nothing and the order stays live for the next point that has them
+//!   ([`Reason::LiquidityHintMissing`]).
+//! * **LIMIT without a usable quote.** Nothing says the limit could have
+//!   crossed, so it rests, and the point shows nothing about the queue at its
+//!   price ([`Reason::LimitWithoutQuote`]). Until a usable quote shows that
+//!   price at the best, only a print through the limit fills it.
+//! * **An auction without its price.** An auction matches at one price; without
+//!   it nothing about the match was observed, and `IMP-80` §6 forbids reading
+//!   it off the regular book. The point fills nothing and the order stays live
+//!   ([`Reason::AuctionUnobserved`]).
+//!
+//! A tape that never supplies what a fill needs leaves the order open, or
+//! cancelled at its deadline — an honest non-fill, never an invented price. A
+//! protective market sell that preflight passed without a usable quote, and a
+//! limit replayed off bars alone, end as fills or open orders, never as
+//! refusals.
+//!
+//! # Resting limits — [`REALISTIC_FILL_RULE_ID`]
+//!
+//! `touch = fill` is banned (`IMP-80` §5), and a hypothetical limit fill is a
+//! poor proxy for a real one (Lo–MacKinlay–Zhang). The rule is KRX price-time
+//! priority (가격·시간 우선, 업무규정 제22조②) read off an L1 tape, with the
+//! queue kept the way hftbacktest's risk-averse queue model keeps it:
+//!
+//! 1. **Join.** The first continuous point the order meets fixes where it
+//!    stands: the displayed size on its own side when the limit equals that
+//!    side's best price, `0` when the limit improves on it, *unobservable* when
+//!    it sits deeper or the point has no usable quote — an L1 tape never shows
+//!    the size there. A print on the join point itself is not counted
+//!    ([`Reason::PrintAtArrivalIgnored`]): the tape cannot say whether it came
+//!    before the order arrived, so the tie goes against the order. The same
+//!    reading makes a non-marketable IOC or FOK fill nothing, as it must.
+//! 2. **Through.** A later print through the limit — below a buy, above a sell
+//!    — means the order's price level was emptied first: the order fills at
+//!    its limit up to that print's size, and nothing is queued ahead of it any
+//!    more ([`Reason::LimitTradedThrough`]). This is the through-print reading
+//!    of LEAN, hftbacktest and Moallemi–Yuan. A fill that rests on a bar
+//!    close, or on a print at a point with no usable quote, drops the
+//!    outcome's precision to that print's tier.
+//! 3. **At the limit.** A later tick print at the limit goes to the queue ahead
+//!    first, and the order takes only the excess
+//!    ([`Reason::QueueAheadConsumed`]).
+//! 4. **Unobservable.** A print at the limit fills nothing while the queue has
+//!    never been shown ([`Reason::QueueUnobservable`]), and a bar summary at
+//!    the limit fills nothing at all ([`Reason::BarPrintAtLimit`]): an
+//!    interval cannot be ordered against a queue.
+//! 5. **Update.** After the point's print, its usable quote is read at the
+//!    limit's price. Showing that price as the best caps the queue at the size
+//!    shown; showing a best worse than the limit caps it at `0`, because nobody
+//!    else rests at the limit; a queue never shown until now is set to the
+//!    size first shown — all of it assumed ahead, the conservative end. A size
+//!    that grows never lengthens the queue: whoever arrived after the order
+//!    stands behind it. The print goes first because a quote taken after it
+//!    already reflects it, and reading the quote first would let one print
+//!    shorten the queue twice.
+//!
+//! A resting fill is always at the order's own limit: a passive order does not
+//! receive a print's price improvement.
 //!
 //! # Constants, and what backs them
 //!
@@ -32,26 +101,56 @@
 //! |---|---|---|
 //! | [`TAKER_IMPACT_PPM`] | 100 ppm (1.0 bp) | `stock_data::quant::slippage::DEFAULT_TAKER_IMPACT_BPS` = 1.0 |
 //! | [`BOUCHAUD_Y_PPM`] | 500,000 (0.5) | `stock_data::quant::slippage::DEFAULT_BOUCHAUD_Y` = 0.5 |
-//! | [`QUEUE_SHARE_PPM`] | 250,000 (25%) | **declared prior, `[U]`** — no KR queue-position measurement exists yet |
 //! | [`MAX_CARRY_POINTS`] | 5 | **declared prior, `[U]`** — a modelling budget, not a venue rule |
 //!
 //! The first two are read off the existing size-aware slippage model rather
-//! than invented here, so the two models cannot drift. The last two are priors
-//! in the sense of `STRATEGY.md` §15: they are stated, not measured, and
-//! `IMP-80` §8 is where live-dry observation replaces them. Until then no
-//! result that depends on them may be called calibrated.
+//! than invented here, so the two models cannot drift. The third is a prior in
+//! the sense of `STRATEGY.md` §15: stated, not measured. The resting-limit rule
+//! has no tuned number, but its assumptions — the queue read at the join point,
+//! advanced by prints and capped by the size shown, the arrival tie against the
+//! order, a point's print taken before its quote, no aggressor side on a print
+//! — are not measured either. `IMP-80` §8 is where live-dry observation checks
+//! them; until then no result that depends on them may be called calibrated.
 
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, Qty};
 use stock_position::Side;
 
-use super::market_path::{MarketPath, MarketPoint, opposite_size, opposite_touch};
+use super::market_path::{
+    MarketPath, MarketPoint, PrecisionTier, QuoteSnapshot, Trade, TradeOrigin, opposite_size,
+    opposite_touch, own_size, own_touch,
+};
 use super::{
     Arm, CancelCause, FillContext, FillIntent, FillKind, FillModel, FillModelError, FillOutcome,
-    PPM, Ppm, Reason, Remainder, SessionPhase, SimFill, WalkEnd, ceil_div_i128, note_precision,
-    push_note, resolve_remainder, scale_ppm_ceil, shares, tick_against,
+    PPM, Ppm, Reason, Remainder, SessionPhase, SimFill, WalkEnd, ceil_div_i128, degrade_precision,
+    note_precision, push_note, resolve_remainder, scale_ppm_ceil, shares, tick_against,
+    usable_quote,
 };
 use crate::order::TimeInForce;
+
+/// Identity of the rule this arm — and the stressed arm, which runs the same
+/// walk — prices a fill by: the resting-limit queue rule and the missing-datum
+/// rules documented on this module, on top of the touch, impact, rounding and
+/// carry rules.
+///
+/// Two Shadow results are comparable only when they were priced under the same
+/// id; a result stamped with any other id was priced by a different rule.
+///
+/// # Where it is stamped
+///
+/// It is the `fill_model_version` of all three arms of a triple (the ideal arm
+/// has no tunable rule of its own), and every stamp below is made by the
+/// caller that composes the run — nothing in this module writes it:
+///
+/// 1. `ModelVersions::new(REALISTIC_FILL_RULE_ID, cost_model_version)`
+///    (`crate::shadow`) → `ShadowTradeResult::fill_model_version`;
+/// 2. `stock-host`'s `ShadowVenue` carries those versions into execd's
+///    `execution_shadow_results.fill_model_version`;
+/// 3. `stock-runtime`, which cannot depend on this crate, receives the same
+///    string as the replay hash and capsule `fill_model_version`, the trial
+///    `execution_model_version` and the promotion evidence
+///    `fill_model_calibration.execution_model_version`.
+pub const REALISTIC_FILL_RULE_ID: &str = "realistic_fill.v2";
 
 /// Almgren-Chriss temporary taker impact, in ppm of price.
 ///
@@ -66,19 +165,12 @@ pub const TAKER_IMPACT_PPM: i64 = 100;
 /// no price ever passes through an `f64` (`IMP-CODE-RULES.md` §3).
 pub const BOUCHAUD_Y_PPM: i64 = 500_000;
 
-/// Share of a print a resting limit at that price is assumed to receive
-/// (250,000 ppm = 25%).
-///
-/// A **declared prior**, not a measurement. `IMP-80` §8 replaces it with an
-/// observed partial-fill ratio; until then a limit-heavy Shadow result carries
-/// this assumption and says so through [`Reason::QueueShareApplied`].
-pub const QUEUE_SHARE_PPM: i64 = 250_000;
-
 /// How many market points a MARKET remainder may be carried across.
 ///
 /// A modelling budget, not a venue rule: past this the tape is being asked to
 /// describe depth it never showed, so the remainder is reported as
-/// [`CancelCause::CarryExhausted`] instead of being filled anyway.
+/// [`CancelCause::CarryExhausted`] instead of being filled anyway. A point
+/// counts once it fills, whether the fill came off the touch or off a print.
 pub const MAX_CARRY_POINTS: usize = 5;
 
 /// Size-aware impact, in ppm of the reference price.
@@ -178,7 +270,9 @@ impl FillModel for RealisticFillModel {
 pub(crate) struct Knobs {
     /// Quoted spread multiplier; `PPM` is "as quoted".
     pub spread_mult_ppm: i64,
-    /// Displayed-size divisor; `PPM` is "as displayed".
+    /// Divisor of every size the order may take — displayed size, a print a
+    /// quote-less MARKET order takes, a resting limit's take from a print;
+    /// `PPM` is "as shown".
     pub liquidity_div_ppm: i64,
     /// Latency multiplier; `PPM` is "as measured".
     pub latency_mult_ppm: i64,
@@ -204,6 +298,64 @@ struct Step {
     available: i64,
 }
 
+/// Where a limit order stands at its own price, once it has met the book.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Queue {
+    /// At most this many shares are ahead of the order.
+    Ahead(i64),
+    /// No point has shown the limit's price at the best yet: an L1 tape has
+    /// no size for it.
+    Unobservable,
+}
+
+impl Queue {
+    /// Where an order first stands, given what its first point showed at the
+    /// limit's price.
+    fn seen(shown: Option<i64>) -> Queue {
+        shown.map_or(Queue::Unobservable, Queue::Ahead)
+    }
+
+    /// The risk-averse update: a size shown at the limit's price caps the queue
+    /// and never lengthens it, and a queue never shown takes the first size
+    /// shown, all of it ahead.
+    fn update(self, shown: Option<i64>) -> Queue {
+        match (self, shown) {
+            (Queue::Ahead(ahead), Some(size)) => Queue::Ahead(ahead.min(size)),
+            (Queue::Unobservable, Some(size)) => Queue::Ahead(size),
+            (queue, None) => queue,
+        }
+    }
+}
+
+/// What a usable quote shows at a limit's own price: the displayed size there
+/// when the limit is the best on its side, `0` when the limit is better than
+/// that best (nobody else rests at it), and [`None`] when it sits deeper, where
+/// an L1 book shows nothing.
+fn shown_at(side: Side, limit: Price, quote: QuoteSnapshot) -> Option<i64> {
+    let best = own_touch(side, quote).raw();
+    let better = match side {
+        Side::Buy => limit.raw() > best,
+        Side::Sell => limit.raw() < best,
+    };
+    if limit.raw() == best {
+        Some(own_size(side, quote).raw())
+    } else if better {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// What the walk carries from one point to the next, besides the quantity.
+struct Walk {
+    /// Notes, in the order they were reached.
+    notes: Vec<Reason>,
+    /// Precision of the evidence the outcome rests on so far.
+    precision: PrecisionTier,
+    /// A limit order's place at its price; [`None`] until it meets the book.
+    queue: Option<Queue>,
+}
+
 /// The book walk shared by the realistic and stressed arms.
 pub(crate) fn evaluate_book(
     intent: &FillIntent,
@@ -213,8 +365,12 @@ pub(crate) fn evaluate_book(
     arm: Arm,
 ) -> Result<FillOutcome, FillModelError> {
     let precision = path.precision_tier();
-    let mut notes = Vec::new();
-    note_precision(&mut notes, precision);
+    let mut walk = Walk {
+        notes: Vec::new(),
+        precision,
+        queue: None,
+    };
+    note_precision(&mut walk.notes, precision);
 
     let market = ctx.fees().market();
     let (deadline, _) = ctx.deadline();
@@ -248,10 +404,10 @@ pub(crate) fn evaluate_book(
         if let (Some(before), Some(quote)) = (submit_touch, point.quote())
             && before != opposite_touch(intent.side(), quote)
         {
-            push_note(&mut notes, Reason::LatencyMove);
+            push_note(&mut walk.notes, Reason::LatencyMove);
         }
 
-        let step = step_at(intent, point, market, knobs, remaining, arm, &mut notes)?;
+        let step = step_at(intent, point, market, knobs, remaining, &mut walk)?;
 
         if matches!(intent.tif(), TimeInForce::Ioc | TimeInForce::Fok) {
             // `IMP-80` §7: both resolve at the first point at or after the
@@ -303,8 +459,15 @@ pub(crate) fn evaluate_book(
         carry_exhausted,
         effective_at,
     };
-    let remainder = resolve_remainder(&end, path, ctx, &mut notes);
-    FillOutcome::new(intent.qty(), fills, remainder, precision, arm, notes)
+    let remainder = resolve_remainder(&end, path, ctx, &mut walk.notes);
+    FillOutcome::new(
+        intent.qty(),
+        fills,
+        remainder,
+        walk.precision,
+        arm,
+        walk.notes,
+    )
 }
 
 /// Builds one [`SimFill`], charging the schedule's per-fill cost.
@@ -327,20 +490,20 @@ fn step_at(
     market: MarketId,
     knobs: Knobs,
     remaining: i64,
-    arm: Arm,
-    notes: &mut Vec<Reason>,
+    walk: &mut Walk,
 ) -> Result<Option<Step>, FillModelError> {
     let session = point.session();
 
     if session.is_suspended() {
-        push_note(notes, Reason::TradingSuspended);
+        push_note(&mut walk.notes, Reason::TradingSuspended);
         return Ok(None);
     }
     if session.is_auction() {
+        // No price, no observed match: `IMP-80` §6 forbids the regular book as
+        // a stand-in, so the point fills nothing and the order stays live.
         let Some(auction) = point.auction_price() else {
-            return Err(FillModelError::NoAuctionData {
-                at_ns: point.at_ns(),
-            });
+            push_note(&mut walk.notes, Reason::AuctionUnobserved);
+            return Ok(None);
         };
         let allowed = match intent.kind() {
             FillKind::Market => true,
@@ -354,8 +517,8 @@ fn step_at(
         }
         // An auction prints one price and no depth. Filling the remainder is an
         // assumption, and both notes say which one.
-        push_note(notes, Reason::AuctionFill);
-        push_note(notes, Reason::AuctionSizeUnknown);
+        push_note(&mut walk.notes, Reason::AuctionFill);
+        push_note(&mut walk.notes, Reason::AuctionSizeUnknown);
         return Ok(Some(Step {
             price: auction,
             available: remaining,
@@ -363,7 +526,7 @@ fn step_at(
     }
     if !session.is_continuous() {
         push_note(
-            notes,
+            &mut walk.notes,
             match session {
                 SessionPhase::PreOpen => Reason::PreOpenNotExecutable,
                 _ => Reason::ClosedSessionIgnored,
@@ -372,49 +535,114 @@ fn step_at(
         return Ok(None);
     }
 
-    // Continuous matching. Displayed size is this arm's entire size model, so a
-    // point without a quote is a refusal, not a no-fill (`IMP-80` §5).
-    let Some(quote) = point.quote() else {
-        return Err(FillModelError::QuoteRequired {
-            at_ns: point.at_ns(),
-            arm,
-        });
+    match intent.kind() {
+        FillKind::Market => market_step(intent.side(), point, market, knobs, remaining, walk),
+        FillKind::Limit { limit } => limit_step(intent.side(), limit, point, market, knobs, walk),
+    }
+}
+
+/// What a MARKET order prices off at one point.
+enum Reference {
+    /// The usable book: the opposite touch and its displayed size.
+    Book(QuoteSnapshot),
+    /// The point's print, where the book is missing or not usable.
+    Print(Trade),
+}
+
+/// A MARKET order at a continuous point: the opposite touch and its displayed
+/// size where the point has a usable quote, the print and its size where it
+/// does not, nothing where it has neither. The impact term and the rounding
+/// against the order are the same either way, so a point without the impact
+/// hints prices nothing.
+fn market_step(
+    side: Side,
+    point: &MarketPoint,
+    market: MarketId,
+    knobs: Knobs,
+    remaining: i64,
+    walk: &mut Walk,
+) -> Result<Option<Step>, FillModelError> {
+    let reference = match usable_quote(point) {
+        Some(quote) => Reference::Book(quote),
+        None => {
+            push_note(&mut walk.notes, Reason::MarketWithoutQuote);
+            let Some(trade) = point.trade() else {
+                return Ok(None);
+            };
+            Reference::Print(trade)
+        }
+    };
+    // A missing datum is not a zero: this point cannot be priced, and the
+    // order stays live for the next one.
+    let (Some(volume), Some(volatility)) = (point.volume_hint(), point.volatility_hint()) else {
+        push_note(&mut walk.notes, Reason::LiquidityHintMissing);
+        return Ok(None);
     };
 
-    let touch = opposite_touch(intent.side(), quote);
-    let widened = widen(intent.side(), touch, quote.spread()?, knobs, notes)?;
-    let displayed = reduce(opposite_size(intent.side(), quote).raw(), knobs, notes)?;
-
-    match intent.kind() {
-        FillKind::Market => {
-            let (Some(volume), Some(volatility)) = (point.volume_hint(), point.volatility_hint())
-            else {
-                return Err(FillModelError::MissingLiquidityHint {
-                    at_ns: point.at_ns(),
-                });
-            };
-            let impact = impact_ppm(shares(remaining)?, volume, volatility)?;
-            let delta = ceil_div_i128(
-                i128::from(widened.raw())
-                    .checked_mul(i128::from(impact.get()))
-                    .ok_or(FillModelError::Overflow("impact.delta"))?,
-                i128::from(PPM),
-            )?;
-            let delta =
-                i64::try_from(delta).map_err(|_| FillModelError::Overflow("impact.delta"))?;
-            if delta > 0 {
-                push_note(notes, Reason::MarketImpactApplied);
-            }
-            let raw = against(intent.side(), widened.raw(), delta)?;
-            let price = tick_against(market, intent.side(), Price::new(raw, widened.scale())?)?;
-            Ok(Some(Step {
-                price,
-                available: displayed,
-            }))
+    let (reference, size) = match reference {
+        Reference::Book(quote) => (
+            widen(
+                side,
+                opposite_touch(side, quote),
+                quote.spread()?,
+                knobs,
+                &mut walk.notes,
+            )?,
+            opposite_size(side, quote).raw(),
+        ),
+        Reference::Print(trade) => {
+            degrade_precision(
+                &mut walk.precision,
+                &mut walk.notes,
+                trade.origin().precision_tier(),
+            );
+            (trade.price(), trade.size().raw())
         }
-        FillKind::Limit { limit } => {
-            let crossing = tick_against(market, intent.side(), widened)?;
-            let marketable = match intent.side() {
+    };
+    let available = reduce(size, knobs, &mut walk.notes)?;
+    let impact = impact_ppm(shares(remaining)?, volume, volatility)?;
+    let delta = ceil_div_i128(
+        i128::from(reference.raw())
+            .checked_mul(i128::from(impact.get()))
+            .ok_or(FillModelError::Overflow("impact.delta"))?,
+        i128::from(PPM),
+    )?;
+    let delta = i64::try_from(delta).map_err(|_| FillModelError::Overflow("impact.delta"))?;
+    if delta > 0 {
+        push_note(&mut walk.notes, Reason::MarketImpactApplied);
+    }
+    let raw = against(side, reference.raw(), delta)?;
+    let price = tick_against(market, side, Price::new(raw, reference.scale())?)?;
+    Ok(Some(Step { price, available }))
+}
+
+/// A LIMIT order at a continuous point.
+///
+/// With a usable quote it crosses when the (widened) touch is at or inside the
+/// limit. Without one nothing says it could have crossed, so it rests
+/// ([`Reason::LimitWithoutQuote`]). Either way the point is then read for the
+/// queue at the limit — after its print, step 5 of [`REALISTIC_FILL_RULE_ID`].
+fn limit_step(
+    side: Side,
+    limit: Price,
+    point: &MarketPoint,
+    market: MarketId,
+    knobs: Knobs,
+    walk: &mut Walk,
+) -> Result<Option<Step>, FillModelError> {
+    let quote = usable_quote(point);
+    let step = match quote {
+        Some(quote) => {
+            let widened = widen(
+                side,
+                opposite_touch(side, quote),
+                quote.spread()?,
+                knobs,
+                &mut walk.notes,
+            )?;
+            let displayed = reduce(opposite_size(side, quote).raw(), knobs, &mut walk.notes)?;
+            let crossing = tick_against(market, side, widened)?;
+            let marketable = match side {
                 Side::Buy => crossing.raw() <= limit.raw(),
                 Side::Sell => crossing.raw() >= limit.raw(),
             };
@@ -422,39 +650,111 @@ fn step_at(
                 // Crossing the spread takes the displayed price and no more
                 // than the displayed size, so no impact term is added on top:
                 // the size cap already stops the order walking the book.
-                push_note(notes, Reason::LimitCrossedSpread);
-                return Ok(Some(Step {
+                push_note(&mut walk.notes, Reason::LimitCrossedSpread);
+                Some(Step {
                     price: crossing,
                     available: displayed,
-                }));
+                })
+            } else {
+                rest(side, limit, point, true, knobs, walk)?
             }
-
-            // Resting. `touch = fill` is banned (`IMP-80` §5): a print at or
-            // through our price is the only evidence that the queue reached us.
-            let Some(trade) = point.trade().filter(|trade| match intent.side() {
-                Side::Buy => trade.price().raw() <= limit.raw(),
-                Side::Sell => trade.price().raw() >= limit.raw(),
-            }) else {
-                push_note(notes, Reason::PriceMovedAway);
-                return Ok(None);
-            };
-            // Our share of that print, then the stress divisor. `PPM` cancels,
-            // so the two ratios are one integer division and round down once.
-            let available = i128::from(trade.size().raw())
-                .checked_mul(i128::from(QUEUE_SHARE_PPM))
-                .ok_or(FillModelError::Overflow("queue.share"))?
-                / i128::from(knobs.liquidity_div_ppm);
-            push_note(notes, Reason::QueueShareApplied);
-            if knobs.adverse {
-                push_note(notes, Reason::AdverseSelectionAssumed);
-            }
-            Ok(Some(Step {
-                price: limit,
-                available: i64::try_from(available)
-                    .map_err(|_| FillModelError::Overflow("queue.share"))?,
-            }))
         }
+        None => {
+            push_note(&mut walk.notes, Reason::LimitWithoutQuote);
+            rest(side, limit, point, false, knobs, walk)?
+        }
+    };
+
+    let shown = quote.and_then(|quote| shown_at(side, limit, quote));
+    walk.queue = Some(match walk.queue {
+        None => Queue::seen(shown),
+        Some(queue) => queue.update(shown),
+    });
+    Ok(step)
+}
+
+/// A limit that did not cross, at one continuous point — steps 1 to 4 of
+/// [`REALISTIC_FILL_RULE_ID`] in the module docs. `quoted` says whether the
+/// point had a usable quote: a fill at a point without one rests on its print
+/// alone.
+fn rest(
+    side: Side,
+    limit: Price,
+    point: &MarketPoint,
+    quoted: bool,
+    knobs: Knobs,
+    walk: &mut Walk,
+) -> Result<Option<Step>, FillModelError> {
+    let print = point.trade().filter(|trade| match side {
+        Side::Buy => trade.price().raw() <= limit.raw(),
+        Side::Sell => trade.price().raw() >= limit.raw(),
+    });
+
+    let Some(queue) = walk.queue else {
+        // Step 1: the first point the order meets is a tie the order loses.
+        push_note(
+            &mut walk.notes,
+            if print.is_some() {
+                Reason::PrintAtArrivalIgnored
+            } else {
+                Reason::PriceMovedAway
+            },
+        );
+        return Ok(None);
+    };
+    let Some(trade) = print else {
+        push_note(&mut walk.notes, Reason::PriceMovedAway);
+        return Ok(None);
+    };
+
+    let size = trade.size().raw();
+    let reached = if trade.price().raw() != limit.raw() {
+        // Step 2.
+        push_note(&mut walk.notes, Reason::LimitTradedThrough);
+        walk.queue = Some(Queue::Ahead(0));
+        size
+    } else if trade.origin() == TradeOrigin::BarClose {
+        // Step 4, a bar summary: the queue is left as it was.
+        push_note(&mut walk.notes, Reason::BarPrintAtLimit);
+        0
+    } else {
+        match queue {
+            // Step 3.
+            Queue::Ahead(ahead) => {
+                push_note(&mut walk.notes, Reason::QueueAheadConsumed);
+                let consumed = ahead.min(size);
+                walk.queue = Some(Queue::Ahead(ahead - consumed));
+                size - consumed
+            }
+            // Step 4, a queue no point has shown yet.
+            Queue::Unobservable => {
+                push_note(&mut walk.notes, Reason::QueueUnobservable);
+                0
+            }
+        }
+    };
+    if reached == 0 {
+        return Ok(None);
     }
+
+    // A bar close is a trade somewhere inside an interval, and a print at a
+    // point with no usable quote is all the evidence there is: the fill stands
+    // on that tier.
+    let evidence = match (quoted, trade.origin()) {
+        (_, TradeOrigin::BarClose) => PrecisionTier::BarOnly,
+        (true, TradeOrigin::Tick) => PrecisionTier::Quote,
+        (false, TradeOrigin::Tick) => PrecisionTier::TradeOnly,
+    };
+    degrade_precision(&mut walk.precision, &mut walk.notes, evidence);
+
+    let available = reduce(reached, knobs, &mut walk.notes)?;
+    if available > 0 && knobs.adverse {
+        push_note(&mut walk.notes, Reason::AdverseSelectionAssumed);
+    }
+    Ok(Some(Step {
+        price: limit,
+        available,
+    }))
 }
 
 /// Moves the opposite touch away from the mid so that the *paid* half-spread is
@@ -492,13 +792,13 @@ fn widen(
     )?)
 }
 
-/// Divides displayed size by `liquidity_div_ppm`, rounding **down**.
-fn reduce(displayed: i64, knobs: Knobs, notes: &mut Vec<Reason>) -> Result<i64, FillModelError> {
+/// Divides a size the order may take by `liquidity_div_ppm`, rounding **down**.
+fn reduce(size: i64, knobs: Knobs, notes: &mut Vec<Reason>) -> Result<i64, FillModelError> {
     if knobs.liquidity_div_ppm <= PPM {
-        return Ok(displayed);
+        return Ok(size);
     }
     push_note(notes, Reason::LiquidityReduced);
-    let reduced = i128::from(displayed)
+    let reduced = i128::from(size)
         .checked_mul(i128::from(PPM))
         .ok_or(FillModelError::Overflow("liquidity.reduce"))?
         / i128::from(knobs.liquidity_div_ppm);
