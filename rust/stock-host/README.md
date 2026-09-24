@@ -66,6 +66,75 @@ Runtime-only flags: `--human-pipe <namespace> --human-sid <operator SID>
 `--boot <runtime boot inputs> --boot-sha256 <hash>` pin the provider/capability
 composition. Execd refuses both groups.
 
+## `stockctl packages` — the strategy registry in `runtime.sqlite`
+
+```text
+stockctl packages register <state-dir> <strategy.toml>...
+stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision N
+stockctl packages list <state-dir>
+stockctl packages rollback <state-dir> --to-revision N --expected-revision M
+```
+
+The operator path into the registry `stock_strategy::registry::store` gates
+(`src/packages.rs`, golden `tests/stockctl_packages.rs`). `register` compiles
+each source under `packages::context` — the builtin registries with
+`stock_strategy::COMPILER_VERSION` / `ENGINE_VERSION` — and records it,
+content-addressed: the same package again (a comment-only edit included) is
+`ALREADY_REGISTERED` and writes nothing, and a batch is all-or-nothing (every
+source is compiled, and replayed against its registered row, before the first
+row is written). `activate` names the **full desired set**, one token per
+strategy, each with its own state (`ACTIVE` when omitted); the new revision
+deploys exactly those packages if `--expected-revision` is still the active
+revision (`0` = nothing activated yet). `rollback` re-activates revision N's
+membership as a new revision (IMP-95 §3: a new pointer, no rewritten row or
+pin). `list` reads the active revision and its members.
+
+Each outcome is **one JSON line** on stdout — `{"verb":"packages.<verb>",
+"ok":true,…}` or `{"verb":…,"ok":false,"reason":<code>,"detail":…}` — and the
+exit code is 1 unless `ok`. After the compare-and-swap the command is `ok` even
+if reading the new revision back fails: `active` is then `null` and
+`readback_error` says why, because the pointer moved.
+
+**The platform is stopped.** `list` claims nothing and works while the platform
+runs. The three writers claim `runtime.sqlite`'s writer lease as
+`STOCK_RUNTIME`, and only a released lease (the row a clean stop leaves,
+`pid = 0`): a lease naming a process — a running runtime, or one that died
+without releasing it and whose next boot must still report the dirty restart —
+is `LEASE_HELD` and is never taken over. The clock is read immediately before
+the claim, and the lease is released after every command, refused or panicking
+included. `runtime.sqlite` is never created (it is a cutover artifact; open with
+`mode=rw`) and never migrated (another generation is `SCHEMA_GENERATION`; the
+runtime migrates its own file with its repairs). Registry decisions record the
+actor `stockctl:<Windows SID>` (`stockctl` off Windows).
+
+**Gates**, all before the pointer moves: every package is re-proved from its
+stored bytes (`load_spkg`) and must prove the package it was looked up as;
+the store's pins, ABI window, execution semantics and feature contract; a
+strategy the set **drops or re-versions** while it still has open lots
+(`open_positions`, `qty_raw <> 0`) or open candidates (`candidate_record`,
+`state <> 'CLOSED'`) is `OPEN_OWNERS`; a package any revision ever deployed
+`RETIRED` cannot be `ACTIVE` or `NO_NEW` again (`RETIRED_TERMINAL` — register a
+new version); `RETIRED` while the strategy owns open lots is
+`RETIRE_WITH_OPEN_POSITIONS` (`packages::OpenLots`). `rollback` passes the same
+gates for its target.
+
+| reason | meaning |
+|---|---|
+| `USAGE` | malformed command line (a strategy named twice included) |
+| `CLOCK` / `IDENTITY` | the host clock / the operator's Windows principal could not be read |
+| `SOURCE_UNREADABLE` / `COMPILE_REFUSED` | a source cannot be read / the compiler refused it (`<stage>/<code>` in `detail`) |
+| `RUNTIME_DB_MISSING` / `SCHEMA_GENERATION` | no `runtime.sqlite` the runtime initialised / another schema generation |
+| `LEASE_HELD` / `LEASE_RELEASE` | the lease is not released / it could not be released after the command |
+| `NOT_REGISTERED` / `DUPLICATE_PACKAGE` | no such `strategy_id@version` / that identity holds another package |
+| `NOT_READY` | the package does not verify or is incompatible with this build (IN-0075) |
+| `OPEN_OWNERS` / `RETIRED_TERMINAL` / `RETIRE_WITH_OPEN_POSITIONS` | the membership gates above |
+| `STALE_REVISION` / `UNKNOWN_REVISION` | the expected revision is not active / the rollback target was never activated |
+| `CORRUPT` / `STORAGE` / `REGISTRIES` | the ledger contradicts itself / SQLite failed / the builtin registries did not build |
+
+The runner does not read the active set yet; its boot is to build the context
+it passes to `store::load_active` with `packages::context`, so the packages
+activated here verify there.
+
 ## stock-surface — the read model process
 
 ```text

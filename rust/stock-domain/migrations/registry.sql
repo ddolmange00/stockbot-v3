@@ -98,9 +98,10 @@ CREATE TABLE IF NOT EXISTS deployment_member (
   -- IMP-30 6 runtime states. ACTIVE admits new entries, NO_NEW keeps existing
   -- positions on their pinned package, RETIRED is terminal.
   -- The CHECK constrains the vocabulary only. "RETIRED needs zero remaining
-  -- owners" is NOT enforced here: nothing yet counts open_positions before an
-  -- activation writes RETIRED. That gate belongs to the caller that builds the
-  -- draft and is still unowned.
+  -- owners" is NOT enforced here. The gate's owner is `stockctl packages`
+  -- (stock_host::packages): it refuses RETIRED while the strategy still has
+  -- open lots, a revision that drops or re-versions a strategy with open lots
+  -- or open candidates, and a RETIRED package deployed ACTIVE or NO_NEW again.
   runtime_state TEXT    NOT NULL CHECK (runtime_state IN ('ACTIVE', 'NO_NEW', 'RETIRED')),
   PRIMARY KEY (revision, strategy_id)
 ) STRICT;

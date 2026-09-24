@@ -9,6 +9,10 @@
 //! stockctl stop <state-dir> --namespace N --runtime-sid S --account KR
 //! stockctl reconcile <state-dir> --namespace N --runtime-sid S --account KR
 //! stockctl verify-platform-100 -- <verify_platform_100 arguments>
+//! stockctl packages register <state-dir> <strategy.toml>...
+//! stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision N
+//! stockctl packages list <state-dir>
+//! stockctl packages rollback <state-dir> --to-revision N --expected-revision M
 //! ```
 //!
 //! `start` is the only long-running verb. `health` is a reader. `drain`, `stop`
@@ -17,12 +21,30 @@
 //! durable by `stock-human`, dispatched over the authenticated human pipe and
 //! ended by an APPLIED/REJECTED receipt (IN-0019, IN-0037, IN-0093). There is no
 //! request file, and no verb here speaks IPC itself.
+//!
+//! `packages` is the strategy registry in `runtime.sqlite`
+//! (`stock_host::packages`): `register` compiles and records packages,
+//! `activate` swaps in the full desired set of registered packages — each token
+//! with its own state, `ACTIVE` when omitted — if `--expected-revision` is still
+//! active (`0` = nothing activated yet), `rollback` re-activates an earlier
+//! revision's membership, and `list` reads the active revision. The three
+//! writers run only while the platform is stopped: they claim the runtime's
+//! released writer lease and never take one over. Each prints exactly one JSON
+//! line — `{"verb":"packages.<verb>","ok":true,…}` or
+//! `{"verb":…,"ok":false,"reason":<code>,"detail":…}` — and exits 1 unless `ok`,
+//! including when the clock (`CLOCK`) or, on Windows, the operator's principal
+//! (`IDENTITY`) cannot be read.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::{Value, json};
+use stock_domain::sqlite::SystemClock;
+use stock_host::packages::{
+    self, ActivateReport, ListReport, Member, PackagesError, RegisterReport, RollbackReport,
+};
 use stock_host::supervisor::{
     self, SupervisorError,
     config::Config,
@@ -40,7 +62,11 @@ const USAGE: &str = "usage:
   stockctl drain <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>] [--timeout-ms <n>]
   stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>] [--timeout-ms <n>]
   stockctl reconcile <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>]
-  stockctl verify-platform-100 -- <verify_platform_100 arguments>";
+  stockctl verify-platform-100 -- <verify_platform_100 arguments>
+  stockctl packages register <state-dir> <strategy.toml>...
+  stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision <n>
+  stockctl packages list <state-dir>
+  stockctl packages rollback <state-dir> --to-revision <n> --expected-revision <n>";
 
 /// The operator verbs that carry a `HumanCommand`. Each one names the command
 /// the ledger will record and what `stockctl` must observe before it can say
@@ -81,23 +107,44 @@ fn main() -> ExitCode {
 }
 
 /// Positional state directory plus `--flag value` options, with no defaults
-/// invented for a missing value.
+/// invented for a missing value. Further positional operands are accepted only
+/// by the verbs that take them ([`Args::with_operands`]).
 struct Args {
     state_dir: PathBuf,
+    operands: Vec<String>,
     options: Vec<(String, Option<String>)>,
 }
 
 impl Args {
-    fn parse(mut input: impl Iterator<Item = String>, flags: &[&str]) -> Result<Args> {
+    fn parse(input: impl Iterator<Item = String>, flags: &[&str]) -> Result<Args> {
+        Self::parse_with(input, flags, false)
+    }
+
+    /// [`Args::parse`] for a verb that also takes positional operands after the
+    /// state directory.
+    fn with_operands(input: impl Iterator<Item = String>, flags: &[&str]) -> Result<Args> {
+        Self::parse_with(input, flags, true)
+    }
+
+    fn parse_with(
+        mut input: impl Iterator<Item = String>,
+        flags: &[&str],
+        operands_allowed: bool,
+    ) -> Result<Args> {
         let state_dir = input.next().ok_or_else(|| refused(USAGE))?;
         if state_dir.starts_with("--") {
             return Err(refused(format!(
                 "the state directory must come first\n{USAGE}"
             )));
         }
+        let mut operands = Vec::new();
         let mut options = Vec::new();
         while let Some(flag) = input.next() {
             if !flag.starts_with("--") {
+                if operands_allowed {
+                    operands.push(flag);
+                    continue;
+                }
                 return Err(refused(format!("unexpected argument `{flag}`\n{USAGE}")));
             }
             if flags.contains(&flag.as_str()) {
@@ -111,6 +158,7 @@ impl Args {
         }
         Ok(Args {
             state_dir: PathBuf::from(state_dir),
+            operands,
             options,
         })
     }
@@ -201,6 +249,7 @@ fn run() -> Result<ExitCode> {
             command(audited, &args, &config)
         }
         "verify-platform-100" => verify_platform_100(input),
+        "packages" => packages_command(input),
         other => Err(refused(format!("unknown command `{other}`\n{USAGE}"))),
     }
 }
@@ -708,6 +757,7 @@ fn dispatch_human(
     config: &Config,
 ) -> Result<std::process::Output> {
     use std::io::Write;
+    use std::process::Stdio;
     use stock_surface::{
         ActorId, CommandId, EntityId, EntityKind, EntityRef, HumanCommand, HumanCommandKind,
         HumanPayload, RiskApproval, RiskReducing,
@@ -793,4 +843,135 @@ fn verify_platform_100(input: impl Iterator<Item = String>) -> Result<ExitCode> 
         .code()
         .ok_or_else(|| refused("verify_platform_100 did not return an exit code"))?;
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}
+
+/// `stockctl packages <verb>`: exactly one JSON line per outcome — a refused
+/// command line, an unreadable clock and an unreadable principal included
+/// (`stock_host::packages::render`) — and exit 1 unless `ok`.
+fn packages_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode> {
+    let verb = input.next().unwrap_or_default();
+    match verb.as_str() {
+        "register" => emit(
+            "packages.register",
+            operator().and_then(|actor| packages_register(input, &actor)),
+        ),
+        "activate" => emit(
+            "packages.activate",
+            operator().and_then(|actor| packages_activate(input, &actor)),
+        ),
+        "list" => emit("packages.list", packages_list(input)),
+        "rollback" => emit(
+            "packages.rollback",
+            operator().and_then(|actor| packages_rollback(input, &actor)),
+        ),
+        other => {
+            let error = PackagesError::Usage(format!("unknown packages verb `{other}`\n{USAGE}"));
+            println!("{}", packages::render_failure("packages", &error)?);
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// Prints the outcome's line and turns it into the exit code.
+fn emit<T: Serialize>(
+    verb: &str,
+    outcome: std::result::Result<T, PackagesError>,
+) -> Result<ExitCode> {
+    println!("{}", packages::render(verb, &outcome)?);
+    Ok(if outcome.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// A command-line refusal as a packages outcome.
+fn usage(error: SupervisorError) -> PackagesError {
+    PackagesError::Usage(error.to_string())
+}
+
+/// `--expected-revision`: a revision number, `0` for "nothing activated yet".
+fn expected_revision(args: &Args) -> std::result::Result<u64, PackagesError> {
+    let value = args.required("--expected-revision").map_err(usage)?;
+    value
+        .parse::<u64>()
+        .map_err(|error| PackagesError::Usage(format!("--expected-revision `{value}`: {error}")))
+}
+
+/// `--to-revision`: a number too large to be any revision names none, which is
+/// `UNKNOWN_REVISION` rather than a malformed argument.
+fn target_revision(args: &Args) -> std::result::Result<u64, PackagesError> {
+    let value = args.required("--to-revision").map_err(usage)?;
+    value.parse::<u64>().map_err(|error| match error.kind() {
+        std::num::IntErrorKind::PosOverflow => PackagesError::UnknownRevision {
+            revision: value.to_owned(),
+        },
+        _ => PackagesError::Usage(format!("--to-revision `{value}`: {error}")),
+    })
+}
+
+fn packages_register(
+    input: impl Iterator<Item = String>,
+    actor: &str,
+) -> std::result::Result<RegisterReport, PackagesError> {
+    let args = Args::with_operands(input, &[]).map_err(usage)?;
+    args.reject_unknown(&[]).map_err(usage)?;
+    let sources: Vec<PathBuf> = args.operands.iter().map(PathBuf::from).collect();
+    packages::register(&args.state_dir, &sources, &SystemClock, actor)
+}
+
+fn packages_activate(
+    input: impl Iterator<Item = String>,
+    actor: &str,
+) -> std::result::Result<ActivateReport, PackagesError> {
+    let args = Args::with_operands(input, &[]).map_err(usage)?;
+    args.reject_unknown(&["--expected-revision"])
+        .map_err(usage)?;
+    let members = args
+        .operands
+        .iter()
+        .map(|token| Member::parse(token))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let expected = expected_revision(&args)?;
+    packages::activate(&args.state_dir, &members, expected, &SystemClock, actor)
+}
+
+fn packages_list(
+    input: impl Iterator<Item = String>,
+) -> std::result::Result<ListReport, PackagesError> {
+    let args = Args::parse(input, &[]).map_err(usage)?;
+    args.reject_unknown(&[]).map_err(usage)?;
+    packages::list(&args.state_dir)
+}
+
+fn packages_rollback(
+    input: impl Iterator<Item = String>,
+    actor: &str,
+) -> std::result::Result<RollbackReport, PackagesError> {
+    let args = Args::parse(input, &[]).map_err(usage)?;
+    args.reject_unknown(&["--to-revision", "--expected-revision"])
+        .map_err(usage)?;
+    let target = target_revision(&args)?;
+    let expected = expected_revision(&args)?;
+    packages::rollback(&args.state_dir, target, expected, &SystemClock, actor)
+}
+
+/// Who a registry decision is recorded as made by: the Windows principal
+/// running `stockctl`, read from the OS as the audited verbs read it (IN-0019).
+#[cfg(windows)]
+fn operator() -> std::result::Result<String, PackagesError> {
+    stock_ipc::windows::process_user_sid(None)
+        .map(|sid| format!("stockctl:{sid}"))
+        .map_err(|error| {
+            PackagesError::Identity(format!(
+                "the principal running stockctl could not be read: {error}"
+            ))
+        })
+}
+
+/// Off Windows no OS principal is read, so the record names the tool alone
+/// rather than an unverified user name.
+#[cfg(not(windows))]
+fn operator() -> std::result::Result<String, PackagesError> {
+    Ok("stockctl".to_owned())
 }

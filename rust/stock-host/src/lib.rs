@@ -8,6 +8,7 @@ pub mod human_ipc;
 pub mod legacy_import;
 pub mod local;
 pub mod observability;
+pub mod packages;
 pub mod recovery;
 pub mod research;
 pub mod safety;

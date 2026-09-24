@@ -138,10 +138,12 @@ pub enum RegistryError {
 
 /// How many open lots a strategy still owns.
 ///
-/// Implemented in S8 D over `runtime.sqlite.open_positions`
-/// (`management_owner_strategy`, the single owner a lot may have). It is a
-/// parameter rather than a query in this module so that "what counts as an open
-/// position" has exactly one definition, in the crate that owns the table.
+/// Implemented by `stock_host::packages::OpenLots` over
+/// `runtime.sqlite.open_positions`: the rows whose `management_owner_strategy`
+/// (the single owner a lot may have) is the strategy and whose `qty_raw` is not
+/// zero — a closed lot keeps its row at zero shares. It is a parameter rather
+/// than a query in this module so that "what counts as an open position" has
+/// exactly one definition, beside the writer that owns the table.
 ///
 /// There is no blanket implementation, and no default of zero: a caller that
 /// cannot answer the question must not be able to retire a strategy by

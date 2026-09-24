@@ -347,10 +347,12 @@ impl<'a> CompileContext<'a> {
     /// The registries are what [`crate::registry::store::load_active`] and
     /// [`crate::load_spkg`] re-verify stored artifacts against, so a runtime
     /// that builds its context here verifies under the registries every package
-    /// was compiled with. The two versions stay arguments: no file in this tree
-    /// declares a canonical compiler or engine version, and both are frozen
-    /// into `dependency_versions`, so a caller must pass the pair it compiled
-    /// and activated with — another pair is `NOT_READY`, never a quiet match.
+    /// was compiled with. The two versions stay arguments so a verifier names
+    /// the pair a stored package was compiled under; production passes
+    /// [`crate::COMPILER_VERSION`] and [`crate::ENGINE_VERSION`]
+    /// (`stock_host::packages::context`). Both are frozen into
+    /// `dependency_versions`, so another pair is `NOT_READY`, never a quiet
+    /// match.
     /// `created_at_ns` reaches only the manifest and no verified field.
     ///
     /// The one refusal is the feature registry failing to build, which is a

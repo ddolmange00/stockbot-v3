@@ -1,0 +1,1574 @@
+//! The operator path into the strategy registry: `stockctl packages`
+//! (`plan/S8.md` §C, IMP-30 §5/§6, IMP-95 §2/§3).
+//!
+//! `stock_strategy::registry::store` decides what may be registered and what
+//! may be activated; `stock_domain::sqlite::registry` stores it. Neither opens
+//! a file. This module is the composition that does — onto `runtime.sqlite`,
+//! the file `stock-runtime` owns — so that the set a runtime reads back with
+//! [`store::load_active`] can be put there by an operator:
+//!
+//! | function | what it does |
+//! |---|---|
+//! | [`register`] | compiles each `strategy.toml` and records it ([`store::register`]: content-addressed, idempotent, in custody) |
+//! | [`activate`] | swaps in the full desired set of registered packages, each in its own state ([`store::activate`]: compare-and-swap on the expected revision) |
+//! | [`list`] | reads the active pointer and its members, read-only |
+//! | [`rollback`] | re-activates an earlier revision's membership ([`store::rollback_to`]) |
+//!
+//! The package gates are the store's. Only a [`VerifiedPackage`] can enter a
+//! draft, and the only producer of one is [`load_spkg`], so an activation here
+//! re-verifies each stored artifact against the source it carries;
+//! [`store::activate`] verifies the registered rows once more before the
+//! pointer moves.
+//!
+//! # The membership gates
+//!
+//! A deployment set says which package *new* work uses; lots and candidates
+//! already opened keep the package they were opened under. Two changes of
+//! membership would strand them, and one would undo a terminal decision, so
+//! [`activate`] and [`rollback`] compare the proposed set with the current
+//! revision before the compare-and-swap:
+//!
+//! * a strategy the proposed set **drops** or **re-versions** while it still
+//!   has open lots (`open_positions`, `qty_raw <> 0`) or open candidates
+//!   (`candidate_record`, `state <> 'CLOSED'`) is [`PackagesError::OpenOwners`];
+//! * a package that any revision ever deployed as `RETIRED` cannot be deployed
+//!   `ACTIVE` or `NO_NEW` again ([`PackagesError::RetiredTerminal`]): `RETIRED`
+//!   is terminal (IMP-30 §6, `migrations/registry.sql`), and a new version is a
+//!   new package;
+//! * `RETIRED` itself is the store's gate: refused while the strategy still
+//!   owns open lots ([`OpenLots`]).
+//!
+//! # The file is the runtime's
+//!
+//! Writes happen while the platform is stopped, under the runtime's own writer
+//! lease ([`WriterId::StockRuntime`]), and leave the file as a clean stop does:
+//!
+//! * **Never created.** `runtime.sqlite` appearing in the state root is part
+//!   of the cutover — `stockbot/shared/legacy_retirement.py` latches the legacy
+//!   fence on its mere existence — so only `stock-runtime`'s first boot creates
+//!   it. A missing file is [`PackagesError::RuntimeDbMissing`], and the writer
+//!   opens it through an SQLite URI with `mode=rw`, so a file that disappears
+//!   between the check and the open is not recreated either.
+//! * **Never migrated.** A generation other than
+//!   [`sqlite::RUNTIME_SCHEMA_VERSION`] is [`PackagesError::SchemaGeneration`].
+//!   The runtime migrates its file with repairs only it can supply
+//!   (`open_with_wal_repairing`, the generation-7 fee-basis restatement); a
+//!   migration from here would carry the step without the repair.
+//! * **Never taken over.** Only a released lease — the row
+//!   [`WriterConnection::release_lease`] leaves, `pid = 0` — is claimed. A
+//!   lease row that still names a process is refused whether or not its
+//!   heartbeat has expired: a live writer is running, or a dead one left the
+//!   evidence of an unclean stop that the runtime's next boot reports as
+//!   `dirty_restart`, and a claim-and-release here would erase it. The claim
+//!   itself is [`sqlite::open_with_wal_at`], at a clock reading taken
+//!   immediately before it, which also refuses a live lease that appeared
+//!   after the check.
+//! * **Always released.** The lease is released after the command, whether it
+//!   succeeded, was refused or panicked (a drop guard), so a registry command
+//!   never costs the next boot the lease TTL.
+//! * **No open order to count.** A released lease is the end of the runtime's
+//!   shutdown plan, which holds the lease while pending orders, reservations
+//!   or unacknowledged execution frames remain
+//!   (`HostService::advance_shutdown`). So against the only lease state these
+//!   commands accept, counting open lots is the whole of `STRATEGY.md` §3-5's
+//!   "잔여 포지션·주문 0" condition for `RETIRED`.
+//!
+//! While the lease is held no other writer that goes through the lease can
+//! commit to the file, which is what makes every count above and the swap it
+//! justifies one decision.
+//!
+//! # One context for compiling and for verifying
+//!
+//! A package freezes the compiler and engine versions it was compiled under
+//! into `dependency_versions`, and [`load_spkg`] recompiles its source under the
+//! caller's context, so the context an operator registers under and the one a
+//! runtime verifies under must be the same pair. [`context`] is that pair's one
+//! definition in this crate.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde::Serialize;
+use serde_json::Value;
+use stock_data::error::KernelError;
+use stock_domain::error::DomainError;
+use stock_domain::sqlite::registry::{self, PackageRecordRow};
+use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterConnection, WriterId};
+use stock_strategy::ir::{CompileContext, CompiledPackage, RuntimeState};
+use stock_strategy::lower::Artifacts;
+use stock_strategy::registry::store::{self, DeploymentSetDraft, OpenPositionCount, RegistryError};
+use stock_strategy::{
+    COMPILER_VERSION, CompileError, ENGINE_VERSION, VerifiedPackage, compile_and_lower,
+    decode_spkg, load_spkg,
+};
+
+/// File name of the runtime's state database inside a state directory — the
+/// file `stock-runtime` opens as its writer.
+pub const RUNTIME_DATABASE: &str = "runtime.sqlite";
+
+/// `deployment_set.reason` of a revision written by [`activate`].
+/// [`store::rollback_to`] writes its own (`rollback to revision N`).
+pub const ACTIVATE_REASON: &str = "stockctl packages activate";
+
+/// Open lots of one strategy: rows of `open_positions` it manages that still
+/// hold shares. A closed lot keeps its row at zero shares (the lot ledger lists
+/// every lot, open and closed), and any non-zero quantity counts, so a stored
+/// value the runner would not call open still blocks the change instead of
+/// admitting it.
+const OPEN_LOTS: &str =
+    "SELECT count(*) FROM open_positions WHERE management_owner_strategy = ?1 AND qty_raw <> 0";
+
+/// Open candidates of one strategy, of any version: `candidate_record` rows that
+/// are not `CLOSED` (a closed candidate is final and cannot be revived).
+const OPEN_CANDIDATES: &str =
+    "SELECT count(*) FROM candidate_record WHERE strategy_id = ?1 AND state <> 'CLOSED'";
+
+/// Why a `stockctl packages` command did not do what it was asked.
+///
+/// Each variant has a stable [`code`](PackagesError::code) — what `stockctl`
+/// prints as `reason` — and a message for the operator. Every variant but
+/// [`PackagesError::LeaseRelease`] after a completed command leaves the active
+/// pointer where it was before the command.
+#[derive(Debug, thiserror::Error)]
+pub enum PackagesError {
+    /// The command line does not name a valid command.
+    #[error("{0}")]
+    Usage(String),
+    /// The host clock could not be read, so nothing could be timestamped.
+    #[error("the host clock could not be read: {0}")]
+    Clock(String),
+    /// The principal running the command could not be read from the OS.
+    #[error("{0}")]
+    Identity(String),
+    /// A source file could not be read.
+    #[error("cannot read {path}: {error}")]
+    SourceUnreadable {
+        /// The path as given.
+        path: String,
+        /// What the filesystem said.
+        error: std::io::Error,
+    },
+    /// The compiler refused a package. Nothing of the command was registered.
+    #[error("{origin}: {}/{}: {error}", .error.stage().code(), .error.code())]
+    CompileRefused {
+        /// The source, or the stored package, that was compiled.
+        origin: String,
+        /// The refusal, with the stage that owns it. Boxed: it is the largest
+        /// payload and would size every `Result` this module returns.
+        error: Box<CompileError>,
+    },
+    /// There is no `runtime.sqlite` the runtime has initialised.
+    #[error(
+        "{path} {detail}; stock-runtime creates it on its first boot and this command never does"
+    )]
+    RuntimeDbMissing {
+        /// The database path.
+        path: String,
+        /// Whether it is absent or was never initialised.
+        detail: &'static str,
+    },
+    /// The file is of a schema generation this build does not write.
+    #[error(
+        "{path} is schema generation {found}, this build is generation {expected}; \
+         only stock-runtime migrates its file"
+    )]
+    SchemaGeneration {
+        /// The database path.
+        path: String,
+        /// `PRAGMA user_version` as found.
+        found: i64,
+        /// [`sqlite::RUNTIME_SCHEMA_VERSION`].
+        expected: i64,
+    },
+    /// The runtime's writer lease is not released.
+    #[error(
+        "runtime.sqlite's writer lease is held by {holder}. Stop the platform with `stockctl \
+         stop` first; if the runtime exited without releasing it, start and stop the platform \
+         once so the runtime recovers the file. A lease is never taken over from here"
+    )]
+    LeaseHeld {
+        /// Who the lease row names.
+        holder: String,
+    },
+    /// `strategy_id@version` names no registered package.
+    #[error("{package} is not registered; register its strategy.toml first")]
+    NotRegistered {
+        /// The package as the operator named it.
+        package: String,
+    },
+    /// One `strategy_id@version` would name two different packages.
+    #[error(
+        "{package} is held by {held_by}; one strategy_id@version names exactly one package, so \
+         a changed package needs a new version"
+    )]
+    DuplicatePackage {
+        /// The contested identity.
+        package: String,
+        /// The package that holds it.
+        held_by: String,
+    },
+    /// The package must not execute on this build (IN-0075), or the draft
+    /// refused it.
+    #[error("strategy {strategy_id} is not ready to activate: {reason}")]
+    NotReady {
+        /// Strategy whose member was refused.
+        strategy_id: String,
+        /// Which fact disagreed.
+        reason: String,
+    },
+    /// `RETIRED` was requested while the strategy still owns open lots.
+    #[error("strategy {strategy_id} cannot retire while it still owns {count} open lot(s)")]
+    RetireWithOpenPositions {
+        /// Strategy that was asked to retire.
+        strategy_id: String,
+        /// Open lots it still manages.
+        count: u64,
+    },
+    /// The proposed set drops or re-versions a strategy that still has open
+    /// lots or open candidates.
+    #[error(
+        "strategy {strategy_id} {change} while it still has {open_lots} open lot(s) and \
+         {open_candidates} open candidate(s); keep its current package in the set until both are \
+         zero"
+    )]
+    OpenOwners {
+        /// The strategy that would be left without its package.
+        strategy_id: String,
+        /// What the proposed set does to it.
+        change: String,
+        /// Its `open_positions` rows with shares.
+        open_lots: u64,
+        /// Its `candidate_record` rows that are not `CLOSED`.
+        open_candidates: u64,
+    },
+    /// A package once deployed `RETIRED` was proposed `ACTIVE` or `NO_NEW`.
+    #[error(
+        "{package} was deployed RETIRED in revision {retired_in}, and RETIRED is terminal: it \
+         cannot be {state} again. Register a new version to deploy the strategy again"
+    )]
+    RetiredTerminal {
+        /// `strategy_id@version`.
+        package: String,
+        /// The state that was proposed.
+        state: String,
+        /// The first revision that retired it.
+        retired_in: u64,
+    },
+    /// The expected revision is no longer the active one.
+    #[error(
+        "expected revision {expected} is not active, revision {actual} is (0 = nothing \
+         activated); `stockctl packages list` shows the current revision"
+    )]
+    StaleRevision {
+        /// What the command planned against.
+        expected: u64,
+        /// What the pointer names.
+        actual: u64,
+    },
+    /// A rollback target that was never activated.
+    #[error("revision {revision} was never activated")]
+    UnknownRevision {
+        /// The requested target, as given.
+        revision: String,
+    },
+    /// The ledger contradicts itself. Nothing repairs it from here.
+    #[error("strategy registry is inconsistent: {reason}")]
+    Corrupt {
+        /// What did not agree.
+        reason: String,
+    },
+    /// The storage layer refused or failed.
+    #[error(transparent)]
+    Storage(DomainError),
+    /// The builtin registries of this build did not build.
+    #[error("builtin registries: {0}")]
+    Registries(KernelError),
+    /// The lease could not be released after the command.
+    #[error("{outcome}, but runtime.sqlite's writer lease was not released: {error}")]
+    LeaseRelease {
+        /// What the command itself did.
+        outcome: String,
+        /// Why the release failed.
+        error: DomainError,
+    },
+}
+
+impl PackagesError {
+    /// Stable reason code, printed as `reason`.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Usage(_) => "USAGE",
+            Self::Clock(_) => "CLOCK",
+            Self::Identity(_) => "IDENTITY",
+            Self::SourceUnreadable { .. } => "SOURCE_UNREADABLE",
+            Self::CompileRefused { .. } => "COMPILE_REFUSED",
+            Self::RuntimeDbMissing { .. } => "RUNTIME_DB_MISSING",
+            Self::SchemaGeneration { .. } => "SCHEMA_GENERATION",
+            Self::LeaseHeld { .. } => "LEASE_HELD",
+            Self::NotRegistered { .. } => "NOT_REGISTERED",
+            Self::DuplicatePackage { .. } => "DUPLICATE_PACKAGE",
+            Self::NotReady { .. } => "NOT_READY",
+            Self::RetireWithOpenPositions { .. } => "RETIRE_WITH_OPEN_POSITIONS",
+            Self::OpenOwners { .. } => "OPEN_OWNERS",
+            Self::RetiredTerminal { .. } => "RETIRED_TERMINAL",
+            Self::StaleRevision { .. } => "STALE_REVISION",
+            Self::UnknownRevision { .. } => "UNKNOWN_REVISION",
+            Self::Corrupt { .. } => "CORRUPT",
+            Self::Storage(_) => "STORAGE",
+            Self::Registries(_) => "REGISTRIES",
+            Self::LeaseRelease { .. } => "LEASE_RELEASE",
+        }
+    }
+}
+
+/// The context packages are compiled and verified under: the builtin
+/// registries, [`COMPILER_VERSION`] and [`ENGINE_VERSION`].
+///
+/// Every command here uses it, and the Shadow runner's boot is to build the
+/// context it passes to [`store::load_active`] with this same function (the
+/// runner wave after this one wires it): a package frozen under another
+/// compiler or engine version is `NOT_READY` there, never a quiet match.
+/// `created_at_ns` reaches only `manifest.json`; verification does not depend
+/// on it.
+pub fn context(created_at_ns: i64) -> Result<CompileContext<'static>, PackagesError> {
+    CompileContext::builtin(COMPILER_VERSION, ENGINE_VERSION, created_at_ns)
+        .map_err(PackagesError::Registries)
+}
+
+/// `strategy_id@version`: how an operator names one registered package.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PackageRef {
+    /// `package_record.strategy_id`.
+    pub strategy_id: String,
+    /// `package_record.version`.
+    pub version: String,
+}
+
+impl PackageRef {
+    /// Parses `strategy_id@version`. Both halves must be non-blank and the
+    /// token must hold exactly one `@`; nothing is trimmed or defaulted.
+    pub fn parse(token: &str) -> Result<PackageRef, PackagesError> {
+        match token.split_once('@') {
+            Some((strategy_id, version))
+                if !strategy_id.trim().is_empty()
+                    && !version.trim().is_empty()
+                    && !version.contains('@') =>
+            {
+                Ok(PackageRef {
+                    strategy_id: strategy_id.to_owned(),
+                    version: version.to_owned(),
+                })
+            }
+            _ => Err(PackagesError::Usage(format!(
+                "`{token}` is not <strategy_id>@<version>"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for PackageRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}@{}", self.strategy_id, self.version)
+    }
+}
+
+/// One member of the set [`activate`] deploys: `strategy_id@version[=STATE]`,
+/// the state `ACTIVE` when omitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    /// The registered package.
+    pub package: PackageRef,
+    /// The state it is deployed in (IMP-30 §6).
+    pub state: RuntimeState,
+}
+
+impl Member {
+    /// Parses `strategy_id@version` or `strategy_id@version=STATE`, where
+    /// `STATE` is `ACTIVE`, `NO_NEW` or `RETIRED`.
+    pub fn parse(token: &str) -> Result<Member, PackagesError> {
+        let (package, state) = match token.split_once('=') {
+            None => (token, RuntimeState::Active),
+            Some((package, code)) => (
+                package,
+                store::runtime_state_from_code(code).ok_or_else(|| {
+                    PackagesError::Usage(format!(
+                        "`{token}`: `{code}` is not ACTIVE, NO_NEW or RETIRED"
+                    ))
+                })?,
+            ),
+        };
+        Ok(Member {
+            package: PackageRef::parse(package)?,
+            state,
+        })
+    }
+}
+
+impl fmt::Display for Member {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}={}",
+            self.package,
+            store::runtime_state_code(self.state)
+        )
+    }
+}
+
+/// One member of a deployment revision, as `stockctl packages` prints it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MemberView {
+    /// `strategy_id@version` — the package half of an [`activate`] token.
+    pub strategy: String,
+    /// `ACTIVE`, `NO_NEW` or `RETIRED` (IMP-30 §6).
+    pub state: String,
+    /// Content address of the deployed package.
+    pub package_hash: String,
+}
+
+/// One deployment revision and its members, in `strategy_id` order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeploymentView {
+    /// The revision.
+    pub revision: u64,
+    /// Its members.
+    pub members: Vec<MemberView>,
+}
+
+/// What [`list`] reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ListReport {
+    /// The revision the active pointer names; `None` when nothing has ever been
+    /// activated — which is not an activated revision without members.
+    pub active: Option<DeploymentView>,
+}
+
+/// Whether [`register`] wrote a package or found it already recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Registration {
+    /// The package and its `COMPILED` event were written.
+    Registered,
+    /// The same package was already registered; nothing was written.
+    AlreadyRegistered,
+}
+
+/// One source of a [`register`] command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RegisteredPackage {
+    /// The path as given.
+    pub source: String,
+    /// `strategy_id@version`.
+    pub strategy: String,
+    /// Content address the registry holds it under.
+    pub package_hash: String,
+    /// Written now, or already there.
+    pub outcome: Registration,
+}
+
+/// What [`register`] did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RegisterReport {
+    /// [`COMPILER_VERSION`] — what the packages were compiled under.
+    pub compiler_version: &'static str,
+    /// [`ENGINE_VERSION`].
+    pub engine_version: &'static str,
+    /// One entry per source, in command order.
+    pub packages: Vec<RegisteredPackage>,
+}
+
+/// What [`activate`] did.
+///
+/// The compare-and-swap has happened whenever this report exists. `active` is
+/// that revision read back; if the read-back failed, `active` is `None` and
+/// `readback_error` says why — the pointer moved all the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ActivateReport {
+    /// The revision that was active before; `None` when nothing was.
+    pub previous_revision: Option<u64>,
+    /// The revision the active pointer names now.
+    pub revision: u64,
+    /// That revision, read back.
+    pub active: Option<DeploymentView>,
+    /// Why the read-back failed, when it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readback_error: Option<String>,
+}
+
+/// What [`rollback`] did. `active` and `readback_error` as in
+/// [`ActivateReport`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RollbackReport {
+    /// The revision that was active before; `None` when nothing was.
+    pub previous_revision: Option<u64>,
+    /// The revision whose membership was re-activated.
+    pub target_revision: u64,
+    /// The new revision the active pointer names now, carrying the target's
+    /// membership.
+    pub revision: u64,
+    /// That revision, read back.
+    pub active: Option<DeploymentView>,
+    /// Why the read-back failed, when it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readback_error: Option<String>,
+}
+
+/// The one JSON line `stockctl packages` prints for an outcome:
+/// `{"verb":…,"ok":true,…report fields…}` or [`render_failure`]'s line.
+pub fn render<T: Serialize>(
+    verb: &str,
+    outcome: &Result<T, PackagesError>,
+) -> Result<String, serde_json::Error> {
+    #[derive(Serialize)]
+    struct Success<'a, T> {
+        verb: &'a str,
+        ok: bool,
+        #[serde(flatten)]
+        report: &'a T,
+    }
+    match outcome {
+        Ok(report) => serde_json::to_string(&Success {
+            verb,
+            ok: true,
+            report,
+        }),
+        Err(error) => render_failure(verb, error),
+    }
+}
+
+/// `{"verb":…,"ok":false,"reason":<code>,"detail":<message>}`.
+pub fn render_failure(verb: &str, error: &PackagesError) -> Result<String, serde_json::Error> {
+    #[derive(Serialize)]
+    struct Failure<'a> {
+        verb: &'a str,
+        ok: bool,
+        reason: &'static str,
+        detail: String,
+    }
+    serde_json::to_string(&Failure {
+        verb,
+        ok: false,
+        reason: error.code(),
+        detail: error.to_string(),
+    })
+}
+
+/// Compiles each source and registers it, all of them or none.
+///
+/// Every source is read and compiled before the database is touched (a compile
+/// refusal takes no lease). Then, under the lease and before the first row is
+/// written, every source is planned: its identity is checked against the other
+/// sources and the registry, and a source whose package is already registered
+/// — the same file again, or one differing only in comments or key order — is
+/// recompiled under the creation instant its registered `manifest.json`
+/// carries and compared with the registered row field by field, the comparison
+/// [`store::register`] makes for a replay. A refusal of any source therefore
+/// writes nothing, and a replay is [`Registration::AlreadyRegistered`].
+pub fn register(
+    state_dir: &Path,
+    sources: &[PathBuf],
+    clock: &dyn LeaseClock,
+    actor: &str,
+) -> Result<RegisterReport, PackagesError> {
+    if sources.is_empty() {
+        return Err(PackagesError::Usage(
+            "register needs at least one strategy.toml".to_owned(),
+        ));
+    }
+    let ctx = context(now(clock)?)?;
+    let mut batch = Vec::with_capacity(sources.len());
+    for path in sources {
+        let origin = path.display().to_string();
+        let text = read_source(path)?;
+        let (package, artifacts) =
+            compile_and_lower(&text, &ctx).map_err(|error| PackagesError::CompileRefused {
+                origin: origin.clone(),
+                error: Box::new(error),
+            })?;
+        batch.push(Source {
+            origin,
+            text,
+            package,
+            artifacts,
+        });
+    }
+    refuse_conflicts_within(&batch)?;
+
+    with_writer(state_dir, clock, |db, at| {
+        let mut plans = Vec::with_capacity(batch.len());
+        for source in &batch {
+            plans.push(reading(db, |conn| plan_registration(conn, source))?);
+        }
+        let mut packages = Vec::with_capacity(plans.len());
+        for (source, planned) in batch.iter().zip(&plans) {
+            let (package, artifacts, outcome) = match planned {
+                Plan::New => (&source.package, &source.artifacts, Registration::Registered),
+                Plan::Replay { package, artifacts } => {
+                    (package.as_ref(), artifacts, Registration::AlreadyRegistered)
+                }
+            };
+            let package_hash = store::register(db, package, artifacts, at, actor).map_err(
+                |error| match error {
+                    RegistryError::Domain(DomainError::DuplicatePackage { package_id }) => {
+                        PackagesError::DuplicatePackage {
+                            package: source.identity().to_string(),
+                            held_by: format!("registered package {package_id}"),
+                        }
+                    }
+                    other => refused(other),
+                },
+            )?;
+            packages.push(RegisteredPackage {
+                source: source.origin.clone(),
+                strategy: source.identity().to_string(),
+                package_hash,
+                outcome,
+            });
+        }
+        Ok(RegisterReport {
+            compiler_version: COMPILER_VERSION,
+            engine_version: ENGINE_VERSION,
+            packages,
+        })
+    })
+}
+
+/// Deploys exactly `members` — the full desired set, each package in its own
+/// state — if `expected_revision` is still the active revision (`0` = nothing
+/// has ever been activated).
+///
+/// Each named package is read back from the registry and put through
+/// [`load_spkg`] under [`context`]; the proof must name the package the row was
+/// looked up as. The set then passes the membership gates against the current
+/// revision (module docs), and the resulting [`VerifiedPackage`]s go through
+/// [`DeploymentSetDraft::insert`] — dependency and policy pins, ABI window,
+/// execution semantics, feature contract, and `RETIRED` against [`OpenLots`] —
+/// before [`store::activate`] swaps the pointer. Any refusal leaves the previous
+/// set active.
+pub fn activate(
+    state_dir: &Path,
+    members: &[Member],
+    expected_revision: u64,
+    clock: &dyn LeaseClock,
+    actor: &str,
+) -> Result<ActivateReport, PackagesError> {
+    if members.is_empty() {
+        return Err(PackagesError::Usage(
+            "activate needs at least one <strategy_id>@<version>[=STATE]".to_owned(),
+        ));
+    }
+    let mut named = BTreeSet::new();
+    for member in members {
+        if !named.insert(member.package.strategy_id.as_str()) {
+            return Err(PackagesError::Usage(format!(
+                "{} is named twice; the set deploys one package per strategy",
+                member.package.strategy_id
+            )));
+        }
+    }
+    let previous = planned_against(expected_revision);
+    with_writer(state_dir, clock, |db, at| {
+        let ctx = context(at)?;
+        let current = reading(db, |conn| current_members(conn, expected_revision))?;
+        let mut verified = Vec::with_capacity(members.len());
+        let mut proposed = Vec::with_capacity(members.len());
+        for member in members {
+            let (package, record) = verify_registered(db, &member.package, &ctx)?;
+            proposed.push(Deployed {
+                strategy_id: member.package.strategy_id.clone(),
+                version: member.package.version.clone(),
+                package_id: record.package_id,
+                state: store::runtime_state_code(member.state).to_owned(),
+            });
+            verified.push((package, member.state));
+        }
+        reading(db, |conn| membership(conn, &current, &proposed))?;
+        let owners = OpenLots::count(db, members.iter().map(|m| m.package.strategy_id.as_str()))?;
+        let mut draft = DeploymentSetDraft::new(ctx, &owners);
+        for (package, state) in verified {
+            draft.insert(package, state).map_err(refused)?;
+        }
+        let revision =
+            store::activate(db, previous, draft, at, actor, ACTIVATE_REASON).map_err(refused)?;
+        let (active, readback_error) = settled(revision, deployment(db, revision));
+        Ok(ActivateReport {
+            previous_revision: previous,
+            revision,
+            active,
+            readback_error,
+        })
+    })
+}
+
+/// Reads the active pointer and its members without claiming anything: a
+/// running platform can be listed.
+///
+/// The pointer is the only mutable row read. A revision and the packages it
+/// names never change once written, so the members read after the pointer are
+/// the members of the revision it named, even if an activation lands between
+/// the two reads.
+pub fn list(state_dir: &Path) -> Result<ListReport, PackagesError> {
+    let conn = inspect(&existing_database(state_dir)?)?;
+    let Some(revision) = registry::active_revision(&conn).map_err(PackagesError::Storage)? else {
+        return Ok(ListReport { active: None });
+    };
+    let members = deployed(&conn, revision).map_err(|error| pointed(error, revision))?;
+    Ok(ListReport {
+        active: Some(view(revision, &members)),
+    })
+}
+
+/// Re-activates `to_revision`'s membership as a new revision, if
+/// `expected_revision` is still active (`0` = nothing has ever been activated).
+///
+/// The target passes the membership gates against the current revision exactly
+/// as an [`activate`] of it would, and then [`store::rollback_to`] re-verifies
+/// every member under [`context`] and re-enters it through the same draft gates
+/// a fresh activation passes, `RETIRED` included, before the pointer moves. No
+/// package row and no position pin is rewritten.
+pub fn rollback(
+    state_dir: &Path,
+    to_revision: u64,
+    expected_revision: u64,
+    clock: &dyn LeaseClock,
+    actor: &str,
+) -> Result<RollbackReport, PackagesError> {
+    let unknown = || PackagesError::UnknownRevision {
+        revision: to_revision.to_string(),
+    };
+    // Revisions are SQLite integers: a number past i64 names no revision.
+    if i64::try_from(to_revision).is_err() {
+        return Err(unknown());
+    }
+    let previous = planned_against(expected_revision);
+    with_writer(state_dir, clock, |db, at| {
+        let ctx = context(at)?;
+        let current = reading(db, |conn| current_members(conn, expected_revision))?;
+        let target = reading(db, |conn| deployed(conn, to_revision))?;
+        reading(db, |conn| membership(conn, &current, &target))?;
+        let owners = OpenLots::count(db, target.iter().map(|m| m.strategy_id.as_str()))?;
+        let revision = store::rollback_to(db, previous, to_revision, ctx, &owners, at, actor)
+            .map_err(|error| match error {
+                RegistryError::Domain(DomainError::InvalidField { ref field, .. })
+                    if field == "deployment_set.revision" =>
+                {
+                    unknown()
+                }
+                other => refused(other),
+            })?;
+        let (active, readback_error) = settled(revision, deployment(db, revision));
+        Ok(RollbackReport {
+            previous_revision: previous,
+            target_revision: to_revision,
+            revision,
+            active,
+            readback_error,
+        })
+    })
+}
+
+/// Open lots per strategy, counted from `open_positions` under the writer
+/// lease the activation is written under — the production
+/// [`OpenPositionCount`].
+///
+/// Only the strategies the draft names are counted. Any other strategy is an
+/// error rather than zero: a strategy nobody counted must not be retirable by
+/// omission.
+pub struct OpenLots(BTreeMap<String, u64>);
+
+impl OpenLots {
+    /// Counts the open lots of each of `strategies`: rows of `open_positions`
+    /// the strategy manages whose quantity is not zero.
+    ///
+    /// # Errors
+    ///
+    /// [`PackagesError::Storage`] when `open_positions` cannot be read.
+    pub fn count<'s>(
+        db: &WriterConnection,
+        strategies: impl IntoIterator<Item = &'s str>,
+    ) -> Result<OpenLots, PackagesError> {
+        let wanted: BTreeSet<&str> = strategies.into_iter().collect();
+        reading(db, |conn| {
+            let mut counts = BTreeMap::new();
+            for strategy_id in wanted {
+                counts.insert(strategy_id.to_owned(), count(conn, OPEN_LOTS, strategy_id)?);
+            }
+            Ok(OpenLots(counts))
+        })
+    }
+}
+
+impl OpenPositionCount for OpenLots {
+    fn open_positions(&self, strategy_id: &str) -> Result<u64, DomainError> {
+        self.0
+            .get(strategy_id)
+            .copied()
+            .ok_or_else(|| DomainError::InvalidField {
+                field: "open_positions.management_owner_strategy".to_owned(),
+                reason: format!("{strategy_id} was not counted for this activation"),
+            })
+    }
+}
+
+/// One compiled source of a [`register`] command.
+struct Source {
+    origin: String,
+    text: String,
+    package: CompiledPackage,
+    artifacts: Artifacts,
+}
+
+impl Source {
+    fn identity(&self) -> PackageRef {
+        PackageRef {
+            strategy_id: self.package.manifest.strategy_id.clone(),
+            version: self.package.manifest.version.clone(),
+        }
+    }
+}
+
+/// What [`register`] will hand [`store::register`] for one source.
+enum Plan {
+    /// Not registered yet: the source's own compilation.
+    New,
+    /// Already registered: the recompilation that reproduces the stored row.
+    Replay {
+        package: Box<CompiledPackage>,
+        artifacts: Artifacts,
+    },
+}
+
+/// One member of a revision, joined to its registered row.
+struct Deployed {
+    strategy_id: String,
+    version: String,
+    package_id: String,
+    state: String,
+}
+
+/// Reads the host clock for this module.
+fn now(clock: &dyn LeaseClock) -> Result<i64, PackagesError> {
+    clock
+        .now_ns()
+        .map_err(|error| PackagesError::Clock(error.to_string()))
+}
+
+/// Reads a source as UTF-8 text; bytes that are not are the compiler's
+/// `SOURCE_NOT_UTF8`, not a lossy conversion.
+fn read_source(path: &Path) -> Result<String, PackagesError> {
+    let bytes = std::fs::read(path).map_err(|error| PackagesError::SourceUnreadable {
+        path: path.display().to_string(),
+        error,
+    })?;
+    String::from_utf8(bytes).map_err(|_| PackagesError::CompileRefused {
+        origin: path.display().to_string(),
+        error: Box::new(CompileError::SourceNotUtf8),
+    })
+}
+
+/// Two sources of one command that claim one `strategy_id@version` with
+/// different content.
+fn refuse_conflicts_within(batch: &[Source]) -> Result<(), PackagesError> {
+    for (index, source) in batch.iter().enumerate() {
+        let identity = source.identity();
+        if let Some(earlier) = batch[..index].iter().find(|earlier| {
+            earlier.identity() == identity
+                && earlier.package.package_hash != source.package.package_hash
+        }) {
+            return Err(PackagesError::DuplicatePackage {
+                package: identity.to_string(),
+                held_by: format!(
+                    "{} in the same command (package {})",
+                    earlier.origin, earlier.package.package_hash
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Decides, without writing, what registering `source` will do.
+fn plan_registration(conn: &Connection, source: &Source) -> Result<Plan, PackagesError> {
+    let identity = source.identity();
+    let Some(row) = registry::package_record(conn, &source.package.package_hash)
+        .map_err(PackagesError::Storage)?
+    else {
+        if let Some(held) = registered_id(conn, &identity).map_err(PackagesError::Storage)? {
+            return Err(PackagesError::DuplicatePackage {
+                package: identity.to_string(),
+                held_by: format!("registered package {held}"),
+            });
+        }
+        return Ok(Plan::New);
+    };
+    // `manifest.json` records the instant it was compiled at, so the replay is
+    // compiled at that instant. The same package then reproduces the stored
+    // row byte for byte; anything else is a row this build does not reproduce
+    // under that content address.
+    let replay = context(manifest_created_at(&row)?)?;
+    let (package, artifacts) = compile_and_lower(&source.text, &replay).map_err(|error| {
+        PackagesError::CompileRefused {
+            origin: source.origin.clone(),
+            error: Box::new(error),
+        }
+    })?;
+    let ir_hash = decode_spkg(&artifacts.spkg_pb)
+        .map_err(|error| PackagesError::CompileRefused {
+            origin: source.origin.clone(),
+            error: Box::new(error),
+        })?
+        .ir_hash;
+    for (field, stored, reproduced) in [
+        (
+            "strategy_id",
+            &row.strategy_id,
+            &package.manifest.strategy_id,
+        ),
+        ("version", &row.version, &package.manifest.version),
+        ("package_hash", &row.package_hash, &package.package_hash),
+        ("fingerprint", &row.fingerprint, &package.fingerprint),
+        ("ir_hash", &row.ir_hash, &ir_hash),
+        (
+            "manifest_json",
+            &row.manifest_json,
+            &artifacts.manifest_json,
+        ),
+    ] {
+        if stored != reproduced {
+            return Err(PackagesError::Corrupt {
+                reason: format!(
+                    "registered package {} does not reproduce from {}: its {field} differs",
+                    row.package_id, source.origin
+                ),
+            });
+        }
+    }
+    if row.spkg_pb != artifacts.spkg_pb {
+        return Err(PackagesError::Corrupt {
+            reason: format!(
+                "registered package {} does not reproduce from {}: its spkg_pb differs",
+                row.package_id, source.origin
+            ),
+        });
+    }
+    Ok(Plan::Replay {
+        package: Box::new(package),
+        artifacts,
+    })
+}
+
+/// `created_at_ns` of a registered `manifest.json`.
+fn manifest_created_at(row: &PackageRecordRow) -> Result<i64, PackagesError> {
+    let corrupt = |why: String| PackagesError::Corrupt {
+        reason: format!("registered package {}: {why}", row.package_id),
+    };
+    let manifest: Value = serde_json::from_str(&row.manifest_json)
+        .map_err(|error| corrupt(format!("manifest.json does not parse: {error}")))?;
+    manifest
+        .get("created_at_ns")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| corrupt("manifest.json has no integer created_at_ns".to_owned()))
+}
+
+/// The registered package named `wanted`, proved from its stored bytes, and
+/// its row.
+fn verify_registered(
+    db: &WriterConnection,
+    wanted: &PackageRef,
+    ctx: &CompileContext<'_>,
+) -> Result<(VerifiedPackage, PackageRecordRow), PackagesError> {
+    let record = reading(db, |conn| {
+        match registered_id(conn, wanted).map_err(PackagesError::Storage)? {
+            Some(package_id) => {
+                registry::package_record(conn, &package_id).map_err(PackagesError::Storage)
+            }
+            None => Ok(None),
+        }
+    })?
+    .ok_or_else(|| PackagesError::NotRegistered {
+        package: wanted.to_string(),
+    })?;
+    let verified = load_spkg(&record.spkg_pb, ctx).map_err(|error| PackagesError::NotReady {
+        strategy_id: wanted.strategy_id.clone(),
+        reason: format!(
+            "registered package {} no longer verifies against its source under this build: {}",
+            record.package_id,
+            error.code()
+        ),
+    })?;
+    // `load_spkg` proves the bytes are some honest package's projection, not
+    // that they are the package the row was looked up as. A row naming one
+    // package and holding another would otherwise deploy the other one.
+    let proved = &verified.compiled.manifest;
+    if proved.strategy_id != wanted.strategy_id
+        || proved.version != wanted.version
+        || verified.compiled.package_hash != record.package_id
+    {
+        return Err(PackagesError::Corrupt {
+            reason: format!(
+                "the row registered as {wanted} (package {}) holds an artifact that proves \
+                 {}@{} (package {})",
+                record.package_id,
+                proved.strategy_id,
+                proved.version,
+                verified.compiled.package_hash
+            ),
+        });
+    }
+    Ok((verified, record))
+}
+
+/// The package id registered under `identity`: `package_record` holds at most
+/// one per `(strategy_id, version)` (`UNIQUE`).
+fn registered_id(conn: &Connection, identity: &PackageRef) -> Result<Option<String>, DomainError> {
+    Ok(conn
+        .query_row(
+            "SELECT package_id FROM package_record WHERE strategy_id = ?1 AND version = ?2",
+            params![identity.strategy_id, identity.version],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// `expected_revision` as the store takes it: `0` is "nothing activated yet".
+fn planned_against(expected_revision: u64) -> Option<u64> {
+    (expected_revision != 0).then_some(expected_revision)
+}
+
+/// The members of the active revision, after checking it is the one the
+/// command planned against.
+///
+/// The compare-and-swap checks the expectation again; checking it first means
+/// a stale plan is reported as stale rather than as whatever the gates would
+/// have said about a set it was not planned against.
+fn current_members(
+    conn: &Connection,
+    expected_revision: u64,
+) -> Result<Vec<Deployed>, PackagesError> {
+    let actual = registry::active_revision(conn).map_err(PackagesError::Storage)?;
+    if actual.unwrap_or(0) != expected_revision {
+        return Err(PackagesError::StaleRevision {
+            expected: expected_revision,
+            actual: actual.unwrap_or(0),
+        });
+    }
+    match actual {
+        None => Ok(Vec::new()),
+        Some(revision) => deployed(conn, revision).map_err(|error| pointed(error, revision)),
+    }
+}
+
+/// The membership gates: what the move from `current` to `proposed` would
+/// strand or revive.
+fn membership(
+    conn: &Connection,
+    current: &[Deployed],
+    proposed: &[Deployed],
+) -> Result<(), PackagesError> {
+    let retired = store::runtime_state_code(RuntimeState::Retired);
+    for member in proposed.iter().filter(|member| member.state != retired) {
+        let first: Option<i64> = conn
+            .query_row(
+                "SELECT min(revision) FROM deployment_member
+                  WHERE package_id = ?1 AND runtime_state = ?2",
+                params![member.package_id, retired],
+                |row| row.get(0),
+            )
+            .map_err(storage)?;
+        if let Some(revision) = first {
+            return Err(PackagesError::RetiredTerminal {
+                package: format!("{}@{}", member.strategy_id, member.version),
+                state: member.state.clone(),
+                retired_in: u64::try_from(revision)
+                    .map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))?,
+            });
+        }
+    }
+    for held in current {
+        let change = match proposed
+            .iter()
+            .find(|member| member.strategy_id == held.strategy_id)
+        {
+            None => "is dropped by the proposed set".to_owned(),
+            Some(member) if member.package_id != held.package_id => format!(
+                "is re-versioned by the proposed set from {} to {}",
+                held.version, member.version
+            ),
+            Some(_) => continue,
+        };
+        let open_lots = count(conn, OPEN_LOTS, &held.strategy_id)?;
+        let open_candidates = count(conn, OPEN_CANDIDATES, &held.strategy_id)?;
+        if open_lots != 0 || open_candidates != 0 {
+            return Err(PackagesError::OpenOwners {
+                strategy_id: held.strategy_id.clone(),
+                change,
+                open_lots,
+                open_candidates,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// One `count(*)` of `sql` for `strategy_id`.
+fn count(conn: &Connection, sql: &str, strategy_id: &str) -> Result<u64, PackagesError> {
+    let counted: i64 = conn
+        .query_row(sql, params![strategy_id], |row| row.get(0))
+        .map_err(storage)?;
+    u64::try_from(counted).map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))
+}
+
+/// A store refusal as the operator's reason.
+fn refused(error: RegistryError) -> PackagesError {
+    match error {
+        RegistryError::Domain(DomainError::StaleRevision { expected, actual }) => {
+            PackagesError::StaleRevision { expected, actual }
+        }
+        RegistryError::Domain(error) => PackagesError::Storage(error),
+        RegistryError::Compile(error) => PackagesError::CompileRefused {
+            origin: "a registered package".to_owned(),
+            error: Box::new(error),
+        },
+        RegistryError::NotReady {
+            strategy_id,
+            reason,
+        } => PackagesError::NotReady {
+            strategy_id,
+            reason,
+        },
+        RegistryError::RetireWithOpenPositions { strategy_id, count } => {
+            PackagesError::RetireWithOpenPositions { strategy_id, count }
+        }
+        RegistryError::Corrupt { reason } => PackagesError::Corrupt { reason },
+    }
+}
+
+/// The members of `revision`, each joined to its registered row.
+///
+/// A revision that was never activated is [`PackagesError::UnknownRevision`];
+/// a member whose package is not registered, or is registered for another
+/// strategy, is the ledger contradicting itself.
+fn deployed(conn: &Connection, revision: u64) -> Result<Vec<Deployed>, PackagesError> {
+    let members = registry::members_of(conn, revision).map_err(|error| match error {
+        DomainError::InvalidField { ref field, .. } if field == "deployment_set.revision" => {
+            PackagesError::UnknownRevision {
+                revision: revision.to_string(),
+            }
+        }
+        other => PackagesError::Storage(other),
+    })?;
+    members
+        .into_iter()
+        .map(|member| -> Result<Deployed, PackagesError> {
+            let record = registry::package_record(conn, &member.package_id)
+                .map_err(PackagesError::Storage)?
+                .filter(|record| record.strategy_id == member.strategy_id)
+                .ok_or_else(|| PackagesError::Corrupt {
+                    reason: format!(
+                        "revision {revision} deploys package {} for {}, and no package of that \
+                         strategy is registered under that id",
+                        member.package_id, member.strategy_id
+                    ),
+                })?;
+            Ok(Deployed {
+                strategy_id: member.strategy_id,
+                version: record.version,
+                package_id: member.package_id,
+                state: member.runtime_state,
+            })
+        })
+        .collect()
+}
+
+/// The pointer naming a revision that was never activated is the ledger
+/// contradicting itself, as `store::load_active` reports it.
+fn pointed(error: PackagesError, revision: u64) -> PackagesError {
+    match error {
+        PackagesError::UnknownRevision { .. } => PackagesError::Corrupt {
+            reason: format!(
+                "the active pointer names revision {revision}, which was never activated"
+            ),
+        },
+        other => other,
+    }
+}
+
+/// A revision as printed.
+fn view(revision: u64, members: &[Deployed]) -> DeploymentView {
+    DeploymentView {
+        revision,
+        members: members
+            .iter()
+            .map(|member| MemberView {
+                strategy: format!("{}@{}", member.strategy_id, member.version),
+                state: member.state.clone(),
+                package_hash: member.package_id.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// The revision just written, read back through the writer.
+fn deployment(db: &WriterConnection, revision: u64) -> Result<DeploymentView, PackagesError> {
+    let members = reading(db, |conn| deployed(conn, revision))?;
+    Ok(view(revision, &members))
+}
+
+/// A report's `active` and `readback_error` once the pointer has moved to
+/// `revision`: a failed read-back does not undo the swap, so it is reported
+/// beside it, not instead of it.
+fn settled(
+    revision: u64,
+    readback: Result<DeploymentView, PackagesError>,
+) -> (Option<DeploymentView>, Option<String>) {
+    match readback {
+        Ok(view) => (Some(view), None),
+        Err(error) => (
+            None,
+            Some(format!(
+                "the active pointer moved to revision {revision}, but reading it back failed \
+                 ({}): {error}",
+                error.code()
+            )),
+        ),
+    }
+}
+
+/// Runs `read` on the writer's connection, in this module's error type.
+fn reading<T>(
+    db: &WriterConnection,
+    read: impl FnOnce(&Connection) -> Result<T, PackagesError>,
+) -> Result<T, PackagesError> {
+    db.read(|conn| Ok(read(conn)))
+        .map_err(PackagesError::Storage)?
+}
+
+/// `<state-dir>/runtime.sqlite`, which must already exist.
+fn existing_database(state_dir: &Path) -> Result<PathBuf, PackagesError> {
+    let path = state_dir.join(RUNTIME_DATABASE);
+    if path.is_file() {
+        return Ok(path);
+    }
+    Err(PackagesError::RuntimeDbMissing {
+        path: path.display().to_string(),
+        detail: "does not exist",
+    })
+}
+
+/// A SQLite failure outside a [`WriterConnection`].
+fn storage(error: rusqlite::Error) -> PackagesError {
+    PackagesError::Storage(error.into())
+}
+
+/// A read-only connection to a `runtime.sqlite` of this build's generation.
+fn inspect(path: &Path) -> Result<Connection, PackagesError> {
+    let conn =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
+    let found: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(storage)?;
+    if found == 0 {
+        return Err(PackagesError::RuntimeDbMissing {
+            path: path.display().to_string(),
+            detail: "exists but was never initialised by stock-runtime",
+        });
+    }
+    if found != sqlite::RUNTIME_SCHEMA_VERSION {
+        return Err(PackagesError::SchemaGeneration {
+            path: path.display().to_string(),
+            found,
+            expected: sqlite::RUNTIME_SCHEMA_VERSION,
+        });
+    }
+    Ok(conn)
+}
+
+/// Refuses every lease row that is not the runtime's, released.
+///
+/// `pid = 0` is the row [`WriterConnection::release_lease`] leaves: it keeps the
+/// fencing token and names no process. Anything else names a writer that has
+/// not let go, live or not.
+fn require_released(conn: &Connection) -> Result<(), PackagesError> {
+    let mut statement = conn
+        .prepare("SELECT writer, pid FROM writer_lease ORDER BY lease_id")
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    for (writer, pid) in rows {
+        if writer != WriterId::StockRuntime.code() || pid != 0 {
+            return Err(PackagesError::LeaseHeld {
+                holder: format!("{writer} pid {pid}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// `path` as an SQLite URI that opens it read-write and never creates it
+/// (`mode=rw`). `%`, `?` and `#` are the characters a URI path must escape;
+/// every other character, backslash separators aside, passes through.
+fn existing_file_uri(path: &Path) -> Result<String, PackagesError> {
+    let absolute = std::path::absolute(path).map_err(|error| {
+        PackagesError::Storage(DomainError::Sqlite(format!(
+            "{} cannot be made absolute: {error}",
+            path.display()
+        )))
+    })?;
+    let text = absolute.to_str().ok_or_else(|| {
+        PackagesError::Storage(DomainError::Sqlite(format!(
+            "{} is not valid UTF-8",
+            absolute.display()
+        )))
+    })?;
+    #[cfg(windows)]
+    let text = text
+        .strip_prefix(r"\\?\")
+        .unwrap_or(text)
+        .replace('\\', "/");
+    let mut uri = String::from("file:");
+    if !text.starts_with('/') {
+        uri.push('/');
+    }
+    for character in text.chars() {
+        match character {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3f"),
+            '#' => uri.push_str("%23"),
+            other => uri.push(other),
+        }
+    }
+    uri.push_str("?mode=rw");
+    Ok(uri)
+}
+
+/// Claims `runtime.sqlite` at `path` as its writer, at `now_ns`, without ever
+/// creating the file.
+fn open_existing_writer(path: &Path, now_ns: i64) -> Result<WriterConnection, PackagesError> {
+    sqlite::open_with_wal_at(
+        Path::new(&existing_file_uri(path)?),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        sqlite::durability_for(WriterId::StockRuntime),
+        now_ns,
+        LeasePolicy::DEFAULT,
+    )
+    .map_err(|error| match error {
+        DomainError::LeaseHeld => PackagesError::LeaseHeld {
+            holder: "a live writer that claimed it after it was checked".to_owned(),
+        },
+        _ if !path.is_file() => PackagesError::RuntimeDbMissing {
+            path: path.display().to_string(),
+            detail: "disappeared before it could be opened",
+        },
+        other => PackagesError::Storage(other),
+    })
+}
+
+/// The runtime's writer lease, held for one command.
+///
+/// [`Claim::release`] releases it and reports how that went; if the claim is
+/// dropped without it — a panic unwinding through the command — `Drop`
+/// releases it, so an aborted command does not leave the file claimed by a
+/// process that is about to exit.
+struct Claim {
+    writer: WriterConnection,
+    released: bool,
+}
+
+impl Claim {
+    fn release(mut self) -> Result<(), DomainError> {
+        self.released = true;
+        self.writer.release_lease()
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        if let Err(error) = self.writer.release_lease() {
+            // Nothing can be returned from here. The row keeps naming this
+            // process, which the next claim refuses as LEASE_HELD and the
+            // runtime's next boot reports as a dirty restart — loud, not lost.
+            eprintln!("stockctl packages: runtime.sqlite's writer lease was not released: {error}");
+        }
+    }
+}
+
+/// Claims `runtime.sqlite` as its writer, runs `command` with the claim
+/// instant, and releases the lease whatever the command did.
+///
+/// The clock is read immediately before the claim, so the instant the lease
+/// is claimed at — and every row the command writes, which carries it — is
+/// not an instant taken before compilation or an earlier check.
+fn with_writer<T>(
+    state_dir: &Path,
+    clock: &dyn LeaseClock,
+    command: impl FnOnce(&mut WriterConnection, i64) -> Result<T, PackagesError>,
+) -> Result<T, PackagesError> {
+    let path = existing_database(state_dir)?;
+    require_released(&inspect(&path)?)?;
+    let at = now(clock)?;
+    let mut claim = Claim {
+        writer: open_existing_writer(&path, at)?,
+        released: false,
+    };
+    let outcome = command(&mut claim.writer, at);
+    match claim.release() {
+        Ok(()) => outcome,
+        Err(error) => Err(PackagesError::LeaseRelease {
+            outcome: match &outcome {
+                Ok(_) => "the command completed and its writes are committed".to_owned(),
+                Err(refusal) => format!("the command was refused ({}): {refusal}", refusal.code()),
+            },
+            error,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What the integration golden cannot reach through the public API: the
+    //! claim's own refusal to create a file, the drop guard, and the report of
+    //! a read-back failure.
+
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use stock_domain::sqlite::{self, LeasePolicy, SystemClock, WriterId};
+
+    use super::{PackagesError, open_existing_writer, settled, with_writer};
+
+    const T0: i64 = 1_758_400_000_000_000_000;
+
+    /// A temporary directory, removed on drop.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "stock-host-packages-{}-{}-{name}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).expect("temporary directory");
+            Temp(path)
+        }
+
+        /// A runtime database left by a clean stop.
+        fn booted(name: &str) -> Temp {
+            let temp = Temp::new(name);
+            sqlite::open_with_wal_at(
+                &temp.db(),
+                WriterId::StockRuntime,
+                sqlite::RUNTIME_DDL,
+                sqlite::RUNTIME_SCHEMA_VERSION,
+                sqlite::durability_for(WriterId::StockRuntime),
+                T0,
+                LeasePolicy::DEFAULT,
+            )
+            .expect("booted")
+            .release_lease()
+            .expect("stopped");
+            temp
+        }
+
+        fn db(&self) -> PathBuf {
+            self.0.join("runtime.sqlite")
+        }
+
+        fn lease_pid(&self) -> i64 {
+            rusqlite::Connection::open(self.db())
+                .expect("readable")
+                .query_row("SELECT pid FROM writer_lease", [], |row| row.get(0))
+                .expect("one lease row")
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn siblings_of(db: &Path) -> Vec<PathBuf> {
+        ["", "-wal", "-shm", "-journal"]
+            .iter()
+            .map(|suffix| {
+                let mut name = db.as_os_str().to_owned();
+                name.push(suffix);
+                PathBuf::from(name)
+            })
+            .collect()
+    }
+
+    /// The claim itself never creates the database: a file missing when the
+    /// open happens stays missing, with no WAL or journal left beside it.
+    #[test]
+    fn the_claim_never_creates_the_database() {
+        let temp = Temp::new("absent");
+        let missing = temp.db();
+        let refusal = open_existing_writer(&missing, T0).expect_err("nothing to open");
+        assert_eq!(refusal.code(), "RUNTIME_DB_MISSING", "{refusal}");
+        for path in siblings_of(&missing) {
+            assert!(!path.exists(), "{} was created", path.display());
+        }
+    }
+
+    /// The URI escapes what SQLite would read as query or fragment, so a state
+    /// directory named with them is still the directory that was named.
+    #[test]
+    fn the_claim_opens_a_directory_whose_name_needs_escaping() {
+        let temp = Temp::booted("a?b#c%d e");
+        let mut writer = open_existing_writer(&temp.db(), T0 + 1).expect("claimed");
+        writer.release_lease().expect("released");
+        assert_eq!(temp.lease_pid(), 0);
+        let stray: Vec<_> = std::fs::read_dir(&temp.0)
+            .expect("listable")
+            .map(|entry| entry.expect("entry").file_name())
+            .filter(|name| !name.to_string_lossy().starts_with("runtime.sqlite"))
+            .collect();
+        assert!(stray.is_empty(), "files beside runtime.sqlite: {stray:?}");
+    }
+
+    /// A command that panics under the lease still releases it.
+    #[test]
+    fn a_panic_under_the_lease_still_releases_it() {
+        let temp = Temp::booted("panic");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = with_writer::<()>(&temp.0, &SystemClock, |_, _| {
+                panic!("the command fails midway")
+            });
+        }));
+        assert!(unwound.is_err(), "the panic propagates");
+        assert_eq!(temp.lease_pid(), 0, "released by the guard");
+    }
+
+    /// After the swap a failed read-back is reported beside the new revision,
+    /// never as a refusal: the pointer moved.
+    #[test]
+    fn a_failed_read_back_is_reported_beside_the_moved_pointer() {
+        let (active, readback_error) = settled(
+            4,
+            Err(PackagesError::Corrupt {
+                reason: "unreadable".to_owned(),
+            }),
+        );
+        assert_eq!(active, None);
+        let readback_error = readback_error.expect("reported");
+        assert!(
+            readback_error.contains("moved to revision 4") && readback_error.contains("CORRUPT"),
+            "{readback_error}"
+        );
+    }
+}

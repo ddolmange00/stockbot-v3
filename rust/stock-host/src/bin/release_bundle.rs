@@ -47,10 +47,11 @@
 //! * `package_set_hash` is the identity of the strategy packages a release
 //!   carries. Their canonical form in this tree is the authoring source under
 //!   `strategies/packages/<ID>/<VERSION>/`. The compiled `package_hash`
-//!   (`stock_domain::package::package_hash`) would be the stronger identity,
-//!   but it is a function of `compiler_version`, and no file in this tree
-//!   declares one — every call site takes it as an argument — so deriving it
-//!   here would mean inventing that version.
+//!   (`stock_domain::package::package_hash`) would be the stronger identity;
+//!   it is a function of the compiler and engine versions
+//!   (`stock_strategy::COMPILER_VERSION`/`ENGINE_VERSION`), and moving this
+//!   axis onto it would change every release identity, so it stays a
+//!   separate release-manifest revision.
 //!
 //! Both fold **path and bytes**: the members are repository paths, and a proto
 //! moved to another package or a package published under a different id/version

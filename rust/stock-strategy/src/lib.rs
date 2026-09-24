@@ -86,6 +86,23 @@ pub use ir::{CompileContext, CompiledPackage};
 pub use lower::{Artifacts, VerifiedPackage, decode_spkg, load_spkg, lower};
 pub use policy_params::{exit_policy_priority, position_policy_params};
 
+/// The compiler version a production compilation is frozen under —
+/// [`CompileContext::compiler_version`], hence `dependency_versions[compiler]`,
+/// `manifest.json`'s `compiler_version` and an input of every `package_hash`.
+///
+/// Bump it when compiled output or semantics change; the artifact digest
+/// goldens pin it (`tests/fixtures/accept/S04_SWING_BREAKOUT_declared_only.manifest.json`,
+/// which `stock-host`'s `stockctl_packages` golden reproduces under this
+/// constant).
+pub const COMPILER_VERSION: &str = "0.1.0";
+
+/// The engine version a production compilation and verification are frozen
+/// under — [`CompileContext::engine_version`], hence `dependency_versions[engine]`
+/// and the runtime-profile axes of the fingerprint.
+///
+/// Bump it when the runtime's interpretation of a package changes.
+pub const ENGINE_VERSION: &str = "0.1.0";
+
 /// The wire shape of a compiled package, as [`decode_spkg`] returns it and
 /// [`VerifiedPackage::wire`] carries it.
 ///
