@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use stock_domain::error::DomainError;
 use stock_domain::numeric::Qty;
-use stock_execution::{ExecutionEffect, FillAllocator, LotLedger};
+use stock_execution::{ExecutionEffect, FillAllocator, LotId, LotLedger};
 use stock_position::capital::{Reservation, ReservationClass, SagaState};
 use stock_position::{FillId, Side};
 use stock_runtime::human::HumanHandoff;
@@ -443,6 +443,12 @@ pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> R
     let request = &applied.handoff;
     let order = &request.order;
     let mut books = books(tx, order.account_id(), order.instrument_id())?;
+    // How many of this event's fills each lot took. A lot's `state_revision`
+    // counts the fills applied to it, entries and exits alike — the revision a
+    // plan decided on the lot names, and the one the venue's own book counts —
+    // so an event that fills nothing, or fills another lot, leaves the row
+    // exactly as it was.
+    let mut touched: BTreeMap<LotId, i64> = BTreeMap::new();
     for effect in &applied.effects {
         if let ExecutionEffect::SettleFill { fill_id, .. }
         | ExecutionEffect::AttributeFill { fill_id, .. } = effect
@@ -459,20 +465,32 @@ pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> R
                 fill_id,
                 fill.price,
             )?;
+            for lot in allocator
+                .applied(fill_id)
+                .ok_or_else(|| invalid("missing durable allocation"))?
+                .iter()
+                .filter_map(|allocation| allocation.lot_id())
+            {
+                *touched.entry(lot.clone()).or_default() += 1;
+            }
             tx.execute("INSERT INTO execution_lot_events(account_id,instrument_id,fill_id,allocator_json,price_raw,price_scale) VALUES (?1,?2,?3,?4,?5,?6)",params![order.account_id(),order.instrument_id().as_str(),fill_id.as_str(),json(allocator)?,fill.price.raw(),fill.price.scale()])?;
         }
     }
     for ledger in books.values() {
         for lot in ledger.lots() {
+            let Some(fills) = touched.get(lot.lot_id()) else {
+                continue;
+            };
             let pin = lot.management_owner();
             let id = format!("{}:{}", order.account_id(), lot.lot_id().as_str());
             // `state_revision` advances in the same statement as the state it
-            // names, so no two positions states share an identity even when
-            // they carry the same `updated_at_ns` or the wall clock steps back
+            // names — by the fills this event applied to the lot — so no two
+            // position states share an identity even when they carry the same
+            // `updated_at_ns` or the wall clock steps back
             // (`GPT-AUTO-CHECK-0056` P0-3). The unqualified name on the right
             // of the upsert is the stored row; `excluded` is the new one.
-            tx.execute("INSERT INTO open_positions VALUES (?1,?2,?3,?4,?5,0,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16,1) ON CONFLICT(position_id) DO UPDATE SET qty_raw=excluded.qty_raw,avg_price_raw=excluded.avg_price_raw,updated_at_ns=excluded.updated_at_ns,state_revision=open_positions.state_revision+1",
-                params![id,order.account_id(),request.account().market().code(),order.instrument_id().as_str(),lot.qty().raw(),lot.avg_cost().raw(),lot.avg_cost().scale(),pin.management_owner_strategy(),pin.strategy_package_id(),pin.package_hash(),pin.package_version(),pin.scenario_id(),pin.originating_scenario_revision(),pin.position_policy_version(),pin.entry_decision_id(),update.occurred_at_ns])?;
+            tx.execute("INSERT INTO open_positions VALUES (?1,?2,?3,?4,?5,0,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16,?17) ON CONFLICT(position_id) DO UPDATE SET qty_raw=excluded.qty_raw,avg_price_raw=excluded.avg_price_raw,updated_at_ns=excluded.updated_at_ns,state_revision=open_positions.state_revision+?17",
+                params![id,order.account_id(),request.account().market().code(),order.instrument_id().as_str(),lot.qty().raw(),lot.avg_cost().raw(),lot.avg_cost().scale(),pin.management_owner_strategy(),pin.strategy_package_id(),pin.package_hash(),pin.package_version(),pin.scenario_id(),pin.originating_scenario_revision(),pin.position_policy_version(),pin.entry_decision_id(),update.occurred_at_ns,fills])?;
             tx.execute("INSERT INTO strategy_instance_ownership VALUES (?1,?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(lot_id) DO NOTHING",params![id,order.account_id(),order.instrument_id().as_str(),pin.management_owner_strategy(),pin.scenario_id(),pin.originating_scenario_revision(),update.occurred_at_ns])?;
         }
     }

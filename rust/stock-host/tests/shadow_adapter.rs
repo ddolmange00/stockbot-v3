@@ -2,9 +2,9 @@
 //! §6, §7, §9, §10 exercised through the public `HostService` seam.
 //!
 //! Every assertion below is about the *real* adapter, not a script: the market
-//! tape, the capital answer and the venue symbol are injected, and everything
-//! after that (preflight projection, payload, three arms, events) is the
-//! adapter's own work.
+//! tape and the venue symbol are injected and the account opened with its cash,
+//! and everything after that (the account book, preflight projection, payload,
+//! three arms, events) is the adapter's own work.
 //!
 //! The harness is a trimmed sibling of `execution_persistence.rs`'s `World`
 //! rather than a shared module: Rust integration tests are separate binaries, a
@@ -28,16 +28,15 @@ use stock_domain::quality::Quality;
 use stock_domain::sqlite::LeasePolicy;
 use stock_domain::time::OrderingKey;
 use stock_execution::{
-    AccountKey, Arm, CapitalAccountSnapshot, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, FeeSchedule,
-    IntentId, LotId, MarketPoint, ModelVersions, Ppm, PrecisionTier, QuoteSnapshot, SessionPhase,
-    StaleThresholds, StrategyId, StrategyIntent, StressProfile, TimeInForce, Trade, TradeOrigin,
-    WARN_TIER_NS,
+    AccountKey, Arm, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, FeeSchedule, IntentId, LotId,
+    MarketPoint, ModelVersions, Ppm, PrecisionTier, QuoteSnapshot, SessionPhase, StaleThresholds,
+    StrategyId, StrategyIntent, StressProfile, TimeInForce, Trade, TradeOrigin, WARN_TIER_NS,
 };
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::execution::{
-    AccountObservation, CancelRequest, CrashPoint, ExecutionPlan, KIS_ORD_DVSN_LIMIT,
-    KIS_ORD_DVSN_MARKET, KIS_ORDER_CASH_PATH, KrOrderRouting, MarketSnapshot, ObservationScope,
-    RunLink, RunOpening, ShadowExecutionAdapter, ShadowVenue, TickCommit,
+    CancelRequest, CrashPoint, ExecutionPlan, KIS_ORD_DVSN_LIMIT, KIS_ORD_DVSN_MARKET,
+    KIS_ORDER_CASH_PATH, KrOrderRouting, MarketSnapshot, ObservationScope, RunLink, RunOpening,
+    ShadowExecutionAdapter, ShadowVenue, TickCommit,
 };
 use stock_host::service::{HostError, HostService, Time};
 use stock_position::{Purpose, Side};
@@ -300,19 +299,20 @@ fn venue_with_quote_tolerance(quote_ns: i64) -> ShadowVenue {
     .unwrap()
 }
 
-/// An adapter that knows the account, the ticker and nothing about the market
-/// yet. Latency is zero so a golden states the instant a fill happened rather
-/// than deriving it.
+/// An adapter that books the account, knows the ticker and nothing about the
+/// market yet. Latency is zero so a golden states the instant a fill happened
+/// rather than deriving it.
 fn shadow_adapter() -> ShadowExecutionAdapter {
     adapter_on(venue())
 }
 
 fn adapter_on(venue: ShadowVenue) -> ShadowExecutionAdapter {
+    adapter_with_cash(venue, OPENING)
+}
+
+fn adapter_with_cash(venue: ShadowVenue, cash: i64) -> ShadowExecutionAdapter {
     let mut adapter = ShadowExecutionAdapter::new(venue);
-    adapter.observe_account(AccountObservation::new(
-        CapitalAccountSnapshot::new(ACCOUNT, MarketId::Kr, money(OPENING), money(0), 0, 0).unwrap(),
-        Quality::Healthy,
-    ));
+    adapter.open_account(ACCOUNT, money(cash)).unwrap();
     adapter
         .declare_symbol(
             &instrument(),
@@ -636,6 +636,19 @@ impl World {
     fn count(&self, kind: K, sql: &str) -> i64 {
         self.db(kind).query_row(sql, [], |r| r.get(0)).unwrap()
     }
+
+    /// The revision the runtime's book holds lot `lot` at
+    /// (`open_positions.state_revision`).
+    fn lot_revision(&self, lot: &str) -> u64 {
+        self.db(K::Runtime)
+            .query_row(
+                "SELECT state_revision FROM open_positions WHERE position_id=?1",
+                [format!("{ACCOUNT}:{lot}")],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|value| u64::try_from(value).unwrap())
+            .unwrap()
+    }
 }
 
 /// Reconcile, submit and drive one BUY against a tape laid around the drive
@@ -768,9 +781,9 @@ fn limit_order_no_touch_stays_open_and_partial_fill_allocates_lots() {
         "a resting order is live"
     );
     assert!(world.fills(&resting).is_empty());
-    assert_eq!(
-        adapter.arms(&resting).unwrap().headline().filled_qty(),
-        qty(0)
+    assert!(
+        adapter.arms(&resting).is_none(),
+        "a working order has no three-arm result yet"
     );
 
     // (b) the order joins behind 30 shares shown at the bid; a later 40-share
@@ -794,10 +807,8 @@ fn limit_order_no_touch_stays_open_and_partial_fill_allocates_lots() {
     let lots = world.lots();
     assert_eq!(lots.len(), 1, "one lot, attributed to the filled quantity");
     assert_eq!(lots[0].1, 10);
-    assert_eq!(
-        adapter.arms(&partial).unwrap().headline().filled_qty(),
-        qty(10)
-    );
+    assert!(adapter.arms(&partial).is_none(), "still working");
+    assert!(world.shadow_rows(&partial).is_empty());
 }
 
 /// A BUY limited at the bid joins behind the 30 shares shown there; a 40-share
@@ -888,9 +899,22 @@ fn a_cancel_releases_exactly_the_remainder_and_the_venue_still_reconciles() {
             .unwrap();
         world.pump();
         assert_eq!(world.order_state(&id), "PENDING_CANCEL");
+        assert!(adapter.arms(&id).is_none(), "{intent}: working, no triple");
         let now = world.tick();
         world.drive(&id, &mut adapter, now).unwrap();
         assert_eq!(world.order_state(&id), "CANCELLED", "{intent}");
+        // Sealed by the cancel: the triple is written with it, and its
+        // REALISTIC row restates the ledger — the fill it kept, if any, and
+        // nothing for the remainder the cancel took back.
+        let arms = adapter.arms(&id).expect("sealed: three arms");
+        assert_eq!(world.shadow_rows(&id).len(), 3, "{intent}");
+        assert_eq!(arms.headline().filled_qty(), qty(filled), "{intent}");
+        let (mirror_qty, mirror_avg, ..) = world.shadow_mirror(&id, Arm::Realistic);
+        assert_eq!(
+            (mirror_qty, mirror_avg),
+            (filled, (filled > 0).then_some(BID)),
+            "{intent}"
+        );
         let (kept, fills): (i64, i64) = world
             .db(K::Execd)
             .query_row(
@@ -921,8 +945,14 @@ fn a_cancel_releases_exactly_the_remainder_and_the_venue_still_reconciles() {
 }
 
 /// A protective MARKET SELL of `shares` from lot `lot`, against the account
-/// revision the runtime holds now.
-fn protective_exit(world: &World, intent_id: &str, lot: &str, shares: i64) -> ExecutionPlan {
+/// revision the runtime holds now and decided on the lot at `position_revision`.
+fn protective_exit(
+    world: &World,
+    intent_id: &str,
+    lot: &str,
+    shares: i64,
+    position_revision: u64,
+) -> ExecutionPlan {
     let intent = StrategyIntent::new(
         IntentId::new(intent_id).unwrap(),
         StrategyId::new("S04").unwrap(),
@@ -944,7 +974,7 @@ fn protective_exit(world: &World, intent_id: &str, lot: &str, shares: i64) -> Ex
         intents: vec![intent],
         intent_revision: 1,
         expected_account_revision: world.account_revision(),
-        expected_position_revision: 0,
+        expected_position_revision: position_revision,
         purpose: Purpose::ProtectiveExit,
         tif: TimeInForce::Day,
         reservation_price: price(PRICE),
@@ -1081,7 +1111,10 @@ fn a_protective_market_sell_without_a_usable_quote_fills_or_closes_and_never_goe
         // is check 13's: the book it went without.
         world.reconcile(&mut adapter);
 
-        let exit = protective_exit(&world, "int-exit", "lot-int-lot", 4);
+        // Decided on the revision the runtime's book holds the lot at: one fill.
+        let lot = world.lot_revision("lot-int-lot");
+        assert_eq!(lot, 1, "{name}");
+        let exit = protective_exit(&world, "int-exit", "lot-int-lot", 4, lot);
         let tick = tick_of(&mut world, vec![exit], Vec::new());
         let now = world.tick();
         let receipt = world
@@ -1143,7 +1176,8 @@ fn a_protective_market_sell_without_a_usable_quote_fills_or_closes_and_never_goe
         );
 
         // The lot takes a new protective exit: nothing is left pending on it.
-        let again = protective_exit(&world, "int-exit-2", "lot-int-lot", held);
+        let lot = world.lot_revision("lot-int-lot");
+        let again = protective_exit(&world, "int-exit-2", "lot-int-lot", held, lot);
         let tick = tick_of(&mut world, vec![again], Vec::new());
         let now = world.tick();
         let receipt = world
@@ -1560,6 +1594,48 @@ fn three_arm_results_are_durable_and_survive_execd_restart() {
     );
 }
 
+/// Only a sealed order's triple is read back. Rows beside an order that is
+/// still working — what a writer that priced the arms at submission left — are
+/// not a result of the order's life, and `HostService::shadow_results` does not
+/// hand them to a restarted venue.
+#[test]
+fn only_a_sealed_orders_triple_is_read_back() {
+    let mut world = World::new();
+    let mut adapter = shadow_adapter();
+    let book = |at| vec![regular(at, BID, PRICE, 10_000, Quality::Healthy)];
+    let (sealed, result) = run_buy(&mut world, &mut adapter, "int-sealed", SHARES, None, book);
+    result.unwrap();
+    let (working, result) = run_buy(
+        &mut world,
+        &mut adapter,
+        "int-working",
+        SHARES,
+        Some(price(900)),
+        book,
+    );
+    result.unwrap();
+    assert_eq!(world.order_state(&working), "ACK");
+    assert!(world.shadow_rows(&working).is_empty());
+    world
+        .db(K::Execd)
+        .execute(
+            "INSERT INTO execution_shadow_results \
+             SELECT ?2,arm,headline,decision_id,fill_model_version,cost_model_version,\
+                    filled_qty_raw,avg_fill_raw,price_scale,fees_raw,pnl_raw,mfe_raw,mae_raw,\
+                    money_scale,precision_tier,result_json,simulated_at_ns,market_path_hash,\
+                    payload_hash \
+             FROM execution_shadow_results WHERE intent_id=?1",
+            rusqlite::params![sealed, working],
+        )
+        .unwrap();
+    assert_eq!(world.shadow_rows(&working).len(), 3);
+    let sets = world.execd().shadow_results().unwrap();
+    assert_eq!(
+        sets.iter().map(|arms| arms.intent_id()).collect::<Vec<_>>(),
+        vec![sealed.as_str()]
+    );
+}
+
 /// `execution_shadow_results` is append-only, like `execution_events`: an arm
 /// result is a measurement, and a measurement is not edited. A re-drive on the
 /// same evidence adds nothing rather than rewriting the rows.
@@ -1678,5 +1754,213 @@ fn headline_arm_matches_the_persisted_fill_events() {
             "{} must not price at the headline",
             arm.code()
         );
+    }
+}
+
+// ── the venue's own account book ────────────────────────────────────────────
+
+/// The venue is the broker in Shadow and books the account itself: it opens
+/// one with declared cash (the same cash again changes nothing; other cash, a
+/// blank id or negative cash is refused), answers for no account it never
+/// opened, and moves the account with its own fills — a working BUY holds its
+/// notional at its limit, a fill takes its notional and fee from the cash,
+/// puts the shares in the position and opens its lot at revision 1, while a
+/// lot with no fill is at 0.
+#[test]
+fn the_venue_books_its_own_account_from_its_own_fills() {
+    let mut adapter = shadow_adapter();
+    adapter.open_account(ACCOUNT, money(OPENING)).unwrap();
+    assert!(adapter.open_account(ACCOUNT, money(OPENING + 1)).is_err());
+    assert!(adapter.open_account(" ", money(1)).is_err());
+    assert!(adapter.open_account("KR-ACCT-2", money(-1)).is_err());
+    assert!(adapter.account("KR-ACCT-2").is_err(), "never opened");
+    let figures = |adapter: &ShadowExecutionAdapter| {
+        let book = adapter.account(ACCOUNT).unwrap();
+        assert_eq!(book.truth(), Quality::Healthy);
+        let snapshot = book.snapshot().clone();
+        (
+            snapshot.cash_available().raw(),
+            snapshot.cash_reserved().raw(),
+            snapshot.revision(),
+            snapshot.position_revision_of(&LotId::new("lot-int-resting").unwrap()),
+            snapshot.position_revision_of(&LotId::new("lot-int-market").unwrap()),
+        )
+    };
+    assert_eq!(figures(&adapter), (OPENING, 0, 0, 0, 0));
+
+    let mut world = World::new();
+    let book = |at| vec![regular(at, BID, PRICE, 10_000, Quality::Healthy)];
+    let (resting, result) = run_buy(
+        &mut world,
+        &mut adapter,
+        "int-resting",
+        SHARES,
+        Some(price(900)),
+        book,
+    );
+    result.unwrap();
+    assert_eq!(world.order_state(&resting), "ACK");
+    assert_eq!(figures(&adapter), (OPENING, SHARES * 900, 0, 0, 0));
+
+    let (market, result) = run_buy(&mut world, &mut adapter, "int-market", SHARES, None, book);
+    result.unwrap();
+    assert_eq!(world.order_state(&market), "FILLED");
+    let (_, filled, paid, fee) = world.fills(&market)[0].clone();
+    assert_eq!(
+        figures(&adapter),
+        (OPENING - filled * paid - fee, SHARES * 900, 1, 0, 1)
+    );
+    assert_eq!(
+        adapter.position(ACCOUNT, &instrument()).unwrap(),
+        qty(SHARES)
+    );
+}
+
+/// A buy that fills above the balance — its notional at the ask was exactly
+/// the cash, and the fill paid a fee on top — leaves the account owing: the
+/// answer states nothing available and the debt as held, so the next buy is
+/// refused at the gate (`INSUFFICIENT_BUYING_POWER`) while the lot still
+/// sells.
+#[test]
+fn an_overdrawn_account_refuses_a_buy_and_still_sells() {
+    let mut world = World::new();
+    let mut adapter = adapter_with_cash(venue(), SHARES * PRICE);
+    let book = |at| vec![regular(at, BID, PRICE, 10_000, Quality::Healthy)];
+    let (bought, result) = run_buy(&mut world, &mut adapter, "int-all-in", SHARES, None, book);
+    result.unwrap();
+    assert_eq!(world.order_state(&bought), "FILLED", "at the boundary");
+    let (_, filled, paid, fee) = world.fills(&bought)[0].clone();
+    let owed = filled * paid + fee - SHARES * PRICE;
+    assert!(owed > 0, "the fill cost more than the cash");
+    let answer = adapter.account(ACCOUNT).unwrap();
+    assert_eq!(
+        (
+            answer.snapshot().cash_available().raw(),
+            answer.snapshot().cash_reserved().raw()
+        ),
+        (0, owed)
+    );
+
+    let (refused, result) = run_buy(&mut world, &mut adapter, "int-more", 1, None, book);
+    result.unwrap();
+    assert_eq!(world.order_state(&refused), "REJECTED");
+    assert!(
+        world
+            .events(&refused)
+            .iter()
+            .any(|event| event.contains("INSUFFICIENT_BUYING_POWER")),
+        "{:?}",
+        world.events(&refused)
+    );
+
+    world.reconcile(&mut adapter);
+    // Decided on the lot's one fill, as the venue's book states it.
+    let lot = adapter
+        .account(ACCOUNT)
+        .unwrap()
+        .snapshot()
+        .position_revision_of(&LotId::new("lot-int-all-in").unwrap());
+    assert_eq!(lot, 1);
+    let exit = protective_exit(&world, "int-out", "lot-int-all-in", SHARES, lot);
+    let tick = tick_of(&mut world, vec![exit], Vec::new());
+    let now = world.tick();
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+    world.pump();
+    let now = world.reserve();
+    for snapshot in book(now.unix_ns) {
+        adapter.observe_market(&instrument(), snapshot).unwrap();
+    }
+    world.drive("int-out", &mut adapter, now).unwrap();
+    assert_eq!(world.order_state("int-out"), "FILLED");
+    assert!(
+        adapter
+            .account(ACCOUNT)
+            .unwrap()
+            .snapshot()
+            .cash_available()
+            .raw()
+            > 0
+    );
+}
+
+/// An order the venue filled while execd was down — the answer was given, the
+/// process died before recording it — is re-derived by the restarted venue
+/// from execd's book, three arms included, exactly as the uninterrupted venue
+/// priced them; the reconcile that seals it at execd writes that triple in its
+/// own transaction when it goes through the venue (`reconcile_venue`). The
+/// plain reconcile, which has no venue to ask, seals the order and writes none.
+#[test]
+fn an_order_sealed_while_execd_was_down_takes_the_venues_triple_at_its_reconcile() {
+    let tape = |at| {
+        vec![
+            regular(at, BID, PRICE, 10_000, Quality::Healthy),
+            regular(at + 1, BID, PRICE, 10_000, Quality::Healthy),
+        ]
+    };
+    let mut twin_world = World::new();
+    let mut twin = shadow_adapter();
+    let (_, twin_result) = run_buy(&mut twin_world, &mut twin, "int-crash", SHARES, None, tape);
+    twin_result.unwrap();
+    let expected = twin.arms("int-crash").cloned().unwrap();
+
+    for through_venue in [true, false] {
+        let mut world = World::new();
+        let mut adapter = shadow_adapter();
+        world.reconcile(&mut adapter);
+        let revision = world.account_revision();
+        let id = world.submit(plan("int-crash", SHARES, None, revision));
+        let now = world.reserve();
+        for snapshot in tape(now.unix_ns) {
+            adapter.observe_market(&instrument(), snapshot).unwrap();
+        }
+        assert!(
+            world
+                .execd()
+                .drive_execution(&id, &mut adapter, now, CrashPoint::AfterAdapter)
+                .is_err()
+        );
+        assert_eq!(adapter.arms(&id), Some(&expected), "the venue answered");
+        world.restart_execd();
+        assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+        assert!(world.shadow_rows(&id).is_empty());
+
+        let mut restarted = shadow_adapter();
+        for snapshot in tape(now.unix_ns) {
+            restarted.observe_market(&instrument(), snapshot).unwrap();
+        }
+        let at = world.tick();
+        for order in world.execd().execution_book().unwrap() {
+            restarted.restore_order(&order, at.unix_ns).unwrap();
+        }
+        assert_eq!(restarted.submitted_at_ns(&id), Some(now.unix_ns));
+        assert_eq!(restarted.arms(&id), Some(&expected), "re-derived alike");
+
+        let mut observation = restarted
+            .observe(ACCOUNT, &instrument(), at.unix_ns, 1_000_000_000)
+            .unwrap();
+        observation.observation_id = format!("after-restart:{through_venue}");
+        let at = world.tick();
+        if through_venue {
+            world
+                .execd()
+                .reconcile_venue(observation, &restarted, at)
+                .unwrap();
+        } else {
+            world.execd().reconcile_execution(observation, at).unwrap();
+        }
+        world.pump();
+        assert_eq!(world.order_state(&id), "FILLED", "{through_venue}");
+        if through_venue {
+            assert_eq!(world.shadow_rows(&id).len(), 3);
+            assert_eq!(
+                world.execd().shadow_results().unwrap(),
+                vec![expected.clone()]
+            );
+        } else {
+            assert!(world.shadow_rows(&id).is_empty());
+        }
     }
 }

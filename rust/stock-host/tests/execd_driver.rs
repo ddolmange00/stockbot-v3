@@ -32,21 +32,21 @@ use stock_domain::quality::Quality;
 use stock_domain::sqlite::LeasePolicy;
 use stock_domain::time::OrderingKey;
 use stock_execution::{
-    AccountKey, CapitalAccountSnapshot, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, FeeSchedule,
-    IntentId, LotId, ModelVersions, Ppm, REALISTIC_FILL_RULE_ID, SessionPhase, StaleThresholds,
-    StrategyId, StrategyIntent, StressProfile, TimeInForce, TradeOrigin, WARN_TIER_NS,
+    AccountKey, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, FeeSchedule, IntentId, LotId, ModelVersions,
+    Ppm, REALISTIC_FILL_RULE_ID, SessionPhase, StaleThresholds, StrategyId, StrategyIntent,
+    StressProfile, TimeInForce, TradeOrigin, WARN_TIER_NS,
 };
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::execution::driver::{
     DriverReport, EXECD_OUTSTANDING_FRAMES, ExecdDriver, MAX_DRIVES_PER_TICK, OUTBOX_BUDGET,
-    RECONCILE_INTERVAL_NS, RECONCILE_VALIDITY_NS, reconcile_frames,
+    RECONCILE_INTERVAL_NS, RECONCILE_VALIDITY_NS, ShadowAccountConfig, reconcile_frames,
 };
 use stock_host::execution::market_feed::{
     HINT_SESSIONS, ImpactHint, ImpactHints, LakeDailyHints, NoImpactHints, POINT_OFFSETS_NS,
     ShadowMarketFeed, bar_path, bar_points, phase_of,
 };
 use stock_host::execution::{
-    AccountObservation, CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, ObservationScope,
+    CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, ObservationScope,
     ReconcileObservation, RunLink, RunOpening, ShadowExecutionAdapter, ShadowVenue, TickCommit,
 };
 use stock_host::service::{HostService, Time};
@@ -322,13 +322,9 @@ fn venue() -> ShadowVenue {
     .unwrap()
 }
 
-/// A venue that knows the account and both tickers, and nothing of the market.
+/// A venue that knows both tickers, and nothing of the market or the account.
 fn shadow_venue() -> ShadowExecutionAdapter {
     let mut venue = ShadowExecutionAdapter::new(venue());
-    venue.observe_account(AccountObservation::new(
-        CapitalAccountSnapshot::new(ACCOUNT, MarketId::Kr, money(OPENING), money(0), 0, 0).unwrap(),
-        Quality::Healthy,
-    ));
     for (id, ticker) in [(INSTRUMENT, "005930"), (OTHER, "000660")] {
         venue
             .declare_symbol(
@@ -344,11 +340,19 @@ fn feed_over(lake: &Path, hints: Box<dyn ImpactHints + Send>) -> ShadowMarketFee
     ShadowMarketFeed::new(lake, MarketId::Kr, calendar(), hints).unwrap()
 }
 
-/// The driver a Shadow execd runs: the lake-fed venue, hints from the lake's
-/// `D1` partitions, the account's instrument watched.
+/// The one account the venue books, opened with the cash the runtime's capital
+/// account opens with.
+fn accounts() -> ShadowAccountConfig {
+    ShadowAccountConfig::new()
+        .with_account(ACCOUNT, money(OPENING))
+        .unwrap()
+}
+
+/// The driver a Shadow execd runs: the lake-fed venue booking the account,
+/// hints from the lake's `D1` partitions, the account's instrument watched.
 fn driver(lake: &Path) -> ExecdDriver {
     let feed = feed_over(lake, Box::new(LakeDailyHints::new(lake, MarketId::Kr)));
-    let mut driver = ExecdDriver::new(shadow_venue(), feed);
+    let mut driver = ExecdDriver::new(shadow_venue(), feed, &accounts()).unwrap();
     driver.watch(ACCOUNT, instrument());
     driver
 }
@@ -1518,10 +1522,12 @@ fn a_tick_drives_at_most_sixteen_intents_and_leaves_the_rest_queued() {
 }
 
 /// The venue prices a submission on the tape as it stands at the drive instant
-/// and never on a second knowable later: the arms' evidence names the tape it
-/// was priced on, and it ends before `now`.
+/// and never on a second knowable later, and an order's three arms are priced
+/// once, when it seals, on its life on the tape: from the last touch before
+/// its submission to its fill — not the tape before it, not the tape after.
+/// The REALISTIC row restates the ledger's fill.
 #[test]
-fn the_venue_prices_on_the_tape_up_to_now_and_never_beyond() {
+fn the_venue_prices_on_the_tape_up_to_now_and_the_arms_on_the_orders_life() {
     let mut rig = Rig::new();
     commit_rows(
         &rig.lake,
@@ -1530,33 +1536,68 @@ fn the_venue_prices_on_the_tape_up_to_now_and_never_beyond() {
     );
     let mut driver = driver(&rig.lake);
     rig.tick(&mut driver, sec(1) + 500_000_000);
-    rig.enter(&instrument(), &["int-tape"], PRICE);
-    let now = sec(5) + 500_000_000;
-    let report = rig.tick(&mut driver, now);
-    assert_eq!(report.submissions, 1);
-    let results = rig.execd().shadow_results().unwrap();
-    let arms = results
-        .iter()
-        .find(|arms| arms.intent_id() == "int-tape")
-        .unwrap();
-    assert_eq!(arms.simulated_at_ns(), now);
+    // A limit above every print: the first print after it is submitted trades
+    // through it.
+    rig.enter(&instrument(), &["int-tape"], PRICE + 100);
+    let submitted = sec(5) + 500_000_000;
+    let report = rig.tick(&mut driver, submitted);
+    assert_eq!((report.submissions, report.fills), (1, 0));
     // Seconds 0..=4 are knowable at 09:00:05.5 (second 4 at 09:00:05.2);
-    // second 5 is not (09:00:06.2).
-    let tape = format!(
-        "market_path:{INSTRUMENT}:{}..{}:20",
-        sec(0),
-        sec(4) + POINT_OFFSETS_NS[3]
-    );
-    assert!(
-        arms.headline().evidence_refs().contains(&tape),
-        "{:?}",
-        arms.headline().evidence_refs()
-    );
-    assert!(sec(4) + POINT_OFFSETS_NS[3] < now);
+    // second 5 is not (09:00:06.2), so nothing after the submission is priced.
     assert_eq!(
         driver.feed().last_point_ns(&instrument()),
         Some(sec(4) + POINT_OFFSETS_NS[3])
     );
+    assert_eq!(rig.order_state("int-tape"), "ACK");
+    assert!(
+        driver.venue().arms("int-tape").is_none(),
+        "working: no triple"
+    );
+    assert!(rig.arm_rows().is_empty());
+
+    // Asked about again at 09:00:07.5, with the tape through 09:00:06.75.
+    let now = sec(7) + 500_000_000;
+    let filled = rig.tick(&mut driver, now);
+    assert_eq!((filled.polls, filled.fills), (1, 1));
+    assert_eq!(rig.order_state("int-tape"), "FILLED");
+    assert_eq!(
+        driver.feed().last_point_ns(&instrument()),
+        Some(sec(6) + POINT_OFFSETS_NS[3])
+    );
+    let results = rig.execd().shadow_results().unwrap();
+    assert_eq!(results.len(), 1);
+    let arms = &results[0];
+    assert_eq!(arms.intent_id(), "int-tape");
+    assert_eq!(arms.simulated_at_ns(), submitted);
+    assert_eq!(driver.venue().arms("int-tape"), Some(arms));
+    // The last touch before 09:00:05.5 is 09:00:05.25; the order meets the book
+    // at 09:00:05.5 (a tie it loses) and fills on the print of 09:00:05.75.
+    // The second after it was on the tape when the order sealed and is not
+    // part of the order's life.
+    let fill_at = sec(5) + POINT_OFFSETS_NS[3];
+    assert_eq!(
+        arms.headline().evidence_refs(),
+        &[
+            format!(
+                "market_path:{INSTRUMENT}:{}..{fill_at}:3",
+                sec(5) + POINT_OFFSETS_NS[1]
+            ),
+            "order:int-tape".to_string(),
+            format!("life:{submitted}..{fill_at}"),
+        ]
+    );
+    assert!(fill_at < sec(6) + POINT_OFFSETS_NS[3]);
+    let fills = rig.fills("int-tape");
+    assert_eq!(fills.len(), 1);
+    assert_eq!(
+        (
+            arms.headline().filled_qty().raw(),
+            arms.headline().avg_fill().map(|price| price.raw())
+        ),
+        (fills[0].1, Some(fills[0].2)),
+        "the REALISTIC row is the ledger's fill"
+    );
+    assert_eq!(fills[0].2, PRICE + 100, "at its own limit");
 }
 
 /// A runtime cancel reaches execd as a frame; the next tick drives it to the
@@ -1723,39 +1764,65 @@ fn reconcile_follows_its_interval_and_every_venue_answer() {
 
 /// A restarted execd's venue numbers its answers from one again; the driver
 /// names each by its instant, so a restart never reuses a name for other truth
-/// (which execd refuses by fencing). The restored driver also seats the durable
-/// three-arm results back into its venue on its first tick.
+/// (which execd refuses by fencing). On its first tick the restored driver
+/// seats back the three-arm result of the sealed order — and only that one —
+/// and execd's book puts the venue's account book back exactly as it stood:
+/// the cash the fill moved, the notional the resting order holds, the
+/// revision of the lot the fill opened, the resting order's submission instant.
 #[test]
-fn a_restarted_driver_never_reuses_an_observation_name_and_restores_the_arms() {
+fn a_restarted_driver_never_reuses_an_observation_name_and_restores_the_book() {
     let mut rig = Rig::new();
     commit_rows(
         &rig.lake,
         &s1_partition(INSTRUMENT),
-        (0..20).map(|s| flat(INSTRUMENT, s)).collect(),
+        through_tape(INSTRUMENT),
     );
     let mut first = driver(&rig.lake);
     rig.tick(&mut first, sec(2));
-    rig.enter(&instrument(), &["int-restore"], PRICE);
-    rig.tick(&mut first, sec(3));
-    let held = first.venue().arms("int-restore").cloned().unwrap();
+    rig.enter(&instrument(), &["int-filled"], LIMIT);
+    rig.enter(&instrument(), &["int-resting"], LIMIT - 1_000);
+    for second in 5..=9 {
+        rig.tick(&mut first, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-filled"), "FILLED");
+    assert_eq!(rig.order_state("int-resting"), "ACK");
+    let held = first.venue().arms("int-filled").cloned().unwrap();
+    assert!(first.venue().arms("int-resting").is_none());
+    let book = first.venue().account(ACCOUNT).unwrap();
+    let fee = rig.fees("int-filled");
+    assert_eq!(
+        (
+            book.snapshot().cash_available().raw(),
+            book.snapshot().cash_reserved().raw(),
+            book.snapshot().revision(),
+        ),
+        (OPENING - SHARES * LIMIT - fee, SHARES * (LIMIT - 1_000), 1)
+    );
+    assert_eq!(
+        book.snapshot()
+            .position_revision_of(&LotId::new("lot-int-filled").unwrap()),
+        1
+    );
     drop(first);
     rig.restart_execd();
 
     // A restarted process watching nothing yet: the restore alone.
     let feed = feed_over(&rig.lake, Box::new(NoImpactHints));
-    let mut restored = ExecdDriver::new(shadow_venue(), feed);
-    let report = rig.tick(&mut restored, sec(4));
-    assert_eq!(report.restored, 1);
-    assert_eq!(restored.venue().arms("int-restore"), Some(&held));
+    let mut restored = ExecdDriver::new(shadow_venue(), feed, &accounts()).unwrap();
+    let report = rig.tick(&mut restored, sec(10) + 500_000_000);
+    assert_eq!((report.restored, report.restored_orders), (1, 2));
+    assert_eq!(restored.venue().arms("int-filled"), Some(&held));
+    assert!(restored.venue().arms("int-resting").is_none());
     assert_eq!(
-        restored.venue().submitted_at_ns("int-restore"),
-        Some(sec(3))
+        restored.venue().submitted_at_ns("int-resting"),
+        Some(sec(5) + 500_000_000)
     );
+    assert_eq!(restored.venue().account(ACCOUNT).unwrap(), book);
 
     // An instrument with no history reconciles cleanly under the new process,
     // and so does the one whose resting order the venue seated back and polled.
     restored.watch(ACCOUNT, other());
-    let report = rig.tick(&mut restored, sec(5));
+    let report = rig.tick(&mut restored, sec(11) + 500_000_000);
     let reconciled: Vec<&str> = report
         .reconciled
         .iter()
@@ -1864,8 +1931,17 @@ fn two_rigs_driven_alike_produce_the_same_reports_and_books() {
 
 // ── the venue after submission ──────────────────────────────────────────────
 
-/// A protective MARKET SELL of `shares` out of lot `lot`.
-fn protective_exit(intent_id: &str, lot: &str, shares: i64, revision: u64) -> ExecutionPlan {
+/// A SELL of `shares` out of lot `lot` — a protective MARKET exit when `limit`
+/// is `None`, a discretionary LIMIT exit otherwise — decided on account
+/// revision `revision` and on the lot at `position_revision`.
+fn exit(
+    intent_id: &str,
+    lot: &str,
+    shares: i64,
+    limit: Option<i64>,
+    revision: u64,
+    position_revision: u64,
+) -> ExecutionPlan {
     let intent = StrategyIntent::new(
         IntentId::new(intent_id).unwrap(),
         StrategyId::new("S04").unwrap(),
@@ -1875,7 +1951,7 @@ fn protective_exit(intent_id: &str, lot: &str, shares: i64, revision: u64) -> Ex
         instrument(),
         Side::Sell,
         qty(shares),
-        None,
+        limit.map(price),
         ordering(1),
     )
     .unwrap()
@@ -1887,8 +1963,12 @@ fn protective_exit(intent_id: &str, lot: &str, shares: i64, revision: u64) -> Ex
         intents: vec![intent],
         intent_revision: 1,
         expected_account_revision: revision,
-        expected_position_revision: 0,
-        purpose: Purpose::ProtectiveExit,
+        expected_position_revision: position_revision,
+        purpose: if limit.is_some() {
+            Purpose::Exit
+        } else {
+            Purpose::ProtectiveExit
+        },
         tif: TimeInForce::Day,
         reservation_price: price(PRICE),
         fee_budget: money(FEE_BUDGET),
@@ -1897,6 +1977,69 @@ fn protective_exit(intent_id: &str, lot: &str, shares: i64, revision: u64) -> Ex
 }
 
 impl Rig {
+    /// The revision the runtime's book holds lot `lot` at
+    /// (`open_positions.state_revision`) — what a manage exit is decided on.
+    fn lot_revision(&self, lot: &str) -> u64 {
+        self.db(K::Runtime)
+            .query_row(
+                "SELECT state_revision FROM open_positions WHERE position_id=?1",
+                [format!("{ACCOUNT}:{lot}")],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|value| u64::try_from(value).unwrap())
+            .unwrap()
+    }
+
+    /// Fees execd booked for `intent`, over its fills.
+    fn fees(&self, intent: &str) -> i64 {
+        self.db(K::Execd)
+            .query_row(
+                "SELECT COALESCE(sum(fee_raw),0) FROM fills WHERE order_id=?1",
+                [intent],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Every event execd applied to `intent`, as stored.
+    fn events(&self, intent: &str) -> Vec<String> {
+        let db = self.db(K::Execd);
+        let mut stmt = db
+            .prepare(
+                "SELECT event_json FROM execution_events WHERE intent_id=?1 ORDER BY causal_seq",
+            )
+            .unwrap();
+        stmt.query_map([intent], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// Every three-arm row execd holds, as stored.
+    fn arm_rows(&self) -> Vec<String> {
+        let db = self.db(K::Execd);
+        let mut stmt = db
+            .prepare(
+                "SELECT intent_id,arm,result_json,simulated_at_ns,market_path_hash,payload_hash \
+                 FROM execution_shadow_results ORDER BY intent_id,arm",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok(format!(
+                "arm {}|{}|{}|{}|{}|{}",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
     /// `(broker_fill_id, qty, price)` of every fill execd booked for `intent`.
     fn fills(&self, intent: &str) -> Vec<(String, i64, i64)> {
         let db = self.db(K::Execd);
@@ -2090,8 +2233,9 @@ fn a_protective_market_sell_waits_for_the_hints_and_then_trades_against_the_prin
     assert_eq!(rig.order_state("int-lot"), "FILLED");
 
     let revision = rig.account_revision();
+    let lot = rig.lot_revision("lot-int-lot");
     rig.commit(
-        vec![protective_exit("int-exit", "lot-int-lot", SHARES, revision)],
+        vec![exit("int-exit", "lot-int-lot", SHARES, None, revision, lot)],
         Vec::new(),
     );
     let submitted = rig.tick(&mut driver, sec(10) + 500_000_000);
@@ -2174,8 +2318,9 @@ fn a_working_order_is_asked_about_at_most_once_per_interval() {
 }
 
 /// An execd that restarts while an order rests continues exactly as the one
-/// that did not: the venue seats its book and results back, rebuilds the tape,
-/// and prices the order into the same fill.
+/// that did not: the venue seats execd's book back — the order's plan and its
+/// submission instant — rebuilds the tape, and prices the order into the same
+/// fill, and the three arms it writes when the order seals are the same rows.
 #[test]
 fn a_restarted_execd_prices_a_resting_order_exactly_as_the_uninterrupted_one() {
     let shared = Temp::new();
@@ -2199,17 +2344,25 @@ fn a_restarted_execd_prices_a_resting_order_exactly_as_the_uninterrupted_one() {
         for second in 7..=10 {
             reports.push(rig.tick(&mut driver, sec(second) + 500_000_000));
         }
-        (rig.economics(), reports, rig.order_state("int-restart"))
+        (
+            rig.economics(),
+            rig.arm_rows(),
+            reports,
+            rig.order_state("int-restart"),
+        )
     };
-    let (straight, _, state) = run(false);
-    let (restarted, reports, restarted_state) = run(true);
+    let (straight, straight_arms, _, state) = run(false);
+    let (restarted, restarted_arms, reports, restarted_state) = run(true);
     assert_eq!(state, "FILLED");
     assert_eq!(restarted_state, "FILLED");
     assert_eq!(
         straight, restarted,
         "the same fill, the same lot, the same capital"
     );
-    assert_eq!(reports[0].restored, 1);
+    assert_eq!(straight_arms.len(), 3);
+    assert_eq!(straight_arms, restarted_arms, "the same three arms");
+    // The order was working at the restart: no triple to seat back yet.
+    assert_eq!(reports[0].restored, 0);
     assert_eq!(reports[0].restored_orders, 1);
     assert!(reports.iter().all(|report| report.refused.is_empty()));
 }
@@ -2240,4 +2393,238 @@ fn an_order_refused_at_preflight_never_diverges_its_instrument() {
         rig.truth(K::Runtime, INSTRUMENT).as_deref(),
         Some("MATCHED")
     );
+}
+
+// ── the venue's account book ────────────────────────────────────────────────
+
+/// A Shadow account is declared, never defaulted: a blank id, negative cash
+/// and an account declared twice are refused (zero cash is an opening), and a
+/// venue that already books the account with other cash refuses the driver.
+#[test]
+fn shadow_accounts_are_declared_once_with_cash_that_is_not_negative() {
+    let config = ShadowAccountConfig::new();
+    assert!(config.clone().with_account(" ", money(1)).is_err());
+    assert!(config.clone().with_account(ACCOUNT, money(-1)).is_err());
+    let one = config.with_account(ACCOUNT, money(0)).unwrap();
+    assert!(one.clone().with_account(ACCOUNT, money(0)).is_err());
+    assert_eq!(
+        one.accounts().collect::<Vec<_>>(),
+        vec![(ACCOUNT, money(0))]
+    );
+
+    let dir = Temp::new();
+    let feed = || feed_over(&dir.0, Box::new(NoImpactHints));
+    let mut other_cash = shadow_venue();
+    other_cash
+        .open_account(ACCOUNT, money(OPENING + 1))
+        .unwrap();
+    assert!(ExecdDriver::new(other_cash, feed(), &accounts()).is_err());
+    let mut same_cash = shadow_venue();
+    same_cash.open_account(ACCOUNT, money(OPENING)).unwrap();
+    let driver = ExecdDriver::new(same_cash, feed(), &accounts()).unwrap();
+    let book = driver.venue().account(ACCOUNT).unwrap();
+    assert_eq!(
+        (
+            book.snapshot().cash_available().raw(),
+            book.snapshot().cash_reserved().raw(),
+            book.snapshot().revision(),
+            book.snapshot().position_revision(),
+        ),
+        (OPENING, 0, 0, 0)
+    );
+    assert_eq!(book.truth(), Quality::Healthy);
+}
+
+/// The round trip the runner's planner and position manager rely on: an entry
+/// decided on a new lot (revision `0`) and, once it filled, a manage exit
+/// decided on the lot's `open_positions.state_revision` both pass preflight
+/// against the venue's own book. The venue's account follows its own fills:
+/// the working entry holds its notional, the fill moves the cash and opens the
+/// lot at revision `1`.
+#[test]
+fn a_planner_entry_and_a_manage_exit_pass_preflight_against_the_venues_own_book() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let mut driver = driver(&rig.lake);
+    let lot = LotId::new("lot-int-e2e").unwrap();
+    rig.tick(&mut driver, sec(2));
+    assert_eq!(
+        driver
+            .venue()
+            .account(ACCOUNT)
+            .unwrap()
+            .snapshot()
+            .position_revision_of(&lot),
+        0,
+        "a lot with no fill"
+    );
+
+    rig.enter(&instrument(), &["int-e2e"], LIMIT);
+    rig.tick(&mut driver, sec(5) + 500_000_000);
+    assert_eq!(
+        rig.order_state("int-e2e"),
+        "ACK",
+        "{:?}",
+        rig.events("int-e2e")
+    );
+    let working = driver.venue().account(ACCOUNT).unwrap();
+    assert_eq!(
+        (
+            working.snapshot().cash_available().raw(),
+            working.snapshot().cash_reserved().raw()
+        ),
+        (OPENING, SHARES * LIMIT),
+        "a working BUY holds its notional at its limit"
+    );
+
+    for second in 6..=9 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-e2e"), "FILLED");
+    let filled = driver.venue().account(ACCOUNT).unwrap();
+    assert_eq!(
+        (
+            filled.snapshot().cash_available().raw(),
+            filled.snapshot().cash_reserved().raw(),
+            filled.snapshot().revision(),
+            filled.snapshot().position_revision_of(&lot),
+        ),
+        (OPENING - SHARES * LIMIT - rig.fees("int-e2e"), 0, 1, 1)
+    );
+    assert_eq!(
+        driver.venue().position(ACCOUNT, &instrument()).unwrap(),
+        qty(SHARES)
+    );
+    assert_eq!(rig.lot_revision("lot-int-e2e"), 1);
+
+    let revision = rig.account_revision();
+    let position_revision = rig.lot_revision("lot-int-e2e");
+    rig.commit(
+        vec![exit(
+            "int-manage",
+            "lot-int-e2e",
+            SHARES,
+            Some(PRICE),
+            revision,
+            position_revision,
+        )],
+        Vec::new(),
+    );
+    let submitted = rig.tick(&mut driver, sec(10) + 500_000_000);
+    assert_eq!(submitted.submissions, 1, "{:?}", rig.events("int-manage"));
+    assert_eq!(rig.order_state("int-manage"), "ACK");
+    assert!(
+        rig.events("int-manage")
+            .iter()
+            .all(|event| !event.contains("PreflightDenied")),
+        "{:?}",
+        rig.events("int-manage")
+    );
+}
+
+/// The next boundary: an exit decided on the lot before its fill (revision
+/// `0`) reaches the venue after it and is refused as stale, naming the lot.
+#[test]
+fn an_exit_decided_before_its_lots_fill_is_refused_as_stale() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.enter(&instrument(), &["int-e2e"], LIMIT);
+    for second in 5..=9 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-e2e"), "FILLED");
+
+    let revision = rig.account_revision();
+    rig.commit(
+        vec![exit(
+            "int-stale",
+            "lot-int-e2e",
+            SHARES,
+            Some(PRICE),
+            revision,
+            0,
+        )],
+        Vec::new(),
+    );
+    let refused = rig.tick(&mut driver, sec(10) + 500_000_000);
+    assert_eq!((refused.intents_driven, refused.submissions), (1, 0));
+    assert_eq!(rig.order_state("int-stale"), "REJECTED");
+    let events = rig.events("int-stale");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.contains("STALE_POSITION_REVISION")
+                && event.contains("lot lot-int-e2e is at 1")),
+        "{events:?}"
+    );
+}
+
+/// A lot's revision is the number of fills applied to it, on both books: the
+/// events of another order on the instrument — its preflight, submission,
+/// acknowledgement, the reconciles that restate it while it works, and its
+/// fill on another lot — leave the first lot's `open_positions.state_revision`
+/// where its own fill put it, so a manage exit decided on it afterwards still
+/// passes preflight against the venue's book, which counts the same fills.
+#[test]
+fn another_orders_events_leave_a_lots_revision_and_its_manage_exit_passes() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.enter(&instrument(), &["int-first"], LIMIT);
+    for second in 5..=9 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-first"), "FILLED");
+    assert_eq!(rig.lot_revision("lot-int-first"), 1);
+
+    // A second entry on the instrument, above every print: it works for a
+    // tick, is restated, and fills on the next print through it.
+    rig.enter(&instrument(), &["int-second"], PRICE + 100);
+    for second in 10..=12 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-second"), "FILLED");
+    assert_eq!(rig.lot_revision("lot-int-first"), 1, "only its own fill");
+    assert_eq!(rig.lot_revision("lot-int-second"), 1);
+    let book = driver.venue().account(ACCOUNT).unwrap();
+    for lot in ["lot-int-first", "lot-int-second"] {
+        assert_eq!(
+            book.snapshot()
+                .position_revision_of(&LotId::new(lot).unwrap()),
+            1,
+            "{lot}"
+        );
+    }
+
+    let revision = rig.account_revision();
+    let position_revision = rig.lot_revision("lot-int-first");
+    rig.commit(
+        vec![exit(
+            "int-manage",
+            "lot-int-first",
+            SHARES,
+            Some(PRICE),
+            revision,
+            position_revision,
+        )],
+        Vec::new(),
+    );
+    let submitted = rig.tick(&mut driver, sec(13) + 500_000_000);
+    assert_eq!(submitted.submissions, 1, "{:?}", rig.events("int-manage"));
+    assert_eq!(rig.order_state("int-manage"), "ACK");
 }

@@ -130,17 +130,18 @@ pub(crate) fn apply_event(
     }))
 }
 
-/// Writes the `IMP-80` §13 three-arm result set for one intent.
+/// Writes the `IMP-80` §13 three-arm result set for one intent — once, in the
+/// transaction of the execution event that sealed the order.
 ///
 /// All three rows commit in the caller's one transaction: a triple missing an arm
 /// is not a three-arm result, and a crash between two `INSERT`s must leave none
 /// rather than a headline with no counterfactual beside it.
 ///
-/// `execution_shadow_results` is append-only, so a re-drive is resolved by
+/// `execution_shadow_results` is append-only, so a second write is resolved by
 /// comparison, not by an `UPDATE`: byte-identical rows are kept and a differing
-/// re-drive is refused. That is the same rule the would-submit payload follows,
+/// triple is refused. That is the same rule the would-submit payload follows,
 /// and for the same reason — the adapter is deterministic, so a second answer for
-/// one simulation means the evidence underneath it moved.
+/// one order's life means the evidence underneath it moved.
 pub(crate) fn insert_shadow_results(
     tx: &Transaction<'_>,
     intent_id: &str,
@@ -202,16 +203,21 @@ pub(crate) fn insert_shadow_results(
     Ok(())
 }
 
-/// Every durable three-arm result this file holds, in intent order.
+/// Every durable three-arm result of a sealed order this file holds, in intent
+/// order.
 ///
 /// The rows are the authority; an adapter's in-memory triple is a projection that
-/// a restart drops. Each intent must present all three arms at one instant and
-/// one tape digest, and a set that does not is a refusal rather than a partial
-/// answer: two arms of a triple cannot be compared to each other's costs.
+/// a restart drops. A triple is written when its order seals, so only a sealed
+/// order's rows are read back — a row beside an order still working was not
+/// priced on the order's whole life. Each intent must present all three arms at
+/// one instant and one tape digest, and a set that does not is a refusal rather
+/// than a partial answer: two arms of a triple cannot be compared to each
+/// other's costs.
 pub(crate) fn shadow_results(conn: &Connection) -> Result<Vec<ArmResults>> {
     let mut stmt = conn.prepare(
-        "SELECT intent_id,arm,result_json,simulated_at_ns,market_path_hash \
-         FROM execution_shadow_results ORDER BY intent_id",
+        "SELECT r.intent_id,r.arm,r.result_json,r.simulated_at_ns,r.market_path_hash \
+         FROM execution_shadow_results r JOIN orders o ON o.order_id=r.intent_id \
+         WHERE o.state IN ('FILLED','CANCELLED','REJECTED') ORDER BY r.intent_id",
     )?;
     let mut grouped: BTreeMap<String, BTreeMap<String, (String, i64, String)>> = BTreeMap::new();
     let rows = stmt.query_map([], |r| {

@@ -1,7 +1,8 @@
 use super::*;
+use crate::execution::driver::BookedOrder;
 use crate::execution::{
-    self as chain, CrashPoint, ExecutionAdapter, ExecutionPlan, ExecutionUpdate, IntentHandoff,
-    ObservationScope, ReconcileObservation,
+    self as chain, ArmResults, CrashPoint, ExecutionAdapter, ExecutionPlan, ExecutionUpdate,
+    IntentHandoff, ObservationScope, ReconcileObservation,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use stock_domain::{
@@ -168,6 +169,33 @@ fn settle_after_event(
         }
         _ => Ok(()),
     }
+}
+
+/// Writes the `IMP-80` §13 triple the venue priced for `intent`, when the event
+/// just applied in this transaction sealed the order — so a sealed order and
+/// its three arms commit together, once (`insert_shadow_results` keeps an
+/// identical triple and refuses a different one). An order the event left
+/// working writes nothing: the venue offers its triple with every event of the
+/// answer that seals it, and the sealing one is the event that writes it.
+fn seal_shadow_results(
+    tx: &Transaction<'_>,
+    intent: &str,
+    arms: &ArmResults,
+) -> std::result::Result<(), DomainError> {
+    let (_, record) = chain::load(tx, intent)?;
+    if !record.state().is_terminal() {
+        return Ok(());
+    }
+    let payload_hash: Option<String> = tx
+        .query_row(
+            "SELECT payload_hash FROM execution_would_submits WHERE intent_id=?1",
+            [intent],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let payload_hash =
+        payload_hash.ok_or_else(|| chain::invalid("a priced order has no would-submit payload"))?;
+    chain::insert_shadow_results(tx, intent, arms, &payload_hash)
 }
 
 /// Execd's receipt of cancel attempt `attempt` of `intent`, in the
@@ -368,18 +396,35 @@ impl DurableExecution {
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
-        self.event_with(id, intent, event, None, now, fault)
+        self.event_with(id, intent, event, None, None, now, fault)
+    }
+
+    /// [`Self::event`] for an event of a venue's answer, carrying the three-arm
+    /// result the venue priced for the order, if any: it is written in the
+    /// transaction of the event that seals the order (`seal_shadow_results`).
+    fn event_sealing(
+        &mut self,
+        id: &str,
+        intent: &str,
+        event: OrderEvent,
+        seal: Option<&ArmResults>,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        self.event_with(id, intent, event, None, seal, now, fault)
     }
 
     /// [`Self::event`] carrying the permit the order went on — the
     /// `PreflightPassed` and `Submitted` events. A semantic retry keeps the
     /// permit the first attempt recorded.
+    #[allow(clippy::too_many_arguments)]
     fn event_with(
         &mut self,
         id: &str,
         intent: &str,
         event: OrderEvent,
         preflight: Option<crate::execution::PreflightRecord>,
+        seal: Option<&ArmResults>,
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
@@ -419,7 +464,11 @@ impl DurableExecution {
             fault,
             |tx| {
                 chain::execd_event(tx, &update)?;
-                settle_after_event(tx, &update, now.unix_ns)
+                settle_after_event(tx, &update, now.unix_ns)?;
+                match seal {
+                    Some(arms) => seal_shadow_results(tx, &update.intent_id, arms),
+                    None => Ok(()),
+                }
             },
         )
     }
@@ -429,6 +478,20 @@ impl DurableExecution {
         id: &str,
         intent: &str,
         event: OrderEvent,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        self.intake_sealing(id, intent, event, None, now, fault)
+    }
+
+    /// [`Self::intake`] for an event of a venue's answer, with the three-arm
+    /// result the venue priced for the order ([`Self::event_sealing`]).
+    fn intake_sealing(
+        &mut self,
+        id: &str,
+        intent: &str,
+        event: OrderEvent,
+        seal: Option<&ArmResults>,
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
@@ -472,7 +535,7 @@ impl DurableExecution {
             }
             return Err(HostError::Contract("unknown order requires reconciliation"));
         }
-        self.event(id, intent, event, now, fault)
+        self.event_sealing(id, intent, event, seal, now, fault)
     }
 
     pub fn drive(
@@ -520,13 +583,22 @@ impl DurableExecution {
             now.unix_ns,
         )
         .map_err(|_| HostError::Contract("invalid position truth"))?;
+        // Check 12 holds the order to the revision of the lots it trades
+        // (`PreflightIntent::with_lots`), not the account's.
         let intent = PreflightIntent::from_order_intent(
             &request.order,
             request.account().market(),
             request.plan.purpose,
             request.mode,
         )
-        .map_err(chain::invalid)?;
+        .map_err(chain::invalid)?
+        .with_lots(
+            request
+                .plan
+                .intents
+                .iter()
+                .filter_map(|intent| intent.lot_id().cloned()),
+        );
         let permit = preflight(
             &intent,
             &prepared.broker,
@@ -557,6 +629,7 @@ impl DurableExecution {
                 id,
                 OrderEvent::PreflightPassed,
                 Some(permit.clone()),
+                None,
                 now,
                 CrashPoint::None,
             )?;
@@ -603,6 +676,7 @@ impl DurableExecution {
                 order_id: chain::assigned_id(&request)?,
             },
             Some(permit),
+            None,
             now,
             CrashPoint::None,
         )?;
@@ -630,19 +704,19 @@ impl DurableExecution {
                         CrashPoint::None,
                     );
                 }
-                // The `IMP-80` §13 triple, before the headline arm's fills enter
-                // the ledger. All three arms in one transaction, and ahead of the
-                // events, so no crash can leave a fill whose counterfactual arms
-                // were never written: the direction that can survive a crash is
-                // arms without fills, which the order state already says is
-                // unresolved. An adapter that prices no arms writes nothing.
-                if let Some(arms) = adapter.shadow_results(id) {
-                    self.writer.write_transaction(|tx| {
-                        chain::insert_shadow_results(tx, id, arms, &payload_hash)
-                    })?;
-                }
+                // The `IMP-80` §13 triple is written with the event that seals
+                // the order, whichever answer that is; an adapter that prices
+                // no arms writes nothing.
+                let seal = adapter.shadow_results(id).cloned();
                 for (index, event) in events.into_iter().enumerate() {
-                    self.intake(&format!("{id}:response:{index}"), id, event, now, fault)?;
+                    self.intake_sealing(
+                        &format!("{id}:response:{index}"),
+                        id,
+                        event,
+                        seal.as_ref(),
+                        now,
+                        fault,
+                    )?;
                 }
                 Ok(())
             }
@@ -750,11 +824,13 @@ impl DurableExecution {
                 CrashPoint::None,
             ),
             Ok(events) => {
+                let seal = adapter.shadow_results(id).cloned();
                 for (index, event) in events.into_iter().enumerate() {
-                    self.intake(
+                    self.intake_sealing(
                         &format!("{id}:cancel-response:{attempt}:{index}"),
                         id,
                         event,
+                        seal.as_ref(),
                         now,
                         fault,
                     )?;
@@ -807,11 +883,13 @@ impl DurableExecution {
                 CrashPoint::None,
             ),
             Ok(events) => {
+                let seal = adapter.shadow_results(id).cloned();
                 for (index, event) in events.into_iter().enumerate() {
-                    self.intake(
+                    self.intake_sealing(
                         &format!("{id}:progress:{revision}:{index}"),
                         id,
                         event,
+                        seal.as_ref(),
                         now,
                         fault,
                     )?;
@@ -844,18 +922,43 @@ impl DurableExecution {
             .collect())
     }
 
-    /// Every order record execd holds, in intent order — what a restarted venue
-    /// seats back into its own book (`ShadowExecutionAdapter::restore_order`).
+    /// Every order record execd holds, in intent order: the records of
+    /// [`Self::execution_book`].
     pub fn execution_orders(&self) -> Result<Vec<stock_execution::OrderRecord>> {
+        Ok(self
+            .execution_book()?
+            .into_iter()
+            .map(|booked| booked.record)
+            .collect())
+    }
+
+    /// Every order execd holds, in intent order, as a restarted venue seats it
+    /// back (`ShadowExecutionAdapter::restore_order`): the handoff with its
+    /// plan, the record, execd's attribution of the fills to the plan's lots,
+    /// and the instant the order was submitted (`orders.submitted_at_ns`).
+    pub fn execution_book(&self) -> Result<Vec<BookedOrder>> {
         self.owner(ServiceKind::Execd)?;
         Ok(self.writer.read(|conn| {
-            let mut stmt =
-                conn.prepare("SELECT intent_id FROM execution_intents ORDER BY intent_id")?;
-            let ids = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
+            let mut stmt = conn.prepare(
+                "SELECT i.intent_id, o.submitted_at_ns FROM execution_intents i \
+                 LEFT JOIN orders o ON o.order_id=i.intent_id ORDER BY i.intent_id",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+                })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            ids.iter()
-                .map(|id| chain::load(conn, id).map(|(_, record)| record))
+            rows.into_iter()
+                .map(|(id, submitted_at_ns)| {
+                    let (handoff, record) = chain::load(conn, &id)?;
+                    let allocator = chain::allocator(conn, &handoff, &record)?;
+                    Ok(BookedOrder {
+                        handoff,
+                        record,
+                        allocator,
+                        submitted_at_ns,
+                    })
+                })
                 .collect()
         })?)
     }
@@ -930,13 +1033,14 @@ impl DurableExecution {
         Ok(queue.into_iter().collect())
     }
 
-    /// Every durable `IMP-80` §13 three-arm result this file holds.
+    /// Every durable `IMP-80` §13 three-arm result this file holds — one per
+    /// sealed order, written by the event that sealed it.
     ///
     /// `execution_shadow_results` is the authority for the two non-headline arms —
     /// `OrderEvent` carries no arm, so the ledger holds the REALISTIC fills and
     /// nothing else — and this is how a restarted execd hands the triples back to
     /// an adapter's projection (`ShadowExecutionAdapter::restore`).
-    pub fn shadow_results(&self) -> Result<Vec<crate::execution::ArmResults>> {
+    pub fn shadow_results(&self) -> Result<Vec<ArmResults>> {
         Ok(self.writer.read(chain::shadow_results)?)
     }
 
@@ -977,6 +1081,20 @@ impl DurableExecution {
     pub fn reconcile_observation(
         &mut self,
         observation: ReconcileObservation,
+        now: Time,
+    ) -> Result<()> {
+        self.reconcile_with(observation, None, now)
+    }
+
+    /// [`Self::reconcile_observation`], with the venue that answered at hand:
+    /// an order this answer seals takes the three-arm result the venue priced
+    /// for it, in the transaction of the event that seals it — the one way an
+    /// order sealed while execd was not listening (a restart at an unresolved
+    /// adapter boundary) gets its triple.
+    pub(crate) fn reconcile_with(
+        &mut self,
+        observation: ReconcileObservation,
+        venue: Option<&dyn ExecutionAdapter>,
         now: Time,
     ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
@@ -1137,6 +1255,8 @@ impl DurableExecution {
                 && observed.cumulative_filled == record.cumulative_filled()
                 && observed.cancelled == record.cancelled();
             if !settled {
+                let seal = venue.and_then(|venue| venue.shadow_results(id)).cloned();
+                let seal = seal.as_ref();
                 if !record.state().is_terminal() && record.state() != OrderState::UnknownRecovery {
                     self.event(
                         &format!("{prefix}:query"),
@@ -1156,15 +1276,16 @@ impl DurableExecution {
                     observed_cancelled: Some(observed.cancelled),
                     counted_fill_ids: Some(fill_ids.iter().cloned().collect()),
                 };
-                self.event(
+                self.event_sealing(
                     &format!("{prefix}:resolve"),
                     id,
                     resolved.clone(),
+                    seal,
                     now,
                     CrashPoint::None,
                 )?;
                 for fill in &observed.fills {
-                    self.event(
+                    self.event_sealing(
                         &format!("{prefix}:fill:{}", fill.fill_id.as_str()),
                         id,
                         OrderEvent::Fill {
@@ -1173,6 +1294,7 @@ impl DurableExecution {
                             price: fill.price,
                             fee: fill.fee,
                         },
+                        seal,
                         now,
                         CrashPoint::None,
                     )?;
@@ -1190,10 +1312,11 @@ impl DurableExecution {
                             CrashPoint::None,
                         )?;
                     }
-                    self.event(
+                    self.event_sealing(
                         &format!("{prefix}:attribute"),
                         id,
                         resolved,
+                        seal,
                         now,
                         CrashPoint::None,
                     )?;
@@ -1234,5 +1357,35 @@ impl DurableExecution {
             if matched {tx.execute("UPDATE execution_reconcile SET resolved_at_ns=?3 WHERE account_id=?1 AND instrument_id=?2 AND order_id IS NULL AND resolved_at_ns IS NULL",params![observation.account_id,observation.instrument_id.as_str(),now.unix_ns])?;}
             Ok(())
         })
+    }
+}
+
+// Execd's Shadow-venue seam on `HostService`, beside the durable code it
+// wraps: `HostService` keeps `DurableExecution` private, and these two read and
+// write only through it, under the same guard and fencing rule as every other
+// execution call.
+impl crate::service::HostService {
+    /// Execd only: every order it holds, in intent order, as a restarted venue
+    /// seats it back (`ShadowExecutionAdapter::restore_order`) — the handoff
+    /// with its plan, the record, the attribution of its fills to the lots and
+    /// its submission instant. Read-only.
+    pub fn execution_book(&self) -> Result<Vec<BookedOrder>> {
+        self.durable.execution_book()
+    }
+
+    /// Execd only: `reconcile_execution` with the venue that answered at hand,
+    /// so an order the answer seals takes the three-arm result the venue priced
+    /// for it in the same transaction. A durable failure fences, exactly as
+    /// `reconcile_execution`'s does.
+    pub fn reconcile_venue(
+        &mut self,
+        observation: ReconcileObservation,
+        venue: &dyn ExecutionAdapter,
+        now: Time,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self.durable.reconcile_with(observation, Some(venue), now);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
     }
 }

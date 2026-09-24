@@ -10,9 +10,10 @@
 //! 2. **Truth.** Every watched `(account, instrument)` that is due — never
 //!    answered, [`RECONCILE_INTERVAL_NS`] since its last answer, or left
 //!    unanswered by an earlier tick — is answered from the venue's own book
-//!    (`ShadowExecutionAdapter::observe`) through
-//!    `HostService::reconcile_execution`, the one path that writes execd's truth
-//!    and sends `Wire::ExecutionTruth` to the runtime.
+//!    (`ShadowExecutionAdapter::observe`) through `HostService::reconcile_venue`
+//!    — the `reconcile_execution` path that writes execd's truth and sends
+//!    `Wire::ExecutionTruth` to the runtime, with the venue's three-arm results
+//!    at hand for an order the answer seals.
 //! 3. **Drive.** Every intent `HostService::drive_queue` lists goes through
 //!    `HostService::drive_execution` against the venue — intents this driver has
 //!    driven before (a cancel attempt, a re-drive) first, then new ones, each
@@ -52,15 +53,24 @@
 //! carry yet is refused by the venue this tick and priced the next, once the
 //! tape has caught up) and the pair is watched from then on.
 //!
+//! # The venue's account book
+//!
+//! The Shadow venue is the broker in Shadow: it books the cash of every account
+//! [`ShadowAccountConfig`] declares, the positions its own fills built and the
+//! revision of every lot those fills touched, and preflight is priced against
+//! that book (`ShadowExecutionAdapter::account`). Nothing injects it.
+//!
 //! # Restart
 //!
 //! A restarted venue starts with an empty book and an empty tape. On its first
-//! tick the driver seats back the three-arm results (`HostService::shadow_results`
-//! — the submission instant every re-pricing starts from), lets the feed rebuild
-//! the tape up to `now`, and seats every order execd holds
-//! (`HostService::execution_orders`, `ShadowExecutionAdapter::restore_order`), so
-//! the venue's `ALL_ORDERS` answer names every order again and a working order
-//! is re-priced exactly as the uninterrupted venue would have priced it.
+//! tick the driver seats back the three-arm results of every sealed order
+//! (`HostService::shadow_results`), lets the feed rebuild the tape up to `now`,
+//! and seats every order execd holds with its plan, its lot attribution and its
+//! submission instant (`HostService::execution_book`,
+//! `ShadowExecutionAdapter::restore_order`), so the venue's `ALL_ORDERS` answer
+//! names every order again, its account book adds up to what it was, and a
+//! working order is re-priced exactly as the uninterrupted venue would have
+//! priced it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,13 +79,88 @@ use serde_json::Value;
 use stock_domain::error::DomainError;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
-use stock_execution::{OrderEvent, OrderIntent, OrderRecord};
+use stock_domain::numeric::Money;
+use stock_execution::{FillAllocator, OrderEvent, OrderIntent, OrderRecord};
 
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::{
     ArmResults, CrashPoint, ExecutionAdapter, IntentHandoff, PreflightInput, ShadowExecutionAdapter,
 };
 use crate::service::{HostError, HostService, Time};
+
+/// The accounts a Shadow venue books, each with the cash it opens with.
+///
+/// A declared input, like the venue's fees and latencies: nothing defaults it
+/// (`STRATEGY.md` §15). It must be the figure the runtime's capital account for
+/// the same account opens with (`HostService::initialize_execution_account`):
+/// the two books start from it, and books that start apart never agree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShadowAccountConfig {
+    accounts: BTreeMap<String, Money>,
+}
+
+impl ShadowAccountConfig {
+    /// No account yet.
+    pub fn new() -> ShadowAccountConfig {
+        ShadowAccountConfig::default()
+    }
+
+    /// Declares `account_id` and the cash it opens with.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a blank account id, negative cash, or
+    /// an account declared twice — a second figure for one account is a
+    /// contradiction, not an update.
+    pub fn with_account(
+        mut self,
+        account_id: &str,
+        initial_cash: Money,
+    ) -> Result<ShadowAccountConfig, DomainError> {
+        let refuse = |reason: String| DomainError::InvalidField {
+            field: "shadow_account".to_string(),
+            reason,
+        };
+        if account_id.trim().is_empty() {
+            return Err(refuse("the account id must not be blank".to_string()));
+        }
+        if initial_cash.raw() < 0 {
+            return Err(refuse(format!(
+                "{account_id} cannot open with negative cash (raw {})",
+                initial_cash.raw()
+            )));
+        }
+        if self.accounts.contains_key(account_id) {
+            return Err(refuse(format!("{account_id} is declared twice")));
+        }
+        self.accounts.insert(account_id.to_string(), initial_cash);
+        Ok(self)
+    }
+
+    /// Every declared account and its opening cash, in account order.
+    pub fn accounts(&self) -> impl Iterator<Item = (&str, Money)> {
+        self.accounts
+            .iter()
+            .map(|(account_id, cash)| (account_id.as_str(), *cash))
+    }
+}
+
+/// One order as execd's durable book holds it (`HostService::execution_book`) —
+/// what a restarted venue seats back (`ShadowExecutionAdapter::restore_order`).
+#[derive(Clone, Debug)]
+pub struct BookedOrder {
+    /// The runtime's handoff: the order, and the plan behind it — the lots it
+    /// trades and the price bound it holds cash at.
+    pub handoff: IntentHandoff,
+    /// Execd's record of the order.
+    pub record: OrderRecord,
+    /// Execd's attribution of the order's fills to its lots, once the order
+    /// has a broker id.
+    pub allocator: Option<FillAllocator>,
+    /// The instant the order was submitted to the venue
+    /// (`orders.submitted_at_ns`), once it was.
+    pub submitted_at_ns: Option<i64>,
+}
 
 /// Most intents one tick drives.
 ///
@@ -193,7 +278,8 @@ pub struct ReconcileRefusal {
 /// What one [`ExecdDriver::tick`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DriverReport {
-    /// Three-arm results restored into the venue (first tick only).
+    /// Three-arm results of sealed orders restored into the venue (first tick
+    /// only).
     pub restored: usize,
     /// The tape.
     pub feed: FeedAdvance,
@@ -211,7 +297,7 @@ pub struct DriverReport {
     pub settled: usize,
     /// Working orders the venue was asked about (progress polls).
     pub polls: usize,
-    /// Order records seated back into the venue's book (first tick only).
+    /// Orders of execd's book handed back to the venue (first tick only).
     pub restored_orders: usize,
     /// Fill events the venue answered with in this tick's drives.
     pub fills: usize,
@@ -415,10 +501,22 @@ pub struct ExecdDriver {
 }
 
 impl ExecdDriver {
-    /// A driver over `venue`, whose tape `feed` produces. The feed's market is
-    /// the venue's.
-    pub fn new(venue: ShadowExecutionAdapter, feed: ShadowMarketFeed) -> ExecdDriver {
-        ExecdDriver {
+    /// A driver over `venue`, whose tape `feed` produces and whose book opens
+    /// every account `accounts` declares. The feed's market is the venue's.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Venue`] when the venue already booked one of the
+    /// accounts with other cash.
+    pub fn new(
+        mut venue: ShadowExecutionAdapter,
+        feed: ShadowMarketFeed,
+        accounts: &ShadowAccountConfig,
+    ) -> Result<ExecdDriver, DriverError> {
+        for (account_id, initial_cash) in accounts.accounts() {
+            venue.open_account(account_id, initial_cash)?;
+        }
+        Ok(ExecdDriver {
             venue,
             feed,
             pairs: BTreeMap::new(),
@@ -426,7 +524,7 @@ impl ExecdDriver {
             cursor: None,
             restored: false,
             seated: false,
-        }
+        })
     }
 
     /// Watches `(account_id, instrument)`: its tape is fed and its truth
@@ -456,7 +554,7 @@ impl ExecdDriver {
         &self.venue
     }
 
-    /// The venue, to hand it account answers, symbols or the kill latch.
+    /// The venue, to hand it symbols or the kill latch.
     pub const fn venue_mut(&mut self) -> &mut ShadowExecutionAdapter {
         &mut self.venue
     }
@@ -484,12 +582,13 @@ impl ExecdDriver {
             }
             self.restored = true;
         }
+        self.venue.note_instant(now.unix_ns);
         report.feed = self.feed.advance(&mut self.venue, now)?;
         if !self.seated {
             // After the tape: an order the old process lost track of is
             // re-derived on the tape up to `now`.
-            for record in host.execution_orders()? {
-                self.venue.restore_order(&record, now.unix_ns)?;
+            for order in host.execution_book()? {
+                self.venue.restore_order(&order, now.unix_ns)?;
                 report.restored_orders += 1;
             }
             self.seated = true;
@@ -699,7 +798,10 @@ impl ExecdDriver {
         }
         observation.observation_id = observation_id(account_id, &instrument, now.unix_ns, index);
         let observation_id = observation.observation_id.clone();
-        match host.reconcile_execution(observation, now) {
+        // Through the venue: an order this answer seals at execd (one the
+        // venue re-derived after a restart) takes the venue's three-arm result
+        // in the same transaction.
+        match host.reconcile_venue(observation, &self.venue, now) {
             Ok(()) => {
                 if let Some(pair) = self.pairs.get_mut(key) {
                     pair.reconciled_mono_ns = Some(now.monotonic_ns);

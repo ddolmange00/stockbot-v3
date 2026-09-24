@@ -49,7 +49,7 @@
 //! | 9 | `QTY_POSITIVE` | a zero or negative quantity |
 //! | 10 | `TICK_LOT` | a quantity off the lot grid, a price off the tick grid |
 //! | 11 | `BUYING_POWER` | a buy larger than uncommitted cash |
-//! | 12 | `POSITION_REVISION` | an intent built on a superseded position revision |
+//! | 12 | `POSITION_REVISION` | an intent built on a superseded revision of a lot it names (of the account, when it names none) |
 //! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required — except under a protective `MARKET` `SELL`, which passes carrying the quote's state |
 //!
 //! Checks 3 and 4 sit next to check 2 because all three ask the same question —
@@ -67,7 +67,8 @@
 //! Nothing here re-declares shared vocabulary. [`ExecutionMode`], [`Quality`],
 //! [`MarketId`], [`InstrumentId`] and the [`Price`]/[`Qty`]/[`Money`] integers
 //! come from `stock-domain`; [`Side`], [`Purpose`] and [`KillState`] come from
-//! `stock-position`; tick alignment is `stock_data::tick::is_tick_aligned`, so
+//! `stock-position`; [`LotId`] is [`crate::lot`]'s identifier, carried as an
+//! identity only; tick alignment is `stock_data::tick::is_tick_aligned`, so
 //! the KRX 호가가격단위 table is not restated. Transport types
 //! (`ipc_domain::*V1`) are not used (`IMP-CODE-RULES` §1).
 //!
@@ -90,6 +91,8 @@ use stock_domain::numeric::{Fixed, Money, Price, Qty};
 use stock_domain::quality::Quality;
 use stock_domain::reconcile::ReconcileState;
 use stock_position::{KillState, Purpose, Side};
+
+use crate::lot::LotId;
 
 // ───────────────────────────────────────────────────────────── vocabulary
 
@@ -475,6 +478,7 @@ pub struct PreflightIntent {
     limit_price: Option<Price>,
     expected_position_revision: u64,
     execution_mode: ExecutionMode,
+    lots: Vec<LotId>,
 }
 
 impl PreflightIntent {
@@ -484,6 +488,9 @@ impl PreflightIntent {
     /// A non-positive quantity, a `Limit` order without a price and a `Market`
     /// order that carries one are **not** refused here — they are checks 9 and
     /// 10, and a caller must be able to see which gate stopped them.
+    ///
+    /// The view names no lot; [`PreflightIntent::with_lots`] states the lots
+    /// the order trades.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         intent_id: &str,
@@ -510,7 +517,28 @@ impl PreflightIntent {
             limit_price,
             expected_position_revision,
             execution_mode,
+            lots: Vec::new(),
         })
+    }
+
+    /// The lots the order trades, each once and in id order.
+    ///
+    /// `expected_position_revision` is then the revision each of these lots
+    /// was at when the order was decided, and check 12 holds the intent to it
+    /// lot by lot ([`CapitalAccountSnapshot::position_revision_of`]): a fill on
+    /// one of them since the decision refuses the order, a fill on any other
+    /// lot of the account does not. An intent that names no lot is held to the
+    /// snapshot's account-wide [`CapitalAccountSnapshot::position_revision`].
+    #[must_use]
+    pub fn with_lots(mut self, lots: impl IntoIterator<Item = LotId>) -> PreflightIntent {
+        let lots: std::collections::BTreeSet<LotId> = lots.into_iter().collect();
+        self.lots = lots.into_iter().collect();
+        self
+    }
+
+    /// The lots the order trades, in id order; empty when the view names none.
+    pub fn lots(&self) -> &[LotId] {
+        &self.lots
     }
 
     /// Engine-side identity of this intent.
@@ -558,7 +586,8 @@ impl PreflightIntent {
         self.limit_price
     }
 
-    /// Position revision this intent was built on.
+    /// Position revision this intent was built on — of the lots it names, or
+    /// of the account when it names none.
     pub const fn expected_position_revision(&self) -> u64 {
         self.expected_position_revision
     }
@@ -1021,6 +1050,7 @@ pub struct CapitalAccountSnapshot {
     cash_reserved: Money,
     revision: u64,
     position_revision: u64,
+    lot_revisions: std::collections::BTreeMap<LotId, u64>,
 }
 
 impl CapitalAccountSnapshot {
@@ -1029,6 +1059,9 @@ impl CapitalAccountSnapshot {
     /// Negative cash is refused rather than clamped: a negative available
     /// balance would make the buying-power comparison pass for a zero-notional
     /// order and is a sign the producer, not the gate, is broken.
+    ///
+    /// The snapshot states no lot; `position_revision` is then the revision of
+    /// every lot ([`CapitalAccountSnapshot::with_lot_revisions`]).
     pub fn new(
         account_id: &str,
         market: MarketId,
@@ -1060,7 +1093,34 @@ impl CapitalAccountSnapshot {
             cash_reserved,
             revision,
             position_revision,
+            lot_revisions: std::collections::BTreeMap::new(),
         })
+    }
+
+    /// The revision each listed lot is at: how many fills its book has applied
+    /// to it, entries and exits alike.
+    ///
+    /// A producer that keeps a book per lot (the Shadow venue) lists every lot
+    /// with a fill and states `0` as the account-wide `position_revision`, so a
+    /// lot it does not list — one with no fill yet — is at `0`. A producer
+    /// without a per-lot book lists none, and its account-wide figure is then
+    /// what every lot is judged at.
+    #[must_use]
+    pub fn with_lot_revisions(
+        mut self,
+        revisions: std::collections::BTreeMap<LotId, u64>,
+    ) -> CapitalAccountSnapshot {
+        self.lot_revisions = revisions;
+        self
+    }
+
+    /// The revision `lot` is at: the one listed for it, else the account-wide
+    /// [`CapitalAccountSnapshot::position_revision`].
+    pub fn position_revision_of(&self, lot: &LotId) -> u64 {
+        self.lot_revisions
+            .get(lot)
+            .copied()
+            .unwrap_or(self.position_revision)
     }
 
     /// Account this snapshot describes.
@@ -1088,7 +1148,9 @@ impl CapitalAccountSnapshot {
         self.revision
     }
 
-    /// Revision of the position book this snapshot was taken with.
+    /// Revision of the position book this snapshot was taken with: what an
+    /// intent that names no lot is held to, and the revision of every lot the
+    /// snapshot does not list.
     pub const fn position_revision(&self) -> u64 {
         self.position_revision
     }
@@ -1810,22 +1872,39 @@ fn compare_money(left: Money, right: Money) -> Result<core::cmp::Ordering, Prefl
     Ok(left.raw().cmp(&right.raw()))
 }
 
-/// Check 12 — the intent must have been built on the current position
-/// revision, so a fill that landed between decision and submit cannot be
-/// traded over.
+/// Check 12 — the intent must have been built on the current revision of the
+/// position it trades, so a fill that landed between decision and submit
+/// cannot be traded over.
+///
+/// The position is the lot: every lot the intent names must still be at the
+/// revision the intent expected (the first that is not, in id order, is the
+/// one reported). A fill on another lot of the account moves nothing here. An
+/// intent that names no lot is held to the account-wide revision.
 fn check_position_revision(
     intent: &PreflightIntent,
     account: &CapitalAccountSnapshot,
 ) -> Result<(), PreflightDeny> {
-    if intent.expected_position_revision() != account.position_revision() {
-        return Err(PreflightDeny::new(
-            DenyReason::StalePositionRevision,
-            format!(
-                "intent expected position revision {}, account is at {}",
-                intent.expected_position_revision(),
-                account.position_revision()
-            ),
-        ));
+    let expected = intent.expected_position_revision();
+    if intent.lots().is_empty() {
+        if expected != account.position_revision() {
+            return Err(PreflightDeny::new(
+                DenyReason::StalePositionRevision,
+                format!(
+                    "intent expected position revision {expected}, account is at {}",
+                    account.position_revision()
+                ),
+            ));
+        }
+        return Ok(());
+    }
+    for lot in intent.lots() {
+        let current = account.position_revision_of(lot);
+        if expected != current {
+            return Err(PreflightDeny::new(
+                DenyReason::StalePositionRevision,
+                format!("intent expected position revision {expected}, lot {lot} is at {current}"),
+            ));
+        }
     }
     Ok(())
 }

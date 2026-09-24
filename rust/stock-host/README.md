@@ -799,8 +799,10 @@ generation 9).
 
 `ExecdDriver::tick(host, now)` is the execd process's bounded work per tick; it
 has no clock of its own. On its first tick it seats a restarted venue from
-execd's own order records (`ShadowExecutionAdapter::restore_order`) and the
-stored three-arm results. Each tick it advances the feed to `now` (never
+execd's book (`HostService::execution_book` → `ShadowExecutionAdapter::restore_order`:
+each order's handoff with its plan, its record, execd's attribution of its
+fills to the lots and `orders.submitted_at_ns`) and the three-arm results of the
+sealed orders. Each tick it advances the feed to `now` (never
 beyond — no look-ahead), restates execution truth for the pairs that are due,
 then drives `drive_queue(now)` (new intents, cancels) and
 `progress_queue(now)` (working orders the venue is polled about, every
@@ -840,10 +842,27 @@ completed D1 volumes, volatility = the sample σ of their 20 daily log returns
 without hints a MARKET order fills nothing at that point and waits (counted on
 the report, never invented).
 
-Open: the stored three-arm row is still written at submission, so a resting
-order's later fills are not in it (finalising it when the order seals is a
-schema decision); the process wiring — one venue per session, the account
-observation, the kill latch, the watch list, execd's calendar — is `local.rs`'s.
+The venue is the broker in Shadow and books the account itself:
+`ExecdDriver::new(venue, feed, &ShadowAccountConfig)` opens every declared
+account with its cash (no default — it must be the runtime's
+`initialize_execution_account` opening), and `ShadowExecutionAdapter::account`
+answers preflight from the venue's own fills: cash less notional and fee,
+working BUYs holding their notional at the limit (a MARKET BUY at the plan's
+reservation price), an overdraft stated as held so every buy is refused, and
+each lot's revision = the fills applied to it (execd's `FillAllocator` over the
+plan). Preflight check 12 holds an intent to the revision of each lot it trades
+(`PreflightIntent::with_lots`, `CapitalAccountSnapshot::position_revision_of`).
+An order is priced from its submission instant (the `Submitted` event's). The
+three-arm result is priced once, when the venue's answer seals the order, on
+the order's life on the tape (last touch before the submission → last fill,
+deadline, or the cancel instant), and written in the transaction of the event
+that seals it; `HostService::reconcile_venue` carries it for an order a
+reconcile seals after a restart. The table shape is unchanged. The runtime's
+`open_positions.state_revision` counts the same fills per lot, so a manage exit
+decided on it meets the venue's figure.
+
+Open: the process wiring — one venue per session, the account config, the kill
+latch, the watch list, execd's calendar — is `local.rs`'s.
 
 ## Shadow execution adapter (`execution/shadow_adapter.rs`, IMP-80)
 
@@ -859,11 +878,11 @@ whose own header states those names are documentation-sourced and not
 live-confirmed, so they are `[U]`); `simulate` runs all three `IMP-80` §9 arms on
 one `MarketPath` and returns the REALISTIC arm as `OrderEvent`s (`Ack`, `Fill`
 per simulated fill, `CancelRequested`+`CancelAck` for a TIF/session expiry, since
-`OrderState` has no `EXPIRED`). All three arms are then written to
-`execution_shadow_results` (execd, schema generation 5) by `DurableExecution::drive`
-— one transaction, before the headline arm's fills enter the ledger, with the
-submission instant and a `market_path_hash` digest of the tape they were priced on
-— so the table, not `ShadowExecutionAdapter::arms`, is the authority for the
+`OrderState` has no `EXPIRED`). When the venue's answer seals the order, all three
+arms are priced on the order's life on the tape and written to
+`execution_shadow_results` (execd, schema generation 5) in the transaction of the
+event that seals it — with the submission instant and a `market_path_hash` digest
+of the life path — so the table, not `ShadowExecutionAdapter::arms`, is the authority for the
 `IMP-80` §13 triple; `HostService::shadow_results` reads it back and
 `ShadowExecutionAdapter::restore` seats it into a restarted process's projection.
 The table is append-only (`UPDATE`/`DELETE` triggers) and its `intent_id` is a
@@ -892,8 +911,8 @@ read from `execution_shadow_results`; no composition root calls
 `tests/shadow_adapter.rs` and not by a running process; `build_payload` refuses a
 non-KR order (the overseas body needs an `OVRS_EXCG_CD` nothing here supplies)
 and a non-`DAY` TIF (the KR body has no TIF field and `ORD_DVSN` has no sourced
-IOC/FOK code); every observation — market tape, capital snapshot, venue symbol —
-is injected and has no production producer yet.
+IOC/FOK code); the market tape (execd's lake-fed `ShadowMarketFeed`) and the venue
+symbol are injected, and the account book is the venue's own.
 
 ## Validation and remaining integration
 

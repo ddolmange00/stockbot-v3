@@ -26,6 +26,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::quality::Quality;
 use stock_domain::reconcile::ReconcileState;
+use stock_execution::LotId;
 use stock_execution::preflight::{
     ApprovalEvidence, BrokerSnapshot, CHECK_COUNT, CapitalAccountSnapshot, CheckId, DenyReason,
     ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PositionTruth,
@@ -61,6 +62,10 @@ fn instrument() -> InstrumentId {
     InstrumentId::new("KR-005930").expect("instrument id")
 }
 
+fn lot_id(id: &str) -> LotId {
+    LotId::new(id).expect("lot id")
+}
+
 fn tiers() -> StaleThresholds {
     StaleThresholds::lifecycle_17(QUOTE_TOLERANCE_NS).expect("tiers")
 }
@@ -78,6 +83,8 @@ struct IntentSpec {
     limit_price: Option<Price>,
     expected_position_revision: u64,
     execution_mode: ExecutionMode,
+    /// The lots the order trades; none unless a golden names them.
+    lots: &'static [&'static str],
 }
 
 impl IntentSpec {
@@ -93,6 +100,7 @@ impl IntentSpec {
             limit_price: Some(won(71_500)),
             expected_position_revision: 7,
             execution_mode: ExecutionMode::Shadow,
+            lots: &[],
         }
     }
 
@@ -119,6 +127,7 @@ impl IntentSpec {
             self.expected_position_revision,
             self.execution_mode,
         )
+        .map(|intent| intent.with_lots(self.lots.iter().copied().map(lot_id)))
     }
 
     fn build(&self) -> PreflightIntent {
@@ -1207,6 +1216,157 @@ fn an_intent_on_a_superseded_position_revision_is_denied() {
     let deny = case_stale_position_revision().deny();
     assert_eq!(deny.reason, DenyReason::StalePositionRevision);
     assert_eq!(deny.reason.check(), Some(CheckId::PositionRevision));
+}
+
+// ─────────────────────────────── check 12 — the revision of the lot traded
+
+/// A snapshot from a producer that keeps a book per lot (the Shadow venue):
+/// `0` account-wide — a lot with no fill — and each listed lot at the number
+/// of fills applied to it.
+fn lot_book(lots: &[(&str, u64)]) -> CapitalAccountSnapshot {
+    CapitalAccountSnapshot::new(
+        ACCOUNT_ID,
+        MarketId::Kr,
+        money(10_000_000),
+        money(2_850_000),
+        3,
+        0,
+    )
+    .expect("account")
+    .with_lot_revisions(
+        lots.iter()
+            .map(|(lot, revision)| (lot_id(lot), *revision))
+            .collect(),
+    )
+}
+
+fn case_lots(intent: IntentSpec, lots: &[(&str, u64)]) -> Case {
+    Case {
+        intent,
+        account: lot_book(lots),
+        ..Case::base()
+    }
+}
+
+/// A discretionary exit of `LOT-HELD`, decided at revision `expected`.
+fn exit_of_held(expected: u64) -> IntentSpec {
+    IntentSpec {
+        lots: &["LOT-HELD"],
+        expected_position_revision: expected,
+        ..IntentSpec::sell(Purpose::Exit)
+    }
+}
+
+/// A planner entry opens a lot no fill has touched: it is decided at `0` and
+/// the book, which lists only lots with fills, answers `0` for it — whatever
+/// the account's other lots are at. One revision more is refused.
+#[test]
+fn a_planned_entry_on_a_new_lot_passes_at_revision_zero() {
+    let entry = |expected: u64| IntentSpec {
+        lots: &["LOT-NEW"],
+        expected_position_revision: expected,
+        ..IntentSpec::base()
+    };
+    let permit = case_lots(entry(0), &[("LOT-HELD", 3)]).permit();
+    assert!(permit.warnings.is_empty(), "{:?}", permit.warnings);
+
+    let deny = case_lots(entry(1), &[("LOT-HELD", 3)]).deny();
+    assert_eq!(deny.reason, DenyReason::StalePositionRevision);
+    assert_eq!(
+        deny.detail,
+        "intent expected position revision 1, lot LOT-NEW is at 0"
+    );
+}
+
+/// A managed exit is decided on the revision its lot was at, and passes while
+/// the lot is still there.
+#[test]
+fn a_managed_exit_passes_at_its_lots_revision() {
+    let permit = case_lots(exit_of_held(3), &[("LOT-HELD", 3)]).permit();
+    assert!(permit.warnings.is_empty(), "{:?}", permit.warnings);
+}
+
+/// A fill on the lot between the decision and the submit moves it to the
+/// next revision, and the exit decided before it is refused.
+#[test]
+fn a_fill_between_decision_and_submit_denies_the_exit() {
+    let deny = case_lots(exit_of_held(3), &[("LOT-HELD", 4)]).deny();
+    assert_eq!(deny.reason, DenyReason::StalePositionRevision);
+    assert_eq!(deny.reason.check(), Some(CheckId::PositionRevision));
+    assert_eq!(
+        deny.detail,
+        "intent expected position revision 3, lot LOT-HELD is at 4"
+    );
+}
+
+/// The position is the lot, not the account: a fill on another lot, and the
+/// account-wide figure, leave this lot's exit alone.
+#[test]
+fn a_fill_on_another_lot_leaves_this_lots_exit_alone() {
+    case_lots(exit_of_held(3), &[("LOT-HELD", 3), ("LOT-OTHER", 9)]).permit();
+
+    let case = Case {
+        account: Case::base()
+            .account
+            .with_lot_revisions([(lot_id("LOT-HELD"), 3)].into_iter().collect()),
+        intent: exit_of_held(3),
+        ..Case::base()
+    };
+    assert_eq!(case.account.position_revision(), 7);
+    case.permit();
+}
+
+/// An intent that trades several lots needs every one of them at the revision
+/// it expected; the first that moved, in id order, is the one reported. The
+/// lots are held once each, in id order, however they were stated.
+#[test]
+fn an_intent_naming_several_lots_needs_every_one_at_the_expected_revision() {
+    let both = IntentSpec {
+        lots: &["LOT-B", "LOT-A", "LOT-B"],
+        expected_position_revision: 3,
+        ..IntentSpec::sell(Purpose::Exit)
+    };
+    assert_eq!(both.build().lots(), &[lot_id("LOT-A"), lot_id("LOT-B")]);
+    case_lots(both.clone(), &[("LOT-A", 3), ("LOT-B", 3)]).permit();
+
+    let deny = case_lots(both, &[("LOT-A", 3), ("LOT-B", 4)]).deny();
+    assert_eq!(deny.reason, DenyReason::StalePositionRevision);
+    assert_eq!(
+        deny.detail,
+        "intent expected position revision 3, lot LOT-B is at 4"
+    );
+}
+
+/// A producer without a per-lot book lists no lot, and every lot is then at
+/// its account-wide revision — exactly the comparison an intent that names no
+/// lot gets.
+#[test]
+fn a_lot_the_snapshot_does_not_list_is_at_the_account_wide_revision() {
+    let named = |expected: u64| Case {
+        intent: IntentSpec {
+            lots: &["LOT-X"],
+            expected_position_revision: expected,
+            ..IntentSpec::base()
+        },
+        ..Case::base()
+    };
+    assert_eq!(Case::base().account.position_revision(), 7);
+    assert_eq!(
+        Case::base().account.position_revision_of(&lot_id("LOT-X")),
+        7
+    );
+    named(7).permit();
+    let deny = named(6).deny();
+    assert_eq!(deny.reason, DenyReason::StalePositionRevision);
+    assert_eq!(
+        deny.detail,
+        "intent expected position revision 6, lot LOT-X is at 7"
+    );
+    // The unnamed comparison, for the record.
+    assert_eq!(
+        case_stale_position_revision().deny().detail,
+        "intent expected position revision 6, account is at 7"
+    );
 }
 
 // ──────────────────────────────────────── check 11 — quote freshness
