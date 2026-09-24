@@ -1,7 +1,7 @@
 //! The runner's read seam on the runtime writer (Shadow runner wave 2): the
-//! capital view and the execution reads the runner plans from, and the
-//! snapshot a restarted runner continues from. The tick the runner commits is
-//! `tick.rs`.
+//! capital view and the execution reads the runner plans from, the snapshot a
+//! restarted runner continues from, the journal it replays and the active
+//! strategy set it runs. The tick the runner commits is `tick.rs`.
 //!
 //! **Reads never write and never fence.** They run on the writer's own
 //! connection, which is the only writer of `runtime.sqlite`, so a read cannot
@@ -19,9 +19,12 @@ use stock_execution::{AccountKey, ExecutionEffect, FillAllocator, OrderRecord, r
 use stock_position::FillId;
 use stock_runtime::human::HumanHandoff;
 use stock_runtime::lifecycle::ServiceKind;
+use stock_strategy::ir::CompileContext;
+use stock_strategy::registry::store::{self as registry_store, ActiveSet, RegistryError};
 
 use super::DurableExecution;
 use super::chain::{cancel_attempts, refused_cancels};
+use crate::composition::runner::JournalEntry;
 use crate::execution::{
     self as chain, CapitalView, ExecutionEventRecord, ExecutionUpdate, IntentHandoff,
     LotAttribution, OpenLot, OpenRun, ProtectHandoff, RunnerState, StoredCandidate, StoredPosition,
@@ -414,6 +417,84 @@ impl DurableExecution {
                 last_tick_seq,
             })
         })?)
+    }
+
+    /// The runner's journal from `from_recorded_at_ns` on: entries recorded at
+    /// or after that instant whose number is above `after_seq`, in journal
+    /// order, at most `limit` (`1..=MAX_EVENT_PAGE`). A restarted runner pages
+    /// through it to rebuild common truth; each entry is the document the tick
+    /// committed, byte for byte.
+    pub fn runner_journal(
+        &self,
+        from_recorded_at_ns: i64,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<JournalEntry>> {
+        self.runtime_seam()?;
+        if limit == 0 || limit > MAX_EVENT_PAGE {
+            return Err(HostError::Contract(
+                "a runner journal page holds 1..=1024 entries",
+            ));
+        }
+        let after = i64::try_from(after_seq)
+            .map_err(|_| HostError::Contract("runner journal cursor exceeds i64"))?;
+        let limit = i64::try_from(limit).map_err(|_| HostError::Contract("page too large"))?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT journal_seq, recorded_at_ns, recorded_json FROM runner_journal \
+                 WHERE journal_seq > ?1 AND recorded_at_ns >= ?2 ORDER BY journal_seq LIMIT ?3",
+            )?;
+            stmt.query_map(params![after, from_recorded_at_ns, limit], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .map(|row| {
+                let (journal_seq, recorded_at_ns, recorded) = row?;
+                Ok(JournalEntry {
+                    journal_seq: u64::try_from(journal_seq)
+                        .map_err(|_| chain::invalid("journal number is negative"))?,
+                    recorded_at_ns,
+                    recorded: chain::decode(&recorded)?,
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, DomainError>>()
+        })?)
+    }
+
+    /// Execution frames the outbox still admits before `commit_tick` refuses a
+    /// tick for backpressure: `MAX_UNACKED` less the frames no peer has
+    /// acknowledged yet, never below zero.
+    pub fn outbox_room(&self) -> Result<u64> {
+        self.runtime_seam()?;
+        Ok(super::MAX_UNACKED.saturating_sub(self.counts()?.1))
+    }
+
+    /// The active strategy set under `ctx`, every member's stored artifact
+    /// verified again ([`registry_store::load_active`]) on the writer's own
+    /// connection.
+    ///
+    /// Nothing ever activated is revision 0 with no member — the revision the
+    /// `stockctl packages` commands call "nothing activated" — so a runtime
+    /// with nothing deployed loads no package and decides nothing, instead of
+    /// refusing to boot. A ledger that contradicts itself, or a stored artifact
+    /// that no longer reproduces its source under `ctx`, is refused: the
+    /// caller gets no set rather than a partial one.
+    pub fn active_set(&self, ctx: &CompileContext<'_>) -> Result<ActiveSet> {
+        self.runtime_seam()?;
+        match registry_store::load_active(&self.writer, ctx) {
+            Ok(Some(set)) => Ok(set),
+            Ok(None) => Ok(ActiveSet {
+                revision: 0,
+                members: BTreeMap::new(),
+            }),
+            Err(RegistryError::Domain(error)) => Err(HostError::Domain(error)),
+            Err(error) => Err(HostError::Composition(format!(
+                "active strategy set: {error}"
+            ))),
+        }
     }
 }
 

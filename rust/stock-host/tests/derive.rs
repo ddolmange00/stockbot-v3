@@ -1,0 +1,2016 @@
+//! Golden: the facts the host derives per instrument (S-4b WP-C —
+//! `composition/derive.rs`, `RuntimeComposition::with_derived_facts` and
+//! `RuntimeComposition::publish_derived`).
+//!
+//! The bar store is warmed the way a boot warms it — daily rows committed to a
+//! lake, read back by `LakeDailyBackfill`, weeks rolled up by the weekly lane —
+//! and the derivation is fed views. Most goldens build their views directly,
+//! with exactly the facts a drained view would carry, so each fact is judged
+//! against the `stock-data` kernel it must equal; the last ones run the whole
+//! loop — drain, observe, derive, publish, drain — through common truth.
+//!
+//! What this file proves:
+//!
+//! * daily features, breakout and zones are the kernels over the store's lanes
+//!   at the latest completed day, clocked at that day, take its quality,
+//!   are corrected as the next revision and never repeated;
+//! * a breakout stays live through the daily closes of the five trading days
+//!   after its own (holidays skipped) and then reads `false`; the 52-week
+//!   detector waits for its 252 bars; two detections of one bar merge like the
+//!   legacy ranker;
+//! * zones follow each completed hour against the day's levels, and say so
+//!   when no support lies below;
+//! * session activity is the regular-session pace at each print and at each
+//!   `M15` boundary a view passes, never pairs one session's totals with
+//!   another's clock, marks what its sums miss, waits for its baseline, and is
+//!   never published for US;
+//! * a refused view changes nothing;
+//! * a derived datum has one source, and derived facts are drained and served
+//!   like any other; the same inputs give the same facts through common truth,
+//!   whose run is left for review in `wpc/derive_e2e.jsonl` under the cargo
+//!   target's tmp directory.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use chrono::{Datelike, NaiveDate};
+use serde_json::json;
+use stock_data::bar::Bar;
+use stock_data::indicators::{avg_volume, wilder_atr};
+use stock_data::intraday::{RVOL_BANDS_COLD_START, rvol_band, rvol_pace, session_elapsed_fraction};
+use stock_data::resample::{SessionPolicy, session_interval};
+use stock_data::structure::breakout::{Detector, momentum_52w, rectangle};
+use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels};
+use stock_data::structure::nearest_support_zone;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
+use stock_domain::quality::Quality;
+use stock_domain::time::Clock;
+use stock_host::composition::derive as derived;
+use stock_host::composition::derive::{DERIVED_CAPABILITIES, Derivation, fixed_from_stat};
+use stock_host::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
+use stock_host::composition::{
+    Admission, BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput,
+    RuntimeComposition, TruthView, session_revision,
+};
+use stock_host::service::Time;
+use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
+use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
+use stock_strategy::registry::capability::{CapabilityId, builtin};
+use stock_stream::facts::NormalizedFact;
+use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
+
+const NS: i64 = 1_000_000_000;
+const MINUTE: i64 = 60 * NS;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+const KST: i64 = 9 * HOUR;
+/// New York in September 2025: EDT, UTC-4.
+const EDT: i64 = -4 * HOUR;
+const KIS: &str = "KIS_WS";
+const KRX: &str = "KRX_DAILY";
+const NYSE: &str = "US_DAILY";
+
+/// Every binding: the feeds, the provider daily and weekly bars, and the
+/// routes the host derives onto — each derived route under the provider of
+/// the data it is derived from.
+const ROUTES: [(&str, &str, &str); 13] = [
+    ("kr-bars", "OHLCV.S1", KIS),
+    ("kr-h1", "OHLCV.H1", KIS),
+    ("kr-d1", "OHLCV.D1", KRX),
+    ("kr-w1", "OHLCV.W1", KRX),
+    ("kr-atr", "FEATURE.atr_14", KRX),
+    ("kr-avgvol", "FEATURE.avg_volume_20", KRX),
+    ("kr-breakout", "STRUCTURE.BREAKOUT", KRX),
+    ("kr-zones", "STRUCTURE.ZONES", KRX),
+    ("kr-session", "SESSION.ACTIVITY", KIS),
+    ("us-bars", "OHLCV.S1", KIS),
+    ("us-h1", "OHLCV.H1", KIS),
+    ("us-d1", "OHLCV.D1", NYSE),
+    ("us-session", "SESSION.ACTIVITY", KIS),
+];
+
+/// The rectangle breakout instrument (legacy `rectangle_base` fixture).
+const RECT: &str = "KRX:000010";
+/// The 52-week breakout, on exactly 252 bars and on one fewer.
+const MOM: &str = "KRX:000020";
+const MOM_SHORT: &str = "KRX:000021";
+/// Both detectors on one bar.
+const BOTH: &str = "KRX:000030";
+/// Session-activity instruments: a flat history of 25 days.
+const FLOW: &str = "KRX:000040";
+const OTHER: &str = "KRX:000041";
+/// Fewer daily bars than the RVOL baseline, and exactly enough.
+const THIN: &str = "KRX:000050";
+const ENOUGH: &str = "KRX:000051";
+/// A history whose last day reached the lake late.
+const LATE: &str = "KRX:000060";
+/// A weekly wave whose only support below the last close is a weekly swing.
+const WAVE: &str = "KRX:000070";
+const APPLE: &str = "XNAS:AAPL";
+
+/// The rectangle's breakout day: a Monday; the five trading days after it
+/// span the fixture's Chuseok closures (2025-10-03, 2025-10-06..09).
+const BREAKOUT_DAY: &str = "2025-09-29";
+const AFTER_DAYS: [&str; 6] = [
+    "2025-09-30",
+    "2025-10-01",
+    "2025-10-02",
+    "2025-10-10",
+    "2025-10-13",
+    "2025-10-14",
+];
+/// The session-activity days: the history ends the Friday before.
+const HISTORY_END: &str = "2025-08-29";
+const SESSION: &str = "2025-09-01";
+const NEXT_SESSION: &str = "2025-09-02";
+
+// ── time and calendar ───────────────────────────────────────────────────────
+
+fn date(text: &str) -> NaiveDate {
+    text.parse().expect("fixture date")
+}
+
+fn at(day: NaiveDate, hour: u32, minute: u32, offset_ns: i64) -> i64 {
+    day.and_hms_opt(hour, minute, 0)
+        .expect("fixture time")
+        .and_utc()
+        .timestamp_nanos_opt()
+        .expect("in range")
+        - offset_ns
+}
+
+fn kst(day: &str, hour: u32, minute: u32) -> i64 {
+    at(date(day), hour, minute, KST)
+}
+
+fn edt(day: &str, hour: u32, minute: u32) -> i64 {
+    at(date(day), hour, minute, EDT)
+}
+
+fn time(unix_ns: i64) -> Time {
+    Time {
+        unix_ns,
+        monotonic_ns: unix_ns - kst(KR_FIRST, 0, 0),
+    }
+}
+
+const KR_FIRST: &str = "2024-01-02";
+const KR_LAST: &str = "2026-06-30";
+const KR_HOLIDAYS: [&str; 6] = [
+    "2025-10-03",
+    "2025-10-06",
+    "2025-10-07",
+    "2025-10-08",
+    "2025-10-09",
+    "2025-12-25",
+];
+
+fn open_days() -> BTreeSet<NaiveDate> {
+    let holidays = KR_HOLIDAYS.map(date);
+    let mut open = BTreeSet::new();
+    let mut day = date(KR_FIRST);
+    while day <= date(KR_LAST) {
+        if day.weekday().num_days_from_monday() < 5 && !holidays.contains(&day) {
+            open.insert(day);
+        }
+        day = day.succ_opt().expect("next day");
+    }
+    open
+}
+
+/// The last `n` open days up to `last`, oldest first.
+fn days_ending(last: &str, n: usize) -> Vec<NaiveDate> {
+    let open = open_days();
+    let mut days: Vec<NaiveDate> = open.range(..=date(last)).rev().take(n).copied().collect();
+    assert_eq!(days.len(), n, "the calendar covers the fixture");
+    days.reverse();
+    days
+}
+
+// ── boot ────────────────────────────────────────────────────────────────────
+
+fn market_of(route: &str) -> MarketId {
+    if route.starts_with("us-") {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    }
+}
+
+fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
+    let registry_routes: Vec<serde_json::Value> = routes
+        .iter()
+        .map(|(id, _, provider)| {
+            let unit = match market_of(id) {
+                MarketId::Kr => "KRW",
+                MarketId::Us => "USD",
+            };
+            json!({
+                "capability": id, "primary": provider, "fallback": [],
+                "semantic_equivalence": "EXACT", "timestamp_semantics": "exchange_event_time",
+                "revision_policy": "append_revision", "unit": unit,
+                "class": "NEW_ENTRY", "budget_priority": "REQUIRED_LIVE_TRUTH"
+            })
+        })
+        .collect();
+    let budget = json!({"req_per_sec": 100, "concurrent": 10, "daily_quota": 100000,
+        "monthly_quota": 1000000, "monthly_cost_cap": {"raw": 0, "scale": 0},
+        "cost_per_request": {"raw": 0, "scale": 0}});
+    let row = json!({"auth": "KEYED", "hysteresis_n": 2, "requires_resync": true});
+    let mut budgets = serde_json::Map::new();
+    let mut rows = serde_json::Map::new();
+    for (_, _, provider) in routes {
+        budgets.insert((*provider).to_string(), budget.clone());
+        rows.insert((*provider).to_string(), row.clone());
+    }
+    let registry = json!({"route": registry_routes, "budget": budgets});
+    let profile = json!({"provider": rows});
+    let calendar = CalendarInput {
+        kr: KrCalendarInput {
+            revision: "kr-derive-fixture-v1".into(),
+            start: date(KR_FIRST),
+            end: date(KR_LAST),
+            open_days: open_days(),
+        },
+        us_revision: "nyse-derive-fixture-v1".into(),
+    };
+    let bindings = routes
+        .iter()
+        .map(|(route, capability, _)| CapabilityBinding {
+            route: (*route).into(),
+            capability: (*capability).into(),
+            market: market_of(route),
+            freshness_ns: 30 * DAY,
+            freshness_clock: Clock::Event,
+            conflict_tolerance: Fixed::new(0, 0).expect("scale 0"),
+        })
+        .collect();
+    BootDocument {
+        runtime: RuntimeConfigSnapshot {
+            schema: CONFIG_SCHEMA.into(),
+            mode: ExecutionMode::Replay,
+            provider_registry_hash: ProviderRegistry::from_json(&registry.to_string())
+                .expect("registry")
+                .config_hash()
+                .expect("hash"),
+            fault_profile_hash: digest(&serde_json::to_vec(&profile).expect("profile")),
+            calendar_hash: digest(&serde_json::to_vec(&calendar).expect("calendar")),
+            session_revision: session_revision(),
+            bindings,
+            common_required: Vec::new(),
+            queue_capacity: 64,
+            clock_tolerance_ns: NS,
+        },
+        provider_registry: registry,
+        fault_profile: profile,
+        calendar,
+    }
+}
+
+fn boot(doc: &BootDocument) -> BootInputs {
+    let bytes = serde_json::to_vec(doc).expect("boot bytes");
+    BootInputs::load(&bytes, &digest(&bytes)).expect("boot inputs")
+}
+
+fn composition(doc: &BootDocument) -> RuntimeComposition {
+    RuntimeComposition::new(boot(doc), time(kst(KR_FIRST, 0, 0))).expect("composition")
+}
+
+/// Common truth with the weekly lane and every derived route.
+fn declared(doc: &BootDocument) -> RuntimeComposition {
+    composition(doc)
+        .with_weekly_from_daily()
+        .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
+        .expect("declared")
+}
+
+fn provider(id: &str) -> ProviderId {
+    ProviderId::new(id).expect("provider")
+}
+
+fn fixed(raw: i64, scale: u8) -> Fixed {
+    Fixed::new(raw, scale).expect("in contract")
+}
+
+// ── the daily history ───────────────────────────────────────────────────────
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "host-derive-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).expect("scratch directory");
+        Self(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `[open, high, low, close, volume]`.
+type Row = [i64; 5];
+
+/// The daily rows of `instrument` for `days`, each received at 16:05 KST.
+fn rows(instrument: &str, days: &[NaiveDate], series: &[Row]) -> Vec<BarRow> {
+    assert_eq!(days.len(), series.len());
+    days.iter()
+        .zip(series)
+        .map(|(day, [open, high, low, close, volume])| {
+            let received = at(*day, 16, 5, KST);
+            BarRow {
+                instrument_id: instrument.to_string(),
+                market: "KR".to_string(),
+                ts_ns: at(*day, 9, 0, KST),
+                open: *open,
+                high: *high,
+                low: *low,
+                close: *close,
+                price_scale: 0,
+                volume: *volume,
+                turnover: None,
+                pit_available_at_ns: received,
+                quality: "HEALTHY".to_string(),
+                source_id: "krx_openapi".to_string(),
+                revision: 0,
+                ingested_at_ns: Some(received + NS),
+            }
+        })
+        .collect()
+}
+
+/// `gen_breakout_parity.py` `bar_row`.
+fn bar_row(open: i64, close: i64, wick: i64, volume: i64) -> Row {
+    [
+        open,
+        open.max(close) + wick,
+        open.min(close) - wick,
+        close,
+        volume,
+    ]
+}
+
+/// `gen_breakout_parity.py` `rectangle_base`: a 9,000/10,000 box whose judged
+/// bar closes 10,100 on three times the volume (129 bars).
+fn rectangle_base() -> Vec<Row> {
+    let (lead_from, low, high, wick, volume) =
+        (7_000_i64, 9_000_i64, 10_000_i64, 5_i64, 150_000_i64);
+    let mut rows = Vec::new();
+    let mut prev = lead_from;
+    let target = low + 50;
+    for i in 0..49 {
+        let close = lead_from + (i * (target - lead_from)).div_euclid(48);
+        rows.push(bar_row(prev, close, wick, volume));
+        prev = close;
+    }
+    let close = low + 2 * wick;
+    rows.push([prev, prev.max(close) + wick, low, close, volume]);
+    prev = close;
+    let mut pivots = Vec::new();
+    for k in 0..8 {
+        pivots.push((high, true));
+        if k < 7 {
+            pivots.push((low, false));
+        }
+    }
+    let mut start = low;
+    for (value, is_high) in pivots {
+        for j in 1..6 {
+            let close = if j < 5 {
+                let close = start + ((value - start) * j).div_euclid(5);
+                rows.push(bar_row(prev, close, wick, volume));
+                close
+            } else if is_high {
+                let close = value - 2 * wick;
+                rows.push([prev, value, prev.min(close) - wick, close, volume]);
+                close
+            } else {
+                let close = value + 2 * wick;
+                rows.push([prev, prev.max(close) + wick, value, close, volume]);
+                close
+            };
+            prev = close;
+        }
+        start = value;
+    }
+    for close in [9_800, 9_600, 9_400] {
+        rows.push(bar_row(prev, close, wick, volume));
+        prev = close;
+    }
+    rows.push([9_400, 10_110, 9_390, 10_100, 450_000]);
+    assert_eq!(rows.len(), 129);
+    rows
+}
+
+/// `gen_breakout_parity.py` `momentum_base`: a rise with one 10,000 spike, a
+/// tight 30-bar base and a bullish three-times-volume close of 9,950 (260
+/// bars).
+fn momentum_base() -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut prev = 7_000_i64;
+    for i in 0..229_i64 {
+        let mut close = 7_000 + (i * 2_300) / 228;
+        close -= close % 10;
+        rows.push(bar_row(prev, close, 30, 100_000 + (i % 5) * 2_000));
+        prev = close;
+    }
+    rows[150][1] = 10_000;
+    let base = [9_760, 9_800, 9_840, 9_820, 9_780, 9_800];
+    for k in 0..30_i64 {
+        let close = base[(k % 6) as usize];
+        rows.push(bar_row(prev, close, 20, 100_000 + ((229 + k) % 5) * 2_000));
+        prev = close;
+    }
+    rows.push([9_800, 9_960, 9_790, 9_950, 300_000]);
+    assert_eq!(rows.len(), 260);
+    rows
+}
+
+/// Days after the rectangle's breakout: under the box top, no new detection.
+fn after_breakout() -> Vec<Row> {
+    let mut prev = 10_100;
+    [9_950, 9_960, 9_940, 9_955, 9_945, 9_950]
+        .into_iter()
+        .map(|close| {
+            let row = bar_row(prev, close, 5, 150_000);
+            prev = close;
+            row
+        })
+        .collect()
+}
+
+/// A flat daily history: volume 1,000,000 every day.
+fn flat(n: usize) -> Vec<Row> {
+    vec![[50_000, 50_100, 49_900, 50_000, 1_000_000]; n]
+}
+
+fn bars_of(series: &[Row]) -> Vec<Bar> {
+    series
+        .iter()
+        .enumerate()
+        .map(|(k, [open, high, low, close, volume])| {
+            Bar::new(
+                k as i64,
+                fixed(*open, 0),
+                fixed(*high, 0),
+                fixed(*low, 0),
+                fixed(*close, 0),
+                *volume,
+            )
+            .expect("a valid bar")
+        })
+        .collect()
+}
+
+/// A lake of daily rows, the composition that derives from them, and a store
+/// the backfill warms.
+struct World {
+    doc: BootDocument,
+    truth: RuntimeComposition,
+    bars: BarStore,
+    backfill: LakeDailyBackfill,
+    _lake: Temp,
+}
+
+impl World {
+    fn new(rows: &[BarRow]) -> World {
+        let lake = Temp::new();
+        let mut partitions: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
+        for row in rows {
+            let day = chrono::DateTime::from_timestamp_nanos(row.ts_ns + KST).date_naive();
+            partitions
+                .entry(format!("market=KR/tf=D1/period={}", &day.to_string()[..7]))
+                .or_default()
+                .push(row.clone());
+        }
+        let mut writer = LakeWriter::new(&lake.0, "fixture-derive");
+        for (partition, rows) in partitions {
+            writer
+                .commit(&CommitUnit {
+                    partition,
+                    rows,
+                    source_revisions: Vec::new(),
+                })
+                .expect("committed");
+        }
+        let day_of =
+            |row: &BarRow| chrono::DateTime::from_timestamp_nanos(row.ts_ns + KST).date_naive();
+        let history = DailyHistory {
+            root: lake.0.clone(),
+            market: MarketId::Kr,
+            route: "kr-d1".to_string(),
+            provider: provider(KRX),
+            ingest: IngestClock::Row,
+            instruments: rows.iter().map(|row| row.instrument_id.clone()).collect(),
+            from: rows.iter().map(day_of).min().expect("rows"),
+            to: rows.iter().map(day_of).max().expect("rows"),
+        };
+        let doc = document(&ROUTES);
+        let truth = declared(&doc);
+        let bars = BarStore::from_capabilities(&builtin())
+            .with_calendar(truth.calendar_handle(MarketId::Kr))
+            .and_then(|store| store.with_calendar(truth.calendar_handle(MarketId::Us)))
+            .and_then(|store| store.with_capacity(Timeframe::W1, 64))
+            .and_then(|store| store.with_capacity(Timeframe::S1, 4_096))
+            .and_then(|store| store.with_capacity(Timeframe::H1, 64))
+            .expect("the store");
+        let backfill = LakeDailyBackfill::new(&boot(&doc), history).expect("a backfill");
+        World {
+            doc,
+            truth,
+            bars,
+            backfill,
+            _lake: lake,
+        }
+    }
+
+    /// Warms the store with every row knowable at `at_ns`.
+    fn until(&mut self, at_ns: i64) {
+        self.backfill
+            .backfill(&mut self.bars, at_ns)
+            .expect("backfilled");
+    }
+
+    fn derivation(&self, tape_from_ns: i64) -> Derivation {
+        Derivation::new(&self.truth, &self.bars, tape_from_ns).expect("a derivation")
+    }
+}
+
+/// A view of `instrument` at `at_ns` carrying `facts` — what a drained view
+/// holds; the derivation reads nothing else of it.
+fn view(market: MarketId, instrument: &str, at_ns: i64, facts: Vec<NormalizedFact>) -> TruthView {
+    TruthView {
+        market,
+        instrument: instrument.to_string(),
+        delivery_seq: 0,
+        decision_at_ns: at_ns,
+        session: None,
+        calendar_revision: String::new(),
+        session_revision: String::new(),
+        semantic_config_hash: String::new(),
+        clock_healthy: true,
+        capabilities: BTreeMap::new(),
+        facts: facts
+            .into_iter()
+            .map(|fact| {
+                let capability = ROUTES
+                    .iter()
+                    .find(|(route, _, _)| *route == fact.route)
+                    .map(|(_, capability, _)| *capability)
+                    .expect("a fixture route");
+                (CapabilityId(capability.to_string()), fact)
+            })
+            .collect(),
+    }
+}
+
+/// An `S1` print of `instrument` starting at `start_ns`: all four prices at
+/// `close`, traded value `close × volume`, received 100 ms after its end.
+fn print(instrument: &str, start_ns: i64, close: i64, volume: i64) -> NormalizedFact {
+    let end = start_ns + NS;
+    let us = instrument == APPLE;
+    NormalizedFact {
+        provider: provider(KIS),
+        route: if us { "us-bars" } else { "kr-bars" }.to_string(),
+        instrument: instrument.to_string(),
+        market: if us { MarketId::Us } else { MarketId::Kr },
+        occurred_at_ns: end,
+        available_at_ns: end,
+        ingested_at_ns: end + 100_000_000,
+        revision: 0,
+        quality: Quality::Healthy,
+        values: BTreeMap::from([
+            ("open".to_string(), fixed(close, 0)),
+            ("high".to_string(), fixed(close, 0)),
+            ("low".to_string(), fixed(close, 0)),
+            ("close".to_string(), fixed(close, 0)),
+            ("volume".to_string(), fixed(volume, 0)),
+            ("turnover".to_string(), fixed(close * volume, 0)),
+        ]),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    }
+}
+
+/// The view that drains `print`, 200 ms after its end.
+fn printed(print: &NormalizedFact) -> TruthView {
+    view(
+        print.market,
+        &print.instrument,
+        print.occurred_at_ns + 200_000_000,
+        vec![print.clone()],
+    )
+}
+
+/// A completed `H1` bar of `instrument` ending at `end_ns`, closing at `close`.
+fn hour_bar(instrument: &str, end_ns: i64, close: i64) -> NormalizedFact {
+    NormalizedFact {
+        provider: provider(KIS),
+        route: "kr-h1".to_string(),
+        instrument: instrument.to_string(),
+        market: MarketId::Kr,
+        occurred_at_ns: end_ns,
+        available_at_ns: end_ns,
+        ingested_at_ns: end_ns + NS,
+        revision: 0,
+        quality: Quality::Healthy,
+        values: BTreeMap::from([
+            ("open".to_string(), fixed(close, 0)),
+            ("high".to_string(), fixed(close, 0)),
+            ("low".to_string(), fixed(close, 0)),
+            ("close".to_string(), fixed(close, 0)),
+            ("volume".to_string(), fixed(100, 0)),
+        ]),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    }
+}
+
+/// The facts on `route` among `facts`.
+fn on<'f>(facts: &'f [NormalizedFact], route: &str) -> Vec<&'f NormalizedFact> {
+    facts.iter().filter(|fact| fact.route == route).collect()
+}
+
+/// The single fact on `route` among `facts`.
+fn one<'f>(facts: &'f [NormalizedFact], route: &str) -> &'f NormalizedFact {
+    match on(facts, route).as_slice() {
+        [fact] => fact,
+        other => panic!("{route}: {} facts, one expected", other.len()),
+    }
+}
+
+fn keys(fact: &NormalizedFact) -> BTreeSet<&str> {
+    fact.values
+        .keys()
+        .chain(fact.codes.keys())
+        .chain(fact.flags.keys())
+        .map(String::as_str)
+        .collect()
+}
+
+// ── daily facts ─────────────────────────────────────────────────────────────
+
+/// The rectangle instrument's history through its breakout day, and the six
+/// days after it.
+fn rectangle_world() -> (World, Vec<Row>) {
+    let mut series = rectangle_base();
+    let before = series.len();
+    series.extend(after_breakout());
+    let mut days = days_ending(BREAKOUT_DAY, before);
+    days.extend(AFTER_DAYS.map(date));
+    let mut rows = rows(RECT, &days, &series);
+    // The breakout day, corrected that night: more volume, same prices.
+    let mut correction = rows[before - 1].clone();
+    correction.revision = 1;
+    correction.volume = 460_000;
+    correction.pit_available_at_ns = kst(BREAKOUT_DAY, 21, 0);
+    correction.ingested_at_ns = Some(kst(BREAKOUT_DAY, 21, 0) + NS);
+    rows.push(correction);
+    (World::new(&rows), series)
+}
+
+/// The daily features are the kernels over the store's `D1` lane at the
+/// latest completed day, clocked at that day and ingested at the view; a
+/// correction of the day republishes only what changed, as its next
+/// revision; the same day again publishes nothing; a view earlier than the
+/// day's ingest derives nothing daily.
+#[test]
+fn daily_features_are_the_kernels_over_the_store_lane() {
+    let (mut world, series) = rectangle_world();
+    let evening = kst(BREAKOUT_DAY, 20, 0);
+    world.until(evening);
+    let lane = bars_of(&series[..129]);
+    assert_eq!(world.bars.completed_len(RECT, Timeframe::D1), 129);
+
+    // A view before the day's ingest: the store is ahead of it.
+    let mut early = world.derivation(0);
+    let out = early
+        .on_view(
+            &view(MarketId::Kr, RECT, kst(BREAKOUT_DAY, 16, 0), vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(out.is_empty(), "{out:?}");
+
+    let mut derivation = world.derivation(0);
+    let out = derivation
+        .on_view(&view(MarketId::Kr, RECT, evening, vec![]), &world.bars)
+        .expect("derived");
+    let atr = wilder_atr(&lane, 14).expect("kernel").expect("warm");
+    let fact = one(&out, "kr-atr");
+    assert_eq!(fact.provider.as_str(), KRX);
+    assert_eq!(fact.instrument, RECT);
+    assert_eq!(fact.occurred_at_ns, kst(BREAKOUT_DAY, 15, 30));
+    assert_eq!(fact.available_at_ns, kst(BREAKOUT_DAY, 16, 5));
+    assert_eq!(fact.ingested_at_ns, evening);
+    assert_eq!(fact.revision, 0);
+    assert_eq!(fact.quality, Quality::Healthy);
+    assert_eq!(
+        fact.values,
+        BTreeMap::from([(
+            derived::ATR_14_KEY.to_string(),
+            fixed_from_stat(atr.stat()).expect("finite")
+        )])
+    );
+    // (19 × 150,000 + 450,000) / 20, exactly.
+    let average = one(&out, "kr-avgvol");
+    assert_eq!(
+        average.values,
+        BTreeMap::from([(derived::AVG_VOLUME_20_KEY.to_string(), fixed(165_000, 0))])
+    );
+    assert_eq!(
+        avg_volume(&lane, 20).expect("kernel"),
+        Some(165_000.0),
+        "the kernel agrees"
+    );
+
+    // The same day again: nothing new.
+    let again = derivation
+        .on_view(
+            &view(MarketId::Kr, RECT, evening + MINUTE, vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(again.is_empty(), "{again:?}");
+
+    // The night's correction: only the volume moved.
+    let night = kst(BREAKOUT_DAY, 22, 0);
+    world.until(night);
+    let corrected = derivation
+        .on_view(&view(MarketId::Kr, RECT, night, vec![]), &world.bars)
+        .expect("derived");
+    assert_eq!(
+        corrected
+            .iter()
+            .map(|fact| fact.route.as_str())
+            .collect::<Vec<_>>(),
+        ["kr-avgvol"]
+    );
+    assert_eq!(corrected[0].revision, 1);
+    assert_eq!(
+        corrected[0].values[derived::AVG_VOLUME_20_KEY],
+        fixed(165_500, 0)
+    );
+    assert_eq!(corrected[0].available_at_ns, kst(BREAKOUT_DAY, 21, 0));
+}
+
+/// A daily fact takes its day's bar's quality — a DEGRADED day (KRX: traded
+/// value missing) degrades what is derived from it, and the zones of the
+/// hours after it — and a HEALTHY day restores it.
+#[test]
+fn a_degraded_day_degrades_what_is_derived_from_it() {
+    let days = days_ending(HISTORY_END, 21);
+    let mut rows = rows(FLOW, &days, &flat(21));
+    rows[19].quality = "DEGRADED".to_string();
+    let mut world = World::new(&rows);
+    let mut derivation = world.derivation(0);
+    let qualities = |out: &[NormalizedFact]| -> BTreeMap<String, Quality> {
+        out.iter()
+            .map(|fact| (fact.route.clone(), fact.quality))
+            .collect()
+    };
+    let degraded_day = at(days[19], 20, 0, KST);
+    world.until(degraded_day);
+    let out = derivation
+        .on_view(&view(MarketId::Kr, FLOW, degraded_day, vec![]), &world.bars)
+        .expect("derived");
+    assert_eq!(
+        qualities(&out),
+        BTreeMap::from([
+            ("kr-atr".to_string(), Quality::Degraded),
+            ("kr-avgvol".to_string(), Quality::Degraded),
+            ("kr-zones".to_string(), Quality::Degraded),
+        ])
+    );
+    let hour_end = at(days[20], 10, 0, KST);
+    let out = derivation
+        .on_view(
+            &view(
+                MarketId::Kr,
+                FLOW,
+                hour_end + NS,
+                vec![hour_bar(FLOW, hour_end, 50_000)],
+            ),
+            &world.bars,
+        )
+        .expect("derived");
+    assert_eq!(one(&out, "kr-zones").quality, Quality::Degraded);
+    let healthy_day = at(days[20], 20, 0, KST);
+    world.until(healthy_day);
+    let out = derivation
+        .on_view(&view(MarketId::Kr, FLOW, healthy_day, vec![]), &world.bars)
+        .expect("derived");
+    assert!(
+        out.iter().all(|fact| fact.quality == Quality::Healthy),
+        "{out:?}"
+    );
+}
+
+/// A breakout is published on its day and republished — its level, base and
+/// instant unchanged — at the daily closes of the five trading days after it,
+/// holidays skipped; the sixth reads `false`, with nothing else.
+#[test]
+fn a_breakout_stays_live_for_five_trading_days_and_then_reads_false() {
+    let (mut world, series) = rectangle_world();
+    // The fixture: the box breaks out on its last bar, and nothing after it
+    // fires again (the 52-week detector cannot evaluate 135 bars).
+    let detection = rectangle(&bars_of(&series[..129]))
+        .expect("kernel")
+        .expect("the box breaks out");
+    assert_eq!(detection.detector, Detector::Rectangle);
+    for end in 130..=series.len() {
+        let window = bars_of(&series[..end]);
+        assert_eq!(rectangle(&window).expect("kernel"), None, "bar {end}");
+        assert_eq!(momentum_52w(&window).expect("kernel"), None, "bar {end}");
+    }
+
+    let mut derivation = world.derivation(0);
+    let detected_at = kst(BREAKOUT_DAY, 15, 30);
+    for (k, day) in std::iter::once(BREAKOUT_DAY).chain(AFTER_DAYS).enumerate() {
+        let evening = kst(day, 23, 0);
+        world.until(evening);
+        let out = derivation
+            .on_view(&view(MarketId::Kr, RECT, evening, vec![]), &world.bars)
+            .expect("derived");
+        let breakout = one(&out, "kr-breakout");
+        assert_eq!(breakout.occurred_at_ns, kst(day, 15, 30), "{day}");
+        assert_eq!(breakout.revision, 0);
+        if k <= 5 {
+            assert_eq!(
+                keys(breakout),
+                BTreeSet::from([
+                    derived::BREAKOUT_LEVEL,
+                    derived::BASE_LOW,
+                    derived::DETECTED_AT_NS,
+                    derived::BREAKOUT_DETECTOR,
+                    derived::BREAKOUT_DETECTED,
+                ]),
+                "{day}"
+            );
+            assert_eq!(breakout.values[derived::BREAKOUT_LEVEL], fixed(10_000, 0));
+            assert_eq!(breakout.values[derived::BASE_LOW], fixed(9_000, 0));
+            assert_eq!(
+                breakout.values[derived::DETECTED_AT_NS],
+                fixed(detected_at, 0)
+            );
+            assert_eq!(breakout.codes[derived::BREAKOUT_DETECTOR], "RECTANGLE");
+            assert!(breakout.flags[derived::BREAKOUT_DETECTED]);
+        } else {
+            assert_eq!(
+                keys(breakout),
+                BTreeSet::from([derived::BREAKOUT_DETECTED]),
+                "{day}"
+            );
+            assert!(!breakout.flags[derived::BREAKOUT_DETECTED]);
+        }
+    }
+
+    // A restarted derivation finds the live detection in the history alone.
+    let fresh_day = AFTER_DAYS[3];
+    let (mut restarted, _) = rectangle_world();
+    restarted.until(kst(fresh_day, 23, 0));
+    let out = restarted
+        .derivation(0)
+        .on_view(
+            &view(MarketId::Kr, RECT, kst(fresh_day, 23, 0), vec![]),
+            &restarted.bars,
+        )
+        .expect("derived");
+    let breakout = one(&out, "kr-breakout");
+    assert_eq!(
+        breakout.values[derived::DETECTED_AT_NS],
+        fixed(detected_at, 0)
+    );
+}
+
+/// The 52-week detector evaluates on 252 bars and not on 251: a breakout on
+/// exactly 252 names it, and carries no base; one bar fewer reads `false`
+/// (the rectangle, warm since 60 bars, does not fire on this series).
+#[test]
+fn the_52_week_detector_waits_for_its_252_bars() {
+    let series = momentum_base();
+    let full = &series[8..];
+    let short = &series[9..];
+    assert_eq!((full.len(), short.len()), (252, 251));
+    assert!(momentum_52w(&bars_of(full)).expect("kernel").is_some());
+    assert_eq!(rectangle(&bars_of(full)).expect("kernel"), None);
+    // Nothing fires anywhere in the short series' live window.
+    for end in short.len() - 5..=short.len() {
+        let window = bars_of(&short[..end]);
+        assert_eq!(momentum_52w(&window).expect("kernel"), None, "bar {end}");
+        assert_eq!(rectangle(&window).expect("kernel"), None, "bar {end}");
+    }
+
+    let mut all = rows(MOM, &days_ending(BREAKOUT_DAY, 252), full);
+    all.extend(rows(MOM_SHORT, &days_ending(BREAKOUT_DAY, 251), short));
+    let mut world = World::new(&all);
+    let evening = kst(BREAKOUT_DAY, 20, 0);
+    world.until(evening);
+    let mut derivation = world.derivation(0);
+
+    let out = derivation
+        .on_view(&view(MarketId::Kr, MOM, evening, vec![]), &world.bars)
+        .expect("derived");
+    let breakout = one(&out, "kr-breakout");
+    assert_eq!(
+        keys(breakout),
+        BTreeSet::from([
+            derived::BREAKOUT_LEVEL,
+            derived::DETECTED_AT_NS,
+            derived::BREAKOUT_DETECTOR,
+            derived::BREAKOUT_DETECTED,
+        ]),
+        "no base: the 52-week detector stamps none"
+    );
+    assert_eq!(breakout.codes[derived::BREAKOUT_DETECTOR], "MOMENTUM_52W");
+    assert_eq!(breakout.values[derived::BREAKOUT_LEVEL], fixed(10_000, 0));
+
+    let out = derivation
+        .on_view(&view(MarketId::Kr, MOM_SHORT, evening, vec![]), &world.bars)
+        .expect("derived");
+    let breakout = one(&out, "kr-breakout");
+    assert_eq!(keys(breakout), BTreeSet::from([derived::BREAKOUT_DETECTED]));
+    assert!(!breakout.flags[derived::BREAKOUT_DETECTED]);
+}
+
+/// Both detectors on one bar merge like the legacy ranker: the highest level
+/// — here a tie, which keeps the first detector — and the lowest base.
+#[test]
+fn both_detectors_on_one_bar_merge_like_the_legacy_ranker() {
+    let mut series: Vec<Row> = Vec::new();
+    let mut prev = 6_000;
+    for i in 0..130_i64 {
+        let close = 6_000 + (i * 900) / 129;
+        series.push(bar_row(prev, close, 5, 100_000));
+        prev = close;
+    }
+    series.extend(rectangle_base());
+    let bars = bars_of(&series);
+    let momentum = momentum_52w(&bars)
+        .expect("kernel")
+        .expect("a 52-week breakout");
+    let rectangle = rectangle(&bars).expect("kernel").expect("a box breakout");
+    assert_eq!(momentum.breakout_level, fixed(10_000, 0));
+    assert_eq!(momentum.base_low, None);
+    assert_eq!(rectangle.breakout_level, fixed(10_000, 0));
+    assert_eq!(rectangle.base_low, Some(fixed(9_000, 0)));
+
+    let mut world = World::new(&rows(
+        BOTH,
+        &days_ending(BREAKOUT_DAY, series.len()),
+        &series,
+    ));
+    let evening = kst(BREAKOUT_DAY, 20, 0);
+    world.until(evening);
+    let out = world
+        .derivation(0)
+        .on_view(&view(MarketId::Kr, BOTH, evening, vec![]), &world.bars)
+        .expect("derived");
+    let breakout = one(&out, "kr-breakout");
+    assert_eq!(breakout.codes[derived::BREAKOUT_DETECTOR], "MOMENTUM_52W");
+    assert_eq!(breakout.values[derived::BREAKOUT_LEVEL], fixed(10_000, 0));
+    assert_eq!(breakout.values[derived::BASE_LOW], fixed(9_000, 0));
+}
+
+/// The zones are `nearest_support_zone` on the day's key levels — the weeks
+/// before the day's own, the day's close, `ATR(14)` and the day's detections
+/// — below the close, then below each completed hour's close; with nothing
+/// below, only the anchor is published; an hour that ended before the day's
+/// close is never judged on that close's levels.
+#[test]
+fn zones_are_the_nearest_support_below_the_close_and_follow_each_hour() {
+    let (mut world, series) = rectangle_world();
+    let evening = kst(BREAKOUT_DAY, 20, 0);
+    world.until(evening);
+    let calendar = world.truth.calendar_handle(MarketId::Kr);
+
+    // The oracle: the same kernels over the same lanes.
+    let lane = world
+        .bars
+        .bars(RECT, Timeframe::D1, 129)
+        .expect("the lane")
+        .to_vec();
+    assert!(
+        lane.iter()
+            .zip(bars_of(&series[..129]))
+            .all(|(held, fixture)| held.close() == fixture.close() && held.low() == fixture.low()),
+        "the store holds the fixture"
+    );
+    let weeks_held = world.bars.completed_len(RECT, Timeframe::W1);
+    let all_weeks = world
+        .bars
+        .bars(RECT, Timeframe::W1, weeks_held)
+        .expect("weeks")
+        .to_vec();
+    let week_start = session_interval(Timeframe::W1, calendar.as_ref(), date(BREAKOUT_DAY))
+        .expect("known")
+        .expect("a week")
+        .start_ns;
+    let weeks: Vec<Bar> = all_weeks
+        .into_iter()
+        .filter(|bar| bar.ts_ns() < week_start)
+        .collect();
+    let atr = wilder_atr(&lane, 14).expect("kernel").expect("warm");
+    let today: Vec<_> = [
+        momentum_52w(&lane).expect("kernel"),
+        rectangle(&lane).expect("kernel"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let close = fixed(10_100, 0);
+    let levels = build_key_levels(
+        &KeyLevelInputs {
+            d1: &lane,
+            w1: &weeks,
+            price: close,
+            atr: Some(atr),
+            detections: &today,
+        },
+        None,
+    )
+    .expect("key levels");
+    let zone_at = |anchor: Fixed| {
+        nearest_support_zone(&levels, anchor, Some(atr), None, false).expect("kernel")
+    };
+
+    let mut derivation = world.derivation(0);
+    // An hour of the day, delivered with the day: its close is older than the
+    // day's levels, so it is not re-anchored on them.
+    let out = derivation
+        .on_view(
+            &view(
+                MarketId::Kr,
+                RECT,
+                evening,
+                vec![hour_bar(RECT, kst(BREAKOUT_DAY, 14, 0), 10_000)],
+            ),
+            &world.bars,
+        )
+        .expect("derived");
+    let zones = one(&out, "kr-zones");
+    let zone = zone_at(close).expect("support below the breakout close");
+    assert_eq!(zones.occurred_at_ns, kst(BREAKOUT_DAY, 15, 30));
+    assert_eq!(zones.values[derived::ZONE_ANCHOR], close);
+    assert_eq!(zones.values[derived::ZONE_LO], zone.lo);
+    assert_eq!(zones.values[derived::ZONE_HI], zone.hi);
+    assert_eq!(zones.codes[derived::ZONE_ROLE], zone.role.label());
+
+    // The next morning's first hour.
+    let hour_end = kst(AFTER_DAYS[0], 10, 0);
+    let out = derivation
+        .on_view(
+            &view(
+                MarketId::Kr,
+                RECT,
+                hour_end + 2 * NS,
+                vec![hour_bar(RECT, hour_end, 9_950)],
+            ),
+            &world.bars,
+        )
+        .expect("derived");
+    let zones = one(&out, "kr-zones");
+    let zone = zone_at(fixed(9_950, 0)).expect("support below the hour");
+    assert_eq!(zones.occurred_at_ns, hour_end);
+    assert_eq!(zones.available_at_ns, hour_end);
+    assert_eq!(zones.ingested_at_ns, hour_end + 2 * NS);
+    assert_eq!(zones.values[derived::ZONE_LO], zone.lo);
+    assert_eq!(zones.values[derived::ZONE_HI], zone.hi);
+
+    // An hour closing under every level: the anchor alone.
+    let low_end = kst(AFTER_DAYS[0], 11, 0);
+    let out = derivation
+        .on_view(
+            &view(
+                MarketId::Kr,
+                RECT,
+                low_end + 2 * NS,
+                vec![hour_bar(RECT, low_end, 1_000)],
+            ),
+            &world.bars,
+        )
+        .expect("derived");
+    assert_eq!(zone_at(fixed(1_000, 0)), None);
+    let zones = one(&out, "kr-zones");
+    assert_eq!(keys(zones), BTreeSet::from([derived::ZONE_ANCHOR]));
+    assert_eq!(zones.values[derived::ZONE_ANCHOR], fixed(1_000, 0));
+}
+
+/// 100 daily bars from Monday 2025-01-06 to Friday 2025-05-23 — twenty ISO
+/// weeks — on a rising 30-day wave whose troughs fall on Fridays; the last
+/// day dips under the troughs' trend line (and its zone), so the only
+/// support below its close is the weekly swing low of the last trough's week.
+fn weekly_wave() -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut prev = 10_000;
+    for i in 0..100_i64 {
+        let phase = (i + 21) % 30;
+        let wave = if phase < 15 { phase } else { 30 - phase } * 133;
+        let mut close = 10_000 + 10 * i + wave;
+        if i == 99 {
+            close -= 200;
+        }
+        rows.push(bar_row(prev, close, 5, 100_000));
+        prev = close;
+    }
+    rows
+}
+
+/// Zones read the completed weeks **before** the day's own (the legacy drops
+/// the latest week, `weekly_bars.py:102-122`): a Friday whose week's bar is
+/// already in the store — a backfill, a restart — reads the levels a
+/// continuous run read before that week's bar existed. Here the difference
+/// is the whole weekly source: 19 weeks are under its 20-week minimum.
+#[test]
+fn zones_read_the_weeks_before_the_days_own() {
+    let series = weekly_wave();
+    let days = days_ending("2025-05-23", series.len());
+    assert_eq!(days[0], date("2025-01-06"));
+    let mut world = World::new(&rows(WAVE, &days, &series));
+    let evening = kst("2025-05-23", 20, 0);
+    world.until(evening);
+    let weeks = world
+        .bars
+        .bars(WAVE, Timeframe::W1, 20)
+        .expect("twenty weeks")
+        .to_vec();
+    assert_eq!(
+        weeks[19].ts_ns(),
+        kst("2025-05-19", 9, 0),
+        "the day's own week"
+    );
+    let lane = world
+        .bars
+        .bars(WAVE, Timeframe::D1, 100)
+        .expect("the lane")
+        .to_vec();
+    let atr = wilder_atr(&lane, 14).expect("kernel").expect("warm");
+    let close = fixed(10_790, 0);
+    let levels = |weeks: &[Bar]| {
+        build_key_levels(
+            &KeyLevelInputs {
+                d1: &lane,
+                w1: weeks,
+                price: close,
+                atr: Some(atr),
+                detections: &[],
+            },
+            None,
+        )
+        .expect("key levels")
+    };
+    let (before, with_own) = (levels(&weeks[..19]), levels(&weeks));
+    let zone =
+        |levels| nearest_support_zone(&levels, close, Some(atr), None, false).expect("kernel");
+    let (sliced, unsliced) = (zone(before), zone(with_own));
+    assert!(before.weekly_support.is_none() && with_own.weekly_support.is_some());
+    assert_ne!(sliced, unsliced, "the fixture tells the two apart");
+
+    let out = world
+        .derivation(0)
+        .on_view(&view(MarketId::Kr, WAVE, evening, vec![]), &world.bars)
+        .expect("derived");
+    let zones = one(&out, "kr-zones");
+    assert_eq!(zones.values[derived::ZONE_ANCHOR], close);
+    assert_eq!(
+        zones.values.get(derived::ZONE_LO).copied(),
+        sliced.as_ref().map(|zone| zone.lo)
+    );
+    assert_eq!(
+        zones.values.get(derived::ZONE_HI).copied(),
+        sliced.as_ref().map(|zone| zone.hi)
+    );
+}
+
+// ── session activity ────────────────────────────────────────────────────────
+
+/// The session-activity world: 25 flat days for two instruments, 19 and 20
+/// for two more, warmed through the Friday before the session.
+fn session_world() -> World {
+    let mut all = rows(FLOW, &days_ending(HISTORY_END, 25), &flat(25));
+    // FLOW's own session day, on three times the volume: knowable from
+    // 16:05 that day, and never part of that session's baseline.
+    all.extend(rows(
+        FLOW,
+        &[date(SESSION)],
+        &[[50_000, 50_100, 49_900, 50_000, 3_000_000]],
+    ));
+    all.extend(rows(OTHER, &days_ending(HISTORY_END, 25), &flat(25)));
+    all.extend(rows(THIN, &days_ending(HISTORY_END, 19), &flat(19)));
+    all.extend(rows(ENOUGH, &days_ending(HISTORY_END, 20), &flat(20)));
+    // LATE's last history day reached the lake only at 10:30 on the session.
+    let mut late = rows(LATE, &days_ending(HISTORY_END, 25), &flat(25));
+    let last = late.last_mut().expect("rows");
+    last.pit_available_at_ns = kst(SESSION, 10, 30);
+    last.ingested_at_ns = Some(kst(SESSION, 10, 30) + NS);
+    all.extend(late);
+    let mut world = World::new(&all);
+    world.until(kst(HISTORY_END, 20, 0));
+    world
+}
+
+/// The pace the kernel computes for `volume` measured at `at_ns`.
+fn pace(world: &World, volume: i64, at_ns: i64) -> Fixed {
+    let calendar = world.truth.calendar_handle(MarketId::Kr);
+    rvol_pace(
+        Some(fixed(volume, 0)),
+        Some(fixed(1_000_000, 0)),
+        session_elapsed_fraction(calendar.as_ref(), MarketId::Kr, at_ns),
+    )
+    .expect("kernel")
+    .expect("a pace")
+}
+
+/// Checks one session-activity fact against its volume, turnover and pace.
+fn assert_activity(
+    world: &World,
+    fact: &NormalizedFact,
+    measured_at_ns: i64,
+    session_day: &str,
+    volume: i64,
+    turnover: Option<i64>,
+) {
+    let rvol = pace(world, volume, measured_at_ns);
+    assert_eq!(fact.route, "kr-session");
+    assert_eq!(fact.provider.as_str(), KIS);
+    assert_eq!(fact.occurred_at_ns, measured_at_ns);
+    assert_eq!(fact.values[derived::SESSION_VOLUME], fixed(volume, 0));
+    assert_eq!(
+        fact.values.get(derived::SESSION_TURNOVER).copied(),
+        turnover.map(|raw| fixed(raw, 0))
+    );
+    assert_eq!(
+        fact.values[derived::TURNOVER_FLOOR],
+        fixed(5_000_000_000, 0)
+    );
+    assert_eq!(fact.codes[derived::TURNOVER_FLOOR_BASIS], "fixed_fallback");
+    assert_eq!(
+        fact.values[derived::SESSION_START_NS],
+        fixed(kst(session_day, 9, 0), 0)
+    );
+    assert_eq!(fact.values[derived::TICK_RVOL], rvol);
+    assert_eq!(
+        fact.codes.get(derived::RVOL_BAND).map(String::as_str),
+        rvol_band(rvol, &RVOL_BANDS_COLD_START).map(|band| band.code())
+    );
+}
+
+/// Each admitted print publishes the regular-session pace at its end: the
+/// session's summed volume and turnover over the 20-day baseline, the fixed
+/// floor with its basis, the band; a correction of the latest print replaces
+/// it as the next revision; a print outside continuous matching publishes
+/// nothing and adds nothing.
+#[test]
+fn session_activity_is_the_regular_session_pace_at_each_print() {
+    let world = session_world();
+    let mut derivation = world.derivation(0);
+
+    let first = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
+    let out = derivation
+        .on_view(&printed(&first), &world.bars)
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_activity(
+        &world,
+        fact,
+        first.occurred_at_ns,
+        SESSION,
+        10_000,
+        Some(500_000_000),
+    );
+    // 10,000 / 1,000,000 / 0.05 (the elapsed floor) = 0.2: WEAK.
+    assert_eq!(fact.values[derived::TICK_RVOL], fixed(2_000, 4));
+    assert_eq!(fact.codes[derived::RVOL_BAND], "WEAK");
+    assert_eq!(fact.available_at_ns, first.occurred_at_ns);
+    assert_eq!(fact.ingested_at_ns, first.occurred_at_ns + 200_000_000);
+    assert_eq!(fact.quality, Quality::Healthy);
+    assert_eq!(fact.revision, 0);
+
+    let second = print(FLOW, kst(SESSION, 10, 57), 50_100, 590_000);
+    let out = derivation
+        .on_view(&printed(&second), &world.bars)
+        .expect("derived");
+    let turnover = 500_000_000 + 50_100 * 590_000;
+    assert_activity(
+        &world,
+        one(&out, "kr-session"),
+        second.occurred_at_ns,
+        SESSION,
+        600_000,
+        Some(turnover),
+    );
+    assert_eq!(
+        one(&out, "kr-session").codes[derived::RVOL_BAND],
+        "CONFIRMED"
+    );
+
+    // A late tick corrects the latest print.
+    let mut correction = print(FLOW, kst(SESSION, 10, 57), 50_100, 600_000);
+    correction.revision = 1;
+    let out = derivation
+        .on_view(&printed(&correction), &world.bars)
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_eq!(fact.revision, 1);
+    assert_activity(
+        &world,
+        fact,
+        correction.occurred_at_ns,
+        SESSION,
+        610_000,
+        Some(500_000_000 + 50_100 * 600_000),
+    );
+    // The same view again: nothing.
+    assert!(
+        derivation
+            .on_view(&printed(&correction), &world.bars)
+            .expect("derived")
+            .is_empty()
+    );
+
+    // The closing auction prints outside continuous matching.
+    let auction = print(FLOW, kst(SESSION, 15, 25), 50_200, 7_777);
+    let out = derivation
+        .on_view(&printed(&auction), &world.bars)
+        .expect("derived");
+    assert!(on(&out, "kr-session").iter().all(|fact| {
+        fact.occurred_at_ns != auction.occurred_at_ns
+            && fact.values[derived::SESSION_VOLUME] == fixed(610_000, 0)
+    }));
+}
+
+/// Session turnover is published at the market money scale — whole won —
+/// floored when the prints carry a finer grid, so a floor comparison never
+/// passes on a rounded-up sum.
+#[test]
+fn session_turnover_is_floored_onto_the_money_scale() {
+    let world = session_world();
+    let mut derivation = world.derivation(0);
+    let mut fine = print(ENOUGH, kst(SESSION, 10, 0), 0, 3);
+    for field in ["open", "high", "low", "close"] {
+        fine.values.insert(field.to_string(), fixed(500_005, 1));
+    }
+    // 50,000.5 × 3 = 150,001.5 won.
+    fine.values
+        .insert("turnover".to_string(), fixed(1_500_015, 1));
+    let out = derivation
+        .on_view(&printed(&fine), &world.bars)
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_eq!(fact.values[derived::SESSION_TURNOVER], fixed(150_001, 0));
+    assert_eq!(fact.values[derived::SESSION_VOLUME], fixed(3, 0));
+}
+
+/// A store warmed past the view — history ingested after the view's instant —
+/// derives nothing from that history: no daily facts from a daily bar not yet
+/// ingested, no session activity on a baseline whose latest day was not.
+/// From the instant it was ingested on, both are derived.
+#[test]
+fn a_store_warmed_past_the_view_derives_nothing_from_it() {
+    let mut world = session_world();
+    world.until(kst(SESSION, 11, 0));
+    assert_eq!(world.bars.completed_len(LATE, Timeframe::D1), 25);
+    let mut derivation = world.derivation(0);
+    let out = derivation
+        .on_view(
+            &printed(&print(LATE, kst(SESSION, 10, 0), 50_000, 4_000)),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(out.is_empty(), "{out:?}");
+
+    // The same view carries the session's first hour, which completed at
+    // 10:00 — before its day's levels were knowable at 10:30.
+    let out = derivation
+        .on_view(
+            &view(
+                MarketId::Kr,
+                LATE,
+                kst(SESSION, 10, 31),
+                vec![hour_bar(LATE, kst(SESSION, 10, 0), 50_000)],
+            ),
+            &world.bars,
+        )
+        .expect("derived");
+    assert_eq!(one(&out, "kr-atr").occurred_at_ns, kst(HISTORY_END, 15, 30));
+    assert_eq!(one(&out, "kr-atr").available_at_ns, kst(SESSION, 10, 30));
+    let activity = one(&out, "kr-session");
+    assert_eq!(activity.occurred_at_ns, kst(SESSION, 10, 30));
+    assert_eq!(activity.values[derived::SESSION_VOLUME], fixed(4_000, 0));
+    assert_eq!(activity.available_at_ns, kst(SESSION, 10, 30));
+    let hour_zones = on(&out, "kr-zones")
+        .into_iter()
+        .find(|fact| fact.occurred_at_ns == kst(SESSION, 10, 0))
+        .expect("the hour's zones");
+    assert_eq!(hour_zones.available_at_ns, kst(SESSION, 10, 30));
+}
+
+/// A quiet instrument is re-measured at each `M15` boundary a view passes —
+/// any instrument's view — from its accumulator, clocked at the boundary;
+/// once per boundary. A print delivered after a later measurement is not
+/// published at its own older instant, but it counts from then on; and a
+/// session's baseline never includes the session's own daily bar.
+#[test]
+fn a_quiet_instrument_is_remeasured_at_each_m15_boundary() {
+    let mut world = session_world();
+    let mut derivation = world.derivation(0);
+    let last = print(FLOW, kst(SESSION, 10, 57), 50_000, 600_000);
+    derivation
+        .on_view(&printed(&last), &world.bars)
+        .expect("derived");
+
+    // Another instrument's view at 11:15:30.
+    let passing = kst(SESSION, 11, 15) + 30 * NS;
+    let out = derivation
+        .on_view(&view(MarketId::Kr, OTHER, passing, vec![]), &world.bars)
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_eq!(fact.instrument, FLOW);
+    assert_activity(
+        &world,
+        fact,
+        kst(SESSION, 11, 15),
+        SESSION,
+        600_000,
+        Some(50_000 * 600_000),
+    );
+    assert_eq!(fact.available_at_ns, kst(SESSION, 11, 15));
+    assert_eq!(fact.ingested_at_ns, passing);
+
+    // A print of 11:14:58 delivered only at 11:15:40: older than the 11:15
+    // measurement, so not published at its own instant.
+    let mut late = print(FLOW, kst(SESSION, 11, 14) + 58 * NS, 50_000, 1_000);
+    late.available_at_ns = kst(SESSION, 11, 15) + 39 * NS;
+    late.ingested_at_ns = late.available_at_ns;
+    let out = derivation
+        .on_view(
+            &view(
+                MarketId::Kr,
+                FLOW,
+                kst(SESSION, 11, 15) + 40 * NS,
+                vec![late],
+            ),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(on(&out, "kr-session").is_empty(), "{out:?}");
+
+    // The same boundary again: nothing; the next one: once more, the late
+    // print counted.
+    let out = derivation
+        .on_view(
+            &view(MarketId::Kr, OTHER, kst(SESSION, 11, 20), vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(on(&out, "kr-session").is_empty());
+    let out = derivation
+        .on_view(
+            &view(MarketId::Kr, OTHER, kst(SESSION, 11, 30) + NS, vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_activity(
+        &world,
+        fact,
+        kst(SESSION, 11, 30),
+        SESSION,
+        601_000,
+        Some(50_000 * 601_000),
+    );
+    assert_eq!(fact.available_at_ns, kst(SESSION, 11, 30));
+
+    // After the session's completion — with the session's own daily bar in
+    // the store — re-measured at the completion, once, on the 20 days
+    // before it.
+    world.until(kst(SESSION, 17, 0));
+    assert_eq!(world.bars.completed_len(FLOW, Timeframe::D1), 26);
+    let out = derivation
+        .on_view(
+            &view(MarketId::Kr, OTHER, kst(SESSION, 18, 0), vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_eq!(fact.occurred_at_ns, kst(SESSION, 15, 30));
+    // The whole session elapsed: the raw ratio 601,000 / 1,000,000.
+    assert_eq!(fact.values[derived::TICK_RVOL], fixed(6_010, 4));
+}
+
+/// A new session never reads the previous one's totals: before the
+/// instrument prints in it, a boundary measures the new session with nothing
+/// admitted (the old accumulator is refused, not paired with the new clock);
+/// a pre-market print opens it with nothing; the first admitted print counts
+/// from zero.
+#[test]
+fn a_new_session_never_reuses_the_previous_sessions_totals() {
+    let world = session_world();
+    let mut derivation = world.derivation(0);
+    derivation
+        .on_view(
+            &printed(&print(FLOW, kst(SESSION, 10, 0), 50_000, 600_000)),
+            &world.bars,
+        )
+        .expect("derived");
+
+    let out = derivation
+        .on_view(
+            &view(
+                MarketId::Kr,
+                OTHER,
+                kst(NEXT_SESSION, 9, 15) + 10 * NS,
+                vec![],
+            ),
+            &world.bars,
+        )
+        .expect("derived");
+    let fact = one(&out, "kr-session");
+    assert_eq!(fact.occurred_at_ns, kst(NEXT_SESSION, 9, 15));
+    assert_eq!(
+        fact.values[derived::SESSION_START_NS],
+        fixed(kst(NEXT_SESSION, 9, 0), 0)
+    );
+    assert_eq!(fact.values[derived::SESSION_VOLUME], fixed(0, 0));
+    assert_eq!(fact.values[derived::SESSION_TURNOVER], fixed(0, 0));
+    assert_eq!(fact.values[derived::TICK_RVOL], fixed(0, 4));
+    assert!(
+        !fact.codes.contains_key(derived::RVOL_BAND),
+        "zero is unknown"
+    );
+    assert_eq!(fact.quality, Quality::Healthy);
+
+    // A pre-market print opens the session and adds nothing.
+    let mut fresh = world.derivation(0);
+    fresh
+        .on_view(
+            &printed(&print(FLOW, kst(SESSION, 10, 0), 50_000, 600_000)),
+            &world.bars,
+        )
+        .expect("derived");
+    let premarket = print(FLOW, kst(NEXT_SESSION, 8, 40), 50_000, 3_000);
+    let out = fresh
+        .on_view(&printed(&premarket), &world.bars)
+        .expect("derived");
+    assert!(on(&out, "kr-session").is_empty());
+    let out = fresh
+        .on_view(
+            &view(
+                MarketId::Kr,
+                OTHER,
+                kst(NEXT_SESSION, 9, 15) + 10 * NS,
+                vec![],
+            ),
+            &world.bars,
+        )
+        .expect("derived");
+    assert_eq!(
+        one(&out, "kr-session").values[derived::SESSION_VOLUME],
+        fixed(0, 0)
+    );
+    let first = print(FLOW, kst(NEXT_SESSION, 9, 20), 50_000, 5_000);
+    let out = fresh
+        .on_view(&printed(&first), &world.bars)
+        .expect("derived");
+    assert_activity(
+        &world,
+        one(&out, "kr-session"),
+        first.occurred_at_ns,
+        NEXT_SESSION,
+        5_000,
+        Some(250_000_000),
+    );
+}
+
+/// What the sums miss is marked: a DEGRADED print degrades the rest of its
+/// session, a served print that cannot be read marks its session, a session
+/// that opened before the derivation's tape began is DEGRADED, and a print
+/// without traded value leaves the turnover absent for the session — each
+/// only for its own session.
+#[test]
+fn session_quality_marks_what_the_sums_miss() {
+    let world = session_world();
+    let healthy = |minute: u32, day: &str| print(FLOW, kst(day, 10, minute), 50_000, 1_000);
+    // The activity measured at a print's own end (a view may also pass a
+    // boundary and re-measure).
+    let at_print = |derivation: &mut Derivation, fact: &NormalizedFact| {
+        derivation
+            .on_view(&printed(fact), &world.bars)
+            .expect("derived")
+            .into_iter()
+            .find(|out| out.route == "kr-session" && out.occurred_at_ns == fact.occurred_at_ns)
+    };
+
+    // A DEGRADED print.
+    let mut derivation = world.derivation(0);
+    let mut degraded = healthy(0, SESSION);
+    degraded.quality = Quality::Degraded;
+    for (fact, expected) in [
+        (degraded, Quality::Degraded),
+        (healthy(1, SESSION), Quality::Degraded),
+        (healthy(0, NEXT_SESSION), Quality::Healthy),
+    ] {
+        let activity = at_print(&mut derivation, &fact).expect("measured");
+        assert_eq!(activity.quality, expected);
+    }
+
+    // A served print missing its volume: never measured, and its session's
+    // later measurements are DEGRADED.
+    let mut derivation = world.derivation(0);
+    let mut unreadable = healthy(0, SESSION);
+    unreadable.values.remove("volume");
+    assert_eq!(at_print(&mut derivation, &unreadable), None);
+    for (fact, expected) in [
+        (healthy(1, SESSION), Quality::Degraded),
+        (healthy(0, NEXT_SESSION), Quality::Healthy),
+    ] {
+        let activity = at_print(&mut derivation, &fact).expect("measured");
+        assert_eq!(activity.quality, expected);
+    }
+    // One missing its volume before the open: continuous matching would
+    // never have admitted it, so the session's sums miss nothing.
+    let mut derivation = world.derivation(0);
+    let mut premarket = print(FLOW, kst(SESSION, 8, 40), 50_000, 1_000);
+    premarket.values.remove("volume");
+    assert_eq!(at_print(&mut derivation, &premarket), None);
+    let activity = at_print(&mut derivation, &healthy(0, SESSION)).expect("measured");
+    assert_eq!(activity.quality, Quality::Healthy);
+
+    // The tape began after the session opened.
+    let mut late = world.derivation(kst(SESSION, 9, 30));
+    for (fact, expected) in [
+        (healthy(0, SESSION), Quality::Degraded),
+        (healthy(0, NEXT_SESSION), Quality::Healthy),
+    ] {
+        let activity = at_print(&mut late, &fact).expect("measured");
+        assert_eq!(activity.quality, expected);
+    }
+
+    // A print without traded value.
+    let mut derivation = world.derivation(0);
+    let mut valueless = healthy(0, SESSION);
+    valueless.values.remove("turnover");
+    for (fact, turnover) in [
+        (valueless, None),
+        (healthy(1, SESSION), None),
+        (healthy(0, NEXT_SESSION), Some(fixed(50_000_000, 0))),
+    ] {
+        let activity = at_print(&mut derivation, &fact).expect("measured");
+        assert_eq!(
+            activity.values.get(derived::SESSION_TURNOVER).copied(),
+            turnover
+        );
+    }
+}
+
+/// Admits flat US daily bars of `APPLE` — every weekday of 2025-07-28 ..=
+/// 2025-08-29, a month without a NYSE holiday — straight into `bars`.
+fn us_history(bars: &mut BarStore) {
+    let mut day = date("2025-07-28");
+    while day <= date("2025-08-29") {
+        if day.weekday().num_days_from_monday() < 5 {
+            let received = at(day, 16, 30, EDT);
+            let fact = NormalizedFact {
+                provider: provider(NYSE),
+                route: "us-d1".to_string(),
+                instrument: APPLE.to_string(),
+                market: MarketId::Us,
+                occurred_at_ns: at(day, 16, 0, EDT),
+                available_at_ns: received,
+                ingested_at_ns: received + NS,
+                revision: 0,
+                quality: Quality::Healthy,
+                values: BTreeMap::from([
+                    ("open".to_string(), fixed(23_000, 0)),
+                    ("high".to_string(), fixed(23_100, 0)),
+                    ("low".to_string(), fixed(22_900, 0)),
+                    ("close".to_string(), fixed(23_000, 0)),
+                    ("volume".to_string(), fixed(1_000, 0)),
+                ]),
+                codes: BTreeMap::new(),
+                flags: BTreeMap::new(),
+            };
+            bars.admit(&CapabilityId("OHLCV.D1".into()), &fact, received + NS)
+                .expect("a US daily bar");
+        }
+        day = day.succ_opt().expect("next day");
+    }
+}
+
+/// Session activity waits for its baseline — 20 completed days before the
+/// session — and is never published for a US instrument, warm or not.
+#[test]
+fn session_activity_waits_for_its_baseline_and_is_kr_only() {
+    let mut world = session_world();
+    // APPLE's baseline is warm: C18 is all that keeps it silent.
+    us_history(&mut world.bars);
+    assert!(world.bars.completed_len(APPLE, Timeframe::D1) >= 20);
+    let mut derivation = world.derivation(0);
+    let thin = derivation
+        .on_view(
+            &printed(&print(THIN, kst(SESSION, 10, 0), 50_000, 1_000)),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(on(&thin, "kr-session").is_empty(), "19 days");
+    let enough = derivation
+        .on_view(
+            &printed(&print(ENOUGH, kst(SESSION, 10, 0), 50_000, 1_000)),
+            &world.bars,
+        )
+        .expect("derived");
+    assert_eq!(on(&enough, "kr-session").len(), 1, "20 days");
+
+    // US prints through its session and past a boundary: nothing, although
+    // the US session-activity route is declared.
+    let mut us = world.derivation(0);
+    for minute in [30, 44, 46] {
+        let out = us
+            .on_view(
+                &printed(&print(APPLE, edt(NEXT_SESSION, 9, minute), 23_000, 100)),
+                &world.bars,
+            )
+            .expect("derived");
+        assert!(out.is_empty(), "{out:?}");
+    }
+    let out = us
+        .on_view(
+            &view(MarketId::Us, APPLE, edt(NEXT_SESSION, 10, 0), vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(out.is_empty(), "{out:?}");
+}
+
+// ── refusals, determinism, and the loop through common truth ────────────────
+
+/// A refused view changes nothing: the derivation continues exactly as if it
+/// had never seen it.
+#[test]
+fn a_refused_view_changes_nothing() {
+    let world = session_world();
+    let first = print(FLOW, kst(SESSION, 9, 30), 50_000, 10_000);
+    let later = print(FLOW, kst(SESSION, 10, 57), 50_000, 20_000);
+    // A print on another price grid: the session cannot sum it.
+    let mut off_grid = print(FLOW, kst(SESSION, 10, 0), 50_000, 1);
+    for field in ["open", "high", "low", "close", "turnover"] {
+        let value = off_grid.values[field];
+        off_grid
+            .values
+            .insert(field.to_string(), fixed(value.raw() * 10, 1));
+    }
+
+    let mut refused = world.derivation(0);
+    refused
+        .on_view(&printed(&first), &world.bars)
+        .expect("derived");
+    assert!(refused.on_view(&printed(&off_grid), &world.bars).is_err());
+    let after_refusal = refused
+        .on_view(&printed(&later), &world.bars)
+        .expect("derived");
+
+    let mut clean = world.derivation(0);
+    clean
+        .on_view(&printed(&first), &world.bars)
+        .expect("derived");
+    let without = clean
+        .on_view(&printed(&later), &world.bars)
+        .expect("derived");
+    assert_eq!(after_refusal, without);
+    assert!(!after_refusal.is_empty());
+}
+
+/// Writes `facts` as JSON lines to `<CARGO_TARGET_TMPDIR>/wpc/<name>.jsonl`
+/// — the re-checkable record of an end-to-end run — and returns the path.
+fn artifact(name: &str, facts: &[NormalizedFact]) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wpc");
+    fs::create_dir_all(&dir).expect("artifact directory");
+    let path = dir.join(format!("{name}.jsonl"));
+    let lines: Vec<String> = facts
+        .iter()
+        .map(|fact| serde_json::to_string(fact).expect("a fact serializes"))
+        .collect();
+    fs::write(&path, lines.join("\n") + "\n").expect("artifact written");
+    path
+}
+
+/// The loop a runner drives — drain, observe, derive, publish, drain again —
+/// over prints admitted to common truth: the derived facts are drained into
+/// views like any other and served once their route has proven itself
+/// (fault-profile hysteresis 2); the loop converges; and two runs over the
+/// same inputs yield the same derived facts and the same views. The first
+/// run's derived facts are left in `wpc/derive_e2e.jsonl` (target tmp) and the
+/// second run is judged against that file.
+#[test]
+fn the_derived_facts_run_through_common_truth() {
+    let run = || {
+        let world = session_world();
+        let mut truth = composition(&world.doc)
+            .with_bar_lanes(&[Timeframe::H1], SessionPolicy::RegularOnly)
+            .and_then(RuntimeComposition::with_weekly_from_daily)
+            .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
+            .expect("declared");
+        let mut bars = world.bars;
+        let mut derivation =
+            Derivation::new(&truth, &bars, kst(SESSION, 8, 0)).expect("a derivation");
+        let mut published = Vec::new();
+        let mut fingerprints = Vec::new();
+        for (minute, volume) in [(0, 10_000), (1, 20_000), (2, 30_000), (16, 40_000)] {
+            let fact = print(FLOW, kst(SESSION, 9, minute), 50_000, volume);
+            let now = fact.ingested_at_ns;
+            assert!(matches!(
+                truth.enqueue(fact, time(now)).expect("admitted"),
+                Admission::Queued
+            ));
+            let mut rounds = 0;
+            loop {
+                let views = truth.drain(time(now)).expect("drained");
+                if views.is_empty() {
+                    break;
+                }
+                rounds += 1;
+                assert!(rounds <= 3, "the loop converges");
+                for view in &views {
+                    let _ = bars.observe(view);
+                    fingerprints.push(view.semantic_fingerprint().expect("fingerprint"));
+                    let facts = derivation.on_view(view, &bars).expect("derived");
+                    published.extend(facts.iter().cloned());
+                    truth.publish_derived(facts, time(now)).expect("published");
+                }
+            }
+        }
+        let served = truth
+            .view(MarketId::Kr, FLOW, 0, kst(SESSION, 9, 17))
+            .expect("view");
+        (published, fingerprints, served)
+    };
+    let (published, fingerprints, served) = run();
+    // Daily facts of the latest backfilled day, and one activity per
+    // admitted print whose S1 fact was served (the first is not).
+    assert_eq!(on(&published, "kr-session").len(), 3);
+    assert_eq!(on(&published, "kr-atr").len(), 1);
+    let activity = &served.facts[&CapabilityId(derived::SESSION_ACTIVITY.to_string())];
+    assert_eq!(activity.values[derived::SESSION_VOLUME], fixed(90_000, 0));
+    assert_eq!(
+        served.capabilities[&CapabilityId(derived::SESSION_ACTIVITY.to_string())].quality,
+        Quality::Healthy
+    );
+    let recorded = artifact("derive_e2e", &published);
+    let (again, again_prints, again_served) = run();
+    let replayed: Vec<NormalizedFact> = fs::read_to_string(&recorded)
+        .expect("the artifact")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a recorded fact"))
+        .collect();
+    assert_eq!(again, replayed, "{}", recorded.display());
+    assert_eq!(fingerprints, again_prints);
+    assert_eq!(
+        served.semantic_fingerprint().expect("fingerprint"),
+        again_served.semantic_fingerprint().expect("fingerprint")
+    );
+}
+
+/// A derived datum has one source: a bar capability is never declared
+/// derived, a derived route takes nothing from outside, and
+/// `publish_derived` takes only the route's own facts — its market, its
+/// registered provider, PIT-valid — queuing nothing when one is refused. A
+/// derivation is refused a capability nothing derives and a store that can
+/// never hold what it reads.
+#[test]
+fn the_derived_routes_are_declared_and_closed_to_outside_facts() {
+    let doc = document(&ROUTES);
+    assert!(composition(&doc).with_derived_facts(&["OHLCV.D1"]).is_err());
+    assert_eq!(
+        declared(&doc)
+            .derived_routes()
+            .iter()
+            .map(|route| (route.route.as_str(), route.provider.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("kr-atr", KRX),
+            ("kr-avgvol", KRX),
+            ("kr-breakout", KRX),
+            ("kr-session", KIS),
+            ("kr-zones", KRX),
+            ("us-session", KIS),
+        ]
+    );
+
+    // Closed to outside facts; `publish_derived` takes its own only.
+    let world = session_world();
+    let mut truth = declared(&doc);
+    let now = kst(SESSION, 10, 0) + NS;
+    let fact = derivation_fact(&world, now);
+    let mut outside = fact.clone();
+    outside.provider = provider(KRX);
+    assert!(truth.enqueue(fact.clone(), time(now)).is_err());
+    for broken in [
+        {
+            let mut fact = fact.clone();
+            fact.route = "kr-d1".into();
+            fact
+        },
+        outside,
+        {
+            let mut fact = fact.clone();
+            fact.market = MarketId::Us;
+            fact
+        },
+        {
+            let mut fact = fact.clone();
+            fact.ingested_at_ns = now + NS;
+            fact
+        },
+    ] {
+        assert!(
+            truth
+                .publish_derived(vec![fact.clone(), broken], time(now))
+                .is_err()
+        );
+        assert!(
+            truth.drain(time(now)).expect("drained").is_empty(),
+            "nothing queued"
+        );
+    }
+    truth
+        .publish_derived(vec![fact], time(now))
+        .expect("its own fact");
+    assert_eq!(truth.drain(time(now)).expect("drained").len(), 1);
+
+    // The derivation's own refusals.
+    let bars = world.bars;
+    let swings = [ROUTES[0], ROUTES[2], ("kr-swings", "STRUCTURE.SWINGS", KRX)];
+    let with_swings = composition(&document(&swings))
+        .with_derived_facts(&["STRUCTURE.SWINGS"])
+        .expect("declared");
+    assert!(
+        Derivation::new(&with_swings, &bars, 0).is_err(),
+        "nothing derives it"
+    );
+    let truth = declared(&doc);
+    let no_weeks = BarStore::from_capabilities(&builtin())
+        .with_calendar(truth.calendar_handle(MarketId::Kr))
+        .expect("store");
+    assert!(
+        Derivation::new(&truth, &no_weeks, 0).is_err(),
+        "zones read weeks"
+    );
+    assert!(
+        Derivation::new(&truth, &BarStore::default(), 0).is_err(),
+        "no daily lane"
+    );
+}
+
+/// One session-activity fact a derivation publishes for `FLOW` at `now`.
+fn derivation_fact(world: &World, now: i64) -> NormalizedFact {
+    let mut derivation = world.derivation(0);
+    let fact = print(FLOW, now - NS - 200_000_000, 50_000, 1_000);
+    let out = derivation
+        .on_view(&printed(&fact), &world.bars)
+        .expect("derived");
+    one(&out, "kr-session").clone()
+}
+
+// ── the statistic → fixed rule ──────────────────────────────────────────────
+
+/// A statistic becomes the shortest decimal that reads back as the same
+/// `f64`, with at most six decimals — rounded half to even there — and no
+/// trailing zero; NaN and infinities are refused, and so is a value outside
+/// the fixed-point range.
+#[test]
+fn a_statistic_is_its_shortest_decimal_capped_at_six_places() {
+    for (value, raw, scale) in [
+        (165_000.0, 165_000, 0),
+        (1_234.5, 12_345, 1),
+        (0.1 + 0.2, 3, 1),
+        (1.234_567_89, 1_234_568, 6),
+        (0.000_012_5, 12, 6),
+        (0.000_013_5, 14, 6),
+        (0.000_000_4, 0, 0),
+        (-2.5, -25, 1),
+        (-0.0, 0, 0),
+        (1e15, 1_000_000_000_000_000, 0),
+    ] {
+        assert_eq!(
+            fixed_from_stat(value).expect("finite"),
+            fixed(raw, scale),
+            "{value}"
+        );
+    }
+    for refused in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e19] {
+        assert!(fixed_from_stat(refused).is_err(), "{refused}");
+    }
+}

@@ -8,8 +8,12 @@
 //! | anything else — no live detection, no completed primary bar, or a close below the level | `UNRESOLVED` |
 //!
 //! The detection itself is the hysteresis `STRATEGY.md` §3-5 asks for (BREAK →
-//! `PROVISIONAL` → ACCEPT → `COMMIT F02`): the detector fires only after a
-//! completed D1 close has crossed the boundary, which is the ACCEPT. The
+//! `PROVISIONAL` → ACCEPT → `COMMIT F02`): a detection is a completed D1
+//! close judged by a detector. The rectangle detector fires only once that
+//! close has crossed the boundary, which is the ACCEPT; the 52-week momentum
+//! detector may fire on a close up to 1 % under its level
+//! (`stock_data::structure::breakout`), and there the classifier's own
+//! primary-timeframe close `>=` the level is the ACCEPT. Either way the
 //! primary-timeframe close keeps the Family honest between two daily closes —
 //! a price back under the boundary no longer continues a breakout. v0 emits no
 //! other Family: an instrument that is not continuing a live breakout is

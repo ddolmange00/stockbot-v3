@@ -25,31 +25,36 @@
 //! | step | rule | legacy |
 //! |---|---|---|
 //! | entry `trigger_level` | the breakout level on the market's tick grid, nearest (an exact half rounds up) | `trade_plan.py:830-835` |
-//! | stale gate | refused when `(last − entry) / last > 10 %`, on the rounded entry | `trade_plan.py:849-856`, `scenario_template.py:253,274-311` |
+//! | stale gate | refused when `(last − entry) / last > 10 %`, on the rounded entry — `stock_data::structure::breakout::breakout_is_stale` | `trade_plan.py:849-856`, `scenario_template.py:253,274-311` |
 //! | reach gate | refused when the entry lies below the last price by more than `min(1.5 ATR × 5 sessions, 30 % of the last price)` ([`entry_unreachable`]) | `trade_plan.py:857-864,898-918`, `scenario_template.py:255-271` |
-//! | stop floor | the support zone's low when `0 < entry − low <= 3.0 ATR` (`base_low`); no zone below the entry (`base_low_absent`) or a deeper one (`base_low_too_deep`) falls back to the declared stop source, the breakout level | `trade_plan.py:169,225-262` |
+//! | stop floor | the verdict of `stock_data::structure::key_levels::resolve_base_low` at the entry: a support zone within 3.0 ATR below it is the base (`base_low`), its low the floor; no zone below the entry (`base_low_absent`) or a deeper one (`base_low_too_deep`) falls back to the declared stop source, the breakout level | `trade_plan.py:169,225-262` |
 //! | stop `base_low` | `floor − 0.4 ATR`, widened to at least `1.0 ATR` below the entry, down to the tick grid, `0 < stop < entry` | `trade_plan.py:88-89,701-726` |
 //! | target | none: a breakout runs on the PM trail (template `T01`) | `scenario_template.py:124-127,163`, `trade_plan.py:667` |
 //! | expiry `queue_ttl_5_trading_days` | the creation instant's local time of day on the 5th trading day after its local date | `scenario_queue.py:136,1344-1368` |
 //! | market | a US instrument is refused (`US_NOT_READY`): no US daily lane and no US turnover-floor semantics exist yet | — |
 //!
-//! The support zone is selected outside this module (the key-level producer,
-//! `stock_data::structure::key_levels`) and arrives as [`SupportZone`]. The
-//! selection must be made at this factory's own entry ([`trigger_level`]),
-//! which is checked, so a zone chosen at another price cannot become the stop.
-//! The detector's own `base_low` is carried into the provenance as evidence;
-//! the stop floor is the support zone's, as in legacy, where the detector's
-//! base reaches the zone selection as one key level among the others.
+//! The support zone is selected outside this module: the host builds the
+//! instrument's key levels (`stock_data::structure::key_levels::build_key_levels`)
+//! and resolves the base low on them with `resolve_base_low` at this
+//! factory's own entry ([`trigger_level`]), this factory's ATR and
+//! [`BASE_MAX_ATR`]; the resolution arrives as [`SupportZone`]. The depth
+//! rule is the kernel's and is not restated here: the factory takes the
+//! kernel's verdict, checks that it was reached at the entry — a zone chosen
+//! at another price cannot become the stop — and that it is one the kernel
+//! can give, and maps it onto the floor with the kernel's own fallback
+//! (`BaseLowResolution::floor`). The detector's own `base_low` is carried into
+//! the provenance as evidence; the stop floor is the support zone's, as in
+//! legacy, where the detector's base reaches the zone selection as one key
+//! level among the others.
 //!
 //! # Arithmetic
 //!
 //! Every price is an integer on one grid — each price input shares the
 //! breakout level's scale, and so does the ATR ([`AtrValue::price_scale`]) —
-//! or the call is refused. The ATR is a statistic, so its two multiples are the
-//! only floats:
+//! or the call is refused. The ATR is a statistic, so its multiples are the
+//! only floats: the kernel's base depth (`entry − low > 3.0 × atr`, compared
+//! in `f64` as legacy compares it), and
 //!
-//! * the base depth is compared as legacy compares it,
-//!   `entry − low > 3.0 × atr` in `f64` (exact for any realistic price);
 //! * the `0.4 ATR` buffer becomes a price delta rounded **up**
 //!   ([`AtrValue::to_price_delta`]), so `floor − buffer` is legacy's float
 //!   `floor − 0.4 × atr` floored onto the price grid. The ATR floor
@@ -57,8 +62,9 @@
 //!   then land on the stop legacy's float pipeline rounds to: flooring onto
 //!   the finer grid first never changes a floor onto the coarser tick grid.
 //!
-//! The stale gate compares exact integers: `(last − entry) × 100 >
-//! last × 10`. So does the reach gate's price cap (`gap × 100 > last × 30`);
+//! The stale gate compares exact integers (the kernel's `(last − entry) ×
+//! 10 000 > 1 000 × last`). So does the reach gate's price cap (`gap × 100 >
+//! last × 30`);
 //! its ATR horizon, multiplied as legacy multiplies it, is floored onto the
 //! price grid, because a gap on the grid exceeds a real horizon exactly when
 //! it exceeds the horizon's floor. After the 10 % stale gate the 30 % cap
@@ -93,15 +99,19 @@
 //! | `STALE_BREAKOUT` | the stale gate |
 //! | `ENTRY_UNREACHABLE` | the reach gate |
 //! | `ZONE_ANCHOR_MISMATCH` | the support zone was selected at another price than the entry |
+//! | `SUPPORT_ZONE_INCONSISTENT` | a base-low resolution the kernel cannot give at the entry: a found or too-deep verdict without its zone, or with a low not strictly between zero and the entry; an absent verdict with a zone; a verdict that measured nothing (`base_low_no_input` — the factory always has its anchor and ATR) |
 //! | `DEGENERATE_STOP` | the stop is not above zero, or not below the entry |
 //! | `CALENDAR_UNKNOWN` | an unknown day before the 5th trading day |
 //! | `KERNEL_REFUSED` | a `stock-data` kernel refused (an ATR whose reach horizon or stop buffer leaves `i64`, …) |
 
-use stock_data::bar::to_f64;
 use stock_data::calendar::{MarketCalendar, add_trading_days, local_datetime, market_tz};
 use stock_data::error::KernelError;
 use stock_data::indicators::AtrValue;
 use stock_data::quant::{DEFAULT_STOP_BUFFER_ATR, DEFAULT_STOP_MIN_ATR, apply_stop_atr_floor};
+use stock_data::structure::breakout::{STALE_BREAKOUT_BP, breakout_is_stale};
+use stock_data::structure::key_levels::{
+    BREAKOUT_BASE_MAX_ATR, BaseLowProvenance, BaseLowResolution,
+};
 use stock_data::tick::round_to_market_tick;
 use stock_domain::candidate::CandidateId;
 use stock_domain::market::MarketId;
@@ -127,15 +137,18 @@ pub const STOP_BUFFER_ATR: f64 = DEFAULT_STOP_BUFFER_ATR;
 /// (legacy `trade_plan.py:89` `_K_STOP_MIN_ATR`).
 pub const MIN_STOP_ATR: f64 = DEFAULT_STOP_MIN_ATR;
 /// Deepest support zone below the entry that still counts as the breakout's
-/// base, in ATR (legacy `trade_plan.py:169` `BREAKOUT_BASE_MAX_ATR`). `[U]`:
-/// legacy marks it an unmeasured prior (twice the p90 base depth of one
-/// session's candidates).
-pub const BASE_MAX_ATR: f64 = 3.0;
+/// base, in ATR — the depth the host resolves the support zone with
+/// ([`SupportZone`]), and the kernel's own constant
+/// (`stock_data::structure::key_levels::BREAKOUT_BASE_MAX_ATR`, legacy
+/// `trade_plan.py:169`). `[U]`: legacy marks it an unmeasured prior (twice the
+/// p90 base depth of one session's candidates).
+pub const BASE_MAX_ATR: f64 = BREAKOUT_BASE_MAX_ATR;
 /// Stale-breakout gate: the last price more than this many percent above the
-/// entry means the breakout already ran (legacy `scenario_template.py:253`
-/// `STALE_BREAKOUT_PCT_SWING`). `[U]`: a swing prior legacy leaves to Shadow
-/// calibration.
-pub const STALE_BREAKOUT_PERCENT: i64 = 10;
+/// entry means the breakout already ran — the kernel's gate
+/// (`stock_data::structure::breakout::STALE_BREAKOUT_BP` = 1 000 bp, legacy
+/// `scenario_template.py:253` `STALE_BREAKOUT_PCT_SWING`). `[U]`: a swing
+/// prior legacy leaves to Shadow calibration.
+pub const STALE_BREAKOUT_PERCENT: i64 = STALE_BREAKOUT_BP / 100;
 /// Queue lifetime in trading days (`STRATEGY.md` §4 큐 TTL = 5 거래일, legacy
 /// `scenario_queue.py:136`).
 pub const QUEUE_TTL_TRADING_DAYS: u32 = 5;
@@ -217,28 +230,36 @@ impl ScenarioFactory {
 /// holds it (the host passes one only while `breakout_detected` holds).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BreakoutDetection {
-    /// `breakout_level`: the boundary the detector's completed D1 close
-    /// crossed.
+    /// `breakout_level`: the level the detector stamps as the breakout
+    /// reference (`stock_data::structure::breakout` `Detection`). A rectangle's
+    /// box top has been cleared by the completed D1 close (`> top × 1.005`);
+    /// a 52-week high need not have been — a momentum close may still sit up
+    /// to 1 % under it (`close >= 0.99 × high`, legacy `momentum.py:99`).
+    /// Acceptance above the level is not this field's claim: Family v0's
+    /// primary-timeframe close check makes it (`super::classify_family_v0`).
     pub breakout_level: Price,
-    /// `base_low`: the detector's base low — evidence here; the stop floor is
-    /// the support zone's.
-    pub base_low: Price,
+    /// `base_low`: the detector's own base floor — the rectangle's box
+    /// bottom; the 52-week detector stamps none (legacy
+    /// `breakout_volume.py:136-138`). Provenance only: the stop floor is the
+    /// support zone's.
+    pub base_low: Option<Price>,
     /// `breakout_detector` code (`MOMENTUM_52W` | `RECTANGLE`), verbatim.
     pub detector: String,
 }
 
-/// The support zone the key-level selection picked below the entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The support zone below the entry: the key-level kernel's base-low
+/// resolution, made by the host at this factory's entry.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SupportZone {
-    /// The price the selection was made at. It must be this factory's entry
+    /// The price the resolution was made at. It must be this factory's entry
     /// ([`trigger_level`]); anything else is `ZONE_ANCHOR_MISMATCH`.
     pub anchor: Price,
-    /// The nearest support zone's low below `anchor`; `None` = no support zone
-    /// lies below it (legacy `base_low_absent`).
-    pub low: Option<Price>,
-    /// What the selection reports about the zone (its sources), verbatim
-    /// evidence.
-    pub provenance: String,
+    /// `stock_data::structure::key_levels::resolve_base_low` over the
+    /// instrument's key levels at `anchor`, with this factory's ATR and
+    /// [`BASE_MAX_ATR`]: the nearest support zone below the anchor and whether
+    /// it holds as the base. Its verdict is taken as it is (module doc); a
+    /// verdict the kernel cannot give is `SUPPORT_ZONE_INCONSISTENT`.
+    pub resolution: BaseLowResolution,
 }
 
 /// Everything [`swing_v1`] reads besides the IR, the candidate and the
@@ -258,7 +279,8 @@ pub struct SwingInputs {
 }
 
 /// Where the stop's structural floor came from (legacy `FLOOR_SOURCE_*`,
-/// `trade_plan.py:173-177`).
+/// `trade_plan.py:173-177`): the kernel's base-low verdict
+/// (`BaseLowProvenance`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloorSource {
     /// The support zone's low, within [`BASE_MAX_ATR`] of the entry.
@@ -289,14 +311,16 @@ pub struct SwingProvenance {
     pub breakout_level: Price,
     /// The detection's `breakout_detector`.
     pub breakout_detector: String,
-    /// The detection's `base_low`.
-    pub detector_base_low: Price,
+    /// The detection's `base_low`; the 52-week detector stamps none.
+    pub detector_base_low: Option<Price>,
     /// The structural floor the stop hangs from — the level a later
     /// `structure_break` evaluation reads.
     pub floor: Price,
     /// Why that floor.
     pub floor_source: FloorSource,
-    /// [`SupportZone::provenance`], verbatim.
+    /// The sources of the zone the resolution measured (`LevelSource::name`,
+    /// `+`-joined, in the zone's order), found or too deep; empty when no zone
+    /// lies below the entry.
     pub support_zone: String,
     /// Whether the [`MIN_STOP_ATR`] floor moved the stop on the price grid.
     pub atr_floor_widened: bool,
@@ -362,6 +386,9 @@ pub enum FactoryRefusal {
     /// The support zone was selected at another price than the entry.
     #[error("the support zone was selected at {anchor:?}, not at the entry {entry:?}")]
     ZoneAnchorMismatch { anchor: Price, entry: Price },
+    /// The base-low resolution is not one the kernel gives at the entry.
+    #[error("inconsistent base-low resolution: {reason}")]
+    SupportZoneInconsistent { reason: &'static str },
     /// The stop is not strictly between zero and the entry.
     #[error("degenerate stop: {reason}")]
     DegenerateStop { reason: &'static str },
@@ -391,6 +418,7 @@ impl FactoryRefusal {
             Self::StaleBreakout { .. } => "STALE_BREAKOUT",
             Self::EntryUnreachable { .. } => "ENTRY_UNREACHABLE",
             Self::ZoneAnchorMismatch { .. } => "ZONE_ANCHOR_MISMATCH",
+            Self::SupportZoneInconsistent { .. } => "SUPPORT_ZONE_INCONSISTENT",
             Self::DegenerateStop { .. } => "DEGENERATE_STOP",
             Self::CalendarUnknown { .. } => "CALENDAR_UNKNOWN",
             Self::Kernel(_) => "KERNEL_REFUSED",
@@ -486,12 +514,16 @@ pub fn swing_v1(
     }
     let breakout = &inputs.breakout;
     let zone = &inputs.support_zone;
+    let measured = zone.resolution.zone.as_ref();
     let scale = breakout.breakout_level.scale();
     for (field, found) in [
         ("last_price", Some(inputs.last_price.scale())),
-        ("base_low", Some(breakout.base_low.scale())),
+        ("base_low", breakout.base_low.map(Fixed::scale)),
         ("support_zone.anchor", Some(zone.anchor.scale())),
-        ("support_zone.low", zone.low.map(Fixed::scale)),
+        (
+            "support_zone.low",
+            measured.map(|measured| measured.lo.scale()),
+        ),
         ("atr_14", Some(inputs.atr_14.price_scale())),
     ] {
         if let Some(found) = found
@@ -506,7 +538,7 @@ pub fn swing_v1(
     }
     positive("last_price", inputs.last_price)?;
     let entry = trigger_level(inputs.market, breakout.breakout_level)?;
-    if stale(inputs.last_price, entry) {
+    if breakout_is_stale(inputs.last_price, entry)? {
         return Err(FactoryRefusal::StaleBreakout {
             last: inputs.last_price,
             entry,
@@ -524,7 +556,7 @@ pub fn swing_v1(
             entry,
         });
     }
-    let (floor, floor_source) = stop_floor(entry, breakout.breakout_level, zone.low, inputs.atr_14);
+    let (floor, floor_source) = stop_floor(entry, breakout.breakout_level, &zone.resolution)?;
     let (stop, atr_floor_widened) = stop_price(inputs.market, entry, floor, inputs.atr_14)?;
     let expiry_at_ns = queue_expiry(calendar, candidate.created().decision_at_ns())?;
     Ok(SwingScenario {
@@ -542,7 +574,14 @@ pub fn swing_v1(
             detector_base_low: breakout.base_low,
             floor,
             floor_source,
-            support_zone: zone.provenance.clone(),
+            support_zone: measured.map_or_else(String::new, |measured| {
+                measured
+                    .sources
+                    .iter()
+                    .map(|source| source.name())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            }),
             atr_floor_widened,
         },
     })
@@ -583,30 +622,44 @@ fn positive(field: &'static str, price: Price) -> Result<(), FactoryRefusal> {
     Ok(())
 }
 
-/// `(last − entry) / last > STALE_BREAKOUT_PERCENT %`, exactly, for two prices
-/// on one grid.
-fn stale(last: Price, entry: Price) -> bool {
-    let (last, entry) = (i128::from(last.raw()), i128::from(entry.raw()));
-    last > entry && (last - entry) * 100 > last * i128::from(STALE_BREAKOUT_PERCENT)
-}
-
-/// The structural floor of the `base_low` stop and why (legacy
-/// `resolve_structure_stop_floor`, `trade_plan.py:225-262`).
+/// The structural floor of the `base_low` stop and why: the kernel's
+/// resolution at `entry` (legacy `resolve_structure_stop_floor`,
+/// `trade_plan.py:225-262`) — the found zone's low, and otherwise the
+/// kernel's fallback, the declared stop source: the breakout level
+/// (`BaseLowResolution::floor`).
+///
+/// Only a verdict the kernel gives with an anchor and an ATR is taken: found
+/// and too deep carry the zone they measured, whose low lies strictly between
+/// zero and the anchor; absent carries none. Anything else — no-input
+/// included, since the factory always has both — is refused, never mapped.
 fn stop_floor(
     entry: Price,
     breakout_level: Price,
-    zone_low: Option<Price>,
-    atr: AtrValue,
-) -> (Price, FloorSource) {
-    match zone_low {
-        Some(low) if low.raw() > 0 && low.raw() < entry.raw() => {
-            if to_f64(entry) - to_f64(low) > BASE_MAX_ATR * atr.stat() {
-                (breakout_level, FloorSource::BaseLowTooDeep)
-            } else {
-                (low, FloorSource::BaseLow)
-            }
+    resolution: &BaseLowResolution,
+) -> Result<(Price, FloorSource), FactoryRefusal> {
+    let inconsistent = |reason| FactoryRefusal::SupportZoneInconsistent { reason };
+    let measured = resolution
+        .zone
+        .as_ref()
+        .map(|zone| (zone.lo, zone.lo.raw() > 0 && zone.lo.raw() < entry.raw()));
+    match (resolution.provenance, measured) {
+        (BaseLowProvenance::Found, Some((low, true))) => Ok((low, FloorSource::BaseLow)),
+        (BaseLowProvenance::TooDeep, Some((_, true))) => {
+            Ok((breakout_level, FloorSource::BaseLowTooDeep))
         }
-        _ => (breakout_level, FloorSource::BaseLowAbsent),
+        (BaseLowProvenance::Absent, None) => Ok((breakout_level, FloorSource::BaseLowAbsent)),
+        (BaseLowProvenance::Found | BaseLowProvenance::TooDeep, None) => {
+            Err(inconsistent("a found or too-deep verdict carries no zone"))
+        }
+        (BaseLowProvenance::Found | BaseLowProvenance::TooDeep, Some((_, false))) => Err(
+            inconsistent("the measured zone's low is not strictly between zero and the entry"),
+        ),
+        (BaseLowProvenance::Absent, Some(_)) => {
+            Err(inconsistent("an absent verdict carries a zone"))
+        }
+        (BaseLowProvenance::NoInput, _) => Err(inconsistent(
+            "the resolution measured nothing (no anchor or no ATR)",
+        )),
     }
 }
 

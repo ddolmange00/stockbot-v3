@@ -1048,6 +1048,37 @@ impl HostService {
         self.durable.runner_state()
     }
 
+    /// The runner journal from `from_recorded_at_ns` on, after `after_seq`,
+    /// at most `limit` (`1..=1024`) entries in journal order — what a
+    /// restarted runner replays into common truth. Read-only; never fences.
+    pub fn runner_journal(
+        &self,
+        from_recorded_at_ns: i64,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<crate::composition::runner::JournalEntry>> {
+        self.durable
+            .runner_journal(from_recorded_at_ns, after_seq, limit)
+    }
+
+    /// Execution frames (plans and cancels) the outbox still admits before
+    /// `commit_tick` refuses a whole tick for backpressure. Read-only; never
+    /// fences.
+    pub fn outbox_room(&self) -> Result<u64> {
+        self.durable.outbox_room()
+    }
+
+    /// The active strategy set, each member re-verified under `ctx` — the
+    /// context the packages were registered under (`crate::packages::context`).
+    /// Revision 0 with no member when nothing was ever activated. Read-only;
+    /// never fences: a refused or failed read is returned as it failed.
+    pub fn active_set(
+        &self,
+        ctx: &stock_strategy::ir::CompileContext<'_>,
+    ) -> Result<stock_strategy::registry::store::ActiveSet> {
+        self.durable.active_set(ctx)
+    }
+
     /// Closes the decision tape of `run_id` against `opening` and returns
     /// `(causal_hash, accounting_hash)` (`IMP-70` §10, `IMP-40` §8). A run
     /// whose stored log does not replay, or whose books do not balance against

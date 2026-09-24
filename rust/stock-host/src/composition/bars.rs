@@ -121,6 +121,22 @@
 //!   the exchange's own (a provider route, the lake `D1` partition); a derived
 //!   `D1`/`W1` exists only where a composition explicitly declares it, and
 //!   the boot binds `OHLCV.D1`/`W1` to provider routes otherwise.
+//!
+//! # Weekly lane (provider `D1` → `W1`)
+//!
+//! [`WeeklyLane`] is the one other roll-up: `W1` = `resample_sessions(D1 →
+//! W1)` over the exchange's own daily bars (`WAVE4_CONTRACT` C10), per
+//! instrument on one provider `D1` route — never from `S1`. It is the derived
+//! lanes' machinery ([`DerivedLane`], its revisions and correction window) on
+//! a source that has no tape: nothing but daily bars arrives, so a week is
+//! witnessed over by the daily bars themselves. A daily bar ending at its ISO
+//! week's end — the completion of the week's last trading day on the calendar
+//! — is the last member the week can have and closes it on arrival; a daily
+//! bar of a later week closes every earlier one (a week whose last trading day
+//! printed nothing). Either way the witness is a daily bar the lane holds, so
+//! the weekly bar's clocks are its members' latest and a replay of the same
+//! daily bars yields the same weekly bars. A week is never emitted before its
+//! last trading day's bar — or a later week's — has arrived.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -561,6 +577,16 @@ impl BarStore {
         self.capacity.get(timeframe.code()).copied()
     }
 
+    /// The calendar this store reads `market`'s `D1`/`W1` lanes against
+    /// ([`BarStore::with_calendar`] — the boot calendar), or `None` when it
+    /// was given none: the one table a consumer of this history measures
+    /// session time on, never a second one.
+    pub fn calendar(&self, market: MarketId) -> Option<&dyn MarketCalendar> {
+        self.calendars
+            .get(market.code())
+            .map(|calendar| calendar.0.as_ref() as &dyn MarketCalendar)
+    }
+
     /// Admits every bar fact a drained view carries.
     ///
     /// The view's own `decision_at_ns` is the instant the facts are judged at,
@@ -751,6 +777,19 @@ impl BarStore {
             });
         }
         Ok(&lane.bars[lane.bars.len() - n..])
+    }
+
+    /// How many completed bars the store holds for `instrument` on
+    /// `timeframe` — history admitted by a backfill included — and `0` for a
+    /// lane that holds none (or a timeframe the store keeps no lane for).
+    ///
+    /// The count behind the `OHLCV.<TF>` warmup rule (`WAVE4_CONTRACT` C11):
+    /// a bar requirement is warm when this reaches its `warmup_bars`. It never
+    /// exceeds the lane's capacity, and it never counts a bar the store
+    /// refused.
+    pub fn completed_len(&self, instrument: &str, timeframe: Timeframe) -> usize {
+        self.lane(instrument, timeframe)
+            .map_or(0, |lane| lane.bars.len())
     }
 
     /// The most recent completed bar of a lane, with its provenance.
@@ -985,6 +1024,40 @@ impl HeldBar {
         let start_ns = interval_ns(Timeframe::S1)
             .and_then(|width| fact.occurred_at_ns.checked_sub(width))
             .ok_or_else(|| BarRejected::Malformed("interval start underflows".into()))?;
+        Ok(HeldBar {
+            bar: build_bar(fact, start_ns)?,
+            provenance: BarProvenance {
+                occurred_at_ns: fact.occurred_at_ns,
+                available_at_ns: fact.available_at_ns,
+                ingested_at_ns: fact.ingested_at_ns,
+                revision: fact.revision,
+                quality: fact.quality,
+                session_truncated: false,
+            },
+        })
+    }
+
+    /// A provider `OHLCV.D1` fact as the weekly lane's member ([`WeeklyLane`]):
+    /// a whole bar of an observation (`HEALTHY`, `DEGRADED`) ending at its
+    /// trading day's session completion on `calendar` — the fact's market's —
+    /// and labelled at that day's regular open, exactly as [`BarStore::admit`]
+    /// stores a `D1` bar. A day the calendar does not know is
+    /// [`BarRejected::CalendarUnknown`], an end that is not a session close
+    /// [`BarRejected::NotASessionClose`].
+    pub(super) fn from_d1(
+        fact: &NormalizedFact,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<HeldBar, BarRejected> {
+        match fact.quality {
+            Quality::Healthy | Quality::Degraded => {}
+            other => return Err(BarRejected::Quality(other)),
+        }
+        if claims_cut(fact) {
+            return Err(BarRejected::Malformed(
+                "a D1 bar ends at a session's own close and is never cut".into(),
+            ));
+        }
+        let start_ns = session_start(Timeframe::D1, calendar, fact.occurred_at_ns)?;
         Ok(HeldBar {
             bar: build_bar(fact, start_ns)?,
             provenance: BarProvenance {
@@ -1275,6 +1348,43 @@ impl BarLanes {
                 out.take(Timeframe::W1, result);
             }
         }
+        out
+    }
+}
+
+/// The weekly roll-up of one instrument's provider daily bars (module doc,
+/// "Weekly lane"): `D1 → W1` under `RegularOnly`, the one policy a
+/// calendar-bounded bar takes.
+#[derive(Debug)]
+pub(super) struct WeeklyLane {
+    lane: DerivedLane,
+}
+
+impl WeeklyLane {
+    pub(super) fn new() -> WeeklyLane {
+        WeeklyLane {
+            lane: DerivedLane::new(Timeframe::D1, Timeframe::W1),
+        }
+    }
+
+    /// Takes one daily bar ([`HeldBar::from_d1`]) against the market's
+    /// `calendar`: first as a member — which closes the forming week when the
+    /// day belongs to a later one, or revises a finalized week it corrects —
+    /// then as the witness of its own completion, which closes the week it
+    /// ends. Emits `W1` bars only (first versions and revisions); a refusal is
+    /// the `W1` lane's.
+    pub(super) fn push(&mut self, day: HeldBar, calendar: &dyn MarketCalendar) -> LaneOutput {
+        let policy = SessionPolicy::RegularOnly;
+        let mut out = LaneOutput::default();
+        let joined = self.lane.push(day, policy, calendar);
+        out.take(Timeframe::W1, joined);
+        let witness = Witness {
+            at_ns: day.provenance.occurred_at_ns,
+            provenance: day.provenance,
+            session_close: false,
+        };
+        let closed = self.lane.advance(witness, policy, calendar);
+        out.take(Timeframe::W1, closed);
         out
     }
 }

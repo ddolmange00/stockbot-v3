@@ -4,22 +4,31 @@
 //! The four axes of `plan/impl/IMP-CODE-RULES.md` §11:
 //!
 //! * **happy path** — the declared-only S04 package (target `NONE`) turns one
-//!   breakout into facts `on_candidate_ready` accepts, with the provenance;
-//! * **boundary** — the 3.0 ATR base depth and one unit past it, the 1.0 ATR
-//!   widening at and one unit past its edge, tick rounding up at an exact half
-//!   and down for the stop, the 10 % stale gate and one unit past it, the TTL
-//!   across a holiday, across a weekend at the creation's local date, and a
-//!   calendar ending on or one day before the target;
-//! * **malformed / missing** — every refusal, in the documented order;
+//!   breakout into facts `on_candidate_ready` accepts, with the provenance; a
+//!   52-week detection that stamps no base low as well;
+//! * **boundary** — the floor each base-low verdict of the key-level kernel
+//!   gives (the verdict's 3.0 ATR depth is the kernel's own golden), the 1.0
+//!   ATR widening at and one unit past its edge, tick rounding up at an exact
+//!   half and down for the stop, the 10 % stale gate on the rounded entry and
+//!   one unit past it, the TTL across a holiday, across a weekend at the
+//!   creation's local date, and a calendar ending on or one day before the
+//!   target;
+//! * **malformed / missing** — every refusal, in the documented order, and a
+//!   base-low verdict the kernel cannot give;
 //! * **restart / duplicate** — the same inputs give the same facts, and the
 //!   scenario id is a function of the candidate id alone.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use stock_data::bar::to_f64;
 use stock_data::calendar::{TradingDaySet, UsRuleCalendar, local_datetime, market_tz};
 use stock_data::error::KernelError;
 use stock_data::indicators::AtrValue;
+use stock_data::structure::key_levels::{BaseLowProvenance, BaseLowResolution};
+use stock_data::structure::level_map::{
+    LevelSource, LevelZone, Timeframe as LevelTimeframe, ZoneRole, ZoneSide,
+};
 use stock_domain::candidate::{CandidateId, CandidateState};
 use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::instrument::InstrumentId;
@@ -156,30 +165,78 @@ fn atr(stat: f64) -> AtrValue {
     AtrValue::new(stat, 0).expect("atr")
 }
 
-/// A KR breakout at `breakout`, the last close `last`, the support zone's
-/// low `zone_low` selected at the entry, ATR `atr_stat`.
-fn inputs(breakout: i64, last: i64, zone_low: Option<i64>, atr_stat: f64) -> SwingInputs {
+/// A zone the key-level kernel measured, with its low at `lo`: a one-price
+/// zone of a weekly swing low and a moving average.
+fn zone_at(lo: Fixed) -> LevelZone {
+    let stat = to_f64(lo);
+    LevelZone {
+        lo,
+        hi: lo,
+        lo_stat: stat,
+        hi_stat: stat,
+        center: lo,
+        center_stat: stat,
+        strength: 1.0,
+        sources: vec![LevelSource::WeeklySupport, LevelSource::MaSupport],
+        side: ZoneSide::Below,
+        tf: LevelTimeframe::Weekly,
+        role: ZoneRole::Auto,
+        zone_id: None,
+        raw_lo: lo,
+        raw_hi: lo,
+        touch_count: None,
+        age_bars: None,
+        is_first_touch: None,
+    }
+}
+
+/// A base-low verdict of `provenance` over the zone whose low is `lo`.
+fn verdict(provenance: BaseLowProvenance, lo: Option<Fixed>) -> BaseLowResolution {
+    BaseLowResolution {
+        provenance,
+        zone: lo.map(zone_at),
+    }
+}
+
+/// The kernel's verdicts: the zone at `lo` is the base, is too deep, or no
+/// zone lies below the entry.
+fn found(lo: i64) -> BaseLowResolution {
+    verdict(BaseLowProvenance::Found, Some(px(lo)))
+}
+
+fn too_deep(lo: i64) -> BaseLowResolution {
+    verdict(BaseLowProvenance::TooDeep, Some(px(lo)))
+}
+
+fn absent() -> BaseLowResolution {
+    verdict(BaseLowProvenance::Absent, None)
+}
+
+/// A KR rectangle breakout at `breakout` (its box bottom 90 % of it), the last
+/// close `last`, the kernel's base-low `resolution` made at the entry, ATR
+/// `atr_stat`.
+fn inputs(breakout: i64, last: i64, resolution: BaseLowResolution, atr_stat: f64) -> SwingInputs {
     let level = px(breakout);
     SwingInputs {
         market: MarketId::Kr,
         last_price: px(last),
         breakout: BreakoutDetection {
             breakout_level: level,
-            base_low: px(breakout / 10 * 9),
+            base_low: Some(px(breakout / 10 * 9)),
             detector: "RECTANGLE".to_owned(),
         },
         support_zone: SupportZone {
             anchor: trigger_level(MarketId::Kr, level).expect("KR entry"),
-            low: zone_low.map(px),
-            provenance: "weekly_swing_low+sma_60".to_owned(),
+            resolution,
         },
         atr_14: atr(atr_stat),
     }
 }
 
-/// The standard case: breakout 50,000, last 51,000, zone low 48,000, ATR 1,000.
+/// The standard case: breakout 50,000, last 51,000, the base at 48,000, ATR
+/// 1,000.
 fn standard() -> SwingInputs {
-    inputs(50_000, 51_000, Some(48_000), 1_000.0)
+    inputs(50_000, 51_000, found(48_000), 1_000.0)
 }
 
 fn run(inputs: &SwingInputs) -> Result<SwingScenario, FactoryRefusal> {
@@ -312,11 +369,11 @@ fn a_breakout_becomes_facts_that_on_candidate_ready_accepts() {
     assert_eq!(provenance.factory, ScenarioFactory::SwingV1);
     assert_eq!(provenance.breakout_level, px(50_000));
     assert_eq!(provenance.breakout_detector, "RECTANGLE");
-    assert_eq!(provenance.detector_base_low, px(45_000));
+    assert_eq!(provenance.detector_base_low, Some(px(45_000)));
     assert_eq!(provenance.floor, px(48_000));
     assert_eq!(provenance.floor_source, FloorSource::BaseLow);
     assert_eq!(provenance.floor_source.code(), "base_low");
-    assert_eq!(provenance.support_zone, "weekly_swing_low+sma_60");
+    assert_eq!(provenance.support_zone, "weekly_support+ma_support");
     assert!(!provenance.atr_floor_widened);
 
     // The kernel builds revision 1 from exactly these facts.
@@ -334,6 +391,17 @@ fn a_breakout_becomes_facts_that_on_candidate_ready_accepts() {
         Ok(scenario.clone())
     );
     assert_eq!(scenario_id(&id), facts.scenario_id);
+
+    // A 52-week breakout stamps no base low of its own: the same facts, and
+    // the provenance says so.
+    let mut momentum = standard();
+    momentum.breakout.base_low = None;
+    momentum.breakout.detector = "MOMENTUM_52W".to_owned();
+    let from_momentum = swing_v1(&S04, record, &momentum, &*CALENDAR).expect("facts");
+    assert_eq!(from_momentum.facts, scenario.facts);
+    assert_eq!(from_momentum.provenance.detector_base_low, None);
+    assert_eq!(from_momentum.provenance.breakout_detector, "MOMENTUM_52W");
+    assert_eq!(from_momentum.provenance.floor, px(48_000));
 }
 
 #[test]
@@ -444,21 +512,28 @@ fn an_input_off_the_breakout_levels_grid_is_refused() {
     last.last_price = fine;
     assert_eq!(refused(&last), mixed("last_price", 2));
     let mut base = standard();
-    base.breakout.base_low = fine;
+    base.breakout.base_low = Some(fine);
     assert_eq!(refused(&base), mixed("base_low", 2));
     let mut anchor = standard();
     anchor.support_zone.anchor = Fixed::new(5_000_000, 2).expect("scale 2");
     assert_eq!(refused(&anchor), mixed("support_zone.anchor", 2));
     let mut low = standard();
-    low.support_zone.low = Some(Fixed::new(4_800_000, 2).expect("scale 2"));
+    low.support_zone.resolution = verdict(
+        BaseLowProvenance::Found,
+        Some(Fixed::new(4_800_000, 2).expect("scale 2")),
+    );
     assert_eq!(refused(&low), mixed("support_zone.low", 2));
     let mut atr_scale = standard();
     atr_scale.atr_14 = AtrValue::new(1_000.0, 1).expect("atr");
     assert_eq!(refused(&atr_scale), mixed("atr_14", 1));
-    // An absent zone low has no scale to disagree with.
-    let mut absent = standard();
-    absent.support_zone.low = None;
-    assert!(run(&absent).is_ok());
+    // An absent zone and an absent detector base have no scale to disagree
+    // with.
+    let mut no_zone = standard();
+    no_zone.support_zone.resolution = absent();
+    assert!(run(&no_zone).is_ok());
+    let mut no_base = standard();
+    no_base.breakout.base_low = None;
+    assert!(run(&no_base).is_ok());
 }
 
 #[test]
@@ -489,13 +564,12 @@ fn non_positive_prices_and_a_breakout_below_one_tick_are_refused() {
         last_price: tenth(4),
         breakout: BreakoutDetection {
             breakout_level: tenth(4),
-            base_low: tenth(3),
+            base_low: Some(tenth(3)),
             detector: "RECTANGLE".to_owned(),
         },
         support_zone: SupportZone {
             anchor: tenth(4),
-            low: None,
-            provenance: String::new(),
+            resolution: absent(),
         },
         atr_14: AtrValue::new(0.1, 1).expect("atr"),
     };
@@ -527,7 +601,7 @@ fn the_entry_is_the_breakout_level_on_the_tick_grid_nearest() {
     assert_eq!(entry(50_000), Ok(50_000));
 
     // The facts carry the rounded entry.
-    let scenario = produced(&inputs(48_024, 48_100, Some(46_000), 1_000.0));
+    let scenario = produced(&inputs(48_024, 48_100, found(46_000), 1_000.0));
     assert_eq!(scenario.facts.entry_price, px(48_000));
     assert_eq!(scenario.provenance.breakout_level, px(48_024));
 }
@@ -535,10 +609,10 @@ fn the_entry_is_the_breakout_level_on_the_tick_grid_nearest() {
 #[test]
 fn the_stale_gate_is_strict_at_ten_percent_and_reads_the_rounded_entry() {
     // Entry 45,000: a last price of 50,000 is exactly 10 % above — allowed.
-    assert!(run(&inputs(45_000, 50_000, Some(44_000), 1_000.0)).is_ok());
+    assert!(run(&inputs(45_000, 50_000, found(44_000), 1_000.0)).is_ok());
     // One won more is past the gate.
     assert_eq!(
-        refused(&inputs(45_000, 50_001, Some(44_000), 1_000.0)),
+        refused(&inputs(45_000, 50_001, found(44_000), 1_000.0)),
         FactoryRefusal::StaleBreakout {
             last: px(50_001),
             entry: px(45_000),
@@ -547,12 +621,12 @@ fn the_stale_gate_is_strict_at_ten_percent_and_reads_the_rounded_entry() {
     // 45,024 rounds to 45,000: against the raw level 50,001 would be 9.95 %,
     // against the entry it is stale.
     assert_eq!(
-        refused(&inputs(45_024, 50_001, Some(44_000), 1_000.0)).code(),
+        refused(&inputs(45_024, 50_001, found(44_000), 1_000.0)).code(),
         "STALE_BREAKOUT"
     );
     // A last price at or below the entry never is.
-    assert!(run(&inputs(45_000, 45_000, Some(44_000), 1_000.0)).is_ok());
-    assert!(run(&inputs(45_000, 30_000, Some(44_000), 1_000.0)).is_ok());
+    assert!(run(&inputs(45_000, 45_000, found(44_000), 1_000.0)).is_ok());
+    assert!(run(&inputs(45_000, 30_000, found(44_000), 1_000.0)).is_ok());
 }
 
 /// The reach gate after the stale gate: with an ATR under 10 / 7.5 ≈ 1.33 %
@@ -561,10 +635,10 @@ fn the_stale_gate_is_strict_at_ten_percent_and_reads_the_rounded_entry() {
 #[test]
 fn the_reach_gate_refuses_what_the_stale_gate_lets_through() {
     // ATR 600 at ~54,500 is 1.1 %; 1.5 × 600 × 5 = 4,500.
-    assert!(run(&inputs(50_000, 54_500, Some(48_500), 600.0)).is_ok());
+    assert!(run(&inputs(50_000, 54_500, found(48_500), 600.0)).is_ok());
     // One won further: 4,501 = 8.3 % of the last price, inside the stale gate.
     assert_eq!(
-        refused(&inputs(50_000, 54_501, Some(48_500), 600.0)),
+        refused(&inputs(50_000, 54_501, found(48_500), 600.0)),
         FactoryRefusal::EntryUnreachable {
             last: px(54_501),
             entry: px(50_000),
@@ -572,18 +646,18 @@ fn the_reach_gate_refuses_what_the_stale_gate_lets_through() {
     );
     // A fractional horizon (1.5 × 600.1 × 5 = 4,500.75) keeps the real
     // comparison: 4,500 is within reach, 4,501 is not.
-    assert!(run(&inputs(50_000, 54_500, Some(48_500), 600.1)).is_ok());
+    assert!(run(&inputs(50_000, 54_500, found(48_500), 600.1)).is_ok());
     assert_eq!(
-        refused(&inputs(50_000, 54_501, Some(48_500), 600.1)).code(),
+        refused(&inputs(50_000, 54_501, found(48_500), 600.1)).code(),
         "ENTRY_UNREACHABLE"
     );
     // Legacy order: the stale gate first, the reach gate before the zone
     // anchor and the stop.
     assert_eq!(
-        refused(&inputs(50_000, 56_000, Some(48_500), 600.0)).code(),
+        refused(&inputs(50_000, 56_000, found(48_500), 600.0)).code(),
         "STALE_BREAKOUT"
     );
-    let mut elsewhere = inputs(50_000, 54_501, Some(48_500), 600.0);
+    let mut elsewhere = inputs(50_000, 54_501, found(48_500), 600.0);
     elsewhere.support_zone.anchor = px(50_100);
     assert_eq!(refused(&elsewhere).code(), "ENTRY_UNREACHABLE");
 }
@@ -646,7 +720,7 @@ fn the_support_zone_must_be_selected_at_the_entry() {
         }
     );
     // Selected at the raw breakout level instead of the rounded entry.
-    let mut raw = inputs(48_024, 48_100, Some(46_000), 1_000.0);
+    let mut raw = inputs(48_024, 48_100, found(46_000), 1_000.0);
     raw.support_zone.anchor = px(48_024);
     assert_eq!(
         refused(&raw),
@@ -659,72 +733,84 @@ fn the_support_zone_must_be_selected_at_the_entry() {
 
 // ------------------------------------------------- the base_low stop
 
+/// The floor is the kernel's verdict at the entry, mapped as legacy maps it:
+/// a found zone's low, and the breakout level when the zone is too deep or
+/// absent. The stop arithmetic runs on top of it unchanged.
 #[test]
-fn the_base_low_floor_holds_to_three_atr_and_falls_back_to_the_breakout_level() {
-    // Exactly 3.0 ATR deep: the base. 47,000 − 400 = 46,600.
+fn the_floor_is_the_kernels_base_low_verdict() {
+    // The base: 47,000 − 400 = 46,600.
     assert_eq!(
-        stop_of(&inputs(50_000, 51_000, Some(47_000), 1_000.0)),
+        stop_of(&inputs(50_000, 51_000, found(47_000), 1_000.0)),
         (46_600, 47_000, FloorSource::BaseLow, false)
     );
-    // One won deeper: too deep, back to the breakout level, whose buffered
-    // stop 49,600 is widened to 1.0 ATR below the entry.
+    // Too deep: back to the breakout level, whose buffered stop 49,600 is
+    // widened to 1.0 ATR below the entry.
     assert_eq!(
-        stop_of(&inputs(50_000, 51_000, Some(46_999), 1_000.0)),
+        stop_of(&inputs(50_000, 51_000, too_deep(46_999), 1_000.0)),
         (49_000, 50_000, FloorSource::BaseLowTooDeep, true)
     );
     // No zone below the entry.
     assert_eq!(
-        stop_of(&inputs(50_000, 51_000, None, 1_000.0)),
+        stop_of(&inputs(50_000, 51_000, absent(), 1_000.0)),
         (49_000, 50_000, FloorSource::BaseLowAbsent, true)
     );
-    // A zone low at the entry is not below it; a non-positive one is no zone.
-    for low in [50_000, 50_500, 0] {
-        assert_eq!(
-            stop_of(&inputs(50_000, 51_000, Some(low), 1_000.0)).2,
-            FloorSource::BaseLowAbsent,
-            "{low}"
-        );
-    }
     // One won below the entry is a base, and the ATR floor still widens.
     assert_eq!(
-        stop_of(&inputs(50_000, 51_000, Some(49_999), 1_000.0)),
+        stop_of(&inputs(50_000, 51_000, found(49_999), 1_000.0)),
         (49_000, 49_999, FloorSource::BaseLow, true)
     );
     assert_eq!(FloorSource::BaseLowAbsent.code(), "base_low_absent");
     assert_eq!(FloorSource::BaseLowTooDeep.code(), "base_low_too_deep");
 }
 
+/// A verdict the kernel cannot give at the entry is refused, never mapped: a
+/// found verdict without its zone, a zone low that is not below the entry, an
+/// absent verdict with a zone, and a verdict that measured nothing.
+#[test]
+fn a_base_low_verdict_the_kernel_cannot_give_is_refused() {
+    for resolution in [
+        verdict(BaseLowProvenance::Found, None),
+        found(50_000),
+        verdict(BaseLowProvenance::Absent, Some(px(48_000))),
+        verdict(BaseLowProvenance::NoInput, None),
+    ] {
+        let case = format!("{resolution:?}");
+        let refusal = refused(&inputs(50_000, 51_000, resolution, 1_000.0));
+        assert_eq!(refusal.code(), "SUPPORT_ZONE_INCONSISTENT", "{case}");
+    }
+}
+
 #[test]
 fn the_one_atr_floor_only_widens_and_the_stop_rounds_down_to_the_tick() {
     // 49,400 − 400 = 49,000 = entry − 1.0 ATR: at the floor, not moved.
     assert_eq!(
-        stop_of(&inputs(50_000, 51_000, Some(49_400), 1_000.0)),
+        stop_of(&inputs(50_000, 51_000, found(49_400), 1_000.0)),
         (49_000, 49_400, FloorSource::BaseLow, false)
     );
     // One won shallower: 49,001 is inside 1.0 ATR and is widened to 49,000.
     assert_eq!(
-        stop_of(&inputs(50_000, 51_000, Some(49_401), 1_000.0)),
+        stop_of(&inputs(50_000, 51_000, found(49_401), 1_000.0)),
         (49_000, 49_401, FloorSource::BaseLow, true)
     );
     // An unmoved stop off the 50 KRW grid rounds down: 47,630 → 47,600.
     assert_eq!(
-        stop_of(&inputs(50_000, 51_000, Some(48_030), 1_000.0)),
+        stop_of(&inputs(50_000, 51_000, found(48_030), 1_000.0)),
         (47_600, 48_030, FloorSource::BaseLow, false)
     );
     // A widened stop too: 50,000 − 1,000.5 = 48,999.5 → 48,999 → 48,950.
     assert_eq!(
-        stop_of(&inputs(50_000, 51_000, None, 1_000.5)),
+        stop_of(&inputs(50_000, 51_000, absent(), 1_000.5)),
         (48_950, 50_000, FloorSource::BaseLowAbsent, true)
     );
     // The buffer rounds away from the entry: 0.4 × 1,000.5 = 400.2 → 401, so
     // 47,000 − 401 = 46,599 → 46,550 — legacy's 46,599.8 floored to the tick.
     assert_eq!(
-        stop_of(&inputs(50_000, 51_000, Some(47_000), 1_000.5)),
+        stop_of(&inputs(50_000, 51_000, found(47_000), 1_000.5)),
         (46_550, 47_000, FloorSource::BaseLow, false)
     );
     // With the widening, every stop keeps at least 1.0 ATR below the entry.
     for low in [47_000, 48_000, 49_000, 49_500, 49_999] {
-        let (stop, ..) = stop_of(&inputs(50_000, 51_000, Some(low), 1_000.0));
+        let (stop, ..) = stop_of(&inputs(50_000, 51_000, found(low), 1_000.0));
         assert!(50_000 - stop >= 1_000, "{low}: {stop}");
     }
 }
@@ -736,7 +822,7 @@ fn a_stop_not_strictly_between_zero_and_the_entry_is_refused() {
     };
     // 1,000 KRW with an ATR of 1,500: the widened stop is −500.
     assert_eq!(
-        refused(&inputs(1_000, 1_000, None, 1_500.0)),
+        refused(&inputs(1_000, 1_000, absent(), 1_500.0)),
         not_above_zero
     );
     // 2.0 KRW at scale 1 with an ATR of 1.2: 0.8 KRW rounds down to the 1 KRW
@@ -747,13 +833,12 @@ fn a_stop_not_strictly_between_zero_and_the_entry_is_refused() {
         last_price: tenth(20),
         breakout: BreakoutDetection {
             breakout_level: tenth(20),
-            base_low: tenth(10),
+            base_low: None,
             detector: "MOMENTUM_52W".to_owned(),
         },
         support_zone: SupportZone {
             anchor: tenth(20),
-            low: None,
-            provenance: String::new(),
+            resolution: absent(),
         },
         atr_14: AtrValue::new(1.2, 1).expect("atr"),
     };
@@ -761,7 +846,7 @@ fn a_stop_not_strictly_between_zero_and_the_entry_is_refused() {
     // A vanishing ATR under a breakout level half a tick above the entry: the
     // widened stop is the entry itself.
     assert_eq!(
-        refused(&inputs(50_040, 50_000, None, 1e-12)),
+        refused(&inputs(50_040, 50_000, absent(), 1e-12)),
         FactoryRefusal::DegenerateStop {
             reason: "the stop is not below the entry",
         }
@@ -772,13 +857,13 @@ fn a_stop_not_strictly_between_zero_and_the_entry_is_refused() {
 fn a_kernel_refusal_is_surfaced_not_repaired() {
     // Above the entry, the reach horizon 7.5e20 KRW leaves i64 first ...
     assert_eq!(
-        refused(&inputs(50_000, 51_000, Some(48_000), 1e20)),
+        refused(&inputs(50_000, 51_000, found(48_000), 1e20)),
         FactoryRefusal::Kernel(KernelError::Overflow)
     );
     // ... at the entry the reach gate computes none, and the 0.4 ATR stop
     // buffer of 4e19 KRW does.
     assert_eq!(
-        refused(&inputs(50_000, 50_000, Some(48_000), 1e20)),
+        refused(&inputs(50_000, 50_000, found(48_000), 1e20)),
         FactoryRefusal::Kernel(KernelError::Overflow)
     );
 }
@@ -884,6 +969,7 @@ fn every_refusal_has_a_distinct_stable_code() {
             anchor: px(2),
             entry: px(1),
         },
+        FactoryRefusal::SupportZoneInconsistent { reason: "x" },
         FactoryRefusal::DegenerateStop { reason: "x" },
         FactoryRefusal::CalendarUnknown { created_at_ns: 0 },
         FactoryRefusal::Kernel(KernelError::Overflow),
@@ -904,6 +990,7 @@ fn every_refusal_has_a_distinct_stable_code() {
             "NOT_POSITIVE",
             "NO_SCENARIO_FACTORY",
             "STALE_BREAKOUT",
+            "SUPPORT_ZONE_INCONSISTENT",
             "UNSUPPORTED_LABEL",
             "UNSUPPORTED_SCENARIO_FACTORY",
             "US_NOT_READY",

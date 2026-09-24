@@ -21,7 +21,7 @@ fn px(raw: i64, scale: u8) -> Fixed {
 fn detection(level: Fixed) -> BreakoutDetection {
     BreakoutDetection {
         breakout_level: level,
-        base_low: px(45_000, 0),
+        base_low: None,
         detector: "MOMENTUM_52W".to_owned(),
     }
 }

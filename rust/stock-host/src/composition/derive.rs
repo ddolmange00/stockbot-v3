@@ -1,0 +1,1313 @@
+//! Facts the host derives per instrument from common truth and the bar store
+//! (S-4b WP-C): the daily features, the breakout and zone structure and the
+//! session activity the canonical S04 reads (`WAVE4_CONTRACT` frozen
+//! interface), published into common truth on the routes
+//! `RuntimeComposition::with_derived_facts` declares
+//! (`RuntimeComposition::publish_derived`).
+//!
+//! [`Derivation::on_view`] is a pure state machine: it takes one drained
+//! [`TruthView`] and the [`BarStore`] that has observed it — history backfilled
+//! by `lake_daily.rs` included — and returns the facts to publish. It reads no
+//! clock: the view's `decision_at_ns` is the one "now" it knows (C17), and it
+//! only ever stamps an ingest instant with it. The caller interleaves, view by
+//! view in delivery order: `bars.observe(view)`, `on_view(view, &bars)`,
+//! `publish_derived(facts)`, and drains again until no view yields a fact.
+//!
+//! # What is derived, and when
+//!
+//! | capability | keys | derived at |
+//! |---|---|---|
+//! | `FEATURE.atr_14` | value `atr_14` | each completed `D1` bar: `wilder_atr(D1, 14)` over the store's `D1` lane |
+//! | `FEATURE.avg_volume_20` | value `avg_volume_20` | each completed `D1` bar: `avg_volume(D1, 20)` |
+//! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
+//! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
+//! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
+//!
+//! Each fact is published only once its producer's own warmup is met (C11: the
+//! requirement's `warmup_bars` is 0 and the producer decides): a feature needs
+//! its window, the breakout its first detector's history, the zones an ATR,
+//! the session activity a 20-day volume baseline.
+//!
+//! ## Daily facts
+//!
+//! The trigger is the store's latest completed `D1` bar of the instrument —
+//! whatever view carries the instrument, so a history the store took from a
+//! backfill is derived at the first view after a boot, and a daily fact is
+//! computed from the store alone. A view whose instant is earlier than that
+//! bar's ingest (a store warmed past the view) derives nothing daily.
+//!
+//! * **Breakout.** At each completed day `D` both v1 detectors
+//!   (`D1_BREAKOUT_DETECTORS_V1`: `breakout::momentum_52w`, `breakout::rectangle`)
+//!   judge the lane ending at `D`. When both fire, the detections merge as the
+//!   legacy ranker merges stamps — the highest level, the lowest base — and
+//!   the detector named is the one whose level won (on a tie, the first in
+//!   `Detector::ALL`). A detection stays **live** through the daily closes of
+//!   the [`QUEUE_TTL_TRADING_DAYS`] trading days after its own and is
+//!   republished at each of them with its original level, base and detection
+//!   instant (`detected_at_ns`, its day's session completion); a newer
+//!   detection replaces it. Liveness is recomputed from the lane every time —
+//!   the detectors run on the lane ending at each day of the window — so a
+//!   restarted host finds the live detection its history holds. Once warm,
+//!   a day with no live detection publishes `breakout_detected = false`
+//!   (never a stale `true`). The breakout is warm once either detector can
+//!   evaluate ([`BREAKOUT_WARMUP`] daily bars): a detector that cannot evaluate
+//!   yet cannot fire, which is the rule's own answer.
+//! * **Zones.** `key_levels::build_key_levels` over the lane ending at `D`,
+//!   the completed weeks before `D`'s own week (the legacy drops the latest
+//!   week), the day's close, `ATR(14)` and the day's detections; the
+//!   published zone is `level_map::nearest_support_zone` strictly below the
+//!   anchor — the day's close, and on each completed `H1` bar that bar's
+//!   close against the same levels (the lower timeframe's relation delta,
+//!   `STRATEGY.md` §3-5). The anchor is always published (`zone_anchor`);
+//!   `zone_lo`/`zone_hi`/`zone_role` only when a support zone lies below it, so
+//!   an absent zone reads as missing, never as the previous one. `zone_role`
+//!   is the kernel's own role label, verbatim.
+//!
+//! A daily fact takes its day's bar's quality; the zones of an hour, the worse
+//! of the hour's and the day's.
+//!
+//! ## Session activity
+//!
+//! One regular-session accumulator per KR instrument (`intraday::SessionAccumulator`,
+//! C3), fed the `S1` bars the views serve, in tape order. A correction of the
+//! latest bar — the only `S1` correction a view can carry, since common truth
+//! keeps the latest sample — replaces it. At each admitted bar the fact is
+//! measured at the bar's end; at each `M15` boundary of the session a view's
+//! instant has passed, every instrument whose latest activity is older than
+//! the boundary is re-measured there from its accumulator (C17: the boundary is
+//! reached by a view's instant, never a wall clock), so a quiet instrument —
+//! one that printed nothing, and so emitted no bar (no zero-fill) — does not go
+//! stale while the session is open.
+//!
+//! * `tick_rvol` = `rvol_pace(session_volume, avg_volume_20, fraction)` at
+//!   scale 4, the fraction measured at the fact's own instant; `rvol_band` =
+//!   the cold-start band (C7), absent while the RVOL is not positive.
+//! * The **pairing rule** (C12 amendment): the accumulator's session and the
+//!   fraction's must be the same. When they are not — a new session opened
+//!   and the instrument has printed nothing in it yet — the old session's
+//!   totals are refused, and the fact describes the new session with no
+//!   admitted volume. `session_start_ns` names the session a fact describes.
+//! * The baseline is the mean volume of the 20 completed daily bars before
+//!   the session (today's own excluded).
+//! * `session_turnover` is the exact sum of the bars' traded value at the
+//!   market money scale (floored, so a floor comparison never passes on a
+//!   rounded-up sum), absent once an admitted bar reported none;
+//!   `turnover_floor` is the v1 fixed floor with `turnover_floor_basis =
+//!   fixed_fallback` (the legacy `FLOOR_BASIS_FIXED_FALLBACK`).
+//! * Quality: the worst of the session's admitted bars. Its totals are
+//!   `DEGRADED` when they miss bars: the session opened before the tape this
+//!   derivation reads began ([`Derivation::new`]'s `tape_from_ns`), or a bar
+//!   it served could not be read. A bar the view never served (a route still
+//!   proving itself, a lane in recovery) never reaches the derivation at all.
+//! * **US publishes no session activity** (C18: US S04 is NOT_READY until US
+//!   daily bars and a US turnover-floor semantics exist).
+//!
+//! # Clocks and revisions
+//!
+//! A fact's `occurred_at_ns` is the instant it describes (the daily bar's
+//! session completion, the `H1` bar's end, the `S1` bar's end, the `M15`
+//! boundary); `available_at_ns` the latest availability of the inputs it can
+//! see; `ingested_at_ns` the view's instant, when the host produced it. The
+//! same instant measured again with another datum is the next revision; the
+//! same datum again, or an instant older than the one last published, is not
+//! published.
+//!
+//! # Refusals
+//!
+//! A call that fails changes nothing: every state change of one view is
+//! committed only after all of it succeeded.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use stock_data::bar::Bar;
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz, trading_days_between};
+use stock_data::indicators::{AtrValue, avg_volume, wilder_atr};
+use stock_data::intraday::{
+    RVOL_BANDS_COLD_START, SessionAccumulator, SessionAdmission, rvol_band, rvol_pace,
+    session_elapsed_fraction,
+};
+use stock_data::resample::session_interval;
+use stock_data::structure::breakout::{
+    Detection, Detector, MOMENTUM_52W_MIN_BARS, RECTANGLE_MIN_BARS, momentum_52w, rectangle,
+};
+use stock_data::structure::key_levels::{
+    KeyLevelInputs, MA_LEVEL_PERIODS, WEEKLY_MIN_WEEKS, build_key_levels,
+};
+use stock_data::structure::{KeyLevels, nearest_support_zone};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Money, Price, RoundMode};
+use stock_domain::quality::Quality;
+use stock_provider::orchestrator::health::worse_of;
+use stock_provider::orchestrator::registry::ProviderId;
+use stock_strategy::lifecycle::QUEUE_TTL_TRADING_DAYS;
+use stock_strategy::registry::capability::CapabilityId;
+use stock_stream::facts::NormalizedFact;
+
+use super::bars::{BarProvenance, BarStore, HeldBar};
+use super::{CompositionError, Result, RuntimeComposition, TruthView};
+
+// ── the published vocabulary ────────────────────────────────────────────────
+
+/// Daily ATR(14).
+pub const ATR_14: &str = "FEATURE.atr_14";
+/// Daily 20-bar mean volume.
+pub const AVG_VOLUME_20: &str = "FEATURE.avg_volume_20";
+/// The instrument's live daily breakout.
+pub const BREAKOUT: &str = "STRUCTURE.BREAKOUT";
+/// The nearest support zone below price.
+pub const ZONES: &str = "STRUCTURE.ZONES";
+/// The instrument's regular-session activity.
+pub const SESSION_ACTIVITY: &str = "SESSION.ACTIVITY";
+
+/// Every capability this module derives — what a composition declares with
+/// `RuntimeComposition::with_derived_facts` (a subset of it, per market).
+pub const DERIVED_CAPABILITIES: [&str; 5] =
+    [ATR_14, AVG_VOLUME_20, BREAKOUT, ZONES, SESSION_ACTIVITY];
+
+/// `FEATURE.atr_14`'s value key (the feature id).
+pub const ATR_14_KEY: &str = "atr_14";
+/// `FEATURE.avg_volume_20`'s value key (the feature id).
+pub const AVG_VOLUME_20_KEY: &str = "avg_volume_20";
+/// `STRUCTURE.BREAKOUT` value: the breakout reference level (price scale).
+pub const BREAKOUT_LEVEL: &str = "breakout_level";
+/// `STRUCTURE.BREAKOUT` value: the detector's base floor (price scale),
+/// present only when the detection has one.
+pub const BASE_LOW: &str = "base_low";
+/// `STRUCTURE.BREAKOUT` value: the detection's own instant — its day's session
+/// completion — unchanged while the detection is republished (scale 0).
+pub const DETECTED_AT_NS: &str = "detected_at_ns";
+/// `STRUCTURE.BREAKOUT` code: `MOMENTUM_52W` | `RECTANGLE`.
+pub const BREAKOUT_DETECTOR: &str = "breakout_detector";
+/// `STRUCTURE.BREAKOUT` flag: a live detection exists.
+pub const BREAKOUT_DETECTED: &str = "breakout_detected";
+/// `STRUCTURE.ZONES` value: the price the zone was selected below.
+pub const ZONE_ANCHOR: &str = "zone_anchor";
+/// `STRUCTURE.ZONES` value: the zone's lower bound.
+pub const ZONE_LO: &str = "zone_lo";
+/// `STRUCTURE.ZONES` value: the zone's upper bound.
+pub const ZONE_HI: &str = "zone_hi";
+/// `STRUCTURE.ZONES` code: the zone's role label.
+pub const ZONE_ROLE: &str = "zone_role";
+/// `SESSION.ACTIVITY` value: the RVOL pace (scale 4).
+pub const TICK_RVOL: &str = "tick_rvol";
+/// `SESSION.ACTIVITY` code: `CONFIRMED` | `SOFT_ZONE` | `WEAK`.
+pub const RVOL_BAND: &str = "rvol_band";
+/// `SESSION.ACTIVITY` value: the session's summed turnover (money scale).
+pub const SESSION_TURNOVER: &str = "session_turnover";
+/// `SESSION.ACTIVITY` value: the turnover floor (money scale).
+pub const TURNOVER_FLOOR: &str = "turnover_floor";
+/// `SESSION.ACTIVITY` code: where the floor comes from.
+pub const TURNOVER_FLOOR_BASIS: &str = "turnover_floor_basis";
+/// `SESSION.ACTIVITY` value: the session's summed volume (scale 0).
+pub const SESSION_VOLUME: &str = "session_volume";
+/// `SESSION.ACTIVITY` value: the regular open of the session the fact
+/// describes (scale 0) — the consumer's session check (C12 amendment).
+pub const SESSION_START_NS: &str = "session_start_ns";
+
+/// The KR turnover floor v1: 5,000,000,000 KRW, the legacy fixed floor
+/// (`stockbot/entry/watch/entry_confirm.py:112-120`,
+/// `stockbot/markets/kr/sources/krx_universe.py` `KR_MIN_TURNOVER_KRW`). The
+/// recalibrated quantile floor is v2 (`S4B_MAP` §1.5).
+pub const KR_TURNOVER_FLOOR_KRW: i64 = 5_000_000_000;
+/// `turnover_floor_basis` of the v1 floor — the legacy
+/// `FLOOR_BASIS_FIXED_FALLBACK` (`krx_universe.py:345`), verbatim.
+pub const FIXED_FALLBACK: &str = "fixed_fallback";
+
+/// Daily bars the breakout needs before it publishes: the shorter of the two
+/// detectors' own histories (`RECTANGLE_MIN_BARS`, `MOMENTUM_52W_MIN_BARS`).
+pub const BREAKOUT_WARMUP: usize = if RECTANGLE_MIN_BARS < MOMENTUM_52W_MIN_BARS {
+    RECTANGLE_MIN_BARS
+} else {
+    MOMENTUM_52W_MIN_BARS
+};
+
+/// Wilder ATR period of `FEATURE.atr_14` (`feature_registry.rs` `atr_14`).
+const ATR_PERIOD: usize = 14;
+/// Window of `FEATURE.avg_volume_20` and of the RVOL baseline.
+const VOLUME_WINDOW: usize = 20;
+/// The `M15` re-measurement grid (module doc, "Session activity").
+const M15_NS: i64 = 15 * 60 * 1_000_000_000;
+/// Most decimals a statistic is published with ([`fixed_from_stat`]).
+const STAT_SCALE_CAP: u8 = 6;
+
+const PRINTS: &str = "OHLCV.S1";
+const HOURS: &str = "OHLCV.H1";
+
+/// The terms a market's session activity is published under. `None` = none
+/// is (C18: US).
+#[derive(Clone, Copy, Debug)]
+struct SessionTerms {
+    /// The turnover floor, in whole units of the money scale below.
+    floor_raw: i64,
+    /// The money scale session turnover and the floor are published at: KRW
+    /// is whole won (KRX `ACC_TRDVAL`, the floor, `python/stockbot_io/README.md`).
+    money_scale: u8,
+}
+
+const fn session_terms(market: MarketId) -> Option<SessionTerms> {
+    match market {
+        MarketId::Kr => Some(SessionTerms {
+            floor_raw: KR_TURNOVER_FLOOR_KRW,
+            money_scale: 0,
+        }),
+        MarketId::Us => None,
+    }
+}
+
+// ── state ────────────────────────────────────────────────────────────────────
+
+/// The per-instrument derivation (module doc).
+pub struct Derivation {
+    /// `(market code, capability)` → the route and provider it publishes on.
+    routes: BTreeMap<(&'static str, &'static str), (String, ProviderId)>,
+    /// Boot calendar per market code with a derived route.
+    calendars: BTreeMap<&'static str, Arc<dyn MarketCalendar + Send + Sync>>,
+    /// From this instant on every `S1` bar the feed printed reaches the views
+    /// this derivation is fed.
+    tape_from_ns: i64,
+    instruments: BTreeMap<String, Instrument>,
+    /// The latest `M15` boundary each market was re-measured at.
+    boundaries: BTreeMap<&'static str, i64>,
+}
+
+impl core::fmt::Debug for Derivation {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Derivation")
+            .field("routes", &self.routes)
+            .field("markets", &self.calendars.keys().collect::<Vec<_>>())
+            .field("tape_from_ns", &self.tape_from_ns)
+            .field("instruments", &self.instruments.len())
+            .field("boundaries", &self.boundaries)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Instrument {
+    market: MarketId,
+    daily: Option<Daily>,
+    session: Option<SessionTrack>,
+    /// `(occurred, revision)` of the latest `S1` bar taken.
+    last_print: Option<(i64, u32)>,
+    /// `(occurred, revision)` of the latest `H1` bar taken.
+    last_hour: Option<(i64, u32)>,
+    /// The fact last published per capability.
+    published: BTreeMap<&'static str, NormalizedFact>,
+}
+
+impl Instrument {
+    fn new(market: MarketId) -> Instrument {
+        Instrument {
+            market,
+            daily: None,
+            session: None,
+            last_print: None,
+            last_hour: None,
+            published: BTreeMap::new(),
+        }
+    }
+}
+
+/// What one completed daily bar gave: the levels an `H1` bar re-anchors.
+#[derive(Clone, Copy, Debug)]
+struct Daily {
+    /// `(occurred, revision)` of the daily bar.
+    key: (i64, u32),
+    provenance: BarProvenance,
+    /// `ATR(14)` and the key levels built with it, when the lane had one.
+    levels: Option<(AtrValue, KeyLevels)>,
+}
+
+/// One instrument's session accumulation. The latest `S1` bar is held apart
+/// from the others so that its correction can replace it.
+#[derive(Clone, Debug)]
+struct SessionTrack {
+    /// Every bar but the latest.
+    base: SessionAccumulator,
+    /// Worst quality of the bars `base` admitted into its held session.
+    base_worst: Quality,
+    /// Latest availability among them.
+    base_available: Option<i64>,
+    /// The latest bar.
+    tail: Option<HeldBar>,
+    /// Regular open of the latest session a served bar could not be read in:
+    /// that session's sums miss it.
+    hole: Option<i64>,
+}
+
+/// The held session with the latest bar in it.
+struct Totals {
+    accumulator: SessionAccumulator,
+    worst: Quality,
+    available: Option<i64>,
+}
+
+impl SessionTrack {
+    fn new(market: MarketId) -> Result<SessionTrack> {
+        Ok(SessionTrack {
+            base: SessionAccumulator::new(market, Timeframe::S1)?,
+            base_worst: Quality::Healthy,
+            base_available: None,
+            tail: None,
+            hole: None,
+        })
+    }
+
+    /// Adds `bar` to the base, resetting the quality and availability when
+    /// it opened another session.
+    fn fold(&mut self, bar: &HeldBar, calendar: &dyn MarketCalendar) -> Result<SessionAdmission> {
+        let before = self.base.session_start_ns();
+        let admission = self.base.push(&bar.bar, calendar)?;
+        if self.base.session_start_ns() != before {
+            self.base_worst = Quality::Healthy;
+            self.base_available = None;
+        }
+        if admission == SessionAdmission::Admitted {
+            self.base_worst = worse_of(self.base_worst, bar.provenance.quality);
+            self.base_available = Some(
+                self.base_available
+                    .map_or(bar.provenance.available_at_ns, |held| {
+                        held.max(bar.provenance.available_at_ns)
+                    }),
+            );
+        }
+        Ok(admission)
+    }
+
+    /// The track with `bar` taken — as a new latest bar (the held one joins
+    /// the base) or as a `correction` of the held one — and whether the
+    /// session admitted it. A bar the accumulator refuses changes nothing.
+    fn take(
+        &self,
+        bar: HeldBar,
+        correction: bool,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<(SessionTrack, SessionAdmission)> {
+        let mut next = self.clone();
+        if !correction && let Some(held) = next.tail.take() {
+            next.fold(&held, calendar)?;
+        }
+        let admission = next.base.clone().push(&bar.bar, calendar)?;
+        next.tail = Some(bar);
+        Ok((next, admission))
+    }
+
+    fn totals(&self, calendar: &dyn MarketCalendar) -> Result<Totals> {
+        let mut probe = self.clone();
+        if let Some(held) = probe.tail.take() {
+            probe.fold(&held, calendar)?;
+        }
+        Ok(Totals {
+            accumulator: probe.base,
+            worst: probe.base_worst,
+            available: probe.base_available,
+        })
+    }
+}
+
+// ── construction ─────────────────────────────────────────────────────────────
+
+impl Derivation {
+    /// The derivation of every route `truth` declared derived
+    /// (`RuntimeComposition::with_derived_facts`), against its boot calendars,
+    /// reading `bars`' lanes.
+    ///
+    /// `tape_from_ns` is the instant from which every `S1` bar the feed
+    /// printed reaches the views this derivation is fed — the start of the
+    /// replayed journal, or the feed's first subscription. A session that
+    /// opened before it is published `DEGRADED` (module doc).
+    ///
+    /// Refused: nothing declared, a declared capability this module does not
+    /// derive, and a store that can never hold what a declared capability
+    /// reads — a `D1` lane shorter than the breakout's live window
+    /// (`MOMENTUM_52W_MIN_BARS + QUEUE_TTL_TRADING_DAYS`), than the longest
+    /// moving-average level (`MA_LEVEL_PERIODS`) for the zones, than the
+    /// baseline (`20 + 1`: today's bar sits beside it) for the session
+    /// activity, or than a feature's own window; no `W1` lane of at least
+    /// `WEEKLY_MIN_WEEKS` for the zones. A store short of history is not a
+    /// fault — its facts wait for the warmup — but one that can never hold it
+    /// would leave a capability missing forever.
+    pub fn new(truth: &RuntimeComposition, bars: &BarStore, tape_from_ns: i64) -> Result<Self> {
+        let mut routes = BTreeMap::new();
+        let mut calendars = BTreeMap::new();
+        for declared in truth.derived_routes() {
+            let capability = DERIVED_CAPABILITIES
+                .into_iter()
+                .find(|known| *known == declared.capability.as_str())
+                .ok_or_else(|| {
+                    contract(format!(
+                        "{} is declared derived and nothing here derives it",
+                        declared.capability
+                    ))
+                })?;
+            calendars
+                .entry(declared.market.code())
+                .or_insert_with(|| truth.calendar_handle(declared.market));
+            routes.insert(
+                (declared.market.code(), capability),
+                (declared.route, declared.provider),
+            );
+        }
+        if routes.is_empty() {
+            return Err(contract("no derived route is declared"));
+        }
+        let declares = |capability: &str| routes.keys().any(|(_, derived)| *derived == capability);
+        let mut daily_need = 0;
+        if declares(ATR_14) {
+            daily_need = daily_need.max(ATR_PERIOD + 1);
+        }
+        if declares(AVG_VOLUME_20) {
+            daily_need = daily_need.max(VOLUME_WINDOW);
+        }
+        if declares(SESSION_ACTIVITY) {
+            daily_need = daily_need.max(VOLUME_WINDOW + 1);
+        }
+        if declares(BREAKOUT) {
+            daily_need = daily_need.max(MOMENTUM_52W_MIN_BARS + QUEUE_TTL_TRADING_DAYS as usize);
+        }
+        if declares(ZONES) {
+            let longest = MA_LEVEL_PERIODS.into_iter().max().unwrap_or(0);
+            daily_need = daily_need.max(longest).max(ATR_PERIOD + 1);
+            if bars
+                .capacity(Timeframe::W1)
+                .is_none_or(|held| held < WEEKLY_MIN_WEEKS)
+            {
+                return Err(contract(format!(
+                    "{ZONES} reads weekly swings: the bar store must keep at least \
+                     {WEEKLY_MIN_WEEKS} W1 bars"
+                )));
+            }
+        }
+        if daily_need > 0
+            && bars
+                .capacity(Timeframe::D1)
+                .is_none_or(|held| held < daily_need)
+        {
+            return Err(contract(format!(
+                "the declared derivations read {daily_need} D1 bars: the bar store keeps {:?}",
+                bars.capacity(Timeframe::D1)
+            )));
+        }
+        Ok(Derivation {
+            routes,
+            calendars,
+            tape_from_ns,
+            instruments: BTreeMap::new(),
+            boundaries: BTreeMap::new(),
+        })
+    }
+
+    fn route(&self, market: MarketId, capability: &'static str) -> Option<&(String, ProviderId)> {
+        self.routes.get(&(market.code(), capability))
+    }
+
+    fn calendar(&self, market: MarketId) -> Result<&dyn MarketCalendar> {
+        self.calendars
+            .get(market.code())
+            .map(|calendar| calendar.as_ref() as &dyn MarketCalendar)
+            .ok_or_else(|| contract(format!("no {market} route is derived")))
+    }
+
+    /// A fact on `capability`'s route in `market`, not yet stamped.
+    fn fact(
+        &self,
+        capability: &'static str,
+        instrument: &str,
+        market: MarketId,
+        clocks: (i64, i64, i64),
+        quality: Quality,
+        datum: Datum,
+    ) -> Option<NormalizedFact> {
+        let (route, provider) = self.route(market, capability)?;
+        let (occurred_at_ns, available_at_ns, ingested_at_ns) = clocks;
+        Some(NormalizedFact {
+            provider: provider.clone(),
+            route: route.clone(),
+            instrument: instrument.to_string(),
+            market,
+            occurred_at_ns,
+            available_at_ns,
+            ingested_at_ns,
+            revision: 0,
+            quality,
+            values: datum.values,
+            codes: datum.codes,
+            flags: datum.flags,
+        })
+    }
+}
+
+/// What one re-measurement published for instruments other than the view's,
+/// and the boundaries it passed, per market code.
+type Remeasured = (Vec<(String, NormalizedFact)>, Vec<(&'static str, i64)>);
+
+/// The three maps of a fact's datum.
+#[derive(Default)]
+struct Datum {
+    values: BTreeMap<String, Fixed>,
+    codes: BTreeMap<String, String>,
+    flags: BTreeMap<String, bool>,
+}
+
+impl Datum {
+    fn value(mut self, key: &str, value: Fixed) -> Datum {
+        self.values.insert(key.to_string(), value);
+        self
+    }
+
+    fn code(mut self, key: &str, code: &str) -> Datum {
+        self.codes.insert(key.to_string(), code.to_string());
+        self
+    }
+
+    fn flag(mut self, key: &str, flag: bool) -> Datum {
+        self.flags.insert(key.to_string(), flag);
+        self
+    }
+}
+
+// ── one view ─────────────────────────────────────────────────────────────────
+
+impl Derivation {
+    /// The facts one drained view derives (module doc), in a stable order:
+    /// the view's own instrument — session activity, daily facts, the zones
+    /// of an `H1` bar — then the `M15` re-measurement of every instrument, in
+    /// instrument order.
+    ///
+    /// `bars` must have observed `view` and every view delivered before it,
+    /// and none after it (module doc). A refusal changes nothing.
+    pub fn on_view(&mut self, view: &TruthView, bars: &BarStore) -> Result<Vec<NormalizedFact>> {
+        let mut state = match self.instruments.get(&view.instrument) {
+            Some(held) if held.market != view.market => {
+                return Err(contract(format!(
+                    "{} is a {} instrument, the view is {}'s",
+                    view.instrument, held.market, view.market
+                )));
+            }
+            Some(held) => held.clone(),
+            None => Instrument::new(view.market),
+        };
+        let mut out = Vec::new();
+        let derived = self.calendars.contains_key(view.market.code());
+        if derived {
+            self.prints(&mut state, view, bars, &mut out)?;
+            self.daily(&mut state, view, bars, &mut out)?;
+            self.hour(&mut state, view, &mut out)?;
+        }
+        let (remeasured, passed) = self.remeasure(view, &mut state, bars, &mut out)?;
+        for (instrument, fact) in remeasured {
+            if let Some(held) = self.instruments.get_mut(&instrument) {
+                held.published.insert(SESSION_ACTIVITY, fact);
+            }
+        }
+        if derived {
+            self.instruments.insert(view.instrument.clone(), state);
+        }
+        self.boundaries.extend(passed);
+        Ok(out)
+    }
+
+    /// `S1` → session activity at the bar's end (module doc).
+    fn prints(
+        &self,
+        state: &mut Instrument,
+        view: &TruthView,
+        bars: &BarStore,
+        out: &mut Vec<NormalizedFact>,
+    ) -> Result<()> {
+        if session_terms(view.market).is_none()
+            || self.route(view.market, SESSION_ACTIVITY).is_none()
+        {
+            return Ok(());
+        }
+        let Some(print) = view.facts.get(&CapabilityId(PRINTS.to_string())) else {
+            return Ok(());
+        };
+        if !matches!(print.quality, Quality::Healthy | Quality::Degraded) {
+            return Ok(());
+        }
+        let key = (print.occurred_at_ns, print.revision);
+        // Taken already, or older than the bar taken: a view repeats the
+        // latest sample, and a sample never moves back.
+        if state.last_print.is_some_and(|last| key <= last) {
+            return Ok(());
+        }
+        let calendar = self.calendar(view.market)?;
+        let held = match &state.session {
+            Some(track) => track.clone(),
+            None => SessionTrack::new(view.market)?,
+        };
+        // A higher revision of the held latest bar replaces it.
+        let correction = held
+            .tail
+            .is_some_and(|tail| tail.provenance.occurred_at_ns == print.occurred_at_ns);
+        let (track, admission) = match HeldBar::from_s1(print) {
+            Ok(bar) => held.take(bar, correction, calendar)?,
+            // A served bar the tape cannot read: its session's sum misses it.
+            Err(_) => {
+                let mut marked = held;
+                if let Some(session) = session_holding(calendar, print.occurred_at_ns)? {
+                    marked.hole = Some(session);
+                }
+                (marked, SessionAdmission::Excluded)
+            }
+        };
+        state.last_print = Some(key);
+        if admission == SessionAdmission::Admitted
+            && let Some(fact) = self.activity(
+                &view.instrument,
+                view.market,
+                &track,
+                print.occurred_at_ns,
+                view.decision_at_ns,
+                bars,
+            )?
+        {
+            publish(state, SESSION_ACTIVITY, fact, out)?;
+        }
+        state.session = Some(track);
+        Ok(())
+    }
+
+    /// The session activity of `track` measured at `at_ns` (module doc),
+    /// ingested at `now`; `None` before the baseline is warm or outside every
+    /// session.
+    fn activity(
+        &self,
+        instrument: &str,
+        market: MarketId,
+        track: &SessionTrack,
+        at_ns: i64,
+        now: i64,
+        bars: &BarStore,
+    ) -> Result<Option<NormalizedFact>> {
+        let Some(terms) = session_terms(market) else {
+            return Ok(None);
+        };
+        let calendar = self.calendar(market)?;
+        let Some(fraction) = session_elapsed_fraction(calendar, market, at_ns) else {
+            return Ok(None);
+        };
+        let session_start = fraction.session_start_ns();
+        let Some((baseline, baseline_available)) =
+            volume_baseline(bars, instrument, session_start, now)?
+        else {
+            return Ok(None);
+        };
+        let totals = track.totals(calendar)?;
+        let paired = totals.accumulator.session_start_ns() == Some(session_start);
+        let (volume, turnover, mut quality, available) = if paired {
+            let volume = totals
+                .accumulator
+                .session_volume()
+                .ok_or_else(|| contract("a held session has no volume"))?;
+            let turnover = match totals.accumulator.session_turnover() {
+                Some(turnover) => Some(at_money_scale(turnover, terms.money_scale)?),
+                None => None,
+            };
+            (volume, turnover, totals.worst, totals.available)
+        } else {
+            // The pairing rule: the held totals are another session's.
+            (
+                fixed(0, 0)?,
+                Some(fixed(0, terms.money_scale)?),
+                Quality::Healthy,
+                None,
+            )
+        };
+        // Totals that miss bars: printed before the tape began, or unreadable.
+        if session_start < self.tape_from_ns || track.hole == Some(session_start) {
+            quality = worse_of(quality, Quality::Degraded);
+        }
+        let rvol = rvol_pace(Some(volume), Some(baseline), Some(fraction))?;
+        let mut datum = Datum::default()
+            .value(SESSION_VOLUME, volume)
+            .value(TURNOVER_FLOOR, fixed(terms.floor_raw, terms.money_scale)?)
+            .value(SESSION_START_NS, fixed(session_start, 0)?)
+            .code(TURNOVER_FLOOR_BASIS, FIXED_FALLBACK);
+        if let Some(turnover) = turnover {
+            datum = datum.value(SESSION_TURNOVER, turnover);
+        }
+        if let Some(rvol) = rvol {
+            datum = datum.value(TICK_RVOL, rvol);
+            if let Some(band) = rvol_band(rvol, &RVOL_BANDS_COLD_START) {
+                datum = datum.code(RVOL_BAND, band.code());
+            }
+        }
+        let available = [Some(at_ns), available, baseline_available]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or(at_ns);
+        Ok(self.fact(
+            SESSION_ACTIVITY,
+            instrument,
+            market,
+            (at_ns, available, now),
+            quality,
+            datum,
+        ))
+    }
+
+    /// The store's latest completed daily bar → the daily facts (module doc).
+    fn daily(
+        &self,
+        state: &mut Instrument,
+        view: &TruthView,
+        bars: &BarStore,
+        out: &mut Vec<NormalizedFact>,
+    ) -> Result<()> {
+        let market = view.market;
+        let wanted = [ATR_14, AVG_VOLUME_20, BREAKOUT, ZONES]
+            .into_iter()
+            .any(|capability| self.route(market, capability).is_some());
+        if !wanted {
+            return Ok(());
+        }
+        let instrument = view.instrument.as_str();
+        let Some(latest) = bars.latest_completed(instrument, Timeframe::D1) else {
+            return Ok(());
+        };
+        let provenance = latest.provenance;
+        let key = (provenance.occurred_at_ns, provenance.revision);
+        if state.daily.is_some_and(|daily| daily.key == key)
+            || provenance.ingested_at_ns > view.decision_at_ns
+        {
+            return Ok(());
+        }
+        let calendar = self.calendar(market)?;
+        let lane = held_bars(bars, instrument, Timeframe::D1)?;
+        let clocks = (
+            provenance.occurred_at_ns,
+            provenance.available_at_ns,
+            view.decision_at_ns,
+        );
+        let quality = provenance.quality;
+        let atr = wilder_atr(lane, ATR_PERIOD)?;
+        if let Some(atr) = atr
+            && let Some(fact) = self.fact(
+                ATR_14,
+                instrument,
+                market,
+                clocks,
+                quality,
+                Datum::default().value(ATR_14_KEY, fixed_from_stat(atr.stat())?),
+            )
+        {
+            publish(state, ATR_14, fact, out)?;
+        }
+        if let Some(mean) = avg_volume(lane, VOLUME_WINDOW)?
+            && let Some(fact) = self.fact(
+                AVG_VOLUME_20,
+                instrument,
+                market,
+                clocks,
+                quality,
+                Datum::default().value(AVG_VOLUME_20_KEY, fixed_from_stat(mean)?),
+            )
+        {
+            publish(state, AVG_VOLUME_20, fact, out)?;
+        }
+        let today = detections(lane)?;
+        if self.route(market, BREAKOUT).is_some() && lane.len() >= BREAKOUT_WARMUP {
+            let datum = match live_detection(lane, &today, calendar)? {
+                Some(live) => {
+                    let mut datum = Datum::default()
+                        .value(BREAKOUT_LEVEL, live.level)
+                        .value(DETECTED_AT_NS, fixed(live.detected_at_ns, 0)?)
+                        .code(BREAKOUT_DETECTOR, live.detector.code())
+                        .flag(BREAKOUT_DETECTED, true);
+                    if let Some(base_low) = live.base_low {
+                        datum = datum.value(BASE_LOW, base_low);
+                    }
+                    datum
+                }
+                None => Datum::default().flag(BREAKOUT_DETECTED, false),
+            };
+            if let Some(fact) = self.fact(BREAKOUT, instrument, market, clocks, quality, datum) {
+                publish(state, BREAKOUT, fact, out)?;
+            }
+        }
+        let mut levels = None;
+        if self.route(market, ZONES).is_some()
+            && let Some(atr) = atr
+        {
+            let week = session_interval(
+                Timeframe::W1,
+                calendar,
+                local_date(market, latest.bar.ts_ns()),
+            )?
+            .ok_or_else(|| contract("a completed daily bar lies in no week"))?;
+            let weeks = held_bars(bars, instrument, Timeframe::W1)?;
+            let before = weeks.partition_point(|bar| bar.ts_ns() < week.start_ns);
+            let key_levels = build_key_levels(
+                &KeyLevelInputs {
+                    d1: lane,
+                    w1: &weeks[..before],
+                    price: latest.bar.close(),
+                    atr: Some(atr),
+                    detections: &today,
+                },
+                None,
+            )?;
+            if let Some(fact) = self.zones(
+                instrument,
+                market,
+                (&key_levels, atr),
+                latest.bar.close(),
+                clocks,
+                quality,
+            )? {
+                publish(state, ZONES, fact, out)?;
+            }
+            levels = Some((atr, key_levels));
+        }
+        state.daily = Some(Daily {
+            key,
+            provenance,
+            levels,
+        });
+        Ok(())
+    }
+
+    /// The nearest support zone strictly below `anchor` on `levels`.
+    fn zones(
+        &self,
+        instrument: &str,
+        market: MarketId,
+        levels: (&KeyLevels, AtrValue),
+        anchor: Price,
+        clocks: (i64, i64, i64),
+        quality: Quality,
+    ) -> Result<Option<NormalizedFact>> {
+        let (key_levels, atr) = levels;
+        let mut datum = Datum::default().value(ZONE_ANCHOR, anchor);
+        if let Some(zone) = nearest_support_zone(key_levels, anchor, Some(atr), None, false)? {
+            datum = datum
+                .value(ZONE_LO, zone.lo)
+                .value(ZONE_HI, zone.hi)
+                .code(ZONE_ROLE, zone.role.label());
+        }
+        Ok(self.fact(ZONES, instrument, market, clocks, quality, datum))
+    }
+
+    /// A completed `H1` bar → the zones against its close (module doc).
+    fn hour(
+        &self,
+        state: &mut Instrument,
+        view: &TruthView,
+        out: &mut Vec<NormalizedFact>,
+    ) -> Result<()> {
+        if self.route(view.market, ZONES).is_none() {
+            return Ok(());
+        }
+        let Some(hour) = view.facts.get(&CapabilityId(HOURS.to_string())) else {
+            return Ok(());
+        };
+        if !matches!(hour.quality, Quality::Healthy | Quality::Degraded) {
+            return Ok(());
+        }
+        let key = (hour.occurred_at_ns, hour.revision);
+        if state.last_hour.is_some_and(|last| key <= last) {
+            return Ok(());
+        }
+        state.last_hour = Some(key);
+        let Some(Daily {
+            provenance,
+            levels: Some((atr, key_levels)),
+            ..
+        }) = state.daily
+        else {
+            return Ok(());
+        };
+        // An hour that ended before the day's close is older than the zones
+        // the day itself published, so `publish` never takes it: the day's
+        // levels are never judged against an earlier hour.
+        let close = hour
+            .values
+            .get("close")
+            .ok_or_else(|| {
+                contract(format!(
+                    "the {HOURS} bar of {} has no close",
+                    view.instrument
+                ))
+            })?
+            .normalize_to(key_levels.scale())
+            .map_err(|error| {
+                contract(format!(
+                    "the {HOURS} close of {} is off the daily grid: {error}",
+                    view.instrument
+                ))
+            })?;
+        let clocks = (
+            hour.occurred_at_ns,
+            hour.available_at_ns.max(provenance.available_at_ns),
+            view.decision_at_ns,
+        );
+        let quality = worse_of(hour.quality, provenance.quality);
+        if let Some(fact) = self.zones(
+            &view.instrument,
+            view.market,
+            (&key_levels, atr),
+            close,
+            clocks,
+            quality,
+        )? {
+            publish(state, ZONES, fact, out)?;
+        }
+        Ok(())
+    }
+
+    /// The `M15` re-measurement (module doc): for each market whose latest
+    /// boundary at the view's instant is past the one it was last measured
+    /// at, every instrument whose latest session activity is older than the
+    /// boundary, measured there. Returns what the committed instruments
+    /// published (the view's own is in `state`) and the boundaries passed.
+    fn remeasure(
+        &self,
+        view: &TruthView,
+        state: &mut Instrument,
+        bars: &BarStore,
+        out: &mut Vec<NormalizedFact>,
+    ) -> Result<Remeasured> {
+        let now = view.decision_at_ns;
+        let mut remeasured = Vec::new();
+        let mut passed = Vec::new();
+        for (code, calendar) in &self.calendars {
+            let market = MarketId::from_code(code).map_err(|error| contract(error.to_string()))?;
+            if session_terms(market).is_none() || self.route(market, SESSION_ACTIVITY).is_none() {
+                continue;
+            }
+            let Some(boundary) = latest_boundary(calendar.as_ref(), market, now) else {
+                continue;
+            };
+            if self
+                .boundaries
+                .get(code)
+                .is_some_and(|last| *last >= boundary)
+            {
+                continue;
+            }
+            let ids: BTreeSet<&str> = self
+                .instruments
+                .keys()
+                .map(String::as_str)
+                .chain([view.instrument.as_str()])
+                .collect();
+            for id in ids {
+                let own = id == view.instrument;
+                let instrument = if own {
+                    &*state
+                } else {
+                    match self.instruments.get(id) {
+                        Some(held) => held,
+                        None => continue,
+                    }
+                };
+                let Some(track) = &instrument.session else {
+                    continue;
+                };
+                if instrument.market != market
+                    || instrument
+                        .published
+                        .get(SESSION_ACTIVITY)
+                        .is_some_and(|last| last.occurred_at_ns >= boundary)
+                {
+                    continue;
+                }
+                let Some(fact) = self.activity(id, market, track, boundary, now, bars)? else {
+                    continue;
+                };
+                let Some(fact) = stamp(&instrument.published, SESSION_ACTIVITY, fact)? else {
+                    continue;
+                };
+                out.push(fact.clone());
+                if own {
+                    state.published.insert(SESSION_ACTIVITY, fact);
+                } else {
+                    remeasured.push((id.to_string(), fact));
+                }
+            }
+            passed.push((*code, boundary));
+        }
+        Ok((remeasured, passed))
+    }
+}
+
+// ── pure helpers ─────────────────────────────────────────────────────────────
+
+/// Stamps `fact` against what was last published for `capability` (module
+/// doc, "Clocks and revisions"): `Some` with its revision when it is news.
+///
+/// News is judged on the datum — values, codes, flags, quality — never on its
+/// clocks: the same datum measured again after an input's correction was
+/// knowable at its first publication already, which stands.
+fn stamp(
+    published: &BTreeMap<&'static str, NormalizedFact>,
+    capability: &'static str,
+    mut fact: NormalizedFact,
+) -> Result<Option<NormalizedFact>> {
+    match published.get(capability) {
+        Some(last) if last.occurred_at_ns > fact.occurred_at_ns => Ok(None),
+        Some(last) if last.occurred_at_ns == fact.occurred_at_ns => {
+            if last.values == fact.values
+                && last.codes == fact.codes
+                && last.flags == fact.flags
+                && last.quality == fact.quality
+            {
+                return Ok(None);
+            }
+            fact.revision = last
+                .revision
+                .checked_add(1)
+                .ok_or_else(|| contract(format!("{capability} revision overflows")))?;
+            Ok(Some(fact))
+        }
+        _ => {
+            fact.revision = 0;
+            Ok(Some(fact))
+        }
+    }
+}
+
+/// Stamps and records `fact`, and hands it out when it is news.
+fn publish(
+    state: &mut Instrument,
+    capability: &'static str,
+    fact: NormalizedFact,
+    out: &mut Vec<NormalizedFact>,
+) -> Result<()> {
+    if let Some(fact) = stamp(&state.published, capability, fact)? {
+        out.push(fact.clone());
+        state.published.insert(capability, fact);
+    }
+    Ok(())
+}
+
+/// Every completed bar the store holds on `timeframe` for `instrument`,
+/// oldest first; empty when it holds none.
+fn held_bars<'s>(bars: &'s BarStore, instrument: &str, timeframe: Timeframe) -> Result<&'s [Bar]> {
+    match bars.completed_len(instrument, timeframe) {
+        0 => Ok(&[]),
+        held => bars
+            .bars(instrument, timeframe, held)
+            .map_err(|refused| contract(format!("{instrument} {timeframe}: {refused}"))),
+    }
+}
+
+/// The mean volume of the [`VOLUME_WINDOW`] completed daily bars before the
+/// session opening at `session_start_ns`, with the latest availability among
+/// them the store shows; `None` while fewer are held, or when the latest of
+/// them was ingested after `now` (a store warmed past the view).
+fn volume_baseline(
+    bars: &BarStore,
+    instrument: &str,
+    session_start_ns: i64,
+    now: i64,
+) -> Result<Option<(Fixed, Option<i64>)>> {
+    let lane = held_bars(bars, instrument, Timeframe::D1)?;
+    let before = lane.partition_point(|bar| bar.ts_ns() < session_start_ns);
+    if before < VOLUME_WINDOW {
+        return Ok(None);
+    }
+    // Only the lane's latest bar shows its provenance; when it closes the
+    // window it must be knowable now.
+    let mut available = None;
+    if before == lane.len()
+        && let Some(latest) = bars.latest_completed(instrument, Timeframe::D1)
+    {
+        if latest.provenance.ingested_at_ns > now {
+            return Ok(None);
+        }
+        available = Some(latest.provenance.available_at_ns);
+    }
+    let Some(mean) = avg_volume(&lane[before - VOLUME_WINDOW..before], VOLUME_WINDOW)? else {
+        return Ok(None);
+    };
+    Ok(Some((fixed_from_stat(mean)?, available)))
+}
+
+/// Both v1 detectors on the lane's latest bar, in `Detector::ALL` order.
+fn detections(lane: &[Bar]) -> Result<Vec<Detection>> {
+    Ok([momentum_52w(lane)?, rectangle(lane)?]
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+/// A live detection (module doc, "Breakout").
+#[derive(Clone, Copy, Debug)]
+struct Live {
+    level: Price,
+    base_low: Option<Price>,
+    detector: Detector,
+    detected_at_ns: i64,
+}
+
+/// The live detection of the lane's latest day: the newest day within the
+/// window whose detectors fire, `today` being the latest day's own.
+fn live_detection(
+    lane: &[Bar],
+    today: &[Detection],
+    calendar: &dyn MarketCalendar,
+) -> Result<Option<Live>> {
+    let Some(last) = lane.last() else {
+        return Ok(None);
+    };
+    let market = calendar.market();
+    let latest_day = local_date(market, last.ts_ns());
+    for end in (1..=lane.len()).rev() {
+        let day = local_date(market, lane[end - 1].ts_ns());
+        let age = trading_days_between(calendar, day, latest_day)?.ok_or_else(|| {
+            contract(format!(
+                "the calendar cannot count the trading days from {day} to {latest_day}"
+            ))
+        })?;
+        if age > QUEUE_TTL_TRADING_DAYS {
+            return Ok(None);
+        }
+        let fired = if end == lane.len() {
+            today.to_vec()
+        } else {
+            detections(&lane[..end])?
+        };
+        if let Some(merged) = merge(&fired) {
+            let session = session_interval(Timeframe::D1, calendar, day)?
+                .ok_or_else(|| contract(format!("{day} holds a daily bar and no session")))?;
+            return Ok(Some(Live {
+                detected_at_ns: session.end_ns,
+                ..merged
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Detections of one bar merged as the legacy ranker merges stamps: the
+/// highest level (its detector named; a tie keeps the first), the lowest base.
+fn merge(fired: &[Detection]) -> Option<Live> {
+    let mut best: Option<&Detection> = None;
+    for detection in fired {
+        if best.is_none_or(|held| detection.breakout_level.raw() > held.breakout_level.raw()) {
+            best = Some(detection);
+        }
+    }
+    let best = best?;
+    Some(Live {
+        level: best.breakout_level,
+        base_low: fired
+            .iter()
+            .filter_map(|detection| detection.base_low)
+            .min_by_key(|low| low.raw()),
+        detector: best.detector,
+        detected_at_ns: 0,
+    })
+}
+
+/// Regular open of the session the `S1` bar ending at `end_ns` would lie in,
+/// or `None` when it lies in none (outside the regular interval, or on a
+/// closed day).
+fn session_holding(calendar: &dyn MarketCalendar, end_ns: i64) -> Result<Option<i64>> {
+    let start_ns = end_ns
+        .checked_sub(1_000_000_000)
+        .ok_or_else(|| contract("an S1 bar end underflows"))?;
+    let date = local_date(calendar.market(), start_ns);
+    Ok(session_interval(Timeframe::D1, calendar, date)?
+        .filter(|session| session.start_ns <= start_ns && start_ns < session.end_ns)
+        .map(|session| session.start_ns))
+}
+
+/// The latest `M15` boundary of the regular session of `now`'s local date at
+/// or before `now` — the session's completion from then on — or `None` before
+/// its first boundary, on a closed day, or on a day the calendar does not know.
+fn latest_boundary(calendar: &dyn MarketCalendar, market: MarketId, now: i64) -> Option<i64> {
+    let session = session_interval(Timeframe::D1, calendar, local_date(market, now)).ok()??;
+    if now >= session.end_ns {
+        return Some(session.end_ns);
+    }
+    let elapsed = now.checked_sub(session.start_ns)?;
+    if elapsed < M15_NS {
+        return None;
+    }
+    session.start_ns.checked_add(elapsed / M15_NS * M15_NS)
+}
+
+fn local_date(market: MarketId, at_ns: i64) -> chrono::NaiveDate {
+    local_datetime(at_ns, market_tz(market)).date_naive()
+}
+
+/// `turnover` at the market's money `scale`: exact when it is not finer,
+/// floored onto it otherwise (module doc).
+fn at_money_scale(turnover: Money, scale: u8) -> Result<Money> {
+    let rescale = |error: stock_domain::error::DomainError| {
+        contract(format!(
+            "the session turnover leaves the money scale: {error}"
+        ))
+    };
+    if turnover.scale() <= scale {
+        return turnover.normalize_to(scale).map_err(rescale);
+    }
+    let factor = 10_i64
+        .checked_pow(u32::from(turnover.scale() - scale))
+        .ok_or_else(|| contract("the turnover scale leaves i64"))?;
+    turnover
+        .round_to_tick(factor, RoundMode::Down)
+        .and_then(|floored| floored.normalize_to(scale))
+        .map_err(rescale)
+}
+
+/// A statistic as a `Fixed`: the shortest decimal that reads back as the same
+/// `f64` (Rust's `Display`), with at most [`STAT_SCALE_CAP`] decimals —
+/// rounded half to even there when it has more — and no trailing zero.
+/// NaN and ±Inf are refused (`WAVE4_CONTRACT` C19, the one `f64 → Fixed` rule
+/// of this host).
+pub fn fixed_from_stat(value: f64) -> Result<Fixed> {
+    if !value.is_finite() {
+        return Err(contract(format!("{value} is not a finite statistic")));
+    }
+    let text = format!("{value}");
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.as_str()),
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let overflow = || contract(format!("{value} leaves the fixed-point range"));
+    let cap = usize::from(STAT_SCALE_CAP);
+    let (kept, dropped) = fraction.split_at(fraction.len().min(cap));
+    let mut raw: i128 = 0;
+    for digit in whole.bytes().chain(kept.bytes()) {
+        raw = raw
+            .checked_mul(10)
+            .and_then(|shifted| shifted.checked_add(i128::from(digit - b'0')))
+            .ok_or_else(overflow)?;
+    }
+    // Half to even on the dropped digits: above one half rounds up, exactly
+    // one half rounds to the even neighbour.
+    if let Some(first) = dropped.bytes().next() {
+        let rest_zero = dropped.bytes().skip(1).all(|digit| digit == b'0');
+        let up = first > b'5' || (first == b'5' && (!rest_zero || raw % 2 == 1));
+        if up {
+            raw = raw.checked_add(1).ok_or_else(overflow)?;
+        }
+    }
+    let mut scale = u8::try_from(kept.len()).map_err(|_| overflow())?;
+    while scale > 0 && raw % 10 == 0 {
+        raw /= 10;
+        scale -= 1;
+    }
+    if negative {
+        raw = -raw;
+    }
+    let raw = i64::try_from(raw).map_err(|_| overflow())?;
+    Fixed::new(raw, scale).map_err(|error| contract(error.to_string()))
+}
+
+fn fixed(raw: i64, scale: u8) -> Result<Fixed> {
+    Fixed::new(raw, scale).map_err(|error| contract(error.to_string()))
+}
+
+fn contract(reason: impl Into<String>) -> CompositionError {
+    CompositionError::Contract(reason.into())
+}

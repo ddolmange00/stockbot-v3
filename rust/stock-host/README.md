@@ -735,6 +735,58 @@ there is no forced-success timeout. An unreleased lease marks a dirty restart.
 An abrupt process death leaves its SQLite lease to expire under the existing
 policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
 
+## Shadow runner (`composition/{runner,derive,lake_daily,discovery}.rs`)
+
+`Runner` is the runtime process's Shadow decision loop over the parts in
+`composition/` — the only one of them that talks to `HostService`.
+
+- `Runner::boot(&mut host, RunnerConfig, now)` after the host is open: the
+  active set re-verified under `packages::context`, `ScanRuntime` and
+  `ManageRuntime` restored from `runner_state()`, the engine sequence and tick
+  number from their high-water marks, the provider daily history backfilled up
+  to the journal replay's start (`lake_daily::LakeDailyBackfill`) and today's
+  `runner_journal` replayed from local midnight through the same drain loop as
+  a live tick (no re-deciding), then `note_state_recovered`. The runner is the
+  host's `ReadinessSource`.
+- `Runner::tick(&mut host, &mut clock, TickBudget)`, bounded, one
+  `commit_tick`: market inputs (lake feeds, the current month's provider D1
+  partition re-read when a new generation commits, calendar `SessionClose`)
+  are journaled and applied; each drained view goes `bars.observe` →
+  `derive::Derivation::on_view` → `publish_derived` → drain again; execution
+  events → `manage.on_execution`; manage decides for existing lots first
+  (bar / mark / clock / kill / human protect); the package's `DecisionInputs`
+  (`discovery::DiscoveryPlanner`, selected per package by its discovery policy
+  pin) turns views into discovery signals, scenario facts, Family and closes
+  (each with its code); `scan.on_timer` + `scan.on_views`; the planner gets the
+  outbox room left after manage's frames (`frame_budget`), so exits never wait
+  behind entries; each plan's lot opens in the same tick. A refused or fenced
+  commit restores Scan and Manage from `runner_state()`, and the next tick
+  commits exits first. A session's end seals its run
+  (`run:<account>:<session date>`) and registers the Shadow trial declared at
+  the run's open with the lake generations it read.
+- `TickReport` carries the counts, the receipt, `reaction_ns` / `position_ns`
+  (engine monotonic, for `Sampler::note_reaction/note_position`) and the
+  escalations (`LEDGER_BEHIND`, `REISSUE_BACKOFF`,
+  `RECONCILE_UNREPRESENTABLE`, `LOT_CONTRADICTION`) that need a human.
+- `RunnerConfig.quote_max_age_ns` must be the execd venue's
+  `StaleThresholds::quote_ns`: the planner sizes only on a quote preflight
+  accepts.
+- `lake_daily`: provider D1 rows (`market=<M>/tf=D1/period=YYYY-MM`) become
+  `OHLCV.D1` facts at the calendar's session completion (available =
+  `pit_available_at_ns`); W1 is `resample_sessions` over that lane
+  (`with_weekly_from_daily`), never S1-derived.
+- `derive`: per instrument, from the bar store — `FEATURE.atr_14`,
+  `FEATURE.avg_volume_20`, `STRUCTURE.BREAKOUT` (detections live for five
+  trading days), `STRUCTURE.ZONES` (nearest support below, republished on each
+  H1 close) and KR `SESSION.ACTIVITY` (session volume/turnover, RVOL pace and
+  band, the 5,000,000,000 KRW fixed turnover floor) on derived routes
+  (`with_derived_facts`); undercounted prints only ever lower the activity
+  figures.
+- Readiness and age (`scan`): an `OHLCV.<TF>` lane is warm by its completed
+  depth in the bar store (backfill counts); every age is regular-session time
+  on the market calendar, in common truth as in the scan gate; only the
+  entry trigger lane and `SESSION.ACTIVITY` start over at a session open.
+
 ## Runner seam (`service/durable/{runner,tick,research}.rs`, `execution/{tick,view}.rs`)
 
 The Shadow runner's planners are pure; the runner reaches `runtime.sqlite` only

@@ -1,0 +1,1723 @@
+//! Integration: the Shadow runner (`composition::runner`) over the production
+//! path — lake partitions replayed as the market, the provider's daily bars
+//! fed from the lake and rolled up into weeks by common truth, the session
+//! activity derived from the prints, the declared-only S04 package registered
+//! and activated through `stock_host::packages` under the production context,
+//! the two in-process services of the durable seam (`commit_tick`, the outbox,
+//! execd's intake), and a scripted venue for the broker's answers.
+//!
+//! One session of Tuesday 2026-09-22 (KST) is the fixture:
+//!
+//! | instant | what happens |
+//! |---|---|
+//! | boot 08:55 | 200 `D1` and 200 `W1` bars of history (the daily backfill, up to the replay's start) |
+//! | 09:00:01–02 | the daily feed's September bars (weeks rolled up from them), bursts of 201 `H1` and `M30` bars, the zones and 201 `M15` history bars |
+//! | 09:01:00 | a print; the injected discovery signal and Family: the candidate is `DISCOVERED`, then `OBSERVING` |
+//! | 09:02:00 | a print; the injected scenario: `SCENARIO_READY`, the entry waits |
+//! | 09:15:01 | the `M15` breakout bar and a print: arm, trigger, plan, lot opened — one commit |
+//! | 09:15:02 | the entry's fill: `ACTIVE`, the lot holds 30 |
+//! | 09:20:01 | a print below the stop: a protective exit |
+//! | 09:20:02 | the exit's fill: the lot closes |
+//! | 15:30:00 | the calendar's session close |
+//! | 15:40:00 | the run is sealed and its Shadow trial registered |
+//!
+//! Every test leaves what it checked in the two state files — the tick
+//! receipts, the journal, the admitted intents and their fills, the position
+//! rows, the tape links, the seal and the trial row — and asserts on those,
+//! not on the runner's internals.
+
+#[path = "support/world.rs"]
+mod world;
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use chrono::{Datelike, Days, FixedOffset, NaiveDate, TimeZone, Weekday};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use stock_data::calendar::MarketCalendar;
+use stock_data::cost::KrCostModel;
+use stock_data::resample::{SessionPolicy, session_interval};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::candidate::CandidateId;
+use stock_domain::entry::EntryState;
+use stock_domain::error::DomainError;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::execution::OrderState;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Money, Price, Qty};
+use stock_domain::quality::Quality;
+use stock_domain::scenario::Horizon;
+use stock_domain::sqlite::research::Recorded;
+use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterId};
+use stock_domain::time::Clock as Freshness;
+use stock_execution::{AccountKey, FeeSchedule, OrderRecord, PreflightQuote};
+use stock_host::composition::derive::SESSION_ACTIVITY;
+use stock_host::composition::manage::HoldReason;
+use stock_host::composition::runner::{
+    DailyBackfill, DailyFeed, Derivations, JsonlDecisionInputs, LakeFeed, LaneDeclaration,
+    NamedSource, NoDecisionInputs, NoQuotes, PinnedBoot, QuoteSource, Runner, RunnerAccount,
+    RunnerConfig, TickBudget, TickReport, TrialProvenance,
+};
+use stock_host::composition::{
+    Admitted, BarStore, BootDocument, CalendarInput, IngestClock, KrCalendarInput, MarketSource,
+    RuntimeInput, SourceError, SourceProvenance, session_revision,
+};
+use stock_host::execution::{
+    CrashPoint, ObservationScope, ObservedFill, ObservedOrder, ReconcileObservation,
+};
+use stock_host::packages::{self, Member};
+use stock_host::service::{
+    Clock, HostError, HostService, ReadinessSource, Request, Result as HostResult, Time,
+};
+use stock_position::FillId;
+use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
+use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
+use stock_runtime::lifecycle::{ReadyCondition, ServiceKind};
+use stock_strategy::registry::capability::CapabilityId;
+use stock_stream::facts::NormalizedFact;
+use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
+use world::{ScriptAdapter, Temp, clock_policy, synchronized};
+
+// ── the fixture ─────────────────────────────────────────────────────────────
+
+const NS: i64 = 1_000_000_000;
+const MS: i64 = 1_000_000;
+const MICRO: i64 = 1_000;
+const MINUTE: i64 = 60 * NS;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+const S04: &str = "S04_SWING_BREAKOUT";
+const INSTRUMENT: &str = "KRX:005930";
+const OTHER: &str = "KRX:000660";
+const SCOPE: &str = "BREAKOUT_BASE";
+const ACCOUNT: &str = "KR-RUNNER-1";
+const OPENING: i64 = 10_000_000;
+const RELEASE: &str = "release-runner-golden";
+/// Today's and yesterday's print partitions, and this month's daily bars.
+const PARTITION: &str = "market=KR/tf=S1/date=2026-09-22/bucket=00";
+const HISTORY: &str = "market=KR/tf=S1/date=2026-09-21/bucket=00";
+const DAILY: &str = "market=KR/tf=D1/period=2026-09";
+
+const ZONE_HI: i64 = 10_500;
+const ZONE_LO: i64 = 9_500;
+const ENTRY: i64 = 10_550;
+/// 810 below the limit: inside the 8 % stop width of 10 860.
+const STOP: i64 = 10_050;
+const TARGET: i64 = 13_000;
+/// `floor(10 000 000 × 50 bp × 0.5 / (10 000 × (10 860 − 10 050)))`: the
+/// limit is 10 550 × 1.03 floored to the 10-won tick, reward/risk 2 140 / 810
+/// halves the size.
+const SHARES: i64 = 30;
+/// Every tick applies at most this many inputs — the boot's queue capacity.
+const BUDGET: usize = 512;
+/// S04's `warmup_bars` for every bar lane it requires.
+const WARMUP: usize = 200;
+/// The volume of every daily bar: the session activity's baseline.
+const DAILY_VOLUME: i64 = 1_000_000;
+/// The volume of every print.
+const PRINT_VOLUME: i64 = 100;
+
+/// Route, capability, provider, freshness and freshness clock of every
+/// binding. The daily and weekly routes take closes days old as fresh;
+/// `M15` is aged on the engine clock so the history the tape delivers at the
+/// open counts as observed then, as a warm-start service would deliver it.
+/// `kr-activity` takes the session activity the host derives from the prints.
+const ROUTES: [(&str, &str, &str, i64, Freshness); 8] = [
+    ("kr-s1", "OHLCV.S1", "KIS_WS", 5 * MINUTE, Freshness::Event),
+    (
+        "kr-m15",
+        "OHLCV.M15",
+        "KIS_WS",
+        30 * MINUTE,
+        Freshness::Engine,
+    ),
+    ("kr-m30", "OHLCV.M30", "KIS_WS", HOUR, Freshness::Event),
+    ("kr-h1", "OHLCV.H1", "KIS_WS", 2 * HOUR, Freshness::Event),
+    ("kr-d1", "OHLCV.D1", "KIS_WS", 5 * DAY, Freshness::Event),
+    ("kr-w1", "OHLCV.W1", "KIS_WS", 21 * DAY, Freshness::Event),
+    (
+        "kr-zones",
+        "STRUCTURE.ZONES",
+        "LEVEL_MAP",
+        3 * HOUR,
+        Freshness::Event,
+    ),
+    (
+        "kr-activity",
+        SESSION_ACTIVITY,
+        "KIS_WS",
+        HOUR,
+        Freshness::Event,
+    ),
+];
+
+/// `date` at `h:m:s` KST, ns.
+fn kst(date: NaiveDate, h: u32, m: u32, s: u32) -> i64 {
+    FixedOffset::east_opt(9 * 3600)
+        .expect("KST")
+        .with_ymd_and_hms(date.year(), date.month(), date.day(), h, m, s)
+        .single()
+        .expect("a KST instant")
+        .timestamp_nanos_opt()
+        .expect("in range")
+}
+
+fn date(text: &str) -> NaiveDate {
+    text.parse().expect("date")
+}
+
+/// 2026-09-22 (a Tuesday) at `h:m:s` KST.
+fn day(h: u32, m: u32, s: u32) -> i64 {
+    kst(date("2026-09-22"), h, m, s)
+}
+
+/// Every instant of this file shares one frame: unix ns, and a monotonic
+/// clock that started on 2026-09-20.
+fn time(unix_ns: i64) -> Time {
+    Time {
+        unix_ns,
+        monotonic_ns: unix_ns - kst(date("2026-09-20"), 0, 0, 0),
+    }
+}
+
+fn provider(id: &str) -> ProviderId {
+    ProviderId::new(id).expect("provider id")
+}
+
+fn price(raw: i64) -> Price {
+    Price::new(raw, 0).expect("price")
+}
+
+fn qty(raw: i64) -> Qty {
+    Qty::new(raw, 0).expect("qty")
+}
+
+fn fixed(raw: i64) -> Fixed {
+    Fixed::new(raw, 0).expect("fixed")
+}
+
+fn account() -> AccountKey {
+    AccountKey::new(ACCOUNT, MarketId::Kr).expect("account")
+}
+
+fn candidate() -> CandidateId {
+    CandidateId::new(INSTRUMENT, S04, "1.0.0", SCOPE, Horizon::Days, 1).expect("candidate id")
+}
+
+/// Every weekday of 2022–2026: deep enough for 200 weeks of history.
+fn open_days() -> BTreeSet<NaiveDate> {
+    let mut open = BTreeSet::new();
+    let mut cursor = date("2022-01-01");
+    while cursor <= date("2026-12-31") {
+        if !matches!(cursor.weekday(), Weekday::Sat | Weekday::Sun) {
+            open.insert(cursor);
+        }
+        cursor = cursor.succ_opt().expect("next day");
+    }
+    open
+}
+
+fn document() -> BootDocument {
+    let route = |id: &str, primary: &str| {
+        json!({
+            "capability": id, "primary": primary, "fallback": [],
+            "semantic_equivalence": "EXACT", "timestamp_semantics": "exchange_event_time",
+            "revision_policy": "append_revision", "unit": "KRW",
+            "class": "NEW_ENTRY", "budget_priority": "REQUIRED_LIVE_TRUTH"
+        })
+    };
+    let budget = json!({"req_per_sec": 100, "concurrent": 10, "daily_quota": 100000,
+        "monthly_quota": 1000000, "monthly_cost_cap": {"raw": 0, "scale": 0},
+        "cost_per_request": {"raw": 0, "scale": 0}});
+    let row = json!({"auth": "KEYED", "hysteresis_n": 2, "requires_resync": true});
+    let routes: Vec<Value> = ROUTES
+        .iter()
+        .map(|(id, _, primary, _, _)| route(id, primary))
+        .collect();
+    let mut budgets = serde_json::Map::new();
+    let mut rows = serde_json::Map::new();
+    for provider in ["KIS_WS", "LEVEL_MAP"] {
+        budgets.insert(provider.to_string(), budget.clone());
+        rows.insert(provider.to_string(), row.clone());
+    }
+    let registry = json!({"route": routes, "budget": budgets});
+    let profile = json!({"provider": rows});
+    let calendar = CalendarInput {
+        kr: KrCalendarInput {
+            revision: "kr-runner-fixture-v2".into(),
+            start: date("2022-01-01"),
+            end: date("2026-12-31"),
+            open_days: open_days(),
+        },
+        us_revision: "nyse-runner-fixture-v1".into(),
+    };
+    let bindings = ROUTES
+        .iter()
+        .map(
+            |(route, capability, _, freshness_ns, freshness_clock)| CapabilityBinding {
+                route: (*route).into(),
+                capability: (*capability).into(),
+                market: MarketId::Kr,
+                freshness_ns: *freshness_ns,
+                freshness_clock: *freshness_clock,
+                conflict_tolerance: fixed(0),
+            },
+        )
+        .collect();
+    BootDocument {
+        runtime: RuntimeConfigSnapshot {
+            schema: CONFIG_SCHEMA.into(),
+            mode: ExecutionMode::Shadow,
+            provider_registry_hash: ProviderRegistry::from_json(&registry.to_string())
+                .expect("registry")
+                .config_hash()
+                .expect("hash"),
+            fault_profile_hash: digest(&serde_json::to_vec(&profile).expect("profile")),
+            calendar_hash: digest(&serde_json::to_vec(&calendar).expect("calendar")),
+            session_revision: session_revision(),
+            bindings,
+            common_required: Vec::new(),
+            queue_capacity: BUDGET,
+            clock_tolerance_ns: NS,
+        },
+        provider_registry: registry,
+        fault_profile: profile,
+        calendar,
+    }
+}
+
+fn pinned_boot() -> PinnedBoot {
+    let bytes = serde_json::to_vec(&document()).expect("boot bytes");
+    PinnedBoot {
+        sha256: digest(&bytes),
+        bytes,
+    }
+}
+
+// ── the lake ────────────────────────────────────────────────────────────────
+
+/// One `S1` print of `INSTRUMENT` at `ts`: knowable, and received, a second
+/// later — as the streaming process records a bar it aggregated itself.
+fn print(ts: i64, close: i64) -> BarRow {
+    BarRow {
+        instrument_id: INSTRUMENT.to_string(),
+        market: "KR".to_string(),
+        ts_ns: ts,
+        open: close,
+        high: close,
+        low: close,
+        close,
+        price_scale: 0,
+        volume: PRINT_VOLUME,
+        turnover: None,
+        pit_available_at_ns: ts + NS,
+        quality: "HEALTHY".to_string(),
+        source_id: SOURCE_ID.to_string(),
+        revision: 0,
+        ingested_at_ns: Some(ts + NS),
+    }
+}
+
+/// Today's prints: one before each decision of the day, the breach and one
+/// after it.
+fn today() -> Vec<BarRow> {
+    vec![
+        print(day(9, 0, 59), 10_000),
+        print(day(9, 1, 59), 10_000),
+        print(day(9, 15, 0), 10_560),
+        print(day(9, 20, 0), 9_850),
+        print(day(9, 20, 2), 9_840),
+    ]
+}
+
+/// Yesterday 09:00–10:00, one print a minute.
+fn yesterday() -> Vec<BarRow> {
+    (0..=60)
+        .map(|minute| {
+            print(
+                kst(date("2026-09-21"), 9, 0, 0) + minute * MINUTE,
+                10_000 + minute,
+            )
+        })
+        .collect()
+}
+
+/// The exchange's daily bar of `session`, as the provider files it: labelled
+/// at the regular open, received at `received`.
+fn daily_row(session: NaiveDate, close: i64, revision: u32, received: i64) -> BarRow {
+    BarRow {
+        instrument_id: INSTRUMENT.to_string(),
+        market: "KR".to_string(),
+        ts_ns: kst(session, 9, 0, 0),
+        open: 10_000,
+        high: 10_050,
+        low: 9_950,
+        close,
+        price_scale: 0,
+        volume: DAILY_VOLUME,
+        turnover: None,
+        pit_available_at_ns: received,
+        quality: "HEALTHY".to_string(),
+        source_id: "krx_openapi".to_string(),
+        revision,
+        ingested_at_ns: Some(received + NS),
+    }
+}
+
+/// September's sessions before the fixture day, each received at 16:05: the
+/// daily feed's month.
+fn september() -> Vec<BarRow> {
+    open_days()
+        .range(date("2026-09-01")..date("2026-09-22"))
+        .map(|session| daily_row(*session, 10_000, 0, kst(*session, 16, 5, 0)))
+        .collect()
+}
+
+/// A lake holding today's prints (with `extra`), yesterday's and September's
+/// daily bars — written once, read by every runner of a test.
+fn lake_with(extra: &[BarRow]) -> Temp {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.0.clone(), "runner-golden");
+    let mut prints = today();
+    prints.extend_from_slice(extra);
+    prints.sort_by_key(|row| row.ts_ns);
+    for (partition, rows) in [
+        (PARTITION, prints),
+        (HISTORY, yesterday()),
+        (DAILY, september()),
+    ] {
+        writer
+            .commit(&CommitUnit {
+                partition: partition.to_string(),
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("committed generation");
+    }
+    lake
+}
+
+fn lake() -> Temp {
+    lake_with(&[])
+}
+
+// ── the history a boot backfills ────────────────────────────────────────────
+
+/// The ends of the `count` `timeframe` bars before the one holding `before`,
+/// oldest first.
+fn history_ends(
+    calendar: &dyn MarketCalendar,
+    timeframe: Timeframe,
+    before: &str,
+    count: usize,
+) -> Vec<i64> {
+    let step = match timeframe {
+        Timeframe::W1 => 7,
+        _ => 1,
+    };
+    let mut cursor = date(before);
+    let mut ends = Vec::with_capacity(count);
+    while ends.len() < count {
+        cursor = cursor.checked_sub_days(Days::new(step)).expect("date");
+        if let Some(interval) = session_interval(timeframe, calendar, cursor).expect("known") {
+            ends.push(interval.end_ns);
+        }
+    }
+    ends.reverse();
+    ends
+}
+
+/// A calendar-bounded bar on `route` ending at the session close `end`.
+fn closed_bar(route: &str, end: i64) -> NormalizedFact {
+    NormalizedFact {
+        provider: provider("KIS_WS"),
+        route: route.into(),
+        instrument: INSTRUMENT.into(),
+        market: MarketId::Kr,
+        occurred_at_ns: end,
+        available_at_ns: end,
+        ingested_at_ns: end,
+        revision: 0,
+        quality: Quality::Healthy,
+        values: bar(10_000, 10_050, 9_950, 10_000, DAILY_VOLUME),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    }
+}
+
+/// The daily history a boot warms the store with: 200 `D1` bars before
+/// September and 200 `W1` bars before its first week. Records every instant
+/// it is asked to backfill up to.
+struct History {
+    until: Rc<RefCell<Vec<i64>>>,
+}
+
+impl DailyBackfill for History {
+    fn backfill(&mut self, bars: &mut BarStore, until_ns: i64) -> HostResult<usize> {
+        self.until.borrow_mut().push(until_ns);
+        let calendar = bars.calendar(MarketId::Kr).expect("the KR calendar");
+        let mut lanes = Vec::new();
+        for (timeframe, capability, before) in [
+            (Timeframe::D1, "OHLCV.D1", "2026-09-01"),
+            (Timeframe::W1, "OHLCV.W1", "2026-08-31"),
+        ] {
+            for end in history_ends(calendar, timeframe, before, WARMUP) {
+                lanes.push((CapabilityId(capability.into()), closed_bar(capability, end)));
+            }
+        }
+        let admitted = lanes.len();
+        for (capability, fact) in lanes {
+            assert!(fact.occurred_at_ns < until_ns, "history only");
+            assert_eq!(
+                bars.admit(&capability, &fact, until_ns),
+                Ok(Admitted::Appended)
+            );
+        }
+        Ok(admitted)
+    }
+}
+
+// ── the market ──────────────────────────────────────────────────────────────
+
+fn values(pairs: &[(&str, i64)]) -> BTreeMap<String, Fixed> {
+    pairs
+        .iter()
+        .map(|(name, raw)| ((*name).to_string(), fixed(*raw)))
+        .collect()
+}
+
+fn fact(
+    route: &str,
+    provider_id: &str,
+    clocks: (i64, i64, i64),
+    values: BTreeMap<String, Fixed>,
+) -> NormalizedFact {
+    NormalizedFact {
+        provider: provider(provider_id),
+        route: route.into(),
+        instrument: INSTRUMENT.into(),
+        market: MarketId::Kr,
+        occurred_at_ns: clocks.0,
+        available_at_ns: clocks.1,
+        ingested_at_ns: clocks.2,
+        revision: 0,
+        quality: Quality::Healthy,
+        values,
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    }
+}
+
+fn bar(open: i64, high: i64, low: i64, close: i64, volume: i64) -> BTreeMap<String, Fixed> {
+    values(&[
+        ("open", open),
+        ("high", high),
+        ("low", low),
+        ("close", close),
+        ("volume", volume),
+    ])
+}
+
+/// What no lake partition carries here, from the open: bursts of 201 `H1`
+/// and `M30` bars a microsecond apart (the store keeps 200: the first of a
+/// route is not served, the fault profile wants two clean facts), the zones
+/// and 201 `M15` history bars ending 15 minutes apart up to 08:45 — then the
+/// `M15` breakout bar of 09:00–09:15.
+fn tape_facts() -> Vec<NormalizedFact> {
+    let mut facts = Vec::new();
+    let mut at = day(9, 0, 0);
+    for _ in 0..=WARMUP {
+        for route in ["kr-h1", "kr-m30"] {
+            at += MICRO;
+            facts.push(fact(
+                route,
+                "KIS_WS",
+                (at, at, at),
+                bar(10_000, 10_050, 9_950, 10_000, 1_000),
+            ));
+        }
+    }
+    for _ in 0..2 {
+        at += MICRO;
+        facts.push(fact(
+            "kr-zones",
+            "LEVEL_MAP",
+            (at, at, at),
+            values(&[("zone_hi", ZONE_HI), ("zone_lo", ZONE_LO)]),
+        ));
+    }
+    for index in 0..=WARMUP as i64 {
+        at += MICRO;
+        let end = day(8, 45, 0) - (WARMUP as i64 - index) * 15 * MINUTE;
+        facts.push(fact(
+            "kr-m15",
+            "KIS_WS",
+            (end, end, at),
+            bar(10_000, 10_050, 9_950, 10_000, 1_000),
+        ));
+    }
+    let end = day(9, 15, 0);
+    facts.push(fact(
+        "kr-m15",
+        "KIS_WS",
+        (end, end, end + NS),
+        bar(10_500, 10_600, 10_480, 10_560, 5_000),
+    ));
+    facts
+}
+
+/// Inputs the warm-up delivers: the tape's but the breakout bar, and the
+/// daily feed's September bars.
+fn warmup_inputs() -> usize {
+    tape_facts().len() - 1 + september().len()
+}
+
+/// The tape as a market source: each fact due at its ingest instant.
+struct Tape {
+    facts: VecDeque<NormalizedFact>,
+    rows: usize,
+}
+
+impl Tape {
+    fn new() -> Tape {
+        let facts: VecDeque<NormalizedFact> = tape_facts().into();
+        Tape {
+            rows: facts.len(),
+            facts,
+        }
+    }
+}
+
+impl MarketSource for Tape {
+    fn next(&mut self, upto: Time) -> Result<Option<RuntimeInput>, SourceError> {
+        match self.facts.front() {
+            Some(fact) if fact.ingested_at_ns <= upto.unix_ns => {}
+            _ => return Ok(None),
+        }
+        Ok(self
+            .facts
+            .pop_front()
+            .map(|fact| RuntimeInput::Fact { fact }))
+    }
+
+    fn provenance(&self) -> SourceProvenance {
+        SourceProvenance {
+            kind: "TEST_TAPE",
+            dataset: "tape".into(),
+            partition: "runner-golden".into(),
+            generation: 1,
+            schema_version: "tape.v1".into(),
+            committed_at_ns: 0,
+            ingest_clock: IngestClock::Row,
+            route: "kr-m15".into(),
+            provider: provider("KIS_WS"),
+            rows: self.rows,
+            quarantined: Vec::new(),
+        }
+    }
+}
+
+/// A 10-won book around the entry, as of every instant asked.
+struct Book;
+
+impl QuoteSource for Book {
+    fn quote(
+        &mut self,
+        _market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> HostResult<Option<PreflightQuote>> {
+        if instrument != INSTRUMENT {
+            return Ok(None);
+        }
+        PreflightQuote::new(
+            price(10_550),
+            price(10_560),
+            qty(1_000),
+            qty(1_000),
+            at_ns,
+            Quality::Healthy,
+        )
+        .map(Some)
+        .map_err(|deny| HostError::Composition(deny.to_string()))
+    }
+}
+
+fn pit(at: i64) -> Value {
+    json!({"occurred_at_ns": at, "available_at_ns": at, "ingested_at_ns": at,
+        "decision_at_ns": at})
+}
+
+/// The S-4b producers' part, as injected lines: the discovery hit and the
+/// Family at 09:01, the scenario at 09:02, and another instrument's Family at
+/// 09:20:03 (what an exits-first tick must not take).
+fn decisions() -> String {
+    let lines = [
+        json!({"due_ns": day(9, 1, 0), "signal": {
+            "strategy_id": S04, "instrument_id": INSTRUMENT, "structural_scope": SCOPE,
+            "horizon": "DAYS", "at": pit(day(9, 1, 0))}}),
+        json!({"due_ns": day(9, 1, 0), "family": {
+            "instrument": INSTRUMENT, "family": "F02_BREAKOUT_CONTINUATION",
+            "at": pit(day(9, 1, 0))}}),
+        json!({"due_ns": day(9, 2, 0), "scenario": {
+            "candidate_id": candidate().as_str(), "scenario_id": "scn-005930-1",
+            "entry_price": {"raw": ENTRY, "scale": 0},
+            "stop_price": {"raw": STOP, "scale": 0},
+            "target_price": {"raw": TARGET, "scale": 0},
+            "expiry_at_ns": kst(date("2026-09-29"), 15, 30, 0),
+            "at": pit(day(9, 2, 0))}}),
+        json!({"due_ns": day(9, 20, 3), "family": {
+            "instrument": OTHER, "family": "F02_BREAKOUT_CONTINUATION",
+            "at": pit(day(9, 20, 3))}}),
+    ];
+    lines
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn fees() -> FeeSchedule {
+    FeeSchedule::Kr(KrCostModel::default_2026().expect("KR fees"))
+}
+
+/// The venue's quote tolerance — execd's preflight takes the same number.
+const QUOTE_MAX_AGE: i64 = 5 * NS;
+
+fn trial() -> TrialProvenance {
+    TrialProvenance {
+        universe_snapshot: "universe-runner-golden".into(),
+        corporate_action_revision: "ca-runner-golden".into(),
+        execution_model_version: "realistic_fill.v2".into(),
+        cost_model_version: "kr-cost-2026".into(),
+        preregistered_change_axis: "NONE".into(),
+    }
+}
+
+/// The day's configuration: today's prints, the daily feed and the tape as
+/// the market, the weeks rolled up from the daily bars, the session activity
+/// derived from the prints, the history backfill, the injected lines, the
+/// book.
+fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
+    RunnerConfig {
+        boot: pinned_boot(),
+        accounts: vec![RunnerAccount {
+            key: account(),
+            fees: fees(),
+        }],
+        quote_max_age_ns: QUOTE_MAX_AGE,
+        lake_root: Some(lake.to_path_buf()),
+        feeds: vec![LakeFeed {
+            partition: PARTITION.into(),
+            route: "kr-s1".into(),
+            provider: provider("KIS_WS"),
+            ingest: IngestClock::Row,
+        }],
+        daily_feeds: vec![DailyFeed {
+            market: MarketId::Kr,
+            route: "kr-d1".into(),
+            provider: provider("KIS_WS"),
+            ingest: IngestClock::Row,
+        }],
+        history: Vec::new(),
+        sources: vec![NamedSource {
+            name: "tape".into(),
+            source: Box::new(Tape::new()),
+        }],
+        bar_lanes: None,
+        derivations: Derivations {
+            weekly_from_daily: true,
+            facts: vec![SESSION_ACTIVITY],
+            tape_from_ns: day(9, 0, 0),
+        },
+        release_identity: RELEASE.into(),
+        mode: ExecutionMode::Shadow,
+        trial: trial(),
+        inputs: Box::new(JsonlDecisionInputs::parse(&decisions()).expect("decision lines")),
+        quotes: Box::new(Book),
+        daily: Some(Box::new(History {
+            until: Rc::clone(until),
+        })),
+    }
+}
+
+// ── the two services ────────────────────────────────────────────────────────
+
+/// A clock that reads one scripted instant.
+struct Script(Time);
+
+impl Clock for Script {
+    fn sample(&mut self) -> HostResult<Time> {
+        Ok(self.0)
+    }
+}
+
+/// A clock that always reads one instant, for the registry commands.
+struct At(i64);
+
+impl LeaseClock for At {
+    fn now_ns(&self) -> Result<i64, DomainError> {
+        Ok(self.0)
+    }
+}
+
+/// A lease no scripted jump of this file outlives: the longest, from one
+/// morning to the next, misses one twelve-hour heartbeat, below the three
+/// that self-fence.
+fn lease() -> LeasePolicy {
+    LeasePolicy::new(30 * DAY, 12 * HOUR, 5_000).expect("lease")
+}
+
+fn s04_source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../stock-strategy/tests/fixtures/accept/S04_SWING_BREAKOUT_declared_only.toml")
+}
+
+/// A state directory whose runtime has S04 deployed, both services open and
+/// connected, the account opened with 10 000 000 won. Field order is drop
+/// order: the runner and the services go before the directory.
+struct Rig {
+    runner: Option<Runner>,
+    runtime: Option<HostService>,
+    execd: Option<HostService>,
+    clock: Script,
+    lake: PathBuf,
+    /// Every instant a boot's daily backfill was asked to reach.
+    backfilled: Rc<RefCell<Vec<i64>>>,
+    dir: Temp,
+}
+
+impl Rig {
+    fn new(lake: &Path) -> Rig {
+        let dir = Temp::new();
+        // What the runtime's first boot and a clean stop leave behind.
+        sqlite::open_with_wal_at(
+            &dir.0.join(packages::RUNTIME_DATABASE),
+            WriterId::StockRuntime,
+            sqlite::RUNTIME_DDL,
+            sqlite::RUNTIME_SCHEMA_VERSION,
+            sqlite::durability_for(WriterId::StockRuntime),
+            day(8, 30, 0),
+            LeasePolicy::DEFAULT,
+        )
+        .expect("runtime.sqlite")
+        .release_lease()
+        .expect("a clean stop releases");
+        packages::register(&dir.0, &[s04_source()], &At(day(8, 40, 0)), "runner-golden")
+            .expect("S04 registers");
+        packages::activate(
+            &dir.0,
+            &[Member::parse(&format!("{S04}@1.0.0")).expect("member")],
+            0,
+            &At(day(8, 41, 0)),
+            "runner-golden",
+        )
+        .expect("S04 activates");
+        let now = time(day(8, 50, 0));
+        let execd = HostService::open(&dir.0, ServiceKind::Execd, "runner", now, lease(), DAY)
+            .expect("execd opens");
+        let mut rig = Rig {
+            runner: None,
+            runtime: None,
+            execd: Some(execd),
+            clock: Script(now),
+            lake: lake.to_path_buf(),
+            backfilled: Rc::new(RefCell::new(Vec::new())),
+            dir,
+        };
+        rig.open_runtime(now);
+        rig.runtime()
+            .initialize_execution_account(&account(), Money::new(OPENING, 0).unwrap(), now)
+            .expect("the account opens");
+        rig
+    }
+
+    fn open_runtime(&mut self, now: Time) {
+        let mut runtime = HostService::open(
+            &self.dir.0,
+            ServiceKind::Runtime,
+            "runner",
+            now,
+            lease(),
+            DAY,
+        )
+        .expect("the runtime opens");
+        runtime.note_clock_sync(Ok(synchronized(now)), &clock_policy(), now);
+        self.runtime = Some(runtime);
+        let hello_runtime = self.runtime().begin_connection(now).unwrap();
+        let hello_execd = self.execd().begin_connection(now).unwrap();
+        self.runtime().receive_frame(hello_execd, now).unwrap();
+        self.execd().receive_frame(hello_runtime, now).unwrap();
+    }
+
+    fn runtime(&mut self) -> &mut HostService {
+        self.runtime.as_mut().expect("runtime")
+    }
+
+    fn execd(&mut self) -> &mut HostService {
+        self.execd.as_mut().expect("execd")
+    }
+
+    fn runner(&mut self) -> &mut Runner {
+        self.runner.as_mut().expect("runner")
+    }
+
+    fn config(&self) -> RunnerConfig {
+        config(&self.lake, &self.backfilled)
+    }
+
+    fn boot_with(&mut self, config: RunnerConfig, at: i64) -> HostResult<()> {
+        let runtime = self.runtime.as_mut().expect("runtime");
+        self.runner = Some(Runner::boot(runtime, config, time(at))?);
+        Ok(())
+    }
+
+    fn boot(&mut self, at: i64) {
+        let config = self.config();
+        self.boot_with(config, at).expect("the runner boots");
+    }
+
+    fn tick_with(&mut self, at: i64, inputs: usize) -> HostResult<TickReport> {
+        self.clock.0 = time(at);
+        let runtime = self.runtime.as_mut().expect("runtime");
+        let runner = self.runner.as_mut().expect("runner");
+        runner.tick(runtime, &mut self.clock, TickBudget { inputs })
+    }
+
+    /// One tick of the full budget; every refusal of a producer fails the
+    /// test.
+    fn tick(&mut self, at: i64) -> TickReport {
+        let report = self
+            .tick_with(at, BUDGET)
+            .unwrap_or_else(|error| panic!("the tick at {at} failed: {error:?}"));
+        assert!(report.refusals.is_empty(), "{:?}", report.refusals);
+        report
+    }
+
+    /// Moves every committed frame both ways until both outboxes are empty.
+    fn pump(&mut self, at: i64) {
+        let now = time(at);
+        for _ in 0..64 {
+            let mut moved = false;
+            for frame in self.runtime().replay(now).unwrap() {
+                moved = true;
+                if let Some(ack) = self.execd().receive_frame(frame, now).unwrap() {
+                    self.runtime().receive_frame(ack, now).unwrap();
+                }
+            }
+            for frame in self.execd().replay(now).unwrap() {
+                moved = true;
+                if let Some(ack) = self.runtime().receive_frame(frame, now).unwrap() {
+                    self.execd().receive_frame(ack, now).unwrap();
+                }
+            }
+            if !moved {
+                return;
+            }
+        }
+        panic!("execution frames never settled");
+    }
+
+    /// The broker's position and orders, handed to the runtime — what execd's
+    /// preflight classifies ownership from.
+    fn reconcile(&mut self, held: i64, orders: Vec<ObservedOrder>, at: i64) {
+        let observation = ReconcileObservation {
+            observation_id: format!("obs-{at}"),
+            account_id: ACCOUNT.to_string(),
+            instrument_id: InstrumentId::new(INSTRUMENT).unwrap(),
+            observed_at_ns: at,
+            valid_until_ns: at + 10 * MINUTE,
+            position_qty: Some(qty(held)),
+            orders,
+            scope: ObservationScope::AllOrders,
+        };
+        self.execd()
+            .reconcile_execution(observation, time(at))
+            .expect("reconciled");
+        self.pump(at);
+    }
+
+    fn drive(&mut self, intent: &str, adapter: &mut ScriptAdapter, at: i64) {
+        self.execd()
+            .drive_execution(intent, adapter, time(at), CrashPoint::None)
+            .expect("driven");
+        self.pump(at);
+    }
+
+    fn db(&self, name: &str) -> Connection {
+        Connection::open(self.dir.0.join(name)).unwrap()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.db("runtime.sqlite")
+            .query_row(sql, [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn strings(&self, sql: &str) -> Vec<String> {
+        let db = self.db("runtime.sqlite");
+        let mut stmt = db.prepare(sql).unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// The open lot's `open_positions.state_revision`: what a sell of it is
+    /// planned against, and what the venue's snapshot must state.
+    fn lot_revision(&self) -> u64 {
+        u64::try_from(self.count("SELECT state_revision FROM open_positions WHERE qty_raw > 0"))
+            .expect("a revision")
+    }
+
+    /// execd's orders as the broker would state them: those a venue took.
+    fn mirror(&self) -> Vec<ObservedOrder> {
+        let db = self.db("execution.sqlite");
+        let mut stmt = db
+            .prepare("SELECT intent_id,record_json FROM execution_intents ORDER BY intent_id")
+            .unwrap();
+        let records: Vec<(String, OrderRecord)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    serde_json::from_str(&r.get::<_, String>(1)?).unwrap(),
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        records
+            .into_iter()
+            .filter(|(_, record)| {
+                !matches!(record.state(), OrderState::Intent | OrderState::Preflight)
+                    && record.order_id().is_some()
+            })
+            .map(|(intent, record)| {
+                let mut fills = db
+                    .prepare(
+                        "SELECT broker_fill_id,qty_raw,price_raw,fee_raw FROM fills \
+                         WHERE order_id=?1 ORDER BY broker_fill_id",
+                    )
+                    .unwrap();
+                let fills = fills
+                    .query_map([&intent], |r| {
+                        Ok(ObservedFill {
+                            fill_id: FillId::new(r.get::<_, String>(0)?).unwrap(),
+                            qty: qty(r.get(1)?),
+                            price: price(r.get(2)?),
+                            fee: Money::new(r.get(3)?, 0).unwrap(),
+                        })
+                    })
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                ObservedOrder {
+                    intent_id: intent.clone(),
+                    broker_order_id: record.order_id().cloned().unwrap(),
+                    state: record.state(),
+                    cumulative_filled: record.cumulative_filled(),
+                    cancelled: record.cancelled(),
+                    avg_fill_price: record.avg_fill_price(),
+                    fills,
+                }
+            })
+            .collect()
+    }
+
+    /// A new runtime process on the same directories: the runner and the
+    /// runtime service dropped, the service opened and connected again, a new
+    /// runner booted.
+    fn restart(&mut self, at: i64) {
+        drop(self.runner.take());
+        drop(self.runtime.take());
+        self.open_runtime(time(at));
+        self.boot(at + MS);
+    }
+
+    fn entry(&mut self) -> Option<EntryState> {
+        self.runner()
+            .scan()
+            .candidates()
+            .get(&candidate())
+            .and_then(|record| record.entry())
+    }
+
+    /// The instrument's session activity as common truth holds it at `at`.
+    fn activity(&mut self, at: i64) -> NormalizedFact {
+        let view = self
+            .runner()
+            .truth()
+            .view(MarketId::Kr, INSTRUMENT, 0, at)
+            .expect("a view");
+        view.facts
+            .get(&CapabilityId(SESSION_ACTIVITY.into()))
+            .cloned()
+            .expect("the session activity is derived")
+    }
+}
+
+// ── the day ─────────────────────────────────────────────────────────────────
+
+/// Where a run of the day drops its runtime process and boots a new one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Restarts {
+    None,
+    /// Before the trigger and after the entry's fill.
+    Twice,
+}
+
+/// The ticks up to the entry's fill, by name, in order.
+fn morning(rig: &mut Rig, restarts: Restarts) -> Vec<(&'static str, TickReport)> {
+    let mut reports = Vec::new();
+    rig.boot(day(8, 55, 0));
+    for (name, at) in [
+        ("warm-1", day(9, 0, 1)),
+        ("warm-2", day(9, 0, 2)),
+        ("discover", day(9, 1, 0)),
+        ("scenario", day(9, 2, 0)),
+    ] {
+        reports.push((name, rig.tick(at)));
+    }
+    if restarts == Restarts::Twice {
+        rig.restart(day(9, 3, 0));
+    }
+    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
+    reports.push(("trigger", rig.tick(day(9, 15, 1))));
+    let entry = admitted(&reports).unwrap_or_else(|| {
+        panic!(
+            "the entry was not admitted: {:?}\n{}",
+            reports.last(),
+            explain(rig)
+        )
+    });
+    rig.pump(day(9, 15, 1) + 100 * MS);
+    rig.drive(
+        &entry,
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        day(9, 15, 1) + 200 * MS,
+    );
+    reports.push(("filled", rig.tick(day(9, 15, 2))));
+    if restarts == Restarts::Twice {
+        rig.restart(day(9, 16, 0));
+    }
+    reports
+}
+
+/// Every tick of the day.
+fn session(rig: &mut Rig, restarts: Restarts) -> Vec<(&'static str, TickReport)> {
+    let mut reports = morning(rig, restarts);
+    reports.push(("breach", rig.tick(day(9, 20, 1))));
+    let exit = admitted(&reports).expect("the exit was admitted");
+    rig.pump(day(9, 20, 1) + 100 * MS);
+    let orders = rig.mirror();
+    rig.reconcile(SHARES, orders, day(9, 20, 1) + 200 * MS);
+    let mut venue = ScriptAdapter::filling_at("F-OUT", 9_850, 10);
+    venue.position_revision = rig.lot_revision();
+    rig.drive(&exit, &mut venue, day(9, 20, 1) + 300 * MS);
+    reports.push(("exited", rig.tick(day(9, 20, 2))));
+    reports.push(("close", rig.tick(day(15, 30, 0))));
+    reports.push(("seal", rig.tick(day(15, 40, 0))));
+    reports
+}
+
+/// The intent the last tick's commit admitted.
+fn admitted(reports: &[(&str, TickReport)]) -> Option<String> {
+    let (_, report) = reports.last()?;
+    let receipt = report.receipt.as_ref()?;
+    match receipt.admitted.as_slice() {
+        [intent] => Some(intent.clone()),
+        _ => None,
+    }
+}
+
+/// What the file says about the candidate, for a failure message: its record
+/// and every no-trade row with its reasons and condition.
+fn explain(rig: &Rig) -> String {
+    let records = rig.strings("SELECT record_json FROM candidate_record");
+    let rows = rig.strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns");
+    format!("candidates: {records:#?}\nno-trade rows: {rows:#?}")
+}
+
+fn report<'a>(reports: &'a [(&str, TickReport)], name: &str) -> &'a TickReport {
+    &reports
+        .iter()
+        .find(|(held, _)| *held == name)
+        .unwrap_or_else(|| panic!("no tick {name}"))
+        .1
+}
+
+fn link_kinds(rig: &Rig) -> BTreeMap<String, i64> {
+    let db = rig.db("runtime.sqlite");
+    let mut stmt = db
+        .prepare("SELECT kind, count(*) FROM decision_tape_link GROUP BY kind")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// The facts journaled from `source`, in journal order: `(occurred instant,
+/// revision)` of each.
+fn journaled_from(rig: &Rig, source: &str) -> Vec<(i64, i64)> {
+    let db = rig.db("runtime.sqlite");
+    let mut stmt = db
+        .prepare(
+            "SELECT json_extract(input.value, '$.input.fact.occurred_at_ns'), \
+                    json_extract(input.value, '$.input.fact.revision') \
+             FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') AS input \
+             WHERE json_extract(input.value, '$.source') = ?1 \
+             ORDER BY runner_journal.journal_seq, input.key",
+        )
+        .unwrap();
+    stmt.query_map([source], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+// ── one session ─────────────────────────────────────────────────────────────
+
+/// The day end to end: every tick that changed something commits, and the
+/// commits carry discovery, the scenario, the trigger, the entry and its lot,
+/// the fill, the protective exit and its fill, the close and the seal — with
+/// the trial registered against the lake generations the run read. The daily
+/// history reached only the replay's start, common truth rolled the daily
+/// feed up into weeks the scan decided on, and derived the session activity
+/// from the prints.
+#[test]
+fn one_session_runs_from_discovery_to_the_sealed_run() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let reports = session(&mut rig, Restarts::None);
+
+    for (name, report) in &reports {
+        assert!(report.refused.is_none(), "{name} was refused");
+        assert!(
+            report.escalations.is_empty(),
+            "{name}: {:?}",
+            report.escalations
+        );
+        if *name != "seal" {
+            assert!(report.receipt.is_some(), "{name} committed nothing");
+        }
+    }
+    assert_eq!(
+        *rig.backfilled.borrow(),
+        [kst(date("2026-09-22"), 0, 0, 0)],
+        "the daily history reaches the replay's start — today's midnight — and no later"
+    );
+    let warm = report(&reports, "warm-1");
+    assert_eq!(warm.inputs, BUDGET, "the first warm-up tick is the budget");
+    let rest = report(&reports, "warm-2");
+    assert_eq!(warm.inputs + rest.inputs, warmup_inputs());
+
+    // The runtime's readiness: the runner answers for common truth.
+    let statements = rig
+        .runner()
+        .observe(ServiceKind::Runtime, time(day(9, 0, 3)))
+        .expect("observed");
+    let conditions: BTreeSet<ReadyCondition> = statements
+        .iter()
+        .map(|statement| statement.condition())
+        .collect();
+    assert_eq!(
+        conditions,
+        BTreeSet::from([
+            ReadyCondition::CalendarLoaded,
+            ReadyCondition::CommonTruthHealth
+        ])
+    );
+
+    // Discovery and the scenario wait for the breakout.
+    let scenario = report(&reports, "scenario");
+    assert!(scenario.no_trades >= 1, "the waiting entry is recorded");
+    assert_eq!(
+        scenario.reaction_ns.len(),
+        1,
+        "one REACTION sample per tick whose views reached the scan"
+    );
+
+    // The trigger commits its plan and the lot in one tick.
+    let trigger = report(&reports, "trigger");
+    assert_eq!(trigger.entries, 1);
+    assert_eq!(trigger.exits, 0);
+    let entry = &trigger.receipt.as_ref().unwrap().admitted[0];
+    assert_eq!(entry, &format!("buy:{}@{}", candidate(), day(9, 15, 1)));
+    assert_eq!(
+        trigger.receipt.as_ref().unwrap().position_versions.len(),
+        1,
+        "the entry's lot is opened in the entry's commit"
+    );
+    // The decisions read the weeks common truth rolled up from the daily feed.
+    let weekly = rig
+        .strings("SELECT record_json FROM no_trade_record WHERE record_json LIKE '%fact:kr-w1:%'");
+    assert!(!weekly.is_empty(), "no decision read a rolled-up week");
+
+    let filled = report(&reports, "filled");
+    assert_eq!((filled.entries, filled.exits), (0, 0));
+
+    let breach = report(&reports, "breach");
+    assert_eq!(breach.exits, 1, "the print below the stop exits");
+    assert_eq!(breach.entries, 0);
+    let exited = report(&reports, "exited");
+    assert_eq!(exited.closed.len(), 1, "the exit's fill closes the lot");
+    let shares: i64 = rig
+        .db("execution.sqlite")
+        .query_row("SELECT sum(qty_raw) FROM fills", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(shares, 2 * SHARES, "the entry and the exit filled whole");
+
+    let seal = report(&reports, "seal");
+    assert_eq!(seal.sealed.len(), 1);
+    assert_eq!(seal.sealed[0].account_id, ACCOUNT);
+    assert_eq!(seal.sealed[0].run_id, "run:KR-RUNNER-1:2026-09-22");
+    assert_eq!(seal.trials.len(), 1);
+    assert_eq!(seal.trials[0].recorded, Recorded::Inserted);
+    assert_eq!(rig.runner().run_of(ACCOUNT), None, "the run is sealed");
+    assert_eq!(rig.count("SELECT count(*) FROM decision_tape_seal"), 1);
+    let specs = rig.strings("SELECT spec_json FROM trial_registry");
+    let [spec] = specs.as_slice() else {
+        panic!("one trial: {specs:?}")
+    };
+    let spec: Value = serde_json::from_str(spec).expect("a spec");
+    let generations: Vec<&str> = spec["data_generations"]
+        .as_array()
+        .expect("generations")
+        .iter()
+        .map(|generation| generation.as_str().expect("a generation"))
+        .collect();
+    assert!(
+        generations.iter().any(|g| g.contains("date=2026-09-22"))
+            && generations.iter().any(|g| g.contains("period=2026-09")),
+        "the trial names the prints and the daily bars the run read: {generations:?}"
+    );
+    assert!(
+        !generations.iter().any(|g| g.contains("date=2026-09-21")),
+        "and nothing it did not read"
+    );
+    assert_eq!(
+        spec["data_window"]["start_ns"],
+        json!(day(9, 0, 1)),
+        "declared when the run opened"
+    );
+    assert_eq!(spec["data_window"]["end_ns"], json!(day(15, 40, 0)));
+    assert_eq!(spec["strategy_package"]["strategy_package_id"], json!(S04));
+
+    let kinds = link_kinds(&rig);
+    for kind in [
+        "CANDIDATE_TRANSITION",
+        "SCENARIO_REVISION",
+        "ENTRY_PM_INTENT",
+        "CAPITAL_DECISION",
+        "ORDER_INTENT",
+        "FILL",
+        "POSITION_MUTATION",
+        "OUTCOME",
+    ] {
+        assert!(kinds.contains_key(kind), "no {kind} link: {kinds:?}");
+    }
+    assert_eq!(kinds["ORDER_INTENT"], 2, "the entry and the exit");
+    assert_eq!(kinds["FILL"], 2, "the entry's fill and the exit's");
+    assert_eq!(rig.entry(), Some(EntryState::Active));
+
+    // The session activity the host derived from the served prints (the
+    // first print proves the route and is not served).
+    let activity = rig.activity(day(15, 40, 0));
+    assert_eq!(
+        activity.values.get("session_volume"),
+        Some(&fixed(4 * PRINT_VOLUME))
+    );
+    assert_eq!(
+        activity.values.get("session_start_ns"),
+        Some(&fixed(day(9, 0, 0)))
+    );
+    assert!(!rig.runtime().snapshot().fenced);
+}
+
+// ── refusal ─────────────────────────────────────────────────────────────────
+
+/// The host refuses a whole tick when the outbox cannot take its frames: the
+/// protective exit's tick writes nothing and fences nothing, the runner
+/// restores its state from the file, and the next tick runs exits first — the
+/// exit commits, carrying the refused tick's inputs, and no decision input is
+/// taken until the tick after.
+#[test]
+fn a_refused_tick_restores_and_the_next_one_exits_first() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    morning(&mut rig, Restarts::None);
+
+    // 64 reconcile requests nobody acknowledges fill the outbox.
+    let full = time(day(9, 20, 0));
+    for index in 0..64 {
+        rig.runtime()
+            .request(
+                Request::Reconcile {
+                    request_id: format!("hold-{index}"),
+                },
+                full,
+            )
+            .expect("queued");
+    }
+    let rows = |rig: &Rig| {
+        [
+            "SELECT count(*) FROM runner_journal",
+            "SELECT count(*) FROM decision_tape_link",
+            "SELECT sum(row_version) FROM position_state",
+            "SELECT count(*) FROM execution_intents",
+        ]
+        .map(|sql| rig.count(sql))
+    };
+    let before = rows(&rig);
+    let refused = rig.tick(day(9, 20, 1));
+    assert_eq!(refused.refused, Some("execution outbox backpressure"));
+    assert_eq!(refused.tick_seq, None);
+    assert_eq!(rows(&rig), before, "a refused tick writes nothing");
+    assert!(!rig.runtime().snapshot().fenced);
+    assert!(rig.runner().exits_first());
+
+    rig.pump(day(9, 20, 2));
+    let exits = rig.tick(day(9, 20, 3));
+    assert!(exits.exits_first);
+    assert_eq!(
+        exits.exits, 1,
+        "the exit goes as soon as the outbox takes it"
+    );
+    assert_eq!(exits.entries, 0);
+    assert!(!rig.runner().exits_first());
+    let journal = rig.strings(
+        "SELECT json_extract(recorded_json,'$.record') FROM runner_journal \
+         ORDER BY journal_seq DESC LIMIT 3",
+    );
+    assert_eq!(
+        journal,
+        ["CARRY", "STEP", "STEP"],
+        "the exit's commit carries the refused tick's inputs too"
+    );
+    let family_of = |rig: &mut Rig| {
+        rig.runner()
+            .scan()
+            .snapshot()
+            .families
+            .iter()
+            .any(|fact| fact.instrument.as_str() == OTHER)
+    };
+    assert!(
+        !family_of(&mut rig),
+        "an exits-first tick takes no decision input"
+    );
+    rig.tick(day(9, 20, 4));
+    assert!(family_of(&mut rig), "the tick after it does");
+}
+
+// ── restart ─────────────────────────────────────────────────────────────────
+
+/// A runtime process dropped before the trigger and again after the entry's
+/// fill, and booted on the same directories each time, commits exactly what
+/// the uninterrupted one commits — the same tick numbers, journal, rows,
+/// links and plans, the same seal and the same trial — and holds the same
+/// derived session activity: the journal rebuilt common truth, the bar store,
+/// the weekly roll-up and the derivation of the morning.
+#[test]
+fn a_restarted_runner_commits_what_the_uninterrupted_one_commits() {
+    let lake = lake();
+    let mut continuous = Rig::new(&lake.0);
+    let straight = session(&mut continuous, Restarts::None);
+    let mut restarted = Rig::new(&lake.0);
+    let resumed = session(&mut restarted, Restarts::Twice);
+    let digests = |reports: &[(&str, TickReport)]| -> Vec<(String, Option<String>, Option<u64>)> {
+        reports
+            .iter()
+            .map(|(name, report)| {
+                (
+                    name.to_string(),
+                    report.commit_digest.clone(),
+                    report.tick_seq,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(digests(&resumed), digests(&straight));
+    let sealed = |reports: &[(&str, TickReport)]| report(reports, "seal").sealed.clone();
+    assert_eq!(sealed(&resumed), sealed(&straight));
+    let trials = |reports: &[(&str, TickReport)]| report(reports, "seal").trials.clone();
+    assert_eq!(trials(&resumed), trials(&straight));
+    let midnight = kst(date("2026-09-22"), 0, 0, 0);
+    assert_eq!(
+        *restarted.backfilled.borrow(),
+        [midnight, midnight, midnight],
+        "every boot backfills up to the same replay start"
+    );
+    assert_eq!(
+        restarted.activity(day(15, 40, 0)),
+        continuous.activity(day(15, 40, 0)),
+        "the replay derived the morning's session activity again"
+    );
+}
+
+// ── the seal ────────────────────────────────────────────────────────────────
+
+/// The session close waits for the sources to be drained to its instant, and
+/// the run is sealed only once the session is over and its close applied:
+/// 15:39:59 is not over; 15:40 is. Nothing is discovered in this one.
+#[test]
+fn the_run_is_sealed_when_its_session_is_over() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let mut quiet = rig.config();
+    quiet.inputs = Box::new(NoDecisionInputs);
+    rig.boot_with(quiet, day(8, 55, 0)).expect("boots");
+    rig.tick(day(9, 0, 1));
+    assert_eq!(
+        rig.runner().run_of(ACCOUNT),
+        Some("run:KR-RUNNER-1:2026-09-22")
+    );
+    let mut closing = rig.tick(day(15, 30, 0));
+    let mut at = day(15, 30, 0);
+    while closing.inputs == BUDGET {
+        at += NS;
+        closing = rig.tick(at);
+    }
+    let closed = rig.count(
+        "SELECT count(*) FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') \
+         WHERE json_extract(json_each.value, '$.input.kind') = 'SESSION_CLOSE'",
+    );
+    assert_eq!(closed, 1, "one session close, journaled like any input");
+    let early = rig.tick(day(15, 39, 59));
+    assert!(early.sealed.is_empty());
+    assert_eq!(
+        rig.runner().run_of(ACCOUNT),
+        Some("run:KR-RUNNER-1:2026-09-22")
+    );
+    let late = rig.tick(day(15, 40, 0));
+    assert_eq!(late.sealed.len(), 1);
+    assert_eq!(late.trials.len(), 1);
+    assert_eq!(rig.runner().run_of(ACCOUNT), None);
+    let next = rig.tick(day(15, 41, 0));
+    assert!(next.receipt.is_some(), "the carry forgets the sealed run");
+    assert_eq!(
+        rig.runner().run_of(ACCOUNT),
+        None,
+        "no run before the next open"
+    );
+}
+
+// ── an escalation ───────────────────────────────────────────────────────────
+
+/// A protective exit the venue's preflight refuses: the lot waits out its
+/// re-issue backoff, and the breach seen meanwhile is held with the refusal as
+/// its evidence — management's escalation, surfaced once in the tick report —
+/// then the exit is issued again under a new intent and fills.
+#[test]
+fn a_protective_exit_refused_at_preflight_is_escalated_and_issued_again() {
+    // One more print below the stop, inside the backoff.
+    let lake = lake_with(&[print(day(9, 20, 1), 9_845)]);
+    let mut rig = Rig::new(&lake.0);
+    morning(&mut rig, Restarts::None);
+
+    let breach = rig.tick(day(9, 20, 1));
+    let refused_exit = breach.receipt.as_ref().expect("committed").admitted[0].clone();
+    rig.pump(day(9, 20, 1) + 100 * MS);
+    // The venue's account states another position revision: preflight refuses.
+    rig.drive(
+        &refused_exit,
+        &mut ScriptAdapter::filling_at("F-OUT", 9_850, 10),
+        day(9, 20, 1) + 300 * MS,
+    );
+
+    let held = rig.tick(day(9, 20, 2));
+    assert_eq!(held.exits, 0, "no sell inside the backoff");
+    let [escalation] = held.escalations.as_slice() else {
+        panic!("one escalation: {:?}", held.escalations)
+    };
+    assert_eq!(escalation.reason, HoldReason::ReissueBackoff);
+    assert!(
+        escalation
+            .position_id
+            .ends_with(&format!("lot:{}@{}", candidate(), day(9, 15, 1))),
+        "{escalation:?}"
+    );
+    assert!(!escalation.detail.is_empty(), "the refusal is its evidence");
+
+    let orders = rig.mirror();
+    rig.reconcile(SHARES, orders, day(9, 20, 2) + 500 * MS);
+    let reissued = rig.tick(day(9, 20, 3));
+    assert!(reissued.escalations.is_empty(), "surfaced once");
+    let receipt = reissued.receipt.as_ref().expect("committed");
+    let [exit] = receipt.admitted.as_slice() else {
+        panic!("one exit again: {receipt:?}")
+    };
+    assert_ne!(exit, &refused_exit, "a new intent");
+    let exit = exit.clone();
+    rig.pump(day(9, 20, 3) + 100 * MS);
+    let mut venue = ScriptAdapter::filling_at("F-OUT-2", 9_840, 10);
+    venue.position_revision = rig.lot_revision();
+    rig.drive(&exit, &mut venue, day(9, 20, 3) + 300 * MS);
+    let closed = rig.tick(day(9, 20, 4));
+    assert_eq!(closed.closed.len(), 1, "the second exit closes the lot");
+}
+
+// ── the daily feed ──────────────────────────────────────────────────────────
+
+/// The provider commits a new generation of the month's daily bars mid-session
+/// — a corrected Monday bar: the feed is reopened at its next probe and
+/// spliced at its watermark, so only the bar at the watermark is offered again
+/// and the correction when it is due, never the month again; a restart then
+/// continues from the new generation's cursor, and a boot the next morning
+/// still finds the month's daily bars — applied by an earlier day, outside
+/// its journal — in common truth.
+#[test]
+fn a_daily_feed_is_spliced_at_its_watermark_when_a_new_generation_is_committed() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    rig.boot(day(8, 55, 0));
+    rig.tick(day(9, 0, 1));
+    rig.tick(day(9, 0, 2));
+    let first = journaled_from(&rig, "daily:KR");
+    assert_eq!(first.len(), september().len(), "the month, once");
+
+    let monday = date("2026-09-21");
+    let mut month = september();
+    month.push(daily_row(monday, 10_010, 1, day(9, 30, 0)));
+    LakeWriter::new(lake.0.clone(), "runner-golden")
+        .commit(&CommitUnit {
+            partition: DAILY.to_string(),
+            rows: month,
+            source_revisions: Vec::new(),
+        })
+        .expect("a new generation");
+
+    // Inside the probe interval nothing is reopened.
+    rig.tick(day(9, 0, 30));
+    assert_eq!(journaled_from(&rig, "daily:KR"), first);
+    // The next probe splices; the correction waits for its ingest instant.
+    rig.tick(day(9, 1, 3));
+    let monday_close = kst(monday, 15, 30, 0);
+    assert_eq!(
+        journaled_from(&rig, "daily:KR")[first.len()..],
+        [(monday_close, 0)],
+        "only the bar at the watermark again"
+    );
+    rig.restart(day(9, 10, 0));
+    rig.tick(day(9, 30, 2));
+    assert_eq!(
+        journaled_from(&rig, "daily:KR")[first.len()..],
+        [(monday_close, 0), (monday_close, 1)],
+        "the restart continued the new generation's cursor: the correction, once"
+    );
+
+    // The next morning's boot finds the month's daily bars in common truth,
+    // though its journal of the day holds none of them.
+    let morning = kst(date("2026-09-23"), 8, 55, 0);
+    rig.restart(morning);
+    let view = rig
+        .runner()
+        .truth()
+        .view(MarketId::Kr, INSTRUMENT, 0, morning + NS)
+        .expect("a view");
+    let daily = view
+        .facts
+        .get(&CapabilityId("OHLCV.D1".into()))
+        .expect("the daily bars are in common truth");
+    assert_eq!(
+        (
+            daily.occurred_at_ns,
+            daily.revision,
+            daily.values.get("close")
+        ),
+        (monday_close, 1, Some(&fixed(10_010))),
+        "the latest of them, corrected"
+    );
+    assert!(
+        view.facts.contains_key(&CapabilityId("OHLCV.W1".into())),
+        "and the weeks rolled up from them"
+    );
+}
+
+// ── bounds ──────────────────────────────────────────────────────────────────
+
+/// A tick applies at most its budget, and the backlog drains in order: a
+/// budget of zero and one past the queue capacity are refused.
+#[test]
+fn a_tick_applies_at_most_its_budget() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    rig.boot(day(8, 55, 0));
+    for (at, budget) in [(day(9, 0, 1), 0), (day(9, 0, 1), BUDGET + 1)] {
+        assert!(matches!(
+            rig.tick_with(at, budget),
+            Err(HostError::Contract(
+                "a tick applies 1..=queue_capacity inputs"
+            ))
+        ));
+    }
+    let mut applied = 0;
+    let mut at = day(9, 0, 1);
+    loop {
+        let report = rig.tick_with(at, 100).expect("tick");
+        assert!(report.inputs <= 100);
+        applied += report.inputs;
+        if report.inputs < 100 {
+            break;
+        }
+        at += MS;
+    }
+    assert_eq!(
+        applied,
+        warmup_inputs(),
+        "every warm-up input is applied once"
+    );
+    let idle = rig.tick_with(at + MS, BUDGET).expect("tick");
+    assert_eq!(idle.inputs, 0);
+    assert!(
+        idle.receipt.is_none(),
+        "a tick that changed nothing commits nothing"
+    );
+}
+
+// ── history ─────────────────────────────────────────────────────────────────
+
+/// Yesterday's partition warms the bar store through the declared `M15` lane
+/// before today's first input; common truth is not fed by it.
+#[test]
+fn past_sessions_warm_the_bar_store_and_nothing_else() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let mut config = rig.config();
+    config.sources = Vec::new();
+    config.feeds = Vec::new();
+    config.daily_feeds = Vec::new();
+    config.daily = None;
+    config.derivations = Derivations::default();
+    config.inputs = Box::new(NoDecisionInputs);
+    config.quotes = Box::new(NoQuotes);
+    config.history = vec![LakeFeed {
+        partition: HISTORY.into(),
+        route: "kr-s1".into(),
+        provider: provider("KIS_WS"),
+        ingest: IngestClock::Row,
+    }];
+    config.bar_lanes = Some(LaneDeclaration {
+        timeframes: vec![Timeframe::M15],
+        policy: SessionPolicy::RegularOnly,
+    });
+    rig.boot_with(config, day(8, 55, 0)).expect("boots");
+    let bars = rig.runner().bars();
+    let latest = bars
+        .latest_completed(INSTRUMENT, Timeframe::M15)
+        .expect("yesterday's M15 bars");
+    assert_eq!(
+        latest.provenance.occurred_at_ns,
+        kst(date("2026-09-21"), 10, 15, 0),
+        "the session close cut the last interval"
+    );
+    assert!(bars.bars(INSTRUMENT, Timeframe::M15, 4).is_ok());
+    let report = rig.tick(day(9, 0, 1));
+    assert_eq!(report.inputs, 0, "history is not today's market");
+}

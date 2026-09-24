@@ -2,10 +2,14 @@
 //! boundary; health and decisions are always derived from common truth.
 mod bars;
 mod boot;
+pub mod derive;
+pub mod discovery;
 mod dispatch;
 mod input;
+pub mod lake_daily;
 pub mod manage;
 pub mod plan;
+pub mod runner;
 pub mod scan;
 mod source;
 mod truth;
@@ -23,6 +27,7 @@ pub use source::{
     IngestClock, LakeReplaySource, MarketSource, SourceDrain, SourceError, SourceProvenance,
     drain_source,
 };
+pub use truth::DerivedRoute;
 pub use truth::{Admission, CommonTruth, RuntimeComposition, TruthView};
 
 #[derive(Debug, thiserror::Error)]

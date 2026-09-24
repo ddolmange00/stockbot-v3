@@ -1,20 +1,27 @@
 //! Golden: the candidate / scenario / entry scan (`composition::scan`, Shadow
-//! runner S-4a) over the real common-truth path.
+//! runner S-4a, S-4b readiness and candidate-scoped inputs) over the real
+//! common-truth path.
 //!
 //! Facts enter `RuntimeComposition` exactly as an adapter's would, the drained
 //! views feed the `BarStore`, and the scan reads both. The package is the
 //! declared-only S04 fixture (`stock-strategy/tests/fixtures/accept`): its
 //! guards read `close` / `volume` (`OHLCV.M15`) and `zone_hi` / `zone_lo`
 //! (`STRUCTURE.ZONES`); its data contract requires `OHLCV.D1` `H1` `W1` `M15`
-//! `M30` and `STRUCTURE.ZONES`, 200 observations each, and its entry is
-//! eligible for `F02_BREAKOUT_CONTINUATION`. Discovery signals, scenario
-//! coordinates and the Family are injected — their producers are not part of
-//! this slice.
+//! `M30` and `STRUCTURE.ZONES`, 200 bars each, and its entry is eligible for
+//! `F02_BREAKOUT_CONTINUATION`. Discovery signals, scenario coordinates and
+//! the Family are injected — their producer is `composition::discovery`
+//! (`tests/discovery.rs`).
 //!
-//! The context lanes (`D1`, `W1`, `H1`, `M30`, zones) are warmed by a burst of
-//! 200 facts one microsecond apart: the gate counts the observations common
-//! truth accepted as fresh, and a real history's early facts would arrive
-//! stale. The bar store holds `M15` bars only.
+//! A bar lane is warm when the bar store holds `warmup_bars` completed bars of
+//! it, backfilled history included (`WAVE4_CONTRACT` C11): the store takes the
+//! boot calendar, and every `World` backfills 200 `D1` and 200 `W1` bars at
+//! the calendar's session and week closes before its first truth fact. The
+//! `M15` bars arrive through common truth, and so do bursts of 201 `H1` / `M30`
+//! facts one microsecond apart (the first of each is not served: the fault
+//! profile wants two clean facts), the zones, and the two latest `D1` / `W1`
+//! closes. Ages are session time on that calendar (C12): the fixture's
+//! decisions fall inside Wednesday 2026-09-23's session; `C12` below decides
+//! on crafted views across nights, weekends, holidays and an early close.
 //!
 //! The four axes of `plan/impl/IMP-CODE-RULES.md` §11:
 //!
@@ -22,31 +29,41 @@
 //!   with an arm link and a decision prefix `ExecutionPlan` accepts whose tape
 //!   links assemble into it, once every required capability is warm; an
 //!   invalidation's `THESIS_INVALIDATED` row and close; the entry moves after
-//!   the trigger (`ORDER_PENDING`, `ACTIVE`, both releases);
-//! * **boundary** — 199 / 200 stored trigger bars, `close == zone_hi`, the TTL
-//!   at expiry − 1 ns / expiry / expiry + 1 ns in `WATCH`, `ARMED` and
-//!   `TRIGGERED`, an order one ns before / at the expiry, a view before the
-//!   candidate's floor, the last sequence value;
+//!   the trigger (`ORDER_PENDING`, `ACTIVE`, both releases); the
+//!   candidate-scoped inputs arming, triggering and invalidating against the
+//!   candidate's own trigger;
+//! * **boundary** — 199 / 200 stored trigger bars and 199 / 200 backfilled
+//!   daily bars, `close == zone_hi`, `level_respect` at `T × 1.001` and one
+//!   won under, the invalidation at `T × 0.995`, the TTL at expiry − 1 ns /
+//!   expiry / expiry + 1 ns in `WATCH`, `ARMED` and `TRIGGERED`, an order one
+//!   ns before / at the expiry, a view before the candidate's floor, the last
+//!   sequence value, a session-time age at its budget and one ns past it;
 //! * **malformed / missing** — required capabilities never observed, a stale
 //!   trigger bar, zone facts without the guard keys, an undecidable
 //!   invalidation, no Family / another Family, packages that cannot decide
-//!   (canonical guards, calendar-bounded or capacity-less trigger bars, guards
-//!   refusing to evaluate), an exhausted sequence, a view at the wrong
-//!   instant, a superseded view, entry moves the kernel refuses;
+//!   (canonical guards, capacity-less trigger bars, guards refusing to
+//!   evaluate), a store without a calendar, an unknown calendar day, a
+//!   session activity of another session or without its session, an
+//!   exhausted sequence, a view at the wrong instant, a superseded view, entry
+//!   moves the kernel refuses;
 //! * **restart / duplicate** — a re-delivered fact, a repeated view, the same
 //!   datum at another ingest instant, a scan restored in a new process (links
 //!   included), signal and delivery order, a signal re-delivered after the
 //!   close, `NO_NEW` and `RETIRED`, restore isolation, arm → disarm → arm and
 //!   a trigger released and fired again (every link id once), an
-//!   `ORDER_PENDING` candidate across a restore.
+//!   `ORDER_PENDING` candidate across a restore, a touch before the candidate
+//!   was ready not counted.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
-use chrono::DateTime;
+use chrono::{DateTime, Datelike, Days, NaiveDate, Weekday};
 use serde_json::json;
+use stock_data::calendar::{MarketCalendar, TradingDaySet};
+use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+use stock_domain::data_role::{DataAuthority, DataTrigger};
 use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::entry::EntryState;
 use stock_domain::exec_mode::ExecutionMode;
@@ -62,8 +79,8 @@ use stock_host::composition::scan::{
     EntryIntentDraft, ScanError, ScanOutput, ScanRuntime, ScanSnapshot, ScenarioAttach,
 };
 use stock_host::composition::{
-    Admission, BarRejected, BarStore, BootDocument, BootInputs, CalendarInput, KrCalendarInput,
-    RuntimeComposition, TruthView, session_revision,
+    Admission, Admitted, BarRejected, BarStore, BootDocument, BootInputs, CalendarInput,
+    KrCalendarInput, RuntimeComposition, TruthView, session_revision,
 };
 use stock_host::service::Time;
 use stock_position::Side;
@@ -73,11 +90,15 @@ use stock_runtime::no_trade::{Counterfactual, NoTradeMemory, NoTradeReason, NoTr
 use stock_runtime::tape::{
     DecisionStep, DecisionTape, StepItem, StepKind, TapeLink, assemble_paths,
 };
-use stock_strategy::ir::{CompileContext, FamilyGate, InvalidationGuard, RuntimeState};
+use stock_strategy::ir::{
+    CompileContext, FamilyGate, InvalidationGuard, NormalizedCapabilityRequirement, RuntimeState,
+};
 use stock_strategy::lifecycle::{
     CandidateRegistry, DiscoverySignal, EntryMove, OrderMark, ScenarioFacts,
 };
-use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
+use stock_strategy::registry::capability::{
+    self, CapabilityId, CapabilityRegistry, RuntimeCapability,
+};
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
 use stock_stream::facts::NormalizedFact;
@@ -213,15 +234,77 @@ const ZONE_HI: i64 = 105;
 const ZONE_LO: i64 = 95;
 
 /// Route, capability, provider and freshness (event clock) of every
-/// capability S04 requires.
+/// capability S04 requires. The binding's freshness is the wall-clock health
+/// of the route, not the package's session-time staleness: the daily and
+/// weekly routes take their two latest closes, days old, as fresh.
 const ROUTES: [(&str, &str, &str, i64); 6] = [
     ("kr-m15", "OHLCV.M15", "KIS_WS", 30 * MINUTE),
     ("kr-m30", "OHLCV.M30", "KIS_WS", HOUR),
     ("kr-h1", "OHLCV.H1", "KIS_WS", 2 * HOUR),
-    ("kr-d1", "OHLCV.D1", "KIS_WS", 36 * HOUR),
-    ("kr-w1", "OHLCV.W1", "KIS_WS", 11 * 24 * HOUR),
+    ("kr-d1", "OHLCV.D1", "KIS_WS", 5 * 24 * HOUR),
+    ("kr-w1", "OHLCV.W1", "KIS_WS", 21 * 24 * HOUR),
     ("kr-zones", "STRUCTURE.ZONES", "LEVEL_MAP", 3 * HOUR),
 ];
+
+/// The KR calendar of the fixture: every weekday of 2022–2026 open (the
+/// published ad-hoc closures still closed) — deep enough for 200 weeks of
+/// history before September 2026.
+fn open_weekdays() -> BTreeSet<NaiveDate> {
+    let mut open = BTreeSet::new();
+    let mut day = NaiveDate::from_ymd_opt(2022, 1, 1).expect("date");
+    let last = NaiveDate::from_ymd_opt(2026, 12, 31).expect("date");
+    while day <= last {
+        if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+            open.insert(day);
+        }
+        day = day.checked_add_days(Days::new(1)).expect("date");
+    }
+    open
+}
+
+/// The closes of the two `D1` bars and the two `W1` bars common truth
+/// delivers before the fixture's decisions (Wednesday 2026-09-23): Monday's
+/// and Tuesday's sessions, and the weeks ending on the 11th and the 18th. The
+/// backfilled history ends before the first of each.
+const D1_DELIVERED: [&str; 2] = ["2026-09-21", "2026-09-22"];
+const W1_DELIVERED: [&str; 2] = ["2026-09-11", "2026-09-18"];
+
+/// Backfilled bars per calendar-bounded lane: exactly the requirement.
+const HISTORY: usize = 200;
+
+/// The end — the session completion — of the `timeframe` bar holding local
+/// date `date`.
+fn close_of(calendar: &dyn MarketCalendar, timeframe: Timeframe, date: &str) -> i64 {
+    let date: NaiveDate = date.parse().expect("date");
+    session_interval(timeframe, calendar, date)
+        .expect("a date the calendar knows")
+        .expect("a trading day")
+        .end_ns
+}
+
+/// The ends of the `count` `timeframe` bars before the one holding `before`,
+/// oldest first.
+fn history_ends(
+    calendar: &dyn MarketCalendar,
+    timeframe: Timeframe,
+    before: &str,
+    count: usize,
+) -> Vec<i64> {
+    let step = match timeframe {
+        Timeframe::W1 => 7,
+        _ => 1,
+    };
+    let mut date: NaiveDate = before.parse().expect("date");
+    let mut ends = Vec::with_capacity(count);
+    while ends.len() < count {
+        date = date.checked_sub_days(Days::new(step)).expect("date");
+        if let Some(interval) = session_interval(timeframe, calendar, date).expect("known") {
+            ends.push(interval.end_ns);
+        }
+    }
+    ends.reverse();
+    ends
+}
 
 fn base() -> i64 {
     DateTime::parse_from_rfc3339("2026-09-21T00:00:00Z")
@@ -268,16 +351,10 @@ fn document() -> BootDocument {
     let profile = json!({"provider": rows});
     let calendar = CalendarInput {
         kr: KrCalendarInput {
-            revision: "kr-scan-fixture-v1".into(),
-            start: "2026-01-01".parse().expect("date"),
+            revision: "kr-scan-fixture-v2".into(),
+            start: "2022-01-01".parse().expect("date"),
             end: "2026-12-31".parse().expect("date"),
-            open_days: BTreeSet::from([
-                "2026-09-21".parse().expect("date"),
-                "2026-09-22".parse().expect("date"),
-                "2026-09-23".parse().expect("date"),
-                "2026-09-24".parse().expect("date"),
-                "2026-09-25".parse().expect("date"),
-            ]),
+            open_days: open_weekdays(),
         },
         us_revision: "nyse-scan-fixture-v1".into(),
     };
@@ -401,7 +478,7 @@ fn zones(at: i64) -> NormalizedFact {
     zone_fact(at, Some(ZONE_HI), Some(ZONE_LO))
 }
 
-/// A context lane of the burst.
+/// A context lane of the warm-up.
 #[derive(Clone, Copy)]
 enum Lane {
     D1,
@@ -413,14 +490,13 @@ enum Lane {
 
 const CONTEXT: [Lane; 5] = [Lane::D1, Lane::W1, Lane::H1, Lane::M30, Lane::Zones];
 
-/// One burst fact of `lane` at `at`: published, and received, at `at`.
+/// One burst bar of an intraday lane (`H1`, `M30`) ending at `at`:
+/// published, and received, at `at`.
 fn lane_fact(lane: Lane, at: i64) -> NormalizedFact {
     let route = match lane {
-        Lane::Zones => return zones(at),
-        Lane::D1 => "kr-d1",
-        Lane::W1 => "kr-w1",
         Lane::H1 => "kr-h1",
         Lane::M30 => "kr-m30",
+        Lane::D1 | Lane::W1 | Lane::Zones => panic!("not a burst lane"),
     };
     NormalizedFact {
         provider: provider("KIS_WS"),
@@ -438,25 +514,57 @@ fn lane_fact(lane: Lane, at: i64) -> NormalizedFact {
     }
 }
 
+/// A calendar-bounded bar on `route` ending at the session close `end`:
+/// published at the close, received at `at`.
+fn closed_bar(route: &str, end: i64, at: i64) -> NormalizedFact {
+    NormalizedFact {
+        provider: provider("KIS_WS"),
+        route: route.into(),
+        instrument: INSTRUMENT.into(),
+        market: MarketId::Kr,
+        occurred_at_ns: end,
+        available_at_ns: end,
+        ingested_at_ns: at,
+        revision: 0,
+        quality: Quality::Healthy,
+        values: ohlcv(100, 101, 99, 100, 1_000),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    }
+}
+
 fn pit(at: i64) -> Pit4 {
     Pit4::new(at, at, at, at).expect("pit4")
 }
 
-/// This store holds `M15` bars only: `D1` / `W1` bars have calendar
-/// boundaries and `H1` / `M30` no stated capacity. Any other refusal fails
-/// the test.
+/// Every view's bars go into the store; only a store built without `M30`
+/// capacity ([`Store::m30`]) refuses some — its `M30` bars. Any other refusal
+/// fails the test.
 fn observe_bars(bars: &mut BarStore, view: &TruthView) {
     for (capability, outcome) in bars.observe(view) {
         match outcome {
-            Ok(_)
-            | Err(BarRejected::CalendarBoundedTimeframe(Timeframe::D1 | Timeframe::W1))
-            | Err(BarRejected::CapacityUnset(Timeframe::H1 | Timeframe::M30)) => {}
+            Ok(_) | Err(BarRejected::CapacityUnset(Timeframe::M30)) => {}
             Err(error) => panic!("{capability}: {error}"),
         }
     }
 }
 
 type Journal = Vec<(Vec<NormalizedFact>, i64)>;
+
+/// How a world's bar store is built.
+#[derive(Clone, Copy)]
+struct Store {
+    /// `D1` bars backfilled before the first delivered close.
+    d1_history: usize,
+    /// Whether the store holds `M30` bars at all.
+    m30: bool,
+}
+
+/// The standard store: every lane, 200 bars of `D1` and `W1` history.
+const STORE: Store = Store {
+    d1_history: HISTORY,
+    m30: true,
+};
 
 /// One process: common truth, the bar store and the scan, the scan's engine
 /// delivery sequence, and the input journal a restarted process replays.
@@ -470,16 +578,57 @@ struct World {
 
 impl World {
     fn new(active: &ActiveSet) -> World {
+        World::with(active, STORE)
+    }
+
+    /// A world whose bar store takes the boot calendar and capacity for every
+    /// lane S04 reads, and holds the `D1` / `W1` history a boot backfills.
+    fn with(active: &ActiveSet, store: Store) -> World {
         let bytes = serde_json::to_vec(&document()).expect("boot bytes");
         let boot = BootInputs::load(&bytes, &digest(&bytes)).expect("boot inputs");
-        World {
-            truth: RuntimeComposition::new(boot, time(base())).expect("composition"),
-            bars: BarStore::from_capabilities(&capability::builtin())
-                .with_capacity(Timeframe::M15, 256)
-                .expect("M15 capacity"),
+        let truth = RuntimeComposition::new(boot, time(base())).expect("composition");
+        let mut bars = BarStore::from_capabilities(&capability::builtin())
+            .with_calendar(truth.calendar_handle(MarketId::Kr))
+            .expect("one calendar for the market");
+        for timeframe in [Timeframe::M15, Timeframe::H1, Timeframe::W1] {
+            bars = bars.with_capacity(timeframe, 256).expect("capacity");
+        }
+        if store.m30 {
+            bars = bars
+                .with_capacity(Timeframe::M30, 256)
+                .expect("M30 capacity");
+        }
+        let mut world = World {
+            truth,
+            bars,
             scan: ScanRuntime::new(active, &capability::builtin()).expect("scan"),
             seq: 0,
             journal: Vec::new(),
+        };
+        world.backfill(Timeframe::D1, store.d1_history, D1_DELIVERED[0]);
+        world.backfill(Timeframe::W1, HISTORY, W1_DELIVERED[0]);
+        world
+    }
+
+    /// Admits the `count` bars of `timeframe` before the one holding `before`
+    /// straight into the bar store, oldest first: the history a boot backfills,
+    /// which common truth never sees.
+    fn backfill(&mut self, timeframe: Timeframe, count: usize, before: &str) {
+        let calendar = self.truth.calendar_handle(MarketId::Kr);
+        let (route, capability) = match timeframe {
+            Timeframe::D1 => ("kr-d1", "OHLCV.D1"),
+            Timeframe::W1 => ("kr-w1", "OHLCV.W1"),
+            other => panic!("{other} is not backfilled"),
+        };
+        for end in history_ends(calendar.as_ref(), timeframe, before, count) {
+            assert_eq!(
+                self.bars.admit(
+                    &CapabilityId(capability.into()),
+                    &closed_bar(route, end, end),
+                    end
+                ),
+                Ok(Admitted::Appended)
+            );
         }
     }
 
@@ -562,18 +711,51 @@ impl World {
         );
     }
 
-    /// Delivers `WARMUP` facts of each lane in `lanes`, interleaved, one
-    /// microsecond apart from `from`, and returns what the scan said.
-    fn warm_lanes(&mut self, lanes: &[Lane], from: i64) -> Vec<ScanOutput> {
+    /// Warms `lanes` from `from`, one fact a microsecond, the lanes
+    /// interleaved round by round: `H1` and `M30` a burst of `WARMUP + 1` bars
+    /// (the store keeps `WARMUP`: the first is not served), the zones two
+    /// facts, and `D1` / `W1` their two delivered closes — their history is
+    /// the backfill. Returns what the scan said and the last fact's instant.
+    fn warm_lanes(&mut self, lanes: &[Lane], from: i64) -> (Vec<ScanOutput>, i64) {
+        let calendar = self.truth.calendar_handle(MarketId::Kr);
+        let close = |timeframe, dates: [&str; 2], round: usize| {
+            close_of(calendar.as_ref(), timeframe, dates[round])
+        };
         let mut outputs = Vec::new();
-        let mut at = from;
-        for _ in 0..WARMUP {
+        let (mut at, mut last) = (from, from);
+        for round in 0..=WARMUP as usize {
             for lane in lanes {
-                outputs.extend(self.deliver(lane_fact(*lane, at)));
+                let fact = match (*lane, round) {
+                    (Lane::H1 | Lane::M30, _) => lane_fact(*lane, at),
+                    (Lane::Zones, 0 | 1) => zones(at),
+                    (Lane::D1, 0 | 1) => {
+                        closed_bar("kr-d1", close(Timeframe::D1, D1_DELIVERED, round), at)
+                    }
+                    (Lane::W1, 0 | 1) => {
+                        closed_bar("kr-w1", close(Timeframe::W1, W1_DELIVERED, round), at)
+                    }
+                    _ => continue,
+                };
+                outputs.extend(self.deliver(fact));
+                last = at;
                 at += MICRO;
             }
         }
-        outputs
+        (outputs, last)
+    }
+
+    /// Fresh `H1`, `M30` and zones facts from `at`, a microsecond apart: the
+    /// context a long golden's later decisions read. Their views change no
+    /// decision.
+    fn refresh(&mut self, at: i64) {
+        for fact in [
+            lane_fact(Lane::H1, at),
+            lane_fact(Lane::M30, at + MICRO),
+            zones(at + 2 * MICRO),
+        ] {
+            let outputs = self.deliver(fact);
+            assert!(outputs.is_empty(), "{outputs:?}");
+        }
     }
 
     fn family(&mut self, family: Family, at: i64) {
@@ -653,10 +835,21 @@ fn ready_world_with(
     expiry: impl FnOnce(i64) -> i64,
     family: Option<Family>,
 ) -> (World, CandidateId, i64) {
-    let mut world = World::new(active_set);
+    ready_world_in(World::new(active_set), stored, expiry, family, s04_facts)
+}
+
+/// [`ready_world_with`] on a world already built, the scenario facts
+/// `facts(expiry)`.
+fn ready_world_in(
+    mut world: World,
+    stored: i64,
+    expiry: impl FnOnce(i64) -> i64,
+    family: Option<Family>,
+    facts: impl FnOnce(i64) -> ScenarioFacts,
+) -> (World, CandidateId, i64) {
     world.warm(stored);
     let last = bar_end(stored);
-    assert!(world.warm_lanes(&CONTEXT, last + MINUTE).is_empty());
+    assert!(world.warm_lanes(&CONTEXT, last + MINUTE).0.is_empty());
     if let Some(family) = family {
         world.family(family, last + MINUTE);
     }
@@ -677,7 +870,7 @@ fn ready_world_with(
     );
     let attached = world
         .scan
-        .on_scenario_facts(&id, s04_facts(expiry(ready_at)), pit(ready_at))
+        .on_scenario_facts(&id, facts(expiry(ready_at)), pit(ready_at))
         .expect("scenario ready");
     assert!(matches!(
         attached,
@@ -811,8 +1004,8 @@ fn a_breakout_arms_and_triggers_on_one_bar_with_a_decision_prefix_execution_acce
     let (mut world, id, ready_at) = ready_world(&s04_only(RuntimeState::Active), WARMUP - 1, far);
     let mut memory = NoTradeMemory::new();
 
-    // 200 bars delivered, 199 stored: the gate counts 200 observations, the
-    // trigger lane is one bar short of the requirement's window.
+    // 200 bars delivered, 199 stored: the trigger lane is one bar short of
+    // the requirement's window, so the gate holds it cold (C11).
     let short = world.deliver(zones(ready_at + MINUTE));
     assert_eq!(short.len(), 1);
     let row = no_trade(&short[0]);
@@ -821,7 +1014,7 @@ fn a_breakout_arms_and_triggers_on_one_bar_with_a_decision_prefix_execution_acce
     assert_eq!(row.data_quality(), Quality::Missing);
     assert_eq!(
         row.missing_condition(),
-        Some("undecidable inputs: close=MISSING, volume=MISSING")
+        Some("blocked required capabilities: OHLCV.M15=MISSING")
     );
     assert_eq!(row.candidate_id(), &id);
     assert_eq!(row.decided_at_ns(), ready_at + MINUTE);
@@ -1044,15 +1237,17 @@ fn a_breakout_arms_and_triggers_on_one_bar_with_a_decision_prefix_execution_acce
 
 /// Every required capability gates the decision, not only the ones the
 /// guards read: with the trigger bars and the zones warm but `D1`, `H1`, `W1`
-/// and `M30` never observed, a breakout decides nothing — `DATA_NOT_READY`
-/// naming what blocked, no step taken. Warming the four lanes makes the same
-/// breakout trigger on the view that completes the last one, and not before.
+/// and `M30` never observed — the daily and weekly history is in the store,
+/// but no fact of either lane has reached common truth — a breakout decides
+/// nothing: `DATA_NOT_READY` naming what blocked, no step taken. Warming the
+/// four lanes makes the same breakout trigger on the view that completes the
+/// last one, and not before.
 #[test]
 fn every_required_capability_gates_the_decision() {
     let mut world = World::new(&s04_only(RuntimeState::Active));
     world.warm(WARMUP);
     let last = bar_end(WARMUP);
-    assert!(world.warm_lanes(&[Lane::Zones], last + MINUTE).is_empty());
+    assert!(world.warm_lanes(&[Lane::Zones], last + MINUTE).0.is_empty());
     world.family(Family::F02BreakoutContinuation, last + MINUTE);
     assert!(
         world
@@ -1085,15 +1280,78 @@ fn every_required_capability_gates_the_decision() {
     assert_eq!(record.entry(), Some(EntryState::Watch));
     assert_eq!(record.last_step_at_ns(), None, "no step was taken");
 
-    // The same breakout bar stays the latest while the four lanes warm.
+    // The same breakout bar stays the latest while the four lanes warm: the
+    // last `M30` bar is the one that completes them.
     let from = bar_end(WARMUP + 1) + MINUTE;
-    let outputs = world.warm_lanes(&[Lane::D1, Lane::W1, Lane::H1, Lane::M30], from);
+    let (outputs, completing) = world.warm_lanes(&[Lane::D1, Lane::W1, Lane::H1, Lane::M30], from);
     let (_, draft) = arm_and_trigger(&outputs, &id);
-    let completing = from + (4 * WARMUP - 1) * MICRO;
+    assert_eq!(completing, from + (2 + 2 + 2 * (WARMUP + 1) - 1) * MICRO);
     assert_eq!(
         draft.pin.entry_decision_id(),
         format!("entry:{id}@{completing}")
     );
+    assert_eq!(world.entry(&id), Some(EntryState::Triggered));
+}
+
+/// A bar lane is warm when the store holds `warmup_bars` completed bars of
+/// it, backfilled history included (C11): 198 daily bars backfilled and one
+/// served by common truth hold the gate cold — `OHLCV.D1=MISSING` while the
+/// view calls the lane `HEALTHY` — and one more bar of history, backfilled
+/// with nothing else changed, makes the next view decide.
+#[test]
+fn a_bar_lane_is_warm_from_its_backfilled_history() {
+    let short = Store {
+        d1_history: HISTORY - 2,
+        ..STORE
+    };
+    let (mut world, id, _) = ready_world_in(
+        World::with(&s04_only(RuntimeState::Active), short),
+        WARMUP,
+        far,
+        Some(Family::F02BreakoutContinuation),
+        s04_facts,
+    );
+    let d1 = CapabilityId("OHLCV.D1".into());
+    assert_eq!(
+        world.bars.completed_len(INSTRUMENT, Timeframe::D1),
+        HISTORY - 1
+    );
+
+    let ingested = world.ingest(breakout_bar(WARMUP + 1));
+    let (view, at) = &ingested[0];
+    assert_eq!(view.capabilities[&d1].quality, Quality::Healthy);
+    let outputs = world
+        .scan
+        .on_view(view, &world.bars, &mut world.seq, *at)
+        .expect("scanned");
+    assert_eq!(outputs.len(), 1);
+    let row = no_trade(&outputs[0]);
+    assert_eq!(row.reasons(), [NoTradeReason::DataNotReady]);
+    assert_eq!(row.data_quality(), Quality::Missing);
+    assert_eq!(
+        row.missing_condition(),
+        Some("blocked required capabilities: OHLCV.D1=MISSING")
+    );
+    assert_eq!(world.entry(&id), Some(EntryState::Watch));
+
+    // The 200th daily bar: one session older than the oldest held.
+    let calendar = world.truth.calendar_handle(MarketId::Kr);
+    let older = history_ends(
+        calendar.as_ref(),
+        Timeframe::D1,
+        D1_DELIVERED[0],
+        HISTORY - 1,
+    )[0];
+    assert_eq!(
+        world
+            .bars
+            .admit(&d1, &closed_bar("kr-d1", older, older), older),
+        Ok(Admitted::Appended)
+    );
+    assert_eq!(world.bars.completed_len(INSTRUMENT, Timeframe::D1), HISTORY);
+    let later = world.deliver(zones(bar_end(WARMUP + 1) + MINUTE));
+    let (_, draft) = arm_and_trigger(&later, &id);
+    assert_eq!(draft.candidate_id, id);
     assert_eq!(world.entry(&id), Some(EntryState::Triggered));
 }
 
@@ -1981,17 +2239,39 @@ fn packages_that_cannot_decide_are_isolated_when_the_scan_loads() {
 /// A package whose guard bars the bar store cannot serve — `M30`, for which
 /// no capacity is stated — is not ready for the view: its decisions are
 /// discarded and its candidates marked, while its expiries still apply and
-/// the package beside it decides.
+/// the package beside it decides. Both packages' `M30` requirements take no
+/// warmup here, so the gate passes the lane on the view's own quality and the
+/// question reaches the store (with one the lane would stay cold, C11).
 #[test]
 fn a_package_the_bar_store_cannot_serve_is_isolated_and_its_expiries_still_apply() {
+    let no_m30_warmup = |mut grafted: ActiveMember| {
+        for requirement in &mut grafted.verified.compiled.frozen.ir.data_contract.required {
+            if requirement.capability.as_str() == "OHLCV.M30" {
+                requirement.warmup_bars = 0;
+            }
+        }
+        grafted
+    };
     let set = active(vec![
-        (S04, member(&S04_PACKAGE, RuntimeState::Active)),
-        (M30_TWIN, member(&M30_PACKAGE, RuntimeState::Active)),
+        (
+            S04,
+            no_m30_warmup(member(&S04_PACKAGE, RuntimeState::Active)),
+        ),
+        (
+            M30_TWIN,
+            no_m30_warmup(member(&M30_PACKAGE, RuntimeState::Active)),
+        ),
     ]);
-    let mut world = World::new(&set);
+    let mut world = World::with(
+        &set,
+        Store {
+            m30: false,
+            ..STORE
+        },
+    );
     world.warm(WARMUP);
     let last = bar_end(WARMUP);
-    assert!(world.warm_lanes(&CONTEXT, last + MINUTE).is_empty());
+    assert!(world.warm_lanes(&CONTEXT, last + MINUTE).0.is_empty());
     world.family(Family::F02BreakoutContinuation, last + MINUTE);
     for (strategy_id, scope) in [(S04, SCOPE), (M30_TWIN, SCOPE), (M30_TWIN, "RANGE_TOP")] {
         assert!(
@@ -2073,10 +2353,11 @@ fn a_package_the_bar_store_cannot_serve_is_isolated_and_its_expiries_still_apply
 }
 
 /// A package whose guard bars are calendar-bounded (`D1`) loads like any
-/// other; whether its bars can be held is the bar store's answer, per view. A
-/// store given no calendar cannot answer: `BAR_STORE_UNFIT`, the package not
-/// ready for the view and the candidate marked. A store given the boot
-/// calendar can, and holding no `D1` bar yet it answers with a data wait.
+/// other and decides on the store's daily bars: the view's latest daily fact
+/// is the store's latest daily bar — Tuesday's close, on 200 bars of
+/// backfill — and its guards read that bar's close. A store given no calendar
+/// measures no age (C12): every capability of the view is of unknown age and
+/// the gate holds them all `MISSING`.
 #[test]
 fn a_calendar_bounded_trigger_is_the_bar_stores_to_answer() {
     let set = active(vec![(D1_TWIN, member(&D1_PACKAGE, RuntimeState::Active))]);
@@ -2088,7 +2369,7 @@ fn a_calendar_bounded_trigger_is_the_bar_stores_to_answer() {
     );
     world.warm(WARMUP);
     let last = bar_end(WARMUP);
-    assert!(world.warm_lanes(&CONTEXT, last + MINUTE).is_empty());
+    assert!(world.warm_lanes(&CONTEXT, last + MINUTE).0.is_empty());
     world.family(Family::F02BreakoutContinuation, last + MINUTE);
     assert!(
         world
@@ -2103,26 +2384,35 @@ fn a_calendar_bounded_trigger_is_the_bar_stores_to_answer() {
         .on_scenario_facts(&id, s04_facts(far(ready_at)), pit(ready_at))
         .expect("scenario ready");
 
-    // The runtime's store was given no calendar.
+    // The store holds the backfill and Tuesday's close, the view's own.
+    let calendar = world.truth.calendar_handle(MarketId::Kr);
+    let latest = world
+        .bars
+        .latest_completed(INSTRUMENT, Timeframe::D1)
+        .expect("a daily bar");
     assert_eq!(
-        world.deliver(zones(ready_at + MINUTE)),
-        [ScanOutput::PackageNotReady {
-            strategy_id: D1_TWIN.to_string(),
-            error: "BAR_STORE_UNFIT: D1 bars need a market calendar, and this store was given none"
-                .to_string(),
-        }]
+        latest.provenance.occurred_at_ns,
+        close_of(calendar.as_ref(), Timeframe::D1, D1_DELIVERED[1])
     );
-    assert_eq!(world.why_not(&id).as_deref(), Some("PACKAGE_NOT_READY"));
+    let outputs = world.deliver(zones(ready_at + MINUTE));
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    let row = no_trade(&outputs[0]);
+    assert_eq!(row.reasons(), [NoTradeReason::EntryNotTriggered]);
+    assert_eq!(row.data_quality(), Quality::Healthy);
+    assert_eq!(
+        row.missing_condition(),
+        Some("entry.can_arm: close > zone_hi")
+    );
 
-    // A store given the boot calendar answers; it holds no `D1` bar yet.
-    let calendared = BarStore::from_capabilities(&capability::builtin())
-        .with_calendar(world.truth.calendar_handle(MarketId::Kr))
-        .expect("one calendar for the market");
+    // A store given no calendar ages nothing.
+    let bare = BarStore::from_capabilities(&capability::builtin())
+        .with_capacity(Timeframe::M15, 256)
+        .expect("M15 capacity");
     let ingested = world.ingest(zones(ready_at + 2 * MINUTE));
     let (view, at) = &ingested[0];
     let outputs = world
         .scan
-        .on_view(view, &calendared, &mut world.seq, *at)
+        .on_view(view, &bare, &mut world.seq, *at)
         .expect("scanned");
     assert_eq!(outputs.len(), 1, "{outputs:?}");
     let row = no_trade(&outputs[0]);
@@ -2130,7 +2420,11 @@ fn a_calendar_bounded_trigger_is_the_bar_stores_to_answer() {
     assert_eq!(row.data_quality(), Quality::Missing);
     assert_eq!(
         row.missing_condition(),
-        Some("undecidable inputs: close=MISSING, volume=MISSING")
+        Some(
+            "blocked required capabilities: OHLCV.D1=MISSING, OHLCV.H1=MISSING, \
+             OHLCV.W1=MISSING, OHLCV.M15=MISSING, OHLCV.M30=MISSING, \
+             STRUCTURE.ZONES=MISSING"
+        )
     );
     assert_eq!(world.entry(&id), Some(EntryState::Watch));
 }
@@ -2540,7 +2834,7 @@ fn signal_order_does_not_change_the_outputs() {
         let mut world = World::new(&set);
         world.warm(WARMUP);
         let last = bar_end(WARMUP);
-        assert!(world.warm_lanes(&CONTEXT, last + MINUTE).is_empty());
+        assert!(world.warm_lanes(&CONTEXT, last + MINUTE).0.is_empty());
         world.family(Family::F02BreakoutContinuation, last + MINUTE);
         for strategy_id in order {
             assert!(
@@ -2911,4 +3205,677 @@ fn a_signal_must_fit_a_deployed_package() {
     assert_eq!(world.scan.candidates().len(), 1);
     let record = world.scan.candidates().iter().next().expect("record");
     assert_eq!(record.discovery_axis(), DiscoveryAxis::Structural);
+}
+
+// ── candidate-scoped inputs ─────────────────────────────────────────────────
+
+/// The trigger the candidate-scoped goldens freeze: `level_respect` wants a
+/// close at or above `T × 1.001` = 10 010, the invalidation a close under
+/// `T × 0.995` = 9 950 once `T` was touched.
+const TRIGGER: i64 = 10_000;
+
+/// S04 whose guards read the candidate-scoped inputs — the canonical
+/// package's shape — arming on `can_arm`, with no Family gate.
+fn scenario_guarded(can_arm: &str) -> ActiveSet {
+    let mut grafted = member(&S04_PACKAGE, RuntimeState::Active);
+    let entry = &mut grafted.verified.compiled.frozen.ir.entry;
+    entry.can_arm = can_arm.to_string();
+    entry.can_trigger = "resistance_break AND volume > 0".to_string();
+    entry.invalidate = InvalidationGuard::Expression("trigger_level_break_intraday".to_string());
+    entry.eligible_families = FamilyGate::NotDeclared;
+    active(vec![(S04, grafted)])
+}
+
+/// Scenario facts frozen at [`TRIGGER`].
+fn trigger_facts(expiry_at_ns: i64) -> ScenarioFacts {
+    ScenarioFacts {
+        scenario_id: "SCN-T".to_string(),
+        entry_price: price(TRIGGER),
+        stop_price: Some(price(9_500)),
+        target_price: Some(price(12_000)),
+        expiry_at_ns,
+    }
+}
+
+/// A ready world on [`scenario_guarded`]: the candidate is ready three
+/// minutes after bar `WARMUP` ended, so bar `WARMUP + 1` began before it.
+fn trigger_world(can_arm: &str) -> (World, CandidateId, i64) {
+    ready_world_in(
+        World::new(&scenario_guarded(can_arm)),
+        WARMUP,
+        far,
+        None,
+        trigger_facts,
+    )
+}
+
+/// The candidate-scoped inputs read the latest trigger bar against the
+/// candidate's own trigger: before the trigger is touched the invalidation is
+/// `FALSE`, never missing — a close far under it waits `ENTRY_NOT_TRIGGERED`
+/// with a healthy quality — and a bar that began before the candidate was
+/// ready is not a touch, whatever its high; `level_respect` holds at
+/// `T × 1.001` and not one won under; once touched, a close at `T × 0.995`
+/// holds and one won under invalidates.
+#[test]
+fn the_candidate_scoped_inputs_read_the_candidates_own_trigger() {
+    let (mut world, id, ready_at) = trigger_world("level_respect");
+    assert!(bar_end(WARMUP) < ready_at && ready_at < bar_end(WARMUP + 1));
+
+    // Bar 201 began before the candidate was ready: its high at the trigger
+    // is no touch, so its close under T × 0.995 invalidates nothing.
+    let first = world.deliver(bar_fact(WARMUP + 1, 9_900, 10_050, 9_800, 9_900, 1_000));
+    assert_eq!(first.len(), 1, "{first:?}");
+    let row = no_trade(&first[0]);
+    assert_eq!(row.reasons(), [NoTradeReason::EntryNotTriggered]);
+    assert_eq!(row.data_quality(), Quality::Healthy);
+    assert_eq!(
+        row.missing_condition(),
+        Some("entry.can_arm: level_respect")
+    );
+    // Under the trigger, untouched, far under T × 0.995: still waiting, on
+    // the reason already written.
+    assert!(
+        world
+            .deliver(bar_fact(WARMUP + 2, 9_900, 9_990, 9_800, 9_800, 1_000))
+            .is_empty()
+    );
+    // The context the later bars decide on, fresh again (the `M30` budget is
+    // 45 minutes of session time).
+    world.refresh(bar_end(WARMUP + 2) + MINUTE);
+    // The touch, closing one won under T × 1.001: no arm.
+    assert!(
+        world
+            .deliver(bar_fact(WARMUP + 3, 9_950, 10_020, 9_940, 10_009, 1_000))
+            .is_empty()
+    );
+    assert_eq!(world.entry(&id), Some(EntryState::Watch));
+    // At T × 1.001 exactly, on no volume: armed, not triggered — the wait on
+    // the reason already written.
+    let armed_outputs = world.deliver(bar_fact(WARMUP + 4, 10_000, 10_020, 9_990, 10_010, 0));
+    assert_eq!(armed_outputs.len(), 1, "{armed_outputs:?}");
+    armed(&armed_outputs[0], &id);
+    assert_eq!(world.entry(&id), Some(EntryState::Armed));
+    world.refresh(bar_end(WARMUP + 4) + MINUTE);
+    // Touched: a close at T × 0.995 holds (and disarms) ...
+    assert!(
+        world
+            .deliver(bar_fact(WARMUP + 5, 10_000, 10_000, 9_950, 9_950, 1_000))
+            .is_empty()
+    );
+    assert_eq!(world.entry(&id), Some(EntryState::Watch));
+    // ... and one won under invalidates.
+    let closed = world.deliver(bar_fact(WARMUP + 6, 9_960, 9_960, 9_940, 9_949, 1_000));
+    assert_eq!(closed.len(), 2, "{closed:?}");
+    let row = no_trade(&closed[0]);
+    assert_eq!(row.reasons(), [NoTradeReason::ThesisInvalidated]);
+    assert_eq!(row.data_quality(), Quality::Healthy);
+    assert_eq!(
+        row.missing_condition(),
+        Some("entry.invalidate: trigger_level_break_intraday")
+    );
+    assert!(matches!(
+        &closed[1],
+        ScanOutput::CandidateClosed { id: closed_id, why: CandidateTerminalReason::ThesisInvalidated, .. }
+            if closed_id == &id
+    ));
+}
+
+/// `resistance_break` is the plain break: a close one won under the trigger
+/// does not arm on it, a close at the trigger on volume arms and triggers on
+/// one bar.
+#[test]
+fn resistance_break_holds_at_the_trigger_itself() {
+    let (mut world, id, _) = trigger_world("resistance_break");
+    let under = world.deliver(bar_fact(WARMUP + 1, 9_990, 9_999, 9_980, 9_999, 1_000));
+    assert_eq!(
+        no_trade(&under[0]).missing_condition(),
+        Some("entry.can_arm: resistance_break")
+    );
+    let at = world.deliver(bar_fact(WARMUP + 2, 9_990, 10_000, 9_980, 10_000, 1_000));
+    let (_, draft) = arm_and_trigger(&at, &id);
+    assert_eq!(draft.scenario.coordinates().entry(), price(TRIGGER));
+    assert_eq!(world.entry(&id), Some(EntryState::Triggered));
+}
+
+// ── C12: session-time ages, on crafted views ────────────────────────────────
+
+/// `date` at `hh:mm` Korea time, as UTC nanoseconds.
+fn kst(date: &str, hh: u32, mm: u32) -> i64 {
+    DateTime::parse_from_rfc3339(&format!("{date}T{hh:02}:{mm:02}:00+09:00"))
+        .expect("instant")
+        .timestamp_nanos_opt()
+        .expect("in range")
+}
+
+type SharedCalendar = Arc<dyn MarketCalendar + Send + Sync>;
+
+/// A KR session table for the crafted goldens: every weekday of 2026-08-01
+/// through 10-31 open; nothing known outside it.
+fn kr_crafted() -> SharedCalendar {
+    let first = NaiveDate::from_ymd_opt(2026, 8, 1).expect("date");
+    let last = NaiveDate::from_ymd_opt(2026, 10, 31).expect("date");
+    let mut open = BTreeSet::new();
+    let mut day = first;
+    while day <= last {
+        if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+            open.insert(day);
+        }
+        day = day.checked_add_days(Days::new(1)).expect("date");
+    }
+    Arc::new(TradingDaySet::kr(open, (first, last), "kr-crafted").expect("calendar"))
+}
+
+/// S04 on crafted views: every required bar lane warm on one bar, the daily
+/// budget the session-time one of C12 (1.5 × 390 minutes), no Family gate;
+/// `graft` then shapes the IR further.
+fn crafted(graft: impl FnOnce(&mut stock_strategy::ir::NormalizedStrategyIr)) -> ActiveSet {
+    let mut grafted = member(&S04_PACKAGE, RuntimeState::Active);
+    let ir = &mut grafted.verified.compiled.frozen.ir;
+    ir.entry.eligible_families = FamilyGate::NotDeclared;
+    for requirement in &mut ir.data_contract.required {
+        if requirement.capability.as_str().starts_with("OHLCV.") {
+            requirement.warmup_bars = 1;
+        }
+        if requirement.capability.as_str() == "OHLCV.D1" {
+            requirement.max_staleness_ms = 35_100_000;
+        }
+    }
+    graft(ir);
+    active(vec![(S04, grafted)])
+}
+
+/// [`crafted`] with `SESSION.ACTIVITY` required on the `M15` budget, after
+/// the zones in contract order.
+fn with_activity(ir: &mut stock_strategy::ir::NormalizedStrategyIr) {
+    ir.data_contract
+        .required
+        .push(NormalizedCapabilityRequirement {
+            capability: CapabilityId("SESSION.ACTIVITY".into()),
+            timeframe: None,
+            warmup_bars: 0,
+            max_staleness_ms: 1_350_000,
+            authority: DataAuthority::Required,
+            trigger: DataTrigger::Event,
+        });
+}
+
+/// One scan and its bar store, deciding on crafted views: one candidate,
+/// scenario-ready; each view carries the facts recorded so far, every
+/// capability `HEALTHY` and observed at its fact's own instant.
+struct Desk {
+    scan: ScanRuntime,
+    bars: BarStore,
+    seq: u64,
+    facts: BTreeMap<CapabilityId, NormalizedFact>,
+    delivery: u64,
+    id: CandidateId,
+}
+
+impl Desk {
+    fn new(set: &ActiveSet, calendar: SharedCalendar, ready_at: i64) -> Desk {
+        let mut bars = BarStore::from_capabilities(&capability::builtin())
+            .with_calendar(calendar)
+            .expect("calendar");
+        for timeframe in [Timeframe::M15, Timeframe::M30, Timeframe::H1, Timeframe::W1] {
+            bars = bars.with_capacity(timeframe, 16).expect("capacity");
+        }
+        let mut scan = ScanRuntime::new(set, &capability::builtin()).expect("scan");
+        let signal = DiscoverySignal::new(
+            InstrumentId::new(INSTRUMENT).expect("instrument"),
+            SCOPE,
+            Horizon::Days,
+            pit(ready_at - 2 * MINUTE),
+        )
+        .expect("signal");
+        assert!(scan.on_signal(signal, S04).expect("signal").is_empty());
+        let id = scan.candidates().open_for_instrument(INSTRUMENT)[0]
+            .id()
+            .clone();
+        let mut desk = Desk {
+            scan,
+            bars,
+            seq: 0,
+            facts: BTreeMap::new(),
+            delivery: 0,
+            id,
+        };
+        // The first view, carrying nothing, observes the candidate.
+        assert!(desk.decide(ready_at - MINUTE).is_empty());
+        let id = desk.id.clone();
+        desk.scan
+            .on_scenario_facts(&id, s04_facts(ready_at + 60 * 24 * HOUR), pit(ready_at))
+            .expect("scenario ready");
+        desk
+    }
+
+    fn fact(
+        &self,
+        capability: &str,
+        at: i64,
+        values: BTreeMap<String, Fixed>,
+    ) -> (CapabilityId, NormalizedFact) {
+        (
+            CapabilityId(capability.to_string()),
+            NormalizedFact {
+                provider: provider("KIS_WS"),
+                route: format!("crafted-{capability}"),
+                instrument: INSTRUMENT.into(),
+                market: MarketId::Kr,
+                occurred_at_ns: at,
+                available_at_ns: at,
+                ingested_at_ns: at,
+                revision: 0,
+                quality: Quality::Healthy,
+                values,
+                codes: BTreeMap::new(),
+                flags: BTreeMap::new(),
+            },
+        )
+    }
+
+    /// A bar of `timeframe` ending at `end`, closing at 100 with a high of
+    /// `high`: stored, and carried by the views that follow.
+    fn bar_with_high(&mut self, timeframe: Timeframe, end: i64, high: i64) {
+        let (capability, fact) = self.fact(
+            &format!("OHLCV.{}", timeframe.code()),
+            end,
+            ohlcv(100, high, 99, 100, 1_000),
+        );
+        assert_eq!(
+            self.bars.admit(&capability, &fact, end),
+            Ok(Admitted::Appended)
+        );
+        self.facts.insert(capability, fact);
+    }
+
+    fn bar(&mut self, timeframe: Timeframe, end: i64) {
+        self.bar_with_high(timeframe, end, 101);
+    }
+
+    /// Zones computed at `at` (`close > zone_hi` stays false on the bars).
+    fn zones(&mut self, at: i64) {
+        let values = BTreeMap::from([
+            ("zone_hi".to_string(), price(ZONE_HI)),
+            ("zone_lo".to_string(), price(ZONE_LO)),
+        ]);
+        let (capability, fact) = self.fact("STRUCTURE.ZONES", at, values);
+        self.facts.insert(capability, fact);
+    }
+
+    /// Session activity measured at `at`, of the session opening at
+    /// `session_start` when one is named.
+    fn activity(&mut self, at: i64, session_start: Option<i64>) {
+        let mut values = BTreeMap::from([(
+            "tick_rvol".to_string(),
+            Fixed::new(25_000, 4).expect("fixed"),
+        )]);
+        if let Some(start) = session_start {
+            values.insert("session_start_ns".to_string(), price(start));
+        }
+        let (capability, fact) = self.fact("SESSION.ACTIVITY", at, values);
+        self.facts.insert(capability, fact);
+    }
+
+    fn decide(&mut self, now: i64) -> Vec<ScanOutput> {
+        self.delivery += 1;
+        let view = TruthView {
+            market: MarketId::Kr,
+            instrument: INSTRUMENT.to_string(),
+            delivery_seq: self.delivery,
+            decision_at_ns: now,
+            session: None,
+            calendar_revision: String::new(),
+            session_revision: String::new(),
+            semantic_config_hash: String::new(),
+            clock_healthy: true,
+            capabilities: self
+                .facts
+                .iter()
+                .map(|(capability, fact)| {
+                    (
+                        capability.clone(),
+                        RuntimeCapability {
+                            id: capability.clone(),
+                            quality: Quality::Healthy,
+                            observed_at_ns: fact.occurred_at_ns,
+                            revision: "r".to_string(),
+                            observations: 0,
+                        },
+                    )
+                })
+                .collect(),
+            facts: self.facts.clone(),
+        };
+        self.scan
+            .on_view(&view, &self.bars, &mut self.seq, pit(now))
+            .expect("scanned")
+    }
+
+    /// The one row a decision at `now` writes.
+    fn row(&mut self, now: i64) -> NoTradeRecord {
+        let outputs = self.decide(now);
+        assert_eq!(outputs.len(), 1, "{outputs:?}");
+        no_trade(&outputs[0]).clone()
+    }
+
+    fn why_not(&self) -> Option<String> {
+        self.scan
+            .candidates()
+            .get(&self.id)
+            .expect("record")
+            .last_why_not()
+            .map(str::to_string)
+    }
+}
+
+/// The row a decision on fresh data writes: the guards read, `close >
+/// zone_hi` false.
+fn assert_decided(row: &NoTradeRecord) {
+    assert_eq!(row.reasons(), [NoTradeReason::EntryNotTriggered]);
+    assert_eq!(row.data_quality(), Quality::Healthy);
+    assert_eq!(
+        row.missing_condition(),
+        Some("entry.can_arm: close > zone_hi")
+    );
+}
+
+/// The row of a decision the gate held, and what held it.
+fn assert_held(row: &NoTradeRecord, quality: Quality, blocked: &str) {
+    assert_eq!(row.reasons(), [NoTradeReason::DataNotReady]);
+    assert_eq!(row.data_quality(), quality);
+    assert_eq!(
+        row.missing_condition(),
+        Some(format!("blocked required capabilities: {blocked}").as_str())
+    );
+}
+
+/// Daily facts age in session time (C12): Friday's close is 65 minutes old at
+/// Monday 10:05 — the wall clock says 66.5 hours, past the 36 hours a
+/// calendar-blind daily budget allowed — and so are the zones republished at
+/// Friday's close. With Monday's daily bar missing, Friday's close stays
+/// fresh through Tuesday 12:15 (390 + 195 = 585 minutes, the budget) and is
+/// `STALE` one nanosecond later.
+#[test]
+fn daily_facts_age_in_session_time_across_a_weekend() {
+    let calendar = kr_crafted();
+    let friday_close = close_of(calendar.as_ref(), Timeframe::D1, "2026-09-25");
+    let mut desk = Desk::new(
+        &crafted(|_| {}),
+        calendar.clone(),
+        kst("2026-09-25", 15, 40),
+    );
+    desk.bar(
+        Timeframe::W1,
+        close_of(calendar.as_ref(), Timeframe::W1, "2026-09-25"),
+    );
+    desk.bar(Timeframe::D1, friday_close);
+    desk.zones(friday_close);
+    for timeframe in [Timeframe::H1, Timeframe::M30, Timeframe::M15] {
+        desk.bar(timeframe, kst("2026-09-28", 10, 0));
+    }
+    let monday = kst("2026-09-28", 10, 5);
+    assert!(monday - friday_close > 36 * HOUR);
+    assert_decided(&desk.row(monday));
+
+    // Tuesday; Monday's daily bar never came.
+    desk.zones(kst("2026-09-29", 12, 15));
+    desk.bar(Timeframe::H1, kst("2026-09-29", 12, 0));
+    desk.bar(Timeframe::M30, kst("2026-09-29", 12, 0));
+    desk.bar(Timeframe::M15, kst("2026-09-29", 12, 15));
+    let at_budget = kst("2026-09-29", 12, 15);
+    assert!(
+        desk.decide(at_budget).is_empty(),
+        "decided, on the same reason"
+    );
+    assert_eq!(desk.why_not().as_deref(), Some("ENTRY_NOT_TRIGGERED"));
+    assert_held(&desk.row(at_budget + 1), Quality::Stale, "OHLCV.D1=STALE");
+}
+
+/// Only the trigger lane — `M15`, the lane S04's guards read — never carries
+/// across a session open (C12 amendment, narrowed): Monday's last bars
+/// (15:30) have aged nothing at Tuesday 08:59; from Tuesday's 09:00 open the
+/// `M15` lane is `STALE` until it has a bar of the new session, while the
+/// `H1` and `M30` lanes and the zones keep their plain session-time age — 15
+/// minutes at 09:15, within budget — so the first `M15` bar decides.
+#[test]
+fn only_the_trigger_lane_does_not_carry_across_a_session_open() {
+    let calendar = kr_crafted();
+    let mut desk = Desk::new(&crafted(|_| {}), calendar.clone(), kst("2026-09-28", 15, 0));
+    desk.bar(
+        Timeframe::W1,
+        close_of(calendar.as_ref(), Timeframe::W1, "2026-09-25"),
+    );
+    desk.bar(
+        Timeframe::D1,
+        close_of(calendar.as_ref(), Timeframe::D1, "2026-09-28"),
+    );
+    desk.zones(kst("2026-09-28", 15, 30));
+    for timeframe in [Timeframe::H1, Timeframe::M30, Timeframe::M15] {
+        desk.bar(timeframe, kst("2026-09-28", 15, 30));
+    }
+    assert_decided(&desk.row(kst("2026-09-29", 8, 59)));
+    assert_held(
+        &desk.row(kst("2026-09-29", 9, 0)),
+        Quality::Stale,
+        "OHLCV.M15=STALE",
+    );
+    desk.bar(Timeframe::M15, kst("2026-09-29", 9, 15));
+    assert_decided(&desk.row(kst("2026-09-29", 9, 15)));
+}
+
+/// `SESSION.ACTIVITY` counts only for the decision day's session: Monday's
+/// activity is fresh after Monday's close and `STALE` at Tuesday 08:52,
+/// before any session opened — Tuesday is another session; Tuesday's
+/// pre-open reading counts until Tuesday's open, after which only a reading
+/// of the open session does; an activity that names no session is `MISSING`.
+#[test]
+fn session_activity_counts_for_the_decision_days_session_only() {
+    let calendar = kr_crafted();
+    let mut desk = Desk::new(
+        &crafted(with_activity),
+        calendar.clone(),
+        kst("2026-09-28", 15, 0),
+    );
+    desk.bar(
+        Timeframe::W1,
+        close_of(calendar.as_ref(), Timeframe::W1, "2026-09-25"),
+    );
+    desk.bar(
+        Timeframe::D1,
+        close_of(calendar.as_ref(), Timeframe::D1, "2026-09-28"),
+    );
+    desk.zones(kst("2026-09-28", 15, 30));
+    for timeframe in [Timeframe::H1, Timeframe::M30, Timeframe::M15] {
+        desk.bar(timeframe, kst("2026-09-28", 15, 30));
+    }
+    let monday_open = kst("2026-09-28", 9, 0);
+    let tuesday_open = kst("2026-09-29", 9, 0);
+    desk.activity(kst("2026-09-28", 15, 30), Some(monday_open));
+    assert_decided(&desk.row(kst("2026-09-28", 15, 40)));
+    assert_held(
+        &desk.row(kst("2026-09-29", 8, 52)),
+        Quality::Stale,
+        "SESSION.ACTIVITY=STALE",
+    );
+    desk.activity(kst("2026-09-29", 8, 54), Some(tuesday_open));
+    assert_decided(&desk.row(kst("2026-09-29", 8, 55)));
+    desk.activity(kst("2026-09-29", 8, 56), None);
+    assert_held(
+        &desk.row(kst("2026-09-29", 8, 57)),
+        Quality::Missing,
+        "SESSION.ACTIVITY=MISSING",
+    );
+    desk.activity(kst("2026-09-29", 8, 58), Some(tuesday_open));
+    assert_decided(&desk.row(kst("2026-09-29", 8, 58)));
+    assert_held(
+        &desk.row(kst("2026-09-29", 9, 5)),
+        Quality::Stale,
+        "OHLCV.M15=STALE, SESSION.ACTIVITY=STALE",
+    );
+}
+
+/// A slot and the gate read one age: zones exactly at their 90-minute budget
+/// decide with a healthy slot, one nanosecond later the gate holds them
+/// `STALE`; zones computed on a day the calendar does not know have no age
+/// and are `MISSING`, and so are zones observed after the decision instant —
+/// a datum from the future is never fresh (look-ahead).
+#[test]
+fn a_slot_and_the_gate_read_one_age() {
+    let calendar = kr_crafted();
+    let mut desk = Desk::new(
+        &crafted(|_| {}),
+        calendar.clone(),
+        kst("2026-09-25", 15, 40),
+    );
+    desk.bar(
+        Timeframe::W1,
+        close_of(calendar.as_ref(), Timeframe::W1, "2026-09-25"),
+    );
+    desk.bar(
+        Timeframe::D1,
+        close_of(calendar.as_ref(), Timeframe::D1, "2026-09-25"),
+    );
+    desk.zones(kst("2026-09-28", 10, 0));
+    desk.bar(Timeframe::H1, kst("2026-09-28", 11, 0));
+    desk.bar(Timeframe::M30, kst("2026-09-28", 11, 30));
+    desk.bar(Timeframe::M15, kst("2026-09-28", 11, 30));
+    let at_budget = kst("2026-09-28", 11, 30);
+    assert_decided(&desk.row(at_budget));
+    assert_held(
+        &desk.row(at_budget + 1),
+        Quality::Stale,
+        "STRUCTURE.ZONES=STALE",
+    );
+
+    // Fresh zones decide again; zones of a day before the calendar's range
+    // have no age.
+    desk.zones(at_budget);
+    assert_decided(&desk.row(at_budget + 2));
+    desk.zones(kst("2026-07-31", 15, 0));
+    assert_held(
+        &desk.row(at_budget + 3),
+        Quality::Missing,
+        "STRUCTURE.ZONES=MISSING",
+    );
+    desk.zones(at_budget + 4);
+    assert_decided(&desk.row(at_budget + 4));
+    desk.zones(at_budget + 6);
+    assert_held(
+        &desk.row(at_budget + 5),
+        Quality::Missing,
+        "STRUCTURE.ZONES=MISSING",
+    );
+}
+
+/// The invalidation is missing only when whether the trigger was touched is
+/// unknown: once the trigger lane no longer holds every bar since the
+/// candidate became ready and none it holds touched, the input is undecidable;
+/// a touch among the held bars decides it again.
+#[test]
+fn the_invalidation_is_missing_when_the_window_since_readiness_is_gone() {
+    let calendar = kr_crafted();
+    let set = crafted(|ir| {
+        ir.entry.can_arm = "level_respect".to_string();
+        ir.entry.can_trigger = "resistance_break AND volume > 0".to_string();
+        ir.entry.invalidate =
+            InvalidationGuard::Expression("trigger_level_break_intraday".to_string());
+    });
+    let mut desk = Desk::new(&set, calendar.clone(), kst("2026-09-28", 9, 5));
+    desk.bar(
+        Timeframe::W1,
+        close_of(calendar.as_ref(), Timeframe::W1, "2026-09-25"),
+    );
+    desk.bar(
+        Timeframe::D1,
+        close_of(calendar.as_ref(), Timeframe::D1, "2026-09-25"),
+    );
+    // M15 bars from 09:00 on: the first began before the candidate was ready.
+    let quarter = |n: i64| kst("2026-09-28", 9, 0) + n * BAR;
+    for n in 1..=4 {
+        desk.bar(Timeframe::M15, quarter(n));
+    }
+    desk.bar(Timeframe::M30, quarter(4));
+    desk.bar(Timeframe::H1, quarter(4));
+    desk.zones(quarter(4));
+    let row = desk.row(quarter(4));
+    assert_eq!(row.reasons(), [NoTradeReason::EntryNotTriggered]);
+    assert_eq!(row.data_quality(), Quality::Healthy);
+
+    // Sixteen bars are held; after nineteen the oldest began after 09:05.
+    for n in 5..=19 {
+        desk.bar(Timeframe::M15, quarter(n));
+    }
+    desk.bar(Timeframe::M30, quarter(19));
+    desk.bar(Timeframe::H1, quarter(18));
+    desk.zones(quarter(19));
+    let row = desk.row(quarter(19));
+    assert_eq!(row.reasons(), [NoTradeReason::DataNotReady]);
+    assert_eq!(row.data_quality(), Quality::Missing);
+    assert_eq!(
+        row.missing_condition(),
+        Some("undecidable inputs: trigger_level_break_intraday=MISSING")
+    );
+
+    // A held bar reaching the trigger (106) is a touch: the close at 100 is
+    // under 106 × 0.995.
+    desk.bar_with_high(Timeframe::M15, quarter(20), 106);
+    let closed = desk.decide(quarter(20));
+    assert_eq!(closed.len(), 2, "{closed:?}");
+    assert_eq!(
+        no_trade(&closed[0]).reasons(),
+        [NoTradeReason::ThesisInvalidated]
+    );
+}
+
+// ── C12: common truth's binding freshness ───────────────────────────────────
+
+/// Common truth ages a binding in session time (C12): a Friday-close daily
+/// bar is `HEALTHY` at Monday 09:05 — five minutes of session time, 65.5 hours
+/// of wall time — and, with Monday's bar missing, stays `HEALTHY` through
+/// Tuesday 12:15 and turns `STALE` one nanosecond later, when the C12 daily
+/// budget of 585 session minutes (1.5 × 390) has run out.
+#[test]
+fn common_truth_ages_a_daily_binding_in_session_time() {
+    let mut boot = document();
+    for binding in &mut boot.runtime.bindings {
+        if binding.route == "kr-d1" {
+            binding.freshness_ns = 585 * MINUTE;
+        }
+    }
+    let bytes = serde_json::to_vec(&boot).expect("boot bytes");
+    let inputs = BootInputs::load(&bytes, &digest(&bytes)).expect("boot inputs");
+    let mut truth = RuntimeComposition::new(inputs, time(base())).expect("composition");
+    let calendar = truth.calendar_handle(MarketId::Kr);
+    // Thursday's and Friday's daily bars: the provider is proven on the
+    // second (fault-profile hysteresis 2).
+    for date in ["2026-09-24", "2026-09-25"] {
+        let end = close_of(calendar.as_ref(), Timeframe::D1, date);
+        let at = end + 10 * MINUTE;
+        assert!(matches!(
+            truth
+                .enqueue(closed_bar("kr-d1", end, at), time(at))
+                .expect("admitted"),
+            Admission::Queued
+        ));
+        truth.drain(time(at)).expect("drained");
+    }
+    let friday_close = close_of(calendar.as_ref(), Timeframe::D1, "2026-09-25");
+    let d1 = CapabilityId("OHLCV.D1".into());
+    let mut quality_at = |now: i64| {
+        truth.drain(time(now)).expect("ticked");
+        truth
+            .view(MarketId::Kr, INSTRUMENT, 0, now)
+            .expect("view")
+            .capabilities[&d1]
+            .quality
+    };
+    let monday = kst("2026-09-28", 9, 5);
+    assert!(
+        monday - friday_close > 585 * MINUTE,
+        "stale on the wall clock"
+    );
+    assert_eq!(quality_at(monday), Quality::Healthy);
+    let budget_spent = kst("2026-09-29", 12, 15);
+    assert_eq!(quality_at(budget_spent), Quality::Healthy);
+    assert_eq!(quality_at(budget_spent + 1), Quality::Stale);
 }

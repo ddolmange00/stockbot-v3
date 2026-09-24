@@ -1,0 +1,1199 @@
+//! Golden: the provider's daily bars from the lake, and the weeks rolled up
+//! from them (S-4b WP-C — `composition/lake_daily.rs`,
+//! `RuntimeComposition::with_weekly_from_daily`).
+//!
+//! The fixture partitions are real lake generations, written by the writer
+//! the platform commits bars with (`stock_stream::pipeline::LakeWriter`), so
+//! what these tests read is committed bytes.
+//!
+//! What this file proves:
+//!
+//! * a daily row is a fact of its whole session: it occurred at the session's
+//!   completion on the boot calendar (an early close is the early instant),
+//!   became knowable when it was received, and was ingested on the clock its
+//!   generation recorded — the row's own (`bars.v2`) or the commit's; a
+//!   `bars.v1` generation cannot answer for a row clock;
+//! * a row the calendar cannot place — a closed day, a day it does not know, a
+//!   label that is not the regular open, a bar received before its session
+//!   completed — is refused, never guessed;
+//! * a week is rolled up from the provider's daily bars and emitted once a
+//!   daily bar witnesses it over — the bar of its last trading day, or a later
+//!   week's first when the last day printed nothing — never before; a daily
+//!   correction revises its week; one older than the lane corrects faults the
+//!   weekly route; the week has one source;
+//! * a backfill warms the bar store with exactly the knowable days of its
+//!   range, the highest knowable revision of each, and the weeks the same lane
+//!   rolls up; it refuses a hole in the history rather than read it as quiet.
+//!
+//! The two production-path runs leave JSON-lines records for review under the
+//! cargo target's tmp directory: `wpc/weekly_lane.jsonl` (every week the views
+//! carried) and `wpc/daily_backfill.jsonl` (counts and the provenance of every
+//! generation read).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use chrono::{Datelike, NaiveDate};
+use serde_json::json;
+use stock_data::bar::Bar;
+use stock_data::calendar::MarketCalendar;
+use stock_data::resample::{SessionPolicy, SessionResampleSpec, resample_sessions};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
+use stock_domain::quality::Quality;
+use stock_domain::time::Clock;
+use stock_host::composition::lake_daily::{
+    DailyHistory, LakeDailyBackfill, LakeDailySource, daily_fact,
+};
+use stock_host::composition::{
+    Admission, BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput,
+    MarketSource, RuntimeComposition, RuntimeInput, SourceError, TruthView, session_revision,
+};
+use stock_host::service::Time;
+use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
+use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
+use stock_strategy::registry::capability::{CapabilityId, builtin};
+use stock_stream::facts::NormalizedFact;
+use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
+
+const NS: i64 = 1_000_000_000;
+const MINUTE: i64 = 60 * NS;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+const KST: i64 = 9 * HOUR;
+/// New York in November 2025: EST, UTC-5.
+const EST: i64 = -5 * HOUR;
+const KRX: &str = "KRX_DAILY";
+const NYSE: &str = "US_DAILY";
+const SAMSUNG: &str = "KRX:005930";
+const HYNIX: &str = "KRX:000660";
+const LG: &str = "KRX:066570";
+const APPLE: &str = "XNAS:AAPL";
+
+/// Route, capability and provider of every binding. Daily and weekly bars
+/// are published after the close and read days later, so their freshness
+/// budget spans a long weekend and more.
+const ROUTES: [(&str, &str, &str); 5] = [
+    ("kr-bars", "OHLCV.S1", "KIS_WS"),
+    ("kr-d1", "OHLCV.D1", KRX),
+    ("kr-w1", "OHLCV.W1", KRX),
+    ("us-d1", "OHLCV.D1", NYSE),
+    ("us-w1", "OHLCV.W1", NYSE),
+];
+
+// ── time and calendar ───────────────────────────────────────────────────────
+
+fn date(text: &str) -> NaiveDate {
+    text.parse().expect("fixture date")
+}
+
+fn local(day: &str, hour: u32, minute: u32, offset_ns: i64) -> i64 {
+    date(day)
+        .and_hms_opt(hour, minute, 0)
+        .expect("fixture time")
+        .and_utc()
+        .timestamp_nanos_opt()
+        .expect("in range")
+        - offset_ns
+}
+
+fn kst(day: &str, hour: u32, minute: u32) -> i64 {
+    local(day, hour, minute, KST)
+}
+
+fn et(day: &str, hour: u32, minute: u32) -> i64 {
+    local(day, hour, minute, EST)
+}
+
+fn time(unix_ns: i64) -> Time {
+    Time {
+        unix_ns,
+        monotonic_ns: unix_ns - kst("2025-01-02", 0, 0),
+    }
+}
+
+/// Fixture KR holidays inside the calendar range: 2025-06-03 and 2025-06-06
+/// make the week of 2025-06-02 end on a Thursday.
+const KR_HOLIDAYS: [&str; 6] = [
+    "2025-05-05",
+    "2025-05-06",
+    "2025-06-03",
+    "2025-06-06",
+    "2025-08-15",
+    "2025-12-25",
+];
+/// The KR table's range: nothing after its end is known.
+const KR_FIRST: &str = "2025-01-02";
+const KR_LAST: &str = "2026-06-30";
+
+fn kr_open_days() -> BTreeSet<NaiveDate> {
+    let holidays = KR_HOLIDAYS.map(date);
+    let mut open = BTreeSet::new();
+    let mut day = date(KR_FIRST);
+    while day <= date(KR_LAST) {
+        if day.weekday().num_days_from_monday() < 5 && !holidays.contains(&day) {
+            open.insert(day);
+        }
+        day = day.succ_opt().expect("next day");
+    }
+    open
+}
+
+// ── boot ────────────────────────────────────────────────────────────────────
+
+fn market_of(route: &str) -> MarketId {
+    if route.starts_with("us-") {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    }
+}
+
+/// The boot document binding `routes`, each served by its own provider.
+fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
+    let registry_routes: Vec<serde_json::Value> = routes
+        .iter()
+        .map(|(id, _, provider)| {
+            let unit = match market_of(id) {
+                MarketId::Kr => "KRW",
+                MarketId::Us => "USD",
+            };
+            json!({
+                "capability": id, "primary": provider, "fallback": [],
+                "semantic_equivalence": "EXACT", "timestamp_semantics": "exchange_event_time",
+                "revision_policy": "append_revision", "unit": unit,
+                "class": "NEW_ENTRY", "budget_priority": "REQUIRED_LIVE_TRUTH"
+            })
+        })
+        .collect();
+    let budget = json!({"req_per_sec": 100, "concurrent": 10, "daily_quota": 100000,
+        "monthly_quota": 1000000, "monthly_cost_cap": {"raw": 0, "scale": 0},
+        "cost_per_request": {"raw": 0, "scale": 0}});
+    let row = json!({"auth": "KEYED", "hysteresis_n": 2, "requires_resync": true});
+    let mut budgets = serde_json::Map::new();
+    let mut rows = serde_json::Map::new();
+    for (_, _, provider) in routes {
+        budgets.insert((*provider).to_string(), budget.clone());
+        rows.insert((*provider).to_string(), row.clone());
+    }
+    let registry = json!({"route": registry_routes, "budget": budgets});
+    let profile = json!({"provider": rows});
+    let calendar = CalendarInput {
+        kr: KrCalendarInput {
+            revision: "kr-lake-daily-fixture-v1".into(),
+            start: date(KR_FIRST),
+            end: date(KR_LAST),
+            open_days: kr_open_days(),
+        },
+        us_revision: "nyse-lake-daily-fixture-v1".into(),
+    };
+    let bindings = routes
+        .iter()
+        .map(|(route, capability, _)| CapabilityBinding {
+            route: (*route).into(),
+            capability: (*capability).into(),
+            market: market_of(route),
+            freshness_ns: 30 * DAY,
+            freshness_clock: Clock::Event,
+            conflict_tolerance: Fixed::new(0, 0).expect("scale 0"),
+        })
+        .collect();
+    BootDocument {
+        runtime: RuntimeConfigSnapshot {
+            schema: CONFIG_SCHEMA.into(),
+            mode: ExecutionMode::Replay,
+            provider_registry_hash: ProviderRegistry::from_json(&registry.to_string())
+                .expect("registry")
+                .config_hash()
+                .expect("hash"),
+            fault_profile_hash: digest(&serde_json::to_vec(&profile).expect("profile")),
+            calendar_hash: digest(&serde_json::to_vec(&calendar).expect("calendar")),
+            session_revision: session_revision(),
+            bindings,
+            common_required: Vec::new(),
+            queue_capacity: 64,
+            clock_tolerance_ns: NS,
+        },
+        provider_registry: registry,
+        fault_profile: profile,
+        calendar,
+    }
+}
+
+fn boot(doc: &BootDocument) -> BootInputs {
+    let bytes = serde_json::to_vec(doc).expect("boot bytes");
+    BootInputs::load(&bytes, &digest(&bytes)).expect("boot inputs")
+}
+
+fn composition(doc: &BootDocument) -> RuntimeComposition {
+    RuntimeComposition::new(boot(doc), time(kst(KR_FIRST, 0, 0))).expect("composition")
+}
+
+fn provider(id: &str) -> ProviderId {
+    ProviderId::new(id).expect("provider")
+}
+
+// ── lake ────────────────────────────────────────────────────────────────────
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "host-lake-daily-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).expect("scratch directory");
+        Self(path)
+    }
+
+    fn root(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The KRX daily row of `instrument` on `day`: labelled at the regular open,
+/// received at 16:05 KST, ingested a second later.
+fn kr_row(instrument: &str, day: &str, close: i64, volume: i64) -> BarRow {
+    let received = kst(day, 16, 5);
+    BarRow {
+        instrument_id: instrument.to_string(),
+        market: "KR".to_string(),
+        ts_ns: kst(day, 9, 0),
+        open: close - 100,
+        high: close + 200,
+        low: close - 300,
+        close,
+        price_scale: 0,
+        volume,
+        turnover: Some(close * volume),
+        pit_available_at_ns: received,
+        quality: "HEALTHY".to_string(),
+        source_id: "krx_openapi".to_string(),
+        revision: 0,
+        ingested_at_ns: Some(received + NS),
+    }
+}
+
+/// The US daily row of `instrument` on `day`: labelled at 09:30 ET, received
+/// at 16:30 ET.
+fn us_row(instrument: &str, day: &str, close: i64, volume: i64) -> BarRow {
+    let received = et(day, 16, 30);
+    BarRow {
+        instrument_id: instrument.to_string(),
+        market: "US".to_string(),
+        ts_ns: et(day, 9, 30),
+        open: close - 10,
+        high: close + 20,
+        low: close - 30,
+        close,
+        price_scale: 2,
+        volume,
+        turnover: None,
+        pit_available_at_ns: received,
+        quality: "HEALTHY".to_string(),
+        source_id: "us_daily".to_string(),
+        revision: 0,
+        ingested_at_ns: Some(received + NS),
+    }
+}
+
+fn commit(writer: &mut LakeWriter, partition: &str, rows: Vec<BarRow>) {
+    writer
+        .commit(&CommitUnit {
+            partition: partition.to_string(),
+            rows,
+            source_revisions: Vec::new(),
+        })
+        .expect("committed generation");
+}
+
+const KR_JUNE: &str = "market=KR/tf=D1/period=2025-06";
+
+/// Every fact a source emits up to `upto_ns`.
+fn drained(source: &mut LakeDailySource, upto_ns: i64) -> Vec<NormalizedFact> {
+    let mut out = Vec::new();
+    while let Some(input) = source.next(time(upto_ns)).expect("emitted") {
+        match input {
+            RuntimeInput::Fact { fact } => out.push(fact),
+            other => panic!("a daily source emits facts only, got {other:?}"),
+        }
+    }
+    out
+}
+
+fn fixed(raw: i64, scale: u8) -> Fixed {
+    Fixed::new(raw, scale).expect("in contract")
+}
+
+// ── a row as a fact ─────────────────────────────────────────────────────────
+
+/// A daily row is a fact of its whole session: completion, receipt, the
+/// row's own ingest clock, the row's values — and the replay order is
+/// availability, gated on each row's ingest instant.
+#[test]
+fn a_daily_row_is_a_fact_of_its_whole_session() {
+    let lake = Temp::new();
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let calendar = truth.calendar_handle(MarketId::Kr);
+    let mut writer = LakeWriter::new(lake.root(), "fixture-krx");
+    let rows = vec![
+        kr_row(SAMSUNG, "2025-06-02", 55_000, 1_000),
+        kr_row(SAMSUNG, "2025-06-04", 56_000, 2_000),
+        kr_row(SAMSUNG, "2025-06-05", 57_000, 3_000),
+        kr_row(HYNIX, "2025-06-02", 200_000, 4_000),
+    ];
+    commit(&mut writer, KR_JUNE, rows.clone());
+
+    let mut source = LakeDailySource::open(
+        lake.root(),
+        KR_JUNE,
+        "kr-d1",
+        provider(KRX),
+        IngestClock::Row,
+        calendar.as_ref(),
+    )
+    .expect("a v2 daily generation");
+    let provenance = source.provenance();
+    assert_eq!(provenance.kind, "LAKE_REPLAY");
+    assert_eq!(provenance.dataset, "bars");
+    assert_eq!(provenance.partition, KR_JUNE);
+    assert_eq!(provenance.schema_version, "bars.v2");
+    assert_eq!(provenance.ingest_clock, IngestClock::Row);
+    assert_eq!(provenance.route, "kr-d1");
+    assert_eq!(provenance.rows, 4);
+    assert!(provenance.quarantined.is_empty());
+    assert_eq!(source.remaining(), 4);
+
+    // Nothing is due before the first row's own ingest instant.
+    let first_ingest = kst("2025-06-02", 16, 5) + NS;
+    assert!(drained(&mut source, first_ingest - 1).is_empty());
+    // At it, both rows of the day are due, in manifest order (HYNIX sorts
+    // first); the later days wait for theirs.
+    let first_day = drained(&mut source, first_ingest);
+    assert_eq!(
+        first_day
+            .iter()
+            .map(|fact| fact.instrument.as_str())
+            .collect::<Vec<_>>(),
+        [HYNIX, SAMSUNG]
+    );
+    let rest = drained(&mut source, kst("2025-06-30", 0, 0));
+    assert_eq!(rest.len(), 2);
+    assert_eq!(source.remaining(), 0);
+
+    let samsung = &first_day[1];
+    assert_eq!(samsung.route, "kr-d1");
+    assert_eq!(samsung.provider.as_str(), KRX);
+    assert_eq!(samsung.market, MarketId::Kr);
+    assert_eq!(samsung.occurred_at_ns, kst("2025-06-02", 15, 30));
+    assert_eq!(samsung.available_at_ns, kst("2025-06-02", 16, 5));
+    assert_eq!(samsung.ingested_at_ns, first_ingest);
+    assert_eq!(samsung.revision, 0);
+    assert_eq!(samsung.quality, Quality::Healthy);
+    assert_eq!(
+        samsung.values,
+        BTreeMap::from([
+            ("open".to_string(), fixed(54_900, 0)),
+            ("high".to_string(), fixed(55_200, 0)),
+            ("low".to_string(), fixed(54_700, 0)),
+            ("close".to_string(), fixed(55_000, 0)),
+            ("volume".to_string(), fixed(1_000, 0)),
+            ("turnover".to_string(), fixed(55_000_000, 0)),
+        ])
+    );
+    assert!(samsung.codes.is_empty() && samsung.flags.is_empty());
+    // The one conversion both readers share.
+    assert_eq!(
+        &daily_fact(
+            &rows[0],
+            calendar.as_ref(),
+            "kr-d1",
+            provider(KRX),
+            first_ingest
+        )
+        .expect("a fact"),
+        samsung
+    );
+    // A later day: Thursday after the Tuesday holiday.
+    assert_eq!(rest[1].occurred_at_ns, kst("2025-06-05", 15, 30));
+}
+
+/// An early close is the early instant; a holiday holds no daily bar.
+#[test]
+fn an_early_close_ends_the_day_early_and_a_holiday_holds_no_bar() {
+    let lake = Temp::new();
+    let truth = composition(&document(&ROUTES));
+    let us = truth.calendar_handle(MarketId::Us);
+    let mut writer = LakeWriter::new(lake.root(), "fixture-us");
+    let partition = "market=US/tf=D1/period=2025-11";
+    commit(
+        &mut writer,
+        partition,
+        vec![
+            us_row(APPLE, "2025-11-26", 23_000, 100),
+            us_row(APPLE, "2025-11-28", 23_500, 50),
+        ],
+    );
+    let mut source = LakeDailySource::open(
+        lake.root(),
+        partition,
+        "us-d1",
+        provider(NYSE),
+        IngestClock::Row,
+        us.as_ref(),
+    )
+    .expect("a US daily generation");
+    let facts = drained(&mut source, et("2025-12-31", 0, 0));
+    assert_eq!(facts.len(), 2);
+    assert_eq!(facts[0].occurred_at_ns, et("2025-11-26", 16, 0));
+    // The day after Thanksgiving closes at 13:00 ET.
+    assert_eq!(facts[1].occurred_at_ns, et("2025-11-28", 13, 0));
+    assert_eq!(facts[1].values["close"], fixed(23_500, 2));
+    assert!(
+        !facts[1].values.contains_key("turnover"),
+        "absent stays absent"
+    );
+
+    // Thanksgiving itself, and a KR fixture holiday: no session, no bar.
+    for (partition, row, market) in [
+        (
+            "market=US/tf=D1/period=2025-11",
+            us_row(APPLE, "2025-11-27", 23_100, 1),
+            MarketId::Us,
+        ),
+        (
+            KR_JUNE,
+            kr_row(SAMSUNG, "2025-06-03", 55_500, 1),
+            MarketId::Kr,
+        ),
+    ] {
+        let lake = Temp::new();
+        let mut writer = LakeWriter::new(lake.root(), "fixture-closed");
+        commit(&mut writer, partition, vec![row]);
+        let calendar = truth.calendar_handle(market);
+        let refused = LakeDailySource::open(
+            lake.root(),
+            partition,
+            "kr-d1",
+            provider(KRX),
+            IngestClock::Row,
+            calendar.as_ref(),
+        )
+        .expect_err("a closed day holds no daily bar");
+        assert!(
+            matches!(&refused, SourceError::Row(reason) if reason.contains("not a trading day")),
+            "{refused}"
+        );
+    }
+}
+
+/// A row the calendar cannot place is refused — never guessed — and so is a
+/// partition that is not the calendar market's daily partition.
+#[test]
+fn rows_the_calendar_cannot_place_are_refused_not_guessed() {
+    let truth = composition(&document(&ROUTES));
+    let kr = truth.calendar_handle(MarketId::Kr);
+    let refuse = |partition: &str, row: BarRow, expect: &str| {
+        let lake = Temp::new();
+        let mut writer = LakeWriter::new(lake.root(), "fixture-refused");
+        commit(&mut writer, partition, vec![row]);
+        let refused = LakeDailySource::open(
+            lake.root(),
+            partition,
+            "kr-d1",
+            provider(KRX),
+            IngestClock::Row,
+            kr.as_ref(),
+        )
+        .expect_err(expect);
+        assert!(
+            matches!(&refused, SourceError::Row(reason) if reason.contains(expect)),
+            "{expect}: {refused}"
+        );
+    };
+    // A day past the table's end: the calendar has no verdict.
+    refuse(
+        "market=KR/tf=D1/period=2026-07",
+        kr_row(SAMSUNG, "2026-07-06", 60_000, 1),
+        "no verdict",
+    );
+    // Labelled an hour after the regular open.
+    let mut late_label = kr_row(SAMSUNG, "2025-06-02", 55_000, 1);
+    late_label.ts_ns += HOUR;
+    refuse(KR_JUNE, late_label, "regular open");
+    // Received before its session completed.
+    let mut early = kr_row(SAMSUNG, "2025-06-02", 55_000, 1);
+    early.pit_available_at_ns = kst("2025-06-02", 15, 0);
+    early.ingested_at_ns = Some(kst("2025-06-02", 15, 0));
+    refuse(KR_JUNE, early, "PIT");
+    // A US row filed in a KR partition.
+    let mut foreign = us_row(APPLE, "2025-11-26", 23_000, 1);
+    foreign.market = "US".to_string();
+    refuse(KR_JUNE, foreign, "is a US row");
+
+    // Not a daily partition, another market's, or nothing committed.
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.root(), "fixture-partition");
+    commit(
+        &mut writer,
+        "market=KR/tf=S1/date=2025-06-02/bucket=00",
+        vec![kr_row(SAMSUNG, "2025-06-02", 55_000, 1)],
+    );
+    let open = |partition: &str, calendar: &dyn MarketCalendar| {
+        LakeDailySource::open(
+            lake.root(),
+            partition,
+            "kr-d1",
+            provider(KRX),
+            IngestClock::Row,
+            calendar,
+        )
+    };
+    assert!(matches!(
+        open("market=KR/tf=S1/date=2025-06-02/bucket=00", kr.as_ref()),
+        Err(SourceError::Contract(_))
+    ));
+    assert!(matches!(
+        open(
+            "market=US/tf=D1/period=2025-11",
+            truth.calendar_handle(MarketId::Kr).as_ref()
+        ),
+        Err(SourceError::Contract(_))
+    ));
+    assert!(matches!(
+        open("market=KR/tf=D1/period=2025-01", kr.as_ref()),
+        Err(SourceError::ProvenanceMissing(_))
+    ));
+}
+
+/// The ingest clock is the row's own (`bars.v2`) or the generation's commit;
+/// a `bars.v1` generation has no row clock to give.
+#[test]
+fn the_ingest_clock_is_the_rows_own_or_the_generation_commit() {
+    let truth = composition(&document(&ROUTES));
+    let kr = truth.calendar_handle(MarketId::Kr);
+    let rows = vec![
+        kr_row(SAMSUNG, "2025-06-02", 55_000, 1_000),
+        kr_row(SAMSUNG, "2025-06-04", 56_000, 2_000),
+    ];
+    let open = |root: &Path, ingest: IngestClock| {
+        LakeDailySource::open(root, KR_JUNE, "kr-d1", provider(KRX), ingest, kr.as_ref())
+    };
+
+    let v1 = Temp::new();
+    let mut writer = LakeWriter::without_row_ingest_clock(v1.root(), "fixture-v1");
+    commit(&mut writer, KR_JUNE, rows.clone());
+    // Refused for the generation's version, before any row is read.
+    assert!(matches!(
+        open(v1.root(), IngestClock::Row),
+        Err(SourceError::ProvenanceMissing(reason)) if reason.contains("bars.v1")
+    ));
+    let mut by_commit = open(v1.root(), IngestClock::GenerationCommit).expect("v1 by commit");
+    let provenance = by_commit.provenance();
+    assert_eq!(provenance.schema_version, "bars.v1");
+    assert_eq!(provenance.ingest_clock, IngestClock::GenerationCommit);
+    let committed_at = provenance.committed_at_ns;
+    assert!(committed_at > kst("2025-06-04", 16, 5));
+    assert!(drained(&mut by_commit, committed_at - 1).is_empty());
+    let facts = drained(&mut by_commit, committed_at);
+    assert_eq!(facts.len(), 2);
+    assert!(facts.iter().all(|fact| fact.ingested_at_ns == committed_at));
+    assert_eq!(facts[0].available_at_ns, kst("2025-06-02", 16, 5));
+
+    // A v2 generation answers either question.
+    let v2 = Temp::new();
+    let mut writer = LakeWriter::new(v2.root(), "fixture-v2");
+    commit(&mut writer, KR_JUNE, rows);
+    let mut by_row = open(v2.root(), IngestClock::Row).expect("v2 by row");
+    let by_row = drained(&mut by_row, i64::MAX);
+    assert_eq!(by_row[1].ingested_at_ns, kst("2025-06-04", 16, 5) + NS);
+    let mut by_commit = open(v2.root(), IngestClock::GenerationCommit).expect("v2 by commit");
+    let committed_at = by_commit.provenance().committed_at_ns;
+    assert!(
+        drained(&mut by_commit, i64::MAX)
+            .iter()
+            .all(|fact| fact.ingested_at_ns == committed_at)
+    );
+}
+
+// ── the weekly lane ─────────────────────────────────────────────────────────
+
+/// Common truth with the weekly lane, and a store on the boot calendars fed
+/// every drained view.
+struct Weekly {
+    truth: RuntimeComposition,
+    bars: BarStore,
+    views: Vec<TruthView>,
+}
+
+impl Weekly {
+    fn new() -> Weekly {
+        let truth = composition(&document(&ROUTES))
+            .with_weekly_from_daily()
+            .expect("the weekly lane");
+        let bars = store(&truth, true);
+        Weekly {
+            truth,
+            bars,
+            views: Vec::new(),
+        }
+    }
+
+    /// Admits the daily fact of `row` at its ingest instant and drains.
+    fn day(&mut self, row: &BarRow) {
+        let calendar = self.truth.calendar_handle(MarketId::Kr);
+        let ingested = row.ingested_at_ns.expect("a v2 row");
+        let fact = daily_fact(row, calendar.as_ref(), "kr-d1", provider(KRX), ingested)
+            .expect("a daily fact");
+        assert!(matches!(
+            self.truth.enqueue(fact, time(ingested)).expect("admitted"),
+            Admission::Queued
+        ));
+        let views = self.truth.drain(time(ingested)).expect("drained");
+        for view in &views {
+            let _ = self.bars.observe(view);
+        }
+        self.views.extend(views);
+    }
+
+    /// Every distinct weekly fact the views carried, by `(occurred, revision)`.
+    fn weeks(&self) -> BTreeMap<(i64, u32), NormalizedFact> {
+        let id = CapabilityId("OHLCV.W1".into());
+        self.views
+            .iter()
+            .filter_map(|view| view.facts.get(&id))
+            .map(|fact| ((fact.occurred_at_ns, fact.revision), fact.clone()))
+            .collect()
+    }
+}
+
+/// A store on both boot calendars; `weeks` = whether it keeps a `W1` lane.
+fn store(truth: &RuntimeComposition, weeks: bool) -> BarStore {
+    let store = BarStore::from_capabilities(&builtin())
+        .with_calendar(truth.calendar_handle(MarketId::Kr))
+        .and_then(|store| store.with_calendar(truth.calendar_handle(MarketId::Us)))
+        .expect("the boot calendars");
+    if weeks {
+        store.with_capacity(Timeframe::W1, 64).expect("W1 lane")
+    } else {
+        store
+    }
+}
+
+fn bar_of(row: &BarRow) -> Bar {
+    let price = |raw: i64| fixed(raw, row.price_scale);
+    Bar::with_turnover(
+        row.ts_ns,
+        price(row.open),
+        price(row.high),
+        price(row.low),
+        price(row.close),
+        row.volume,
+        row.turnover,
+    )
+    .expect("a valid bar")
+}
+
+/// The weeks `resample_sessions(D1 → W1)` builds offline from `rows`,
+/// witnessed at `witness_ns`.
+fn offline_weeks(truth: &RuntimeComposition, rows: &[BarRow], witness_ns: i64) -> Vec<Bar> {
+    let bars: Vec<Bar> = rows.iter().map(bar_of).collect();
+    resample_sessions(
+        &bars,
+        &SessionResampleSpec {
+            source_tf: Timeframe::D1,
+            target_tf: Timeframe::W1,
+            session_policy: SessionPolicy::RegularOnly,
+        },
+        truth.calendar_handle(MarketId::Kr).as_ref(),
+        witness_ns,
+    )
+    .expect("resamples")
+    .into_bars()
+    .into_iter()
+    .map(|bar| bar.bar())
+    .collect()
+}
+
+/// A daily row of `day` corrected: revision 1 at `close`, received at
+/// `received_ns`.
+fn corrected(day: &str, close: i64, received_ns: i64) -> BarRow {
+    let mut row = kr_row(SAMSUNG, day, close, 999);
+    row.revision = 1;
+    row.pit_available_at_ns = received_ns;
+    row.ingested_at_ns = Some(received_ns + NS);
+    row
+}
+
+/// A week is emitted once a daily bar witnesses it over — its last trading
+/// day's, or a later week's first when the last day printed nothing — with
+/// the offline aggregate's values and its members' latest clocks, never
+/// before; a daily correction revises its week; one older than the lane
+/// corrects faults the weekly route and emits nothing.
+///
+/// The weekly route's first fact is not served (fault-profile hysteresis 2),
+/// so the fixture opens with a week whose roll-up only warms the route.
+#[test]
+fn a_week_is_rolled_up_from_the_provider_daily_bars_once_witnessed() {
+    let mut world = Weekly::new();
+    let days = [
+        // Week of 2025-05-19, Monday to Friday: warms the weekly route.
+        ("2025-05-19", 49_000),
+        ("2025-05-20", 49_100),
+        ("2025-05-21", 49_200),
+        ("2025-05-22", 49_300),
+        ("2025-05-23", 49_400),
+        // Week of 2025-05-26, Monday to Friday.
+        ("2025-05-26", 50_000),
+        ("2025-05-27", 50_500),
+        ("2025-05-28", 51_000),
+        ("2025-05-29", 50_800),
+        ("2025-05-30", 51_200),
+        // Week of 2025-06-02: Tuesday and Friday are holidays — it ends
+        // Thursday.
+        ("2025-06-02", 51_500),
+        ("2025-06-04", 52_000),
+        ("2025-06-05", 52_300),
+        // Week of 2025-06-09: the instrument prints Monday and Tuesday only.
+        ("2025-06-09", 52_100),
+        ("2025-06-10", 52_600),
+        // The next week's Monday.
+        ("2025-06-16", 53_000),
+    ];
+    let rows: Vec<BarRow> = days
+        .iter()
+        .enumerate()
+        .map(|(k, (day, close))| kr_row(SAMSUNG, day, *close, 1_000 + k as i64))
+        .collect();
+
+    let served = |world: &Weekly| {
+        world
+            .weeks()
+            .keys()
+            .filter(|(_, revision)| *revision == 0)
+            .count()
+    };
+    for (k, row) in rows[..13].iter().enumerate() {
+        world.day(row);
+        let expected = match k {
+            0..=8 => 0,
+            9..=11 => 1,
+            _ => 2,
+        };
+        assert_eq!(served(&world), expected, "after {}", days[k].0);
+    }
+
+    // Wednesday 2025-06-04 corrected after its week closed: the week is
+    // derived again, as its next revision, with the correction's clocks.
+    let correction = corrected("2025-06-04", 60_000, kst("2025-06-07", 10, 0));
+    world.day(&correction);
+    let revised = world.weeks()[&(kst("2025-06-05", 15, 30), 1)].clone();
+    assert_eq!(revised.values["high"], fixed(60_200, 0));
+    assert_eq!(revised.available_at_ns, correction.pit_available_at_ns);
+    assert_eq!(
+        revised.ingested_at_ns,
+        correction.ingested_at_ns.expect("v2")
+    );
+
+    for (k, row) in rows.iter().enumerate().skip(13) {
+        world.day(row);
+        let expected = if k < 15 { 2 } else { 3 };
+        assert_eq!(served(&world), expected, "after {}", days[k].0);
+    }
+
+    let weeks: Vec<NormalizedFact> = world
+        .weeks()
+        .into_iter()
+        .filter(|((_, revision), _)| *revision == 0)
+        .map(|(_, fact)| fact)
+        .collect();
+    let offline = offline_weeks(&world.truth, &rows[5..15], kst("2025-06-13", 15, 30));
+    assert_eq!(offline.len(), 3);
+    for (fact, (bar, end, witness)) in weeks.iter().zip([
+        (offline[0], kst("2025-05-30", 15, 30), &rows[9]),
+        (offline[1], kst("2025-06-05", 15, 30), &rows[12]),
+        // The week ends at its calendar end, witnessed by the next Monday.
+        (offline[2], kst("2025-06-13", 15, 30), &rows[15]),
+    ]) {
+        assert_eq!(fact.route, "kr-w1");
+        assert_eq!(fact.provider.as_str(), KRX);
+        assert_eq!(fact.occurred_at_ns, end);
+        assert_eq!(fact.available_at_ns, witness.pit_available_at_ns);
+        assert_eq!(fact.ingested_at_ns, witness.ingested_at_ns.expect("v2"));
+        assert_eq!(fact.values["open"], bar.open());
+        assert_eq!(fact.values["high"], bar.high());
+        assert_eq!(fact.values["low"], bar.low());
+        assert_eq!(fact.values["close"], bar.close());
+        assert_eq!(fact.values["volume"], fixed(bar.volume(), 0));
+        assert_eq!(
+            fact.values["turnover"],
+            fixed(bar.turnover().expect("sum"), 0)
+        );
+    }
+    // Every week the views carried — revisions included — left for review.
+    let recorded: Vec<serde_json::Value> = world
+        .weeks()
+        .values()
+        .map(|fact| serde_json::to_value(fact).expect("a fact serializes"))
+        .collect();
+    artifact("weekly_lane", &recorded);
+    // The store holds the served weeks, each at its first trading day's open.
+    let held = world
+        .bars
+        .bars(SAMSUNG, Timeframe::W1, 3)
+        .expect("three served weeks");
+    assert_eq!(
+        held.iter().map(Bar::ts_ns).collect::<Vec<_>>(),
+        [
+            kst("2025-05-26", 9, 0),
+            kst("2025-06-02", 9, 0),
+            kst("2025-06-09", 9, 0),
+        ]
+    );
+
+    // A correction of a week the lane no longer corrects: a fault on the
+    // weekly route, and no week.
+    let before = world.weeks().len();
+    world.day(&corrected("2025-05-27", 49_000, kst("2025-06-18", 16, 5)));
+    assert_eq!(world.weeks().len(), before);
+    let view = world
+        .truth
+        .view(MarketId::Kr, SAMSUNG, 0, kst("2025-06-18", 16, 6))
+        .expect("view");
+    assert_ne!(
+        view.capabilities[&CapabilityId("OHLCV.W1".into())].quality,
+        Quality::Healthy
+    );
+}
+
+/// The week has one source: the weekly lane never sits next to a bar lane
+/// deriving `D1` or `W1` from `S1`, its route admits the daily provider, and
+/// the route takes nothing from outside while the daily route keeps taking
+/// the provider's bar.
+#[test]
+fn the_week_has_one_source() {
+    let doc = document(&ROUTES);
+    let kr = composition(&doc).calendar_handle(MarketId::Kr);
+    let row = kr_row(SAMSUNG, "2025-06-02", 55_000, 1);
+    let ingested = row.ingested_at_ns.expect("v2");
+    let fact = daily_fact(&row, kr.as_ref(), "kr-d1", provider(KRX), ingested).expect("fact");
+    // A daily or weekly bar lane is a second source of the week. One feed
+    // serves every bar here, so each declaration alone is sound and only the
+    // other one can refuse it.
+    let one_feed = document(&[
+        ("kr-bars", "OHLCV.S1", "KIS_WS"),
+        ("kr-d1", "OHLCV.D1", "KIS_WS"),
+        ("kr-w1", "OHLCV.W1", "KIS_WS"),
+    ]);
+    assert!(composition(&one_feed).with_weekly_from_daily().is_ok());
+    for timeframes in [[Timeframe::D1], [Timeframe::W1]] {
+        assert!(
+            composition(&one_feed)
+                .with_bar_lanes(&timeframes, SessionPolicy::RegularOnly)
+                .is_ok(),
+            "{timeframes:?} alone"
+        );
+        assert!(
+            composition(&one_feed)
+                .with_bar_lanes(&timeframes, SessionPolicy::RegularOnly)
+                .and_then(RuntimeComposition::with_weekly_from_daily)
+                .is_err()
+        );
+        assert!(
+            composition(&one_feed)
+                .with_weekly_from_daily()
+                .and_then(|rt| rt.with_bar_lanes(&timeframes, SessionPolicy::RegularOnly))
+                .is_err()
+        );
+    }
+    // Intraday lanes and the weekly lane are two different sources.
+    let intraday = [
+        ("kr-m15", "OHLCV.M15", "KIS_WS"),
+        ROUTES[0],
+        ROUTES[1],
+        ROUTES[2],
+    ];
+    assert!(
+        composition(&document(&intraday))
+            .with_bar_lanes(&[Timeframe::M15], SessionPolicy::RegularOnly)
+            .and_then(RuntimeComposition::with_weekly_from_daily)
+            .is_ok()
+    );
+    // A weekly route of another provider would attribute the week to a feed
+    // that never printed it.
+    assert!(
+        composition(&document(&[ROUTES[1], ("kr-w1", "OHLCV.W1", "OTHER_FEED")]))
+            .with_weekly_from_daily()
+            .is_err()
+    );
+
+    // The weekly route takes weeks derived here only; the daily route still
+    // takes the provider's bar.
+    let mut lanes = composition(&doc)
+        .with_weekly_from_daily()
+        .expect("declared");
+    let mut outside = fact.clone();
+    outside.route = "kr-w1".into();
+    assert!(lanes.enqueue(outside, time(ingested)).is_err());
+    assert!(matches!(
+        lanes
+            .enqueue(fact, time(ingested))
+            .expect("the provider's daily bar"),
+        Admission::Queued
+    ));
+}
+
+// ── the boot backfill ───────────────────────────────────────────────────────
+
+/// Three months of daily rows for three instruments, one day corrected twice.
+fn history_lake() -> (Temp, Vec<BarRow>) {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.root(), "fixture-history");
+    let open = kr_open_days();
+    let mut all = Vec::new();
+    for (month, first, last) in [
+        ("2025-04", "2025-04-01", "2025-04-30"),
+        ("2025-05", "2025-05-01", "2025-05-31"),
+        ("2025-06", "2025-06-01", "2025-06-30"),
+    ] {
+        let mut rows = Vec::new();
+        for (k, day) in open
+            .range(date(first)..=date(last))
+            .map(|day| day.to_string())
+            .enumerate()
+        {
+            for (instrument, base) in [(SAMSUNG, 50_000), (HYNIX, 200_000), (LG, 80_000)] {
+                rows.push(kr_row(
+                    instrument,
+                    &day,
+                    base + 10 * k as i64,
+                    1_000 + k as i64,
+                ));
+            }
+        }
+        if month == "2025-06" {
+            // 2025-06-02 corrected: revision 1 known that evening, revision 2
+            // only after the backfill's instant.
+            let mut first = kr_row(SAMSUNG, "2025-06-02", 51_111, 7_777);
+            first.revision = 1;
+            first.pit_available_at_ns = kst("2025-06-02", 18, 0);
+            first.ingested_at_ns = Some(kst("2025-06-02", 18, 0) + NS);
+            let mut second = kr_row(SAMSUNG, "2025-06-02", 52_222, 8_888);
+            second.revision = 2;
+            second.pit_available_at_ns = kst("2025-06-20", 18, 0);
+            second.ingested_at_ns = Some(kst("2025-06-20", 18, 0) + NS);
+            rows.push(first);
+            rows.push(second);
+        }
+        all.extend(rows.iter().cloned());
+        commit(
+            &mut writer,
+            &format!("market=KR/tf=D1/period={month}"),
+            rows,
+        );
+    }
+    (lake, all)
+}
+
+fn history(root: &Path, from: &str, to: &str) -> DailyHistory {
+    DailyHistory {
+        root: root.to_path_buf(),
+        market: MarketId::Kr,
+        route: "kr-d1".to_string(),
+        provider: provider(KRX),
+        ingest: IngestClock::Row,
+        instruments: BTreeSet::from([SAMSUNG.to_string(), HYNIX.to_string()]),
+        from: date(from),
+        to: date(to),
+    }
+}
+
+/// A backfill admits exactly the knowable days of its range for its
+/// instruments — the highest knowable revision of each — and the weeks the
+/// weekly lane rolls up from them; a second one admits nothing new.
+#[test]
+fn a_backfill_warms_the_store_with_the_knowable_days_and_their_weeks() {
+    let (lake, rows) = history_lake();
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let backfill = LakeDailyBackfill::new(
+        &boot(&doc),
+        history(lake.root(), "2025-04-15", "2025-06-10"),
+    )
+    .expect("a backfill");
+    let mut bars = store(&truth, true);
+    let until = kst("2025-06-09", 20, 0);
+    let report = backfill.backfill(&mut bars, until).expect("backfilled");
+
+    let open = kr_open_days();
+    let knowable: Vec<NaiveDate> = open
+        .range(date("2025-04-15")..=date("2025-06-09"))
+        .copied()
+        .collect();
+    assert_eq!(report.daily, 2 * knowable.len());
+    // 2025-06-10 of both instruments, and the revision known only later.
+    assert_eq!(report.deferred, 3);
+    assert_eq!(
+        report
+            .partitions
+            .iter()
+            .map(|provenance| provenance.partition.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "market=KR/tf=D1/period=2025-04",
+            "market=KR/tf=D1/period=2025-05",
+            "market=KR/tf=D1/period=2025-06",
+        ]
+    );
+    assert!(
+        report
+            .partitions
+            .iter()
+            .all(|provenance| provenance.kind == "LAKE_REPLAY" && provenance.generation == 1)
+    );
+
+    // The daily lane: every knowable day, 2025-06-02 at its revision 1.
+    let mut samsung: Vec<BarRow> = rows
+        .iter()
+        .filter(|row| row.instrument_id == SAMSUNG)
+        .filter(|row| {
+            let day = chrono::DateTime::from_timestamp_nanos(row.ts_ns + KST).date_naive();
+            knowable.contains(&day)
+        })
+        .filter(|row| row.revision == 0 || row.revision == 1)
+        .filter(|row| !(row.ts_ns == kst("2025-06-02", 9, 0) && row.revision == 0))
+        .cloned()
+        .collect();
+    samsung.sort_by_key(|row| row.ts_ns);
+    assert_eq!(samsung.len(), knowable.len());
+    let expected: Vec<Bar> = samsung.iter().map(bar_of).collect();
+    assert_eq!(
+        bars.bars(SAMSUNG, Timeframe::D1, knowable.len()),
+        Ok(expected.as_slice())
+    );
+    assert_eq!(bars.completed_len(SAMSUNG, Timeframe::D1), knowable.len());
+    assert_eq!(bars.completed_len(LG, Timeframe::D1), 0, "not requested");
+
+    // The weekly lane: the weeks the daily bars witnessed over — not the one
+    // 2025-06-09 opens — exactly as the offline aggregate builds them.
+    let weeks = offline_weeks(&truth, &samsung, kst("2025-06-09", 15, 30));
+    assert_eq!(report.weekly, 2 * weeks.len());
+    assert_eq!(
+        bars.bars(SAMSUNG, Timeframe::W1, weeks.len()),
+        Ok(weeks.as_slice())
+    );
+    let latest = bars
+        .latest_completed(SAMSUNG, Timeframe::W1)
+        .expect("a week");
+    assert_eq!(latest.provenance.occurred_at_ns, kst("2025-06-05", 15, 30));
+    // What was read and admitted, left for review: the counts, then the
+    // provenance of every generation read.
+    let mut recorded = vec![json!({
+        "until_ns": until,
+        "daily": report.daily,
+        "weekly": report.weekly,
+        "deferred": report.deferred,
+    })];
+    recorded.extend(
+        report
+            .partitions
+            .iter()
+            .map(|provenance| serde_json::to_value(provenance).expect("provenance serializes")),
+    );
+    artifact("daily_backfill", &recorded);
+
+    // Again at the same instant: nothing new.
+    let again = backfill.backfill(&mut bars, until).expect("idempotent");
+    assert_eq!((again.daily, again.weekly), (0, 0));
+    assert_eq!(again.admitted(), 0);
+
+    // A store that keeps no weekly lane takes the days only.
+    let mut days_only = store(&truth, false);
+    let report = backfill.backfill(&mut days_only, until).expect("days only");
+    assert_eq!((report.daily, report.weekly), (2 * knowable.len(), 0));
+}
+
+/// A backfill refuses a hole in its history — a month with no committed
+/// generation, or one whose files did not verify — and a malformed request.
+#[test]
+fn a_backfill_refuses_a_hole_rather_than_read_it_as_quiet() {
+    let (lake, _) = history_lake();
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let inputs = boot(&doc);
+    let mut bars = store(&truth, true);
+    let missing = LakeDailyBackfill::new(&inputs, history(lake.root(), "2025-03-20", "2025-04-10"))
+        .expect("a backfill");
+    assert!(matches!(
+        missing.backfill(&mut bars, kst("2025-06-30", 0, 0)),
+        Err(SourceError::ProvenanceMissing(_))
+    ));
+
+    // Damage one data file of the June generation: the replay source still
+    // opens it and names the file, the backfill refuses.
+    let june = lake.root().join("bars").join(KR_JUNE);
+    let data = files(&june)
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|ext| ext == "parquet"))
+        .expect("a data file");
+    let mut bytes = fs::read(&data).expect("data bytes");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    fs::write(&data, bytes).expect("damaged");
+    let source = LakeDailySource::open(
+        lake.root(),
+        KR_JUNE,
+        "kr-d1",
+        provider(KRX),
+        IngestClock::Row,
+        truth.calendar_handle(MarketId::Kr).as_ref(),
+    )
+    .expect("a replay carries fewer rows and says so");
+    assert!(!source.provenance().quarantined.is_empty());
+    let damaged = LakeDailyBackfill::new(&inputs, history(lake.root(), "2025-06-02", "2025-06-10"))
+        .expect("a backfill");
+    assert!(matches!(
+        damaged.backfill(&mut bars, kst("2025-06-30", 0, 0)),
+        Err(SourceError::ProvenanceMissing(_))
+    ));
+}
+
+/// Writes `lines` as JSON lines to `<CARGO_TARGET_TMPDIR>/wpc/<name>.jsonl` —
+/// the re-checkable record of a production-path run — and returns the path.
+fn artifact(name: &str, lines: &[serde_json::Value]) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wpc");
+    fs::create_dir_all(&dir).expect("artifact directory");
+    let path = dir.join(format!("{name}.jsonl"));
+    let text: Vec<String> = lines.iter().map(serde_json::Value::to_string).collect();
+    fs::write(&path, text.join("\n") + "\n").expect("artifact written");
+    path
+}
+
+/// Every file below `dir`, recursively.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).expect("readable") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            out.extend(files(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}

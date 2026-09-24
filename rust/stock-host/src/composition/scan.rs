@@ -8,8 +8,9 @@
 //! ([`ScanRuntime::on_signal`]), scenario coordinates
 //! ([`ScanRuntime::on_scenario_facts`]) and the Family of an instrument
 //! ([`ScanRuntime::on_family`]) are injected: their producers — the discovery
-//! predicate, the coordinate-label interpreter, the Family classifier — are
-//! not part of this module; `on_family` is the classifier's hook.
+//! rule a package pins, the coordinate-label interpreter, the Family
+//! classifier — are not part of this module (`super::discovery` runs them);
+//! `on_family` is the classifier's hook.
 //!
 //! # Packages
 //!
@@ -53,36 +54,81 @@
 //!    intent that is not yet an order is unfilled): `EXPIRED` and closed. It
 //!    applies to every package, stepping or not;
 //! 5. `TRIGGERED` and non-stepping packages stop here;
-//! 6. required capability readiness (`CapabilityGate::evaluate` over the
-//!    package's whole data contract — quality, staleness, `warmup_bars`
-//!    observations): anything blocked is `DATA_NOT_READY` without a step;
-//!    optional capabilities never block;
+//! 6. required capability readiness (`CapabilityGate::evaluate_aged` over the
+//!    package's whole data contract — quality, session-time staleness,
+//!    warmup; "Readiness"): anything blocked is `DATA_NOT_READY` without a
+//!    step; optional capabilities never block;
 //! 7. one entry step on the guard inputs — two when the first one arms;
 //! 8. Family eligibility, only before a step that would arm or trigger.
+//!
+//! # Readiness
+//!
+//! Every declared capability (required ∪ optional) is judged once per
+//! package and view (`WAVE4_CONTRACT` C11, C12):
+//!
+//! * **warmup** — an `OHLCV.<TF>` requirement is warm when the bar store holds
+//!   `warmup_bars` completed bars of the instrument's lane, backfilled history
+//!   included (`BarStore::completed_len`). Every other capability is
+//!   producer-derived — its producer publishes nothing before its own warmup
+//!   is met — so it is warm exactly when the view carries its fact, whatever
+//!   `warmup_bars` says.
+//! * **age** — session time: the regular-session time the market calendar
+//!   (the bar store's, `BarStore::calendar`) counts from the capability's
+//!   `observed_at_ns` to the decision instant
+//!   (`stock_data::intraday::session_elapsed_ns`, early closes honoured), so a
+//!   night, a weekend or a holiday ages nothing and `max_staleness_ms` is read
+//!   in session time. The package's trigger lane (`OHLCV.<entry.trigger_tf>`,
+//!   the lane its guards read) when it is intraday, and `SESSION.ACTIVITY`,
+//!   never carry across a session open (C12 amendment, narrowed 2026-09-25):
+//!   once a regular session has opened after their instant they have no age
+//!   until they have an instant in the new session, and a `SESSION.ACTIVITY`
+//!   fact has one only while its `session_start_ns` value (scale 0) is the
+//!   regular open of the decision instant's local date. Every other lane — an
+//!   intraday primary or context lane included — and daily and slower facts
+//!   take the plain session-time age, so the only morning wait is the trigger
+//!   lane's first bar. No calendar for the market, a day the calendar does
+//!   not know, or an instant after the decision instant: no age.
+//! * **quality** — the view's quality, worsened: `STALE` past
+//!   `max_staleness_ms` or from before the decision's session, `MISSING`
+//!   without an age.
+//!
+//! The gate reads the same judgement — a requirement is available when its
+//! state is `HEALTHY`, warm, and aged within `max_staleness_ms` — so a slot, a
+//! row's `data_quality` and the gate never disagree about staleness. Optional
+//! capabilities never block, whatever `unknown_policy.on_optional_missing`
+//! asks beyond that (`DEGRADE_GRADE`, `CONTINUE_WITHOUT`): their judgement is
+//! a line of the decision mark like every declared capability's ("Rows and
+//! evidence"), so a decision taken on a degraded optional input is told apart
+//! from one that was not; scaling a grade down for it is capital's.
 //!
 //! # Guard inputs
 //!
 //! One [`EvalInput`] per candidate, one slot per identifier the package's
-//! guards read (`Program::bindings`):
+//! guards read (`Program::bindings`), by the identifier's source in
+//! `registry::inputs`:
 //!
-//! | capability | value | quality |
+//! | source | value | quality |
 //! |---|---|---|
-//! | `OHLCV.<trigger_tf>` | the identifier's field of the latest completed bar in the [`BarStore`] (`open` `high` `low` `close` at the price scale, `volume` at scale 0, `turnover` at the price scale) — only when that bar is the view's own fact for the capability (same interval end and revision) and the lane holds the requirement's `warmup_bars` | the view's capability quality, worsened by the bar's own quality and by package staleness |
-//! | any other | the view's fact datum keyed by the identifier (`values` → `NUMBER`, `codes` → `CODE`, `flags` → `BOOL`); for a capability exactly one identifier binds to (every `FEATURE.*`), the fact's datum when the fact carries exactly one | the view's capability quality, worsened by package staleness |
+//! | bar field (`OHLCV.<trigger_tf>`) | the identifier's field of the latest completed bar in the [`BarStore`] (`open` `high` `low` `close` at the price scale, `volume` at scale 0, `turnover` at the price scale) — only when that bar is the view's own fact for the capability (same interval end and revision) and the lane holds the requirement's `warmup_bars` | the capability's judged quality, worsened by the bar's own quality |
+//! | candidate-scoped (`OHLCV.<trigger_tf>`) | `BOOL`, the same latest completed bar against the candidate's own frozen trigger `T` (`scenario.coordinates().entry()`), by `stock_data::structure::breakout_geometry`: `level_respect` = `close >= T × 1.001`, `resistance_break` = `close >= T`, `trigger_level_break_intraday` = `touched && close < T × 0.995`, touched = a completed bar that began at or after the candidate's `ready_at_ns` has `high >= T` | as a bar field |
+//! | any other | the view's fact datum keyed by the identifier (`values` → `NUMBER`, `codes` → `CODE`, `flags` → `BOOL`); for a capability exactly one identifier binds to (every `FEATURE.*`), the fact's datum when the fact carries exactly one | the capability's judged quality |
 //!
 //! * A slot without a value is `MISSING`, never `HEALTHY`: a missing fact or
 //!   key, a bar the store does not hold, fewer completed bars than
 //!   `warmup_bars`, an absent `turnover`. The guard VM makes every atom that
 //!   reads such a slot undecidable.
+//! * Before the touch `trigger_level_break_intraday` is `FALSE` with the bar's
+//!   quality — waiting under the trigger is the setup, not its failure — never
+//!   missing. It is missing only when nothing held touched and the lane no
+//!   longer holds every bar since the candidate became ready (its oldest bar
+//!   began after `ready_at_ns`): whether the trigger was touched is then
+//!   unknown.
 //! * A bar store that cannot answer the question at all — no capacity for the
 //!   timeframe, a window beyond it, no market calendar for a calendar-bounded
 //!   (`D1`, `W1`) timeframe — is a configuration fault, not missing data: the
 //!   package is not ready for the view (`BAR_STORE_UNFIT`). Whether a
 //!   timeframe can be held is the store's answer, asked per view; a package
 //!   whose guard bars are `D1` loads like any other.
-//! * Package staleness is `CapabilityGate`'s rule for one requirement: the
-//!   capability's `observed_at_ns` older than `max_staleness_ms` at the
-//!   decision instant is `STALE`, later than the decision instant `MISSING`.
 //! * A fact carries named `values` (`Fixed` → `NUMBER`), `codes` (text →
 //!   `CODE`) and `flags` (`BOOL`), a name in one of them only, so a slot is
 //!   found by name — `zone_hi` is the datum keyed `zone_hi`, typed by the map
@@ -148,9 +194,9 @@
 //! A decided candidate records a **decision mark** for the instant (the
 //! registry's `DecisionMark`): `sha256("scan_decision_mark.v1\n" +
 //! "<len>:<line>\n"…)` over one line per declared capability — its fact id or
-//! `-`, its quality at the instant with package staleness applied, and `warm`
-//! / `cold` for its observations against `warmup_bars` — plus, when the
-//! package declares `eligible_families`, the Family knowable at the instant.
+//! `-`, its judged quality at the instant ("Readiness"), and `warm` / `cold` —
+//! plus, when the package declares `eligible_families`, the Family knowable at
+//! the instant.
 //! Like the fact ids it leaves the ingest clock out; unlike the read set it
 //! covers every state the decision reads from the view, so two views of one
 //! instant that would decide differently never share a mark.
@@ -257,15 +303,21 @@
 //!
 //! # Not decided here
 //!
-//! Regular-session gating of new risk is S-6 preflight's. Optional
-//! capabilities and `unknown_policy.on_optional_missing` are S-4b's, as are
-//! the discovery predicate, coordinate-label interpretation, the trading-day
-//! expiry computation and the Family classifier behind `on_family`.
+//! Regular-session gating of new risk is S-6 preflight's; the grade a
+//! `DEGRADE_GRADE` package scales down on a degraded optional input is
+//! capital's. The discovery rule, coordinate-label interpretation (with the
+//! trading-day expiry) and the Family classifier behind `on_family` are
+//! `super::discovery`'s.
 
 use std::collections::BTreeMap;
 
+use chrono::Days;
 use serde::{Deserialize, Serialize};
 use stock_data::bar::Bar;
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
+use stock_data::intraday::session_elapsed_ns;
+use stock_data::resample::session_interval;
+use stock_data::structure::breakout_geometry;
 use stock_domain::abi::SemanticAbiV1;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
@@ -273,7 +325,8 @@ use stock_domain::entry::EntryState;
 use stock_domain::error::DomainError;
 use stock_domain::family::Family;
 use stock_domain::instrument::InstrumentId;
-use stock_domain::numeric::Fixed;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Price};
 use stock_domain::package::PositionPin;
 use stock_domain::quality::Quality;
 use stock_domain::scenario::{Horizon, ScenarioEnvelope};
@@ -298,18 +351,32 @@ use stock_strategy::lifecycle::{
     on_candidate_ready, step_entry,
 };
 use stock_strategy::registry::capability::{
-    CapabilityGate, CapabilityId, CapabilityRegistry, FEATURE_FAMILY,
+    CapabilityGate, CapabilityId, CapabilityRegistry, FEATURE_FAMILY, RuntimeCapability,
 };
-use stock_strategy::registry::inputs::{BINDINGS, InputSource};
+use stock_strategy::registry::inputs::{self, BINDINGS, InputSource};
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_stream::facts::NormalizedFact;
 
-use super::{BarStore, BarsUnavailable, TruthView, bar_timeframe};
+use super::{BarStore, BarsUnavailable, CompletedBar, TruthView, bar_timeframe, interval_ns};
 
 /// The why_not marker a package-refused view leaves on the candidates it
 /// could not decide, so the first row after recovery is written again. Not a
 /// §15 code: no row ever carries it.
 const PACKAGE_NOT_READY_MARK: &str = "PACKAGE_NOT_READY";
+
+/// The session-scoped activity capability (`registry::capability`): it never
+/// carries across a session open (module doc, "Readiness").
+const SESSION_ACTIVITY: &str = "SESSION.ACTIVITY";
+
+/// The `SESSION.ACTIVITY` value naming the regular open of the session its
+/// totals belong to (`WAVE4_CONTRACT` C12 amendment).
+const SESSION_START_KEY: &str = "session_start_ns";
+
+/// The candidate-scoped guard inputs (`registry::inputs`
+/// `InputSource::Scenario`), evaluated against the candidate's frozen trigger.
+const LEVEL_RESPECT: &str = "level_respect";
+const RESISTANCE_BREAK: &str = "resistance_break";
+const TRIGGER_LEVEL_BREAK: &str = "trigger_level_break_intraday";
 
 /// Rule id leading every read-set digest.
 const READ_SET_RULE: &str = "scan_read_set.v1";
@@ -696,6 +763,22 @@ impl ScanRuntime {
         self.issued_seq
     }
 
+    /// The packages that step — `ACTIVE` and ready — with their IR, in
+    /// strategy-id order: the only packages a discovery signal records a
+    /// candidate for and a scenario is attached under
+    /// ([`ScanRuntime::on_signal`], [`ScanRuntime::on_scenario_facts`]).
+    pub fn stepping_packages(&self) -> impl Iterator<Item = (&str, &NormalizedStrategyIr)> {
+        self.packages
+            .iter()
+            .filter(|(_, package)| package.steps().is_some())
+            .map(|(strategy_id, package)| (strategy_id.as_str(), &package.ir))
+    }
+
+    /// The latest Family [`ScanRuntime::on_family`] took for `instrument`.
+    pub fn family(&self, instrument: &str) -> Option<&FamilyFact> {
+        self.families.get(instrument)
+    }
+
     /// A discovery hit for `strategy_id`'s package.
     ///
     /// A stepping package records a new candidate; while its identity already
@@ -957,6 +1040,7 @@ impl ScanRuntime {
         let context = Context {
             view,
             bars,
+            calendar: bars.calendar(view.market),
             at,
             families: &self.families,
         };
@@ -1244,6 +1328,9 @@ enum Class {
 struct Context<'a> {
     view: &'a TruthView,
     bars: &'a BarStore,
+    /// The view's market calendar, as the bar store holds it: the clock of
+    /// every capability age (module doc, "Readiness").
+    calendar: Option<&'a dyn MarketCalendar>,
     at: Pit4,
     families: &'a BTreeMap<String, FamilyFact>,
 }
@@ -1256,6 +1343,8 @@ struct ReadSet {
     fact_ids: Vec<EventId>,
     /// The decision mark.
     mark: String,
+    /// The data contract, judged (module doc, "Readiness").
+    judgement: Judgement,
 }
 
 impl ReadSet {
@@ -1279,29 +1368,28 @@ pub(crate) fn read_set_refs(fact_ids: &[EventId]) -> Vec<String> {
 }
 
 /// The package's read set on the view: the facts of its declared
-/// capabilities in capability order, their digest, and the decision mark.
+/// capabilities in capability order, their digest, the judged contract and
+/// the decision mark.
 fn read_set(package: &Package, context: &Context<'_>) -> Result<ReadSet, ScanError> {
     let view = context.view;
     let now = context.at.decision_at_ns();
+    let judgement = Judgement::judge(package, context);
     let mut fact_ids = Vec::new();
     let mut read = Framed::new(READ_SET_RULE);
     let mut mark = Framed::new(DECISION_MARK_RULE);
-    for (capability, requirement) in &package.requirements {
+    for capability in package.requirements.keys() {
         let fact_id = match view.facts.get(capability) {
             Some(fact) => Some(
                 fact_event_id(fact).map_err(|_| ScanError::Internal("a fact id was refused"))?,
             ),
             None => None,
         };
-        let warm = view
-            .capabilities
-            .get(capability)
-            .is_some_and(|state| state.observations >= requirement.warmup_bars);
+        let judged = judgement.get(capability)?;
         mark.line(&format!(
             "{capability}|{}|{}|{}",
             fact_id.as_ref().map_or("-", EventId::as_str),
-            capability_quality(capability, requirement, view, now).code(),
-            if warm { "warm" } else { "cold" },
+            judged.quality.code(),
+            if judged.warm { "warm" } else { "cold" },
         ));
         if let Some(id) = fact_id {
             read.line(id.as_str());
@@ -1316,6 +1404,7 @@ fn read_set(package: &Package, context: &Context<'_>) -> Result<ReadSet, ScanErr
         digest: read.finish(),
         fact_ids,
         mark: mark.finish(),
+        judgement,
     })
 }
 
@@ -1366,7 +1455,7 @@ fn plan_package(
             Class::Skip => {}
             Class::Observe => plans.push((record.id().clone(), CandidatePlan::Observe)),
             Class::Expire => {
-                let quality = contract_quality(package, context.view, now);
+                let quality = read.judgement.contract_quality(package)?;
                 let row = expiry_row(package, record, &context.at, read.refs(), quality)?;
                 plans.push((
                     record.id().clone(),
@@ -1484,19 +1573,16 @@ fn plan_decision(
         finish,
     };
 
-    // Required capability readiness: the package's whole contract.
-    let gate = CapabilityGate::evaluate(&package.ir.data_contract, &context.view.capabilities, now);
-    if !gate.blocked.is_empty() {
+    // Required capability readiness: the package's whole contract, judged
+    // once for the view (module doc, "Readiness").
+    let judgement = &read.judgement;
+    if !judgement.blocked.is_empty() {
         let mut quality = Quality::Healthy;
-        let mut blocked = Vec::with_capacity(gate.blocked.len());
-        for capability in &gate.blocked {
-            let requirement = package
-                .requirements
-                .get(capability)
-                .ok_or(PlanFailure::Fatal(ScanError::Internal(
-                    "a blocked capability without a requirement",
-                )))?;
-            let found = requirement_quality(capability, requirement, context.view, now);
+        let mut blocked = Vec::with_capacity(judgement.blocked.len());
+        for capability in &judgement.blocked {
+            let found = judgement
+                .requirement_quality(capability)
+                .map_err(PlanFailure::Fatal)?;
             quality = worse_of(quality, found);
             blocked.push(format!("{capability}={}", found.code()));
         }
@@ -1513,7 +1599,7 @@ fn plan_decision(
         return Ok(decide(finish));
     }
 
-    let (input, slot_quality) = assemble(package, guards, context.view, context.bars, now)?;
+    let (input, slot_quality) = assemble(package, guards, record, context, judgement)?;
     let step = |state: EntryState| {
         step_entry(state, &package.ir.entry, &guards.programs, &input)
             .map_err(|error| refused(error.code(), error))
@@ -1642,6 +1728,252 @@ fn family_refusal(
     ))
 }
 
+// ── readiness ────────────────────────────────────────────────────────────────
+
+/// A capability's age at the decision instant (module doc, "Readiness").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Age {
+    /// Regular-session time from the capability's instant to the decision
+    /// instant, in nanoseconds.
+    Session(i64),
+    /// Intraday or session-scoped data from before the decision instant's
+    /// session: a regular session opened after its instant, or a
+    /// `SESSION.ACTIVITY` fact of another session.
+    PriorSession,
+    /// The capability's instant is after the decision instant.
+    Future,
+    /// Not measurable: no calendar for the market, a day the calendar does
+    /// not know, a `SESSION.ACTIVITY` fact without a readable
+    /// `session_start_ns`.
+    Unknown,
+}
+
+impl Age {
+    /// The age the gate reads: only a measured session-time age is fresh.
+    const fn gate(self) -> Option<i64> {
+        match self {
+            Age::Session(ns) => Some(ns),
+            Age::PriorSession | Age::Future | Age::Unknown => None,
+        }
+    }
+
+    /// The quality this age leaves under a budget of `max_staleness_ms`:
+    /// within it nothing is worsened, past it and from an earlier session the
+    /// datum is `STALE`, and without an age it is `MISSING`.
+    fn quality(self, max_staleness_ms: u64) -> Quality {
+        match self {
+            Age::Session(ns) if i128::from(ns) <= i128::from(max_staleness_ms) * 1_000_000 => {
+                Quality::Healthy
+            }
+            Age::Session(_) | Age::PriorSession => Quality::Stale,
+            Age::Future | Age::Unknown => Quality::Missing,
+        }
+    }
+}
+
+/// One declared capability as a package's decision reads it on one view.
+#[derive(Clone, Copy, Debug)]
+struct Judged {
+    /// The view's quality, worsened by the age against the requirement's
+    /// `max_staleness_ms`; `MISSING` without a state.
+    quality: Quality,
+    /// `observations >= warmup_bars` ([`observations`]).
+    warm: bool,
+}
+
+/// A package's data contract judged on one view (module doc, "Readiness").
+struct Judgement {
+    judged: BTreeMap<CapabilityId, Judged>,
+    /// Required capabilities that are not available, in contract order.
+    blocked: Vec<CapabilityId>,
+}
+
+impl Judgement {
+    /// Judges every declared capability once, and gates the contract on the
+    /// same judgement (`CapabilityGate::evaluate_aged`).
+    fn judge(package: &Package, context: &Context<'_>) -> Judgement {
+        let view = context.view;
+        let now = context.at.decision_at_ns();
+        let mut judged = BTreeMap::new();
+        let mut states: BTreeMap<CapabilityId, RuntimeCapability> = BTreeMap::new();
+        let mut ages: BTreeMap<CapabilityId, Option<i64>> = BTreeMap::new();
+        for (capability, requirement) in &package.requirements {
+            let counted = observations(capability, view, context.bars);
+            let warm = counted >= requirement.warmup_bars;
+            let Some(state) = view.capabilities.get(capability) else {
+                judged.insert(
+                    capability.clone(),
+                    Judged {
+                        quality: Quality::Missing,
+                        warm,
+                    },
+                );
+                continue;
+            };
+            let age = age_of(
+                capability,
+                state,
+                view,
+                context.calendar,
+                now,
+                package.ir.entry.trigger_tf,
+            );
+            judged.insert(
+                capability.clone(),
+                Judged {
+                    quality: worse_of(state.quality, age.quality(requirement.max_staleness_ms)),
+                    warm,
+                },
+            );
+            states.insert(
+                capability.clone(),
+                RuntimeCapability {
+                    observations: counted,
+                    ..state.clone()
+                },
+            );
+            ages.insert(capability.clone(), age.gate());
+        }
+        let gate = CapabilityGate::evaluate_aged(&package.ir.data_contract, &states, &ages);
+        Judgement {
+            judged,
+            blocked: gate.blocked,
+        }
+    }
+
+    fn get(&self, capability: &CapabilityId) -> Result<&Judged, ScanError> {
+        self.judged.get(capability).ok_or(ScanError::Internal(
+            "a declared capability without its judgement",
+        ))
+    }
+
+    /// The capability's judged quality — a slot's.
+    fn quality(&self, capability: &CapabilityId) -> Result<Quality, ScanError> {
+        Ok(self.get(capability)?.quality)
+    }
+
+    /// The judged quality with warmup as a quality: short of it is `MISSING`
+    /// — every predicate of the gate, as a quality.
+    fn requirement_quality(&self, capability: &CapabilityId) -> Result<Quality, ScanError> {
+        let judged = self.get(capability)?;
+        Ok(if judged.warm {
+            judged.quality
+        } else {
+            worse_of(judged.quality, Quality::Missing)
+        })
+    }
+
+    /// The worst required-capability quality.
+    fn contract_quality(&self, package: &Package) -> Result<Quality, ScanError> {
+        let mut worst = Quality::Healthy;
+        for requirement in &package.ir.data_contract.required {
+            worst = worse_of(worst, self.requirement_quality(&requirement.capability)?);
+        }
+        Ok(worst)
+    }
+}
+
+/// What a requirement's `warmup_bars` is counted against (module doc,
+/// "Readiness"): for `OHLCV.<TF>` the completed bars the bar store holds for
+/// the instrument's lane, backfilled history included; any other capability
+/// is producer-derived, so everything once the view carries its fact and
+/// nothing before.
+fn observations(capability: &CapabilityId, view: &TruthView, bars: &BarStore) -> u32 {
+    match bar_timeframe(capability) {
+        // More completed bars than `u32` holds are still past any warmup.
+        Some(timeframe) => {
+            u32::try_from(bars.completed_len(&view.instrument, timeframe)).unwrap_or(u32::MAX)
+        }
+        None if view.facts.contains_key(capability) => u32::MAX,
+        None => 0,
+    }
+}
+
+/// The capability's age at `now` for a package whose guards read
+/// `trigger_tf` (module doc, "Readiness").
+fn age_of(
+    capability: &CapabilityId,
+    state: &RuntimeCapability,
+    view: &TruthView,
+    calendar: Option<&dyn MarketCalendar>,
+    now: i64,
+    trigger_tf: Timeframe,
+) -> Age {
+    let from = state.observed_at_ns;
+    if from > now {
+        return Age::Future;
+    }
+    let Some(calendar) = calendar else {
+        return Age::Unknown;
+    };
+    let activity = capability.as_str() == SESSION_ACTIVITY;
+    // A calendar-bounded trigger lane (`D1`) is not intraday: plain age.
+    let trigger_lane =
+        bar_timeframe(capability) == Some(trigger_tf) && interval_ns(trigger_tf).is_some();
+    if activity || trigger_lane {
+        match session_opened(calendar, view.market, from, now) {
+            None => return Age::Unknown,
+            Some(true) => return Age::PriorSession,
+            Some(false) => {}
+        }
+    }
+    if activity {
+        match activity_is_current(view.facts.get(capability), calendar, view.market, now) {
+            None => return Age::Unknown,
+            Some(false) => return Age::PriorSession,
+            Some(true) => {}
+        }
+    }
+    // Another market's calendar measures no age (`session_elapsed_ns`).
+    session_elapsed_ns(calendar, view.market, from, now).map_or(Age::Unknown, Age::Session)
+}
+
+/// Whether a regular session opened in `(from, to]`: its open is after the
+/// instant and not after the decision. `None` when the calendar does not know
+/// a day on the way.
+fn session_opened(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    from: i64,
+    to: i64,
+) -> Option<bool> {
+    let tz = market_tz(market);
+    let last = local_datetime(to, tz).date_naive();
+    let mut date = local_datetime(from, tz).date_naive();
+    loop {
+        if let Some(session) = session_interval(Timeframe::D1, calendar, date).ok()?
+            && from < session.start_ns
+            && session.start_ns <= to
+        {
+            return Some(true);
+        }
+        if date >= last {
+            return Some(false);
+        }
+        date = date.checked_add_days(Days::new(1))?;
+    }
+}
+
+/// Whether a `SESSION.ACTIVITY` fact describes the decision instant's session:
+/// its `session_start_ns` (scale 0) is the regular open of `now`'s local date.
+/// `None` when the fact carries no readable `session_start_ns` or the
+/// calendar does not know the date; a closed date has no session to match.
+fn activity_is_current(
+    fact: Option<&NormalizedFact>,
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    now: i64,
+) -> Option<bool> {
+    let start = fact?
+        .values
+        .get(SESSION_START_KEY)
+        .filter(|value| value.scale() == 0)?
+        .raw();
+    let date = local_datetime(now, market_tz(market)).date_naive();
+    let session = session_interval(Timeframe::D1, calendar, date).ok()?;
+    Some(session.is_some_and(|session| session.start_ns == start))
+}
+
 // ── guard inputs ─────────────────────────────────────────────────────────────
 
 /// The [`EvalInput`] of one candidate and the worst quality among its slots
@@ -1649,9 +1981,9 @@ fn family_refusal(
 fn assemble(
     package: &Package,
     guards: &Guards,
-    view: &TruthView,
-    bars: &BarStore,
-    now: i64,
+    record: &CandidateRecord,
+    context: &Context<'_>,
+    judgement: &Judgement,
 ) -> Result<(EvalInput, Quality), PlanFailure> {
     let mut slots = Vec::with_capacity(guards.bindings.len());
     let mut worst = Quality::Healthy;
@@ -1662,17 +1994,32 @@ fn assemble(
             .ok_or(PlanFailure::Fatal(ScanError::Internal(
                 "a bound capability without a requirement",
             )))?;
-        let slot = match bar_timeframe(capability) {
-            Some(timeframe) => bar_slot(
+        let quality = judgement.quality(capability).map_err(PlanFailure::Fatal)?;
+        let timeframe = bar_timeframe(capability);
+        let slot = match (inputs::source(identifier), timeframe) {
+            (Some(InputSource::Scenario), Some(timeframe)) => scenario_slot(
                 identifier,
                 capability,
                 timeframe,
                 requirement,
-                view,
-                bars,
-                now,
+                record,
+                context,
+                quality,
             )?,
-            None => fact_slot(identifier, capability, requirement, view, now),
+            (Some(InputSource::Scenario), None) => {
+                return Err(PlanFailure::Fatal(ScanError::Internal(
+                    "a candidate-scoped input bound to a capability without bars",
+                )));
+            }
+            (_, Some(timeframe)) => bar_slot(
+                identifier,
+                capability,
+                timeframe,
+                requirement,
+                context,
+                quality,
+            )?,
+            (_, None) => fact_slot(identifier, capability, context.view, quality),
         };
         worst = worse_of(worst, slot.quality);
         slots.push((identifier.clone(), slot));
@@ -1688,55 +2035,36 @@ const fn missing() -> InputSlot {
     }
 }
 
-/// The view's quality for `capability`, worsened by the requirement's
-/// staleness budget (`CapabilityGate`'s rule for one requirement).
-fn capability_quality(
+/// The latest completed bar of the capability's lane, when it is the view's
+/// own fact for the capability (same interval end and revision) and the lane
+/// holds the requirement's `warmup_bars`; `None` when the view reports no bar
+/// or the store does not hold that one — an older bar is not a substitute. A
+/// store that cannot answer at all is `BAR_STORE_UNFIT`.
+fn own_bar<'b>(
     capability: &CapabilityId,
+    timeframe: Timeframe,
     requirement: &NormalizedCapabilityRequirement,
     view: &TruthView,
-    now: i64,
-) -> Quality {
-    let Some(state) = view.capabilities.get(capability) else {
-        return Quality::Missing;
+    bars: &'b BarStore,
+) -> Result<Option<CompletedBar<'b>>, PlanFailure> {
+    let Some(fact) = view.facts.get(capability) else {
+        return Ok(None);
     };
-    let age = i128::from(now) - i128::from(state.observed_at_ns);
-    let budget = i128::from(requirement.max_staleness_ms) * 1_000_000;
-    if age < 0 {
-        worse_of(state.quality, Quality::Missing)
-    } else if age > budget {
-        worse_of(state.quality, Quality::Stale)
-    } else {
-        state.quality
-    }
-}
-
-/// [`capability_quality`] plus the requirement's `warmup_bars` counted in
-/// observations — every predicate of `CapabilityGate`, as a quality: short of
-/// warmup is `MISSING`.
-fn requirement_quality(
-    capability: &CapabilityId,
-    requirement: &NormalizedCapabilityRequirement,
-    view: &TruthView,
-    now: i64,
-) -> Quality {
-    let quality = capability_quality(capability, requirement, view, now);
-    match view.capabilities.get(capability) {
-        Some(state) if state.observations < requirement.warmup_bars => {
-            worse_of(quality, Quality::Missing)
+    // `u32` always fits `usize` on the 32- and 64-bit targets this builds for.
+    let depth = (requirement.warmup_bars as usize).max(1);
+    match bars.bars(&view.instrument, timeframe, depth) {
+        Ok(_) => {}
+        Err(BarsUnavailable::NoInput { .. } | BarsUnavailable::Warmup { .. }) => {
+            return Ok(None);
         }
-        _ => quality,
+        Err(unfit) => return Err(refused("BAR_STORE_UNFIT", unfit)),
     }
-}
-
-/// The worst required-capability quality of the view.
-fn contract_quality(package: &Package, view: &TruthView, now: i64) -> Quality {
-    package
-        .ir
-        .data_contract
-        .required
-        .iter()
-        .map(|requirement| requirement_quality(&requirement.capability, requirement, view, now))
-        .fold(Quality::Healthy, worse_of)
+    Ok(bars
+        .latest_completed(&view.instrument, timeframe)
+        .filter(|latest| {
+            latest.provenance.occurred_at_ns == fact.occurred_at_ns
+                && latest.provenance.revision == fact.revision
+        }))
 }
 
 fn bar_slot(
@@ -1744,45 +2072,116 @@ fn bar_slot(
     capability: &CapabilityId,
     timeframe: Timeframe,
     requirement: &NormalizedCapabilityRequirement,
-    view: &TruthView,
-    bars: &BarStore,
-    now: i64,
+    context: &Context<'_>,
+    quality: Quality,
 ) -> Result<InputSlot, PlanFailure> {
-    let Some(fact) = view.facts.get(capability) else {
+    let Some(latest) = own_bar(
+        capability,
+        timeframe,
+        requirement,
+        context.view,
+        context.bars,
+    )?
+    else {
         return Ok(missing());
     };
-    // `u32` always fits `usize` on the 32- and 64-bit targets this builds for.
-    let depth = (requirement.warmup_bars as usize).max(1);
-    match bars.bars(&view.instrument, timeframe, depth) {
-        Ok(_) => {}
-        Err(BarsUnavailable::NoInput { .. } | BarsUnavailable::Warmup { .. }) => {
-            return Ok(missing());
-        }
-        Err(unfit) => return Err(refused("BAR_STORE_UNFIT", unfit)),
-    }
-    let Some(latest) = bars.latest_completed(&view.instrument, timeframe) else {
-        return Ok(missing());
-    };
-    if latest.provenance.occurred_at_ns != fact.occurred_at_ns
-        || latest.provenance.revision != fact.revision
-    {
-        // The store does not hold the bar the view reports; an older bar is
-        // not a substitute.
-        return Ok(missing());
-    }
     let Some(value) =
         bar_field(latest.bar, identifier).map_err(|error| refused("BAR_VALUE_REFUSED", error))?
     else {
         return Ok(missing());
     };
-    let quality = worse_of(
-        capability_quality(capability, requirement, view, now),
-        latest.provenance.quality,
-    );
     Ok(InputSlot {
         value: Some(Value::Number(value)),
-        quality,
+        quality: worse_of(quality, latest.provenance.quality),
     })
+}
+
+/// A candidate-scoped input (module doc, "Guard inputs"): the latest
+/// completed trigger-timeframe bar against the candidate's frozen trigger.
+fn scenario_slot(
+    identifier: &str,
+    capability: &CapabilityId,
+    timeframe: Timeframe,
+    requirement: &NormalizedCapabilityRequirement,
+    record: &CandidateRecord,
+    context: &Context<'_>,
+    quality: Quality,
+) -> Result<InputSlot, PlanFailure> {
+    let (Some(scenario), Some(ready_at_ns)) = (record.scenario(), record.ready_at_ns()) else {
+        return Err(PlanFailure::Fatal(ScanError::Internal(
+            "a candidate-scoped input without the candidate's scenario",
+        )));
+    };
+    let Some(latest) = own_bar(
+        capability,
+        timeframe,
+        requirement,
+        context.view,
+        context.bars,
+    )?
+    else {
+        return Ok(missing());
+    };
+    let trigger = scenario.coordinates().entry();
+    let close = latest.bar.close();
+    let value = match identifier {
+        LEVEL_RESPECT => breakout_geometry::level_respect(close, trigger).map_err(geometry)?,
+        RESISTANCE_BREAK => {
+            breakout_geometry::resistance_break(close, trigger).map_err(geometry)?
+        }
+        TRIGGER_LEVEL_BREAK => {
+            let Some(touched) = touched_since(context, timeframe, ready_at_ns, trigger)? else {
+                return Ok(missing());
+            };
+            breakout_geometry::trigger_level_break(touched, close, trigger).map_err(geometry)?
+        }
+        unknown => {
+            return Err(refused(
+                "SCENARIO_INPUT_UNSUPPORTED",
+                format!("the scan evaluates no candidate-scoped input {unknown}"),
+            ));
+        }
+    };
+    Ok(InputSlot {
+        value: Some(Value::Bool(value)),
+        quality: worse_of(quality, latest.provenance.quality),
+    })
+}
+
+/// A breakout-geometry kernel refused the candidate's prices.
+fn geometry(error: stock_data::error::KernelError) -> PlanFailure {
+    refused("GEOMETRY_REFUSED", error)
+}
+
+/// Whether a completed bar of the lane that began at or after `ready_at_ns`
+/// reached the trigger (`breakout_geometry::touched` over their highs).
+/// `None` when none of them did and the lane no longer holds every bar since
+/// `ready_at_ns` — its oldest bar began after it — so a touch may have left
+/// the window: the answer is unknown.
+fn touched_since(
+    context: &Context<'_>,
+    timeframe: Timeframe,
+    ready_at_ns: i64,
+    trigger: Price,
+) -> Result<Option<bool>, PlanFailure> {
+    let instrument = &context.view.instrument;
+    let held = context.bars.completed_len(instrument, timeframe);
+    let series = context
+        .bars
+        .bars(instrument, timeframe, held)
+        .map_err(|unfit| refused("BAR_STORE_UNFIT", unfit))?;
+    let reached = breakout_geometry::touched(
+        series
+            .iter()
+            .filter(|bar| bar.ts_ns() >= ready_at_ns)
+            .map(Bar::high),
+        trigger,
+    )
+    .map_err(geometry)?;
+    let covered = series
+        .first()
+        .is_some_and(|oldest| oldest.ts_ns() <= ready_at_ns);
+    Ok((reached || covered).then_some(reached))
 }
 
 /// A bar field by its guard identifier (`registry::inputs` `Bar` rows).
@@ -1804,9 +2203,8 @@ fn bar_field(bar: &Bar, identifier: &str) -> Result<Option<Fixed>, DomainError> 
 fn fact_slot(
     identifier: &str,
     capability: &CapabilityId,
-    requirement: &NormalizedCapabilityRequirement,
     view: &TruthView,
-    now: i64,
+    quality: Quality,
 ) -> InputSlot {
     let value = view
         .facts
@@ -1815,7 +2213,7 @@ fn fact_slot(
     match value {
         Some(value) => InputSlot {
             value: Some(value),
-            quality: capability_quality(capability, requirement, view, now),
+            quality,
         },
         None => missing(),
     }
@@ -2357,84 +2755,45 @@ mod tests {
         assert!(plan(with_capital, pin).order().is_err());
     }
 
-    fn requirement(
-        capability: &str,
-        max_staleness_ms: u64,
-        warmup_bars: u32,
-    ) -> NormalizedCapabilityRequirement {
-        NormalizedCapabilityRequirement {
-            capability: CapabilityId(capability.to_string()),
-            timeframe: None,
-            warmup_bars,
-            max_staleness_ms,
-            authority: stock_domain::data_role::DataAuthority::Required,
-            trigger: stock_domain::data_role::DataTrigger::Event,
-        }
+    /// 2026-09-21 (Monday) 09:00 KST, the regular open.
+    const MONDAY_OPEN: i64 = 1_789_948_800_000_000_000;
+    const HOUR: i64 = 3_600_000_000_000;
+
+    /// Monday 2026-09-21 through Friday 09-25 open, the weekend around them
+    /// closed, nothing known past Sunday 09-27.
+    fn kr_week() -> stock_data::calendar::TradingDaySet {
+        let date = |text: &str| text.parse().expect("date");
+        let open = [
+            "2026-09-21",
+            "2026-09-22",
+            "2026-09-23",
+            "2026-09-24",
+            "2026-09-25",
+        ]
+        .into_iter()
+        .map(date)
+        .collect();
+        stock_data::calendar::TradingDaySet::kr(
+            open,
+            (date("2026-09-19"), date("2026-09-27")),
+            "scan-unit",
+        )
+        .expect("calendar")
     }
 
-    fn view_with(
-        capability: &str,
-        quality: Quality,
-        observed_at_ns: i64,
-        observations: u32,
-    ) -> TruthView {
-        let id = CapabilityId(capability.to_string());
-        TruthView {
-            market: MarketId::Kr,
-            instrument: "KRX:005930".to_string(),
-            delivery_seq: 1,
-            decision_at_ns: 0,
-            session: None,
-            calendar_revision: String::new(),
-            session_revision: String::new(),
-            semantic_config_hash: String::new(),
-            clock_healthy: true,
-            capabilities: BTreeMap::from([(
-                id.clone(),
-                stock_strategy::registry::capability::RuntimeCapability {
-                    id,
-                    quality,
-                    observed_at_ns,
-                    revision: "r".to_string(),
-                    observations,
-                },
-            )]),
-            facts: BTreeMap::new(),
-        }
-    }
-
-    /// Package staleness is `CapabilityGate`'s rule for one requirement: an
-    /// age equal to the budget is fresh, one nanosecond more is `STALE`, a
-    /// future observation is `MISSING`, an unbound capability is `MISSING`,
-    /// and the view's own verdict is only ever worsened. The gate quality adds
-    /// the observation warmup: one short of `warmup_bars` is `MISSING`.
+    /// Whether a regular session opened between two instants — the
+    /// conversion the intraday reset rests on (C12 amendment): an open after
+    /// the first instant and not after the second; an instant at the open
+    /// belongs to that session; a day the calendar does not know leaves it
+    /// unknown.
     #[test]
-    fn package_staleness_and_warmup_are_the_gate_rule_for_one_requirement() {
-        let budget_ns = 1_000_000;
-        let zones = requirement("STRUCTURE.ZONES", 1, 3);
-        let id = CapabilityId("STRUCTURE.ZONES".to_string());
-        let fresh = view_with("STRUCTURE.ZONES", Quality::Healthy, 5_000, 3);
-        let quality = |view: &TruthView, now| capability_quality(&id, &zones, view, now);
-        assert_eq!(quality(&fresh, 5_000 + budget_ns), Quality::Healthy);
-        assert_eq!(quality(&fresh, 5_000 + budget_ns + 1), Quality::Stale);
-        assert_eq!(quality(&fresh, 4_999), Quality::Missing);
-        let conflicted = view_with("STRUCTURE.ZONES", Quality::Conflicted, 5_000, 3);
-        assert_eq!(
-            quality(&conflicted, 5_000 + budget_ns + 1),
-            Quality::Conflicted
-        );
-        let unbound = view_with("OHLCV.M15", Quality::Healthy, 5_000, 3);
-        assert_eq!(quality(&unbound, 5_000), Quality::Missing);
-
-        assert_eq!(
-            requirement_quality(&id, &zones, &fresh, 5_000),
-            Quality::Healthy
-        );
-        let short = view_with("STRUCTURE.ZONES", Quality::Healthy, 5_000, 2);
-        assert_eq!(
-            requirement_quality(&id, &zones, &short, 5_000),
-            Quality::Missing
-        );
+    fn a_session_opens_between_two_instants_only_after_the_first() {
+        let calendar = kr_week();
+        let opened = |from, to| session_opened(&calendar, MarketId::Kr, from, to);
+        assert_eq!(opened(MONDAY_OPEN - 1, MONDAY_OPEN), Some(true));
+        assert_eq!(opened(MONDAY_OPEN, MONDAY_OPEN + HOUR), Some(false));
+        let friday_close = MONDAY_OPEN + 4 * 24 * HOUR + 6 * HOUR + HOUR / 2;
+        assert_eq!(opened(friday_close, friday_close + 3 * 24 * HOUR), None);
     }
 
     fn fact(values: &[(&str, i64)]) -> NormalizedFact {

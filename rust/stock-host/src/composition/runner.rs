@@ -1,0 +1,4242 @@
+//! The Shadow runner (runner wave R1): the runtime process's one bounded,
+//! restartable tick loop over the finished parts — common truth
+//! ([`RuntimeComposition`]), the completed-bar history ([`BarStore`]), the
+//! candidate scan ([`ScanRuntime`]), entry planning ([`plan`]) and position
+//! management ([`ManageRuntime`]) — and the only module of the decision side
+//! that talks to [`HostService`] (`WAVE2_CONTRACT` §4). Shadow only: no broker
+//! write, no live mode, no environment or kill change; every order is a plan
+//! the host reserves and hands to execd.
+//!
+//! # Boot ([`Runner::boot`])
+//!
+//! 1. The active set is `HostService::active_set` under
+//!    [`crate::packages::context`], the context the packages were registered
+//!    under; revision 0 with no member = nothing deployed, loaded idle.
+//! 2. The [`BarStore`] takes the boot calendar of every account's market and,
+//!    for every `OHLCV.<TF>` the active packages declare, the deepest
+//!    `warmup_bars` they declare as its capacity (a timeframe the capability
+//!    registry already pins more for keeps the larger number). Past sessions'
+//!    `S1` partitions ([`RunnerConfig::history`]) are replayed through a
+//!    scratch composition with the same bar lanes, and the bars it drains go
+//!    into the store — history only, never common truth. The provider's
+//!    `D1`/`W1` history is the [`DailyBackfill`]'s (`lake_daily.rs`), admitted
+//!    up to the start of the journal replay (step 3) and no later.
+//! 3. Common truth is built with the declared bar lanes, the weekly roll-up
+//!    and the derived facts ([`Derivations`]), the derivation over it
+//!    (`derive.rs`), and the sources: the lake feeds, the daily feeds
+//!    ([`DailyFeed`]) and the named ones, each skipped past what the newest
+//!    carry counted (a daily feed's other generation spliced at its
+//!    watermark). Then it is rebuilt from the journal ("The journal"): every
+//!    step recorded since the start of today — local midnight in each
+//!    account's market, the earliest of them — is applied again at its
+//!    recorded instant and drained through the tick's own loop (bar store,
+//!    derivation, derived facts), deciding nothing: the decisions are in the
+//!    generation-9 snapshot. Before those steps, the daily feeds' facts that
+//!    were knowable before today — applied by an earlier day, outside today's
+//!    journal — are applied again at the replay's start, journaling nothing:
+//!    a daily bar arrives once a day, and without them common truth would
+//!    hold no `D1` (nor the `W1` rolled up from it) until the next one.
+//! 4. [`ScanRuntime::restore`] and [`ManageRuntime::restore`] over
+//!    `HostService::runner_state`; the engine sequence cursor is its
+//!    `issued_seq`, the tick number its `last_tick_seq`, the execution cursor
+//!    the newest carry's (the lowest applied cursor of the position rows when
+//!    nothing was ever journaled). A candidate left `TRIGGERED` without its
+//!    intent registered goes back to `WATCH` (`WAVE2_CONTRACT` §6), committed
+//!    with the first tick.
+//! 5. `HostService::note_state_recovered`.
+//!
+//! # One tick ([`Runner::tick`])
+//!
+//! Bounded: at most [`TickBudget::inputs`] market inputs, one execution page
+//! of [`EXECUTION_PAGE`] events, one planner batch per account, one commit.
+//! Every host read of a tick and its commit are taken at the tick's one
+//! instant, with no intake between them.
+//!
+//! 1. **Inputs.** The daily feeds probed for a newer generation (at most once
+//!    per [`DAILY_PROBE_NS`]); the backlog a full queue handed back first, then
+//!    every source's next input due at `now` in availability order (the
+//!    recorded ingest instant, then the source name), then — once every
+//!    source is drained to `now` — each market's `SessionClose` due from the
+//!    calendar.
+//! 2. Each input is applied to common truth and journaled with its outcome.
+//! 3. When anything was applied: `drain`, and each view in delivery order
+//!    observed into the bar store and handed to the derivation, whose facts
+//!    are published into common truth and drained in turn, until a drain
+//!    yields no view.
+//! 4. One capital view and the open lots of every account; the execution
+//!    events after the cursor → `manage.on_execution`, per account. An
+//!    entry's first fill moves its candidate to `ACTIVE`, an entry that ended
+//!    unfilled back to `WATCH`.
+//! 5. Management of the lots already open: `manage.on_bar` (each instrument's
+//!    last view), `on_mark` (every `S1` print of an instrument holding a lot),
+//!    `on_clock` (every market, every tick), `on_kill` (every account, every
+//!    tick, with the switch as the capital view states it) and `on_protect`
+//!    (every unresolved human protective handoff, every tick) — before any
+//!    decision about new risk, so exits never wait behind entries, the outbox
+//!    included.
+//! 6. The decision inputs due now ([`DecisionInputs`]) are applied to the
+//!    scan, then `scan.on_timer` and `scan.on_views`.
+//! 7. One planner batch per account over the scan's triggers, its
+//!    `frame_budget` the outbox room less the frames steps 4 and 5 produced;
+//!    the directives are applied to the scan, and each granted plan opens its
+//!    lot (`manage.open_entry`) in the same tick (`WAVE2_CONTRACT` §6: the lot
+//!    exists from the entry commit, quantity 0).
+//! 8. One [`TickCommit`]: the journal, candidate rows compared-and-swapped on
+//!    the row version last read or committed, Families, no-trade rows, the
+//!    allocations, the runs opened, the tape links, the position rows, the
+//!    plans — exits first, protective first among them — and the cancels.
+//! 9. A run whose session is over and whose account is flat is sealed, and
+//!    its Shadow trials registered ("Runs and trials").
+//!
+//! A tick that changed nothing commits nothing and takes no tick number; every
+//! commit carries a journal, so every committed tick is recorded — which is
+//! what lets a restarted runner number its next tick exactly as an
+//! uninterrupted one would.
+//!
+//! # The journal
+//!
+//! Every commit carries, in order, the `STEP` record of each tick whose inputs
+//! common truth applied since the last commit (its instant, its inputs with
+//! their outcomes, whether it drained, the decision inputs it applied), then
+//! one `CARRY` record: the runner's state that the generation-9 rows do not
+//! hold — each source's cursor, provenance digest and availability
+//! watermark, the execution cursor, the backlog, the decision inputs a
+//! refusal deferred and the decision-input checkpoint, the last session close
+//! per market, the lake generations and the trial declarations of each open
+//! run, and the derivation's `tape_from_ns`. The newest journal entry is never
+//! pruned (`lifecycle.sql`), so the newest `CARRY` always survives. Derived
+//! facts are not journaled: the replay derives them again.
+//!
+//! Common truth runs on the **wall instant on both clock axes**: the instant a
+//! step recorded is exactly what a replay in another process applies, which
+//! the OS monotonic clock of a new process cannot reproduce. The OS clock's own
+//! health is the host's (`OPS-17`, `HostService::clock`), which is what
+//! refuses new risk on a wall step.
+//!
+//! # Refusals
+//!
+//! A `HostService::commit_tick` refusal (`HostError::Contract`) wrote nothing
+//! (`WAVE2_CONTRACT` §3). The scan and management are restored from
+//! `runner_state`, the sequence cursor with them; common truth already applied
+//! the tick's inputs, so their `STEP` stays pending and the next commit carries
+//! it; the decision inputs the tick applied are deferred. The next tick runs
+//! **exits first**: inputs flow, execution events and management run, and no
+//! decision input, scan step or planner batch is taken, so its commit holds
+//! exits, cancels and position state only.
+//!
+//! Any other commit error — the writer fenced, a failure inside the
+//! transaction — is returned to the caller after the same restore: a call's
+//! changes (a cancel marked sent, a hold recorded, the sequence it issued) are
+//! in the in-memory scan and management already and may not outlive the
+//! commit that did not take them. A restore that cannot read the file is
+//! retried before anything else at the next tick. A fenced writer takes no
+//! further commit; the process is for its supervisor to restart.
+//!
+//! A pure producer's refusal of one call (scan, planner, management) changes
+//! nothing of that producer and is reported in [`TickReport::refusals`]; the
+//! rest of the tick proceeds.
+//!
+//! # Runs and trials
+//!
+//! One decision run per account, `run:<account>:<session date>`
+//! (`ReplayMode::Shadow`), opened at the first tick of its session or at the
+//! first tick that has a link or a plan for the account. A run whose session is
+//! over — its close applied and the calendar past the matching phases (KR
+//! 15:40, US 16:00) — is sealed against the account's opening
+//! (`CapitalOpening` of the capital view read when the run opened) **only when
+//! the account is flat**: no open lot, no working order. A position's later
+//! management links name its entry's links as parents, and a sealed tape takes
+//! no link, so a run holding a position stays open into the next session and
+//! the position's whole causal chain stays on one tape.
+//!
+//! Each package the run executes has one Shadow trial. It is **declared** when
+//! the run opens — the package's pin and policy versions, the calendar
+//! revision, the deployment's [`TrialProvenance`], the instant its data window
+//! starts — and the declaration travels in the journal's carry, so a restart
+//! registers what was declared, not what the new process was configured with;
+//! a package that joins an open run (activated across a restart) is declared
+//! when the run is adopted. It is **registered** at the seal
+//! (`HostService::record_trial`) with the lake generations the run actually
+//! read and the seal instant as the end of its window.
+//!
+//! # SLA samples
+//!
+//! On the engine clock ([`Clock`], its monotonic axis): REACTION = the tick's
+//! instant (inputs about to be admitted) → the scan done, one sample per tick
+//! whose views reached the scan; POSITION = the execution page about to be
+//! read → the commit of a plan a lot of that page decided after a fill, one
+//! sample per such lot. `local.rs` hands them to `Sampler::note_reaction` /
+//! `note_position`.
+//!
+//! # Not decided here
+//!
+//! The discovery predicate, the scenario coordinates and the Family classifier
+//! ([`DecisionInputs`]: `discovery.rs` `DiscoveryPlanner`, or injected lines),
+//! the provider's daily history ([`DailyBackfill`]: `lake_daily.rs`), the
+//! book ([`QuoteSource`]; a lake replay has none), execd's driver and the
+//! process loop (`local.rs`).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+
+use chrono::{Datelike, Days, Months, NaiveDate};
+use serde::{Deserialize, Serialize};
+use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
+use stock_data::resample::{SessionPolicy, session_interval};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::candidate::{CandidateId, CandidateTerminalReason};
+use stock_domain::entry::EntryState;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::lake::{LAKE_CANONICAL, bars_partition};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Price, Qty};
+use stock_domain::quality::Quality;
+use stock_domain::scenario::Horizon;
+use stock_domain::sqlite::research::Recorded;
+use stock_domain::time::Pit4;
+use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote};
+use stock_position::Purpose;
+use stock_provider::orchestrator::registry::ProviderId;
+use stock_runtime::config::digest;
+use stock_runtime::lake_pins::LakeGenerationRef;
+use stock_runtime::lifecycle::{ConditionStatement, ServiceKind};
+use stock_runtime::no_trade::NoTradeRecord;
+use stock_runtime::replay::ReplayMode;
+use stock_runtime::tape::{CapitalOpening, StepKind, TapeLink};
+use stock_runtime::trial::{
+    LABEL_GENERATOR_VERSION, LabelPriceBasis, PackagePinWire, TimeRangeWire, TrialSpec,
+    TrialSpecDraft, TrialSpecHash,
+};
+use stock_strategy::VerifiedPackage;
+use stock_strategy::lifecycle::{CandidateRecordWire, DiscoverySignal, ScenarioFacts};
+use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
+use stock_strategy::registry::store::ActiveSet;
+use stock_stream::facts::NormalizedFact;
+use stock_stream::pipeline::BARS_DATASET;
+
+use super::derive::Derivation;
+use super::lake_daily::LakeDailySource;
+use super::manage::{
+    AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, HoldReason, InstrumentGates,
+    LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput, ManageRuntime,
+    ManageSnapshot, Mark, ProtectRequest, QuoteState, entry_atr,
+};
+use super::plan::{
+    CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
+    SkippedDraft, entry_intent_id, plan,
+};
+use super::scan::{EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot};
+use super::{
+    BarRejected, BarStore, BootInputs, IngestClock, LakeReplaySource, MarketSource,
+    RuntimeComposition, RuntimeInput, TruthView, bar_timeframe,
+};
+use crate::execution::{
+    AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint,
+    ExecutionEventRecord, ExecutionPlan, OpenLot, PositionCommit, RunLink, RunOpening, RunnerState,
+    TickCommit, TickReceipt,
+};
+use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
+
+/// Rule id of every record the runner journals.
+pub const JOURNAL_RULE: &str = "stock-host.runner_journal.v1";
+
+/// Execution events one tick reads (`HostService::execution_events_after`).
+pub const EXECUTION_PAGE: usize = 256;
+
+/// The why_not marker of a candidate a restarted runner found `TRIGGERED`
+/// with no registered intent (`WAVE2_CONTRACT` §6). Not a §15 code: no row
+/// carries it; the next trigger decides again.
+pub const RESTART_RELEASE: &str = "TRIGGER_UNPLANNED_AT_RESTART";
+
+/// Journal entries one boot read pages through at a time.
+const JOURNAL_PAGE: usize = 1_024;
+
+/// The source names of the backlog and of the calendar's session closes; a
+/// named source may not take either, nor start with [`LAKE_PREFIX`] or
+/// [`DAILY_PREFIX`].
+const BACKLOG_SOURCE: &str = "backlog";
+const CALENDAR_SOURCE: &str = "calendar";
+const LAKE_PREFIX: &str = "lake:";
+
+/// `SourceProvenance::kind` of a lake partition.
+const LAKE_KIND: &str = "LAKE_REPLAY";
+
+/// The capability every print of an instrument arrives on: the mark source,
+/// and the execution-critical market event where a market binds it.
+const PRINTS: &str = "OHLCV.S1";
+
+/// How far ahead a session is looked for, in calendar days: a runner whose
+/// calendar names no trading day within two weeks has no session to run.
+const SESSION_SEARCH_DAYS: u64 = 14;
+
+/// The prefix of a daily feed's source name, `daily:<market>`.
+const DAILY_PREFIX: &str = "daily:";
+
+/// How often a daily feed's partition is probed for a newer generation, on
+/// the engine clock. `[U]` prior: a provider's daily bar is committed once
+/// after the close; a minute's delay costs nothing and keeps the lake reads
+/// off every tick.
+pub const DAILY_PROBE_NS: i64 = 60_000_000_000;
+
+/// Drains of one tick's derivation loop: facts derived from a view are
+/// drained in turn, and a view of a derived fact yields nothing new, so two
+/// rounds end it; a loop that runs past this many is a defect, not a burst.
+const DERIVE_ROUNDS: usize = 8;
+
+const MINUTE_NS: i64 = 60_000_000_000;
+
+/// Lake generations read, per market code.
+type Generations = BTreeMap<&'static str, BTreeSet<String>>;
+
+// ── configuration ────────────────────────────────────────────────────────────
+
+/// The boot document, byte for byte, and the digest it is pinned to
+/// (`BootInputs::load`). Loaded once for common truth and once more for the
+/// history warmup's scratch composition, so the two read one pinned table.
+pub struct PinnedBoot {
+    /// The document.
+    pub bytes: Vec<u8>,
+    /// Its sha256, as the launcher pinned it.
+    pub sha256: String,
+}
+
+/// One account and its venue's fee schedule. One per market: KR and US
+/// capital never mix.
+pub struct RunnerAccount {
+    /// The account.
+    pub key: AccountKey,
+    /// The fee schedule of the account's market, as the venue charges it: the
+    /// planner reserves an entry's fee budget from it ([`PlanPolicy::v1`]).
+    pub fees: FeeSchedule,
+}
+
+/// One committed lake partition replayed as a market source
+/// ([`LakeReplaySource`]).
+#[derive(Clone, Debug)]
+pub struct LakeFeed {
+    /// Partition below the lake's `bars` dataset (`market=KR/tf=S1/date=…/…`).
+    pub partition: String,
+    /// The provider registry route its facts enter common truth under.
+    pub route: String,
+    /// The provider they are attributed to.
+    pub provider: ProviderId,
+    /// Which recorded clock is their ingest instant.
+    pub ingest: IngestClock,
+}
+
+/// A market source the caller built (the live pipeline, a test tape), named
+/// for its journal cursor.
+pub struct NamedSource {
+    /// The cursor's name: unique, neither `backlog` nor `calendar`, never
+    /// `lake:…` or `daily:…`.
+    pub name: String,
+    /// The source.
+    pub source: Box<dyn MarketSource>,
+}
+
+/// The derived bar lanes common truth runs (`RuntimeComposition::with_bar_lanes`).
+#[derive(Clone, Debug)]
+pub struct LaneDeclaration {
+    /// The timeframes derived from `OHLCV.S1`.
+    pub timeframes: Vec<Timeframe>,
+    /// The session policy the `S1` bars were aggregated under.
+    pub policy: SessionPolicy,
+}
+
+/// The provider's daily bars as a market source ([`LakeDailySource`]): the
+/// committed generation of the current month's `market=<M>/tf=D1/period=…`
+/// partition of the lake, a source named `daily:<market>`.
+///
+/// The runner opens the month of the boot instant — the month before while
+/// the month holds no committed generation yet — and at most once per
+/// [`DAILY_PROBE_NS`] of the engine clock it reads the partition's `CURRENT`
+/// and the `CURRENT` of the tick's month: a newer generation, or a new month
+/// that holds one, is opened in place of the old one and spliced at the
+/// source's availability watermark — every fact the new generation holds
+/// below the latest availability already applied is skipped, and the facts at
+/// that availability are offered again, which common truth deduplicates. A
+/// boot whose journal counted another generation of the feed splices the
+/// same way. The probe reads the lake on the tick's thread: one small file,
+/// and one month's partition when it changed.
+#[derive(Clone, Debug)]
+pub struct DailyFeed {
+    /// The market whose daily partitions are read.
+    pub market: MarketId,
+    /// The `OHLCV.D1` route the facts enter common truth under.
+    pub route: String,
+    /// The provider they are attributed to.
+    pub provider: ProviderId,
+    /// Which recorded clock is their ingest instant.
+    pub ingest: IngestClock,
+}
+
+/// Common truth's own derivations, declared before its first input.
+#[derive(Clone, Debug, Default)]
+pub struct Derivations {
+    /// Roll the provider's `D1` bars up into `W1`
+    /// (`RuntimeComposition::with_weekly_from_daily`): one `OHLCV.D1` and one
+    /// `OHLCV.W1` binding per market, the `W1` route admitting the `D1`
+    /// provider.
+    pub weekly_from_daily: bool,
+    /// The capabilities the host derives
+    /// ([`crate::composition::derive::DERIVED_CAPABILITIES`] or a subset of
+    /// it), each onto every route the boot binds it to
+    /// (`RuntimeComposition::with_derived_facts`); empty derives none. The
+    /// deployment registers `SESSION.ACTIVITY`'s route under the `S1`
+    /// provider and the daily-derived ones under the `D1` provider.
+    pub facts: Vec<&'static str>,
+    /// From this instant on, every `S1` bar this process's feeds print
+    /// reaches common truth — [`Derivation::new`]'s `tape_from_ns`: a
+    /// session that opened before it has session totals `DEGRADED`. A boot
+    /// whose journal was committed at or after it (the feed resumes where the
+    /// journal stops) keeps the instant the journal's runner derived under;
+    /// a later one (a gap the journal cannot fill) takes this one.
+    pub tape_from_ns: i64,
+}
+
+/// What a Shadow trial states that the runtime cannot prove: the deployment's
+/// own facts, recorded as supplied. Every field is non-blank.
+#[derive(Clone, Debug)]
+pub struct TrialProvenance {
+    /// Universe snapshot the run traded from.
+    pub universe_snapshot: String,
+    /// Corporate-action revision in force.
+    pub corporate_action_revision: String,
+    /// execd's fill model (`REALISTIC_FILL_RULE_ID` in a Shadow deployment):
+    /// another process's configuration.
+    pub execution_model_version: String,
+    /// execd's cost model: another process's configuration.
+    pub cost_model_version: String,
+    /// The single axis the deployment registered as changed.
+    pub preregistered_change_axis: String,
+}
+
+/// Everything [`Runner::boot`] needs.
+pub struct RunnerConfig {
+    /// The pinned boot document.
+    pub boot: PinnedBoot,
+    /// One account per market.
+    pub accounts: Vec<RunnerAccount>,
+    /// The quote tolerance, in ns: the `StaleThresholds::quote_ns` execd's
+    /// venue preflight holds a non-protective order's quote to (check 13).
+    /// One value for the deployment — the caller builds the venue's
+    /// thresholds and this field from the same number — because the planner
+    /// sizes an entry only on a quote preflight accepts ([`PlanPolicy::v1`])
+    /// and management calls a lot's quote usable by the same age. Positive.
+    pub quote_max_age_ns: i64,
+    /// The lake root the feeds, the daily feeds and the history are read from.
+    pub lake_root: Option<PathBuf>,
+    /// The partitions replayed as today's market, each a source `lake:<partition>`.
+    pub feeds: Vec<LakeFeed>,
+    /// The provider's daily bars, at most one feed per market.
+    pub daily_feeds: Vec<DailyFeed>,
+    /// Past sessions' partitions: the bar store's warmup, never common truth.
+    pub history: Vec<LakeFeed>,
+    /// Other market sources.
+    pub sources: Vec<NamedSource>,
+    /// Derived bar lanes; `None` derives nothing.
+    pub bar_lanes: Option<LaneDeclaration>,
+    /// The weekly roll-up and the derived facts.
+    pub derivations: Derivations,
+    /// The ReleaseBundle identity every run executes.
+    pub release_identity: String,
+    /// The execution mode: [`ExecutionMode::Shadow`], and nothing else.
+    pub mode: ExecutionMode,
+    /// What trials state that the runtime cannot prove.
+    pub trial: TrialProvenance,
+    /// The discovery, scenario, Family and close producers.
+    pub inputs: Box<dyn DecisionInputs>,
+    /// The book.
+    pub quotes: Box<dyn QuoteSource>,
+    /// Provider daily history (`lake_daily.rs` `LakeDailyBackfill`), admitted
+    /// up to the start of the journal replay; `None` warms nothing daily.
+    pub daily: Option<Box<dyn DailyBackfill>>,
+}
+
+/// How much one tick may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickBudget {
+    /// Market inputs one tick applies, `1..=` the boot's `queue_capacity`: a
+    /// drained queue never holds more of one route than one tick applies, so
+    /// a source's fact is never handed back.
+    pub inputs: usize,
+}
+
+// ── injected producers ───────────────────────────────────────────────────────
+
+/// Decision inputs whose producers live outside the scan: discovery signals,
+/// scenario coordinates, Families and closes (`discovery.rs`
+/// `DiscoveryPlanner` is the production one).
+#[derive(Clone, Debug, Default)]
+pub struct Injected {
+    /// Discovery hits, each with the strategy id it is for.
+    pub signals: Vec<(DiscoverySignal, String)>,
+    /// Scenario coordinates for a candidate, with the instant they attach at.
+    pub scenario_facts: Vec<(CandidateId, ScenarioFacts, Pit4)>,
+    /// The latest Family of an instrument.
+    pub families: Vec<FamilyFact>,
+    /// Candidates to close at the tick's instant, for a reason their producer
+    /// owns, with the producer's code saying why (`STALE_BREAKOUT`,
+    /// `DETECTION_ENDED`, `DETECTION_SUPERSEDED`, a factory refusal's code):
+    /// the scan records no evidence of its own for such a close, so the code
+    /// is the close's provenance — journaled with the tick's decision inputs
+    /// and reported as the close's evidence ([`TickReport::candidates_closed`]).
+    pub closes: Vec<(CandidateId, CandidateTerminalReason, String)>,
+}
+
+impl Injected {
+    fn extend(&mut self, other: Injected) {
+        self.signals.extend(other.signals);
+        self.scenario_facts.extend(other.scenario_facts);
+        self.families.extend(other.families);
+        self.closes.extend(other.closes);
+    }
+}
+
+/// The producers of [`Injected`].
+///
+/// Called once per tick that is not exits first, after the tick's views were
+/// drained and observed and its lots managed, before the scan steps on the
+/// views, with the scan as it stands. A producer with a position of its own states it through
+/// [`DecisionInputs::checkpoint`]; the runner journals it with every commit and
+/// hands it back to [`DecisionInputs::resume`] on boot.
+pub trait DecisionInputs {
+    /// The decision inputs due at `at`.
+    fn on_views(
+        &mut self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+    ) -> Result<Injected>;
+
+    /// The producer's position; `None` = it keeps none.
+    fn checkpoint(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Continues from a journaled [`DecisionInputs::checkpoint`]. A producer
+    /// that keeps no position has nothing to continue from.
+    fn resume(&mut self, checkpoint: &serde_json::Value) -> Result<()> {
+        let _ = checkpoint;
+        Ok(())
+    }
+}
+
+/// No decision inputs: nothing is discovered.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoDecisionInputs;
+
+impl DecisionInputs for NoDecisionInputs {
+    fn on_views(
+        &mut self,
+        _views: &[TruthView],
+        _bars: &BarStore,
+        _scan: &ScanRuntime,
+        _at: Pit4,
+    ) -> Result<Injected> {
+        Ok(Injected::default())
+    }
+}
+
+/// Decision inputs replayed from JSON lines, each due from its `due_ns` on —
+/// the stand-in for the S-4b producers in tests and drills.
+///
+/// One object per non-blank line, `due_ns` non-decreasing, carrying exactly
+/// one of:
+///
+/// | key | fields |
+/// |---|---|
+/// | `signal` | `strategy_id`, `instrument_id`, `structural_scope`, `horizon`, `at` (Pit4) |
+/// | `scenario` | `candidate_id`, `scenario_id`, `entry_price`, `stop_price`, `target_price` (`{raw, scale}` or null), `expiry_at_ns`, `at` |
+/// | `family` | `instrument`, `family`, `at` (the scan's `FamilyFact`) |
+/// | `close` | `candidate_id`, `why`, `code` |
+///
+/// A tick at decision instant `t` takes every line with `due_ns <= t` not
+/// taken yet; the checkpoint is how many were taken.
+#[derive(Clone, Debug, Default)]
+pub struct JsonlDecisionInputs {
+    lines: Vec<(i64, Injection)>,
+    consumed: usize,
+}
+
+/// One parsed line.
+#[derive(Clone, Debug)]
+enum Injection {
+    Signal(DiscoverySignal, String),
+    Scenario(CandidateId, ScenarioFacts, Pit4),
+    Family(FamilyFact),
+    Close(CandidateId, CandidateTerminalReason, String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InjectionLine {
+    due_ns: i64,
+    #[serde(default)]
+    signal: Option<SignalWire>,
+    #[serde(default)]
+    scenario: Option<ScenarioWire>,
+    #[serde(default)]
+    family: Option<FamilyFact>,
+    #[serde(default)]
+    close: Option<CloseWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonlCheckpoint {
+    consumed: u64,
+}
+
+impl JsonlDecisionInputs {
+    /// Parses the lines; a malformed line, a line carrying no or two
+    /// injections, or a `due_ns` below the line before refuses them all.
+    pub fn parse(text: &str) -> Result<JsonlDecisionInputs> {
+        let mut lines = Vec::new();
+        let mut floor = i64::MIN;
+        for (number, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let bad = |reason: String| {
+                HostError::Composition(format!("decision input line {}: {reason}", number + 1))
+            };
+            let parsed: InjectionLine =
+                serde_json::from_str(line).map_err(|error| bad(error.to_string()))?;
+            if parsed.due_ns < floor {
+                return Err(bad("due_ns goes back".to_owned()));
+            }
+            floor = parsed.due_ns;
+            let mut items = Vec::new();
+            if let Some(signal) = parsed.signal {
+                let (signal, strategy) = signal.into_kernel().map_err(bad)?;
+                items.push(Injection::Signal(signal, strategy));
+            }
+            if let Some(scenario) = parsed.scenario {
+                let (candidate, facts, at) = scenario.into_kernel();
+                items.push(Injection::Scenario(candidate, facts, at));
+            }
+            if let Some(family) = parsed.family {
+                items.push(Injection::Family(family));
+            }
+            if let Some(close) = parsed.close {
+                items.push(Injection::Close(close.candidate_id, close.why, close.code));
+            }
+            let [item] = <[Injection; 1]>::try_from(items)
+                .map_err(|items| bad(format!("carries {} injections, not one", items.len())))?;
+            lines.push((parsed.due_ns, item));
+        }
+        Ok(JsonlDecisionInputs { lines, consumed: 0 })
+    }
+
+    /// Lines not taken yet.
+    pub fn remaining(&self) -> usize {
+        self.lines.len() - self.consumed
+    }
+}
+
+impl DecisionInputs for JsonlDecisionInputs {
+    fn on_views(
+        &mut self,
+        _views: &[TruthView],
+        _bars: &BarStore,
+        _scan: &ScanRuntime,
+        at: Pit4,
+    ) -> Result<Injected> {
+        let mut due = Injected::default();
+        while let Some((due_ns, item)) = self.lines.get(self.consumed)
+            && *due_ns <= at.decision_at_ns()
+        {
+            match item.clone() {
+                Injection::Signal(signal, strategy) => due.signals.push((signal, strategy)),
+                Injection::Scenario(candidate, facts, attach_at) => {
+                    due.scenario_facts.push((candidate, facts, attach_at));
+                }
+                Injection::Family(fact) => due.families.push(fact),
+                Injection::Close(candidate, why, code) => due.closes.push((candidate, why, code)),
+            }
+            self.consumed += 1;
+        }
+        Ok(due)
+    }
+
+    fn checkpoint(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "consumed": self.consumed }))
+    }
+
+    fn resume(&mut self, checkpoint: &serde_json::Value) -> Result<()> {
+        let JsonlCheckpoint { consumed } = serde_json::from_value(checkpoint.clone())?;
+        let consumed = usize::try_from(consumed)
+            .ok()
+            .filter(|consumed| *consumed <= self.lines.len())
+            .ok_or(HostError::Contract(
+                "the journaled checkpoint took more decision input lines than there are",
+            ))?;
+        self.consumed = consumed;
+        Ok(())
+    }
+}
+
+/// The top of book of an instrument at a decision instant — the live feed's
+/// book. A lake replay carries none: with [`NoQuotes`] the planner refuses
+/// every Shadow entry `DATA_NOT_READY` ("quote absent", `plan.rs` gate 3) and
+/// management sees every quote absent, so protective `MARKET` exits and
+/// resting `LIMIT`s still pass.
+pub trait QuoteSource {
+    /// The book of `instrument` as of `at_ns`, when there is one.
+    fn quote(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<PreflightQuote>>;
+}
+
+/// No book.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoQuotes;
+
+impl QuoteSource for NoQuotes {
+    fn quote(&mut self, _: MarketId, _: &str, _: i64) -> Result<Option<PreflightQuote>> {
+        Ok(None)
+    }
+}
+
+/// Provider daily bars (`D1`, and the `W1` rolled up from them) a boot warms
+/// the bar store with — `lake_daily.rs` `LakeDailyBackfill`.
+///
+/// Called once per boot with `until_ns` = the start of the journal replay, so
+/// the store never holds a daily bar the replayed views could not have seen:
+/// the derivations skip a store that is ahead of the view, and a store warmed
+/// to the boot instant would make a restarted runner derive differently from
+/// one that never stopped.
+pub trait DailyBackfill {
+    /// Admits the daily history knowable at `until_ns` into `bars`; returns
+    /// how many bars were admitted.
+    fn backfill(&mut self, bars: &mut BarStore, until_ns: i64) -> Result<usize>;
+}
+
+// ── report ───────────────────────────────────────────────────────────────────
+
+/// One management escalation: a `ManageOutput::Held` that carries its
+/// evidence — `LEDGER_BEHIND` (the quantities), `REISSUE_BACKOFF` (the
+/// refusal the wait answers), `RECONCILE_UNREPRESENTABLE` (the answer) and
+/// `LOT_CONTRADICTION` (the fact or decision and its refusal). Management
+/// records each once per episode; an ordinary gate's hold carries no evidence
+/// and is only counted ([`TickReport::holds`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Escalation {
+    /// The lot.
+    pub position_id: String,
+    /// What decided it.
+    pub cause: Cause,
+    /// Which escalation.
+    pub reason: HoldReason,
+    /// Its evidence, as management stated it.
+    pub detail: String,
+}
+
+/// A candidate a tick closed, with what the close read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedCandidate {
+    /// The candidate.
+    pub candidate_id: CandidateId,
+    /// Why it ended.
+    pub why: CandidateTerminalReason,
+    /// The scan's evidence for an expiry or an invalidation (`scan.rs`,
+    /// "Rows and evidence"); `close_code:<code>` for a close a decision-input
+    /// producer asked for ([`Injected::closes`]).
+    pub evidence_refs: Vec<String>,
+}
+
+/// A sealed run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SealedRun {
+    /// The run.
+    pub run_id: String,
+    /// Its account.
+    pub account_id: String,
+    /// `IMP-70` §10 causal hash.
+    pub causal_hash: String,
+    /// `IMP-40` §8 terminal accounting hash.
+    pub accounting_hash: String,
+}
+
+/// A Shadow trial registered at a seal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrialRecord {
+    /// The run.
+    pub run_id: String,
+    /// The package's strategy.
+    pub strategy_id: String,
+    /// The trial's identity.
+    pub trial_spec_hash: String,
+    /// What the registration did.
+    pub recorded: Recorded,
+}
+
+/// What one tick did.
+#[derive(Clone, Debug)]
+pub struct TickReport {
+    /// The tick's instant.
+    pub now: Time,
+    /// The committed tick's number; `None` when nothing was committed.
+    pub tick_seq: Option<u64>,
+    /// The tick ran exits first (a refusal before it).
+    pub exits_first: bool,
+    /// Market inputs applied to common truth.
+    pub inputs: usize,
+    /// Facts the host derived from them and published into common truth.
+    pub derived: usize,
+    /// Views drained, the derived facts' included.
+    pub views: usize,
+    /// Bars the bar store refused (a capacity nobody declared and a daily bar
+    /// without its calendar are not counted).
+    pub bar_refusals: usize,
+    /// Scan outputs.
+    pub scan_outputs: usize,
+    /// No-trade rows in the commit.
+    pub no_trades: usize,
+    /// Entry plans in the commit.
+    pub entries: usize,
+    /// Exit plans in the commit.
+    pub exits: usize,
+    /// Cancels in the commit.
+    pub cancels: usize,
+    /// Management holds.
+    pub holds: usize,
+    /// Management escalations.
+    pub escalations: Vec<Escalation>,
+    /// Lots closed.
+    pub closed: Vec<String>,
+    /// Candidates closed.
+    pub candidates_closed: Vec<ClosedCandidate>,
+    /// Intents of execution events no lot owns (`IMP-40` §18: never adopted).
+    pub unowned: Vec<String>,
+    /// Drafts the planner left alone.
+    pub skipped: Vec<SkippedDraft>,
+    /// Producer refusals, `<stage>: <code>: <message>`.
+    pub refusals: Vec<String>,
+    /// The commit's receipt.
+    pub receipt: Option<TickReceipt>,
+    /// sha256 of the tick's canonical JSON, committed or refused.
+    pub commit_digest: Option<String>,
+    /// The host refused the tick (`HostError::Contract`): nothing was written.
+    pub refused: Option<&'static str>,
+    /// Runs sealed.
+    pub sealed: Vec<SealedRun>,
+    /// Trials registered.
+    pub trials: Vec<TrialRecord>,
+    /// REACTION samples, engine ns.
+    pub reaction_ns: Vec<u64>,
+    /// POSITION samples, engine ns.
+    pub position_ns: Vec<u64>,
+}
+
+impl TickReport {
+    fn new(now: Time, exits_first: bool) -> TickReport {
+        TickReport {
+            now,
+            tick_seq: None,
+            exits_first,
+            inputs: 0,
+            derived: 0,
+            views: 0,
+            bar_refusals: 0,
+            scan_outputs: 0,
+            no_trades: 0,
+            entries: 0,
+            exits: 0,
+            cancels: 0,
+            holds: 0,
+            escalations: Vec::new(),
+            closed: Vec::new(),
+            candidates_closed: Vec::new(),
+            unowned: Vec::new(),
+            skipped: Vec::new(),
+            refusals: Vec::new(),
+            receipt: None,
+            commit_digest: None,
+            refused: None,
+            sealed: Vec::new(),
+            trials: Vec::new(),
+            reaction_ns: Vec::new(),
+            position_ns: Vec::new(),
+        }
+    }
+
+    fn refuse(&mut self, stage: &str, code: &str, error: impl core::fmt::Display) {
+        self.refusals.push(format!("{stage}: {code}: {error}"));
+    }
+}
+
+/// One `runner_journal` entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JournalEntry {
+    /// `journal_seq`.
+    pub journal_seq: u64,
+    /// The commit instant.
+    pub recorded_at_ns: i64,
+    /// The record.
+    pub recorded: serde_json::Value,
+}
+
+// ── journal records ──────────────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "record",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+enum Record {
+    Step {
+        rule: String,
+        tick_seq: u64,
+        now: Time,
+        inputs: Vec<Journaled>,
+        drained: bool,
+        decisions: Option<InjectedWire>,
+    },
+    Carry {
+        rule: String,
+        tick_seq: u64,
+        now: Time,
+        state: CarryState,
+    },
+}
+
+/// One input as the tick applied it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journaled {
+    source: String,
+    /// The source's ordinal of it; `None` for the backlog and the calendar.
+    index: Option<u64>,
+    input: RuntimeInput,
+    outcome: Outcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+enum Outcome {
+    Applied,
+    /// The queue handed facts back; they went to the backlog.
+    Backpressured {
+        returned: usize,
+    },
+    /// Common truth refused the input.
+    Refused {
+        reason: String,
+    },
+}
+
+/// The runner's state beyond the generation-9 snapshot (module doc, "The
+/// journal").
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CarryState {
+    sources: BTreeMap<String, SourceCursor>,
+    execution_cursor: u64,
+    backlog: Vec<NormalizedFact>,
+    pending: Option<InjectedWire>,
+    checkpoint: Option<serde_json::Value>,
+    session_closes: BTreeMap<String, i64>,
+    /// Every open run, by run id.
+    runs: BTreeMap<String, RunCarry>,
+    /// The `tape_from_ns` the derivations run under ([`Derivations`]).
+    tape_from_ns: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceCursor {
+    /// `SourceProvenance::digest` of the bytes the cursor counts.
+    provenance: String,
+    /// Inputs taken from those bytes: applied, or skipped by a splice.
+    next: u64,
+    /// The latest `available_at_ns` of a fact applied from this source under
+    /// its name, whatever bytes carried it — where a newer generation is
+    /// spliced ([`DailyFeed`]).
+    watermark_ns: Option<i64>,
+}
+
+/// What an open run carries beyond its row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunCarry {
+    /// The lake generations its inputs read.
+    generations: BTreeSet<String>,
+    /// Its trials, as declared (module doc, "Runs and trials").
+    trials: Vec<TrialDeclaration>,
+}
+
+/// One Shadow trial as declared when its package started running in a run:
+/// every axis of its `TrialSpec` but the lake generations read and the end
+/// of the data window, which the seal supplies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrialDeclaration {
+    strategy_id: String,
+    package_hash: String,
+    package_version: String,
+    feature_revision: String,
+    pm_policy_version: String,
+    capital_policy_version: String,
+    calendar_revision: String,
+    universe_snapshot: String,
+    corporate_action_revision: String,
+    execution_model_version: String,
+    cost_model_version: String,
+    preregistered_change_axis: String,
+    /// The start of its data window: the run's opening, or the instant the
+    /// package joined the run.
+    declared_at_ns: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InjectedWire {
+    signals: Vec<SignalWire>,
+    scenarios: Vec<ScenarioWire>,
+    families: Vec<FamilyFact>,
+    closes: Vec<CloseWire>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignalWire {
+    strategy_id: String,
+    instrument_id: InstrumentId,
+    structural_scope: String,
+    horizon: Horizon,
+    at: Pit4,
+}
+
+impl SignalWire {
+    fn into_kernel(self) -> std::result::Result<(DiscoverySignal, String), String> {
+        let signal = DiscoverySignal::new(
+            self.instrument_id,
+            self.structural_scope,
+            self.horizon,
+            self.at,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok((signal, self.strategy_id))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioWire {
+    candidate_id: CandidateId,
+    scenario_id: String,
+    entry_price: Fixed,
+    stop_price: Option<Fixed>,
+    target_price: Option<Fixed>,
+    expiry_at_ns: i64,
+    at: Pit4,
+}
+
+impl ScenarioWire {
+    fn into_kernel(self) -> (CandidateId, ScenarioFacts, Pit4) {
+        (
+            self.candidate_id,
+            ScenarioFacts {
+                scenario_id: self.scenario_id,
+                entry_price: self.entry_price,
+                stop_price: self.stop_price,
+                target_price: self.target_price,
+                expiry_at_ns: self.expiry_at_ns,
+            },
+            self.at,
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseWire {
+    candidate_id: CandidateId,
+    why: CandidateTerminalReason,
+    code: String,
+}
+
+impl InjectedWire {
+    fn of(injected: &Injected) -> InjectedWire {
+        InjectedWire {
+            signals: injected
+                .signals
+                .iter()
+                .map(|(signal, strategy)| SignalWire {
+                    strategy_id: strategy.clone(),
+                    instrument_id: signal.instrument_id().clone(),
+                    structural_scope: signal.structural_scope().to_owned(),
+                    horizon: signal.horizon(),
+                    at: signal.at(),
+                })
+                .collect(),
+            scenarios: injected
+                .scenario_facts
+                .iter()
+                .map(|(candidate, facts, at)| ScenarioWire {
+                    candidate_id: candidate.clone(),
+                    scenario_id: facts.scenario_id.clone(),
+                    entry_price: facts.entry_price,
+                    stop_price: facts.stop_price,
+                    target_price: facts.target_price,
+                    expiry_at_ns: facts.expiry_at_ns,
+                    at: *at,
+                })
+                .collect(),
+            families: injected.families.clone(),
+            closes: injected
+                .closes
+                .iter()
+                .map(|(candidate, why, code)| CloseWire {
+                    candidate_id: candidate.clone(),
+                    why: *why,
+                    code: code.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.signals.is_empty()
+            && self.scenarios.is_empty()
+            && self.families.is_empty()
+            && self.closes.is_empty()
+    }
+
+    fn into_kernel(self) -> Result<Injected> {
+        let mut injected = Injected::default();
+        for signal in self.signals {
+            injected
+                .signals
+                .push(signal.into_kernel().map_err(HostError::Composition)?);
+        }
+        injected.scenario_facts = self
+            .scenarios
+            .into_iter()
+            .map(ScenarioWire::into_kernel)
+            .collect();
+        injected.families = self.families;
+        injected.closes = self
+            .closes
+            .into_iter()
+            .map(|close| (close.candidate_id, close.why, close.code))
+            .collect();
+        Ok(injected)
+    }
+}
+
+// ── internal state ───────────────────────────────────────────────────────────
+
+/// One market source and its cursor.
+struct Slot {
+    source: Box<dyn MarketSource>,
+    /// `SourceProvenance::digest` of the bytes it reads.
+    provenance: String,
+    /// The lake generation it replays, for trials; `None` for another kind.
+    generation: Option<String>,
+    /// Inputs taken from those bytes: applied, or skipped by a splice.
+    next: u64,
+    /// The next input, taken from the source and not applied yet; applied
+    /// once due ([`input_instant`] at or before the tick).
+    head: Option<RuntimeInput>,
+    /// The latest `available_at_ns` of a fact applied under this name.
+    watermark_ns: Option<i64>,
+    /// A daily feed: what it is reopened from.
+    daily: Option<DailySlot>,
+}
+
+/// The partition and generation a daily feed reads.
+struct DailySlot {
+    feed: DailyFeed,
+    partition: String,
+    generation: u64,
+}
+
+/// A session of one market.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Session {
+    date: NaiveDate,
+    open_ns: i64,
+    close_ns: i64,
+    /// The first minute at or after the close outside every matching phase.
+    over_ns: i64,
+}
+
+/// One account's open run.
+#[derive(Clone, Debug)]
+struct RunState {
+    run_id: String,
+    session: NaiveDate,
+    opened_at_ns: i64,
+    opening: CapitalOpening,
+    generations: BTreeSet<String>,
+    trials: Vec<TrialDeclaration>,
+}
+
+/// One account and its sizing policy: its fee schedule under the
+/// deployment's quote tolerance ([`RunnerConfig::quote_max_age_ns`]).
+struct Account {
+    key: AccountKey,
+    policy: PlanPolicy,
+}
+
+/// One account's reads of this tick: one snapshot for the planner, the gates
+/// and the plans' expected revision.
+struct AccountRead {
+    key: AccountKey,
+    policy: PlanPolicy,
+    view: CapitalView,
+    lots: Vec<OpenLot>,
+}
+
+/// What one tick commits, gathered as the producers answer.
+#[derive(Default)]
+struct Gathered {
+    no_trades: Vec<NoTradeRecord>,
+    families: Vec<FamilyFact>,
+    allocations: Vec<AllocationCommit>,
+    /// `(account id, link)`.
+    links: Vec<(String, TapeLink)>,
+    positions: BTreeSet<String>,
+    exits: Vec<ExecutionPlan>,
+    entries: Vec<ExecutionPlan>,
+    cancels: Vec<CancelRequest>,
+    /// Lots a management plan was decided for.
+    planned_lots: BTreeSet<String>,
+    /// Accounts with a link or a plan: each needs an open run.
+    accounts: BTreeSet<String>,
+}
+
+/// The Shadow runner (module doc).
+pub struct Runner {
+    accounts: Vec<Account>,
+    release_identity: String,
+    mode: ExecutionMode,
+    trial: TrialProvenance,
+    active: ActiveSet,
+    capabilities: CapabilityRegistry,
+    composition: RuntimeComposition,
+    /// The facts derived from common truth (`derive.rs`); `None` when no
+    /// derived fact is declared ([`Derivations::facts`]).
+    derivation: Option<Derivation>,
+    /// The `tape_from_ns` the derivation runs under.
+    tape_from_ns: Option<i64>,
+    queue_capacity: usize,
+    bars: BarStore,
+    scan: ScanRuntime,
+    manage: ManageRuntime,
+    /// The engine sequence cursor, and its value as last committed.
+    seq: u64,
+    committed_seq: u64,
+    tick_seq: u64,
+    sources: BTreeMap<String, Slot>,
+    /// The lake root the daily feeds are reopened under.
+    lake_root: Option<PathBuf>,
+    /// The engine instant the daily feeds were last probed at.
+    daily_probed_ns: Option<i64>,
+    inputs: Box<dyn DecisionInputs>,
+    quotes: Box<dyn QuoteSource>,
+    /// The candidate records as last committed (or read at boot), and their
+    /// row versions.
+    committed: BTreeMap<String, CandidateRecordWire>,
+    candidate_versions: BTreeMap<String, u64>,
+    position_versions: BTreeMap<String, u64>,
+    execution_cursor: u64,
+    runs: BTreeMap<String, RunState>,
+    /// The latest Family per instrument, mirrored from what the scan took.
+    families: BTreeMap<String, FamilyFact>,
+    /// Instrument → market, from the views.
+    markets: BTreeMap<String, MarketId>,
+    /// Instrument → its latest execution-critical market event.
+    market_events: BTreeMap<String, i64>,
+    /// Market code → the capabilities whose age is the market event.
+    critical: BTreeMap<&'static str, BTreeSet<CapabilityId>>,
+    closes: BTreeMap<String, i64>,
+    backlog: VecDeque<NormalizedFact>,
+    /// `STEP` records common truth applied and no commit carried yet.
+    pending_steps: Vec<serde_json::Value>,
+    /// Decision inputs a refused tick applied, to apply again.
+    pending: Option<InjectedWire>,
+    /// Lake generations read by inputs no commit carried yet.
+    unrecorded: Generations,
+    /// Lake generations the history warmup read.
+    history: Generations,
+    exits_first: bool,
+    /// A commit failed and the scan and management have not been restored
+    /// from the file since: the next tick restores them before anything else.
+    resync_due: bool,
+    /// The carry state of the last commit (`Null` before the first).
+    last_carry: serde_json::Value,
+    /// Runs whose seal the host refused in this process: not asked again.
+    seal_refused: BTreeSet<String>,
+}
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+/// Common truth's time: the wall instant on both axes (module doc, "The
+/// journal").
+const fn truth_time(now: Time) -> Time {
+    Time {
+        monotonic_ns: now.unix_ns,
+        unix_ns: now.unix_ns,
+    }
+}
+
+/// The instant every source input is due by, for skipping what the journal
+/// already applied.
+const FAR: Time = Time {
+    monotonic_ns: i64::MAX,
+    unix_ns: i64::MAX,
+};
+
+fn decision_pit(at_ns: i64) -> Result<Pit4> {
+    Ok(Pit4::new(at_ns, at_ns, at_ns, at_ns)?)
+}
+
+fn composition(error: impl core::fmt::Display) -> HostError {
+    HostError::Composition(error.to_string())
+}
+
+/// An engine duration, `None` when the monotonic clock went back — no
+/// sample, rather than a sample of zero.
+fn elapsed(from: i64, to: i64) -> Option<u64> {
+    u64::try_from(to.checked_sub(from)?).ok()
+}
+
+fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
+    local_datetime(at_ns, market_tz(market)).date_naive()
+}
+
+/// The session of `date` on `calendar`, `None` when the day is closed.
+fn session_on(calendar: &dyn MarketCalendar, date: NaiveDate) -> Result<Option<Session>> {
+    let Some(interval) = session_interval(Timeframe::D1, calendar, date).map_err(composition)?
+    else {
+        return Ok(None);
+    };
+    let mut over_ns = interval.end_ns;
+    for _ in 0..=24 * 60 {
+        match calendar.session_state(over_ns).map_err(composition)? {
+            SessionState::OpenAuction | SessionState::Regular | SessionState::CloseAuction => {
+                over_ns = over_ns
+                    .checked_add(MINUTE_NS)
+                    .ok_or_else(|| composition("session end overflows"))?;
+            }
+            _ => {
+                return Ok(Some(Session {
+                    date,
+                    open_ns: interval.start_ns,
+                    close_ns: interval.end_ns,
+                    over_ns,
+                }));
+            }
+        }
+    }
+    Err(composition(format!("the session of {date} never ends")))
+}
+
+/// The session `at_ns` belongs to: today's until it is over, else the next
+/// trading day's.
+fn session_of(calendar: &dyn MarketCalendar, at_ns: i64) -> Result<Session> {
+    let today = local_date(calendar.market(), at_ns);
+    for offset in 0..=SESSION_SEARCH_DAYS {
+        let date = today
+            .checked_add_days(Days::new(offset))
+            .ok_or_else(|| composition("session date overflows"))?;
+        if let Some(session) = session_on(calendar, date)?
+            && at_ns < session.over_ns
+        {
+            return Ok(session);
+        }
+    }
+    Err(composition(format!(
+        "no {} trading day within {SESSION_SEARCH_DAYS} days of {today}",
+        calendar.market()
+    )))
+}
+
+/// The session date a run id names (`run:<account>:<YYYY-MM-DD>`).
+fn run_session(run_id: &str) -> Option<NaiveDate> {
+    run_id.rsplit_once(':')?.1.parse().ok()
+}
+
+fn run_id(account: &str, session: NaiveDate) -> String {
+    format!("run:{account}:{session}")
+}
+
+/// The ingest instant sources are merged on, and an input is due at.
+fn input_instant(input: &RuntimeInput, now: Time) -> i64 {
+    match input {
+        RuntimeInput::Fact { fact } => fact.ingested_at_ns,
+        _ => now.unix_ns,
+    }
+}
+
+/// Local midnight of `at_ns`'s date in `market`: where today's journal
+/// starts (module doc, "Boot").
+fn day_start(market: MarketId, at_ns: i64) -> Result<i64> {
+    local_date(market, at_ns)
+        .and_hms_opt(0, 0, 0)
+        .and_then(|midnight| midnight.and_local_timezone(market_tz(market)).earliest())
+        .and_then(|midnight| midnight.timestamp_nanos_opt())
+        .ok_or_else(|| composition(format!("no {market} midnight before {at_ns}")))
+}
+
+/// The daily partition of `month`'s first day, below the lake's `bars`
+/// dataset: `market=<M>/tf=D1/period=YYYY-MM`.
+fn daily_partition(market: MarketId, month: NaiveDate) -> Result<String> {
+    let path = bars_partition(market, Timeframe::D1, &month.to_string()).map_err(composition)?;
+    let prefix = format!("{LAKE_CANONICAL}/{BARS_DATASET}/");
+    path.strip_prefix(&prefix)
+        .map(str::to_owned)
+        .ok_or_else(|| composition(format!("{path} is not below {prefix}")))
+}
+
+/// The first day of the month of `at_ns` in `market`, and of the month before.
+fn months_of(market: MarketId, at_ns: i64) -> Result<[NaiveDate; 2]> {
+    let first = local_date(market, at_ns)
+        .with_day(1)
+        .ok_or_else(|| composition("a month without a first day"))?;
+    let before = first
+        .checked_sub_months(Months::new(1))
+        .ok_or_else(|| composition(format!("no month before {first}")))?;
+    Ok([first, before])
+}
+
+/// The committed generation `CURRENT` names for a `bars` partition; `None`
+/// when nothing was ever committed there.
+fn current_generation(root: &Path, partition: &str) -> Result<Option<u64>> {
+    let dir =
+        stock_lake::layout::partition_dir(root, BARS_DATASET, partition).map_err(composition)?;
+    stock_lake::layout::read_current(&dir).map_err(composition)
+}
+
+/// The last view of each instrument, by delivery sequence.
+fn last_views(views: &[TruthView]) -> BTreeMap<&str, &TruthView> {
+    let mut last: BTreeMap<&str, &TruthView> = BTreeMap::new();
+    for view in views {
+        let held = last.entry(view.instrument.as_str()).or_insert(view);
+        if view.delivery_seq > held.delivery_seq {
+            *held = view;
+        }
+    }
+    last
+}
+
+fn quote_state(quote: Option<PreflightQuote>, now_ns: i64, max_age_ns: i64) -> QuoteState {
+    match quote {
+        None => QuoteState::Absent,
+        Some(quote)
+            if quote.quality() == Quality::Healthy
+                && quote.as_of_ns() <= now_ns
+                && now_ns.saturating_sub(quote.as_of_ns()) <= max_age_ns =>
+        {
+            QuoteState::Usable
+        }
+        Some(_) => QuoteState::Unusable,
+    }
+}
+
+fn execution_fact(record: &ExecutionEventRecord) -> ExecutionFact {
+    ExecutionFact {
+        causal_seq: record.causal_seq,
+        event_id: record.event_id.clone(),
+        intent_id: record.intent_id.clone(),
+        account_id: record.account_id.clone(),
+        instrument_id: record.instrument_id.clone(),
+        side: record.side,
+        event: record.event.clone(),
+        occurred_at_ns: record.occurred_at_ns,
+        order_id: record.order_id.clone(),
+        state: record.state,
+        cumulative_filled: record.cumulative_filled,
+        remaining: record.remaining,
+        cancelled: record.cancelled,
+    }
+}
+
+/// Protective exits first, then every other exit, each group in the order it
+/// was decided.
+fn protective_first(mut exits: Vec<ExecutionPlan>) -> Vec<ExecutionPlan> {
+    exits.sort_by_key(|plan| plan.purpose != Purpose::ProtectiveExit);
+    exits
+}
+
+/// `<id>@<version>` of every pinned policy under `section.`, joined by `+`;
+/// `own` when the section pins none.
+fn policy_version(package: &VerifiedPackage, section: &str, own: &str) -> String {
+    let prefix = format!("{section}.");
+    let pins: Vec<String> = package
+        .compiled
+        .frozen
+        .ir
+        .policy_refs
+        .iter()
+        .filter(|(path, _)| path.starts_with(&prefix))
+        .map(|(_, pin)| format!("{}@{}", pin.id, pin.version))
+        .collect();
+    if pins.is_empty() {
+        own.to_owned()
+    } else {
+        pins.join("+")
+    }
+}
+
+impl Runner {
+    // ── boot ─────────────────────────────────────────────────────────────────
+
+    /// Boots the runner on `host` at `now` (module doc, "Boot").
+    ///
+    /// `host` is `&mut` for `note_state_recovered`, the one write boot does;
+    /// every other call is a read. Refused: another mode than Shadow, no
+    /// account, two accounts of one market, a fee schedule of another market,
+    /// a blank release identity or trial provenance, a non-positive quote
+    /// tolerance, an account the runtime never initialized, a lake feed or a
+    /// daily feed without a lake root, a daily feed of a market no account
+    /// trades or two of one market, a daily feed whose month and the month
+    /// before hold no committed generation, a source name taken twice or
+    /// reserved, a source whose bytes are not the ones the journal counted (a
+    /// daily feed's other generation is spliced instead), a weekly roll-up or
+    /// a derivation common truth or the bar store cannot run, and a journal
+    /// that does not replay.
+    pub fn boot(host: &mut HostService, mut config: RunnerConfig, now: Time) -> Result<Runner> {
+        if config.mode != ExecutionMode::Shadow {
+            return Err(HostError::Contract("the runner runs Shadow only"));
+        }
+        if config.release_identity.trim().is_empty() {
+            return Err(HostError::Contract("the runner needs a release identity"));
+        }
+        let provenance = &config.trial;
+        if [
+            &provenance.universe_snapshot,
+            &provenance.corporate_action_revision,
+            &provenance.execution_model_version,
+            &provenance.cost_model_version,
+            &provenance.preregistered_change_axis,
+        ]
+        .iter()
+        .any(|axis| axis.trim().is_empty())
+        {
+            return Err(HostError::Contract(
+                "every axis of the trial provenance is stated",
+            ));
+        }
+        if config.accounts.is_empty() {
+            return Err(HostError::Contract("the runner needs an account"));
+        }
+        if config.quote_max_age_ns <= 0 {
+            return Err(HostError::Contract("the quote tolerance must be positive"));
+        }
+        let mut markets = BTreeSet::new();
+        let mut accounts = Vec::with_capacity(config.accounts.len());
+        for account in std::mem::take(&mut config.accounts) {
+            if !markets.insert(account.key.market().code()) {
+                return Err(HostError::Contract("one account per market"));
+            }
+            if account.fees.market() != account.key.market() {
+                return Err(HostError::Contract(
+                    "an account's fee schedule is another market's",
+                ));
+            }
+            accounts.push(Account {
+                policy: PlanPolicy::v1(account.fees, config.quote_max_age_ns)
+                    .map_err(composition)?,
+                key: account.key,
+            });
+        }
+        let mut daily_markets = BTreeSet::new();
+        for feed in &config.daily_feeds {
+            if !markets.contains(feed.market.code()) {
+                return Err(HostError::Contract("a daily feed's market has no account"));
+            }
+            if !daily_markets.insert(feed.market.code()) {
+                return Err(HostError::Contract("one daily feed per market"));
+            }
+        }
+        let ctx = crate::packages::context(now.unix_ns)
+            .map_err(|error| composition(format!("compile context: {error}")))?;
+        let active = host.active_set(&ctx)?;
+        let capabilities = capability::builtin();
+        let state = host.runner_state()?;
+        let mut openings = BTreeMap::new();
+        for account in &accounts {
+            let view = host.capital_view(&account.key, now)?;
+            openings.insert(account.key.account_id().to_owned(), view);
+        }
+        let newest = match state.last_journal_seq {
+            None => None,
+            Some(seq) => Some(newest_carry(host, seq)?),
+        };
+        let last_carry = match &newest {
+            Some((carry, _)) => serde_json::to_value(carry)?,
+            None => serde_json::Value::Null,
+        };
+        let committed_at = newest.as_ref().map(|(_, at)| at.unix_ns);
+        let carry = newest.map(|(carry, _)| carry).unwrap_or_default();
+
+        let boot =
+            BootInputs::load(&config.boot.bytes, &config.boot.sha256).map_err(composition)?;
+        let queue_capacity = boot.config().queue_capacity;
+        let mut bars = BarStore::from_capabilities(&capabilities);
+        for account in &accounts {
+            bars = bars
+                .with_calendar(boot.calendar_handle(account.key.market()))
+                .map_err(composition)?;
+        }
+        for (timeframe, depth) in lane_depths(&active) {
+            if bars.capacity(timeframe).is_none_or(|held| held < depth) {
+                bars = bars.with_capacity(timeframe, depth).map_err(composition)?;
+            }
+        }
+        let critical = critical_capabilities(&boot, &active, &accounts);
+
+        let mut history = Generations::new();
+        if !config.history.is_empty() {
+            let root = config
+                .lake_root
+                .as_deref()
+                .ok_or(HostError::Contract("lake history needs a lake root"))?;
+            let scratch =
+                BootInputs::load(&config.boot.bytes, &config.boot.sha256).map_err(composition)?;
+            history = warm_history(
+                scratch,
+                config.bar_lanes.as_ref(),
+                root,
+                &config.history,
+                &mut bars,
+            )?;
+        }
+
+        // Today's journal: from local midnight in every account's market.
+        let mut window = i64::MAX;
+        for account in &accounts {
+            window = window.min(day_start(account.key.market(), now.unix_ns)?);
+        }
+        let first = host.runner_journal(window, 0, JOURNAL_PAGE)?;
+        let mut start = window.min(now.unix_ns);
+        for entry in &first {
+            if let Ok(Record::Step { now: step, .. }) = parse_record(entry) {
+                start = start.min(step.unix_ns);
+                break;
+            }
+        }
+        // The daily history the replayed views could see, and no later day.
+        if let Some(daily) = config.daily.as_mut() {
+            daily.backfill(&mut bars, start)?;
+        }
+        let mut truth = RuntimeComposition::new(
+            boot,
+            Time {
+                monotonic_ns: start,
+                unix_ns: start,
+            },
+        )
+        .map_err(composition)?;
+        if let Some(lanes) = &config.bar_lanes {
+            truth = truth
+                .with_bar_lanes(&lanes.timeframes, lanes.policy)
+                .map_err(composition)?;
+        }
+        if config.derivations.weekly_from_daily {
+            truth = truth.with_weekly_from_daily().map_err(composition)?;
+        }
+        let mut derivation = None;
+        let mut tape_from_ns = None;
+        if !config.derivations.facts.is_empty() {
+            truth = truth
+                .with_derived_facts(&config.derivations.facts)
+                .map_err(composition)?;
+            // A feed that resumes where the journal stops continues the tape
+            // the journal's runner derived under; one that starts after it
+            // left a gap the journal cannot fill.
+            let tape_from = match (carry.tape_from_ns, committed_at) {
+                (Some(carried), Some(at)) if config.derivations.tape_from_ns <= at => carried,
+                _ => config.derivations.tape_from_ns,
+            };
+            derivation = Some(Derivation::new(&truth, &bars, tape_from).map_err(composition)?);
+            tape_from_ns = Some(tape_from);
+        }
+
+        let mut sources = BTreeMap::new();
+        let mut daily_generations = Vec::new();
+        for feed in &config.feeds {
+            let root = config
+                .lake_root
+                .as_deref()
+                .ok_or(HostError::Contract("a lake feed needs a lake root"))?;
+            let source = LakeReplaySource::open(
+                root,
+                &feed.partition,
+                &feed.route,
+                feed.provider.clone(),
+                feed.ingest,
+            )
+            .map_err(composition)?;
+            insert_source(
+                &mut sources,
+                format!("{LAKE_PREFIX}{}", feed.partition),
+                Box::new(source),
+                None,
+            )?;
+        }
+        for feed in &config.daily_feeds {
+            let root = config
+                .lake_root
+                .as_deref()
+                .ok_or(HostError::Contract("a daily feed needs a lake root"))?;
+            let (source, daily) = open_daily(root, feed, truth.boot.calendar(feed.market), now)?;
+            insert_source(
+                &mut sources,
+                format!("{DAILY_PREFIX}{}", feed.market.code()),
+                Box::new(source),
+                Some(daily),
+            )?;
+        }
+        for named in std::mem::take(&mut config.sources) {
+            if named.name.trim().is_empty()
+                || named.name == BACKLOG_SOURCE
+                || named.name == CALENDAR_SOURCE
+                || named.name.starts_with(LAKE_PREFIX)
+                || named.name.starts_with(DAILY_PREFIX)
+            {
+                return Err(HostError::Contract("a source name is blank or reserved"));
+            }
+            insert_source(&mut sources, named.name, named.source, None)?;
+        }
+        // The daily feeds' facts an earlier day applied: today's journal does
+        // not hold them, and common truth needs them (module doc, "Boot").
+        let mut earlier = Vec::new();
+        for (name, slot) in &mut sources {
+            let Some(cursor) = carry.sources.get(name) else {
+                continue;
+            };
+            slot.watermark_ns = cursor.watermark_ns;
+            let taken = if cursor.provenance == slot.provenance {
+                // Only a daily feed's are kept: a day of prints is not.
+                let mut taken = Vec::new();
+                for _ in 0..cursor.next {
+                    let input = slot.source.next(FAR).map_err(composition)?.ok_or_else(|| {
+                        composition(format!(
+                            "source {name} holds fewer inputs than the journal applied"
+                        ))
+                    })?;
+                    if slot.daily.is_some() {
+                        taken.push(input);
+                    }
+                }
+                slot.next = cursor.next;
+                taken
+            } else if slot.daily.is_some() {
+                // Another generation of the feed than the journal counted:
+                // spliced at the watermark, as a running feed is.
+                slot.splice_at_watermark()?
+            } else {
+                return Err(composition(format!(
+                    "source {name} is not the bytes the journal counted"
+                )));
+            };
+            if let Some(daily) = &slot.daily {
+                let before: Vec<RuntimeInput> = taken
+                    .into_iter()
+                    .filter(|input| {
+                        matches!(input, RuntimeInput::Fact { fact } if fact.ingested_at_ns < window)
+                    })
+                    .collect();
+                if !before.is_empty()
+                    && let Some(generation) = &slot.generation
+                {
+                    daily_generations.push((daily.feed.market.code(), generation.clone()));
+                }
+                earlier.extend(before);
+            }
+        }
+
+        let scan = restore_scan(&active, &capabilities, &state)?;
+        let manage = restore_manage(&active, &state)?;
+        if let Some(checkpoint) = &carry.checkpoint {
+            config.inputs.resume(checkpoint)?;
+        }
+        let execution_cursor = match state.last_journal_seq {
+            Some(_) => carry.execution_cursor,
+            None => state
+                .positions
+                .iter()
+                .map(|stored| stored.applied_cursor)
+                .min()
+                .unwrap_or(0),
+        };
+
+        let mut runner = Runner {
+            accounts,
+            release_identity: config.release_identity,
+            mode: config.mode,
+            trial: config.trial,
+            active,
+            capabilities,
+            composition: truth,
+            derivation,
+            tape_from_ns,
+            queue_capacity,
+            bars,
+            scan,
+            manage,
+            seq: state.issued_seq,
+            committed_seq: state.issued_seq,
+            tick_seq: state.last_tick_seq,
+            sources,
+            lake_root: config.lake_root,
+            daily_probed_ns: Some(now.monotonic_ns),
+            inputs: config.inputs,
+            quotes: config.quotes,
+            committed: committed_records(&state),
+            candidate_versions: candidate_versions(&state),
+            position_versions: position_versions(&state),
+            execution_cursor,
+            runs: BTreeMap::new(),
+            families: families_of(&state),
+            markets: BTreeMap::new(),
+            market_events: BTreeMap::new(),
+            critical,
+            closes: carry.session_closes.clone(),
+            backlog: carry.backlog.iter().cloned().collect(),
+            pending_steps: Vec::new(),
+            pending: carry.pending.clone(),
+            unrecorded: Generations::new(),
+            history,
+            exits_first: false,
+            resync_due: false,
+            last_carry,
+            seal_refused: BTreeSet::new(),
+        };
+        runner.warm_daily(earlier, &daily_generations, window)?;
+        runner.replay(host, window, first)?;
+        runner.adopt_runs(&state, &carry, &openings, now)?;
+        runner.release_unplanned(&openings, now)?;
+        host.note_state_recovered(now)?;
+        Ok(runner)
+    }
+
+    /// Applies every `STEP` recorded since `window` to common truth, the bar
+    /// store and the derivation — the tick's own drain ([`Runner::drain_truth`])
+    /// — deciding nothing.
+    fn replay(
+        &mut self,
+        host: &HostService,
+        window: i64,
+        mut page: Vec<JournalEntry>,
+    ) -> Result<()> {
+        // What the ticks reported already; replayed, it is the same again.
+        let mut reported = Vec::new();
+        // The daily bars knowable before today were warmed once already
+        // ([`Runner::warm_daily`]); a daily bar applied twice would reach the
+        // weekly roll-up twice, which refuses days of weeks it no longer
+        // corrects.
+        let daily_routes: BTreeSet<String> = self
+            .sources
+            .values()
+            .filter_map(|slot| slot.daily.as_ref().map(|daily| daily.feed.route.clone()))
+            .collect();
+        let warmed = |input: &RuntimeInput| {
+            matches!(input, RuntimeInput::Fact { fact }
+                if fact.ingested_at_ns < window && daily_routes.contains(&fact.route))
+        };
+        while let Some(last) = page.last().map(|entry| entry.journal_seq) {
+            for entry in &page {
+                let Record::Step {
+                    now,
+                    inputs,
+                    drained,
+                    ..
+                } = parse_record(entry)?
+                else {
+                    continue;
+                };
+                let at = truth_time(now);
+                for journaled in inputs {
+                    if warmed(&journaled.input) {
+                        continue;
+                    }
+                    let applied = self.composition.apply(journaled.input.clone(), at);
+                    let agrees = matches!(
+                        (&journaled.outcome, &applied),
+                        (Outcome::Refused { .. }, Err(_))
+                            | (Outcome::Applied | Outcome::Backpressured { .. }, Ok(_))
+                    );
+                    if !agrees {
+                        return Err(composition(format!(
+                            "journal entry {} does not replay: an input of {} was {:?}",
+                            entry.journal_seq, journaled.source, journaled.outcome
+                        )));
+                    }
+                    if let (
+                        RuntimeInput::SessionClose {
+                            market,
+                            session_close_ns,
+                        },
+                        Ok(_),
+                    ) = (&journaled.input, &applied)
+                    {
+                        self.closes
+                            .insert(market.code().to_owned(), *session_close_ns);
+                    }
+                }
+                if drained {
+                    self.drain_truth(at, &mut reported)?;
+                }
+            }
+            page = host.runner_journal(window, last, JOURNAL_PAGE)?;
+        }
+        Ok(())
+    }
+
+    /// Warms common truth with the daily feeds' facts knowable before today
+    /// that the journal's runner applied (module doc, "Boot"): before today's
+    /// journal is replayed, at its start, through the tick's own drain (bar
+    /// store, derivation), journaling nothing — an earlier day's journal holds
+    /// most of them, and today's decisions read the latest of them. Today's
+    /// replay skips the ones today's journal holds as well, so each is applied
+    /// once. A fact common truth refuses was refused when it was first
+    /// applied. The generations they come from are the run's reads.
+    fn warm_daily(
+        &mut self,
+        facts: Vec<RuntimeInput>,
+        generations: &[(&'static str, String)],
+        at_ns: i64,
+    ) -> Result<()> {
+        let at = Time {
+            monotonic_ns: at_ns,
+            unix_ns: at_ns,
+        };
+        let mut refused = Vec::new();
+        let mut queue: VecDeque<RuntimeInput> = facts.into();
+        let mut drained = false;
+        while let Some(input) = queue.pop_front() {
+            let Ok(returned) = self.composition.apply(input, at) else {
+                continue;
+            };
+            if returned.is_empty() {
+                drained = false;
+                continue;
+            }
+            // A full queue: drain it and offer the facts again, once.
+            if drained {
+                return Err(composition("a drained queue refused a daily fact again"));
+            }
+            self.drain_truth(at, &mut refused)?;
+            drained = true;
+            for fact in returned.into_iter().rev() {
+                queue.push_front(RuntimeInput::Fact { fact });
+            }
+        }
+        self.drain_truth(at, &mut refused)?;
+        for (market, generation) in generations {
+            self.unrecorded
+                .entry(market)
+                .or_default()
+                .insert(generation.clone());
+        }
+        Ok(())
+    }
+
+    /// Adopts the open runs of the configured accounts — the latest opened per
+    /// account — with the generations and the trial declarations their carry
+    /// holds; a package of the active set the run has not declared joins it
+    /// now.
+    fn adopt_runs(
+        &mut self,
+        state: &RunnerState,
+        carry: &CarryState,
+        openings: &BTreeMap<String, CapitalView>,
+        now: Time,
+    ) -> Result<()> {
+        for run in &state.open_runs {
+            let Some(view) = openings.get(&run.account_id) else {
+                continue;
+            };
+            let market = view.market;
+            let session = match run_session(&run.run_id) {
+                Some(date) => date,
+                None => {
+                    session_of(
+                        self.composition.boot.calendar(market),
+                        run.opened_at_ns.min(now.unix_ns),
+                    )?
+                    .date
+                }
+            };
+            let held = carry.runs.get(&run.run_id).cloned().unwrap_or_default();
+            let mut generations = held.generations;
+            if let Some(history) = self.history.get(market.code()) {
+                generations.extend(history.iter().cloned());
+            }
+            let mut trials = held.trials;
+            for joined in self.declare(market, now.unix_ns) {
+                if !trials.iter().any(|declared| {
+                    declared.strategy_id == joined.strategy_id
+                        && declared.package_hash == joined.package_hash
+                }) {
+                    trials.push(joined);
+                }
+            }
+            let adopted = RunState {
+                run_id: run.run_id.clone(),
+                session,
+                opened_at_ns: run.opened_at_ns,
+                opening: opening_of(view)?,
+                generations,
+                trials,
+            };
+            match self.runs.get(&run.account_id) {
+                Some(held) if held.opened_at_ns >= adopted.opened_at_ns => {}
+                _ => {
+                    self.runs.insert(run.account_id.clone(), adopted);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `TRIGGERED` without its intent registered goes back to `WATCH`
+    /// (`WAVE2_CONTRACT` §6); the move commits with the first tick.
+    fn release_unplanned(
+        &mut self,
+        openings: &BTreeMap<String, CapitalView>,
+        now: Time,
+    ) -> Result<()> {
+        let registered: BTreeSet<&str> = openings
+            .values()
+            .flat_map(|view| view.registered_intents.iter().map(String::as_str))
+            .collect();
+        let unplanned: Vec<CandidateId> = self
+            .scan
+            .candidates()
+            .iter()
+            .filter(|record| record.is_open() && record.entry() == Some(EntryState::Triggered))
+            .filter(|record| {
+                let decided = record
+                    .last_step_at_ns()
+                    .unwrap_or(record.created().decision_at_ns());
+                !registered.contains(entry_intent_id(record.id(), decided).as_str())
+            })
+            .map(|record| record.id().clone())
+            .collect();
+        let at = decision_pit(now.unix_ns)?;
+        for candidate in unplanned {
+            self.scan
+                .release_trigger(&candidate, RESTART_RELEASE, at)
+                .map_err(|error| composition(format!("{}: {error}", error.code())))?;
+        }
+        Ok(())
+    }
+
+    // ── observation ──────────────────────────────────────────────────────────
+
+    /// The scan, as it stands.
+    pub fn scan(&self) -> &ScanRuntime {
+        &self.scan
+    }
+
+    /// Management, as it stands.
+    pub fn manage(&self) -> &ManageRuntime {
+        &self.manage
+    }
+
+    /// The bar store.
+    pub fn bars(&self) -> &BarStore {
+        &self.bars
+    }
+
+    /// Common truth, as it stands — derived facts included
+    /// (`RuntimeComposition::view`).
+    pub fn truth(&self) -> &RuntimeComposition {
+        &self.composition
+    }
+
+    /// The last committed tick's number.
+    pub const fn tick_seq(&self) -> u64 {
+        self.tick_seq
+    }
+
+    /// The engine sequence cursor.
+    pub const fn issued_seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// The run an account's links go to, when one is open.
+    pub fn run_of(&self, account_id: &str) -> Option<&str> {
+        self.runs.get(account_id).map(|run| run.run_id.as_str())
+    }
+
+    /// The next tick runs exits first (a refusal before it).
+    pub const fn exits_first(&self) -> bool {
+        self.exits_first
+    }
+
+    // ── one tick ─────────────────────────────────────────────────────────────
+
+    /// Runs one tick (module doc, "One tick").
+    ///
+    /// A commit error other than the host's refusal is returned after the scan
+    /// and management were restored from the file (module doc, "Refusals");
+    /// every other error is returned as it arose, and the next tick starts
+    /// from the state the last commit left.
+    pub fn tick(
+        &mut self,
+        host: &mut HostService,
+        clock: &mut impl Clock,
+        budget: TickBudget,
+    ) -> Result<TickReport> {
+        if budget.inputs == 0 || budget.inputs > self.queue_capacity {
+            return Err(HostError::Contract(
+                "a tick applies 1..=queue_capacity inputs",
+            ));
+        }
+        if self.resync_due {
+            self.resync(host)?;
+        }
+        let now = clock.sample()?;
+        let at = decision_pit(now.unix_ns)?;
+        let exits_first = self.exits_first;
+        let mut report = TickReport::new(now, exits_first);
+        let tick_seq = self
+            .tick_seq
+            .checked_add(1)
+            .ok_or(HostError::Contract("tick numbers are exhausted"))?;
+
+        // ① ② ③ inputs, journal, drain — the derivations included.
+        self.probe_daily(now, &mut report);
+        let applied = self.drain_inputs(now, budget, &mut report)?;
+        let drained = !applied.is_empty();
+        let views = if drained {
+            let truth = self.drain_truth(truth_time(now), &mut report.refusals)?;
+            report.bar_refusals += truth.bar_refusals;
+            report.derived = truth.derived;
+            truth.views
+        } else {
+            Vec::new()
+        };
+        report.inputs = applied.len();
+        report.views = views.len();
+        let mut gathered = Gathered::default();
+
+        // ④ one read of every account, and the execution events.
+        let reads = self.read_accounts(host, now)?;
+        let events_mono = clock.sample()?.monotonic_ns;
+        let (execution_cursor, filled) = self.execution(host, at, &mut gathered, &mut report)?;
+
+        // ⑤ management of the lots already open, before any new risk.
+        self.manage_step(host, &views, &reads, at, &mut gathered, &mut report)?;
+
+        // ⑥ decision inputs and the scan.
+        let mut decisions = None;
+        let mut drafts = Vec::new();
+        if !exits_first {
+            let injected = self.decision_inputs(&views, at, &mut report)?;
+            decisions = Some(InjectedWire::of(&injected));
+            self.apply_injected(injected, at, &mut gathered, &mut drafts, &mut report);
+            match self.scan.on_timer(at, self.seq) {
+                Ok(outputs) => self.scan_outputs(outputs, &mut gathered, &mut drafts, &mut report),
+                Err(error) => report.refuse("scan.on_timer", error.code(), &error),
+            }
+            let mut seq = self.seq;
+            match self.scan.on_views(&views, &self.bars, &mut seq, at) {
+                Ok(outputs) => {
+                    self.seq = seq;
+                    self.scan_outputs(outputs, &mut gathered, &mut drafts, &mut report);
+                }
+                Err(error) => report.refuse("scan.on_views", error.code(), &error),
+            }
+            if !views.is_empty() {
+                report
+                    .reaction_ns
+                    .extend(elapsed(now.monotonic_ns, clock.sample()?.monotonic_ns));
+            }
+        }
+
+        // ⑦ one planner batch per account, in the room the exits left.
+        if !drafts.is_empty() {
+            let frames = u64::try_from(gathered.exits.len() + gathered.cancels.len())
+                .map_err(|_| HostError::Contract("a tick's frames overflow"))?;
+            let room = usize::try_from(host.outbox_room()?.saturating_sub(frames))
+                .map_err(|_| HostError::Contract("the outbox room overflows"))?;
+            self.plan_entries(
+                &drafts,
+                &views,
+                &reads,
+                room,
+                at,
+                &mut gathered,
+                &mut report,
+            )?;
+        }
+
+        // ⑧ one commit.
+        let step = if drained || decisions.as_ref().is_some_and(|d| !d.is_empty()) {
+            Some(serde_json::to_value(Record::Step {
+                rule: JOURNAL_RULE.to_owned(),
+                tick_seq,
+                now,
+                inputs: applied,
+                drained,
+                decisions: decisions.clone().filter(|d| !d.is_empty()),
+            })?)
+        } else {
+            None
+        };
+        let openings = self.open_runs(&reads, &gathered, now)?;
+        let carry = self.carry_state(execution_cursor, &openings);
+        let carry_value = serde_json::to_value(&carry)?;
+        let (candidates, positions) = self.rows(&gathered)?;
+        let needed = step.is_some()
+            || !self.pending_steps.is_empty()
+            || carry_value != self.last_carry
+            || self.seq != self.committed_seq
+            || !candidates.is_empty()
+            || !positions.is_empty()
+            || !gathered.no_trades.is_empty()
+            || !gathered.families.is_empty()
+            || !gathered.allocations.is_empty()
+            || !gathered.links.is_empty()
+            || !gathered.exits.is_empty()
+            || !gathered.entries.is_empty()
+            || !gathered.cancels.is_empty()
+            || !openings.is_empty();
+        if needed {
+            let mut journal = self.pending_steps.clone();
+            journal.extend(step.clone());
+            journal.push(serde_json::to_value(Record::Carry {
+                rule: JOURNAL_RULE.to_owned(),
+                tick_seq,
+                now,
+                state: carry,
+            })?);
+            let (exits, entries) = (gathered.exits.len(), gathered.entries.len());
+            let commit = self.commit_of(
+                tick_seq,
+                journal,
+                (candidates.clone(), positions.clone()),
+                &mut gathered,
+                &openings,
+            )?;
+            report.commit_digest = Some(digest(&serde_json::to_vec(&commit)?));
+            report.no_trades = commit.no_trades.len();
+            report.cancels = commit.cancels.len();
+            match host.commit_tick(commit, self.mode, now, CrashPoint::None) {
+                Ok(receipt) => {
+                    let committed_mono = clock.sample()?.monotonic_ns;
+                    self.committed(tick_seq, &receipt, &candidates, &positions);
+                    self.execution_cursor = execution_cursor;
+                    self.pending_steps.clear();
+                    if !exits_first {
+                        self.pending = None;
+                    }
+                    let unrecorded = std::mem::take(&mut self.unrecorded);
+                    for (account, run) in openings {
+                        self.runs.insert(account, run);
+                    }
+                    self.record_generations(&unrecorded);
+                    self.last_carry = carry_value;
+                    self.exits_first = false;
+                    let decided = gathered.planned_lots.intersection(&filled).count();
+                    if let Some(sample) = elapsed(events_mono, committed_mono) {
+                        report
+                            .position_ns
+                            .extend(std::iter::repeat_n(sample, decided));
+                    }
+                    report.exits = exits;
+                    report.entries = entries;
+                    report.tick_seq = Some(tick_seq);
+                    report.receipt = Some(receipt);
+                }
+                Err(error) => {
+                    self.defer(step, decisions, exits_first);
+                    let restored = self.resync(host);
+                    match error {
+                        HostError::Contract(reason) => {
+                            restored?;
+                            report.refused = Some(reason);
+                        }
+                        error => return Err(error),
+                    }
+                }
+            }
+        }
+
+        // ⑨ sessions over: seal and register trials.
+        self.seal_runs(host, now, &mut report)?;
+        Ok(report)
+    }
+
+    /// Reopens every daily feed whose partition holds a newer generation, or
+    /// whose month has turned to one that holds a generation ([`DailyFeed`]),
+    /// at most once per [`DAILY_PROBE_NS`] of the engine clock. A feed that
+    /// cannot be probed or reopened keeps its bytes and is reported; it is
+    /// probed again at the next round.
+    fn probe_daily(&mut self, now: Time, report: &mut TickReport) {
+        if self
+            .daily_probed_ns
+            .is_some_and(|at| now.monotonic_ns.saturating_sub(at) < DAILY_PROBE_NS)
+        {
+            return;
+        }
+        self.daily_probed_ns = Some(now.monotonic_ns);
+        let Some(root) = self.lake_root.clone() else {
+            return;
+        };
+        let names: Vec<String> = self
+            .sources
+            .iter()
+            .filter(|(_, slot)| slot.daily.is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in names {
+            if let Err(error) = self.reopen_daily(&root, &name, now) {
+                report.refuse(
+                    "daily_feed",
+                    "DAILY_FEED_NOT_REOPENED",
+                    format!("{name}: {error}"),
+                );
+            }
+        }
+    }
+
+    /// One daily feed's probe ([`Runner::probe_daily`]).
+    fn reopen_daily(&mut self, root: &Path, name: &str, now: Time) -> Result<()> {
+        let Some(daily) = self.sources.get(name).and_then(|slot| slot.daily.as_ref()) else {
+            return Ok(());
+        };
+        let market = daily.feed.market;
+        let [month, _] = months_of(market, now.unix_ns)?;
+        let current = daily_partition(market, month)?;
+        let target = if current != daily.partition && current_generation(root, &current)?.is_some()
+        {
+            current
+        } else if current_generation(root, &daily.partition)? != Some(daily.generation) {
+            daily.partition.clone()
+        } else {
+            return Ok(());
+        };
+        let feed = daily.feed.clone();
+        let source = LakeDailySource::open(
+            root,
+            &target,
+            &feed.route,
+            feed.provider.clone(),
+            feed.ingest,
+            self.composition.boot.calendar(market),
+        )
+        .map_err(composition)?;
+        let generation = source.provenance().generation;
+        let slot = self
+            .sources
+            .get_mut(name)
+            .ok_or(HostError::Contract("a probed daily feed vanished"))?;
+        slot.replace(
+            Box::new(source),
+            DailySlot {
+                feed,
+                partition: target,
+                generation,
+            },
+        )
+    }
+
+    /// Drains common truth at `at` and walks every view in delivery order:
+    /// into the bar store, then to the derivation, whose facts are published
+    /// and drained in turn, until a drain yields no view (module doc, step 3;
+    /// `derive.rs`). The derivation's refusal of a view, and a refused
+    /// publication, are reported in `refusals` and the drain goes on: a
+    /// derivation that refuses changes nothing, and replays refuse alike.
+    fn drain_truth(&mut self, at: Time, refusals: &mut Vec<String>) -> Result<Drained> {
+        let mut drained = Drained::default();
+        for _ in 0..DERIVE_ROUNDS {
+            let views = self.composition.drain(at).map_err(composition)?;
+            if views.is_empty() {
+                return Ok(drained);
+            }
+            let mut derived = Vec::new();
+            for view in &views {
+                drained.bar_refusals += self.observe_view(view);
+                if let Some(derivation) = self.derivation.as_mut() {
+                    match derivation.on_view(view, &self.bars) {
+                        Ok(facts) => derived.extend(facts),
+                        Err(error) => refusals.push(format!(
+                            "derive.on_view: DERIVATION_REFUSED: {} at {}: {error}",
+                            view.instrument, view.decision_at_ns
+                        )),
+                    }
+                }
+            }
+            drained.views.extend(views);
+            if derived.is_empty() {
+                return Ok(drained);
+            }
+            let count = derived.len();
+            if let Err(error) = self.composition.publish_derived(derived, at) {
+                refusals.push(format!(
+                    "derive.publish: DERIVED_FACTS_REFUSED: {count} facts: {error}"
+                ));
+                return Ok(drained);
+            }
+            drained.derived += count;
+        }
+        Err(composition(format!(
+            "the derivation still yields facts after {DERIVE_ROUNDS} drains"
+        )))
+    }
+
+    /// Steps ①–②: the backlog, the sources' due inputs merged on
+    /// availability, then the due session closes — at most `budget.inputs`,
+    /// each applied and journaled.
+    fn drain_inputs(
+        &mut self,
+        now: Time,
+        budget: TickBudget,
+        report: &mut TickReport,
+    ) -> Result<Vec<Journaled>> {
+        let mut journal = Vec::new();
+        let mut halted = false;
+        while journal.len() < budget.inputs
+            && !halted
+            && let Some(fact) = self.backlog.pop_front()
+        {
+            let input = RuntimeInput::Fact { fact };
+            let outcome = self.apply(input.clone(), now, report);
+            halted = matches!(outcome, Outcome::Backpressured { .. });
+            journal.push(Journaled {
+                source: BACKLOG_SOURCE.to_owned(),
+                index: None,
+                input,
+                outcome,
+            });
+        }
+        let mut exhausted = false;
+        while journal.len() < budget.inputs && !halted {
+            for slot in self.sources.values_mut() {
+                if slot.head.is_none() {
+                    slot.head = slot.source.next(now).map_err(composition)?;
+                }
+            }
+            // A head a splice drew ahead of its time waits until it is due.
+            let pick = self
+                .sources
+                .iter()
+                .filter_map(|(name, slot)| {
+                    slot.head
+                        .as_ref()
+                        .map(|input| (input_instant(input, now), name.clone()))
+                })
+                .filter(|(instant, _)| *instant <= now.unix_ns)
+                .min();
+            let Some((_, name)) = pick else {
+                exhausted = true;
+                break;
+            };
+            let slot = self
+                .sources
+                .get_mut(&name)
+                .ok_or(HostError::Contract("a picked source vanished"))?;
+            let input = slot
+                .head
+                .take()
+                .ok_or(HostError::Contract("a picked source has no input"))?;
+            let index = slot.next;
+            slot.next += 1;
+            if let RuntimeInput::Fact { fact } = &input {
+                slot.watermark_ns = Some(
+                    slot.watermark_ns
+                        .map_or(fact.available_at_ns, |mark| mark.max(fact.available_at_ns)),
+                );
+                if let Some(generation) = &slot.generation {
+                    self.unrecorded
+                        .entry(fact.market.code())
+                        .or_default()
+                        .insert(generation.clone());
+                }
+            }
+            let outcome = self.apply(input.clone(), now, report);
+            halted = matches!(outcome, Outcome::Backpressured { .. });
+            journal.push(Journaled {
+                source: name,
+                index: Some(index),
+                input,
+                outcome,
+            });
+        }
+        if exhausted && !halted {
+            let markets: Vec<MarketId> = self
+                .accounts
+                .iter()
+                .map(|account| account.key.market())
+                .collect();
+            for market in markets {
+                if journal.len() >= budget.inputs {
+                    break;
+                }
+                let Some(close_ns) = self.close_due(market, now)? else {
+                    continue;
+                };
+                let input = RuntimeInput::SessionClose {
+                    market,
+                    session_close_ns: close_ns,
+                };
+                let outcome = self.apply(input.clone(), now, report);
+                if !matches!(outcome, Outcome::Refused { .. }) {
+                    self.closes.insert(market.code().to_owned(), close_ns);
+                }
+                journal.push(Journaled {
+                    source: CALENDAR_SOURCE.to_owned(),
+                    index: None,
+                    input,
+                    outcome,
+                });
+            }
+        }
+        Ok(journal)
+    }
+
+    /// Applies one input to common truth; facts the queue hands back go to
+    /// the backlog.
+    fn apply(&mut self, input: RuntimeInput, now: Time, report: &mut TickReport) -> Outcome {
+        match self.composition.apply(input, truth_time(now)) {
+            Ok(returned) if returned.is_empty() => Outcome::Applied,
+            Ok(returned) => {
+                let count = returned.len();
+                self.backlog.extend(returned);
+                Outcome::Backpressured { returned: count }
+            }
+            Err(error) => {
+                report.refuse("composition.apply", "INPUT_REFUSED", &error);
+                Outcome::Refused {
+                    reason: error.to_string(),
+                }
+            }
+        }
+    }
+
+    /// The session close of `market` due at `now`, if it has not been applied.
+    fn close_due(&self, market: MarketId, now: Time) -> Result<Option<i64>> {
+        let calendar = self.composition.boot.calendar(market);
+        let Some(session) = session_on(calendar, local_date(market, now.unix_ns))? else {
+            return Ok(None);
+        };
+        let applied = self
+            .closes
+            .get(market.code())
+            .is_some_and(|closed| *closed >= session.close_ns);
+        Ok((session.close_ns <= now.unix_ns && !applied).then_some(session.close_ns))
+    }
+
+    /// Step ③'s observation of one view: into the bar store, and the
+    /// instrument's market and latest execution-critical event. Returns how
+    /// many bars the store refused.
+    fn observe_view(&mut self, view: &TruthView) -> usize {
+        let mut refused = 0;
+        for (_, outcome) in self.bars.observe(view) {
+            if let Err(error) = outcome
+                && !matches!(
+                    error,
+                    BarRejected::CapacityUnset(_) | BarRejected::CalendarBoundedTimeframe(_)
+                )
+            {
+                refused += 1;
+            }
+        }
+        self.markets.insert(view.instrument.clone(), view.market);
+        if let Some(critical) = self.critical.get(view.market.code())
+            && let Some(at_ns) = view.execution_market_event_ns(critical)
+        {
+            self.market_events.insert(view.instrument.clone(), at_ns);
+        }
+        refused
+    }
+
+    /// One capital view and the open lots of every account: the one snapshot
+    /// a tick plans, gates and expects its revision from, read at the instant
+    /// the tick commits at.
+    fn read_accounts(&self, host: &HostService, now: Time) -> Result<Vec<AccountRead>> {
+        let mut reads = Vec::with_capacity(self.accounts.len());
+        for account in &self.accounts {
+            reads.push(AccountRead {
+                key: account.key.clone(),
+                policy: account.policy.clone(),
+                view: host.capital_view(&account.key, now)?,
+                lots: host.open_lots(&account.key)?,
+            });
+        }
+        Ok(reads)
+    }
+
+    fn account_of(&self, market: MarketId) -> Option<String> {
+        self.accounts
+            .iter()
+            .find(|account| account.key.market() == market)
+            .map(|account| account.key.account_id().to_owned())
+    }
+
+    /// Step ④: the next page of execution events into management, per
+    /// account. Returns the cursor the page reached (committed only with the
+    /// tick) and the lots a fill of the page belongs to.
+    fn execution(
+        &mut self,
+        host: &HostService,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<(u64, BTreeSet<String>)> {
+        let page = host.execution_events_after(self.execution_cursor, EXECUTION_PAGE)?;
+        let Some(last) = page.last().map(|record| record.causal_seq) else {
+            return Ok((self.execution_cursor, BTreeSet::new()));
+        };
+        let mut filled = BTreeSet::new();
+        for record in &page {
+            if matches!(record.event, OrderEvent::Fill { .. })
+                && let Some(lot) = self.lot_of_intent(&record.intent_id)
+            {
+                filled.insert(lot);
+            }
+        }
+        let accounts: Vec<String> = self
+            .accounts
+            .iter()
+            .map(|account| account.key.account_id().to_owned())
+            .collect();
+        let mut complete = true;
+        for account in &accounts {
+            let facts: Vec<ExecutionFact> = page
+                .iter()
+                .filter(|record| &record.account_id == account)
+                .map(execution_fact)
+                .collect();
+            if facts.is_empty() {
+                continue;
+            }
+            let mut seq = self.seq;
+            match self.manage.on_execution(&facts, &mut seq) {
+                Ok(batch) => {
+                    self.seq = seq;
+                    self.absorb(batch, account, at, gathered, report);
+                }
+                Err(error) => {
+                    complete = false;
+                    report.refuse("manage.on_execution", error.code(), &error);
+                }
+            }
+        }
+        for record in &page {
+            if !accounts.contains(&record.account_id) && !report.unowned.contains(&record.intent_id)
+            {
+                report.unowned.push(record.intent_id.clone());
+            }
+        }
+        // A page one account could not apply is read again: its lots skip
+        // what they applied, and nothing is lost behind a refusal.
+        let cursor = if complete {
+            last
+        } else {
+            self.execution_cursor
+        };
+        Ok((cursor, filled))
+    }
+
+    /// The lot an intent belongs to: its entry, or a sell it issued.
+    fn lot_of_intent(&self, intent_id: &str) -> Option<String> {
+        self.manage
+            .lots()
+            .find(|lot| {
+                lot.memory().entry_intent() == intent_id
+                    || lot.memory().exit_cause(intent_id).is_some()
+            })
+            .map(|lot| lot.position_id().to_owned())
+    }
+
+    /// One management batch into the tick.
+    fn absorb(
+        &mut self,
+        batch: ManageBatch,
+        account: &str,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) {
+        for output in batch.outputs {
+            match output {
+                ManageOutput::Plan {
+                    position_id, plan, ..
+                } => {
+                    gathered.planned_lots.insert(position_id);
+                    gathered.accounts.insert(account.to_owned());
+                    gathered.exits.push(*plan);
+                }
+                ManageOutput::Cancel {
+                    intent_id, reason, ..
+                } => gathered.cancels.push(CancelRequest {
+                    intent_id,
+                    reason: reason.code().to_owned(),
+                }),
+                ManageOutput::Held {
+                    position_id,
+                    cause,
+                    reason,
+                    detail,
+                } => {
+                    report.holds += 1;
+                    // An escalation is the hold that carries its evidence.
+                    if let Some(detail) = detail {
+                        report.escalations.push(Escalation {
+                            position_id,
+                            cause,
+                            reason,
+                            detail,
+                        });
+                    }
+                }
+                ManageOutput::Candidate(CandidateMove::Active { candidate }) => {
+                    if let Err(error) = self.scan.mark_active(&candidate, at) {
+                        report.refuse("scan.mark_active", error.code(), &error);
+                    }
+                }
+                ManageOutput::Candidate(CandidateMove::Released { candidate, reason }) => {
+                    if let Err(error) = self.scan.release_order(&candidate, reason, at) {
+                        report.refuse("scan.release_order", error.code(), &error);
+                    }
+                }
+                ManageOutput::Closed { position_id } => report.closed.push(position_id),
+            }
+        }
+        if !batch.links.is_empty() {
+            gathered.accounts.insert(account.to_owned());
+        }
+        gathered.links.extend(
+            batch
+                .links
+                .into_iter()
+                .map(|link| (account.to_owned(), link)),
+        );
+        gathered.positions.extend(batch.changed);
+        for intent in batch.unowned {
+            if !report.unowned.contains(&intent) {
+                report.unowned.push(intent);
+            }
+        }
+    }
+
+    /// Step ⑤'s inputs: what a refused tick applied, then what the producers
+    /// have due now.
+    fn decision_inputs(
+        &mut self,
+        views: &[TruthView],
+        at: Pit4,
+        report: &mut TickReport,
+    ) -> Result<Injected> {
+        let mut injected = match self.pending.clone() {
+            Some(pending) => pending.into_kernel()?,
+            None => Injected::default(),
+        };
+        match self.inputs.on_views(views, &self.bars, &self.scan, at) {
+            Ok(fresh) => injected.extend(fresh),
+            Err(error) => report.refuse("decision_inputs", "PRODUCER_REFUSED", &error),
+        }
+        Ok(injected)
+    }
+
+    /// Applies the decision inputs to the scan: signals, Families, scenarios,
+    /// closes — a close with its producer's code as its evidence.
+    fn apply_injected(
+        &mut self,
+        injected: Injected,
+        at: Pit4,
+        gathered: &mut Gathered,
+        drafts: &mut Vec<EntryIntentDraft>,
+        report: &mut TickReport,
+    ) {
+        for (signal, strategy) in injected.signals {
+            match self.scan.on_signal(signal, &strategy) {
+                Ok(outputs) => self.scan_outputs(outputs, gathered, drafts, report),
+                Err(error) => report.refuse("scan.on_signal", error.code(), &error),
+            }
+        }
+        for fact in injected.families {
+            match self.scan.on_family(&fact.instrument, fact.family, fact.at) {
+                Ok(()) => {
+                    self.families
+                        .insert(fact.instrument.as_str().to_owned(), fact.clone());
+                    gathered
+                        .families
+                        .retain(|held| held.instrument != fact.instrument);
+                    gathered.families.push(fact);
+                }
+                Err(error) => report.refuse("scan.on_family", error.code(), &error),
+            }
+        }
+        for (candidate, facts, attach_at) in injected.scenario_facts {
+            if let Err(error) = self.scan.on_scenario_facts(&candidate, facts, attach_at) {
+                report.refuse("scan.on_scenario_facts", error.code(), &error);
+            }
+        }
+        for (candidate, why, code) in injected.closes {
+            if code.trim().is_empty() {
+                report.refuse(
+                    "scan.close_candidate",
+                    "CLOSE_CODE_MISSING",
+                    format!("{candidate}: a close states why"),
+                );
+                continue;
+            }
+            match self.scan.close_candidate(&candidate, why, at) {
+                Ok(ScanOutput::CandidateClosed {
+                    id,
+                    why,
+                    mut evidence_refs,
+                }) => {
+                    evidence_refs.push(format!("close_code:{code}"));
+                    let closed = ScanOutput::CandidateClosed {
+                        id,
+                        why,
+                        evidence_refs,
+                    };
+                    self.scan_outputs(vec![closed], gathered, drafts, report);
+                }
+                Ok(output) => self.scan_outputs(vec![output], gathered, drafts, report),
+                Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
+            }
+        }
+    }
+
+    /// Sorts the scan's outputs into the tick.
+    fn scan_outputs(
+        &self,
+        outputs: Vec<ScanOutput>,
+        gathered: &mut Gathered,
+        drafts: &mut Vec<EntryIntentDraft>,
+        report: &mut TickReport,
+    ) {
+        report.scan_outputs += outputs.len();
+        for output in outputs {
+            match output {
+                ScanOutput::NoTrade(row) => gathered.no_trades.push(*row),
+                ScanOutput::Armed { candidate_id, link } => {
+                    match self.account_of_candidate(&candidate_id) {
+                        Some(account) => {
+                            gathered.accounts.insert(account.clone());
+                            gathered.links.push((account, *link));
+                        }
+                        None => report.refuse(
+                            "scan",
+                            "NO_ACCOUNT",
+                            format!("no account trades {candidate_id}'s market"),
+                        ),
+                    }
+                }
+                // The trigger is a decision whatever capital makes of it: its
+                // three links go on the tape, and the planner's hang under
+                // them.
+                ScanOutput::EntryIntent(draft) => {
+                    match self.account_of_candidate(&draft.candidate_id) {
+                        Some(account) => {
+                            gathered.accounts.insert(account.clone());
+                            gathered.links.extend(
+                                draft
+                                    .links
+                                    .iter()
+                                    .map(|link| (account.clone(), link.clone())),
+                            );
+                            drafts.push(*draft);
+                        }
+                        None => report.refuse(
+                            "scan",
+                            "NO_ACCOUNT",
+                            format!("no account trades {}'s market", draft.candidate_id),
+                        ),
+                    }
+                }
+                ScanOutput::CandidateClosed {
+                    id,
+                    why,
+                    evidence_refs,
+                } => report.candidates_closed.push(ClosedCandidate {
+                    candidate_id: id,
+                    why,
+                    evidence_refs,
+                }),
+                ScanOutput::PackageNotReady { strategy_id, error } => {
+                    report.refuse(
+                        "scan",
+                        "PACKAGE_NOT_READY",
+                        format!("{strategy_id}: {error}"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn account_of_candidate(&self, candidate: &CandidateId) -> Option<String> {
+        let market = self.markets.get(candidate.instrument_id())?;
+        self.account_of(*market)
+    }
+
+    /// Step ⑦: one planner batch per account over the tick's triggers, held
+    /// to the outbox `room` management's frames left (`PlanInput::frame_budget`:
+    /// the planner refuses what does not fit `OUTBOX_BACKPRESSURE`); each
+    /// granted plan opens its lot in the same tick.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_entries(
+        &mut self,
+        drafts: &[EntryIntentDraft],
+        views: &[TruthView],
+        reads: &[AccountRead],
+        room: usize,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let last = last_views(views);
+        let now_ns = at.decision_at_ns();
+        let mut room = room;
+        for read in reads {
+            let account = read.key.account_id().to_owned();
+            let market = read.key.market();
+            let mine: Vec<EntryIntentDraft> = drafts
+                .iter()
+                .filter(|draft| {
+                    self.markets.get(draft.candidate_id.instrument_id()) == Some(&market)
+                })
+                .cloned()
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let mut facts = PlanMarket::default();
+            for draft in &mine {
+                let instrument = draft.candidate_id.instrument_id();
+                let Some(view) = last.get(instrument) else {
+                    continue;
+                };
+                let quote = self.quotes.quote(market, instrument, now_ns)?;
+                facts.instruments.insert(
+                    instrument.to_owned(),
+                    InstrumentFacts {
+                        market: view.market,
+                        session: view.session,
+                        last_market_event_ns: self.market_events.get(instrument).copied(),
+                        quote,
+                        adv_turnover: None,
+                        sector: None,
+                        family: self
+                            .families
+                            .get(instrument)
+                            .filter(|fact| fact.at.decision_at_ns() <= now_ns)
+                            .map(|fact| fact.family),
+                    },
+                );
+            }
+            let planned = PlanAccount::from_view(&read.view, &facts).and_then(|planned| {
+                let mut seq = self.seq;
+                plan(
+                    &PlanInput {
+                        drafts: &mine,
+                        candidates: self.scan.candidates(),
+                        active: &self.active,
+                        account: &planned,
+                        market: &facts,
+                        policy: &read.policy,
+                        mode: self.mode,
+                        at,
+                        frame_budget: room,
+                    },
+                    &mut seq,
+                )
+                .map(|batch| (batch, seq))
+            });
+            let batch = match planned {
+                Ok((batch, seq)) => {
+                    self.seq = seq;
+                    batch
+                }
+                Err(error) => {
+                    report.refuse("plan", error.code(), &error);
+                    for draft in &mine {
+                        if let Err(refusal) =
+                            self.scan
+                                .release_trigger(&draft.candidate_id, error.code(), at)
+                        {
+                            report.refuse("scan.release_trigger", refusal.code(), &refusal);
+                        }
+                    }
+                    continue;
+                }
+            };
+            room = room.saturating_sub(batch.plans.len());
+            report.skipped.extend(batch.skipped);
+            gathered.no_trades.extend(batch.no_trades);
+            gathered.allocations.extend(batch.allocation);
+            let planned: BTreeSet<String> = batch
+                .plans
+                .iter()
+                .filter_map(|plan| plan.intents.first())
+                .map(|intent| intent.intent_id().as_str().to_owned())
+                .collect();
+            for directive in batch.directives {
+                match directive {
+                    CandidateDirective::MarkOrdered {
+                        candidate,
+                        intent_id,
+                    } if !planned.contains(&intent_id) => {
+                        if let Err(error) = self.scan.mark_ordered(&candidate, &intent_id, at) {
+                            report.refuse("scan.mark_ordered", error.code(), &error);
+                        }
+                    }
+                    CandidateDirective::MarkOrdered { .. } => {}
+                    CandidateDirective::ReleaseTrigger { candidate, reason } => {
+                        if let Err(error) = self.scan.release_trigger(&candidate, reason.code(), at)
+                        {
+                            report.refuse("scan.release_trigger", error.code(), &error);
+                        }
+                    }
+                }
+            }
+            let mut dropped = BTreeSet::new();
+            for plan in batch.plans {
+                let Some(intent_id) = plan
+                    .intents
+                    .first()
+                    .map(|intent| intent.intent_id().as_str().to_owned())
+                else {
+                    continue;
+                };
+                let Some(draft) = mine
+                    .iter()
+                    .find(|draft| entry_intent_id(&draft.candidate_id, now_ns) == intent_id)
+                else {
+                    report.refuse("plan", "PLAN_WITHOUT_DRAFT", &intent_id);
+                    dropped.insert(intent_id);
+                    continue;
+                };
+                if let Err(error) = self.scan.mark_ordered(&draft.candidate_id, &intent_id, at) {
+                    report.refuse("scan.mark_ordered", error.code(), &error);
+                    if let Err(refusal) =
+                        self.scan
+                            .release_trigger(&draft.candidate_id, error.code(), at)
+                    {
+                        report.refuse("scan.release_trigger", refusal.code(), &refusal);
+                    }
+                    dropped.insert(intent_id);
+                    continue;
+                }
+                let atr = last
+                    .get(draft.candidate_id.instrument_id())
+                    .and_then(|view| entry_atr(view));
+                let mut seq = self.seq;
+                let opened = self.manage.open_entry(
+                    &EntryOpening {
+                        plan: &plan,
+                        draft,
+                        atr,
+                        entry_structure_lo: None,
+                    },
+                    self.composition.boot.calendar(market),
+                    &mut seq,
+                    at,
+                );
+                match opened {
+                    Ok(opened) => {
+                        self.seq = seq;
+                        self.absorb(opened, &account, at, gathered, report);
+                        gathered.accounts.insert(account.clone());
+                        gathered.entries.push(plan);
+                    }
+                    Err(error) => {
+                        report.refuse("manage.open_entry", error.code(), &error);
+                        if let Err(refusal) =
+                            self.scan
+                                .release_order(&draft.candidate_id, error.code(), at)
+                        {
+                            report.refuse("scan.release_order", refusal.code(), &refusal);
+                        }
+                        dropped.insert(intent_id);
+                    }
+                }
+            }
+            if !batch.links.is_empty() {
+                gathered.accounts.insert(account.clone());
+            }
+            gathered.links.extend(
+                batch
+                    .links
+                    .into_iter()
+                    .filter(|link| {
+                        !(link.item.kind() == StepKind::OrderIntent
+                            && dropped.contains(link.item.id()))
+                    })
+                    .map(|link| (account.clone(), link)),
+            );
+        }
+        Ok(())
+    }
+
+    /// Step ⑥: bars, marks, the clock, the kill switch and the human
+    /// protective commands of the lots already open, under one set of gates.
+    fn manage_step(
+        &mut self,
+        host: &HostService,
+        views: &[TruthView],
+        reads: &[AccountRead],
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let now_ns = at.decision_at_ns();
+        let gates = self.gates(host, reads, now_ns)?;
+        let holding: BTreeSet<String> = self
+            .manage
+            .lots()
+            .filter(|lot| !lot.state().phase().is_terminal())
+            .map(|lot| lot.state().instrument_id().as_str().to_owned())
+            .collect();
+
+        for (instrument, view) in last_views(views) {
+            if !holding.contains(instrument) {
+                continue;
+            }
+            let Some(account) = self.account_of(view.market) else {
+                continue;
+            };
+            let mut seq = self.seq;
+            let result = self.manage.on_bar(
+                view,
+                None,
+                &self.bars,
+                self.composition.boot.calendar(view.market),
+                &gates,
+                &mut seq,
+                at,
+            );
+            self.manage_result("manage.on_bar", result, seq, &account, at, gathered, report);
+        }
+
+        let prints = CapabilityId(PRINTS.to_owned());
+        let mut marked = BTreeSet::new();
+        for view in views {
+            if !holding.contains(view.instrument.as_str()) {
+                continue;
+            }
+            let Some(fact) = view.facts.get(&prints) else {
+                continue;
+            };
+            if !marked.insert((view.instrument.clone(), fact.occurred_at_ns, fact.revision)) {
+                continue;
+            }
+            let Some(close) = fact.values.get("close") else {
+                continue;
+            };
+            let price = match Price::new(close.raw(), close.scale()) {
+                Ok(price) => price,
+                Err(error) => {
+                    report.refuse("manage.on_mark", "PRICE_REFUSED", &error);
+                    continue;
+                }
+            };
+            let Some(account) = self.account_of(view.market) else {
+                continue;
+            };
+            let mut seq = self.seq;
+            let result = self.manage.on_mark(
+                &Mark {
+                    fact,
+                    price,
+                    session: view.session,
+                    delivery_seq: view.delivery_seq,
+                },
+                self.composition.boot.calendar(view.market),
+                &gates,
+                &mut seq,
+                at,
+            );
+            self.manage_result(
+                "manage.on_mark",
+                result,
+                seq,
+                &account,
+                at,
+                gathered,
+                report,
+            );
+        }
+
+        for read in reads {
+            let account = read.key.account_id().to_owned();
+            let mut seq = self.seq;
+            let result = self.manage.on_clock(
+                self.composition.boot.calendar(read.key.market()),
+                &gates,
+                &mut seq,
+                at,
+            );
+            self.manage_result(
+                "manage.on_clock",
+                result,
+                seq,
+                &account,
+                at,
+                gathered,
+                report,
+            );
+            let mut seq = self.seq;
+            let result =
+                self.manage
+                    .on_kill(&account, read.view.kill.blocks_new_risk(), &mut seq, at);
+            self.manage_result(
+                "manage.on_kill",
+                result,
+                seq,
+                &account,
+                at,
+                gathered,
+                report,
+            );
+        }
+
+        for handoff in host.unresolved_protect_handoffs()? {
+            let Some(read) = reads
+                .iter()
+                .find(|read| read.key.account_id() == handoff.account_id)
+            else {
+                continue;
+            };
+            let quantity = match Qty::new(handoff.quantity.raw(), handoff.quantity.scale()) {
+                Ok(quantity) => quantity,
+                Err(error) => {
+                    report.refuse("manage.on_protect", "QUANTITY_REFUSED", &error);
+                    continue;
+                }
+            };
+            let request = ProtectRequest {
+                command_id: handoff.command_id.clone(),
+                position_id: handoff.position.position_id.clone(),
+                quantity,
+                expires_at_ns: handoff.expires_at_ns,
+            };
+            let session = self
+                .composition
+                .boot
+                .calendar(read.key.market())
+                .session_state(now_ns)
+                .ok();
+            let mut seq = self.seq;
+            let result = self
+                .manage
+                .on_protect(&request, session, &gates, &mut seq, at);
+            self.manage_result(
+                "manage.on_protect",
+                result,
+                seq,
+                &handoff.account_id,
+                at,
+                gathered,
+                report,
+            );
+        }
+        Ok(())
+    }
+
+    /// Takes one management call's answer: its batch, or its refusal.
+    #[allow(clippy::too_many_arguments)]
+    fn manage_result(
+        &mut self,
+        stage: &str,
+        result: std::result::Result<ManageBatch, ManageError>,
+        seq: u64,
+        account: &str,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) {
+        match result {
+            Ok(batch) => {
+                self.seq = seq;
+                self.absorb(batch, account, at, gathered, report);
+            }
+            Err(error) => report.refuse(stage, error.code(), &error),
+        }
+    }
+
+    /// The gates of this tick, from its one read of every account.
+    fn gates(
+        &mut self,
+        host: &HostService,
+        reads: &[AccountRead],
+        now_ns: i64,
+    ) -> Result<ManageGates> {
+        let mut accounts = BTreeMap::new();
+        let mut draining = false;
+        for read in reads {
+            draining |= read.view.draining;
+            let market = read.key.market();
+            let account = read.key.account_id();
+            let held: BTreeSet<String> = self
+                .manage
+                .lots()
+                .filter(|lot| lot.account().account_id() == account)
+                .map(|lot| lot.state().instrument_id().as_str().to_owned())
+                .chain(
+                    read.lots
+                        .iter()
+                        .map(|lot| lot.instrument_id.as_str().to_owned()),
+                )
+                .collect();
+            let mut instruments = BTreeMap::new();
+            for instrument in held {
+                let quote = self.quotes.quote(market, &instrument, now_ns)?;
+                instruments.insert(
+                    instrument.clone(),
+                    InstrumentGates {
+                        truth_fresh: read.view.fresh_instruments.contains(&instrument),
+                        market_event_ns: self.market_events.get(&instrument).copied(),
+                        quote: quote_state(quote, now_ns, read.policy.quote_max_age_ns),
+                    },
+                );
+            }
+            accounts.insert(
+                account.to_owned(),
+                AccountGates {
+                    account_revision: read.view.account_revision,
+                    money_scale: read.view.scale,
+                    position_revisions: read
+                        .lots
+                        .iter()
+                        .map(|lot| (lot.lot_id.as_str().to_owned(), lot.position_revision))
+                        .collect(),
+                    ledger_qty: read
+                        .lots
+                        .iter()
+                        .map(|lot| (lot.lot_id.as_str().to_owned(), lot.qty))
+                        .collect(),
+                    instruments,
+                },
+            );
+        }
+        Ok(ManageGates {
+            writer_fenced: host.snapshot().fenced,
+            draining,
+            accounts,
+        })
+    }
+
+    // ── the commit ───────────────────────────────────────────────────────────
+
+    /// Runs to open with this tick: every account with a link or a plan and no
+    /// open run, and every account whose session has opened with none — each
+    /// with its trials declared (module doc, "Runs and trials").
+    fn open_runs(
+        &self,
+        reads: &[AccountRead],
+        gathered: &Gathered,
+        now: Time,
+    ) -> Result<BTreeMap<String, RunState>> {
+        let mut openings = BTreeMap::new();
+        for read in reads {
+            let account = read.key.account_id();
+            if self.runs.contains_key(account) {
+                continue;
+            }
+            let market = read.key.market();
+            let session = session_of(self.composition.boot.calendar(market), now.unix_ns)?;
+            if !gathered.accounts.contains(account) && now.unix_ns < session.open_ns {
+                continue;
+            }
+            openings.insert(
+                account.to_owned(),
+                RunState {
+                    run_id: run_id(account, session.date),
+                    session: session.date,
+                    opened_at_ns: now.unix_ns,
+                    opening: opening_of(&read.view)?,
+                    generations: self.history.get(market.code()).cloned().unwrap_or_default(),
+                    trials: self.declare(market, now.unix_ns),
+                },
+            );
+        }
+        Ok(openings)
+    }
+
+    /// One Shadow trial declaration per package of the active set, its data
+    /// window starting at `at_ns` (module doc, "Runs and trials").
+    fn declare(&self, market: MarketId, at_ns: i64) -> Vec<TrialDeclaration> {
+        let calendar_revision = self
+            .composition
+            .boot
+            .calendar(market)
+            .revision()
+            .to_string();
+        self.active
+            .members
+            .iter()
+            .map(|(strategy, member)| {
+                let package = &member.verified;
+                let ir = &package.compiled.frozen.ir;
+                TrialDeclaration {
+                    strategy_id: strategy.clone(),
+                    package_hash: package.compiled.package_hash.clone(),
+                    package_version: ir.identity.version.clone(),
+                    feature_revision: package.compiled.frozen.feature_revision.clone(),
+                    pm_policy_version: policy_version(
+                        package,
+                        "position_policy",
+                        &ir.position_policy.version,
+                    ),
+                    capital_policy_version: policy_version(
+                        package,
+                        "capital_policy",
+                        ir.capital_policy.kind_code(),
+                    ),
+                    calendar_revision: calendar_revision.clone(),
+                    universe_snapshot: self.trial.universe_snapshot.clone(),
+                    corporate_action_revision: self.trial.corporate_action_revision.clone(),
+                    execution_model_version: self.trial.execution_model_version.clone(),
+                    cost_model_version: self.trial.cost_model_version.clone(),
+                    preregistered_change_axis: self.trial.preregistered_change_axis.clone(),
+                    declared_at_ns: at_ns,
+                }
+            })
+            .collect()
+    }
+
+    /// The market of an account.
+    fn market_of(&self, account_id: &str) -> Option<MarketId> {
+        self.accounts
+            .iter()
+            .find(|account| account.key.account_id() == account_id)
+            .map(|account| account.key.market())
+    }
+
+    /// Adds the generations inputs read since the last commit to the open
+    /// runs of their market.
+    fn record_generations(&mut self, read: &Generations) {
+        let markets: BTreeMap<String, MarketId> = self
+            .accounts
+            .iter()
+            .map(|account| (account.key.account_id().to_owned(), account.key.market()))
+            .collect();
+        for (account, run) in &mut self.runs {
+            if let Some(market) = markets.get(account)
+                && let Some(fresh) = read.get(market.code())
+            {
+                run.generations.extend(fresh.iter().cloned());
+            }
+        }
+    }
+
+    /// The carry this tick commits.
+    fn carry_state(
+        &self,
+        execution_cursor: u64,
+        openings: &BTreeMap<String, RunState>,
+    ) -> CarryState {
+        let mut runs = BTreeMap::new();
+        for (account, run) in self.runs.iter().chain(openings.iter()) {
+            let mut generations = run.generations.clone();
+            if let Some(market) = self.market_of(account)
+                && let Some(fresh) = self.unrecorded.get(market.code())
+            {
+                generations.extend(fresh.iter().cloned());
+            }
+            runs.insert(
+                run.run_id.clone(),
+                RunCarry {
+                    generations,
+                    trials: run.trials.clone(),
+                },
+            );
+        }
+        CarryState {
+            sources: self
+                .sources
+                .iter()
+                .map(|(name, slot)| {
+                    (
+                        name.clone(),
+                        SourceCursor {
+                            provenance: slot.provenance.clone(),
+                            next: slot.next,
+                            watermark_ns: slot.watermark_ns,
+                        },
+                    )
+                })
+                .collect(),
+            execution_cursor,
+            backlog: self.backlog.iter().cloned().collect(),
+            pending: if self.exits_first {
+                self.pending.clone()
+            } else {
+                None
+            },
+            checkpoint: self.inputs.checkpoint(),
+            session_closes: self.closes.clone(),
+            runs,
+            tape_from_ns: self.tape_from_ns,
+        }
+    }
+
+    /// The candidate and position rows this tick changed.
+    fn rows(&self, gathered: &Gathered) -> Result<(Vec<CandidateCommit>, Vec<PositionCommit>)> {
+        let candidates = self
+            .scan
+            .candidates()
+            .records()
+            .into_iter()
+            .filter(|record| self.committed.get(record.id.as_str()) != Some(record))
+            .map(|record| CandidateCommit {
+                expected_row_version: self.candidate_versions.get(record.id.as_str()).copied(),
+                record,
+            })
+            .collect();
+        let mut positions = Vec::with_capacity(gathered.positions.len());
+        for position_id in &gathered.positions {
+            let lot = self.manage.lot(position_id).ok_or_else(|| {
+                composition(format!(
+                    "management changed {position_id} and holds no such lot"
+                ))
+            })?;
+            positions.push(PositionCommit {
+                position_id: position_id.clone(),
+                account_id: lot.account().account_id().to_owned(),
+                lot_id: lot.lot_id().clone(),
+                state: lot.state().clone(),
+                sidecar: lot
+                    .sidecar()
+                    .map_err(|error| composition(format!("{}: {error}", error.code())))?,
+                applied_cursor: lot.applied_cursor(),
+                expected_row_version: self.position_versions.get(position_id).copied(),
+            });
+        }
+        Ok((candidates, positions))
+    }
+
+    fn commit_of(
+        &self,
+        tick_seq: u64,
+        journal: Vec<serde_json::Value>,
+        rows: (Vec<CandidateCommit>, Vec<PositionCommit>),
+        gathered: &mut Gathered,
+        openings: &BTreeMap<String, RunState>,
+    ) -> Result<TickCommit> {
+        let run_of = |account: &str| {
+            self.runs
+                .get(account)
+                .or_else(|| openings.get(account))
+                .map(|run| run.run_id.clone())
+        };
+        let mut links = Vec::with_capacity(gathered.links.len());
+        for (account, link) in std::mem::take(&mut gathered.links) {
+            let run_id = run_of(&account).ok_or(HostError::Contract(
+                "a tape link's account has no run to go on",
+            ))?;
+            links.push(RunLink { run_id, link });
+        }
+        let mut plans = protective_first(std::mem::take(&mut gathered.exits));
+        plans.append(&mut gathered.entries);
+        Ok(TickCommit {
+            tick_seq,
+            issued_seq: self.seq,
+            journal,
+            candidates: rows.0,
+            families: std::mem::take(&mut gathered.families),
+            no_trades: std::mem::take(&mut gathered.no_trades),
+            allocations: std::mem::take(&mut gathered.allocations),
+            runs: openings
+                .iter()
+                .map(|(account, run)| RunOpening {
+                    run_id: run.run_id.clone(),
+                    account_id: account.clone(),
+                    replay_mode: ReplayMode::Shadow,
+                    release_identity: self.release_identity.clone(),
+                })
+                .collect(),
+            links,
+            positions: rows.1,
+            plans,
+            cancels: std::mem::take(&mut gathered.cancels),
+        })
+    }
+
+    /// A committed tick's bookkeeping.
+    fn committed(
+        &mut self,
+        tick_seq: u64,
+        receipt: &TickReceipt,
+        candidates: &[CandidateCommit],
+        positions: &[PositionCommit],
+    ) {
+        self.tick_seq = tick_seq;
+        self.committed_seq = self.seq;
+        for commit in candidates {
+            let id = commit.record.id.as_str().to_owned();
+            if let Some(version) = receipt.candidate_versions.get(&id) {
+                self.candidate_versions.insert(id.clone(), *version);
+            }
+            self.committed.insert(id, commit.record.clone());
+        }
+        for commit in positions {
+            if let Some(version) = receipt.position_versions.get(&commit.position_id) {
+                self.position_versions
+                    .insert(commit.position_id.clone(), *version);
+            }
+        }
+    }
+
+    /// A tick no commit took (module doc, "Refusals"): common truth applied
+    /// its inputs, so their `STEP` waits for the next commit; the decision
+    /// inputs it applied wait for the next tick that is not exits first, and
+    /// the next tick is.
+    fn defer(
+        &mut self,
+        step: Option<serde_json::Value>,
+        decisions: Option<InjectedWire>,
+        exits_first: bool,
+    ) {
+        self.pending_steps.extend(step);
+        if !exits_first {
+            self.pending = decisions.filter(|decisions| !decisions.is_empty());
+        }
+        self.exits_first = true;
+    }
+
+    /// Restores what the generation-9 snapshot holds — the scan, management,
+    /// the sequence and tick cursors, the Families and the rows' versions —
+    /// from `runner_state`. Until it succeeds, every tick starts with it.
+    fn resync(&mut self, host: &HostService) -> Result<()> {
+        self.resync_due = true;
+        let state = host.runner_state()?;
+        self.scan = restore_scan(&self.active, &self.capabilities, &state)?;
+        self.manage = restore_manage(&self.active, &state)?;
+        self.seq = state.issued_seq;
+        self.committed_seq = state.issued_seq;
+        self.tick_seq = state.last_tick_seq;
+        self.families = families_of(&state);
+        self.committed = committed_records(&state);
+        self.candidate_versions = candidate_versions(&state);
+        self.position_versions = position_versions(&state);
+        self.resync_due = false;
+        Ok(())
+    }
+
+    // ── runs and trials ──────────────────────────────────────────────────────
+
+    /// Seals every run whose session is over and whose account is flat, and
+    /// records its trials (module doc, "Runs and trials").
+    fn seal_runs(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let accounts: Vec<AccountKey> = self
+            .accounts
+            .iter()
+            .map(|account| account.key.clone())
+            .collect();
+        for key in accounts {
+            let account = key.account_id().to_owned();
+            let market = key.market();
+            let Some(run) = self.runs.get(&account).cloned() else {
+                continue;
+            };
+            if self.seal_refused.contains(&run.run_id) {
+                continue;
+            }
+            let calendar = self.composition.boot.calendar(market);
+            let Some(session) = session_on(calendar, run.session)? else {
+                continue;
+            };
+            let closed = self
+                .closes
+                .get(market.code())
+                .is_some_and(|closed| *closed >= session.close_ns);
+            if now.unix_ns < session.over_ns || !closed {
+                continue;
+            }
+            let holding = self.manage.lots().any(|lot| {
+                lot.account().account_id() == account && !lot.state().phase().is_terminal()
+            });
+            if holding || !host.working_orders(&key)?.is_empty() {
+                continue;
+            }
+            match host.seal_run(&run.run_id, run.opening, now) {
+                Ok((causal_hash, accounting_hash)) => {
+                    report.sealed.push(SealedRun {
+                        run_id: run.run_id.clone(),
+                        account_id: account.clone(),
+                        causal_hash,
+                        accounting_hash,
+                    });
+                    self.runs.remove(&account);
+                    self.record_trials(host, &run, now, report)?;
+                }
+                Err(HostError::Contract(reason)) => {
+                    self.seal_refused.insert(run.run_id.clone());
+                    report.refuse("seal_run", "SEAL_REFUSED", reason);
+                }
+                Err(HostError::Composition(reason)) => {
+                    self.seal_refused.insert(run.run_id.clone());
+                    report.refuse("seal_run", "SEAL_REFUSED", reason);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Registers the Shadow trials a sealed run declared (module doc, "Runs
+    /// and trials"): each declaration with the lake generations the run read
+    /// and the seal instant as the end of its data window.
+    fn record_trials(
+        &mut self,
+        host: &mut HostService,
+        run: &RunState,
+        now: Time,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let data_generations: Vec<String> = run.generations.iter().cloned().collect();
+        if data_generations.is_empty() {
+            report.refuse(
+                "record_trial",
+                "NO_GENERATION_READ",
+                format!("{}: the run read no lake generation", run.run_id),
+            );
+            return Ok(());
+        }
+        for declared in &run.trials {
+            let draft = TrialSpecDraft {
+                trial_id: format!(
+                    "shadow:{}:{}@{}",
+                    run.run_id, declared.strategy_id, declared.package_version
+                ),
+                hypothesis_id: declared.strategy_id.clone(),
+                parent_strategy_version: None,
+                strategy_package: PackagePinWire {
+                    strategy_package_id: declared.strategy_id.clone(),
+                    package_hash: declared.package_hash.clone(),
+                    package_version: declared.package_version.clone(),
+                },
+                universe_snapshot: declared.universe_snapshot.clone(),
+                data_generations: data_generations.clone(),
+                calendar_revision: declared.calendar_revision.clone(),
+                corporate_action_revision: declared.corporate_action_revision.clone(),
+                feature_revision: declared.feature_revision.clone(),
+                label_generator_version: LABEL_GENERATOR_VERSION.to_owned(),
+                label_price_basis: LabelPriceBasis::Raw,
+                pm_policy_version: declared.pm_policy_version.clone(),
+                capital_policy_version: declared.capital_policy_version.clone(),
+                execution_model_version: declared.execution_model_version.clone(),
+                cost_model_version: declared.cost_model_version.clone(),
+                random_seed: None,
+                rng_algorithm_version: None,
+                stream_partition_version: None,
+                data_window: TimeRangeWire {
+                    start_ns: declared.declared_at_ns,
+                    end_ns: now.unix_ns,
+                },
+                holdout_id: None,
+                preregistered_change_axis: declared.preregistered_change_axis.clone(),
+                variants_tested: 1,
+            };
+            let spec = match TrialSpec::try_from(draft) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    report.refuse("record_trial", "TRIAL_REFUSED", &error);
+                    continue;
+                }
+            };
+            match host.record_trial(&spec, now.unix_ns, now) {
+                Ok(recorded) => report.trials.push(TrialRecord {
+                    run_id: run.run_id.clone(),
+                    strategy_id: declared.strategy_id.clone(),
+                    trial_spec_hash: TrialSpecHash::derive(&spec).as_str().to_owned(),
+                    recorded,
+                }),
+                Err(HostError::Contract(reason)) => {
+                    report.refuse("record_trial", "TRIAL_REFUSED", reason);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ReadinessSource for Runner {
+    /// The composition's readiness (`CALENDAR_LOADED`, `COMMON_TRUTH_HEALTH`),
+    /// asked at `now` on common truth's clock.
+    fn observe(&mut self, kind: ServiceKind, now: Time) -> Result<Vec<ConditionStatement>> {
+        self.composition.observe(kind, truth_time(now))
+    }
+}
+
+// ── boot helpers ─────────────────────────────────────────────────────────────
+
+/// The newest journal entry, which every commit leaves as its `CARRY`, and
+/// the instant of the tick that committed it.
+fn newest_carry(host: &HostService, journal_seq: u64) -> Result<(CarryState, Time)> {
+    let page = host.runner_journal(i64::MIN, journal_seq.saturating_sub(1), 1)?;
+    let entry = page
+        .first()
+        .filter(|entry| entry.journal_seq == journal_seq)
+        .ok_or_else(|| composition("the newest journal entry cannot be read"))?;
+    match parse_record(entry)? {
+        Record::Carry { state, now, .. } => Ok((state, now)),
+        Record::Step { .. } => Err(composition(
+            "the newest journal entry is not the runner's carry",
+        )),
+    }
+}
+
+fn parse_record(entry: &JournalEntry) -> Result<Record> {
+    serde_json::from_value(entry.recorded.clone()).map_err(|error| {
+        composition(format!(
+            "journal entry {} is not a runner record: {error}",
+            entry.journal_seq
+        ))
+    })
+}
+
+/// A source's provenance digest, and the lake generation it replays.
+fn identity(source: &dyn MarketSource) -> Result<(String, Option<String>)> {
+    let provenance = source.provenance();
+    let generation = if provenance.kind == LAKE_KIND {
+        Some(
+            LakeGenerationRef::new(
+                &provenance.dataset,
+                &provenance.partition,
+                provenance.generation,
+            )
+            .and_then(|reference| reference.generation_id())
+            .map_err(composition)?,
+        )
+    } else {
+        None
+    };
+    Ok((provenance.digest().map_err(composition)?, generation))
+}
+
+fn insert_source(
+    sources: &mut BTreeMap<String, Slot>,
+    name: String,
+    source: Box<dyn MarketSource>,
+    daily: Option<DailySlot>,
+) -> Result<()> {
+    if sources.contains_key(&name) {
+        return Err(HostError::Contract("a source is named twice"));
+    }
+    let (provenance, generation) = identity(source.as_ref())?;
+    sources.insert(
+        name,
+        Slot {
+            source,
+            provenance,
+            generation,
+            next: 0,
+            head: None,
+            watermark_ns: None,
+            daily,
+        },
+    );
+    Ok(())
+}
+
+impl Slot {
+    /// Replaces the slot's bytes with a daily feed's other generation or
+    /// month, spliced at the watermark ([`DailyFeed`]).
+    fn replace(&mut self, source: Box<dyn MarketSource>, daily: DailySlot) -> Result<()> {
+        let (provenance, generation) = identity(source.as_ref())?;
+        self.source = source;
+        self.provenance = provenance;
+        self.generation = generation;
+        self.daily = Some(daily);
+        self.splice_at_watermark().map(drop)
+    }
+
+    /// Takes the slot's bytes from the start and skips every fact below the
+    /// watermark — applied under this name already, from other bytes; the
+    /// first fact at or above it waits as the head, until it is due. Returns
+    /// what it skipped.
+    fn splice_at_watermark(&mut self) -> Result<Vec<RuntimeInput>> {
+        self.next = 0;
+        self.head = None;
+        let mut skipped = Vec::new();
+        while let Some(input) = self.source.next(FAR).map_err(composition)? {
+            let applied = matches!(
+                (&input, self.watermark_ns),
+                (RuntimeInput::Fact { fact }, Some(mark)) if fact.available_at_ns < mark
+            );
+            if !applied {
+                self.head = Some(input);
+                break;
+            }
+            self.next += 1;
+            skipped.push(input);
+        }
+        Ok(skipped)
+    }
+}
+
+/// A daily feed's source at `now` (module doc of [`DailyFeed`]): the month's
+/// partition, or the month before's while the month holds no committed
+/// generation yet.
+fn open_daily(
+    root: &Path,
+    feed: &DailyFeed,
+    calendar: &dyn MarketCalendar,
+    now: Time,
+) -> Result<(LakeDailySource, DailySlot)> {
+    for month in months_of(feed.market, now.unix_ns)? {
+        let partition = daily_partition(feed.market, month)?;
+        if current_generation(root, &partition)?.is_none() {
+            continue;
+        }
+        let source = LakeDailySource::open(
+            root,
+            &partition,
+            &feed.route,
+            feed.provider.clone(),
+            feed.ingest,
+            calendar,
+        )
+        .map_err(composition)?;
+        let generation = source.provenance().generation;
+        return Ok((
+            source,
+            DailySlot {
+                feed: feed.clone(),
+                partition,
+                generation,
+            },
+        ));
+    }
+    Err(composition(format!(
+        "daily feed {}: neither this month's nor last month's partition holds a committed          generation",
+        feed.market
+    )))
+}
+
+/// What one tick's drain of common truth produced ([`Runner::drain_truth`]).
+#[derive(Default)]
+struct Drained {
+    views: Vec<TruthView>,
+    derived: usize,
+    bar_refusals: usize,
+}
+
+/// The candidate records of the snapshot, by id.
+fn committed_records(state: &RunnerState) -> BTreeMap<String, CandidateRecordWire> {
+    state
+        .candidates
+        .iter()
+        .map(|stored| (stored.record.id.as_str().to_owned(), stored.record.clone()))
+        .collect()
+}
+
+/// The candidate rows' versions, by id.
+fn candidate_versions(state: &RunnerState) -> BTreeMap<String, u64> {
+    state
+        .candidates
+        .iter()
+        .map(|stored| (stored.record.id.as_str().to_owned(), stored.row_version))
+        .collect()
+}
+
+/// The position rows' versions, by position id.
+fn position_versions(state: &RunnerState) -> BTreeMap<String, u64> {
+    state
+        .positions
+        .iter()
+        .map(|stored| (stored.position_id.clone(), stored.row_version))
+        .collect()
+}
+
+fn opening_of(view: &CapitalView) -> Result<CapitalOpening> {
+    CapitalOpening::new(i128::from(view.opening.raw()), 0, 0, view.scale).map_err(composition)
+}
+
+fn families_of(state: &RunnerState) -> BTreeMap<String, FamilyFact> {
+    state
+        .families
+        .iter()
+        .map(|fact| (fact.instrument.as_str().to_owned(), fact.clone()))
+        .collect()
+}
+
+fn restore_scan(
+    active: &ActiveSet,
+    capabilities: &CapabilityRegistry,
+    state: &RunnerState,
+) -> Result<ScanRuntime> {
+    ScanRuntime::restore(
+        active,
+        capabilities,
+        ScanSnapshot {
+            records: state
+                .candidates
+                .iter()
+                .map(|stored| stored.record.clone())
+                .collect(),
+            issued_seq: state.issued_seq,
+            families: state.families.clone(),
+        },
+    )
+    .map_err(|error| composition(format!("scan restore: {}: {error}", error.code())))
+}
+
+fn restore_manage(active: &ActiveSet, state: &RunnerState) -> Result<ManageRuntime> {
+    ManageRuntime::restore(
+        active.members.values().map(|member| &member.verified),
+        ManageSnapshot {
+            issued_seq: state.issued_seq,
+            lots: state
+                .positions
+                .iter()
+                .map(|stored| LotSnapshot {
+                    position_id: stored.position_id.clone(),
+                    account_id: stored.account_id.clone(),
+                    lot_id: stored.lot_id.clone(),
+                    state: stored.state.clone(),
+                    sidecar: stored.sidecar.clone(),
+                    applied_cursor: stored.applied_cursor,
+                })
+                .collect(),
+        },
+    )
+    .map_err(|error| composition(format!("manage restore: {}: {error}", error.code())))
+}
+
+/// The deepest `warmup_bars` the active packages declare per bar timeframe.
+fn lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
+    let mut depths: BTreeMap<&'static str, (Timeframe, usize)> = BTreeMap::new();
+    for member in active.members.values() {
+        let contract = &member.verified.compiled.frozen.ir.data_contract;
+        for requirement in contract.required.iter().chain(&contract.optional) {
+            let Some(timeframe) = bar_timeframe(&requirement.capability) else {
+                continue;
+            };
+            let depth = usize::try_from(requirement.warmup_bars.max(1)).unwrap_or(usize::MAX);
+            let entry = depths.entry(timeframe.code()).or_insert((timeframe, depth));
+            entry.1 = entry.1.max(depth);
+        }
+    }
+    depths.into_values().collect()
+}
+
+/// Per market: `OHLCV.S1` where the boot binds it — the print a market event
+/// is aged by — else the trigger timeframes of the active packages.
+fn critical_capabilities(
+    boot: &BootInputs,
+    active: &ActiveSet,
+    accounts: &[Account],
+) -> BTreeMap<&'static str, BTreeSet<CapabilityId>> {
+    let triggers: BTreeSet<CapabilityId> = active
+        .members
+        .values()
+        .map(|member| {
+            CapabilityId(format!(
+                "OHLCV.{}",
+                member.verified.compiled.frozen.ir.entry.trigger_tf.code()
+            ))
+        })
+        .collect();
+    let mut critical = BTreeMap::new();
+    for account in accounts {
+        let market = account.key.market();
+        let prints = boot
+            .config()
+            .bindings
+            .iter()
+            .any(|binding| binding.market == market && binding.capability == PRINTS);
+        critical.insert(
+            market.code(),
+            if prints {
+                BTreeSet::from([CapabilityId(PRINTS.to_owned())])
+            } else {
+                triggers.clone()
+            },
+        );
+    }
+    critical
+}
+
+/// Drains `truth` at `at` and observes every view into `bars`.
+fn drain_into(truth: &mut RuntimeComposition, bars: &mut BarStore, at: i64) -> Result<()> {
+    let views = truth
+        .drain(Time {
+            monotonic_ns: at,
+            unix_ns: at,
+        })
+        .map_err(composition)?;
+    for view in &views {
+        // The store's verdicts are the store's: a history bar it refuses is
+        // one the live lane would refuse too.
+        let _ = bars.observe(view);
+    }
+    Ok(())
+}
+
+/// Closes `market`'s session at `close_ns` in the scratch composition.
+fn close_history(
+    truth: &mut RuntimeComposition,
+    bars: &mut BarStore,
+    market: MarketId,
+    close_ns: i64,
+) -> Result<()> {
+    truth
+        .apply(
+            RuntimeInput::SessionClose {
+                market,
+                session_close_ns: close_ns,
+            },
+            Time {
+                monotonic_ns: close_ns,
+                unix_ns: close_ns,
+            },
+        )
+        .map_err(composition)?;
+    drain_into(truth, bars, close_ns)
+}
+
+/// Replays past sessions' partitions through a scratch composition with the
+/// same bar lanes and observes what it drains into `bars` — the store's
+/// history, never common truth. Facts are applied in ingest order, each
+/// distinct ingest instant drained on its own; each session is closed at its
+/// completion before the first fact after it. Returns the generations read
+/// per market.
+fn warm_history(
+    boot: BootInputs,
+    lanes: Option<&LaneDeclaration>,
+    root: &Path,
+    feeds: &[LakeFeed],
+    bars: &mut BarStore,
+) -> Result<Generations> {
+    let mut generations = Generations::new();
+    let mut facts = Vec::new();
+    for (ordinal, feed) in feeds.iter().enumerate() {
+        let mut source = LakeReplaySource::open(
+            root,
+            &feed.partition,
+            &feed.route,
+            feed.provider.clone(),
+            feed.ingest,
+        )
+        .map_err(composition)?;
+        let provenance = source.provenance();
+        let generation = LakeGenerationRef::new(
+            &provenance.dataset,
+            &provenance.partition,
+            provenance.generation,
+        )
+        .and_then(|reference| reference.generation_id())
+        .map_err(composition)?;
+        let mut index = 0_u64;
+        while let Some(input) = source.next(FAR).map_err(composition)? {
+            if let RuntimeInput::Fact { fact } = input {
+                generations
+                    .entry(fact.market.code())
+                    .or_default()
+                    .insert(generation.clone());
+                facts.push((fact.ingested_at_ns, ordinal, index, fact));
+            }
+            index += 1;
+        }
+    }
+    let (Some(first), Some(last)) = (
+        facts.iter().map(|(at, ..)| *at).min(),
+        facts.iter().map(|(at, ..)| *at).max(),
+    ) else {
+        return Ok(generations);
+    };
+    facts.sort_by_key(|(at, ordinal, index, _)| (*at, *ordinal, *index));
+    // Every session each market completed inside the replayed span, in order.
+    let mut closes = Vec::new();
+    for code in generations.keys() {
+        let market = MarketId::from_code(code)?;
+        let calendar = boot.calendar(market);
+        let mut date = local_date(market, first);
+        while date <= local_date(market, last) {
+            if let Some(session) = session_on(calendar, date)? {
+                closes.push((session.close_ns, market));
+            }
+            date = date
+                .checked_add_days(Days::new(1))
+                .ok_or_else(|| composition("history date overflows"))?;
+        }
+    }
+    closes.sort_by_key(|(close, market)| (*close, market.code()));
+    let mut closes: VecDeque<(i64, MarketId)> = closes.into_iter().collect();
+    let mut truth = RuntimeComposition::new(
+        boot,
+        Time {
+            monotonic_ns: first,
+            unix_ns: first,
+        },
+    )
+    .map_err(composition)?;
+    if let Some(lanes) = lanes {
+        truth = truth
+            .with_bar_lanes(&lanes.timeframes, lanes.policy)
+            .map_err(composition)?;
+    }
+    let mut clock = first;
+    let mut facts = facts.into_iter().peekable();
+    while let Some((at, _, _, fact)) = facts.next() {
+        while let Some((close, market)) = closes.front().copied()
+            && close <= at
+        {
+            closes.pop_front();
+            if close >= clock {
+                clock = close;
+                close_history(&mut truth, bars, market, close)?;
+            }
+        }
+        clock = clock.max(at);
+        let now = Time {
+            monotonic_ns: clock,
+            unix_ns: clock,
+        };
+        let mut queue = VecDeque::from([fact]);
+        while facts.peek().is_some_and(|(next, ..)| *next == at) {
+            if let Some((_, _, _, fact)) = facts.next() {
+                queue.push_back(fact);
+            }
+        }
+        let mut drained = true;
+        while let Some(fact) = queue.pop_front() {
+            let returned = truth
+                .apply(RuntimeInput::Fact { fact }, now)
+                .map_err(composition)?;
+            if returned.is_empty() {
+                drained = false;
+                continue;
+            }
+            // A full queue: drain it and offer the fact again, once.
+            if drained {
+                return Err(composition("a drained history queue refused a fact again"));
+            }
+            drain_into(&mut truth, bars, clock)?;
+            drained = true;
+            for fact in returned.into_iter().rev() {
+                queue.push_front(fact);
+            }
+        }
+        drain_into(&mut truth, bars, clock)?;
+    }
+    while let Some((close, market)) = closes.pop_front() {
+        if close >= clock {
+            clock = close;
+            close_history(&mut truth, bars, market, close)?;
+        }
+    }
+    Ok(generations)
+}

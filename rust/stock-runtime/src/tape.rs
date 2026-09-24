@@ -310,7 +310,10 @@ impl core::fmt::Display for StepKind {
 /// `raw` is `i128` rather than the `i64` of `stock_domain::numeric::Fixed`
 /// because a tape observation is a *record* of a value, not a value the engine
 /// does arithmetic with, and a comparison of two runs must be able to hold the
-/// difference of two `i64` extremes without wrapping.
+/// difference of two `i64` extremes without wrapping. The value itself lies
+/// within [`NUMERIC_RAW_MIN`]`..=`[`NUMERIC_RAW_MAX`] — every `i64` and every
+/// `u64` — the integers a JSON record carries exactly, so whatever is recorded
+/// can be read back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "NumericObservationWire")]
 pub struct NumericObservation {
@@ -322,13 +325,59 @@ pub struct NumericObservation {
     scale: u8,
 }
 
+/// The smallest [`NumericObservation`] raw value: `i64::MIN`.
+pub const NUMERIC_RAW_MIN: i128 = i64::MIN as i128;
+/// The largest [`NumericObservation`] raw value: `u64::MAX`.
+pub const NUMERIC_RAW_MAX: i128 = u64::MAX as i128;
+
 /// Untrusted shape of [`NumericObservation`]; only reachable through `TryFrom`.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NumericObservationWire {
     label: String,
+    #[serde(deserialize_with = "raw_integer")]
     raw: i128,
     scale: u8,
+}
+
+/// Reads `raw` as whatever integer the deserializer holds.
+///
+/// A tape travels inside internally tagged envelopes (the host's control
+/// `Wire`), which serde buffers before it knows the variant. That buffer has
+/// no 128-bit integer, so asking it for an `i128` fails however small the
+/// number is ("i128 is not supported"). Asking for any value instead takes the
+/// integer as it was buffered — an `i64` or a `u64` from JSON, an `i128` or a
+/// `u128` from a format that has them — and refuses everything else: a JSON
+/// integer beyond `u64` or below `i64` reaches serde as a rounded `f64`, and a
+/// record is refused rather than rounded.
+fn raw_integer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i128, D::Error> {
+    struct Raw;
+    impl serde::de::Visitor<'_> for Raw {
+        type Value = i128;
+
+        fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("an integer")
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<i128, E> {
+            Ok(i128::from(value))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<i128, E> {
+            Ok(i128::from(value))
+        }
+
+        fn visit_i128<E: serde::de::Error>(self, value: i128) -> Result<i128, E> {
+            Ok(value)
+        }
+
+        fn visit_u128<E: serde::de::Error>(self, value: u128) -> Result<i128, E> {
+            i128::try_from(value).map_err(|_| {
+                E::invalid_value(serde::de::Unexpected::Other("an integer above i128"), &self)
+            })
+        }
+    }
+    deserializer.deserialize_any(Raw)
 }
 
 impl TryFrom<NumericObservationWire> for NumericObservation {
@@ -344,11 +393,19 @@ impl NumericObservation {
     ///
     /// # Errors
     ///
-    /// [`TapeError::InvalidField`] for a blank label, or a scale above
-    /// `stock_domain::numeric::MAX_SCALE` — the same ceiling `Fixed` enforces,
-    /// so a tape cannot record a precision the engine cannot represent.
+    /// [`TapeError::InvalidField`] for a blank label, a raw value outside
+    /// [`NUMERIC_RAW_MIN`]`..=`[`NUMERIC_RAW_MAX`] (a record that could not be
+    /// read back), or a scale above `stock_domain::numeric::MAX_SCALE` — the
+    /// same ceiling `Fixed` enforces, so a tape cannot record a precision the
+    /// engine cannot represent.
     pub fn new(label: impl Into<String>, raw: i128, scale: u8) -> Result<Self, TapeError> {
         let label = non_blank("numeric.label", label.into())?;
+        if !(NUMERIC_RAW_MIN..=NUMERIC_RAW_MAX).contains(&raw) {
+            return Err(TapeError::invalid(
+                "numeric.raw",
+                "must lie within i64::MIN..=u64::MAX, the integers a JSON record carries exactly",
+            ));
+        }
         if scale > MAX_SCALE {
             return Err(TapeError::invalid(
                 "numeric.scale",

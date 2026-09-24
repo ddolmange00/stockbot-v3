@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
+use stock_data::intraday::session_elapsed_ns;
 use stock_data::resample::{SessionPolicy, session_interval};
 use stock_domain::{arrow_schema::Timeframe, market::MarketId, quality::Quality};
 use stock_provider::orchestrator::fault_profile::{DamageScope, FaultKind};
@@ -18,12 +19,16 @@ use stock_stream::{
     pipeline::{BarRow, Pipeline, PipelineConfig, PipelineCounters},
 };
 
-use super::bars::{BarLanes, BarRejected, HeldBar, LaneOutput, LaneSpec, derived_fact};
+use super::bars::{BarLanes, BarRejected, HeldBar, LaneOutput, LaneSpec, WeeklyLane, derived_fact};
 use super::{BootInputs, CompositionError, Result};
 use crate::service::{HostError, ReadinessSource, Time};
 
 /// The source capability of every derived bar lane.
 const SOURCE_BARS: &str = "OHLCV.S1";
+/// The provider daily bar the weekly lane rolls up.
+const DAILY_BARS: &str = "OHLCV.D1";
+/// The weekly bar the weekly lane emits.
+const WEEKLY_BARS: &str = "OHLCV.W1";
 
 type Key = (String, String); // route, instrument
 
@@ -129,6 +134,32 @@ struct DerivedBars {
     lanes: BTreeMap<(String, ProviderId, String), BarLanes>,
 }
 
+/// The declared weekly roll-up of the provider's daily bars
+/// ([`RuntimeComposition::with_weekly_from_daily`]).
+struct WeeklyFromDaily {
+    /// Provider `D1` route → the `W1` route of the same market.
+    routes: BTreeMap<String, String>,
+    /// Every `W1` route: weekly bars derived here, nothing else.
+    derived: BTreeSet<String>,
+    /// One lane per `D1` route, provider and instrument.
+    lanes: BTreeMap<(String, ProviderId, String), WeeklyLane>,
+}
+
+/// One route that takes the facts the host derives from common truth
+/// ([`RuntimeComposition::with_derived_facts`], `derive.rs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DerivedRoute {
+    /// Market of the route's binding.
+    pub market: MarketId,
+    /// The capability the route is bound to.
+    pub capability: CapabilityId,
+    /// The route.
+    pub route: String,
+    /// The route's registered primary provider: the provider every fact
+    /// derived onto it carries.
+    pub provider: ProviderId,
+}
+
 /// What one lane-set output asks of common truth: the declared bars to queue,
 /// by derived route, and the derived routes to fault.
 struct LanePlan {
@@ -136,11 +167,22 @@ struct LanePlan {
     faults: Vec<(String, FaultKind)>,
 }
 
+/// The fault a lane's refusal is on the routes it leaves uncorrected:
+/// `PARTIAL_BATCH` for a correction past the lane's window or a day the
+/// calendar does not know, `MALFORMED` otherwise.
+fn lane_fault(reason: &BarRejected) -> FaultKind {
+    match reason {
+        BarRejected::RevisionWindowClosed { .. } | BarRejected::CalendarUnknown(_) => {
+            FaultKind::PartialBatch
+        }
+        _ => FaultKind::Malformed,
+    }
+}
+
 impl LanePlan {
     /// Undeclared intermediates (`M1`, `D1` under `W1`) are not published; a
     /// refusal faults every declared route at or downstream of the lane that
-    /// refused (`PARTIAL_BATCH` for a correction past the lane's window or a
-    /// day the calendar does not know, `MALFORMED` otherwise).
+    /// refused ([`lane_fault`]).
     fn of(
         output: &LaneOutput,
         targets: &BTreeMap<&'static str, String>,
@@ -157,12 +199,7 @@ impl LanePlan {
             .collect();
         let mut faults = Vec::new();
         for (lane, reason) in &output.refused {
-            let kind = match reason {
-                BarRejected::RevisionWindowClosed { .. } | BarRejected::CalendarUnknown(_) => {
-                    FaultKind::PartialBatch
-                }
-                _ => FaultKind::Malformed,
-            };
+            let kind = lane_fault(reason);
             for timeframe in spec.downstream(*lane) {
                 if let Some(route) = targets.get(timeframe.code()) {
                     faults.push((route.clone(), kind));
@@ -170,6 +207,25 @@ impl LanePlan {
             }
         }
         LanePlan { bars, faults }
+    }
+
+    /// The weekly lane's output ([`RuntimeComposition::with_weekly_from_daily`]):
+    /// every bar it emits is a week, queued on `weekly_route`, and every
+    /// refusal — the lane's, or a daily bar the lane could not read — faults
+    /// that route.
+    fn weekly(output: &LaneOutput, weekly_route: &str) -> LanePlan {
+        LanePlan {
+            bars: output
+                .emitted
+                .iter()
+                .map(|(_, bar)| (weekly_route.to_string(), *bar))
+                .collect(),
+            faults: output
+                .refused
+                .iter()
+                .map(|(_, reason)| (weekly_route.to_string(), lane_fault(reason)))
+                .collect(),
+        }
     }
 }
 
@@ -196,6 +252,9 @@ pub struct RuntimeComposition {
     clock_healthy: bool,
     pipelines: BTreeMap<(String, ProviderId), (String, Pipeline)>,
     bar_lanes: Option<DerivedBars>,
+    weekly: Option<WeeklyFromDaily>,
+    /// Derived route → its declaration ([`RuntimeComposition::with_derived_facts`]).
+    derived_facts: Option<BTreeMap<String, DerivedRoute>>,
     /// Latest session close applied, per market code.
     closed_sessions: BTreeMap<&'static str, i64>,
 }
@@ -214,8 +273,16 @@ impl RuntimeComposition {
             clock_healthy: true,
             pipelines: BTreeMap::new(),
             bar_lanes: None,
+            weekly: None,
+            derived_facts: None,
             closed_sessions: BTreeMap::new(),
         })
+    }
+
+    /// Whether any input has reached this composition: every declaration
+    /// (bar lanes, the weekly lane, derived facts) is made before the first.
+    fn started(&self) -> bool {
+        self.next_seq != 1 || !self.truth.lanes.is_empty() || !self.pipelines.is_empty()
     }
 
     /// Declares the bar lanes (`bars.rs`, "Derived lanes"): in every market
@@ -242,9 +309,11 @@ impl RuntimeComposition {
     /// here — and then their routes take derived bars only. `session_policy`
     /// must be the one the `S1` bars were aggregated under. Refused: a second
     /// declaration, one after the first input, an empty list, `S1`, `D1`/`W1`
-    /// under a policy other than `RegularOnly`, no `OHLCV.S1` binding at all,
-    /// a declared timeframe with no binding next to an `S1` one, and a derived
-    /// route that does not admit every provider of its source route.
+    /// under a policy other than `RegularOnly`, `D1`/`W1` next to a declared
+    /// weekly lane ([`RuntimeComposition::with_weekly_from_daily`] — a second
+    /// source of the week), no `OHLCV.S1` binding at all, a declared timeframe
+    /// with no binding next to an `S1` one, and a derived route that does not
+    /// admit every provider of its source route.
     pub fn with_bar_lanes(
         mut self,
         timeframes: &[Timeframe],
@@ -253,10 +322,16 @@ impl RuntimeComposition {
         if self.bar_lanes.is_some() {
             return Err(contract("bar lanes are declared once"));
         }
-        if self.next_seq != 1 || !self.truth.lanes.is_empty() || !self.pipelines.is_empty() {
+        if self.started() {
             return Err(contract("bar lanes are declared before the first input"));
         }
         let spec = LaneSpec::new(timeframes, session_policy).map_err(contract)?;
+        if self.weekly.is_some() && (spec.declares(Timeframe::D1) || spec.declares(Timeframe::W1)) {
+            return Err(contract(
+                "D1 and W1 come from the provider's daily bars and the weekly lane here; \
+                 bar lanes deriving them from S1 would be a second source",
+            ));
+        }
         let mut routes = BTreeMap::new();
         let mut derived = BTreeSet::new();
         for source in self
@@ -317,6 +392,179 @@ impl RuntimeComposition {
             lanes: BTreeMap::new(),
         });
         Ok(self)
+    }
+
+    /// Declares the weekly lane (`bars.rs`, "Weekly lane"; `WAVE4_CONTRACT`
+    /// C10): in every market that binds both `OHLCV.D1` and `OHLCV.W1`, each
+    /// drained `D1` fact — the provider's official daily bar — is rolled up
+    /// into its ISO week, and the week is emitted as an `OHLCV.W1` fact on the
+    /// `W1` route once a daily bar has witnessed it over: the bar of the week's
+    /// last trading day, or a later week's first. Never from `S1`.
+    ///
+    /// A weekly fact carries the daily bars' provider and joins the queue like
+    /// a derived bar ([`RuntimeComposition::with_bar_lanes`]): behind
+    /// everything already queued, with the next engine delivery sequence, past
+    /// the per-route admission bound — its producer is the drain itself, which
+    /// can neither retry nor drop it. Every daily bar reaches the lane before
+    /// the duplicate and old-revision checks, so a correction of an older day
+    /// revises its week. The `W1` route takes weekly bars derived here and
+    /// nothing else. A daily bar the lane refuses is a row-scoped fault on the
+    /// `W1` route (`PARTIAL_BATCH` for a correction older than the lane still
+    /// corrects or a day the calendar does not know, `MALFORMED` otherwise),
+    /// never a silent skip.
+    ///
+    /// Refused: a second declaration, one after the first input, `D1` or `W1`
+    /// declared as a bar lane (a daily bar that is not the exchange's, or a
+    /// second source of the week), a market with two `OHLCV.D1` or two
+    /// `OHLCV.W1` bindings, no market binding both, and a `W1` route that does
+    /// not admit every provider of its market's `D1` route.
+    pub fn with_weekly_from_daily(mut self) -> Result<Self> {
+        if self.weekly.is_some() {
+            return Err(contract("the weekly lane is declared once"));
+        }
+        if self.started() {
+            return Err(contract(
+                "the weekly lane is declared before the first input",
+            ));
+        }
+        if self.bar_lanes.as_ref().is_some_and(|lanes| {
+            lanes.spec.declares(Timeframe::D1) || lanes.spec.declares(Timeframe::W1)
+        }) {
+            return Err(contract(
+                "the bar lanes derive D1 or W1 from S1; the weekly lane rolls up the provider's \
+                 daily bars and would be a second source",
+            ));
+        }
+        let bound = |market: MarketId, capability: &str| -> Vec<&CapabilityBinding> {
+            self.boot
+                .config
+                .bindings
+                .iter()
+                .filter(|binding| binding.market == market && binding.capability == capability)
+                .collect()
+        };
+        let mut routes = BTreeMap::new();
+        let mut derived = BTreeSet::new();
+        for market in MarketId::ALL {
+            let (daily, weekly) = (bound(market, DAILY_BARS), bound(market, WEEKLY_BARS));
+            let (daily, weekly) = match (daily.as_slice(), weekly.as_slice()) {
+                ([], _) | (_, []) => continue,
+                ([daily], [weekly]) => (*daily, *weekly),
+                _ => {
+                    return Err(contract(format!(
+                        "{market} binds {DAILY_BARS} or {WEEKLY_BARS} more than once; the weekly \
+                         lane needs one daily source and one weekly route"
+                    )));
+                }
+            };
+            let source = self.boot.registry.route(&daily.route)?;
+            let target = self.boot.registry.route(&weekly.route)?;
+            let admits = |provider: &ProviderId| {
+                target.primary == *provider || target.fallback.contains(provider)
+            };
+            if !admits(&source.primary) || !source.fallback.iter().all(admits) {
+                return Err(contract(format!(
+                    "route {} does not admit every provider of {}",
+                    weekly.route, daily.route
+                )));
+            }
+            routes.insert(daily.route.clone(), weekly.route.clone());
+            derived.insert(weekly.route.clone());
+        }
+        if routes.is_empty() {
+            return Err(contract(format!(
+                "no market binds both {DAILY_BARS} and {WEEKLY_BARS}"
+            )));
+        }
+        self.weekly = Some(WeeklyFromDaily {
+            routes,
+            derived,
+            lanes: BTreeMap::new(),
+        });
+        Ok(self)
+    }
+
+    /// Declares the routes that take the facts the host derives from common
+    /// truth (`derive.rs`: daily features, breakout and zone structure,
+    /// session activity): every binding, in any market, of each capability in
+    /// `capabilities`.
+    ///
+    /// A derived fact enters through [`RuntimeComposition::publish_derived`]
+    /// only, carrying its route's registered primary provider — the provider
+    /// a deployment registers there is the one whose transport faults and
+    /// resyncs the derived datum then shares. It joins the queue like a
+    /// derived bar: behind everything already queued, with the next engine
+    /// delivery sequence, past the per-route admission bound — its producer
+    /// consumes this composition's own drains and can neither retry nor drop
+    /// it. The routes take nothing from outside: a provider's fact there would
+    /// be a second source of a derived datum.
+    ///
+    /// Refused: a second declaration, one after the first input, an empty
+    /// list, a capability named twice, a bar capability (`OHLCV.<TF>` — bars
+    /// come from providers, the bar lanes or the weekly lane), and a
+    /// capability no binding names.
+    pub fn with_derived_facts(mut self, capabilities: &[&str]) -> Result<Self> {
+        if self.derived_facts.is_some() {
+            return Err(contract("derived facts are declared once"));
+        }
+        if self.started() {
+            return Err(contract(
+                "derived facts are declared before the first input",
+            ));
+        }
+        if capabilities.is_empty() {
+            return Err(contract("derived facts need at least one capability"));
+        }
+        let mut seen = BTreeSet::new();
+        let mut routes = BTreeMap::new();
+        for capability in capabilities {
+            if !seen.insert(*capability) {
+                return Err(contract(format!("{capability} is declared twice")));
+            }
+            let id = CapabilityId((*capability).to_string());
+            if id.split().0 == OHLCV_FAMILY {
+                return Err(contract(format!(
+                    "{capability} is a bar; bars come from providers, the bar lanes or the \
+                     weekly lane"
+                )));
+            }
+            let mut bound = false;
+            for binding in self
+                .boot
+                .config
+                .bindings
+                .iter()
+                .filter(|binding| binding.capability == *capability)
+            {
+                bound = true;
+                let provider = self.boot.registry.route(&binding.route)?.primary.clone();
+                routes.insert(
+                    binding.route.clone(),
+                    DerivedRoute {
+                        market: binding.market,
+                        capability: id.clone(),
+                        route: binding.route.clone(),
+                        provider,
+                    },
+                );
+            }
+            if !bound {
+                return Err(contract(format!(
+                    "{capability} has no binding to derive it onto"
+                )));
+            }
+        }
+        self.derived_facts = Some(routes);
+        Ok(self)
+    }
+
+    /// The routes [`RuntimeComposition::with_derived_facts`] declared, in
+    /// route order; empty when nothing was declared.
+    pub fn derived_routes(&self) -> Vec<DerivedRoute> {
+        self.derived_facts
+            .as_ref()
+            .map(|routes| routes.values().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// The boot calendar of `market`, shared — what a `BarStore` reads its
@@ -390,9 +638,14 @@ impl RuntimeComposition {
                 .iter()
                 .find(|b| b.route == *route)
                 .ok_or_else(|| contract("lost binding"))?;
+            let calendar = self.boot.calendar(binding.market);
             for (provider, sample) in &lane.samples {
-                if now.unix_ns - sample.clock_ns(binding.freshness_clock) > binding.freshness_ns
-                    && lane.health.health(provider)?.state() == Quality::Healthy
+                if !within_freshness(
+                    calendar,
+                    binding,
+                    sample.clock_ns(binding.freshness_clock),
+                    now.unix_ns,
+                ) && lane.health.health(provider)?.state() == Quality::Healthy
                 {
                     lane.health.health_mut(provider)?.on_fault(
                         &self.boot.profile,
@@ -416,6 +669,28 @@ impl RuntimeComposition {
             return Err(contract(format!(
                 "{} carries bars derived from {SOURCE_BARS}; a fact from outside would be a \
                  second source of that timeframe",
+                fact.route
+            )));
+        }
+        if self
+            .weekly
+            .as_ref()
+            .is_some_and(|weekly| weekly.derived.contains(&fact.route))
+        {
+            return Err(contract(format!(
+                "{} carries weeks rolled up from the provider's {DAILY_BARS}; a fact from \
+                 outside would be a second source of the week",
+                fact.route
+            )));
+        }
+        if self
+            .derived_facts
+            .as_ref()
+            .is_some_and(|routes| routes.contains_key(&fact.route))
+        {
+            return Err(contract(format!(
+                "{} carries facts the host derives (publish_derived); a fact from outside \
+                 would be a second source of them",
                 fact.route
             )));
         }
@@ -452,6 +727,39 @@ impl RuntimeComposition {
         Ok(Admission::Queued)
     }
 
+    /// Queues facts the host derived from common truth (`derive.rs`) behind
+    /// everything already queued, each under the next engine delivery
+    /// sequence, to be drained — and viewed — like any other fact
+    /// ([`RuntimeComposition::with_derived_facts`]).
+    ///
+    /// Every fact must be on a declared derived route, in that route's market,
+    /// carry the route's registered provider and pass the PIT-4 check at
+    /// `now`; a single one that does not refuses the whole call, and nothing
+    /// is queued. No per-route admission bound applies (declaration doc).
+    pub fn publish_derived(&mut self, facts: Vec<NormalizedFact>, now: Time) -> Result<()> {
+        self.tick(now)?;
+        let routes = self
+            .derived_facts
+            .as_ref()
+            .ok_or_else(|| contract("no derived facts are declared"))?;
+        for fact in &facts {
+            let route = routes.get(&fact.route).ok_or_else(|| {
+                contract(format!("{} is not a declared derived route", fact.route))
+            })?;
+            if fact.market != route.market || fact.provider != route.provider {
+                return Err(contract(format!(
+                    "a derived fact on {} carries {} {}, the route takes {} {}",
+                    fact.route, fact.market, fact.provider, route.market, route.provider
+                )));
+            }
+            fact.validate(now.unix_ns).map_err(contract)?;
+        }
+        for fact in facts {
+            self.deliver(Queued::Fact(fact))?;
+        }
+        Ok(())
+    }
+
     /// Appends to the queue under the next engine delivery sequence.
     fn deliver(&mut self, item: Queued) -> Result<()> {
         let seq = self.next_seq;
@@ -466,10 +774,11 @@ impl RuntimeComposition {
     /// Drains in engine delivery order. Exact duplicates neither decide again
     /// nor earn a recovery observation. Old revisions never replace truth.
     ///
-    /// Every source bar reaches the declared bar lanes first — before the
-    /// duplicate and old-revision checks, which keep only the latest sample
-    /// per provider: a late correction of an older bar is exactly what a lane
-    /// has to see ([`RuntimeComposition::with_bar_lanes`]).
+    /// Every source bar reaches the declared bar lanes and the weekly lane
+    /// first — before the duplicate and old-revision checks, which keep only
+    /// the latest sample per provider: a late correction of an older bar is
+    /// exactly what a lane has to see ([`RuntimeComposition::with_bar_lanes`],
+    /// [`RuntimeComposition::with_weekly_from_daily`]).
     pub fn drain(&mut self, now: Time) -> Result<Vec<TruthView>> {
         self.tick(now)?;
         let mut views = Vec::new();
@@ -486,6 +795,7 @@ impl RuntimeComposition {
                 }
             };
             self.derive_bars(&fact, now)?;
+            self.derive_weekly(&fact, now)?;
             let binding = self.binding(&fact.route)?.clone();
             let key = self.ensure_lane(&fact.route, &fact.instrument)?;
             let lane = self
@@ -513,8 +823,12 @@ impl RuntimeComposition {
                     continue;
                 }
             }
-            let fresh =
-                now.unix_ns - fact.clock_ns(binding.freshness_clock) <= binding.freshness_ns;
+            let fresh = within_freshness(
+                self.boot.calendar(binding.market),
+                &binding,
+                fact.clock_ns(binding.freshness_clock),
+                now.unix_ns,
+            );
             if lane.pressure_after.is_none_or(|after| seq >= after) {
                 // A DEGRADED datum is a well-formed observation "usable but
                 // below contract" (`Quality::Degraded`), not a malformed body:
@@ -621,6 +935,41 @@ impl RuntimeComposition {
             },
         };
         let plan = LanePlan::of(&output, &source.targets, &lanes.spec);
+        self.publish(plan, &fact.provider, &fact.instrument, fact.market, now)
+    }
+
+    /// Feeds a drained fact to the weekly lane when its route is a declared
+    /// provider `D1` route ([`RuntimeComposition::with_weekly_from_daily`]):
+    /// each week the lane emits is queued on the market's `W1` route behind
+    /// everything already queued, and each refusal — the lane's, or a daily
+    /// fact that is not a whole bar ending at a session close — faults that
+    /// route. As in [`RuntimeComposition::derive_bars`], `now` only stamps the
+    /// fault and checks the facts.
+    fn derive_weekly(&mut self, fact: &NormalizedFact, now: Time) -> Result<()> {
+        let Some(weekly) = self.weekly.as_mut() else {
+            return Ok(());
+        };
+        let Some(weekly_route) = weekly.routes.get(&fact.route) else {
+            return Ok(());
+        };
+        let calendar = self.boot.calendar(fact.market);
+        let lane = weekly
+            .lanes
+            .entry((
+                fact.route.clone(),
+                fact.provider.clone(),
+                fact.instrument.clone(),
+            ))
+            .or_insert_with(WeeklyLane::new);
+        let output = match HeldBar::from_d1(fact, calendar) {
+            Ok(day) => lane.push(day, calendar),
+            // The daily bar itself is unreadable: its week misses it.
+            Err(reason) => LaneOutput {
+                emitted: Vec::new(),
+                refused: vec![(Timeframe::D1, reason)],
+            },
+        };
+        let plan = LanePlan::weekly(&output, weekly_route);
         self.publish(plan, &fact.provider, &fact.instrument, fact.market, now)
     }
 
@@ -745,14 +1094,16 @@ impl RuntimeComposition {
                     // Age is measured on the clock this binding declares, so a
                     // late-published fact is not reported as stale for being
                     // about an old event, and a promptly published one is not
-                    // reported as fresh when it reached us far too late.
+                    // reported as fresh when it reached us far too late — and
+                    // in session time ([`within_freshness`]), so a daily bar is
+                    // not stale over a weekend.
                     observed = fact.clock_ns(binding.freshness_clock);
                     observations = lane.observations.get(provider).copied().unwrap_or(0);
                     // `ingested` is the latest of the three source clocks, so
                     // this one comparison rejects every future-dated datum.
                     if now_ns < fact.ingested_at_ns {
                         quality = Quality::Missing;
-                    } else if now_ns - observed > binding.freshness_ns {
+                    } else if !within_freshness(calendar, binding, observed, now_ns) {
                         quality = worse_of(quality, Quality::Stale);
                     }
                     revision = digest(&serde_json::to_vec(fact)?);
@@ -1136,4 +1487,23 @@ impl ReadinessSource for RuntimeComposition {
 
 fn contract(reason: impl Into<String>) -> CompositionError {
     CompositionError::Contract(reason.into())
+}
+
+/// Whether a datum observed at `observed_ns` (on the binding's freshness
+/// clock) is within `binding.freshness_ns` at `now_ns`. The age is session
+/// time on `calendar`, the boot calendar of the binding's market
+/// (`WAVE4_CONTRACT` C12): a night, a weekend or a holiday ages nothing and an
+/// early close ends the session early, so a daily bar is not stale over a
+/// weekend and goes stale in the session that should have brought the next
+/// one. An age the calendar cannot measure — a day it does not know — is not
+/// fresh. Every clock this is asked about is at or before `now_ns`
+/// (`NormalizedFact::validate`, and the view rejects a later ingest first).
+fn within_freshness(
+    calendar: &dyn MarketCalendar,
+    binding: &CapabilityBinding,
+    observed_ns: i64,
+    now_ns: i64,
+) -> bool {
+    session_elapsed_ns(calendar, binding.market, observed_ns, now_ns)
+        .is_some_and(|age| age <= binding.freshness_ns)
 }

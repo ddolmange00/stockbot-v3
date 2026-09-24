@@ -1109,6 +1109,67 @@ fn tape_wire_round_trips() {
     assert_eq!(restored.causal_hash(), original.causal_hash());
 }
 
+/// A tape travels inside internally tagged envelopes (the host's control
+/// `Wire` carries a plan's decision prefix), which serde buffers before it
+/// knows the variant. Every number a tape can record survives that buffer
+/// exactly, at both edges of the recordable range; the first integer past
+/// either edge is refused when built and when read, never rounded.
+#[test]
+fn numeric_observations_survive_an_internally_tagged_envelope() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+    enum Envelope {
+        Numbers { numbers: Vec<NumericObservation> },
+    }
+
+    let (min, max) = (i128::from(i64::MIN), i128::from(u64::MAX));
+    for raw in [min, -1, 0, 1, max] {
+        let observation = number("qty", raw, 4);
+        let sent = Envelope::Numbers {
+            numbers: vec![observation.clone()],
+        };
+        let json = serde_json::to_string(&sent).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<Envelope>(&json).expect("read inside the envelope"),
+            sent
+        );
+        let alone = serde_json::to_string(&observation).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<NumericObservation>(&alone).expect("read alone"),
+            observation
+        );
+    }
+
+    for (raw, text) in [
+        (min - 1, "-9223372036854775809"),
+        (max + 1, "18446744073709551616"),
+    ] {
+        assert_eq!(
+            NumericObservation::new("qty", raw, 4).expect_err("unreadable once written"),
+            TapeError::InvalidField {
+                field: "numeric.raw".to_string(),
+                reason: "must lie within i64::MIN..=u64::MAX, the integers a JSON record \
+                         carries exactly"
+                    .to_string(),
+            }
+        );
+        let alone = format!(r#"{{"label":"qty","raw":{text},"scale":4}}"#);
+        let wrapped = format!(r#"{{"type":"NUMBERS","numbers":[{alone}]}}"#);
+        for err in [
+            serde_json::from_str::<NumericObservation>(&alone).expect_err("alone"),
+            serde_json::from_str::<Envelope>(&wrapped).expect_err("inside the envelope"),
+        ] {
+            assert!(err.to_string().contains("floating point"), "got {err}");
+        }
+    }
+    // A float or a string is not an integer, whatever it spells.
+    for raw in ["1.0", r#""1""#] {
+        let wrapped =
+            format!(r#"{{"type":"NUMBERS","numbers":[{{"label":"qty","raw":{raw},"scale":4}}]}}"#);
+        assert!(serde_json::from_str::<Envelope>(&wrapped).is_err(), "{raw}");
+    }
+}
+
 #[test]
 fn tape_wire_refuses_unknown_fields_and_smuggled_shapes() {
     let json = serde_json::to_string(&tape()).expect("serialize");
