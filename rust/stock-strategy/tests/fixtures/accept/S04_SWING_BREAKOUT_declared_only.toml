@@ -1,9 +1,10 @@
 # S04_SWING_BREAKOUT declared-only — 테스트 전용 변형 (정본 아님).
 #
-# 정본 strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml 과 **entry 의 세 guard 만**
-# 다르다. 정본 guard 는 생산자 없는 이름(level_respect·tick_rvol …)을 읽어 UNDECLARED_INPUT 으로
-# 결정론 거부되므로, "문법이 두 전략을 한 계약으로 표현한다"는 S8 C acceptance 는 선언된 입력만
-# 쓰는 이 변형으로 증명한다. guard 식별자 바인딩 = rust/stock-strategy/src/registry/inputs.rs.
+# S-4b 이전 정본(strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml, e19d29ab 시점)에서
+# **entry 의 세 guard 만** 바꾼 문법 수용 fixture 다. 지금의 정본은 S-4b 생산자로 컴파일되고
+# guard·target·warmup·staleness·발견 정책이 이 파일과 다르다. 이 변형은 "문법이 두 전략을 한 계약으로
+# 표현한다"는 S8 C acceptance 를 선언된 입력만으로 증명하는 고정 fixture 로 남는다(아래 본문 주석은
+# 그 시점 정본의 것). guard 식별자 바인딩 = rust/stock-strategy/src/registry/inputs.rs.
 #   close·volume -> OHLCV.M15 (entry.trigger_tf, 선언됨) · zone_hi·zone_lo -> STRUCTURE.ZONES (선언됨)
 # S04 SWING_BREAKOUT — Authoring Weapon Spec (STRATEGY.md §3-5 ① 층).
 #

@@ -7,20 +7,19 @@
 //!
 //! # Which document proves which half
 //!
-//! The canonical packages under `strategies/packages/` read names no producer
-//! answers to and data they do not declare — S04's `rvol_confirm` and
-//! `break_of(resistance)` (`STRATEGY.md` §5-1) and its `tick_rvol`, whose
-//! `SESSION.ACTIVITY` it does not declare yet, ACC's `hidden_gem_grade` (§3-2)
-//! and ACC's market-direction gate `BENCHMARK.MA50_MA200` (§7-2 "기준지수 >
-//! MA50 AND MA50 > MA200") among them. Since `STRATEGY.md:155` makes 미선언
-//! capability 사용 a compile-time reject, those packages are **deterministic
-//! refusals** until their producers land and they declare them, and this file
-//! asserts the refusal rather than blessing it
-//! (`aibrain/intake/gpt auto check/GPT-AUTO-CHECK-0005.md` P0).
-//! Compiling them green would be exactly the acceptance leak that audit found,
-//! and satisfying ACC's gate with a close-enough producer such as
-//! `REGIME.TREND` would be the semantic substitution `GPT-AUTO-CHECK-0010` §3
-//! rejects.
+//! The canonical S04 under `strategies/packages/` compiles: every name its
+//! guards read has a registered producer and a declaration (the S-4b
+//! producers — candidate-scoped breakout geometry over `OHLCV.M15`,
+//! `SESSION.ACTIVITY`, `STRUCTURE.BREAKOUT` — and the discovery policy it
+//! pins). The canonical ACC still reads names no producer answers to —
+//! `hidden_gem_grade` (§3-2) and the market-direction gate
+//! `BENCHMARK.MA50_MA200` (§7-2 "기준지수 > MA50 AND MA50 > MA200") among
+//! them — and since `STRATEGY.md:155` makes 미선언 capability 사용 a
+//! compile-time reject, it stays a **deterministic refusal** until they land,
+//! asserted here rather than blessed
+//! (`aibrain/intake/gpt auto check/GPT-AUTO-CHECK-0005.md` P0). Satisfying
+//! ACC's gate with a close-enough producer such as `REGIME.TREND` would be the
+//! semantic substitution `GPT-AUTO-CHECK-0010` §3 rejects.
 //!
 //! The grammar half is therefore proved on the two **declared-only variants**
 //! in `tests/fixtures/accept/`: byte-for-byte the canonical packages except for
@@ -112,45 +111,36 @@ fn refuse(source: &str) -> CompileError {
     compile(source, &context()).expect_err("fixture must be refused")
 }
 
-/// The P0 assertion: the canonical packages do **not** compile, and the reason
-/// is the frozen reject rather than an accident of ordering.
+/// The canonical S04 compiles now that its producers exist, pinning the
+/// discovery rule it declares and leaving its target to the position policy
+/// (`target = "NONE"`, `STRATEGY.md` §4 trail mode); the canonical ACC is the
+/// frozen reject rather than an accident of ordering.
 ///
-/// Both refusals are at `CAPABILITY_CHECK`, and each names the *first* thing
-/// stage 4 cannot accept, in that stage's fixed order — the declaration list is
-/// verified against the registry before any guard is bound
-/// (`src/capability.rs` `capability_check`):
-///
-/// * **S04** declares only registered capabilities, so its first refusal is a
-///   guard identifier: `rvol_confirm` — `UNDECLARED_INPUT`. The
-///   candidate-scoped `level_respect` before it binds to the declared
-///   `OHLCV.M15`.
-/// * **ACC** declares `BENCHMARK.MA50_MA200`, the §7-2 market-direction gate
-///   whose producer does not exist, so it is refused earlier still, as
-///   `UNKNOWN_CAPABILITY` naming that id. Its unbound guard identifiers
-///   (`hidden_gem_grade`, `market_direction_gate`) are asserted below on
-///   isolated guards, so that the acceptance of this pair can never be restored
-///   by binding only the name this test happens to report first.
+/// ACC's refusal is at `CAPABILITY_CHECK` and names the *first* thing stage 4
+/// cannot accept — the declaration list is verified against the registry
+/// before any guard is bound (`src/capability.rs` `capability_check`): it
+/// declares `BENCHMARK.MA50_MA200`, the §7-2 market-direction gate whose
+/// producer does not exist, so it is `UNKNOWN_CAPABILITY` naming that id. Its
+/// unbound guard identifiers (`hidden_gem_grade`, `market_direction_gate`) are
+/// asserted below on isolated guards, so that the acceptance of this pair can
+/// never be restored by binding only the name this test happens to report
+/// first.
 #[test]
-fn canonical_packages_are_deterministic_refusals_until_their_producers_exist() {
+fn canonical_s04_compiles_and_canonical_acc_is_a_deterministic_refusal() {
+    let s04 = compile_fixture(&S04_CANONICAL);
+    let ir = &s04.frozen.ir;
     assert_eq!(
-        refuse(&S04_CANONICAL),
-        CompileError::UndeclaredInput {
-            field: "entry.can_arm".to_owned(),
-            identifier: "rvol_confirm".to_owned(),
-        }
+        ir.discovery.policy_ref.as_ref().map(|pin| pin.id.as_str()),
+        Some("D1_BREAKOUT_DETECTORS_V1")
     );
+    assert_eq!(ir.scenario.coordinates.target, None);
     assert_eq!(
         refuse(&ACC_CANONICAL),
         CompileError::UnknownCapability("BENCHMARK.MA50_MA200".to_owned())
     );
-    for (source, code) in [
-        (&*S04_CANONICAL, "UNDECLARED_INPUT"),
-        (&*ACC_CANONICAL, "UNKNOWN_CAPABILITY"),
-    ] {
-        let error = refuse(source);
-        assert_eq!(error.stage(), Stage::CapabilityCheck);
-        assert_eq!(error.code(), code);
-    }
+    let error = refuse(&ACC_CANONICAL);
+    assert_eq!(error.stage(), Stage::CapabilityCheck);
+    assert_eq!(error.code(), "UNKNOWN_CAPABILITY");
 
     // The identifiers the audit named, isolated so that nothing earlier in the
     // same guard — or in the declaration list — can mask them. `tick_rvol` has
@@ -379,10 +369,13 @@ fn compilation_is_deterministic_across_runs() {
         assert_eq!(first.fingerprint, second.fingerprint);
         assert_eq!(first, second);
     }
-    // A refusal is a pure function of its input too.
-    for source in [&*S04_CANONICAL, &*ACC_CANONICAL] {
-        assert_eq!(refuse(source), refuse(source));
-    }
+    // The canonical S04 compiles deterministically, and a refusal is a pure
+    // function of its input too.
+    assert_eq!(
+        compile_fixture(&S04_CANONICAL),
+        compile_fixture(&S04_CANONICAL)
+    );
+    assert_eq!(refuse(&ACC_CANONICAL), refuse(&ACC_CANONICAL));
 }
 
 #[test]
@@ -549,9 +542,8 @@ fn no_compilation_stage_reports_a_lowering_diagnostic() {
         let compiled = compile(source, &ctx);
         assert!(compiled.is_ok(), "{:?}", compiled.err());
     }
-    for source in [&*S04_CANONICAL, &*ACC_CANONICAL] {
-        assert_ne!(refuse(source).stage(), Stage::Lower);
-    }
+    assert!(compile(&S04_CANONICAL, &ctx).is_ok());
+    assert_ne!(refuse(&ACC_CANONICAL).stage(), Stage::Lower);
     for (name, source) in REJECTS {
         let error = compile(source, &ctx).expect_err(name);
         assert_ne!(error.stage(), Stage::Lower, "{name}: {error:?}");

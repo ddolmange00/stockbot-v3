@@ -10,9 +10,10 @@
 //! entry's trigger timeframe, to a capability the package declares — else
 //! [`EvalError::UndeclaredInput`], the judgment of stage 4
 //! (`capability.rs` `check_guards`) made again here. Nothing is widened so that
-//! a canonical guard passes: `break_of(resistance)` stays a function call,
-//! `tick_rvol` an undeclared name, and in `hidden_gem_grade == A` the `A` is a
-//! name like any other, never an enum literal.
+//! a canonical guard passes: a function call such as `break_of(resistance)` is
+//! refused (the canonical S04 names the bool input `resistance_break`), and in
+//! `hidden_gem_grade == A` the `A` is a name like any other, never an enum
+//! literal — a code literal is quoted (`rvol_band == 'CONFIRMED'`).
 //!
 //! The module is pure: no I/O, no clock, no `f64`, and only `BTreeMap` / `Vec`
 //! collections. One program and one [`EvalInput`] give one result, whatever

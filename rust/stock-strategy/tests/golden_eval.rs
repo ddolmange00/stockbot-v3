@@ -1264,13 +1264,13 @@ fn a_type_fixed_in_one_guard_reaches_the_inputs_compared_with_it_in_another() {
 
 // ------------------------------------------------- ⑦ the canonical guards
 
-/// The canonical packages read names nobody produces, a capability they do not
-/// declare yet and a function call. The VM refuses five of their six guard
-/// texts, and each refused atom on its own, so neither binding one name nor
-/// admitting one construct can pass a guard. S04's `invalidate` compiles: its
-/// one name is a candidate-scoped input over the declared `OHLCV.M15`.
+/// The canonical S04's three guards compile: their names are candidate-scoped
+/// inputs over the declared `OHLCV.M15` and `SESSION.ACTIVITY` values. The
+/// canonical ACC still reads names nobody produces, so the VM refuses its three
+/// guard texts, and each refused atom on its own, so neither binding one name
+/// nor admitting one construct can pass a guard.
 #[test]
-fn the_canonical_guards_are_refused_for_their_own_reasons() {
+fn the_canonical_s04_guards_compile_and_the_acc_guards_are_refused() {
     let s04 = canonical(include_str!(
         "../../../strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml"
     ));
@@ -1282,10 +1282,13 @@ fn the_canonical_guards_are_refused_for_their_own_reasons() {
     let acc_invalidate = acc.entry.invalidate.as_deref().expect("ACC invalidate");
 
     // Pinned, so an edit to a canonical guard re-opens this test.
-    assert_eq!(s04.entry.can_arm, "level_respect AND rvol_confirm");
+    assert_eq!(
+        s04.entry.can_arm,
+        "level_respect AND (rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')"
+    );
     assert_eq!(
         s04.entry.can_trigger,
-        "break_of(resistance) AND tick_rvol >= 2.0 AND turnover >= floor"
+        "resistance_break AND tick_rvol >= 2.0 AND session_turnover >= turnover_floor"
     );
     assert_eq!(s04_invalidate, "trigger_level_break_intraday");
     assert_eq!(
@@ -1301,19 +1304,7 @@ fn the_canonical_guards_are_refused_for_their_own_reasons() {
     let no_producer = |identifier: &str, offset: usize| {
         undeclared(identifier, offset, UndeclaredCause::NoProducer)
     };
-    // `level_respect` binds (candidate-scoped, `OHLCV.M15`); `rvol_confirm`
-    // after it does not.
     for (text, ctx, expected) in [
-        (
-            s04.entry.can_arm.as_str(),
-            &s04_ctx,
-            no_producer("rvol_confirm", 18),
-        ),
-        (
-            s04.entry.can_trigger.as_str(),
-            &s04_ctx,
-            unsupported(Construct::FunctionCall, 0),
-        ),
         (
             acc.entry.can_arm.as_str(),
             &acc_ctx,
@@ -1330,20 +1321,6 @@ fn the_canonical_guards_are_refused_for_their_own_reasons() {
             no_producer("thesis_invalidation", 0),
         ),
         // Every refused atom of the compound guards, alone.
-        ("rvol_confirm", &s04_ctx, no_producer("rvol_confirm", 0)),
-        (
-            "break_of(resistance)",
-            &s04_ctx,
-            unsupported(Construct::FunctionCall, 0),
-        ),
-        // Produced, but the canonical S04 declares no `SESSION.ACTIVITY` yet.
-        (
-            "tick_rvol >= 2.0",
-            &s04_ctx,
-            undeclared("tick_rvol", 0, not_declared("SESSION.ACTIVITY")),
-        ),
-        // `turnover` binds (OHLCV.M15 is declared); `floor` does not.
-        ("turnover >= floor", &s04_ctx, no_producer("floor", 12)),
         (
             "hidden_gem_grade == A",
             &acc_ctx,
@@ -1371,16 +1348,23 @@ fn the_canonical_guards_are_refused_for_their_own_reasons() {
         assert_eq!(refusal(text, ctx), expected, "{text:?}");
     }
 
-    // S04's `invalidate` and its `level_respect` atom now compile, each
-    // reading the trigger timeframe's bars.
-    for text in [s04_invalidate, "level_respect"] {
-        let compiled = program(text, &s04_ctx);
-        assert_eq!(compiled.inputs(), [text], "{text}");
-        assert_eq!(
-            compiled.bindings(),
-            [CapabilityId("OHLCV.M15".to_owned())],
-            "{text}"
-        );
+    // S04's three guards compile over the trigger timeframe's bars and the
+    // session activity the package declares.
+    let m15 = CapabilityId("OHLCV.M15".to_owned());
+    let activity = CapabilityId("SESSION.ACTIVITY".to_owned());
+    // One binding per input, in input-name order.
+    for (text, bindings) in [
+        (
+            s04.entry.can_arm.as_str(),
+            vec![m15.clone(), activity.clone()],
+        ),
+        (
+            s04.entry.can_trigger.as_str(),
+            vec![m15.clone(), activity.clone(), activity.clone(), activity],
+        ),
+        (s04_invalidate, vec![m15]),
+    ] {
+        assert_eq!(program(text, &s04_ctx).bindings(), bindings, "{text}");
     }
 }
 

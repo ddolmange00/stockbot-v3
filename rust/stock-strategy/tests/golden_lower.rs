@@ -1153,24 +1153,25 @@ fn an_artifact_whose_source_no_longer_compiles_reports_the_compile_stage() {
 
 // -------------------------------------------------------- (f) refusal ordering
 
-/// The canonical packages are still deterministic compile-stage refusals, so
-/// `compile_and_lower` never produces an artifact for them
-/// (`GPT-AUTO-CHECK-0005` P0). Lowering cannot launder an unresolved input.
+/// The canonical S04 lowers to its artifacts, with its discovery pin frozen in
+/// `dependency_versions`; the canonical ACC is still a deterministic
+/// compile-stage refusal, so `compile_and_lower` never produces an artifact for
+/// it (`GPT-AUTO-CHECK-0005` P0). Lowering cannot launder an unresolved input.
 #[test]
-fn the_canonical_packages_never_reach_lowering() {
-    // S04 is refused on its first unbound guard identifier; ACC is refused
-    // earlier, on the declared market-direction gate whose producer does not
-    // exist (`GPT-AUTO-CHECK-0010` §3). Both refusals belong to stage 4.
-    for (source, code) in [
-        (&*S04_CANONICAL, "UNDECLARED_INPUT"),
-        (&*ACC_CANONICAL, "UNKNOWN_CAPABILITY"),
-    ] {
-        let error = compile_and_lower(source, &context())
-            .expect_err("the canonical packages must be refused");
-        assert_eq!(error.stage(), Stage::CapabilityCheck);
-        assert_eq!(error.code(), code);
-        assert_ne!(error.stage(), Stage::Lower);
-    }
+fn the_canonical_s04_lowers_and_the_canonical_acc_never_does() {
+    let (s04, _artifacts) =
+        compile_and_lower(&S04_CANONICAL, &context()).expect("the canonical S04 lowers");
+    assert!(
+        s04.frozen
+            .dependency_versions
+            .contains_key("policy:D1_BREAKOUT_DETECTORS_V1")
+    );
+    // ACC is refused on the declared market-direction gate whose producer does
+    // not exist (`GPT-AUTO-CHECK-0010` §3), at stage 4.
+    let error = compile_and_lower(&ACC_CANONICAL, &context())
+        .expect_err("the canonical ACC must be refused");
+    assert_eq!(error.stage(), Stage::CapabilityCheck);
+    assert_eq!(error.code(), "UNKNOWN_CAPABILITY");
 }
 
 // ---------------------------------------------------- (i) discovery policy pin

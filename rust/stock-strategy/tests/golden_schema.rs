@@ -56,24 +56,31 @@ fn s04_authoring_fixture_passes_every_closed_section() {
     // Every declared requirement keeps the numbers the fixture states; the pass
     // reads them, it does not fill or bound them.
     let required = &package.data_contract.required;
-    // Six declarations: one per timeframe the package names (primary H1,
-    // context D1/W1, trigger M15/M30) plus the structure zones.
-    assert_eq!(required.len(), 6);
+    // Eight declarations: one per timeframe the package names (primary H1,
+    // context D1/W1, trigger M15/M30), the structure zones, the session
+    // activity its trigger guard reads and the breakout its discovery reads.
+    // Staleness budgets are regular-session time (D1 = 1.5 x 390 minutes).
+    assert_eq!(required.len(), 8);
     assert_eq!(required[0].capability, "OHLCV.D1");
-    assert_eq!(required[0].warmup_bars, Some(200));
-    assert_eq!(required[0].max_staleness_ms, Some(129_600_000));
+    assert_eq!(required[0].warmup_bars, Some(252));
+    assert_eq!(required[0].max_staleness_ms, Some(35_100_000));
     assert_eq!(required[0].authority, Some(DataAuthority::Required));
     assert_eq!(required[1].capability, "OHLCV.H1");
     assert_eq!(required[1].max_staleness_ms, Some(5_400_000));
-    assert_eq!(required[1].warmup_bars, Some(200));
+    assert_eq!(required[1].warmup_bars, Some(1));
     assert_eq!(required[2].capability, "OHLCV.W1");
-    assert_eq!(required[2].max_staleness_ms, Some(907_200_000));
+    assert_eq!(required[2].max_staleness_ms, Some(175_500_000));
     assert_eq!(required[3].capability, "OHLCV.M15");
     assert_eq!(required[3].max_staleness_ms, Some(1_350_000));
     assert_eq!(required[4].capability, "OHLCV.M30");
     assert_eq!(required[4].max_staleness_ms, Some(2_700_000));
     assert_eq!(required[5].capability, "STRUCTURE.ZONES");
     assert_eq!(required[5].trigger, Some(DataTrigger::Event));
+    assert_eq!(required[5].timeframe, None);
+    assert_eq!(required[6].capability, "SESSION.ACTIVITY");
+    assert_eq!(required[6].max_staleness_ms, Some(1_350_000));
+    assert_eq!(required[7].capability, "STRUCTURE.BREAKOUT");
+    assert_eq!(required[7].trigger, Some(DataTrigger::Scheduled));
     assert_eq!(
         package.data_contract.forbidden.as_deref(),
         Some(["BROKER_ORDER_WRITE".to_owned()].as_slice())
@@ -305,13 +312,16 @@ fn discovery_policy_ref_is_an_optional_policy_reference() {
     assert_eq!(schema["$defs"]["policy_ref"]["type"], "string");
     assert_eq!(schema["$defs"]["policy_ref"]["minLength"], 1);
 
-    // Absent in the canonical packages.
-    for source in [S04, ACC] {
-        assert_eq!(
-            validate(source).expect("validates").discovery.policy_ref,
-            None
-        );
-    }
+    // The canonical S04 pins its discovery rule; the canonical ACC has none.
+    assert_eq!(
+        validate(S04)
+            .expect("validates")
+            .discovery
+            .policy_ref
+            .as_deref(),
+        Some("D1_BREAKOUT_DETECTORS_V1")
+    );
+    assert_eq!(validate(ACC).expect("validates").discovery.policy_ref, None);
     for (reference, kept) in [
         (DISCOVERY_REF, "D1_BREAKOUT_DETECTORS_V1"),
         (
