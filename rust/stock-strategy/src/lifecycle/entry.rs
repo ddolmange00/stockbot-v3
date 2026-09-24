@@ -16,7 +16,9 @@
 //! | `ACTIVE` | `NOT_STEPPABLE` | `NOT_STEPPABLE` | `NOT_STEPPABLE` | `NOT_STEPPABLE` | `NOT_STEPPABLE` |
 //!
 //! `NOT_STEPPABLE` is returned before anything is evaluated: from `TRIGGERED`
-//! on, the entry belongs to capital, execution and position management.
+//! on, the entry belongs to capital, execution and position management, which
+//! move it through the registry's entry moves
+//! ([`super::CandidateRegistry::mark_ordered`] and the three beside it).
 //!
 //! Four cells are decisions rather than lookups:
 //!

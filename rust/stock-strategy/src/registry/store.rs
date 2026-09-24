@@ -594,6 +594,9 @@ pub fn rollback_to<'a>(
 /// registries have moved — is [`RegistryError::NotReady`]: the pointer is left
 /// exactly where it is and the caller gets no set to execute. Refusing to run is
 /// the safe half; silently running the rest of the set is not.
+///
+/// A production runtime builds `ctx` with [`CompileContext::builtin`], under
+/// the compiler and engine versions its packages were activated with.
 pub fn load_active(
     store: &WriterConnection,
     ctx: &CompileContext<'_>,

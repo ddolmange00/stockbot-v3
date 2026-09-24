@@ -45,15 +45,13 @@
 
 use std::sync::LazyLock;
 
-use stock_data::feature_registry::{FeatureRegistry, builtin_registry};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::capital::CapitalPolicy;
 use stock_strategy::compile;
 use stock_strategy::error::{CompileError, Stage};
 use stock_strategy::ir::{CompileContext, CompiledPackage};
-use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
+use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::inputs;
-use stock_strategy::registry::policy::{self, PolicyRegistry};
 
 #[path = "common/reject_corpus.rs"]
 mod reject_corpus;
@@ -95,44 +93,21 @@ static ACC: LazyLock<String> = LazyLock::new(|| {
     ))
 });
 
-/// The three builtin registries plus the version axes the caller supplies.
-/// Compilation is pure, so the clock is an input too.
-struct Registries {
-    policies: PolicyRegistry,
-    capabilities: CapabilityRegistry,
-    features: FeatureRegistry,
-}
-
-impl Registries {
-    fn new() -> Registries {
-        Registries {
-            policies: policy::builtin(),
-            capabilities: capability::builtin(),
-            features: builtin_registry().expect("the builtin feature registry must build"),
-        }
-    }
-
-    fn context(&self) -> CompileContext<'_> {
-        CompileContext {
-            policies: &self.policies,
-            capabilities: &self.capabilities,
-            features: &self.features,
-            compiler_version: "0.1.0",
-            engine_version: "0.1.0",
-            created_at_ns: 1_758_400_000_000_000_000,
-        }
-    }
+/// The builtin compile context, with the version axes and the clock every
+/// artifact in this file is compiled under. Compilation is pure, so the clock
+/// is an input too.
+fn context() -> CompileContext<'static> {
+    CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries build")
 }
 
 fn compile_fixture(source: &str) -> CompiledPackage {
-    let registries = Registries::new();
-    compile(source, &registries.context())
+    compile(source, &context())
         .unwrap_or_else(|error| panic!("authoring fixture must compile: {} {error}", error.code()))
 }
 
 fn refuse(source: &str) -> CompileError {
-    let registries = Registries::new();
-    compile(source, &registries.context()).expect_err("fixture must be refused")
+    compile(source, &context()).expect_err("fixture must be refused")
 }
 
 /// The P0 assertion: the canonical packages do **not** compile, and the reason
@@ -212,7 +187,7 @@ fn canonical_packages_are_deterministic_refusals_until_their_producers_exist() {
 /// predicate and a producer-derived warmup.
 #[test]
 fn the_market_direction_gate_has_no_binding_and_is_never_regime_trend() {
-    let registries = Registries::new();
+    let ctx = context();
 
     // Not in the binding table, and unbound at every timeframe.
     assert!(inputs::source("market_direction_gate").is_none());
@@ -224,7 +199,7 @@ fn the_market_direction_gate_has_no_binding_and_is_never_regime_trend() {
     );
     for timeframe in [None, Some(Timeframe::D1)] {
         assert_eq!(
-            inputs::bind("market_direction_gate", timeframe, &registries.capabilities),
+            inputs::bind("market_direction_gate", timeframe, ctx.capabilities),
             inputs::Binding::Unbound
         );
     }
@@ -244,8 +219,7 @@ fn the_market_direction_gate_has_no_binding_and_is_never_regime_trend() {
     // The gate's capability is deliberately unregistered, which is the refusal
     // the canonical package carries.
     assert!(
-        registries
-            .capabilities
+        ctx.capabilities
             .get(&CapabilityId("BENCHMARK.MA50_MA200".to_owned()))
             .is_none()
     );
@@ -502,9 +476,9 @@ fn explicit_version_pins_survive_the_whole_pipeline() {
 
 #[test]
 fn the_reject_corpus_is_refused_by_the_whole_pipeline_at_its_owning_stage() {
-    let registries = Registries::new();
+    let ctx = context();
     for (name, source) in REJECTS {
-        let error = compile(source, &registries.context()).expect_err(name);
+        let error = compile(source, &ctx).expect_err(name);
         let expected = expected_code(source);
         assert_eq!(error.code(), expected, "{name}");
         // The stage the reported diagnostic belongs to is the stage that
@@ -520,7 +494,7 @@ fn the_reject_corpus_is_refused_by_the_whole_pipeline_at_its_owning_stage() {
 /// inside a `CompiledPackage`.
 #[test]
 fn an_undeclared_input_never_reaches_normalized_ir() {
-    let registries = Registries::new();
+    let ctx = context();
     let expected_codes = [
         // `capability_missing_required_guard_feature`
         "CAPABILITY_MISSING_REQUIRED",
@@ -535,7 +509,7 @@ fn an_undeclared_input_never_reaches_normalized_ir() {
             .iter()
             .find(|(candidate, _)| *candidate == name)
             .unwrap_or_else(|| panic!("{name} must be in the reject corpus"));
-        let error = compile(source, &registries.context()).expect_err(name);
+        let error = compile(source, &ctx).expect_err(name);
         assert_eq!(error.stage(), Stage::CapabilityCheck, "{name}");
         assert_eq!(error.code(), expected, "{name}");
         assert_eq!(error.code(), expected_code(source), "{name}");
@@ -566,16 +540,16 @@ fn owning_stage(code: &str) -> Stage {
 /// the artifact writer, and an artifact failure from being blamed on the source.
 #[test]
 fn no_compilation_stage_reports_a_lowering_diagnostic() {
-    let registries = Registries::new();
+    let ctx = context();
     for source in [&*S04, &*ACC] {
-        let compiled = compile(source, &registries.context());
+        let compiled = compile(source, &ctx);
         assert!(compiled.is_ok(), "{:?}", compiled.err());
     }
     for source in [&*S04_CANONICAL, &*ACC_CANONICAL] {
         assert_ne!(refuse(source).stage(), Stage::Lower);
     }
     for (name, source) in REJECTS {
-        let error = compile(source, &registries.context()).expect_err(name);
+        let error = compile(source, &ctx).expect_err(name);
         assert_ne!(error.stage(), Stage::Lower, "{name}: {error:?}");
     }
     // The stage exists and owns its own diagnostics.

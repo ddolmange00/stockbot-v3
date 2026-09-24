@@ -60,7 +60,6 @@ use stock_domain::sqlite::registry::{
 use stock_domain::sqlite::{self, WriterConnection, WriterId};
 use stock_strategy::ir::{CompileContext, CompiledPackage, ResearchState, RuntimeState};
 use stock_strategy::lower::Artifacts;
-use stock_strategy::registry::capability::{self, CapabilityRegistry};
 use stock_strategy::registry::policy::{self, PolicyRegistry};
 use stock_strategy::registry::store::{
     self, ActiveSet, DeploymentSetDraft, OpenPositionCount, RegistryError, research_state_code,
@@ -89,10 +88,10 @@ static ACC: LazyLock<String> = LazyLock::new(|| {
 const AT_NS: i64 = 1_758_400_000_000_000_000;
 const ACTOR: &str = "owner";
 
+/// The version axes a context is built under; the registries are always the
+/// builtin ones ([`CompileContext::builtin`]). A test moves a version by
+/// editing a field.
 struct Registries {
-    policies: PolicyRegistry,
-    capabilities: CapabilityRegistry,
-    features: FeatureRegistry,
     compiler_version: String,
     engine_version: String,
 }
@@ -100,24 +99,21 @@ struct Registries {
 impl Registries {
     fn new() -> Registries {
         Registries {
-            policies: policy::builtin(),
-            capabilities: capability::builtin(),
-            features: builtin_registry().expect("the builtin feature registry must build"),
             compiler_version: "0.1.0".to_string(),
             engine_version: "0.1.0".to_string(),
         }
     }
 
     fn context(&self) -> CompileContext<'_> {
-        CompileContext {
-            policies: &self.policies,
-            capabilities: &self.capabilities,
-            features: &self.features,
-            compiler_version: &self.compiler_version,
-            engine_version: &self.engine_version,
-            created_at_ns: AT_NS,
-        }
+        CompileContext::builtin(&self.compiler_version, &self.engine_version, AT_NS)
+            .expect("the builtin registries build")
     }
+}
+
+/// The builtin context under this file's versions and clock — the base a test
+/// replaces one registry of to stand for a runtime whose registries moved.
+fn builtin() -> CompileContext<'static> {
+    CompileContext::builtin("0.1.0", "0.1.0", AT_NS).expect("the builtin registries build")
 }
 
 fn compiled(source: &str) -> (CompiledPackage, Artifacts) {
@@ -365,6 +361,33 @@ fn artifacts_belonging_to_another_package_are_refused() {
 }
 
 // ------------------------------------------------------------ ③ activation
+
+/// `CompileContext::builtin` is the three builtin registries, built once per
+/// process, under the caller's versions and clock: the context `load_active`
+/// needs in production. Every test in this file verifies through it.
+#[test]
+fn the_builtin_context_is_the_three_builtin_registries() {
+    let first = CompileContext::builtin("0.1.0", "0.2.0", 7).expect("builds");
+    assert_eq!(*first.policies, policy::builtin());
+    assert_eq!(
+        *first.capabilities,
+        stock_strategy::registry::capability::builtin()
+    );
+    assert_eq!(*first.features, builtin_registry().expect("builds"));
+    assert_eq!(
+        (
+            first.compiler_version,
+            first.engine_version,
+            first.created_at_ns
+        ),
+        ("0.1.0", "0.2.0", 7)
+    );
+    // Built once: a second context borrows the same registries.
+    let second = builtin();
+    assert!(std::ptr::eq(first.policies, second.policies));
+    assert!(std::ptr::eq(first.capabilities, second.capabilities));
+    assert!(std::ptr::eq(first.features, second.features));
+}
 
 /// A first activation writes revision 1, its members, and moves the pointer.
 #[test]
@@ -757,15 +780,9 @@ fn a_rollback_under_a_moved_policy_registry_is_refused() {
     republished.reference.version = "2.0.0".to_string();
     policies.register(republished).expect("registers");
 
-    let capabilities = capability::builtin();
-    let features = builtin_registry().expect("builds");
     let moved = CompileContext {
         policies: &policies,
-        capabilities: &capabilities,
-        features: &features,
-        compiler_version: "0.1.0",
-        engine_version: "0.1.0",
-        created_at_ns: AT_NS,
+        ..builtin()
     };
 
     let refusal = store::rollback_to(&mut db, Some(2), 1, moved, &owned, AT_NS + 2, ACTOR)
@@ -869,15 +886,9 @@ fn a_package_whose_feature_contract_moved_is_not_ready() {
     }
     assert_eq!(thinned.len(), full.len() - 1);
 
-    let policies = policy::builtin();
-    let capabilities = capability::builtin();
     let ctx = CompileContext {
-        policies: &policies,
-        capabilities: &capabilities,
         features: &thinned,
-        compiler_version: "0.1.0",
-        engine_version: "0.1.0",
-        created_at_ns: AT_NS,
+        ..builtin()
     };
     let owned = Owned::none();
     let mut draft = DeploymentSetDraft::new(ctx, &owned);
@@ -917,15 +928,9 @@ fn a_policy_pin_this_runtime_does_not_hold_is_not_ready() {
         }
         policies.register(spec).expect("registers");
     }
-    let capabilities = capability::builtin();
-    let features = builtin_registry().expect("builds");
     let ctx = CompileContext {
         policies: &policies,
-        capabilities: &capabilities,
-        features: &features,
-        compiler_version: "0.1.0",
-        engine_version: "0.1.0",
-        created_at_ns: AT_NS,
+        ..builtin()
     };
     let owned = Owned::none();
     let mut draft = DeploymentSetDraft::new(ctx, &owned);

@@ -14,9 +14,11 @@
 //!   ending in `_policy_ref`.
 //!
 //! What is deliberately not resolved:
-//! - The rest of an open section's body stays opaque. Those keys have no
-//!   declared grammar yet (`strategy_package.v1.json:267-277`,
-//!   `x-open-until: "S8 C"`), and the runtime may not interpret them.
+//! - The rest of an open section's body. For `position_policy` and
+//!   `exit_policy` the pin made here selects a closed grammar that
+//!   `SEMANTIC_INVARIANTS` checks the body against ([`crate::policy_params`]):
+//!   a `*_policy_ref` key other than `policy_ref` is resolved here and then
+//!   refused there as a key the grammar does not declare.
 //! - `execution_requirements` and `validation_contract` are left whole: the
 //!   shared `PolicyKind` has no variant for either, so a reference there could
 //!   not be typed without inventing one.

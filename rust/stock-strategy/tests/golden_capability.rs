@@ -408,6 +408,7 @@ fn a_policys_required_capability_must_be_declared_by_the_package() {
             required_capabilities: vec![CapabilityId("FEATURE.atr_14".into())],
             features: Vec::new(),
             tier: Tier::A,
+            grammar: None,
         },
     );
     match capability_check(&package, &capability::builtin()).expect_err("must be refused") {
@@ -441,6 +442,7 @@ trigger = "SCHEDULED"
             required_capabilities: vec![CapabilityId("FEATURE.atr_14".into())],
             features: Vec::new(),
             tier: Tier::A,
+            grammar: None,
         },
     );
     assert!(capability_check(&package, &capability::builtin()).is_ok());

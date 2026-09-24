@@ -6,8 +6,10 @@
 //! identity contract of `STRATEGY.md` §3-5:
 //!
 //! * comments, key order and CRLF do not change a package's identity;
-//! * a changed value, a bumped strategy version or a bumped pinned policy does;
-//! * nothing in the IR is left for a runtime to default.
+//! * a changed value, a bumped strategy version or a bumped pinned policy does,
+//!   and so does a changed position-management parameter (the PM axis);
+//! * nothing in the IR is left for a runtime to default — the position and
+//!   exit bodies hold every key of their grammar.
 
 use std::collections::BTreeMap;
 
@@ -148,15 +150,20 @@ loss_definition_ref = "STRUCTURAL_INVALIDATION_V1"
 version = "1.0.0"
 policy_ref = "SWING_PM_V1"
 tp1_r = 1.0
+tp1_fraction = 0.25
 tp2_r = 3.0
+tp2_fraction = 0.33
+trail_r = 2.0
 chandelier_atr = 3.0
 stop_rule = "RAISE_ONLY"
+breakeven_fallback_mfe_r = 0.75
 time_stop_stall_bars = 5
+holding_limit_trading_days = 60
 
 [exit_policy]
 version = "1.0.0"
 policy_ref = "STRUCTURE_FIRST_V1"
-priority_order = ["STOP_HIT", "TP1", "TP2", "TIME_STOP"]
+priority_order = ["EXITED", "DATA_BAD_HOLD", "STOP_HIT", "GIVEBACK", "REVERSE_SIGNAL", "STRUCT_TRAIL", "BREAKEVEN_ARM", "TP1", "TP2", "TRAIL", "PYRAMID", "RESCENARIO", "HOLDING_LIMIT", "TIME_STOP"]
 
 [execution_requirements]
 version = "1.0.0"
@@ -252,12 +259,14 @@ stop_rule = "NONE"
 review_days = 90
 hard_review_months = 12
 trim_growth_threshold_pct = 15
+trim_to_pct = 10
+forbidden_sell_inputs = ["PORTFOLIO_RANK", "AVG_PRICE"]
 deferred_tranche_catchup = "NONE_REPLAN"
 
 [exit_policy]
 version = "1.0.0"
 policy_ref = "ACC_EXIT_V1"
-priority_order = ["THESIS_BREAK", "EXIT_THESIS_TARGET", "HARD_REVIEW_12M"]
+priority_order = ["THESIS_BREAK", "EXIT_THESIS_TARGET", "REVIEW_EXPIRED_AND_RANK_EXIT", "HARD_REVIEW_12M"]
 
 [execution_requirements]
 version = "1.0.0"
@@ -274,6 +283,11 @@ metric = "CAPITAL_RETURN"
 
 /// One registry entry. Stage 3 owns the key layout, so the key here is only a
 /// plausible field path; expansion pins by the policy's own id.
+///
+/// A position or exit entry carries the grammar and defaults of its builtin
+/// `1.0.0` definition, whatever version it is registered at here: stage 7
+/// expands the body under them, and a republished version of the same
+/// definition is exactly what the version tests need.
 fn policy(
     field: &str,
     id: &str,
@@ -281,6 +295,8 @@ fn policy(
     kind: PolicyKind,
     features: Vec<FeatureRequirement>,
 ) -> (String, PolicySpec) {
+    let builtin = PolicyRegistry::builtin();
+    let definition = builtin.get(id, "1.0.0");
     (
         field.to_string(),
         PolicySpec {
@@ -290,10 +306,13 @@ fn policy(
                 kind,
             },
             dependencies: Vec::new(),
-            defaults: toml::Table::new(),
+            defaults: definition
+                .map(|spec| spec.defaults.clone())
+                .unwrap_or_default(),
             required_capabilities: Vec::new(),
             features,
             tier: Tier::A,
+            grammar: definition.and_then(|spec| spec.grammar),
         },
     )
 }
@@ -536,6 +555,31 @@ fn s04_expands_with_no_field_left_for_the_runtime() {
     assert_eq!(features, vec!["atr_14", "rvol_20"]);
 
     assert_eq!(ir.canonical_source, parse(S04).expect("parse").canonical);
+
+    // The position body holds all 21 keys of the swing grammar: the ten S04
+    // declares, the eleven the pinned definition supplies, and nothing else.
+    let keys: Vec<&str> = ir
+        .position_policy
+        .body
+        .keys()
+        .map(String::as_str)
+        .filter(|key| *key != "policy_ref")
+        .collect();
+    assert_eq!(keys.len(), 21, "{keys:?}");
+    assert_eq!(
+        ir.position_policy.body["tp1_fraction"],
+        toml::Value::Float(0.25)
+    );
+    assert_eq!(
+        ir.position_policy.body["giveback_frac"],
+        toml::Value::Float(0.4)
+    );
+    assert_eq!(
+        ir.exit_policy.body["priority_order"]
+            .as_array()
+            .map(Vec::len),
+        Some(14)
+    );
 }
 
 #[test]
@@ -649,8 +693,8 @@ fn comments_key_order_and_line_endings_do_not_change_identity() {
             "# authored in the other order\nversion = \"1.0.0\"\nstrategy_id = \"S04_SWING_BREAKOUT\"",
         )
         .replace(
-            "tp1_r = 1.0\ntp2_r = 3.0",
-            "tp2_r = 3.0   # reordered\ntp1_r = 1.0",
+            "tp1_r = 1.0\ntp1_fraction = 0.25",
+            "tp1_fraction = 0.25   # reordered\ntp1_r = 1.0",
         )
         .replace('\n', "\r\n");
     let restyled = compile_tail(&reordered, s04_policies("1.0.0"), &fixture).expect("must compile");
@@ -698,6 +742,17 @@ fn semantic_changes_move_the_hashes_that_own_them() {
     assert_eq!(
         original.frozen.ir.canonical_source,
         new_pm.frozen.ir.canonical_source
+    );
+
+    // A position-management parameter is a meaning axis too: the same pin
+    // with another TP1 fraction manages positions differently.
+    let fraction = S04.replace("tp1_fraction = 0.25", "tp1_fraction = 0.4");
+    let refractioned =
+        compile_tail(&fraction, s04_policies("1.0.0"), &fixture).expect("must compile");
+    assert_ne!(original.fingerprint, refractioned.fingerprint);
+    assert_ne!(
+        original.abi.pm_policy_version,
+        refractioned.abi.pm_policy_version
     );
 
     // The unknown-input behaviour is a declared ABI axis.
@@ -784,7 +839,15 @@ fn the_fingerprint_is_the_domain_rule_over_fifteen_filled_axes() {
         compiled.abi.scenario_factory_version,
         "1.0.0+SWING_SCENARIO_FACTORY_V1@1.0.0"
     );
-    assert_eq!(compiled.abi.pm_policy_version, "1.0.0+SWING_PM_V1@1.0.0");
+    // `<section version>+<pin>#<digest of the expanded parameters>`.
+    let (pinned, digest) = compiled
+        .abi
+        .pm_policy_version
+        .split_once('#')
+        .expect("the PM axis carries a parameter digest");
+    assert_eq!(pinned, "1.0.0+SWING_PM_V1@1.0.0");
+    assert_eq!(digest.len(), 64);
+    assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
     assert_eq!(
         compiled.abi.capital_policy_compatibility,
         "RISK_BASED:NAV_RISK_0P5PCT_V1@1.0.0:SWING_3_TRANCHE_V1@1.0.0:STRUCTURAL_INVALIDATION_V1@1.0.0"

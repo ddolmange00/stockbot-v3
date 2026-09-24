@@ -152,6 +152,7 @@ fn policy(id: &str, features: Vec<FeatureRequirement>) -> PolicySpec {
         required_capabilities: Vec::new(),
         features,
         tier: Tier::A,
+        grammar: None,
     }
 }
 

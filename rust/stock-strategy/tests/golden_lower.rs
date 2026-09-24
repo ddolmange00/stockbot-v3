@@ -43,11 +43,9 @@ use std::sync::LazyLock;
 
 use prost::Message;
 use sha2::{Digest, Sha256};
-use stock_data::feature_registry::{FeatureRegistry, builtin_registry};
 use stock_strategy::error::{CompileError, Stage};
 use stock_strategy::ir::CompileContext;
 use stock_strategy::lower::{Artifacts, MANIFEST_JSON, SPKG_PB};
-use stock_strategy::registry::capability::{self, CapabilityRegistry};
 use stock_strategy::registry::policy::{
     self, PolicyKind, PolicyRef, PolicyRegistry, PolicySpec, Tier,
 };
@@ -87,36 +85,15 @@ const PACKAGE_SCHEMA: &str = include_str!("../../../strategies/schema/strategy_p
 const MANIFEST_FIXTURE: &str =
     include_str!("fixtures/accept/S04_SWING_BREAKOUT_declared_only.manifest.json");
 
-struct Registries {
-    policies: PolicyRegistry,
-    capabilities: CapabilityRegistry,
-    features: FeatureRegistry,
-}
-
-impl Registries {
-    fn new() -> Registries {
-        Registries {
-            policies: policy::builtin(),
-            capabilities: capability::builtin(),
-            features: builtin_registry().expect("the builtin feature registry must build"),
-        }
-    }
-
-    fn context(&self) -> CompileContext<'_> {
-        CompileContext {
-            policies: &self.policies,
-            capabilities: &self.capabilities,
-            features: &self.features,
-            compiler_version: "0.1.0",
-            engine_version: "0.1.0",
-            created_at_ns: 1_758_400_000_000_000_000,
-        }
-    }
+/// The builtin compile context, with the version axes and the clock every
+/// artifact in this file is compiled under.
+fn context() -> CompileContext<'static> {
+    CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries build")
 }
 
 fn artifacts(source: &str) -> Artifacts {
-    let registries = Registries::new();
-    compile_and_lower(source, &registries.context())
+    compile_and_lower(source, &context())
         .unwrap_or_else(|error| panic!("fixture must compile and lower: {} {error}", error.code()))
         .1
 }
@@ -156,9 +133,8 @@ fn the_pb_round_trips_and_the_json_is_the_same_message() {
             decode_spkg(&artifacts.spkg_pb).expect("valid artifact"),
             package
         );
-        let registries = Registries::new();
         assert_eq!(
-            load_spkg(&artifacts.spkg_pb, &registries.context())
+            load_spkg(&artifacts.spkg_pb, &context())
                 .expect("valid artifact")
                 .wire,
             package
@@ -896,14 +872,14 @@ fn reseal_reproduces_the_emitted_digest() {
     }
 }
 
-/// The builtin registries plus one extra policy revision.
+/// The builtin policy library plus one extra policy revision.
 ///
 /// `SWING_SCENARIO_FACTORY_V1` gains a `1.1.0`, and the fixture references it
 /// by bare id, so resolution pins the newer version: the same source now
 /// compiles to a different frozen dependency set. That is an incompatible
 /// registry in the IN-0075 sense, and an artifact frozen against the old one
 /// must not verify against it.
-fn registries_with_a_newer_scenario_policy() -> Registries {
+fn policies_with_a_newer_scenario_policy() -> PolicyRegistry {
     let mut policies = policy::builtin();
     policies
         .register(PolicySpec {
@@ -913,12 +889,10 @@ fn registries_with_a_newer_scenario_policy() -> Registries {
             required_capabilities: Vec::new(),
             features: Vec::new(),
             tier: Tier::A,
+            grammar: None,
         })
         .expect("a second revision of a registered policy must register");
-    Registries {
-        policies,
-        ..Registries::new()
-    }
+    policies
 }
 
 /// Rewrites a decoded package, **reseals `ir_hash` over the new body**, and
@@ -963,8 +937,7 @@ fn resealed_tamper_is_refused(what: &str, tamper: impl FnOnce(&mut StrategyPacka
         "{what}: transport integrity must still accept the resealed artifact"
     );
 
-    let registries = Registries::new();
-    match load_spkg(&bytes, &registries.context()) {
+    match load_spkg(&bytes, &context()) {
         Err(CompileError::SourceProjectionMismatch { field }) => {
             assert_eq!(field, "ir_hash", "{what}");
         }
@@ -1052,9 +1025,8 @@ fn a_resealed_open_section_body_is_refused() {
 fn an_untouched_artifact_verifies_and_carries_its_compilation() {
     for source in [&*S04, &*ACC] {
         let emitted = artifacts(source);
-        let registries = Registries::new();
-        let verified = load_spkg(&emitted.spkg_pb, &registries.context())
-            .expect("the untouched artifact must verify");
+        let verified =
+            load_spkg(&emitted.spkg_pb, &context()).expect("the untouched artifact must verify");
 
         // The recompilation reproduced the artifact's identity, so the IR the
         // consumer reads is the one the stored bytes were addressed by.
@@ -1087,15 +1059,14 @@ fn an_untouched_artifact_verifies_and_carries_its_compilation() {
 #[test]
 fn verification_does_not_depend_on_the_compile_time() {
     let emitted = artifacts(&S04);
-    let registries = Registries::new();
-    let mut later = registries.context();
+    let mut later = context();
     later.created_at_ns += 86_400_000_000_000;
-    assert_ne!(later.created_at_ns, registries.context().created_at_ns);
+    assert_ne!(later.created_at_ns, context().created_at_ns);
 
     let verified = load_spkg(&emitted.spkg_pb, &later).expect("a later clock must not refuse");
     assert_eq!(
         verified.wire,
-        load_spkg(&emitted.spkg_pb, &registries.context())
+        load_spkg(&emitted.spkg_pb, &context())
             .expect("verified")
             .wire
     );
@@ -1108,12 +1079,16 @@ fn verification_does_not_depend_on_the_compile_time() {
 #[test]
 fn an_artifact_from_another_registry_is_refused() {
     let emitted = artifacts(&S04);
-    let other = registries_with_a_newer_scenario_policy();
+    let policies = policies_with_a_newer_scenario_policy();
+    let other = CompileContext {
+        policies: &policies,
+        ..context()
+    };
 
     // The artifact itself is intact; only the caller's registry differs.
     assert!(decode_spkg(&emitted.spkg_pb).is_ok());
 
-    match load_spkg(&emitted.spkg_pb, &other.context()) {
+    match load_spkg(&emitted.spkg_pb, &other) {
         Err(CompileError::SourceProjectionMismatch { field }) => {
             assert_eq!(field, "dependency_versions");
         }
@@ -1123,11 +1098,11 @@ fn an_artifact_from_another_registry_is_refused() {
     // The refusal is about the mismatch, not about the extra policy being
     // unusable: the same registry compiles the same source into its own,
     // differently pinned artifact.
-    let rebuilt = compile_and_lower(&S04, &other.context())
+    let rebuilt = compile_and_lower(&S04, &other)
         .expect("the newer policy revision must still compile")
         .1;
     assert_ne!(rebuilt.spkg_pb, emitted.spkg_pb);
-    assert!(load_spkg(&rebuilt.spkg_pb, &other.context()).is_ok());
+    assert!(load_spkg(&rebuilt.spkg_pb, &other).is_ok());
 }
 
 /// A source that no longer compiles under the caller's context is refused by
@@ -1136,10 +1111,13 @@ fn an_artifact_from_another_registry_is_refused() {
 #[test]
 fn an_artifact_whose_source_no_longer_compiles_reports_the_compile_stage() {
     let emitted = artifacts(&S04);
-    let mut empty = Registries::new();
-    empty.policies = PolicyRegistry::default();
+    let no_policies = PolicyRegistry::default();
+    let empty = CompileContext {
+        policies: &no_policies,
+        ..context()
+    };
 
-    let error = load_spkg(&emitted.spkg_pb, &empty.context())
+    let error = load_spkg(&emitted.spkg_pb, &empty)
         .expect_err("an unresolvable policy library must refuse");
     assert_eq!(error.stage(), Stage::ResolveRefs);
     assert_eq!(error.code(), "UNRESOLVED_REF");
@@ -1152,7 +1130,6 @@ fn an_artifact_whose_source_no_longer_compiles_reports_the_compile_stage() {
 /// (`GPT-AUTO-CHECK-0005` P0). Lowering cannot launder an unresolved input.
 #[test]
 fn the_canonical_packages_never_reach_lowering() {
-    let registries = Registries::new();
     // S04 is refused on its first unbound guard identifier; ACC is refused
     // earlier, on the declared market-direction gate whose producer does not
     // exist (`GPT-AUTO-CHECK-0010` §3). Both refusals belong to stage 4.
@@ -1160,7 +1137,7 @@ fn the_canonical_packages_never_reach_lowering() {
         (&*S04_CANONICAL, "UNDECLARED_INPUT"),
         (&*ACC_CANONICAL, "UNKNOWN_CAPABILITY"),
     ] {
-        let error = compile_and_lower(source, &registries.context())
+        let error = compile_and_lower(source, &context())
             .expect_err("the canonical packages must be refused");
         assert_eq!(error.stage(), Stage::CapabilityCheck);
         assert_eq!(error.code(), code);

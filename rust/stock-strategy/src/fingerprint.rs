@@ -16,7 +16,7 @@
 //! | `strategy_id`, `strategy_version` | `[identity]` |
 //! | `feature_contract_version` | [`crate::freeze::feature_revision`] |
 //! | `scenario_factory_version` | `scenario.policy_version` + every pinned scenario policy |
-//! | `pm_policy_version` | `position_policy.version` + the pinned management policy |
+//! | `pm_policy_version` | `position_policy.version` + the pinned management policy + a digest of its expanded parameters |
 //! | `capital_policy_compatibility` | capital kind + every pinned sizing policy |
 //! | `execution_semantics_version` | `execution_requirements.version` |
 //! | `unknown_policy` | both `data_contract.unknown_policy` branches |
@@ -39,8 +39,16 @@
 //! reason: `STRATEGY.md` §3-5 requires that swapping a single policy module
 //! makes a new experiment which inherits no earlier verification, so a pinned
 //! version that can change a decision has to be inside the fingerprint, not
-//! only inside the package hash. `SemanticAbiV1` has no exit-policy axis, so an
-//! exit policy version moves the package hash alone.
+//! only inside the package hash.
+//!
+//! The PM axis goes one step further, `<section version>+<id>@<version>#<digest>`:
+//! the digest is over the expanded parameters as
+//! [`PositionPolicyParams::canonical_text`] spells them (exact integers, so
+//! `1` and `1.0` are one value). Two packages that pin the same policy but
+//! declare another TP1 fraction manage positions differently, so they are two
+//! meanings. `SemanticAbiV1` has no exit-policy axis; the exit grammar is bound
+//! to the PM grammar by the stage-6 compatibility table and its order is fixed,
+//! so an exit policy version moves the package hash alone.
 //!
 //! # Data revision
 //!
@@ -57,6 +65,7 @@ use stock_domain::package::{PackageManifest, package_hash};
 use crate::error::CompileError;
 use crate::freeze::{capital_reference_slots, framed};
 use crate::ir::{CompileContext, CompiledPackage, FrozenPackage, NormalizedStrategyIr};
+use crate::policy_params::{PositionPolicyParams, position_policy_params};
 
 /// Data revision framed into a package's compile-time fingerprint.
 ///
@@ -156,10 +165,12 @@ fn scenario_factory_version(ir: &NormalizedStrategyIr) -> String {
     token
 }
 
-/// The position section's version plus the management policy it pins.
+/// The position section's version, the management policy it pins, and the
+/// digest of the parameters it expanded to.
 ///
-/// Both halves are required: the section version alone would hide a policy
-/// library bump, and the pin alone would hide an edit to the section.
+/// All three are required: the section version alone would hide a policy
+/// library bump, the pin alone an edit to the section, and neither a changed
+/// parameter.
 fn pm_policy_version(ir: &NormalizedStrategyIr) -> Result<String, CompileError> {
     let missing = || CompileError::AbiFieldMissing("pm_policy_version".to_string());
     let section = ir.position_policy.version.trim();
@@ -173,7 +184,21 @@ fn pm_policy_version(ir: &NormalizedStrategyIr) -> Result<String, CompileError> 
         .and_then(toml::Value::as_str)
         .ok_or_else(missing)?;
     let pin = ir.policy_refs.get(reference).ok_or_else(missing)?;
-    Ok(format!("{section}+{}@{}", pin.id, pin.version))
+    let params = position_policy_params(ir).map_err(|_| missing())?;
+    Ok(format!(
+        "{section}+{}@{}#{}",
+        pin.id,
+        pin.version,
+        pm_params_digest(&params)
+    ))
+}
+
+/// Lower-case sha256 hex over the rule id and the length-framed
+/// [`PositionPolicyParams::canonical_text`].
+fn pm_params_digest(params: &PositionPolicyParams) -> String {
+    let mut buf = String::from("pm_policy_params.v1\n");
+    framed(&mut buf, &params.canonical_text());
+    hex::encode(Sha256::digest(buf.as_bytes()))
 }
 
 /// `<KIND>:<id>@<version>` for every sizing policy the capital mode pins.

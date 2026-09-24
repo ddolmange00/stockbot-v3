@@ -1,0 +1,69 @@
+# expect: POLICY_PARAM_UNKNOWN
+# position_policy 에 SWING_PM_V1 문법이 선언하지 않은 키 tp3_r. 스키마(compiler_closed_policy_section,
+# additionalProperties: true)는 통과하고 SEMANTIC_INVARIANTS 가 거부한다. 결함은 이 한 줄뿐이다.
+
+[identity]
+strategy_id = "FIXTURE"
+version = "1.0.0"
+
+[data_contract]
+forbidden = ["BROKER_ORDER_WRITE"]
+
+[[data_contract.required]]
+capability = "OHLCV.D1"
+timeframe = "D1"
+warmup_bars = 200
+max_staleness_ms = 129600000
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[data_contract.unknown_policy]
+on_required_missing = "HOLD_NEW_ENTRY"
+on_optional_missing = "CONTINUE_WITHOUT"
+
+[discovery]
+discovery_axis = "STRUCTURAL"
+primary_tf = "D1"
+
+[scenario]
+horizon = "DAYS"
+policy_version = "1.0.0"
+
+[scenario.coordinates]
+entry = "trigger_level"
+stop = "base_low"
+target = "r_multiple_ladder"
+wait_label = "await_break_accept"
+expiry = "queue_ttl_5_trading_days"
+
+[[scenario.invalidation]]
+kind = "PRICE_STOP"
+spec = "structure_break_intraday"
+
+[entry]
+can_arm = "close > low"
+can_trigger = "close > high"
+trigger_tf = "D1"
+
+[capital_policy]
+kind = "RISK_BASED"
+risk_budget_policy_ref = "NAV_RISK_0P5PCT_V1"
+tranche_policy_ref = "SWING_3_TRANCHE_V1"
+loss_definition_ref = "STRUCTURAL_INVALIDATION_V1"
+
+[position_policy]
+version = "1.0.0"
+policy_ref = "SWING_PM_V1"
+tp3_r = 5.0
+
+[exit_policy]
+version = "1.0.0"
+policy_ref = "STRUCTURE_FIRST_V1"
+
+[execution_requirements]
+version = "1.0.0"
+order_types = ["RESTING_LIMIT"]
+
+[validation_contract]
+version = "1.0.0"
+metric = "NET_R"

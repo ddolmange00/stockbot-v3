@@ -11,8 +11,13 @@
 //! - `dependencies` is empty for every builtin policy. The canon declares no
 //!   policy-to-policy dependency, so declaring one would be invention. The
 //!   cycle checker is exercised by registering synthetic policies in tests.
-//! - `defaults` is empty. Authoring defaults belong to the expand pass and
-//!   hidden defaults are forbidden (`plan/impl/IMP-30-STRATEGY.md:72-83`).
+//! - `defaults` is empty for every policy without a `grammar`. The four
+//!   position and exit policies carry their closed grammar
+//!   ([`crate::policy_params`]) and a default for every key of it: the
+//!   `STRATEGY.md` §7-1 / §7-2 sentence, or the Python baseline where the canon
+//!   names no number (each value cites its source below). Stage 7 writes them
+//!   into the IR, so no default is hidden from the package
+//!   (`plan/impl/IMP-30-STRATEGY.md:72-83`).
 //! - `required_capabilities` and `features` are empty: the capability registry
 //!   is W3/S8 E work and the canon has no policy-to-capability table, so any
 //!   binding written here would be unverified.
@@ -33,6 +38,7 @@ use stock_data::feature_registry::SemVer;
 use thiserror::Error;
 
 use crate::ir::FeatureRequirement;
+use crate::policy_params::{ExitPriority, PolicyGrammar, PositionGrammar};
 use crate::registry::capability::CapabilityId;
 
 /// Registry discriminator only; the actual capital policy is domain-owned.
@@ -142,6 +148,11 @@ impl PolicyRef {
 
 /// A policy's compiler inputs; dependencies make cycle checks possible and
 /// defaults are expanded before normalized IR leaves the compiler.
+///
+/// `grammar` and `defaults` go together: a position or exit policy names its
+/// closed parameter grammar and gives a default for every key of it;
+/// [`PolicyRegistry::register`] refuses a grammar that does not fit the kind
+/// and defaults that do not read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PolicySpec {
     pub reference: PolicyRef,
@@ -152,6 +163,10 @@ pub struct PolicySpec {
     pub required_capabilities: Vec<CapabilityId>,
     pub features: Vec<FeatureRequirement>,
     pub tier: Tier,
+    /// The closed parameter grammar of a position or exit policy; `None` for
+    /// every other kind. A position or exit policy without one resolves but
+    /// never compiles: its body could not be read.
+    pub grammar: Option<PolicyGrammar>,
 }
 
 impl PolicySpec {
@@ -185,6 +200,14 @@ pub enum PolicyRegistryError {
     DuplicateDefinition { id: String, version: String },
     #[error("policy {id}: version {version:?} is not major.minor.patch")]
     InvalidVersion { id: String, version: String },
+    /// The grammar does not fit the policy kind, or the defaults do not read
+    /// under it.
+    #[error("policy {id}@{version}: {reason}")]
+    InvalidGrammar {
+        id: String,
+        version: String,
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -208,13 +231,21 @@ impl PolicyRegistry {
     /// Adds a policy. Re-registering an identical body is a no-op so that
     /// registration order cannot change the registry
     /// (`plan/impl/IMP-30-STRATEGY.md:267`); the same `(id, version)` with a
-    /// different body is refused.
+    /// different body is refused, and so is a grammar that does not fit the
+    /// kind or defaults that do not read under it.
     pub fn register(&mut self, spec: PolicySpec) -> Result<(), PolicyRegistryError> {
         let key = spec.key();
         if SemVer::parse(&key.1).is_err() {
             return Err(PolicyRegistryError::InvalidVersion {
                 id: key.0,
                 version: key.1,
+            });
+        }
+        if let Err(reason) = crate::policy_params::check_spec_grammar(&spec) {
+            return Err(PolicyRegistryError::InvalidGrammar {
+                id: key.0,
+                version: key.1,
+                reason,
             });
         }
         match self.specs.get(&key) {
@@ -279,7 +310,114 @@ fn leaf(id: &str, kind: PolicyKind, tier: Tier) -> PolicySpec {
         required_capabilities: Vec::new(),
         features: Vec::new(),
         tier,
+        grammar: None,
     }
+}
+
+/// A position or exit policy: its grammar and a default for every key.
+fn governed(
+    id: &str,
+    tier: Tier,
+    grammar: PolicyGrammar,
+    defaults: Vec<(&str, toml::Value)>,
+) -> PolicySpec {
+    PolicySpec {
+        defaults: defaults
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+        grammar: Some(grammar),
+        ..leaf(id, grammar.kind(), tier)
+    }
+}
+
+fn float(value: f64) -> toml::Value {
+    toml::Value::Float(value)
+}
+
+fn integer(value: i64) -> toml::Value {
+    toml::Value::Integer(value)
+}
+
+fn text(value: &str) -> toml::Value {
+    toml::Value::String(value.to_owned())
+}
+
+fn codes(values: &[&str]) -> toml::Value {
+    toml::Value::Array(values.iter().map(|value| text(value)).collect())
+}
+
+/// `SWING_PM_V1@1.0.0`: the `STRATEGY.md` §7-1 grid, one entry per key of
+/// [`PositionGrammar::Swing`]. Where §7-1 names no number the value is the
+/// Python baseline that `stock-position` `StrategyParams::canonical()` ports.
+fn swing_pm_v1_defaults() -> Vec<(&'static str, toml::Value)> {
+    vec![
+        // §7-1 TP1 "+1.0R 에서 40% 익절".
+        ("tp1_r", float(1.0)),
+        ("tp1_fraction", float(0.4)),
+        // §7-1 TP2 "+2.0R 에서 잔여 50% 익절".
+        ("tp2_r", float(2.0)),
+        ("tp2_fraction", float(0.5)),
+        // §7-1 트레일 "max(고정 1.0R, 고점 − 3.0 × ATR, …)".
+        ("trail_r", float(1.0)),
+        ("chandelier_atr", float(3.0)),
+        // §7-1 stop 불변식 "올릴 수만 있다".
+        ("stop_rule", text("RAISE_ONLY")),
+        // §7-1 본절 arm 2순위 "MFE ≥ 0.75R".
+        ("breakeven_fallback_mfe_r", float(0.75)),
+        // §7-1 time-stop "5봉 정체".
+        ("time_stop_stall_bars", integer(5)),
+        // §7-1 보유 상한 "SWING 최대 60거래일".
+        ("holding_limit_trading_days", integer(60)),
+        // §7-1 giveback "MFE ≥ 1.0R 후 40% 반납".
+        ("giveback_arm_r", float(1.0)),
+        ("giveback_frac", float(0.4)),
+        // §7-1 트레일 "MFE ≥ 0.5R arm".
+        ("structure_arm_r", float(0.5)),
+        // Python conviction_modulate.structure_lo_raise_candidate stop_below_frac.
+        ("structure_stop_below", float(0.001)),
+        // §7-1 본절 "raise_only(current, entry)": the lock is the entry itself.
+        ("breakeven_lock_r", float(0.0)),
+        // §7-1 트레일 "확정 스윙 저 − 0.3 ATR".
+        ("runner_structure_buffer_atr_mult", float(0.3)),
+        // Python dynamic_manage reverse_signal_min_mfe_r and min_axes.
+        ("reverse_signal_min_mfe_r", float(0.5)),
+        ("reverse_signal_min_axes", integer(2)),
+        // §7-1 time-stop "MFE < 0.5R".
+        ("time_stop_min_mfe_r", float(0.5)),
+        // Python ManageParams.trail_defer_danger_r and tp1_anchor.
+        ("trail_defer_danger_r", float(0.35)),
+        ("tp1_anchor", text("r_multiple")),
+    ]
+}
+
+/// `ACC_PM_V1@1.0.0`: the `STRATEGY.md` §7-2 sentences, one entry per key of
+/// [`PositionGrammar::Accumulate`].
+fn acc_pm_v1_defaults() -> Vec<(&'static str, toml::Value)> {
+    vec![
+        // §7-2 "종목별 하드 스탑 없음".
+        ("stop_rule", text("NONE")),
+        // §7-2 next_review_at "90일" — calendar days.
+        ("review_days", integer(90)),
+        // §7-2 hard_review_at "12개월".
+        ("hard_review_months", integer(12)),
+        // §7-2 수익 중 트림 "평가익 성장분 15% 초과 시만 10% 로".
+        ("trim_growth_threshold_pct", integer(15)),
+        ("trim_to_pct", integer(10)),
+        // §7-2 매도 하드 차단 입력 "포폴 내 수익률 순위·평단 대비".
+        (
+            "forbidden_sell_inputs",
+            codes(&["PORTFOLIO_RANK", "AVG_PRICE"]),
+        ),
+        // §7-2 트랜치 이연 "이연분을 자동 합산 매수하지 않고 … 다시 계산".
+        ("deferred_tranche_catchup", text("NONE_REPLAN")),
+    ]
+}
+
+/// An exit policy's one default: its canonical order.
+fn order_default(grammar: ExitPriority) -> Vec<(&'static str, toml::Value)> {
+    let order: Vec<&str> = grammar.order().iter().map(|rung| rung.code()).collect();
+    vec![("priority_order", codes(&order))]
 }
 
 /// The builtin library in declaration order. Each entry names the canonical
@@ -328,30 +466,52 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   split.
         leaf("EQUAL_12_TRANCHE_V1", PolicyKind::AccumulationPlan, Tier::B),
         // Swing position management: raise-only stop, TP1/TP2, trail, holding
-        // limit.
+        // limit. Grammar PositionGrammar::Swing, defaults swing_pm_v1_defaults.
         //   canon:  STRATEGY.md:253 (stop invariant raise_only) - STRATEGY.md:260 (holding limit)
         //   python: stockbot/position/position_manager.py:128 class PositionManager
         //   tier A.
-        leaf("SWING_PM_V1", PolicyKind::Position, Tier::A),
+        governed(
+            "SWING_PM_V1",
+            Tier::A,
+            PolicyGrammar::Position(PositionGrammar::Swing),
+            swing_pm_v1_defaults(),
+        ),
         // ACCUMULATE position management: no per-name hard stop, trim only above
-        // the growth threshold, forbidden sell inputs.
+        // the growth threshold, forbidden sell inputs. Grammar
+        // PositionGrammar::Accumulate, defaults acc_pm_v1_defaults.
         //   canon:  STRATEGY.md:282 (trim only when unrealised growth > 15 %) - STRATEGY.md:276
         //   python: stockbot/portfolio/core_rebalance.py:1400 TRIM_TO_HALF
         //   tier B: the review schedule this policy depends on is unbuilt
         //   (STRATEGY.md:276, STR-10).
-        leaf("ACC_PM_V1", PolicyKind::Position, Tier::B),
+        governed(
+            "ACC_PM_V1",
+            Tier::B,
+            PolicyGrammar::Position(PositionGrammar::Accumulate),
+            acc_pm_v1_defaults(),
+        ),
         // Swing exit: structure first, then the declared branch priority.
+        // Grammar ExitPriority::StructureFirst.
         //   canon:  STRATEGY.md:248 (branch priority (1) EXITED .. (8) time-stop)
         //   python: stockbot/position/position_manager.py:128 class PositionManager
         //   tier A.
-        leaf("STRUCTURE_FIRST_V1", PolicyKind::Exit, Tier::A),
+        governed(
+            "STRUCTURE_FIRST_V1",
+            Tier::A,
+            PolicyGrammar::Exit(ExitPriority::StructureFirst),
+            order_default(ExitPriority::StructureFirst),
+        ),
         // ACCUMULATE exit: thesis break, planned target, review expiry, hard
-        // twelve-month re-examination.
+        // twelve-month re-examination. Grammar ExitPriority::Accumulate.
         //   canon:  STRATEGY.md:277 (exit reasons (1)-(4))
         //   python: stockbot/portfolio/core_rebalance.py:1564 _execute_exit_theses
         //   tier B: reasons (3) and (4) depend on the unbuilt review schedule
         //   (STRATEGY.md:276, STR-10).
-        leaf("ACC_EXIT_V1", PolicyKind::Exit, Tier::B),
+        governed(
+            "ACC_EXIT_V1",
+            Tier::B,
+            PolicyGrammar::Exit(ExitPriority::Accumulate),
+            order_default(ExitPriority::Accumulate),
+        ),
     ]
 }
 

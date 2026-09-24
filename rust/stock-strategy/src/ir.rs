@@ -2,9 +2,11 @@
 //! normalized fields have explicit values, never deferred runtime defaults.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use stock_data::feature_registry::{FeatureId, FeatureRegistry, SemVer, Unit};
+use stock_data::error::KernelError;
+use stock_data::feature_registry::{FeatureId, FeatureRegistry, SemVer, Unit, builtin_registry};
 use stock_domain::abi::SemanticAbiV1;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::capital::CapitalPolicy;
@@ -148,11 +150,19 @@ pub enum RawCapitalPolicy {
     FixedNotional { notional_policy_ref: String },
 }
 
-/// Opaque passthrough for the four open sections (lead map §2-d).
-/// Schema validation requires a non-empty version plus at least one body key.
-/// Preserve all body keys in canonical source/hash; only declared policy-ref
-/// keys may be resolved. Runtime interpretation is forbidden until S8 D closes
-/// the grammar. Flatten keeps the TOML/JSON section shape unchanged.
+/// One of the four sections the schema leaves open (lead map §2-d). Schema
+/// validation requires a non-empty version plus at least one body key; every
+/// authored key is kept verbatim.
+///
+/// Two of the four are closed: `position_policy` and `exit_policy` bodies obey
+/// the grammar their pinned policy definition carries, checked at
+/// `SEMANTIC_INVARIANTS`; in the normalized IR they hold every key of it
+/// (`EXPAND_DEFAULTS`) and are read only through
+/// [`crate::policy_params::position_policy_params`] and
+/// [`crate::policy_params::exit_policy_priority`] — never by looking keys up
+/// here. `execution_requirements` and `validation_contract` are still opaque:
+/// no runtime interpretation. Flatten keeps the TOML/JSON section shape
+/// unchanged.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpenSection {
     pub version: String,
@@ -262,8 +272,11 @@ pub struct NormalizedEntry {
 /// Fully expanded compiler output. PolicyRef always carries id + exact version.
 /// The domain CapitalPolicy's string slots identify entries in policy_refs;
 /// every such entry must exist and carry an exact pin before freeze succeeds.
-/// Opaque open bodies and canonical_source are audit data, never runtime lookup
-/// sources. Their declared policy references are pinned in policy_refs too.
+/// The open bodies' declared policy references are pinned in policy_refs too.
+/// The position and exit bodies hold every key of their closed grammar — the
+/// declared value or the pinned definition's default — and are read through
+/// [`crate::policy_params`]; the other two open bodies and canonical_source are
+/// audit data, never runtime lookup sources.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NormalizedStrategyIr {
     pub identity: RawIdentity,
@@ -308,6 +321,55 @@ pub struct CompileContext<'a> {
     pub compiler_version: &'a str,
     pub engine_version: &'a str,
     pub created_at_ns: i64,
+}
+
+/// The three builtin registries, built once per process: they are constants
+/// of this build, so every context that borrows them agrees on them.
+struct Builtin {
+    policies: PolicyRegistry,
+    capabilities: CapabilityRegistry,
+    features: FeatureRegistry,
+}
+
+static BUILTIN: LazyLock<Result<Builtin, KernelError>> = LazyLock::new(|| {
+    Ok(Builtin {
+        policies: crate::registry::policy::builtin(),
+        capabilities: crate::registry::capability::builtin(),
+        features: builtin_registry()?,
+    })
+});
+
+impl<'a> CompileContext<'a> {
+    /// The context of a production compilation or verification: the builtin
+    /// policy, capability and feature registries, with the version axes and
+    /// the creation instant the caller supplies.
+    ///
+    /// The registries are what [`crate::registry::store::load_active`] and
+    /// [`crate::load_spkg`] re-verify stored artifacts against, so a runtime
+    /// that builds its context here verifies under the registries every package
+    /// was compiled with. The two versions stay arguments: no file in this tree
+    /// declares a canonical compiler or engine version, and both are frozen
+    /// into `dependency_versions`, so a caller must pass the pair it compiled
+    /// and activated with — another pair is `NOT_READY`, never a quiet match.
+    /// `created_at_ns` reaches only the manifest and no verified field.
+    ///
+    /// The one refusal is the feature registry failing to build, which is a
+    /// defect of this build rather than of any package.
+    pub fn builtin(
+        compiler_version: &'a str,
+        engine_version: &'a str,
+        created_at_ns: i64,
+    ) -> Result<CompileContext<'a>, KernelError> {
+        let builtin = BUILTIN.as_ref().map_err(Clone::clone)?;
+        Ok(CompileContext {
+            policies: &builtin.policies,
+            capabilities: &builtin.capabilities,
+            features: &builtin.features,
+            compiler_version,
+            engine_version,
+            created_at_ns,
+        })
+    }
 }
 
 /// Research evidence status does not grant runtime activation authority.

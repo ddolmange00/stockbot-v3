@@ -223,6 +223,44 @@ pub enum CompileError {
     MissingPmOwner,
     #[error("unsupported execution semantic: {0}")]
     UnsupportedExecutionSemantic(String),
+    /// A `position_policy` / `exit_policy` body key outside the closed grammar
+    /// of the policy its `policy_ref` pins ([`crate::policy_params`]).
+    #[error("{section}.{key} is not a parameter of {policy}")]
+    PolicyParamUnknown {
+        section: String,
+        policy: String,
+        key: String,
+    },
+    /// A closed-grammar parameter, or the `policy_ref` that selects the
+    /// grammar, that is not of the declared type, not in the declared range,
+    /// against a cross-key rule, finer than the exact representation holds, or
+    /// missing where no default can supply it — an expanded IR body, a
+    /// definition's own defaults ([`crate::policy_params`]).
+    #[error("invalid policy parameter {section}.{key} = {value} ({constraint})")]
+    PolicyParamInvalid {
+        section: String,
+        key: String,
+        value: String,
+        constraint: String,
+    },
+    /// An exit policy whose `priority_order` is not its canonical branch order
+    /// ([`crate::policy_params::ExitPriority::order`]).
+    #[error("exit_policy.priority_order of {policy} is not its canonical order")]
+    ExitPriorityMismatch {
+        policy: String,
+        expected: Vec<String>,
+        actual: Vec<String>,
+    },
+    /// A position policy paired with a capital kind, a stop coordinate or an
+    /// exit policy its grammar does not manage (the compatibility table of
+    /// [`crate::policy_params`]). `axis` is the authoring path that disagrees.
+    #[error("{position} requires {axis} = {expected}, the package has {actual}")]
+    PolicyIncompatible {
+        position: String,
+        axis: String,
+        expected: String,
+        actual: String,
+    },
     #[error("ambiguous default expansion: {0}")]
     DefaultExpansionAmbiguous(String),
     #[error("unit mismatch for {field}: {from} to {to}")]
@@ -321,6 +359,10 @@ impl CompileError {
             Self::MissingHorizon => Stage::SemanticInvariants,
             Self::MissingPmOwner => Stage::SemanticInvariants,
             Self::UnsupportedExecutionSemantic(_) => Stage::SemanticInvariants,
+            Self::PolicyParamUnknown { .. } => Stage::SemanticInvariants,
+            Self::PolicyParamInvalid { .. } => Stage::SemanticInvariants,
+            Self::ExitPriorityMismatch { .. } => Stage::SemanticInvariants,
+            Self::PolicyIncompatible { .. } => Stage::SemanticInvariants,
             Self::DefaultExpansionAmbiguous(_) => Stage::ExpandDefaults,
             Self::UnitMismatch { .. } => Stage::NormalizeUnits,
             Self::RescaleFailed { .. } => Stage::NormalizeUnits,
@@ -375,6 +417,10 @@ impl CompileError {
             Self::MissingHorizon => "MISSING_HORIZON",
             Self::MissingPmOwner => "MISSING_PM_OWNER",
             Self::UnsupportedExecutionSemantic(_) => "UNSUPPORTED_EXECUTION_SEMANTIC",
+            Self::PolicyParamUnknown { .. } => "POLICY_PARAM_UNKNOWN",
+            Self::PolicyParamInvalid { .. } => "POLICY_PARAM_INVALID",
+            Self::ExitPriorityMismatch { .. } => "EXIT_PRIORITY_MISMATCH",
+            Self::PolicyIncompatible { .. } => "POLICY_INCOMPATIBLE",
             Self::DefaultExpansionAmbiguous(_) => "DEFAULT_EXPANSION_AMBIGUOUS",
             Self::UnitMismatch { .. } => "UNIT_MISMATCH",
             Self::RescaleFailed { .. } => "RESCALE_FAILED",

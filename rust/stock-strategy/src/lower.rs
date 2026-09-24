@@ -26,7 +26,7 @@
 //!   so keys are emitted in sorted order regardless of struct declaration order.
 //! * Protobuf maps are generated as `BTreeMap` (`build.rs`), so map entries
 //!   encode in key order rather than in `HashMap` iteration order.
-//! * The open sections' opaque bodies are re-canonicalized through
+//! * The open sections' bodies are re-canonicalized through
 //!   [`stock_domain::package::normalize_source`] — the same normalizer the
 //!   package hash is defined over — so their key order cannot depend on how the
 //!   `toml` crate happened to store the parsed table.
@@ -649,10 +649,14 @@ fn capital_policy(policy: &CapitalPolicy) -> wire::CapitalPolicy {
     }
 }
 
-/// Re-canonicalizes an open section's opaque body to sorted-key TOML text.
+/// Re-canonicalizes an open section's body to sorted-key TOML text.
 ///
-/// The body stays text because its grammar is not closed yet (S8 D): decoding it
-/// into typed fields here would publish a contract the compiler does not check.
+/// The body stays text on the wire for all four sections. Two of them —
+/// `execution_requirements` and `validation_contract` — have no grammar the
+/// compiler checks, so typed fields would publish an unchecked contract. The
+/// other two are closed ([`crate::policy_params`]): their text is the expanded
+/// body (every key of the grammar), and their typed reading is taken from the
+/// verified IR rather than from the wire.
 fn open_section(name: &str, section: &OpenSection) -> Result<wire::OpenSection, CompileError> {
     let fail = |reason: String| CompileError::ArtifactSerialize {
         artifact: SPKG_PB.to_owned(),

@@ -24,8 +24,8 @@
     "scenario": { "$ref": "#/$defs/scenario" },
     "entry": { "$ref": "#/$defs/entry" },
     "capital_policy": { "$ref": "#/$defs/capital_policy" },
-    "position_policy": { "$ref": "#/$defs/open_policy_section" },
-    "exit_policy": { "$ref": "#/$defs/open_policy_section" },
+    "position_policy": { "$ref": "#/$defs/compiler_closed_policy_section" },
+    "exit_policy": { "$ref": "#/$defs/compiler_closed_policy_section" },
     "execution_requirements": { "$ref": "#/$defs/open_policy_section" },
     "validation_contract": { "$ref": "#/$defs/open_policy_section" }
   },
@@ -265,8 +265,27 @@
       ]
     },
     "open_policy_section": {
-      "description": "position_policy · exit_policy · execution_requirements · validation_contract. 모듈 버전을 고정한 완성 패키지로만 실행·검증한다 (STRATEGY.md §3-5). 세부 키는 아직 정본이 확정하지 않아 열려 있다.",
+      "description": "execution_requirements · validation_contract. 모듈 버전을 고정한 완성 패키지로만 실행·검증한다 (STRATEGY.md §3-5). 세부 키는 아직 정본이 확정하지 않아 열려 있다.",
       "x-open-until": "S8 C",
+      "type": "object",
+      "required": ["version"],
+      "minProperties": 2,
+      "additionalProperties": true,
+      "properties": {
+        "version": { "$ref": "#/$defs/non_empty_string" }
+      }
+    },
+    "compiler_closed_policy_section": {
+      "description": "position_policy · exit_policy. 이 스키마 층에서는 open_policy_section 과 같은 모양(version + 본문 키)이고, 닫는 것은 컴파일러다(S8 D): policy_ref 가 pin 한 정책 정의가 닫힌 문법(키·타입·범위·기본값)을 갖고, SEMANTIC_INVARIANTS(stage 6)가 미지 키·타입·범위·교차키 위반과 호환표(포지션 문법 × exit 문법 × capital kind × stop 좌표) 밖의 조합을 거부하며, EXPAND_DEFAULTS(stage 7)가 정규화 IR 에 문법의 전 키를 전개한다(rust/stock-strategy/src/policy_params.rs). x-compiler-refusals = 이 스키마는 통과하고 컴파일러가 거부하는 conformance fixture 목록(rust/stock-strategy/tests/fixtures/grammar_reject/<이름>.toml).",
+      "x-closed-by": "stock-strategy SEMANTIC_INVARIANTS + EXPAND_DEFAULTS (S8 D)",
+      "x-compiler-refusals": [
+        "compat_accumulate_under_risk_based",
+        "compat_swing_with_accumulate_exit",
+        "exit_priority_reordered",
+        "position_ladder_inverted",
+        "position_stop_rule_widen",
+        "position_unknown_key"
+      ],
       "type": "object",
       "required": ["version"],
       "minProperties": 2,

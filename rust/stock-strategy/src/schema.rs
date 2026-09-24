@@ -56,7 +56,11 @@ pub const CLOSED_SECTIONS: [&str; 6] = [
     "capital_policy",
 ];
 
-/// Sections still open (`x-open-until: "S8 C"`): version plus opaque body keys.
+/// Sections open at the schema layer: version plus body keys this stage does
+/// not type. In the JSON Schema, `execution_requirements` and
+/// `validation_contract` are `open_policy_section` (`x-open-until: "S8 C"`);
+/// `position_policy` and `exit_policy` are `compiler_closed_policy_section`,
+/// whose grammar the compiler applies one layer up ([`crate::policy_params`]).
 pub const OPEN_SECTIONS: [&str; 4] = [
     "position_policy",
     "exit_policy",
@@ -586,8 +590,9 @@ fn join(section: &str, field: &str) -> String {
 }
 
 /// Renders a rejected value without relying on TOML serialization: a string
-/// keeps its own text, other kinds show their value or their type.
-fn render(value: &Value) -> String {
+/// keeps its own text, other kinds show their value or their type. Shared with
+/// [`crate::policy_params`], whose refusals render values the same way.
+pub(crate) fn render(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Integer(number) => number.to_string(),

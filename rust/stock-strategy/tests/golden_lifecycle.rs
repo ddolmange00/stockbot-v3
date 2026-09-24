@@ -4,7 +4,8 @@
 //!
 //! * **happy path** — discovery → observing → scenario → entry steps on the
 //!   declared-only S04 package, the scenario built field by field from the IR
-//!   and the facts, `WATCH → ARMED → TRIGGERED` in two separate steps;
+//!   and the facts, `WATCH → ARMED → TRIGGERED` in two separate steps, then the
+//!   entry moves `TRIGGERED → ORDER_PENDING → ACTIVE` and both releases;
 //! * **boundary** — the whole 5 × 5 entry table, instants equal to and one
 //!   before every floor, expiry equal to and one after creation and
 //!   attachment, prices equal to and one tick beyond the long geometry;
@@ -14,12 +15,11 @@
 //!   than the last close is the old hit, epochs continue after a restore, a
 //!   snapshot restores to the same registry in any order, contradictory
 //!   snapshots are refused, the same input steps the same way, one instant has
-//!   one decision.
+//!   one decision, an order replayed under its intent changes nothing.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use stock_data::feature_registry::builtin_registry;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
 use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::entry::EntryState;
@@ -36,11 +36,10 @@ use stock_strategy::eval::{
 use stock_strategy::ir::{CompileContext, NormalizedStrategyIr, RawInvalidation};
 use stock_strategy::lifecycle::{
     CandidateRecordWire, CandidateRegistry, CandidateTerminalWire, DecisionMark, DiscoverySignal,
-    EntryAction, EntryStep, FIRST_EPOCH, FIRST_SCENARIO_REVISION, LifecycleError, ScenarioFacts,
-    ScenarioRefusal, WaitReason, on_candidate_ready, step_entry,
+    EntryAction, EntryMove, EntryStep, FIRST_EPOCH, FIRST_SCENARIO_REVISION, LifecycleError,
+    OrderMark, ScenarioFacts, ScenarioRefusal, WaitReason, on_candidate_ready, step_entry,
 };
 use stock_strategy::registry::capability::{self, CapabilityRegistry};
-use stock_strategy::registry::policy;
 
 // ----------------------------------------------------------------- fixtures
 
@@ -52,16 +51,8 @@ fn lf(source: &str) -> String {
 static CAPABILITIES: LazyLock<CapabilityRegistry> = LazyLock::new(capability::builtin);
 
 fn compile_ir(source: &str) -> NormalizedStrategyIr {
-    let policies = policy::builtin();
-    let features = builtin_registry().expect("the builtin feature registry must build");
-    let ctx = CompileContext {
-        policies: &policies,
-        capabilities: &CAPABILITIES,
-        features: &features,
-        compiler_version: "0.1.0",
-        engine_version: "0.1.0",
-        created_at_ns: 1_758_400_000_000_000_000,
-    };
+    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries build");
     match compile(source, &ctx) {
         Ok(compiled) => compiled.frozen.ir,
         Err(error) => panic!(
@@ -1212,6 +1203,123 @@ fn a_contradictory_snapshot_is_refused() {
             }],
             "INVALID_RECORD: discovery epochs start at FIRST_EPOCH",
         ),
+        (
+            "ORDER_PENDING without its intent",
+            vec![CandidateRecordWire {
+                entry: Some(EntryState::OrderPending),
+                revision: 5,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: an order intent is carried exactly at ORDER_PENDING and ACTIVE",
+        ),
+        (
+            "an intent on an ARMED record",
+            vec![CandidateRecordWire {
+                order: Some(order_mark("INT-1", T0 + 6)),
+                revision: 4,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: an order intent is carried exactly at ORDER_PENDING and ACTIVE",
+        ),
+        (
+            "a blank intent",
+            vec![CandidateRecordWire {
+                entry: Some(EntryState::OrderPending),
+                order: Some(order_mark(" ", T0 + 6)),
+                revision: 5,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: an order intent id must not be blank",
+        ),
+        (
+            "an order before readiness",
+            vec![CandidateRecordWire {
+                entry: Some(EntryState::OrderPending),
+                order: Some(order_mark("INT-1", T0 + 4)),
+                revision: 5,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: the order precedes the candidate's scenario",
+        ),
+        (
+            "a last step before the order",
+            vec![CandidateRecordWire {
+                entry: Some(EntryState::OrderPending),
+                order: Some(order_mark("INT-1", T0 + 7)),
+                revision: 5,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: the last entry step precedes the order",
+        ),
+        (
+            "an order at the scenario's expiry",
+            vec![CandidateRecordWire {
+                entry: Some(EntryState::OrderPending),
+                order: Some(order_mark("INT-1", T0 + 5_000)),
+                last_step_at_ns: Some(T0 + 5_000),
+                revision: 5,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: the order was placed at or after the scenario's expiry",
+        ),
+        (
+            "readiness at the scenario's expiry",
+            vec![CandidateRecordWire {
+                ready_at_ns: Some(T0 + 5_000),
+                last_step_at_ns: Some(T0 + 5_000),
+                decision: None,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: the scenario was attached at or after its expiry",
+        ),
+        (
+            "a TRIGGERED revision that counts one entry move",
+            vec![CandidateRecordWire {
+                entry: Some(EntryState::Triggered),
+                revision: 3,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: the revision does not count the moves the record shows",
+        ),
+        (
+            "an ORDER_PENDING revision below its moves",
+            vec![CandidateRecordWire {
+                entry: Some(EntryState::OrderPending),
+                order: Some(order_mark("INT-1", T0 + 6)),
+                revision: 4,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: the revision does not count the moves the record shows",
+        ),
+        (
+            "an ACTIVE revision below its moves",
+            vec![CandidateRecordWire {
+                entry: Some(EntryState::Active),
+                order: Some(order_mark("INT-1", T0 + 6)),
+                revision: 5,
+                ..ready.clone()
+            }],
+            "INVALID_RECORD: the revision does not count the moves the record shows",
+        ),
+        (
+            "two candidates share one order intent",
+            vec![
+                CandidateRecordWire {
+                    entry: Some(EntryState::OrderPending),
+                    order: Some(order_mark("INT-1", T0 + 6)),
+                    revision: 5,
+                    ..ready.clone()
+                },
+                CandidateRecordWire {
+                    entry: Some(EntryState::OrderPending),
+                    order: Some(order_mark("INT-1", T0 + 1)),
+                    last_step_at_ns: Some(T0 + 1),
+                    revision: 6,
+                    ..closed.clone()
+                },
+            ],
+            "INVALID_RECORD: two candidates share one order intent",
+        ),
     ];
     for (case, wires, expected) in cases {
         let refused = match CandidateRegistry::restore(wires) {
@@ -1223,15 +1331,26 @@ fn a_contradictory_snapshot_is_refused() {
         };
         assert_eq!(refused, expected, "{case}");
     }
-    // The shapes the refusals were built from restore on their own; ORDER_PENDING
-    // and ACTIVE are stored as they are.
+    // The shapes the refusals were built from restore on their own, and an
+    // ORDER_PENDING or ACTIVE record restores with the intent it was ordered
+    // under and a revision that counts every entry move it took.
     CandidateRegistry::restore(vec![closed, ready.clone(), observing]).expect("valid");
-    for entry in [EntryState::OrderPending, EntryState::Active] {
+    // ORDER_PENDING and ACTIVE are three and four entry moves past WATCH.
+    for (entry, revision) in [(EntryState::OrderPending, 5), (EntryState::Active, 6)] {
         CandidateRegistry::restore(vec![CandidateRecordWire {
             entry: Some(entry),
+            order: Some(order_mark("INT-1", T0 + 6)),
+            revision,
             ..ready.clone()
         }])
-        .expect("a later entry state is stored as it is");
+        .expect("an ordered entry restores with its intent");
+    }
+}
+
+fn order_mark(intent_id: &str, at_ns: i64) -> OrderMark {
+    OrderMark {
+        intent_id: intent_id.to_string(),
+        at_ns,
     }
 }
 
@@ -1787,4 +1906,614 @@ fn the_snapshot_scenario_is_the_validated_envelope() {
     let json = serde_json::to_string(scenario).expect("serialize");
     let parsed: ScenarioEnvelope = serde_json::from_str(&json).expect("parse");
     assert_eq!(&parsed, scenario);
+}
+
+// ------------------------------------------------------------ entry moves
+
+/// `ready()` stepped to `TRIGGERED`: armed at `T0 + 1`, triggered at `T0 + 2`
+/// (revision 4, floor `T0 + 2`, scenario expiry `T0 + 1_000`).
+fn triggered() -> (CandidateRegistry, CandidateId) {
+    let (mut registry, id) = ready();
+    let triggering = input(105, 10, Some(100), Some(95));
+    let arm = step(EntryState::Watch, &triggering).expect("arm");
+    registry.apply_entry_step(&id, &arm, T0 + 1).expect("armed");
+    let trigger = step(EntryState::Armed, &triggering).expect("trigger");
+    registry
+        .apply_entry_step(&id, &trigger, T0 + 2)
+        .expect("triggered");
+    (registry, id)
+}
+
+/// `triggered()` ordered under `INT-1` at `T0 + 3` (revision 5).
+fn ordered() -> (CandidateRegistry, CandidateId) {
+    let (mut registry, id) = triggered();
+    registry
+        .mark_ordered(&id, T0 + 3, "INT-1")
+        .expect("ordered");
+    (registry, id)
+}
+
+fn entry_move(
+    id: &CandidateId,
+    from: EntryState,
+    to: EntryState,
+    at_ns: i64,
+    revision: u32,
+) -> EntryMove {
+    EntryMove {
+        candidate_id: id.clone(),
+        from,
+        to,
+        at_ns,
+        revision,
+    }
+}
+
+/// The four moves, each on its own path, record what the table says: the
+/// state, the revision, the step instant, the intent and the why_not marker.
+#[test]
+fn the_entry_moves_after_the_trigger_are_the_domain_edges() {
+    let (mut registry, id) = triggered();
+    assert_eq!(registry.get(&id).expect("record").revision(), 4);
+
+    // TRIGGERED -> ORDER_PENDING, then the first fill.
+    assert_eq!(
+        registry.mark_ordered(&id, T0 + 3, "INT-1"),
+        Ok(entry_move(
+            &id,
+            EntryState::Triggered,
+            EntryState::OrderPending,
+            T0 + 3,
+            5
+        ))
+    );
+    let record = registry.get(&id).expect("record");
+    assert_eq!(record.entry(), Some(EntryState::OrderPending));
+    assert_eq!(record.order(), Some(&order_mark("INT-1", T0 + 3)));
+    assert_eq!(record.last_step_at_ns(), Some(T0 + 3));
+    assert_eq!(record.floor_ns(), T0 + 3);
+    assert_eq!(
+        registry.mark_active(&id, T0 + 4),
+        Ok(entry_move(
+            &id,
+            EntryState::OrderPending,
+            EntryState::Active,
+            T0 + 4,
+            6
+        ))
+    );
+    let record = registry.get(&id).expect("record");
+    assert_eq!(record.entry(), Some(EntryState::Active));
+    assert_eq!(
+        record.order(),
+        Some(&order_mark("INT-1", T0 + 3)),
+        "the intent stays with the filled entry"
+    );
+    assert_eq!(record.state(), CandidateState::ScenarioReady);
+
+    // TRIGGERED -> WATCH after a refusal: the reason is the why_not marker.
+    let (mut refused, id) = triggered();
+    assert_eq!(
+        refused.release_trigger(&id, T0 + 3, "CAPITAL_DENY"),
+        Ok(entry_move(
+            &id,
+            EntryState::Triggered,
+            EntryState::Watch,
+            T0 + 3,
+            5
+        ))
+    );
+    let record = refused.get(&id).expect("record");
+    assert_eq!(record.entry(), Some(EntryState::Watch));
+    assert_eq!(record.order(), None);
+    assert_eq!(record.last_why_not(), Some("CAPITAL_DENY"));
+    assert_eq!(refused.note_why_not(&id, "CAPITAL_DENY"), Ok(false));
+
+    // ORDER_PENDING -> WATCH when the order ended unfilled: the intent leaves.
+    let (mut unfilled, id) = ordered();
+    assert_eq!(
+        unfilled.release_order(&id, T0 + 4, "ORDER_REJECTED"),
+        Ok(entry_move(
+            &id,
+            EntryState::OrderPending,
+            EntryState::Watch,
+            T0 + 4,
+            6
+        ))
+    );
+    let record = unfilled.get(&id).expect("record");
+    assert_eq!(record.entry(), Some(EntryState::Watch));
+    assert_eq!(record.order(), None);
+    assert_eq!(record.last_why_not(), Some("ORDER_REJECTED"));
+
+    // Every move is an edge of the domain table.
+    for (from, to) in [
+        (EntryState::Triggered, EntryState::OrderPending),
+        (EntryState::Triggered, EntryState::Watch),
+        (EntryState::OrderPending, EntryState::Active),
+        (EntryState::OrderPending, EntryState::Watch),
+    ] {
+        assert!(from.can_transition(to), "{from} -> {to}");
+    }
+}
+
+type Move = fn(&mut CandidateRegistry, &CandidateId) -> Result<EntryMove, LifecycleError>;
+
+/// A registry holding one S04 candidate at `state`.
+fn at_entry(state: EntryState) -> (CandidateRegistry, CandidateId) {
+    match state {
+        EntryState::Watch => ready(),
+        EntryState::Armed => {
+            let (mut registry, id) = ready();
+            let arm = step(EntryState::Watch, &input(105, 0, Some(100), Some(95))).expect("arm");
+            registry.apply_entry_step(&id, &arm, T0 + 1).expect("armed");
+            (registry, id)
+        }
+        EntryState::Triggered => triggered(),
+        EntryState::OrderPending => ordered(),
+        EntryState::Active => {
+            let (mut registry, id) = ordered();
+            registry.mark_active(&id, T0 + 4).expect("active");
+            (registry, id)
+        }
+    }
+}
+
+/// Each move from each of the five entry states: exactly one state admits a
+/// move, every other one is refused and changes nothing.
+#[test]
+fn each_entry_move_starts_from_exactly_one_state() {
+    let moves: [(&str, Move, EntryState); 4] = [
+        (
+            "mark_ordered",
+            |registry, id| registry.mark_ordered(id, T0 + 10, "INT-2"),
+            EntryState::Triggered,
+        ),
+        (
+            "release_trigger",
+            |registry, id| registry.release_trigger(id, T0 + 10, "SAFETY_DENY"),
+            EntryState::Triggered,
+        ),
+        (
+            "mark_active",
+            |registry, id| registry.mark_active(id, T0 + 10),
+            EntryState::OrderPending,
+        ),
+        (
+            "release_order",
+            |registry, id| registry.release_order(id, T0 + 10, "ORDER_CANCELLED"),
+            EntryState::OrderPending,
+        ),
+    ];
+    let mut admitted = 0;
+    for state in EntryState::ALL {
+        for (name, make, from) in &moves {
+            let (mut registry, id) = at_entry(state);
+            let before = registry.clone();
+            let result = make(&mut registry, &id);
+            if state == *from {
+                let made = result.unwrap_or_else(|error| panic!("{name} from {state}: {error}"));
+                assert_eq!((made.from, made.at_ns), (state, T0 + 10), "{name}");
+                admitted += 1;
+                continue;
+            }
+            let refused = result.expect_err(name);
+            // Ordering an entry already ordered is the second-intent refusal;
+            // every other wrong state is a mismatch.
+            let expected = if *name == "mark_ordered" && state == EntryState::OrderPending {
+                LifecycleError::IntentConflict {
+                    candidate_id: id.as_str().to_string(),
+                    held: "INT-1".to_string(),
+                    offered: "INT-2".to_string(),
+                }
+            } else {
+                LifecycleError::EntryStateMismatch {
+                    candidate_id: id.as_str().to_string(),
+                    current: state,
+                    step_from: *from,
+                }
+            };
+            assert_eq!(refused, expected, "{name} from {state}");
+            assert_eq!(
+                registry, before,
+                "{name} from {state}: a refusal changes nothing"
+            );
+        }
+    }
+    assert_eq!(admitted, 4);
+}
+
+/// The intent id is a stable key: the same intent again returns the recorded
+/// move and changes nothing, another intent is a conflict, a blank one is
+/// refused.
+#[test]
+fn mark_ordered_is_idempotent_under_its_intent_only() {
+    let (mut registry, id) = triggered();
+    let blank = registry.mark_ordered(&id, T0 + 3, "  ");
+    assert_eq!(
+        blank,
+        Err(LifecycleError::BlankIntent {
+            candidate_id: id.as_str().to_string()
+        })
+    );
+    assert_eq!(blank.unwrap_err().code(), "BLANK_INTENT");
+    let first = registry
+        .mark_ordered(&id, T0 + 3, "INT-1")
+        .expect("ordered");
+    let settled = registry.clone();
+    // A replay, at a later or an earlier instant, is the recorded move.
+    for replay_at in [T0 + 9, T0] {
+        assert_eq!(
+            registry.mark_ordered(&id, replay_at, "INT-1"),
+            Ok(first.clone())
+        );
+        assert_eq!(registry, settled, "a replay changes nothing");
+    }
+    let conflict = registry.mark_ordered(&id, T0 + 9, "INT-2");
+    assert_eq!(
+        conflict,
+        Err(LifecycleError::IntentConflict {
+            candidate_id: id.as_str().to_string(),
+            held: "INT-1".to_string(),
+            offered: "INT-2".to_string(),
+        })
+    );
+    assert_eq!(conflict.unwrap_err().code(), "INTENT_CONFLICT");
+    assert_eq!(registry, settled);
+    // The first fill has no key: a second call is refused, and so is ordering
+    // once the order filled.
+    registry.mark_active(&id, T0 + 4).expect("active");
+    assert_eq!(
+        registry.mark_active(&id, T0 + 5).unwrap_err().code(),
+        "ENTRY_STATE_MISMATCH"
+    );
+    assert_eq!(
+        registry
+            .mark_ordered(&id, T0 + 5, "INT-1")
+            .unwrap_err()
+            .code(),
+        "ENTRY_STATE_MISMATCH"
+    );
+}
+
+/// No order is placed at or after the scenario's expiry; the fill of an order
+/// placed before it, and a release, may come after it.
+#[test]
+fn an_order_is_never_placed_on_an_expired_scenario() {
+    let expiry = T0 + 1_000;
+    let (mut registry, id) = triggered();
+    let settled = registry.clone();
+    for at in [expiry, expiry + 1] {
+        assert_eq!(
+            registry.mark_ordered(&id, at, "INT-1"),
+            Err(LifecycleError::AlreadyExpired {
+                candidate_id: id.as_str().to_string(),
+                expiry_at_ns: expiry,
+                at_ns: at,
+            })
+        );
+        assert_eq!(registry, settled);
+    }
+    registry
+        .mark_ordered(&id, expiry - 1, "INT-1")
+        .expect("one ns before the expiry");
+    registry
+        .mark_active(&id, expiry + 1_000)
+        .expect("a fill after the expiry");
+
+    let (mut late, id) = triggered();
+    late.release_trigger(&id, expiry + 1, "CAPITAL_DENY")
+        .expect("a release after the expiry");
+}
+
+/// Every move takes an instant at or after the record's floor, and the
+/// release instant is the floor of the evaluation that may arm again.
+#[test]
+fn entry_moves_never_precede_the_floor() {
+    let (mut registry, id) = triggered();
+    assert_eq!(
+        registry.mark_ordered(&id, T0 + 1, "INT-1"),
+        Err(LifecycleError::InstantRegression {
+            candidate_id: id.as_str().to_string(),
+            at_ns: T0 + 1,
+            floor_ns: T0 + 2,
+        })
+    );
+    registry
+        .mark_ordered(&id, T0 + 2, "INT-1")
+        .expect("an equal instant is allowed");
+    registry
+        .note_decision(&id, T0 + 5, "read-5")
+        .expect("decided");
+    for refused in [
+        registry.mark_active(&id, T0 + 4),
+        registry.release_order(&id, T0 + 4, "ORDER_CANCELLED"),
+    ] {
+        assert_eq!(refused.unwrap_err().code(), "INSTANT_REGRESSION");
+    }
+    registry
+        .mark_active(&id, T0 + 5)
+        .expect("the floor itself is allowed");
+
+    let (mut released, id) = triggered();
+    released
+        .release_trigger(&id, T0 + 5, "CAPITAL_DENY")
+        .expect("released");
+    let arm = step(EntryState::Watch, &input(105, 10, Some(100), Some(95))).expect("arm");
+    assert_eq!(
+        released
+            .apply_entry_step(&id, &arm, T0 + 4)
+            .unwrap_err()
+            .code(),
+        "INSTANT_REGRESSION"
+    );
+    assert_eq!(
+        released.apply_entry_step(&id, &arm, T0 + 5),
+        Ok(EntryState::Armed)
+    );
+}
+
+/// A released entry is back at `WATCH`: the triggering data arms it and only a
+/// second, separate step triggers it — the trigger is never simply retried.
+#[test]
+fn a_released_entry_arms_and_triggers_again() {
+    let (mut registry, id) = triggered();
+    registry
+        .release_trigger(&id, T0 + 3, "COMPETING_OPPORTUNITY")
+        .expect("released");
+    let triggering = input(105, 10, Some(100), Some(95));
+    let again = step(EntryState::Watch, &triggering).expect("step");
+    assert_eq!(again.action(), &EntryAction::Arm);
+    assert_eq!(
+        registry.apply_entry_step(&id, &again, T0 + 4),
+        Ok(EntryState::Armed)
+    );
+    let trigger = step(EntryState::Armed, &triggering).expect("step");
+    assert_eq!(
+        registry.apply_entry_step(&id, &trigger, T0 + 5),
+        Ok(EntryState::Triggered)
+    );
+    // Seven lifecycle moves: observe, scenario, arm, trigger, release, arm,
+    // trigger.
+    assert_eq!(registry.get(&id).expect("record").revision(), 7);
+    registry
+        .mark_ordered(&id, T0 + 6, "INT-2")
+        .expect("the new trigger orders");
+}
+
+/// A release needs a reason; a record without an entry state, a `CLOSED`
+/// record and an unknown id take no entry move.
+#[test]
+fn entry_moves_need_an_entry_a_reason_and_a_live_record() {
+    let (mut registry, id) = triggered();
+    let settled = registry.clone();
+    for refused in [
+        registry.release_trigger(&id, T0 + 3, " "),
+        registry.release_order(&id, T0 + 3, ""),
+    ] {
+        assert_eq!(
+            refused,
+            Err(LifecycleError::BlankWhyNot {
+                candidate_id: id.as_str().to_string()
+            })
+        );
+    }
+    assert_eq!(registry, settled);
+
+    let (mut observing, id) = observing();
+    let moves = [
+        observing.mark_ordered(&id, T0, "INT-1"),
+        observing.release_trigger(&id, T0, "CAPITAL_DENY"),
+        observing.mark_active(&id, T0),
+        observing.release_order(&id, T0, "ORDER_REJECTED"),
+    ];
+    for refused in moves {
+        assert_eq!(refused.unwrap_err().code(), "NO_ENTRY");
+    }
+
+    let (mut closed, id) = ordered();
+    closed
+        .close(&id, CandidateTerminalReason::Superseded, T0 + 5)
+        .expect("close");
+    let frozen = closed.clone();
+    let moves = [
+        closed.mark_ordered(&id, T0 + 6, "INT-1"),
+        closed.release_trigger(&id, T0 + 6, "CAPITAL_DENY"),
+        closed.mark_active(&id, T0 + 6),
+        closed.release_order(&id, T0 + 6, "ORDER_REJECTED"),
+    ];
+    for refused in moves {
+        assert_eq!(refused.unwrap_err().code(), "CANDIDATE_CLOSED");
+    }
+    assert_eq!(closed, frozen, "a CLOSED record is never revived");
+    assert_eq!(
+        closed.get(&id).expect("record").order(),
+        Some(&order_mark("INT-1", T0 + 3)),
+        "the closed record keeps the intent it was ordered under"
+    );
+    CandidateRegistry::restore(closed.records()).expect("a closed ordered record restores");
+
+    let unknown = s04_id(9);
+    assert_eq!(
+        closed.mark_active(&unknown, T0).unwrap_err().code(),
+        "UNKNOWN_CANDIDATE"
+    );
+}
+
+/// Ordered and active records survive the snapshot; a record without an order
+/// writes no `order` key, so a snapshot taken before the field existed reads
+/// as it did.
+#[test]
+fn ordered_records_survive_the_snapshot() {
+    let (mut registry, active) = ordered();
+    registry.mark_active(&active, T0 + 4).expect("active");
+    let pending = observe(&mut registry, "RANGE_TOP", T0);
+    let facts = ScenarioFacts {
+        scenario_id: "SCN-S04-RANGE".to_string(),
+        ..s04_facts()
+    };
+    let scenario = on_candidate_ready(registry.get(&pending).expect("record"), &facts, &S04)
+        .expect("scenario");
+    registry
+        .attach_scenario(&pending, scenario, T0)
+        .expect("ready");
+    let triggering = input(105, 10, Some(100), Some(95));
+    for (from, at) in [(EntryState::Watch, T0 + 1), (EntryState::Armed, T0 + 2)] {
+        let moved = step(from, &triggering).expect("step");
+        registry
+            .apply_entry_step(&pending, &moved, at)
+            .expect("step");
+    }
+    registry
+        .mark_ordered(&pending, T0 + 3, "INT-9")
+        .expect("ordered");
+
+    let records = registry.records();
+    assert_eq!(
+        CandidateRegistry::restore(records.clone()).expect("restore"),
+        registry
+    );
+    let json = serde_json::to_string(&records).expect("serialize");
+    let parsed: Vec<CandidateRecordWire> = serde_json::from_str(&json).expect("parse");
+    assert_eq!(parsed, records);
+    assert_eq!(
+        CandidateRegistry::restore(parsed).expect("restore"),
+        registry
+    );
+    assert!(json.contains("\"order\""));
+
+    // An unordered record's JSON has no `order` key, and parses without one.
+    let (plain, _) = ready();
+    let plain_records = plain.records();
+    let plain_json = serde_json::to_string(&plain_records).expect("serialize");
+    assert!(!plain_json.contains("\"order\""));
+    let parsed: Vec<CandidateRecordWire> = serde_json::from_str(&plain_json).expect("parse");
+    assert_eq!(parsed, plain_records);
+}
+
+/// One order intent belongs to one candidate: another candidate's `mark_ordered`
+/// under it is refused while any record holds it, closed records included; a
+/// release takes it off its record and out of the index.
+#[test]
+fn an_order_intent_belongs_to_one_candidate() {
+    let (mut registry, first) = ordered();
+    let second = observe(&mut registry, "RANGE_TOP", T0);
+    let facts = ScenarioFacts {
+        scenario_id: "SCN-S04-RANGE".to_string(),
+        ..s04_facts()
+    };
+    let scenario =
+        on_candidate_ready(registry.get(&second).expect("record"), &facts, &S04).expect("scenario");
+    registry
+        .attach_scenario(&second, scenario, T0)
+        .expect("ready");
+    let triggering = input(105, 10, Some(100), Some(95));
+    for (from, at) in [(EntryState::Watch, T0 + 1), (EntryState::Armed, T0 + 2)] {
+        let moved = step(from, &triggering).expect("step");
+        registry
+            .apply_entry_step(&second, &moved, at)
+            .expect("step");
+    }
+    let settled = registry.clone();
+    let refused = registry.mark_ordered(&second, T0 + 3, "INT-1");
+    assert_eq!(
+        refused,
+        Err(LifecycleError::DuplicateIntent {
+            intent_id: "INT-1".to_string(),
+            holder: first.as_str().to_string(),
+        })
+    );
+    assert_eq!(refused.unwrap_err().code(), "DUPLICATE_INTENT");
+    assert_eq!(registry, settled, "a refusal changes nothing");
+
+    // A closed holder still holds it.
+    registry
+        .close(&first, CandidateTerminalReason::Superseded, T0 + 4)
+        .expect("close");
+    assert_eq!(
+        registry
+            .mark_ordered(&second, T0 + 4, "INT-1")
+            .unwrap_err()
+            .code(),
+        "DUPLICATE_INTENT"
+    );
+    // The restored registry knows it too.
+    let mut restored = CandidateRegistry::restore(registry.records()).expect("restore");
+    assert_eq!(
+        restored
+            .mark_ordered(&second, T0 + 4, "INT-1")
+            .unwrap_err()
+            .code(),
+        "DUPLICATE_INTENT"
+    );
+    restored
+        .mark_ordered(&second, T0 + 4, "INT-2")
+        .expect("another intent orders");
+
+    // A release frees it.
+    let (mut released, holder) = ordered();
+    released
+        .release_order(&holder, T0 + 4, "ORDER_REJECTED")
+        .expect("released");
+    let other = observe(&mut released, "RANGE_TOP", T0);
+    let scenario =
+        on_candidate_ready(released.get(&other).expect("record"), &facts, &S04).expect("scenario");
+    released
+        .attach_scenario(&other, scenario, T0)
+        .expect("ready");
+    for (from, at) in [(EntryState::Watch, T0 + 1), (EntryState::Armed, T0 + 2)] {
+        let moved = step(from, &triggering).expect("step");
+        released.apply_entry_step(&other, &moved, at).expect("step");
+    }
+    released
+        .mark_ordered(&other, T0 + 5, "INT-1")
+        .expect("a released intent is free");
+}
+
+/// A trigger and an order clear the why_not marker, so capital's first refusal
+/// after a re-trigger is a new code even when it repeats the last cycle's; an
+/// arm does not clear it.
+#[test]
+fn a_trigger_and_an_order_clear_the_why_not_marker() {
+    let (mut registry, id) = ready();
+    registry
+        .note_why_not(&id, "ENTRY_NOT_TRIGGERED")
+        .expect("marker");
+    let triggering = input(105, 10, Some(100), Some(95));
+    let arm = step(EntryState::Watch, &triggering).expect("arm");
+    registry.apply_entry_step(&id, &arm, T0 + 1).expect("armed");
+    assert_eq!(
+        registry.get(&id).expect("record").last_why_not(),
+        Some("ENTRY_NOT_TRIGGERED"),
+        "an arm keeps the marker"
+    );
+    let trigger = step(EntryState::Armed, &triggering).expect("trigger");
+    registry
+        .apply_entry_step(&id, &trigger, T0 + 2)
+        .expect("triggered");
+    assert_eq!(registry.get(&id).expect("record").last_why_not(), None);
+
+    // Refused, re-armed and re-triggered: the same refusal is a new code.
+    registry
+        .release_trigger(&id, T0 + 3, "CAPITAL_DENY")
+        .expect("released");
+    let again = step(EntryState::Watch, &triggering).expect("arm");
+    registry
+        .apply_entry_step(&id, &again, T0 + 4)
+        .expect("armed");
+    assert_eq!(
+        registry.get(&id).expect("record").last_why_not(),
+        Some("CAPITAL_DENY")
+    );
+    registry
+        .apply_entry_step(&id, &trigger, T0 + 5)
+        .expect("triggered");
+    assert_eq!(registry.get(&id).expect("record").last_why_not(), None);
+    assert_eq!(registry.note_why_not(&id, "CAPITAL_DENY"), Ok(true));
+
+    // An order clears it as well.
+    registry
+        .mark_ordered(&id, T0 + 6, "INT-1")
+        .expect("ordered");
+    assert_eq!(registry.get(&id).expect("record").last_why_not(), None);
 }

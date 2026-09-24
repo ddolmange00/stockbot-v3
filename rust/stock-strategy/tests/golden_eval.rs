@@ -17,7 +17,6 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use stock_data::feature_registry::builtin_registry;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::error::DomainError;
 use stock_domain::numeric::Fixed;
@@ -33,7 +32,7 @@ use stock_strategy::ir::{
 };
 use stock_strategy::parse::parse;
 use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
-use stock_strategy::registry::{inputs, policy};
+use stock_strategy::registry::inputs;
 use stock_strategy::schema::schema_validate;
 
 // ----------------------------------------------------------------- fixtures
@@ -47,16 +46,8 @@ static CAPABILITIES: LazyLock<CapabilityRegistry> = LazyLock::new(capability::bu
 
 /// Compiles an authoring package with the three builtin registries.
 fn compile_ir(source: &str) -> NormalizedStrategyIr {
-    let policies = policy::builtin();
-    let features = builtin_registry().expect("the builtin feature registry must build");
-    let ctx = CompileContext {
-        policies: &policies,
-        capabilities: &CAPABILITIES,
-        features: &features,
-        compiler_version: "0.1.0",
-        engine_version: "0.1.0",
-        created_at_ns: 1_758_400_000_000_000_000,
-    };
+    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries build");
     match compile(source, &ctx) {
         Ok(compiled) => compiled.frozen.ir,
         Err(error) => panic!(

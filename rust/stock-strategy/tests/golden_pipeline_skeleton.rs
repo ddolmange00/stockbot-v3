@@ -303,6 +303,10 @@ fn every_error_variant_has_one_stage_and_a_distinct_code() {
             CompileError::MissingHorizon => Stage::SemanticInvariants,
             CompileError::MissingPmOwner => Stage::SemanticInvariants,
             CompileError::UnsupportedExecutionSemantic(_) => Stage::SemanticInvariants,
+            CompileError::PolicyParamUnknown { .. } => Stage::SemanticInvariants,
+            CompileError::PolicyParamInvalid { .. } => Stage::SemanticInvariants,
+            CompileError::ExitPriorityMismatch { .. } => Stage::SemanticInvariants,
+            CompileError::PolicyIncompatible { .. } => Stage::SemanticInvariants,
             CompileError::DefaultExpansionAmbiguous(_) => Stage::ExpandDefaults,
             CompileError::UnitMismatch { .. } => Stage::NormalizeUnits,
             CompileError::RescaleFailed { .. } => Stage::NormalizeUnits,
@@ -422,6 +426,28 @@ fn every_error_variant_has_one_stage_and_a_distinct_code() {
         CompileError::MissingHorizon,
         CompileError::MissingPmOwner,
         CompileError::UnsupportedExecutionSemantic("fixture".into()),
+        CompileError::PolicyParamUnknown {
+            section: "fixture".into(),
+            policy: "fixture".into(),
+            key: "fixture".into(),
+        },
+        CompileError::PolicyParamInvalid {
+            section: "fixture".into(),
+            key: "fixture".into(),
+            value: "fixture".into(),
+            constraint: "fixture".into(),
+        },
+        CompileError::ExitPriorityMismatch {
+            policy: "fixture".into(),
+            expected: vec!["fixture".into()],
+            actual: Vec::new(),
+        },
+        CompileError::PolicyIncompatible {
+            position: "fixture".into(),
+            axis: "fixture".into(),
+            expected: "fixture".into(),
+            actual: "fixture".into(),
+        },
         CompileError::DefaultExpansionAmbiguous("fixture".into()),
         CompileError::UnitMismatch {
             field: "fixture".into(),
@@ -465,7 +491,7 @@ fn every_error_variant_has_one_stage_and_a_distinct_code() {
         .map(CompileError::code)
         .collect();
     assert_eq!(codes.len(), samples.len(), "duplicate diagnostic code");
-    assert_eq!(codes.len(), 48);
+    assert_eq!(codes.len(), 52);
     // Every stage owns at least one diagnostic: a stage with none would be a
     // pass that cannot report why it refused.
     let owners: BTreeSet<&'static str> = samples.iter().map(|error| error.stage().code()).collect();

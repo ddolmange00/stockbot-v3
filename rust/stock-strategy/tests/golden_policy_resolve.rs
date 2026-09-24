@@ -185,6 +185,7 @@ fn synthetic(id: &str, kind: PolicyKind, dependencies: Vec<PolicyRef>) -> Policy
         required_capabilities: Vec::new(),
         features: Vec::new(),
         tier: Tier::B,
+        grammar: None,
     }
 }
 
@@ -279,11 +280,13 @@ fn acc_resolves_and_target_weight_bps_is_not_a_reference() {
 }
 
 #[test]
-fn opaque_open_section_keys_are_not_treated_as_references() {
+fn open_section_body_keys_are_not_treated_as_references() {
     let resolved = resolve_refs(package(S04), &PolicyRegistry::builtin()).expect("resolves");
     let paths: BTreeSet<&str> = resolved.policies.keys().map(String::as_str).collect();
-    // `stop_rule`, `priority_order`, `chase_cap_pct` and `metric` are body keys
-    // of open sections; they stay opaque.
+    // `stop_rule`, `priority_order`, `chase_cap_pct` and `metric` are body keys,
+    // not references: stage 3 pins `policy_ref` alone. The position and exit
+    // keys are read by their grammar at stage 6 (`golden_policy_params.rs`);
+    // the execution and validation keys stay opaque.
     assert!(!paths.contains("position_policy.stop_rule"));
     assert!(!paths.contains("exit_policy.priority_order"));
     assert!(
@@ -572,13 +575,17 @@ fn every_builtin_entry_survives_the_register_gate_and_declares_no_dependency() {
             .register(spec.clone())
             .expect("builtin must register");
         assert_eq!(spec.reference.version, policy::BUILTIN_VERSION);
-        // Empty by design: the canon declares no policy-to-policy dependency,
-        // no policy-to-capability binding and no authoring default, so none is
-        // invented here.
+        // Empty by design: the canon declares no policy-to-policy dependency
+        // and no policy-to-capability binding, so none is invented here.
         assert!(spec.depends_on().is_empty(), "{}", spec.id());
-        assert!(spec.defaults.is_empty(), "{}", spec.id());
         assert!(spec.required_capabilities.is_empty(), "{}", spec.id());
         assert!(spec.features.is_empty(), "{}", spec.id());
+        // Defaults exist only beside a grammar — the four position and exit
+        // definitions, one per key (`golden_policy_params.rs`).
+        match spec.grammar {
+            Some(grammar) => assert_eq!(spec.defaults.len(), grammar.keys().len(), "{}", spec.id()),
+            None => assert!(spec.defaults.is_empty(), "{}", spec.id()),
+        }
     }
     assert_eq!(rebuilt, builtin);
 }

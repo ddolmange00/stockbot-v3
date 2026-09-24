@@ -40,8 +40,14 @@
 //!   the authoring schema permits its omission.
 //!
 //! The schema's ten section names and closed fields take precedence over the
-//! abbreviated IMP-30 example. Open sections remain opaque versioned data:
-//! consumers may not interpret their bodies as runtime policy in this slice.
+//! abbreviated IMP-30 example. Of the four sections the schema leaves open,
+//! `position_policy` and `exit_policy` are closed by the grammar their pinned
+//! policy definition carries ([`policy_params`]): checked at
+//! `SEMANTIC_INVARIANTS`, expanded to every key into the IR at
+//! `EXPAND_DEFAULTS`, and read only through [`position_policy_params`] /
+//! [`exit_policy_priority`]. `execution_requirements` and
+//! `validation_contract` remain opaque versioned data that no consumer may
+//! interpret as runtime policy.
 
 #![forbid(unsafe_code)]
 
@@ -57,6 +63,7 @@ pub mod ir;
 pub mod lifecycle;
 pub mod lower;
 pub mod parse;
+pub mod policy_params;
 pub mod registry;
 pub mod resolve;
 pub mod schema;
@@ -77,6 +84,7 @@ pub mod wire {
 pub use error::{CompileError, Stage};
 pub use ir::{CompileContext, CompiledPackage};
 pub use lower::{Artifacts, VerifiedPackage, decode_spkg, load_spkg, lower};
+pub use policy_params::{exit_policy_priority, position_policy_params};
 
 /// The wire shape of a compiled package, as [`decode_spkg`] returns it and
 /// [`VerifiedPackage::wire`] carries it.

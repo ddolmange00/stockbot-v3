@@ -23,16 +23,20 @@
 //!
 //! # Open sections
 //!
+//! `strategies/schema/strategy_package.v1.json` leaves the bodies of
 //! `position_policy`, `exit_policy`, `execution_requirements` and
-//! `validation_contract` are still `x-open-until: "S8 C"` in
-//! `strategies/schema/strategy_package.v1.json`, so their bodies stay opaque.
-//! This pass reads exactly three keys out of them and interprets nothing else:
+//! `validation_contract` open, so stage 2 does not type them. This pass closes
+//! the first two and reads two keys of the rest:
 //!
 //! | key | invariant |
 //! |---|---|
 //! | `position_policy.policy_ref` + `position_policy.version` | [`CompileError::MissingPmOwner`] — `STRATEGY.md` §3-5 "PM owner 미정" static reject |
+//! | every `position_policy` / `exit_policy` body key | the closed grammar the pinned policy definition carries, read over its defaults ([`crate::policy_params`]): [`CompileError::PolicyParamUnknown`], [`CompileError::PolicyParamInvalid`], [`CompileError::ExitPriorityMismatch`], and the compatibility of position grammar, exit grammar, capital kind and stop coordinate, [`CompileError::PolicyIncompatible`] |
 //! | `execution_requirements.order_types` | [`CompileError::UnsupportedExecutionSemantic`] — "미지원 execution semantic" static reject |
 //! | any numeric body value | must be finite (`IMP-CODE-RULES` §3) |
+//!
+//! `execution_requirements` and `validation_contract` are interpreted no
+//! further.
 //!
 //! # Not constructed here
 //!
@@ -72,7 +76,8 @@ const PROBE_SCENARIO_ID: &str = "COMPILE_PROBE";
 ///
 /// The order is fixed so a package with several defects always reports the same
 /// first one: scenario, capital, sizing-field consistency, then the open-section
-/// declarations the compiler requires.
+/// declarations the compiler requires — the position owner, the position and
+/// exit grammars, the execution semantics.
 pub fn semantic_invariants(package: &ResolvedPackage) -> Result<(), CompileError> {
     let raw = &package.raw;
     scenario_invariants(&raw.identity, &raw.scenario)?;
@@ -83,6 +88,7 @@ pub fn semantic_invariants(package: &ResolvedPackage) -> Result<(), CompileError
     }
     tranche_counts(package)?;
     pm_owner(&raw.position_policy)?;
+    crate::policy_params::check_bodies(package)?;
     execution_semantics(&raw.execution_requirements)
 }
 
@@ -219,9 +225,15 @@ fn is_r_unit_key(key: &str) -> bool {
 /// Negative counts get the compiler's own code; zero is the domain's
 /// [`DomainError::InvalidTranches`], the same refusal
 /// `CapitalRequestBody::validate` applies at runtime.
+///
+/// A count is a key named `tranches` or ending in `_tranches`. A key that
+/// merely mentions a tranche (`deferred_tranche_catchup`) is not one: its
+/// grammar owns it, and reading it as a count would refuse it for the wrong
+/// reason.
 fn tranche_counts(package: &ResolvedPackage) -> Result<(), CompileError> {
     let mut check = |path: &str, value: &toml::Value| -> Result<(), CompileError> {
-        if !leaf_key(path).to_ascii_lowercase().contains("tranche") {
+        let key = leaf_key(path).to_ascii_lowercase();
+        if key != "tranches" && !key.ends_with("_tranches") {
             return Ok(());
         }
         match value.as_integer() {

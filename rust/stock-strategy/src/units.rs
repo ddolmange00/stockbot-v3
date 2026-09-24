@@ -51,10 +51,13 @@
 //!
 //! Open sections: this pass reads the four open bodies to lint and re-represent
 //! unit-bearing values. It never renames a key, never changes the real number a
-//! key denotes, and never assigns runtime meaning to a body — the open grammar
-//! stays closed until S8 D ([`OpenSection`]). A `_pct` key therefore stays a
-//! percent value; converting it into basis points would require renaming it, and
-//! a unit change with an unchanged name is the defect, not the fix.
+//! key denotes, and never assigns runtime meaning to a body ([`OpenSection`]):
+//! the position and exit grammars were checked at stage 6, their bodies were
+//! expanded at stage 7, and they are read through [`crate::policy_params`],
+//! which reads a re-spelled value to the same exact integer as the authored
+//! one. A `_pct` key therefore stays a percent value;
+//! converting it into basis points would require renaming it, and a unit change
+//! with an unchanged name is the defect, not the fix.
 
 use std::collections::BTreeMap;
 

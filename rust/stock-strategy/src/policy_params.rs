@@ -1,0 +1,1494 @@
+//! Closed grammars of the `position_policy` and `exit_policy` bodies
+//! (`plan/S8.md` §D; `STRATEGY.md` §3-2b, §3-5, §7-1, §7-2).
+//!
+//! # A grammar belongs to the policy definition
+//!
+//! A registered position or exit [`PolicySpec`] carries its [`PolicyGrammar`]
+//! and, in `defaults`, a value for every key of that grammar (the builtin
+//! values and their sources are in [`crate::registry::policy`]). The compiler
+//! never matches a policy id: the pin stage 3 made at `policy_ref` selects the
+//! spec, and the spec's grammar is the one applied. A new policy of an existing
+//! grammar (Tier B) is a registration —
+//! [`PolicyRegistry::register`](crate::registry::policy::PolicyRegistry::register)
+//! refuses a grammar that does not fit the spec's kind and defaults that do not
+//! read; a new grammar is code.
+//!
+//! # What each stage does
+//!
+//! * `SEMANTIC_INVARIANTS` (stage 6, [`resolved_policy_reading`]) — a body key
+//!   the grammar does not declare is refused; the package's position grammar,
+//!   exit grammar, capital kind and stop coordinate must be a row of the
+//!   compatibility table below; the body read over the pinned defaults must
+//!   meet every type, range and cross-key rule.
+//! * `EXPAND_DEFAULTS` (stage 7) — each body enters the normalized IR with
+//!   every key of its grammar: the declared value, else the pinned default.
+//!   `STRATEGY.md` §3-5 ② holds the IR to "완전 전개 · 숨은 기본값 = 0", so the
+//!   IR states every value a runtime uses.
+//! * [`position_policy_params`] and [`exit_policy_priority`] read the IR alone:
+//!   every key must be there, and nothing is filled in.
+//!
+//! # [`PositionGrammar::Swing`] (`STRATEGY.md` §7-1 grid)
+//!
+//! | key | type · range |
+//! |---|---|
+//! | `tp1_r` | R, `0 < v ≤ 10`, `< tp2_r` |
+//! | `tp1_fraction` | fraction of the open lot, `0 < v < 1` |
+//! | `tp2_r` | R, `0 < v ≤ 10`, `> tp1_r` |
+//! | `tp2_fraction` | fraction of the remainder (§7-1 "잔여 50%"), `0 < v ≤ 1` |
+//! | `trail_r` | R, `0 < v ≤ 10` |
+//! | `chandelier_atr` | ATR multiple, `0 < v ≤ 10` |
+//! | `stop_rule` | `RAISE_ONLY` only |
+//! | `breakeven_fallback_mfe_r` | R, `0 < v ≤ 10` |
+//! | `time_stop_stall_bars` | integer, `1 ≤ v ≤ 100` |
+//! | `holding_limit_trading_days` | integer, `1 ≤ v ≤ 250` |
+//! | `giveback_arm_r` | R, `0 < v ≤ 10` |
+//! | `giveback_frac` | fraction of the excursion, `0 < v < 1` |
+//! | `structure_arm_r` | R, `0 < v ≤ 10` |
+//! | `structure_stop_below` | fraction of the level, `0 < v ≤ 0.08` |
+//! | `breakeven_lock_r` | R, `0 ≤ v < breakeven_fallback_mfe_r` |
+//! | `runner_structure_buffer_atr_mult` | ATR multiple, `0 < v ≤ 10` |
+//! | `reverse_signal_min_mfe_r` | R, `0 < v ≤ 10` |
+//! | `reverse_signal_min_axes` | integer, `1 ≤ v ≤ 4` |
+//! | `time_stop_min_mfe_r` | R, `0 < v ≤ 10` |
+//! | `trail_defer_danger_r` | R, `0 < v ≤ 10` |
+//! | `tp1_anchor` | `r_multiple` or `structure_target` (the `stock-position` `Tp1Anchor` codes) |
+//!
+//! The bounds keep a rung from being switched off by its own parameter:
+//!
+//! * R `≤ 10` and ATR `≤ 10` — the widest distances the canon names are TP2
+//!   3.0R (§3-2b S04) and the 3.0 ATR chandelier; ten is a ceiling that keeps a
+//!   rung reachable. `[U]` prior (lead-adopted, 2026-09-24).
+//! * `time_stop_stall_bars ≤ 100` and `holding_limit_trading_days ≤ 250` (about
+//!   one trading year; §7-1 names 60) — `[U]` priors, same reason.
+//! * `structure_stop_below ≤ 0.08` — the SWING stop-width cap of `STRATEGY.md`
+//!   §6.
+//! * `reverse_signal_min_axes ≤ 4` — the exit forecast has at most four axes
+//!   (`stockbot/position/exit_forecast.py` "축 ≤4"); a larger count is never met.
+//! * `> 0` wherever zero switches a rung off: `time_stop_min_mfe_r = 0` never
+//!   fires (`MFE < 0` is impossible), `reverse_signal_min_mfe_r = 0` refuses
+//!   every reverse exit, a zero arm arms at entry.
+//! * `tp1_fraction < 1` — TP2 takes a fraction of what TP1 leaves; `giveback_frac
+//!   < 1` — handing back the whole excursion is the break-even stop, not this
+//!   rung.
+//! * `tp1_r < tp2_r` — the ladder is ordered; `breakeven_lock_r <
+//!   breakeven_fallback_mfe_r` — the lock sits below the excursion that arms it,
+//!   or the raise-only stop would jump above the price that armed it.
+//!
+//! # [`PositionGrammar::Accumulate`] (`STRATEGY.md` §7-2)
+//!
+//! | key | type · range |
+//! |---|---|
+//! | `stop_rule` | `NONE` only |
+//! | `review_days` | **calendar** days (§7-2 "90일"), `1 ≤ v ≤ 365` — a review after the 12-month hard review is none |
+//! | `hard_review_months` | exactly `12`: the exit rung is spelled `HARD_REVIEW_12M` (§7-2 ④), so another count is another policy |
+//! | `trim_growth_threshold_pct` | percent, `> 0` |
+//! | `trim_to_pct` | percent, `0 < v ≤ 100` |
+//! | `forbidden_sell_inputs` | exactly `PORTFOLIO_RANK` and `AVG_PRICE`, any order |
+//! | `deferred_tranche_catchup` | `NONE_REPLAN` only |
+//!
+//! The one-value keys are safety invariants stated as grammar: a swing stop
+//! that may be lowered, a sell decision that reads the portfolio rank or the
+//! average price, and deferred tranches bought in bulk are each a refusal, not
+//! a tunable.
+//!
+//! # Exit grammars
+//!
+//! One key, `priority_order`, which must be the grammar's canonical order
+//! ([`ExitPriority::order`]): [`ExitPriority::StructureFirst`] is the §7-1
+//! branch priority ① `EXITED` … ⑧ `TIME_STOP`, [`ExitPriority::Accumulate`] the
+//! §7-2 exit reasons ①–④.
+//!
+//! # Compatibility (stage 6)
+//!
+//! | position grammar | capital kind | stop coordinate | exit grammar |
+//! |---|---|---|---|
+//! | [`PositionGrammar::Swing`] | `RISK_BASED` | declared | [`ExitPriority::StructureFirst`] |
+//! | [`PositionGrammar::Accumulate`] | `TARGET_WEIGHT` | `NONE` | [`ExitPriority::Accumulate`] |
+//!
+//! Any other pairing is [`CompileError::PolicyIncompatible`]: swing
+//! management sizes and trails in R, which needs a risk-based 1R and a price
+//! stop; accumulation has neither (`STRATEGY.md` §7-2 "stop 이 없으므로 … 1R 식을
+//! 쓰지 않는다").
+//!
+//! # Exact values
+//!
+//! Every dimensionless value — R and ATR multiples, fractions, percents — is an
+//! integer count of millionths of one (`_ppm`): `0.25` is `250_000`, `3.0` R is
+//! `3_000_000`, `15` % is `150_000`. No `f64` leaves this module and none is
+//! computed with: a TOML float is read through its shortest round-trip decimal
+//! spelling (Rust's `Display`), digit by digit, and a value finer than one
+//! millionth (a percent: than 1/10 000) is refused, never rounded here. The TOML
+//! parser, however, already stored the float as the nearest `f64`: a literal of
+//! at most 15 significant digits comes back as itself, a longer one as the
+//! decimal of that nearest `f64` (`0.2500000000000000001` reads as `0.25`).
+//! That rounding is the parser's. Stage 8 re-spells `_r`, `_atr`, `_mult` and
+//! `_pct` values as floats ([`crate::units`]); both spellings read to the same
+//! integer.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::CompileError;
+use crate::expand::NONE_SENTINEL;
+use crate::ir::{NormalizedStrategyIr, OpenSection, RawCapitalPolicy, ResolvedPackage};
+use crate::registry::policy::{PolicyKind, PolicyRef, PolicySpec};
+use crate::schema::render;
+
+/// Millionths in one: the denominator of every `_ppm` value.
+pub const PPM: u32 = 1_000_000;
+
+/// The key that selects a body's grammar.
+const POLICY_REF: &str = "policy_ref";
+const POSITION_SECTION: &str = "position_policy";
+const EXIT_SECTION: &str = "exit_policy";
+/// The one key of an exit grammar.
+const PRIORITY_ORDER: &str = "priority_order";
+
+/// Decimal places a ppm value carries.
+const PPM_DIGITS: u32 = 6;
+/// Decimal places a percent carries: percent × 10 000 = ppm.
+const PERCENT_DIGITS: u32 = 4;
+
+/// Ceiling of every R multiple: 10 R (module doc, `[U]` prior).
+const MAX_R_PPM: u32 = 10 * PPM;
+/// Ceiling of every ATR multiple: 10 ATR (module doc, `[U]` prior).
+const MAX_ATR_PPM: u32 = 10 * PPM;
+/// `structure_stop_below` ceiling: the §6 SWING stop-width cap, 8 %.
+const MAX_STOP_BELOW_PPM: u32 = 80_000;
+/// `time_stop_stall_bars` ceiling (`[U]` prior).
+const MAX_STALL_BARS: u32 = 100;
+/// `holding_limit_trading_days` ceiling, about one trading year (`[U]` prior).
+const MAX_HOLDING_TRADING_DAYS: u32 = 250;
+/// `reverse_signal_min_axes` ceiling: the exit forecast has at most four axes.
+const MAX_FORECAST_AXES: u32 = 4;
+/// `review_days` ceiling: the 12-month hard review, in calendar days.
+const MAX_REVIEW_DAYS: u32 = 365;
+/// The one `hard_review_months` value, bound to the `HARD_REVIEW_12M` rung.
+const HARD_REVIEW_MONTHS: u32 = 12;
+
+/// The `SWING` keys, in reading order: the ten a package declares in its
+/// §3-2b row, then the eleven of the rest of the §7-1 grid.
+const SWING_KEYS: [&str; 21] = [
+    "tp1_r",
+    "tp1_fraction",
+    "tp2_r",
+    "tp2_fraction",
+    "trail_r",
+    "chandelier_atr",
+    "stop_rule",
+    "breakeven_fallback_mfe_r",
+    "time_stop_stall_bars",
+    "holding_limit_trading_days",
+    "giveback_arm_r",
+    "giveback_frac",
+    "structure_arm_r",
+    "structure_stop_below",
+    "breakeven_lock_r",
+    "runner_structure_buffer_atr_mult",
+    "reverse_signal_min_mfe_r",
+    "reverse_signal_min_axes",
+    "time_stop_min_mfe_r",
+    "trail_defer_danger_r",
+    "tp1_anchor",
+];
+
+/// The `ACCUMULATE` keys, in reading order.
+const ACC_KEYS: [&str; 7] = [
+    "stop_rule",
+    "review_days",
+    "hard_review_months",
+    "trim_growth_threshold_pct",
+    "trim_to_pct",
+    "forbidden_sell_inputs",
+    "deferred_tranche_catchup",
+];
+
+const EXIT_KEYS: [&str; 1] = [PRIORITY_ORDER];
+
+// ------------------------------------------------------------------ grammars
+
+/// The closed parameter grammar a position or exit policy definition carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PolicyGrammar {
+    /// A position-management grammar.
+    Position(PositionGrammar),
+    /// An exit grammar: its canonical branch order.
+    Exit(ExitPriority),
+}
+
+impl PolicyGrammar {
+    /// The policy kind the grammar belongs to.
+    pub const fn kind(self) -> PolicyKind {
+        match self {
+            Self::Position(_) => PolicyKind::Position,
+            Self::Exit(_) => PolicyKind::Exit,
+        }
+    }
+
+    /// Every key of the grammar, in reading order.
+    pub const fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Position(grammar) => grammar.keys(),
+            Self::Exit(_) => &EXIT_KEYS,
+        }
+    }
+}
+
+/// The position-management grammars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PositionGrammar {
+    /// The `STRATEGY.md` §7-1 grid (`SWING_PM_V1`).
+    Swing,
+    /// `STRATEGY.md` §7-2 (`ACC_PM_V1`).
+    Accumulate,
+}
+
+impl PositionGrammar {
+    /// Stable name, used in diagnostics and in the fingerprint text.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Swing => "SWING_PM",
+            Self::Accumulate => "ACCUMULATE_PM",
+        }
+    }
+
+    /// Every key, in reading order.
+    pub const fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Swing => &SWING_KEYS,
+            Self::Accumulate => &ACC_KEYS,
+        }
+    }
+
+    /// The capital kind, stop coordinate and exit grammar a package managed by
+    /// this grammar must have (module doc, "Compatibility").
+    const fn requires(self) -> (&'static str, bool, ExitPriority) {
+        match self {
+            Self::Swing => ("RISK_BASED", true, ExitPriority::StructureFirst),
+            Self::Accumulate => ("TARGET_WEIGHT", false, ExitPriority::Accumulate),
+        }
+    }
+}
+
+/// An exit grammar: which canonical branch order its `priority_order` is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ExitPriority {
+    /// `STRATEGY.md` §7-1 branch priority (`STRUCTURE_FIRST_V1`).
+    StructureFirst,
+    /// `STRATEGY.md` §7-2 exit reasons (`ACC_EXIT_V1`).
+    Accumulate,
+}
+
+impl ExitPriority {
+    /// Every exit grammar.
+    pub const ALL: [ExitPriority; 2] = [ExitPriority::StructureFirst, ExitPriority::Accumulate];
+
+    /// Stable name, used in diagnostics.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::StructureFirst => "STRUCTURE_FIRST",
+            Self::Accumulate => "ACCUMULATE_EXIT",
+        }
+    }
+
+    /// The branch order, highest priority first.
+    pub const fn order(self) -> &'static [ExitRung] {
+        match self {
+            Self::StructureFirst => &[
+                ExitRung::Exited,
+                ExitRung::DataBadHold,
+                ExitRung::StopHit,
+                ExitRung::Giveback,
+                ExitRung::ReverseSignal,
+                ExitRung::StructTrail,
+                ExitRung::BreakevenArm,
+                ExitRung::Tp1,
+                ExitRung::Tp2,
+                ExitRung::Trail,
+                ExitRung::Pyramid,
+                ExitRung::Rescenario,
+                ExitRung::HoldingLimit,
+                ExitRung::TimeStop,
+            ],
+            Self::Accumulate => &[
+                ExitRung::ThesisBreak,
+                ExitRung::ExitThesisTarget,
+                ExitRung::ReviewExpiredAndRankExit,
+                ExitRung::HardReview12M,
+            ],
+        }
+    }
+
+    fn codes(self) -> Vec<String> {
+        self.order()
+            .iter()
+            .map(|rung| rung.code().to_owned())
+            .collect()
+    }
+}
+
+/// One branch of an exit order, spelled as the canonical packages spell it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExitRung {
+    /// §7-1 ① the lot is already closed.
+    Exited,
+    /// §7-1 ② data unusable: hold.
+    DataBadHold,
+    /// §7-1 ③ price at or below the stop.
+    StopHit,
+    /// §7-1 ③.4 giveback.
+    Giveback,
+    /// §7-1 ③.42 reverse signal.
+    ReverseSignal,
+    /// §7-1 ③.43 structure trail.
+    StructTrail,
+    /// §7-1 ③.5 break-even arm.
+    BreakevenArm,
+    /// §7-1 ④ TP1.
+    Tp1,
+    /// §7-1 ⑤ TP2.
+    Tp2,
+    /// §7-1 ⑥ trail.
+    Trail,
+    /// §7-1 ⑥.5 pyramiding.
+    Pyramid,
+    /// §7-1 ⑥.6 re-scenario.
+    Rescenario,
+    /// §7-1 ⑦ holding limit.
+    HoldingLimit,
+    /// §7-1 ⑧ time-stop.
+    TimeStop,
+    /// §7-2 ① thesis broken.
+    ThesisBreak,
+    /// §7-2 ② the planned target reached.
+    ExitThesisTarget,
+    /// §7-2 ③ review expired and ranked out.
+    ReviewExpiredAndRankExit,
+    /// §7-2 ④ the 12-month hard review.
+    HardReview12M,
+}
+
+impl ExitRung {
+    /// The authoring spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Exited => "EXITED",
+            Self::DataBadHold => "DATA_BAD_HOLD",
+            Self::StopHit => "STOP_HIT",
+            Self::Giveback => "GIVEBACK",
+            Self::ReverseSignal => "REVERSE_SIGNAL",
+            Self::StructTrail => "STRUCT_TRAIL",
+            Self::BreakevenArm => "BREAKEVEN_ARM",
+            Self::Tp1 => "TP1",
+            Self::Tp2 => "TP2",
+            Self::Trail => "TRAIL",
+            Self::Pyramid => "PYRAMID",
+            Self::Rescenario => "RESCENARIO",
+            Self::HoldingLimit => "HOLDING_LIMIT",
+            Self::TimeStop => "TIME_STOP",
+            Self::ThesisBreak => "THESIS_BREAK",
+            Self::ExitThesisTarget => "EXIT_THESIS_TARGET",
+            Self::ReviewExpiredAndRankExit => "REVIEW_EXPIRED_AND_RANK_EXIT",
+            Self::HardReview12M => "HARD_REVIEW_12M",
+        }
+    }
+}
+
+// ------------------------------------------------------------- vocabularies
+
+/// How a position policy may move the stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StopRule {
+    /// The stop only ever rises (`STRATEGY.md` §7-1 `raise_only`).
+    RaiseOnly,
+    /// No per-name hard stop (`STRATEGY.md` §7-2).
+    NoStop,
+}
+
+impl StopRule {
+    /// The authoring spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::RaiseOnly => "RAISE_ONLY",
+            Self::NoStop => "NONE",
+        }
+    }
+}
+
+/// Which level TP1 fires at, spelled as `stock-position` `Tp1Anchor` spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tp1Anchor {
+    /// `entry + tp1_r × R`.
+    RMultiple,
+    /// The entry-frozen structure target when it is closer.
+    StructureTarget,
+}
+
+impl Tp1Anchor {
+    /// The authoring spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::RMultiple => "r_multiple",
+            Self::StructureTarget => "structure_target",
+        }
+    }
+}
+
+/// An input an ACCUMULATE sell decision may never read (`STRATEGY.md` §7-2
+/// 매도 하드 차단 입력).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SellInput {
+    /// The holding's return rank inside the portfolio.
+    PortfolioRank,
+    /// The position against its average price.
+    AvgPrice,
+}
+
+impl SellInput {
+    /// Every forbidden input, in the order the ACCUMULATE package lists them.
+    pub const ALL: [SellInput; 2] = [SellInput::PortfolioRank, SellInput::AvgPrice];
+
+    /// The authoring spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::PortfolioRank => "PORTFOLIO_RANK",
+            Self::AvgPrice => "AVG_PRICE",
+        }
+    }
+}
+
+/// What happens to a tranche the plan deferred (`STRATEGY.md` §7-2 트랜치 이연).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TrancheCatchup {
+    /// Never bought in bulk later; the capital plan is issued again.
+    NoneReplan,
+}
+
+impl TrancheCatchup {
+    /// The authoring spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::NoneReplan => "NONE_REPLAN",
+        }
+    }
+}
+
+// ------------------------------------------------------------------- params
+
+/// A [`PositionGrammar::Swing`] body, read exactly.
+///
+/// A value exists only as the reading of a body that met the grammar, so every
+/// field is in its range and the cross-key rules hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwingPmParams {
+    tp1_r_ppm: u32,
+    tp1_fraction_ppm: u32,
+    tp2_r_ppm: u32,
+    tp2_fraction_ppm: u32,
+    trail_r_ppm: u32,
+    chandelier_atr_ppm: u32,
+    stop_rule: StopRule,
+    breakeven_fallback_mfe_r_ppm: u32,
+    time_stop_stall_bars: u32,
+    holding_limit_trading_days: u32,
+    giveback_arm_r_ppm: u32,
+    giveback_frac_ppm: u32,
+    structure_arm_r_ppm: u32,
+    structure_stop_below_ppm: u32,
+    breakeven_lock_r_ppm: u32,
+    runner_structure_buffer_atr_mult_ppm: u32,
+    reverse_signal_min_mfe_r_ppm: u32,
+    reverse_signal_min_axes: u8,
+    time_stop_min_mfe_r_ppm: u32,
+    trail_defer_danger_r_ppm: u32,
+    tp1_anchor: Tp1Anchor,
+}
+
+impl SwingPmParams {
+    /// TP1 distance in R, as ppm.
+    pub const fn tp1_r_ppm(&self) -> u32 {
+        self.tp1_r_ppm
+    }
+
+    /// Fraction of the open lot taken at TP1, as ppm.
+    pub const fn tp1_fraction_ppm(&self) -> u32 {
+        self.tp1_fraction_ppm
+    }
+
+    /// TP2 distance in R, as ppm.
+    pub const fn tp2_r_ppm(&self) -> u32 {
+        self.tp2_r_ppm
+    }
+
+    /// Fraction of the remainder taken at TP2, as ppm.
+    pub const fn tp2_fraction_ppm(&self) -> u32 {
+        self.tp2_fraction_ppm
+    }
+
+    /// Fixed-R leg of the trail, as ppm.
+    pub const fn trail_r_ppm(&self) -> u32 {
+        self.trail_r_ppm
+    }
+
+    /// ATR multiple of the chandelier leg of the trail, as ppm.
+    pub const fn chandelier_atr_ppm(&self) -> u32 {
+        self.chandelier_atr_ppm
+    }
+
+    /// Always [`StopRule::RaiseOnly`].
+    pub const fn stop_rule(&self) -> StopRule {
+        self.stop_rule
+    }
+
+    /// MFE at which the break-even fallback arms when no structure is valid,
+    /// in R, as ppm.
+    pub const fn breakeven_fallback_mfe_r_ppm(&self) -> u32 {
+        self.breakeven_fallback_mfe_r_ppm
+    }
+
+    /// Bars of stall before the time-stop.
+    pub const fn time_stop_stall_bars(&self) -> u32 {
+        self.time_stop_stall_bars
+    }
+
+    /// Holding horizon in trading days.
+    pub const fn holding_limit_trading_days(&self) -> u32 {
+        self.holding_limit_trading_days
+    }
+
+    /// Excursion that arms the giveback exit, in R, as ppm.
+    pub const fn giveback_arm_r_ppm(&self) -> u32 {
+        self.giveback_arm_r_ppm
+    }
+
+    /// Handed-back fraction of the excursion that fires it, as ppm.
+    pub const fn giveback_frac_ppm(&self) -> u32 {
+        self.giveback_frac_ppm
+    }
+
+    /// Arm of the ③.43 structure break-even ladder, in R, as ppm.
+    pub const fn structure_arm_r_ppm(&self) -> u32 {
+        self.structure_arm_r_ppm
+    }
+
+    /// How far below the confirmed swing low the ③.43 stop sits, as a fraction
+    /// of the level in ppm.
+    pub const fn structure_stop_below_ppm(&self) -> u32 {
+        self.structure_stop_below_ppm
+    }
+
+    /// How far above entry the break-even arm locks, in R, as ppm.
+    pub const fn breakeven_lock_r_ppm(&self) -> u32 {
+        self.breakeven_lock_r_ppm
+    }
+
+    /// ATR buffer of the runner trail's structure leg, as ppm.
+    pub const fn runner_structure_buffer_atr_mult_ppm(&self) -> u32 {
+        self.runner_structure_buffer_atr_mult_ppm
+    }
+
+    /// Excursion at or above which the ③.42 reverse signal is refused, in R,
+    /// as ppm.
+    pub const fn reverse_signal_min_mfe_r_ppm(&self) -> u32 {
+        self.reverse_signal_min_mfe_r_ppm
+    }
+
+    /// How many forecast axes ③.42 needs.
+    pub const fn reverse_signal_min_axes(&self) -> u8 {
+        self.reverse_signal_min_axes
+    }
+
+    /// Excursion below which the time-stop calls the lot dead money, in R, as
+    /// ppm.
+    pub const fn time_stop_min_mfe_r_ppm(&self) -> u32 {
+        self.time_stop_min_mfe_r_ppm
+    }
+
+    /// Danger band in which a runner trail raise is not deferred, in R, as ppm.
+    pub const fn trail_defer_danger_r_ppm(&self) -> u32 {
+        self.trail_defer_danger_r_ppm
+    }
+
+    /// Which level TP1 fires at.
+    pub const fn tp1_anchor(&self) -> Tp1Anchor {
+        self.tp1_anchor
+    }
+
+    /// `key=value` for every key, in reading order.
+    fn pairs(&self) -> [(&'static str, String); 21] {
+        let n = |value: u32| value.to_string();
+        [
+            ("tp1_r", n(self.tp1_r_ppm)),
+            ("tp1_fraction", n(self.tp1_fraction_ppm)),
+            ("tp2_r", n(self.tp2_r_ppm)),
+            ("tp2_fraction", n(self.tp2_fraction_ppm)),
+            ("trail_r", n(self.trail_r_ppm)),
+            ("chandelier_atr", n(self.chandelier_atr_ppm)),
+            ("stop_rule", self.stop_rule.code().to_owned()),
+            (
+                "breakeven_fallback_mfe_r",
+                n(self.breakeven_fallback_mfe_r_ppm),
+            ),
+            ("time_stop_stall_bars", n(self.time_stop_stall_bars)),
+            (
+                "holding_limit_trading_days",
+                n(self.holding_limit_trading_days),
+            ),
+            ("giveback_arm_r", n(self.giveback_arm_r_ppm)),
+            ("giveback_frac", n(self.giveback_frac_ppm)),
+            ("structure_arm_r", n(self.structure_arm_r_ppm)),
+            ("structure_stop_below", n(self.structure_stop_below_ppm)),
+            ("breakeven_lock_r", n(self.breakeven_lock_r_ppm)),
+            (
+                "runner_structure_buffer_atr_mult",
+                n(self.runner_structure_buffer_atr_mult_ppm),
+            ),
+            (
+                "reverse_signal_min_mfe_r",
+                n(self.reverse_signal_min_mfe_r_ppm),
+            ),
+            (
+                "reverse_signal_min_axes",
+                n(self.reverse_signal_min_axes.into()),
+            ),
+            ("time_stop_min_mfe_r", n(self.time_stop_min_mfe_r_ppm)),
+            ("trail_defer_danger_r", n(self.trail_defer_danger_r_ppm)),
+            ("tp1_anchor", self.tp1_anchor.code().to_owned()),
+        ]
+    }
+}
+
+/// A [`PositionGrammar::Accumulate`] body, read exactly.
+///
+/// A value exists only as the reading of a body that met the grammar, so every
+/// field is in its range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccPmParams {
+    stop_rule: StopRule,
+    review_days: u32,
+    hard_review_months: u32,
+    trim_growth_threshold_ppm: u32,
+    trim_to_ppm: u32,
+    deferred_tranche_catchup: TrancheCatchup,
+}
+
+impl AccPmParams {
+    /// Always [`StopRule::NoStop`].
+    pub const fn stop_rule(&self) -> StopRule {
+        self.stop_rule
+    }
+
+    /// Calendar days to the regular review (`next_review_at`).
+    pub const fn review_days(&self) -> u32 {
+        self.review_days
+    }
+
+    /// Months to the forced re-examination (`hard_review_at`); always 12.
+    pub const fn hard_review_months(&self) -> u32 {
+        self.hard_review_months
+    }
+
+    /// Unrealised growth above which a trim may run, as ppm of one
+    /// (`15` % = `150_000`).
+    pub const fn trim_growth_threshold_ppm(&self) -> u32 {
+        self.trim_growth_threshold_ppm
+    }
+
+    /// Weight a trim brings the holding back to, as ppm of one
+    /// (`10` % = `100_000`).
+    pub const fn trim_to_ppm(&self) -> u32 {
+        self.trim_to_ppm
+    }
+
+    /// Always every [`SellInput`], in [`SellInput::ALL`] order: the grammar
+    /// admits no other list.
+    pub const fn forbidden_sell_inputs(&self) -> &'static [SellInput] {
+        &SellInput::ALL
+    }
+
+    /// Always [`TrancheCatchup::NoneReplan`].
+    pub const fn deferred_tranche_catchup(&self) -> TrancheCatchup {
+        self.deferred_tranche_catchup
+    }
+
+    fn pairs(&self) -> [(&'static str, String); 7] {
+        let inputs: Vec<&str> = SellInput::ALL.iter().map(|input| input.code()).collect();
+        [
+            ("stop_rule", self.stop_rule.code().to_owned()),
+            ("review_days", self.review_days.to_string()),
+            ("hard_review_months", self.hard_review_months.to_string()),
+            (
+                "trim_growth_threshold_pct",
+                self.trim_growth_threshold_ppm.to_string(),
+            ),
+            ("trim_to_pct", self.trim_to_ppm.to_string()),
+            ("forbidden_sell_inputs", inputs.join(",")),
+            (
+                "deferred_tranche_catchup",
+                self.deferred_tranche_catchup.code().to_owned(),
+            ),
+        ]
+    }
+}
+
+/// The parameters of the position policy a package pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PositionPolicyParams {
+    /// [`PositionGrammar::Swing`].
+    Swing(SwingPmParams),
+    /// [`PositionGrammar::Accumulate`].
+    Accumulate(AccPmParams),
+}
+
+impl PositionPolicyParams {
+    /// The grammar the parameters were read under.
+    pub const fn grammar(&self) -> PositionGrammar {
+        match self {
+            Self::Swing(_) => PositionGrammar::Swing,
+            Self::Accumulate(_) => PositionGrammar::Accumulate,
+        }
+    }
+
+    /// `GRAMMAR;key=value;…` over every key in reading order, values exact
+    /// (ppm, counts, codes): one text for one meaning, whatever the authored
+    /// spelling. The fingerprint's PM axis digests it.
+    pub fn canonical_text(&self) -> String {
+        let pairs: Vec<(&str, String)> = match self {
+            Self::Swing(params) => params.pairs().into(),
+            Self::Accumulate(params) => params.pairs().into(),
+        };
+        let mut text = self.grammar().code().to_owned();
+        for (key, value) in pairs {
+            text.push(';');
+            text.push_str(key);
+            text.push('=');
+            text.push_str(&value);
+        }
+        text
+    }
+}
+
+/// Stage 6's reading of a package: its position parameters and exit grammar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PolicyReading {
+    /// The position body over its pinned defaults.
+    pub position: PositionPolicyParams,
+    /// The exit grammar, its order checked.
+    pub exit: ExitPriority,
+}
+
+// ------------------------------------------------------------- front doors
+
+/// The parameters of the position policy `ir` pins, read from the IR alone.
+///
+/// The body's `stop_rule` names its grammar (`RAISE_ONLY` = swing, `NONE` =
+/// accumulate, the one key the two grammars share); every key of that grammar
+/// must be present — [`crate::compile`] expanded them at stage 7 — and nothing
+/// is filled in. An error means the IR did not come from `compile`, and
+/// carries the diagnostic stage 6 would have raised.
+pub fn position_policy_params(
+    ir: &NormalizedStrategyIr,
+) -> Result<PositionPolicyParams, CompileError> {
+    let body = Body::new(POSITION_SECTION, &ir.position_policy.body);
+    let pin = ir_pin(&body, &ir.policy_refs)?;
+    let grammar = body.code(
+        "stop_rule",
+        &[
+            (StopRule::RaiseOnly.code(), PositionGrammar::Swing),
+            (StopRule::NoStop.code(), PositionGrammar::Accumulate),
+        ],
+    )?;
+    body.reject_unknown(pin, grammar.keys())?;
+    read_position(&body, grammar)
+}
+
+/// The exit grammar `ir` pins, read from the IR alone: its `priority_order`
+/// must be one grammar's canonical order.
+pub fn exit_policy_priority(ir: &NormalizedStrategyIr) -> Result<ExitPriority, CompileError> {
+    let body = Body::new(EXIT_SECTION, &ir.exit_policy.body);
+    let pin = ir_pin(&body, &ir.policy_refs)?;
+    body.reject_unknown(pin, &EXIT_KEYS)?;
+    let order = body.order()?;
+    ExitPriority::ALL
+        .into_iter()
+        .find(|grammar| grammar.codes() == order)
+        .ok_or_else(|| {
+            body.invalid(
+                PRIORITY_ORDER,
+                body.table.get(PRIORITY_ORDER),
+                "a canonical exit order",
+            )
+        })
+}
+
+/// Stage 6's reading (module doc, "What each stage does"): the grammars the
+/// pins select, the compatibility row, and both bodies over their pinned
+/// defaults.
+pub fn resolved_policy_reading(package: &ResolvedPackage) -> Result<PolicyReading, CompileError> {
+    let raw = &package.raw;
+    let position = Body::new(POSITION_SECTION, &raw.position_policy.body);
+    let position_spec = resolved_spec(&position, package)?;
+    let position_pin = &position_spec.reference;
+    let Some(PolicyGrammar::Position(position_grammar)) = position_spec.grammar else {
+        return Err(no_grammar(&position, position_spec, "position"));
+    };
+    position.reject_unknown(position_pin, position_grammar.keys())?;
+
+    let exit = Body::new(EXIT_SECTION, &raw.exit_policy.body);
+    let exit_spec = resolved_spec(&exit, package)?;
+    let Some(PolicyGrammar::Exit(exit_grammar)) = exit_spec.grammar else {
+        return Err(no_grammar(&exit, exit_spec, "exit"));
+    };
+    exit.reject_unknown(&exit_spec.reference, &EXIT_KEYS)?;
+
+    let capital = match raw.capital_policy {
+        RawCapitalPolicy::RiskBased { .. } => "RISK_BASED",
+        RawCapitalPolicy::TargetWeight { .. } => "TARGET_WEIGHT",
+        RawCapitalPolicy::FixedNotional { .. } => "FIXED_NOTIONAL",
+    };
+    let stop_declared = raw.scenario.coordinates.stop.trim() != NONE_SENTINEL;
+    check_compatibility(
+        position_pin,
+        position_grammar,
+        (capital, stop_declared),
+        &exit_spec.reference,
+        exit_grammar,
+    )?;
+
+    let merged_position = merged(&position_spec.defaults, &raw.position_policy.body);
+    let params = read_position(
+        &Body::new(POSITION_SECTION, &merged_position),
+        position_grammar,
+    )?;
+    let merged_exit = merged(&exit_spec.defaults, &raw.exit_policy.body);
+    check_order(
+        &Body::new(EXIT_SECTION, &merged_exit),
+        &exit_spec.reference,
+        exit_grammar,
+    )?;
+    Ok(PolicyReading {
+        position: params,
+        exit: exit_grammar,
+    })
+}
+
+/// Stage 6's check: [`resolved_policy_reading`] without its value.
+pub(crate) fn check_bodies(package: &ResolvedPackage) -> Result<(), CompileError> {
+    resolved_policy_reading(package).map(|_| ())
+}
+
+/// Stage 7: `section` with every key of the grammar its `policy_ref` pins —
+/// the declared value, else the pinned default. The refusals are stage 7's own:
+/// a pin stage 3 did not make, or one whose definition has no grammar of the
+/// section's kind.
+pub(crate) fn expanded_section(
+    name: &'static str,
+    section: &OpenSection,
+    package: &ResolvedPackage,
+) -> Result<OpenSection, CompileError> {
+    let path = format!("{name}.{POLICY_REF}");
+    let spec = package.policies.get(&path).ok_or_else(|| {
+        CompileError::DefaultExpansionAmbiguous(format!(
+            "{path} was not resolved by RESOLVE_REFS, so there is no grammar to expand"
+        ))
+    })?;
+    let kind = if name == POSITION_SECTION {
+        PolicyKind::Position
+    } else {
+        PolicyKind::Exit
+    };
+    if spec.grammar.map(PolicyGrammar::kind) != Some(kind) {
+        return Err(CompileError::DefaultExpansionAmbiguous(format!(
+            "{path} resolves to {}, which has no {} grammar to expand",
+            spec.reference.pin(),
+            kind.code()
+        )));
+    }
+    Ok(OpenSection {
+        version: section.version.clone(),
+        body: merged(&spec.defaults, &section.body),
+    })
+}
+
+/// A registered spec's grammar, checked against its kind and its defaults.
+/// `Err` carries the reason
+/// [`PolicyRegistry::register`](crate::registry::policy::PolicyRegistry::register)
+/// refuses it with.
+pub(crate) fn check_spec_grammar(spec: &PolicySpec) -> Result<(), String> {
+    let Some(grammar) = spec.grammar else {
+        return Ok(());
+    };
+    if grammar.kind() != spec.kind() {
+        return Err(format!(
+            "a {} grammar on a {} policy",
+            grammar.kind().code(),
+            spec.kind().code()
+        ));
+    }
+    if spec.defaults.contains_key(POLICY_REF) {
+        return Err("defaults name a policy_ref".to_owned());
+    }
+    let body = Body::new("defaults", &spec.defaults);
+    let read = body
+        .reject_unknown(&spec.reference, grammar.keys())
+        .and_then(|()| match grammar {
+            PolicyGrammar::Position(position) => read_position(&body, position).map(|_| ()),
+            PolicyGrammar::Exit(exit) => check_order(&body, &spec.reference, exit),
+        });
+    read.map_err(|error| error.to_string())
+}
+
+// ------------------------------------------------------------------- pins
+
+/// The authored `policy_ref`: required, and a string.
+fn reference<'a>(body: &Body<'a>) -> Result<&'a str, CompileError> {
+    let Some(value) = body.table.get(POLICY_REF) else {
+        return Err(body.invalid(
+            POLICY_REF,
+            None,
+            "required: policy_ref selects the closed grammar",
+        ));
+    };
+    value
+        .as_str()
+        .ok_or_else(|| body.invalid(POLICY_REF, Some(value), "type = string"))
+}
+
+/// The definition stage 3 resolved at `<section>.policy_ref`.
+fn resolved_spec<'p>(
+    body: &Body<'_>,
+    package: &'p ResolvedPackage,
+) -> Result<&'p PolicySpec, CompileError> {
+    reference(body)?;
+    package
+        .policies
+        .get(&format!("{}.{POLICY_REF}", body.section))
+        .ok_or_else(|| {
+            body.invalid(
+                POLICY_REF,
+                body.table.get(POLICY_REF),
+                "not resolved by RESOLVE_REFS",
+            )
+        })
+}
+
+/// The pin the IR recorded under the authored reference.
+fn ir_pin<'p>(
+    body: &Body<'_>,
+    pins: &'p BTreeMap<String, PolicyRef>,
+) -> Result<&'p PolicyRef, CompileError> {
+    let reference = reference(body)?;
+    pins.get(reference).ok_or_else(|| {
+        body.invalid(
+            POLICY_REF,
+            body.table.get(POLICY_REF),
+            "not pinned in policy_refs",
+        )
+    })
+}
+
+/// A pin whose definition has no grammar of the section's kind.
+fn no_grammar(body: &Body<'_>, spec: &PolicySpec, kind: &str) -> CompileError {
+    body.invalid(
+        POLICY_REF,
+        body.table.get(POLICY_REF),
+        format!(
+            "resolves to {}, whose definition has no {kind} grammar",
+            spec.reference.pin()
+        ),
+    )
+}
+
+/// The compatibility table (module doc).
+fn check_compatibility(
+    position_pin: &PolicyRef,
+    position: PositionGrammar,
+    (capital, stop_declared): (&str, bool),
+    exit_pin: &PolicyRef,
+    exit: ExitPriority,
+) -> Result<(), CompileError> {
+    let (want_capital, want_stop, want_exit) = position.requires();
+    let incompatible = |axis: &str, expected: String, actual: String| {
+        Err(CompileError::PolicyIncompatible {
+            position: position_pin.pin(),
+            axis: axis.to_owned(),
+            expected,
+            actual,
+        })
+    };
+    let stop = |declared: bool| if declared { "declared" } else { NONE_SENTINEL };
+    if capital != want_capital {
+        return incompatible(
+            "capital_policy.kind",
+            want_capital.to_owned(),
+            capital.to_owned(),
+        );
+    }
+    if stop_declared != want_stop {
+        return incompatible(
+            "scenario.coordinates.stop",
+            stop(want_stop).to_owned(),
+            stop(stop_declared).to_owned(),
+        );
+    }
+    if exit != want_exit {
+        return incompatible(
+            "exit_policy.policy_ref",
+            want_exit.code().to_owned(),
+            format!("{} ({})", exit_pin.pin(), exit.code()),
+        );
+    }
+    Ok(())
+}
+
+/// `defaults` with `body` over it: the declared value wins, every other key of
+/// the grammar keeps its default.
+fn merged(defaults: &toml::Table, body: &toml::Table) -> toml::Table {
+    let mut table = defaults.clone();
+    for (key, value) in body {
+        table.insert(key.clone(), value.clone());
+    }
+    table
+}
+
+// ---------------------------------------------------------------- readings
+
+fn read_position(
+    body: &Body<'_>,
+    grammar: PositionGrammar,
+) -> Result<PositionPolicyParams, CompileError> {
+    match grammar {
+        PositionGrammar::Swing => read_swing(body).map(PositionPolicyParams::Swing),
+        PositionGrammar::Accumulate => read_accumulate(body).map(PositionPolicyParams::Accumulate),
+    }
+}
+
+fn read_swing(body: &Body<'_>) -> Result<SwingPmParams, CompileError> {
+    let positive_r = Span::open_low(0, MAX_R_PPM);
+    let positive_atr = Span::open_low(0, MAX_ATR_PPM);
+    let axes = |body: &Body<'_>| -> Result<u8, CompileError> {
+        let key = "reverse_signal_min_axes";
+        let count = body.count(key, 1, MAX_FORECAST_AXES)?;
+        u8::try_from(count).map_err(|_| body.invalid(key, body.table.get(key), "<= 255"))
+    };
+    let params = SwingPmParams {
+        tp1_r_ppm: body.ppm("tp1_r", positive_r)?,
+        tp1_fraction_ppm: body.ppm("tp1_fraction", Span::open(0, PPM))?,
+        tp2_r_ppm: body.ppm("tp2_r", positive_r)?,
+        tp2_fraction_ppm: body.ppm("tp2_fraction", Span::open_low(0, PPM))?,
+        trail_r_ppm: body.ppm("trail_r", positive_r)?,
+        chandelier_atr_ppm: body.ppm("chandelier_atr", positive_atr)?,
+        stop_rule: body.code(
+            "stop_rule",
+            &[(StopRule::RaiseOnly.code(), StopRule::RaiseOnly)],
+        )?,
+        breakeven_fallback_mfe_r_ppm: body.ppm("breakeven_fallback_mfe_r", positive_r)?,
+        time_stop_stall_bars: body.count("time_stop_stall_bars", 1, MAX_STALL_BARS)?,
+        holding_limit_trading_days: body.count(
+            "holding_limit_trading_days",
+            1,
+            MAX_HOLDING_TRADING_DAYS,
+        )?,
+        giveback_arm_r_ppm: body.ppm("giveback_arm_r", positive_r)?,
+        giveback_frac_ppm: body.ppm("giveback_frac", Span::open(0, PPM))?,
+        structure_arm_r_ppm: body.ppm("structure_arm_r", positive_r)?,
+        structure_stop_below_ppm: body.ppm(
+            "structure_stop_below",
+            Span::open_low(0, MAX_STOP_BELOW_PPM),
+        )?,
+        breakeven_lock_r_ppm: body.ppm("breakeven_lock_r", Span::closed(0, MAX_R_PPM))?,
+        runner_structure_buffer_atr_mult_ppm: body
+            .ppm("runner_structure_buffer_atr_mult", positive_atr)?,
+        reverse_signal_min_mfe_r_ppm: body.ppm("reverse_signal_min_mfe_r", positive_r)?,
+        reverse_signal_min_axes: axes(body)?,
+        time_stop_min_mfe_r_ppm: body.ppm("time_stop_min_mfe_r", positive_r)?,
+        trail_defer_danger_r_ppm: body.ppm("trail_defer_danger_r", positive_r)?,
+        tp1_anchor: body.code(
+            "tp1_anchor",
+            &[
+                (Tp1Anchor::RMultiple.code(), Tp1Anchor::RMultiple),
+                (
+                    Tp1Anchor::StructureTarget.code(),
+                    Tp1Anchor::StructureTarget,
+                ),
+            ],
+        )?,
+    };
+    if params.tp2_r_ppm <= params.tp1_r_ppm {
+        return Err(body.invalid(
+            "tp2_r",
+            body.table.get("tp2_r"),
+            format!("> tp1_r ({})", decimal(params.tp1_r_ppm, PPM_DIGITS)),
+        ));
+    }
+    if params.breakeven_lock_r_ppm >= params.breakeven_fallback_mfe_r_ppm {
+        return Err(body.invalid(
+            "breakeven_lock_r",
+            body.table.get("breakeven_lock_r"),
+            format!(
+                "< breakeven_fallback_mfe_r ({})",
+                decimal(params.breakeven_fallback_mfe_r_ppm, PPM_DIGITS)
+            ),
+        ));
+    }
+    Ok(params)
+}
+
+fn read_accumulate(body: &Body<'_>) -> Result<AccPmParams, CompileError> {
+    let stop_rule = body.code("stop_rule", &[(StopRule::NoStop.code(), StopRule::NoStop)])?;
+    let review_days = body.count("review_days", 1, MAX_REVIEW_DAYS)?;
+    let hard_review_months =
+        body.count("hard_review_months", HARD_REVIEW_MONTHS, HARD_REVIEW_MONTHS)?;
+    let trim_growth_threshold_ppm =
+        body.percent("trim_growth_threshold_pct", Span::open_low(0, u32::MAX))?;
+    let trim_to_ppm = body.percent("trim_to_pct", Span::open_low(0, PPM))?;
+    body.sell_inputs("forbidden_sell_inputs")?;
+    let deferred_tranche_catchup = body.code(
+        "deferred_tranche_catchup",
+        &[(
+            TrancheCatchup::NoneReplan.code(),
+            TrancheCatchup::NoneReplan,
+        )],
+    )?;
+    Ok(AccPmParams {
+        stop_rule,
+        review_days,
+        hard_review_months,
+        trim_growth_threshold_ppm,
+        trim_to_ppm,
+        deferred_tranche_catchup,
+    })
+}
+
+/// Stage 6 and registration: `priority_order` must be `grammar`'s order,
+/// entry for entry.
+fn check_order(
+    body: &Body<'_>,
+    pin: &PolicyRef,
+    grammar: ExitPriority,
+) -> Result<(), CompileError> {
+    let actual = body.order()?;
+    if actual != grammar.codes() {
+        return Err(CompileError::ExitPriorityMismatch {
+            policy: pin.pin(),
+            expected: grammar.codes(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
+// -------------------------------------------------------------------- body
+
+/// An interval of millionths; either end may be open.
+#[derive(Clone, Copy)]
+struct Span {
+    low: u32,
+    low_open: bool,
+    high: u32,
+    high_open: bool,
+}
+
+impl Span {
+    /// `low < v ≤ high`.
+    const fn open_low(low: u32, high: u32) -> Span {
+        Span {
+            low,
+            low_open: true,
+            high,
+            high_open: false,
+        }
+    }
+
+    /// `low < v < high`.
+    const fn open(low: u32, high: u32) -> Span {
+        Span {
+            low,
+            low_open: true,
+            high,
+            high_open: true,
+        }
+    }
+
+    /// `low ≤ v ≤ high`.
+    const fn closed(low: u32, high: u32) -> Span {
+        Span {
+            low,
+            low_open: false,
+            high,
+            high_open: false,
+        }
+    }
+
+    const fn contains(self, value: u32) -> bool {
+        let above = if self.low_open {
+            value > self.low
+        } else {
+            value >= self.low
+        };
+        let below = if self.high_open {
+            value < self.high
+        } else {
+            value <= self.high
+        };
+        above && below
+    }
+
+    /// `0 < value <= 10`, with the bounds written in `digits` decimal places.
+    fn text(self, digits: u32) -> String {
+        format!(
+            "{} {} value {} {}",
+            decimal(self.low, digits),
+            if self.low_open { "<" } else { "<=" },
+            if self.high_open { "<" } else { "<=" },
+            decimal(self.high, digits)
+        )
+    }
+}
+
+/// One body under reading: the section it is, for diagnostics, and its keys.
+struct Body<'a> {
+    section: &'static str,
+    table: &'a toml::Table,
+}
+
+impl<'a> Body<'a> {
+    const fn new(section: &'static str, table: &'a toml::Table) -> Body<'a> {
+        Body { section, table }
+    }
+
+    fn invalid(
+        &self,
+        key: &str,
+        value: Option<&toml::Value>,
+        constraint: impl Into<String>,
+    ) -> CompileError {
+        CompileError::PolicyParamInvalid {
+            section: self.section.to_owned(),
+            key: key.to_owned(),
+            value: value.map(render).unwrap_or_default(),
+            constraint: constraint.into(),
+        }
+    }
+
+    /// The value of a key the grammar requires; absence is a refusal, never a
+    /// default.
+    fn required(&self, key: &str) -> Result<&'a toml::Value, CompileError> {
+        self.table
+            .get(key)
+            .ok_or_else(|| self.invalid(key, None, "required"))
+    }
+
+    /// Refuses the first key, in key order, that is neither `policy_ref` nor
+    /// declared by the grammar.
+    fn reject_unknown(&self, pin: &PolicyRef, declared: &[&str]) -> Result<(), CompileError> {
+        match self
+            .table
+            .keys()
+            .find(|key| key.as_str() != POLICY_REF && !declared.contains(&key.as_str()))
+        {
+            Some(key) => Err(CompileError::PolicyParamUnknown {
+                section: self.section.to_owned(),
+                policy: pin.pin(),
+                key: key.clone(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// `value × 10^digits` as an exact `u32` inside `span`; `span` is written
+    /// in `digits` decimal places when refused.
+    fn scaled(&self, key: &str, digits: u32, span: Span) -> Result<u32, CompileError> {
+        let value = self.required(key)?;
+        let refused = |constraint: String| self.invalid(key, Some(value), constraint);
+        let scaled = exact_scaled(value, digits).map_err(|fault| match fault {
+            NumberFault::NotNumber => refused("type = number".to_owned()),
+            NumberFault::NotFinite => refused("finite".to_owned()),
+            NumberFault::Negative | NumberFault::TooLarge => refused(span.text(digits)),
+            NumberFault::TooFine => refused(format!("at most {digits} decimal places")),
+        })?;
+        if span.contains(scaled) {
+            Ok(scaled)
+        } else {
+            Err(refused(span.text(digits)))
+        }
+    }
+
+    /// A dimensionless value as ppm.
+    fn ppm(&self, key: &str, span: Span) -> Result<u32, CompileError> {
+        self.scaled(key, PPM_DIGITS, span)
+    }
+
+    /// A percent as ppm of one (`15` → `150_000`); `span` is in ppm and is
+    /// written as a percent when refused.
+    fn percent(&self, key: &str, span: Span) -> Result<u32, CompileError> {
+        self.scaled(key, PERCENT_DIGITS, span)
+    }
+
+    /// An integer count in `min ..= max`.
+    fn count(&self, key: &str, min: u32, max: u32) -> Result<u32, CompileError> {
+        let value = self.required(key)?;
+        let Some(raw) = value.as_integer() else {
+            return Err(self.invalid(key, Some(value), "type = integer"));
+        };
+        let range = if min == max {
+            format!("= {min}")
+        } else {
+            format!("{min} <= value <= {max}")
+        };
+        u32::try_from(raw)
+            .ok()
+            .filter(|count| (min..=max).contains(count))
+            .ok_or_else(|| self.invalid(key, Some(value), range))
+    }
+
+    /// One code of a closed vocabulary.
+    fn code<T: Copy>(&self, key: &str, vocabulary: &[(&str, T)]) -> Result<T, CompileError> {
+        let value = self.required(key)?;
+        let Some(text) = value.as_str() else {
+            return Err(self.invalid(key, Some(value), "type = string"));
+        };
+        vocabulary
+            .iter()
+            .find(|(code, _)| *code == text)
+            .map(|(_, meaning)| *meaning)
+            .ok_or_else(|| {
+                let codes: Vec<&str> = vocabulary.iter().map(|(code, _)| *code).collect();
+                self.invalid(key, Some(value), format!("one of {}", codes.join(", ")))
+            })
+    }
+
+    /// `forbidden_sell_inputs`: every [`SellInput`], each once, in any order.
+    fn sell_inputs(&self, key: &str) -> Result<(), CompileError> {
+        let value = self.required(key)?;
+        let Some(items) = value.as_array() else {
+            return Err(self.invalid(key, Some(value), "type = array"));
+        };
+        let codes: Vec<&str> = SellInput::ALL.iter().map(|input| input.code()).collect();
+        let mut seen: Vec<SellInput> = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let path = format!("{key}[{index}]");
+            let Some(text) = item.as_str() else {
+                return Err(self.invalid(&path, Some(item), "type = string"));
+            };
+            let Some(input) = SellInput::ALL
+                .into_iter()
+                .find(|input| input.code() == text)
+            else {
+                return Err(self.invalid(
+                    &path,
+                    Some(item),
+                    format!("one of {}", codes.join(", ")),
+                ));
+            };
+            if seen.contains(&input) {
+                return Err(self.invalid(&path, Some(item), "uniqueItems = true"));
+            }
+            seen.push(input);
+        }
+        if seen.len() != SellInput::ALL.len() {
+            return Err(self.invalid(
+                key,
+                Some(value),
+                format!("every forbidden input: {}", codes.join(", ")),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `priority_order` as its list of codes: required, an array of strings.
+    fn order(&self) -> Result<Vec<String>, CompileError> {
+        let value = self.required(PRIORITY_ORDER)?;
+        let Some(items) = value.as_array() else {
+            return Err(self.invalid(PRIORITY_ORDER, Some(value), "type = array"));
+        };
+        let mut codes = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let Some(code) = item.as_str() else {
+                return Err(self.invalid(
+                    &format!("{PRIORITY_ORDER}[{index}]"),
+                    Some(item),
+                    "type = string",
+                ));
+            };
+            codes.push(code.to_owned());
+        }
+        Ok(codes)
+    }
+}
+
+// ------------------------------------------------------------------ numbers
+
+/// Why a TOML value is not an exact scaled count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumberFault {
+    NotNumber,
+    NotFinite,
+    Negative,
+    TooFine,
+    TooLarge,
+}
+
+/// `value × 10^digits` as an exact `u32` (module doc, "Exact values").
+fn exact_scaled(value: &toml::Value, digits: u32) -> Result<u32, NumberFault> {
+    match value {
+        toml::Value::Integer(raw) => {
+            let magnitude = u64::try_from(*raw).map_err(|_| NumberFault::Negative)?;
+            let total = 10_u64
+                .checked_pow(digits)
+                .and_then(|unit| magnitude.checked_mul(unit))
+                .ok_or(NumberFault::TooLarge)?;
+            u32::try_from(total).map_err(|_| NumberFault::TooLarge)
+        }
+        toml::Value::Float(number) if number.is_finite() => {
+            decimal_digits(&number.to_string(), digits)
+        }
+        toml::Value::Float(_) => Err(NumberFault::NotFinite),
+        _ => Err(NumberFault::NotNumber),
+    }
+}
+
+/// Reads a finite float's `Display` spelling — digits and at most one point,
+/// never an exponent — as `value × 10^digits`.
+fn decimal_digits(text: &str, digits: u32) -> Result<u32, NumberFault> {
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let fraction_digits = u32::try_from(fraction.len()).map_err(|_| NumberFault::TooFine)?;
+    if fraction_digits > digits {
+        return Err(NumberFault::TooFine);
+    }
+    let mut total: u64 = 0;
+    for byte in whole.bytes().chain(fraction.bytes()) {
+        if !byte.is_ascii_digit() {
+            return Err(NumberFault::NotNumber);
+        }
+        total = total
+            .checked_mul(10)
+            .and_then(|shifted| shifted.checked_add(u64::from(byte - b'0')))
+            .ok_or(NumberFault::TooLarge)?;
+    }
+    for _ in fraction_digits..digits {
+        total = total.checked_mul(10).ok_or(NumberFault::TooLarge)?;
+    }
+    if negative && total != 0 {
+        return Err(NumberFault::Negative);
+    }
+    u32::try_from(total).map_err(|_| NumberFault::TooLarge)
+}
+
+/// `value / 10^digits` as a short decimal (`10_000_000`, 6 → `10`;
+/// `80_000`, 6 → `0.08`).
+fn decimal(value: u32, digits: u32) -> String {
+    let unit = 10_u64.pow(digits);
+    let whole = u64::from(value) / unit;
+    let fraction = u64::from(value) % unit;
+    if fraction == 0 {
+        return whole.to_string();
+    }
+    let padded = format!("{fraction:0width$}", width = digits as usize);
+    format!("{whole}.{}", padded.trim_end_matches('0'))
+}

@@ -15,6 +15,8 @@ use stock_domain::error::DomainError;
 use stock_strategy::error::{CompileError, Stage};
 use stock_strategy::invariants::semantic_invariants;
 use stock_strategy::ir::{RawPackage, ResolvedPackage};
+use stock_strategy::registry::policy;
+use stock_strategy::resolve::resolve_refs;
 
 const S04: &str = r#"
 [identity]
@@ -96,15 +98,20 @@ loss_definition_ref = "STRUCTURAL_INVALIDATION_V1"
 version = "1.0.0"
 policy_ref = "SWING_PM_V1"
 tp1_r = 1.0
+tp1_fraction = 0.25
 tp2_r = 3.0
+tp2_fraction = 0.33
+trail_r = 2.0
 chandelier_atr = 3.0
 stop_rule = "RAISE_ONLY"
+breakeven_fallback_mfe_r = 0.75
 time_stop_stall_bars = 5
+holding_limit_trading_days = 60
 
 [exit_policy]
 version = "1.0.0"
 policy_ref = "STRUCTURE_FIRST_V1"
-priority_order = ["STOP_HIT", "TP1", "TP2", "TIME_STOP"]
+priority_order = ["EXITED", "DATA_BAD_HOLD", "STOP_HIT", "GIVEBACK", "REVERSE_SIGNAL", "STRUCT_TRAIL", "BREAKEVEN_ARM", "TP1", "TP2", "TRAIL", "PYRAMID", "RESCENARIO", "HOLDING_LIMIT", "TIME_STOP"]
 
 [execution_requirements]
 version = "1.0.0"
@@ -192,12 +199,14 @@ stop_rule = "NONE"
 review_days = 90
 hard_review_months = 12
 trim_growth_threshold_pct = 15
+trim_to_pct = 10
+forbidden_sell_inputs = ["PORTFOLIO_RANK", "AVG_PRICE"]
 deferred_tranche_catchup = "NONE_REPLAN"
 
 [exit_policy]
 version = "1.0.0"
 policy_ref = "ACC_EXIT_V1"
-priority_order = ["THESIS_BREAK", "EXIT_THESIS_TARGET", "HARD_REVIEW_12M"]
+priority_order = ["THESIS_BREAK", "EXIT_THESIS_TARGET", "REVIEW_EXPIRED_AND_RANK_EXIT", "HARD_REVIEW_12M"]
 
 [execution_requirements]
 version = "1.0.0"
@@ -212,13 +221,16 @@ golden_cases = ["TWELVE_EQUAL_TRANCHES_FULL_FILL", "MARKET_GATE_UNKNOWN_HOLD"]
 metric = "CAPITAL_RETURN"
 "#;
 
-/// Stage 6 reads the raw package and the resolved policies; policy resolution
-/// itself is stage 3's, so these fixtures carry only what each case exercises.
+/// Stage 6 reads the raw package and the resolved policies. The resolutions
+/// are stage 3's own over the builtin library — the position and exit grammars
+/// are chosen by them — and a fixture stage 3 refuses (a blank `policy_ref`)
+/// reaches stage 6 with none, as a direct call may.
 fn resolved(source: &str) -> ResolvedPackage {
-    ResolvedPackage {
-        raw: toml::from_str::<RawPackage>(source).expect("fixture must deserialize"),
-        policies: BTreeMap::new(),
-    }
+    let raw = toml::from_str::<RawPackage>(source).expect("fixture must deserialize");
+    let policies = resolve_refs(raw.clone(), &policy::builtin())
+        .map(|resolved| resolved.policies)
+        .unwrap_or_else(|_| BTreeMap::new());
+    ResolvedPackage { raw, policies }
 }
 
 fn refuse(source: &str) -> CompileError {
@@ -262,9 +274,16 @@ spec = "never_reachable_without_a_stop""#,
         refuse(&only_price_stop),
         CompileError::StopNoneWithoutNonPriceInvalidation
     );
-    // The same clause set is legal once a stop coordinate exists.
+    // The same clause set passes the scenario invariant once a stop coordinate
+    // exists; what refuses it then is the ACCUMULATE grammar, which manages
+    // without a price stop (the stage-6 compatibility table).
     let with_stop = only_price_stop.replace(r#"stop = "NONE""#, r#"stop = "plan_floor""#);
-    assert_eq!(semantic_invariants(&resolved(&with_stop)), Ok(()));
+    match refuse(&with_stop) {
+        CompileError::PolicyIncompatible { axis, .. } => {
+            assert_eq!(axis, "scenario.coordinates.stop");
+        }
+        other => panic!("expected POLICY_INCOMPATIBLE, got {other:?}"),
+    }
 }
 
 #[test]
@@ -338,27 +357,30 @@ tp1_r = 1.0"#,
     // S04 declares the same field under RISK_BASED, where 1R is defined.
     assert_eq!(semantic_invariants(&resolved(S04)), Ok(()));
 
-    // Names that merely end in the letter r are not R units.
+    // Names that merely end in the letter r are not R units. The key sits in an
+    // open section: `ACC_PM_V1` would refuse it as outside its grammar.
     let acc_atr = ACC.replace(
-        r#"review_days = 90"#,
-        r#"review_days = 90
+        r#"position_cap_pct = 10"#,
+        r#"position_cap_pct = 10
 chandelier_atr = 3.0"#,
     );
     assert_eq!(semantic_invariants(&resolved(&acc_atr)), Ok(()));
 }
 
+/// The count lives in an open section the compiler does not close
+/// (`execution_requirements`): `SWING_PM_V1` would refuse the key itself.
 #[test]
 fn tranche_counts_below_one_are_refused() {
     let negative = S04.replace(
-        r#"time_stop_stall_bars = 5"#,
-        r#"time_stop_stall_bars = 5
+        r#"chase_cap_pct = 3.0"#,
+        r#"chase_cap_pct = 3.0
 planned_tranches = -1"#,
     );
     assert_eq!(refuse(&negative), CompileError::NegativeTranche);
 
     let zero = S04.replace(
-        r#"time_stop_stall_bars = 5"#,
-        r#"time_stop_stall_bars = 5
+        r#"chase_cap_pct = 3.0"#,
+        r#"chase_cap_pct = 3.0
 planned_tranches = 0"#,
     );
     assert_eq!(
@@ -367,8 +389,8 @@ planned_tranches = 0"#,
     );
 
     let three = S04.replace(
-        r#"time_stop_stall_bars = 5"#,
-        r#"time_stop_stall_bars = 5
+        r#"chase_cap_pct = 3.0"#,
+        r#"chase_cap_pct = 3.0
 planned_tranches = 3"#,
     );
     assert_eq!(semantic_invariants(&resolved(&three)), Ok(()));
@@ -465,4 +487,24 @@ fn a_strategy_id_that_cannot_form_a_candidate_id_fails_at_compile_time() {
         refuse(&colon),
         CompileError::Domain(DomainError::InvalidCandidateId)
     );
+}
+
+/// Only a count of tranches is read as one: `deferred_tranche_catchup` merely
+/// mentions a tranche, its grammar owns it, and a number there is refused for
+/// its type — not as a zero-tranche ladder.
+#[test]
+fn a_key_that_mentions_a_tranche_is_not_a_tranche_count() {
+    let numeric = ACC.replace(
+        r#"deferred_tranche_catchup = "NONE_REPLAN""#,
+        "deferred_tranche_catchup = 0",
+    );
+    match refuse(&numeric) {
+        CompileError::PolicyParamInvalid {
+            key, constraint, ..
+        } => {
+            assert_eq!(key, "deferred_tranche_catchup");
+            assert_eq!(constraint, "type = string");
+        }
+        other => panic!("expected POLICY_PARAM_INVALID, got {other:?}"),
+    }
 }

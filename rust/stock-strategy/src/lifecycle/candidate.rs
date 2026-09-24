@@ -35,15 +35,57 @@
 //! They live on the record because restart continuity is the registry's wire
 //! snapshot and nothing else ([`CandidateRegistry::records`] /
 //! [`CandidateRegistry::restore`]). The candidate state and the entry state
-//! stay two fields (`STRATEGY.md` §3-5 "한 필드에 섞지 않는다"); a record at
-//! `ORDER_PENDING` or `ACTIVE` is stored as it is — capital, execution and
-//! position management own those states.
+//! stay two fields (`STRATEGY.md` §3-5 "한 필드에 섞지 않는다").
+//!
+//! # Entry moves after the trigger
+//!
+//! The scan steps `WATCH` and `ARMED` only ([`super::step_entry`]). From
+//! `TRIGGERED` on the entry belongs to capital and execution, which move it
+//! with four methods — each a domain edge through `EntryState::transition`:
+//!
+//! | method | move | caller |
+//! |---|---|---|
+//! | [`CandidateRegistry::mark_ordered`] | `TRIGGERED → ORDER_PENDING` | capital, once the entry is granted and its order intent persisted |
+//! | [`CandidateRegistry::release_trigger`] | `TRIGGERED → WATCH` | capital, after a refusal |
+//! | [`CandidateRegistry::mark_active`] | `ORDER_PENDING → ACTIVE` | execution, on the first fill |
+//! | [`CandidateRegistry::release_order`] | `ORDER_PENDING → WATCH` | execution, when the order ended with no fill |
+//!
+//! Each starts from exactly one entry state (`ENTRY_STATE_MISMATCH` from any
+//! other). `ORDER_PENDING` and `ACTIVE` records carry the order intent they
+//! were ordered under ([`OrderMark`]), and no other record does. One intent
+//! belongs to one candidate: the registry indexes the intents its records
+//! hold, closed records included (`DUPLICATE_INTENT`); an intent a release
+//! took off its record leaves the index with it. Both releases end at `WATCH`
+//! without an intent and store their reason as the why_not marker. A released
+//! trigger is never retried on the data that fired it: `WATCH` has to arm and
+//! trigger again, one step per evaluation, and the release instant is the
+//! floor of that evaluation. The domain's `ACTIVE → WATCH` edge has no method
+//! here.
+//!
+//! A candidate closed while its order is working keeps its intent, and a fill
+//! that arrives afterwards is not recorded on it (`CANDIDATE_CLOSED`): the
+//! lot is managed by its order intent and its `PositionPin`, never by the
+//! candidate record.
+//!
+//! # The why_not marker
+//!
+//! The marker is the last why_not code the host wrote, so a host that writes
+//! a no-trade row only on a new code writes one per change. A trigger
+//! (`ARMED → TRIGGERED`) and an order clear it: from there the entry is
+//! capital's and execution's, and their first refusal is a new row even when
+//! it repeats the code of an earlier cycle (a re-trigger refused `CAPITAL_DENY`
+//! twice leaves two rows). An arm does not clear it: the host plans a wait
+//! row against the marker before an arm-then-wait evaluation is applied.
 //!
 //! # Revision
 //!
 //! `revision` counts lifecycle mutations — a candidate move, an entry step
-//! that changes the entry state, the close. Bookkeeping (the step instant, the
-//! decision mark, the why_not marker) does not count.
+//! that changes the entry state, an entry move, the close. Bookkeeping (the
+//! step instant, the decision mark, the why_not marker) does not count, and
+//! neither does a replayed [`CandidateRegistry::mark_ordered`]. The entry
+//! table is one step at a time with resets only to `WATCH`, so an entry state
+//! implies a least number of moves — `ARMED` 1, `TRIGGERED` 2, `ORDER_PENDING`
+//! 3, `ACTIVE` 4 — and a restored revision below it is refused.
 //!
 //! # Instants
 //!
@@ -186,6 +228,35 @@ pub struct DecisionMark {
     pub read: String,
 }
 
+/// The order intent an entry was ordered under, and the instant it was.
+///
+/// Carried from `ORDER_PENDING` on ([`CandidateRegistry::mark_ordered`]); the
+/// id is capital's persisted intent id, stored without interpretation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderMark {
+    /// The persisted order intent; non-blank.
+    pub intent_id: String,
+    /// The instant of `TRIGGERED → ORDER_PENDING`.
+    pub at_ns: i64,
+}
+
+/// One entry move after the trigger (module doc, "Entry moves after the
+/// trigger"), as the registry recorded it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryMove {
+    /// The candidate whose entry moved.
+    pub candidate_id: CandidateId,
+    /// The entry state before the move.
+    pub from: EntryState,
+    /// The entry state after it.
+    pub to: EntryState,
+    /// The instant of the move.
+    pub at_ns: i64,
+    /// The record revision after the move.
+    pub revision: u32,
+}
+
 /// Untrusted snapshot shape of one [`CandidateRecord`].
 ///
 /// Fields are public so a snapshot can be stored and read back as JSON; a
@@ -205,6 +276,11 @@ pub struct CandidateRecordWire {
     pub last_step_at_ns: Option<i64>,
     pub decision: Option<DecisionMark>,
     pub last_why_not: Option<String>,
+    /// Present exactly at `ORDER_PENDING` and `ACTIVE`. Omitted from the JSON
+    /// when absent, so a snapshot without an order reads and writes as it did
+    /// before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<OrderMark>,
     pub terminal: Option<CandidateTerminalWire>,
 }
 
@@ -227,6 +303,7 @@ pub struct CandidateRecord {
     last_step_at_ns: Option<i64>,
     decision: Option<DecisionMark>,
     last_why_not: Option<String>,
+    order: Option<OrderMark>,
     terminal: Option<(CandidateTerminalReason, i64)>,
 }
 
@@ -304,6 +381,11 @@ impl CandidateRecord {
         self.last_why_not.as_deref()
     }
 
+    /// The order intent it was ordered under, at `ORDER_PENDING` and `ACTIVE`.
+    pub const fn order(&self) -> Option<&OrderMark> {
+        self.order.as_ref()
+    }
+
     /// Why and when it closed, on a `CLOSED` record.
     pub const fn terminal(&self) -> Option<(CandidateTerminalReason, i64)> {
         self.terminal
@@ -342,6 +424,66 @@ impl CandidateRecord {
             })
     }
 
+    /// Checks one entry move after the trigger without making it: the entry is
+    /// at `from`, `at_ns` is not before the floor, and the domain has the edge.
+    /// Returns the revision the move will carry.
+    fn check_entry_move(
+        &self,
+        from: EntryState,
+        to: EntryState,
+        at_ns: i64,
+    ) -> Result<u32, LifecycleError> {
+        let current = self.entry.ok_or_else(|| LifecycleError::NoEntry {
+            candidate_id: self.id.as_str().to_string(),
+        })?;
+        if current != from {
+            return Err(LifecycleError::EntryStateMismatch {
+                candidate_id: self.id.as_str().to_string(),
+                current,
+                step_from: from,
+            });
+        }
+        self.check_instant(at_ns, self.floor_ns())?;
+        from.transition(to)
+            .map_err(|_| LifecycleError::IllegalEntryTransition { from, to })?;
+        self.next_revision()
+    }
+
+    /// Makes an entry move [`CandidateRecord::check_entry_move`] accepted.
+    fn make_entry_move(
+        &mut self,
+        from: EntryState,
+        to: EntryState,
+        at_ns: i64,
+        revision: u32,
+    ) -> EntryMove {
+        self.entry = Some(to);
+        self.revision = revision;
+        self.last_step_at_ns = Some(at_ns);
+        EntryMove {
+            candidate_id: self.id.clone(),
+            from,
+            to,
+            at_ns,
+            revision,
+        }
+    }
+
+    /// Refuses a blank release reason; it becomes the why_not marker.
+    fn check_reason(&self, reason: &str) -> Result<(), LifecycleError> {
+        if self.entry.is_none() {
+            return Err(LifecycleError::NoEntry {
+                candidate_id: self.id.as_str().to_string(),
+            });
+        }
+        if reason.trim().is_empty() {
+            return Err(LifecycleError::BlankWhyNot {
+                candidate_id: self.id.as_str().to_string(),
+            });
+        }
+        Ok(())
+    }
+
     fn to_wire(&self) -> CandidateRecordWire {
         CandidateRecordWire {
             id: self.id.clone(),
@@ -356,6 +498,7 @@ impl CandidateRecord {
             last_step_at_ns: self.last_step_at_ns,
             decision: self.decision.clone(),
             last_why_not: self.last_why_not.clone(),
+            order: self.order.clone(),
             terminal: self
                 .terminal
                 .map(|(reason, at_ns)| CandidateTerminalWire { reason, at_ns }),
@@ -379,6 +522,7 @@ impl CandidateRecord {
             last_step_at_ns,
             decision,
             last_why_not,
+            order,
             terminal,
         } = wire;
         let invalid = |reason: &'static str| LifecycleError::InvalidRecord {
@@ -441,6 +585,18 @@ impl CandidateRecord {
         {
             return Err(invalid("a decision read must not be blank"));
         }
+        let ordered = matches!(entry, Some(EntryState::OrderPending | EntryState::Active));
+        if ordered != order.is_some() {
+            return Err(invalid(
+                "an order intent is carried exactly at ORDER_PENDING and ACTIVE",
+            ));
+        }
+        if order
+            .as_ref()
+            .is_some_and(|mark| mark.intent_id.trim().is_empty())
+        {
+            return Err(invalid("an order intent id must not be blank"));
+        }
 
         let created_ns = created.decision_at_ns();
         if let Some(envelope) = &scenario {
@@ -453,6 +609,20 @@ impl CandidateRecord {
             if envelope.coordinates().expiry_at_ns() <= created_ns {
                 return Err(invalid(
                     "the scenario expires no later than the candidate was created",
+                ));
+            }
+            // `attach_scenario` and `mark_ordered` refuse at or after the
+            // expiry, so no record the registry wrote carries either there.
+            let expiry_at_ns = envelope.coordinates().expiry_at_ns();
+            if ready_at_ns.is_some_and(|at| at >= expiry_at_ns) {
+                return Err(invalid("the scenario was attached at or after its expiry"));
+            }
+            if order
+                .as_ref()
+                .is_some_and(|mark| mark.at_ns >= expiry_at_ns)
+            {
+                return Err(invalid(
+                    "the order was placed at or after the scenario's expiry",
                 ));
             }
         }
@@ -476,6 +646,15 @@ impl CandidateRecord {
         {
             return Err(invalid("a decision precedes the candidate's scenario"));
         }
+        // The order was an entry move, so the last step is at or after it.
+        if let Some(mark) = &order {
+            if mark.at_ns < ready_floor {
+                return Err(invalid("the order precedes the candidate's scenario"));
+            }
+            if last_step_at_ns.is_some_and(|at| at < mark.at_ns) {
+                return Err(invalid("the last entry step precedes the order"));
+            }
+        }
         let last_ns = [last_step_at_ns, decision.as_ref().map(|mark| mark.at_ns)]
             .into_iter()
             .flatten()
@@ -488,7 +667,7 @@ impl CandidateRecord {
         // them before a scenario exists (nothing else can have happened).
         let implied = u32::from(observing_at_ns.is_some())
             + u32::from(scenario.is_some())
-            + u32::from(entry.is_some_and(|state| state != EntryState::Watch))
+            + entry.map_or(0, least_entry_moves)
             + u32::from(terminal.is_some());
         let revision_fits = match state {
             CandidateState::Discovered | CandidateState::Observing => revision == implied,
@@ -513,8 +692,21 @@ impl CandidateRecord {
             last_step_at_ns,
             decision,
             last_why_not,
+            order,
             terminal: terminal.map(|end| (end.reason, end.at_ns)),
         })
+    }
+}
+
+/// The fewest entry moves that reach `state`: the table goes one step at a time
+/// and resets only to `WATCH`.
+const fn least_entry_moves(state: EntryState) -> u32 {
+    match state {
+        EntryState::Watch => 0,
+        EntryState::Armed => 1,
+        EntryState::Triggered => 2,
+        EntryState::OrderPending => 3,
+        EntryState::Active => 4,
     }
 }
 
@@ -562,13 +754,15 @@ fn open_record<'a>(
 /// The indexes are derived from the records and rebuilt by
 /// [`CandidateRegistry::restore`]: identity → highest epoch, open candidate
 /// and last close; instrument → open candidates; scenario id → the open
-/// candidate holding it. Iteration is id-text order.
+/// candidate holding it; order intent → the candidate, open or closed, holding
+/// it. Iteration is id-text order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CandidateRegistry {
     records: BTreeMap<String, CandidateRecord>,
     identities: BTreeMap<String, IdentitySlot>,
     open_by_instrument: BTreeMap<String, BTreeSet<String>>,
     open_scenarios: BTreeMap<String, String>,
+    intents: BTreeMap<String, String>,
 }
 
 impl CandidateRegistry {
@@ -650,6 +844,7 @@ impl CandidateRegistry {
                 last_step_at_ns: None,
                 decision: None,
                 last_why_not: None,
+                order: None,
                 terminal: None,
             },
         );
@@ -815,10 +1010,177 @@ impl CandidateRegistry {
                 .map_err(|_| LifecycleError::IllegalEntryTransition { from: current, to })?;
             record.next_revision()?
         };
+        if to == EntryState::Triggered && current != to {
+            record.last_why_not = None;
+        }
         record.entry = Some(to);
         record.revision = revision;
         record.last_step_at_ns = Some(at_ns);
         Ok(to)
+    }
+
+    /// `TRIGGERED → ORDER_PENDING` under `intent_id` at `at_ns`: capital's
+    /// call once it granted the entry and persisted the order intent.
+    ///
+    /// Refused: a blank id (`BLANK_INTENT`), an intent another candidate holds
+    /// (`DUPLICATE_INTENT`), a record not at `TRIGGERED`
+    /// (`ENTRY_STATE_MISMATCH`), an instant before the record's floor
+    /// (`INSTANT_REGRESSION`), and an instant at or after the scenario's expiry
+    /// (`ALREADY_EXPIRED`) — no order is placed on an expired scenario. The
+    /// move clears the why_not marker (module doc).
+    ///
+    /// The one idempotent move, because the intent id is a stable key
+    /// (`IMP-CODE-RULES` §7): on a record already `ORDER_PENDING` under the
+    /// same intent it returns the move as recorded and changes nothing,
+    /// whatever `at_ns` says. Under another intent it is `INTENT_CONFLICT`.
+    pub fn mark_ordered(
+        &mut self,
+        id: &CandidateId,
+        at_ns: i64,
+        intent_id: &str,
+    ) -> Result<EntryMove, LifecycleError> {
+        let holder = self
+            .intents
+            .get(intent_id)
+            .filter(|holder| holder.as_str() != id.as_str())
+            .cloned();
+        let record = open_record(&mut self.records, id)?;
+        let Some(expiry_at_ns) = record
+            .scenario
+            .as_ref()
+            .map(|scenario| scenario.coordinates().expiry_at_ns())
+        else {
+            return Err(LifecycleError::NoEntry {
+                candidate_id: id.as_str().to_string(),
+            });
+        };
+        if intent_id.trim().is_empty() {
+            return Err(LifecycleError::BlankIntent {
+                candidate_id: id.as_str().to_string(),
+            });
+        }
+        if record.entry == Some(EntryState::OrderPending)
+            && let Some(order) = &record.order
+        {
+            if order.intent_id != intent_id {
+                return Err(LifecycleError::IntentConflict {
+                    candidate_id: id.as_str().to_string(),
+                    held: order.intent_id.clone(),
+                    offered: intent_id.to_string(),
+                });
+            }
+            return Ok(EntryMove {
+                candidate_id: id.clone(),
+                from: EntryState::Triggered,
+                to: EntryState::OrderPending,
+                at_ns: order.at_ns,
+                revision: record.revision,
+            });
+        }
+        if let Some(holder) = holder {
+            return Err(LifecycleError::DuplicateIntent {
+                intent_id: intent_id.to_string(),
+                holder,
+            });
+        }
+        let revision =
+            record.check_entry_move(EntryState::Triggered, EntryState::OrderPending, at_ns)?;
+        if at_ns >= expiry_at_ns {
+            return Err(LifecycleError::AlreadyExpired {
+                candidate_id: id.as_str().to_string(),
+                expiry_at_ns,
+                at_ns,
+            });
+        }
+        record.order = Some(OrderMark {
+            intent_id: intent_id.to_string(),
+            at_ns,
+        });
+        record.last_why_not = None;
+        let moved = record.make_entry_move(
+            EntryState::Triggered,
+            EntryState::OrderPending,
+            at_ns,
+            revision,
+        );
+        self.intents
+            .insert(intent_id.to_string(), id.as_str().to_string());
+        Ok(moved)
+    }
+
+    /// `TRIGGERED → WATCH` at `at_ns`: capital's call after it refused the
+    /// entry. `reason` is stored as the why_not marker, as
+    /// [`CandidateRegistry::note_why_not`] would store it; a caller that
+    /// writes a no-trade row only on a new code reads
+    /// [`CandidateRecord::last_why_not`] before the call.
+    ///
+    /// The trigger is not kept for a retry: the entry has to arm and trigger
+    /// again on later data. Refused: a blank reason (`BLANK_WHY_NOT`), a
+    /// record not at `TRIGGERED` (`ENTRY_STATE_MISMATCH`), an instant before
+    /// the record's floor (`INSTANT_REGRESSION`).
+    pub fn release_trigger(
+        &mut self,
+        id: &CandidateId,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<EntryMove, LifecycleError> {
+        let record = open_record(&mut self.records, id)?;
+        record.check_reason(reason)?;
+        let revision = record.check_entry_move(EntryState::Triggered, EntryState::Watch, at_ns)?;
+        record.last_why_not = Some(reason.to_string());
+        Ok(record.make_entry_move(EntryState::Triggered, EntryState::Watch, at_ns, revision))
+    }
+
+    /// `ORDER_PENDING → ACTIVE` at `at_ns`: execution's call on the entry
+    /// order's first fill. The order intent stays on the record.
+    ///
+    /// Refused: a record not at `ORDER_PENDING` (`ENTRY_STATE_MISMATCH`, which
+    /// is what a second call gets), a `CLOSED` record (`CANDIDATE_CLOSED` — the
+    /// lot is managed by its intent and pin, module doc) and an instant before
+    /// the record's floor (`INSTANT_REGRESSION`). The scenario's expiry does
+    /// not apply: an order placed before it may fill after it.
+    pub fn mark_active(
+        &mut self,
+        id: &CandidateId,
+        at_ns: i64,
+    ) -> Result<EntryMove, LifecycleError> {
+        let record = open_record(&mut self.records, id)?;
+        let revision =
+            record.check_entry_move(EntryState::OrderPending, EntryState::Active, at_ns)?;
+        Ok(record.make_entry_move(
+            EntryState::OrderPending,
+            EntryState::Active,
+            at_ns,
+            revision,
+        ))
+    }
+
+    /// `ORDER_PENDING → WATCH` at `at_ns`: execution's call when the entry
+    /// order ended with no fill (rejected, cancelled, expired). The order
+    /// intent leaves the record and `reason` becomes the why_not marker, as
+    /// in [`CandidateRegistry::release_trigger`].
+    ///
+    /// Refused: a blank reason (`BLANK_WHY_NOT`), a record not at
+    /// `ORDER_PENDING` (`ENTRY_STATE_MISMATCH`), an instant before the
+    /// record's floor (`INSTANT_REGRESSION`).
+    pub fn release_order(
+        &mut self,
+        id: &CandidateId,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<EntryMove, LifecycleError> {
+        let record = open_record(&mut self.records, id)?;
+        record.check_reason(reason)?;
+        let revision =
+            record.check_entry_move(EntryState::OrderPending, EntryState::Watch, at_ns)?;
+        let released = record.order.take();
+        record.last_why_not = Some(reason.to_string());
+        let moved =
+            record.make_entry_move(EntryState::OrderPending, EntryState::Watch, at_ns, revision);
+        if let Some(mark) = released {
+            self.intents.remove(&mark.intent_id);
+        }
+        Ok(moved)
     }
 
     /// Records the host's decision on the candidate at `at_ns` and the digest
@@ -980,8 +1342,9 @@ impl CandidateRegistry {
     /// then the snapshot as a whole must be one the registry could have
     /// produced: no id twice (`DUPLICATE_RECORD`); at most one open candidate
     /// per identity, that one the identity's newest epoch and discovered after
-    /// the identity's last close; no scenario id held by two open candidates.
-    /// The order of `records` does not matter.
+    /// the identity's last close; no scenario id held by two open candidates;
+    /// no order intent held by two candidates. The order of `records` does not
+    /// matter.
     pub fn restore(records: Vec<CandidateRecordWire>) -> Result<CandidateRegistry, LifecycleError> {
         let mut registry = CandidateRegistry::new();
         for wire in records {
@@ -1000,6 +1363,17 @@ impl CandidateRegistry {
                     slot.last_closed_at_ns
                         .map_or(closed_at_ns, |at| at.max(closed_at_ns)),
                 );
+            }
+            if let Some(mark) = &record.order
+                && registry
+                    .intents
+                    .insert(mark.intent_id.clone(), text.clone())
+                    .is_some()
+            {
+                return Err(LifecycleError::InvalidRecord {
+                    candidate_id: text,
+                    reason: "two candidates share one order intent",
+                });
             }
             if record.is_open() {
                 if slot.open.is_some() {

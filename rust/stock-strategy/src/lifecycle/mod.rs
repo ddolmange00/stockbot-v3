@@ -6,7 +6,7 @@
 //!
 //! | piece | owns | refuses |
 //! |---|---|---|
-//! | [`CandidateRegistry`] | candidate identity and epochs, `DISCOVERED → OBSERVING → SCENARIO_READY → CLOSED`, the instants of those moves, the entry state, the host's decision mark and why_not marker, the wire snapshot | a second open candidate for one identity, a signal older than the identity's last close, any mutation of a `CLOSED` record (revive), a skipped or backward transition, an instant before the record's floor, an expired or duplicate scenario |
+//! | [`CandidateRegistry`] | candidate identity and epochs, `DISCOVERED → OBSERVING → SCENARIO_READY → CLOSED`, the instants of those moves, the entry state and its moves after the trigger (`TRIGGERED → ORDER_PENDING → ACTIVE`, each release back to `WATCH`) with the order intent, the host's decision mark and why_not marker, the wire snapshot | a second open candidate for one identity, a signal older than the identity's last close, any mutation of a `CLOSED` record (revive), a skipped or backward transition, an instant before the record's floor, an expired or duplicate scenario, an order on an expired scenario or under a second intent |
 //! | [`on_candidate_ready`] | revision [`FIRST_SCENARIO_REVISION`] of a candidate's [`ScenarioEnvelope`](stock_domain::scenario::ScenarioEnvelope), from the package IR and injected coordinate facts | a coordinate the IR declares and the facts lack, a coordinate the IR does not declare, a package or horizon that is not the candidate's, a long geometry that is not `stop < entry < target` |
 //! | [`step_entry`] | one Entry FSM step over [`crate::eval::evaluate_entry`] | a state the scan does not step (`TRIGGERED`, `ORDER_PENDING`, `ACTIVE`) |
 //!
@@ -35,14 +35,17 @@
 //! | `TRANSITION_NEEDS_INPUT` | [`CandidateRegistry::advance`] to `SCENARIO_READY` (needs a scenario) or `CLOSED` (needs a reason) |
 //! | `SCENARIO_MISMATCH` | [`CandidateRegistry::attach_scenario`] with another candidate's or another horizon's envelope |
 //! | `DUPLICATE_SCENARIO_ID` | [`CandidateRegistry::attach_scenario`] with a scenario id another open candidate holds |
-//! | `ALREADY_EXPIRED` | [`CandidateRegistry::attach_scenario`] at or after the scenario's expiry |
-//! | `NO_ENTRY` | an entry step, decision or why_not marker on a record without an entry state |
-//! | `ENTRY_STATE_MISMATCH` | an [`EntryStep`] that does not start at the record's entry state |
+//! | `ALREADY_EXPIRED` | [`CandidateRegistry::attach_scenario`] or [`CandidateRegistry::mark_ordered`] at or after the scenario's expiry |
+//! | `NO_ENTRY` | an entry step, entry move, decision or why_not marker on a record without an entry state |
+//! | `ENTRY_STATE_MISMATCH` | an [`EntryStep`] that does not start at the record's entry state; an entry move from any state but its own (`TRIGGERED` for [`CandidateRegistry::mark_ordered`] and [`CandidateRegistry::release_trigger`], `ORDER_PENDING` for [`CandidateRegistry::mark_active`] and [`CandidateRegistry::release_order`]) |
 //! | `ILLEGAL_ENTRY_TRANSITION` | an entry move `EntryState::transition` refuses |
 //! | `NOT_STEPPABLE` | [`step_entry`] from `TRIGGERED`, `ORDER_PENDING` or `ACTIVE` |
 //! | `EVAL_REFUSED` | [`step_entry`] when [`crate::eval::evaluate_entry`] refuses |
 //! | `INSTANT_REGRESSION` | an instant before the record's floor ([`CandidateRecord::floor_ns`]) |
-//! | `BLANK_WHY_NOT` | [`CandidateRegistry::note_why_not`] with a blank code |
+//! | `BLANK_WHY_NOT` | [`CandidateRegistry::note_why_not`] with a blank code; a release ([`CandidateRegistry::release_trigger`], [`CandidateRegistry::release_order`]) with a blank reason |
+//! | `BLANK_INTENT` | [`CandidateRegistry::mark_ordered`] with a blank intent id |
+//! | `INTENT_CONFLICT` | [`CandidateRegistry::mark_ordered`] on a record already ordered under another intent |
+//! | `DUPLICATE_INTENT` | [`CandidateRegistry::mark_ordered`] with an intent another candidate holds |
 //! | `BLANK_DECISION_READ` | [`CandidateRegistry::note_decision`] with a blank read |
 //! | `DECISION_CONFLICT` | [`CandidateRegistry::note_decision`] with another read at the recorded decision instant |
 //! | `REVISION_EXHAUSTED` | a record revision past `u32::MAX` |
@@ -63,7 +66,8 @@ use crate::eval::EvalError;
 
 pub use candidate::{
     CandidateRecord, CandidateRecordWire, CandidateRegistry, CandidateTerminalWire,
-    CandidateTransition, DecisionMark, DiscoverySignal, FIRST_EPOCH, ScenarioRef,
+    CandidateTransition, DecisionMark, DiscoverySignal, EntryMove, FIRST_EPOCH, OrderMark,
+    ScenarioRef,
 };
 pub use entry::{EntryAction, EntryStep, WaitReason, step_entry};
 pub use scenario::{FIRST_SCENARIO_REVISION, ScenarioFacts, ScenarioRefusal, on_candidate_ready};
@@ -168,6 +172,19 @@ pub enum LifecycleError {
     /// The record revision counter would leave `u32`.
     #[error("candidate {candidate_id}: revision counter exhausted")]
     RevisionExhausted { candidate_id: String },
+    /// An order intent must be named.
+    #[error("candidate {candidate_id}: an order intent id must not be blank")]
+    BlankIntent { candidate_id: String },
+    /// The record is ordered under another intent; one entry has one order.
+    #[error("candidate {candidate_id} is ordered under {held}, not {offered}")]
+    IntentConflict {
+        candidate_id: String,
+        held: String,
+        offered: String,
+    },
+    /// Another candidate holds this order intent; one intent has one entry.
+    #[error("order intent {intent_id} is held by candidate {holder}")]
+    DuplicateIntent { intent_id: String, holder: String },
     /// A restored record whose fields contradict its state or identity.
     #[error("record {candidate_id}: {reason}")]
     InvalidRecord {
@@ -207,6 +224,9 @@ impl LifecycleError {
             Self::BlankDecisionRead { .. } => "BLANK_DECISION_READ",
             Self::DecisionConflict { .. } => "DECISION_CONFLICT",
             Self::RevisionExhausted { .. } => "REVISION_EXHAUSTED",
+            Self::BlankIntent { .. } => "BLANK_INTENT",
+            Self::IntentConflict { .. } => "INTENT_CONFLICT",
+            Self::DuplicateIntent { .. } => "DUPLICATE_INTENT",
             Self::InvalidRecord { .. } => "INVALID_RECORD",
             Self::DuplicateRecord { .. } => "DUPLICATE_RECORD",
             Self::Domain(_) => "DOMAIN_REFUSED",

@@ -298,11 +298,29 @@ fn schema_file_declares_the_same_sections_and_the_same_openness() {
             .expect("local $ref");
         let definition = &schema["$defs"][reference];
         if OPEN_SECTIONS.contains(&section) {
-            assert_eq!(reference, "open_policy_section", "{section}");
+            // Every open section has the same JSON shape. The position and exit
+            // bodies are closed one layer up, by the grammar their pinned policy
+            // definition carries (`src/policy_params.rs`), and their definition
+            // says so instead of naming a date to close by.
+            let compiler_closed = matches!(section, "position_policy" | "exit_policy");
+            let expected = if compiler_closed {
+                "compiler_closed_policy_section"
+            } else {
+                "open_policy_section"
+            };
+            assert_eq!(reference, expected, "{section}");
             assert_eq!(definition["additionalProperties"], Json::Bool(true));
             assert_eq!(definition["minProperties"], Json::from(2));
-            assert_eq!(definition["x-open-until"], Json::from("S8 C"));
             assert_eq!(definition["required"], Json::from(vec!["version"]));
+            if compiler_closed {
+                assert!(definition.get("x-open-until").is_none(), "{section}");
+                assert_eq!(
+                    definition["x-closed-by"],
+                    Json::from("stock-strategy SEMANTIC_INVARIANTS + EXPAND_DEFAULTS (S8 D)")
+                );
+            } else {
+                assert_eq!(definition["x-open-until"], Json::from("S8 C"));
+            }
         } else {
             assert!(CLOSED_SECTIONS.contains(&section), "{section}");
             let branches = definition["oneOf"].as_array();

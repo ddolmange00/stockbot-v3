@@ -25,6 +25,13 @@
 //! timeframe is that reject; stage 4 owns it and this pass keeps the same
 //! refusal so a direct call cannot invent a bar count either.
 //!
+//! Defaults a **policy definition** declares are a different thing: the
+//! `position_policy` and `exit_policy` bodies are written with every key of
+//! the grammar their `policy_ref` pins — the declared value, else the pinned
+//! definition's default ([`crate::policy_params`]). The pin is in the IR and in
+//! the package hash, and every expanded value is in the IR, so the package that
+//! traded is the package printed.
+//!
 //! # What this pass consumes from the earlier stages
 //!
 //! Nothing is re-derived that an earlier stage already decided:
@@ -134,8 +141,16 @@ pub fn expand_defaults(
         },
         entry: expand_entry(&package)?,
         capital_policy,
-        position_policy: raw.position_policy.clone(),
-        exit_policy: raw.exit_policy.clone(),
+        position_policy: crate::policy_params::expanded_section(
+            "position_policy",
+            &raw.position_policy,
+            &package,
+        )?,
+        exit_policy: crate::policy_params::expanded_section(
+            "exit_policy",
+            &raw.exit_policy,
+            &package,
+        )?,
         execution_requirements: raw.execution_requirements.clone(),
         validation_contract: raw.validation_contract.clone(),
         policy_refs,
@@ -176,8 +191,10 @@ impl<'a> PinIndex<'a> {
     /// Records the pin stage 3 made at `field` under its authored spelling.
     ///
     /// The authored spelling is the key because that is what the domain capital
-    /// policy and the opaque open bodies still hold; the *pin* comes from the
-    /// resolved site, so `ID` and `ID@VERSION` both reach their exact version.
+    /// policy and the open bodies' `policy_ref` values still hold (and what
+    /// [`crate::policy_params`] looks a body's pin up by); the *pin* comes from
+    /// the resolved site, so `ID` and `ID@VERSION` both reach their exact
+    /// version.
     fn pin(
         &self,
         field: &str,
