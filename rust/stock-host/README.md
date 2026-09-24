@@ -871,11 +871,19 @@ three seam questions and nothing else: `preflight` projects one injected
 `MarketSnapshot` into the four `PreflightInput` observations (a `STALE`/`MISSING`
 lane and a quote-less continuous point travel through unchanged, so the gate
 denies rather than the adapter guessing); `build_payload` emits the KIS
-`order-cash` request — envelope `path`/`method`/`tr_id` plus the six-field body
-`CANO`/`ACNT_PRDT_CD`/`PDNO`/`ORD_DVSN`/`ORD_QTY`/`ORD_UNPR`, the only order
-payload canon in this repository (`stockbot/execution/brokers/kis_order_client.py`,
-whose own header states those names are documentation-sourced and not
-live-confirmed, so they are `[U]`); `simulate` runs all three `IMP-80` §9 arms on
+`order-cash` request as KIS's official examples state it
+(`koreainvestment/open-trading-api` `examples_llm/domestic_stock/order_cash/order_cash.py`
+at `b4e62497`, 2026-08-26) — envelope `path`/`method`/`tr_id` with the
+real-environment TR id of the side (`TTTC0012U` buy, `TTTC0011U` sell; the
+superseded `TTTC0802U`/`TTTC0801U` survive only in that repository's `legacy/`
+sample, and `KrOrderRouting` takes no TR id, so none can be configured) and all
+nine body keys, always present — `CANO`, `ACNT_PRDT_CD`, `PDNO`, `ORD_DVSN`
+(`00` limit, `01` market), `ORD_QTY`, `ORD_UNPR` (`0` for a market order),
+`EXCG_ID_DVSN_CD` (`KRX`: the Shadow book's tape; `SOR`/`NXT` are a live
+router's choice), `SLL_TYPE` (`01` 일반매도 on a sell, empty on a buy) and
+`CNDT_PRIC` (empty: no stop-limit order is sent). KIS accepting it stays `[U]`
+until one real order is sent, and the portal's full `ORD_DVSN` list (IOC/FOK,
+stop-limit) was not readable, the page being JavaScript-only. `simulate` runs all three `IMP-80` §9 arms on
 one `MarketPath` and returns the REALISTIC arm as `OrderEvent`s (`Ack`, `Fill`
 per simulated fill, `CancelRequested`+`CancelAck` for a TIF/session expiry, since
 `OrderState` has no `EXPIRED`). When the venue's answer seals the order, all three

@@ -313,7 +313,7 @@ fn venue() -> ShadowVenue {
             60 * SECOND,
         )
         .unwrap(),
-        KrOrderRouting::new("SHADOW-BOOK", "01", "TTTC0802U", "TTTC0801U").unwrap(),
+        KrOrderRouting::new("SHADOW-BOOK", "01").unwrap(),
         0,
         0,
         close_ns(),

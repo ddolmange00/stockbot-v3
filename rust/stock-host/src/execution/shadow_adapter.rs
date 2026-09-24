@@ -81,9 +81,11 @@
 //! * **US routing.** [`build_payload`](ShadowExecutionAdapter::build_payload)
 //!   refuses a non-KR order: the overseas `order` body needs `OVRS_EXCG_CD`,
 //!   which no value in this workspace supplies.
-//! * **TIF.** The KR `order-cash` body has no time-in-force field and the
-//!   `ORD_DVSN` canon maps only LIMIT and MARKET, so a non-`DAY` order is
-//!   refused rather than mapped to a code that cannot be sourced.
+//! * **TIF.** The KR `order-cash` body has no time-in-force field, and the
+//!   official sources reachable here state `ORD_DVSN` `00` 지정가 and `01`
+//!   시장가 only (the portal's full code list renders only in a browser), so a
+//!   non-`DAY` order is refused rather than mapped to a code that cannot be
+//!   sourced.
 //! * **Producers.** The market tape and the venue symbol are injected
 //!   ([`ShadowExecutionAdapter::observe_market`] — the lake-fed
 //!   `ShadowMarketFeed` in execd — and
@@ -119,23 +121,61 @@ use super::{
     ReconcileObservation,
 };
 
-/// The KR `order-cash` endpoint this adapter builds a body for.
-///
-/// Sourced from `stockbot/execution/brokers/kis_order_client.py` `_ORDER_CASH_PATH`,
-/// which is the only order payload canon in this repository. That module states
-/// its own field names are documentation-sourced and not live-confirmed, so
-/// every name below is `[U]` until one real order confirms the shapes.
+// ─────────────────────────────────────────────── the KIS order-cash request
+//
+// Every value below is read off KIS's official Open API examples, repository
+// `koreainvestment/open-trading-api` at commit
+// `b4e6249714418aa57833d1cbbbced39cbcc5b125` (2026-08-26):
+//
+// * `examples_llm/domestic_stock/order_cash/order_cash.py` — 주식주문(현금)
+//   [v1_국내주식-001]: the path (line 22), the TR ids (103-118), the nine body
+//   keys (120-130) and what each one means (54-64);
+// * `examples_llm/domestic_stock/order_cash/chk_order_cash.py` — a real-env
+//   order routed `excg_id_dvsn_cd="SOR"` (53-54);
+// * `legacy/Sample01/kis_domstk.py` — the superseded request this adapter used
+//   to build: `TTTC0802U`/`TTTC0801U` (31, 33) and a six-key body (50-57), with
+//   `ORD_DVSN` `00` 지정가 / `01` 시장가 (54);
+// * `examples_user/domestic_stock/domestic_stock_functions.py` — the same
+//   order_cash (10146-10204), and the sibling order APIs' 시장가 price `0`
+//   (4057, 10440).
+//
+// The portal page (`apiportal.koreainvestment.com`, …/order-cash) renders only
+// a JavaScript shell, so nothing here comes from it, and no order was ever sent:
+// that KIS accepts this body is `[U]` until one real order confirms it.
+
+/// The KR `order-cash` endpoint (`order_cash.py:22`).
 pub const KIS_ORDER_CASH_PATH: &str = "/uapi/domestic-stock/v1/trading/order-cash";
 
-/// `ORD_DVSN` for a limit order (`kis_order_client.py` `_ORD_DVSN`).
+/// `ORD_DVSN` for a limit order: `00` 지정가 (`kis_domstk.py:54`).
 pub const KIS_ORD_DVSN_LIMIT: &str = "00";
 
-/// `ORD_DVSN` for a market order (`kis_order_client.py` `_ORD_DVSN`).
+/// `ORD_DVSN` for a market order: `01` 시장가 (`kis_domstk.py:54`).
 pub const KIS_ORD_DVSN_MARKET: &str = "01";
 
-/// `ORD_UNPR` a market order carries (`kis_order_client.py`: "market order:
-/// price field is `0`").
+/// `ORD_UNPR` a market order carries: `order_cash` refuses an empty price
+/// (`order_cash.py:96-97`), and the sibling order APIs state `0` for 시장가
+/// (`domestic_stock_functions.py:4057, 10440`).
 const KIS_MARKET_PRICE: &str = "0";
+
+/// `EXCG_ID_DVSN_CD` of every order this venue routes: `KRX`
+/// (`order_cash.py:62`). The Shadow book prices against the KRX tape, so its
+/// orders go to KRX; `SOR` (`chk_order_cash.py:54`) and `NXT` (named for the
+/// sibling order APIs, `domestic_stock_functions.py:10230, 10782`) are a live
+/// router's choice, not this venue's.
+const KIS_EXCG_ID_KRX: &str = "KRX";
+
+/// `SLL_TYPE` of a sell: `01` 일반매도 — "매도유형 (매도주문 시)
+/// (01:일반매도,02:임의매매,05:대차매도)" (`order_cash.py:63`). A buy sends the
+/// key empty, as the official body always carries it (`order_cash.py:34, 128`).
+const KIS_SLL_TYPE_ORDINARY: &str = "01";
+
+/// The real-environment (실전) TR id of a cash buy (`order_cash.py:107`); the
+/// paper (모의) one is `VTTC0012U` (`order_cash.py:114`).
+const KIS_TR_ID_CASH_BUY: &str = "TTTC0012U";
+
+/// The real-environment (실전) TR id of a cash sell (`order_cash.py:105`); the
+/// paper (모의) one is `VTTC0011U` (`order_cash.py:112`).
+const KIS_TR_ID_CASH_SELL: &str = "TTTC0011U";
 
 /// The most events one simulated order may produce.
 ///
@@ -224,12 +264,14 @@ impl AccountObservation {
 /// derives them from the domain `account_id`, and a Shadow deployment states
 /// the non-secret shadow book identity here: the live adapter is where a real
 /// account number belongs (`.claude/rules/security.md`, "비밀 출력 금지").
+///
+/// The TR id is not declared: it is the real-environment id KIS documents for
+/// the side (`TTTC0012U` buy, `TTTC0011U` sell), which is what a live run
+/// sends — so a superseded id cannot be configured into the payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KrOrderRouting {
     cano: String,
     account_product_code: String,
-    tr_id_buy: String,
-    tr_id_sell: String,
 }
 
 impl KrOrderRouting {
@@ -242,14 +284,10 @@ impl KrOrderRouting {
     pub fn new(
         cano: impl Into<String>,
         account_product_code: impl Into<String>,
-        tr_id_buy: impl Into<String>,
-        tr_id_sell: impl Into<String>,
     ) -> Result<KrOrderRouting, DomainError> {
         let routing = KrOrderRouting {
             cano: cano.into(),
             account_product_code: account_product_code.into(),
-            tr_id_buy: tr_id_buy.into(),
-            tr_id_sell: tr_id_sell.into(),
         };
         for (field, value) in [
             ("routing.cano", &routing.cano),
@@ -257,8 +295,6 @@ impl KrOrderRouting {
                 "routing.account_product_code",
                 &routing.account_product_code,
             ),
-            ("routing.tr_id_buy", &routing.tr_id_buy),
-            ("routing.tr_id_sell", &routing.tr_id_sell),
         ] {
             if value.trim().is_empty() {
                 return Err(refuse(field, "must not be blank"));
@@ -268,10 +304,10 @@ impl KrOrderRouting {
     }
 
     /// `tr_id` header for this side.
-    fn tr_id(&self, side: Side) -> &str {
+    const fn tr_id(side: Side) -> &'static str {
         match side {
-            Side::Buy => &self.tr_id_buy,
-            Side::Sell => &self.tr_id_sell,
+            Side::Buy => KIS_TR_ID_CASH_BUY,
+            Side::Sell => KIS_TR_ID_CASH_SELL,
         }
     }
 }
@@ -1751,10 +1787,12 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                 }
                 (OrderKind::Market, _) => (KIS_ORD_DVSN_MARKET, KIS_MARKET_PRICE.to_string()),
             };
+            // The nine keys of the official body, every one always present
+            // (`order_cash.py:120-130`).
             Ok(json!({
                 "path": KIS_ORDER_CASH_PATH,
                 "method": "POST",
-                "tr_id": self.venue.routing.tr_id(order.side()),
+                "tr_id": KrOrderRouting::tr_id(order.side()),
                 "body": {
                     "CANO": self.venue.routing.cano,
                     "ACNT_PRDT_CD": self.venue.routing.account_product_code,
@@ -1762,6 +1800,14 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                     "ORD_DVSN": division,
                     "ORD_QTY": order.qty().raw().to_string(),
                     "ORD_UNPR": price,
+                    "EXCG_ID_DVSN_CD": KIS_EXCG_ID_KRX,
+                    "SLL_TYPE": match order.side() {
+                        Side::Sell => KIS_SLL_TYPE_ORDINARY,
+                        Side::Buy => "",
+                    },
+                    // A stop-limit (스탑지정가) is the one order CNDT_PRIC is
+                    // for (`order_cash.py:64`); nothing here sends one.
+                    "CNDT_PRIC": "",
                 },
             }))
         };

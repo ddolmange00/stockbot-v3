@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use rusqlite::Connection;
+use serde_json::{Value, json};
 use stock_data::cost::KrCostModel;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
@@ -34,9 +35,8 @@ use stock_execution::{
 };
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::execution::{
-    CancelRequest, CrashPoint, ExecutionPlan, KIS_ORD_DVSN_LIMIT, KIS_ORD_DVSN_MARKET,
-    KIS_ORDER_CASH_PATH, KrOrderRouting, MarketSnapshot, ObservationScope, RunLink, RunOpening,
-    ShadowExecutionAdapter, ShadowVenue, TickCommit,
+    CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, MarketSnapshot, ObservationScope,
+    RunLink, RunOpening, ShadowExecutionAdapter, ShadowVenue, TickCommit,
 };
 use stock_host::service::{HostError, HostService, Time};
 use stock_position::{Purpose, Side};
@@ -290,7 +290,7 @@ fn venue_with_quote_tolerance(quote_ns: i64) -> ShadowVenue {
             quote_ns,
         )
         .unwrap(),
-        KrOrderRouting::new("SHADOW-BOOK", "01", "TTTC0802U", "TTTC0801U").unwrap(),
+        KrOrderRouting::new("SHADOW-BOOK", "01").unwrap(),
         0,
         0,
         SESSION_END_NS,
@@ -1276,48 +1276,90 @@ fn tif_expiry_emits_expire_not_fill() {
     );
 }
 
-/// `IMP-80` §10: the payload is the KIS `order-cash` request, field for field,
-/// and two identical runs produce one payload hash and one event stream.
+/// The KR `order-cash` request KIS documents today (`koreainvestment/open-trading-api`
+/// `examples_llm/domestic_stock/order_cash/order_cash.py`, commit `b4e62497`):
+/// the path (line 22), the real-environment TR id of the side (103-107) and the
+/// nine body keys, every one present (120-130) — routed to `KRX` (62), an
+/// ordinary sell `SLL_TYPE` `01` and a buy's empty (63), no condition price (64).
+fn order_cash(tr_id: &str, division: &str, qty: i64, price: &str, sell_type: &str) -> Value {
+    json!({
+        "path": "/uapi/domestic-stock/v1/trading/order-cash",
+        "method": "POST",
+        "tr_id": tr_id,
+        "body": {
+            "CANO": "SHADOW-BOOK",
+            "ACNT_PRDT_CD": "01",
+            "PDNO": "005930",
+            "ORD_DVSN": division,
+            "ORD_QTY": qty.to_string(),
+            "ORD_UNPR": price,
+            "EXCG_ID_DVSN_CD": "KRX",
+            "SLL_TYPE": sell_type,
+            "CNDT_PRIC": "",
+        },
+    })
+}
+
+/// `IMP-80` §10, `plan/LIVE.md` LIVE-1: the would-submit payload is the KIS
+/// `order-cash` request, key for key — a buy on `TTTC0012U`, a sell on
+/// `TTTC0011U` (never the superseded `TTTC0802U`/`TTTC0801U`), `00` with its
+/// price for a limit, `01` at `0` for a market order — and two identical runs
+/// produce one payload hash and one event stream.
 #[test]
 fn same_inputs_produce_identical_events_and_payload_hash() {
+    let book = |at| vec![regular(at, BID, PRICE, 10_000, Quality::Healthy)];
     let run = |intent: &str, limit: Option<Price>| {
         let mut world = World::new();
         let mut adapter = shadow_adapter();
-        let (id, result) = run_buy(&mut world, &mut adapter, intent, SHARES, limit, |at| {
-            vec![regular(at, BID, PRICE, 10_000, Quality::Healthy)]
-        });
+        let (id, result) = run_buy(&mut world, &mut adapter, intent, SHARES, limit, book);
         result.unwrap();
         let payload = world.payload(&id).expect("a shadow order builds a payload");
         (payload, world.events(&id), world.fills(&id))
     };
+    let request = |payload: &str| serde_json::from_str::<Value>(payload).unwrap();
 
     let (payload, events, fills) = run("int-parity", None);
     let (twin_payload, twin_events, twin_fills) = run("int-parity", None);
     assert_eq!(payload, twin_payload, "payload bytes and hash are stable");
     assert_eq!(events, twin_events);
     assert_eq!(fills, twin_fills);
-
-    let body: serde_json::Value = serde_json::from_str(&payload.0).unwrap();
-    assert_eq!(body["path"], KIS_ORDER_CASH_PATH);
-    assert_eq!(body["method"], "POST");
-    assert_eq!(body["tr_id"], "TTTC0802U");
-    assert_eq!(body["body"]["CANO"], "SHADOW-BOOK");
-    assert_eq!(body["body"]["ACNT_PRDT_CD"], "01");
-    assert_eq!(body["body"]["PDNO"], "005930");
-    assert_eq!(body["body"]["ORD_DVSN"], KIS_ORD_DVSN_MARKET);
-    assert_eq!(body["body"]["ORD_QTY"], SHARES.to_string());
-    assert_eq!(body["body"]["ORD_UNPR"], "0", "a market order prices at 0");
     assert_eq!(
-        body["body"].as_object().unwrap().len(),
-        6,
-        "the canon body has exactly six fields"
+        request(&payload.0),
+        order_cash("TTTC0012U", "01", SHARES, "0", "")
     );
 
-    // A limit order states its price and its division, on the same envelope.
-    let ((limit_payload, _), _, _) = run("int-parity-limit", Some(price(995)));
-    let limit_body: serde_json::Value = serde_json::from_str(&limit_payload).unwrap();
-    assert_eq!(limit_body["body"]["ORD_DVSN"], KIS_ORD_DVSN_LIMIT);
-    assert_eq!(limit_body["body"]["ORD_UNPR"], "995");
+    let ((limit, _), _, _) = run("int-parity-limit", Some(price(995)));
+    assert_eq!(
+        request(&limit),
+        order_cash("TTTC0012U", "00", SHARES, "995", "")
+    );
+
+    // A sell of the lot a buy opened.
+    let mut world = World::new();
+    let mut adapter = shadow_adapter();
+    let (bought, result) = run_buy(&mut world, &mut adapter, "int-lot", SHARES, None, book);
+    result.unwrap();
+    assert_eq!(world.order_state(&bought), "FILLED");
+    world.reconcile(&mut adapter);
+    let revision = world.lot_revision("lot-int-lot");
+    let exit = protective_exit(&world, "int-sell", "lot-int-lot", SHARES, revision);
+    let tick = tick_of(&mut world, vec![exit], Vec::new());
+    let now = world.tick();
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+    world.pump();
+    let now = world.reserve();
+    for snapshot in book(now.unix_ns) {
+        adapter.observe_market(&instrument(), snapshot).unwrap();
+    }
+    world.drive("int-sell", &mut adapter, now).unwrap();
+    let (sell, _) = world.payload("int-sell").expect("a sell builds a payload");
+    assert_eq!(
+        request(&sell),
+        order_cash("TTTC0011U", "01", SHARES, "0", "01")
+    );
 }
 
 /// The adapter's own broker answer is `ALL_ORDERS` — the simulated ledger is the
