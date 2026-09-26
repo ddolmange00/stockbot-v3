@@ -88,8 +88,9 @@
 //!   `--artifact-dir` holding all three). All three services now have a
 //!   `[[bin]]` in `stock-host`, so one `--artifact-dir` covers them.
 //! - `python.version`, `python.stockcore_wheel_sha256` — `pyproject.toml` pins
-//!   a range (`>=3.11`), not a version, and the `stockcore` wheel is a maturin
-//!   output.
+//!   the minor (`>=3.12,<3.13`), not the patch release, so the operator names
+//!   it and anything but `3.12.N` is refused; the `stockcore` wheel is a
+//!   maturin output.
 //! - `ui.asset_manifest_sha256` — the desk build is `vite-plugin-singlefile`
 //!   and emits no asset manifest.
 //!
@@ -261,6 +262,25 @@ fn parse(input: impl Iterator<Item = String>) -> Result<Option<Args>> {
 
 fn required<T>(slot: Option<T>, key: &str) -> Result<T> {
     slot.ok_or_else(|| format!("missing {key}\n{USAGE}").into())
+}
+
+/// The interpreter the release runs on, as `python --version` prints it.
+///
+/// `pyproject.toml` pins `requires-python = ">=3.12,<3.13"` and `uv.lock`
+/// resolves `==3.12.*` (GPT-AUTO-CHECK 0065-A P1-3), so a bundle may only
+/// record a 3.12 patch release: `3.12.N`. Anything else — 3.11, 3.13, a bare
+/// `3.12` or a range — is a manifest that names an interpreter the lock was
+/// not resolved for.
+fn python_version(value: String) -> Result<String> {
+    let patch = value.strip_prefix("3.12.").unwrap_or_default();
+    if patch.is_empty() || !patch.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "--python-version {value:?}: this release is pinned to CPython 3.12.x \
+             (pyproject.toml requires-python, uv.lock)"
+        )
+        .into());
+    }
+    Ok(value)
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -544,7 +564,7 @@ fn run() -> Result<u8> {
                 "stock-surface", "rust.stock_surface_sha256", "--stock-surface")?,
         },
         "python": {
-            "version": required(args.python_version, "--python-version")?,
+            "version": python_version(required(args.python_version, "--python-version")?)?,
             "uv_lock_sha256": repo_digest(&repo, UV_LOCK)?,
             "stockcore_wheel_sha256": operator_digest(
                 args.stockcore_wheel.as_ref(),

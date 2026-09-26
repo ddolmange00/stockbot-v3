@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "stockbot-v3"
 version = "3.0.0"
-requires-python = ">=3.11"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     # Discord
     "discord.py>=2.3",
@@ -109,7 +109,7 @@ indent-style = "space"
 # the ReleaseBundle `python.version` axis). Restricting the resolution forks keeps
 # uv.lock a single inventory, which is what pip-audit (`-r`, one version per name)
 # and the supply-chain evidence bind against.
-environments = ["python_version >= '3.12' and sys_platform == 'win32'"]
+environments = ["python_version == '3.12' and sys_platform == 'win32'"]
 
 [tool.mypy]
 python_version = "3.11"

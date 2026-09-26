@@ -314,6 +314,26 @@ fn a_missing_lock_is_refused_by_path() {
     assert!(!out.exists());
 }
 
+/// GPT-AUTO-CHECK 0065-A P1-3: the lock is resolved for CPython 3.12 only, so
+/// the manifest may only name a 3.12 patch release.
+#[test]
+fn a_python_version_outside_3_12_is_refused() {
+    let fixture = Fixture::new(true);
+    for version in ["3.11.9", "3.13.0", "3.12", ">=3.11", "3.12.x"] {
+        let out = fixture.root.join("manifest.json");
+        let mut arguments = fixture.arguments(&out);
+        let at = arguments
+            .iter()
+            .position(|argument| argument == "--python-version")
+            .unwrap();
+        arguments[at + 1] = version.to_string();
+        let output = fixture.run(&arguments);
+        assert_eq!(output.status.code(), Some(2), "{version}: {}", stderr(&output));
+        assert!(stderr(&output).contains("3.12.x"), "{version}");
+        assert!(!out.exists(), "{version}: a refused run must write nothing");
+    }
+}
+
 #[test]
 fn axes_without_a_producer_are_refused_by_name() {
     refuses_without("--stockcore-wheel", "python.stockcore_wheel_sha256");
