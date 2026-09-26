@@ -349,6 +349,7 @@ def snapshot_for_commit(
     *,
     coverage: str | None = None,
     statuses: Mapping[str, str] | None = None,
+    extra_markers: Sequence[str] = (),
 ) -> LakeSnapshot:
     """커밋할 스냅샷을 만든다 — 기간 파티션이라 기존 세대를 읽어 합쳐야 한다.
 
@@ -357,7 +358,8 @@ def snapshot_for_commit(
     읽어 `merge_with_committed` 로 합치고, 계보도 합집합으로 이어받는다.
 
     `coverage` 는 이번 수집의 ``coverage:`` 표지, `statuses` 는 행이 없는 봉(`instrument_id` →
-    `NO_TRADE`·`MISSING`)이다. 표지도 계보에 들어간다. 커밋된 세대와 대조한다:
+    `NO_TRADE`·`MISSING`)이다. `extra_markers` 는 그 밖의 표지(여러 날을 한 번에 넣는 기준지수 이력의
+    날짜별 ``coverage:``, `jobs/ingest_benchmarks.py`)다. 표지도 계보에 들어간다. 커밋된 세대와 대조한다:
 
     * 이미 행(체결)이 있는 봉을 이번에 `NO_TRADE` 라고 하면 [`BarConflictError`] — `bars.v1` 은 가격
       없는 revision 을 쓸 수 없어 정정으로 표현할 방법이 없고, 조용히 한쪽을 고르지 않는다.
@@ -385,7 +387,7 @@ def snapshot_for_commit(
     day_ts = session_open_ns(market, date_iso)
     if current is None:
         merged = merge_with_committed([], rows)
-        markers = _markers(timeframe, date_iso, coverage, statuses)
+        markers = sorted({*_markers(timeframe, date_iso, coverage, statuses), *extra_markers})
         return LakeSnapshot(
             rows=merged.rows,
             source_revisions=sorted(set(revisions) | set(markers)),
@@ -435,7 +437,7 @@ def snapshot_for_commit(
             and committed_statuses.get((timeframe, date_iso, instrument)) == BAR_STATUS_NO_TRADE
         ):
             revised.append(f"{instrument} {day_ts}: NO_TRADE → 체결 r{row['revision']}")
-    markers = _markers(timeframe, date_iso, coverage, statuses)
+    markers = sorted({*_markers(timeframe, date_iso, coverage, statuses), *extra_markers})
     new_markers = set(markers) - committed_lineage
     lineage = sorted(committed_lineage | set(revisions) | set(markers))
     if merged.added_rows > 0 or new_markers:

@@ -343,6 +343,8 @@ def kr_argv(tmp_path: Path, *extra: str) -> list[str]:
         str(tmp_path / "state"),
         "--api-key-env",
         "KRX_TEST_KEY",
+        # 기준지수(KOSPI)는 `test_stockbot_io_benchmarks.py` 가 다룬다 — 여기는 종목 일봉만.
+        "--no-benchmarks",
         *extra,
     ]
 
@@ -457,6 +459,7 @@ def test_daily_entry_point_refills_only_the_missing_us_symbols(tmp_path: Path) -
         str(tmp_path / "state"),
         "--universe",
         str(universe),
+        "--no-benchmarks",
     ]
     clock = Clock(US_NOW)
     run = {"now_ns": clock, "environ": QUOTE_ENV, "sessions": us_sessions, "sleep": lambda _s: None}
@@ -529,6 +532,7 @@ def test_a_migrated_day_with_some_symbols_gets_only_the_blanks(tmp_path: Path) -
                 str(tmp_path / "state"),
                 "--universe",
                 str(universe),
+                "--no-benchmarks",
             ],
             client=client,
             now_ns=Clock(US_NOW),

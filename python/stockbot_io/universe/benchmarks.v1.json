@@ -1,0 +1,23 @@
+{
+ "schema": "stockbot_benchmarks.v1",
+ "version": "1.0.0",
+ "note": "Each market's market-direction benchmark (STRATEGY §7-2, BENCHMARK.MA50_MA200) as D1 bars in the canonical lake. Context, not universe: never a scan-universe or shadow_config instruments[] member; shadow_config runner.derivations.benchmarks names the same instrument_id.",
+ "benchmarks": [
+  {
+   "market": "KR",
+   "instrument_id": "KOSPI",
+   "name": "KOSPI composite index",
+   "source": "kis_index_daily",
+   "kis_index_code": "0001",
+   "precedent": "legacy stockbot/markets/kr/market_context/kospi_regime_feed.py index code 0001; python/stockbot_io/providers/kr/kis_market_context.py FHPUP02120000 0001"
+  },
+  {
+   "market": "US",
+   "instrument_id": "SPY",
+   "name": "SPDR S&P 500 ETF Trust",
+   "source": "kis_overseas_dailyprice",
+   "kis_excd": "AMS",
+   "precedent": "legacy stockbot/markets/us/us_index_history.py US_BENCHMARK_SYMBOL SPY / US_BENCHMARK_EXCD AMS (live call recorded in stockbot/markets/us/sources/kis_us_realtime.py: rsym DAMSSPY)"
+  }
+ ]
+}

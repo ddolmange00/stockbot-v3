@@ -1,0 +1,408 @@
+"""시장 방향 기준지수(KR `KOSPI` · US `SPY`) 일봉 — `jobs/ingest_benchmarks.py` · `scripts/ops/ingest_daily.py`.
+
+전부 오프라인이다: KIS·KRX 는 `httpx.MockTransport`, lake·state 는 `tmp_path`, 시계와 거래일 표는 주입한다.
+
+고정하는 계약:
+
+* 기준지수는 커밋된 목록(`universe/benchmarks.v1.json`)의 한 종목 — 스캔 유니버스에 없다
+* 이력 채움 = `--to` 이하 최근 N 거래일, 페이지를 거슬러(100행) 받고 월 파티션마다 커밋, 날짜마다 coverage 표지
+* 재실행 = 새 세대 없음 · 끝 날짜 뒤 행·휴장일 채움(전부 0) 행은 봉이 아니다
+* 매일 진입점 = 종목 일봉 뒤에 기준지수가 빠진 날만 받고, 기준지수 행은 종목 "있는 날" 판정에 세지 않는다
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+_REPO = Path(__file__).resolve().parents[2]
+if str(_REPO / "python") not in sys.path:
+    sys.path.insert(0, str(_REPO / "python"))
+
+import stockcore  # noqa: E402
+from stockbot_io.jobs.ingest_benchmarks import main  # noqa: E402
+from stockbot_io.normalize.bars import bar_coverage_of, session_open_ns  # noqa: E402
+from stockbot_io.universe import load_benchmarks, load_universe  # noqa: E402
+
+QUOTE_ENV = {
+    "KIS_QUOTE_APP_KEY": "fictional-app-key",
+    "KIS_QUOTE_APP_SECRET": "fictional-app-secret",
+    "KIS_QUOTE_ENV": "prod",
+    "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
+}
+INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-index-daily-price"
+US_PATH = "/uapi/overseas-price/v1/quotations/dailyprice"
+#: 2026-09-23 19:00 KST.
+KR_NOW = int(datetime(2026, 9, 23, 10, 0, tzinfo=UTC).timestamp()) * 10**9
+#: 2026-09-25 17:00 EDT.
+US_NOW = int(datetime(2026, 9, 25, 21, 0, tzinfo=UTC).timestamp()) * 10**9
+
+
+class Clock:
+    def __init__(self, start: int) -> None:
+        self.now = start
+
+    def __call__(self) -> int:
+        self.now += 1_000_000
+        return self.now
+
+
+def weekdays_until(end: date, count: int) -> list[date]:
+    """`end` 이하 평일 `count` 개, 오름차순 — 테스트 거래일 표."""
+    out: list[date] = []
+    day = end
+    while len(out) < count:
+        if day.weekday() < 5:
+            out.append(day)
+        day -= timedelta(days=1)
+    return sorted(out)
+
+
+def index_row(day: date, *, zero: bool = False) -> dict[str, str]:
+    if zero:
+        return {
+            "stck_bsop_date": day.strftime("%Y%m%d"),
+            "bstp_nmix_prpr": "0",
+            "bstp_nmix_oprc": "0",
+            "bstp_nmix_hgpr": "0",
+            "bstp_nmix_lwpr": "0",
+            "acml_vol": "0",
+            "acml_tr_pbmn": "0",
+        }
+    base = 2600 + day.toordinal() % 50
+    return {
+        "stck_bsop_date": day.strftime("%Y%m%d"),
+        "bstp_nmix_prpr": f"{base}.12",
+        "bstp_nmix_oprc": f"{base - 5}.00",
+        "bstp_nmix_hgpr": f"{base + 10}.50",
+        "bstp_nmix_lwpr": f"{base - 10}.25",
+        "acml_vol": "450123",
+        "acml_tr_pbmn": "9000000",
+    }
+
+
+def spy_row(day: date) -> dict[str, str]:
+    return {
+        "xymd": day.strftime("%Y%m%d"),
+        "clos": "658.2100",
+        "open": "655.0000",
+        "high": "660.0000",
+        "low": "654.1000",
+        "tvol": "61000000",
+        "tamt": "40150000000",
+    }
+
+
+def kis_handler(
+    index_days: list[date],
+    *,
+    zero_days: frozenset[date] = frozenset(),
+    spy_days: list[date] | None = None,
+    seen: list[httpx.Request] | None = None,
+    krx: Any = None,
+):
+    """토큰 발급 · KIS 업종 일별(끝 날짜 이하 최근 100행, 최신순) · 해외 일봉 · (선택) KRX."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/oauth2/tokenP":
+            return httpx.Response(
+                200, json={"access_token": "fictional-token", "expires_in": 86_400}
+            )
+        if seen is not None:
+            seen.append(request)
+        if path.startswith("/svc/apis/") and krx is not None:
+            return krx(request)
+        if path == INDEX_PATH:
+            end = datetime.strptime(request.url.params["FID_INPUT_DATE_1"], "%Y%m%d").date()
+            days = sorted((d for d in index_days if d <= end), reverse=True)[:100]
+            rows = [index_row(d, zero=d in zero_days) for d in days]
+            return httpx.Response(200, json={"rt_cd": "0", "output1": {}, "output2": rows})
+        if path == US_PATH:
+            end = datetime.strptime(request.url.params["BYMD"], "%Y%m%d").date()
+            days = sorted((d for d in (spy_days or []) if d <= end), reverse=True)[:100]
+            return httpx.Response(
+                200,
+                json={
+                    "rt_cd": "0",
+                    "output1": {"rsym": "DAMSSPY", "zdiv": "4", "nrec": str(len(days))},
+                    "output2": [spy_row(d) for d in days],
+                },
+            )
+        return httpx.Response(404, json={})
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def kr_argv(tmp_path: Path, *extra: str, to: str = "2026-09-23") -> list[str]:
+    return [
+        "--market",
+        "KR",
+        "--to",
+        to,
+        "--lake-root",
+        str(tmp_path / "canonical"),
+        "--token-cache-dir",
+        str(tmp_path / "state"),
+        *extra,
+    ]
+
+
+def all_rows(lake_root: Path, market: str, months: list[str]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for month in months:
+        rows += stockcore.lake_read_bars(str(lake_root), market, "D1", f"{month}-01")["rows"]
+    return rows
+
+
+# ── 목록 ────────────────────────────────────────────────────────────────────
+
+
+def test_committed_benchmarks_are_kospi_and_spy_outside_the_scan_universe() -> None:
+    benchmarks = load_benchmarks()
+    kr, us = benchmarks["KR"], benchmarks["US"]
+    assert (kr.instrument_id, kr.source, kr.kis_index_code) == ("KOSPI", "kis_index_daily", "0001")
+    assert (us.instrument_id, us.source, us.kis_excd) == ("SPY", "kis_overseas_dailyprice", "AMS")
+    # 종목 티커와 겹치지 않는다(KR 종목 = 6자리 숫자) · 기준지수는 스캔 유니버스 밖이다.
+    assert not kr.instrument_id.isdigit()
+    assert "SPY" not in load_universe().symbols()
+
+
+# ── 이력 채움 ────────────────────────────────────────────────────────────────
+
+
+def test_kospi_history_fills_the_requested_sessions_across_months(tmp_path: Path) -> None:
+    end = date(2026, 9, 23)
+    days = weekdays_until(end + timedelta(days=5), 260)  # 원천 표에는 끝 날짜 뒤 날도 있다
+    holiday = date(2026, 9, 17)  # 휴장일 채움(전부 0) — 봉이 아니다
+    seen: list[httpx.Request] = []
+    with kis_handler(days, zero_days=frozenset({holiday}), seen=seen) as client:
+        code = main(
+            kr_argv(tmp_path, "--history-sessions", "210"),
+            client=client,
+            now_ns=Clock(KR_NOW),
+            environ=QUOTE_ENV,
+            sleep=lambda _s: None,
+        )
+    assert code == 0
+    # 100행 페이지를 거슬러 세 장(100 + 100 + 10 이상), 커서 = 앞 페이지의 가장 오래된 날 - 1일.
+    cursors = [r.url.params["FID_INPUT_DATE_1"] for r in seen]
+    assert cursors[0] == "20260923" and len(cursors) == 3
+    assert all(r.url.params["FID_INPUT_ISCD"] == "0001" for r in seen)
+    assert all(r.headers["tr_id"] == "FHPUP02120000" for r in seen)
+
+    lake_root = tmp_path / "canonical"
+    expected_days = [d for d in days if d <= end and d != holiday][-210:]
+    months = sorted({d.strftime("%Y-%m") for d in expected_days})
+    rows = all_rows(lake_root, "KR", months)
+    got = sorted(r["ts_ns"] for r in rows)
+    assert got == [session_open_ns("KR", d.isoformat()) for d in expected_days]
+    sample = rows[0]
+    assert sample["instrument_id"] == "KOSPI" and sample["source_id"] == "kis_index_daily"
+    assert sample["price_scale"] == 2 and sample["turnover"] is None
+    assert sample["quality"] == "HEALTHY" and sample["volume"] == 450_123
+    # 날짜마다 coverage 표지가 같은 커밋에 있다.
+    september = stockcore.lake_read_bars(str(lake_root), "KR", "D1", "2026-09-01")
+    covered = bar_coverage_of(september["source_revisions"]).coverage
+    assert ("D1", "2026-09-23") in covered and ("D1", "2026-09-17") not in covered
+    ((source, scope),) = covered[("D1", "2026-09-23")]
+    assert source == "kis_index_daily" and scope.startswith("LISTED:1:")
+
+    # 매일 갱신(작은 N)으로 다시 돌려도 새 세대는 없다.
+    generations = {
+        m: stockcore.lake_current_generation(str(lake_root), "bars", f"market=KR/tf=D1/period={m}")
+        for m in months
+    }
+    with kis_handler(days, zero_days=frozenset({holiday})) as client:
+        assert (
+            main(
+                kr_argv(tmp_path, "--history-sessions", "5"),
+                client=client,
+                now_ns=Clock(KR_NOW + 10**12),
+                environ=QUOTE_ENV,
+                sleep=lambda _s: None,
+            )
+            == 0
+        )
+    for month, generation in generations.items():
+        partition = f"market=KR/tf=D1/period={month}"
+        assert stockcore.lake_current_generation(str(lake_root), "bars", partition) == generation
+
+
+def test_spy_history_uses_ams_and_raw_prices(tmp_path: Path) -> None:
+    days = weekdays_until(date(2026, 9, 25), 30)
+    seen: list[httpx.Request] = []
+    with kis_handler([], spy_days=days, seen=seen) as client:
+        code = main(
+            [
+                "--market",
+                "US",
+                "--to",
+                "2026-09-25",
+                "--lake-root",
+                str(tmp_path / "canonical"),
+                "--token-cache-dir",
+                str(tmp_path / "state"),
+                "--history-sessions",
+                "260",
+            ],
+            client=client,
+            now_ns=Clock(US_NOW),
+            environ=QUOTE_ENV,
+            sleep=lambda _s: None,
+        )
+    assert code == 0
+    (request,) = seen  # 30행 < 100 — 이력의 끝이므로 한 장
+    assert (request.url.params["EXCD"], request.url.params["SYMB"]) == ("AMS", "SPY")
+    assert request.url.params["MODP"] == "0"
+    rows = all_rows(tmp_path / "canonical", "US", ["2026-08", "2026-09"])
+    assert len(rows) == 30 and {r["instrument_id"] for r in rows} == {"SPY"}
+    assert rows[-1]["ts_ns"] == session_open_ns("US", "2026-09-25")  # 09:30 America/New_York
+    assert rows[-1]["close"] == 6_582_100 and rows[-1]["price_scale"] == 4
+
+
+def test_a_session_that_has_not_closed_is_not_fetched(tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+    before_close = int(datetime(2026, 9, 23, 5, 0, tzinfo=UTC).timestamp()) * 10**9  # 14:00 KST
+    with kis_handler(weekdays_until(date(2026, 9, 23), 10), seen=seen) as client:
+        code = main(kr_argv(tmp_path), client=client, now_ns=Clock(before_close), environ=QUOTE_ENV)
+    assert code == 2 and seen == []
+
+
+def test_a_wrong_venue_answering_empty_prices_fails_the_run(tmp_path: Path) -> None:
+    """거래소 코드가 틀리면 KIS 는 성공 + 빈 문자열을 준다 — 0 이나 결손으로 접지 않고 실패한다."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86_400})
+        empty = dict.fromkeys(("clos", "open", "high", "low", "tvol", "tamt"), "")
+        return httpx.Response(
+            200, json={"rt_cd": "0", "output1": {}, "output2": [{"xymd": "20260925", **empty}]}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        code = main(
+            [
+                "--market",
+                "US",
+                "--to",
+                "2026-09-25",
+                "--lake-root",
+                str(tmp_path / "canonical"),
+                "--token-cache-dir",
+                str(tmp_path / "state"),
+            ],
+            client=client,
+            now_ns=Clock(US_NOW),
+            environ=QUOTE_ENV,
+        )
+    assert code == 2
+    assert not (tmp_path / "canonical").exists()
+
+
+# ── 매일 진입점 ──────────────────────────────────────────────────────────────
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location(
+        "ingest_daily_bench_under_test", _REPO / "scripts" / "ops" / "ingest_daily.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ingest_daily = _load_script()
+KR_DAYS = [date(2026, 9, 22), date(2026, 9, 23)]
+
+
+def kr_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
+    close = lambda d: int(datetime(d.year, d.month, d.day, 6, 30, tzinfo=UTC).timestamp()) * 10**9  # noqa: E731
+    return [(d, close(d)) for d in KR_DAYS if start <= d <= end]
+
+
+def krx_boards(request: httpx.Request) -> httpx.Response:
+    bas_dd = request.url.params["basDd"]
+    rows = []
+    if request.url.path.endswith("stk_bydd_trd"):
+        rows = [
+            {
+                "BAS_DD": bas_dd,
+                "ISU_CD": "005930",
+                "TDD_OPNPRC": "100",
+                "TDD_HGPRC": "110",
+                "TDD_LWPRC": "90",
+                "TDD_CLSPRC": "105",
+                "ACC_TRDVOL": "10",
+                "ACC_TRDVAL": "1000",
+            }
+        ]
+    return httpx.Response(200, json={"OutBlock_1": rows})
+
+
+def test_daily_run_keeps_kospi_fresh_without_it_counting_as_a_stock_day(tmp_path: Path) -> None:
+    index_days = weekdays_until(date(2026, 9, 23), 40)
+    env = {**QUOTE_ENV, "KRX_TEST_KEY": "fictional-krx-key"}
+    argv = [
+        "--market",
+        "KR",
+        "--lake-root",
+        str(tmp_path / "canonical"),
+        "--state-dir",
+        str(tmp_path / "state"),
+        "--api-key-env",
+        "KRX_TEST_KEY",
+    ]
+    clock = Clock(KR_NOW)
+    run = {"now_ns": clock, "environ": env, "sessions": kr_sessions, "sleep": lambda _s: None}
+
+    # 기준지수만 먼저 들어간 lake — 그 날들이 종목 일봉 "있는 날"이 되면 안 된다.
+    with kis_handler(index_days) as client:
+        assert (
+            main(
+                kr_argv(tmp_path, "--history-sessions", "30"),
+                client=client,
+                **{k: run[k] for k in ("now_ns", "environ", "sleep")},
+            )
+            == 0
+        )
+
+    seen: list[httpx.Request] = []
+    with kis_handler(index_days, seen=seen, krx=krx_boards) as client:
+        assert ingest_daily.main(argv, client=client, **run) == 0
+    paths = [r.url.path for r in seen]
+    assert any(p.startswith("/svc/apis/") for p in paths), "종목 일봉은 여전히 받는다"
+    assert INDEX_PATH not in paths, "창 안 기준지수 봉이 다 있으면 부르지 않는다"
+    rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-23")["rows"]
+    day = session_open_ns("KR", "2026-09-23")
+    assert {r["instrument_id"] for r in rows if r["ts_ns"] == day} == {"005930", "KOSPI"}
+
+    # 새 거래일이 오면 기준지수도 그날만큼 받는다.
+    KR_DAYS.append(date(2026, 9, 24))
+    try:
+        later = [*index_days, date(2026, 9, 24)]
+        seen.clear()
+        run["now_ns"] = Clock(KR_NOW + 86_400 * 10**9)
+        with kis_handler(later, seen=seen, krx=krx_boards) as client:
+            assert ingest_daily.main(argv, client=client, **run) == 0
+        (index_call,) = [r for r in seen if r.url.path == INDEX_PATH]
+        assert index_call.url.params["FID_INPUT_DATE_1"] == "20260924"
+        rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-24")[
+            "rows"
+        ]
+        assert session_open_ns("KR", "2026-09-24") in {
+            r["ts_ns"] for r in rows if r["instrument_id"] == "KOSPI"
+        }
+    finally:
+        KR_DAYS.pop()
+    log = next((tmp_path / "state" / "logs" / "ingest_daily").glob("KR-*.log")).read_text(
+        encoding="utf-8"
+    )
+    assert "fictional-app-secret" not in log and json.dumps(env) not in log
