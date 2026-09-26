@@ -2,13 +2,17 @@
 
     spawn → provider 하나만 load → fetch → normalize → lake commit → manifest → exit
 
-재시도는 하지 않는다(스케줄러 소관). 종료코드는 세 가지다.
+재시도는 하지 않는다(스케줄러 소관). 종료코드는 네 가지다.
 
 ===== ===============================================================
-0     커밋 성공, dry-run 성공, 또는 `--allow-empty` 로 선언한 0행
-2     provider·정규화 실패(HTTP·응답 형식·행 계약·API 키 부재·설명 없는 0행)
-3     lake 실패(CAS 패배·schema 불일치·I/O·quarantine)
+0     커밋 성공, 재관측(새 행·표지 없음), dry-run 성공, 또는 `--allow-empty` 로 선언한 0행
+2     provider·정규화 실패(HTTP·응답 형식·행 계약·자격 부재·설명 없는 0행·마감 전 거래일)
+3     lake 실패(CAS 패배·schema 불일치·I/O·quarantine·정정으로 설명되지 않는 충돌)
+4     커밋은 했지만 결손 종목이 `--max-missing` 보다 많다(부분 수집 — 나중에 다시 돌리면 채운다)
 ===== ===============================================================
+
+provider 는 둘이다(`_PROVIDERS`): ``krx`` = KRX Open API 보드 전체(KR, `AUTH_KEY`) · ``kis_us`` = KIS 해외
+기간별시세(US, 시세 전용 `KIS_QUOTE_*` 키, 커밋된 유니버스 파일의 종목·거래소).
 
 파티션은 거래일이 아니라 **기간**이다 — `D1` = 한 달(`stock_domain::lake::bars_period`). 같은
 달의 이전 거래일이 이미 커밋돼 있으므로 커밋은 누적 스냅샷이다: 기존 세대를 읽어 이번 행과 합친
@@ -19,16 +23,24 @@
 실측 16.9×(`docs/research/2026-09-21-lake-partition-bench/` §결론 4). 단 **현재 `--pin-evidence`와 별도 trusted
 `--pin-binding-sha256` 없이는 gc가 돌지 않는다** — replay·trial 이 이름한 세대를 모르는 채로 지우지 않기 위해서다.
 gc 결과·건너뛴 사유는 manifest 의 `gc` 필드에 남고, **gc 실패는 수집 성공을 뒤집지 않는다**
-(데이터는 이미 durable, 종료코드 0 유지).
+(데이터는 이미 durable, 종료코드 유지).
 
-멱등: 같은 거래일을 다시 돌리면 새 행이 0개이므로 `expected_prev = CURRENT - 1` 로 커밋해 lake 의
-재시도 경로에 들어간다. 바이트와 계보가 같으면 **같은 generation** 이 돌아오고 새 세대는 생기지
-않는다. 이미 커밋된 봉이 다른 값으로 다시 오면 `BarConflictError` 로 거부한다(정정은 revision 을
-올려야 한다, `IMP-50-DATA.md` §9). 이 규칙은 `rust/stock-migrate/src/bars.rs` 의 이관기와 같다.
+정정: 같은 원천이 이미 커밋된 봉을 다른 값으로 다시 주면 기존 행은 그대로 두고 `revision + 1` 행을
+이번 수신 시각으로 덧붙인다(`normalize.bars.merge_with_committed`, IMP-50 §8·§9). manifest 의
+`revised_bars` 가 무엇이 어떻게 바뀌었는지 말한다. 다른 원천의 다른 값은 거부(종료코드 3)다.
 
-API 키는 `--api-key-env` 가 지목한 환경변수에서만 읽는다. env 파일을 로드하지 않고
-(`.claude/rules/security.md` "load_dotenv 기본 탐색 금지"), 값은 로그·manifest·예외 메시지 어디에도
-넣지 않는다.
+체결 없음·결손: `bars.v1` 가격 열은 non-nullable 이라 행이 될 수 없으므로, 같은 커밋의 generation
+계보(`source_revisions`)에 표지로 남는다 — ``coverage:D1:<date>:<source>:<scope>`` 한 줄(그날을 수집했다)
+과 ``bar-status:D1:<date>:NO_TRADE|MISSING:<instrument_id>``(`normalize.bars` 표지 규칙). job manifest 가
+아니라 세대 자체가 말하므로 lake reader 가 job 기록 없이 구분한다.
+
+멱등: 같은 거래일을 다시 돌려 새 행도 새 표지도 없으면 두 경우다. 응답 계보가 이미 세대에 있으면
+`expected_prev = CURRENT - 1` 로 커밋해 lake 의 재시도 경로에 들어간다 — 바이트와 계보가 같으면 **같은
+generation** 이 돌아온다. 응답 바이트만 달라 계보가 새로우면(행은 같은데 원문의 다른 칸이 바뀐 경우)
+커밋하지 않는다 — 행을 만들지 않은 계보는 세대에 넣지 않고 manifest `skipped` 에 남긴다.
+
+자격은 환경변수 **이름**으로만 받는다(KRX = `--api-key-env`, KIS = `KIS_QUOTE_*`). env 파일을 로드하지
+않고(`load_dotenv` 기본 탐색 금지), 값은 로그·manifest·예외 메시지 어디에도 넣지 않는다.
 
 `--symbol-master <lake-root>` 를 주면 provider 심볼을 커밋된 symbol master(S8 E-5b)로 판정해
 불투명 영구 `instrument_id` 로 바꿔 쓴다. 판정이 UNKNOWN·AMBIGUOUS 인 심볼은 **커밋에서 빠지고**
@@ -43,8 +55,8 @@ import argparse
 import os
 import sys
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -58,12 +70,25 @@ from ..manifest import (
     run_partition_gc,
     write_manifest,
 )
-from ..normalize.bars import BarConflictError, merge_with_committed
+from ..normalize.bars import (
+    BAR_STATUS_MISSING,
+    BAR_STATUS_NO_TRADE,
+    COVERAGE_SCOPE_ALL,
+    BarConflictError,
+    bar_coverage_of,
+    bar_status_marker,
+    coverage_marker,
+    listed_scope,
+    merge_with_committed,
+    session_close_ns,
+    session_open_ns,
+)
 from ..providers.base import ProviderAdapter, ProviderError, RawRequest, source_revisions
 
 EXIT_OK = 0
 EXIT_PROVIDER = 2
 EXIT_LAKE = 3
+EXIT_PARTIAL = 4
 
 DATASET = "bars"
 #: 기본 id 표기 — provider 심볼 그대로. 오늘 디스크의 모든 세대가 이 표기다.
@@ -96,7 +121,15 @@ _DOMAIN_PREFIX = f"lake/canonical/{DATASET}/"
 #: provider id → (market, timeframe, version). provider 모듈은 `_build_provider` 안에서만
 #: import 해 프로세스가 고른 하나만 싣는다(§17: "24h worker 에 모든 provider 를 import 시키지
 #: 않는다"). 여기 적힌 version 은 provider 객체의 `version` 과 대조하므로 갈라지면 즉시 드러난다.
-_PROVIDERS: dict[str, tuple[str, str, str]] = {"krx": ("KR", "D1", "1.0.0")}
+_PROVIDERS: dict[str, tuple[str, str, str]] = {
+    "krx": ("KR", "D1", "1.0.0"),
+    "kis_us": ("US", "D1", "1.0.0"),
+}
+#: provider id → 기본 writer id(`--writer-id` 생략 시).
+_WRITER_IDS: dict[str, str] = {
+    "krx": "stockbot_io.krx_daily",
+    "kis_us": "stockbot_io.kis_us_daily",
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -107,15 +140,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--provider", required=True, choices=sorted(_PROVIDERS))
     parser.add_argument("--market", required=True, help="시장 코드(KR·US)")
-    parser.add_argument("--date", required=True, help="거래일 YYYY-MM-DD")
+    parser.add_argument("--date", required=True, help="거래일 YYYY-MM-DD(그 시장 현지 날짜)")
     parser.add_argument("--lake-root", required=True, help="lake 루트 디렉터리")
     parser.add_argument("--symbols", default=None, help="쉼표 구분 종목 목록(생략 = 전체)")
     parser.add_argument(
         "--api-key-env",
         default="KRX_OPENAPI_KEY",
-        help="API 키를 담은 환경변수 이름(값이 아니라 이름)",
+        help="krx: API 키를 담은 환경변수 이름(값이 아니라 이름)",
     )
-    parser.add_argument("--writer-id", default="stockbot_io.krx_daily")
+    parser.add_argument(
+        "--token-cache-dir",
+        default=None,
+        help="kis_us: KIS 토큰 캐시 디렉터리(필수 — 레거시와 같은 파일·잠금으로 발급 한도를 나눠 쓴다)",
+    )
+    parser.add_argument(
+        "--universe",
+        default=None,
+        help="kis_us: 유니버스 파일(stockbot_universe.v1). 생략 = 커밋된 US 기본 유니버스",
+    )
+    parser.add_argument(
+        "--max-missing",
+        type=int,
+        default=0,
+        help="결손 종목이 이 수를 넘으면 커밋 뒤 종료코드 4(기본 0)",
+    )
+    parser.add_argument("--writer-id", default=None)
     parser.add_argument(
         "--symbol-master",
         default=None,
@@ -152,18 +201,45 @@ def bars_partition(market: str, timeframe: str, date_iso: str) -> str:
     return domain_path[len(_DOMAIN_PREFIX) :]
 
 
-def _build_provider(
-    name: str,
-    *,
-    api_key: str,
-    client: httpx.Client,
-    now_ns: Callable[[], int],
-) -> ProviderAdapter:
+@dataclass
+class _ProviderContext:
+    """provider 를 만드는 데 필요한 것 — 자격은 provider 마다 다르다."""
+
+    client: httpx.Client
+    now_ns: Callable[[], int]
+    environ: Mapping[str, str]
+    sleep: Callable[[float], None]
+    api_key: str = ""
+    token_cache_dir: Path | None = None
+    venues: dict[str, str] = field(default_factory=dict)
+    #: KIS 클라이언트(토큰 사실을 manifest 에 남기려고 보관).
+    kis: Any = None
+
+
+def _token_of(ctx: _ProviderContext) -> dict[str, Any] | None:
+    """KIS 토큰 사실(새로 발급했는가 · 캐시에 못 쓴 사유). KIS 를 쓰지 않는 provider 는 None."""
+    if ctx.kis is None:
+        return None
+    return {"issued": ctx.kis.issued_token, "cache_error": ctx.kis.cache_error}
+
+
+def _build_provider(name: str, ctx: _ProviderContext) -> ProviderAdapter:
     """고른 provider 하나만 import 해서 만든다."""
     if name == "krx":
         from ..providers.kr.krx_daily import KrxDailyProvider
 
-        return KrxDailyProvider(api_key, client, now_ns=now_ns)
+        return KrxDailyProvider(ctx.api_key, ctx.client, now_ns=ctx.now_ns)
+    if name == "kis_us":
+        from ..providers.kis import KisQuoteClient, QuoteCredentials
+        from ..providers.us.kis_daily import KisUsDailyProvider
+
+        ctx.kis = KisQuoteClient(
+            QuoteCredentials.from_env(ctx.environ),
+            ctx.client,
+            token_cache_dir=ctx.token_cache_dir,
+            sleep=ctx.sleep,
+        )
+        return KisUsDailyProvider(ctx.kis, ctx.venues, now_ns=ctx.now_ns)
     raise ProviderError(f"알 수 없는 provider: {name}")
 
 
@@ -215,6 +291,34 @@ def resolve_rows(
     return ResolvedRows(rows=kept, unresolved=[unresolved[k] for k in sorted(unresolved)])
 
 
+def resolve_statuses(
+    lake_root: Path | None,
+    market: str,
+    provider: str,
+    statuses: Mapping[str, str],
+    ts_ns: int,
+) -> tuple[dict[str, str], list[str]]:
+    """행이 없는 봉(체결 없음·결손)의 심볼 → id. `lake_root` 가 None 이면 raw 표기 그대로다.
+
+    판정 규칙은 :func:`resolve_rows` 와 같다(그 봉의 시각, 판정 실패는 빠지고 사유가 남는다).
+    """
+    if lake_root is None or not statuses:
+        return dict(statuses), []
+    symbols = sorted(statuses)
+    verdicts = stockcore.symbol_resolve(
+        str(lake_root), market, symbols, provider=provider, at_ns=ts_ns
+    )
+    resolved: dict[str, str] = {}
+    unresolved: list[str] = []
+    for verdict in verdicts:
+        symbol = verdict["symbol"]
+        if verdict["status"] != "RESOLVED":
+            unresolved.append(f"{symbol}: {verdict['reason']}")
+            continue
+        resolved[verdict["instrument_id"]] = statuses[symbol]
+    return resolved, sorted(unresolved)
+
+
 @dataclass(frozen=True)
 class LakeSnapshot:
     """다음 generation 으로 쓸 스냅샷과, 그것을 쓰는 자리."""
@@ -225,10 +329,12 @@ class LakeSnapshot:
     source_revisions: list[str]
     #: 첫 관측 `pit_available_at_ns` 를 유지한 행 수.
     carried_pit_rows: int
-    #: 이번 수집이 새로 넣은 행 수.
+    #: 이번 수집이 새로 넣은 행 수(새 봉 + 정정).
     added_rows: int
-    #: CAS 자리. 아래 `snapshot_for_commit` 참조.
-    expected_prev: int
+    #: CAS 자리. `None` = 커밋하지 않는다(새 행·표지 없이 응답 계보만 새롭다). 아래 참조.
+    expected_prev: int | None
+    #: 정정으로 덧붙인 revision 과, 체결 없음 → 체결로 바뀐 봉.
+    revised: list[str] = field(default_factory=list)
 
 
 def snapshot_for_commit(
@@ -240,6 +346,9 @@ def snapshot_for_commit(
     revisions: list[str],
     current: int | None,
     id_scheme: str = ID_SCHEME_RAW,
+    *,
+    coverage: str | None = None,
+    statuses: Mapping[str, str] | None = None,
 ) -> LakeSnapshot:
     """커밋할 스냅샷을 만든다 — 기간 파티션이라 기존 세대를 읽어 합쳐야 한다.
 
@@ -247,12 +356,21 @@ def snapshot_for_commit(
     같은 달의 둘째 날을 이번 행만으로 커밋하면 첫째 날 행이 사라진다. 그래서 커밋된 세대를 다시
     읽어 `merge_with_committed` 로 합치고, 계보도 합집합으로 이어받는다.
 
-    `expected_prev` 세 가지:
+    `coverage` 는 이번 수집의 ``coverage:`` 표지, `statuses` 는 행이 없는 봉(`instrument_id` →
+    `NO_TRADE`·`MISSING`)이다. 표지도 계보에 들어간다. 커밋된 세대와 대조한다:
+
+    * 이미 행(체결)이 있는 봉을 이번에 `NO_TRADE` 라고 하면 [`BarConflictError`] — `bars.v1` 은 가격
+      없는 revision 을 쓸 수 없어 정정으로 표현할 방법이 없고, 조용히 한쪽을 고르지 않는다.
+    * 이미 행이나 `NO_TRADE` 가 있는 봉의 `MISSING` 은 버린다 — 이번에 다시 못 받았을 뿐 새 사실이 아니다.
+    * 커밋된 `NO_TRADE` 봉에 이번에 행이 오면 행이 들어가고 `revised` 에 남는다(reader 는 행을 쓴다).
+
+    `expected_prev`:
 
     * 파티션이 비었으면 **0** — 첫 세대.
-    * 새 행이 없으면(같은 날 재실행) **`CURRENT - 1`** — lake 의 멱등 경로로 들어가 같은 바이트·
-      같은 계보면 기존 generation 을 그대로 돌려받는다. 세대가 늘지 않는다.
-    * 새 행이 있으면(같은 달 다음 거래일) **`CURRENT`** — 다음 세대를 CAS 로 발행한다.
+    * 새 행이나 새 표지가 있으면 **`CURRENT`** — 다음 세대를 CAS 로 발행한다.
+    * 둘 다 없고 이번 응답 계보도 이미 세대에 있으면 **`CURRENT - 1`** — lake 의 멱등 경로로 들어가
+      같은 바이트·같은 계보면 기존 generation 을 그대로 돌려받는다.
+    * 둘 다 없는데 응답 계보만 새로우면 **None** — 커밋하지 않는다.
 
     격리된 파일이 있으면 read-back 이 짧다는 뜻이고, 짧은 스냅샷에 합치면 그 행들이 다음 세대에서
     사라진다. 그래서 병합하지 않고 오류다.
@@ -263,11 +381,14 @@ def snapshot_for_commit(
     컷오버는 명시적인 세대 마이그레이션 한 번이지 옵션 바뀐 재실행이 아니다
     (GPT-PROPOSAL-0003 §1).
     """
+    statuses = dict(statuses or {})
+    day_ts = session_open_ns(market, date_iso)
     if current is None:
         merged = merge_with_committed([], rows)
+        markers = _markers(timeframe, date_iso, coverage, statuses)
         return LakeSnapshot(
             rows=merged.rows,
-            source_revisions=sorted(set(revisions)),
+            source_revisions=sorted(set(revisions) | set(markers)),
             carried_pit_rows=0,
             added_rows=merged.added_rows,
             expected_prev=0,
@@ -290,14 +411,56 @@ def snapshot_for_commit(
             f"generation {outcome['generation']} 은 {committed_scheme} instrument_id 를 담고 "
             f"이번 실행은 {id_scheme} 로 쓴다 — 한 세대가 두 표기를 섞을 수 없다"
         )
+    committed_lineage = set(outcome["source_revisions"])
+    committed_statuses = bar_coverage_of(outcome["source_revisions"]).statuses
+    traded = {str(row["instrument_id"]) for row in outcome["rows"] if int(row["ts_ns"]) == day_ts}
+    for instrument, status in sorted(statuses.items()):
+        if status == BAR_STATUS_NO_TRADE and instrument in traded:
+            raise BarConflictError(
+                f"{instrument} {date_iso} 는 체결 행이 이미 커밋돼 있는데 원천이 지금 체결 없음이라고 "
+                "한다 — 가격 없는 revision 은 bars.v1 로 쓸 수 없고 한쪽을 고르지 않는다"
+            )
+        if status == BAR_STATUS_MISSING and (
+            instrument in traded
+            or committed_statuses.get((timeframe, date_iso, instrument)) == BAR_STATUS_NO_TRADE
+        ):
+            del statuses[instrument]
     merged = merge_with_committed(outcome["rows"], rows)
+    revised = list(merged.revised)
+    for row in rows:
+        instrument = str(row["instrument_id"])
+        if (
+            int(row["ts_ns"]) == day_ts
+            and instrument not in traded
+            and committed_statuses.get((timeframe, date_iso, instrument)) == BAR_STATUS_NO_TRADE
+        ):
+            revised.append(f"{instrument} {day_ts}: NO_TRADE → 체결 r{row['revision']}")
+    markers = _markers(timeframe, date_iso, coverage, statuses)
+    new_markers = set(markers) - committed_lineage
+    lineage = sorted(committed_lineage | set(revisions) | set(markers))
+    if merged.added_rows > 0 or new_markers:
+        expected_prev: int | None = current
+    elif set(revisions) <= committed_lineage:
+        expected_prev = current - 1
+    else:
+        expected_prev = None
     return LakeSnapshot(
         rows=merged.rows,
-        source_revisions=sorted(set(outcome["source_revisions"]) | set(revisions)),
+        source_revisions=lineage,
         carried_pit_rows=merged.carried_pit_rows,
         added_rows=merged.added_rows,
-        expected_prev=current - 1 if merged.added_rows == 0 else current,
+        expected_prev=expected_prev,
+        revised=sorted(revised),
     )
+
+
+def _markers(
+    timeframe: str, date_iso: str, coverage: str | None, statuses: Mapping[str, str]
+) -> list[str]:
+    markers = [bar_status_marker(timeframe, date_iso, key, value) for key, value in statuses.items()]
+    if coverage is not None:
+        markers.append(coverage)
+    return sorted(markers)
 
 
 def main(
@@ -305,9 +468,12 @@ def main(
     *,
     client: httpx.Client | None = None,
     now_ns: Callable[[], int] = time.time_ns,
+    environ: Mapping[str, str] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     """job 본문. 반환값이 프로세스 종료코드다."""
     args = build_parser().parse_args(argv)
+    env = os.environ if environ is None else environ
     started_at_ns = now_ns()
     market, timeframe, provider_version = _PROVIDERS[args.provider]
     if args.market != market:
@@ -321,6 +487,7 @@ def main(
     symbol_master = Path(args.symbol_master) if args.symbol_master else None
     id_scheme = ID_SCHEME_CANONICAL if symbol_master else ID_SCHEME_RAW
     symbols = tuple(s.strip() for s in args.symbols.split(",") if s.strip()) if args.symbols else None
+    writer_id = args.writer_id or _WRITER_IDS[args.provider]
     # pid 까지 넣어야 같은 나노초에 뜬 두 프로세스가 서로의 실행 기록을 덮어쓰지 않는다.
     job_id = f"{args.provider}-{market}-{args.date}-{started_at_ns}-{os.getpid()}"
     try:
@@ -330,6 +497,8 @@ def main(
         # 아직 없고, 파티션이 없으니 어디에 남길지도 정해지지 않는다.
         print(f"[ingest_bars] --date {args.date}: {exc}", file=sys.stderr)
         return EXIT_PROVIDER
+
+    token: dict[str, Any] | None = None
 
     def finish(
         *,
@@ -342,6 +511,9 @@ def main(
         degraded_rows: int = 0,
         carried_pit_rows: int = 0,
         unresolved_symbols: list[str] | None = None,
+        missing_symbols: list[str] | None = None,
+        revised_bars: list[str] | None = None,
+        skipped: list[str] | None = None,
         gc: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> int:
@@ -367,7 +539,11 @@ def main(
             carried_pit_rows=carried_pit_rows,
             id_scheme=id_scheme,
             unresolved_symbols=unresolved_symbols or [],
+            skipped=skipped or [],
+            revised_bars=revised_bars or [],
+            missing_symbols=missing_symbols or [],
             gc=gc,
+            token=token,
             error=error,
         )
         path = write_manifest(lake_root, manifest)
@@ -381,19 +557,61 @@ def main(
             print(f"[ingest_bars] {error}", file=sys.stderr)
         return exit_code
 
-    api_key = os.environ.get(args.api_key_env, "")
-    if not api_key:
+    # 확정되지 않은 봉을 받지 않는다. 장중 응답은 그날의 부분 봉이고(KIS), lake reader 도 마감 전
+    # 수신을 PIT 위반으로 거부한다(`lake_daily.rs` occurred <= available).
+    close_ns = session_close_ns(market, args.date)
+    if started_at_ns < close_ns:
         return finish(
             exit_code=EXIT_PROVIDER,
-            error=f"환경변수 {args.api_key_env} 가 비어 있다 — 키는 env 이름으로만 받는다",
+            error=(
+                f"{args.date} {market} 정규장이 아직 끝나지 않았다(마감 {close_ns} > 지금 "
+                f"{started_at_ns}) — 확정되지 않은 일봉은 받지 않는다"
+            ),
         )
 
     owns_client = client is None
     http_client = client if client is not None else httpx.Client()
+    ctx = _ProviderContext(client=http_client, now_ns=now_ns, environ=env, sleep=sleep)
+    if args.provider == "krx":
+        ctx.api_key = env.get(args.api_key_env, "")
+        if not ctx.api_key:
+            if owns_client:
+                http_client.close()
+            return finish(
+                exit_code=EXIT_PROVIDER,
+                error=f"환경변수 {args.api_key_env} 가 비어 있다 — 키는 env 이름으로만 받는다",
+            )
+    elif args.provider == "kis_us":
+        if not args.token_cache_dir:
+            if owns_client:
+                http_client.close()
+            # 캐시 없이 돌면 실행마다 발급한다 — 발급 한도(분당 1회)를 레거시·다른 job 과 나눠 쓰지 못한다.
+            return finish(exit_code=EXIT_PROVIDER, error="--provider kis_us 는 --token-cache-dir 이 필요하다")
+        from ..universe import US_DEFAULT_UNIVERSE, UniverseError, load_universe
+
+        try:
+            universe = load_universe(Path(args.universe) if args.universe else US_DEFAULT_UNIVERSE)
+        except (OSError, UniverseError) as exc:
+            if owns_client:
+                http_client.close()
+            return finish(exit_code=EXIT_PROVIDER, error=f"유니버스를 읽지 못했다: {exc}")
+        if universe.market != market:
+            if owns_client:
+                http_client.close()
+            return finish(
+                exit_code=EXIT_PROVIDER,
+                error=f"유니버스 {universe.ref} 는 {universe.market} 것이다",
+            )
+        ctx.token_cache_dir = Path(args.token_cache_dir)
+        ctx.venues = universe.venues()
+        # 요청 목록을 명시한다 — coverage 표지의 범위가 "보드 전체"가 아니라 이 목록이다.
+        symbols = symbols if symbols is not None else universe.symbols()
+
     try:
-        provider = _build_provider(
-            args.provider, api_key=api_key, client=http_client, now_ns=now_ns
-        )
+        try:
+            provider = _build_provider(args.provider, ctx)
+        except ProviderError as exc:
+            return finish(exit_code=EXIT_PROVIDER, error=f"{type(exc).__name__}: {exc}")
         if provider.version != provider_version:
             return finish(
                 exit_code=EXIT_PROVIDER,
@@ -407,15 +625,34 @@ def main(
             raw = provider.fetch(request)
             report = provider.normalize_report(raw)
         except (ProviderError, ValueError) as exc:
+            token = _token_of(ctx)
             return finish(exit_code=EXIT_PROVIDER, error=f"{type(exc).__name__}: {exc}")
+        token = _token_of(ctx)
 
         # 어느 표기의 세대인지는 계보가 말한다. 한 세대가 두 표기를 섞으면 안 된다.
         revisions = sorted({*source_revisions(raw), f"{ID_SCHEME_MARKER_PREFIX}{id_scheme}"})
+        coverage = coverage_marker(
+            timeframe,
+            args.date,
+            provider.provider_id,
+            COVERAGE_SCOPE_ALL if symbols is None else listed_scope(symbols),
+        )
+        raw_statuses = dict.fromkeys(report.no_trade_symbols, BAR_STATUS_NO_TRADE)
+        raw_statuses.update(dict.fromkeys(report.missing, BAR_STATUS_MISSING))
+        missing_list = [f"{symbol}: {reason}" for symbol, reason in sorted(report.missing.items())]
         rows: list[dict[str, Any]] = report.rows
         unresolved: list[str] = []
-        if symbol_master is not None and rows:
+        statuses = dict(raw_statuses)
+        if symbol_master is not None and (rows or raw_statuses):
             try:
                 resolved = resolve_rows(symbol_master, market, args.symbol_provider, rows)
+                statuses, unresolved_statuses = resolve_statuses(
+                    symbol_master,
+                    market,
+                    args.symbol_provider,
+                    raw_statuses,
+                    session_open_ns(market, args.date),
+                )
             except RuntimeError as exc:  # 원장 자체를 읽을 수 없다
                 return finish(
                     exit_code=EXIT_LAKE,
@@ -424,21 +661,24 @@ def main(
                     source_revisions=revisions,
                     no_trade_symbols=report.no_trade_symbols,
                     degraded_rows=report.degraded_rows,
+                    missing_symbols=missing_list,
                 )
             rows = resolved.rows
-            unresolved = resolved.unresolved
-        common = {
+            unresolved = sorted(set(resolved.unresolved) | set(unresolved_statuses))
+        common: dict[str, Any] = {
             "rows": len(rows),
             "source_revisions": revisions,
             "no_trade_symbols": report.no_trade_symbols,
             "degraded_rows": report.degraded_rows,
             "unresolved_symbols": unresolved,
+            "missing_symbols": missing_list,
         }
+        partial = len(report.missing) > args.max_missing
         if not rows:
             if args.allow_empty:
                 return finish(exit_code=EXIT_OK, **common)
             reason = (
-                f"{args.date} 행 0개 — KRX 는 휴장일·미발행·인증 문제를 모두 0행으로 준다. "
+                f"{args.date} 행 0개 — 원천이 휴장일·미발행·인증 문제를 0행으로 줄 수 있다. "
                 "예상한 상황이면 --allow-empty 로 선언한다"
             )
             if unresolved:
@@ -447,9 +687,14 @@ def main(
                     f"{args.date} 남은 행 0개 — symbol master 가 {len(unresolved)}개 심볼을 "
                     "판정하지 못했다. manifest 의 unresolved_symbols 참조"
                 )
+            elif report.missing:
+                reason = (
+                    f"{args.date} 행 0개 — 요청한 {len(report.missing)}개 종목 모두 결손. "
+                    "manifest 의 missing_symbols 참조"
+                )
             return finish(exit_code=EXIT_PROVIDER, error=reason, **common)
         if args.dry_run:
-            return finish(exit_code=EXIT_OK, **common)
+            return finish(exit_code=EXIT_PARTIAL if partial else EXIT_OK, **common)
 
         try:
             current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
@@ -462,16 +707,31 @@ def main(
                 revisions,
                 current,
                 id_scheme=id_scheme,
+                coverage=coverage,
+                statuses=statuses,
             )
         except BarConflictError as exc:
-            # 이미 커밋된 봉을 다른 값으로 덮으려는 시도. 누적 커밋은 새 바이트라 lake 의
-            # 재시도 검증에 걸리지 않으므로 여기서 막지 않으면 조용한 덮어쓰기가 된다.
+            # 정정으로 설명되지 않는 충돌. 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지
+            # 않으므로 여기서 막지 않으면 조용한 덮어쓰기가 된다.
             return finish(exit_code=EXIT_LAKE, error=f"커밋된 세대와 충돌: {exc}", **common)
         except ValueError as exc:  # 행 계약 위반 = 정규화 결함
             return finish(exit_code=EXIT_PROVIDER, error=f"행 계약 위반: {exc}", **common)
         except RuntimeError as exc:  # LakeError
             return finish(exit_code=EXIT_LAKE, error=f"lake 거부: {exc}", **common)
 
+        exit_code = EXIT_PARTIAL if partial else EXIT_OK
+        if snapshot.expected_prev is None:
+            return finish(
+                exit_code=exit_code,
+                generation=current,
+                committed=False,
+                carried_pit_rows=snapshot.carried_pit_rows,
+                skipped=[
+                    "재관측: 새 행·새 표지가 없고 응답 계보만 새롭다 — 커밋하지 않는다"
+                    "(행을 만들지 않은 계보는 세대에 넣지 않는다)"
+                ],
+                **common,
+            )
         try:
             summary = stockcore.lake_commit_bars(
                 str(lake_root),
@@ -479,7 +739,7 @@ def main(
                 timeframe,
                 args.date,
                 snapshot.rows,
-                writer_id=args.writer_id,
+                writer_id=writer_id,
                 source_revisions=snapshot.source_revisions,
                 expected_prev=snapshot.expected_prev,
             )
@@ -509,11 +769,18 @@ def main(
             )
         )
         return finish(
-            exit_code=EXIT_OK,
+            exit_code=exit_code,
             generation=int(summary["generation"]),
             committed=True,
             carried_pit_rows=snapshot.carried_pit_rows,
+            revised_bars=snapshot.revised,
             gc=gc_report,
+            error=(
+                f"결손 {len(report.missing)}개 > --max-missing {args.max_missing} — 커밋은 했다. "
+                "다시 돌리면 받은 종목은 그대로 두고 결손만 채운다"
+            )
+            if partial
+            else None,
             **common,
         )
     finally:

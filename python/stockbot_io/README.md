@@ -26,7 +26,9 @@ providers/kr/kis_market_context.py  KIS 국내 시장 맥락 feature(거래일 �
 providers/kr/ecos_rates.py   한국은행 ECOS 시장금리 일별(국고채 3년 · 회사채 3년 AA-·BBB-) — 정크본드 금리차 원자료
 providers/kr/krx_market_context.py  KRX Open API 시장 맥락(옵션 일별 → KOSPI200 정규장 풋·콜 · 유가증권 일별 → 종가 기준 KOSPI 상승·하락 종목 수)
 providers/us/cnn_fear_greed.py      CNN Fear & Greed 지수 · 구성 7지표 feature
-normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_ns = 개장 · PIT) + 기간 파티션 병합
+providers/us/kis_daily.py    KIS 해외주식 기간별시세 일봉(HHDFS76240000, US D1 · 원가 · 유니버스가 준 거래소)
+universe/                    커밋된 스캔 유니버스(stockbot_universe.v1) — us_legacy_chart_series.v1.json(US 135)
+normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_ns = 개장 · PIT) + 기간 파티션 병합 · 정정 revision · 체결 없음/결손 계보 표지
 normalize/features.py        features.v1 12열 행 부품(kind 별 값 열 · MISSING 표기) + 수·개수 파서
 jobs/ingest_bars.py          one-shot CLI
 derive/kr_fear_greed.py      KOSPI 공포·탐욕 산출(lake 일봉 이력 + 이번 실행의 장중 값 → 실시간 · 일별 지수와 지표 점수)
@@ -43,7 +45,17 @@ KRX_OPENAPI_KEY=<키> .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_bars \
   [--pin-authority-db <data/state/runtime.sqlite>] \
   [--pin-evidence <current-evidence.json> --pin-binding-sha256 <trusted-current-digest>] \
   [--pin-registry <producer-export.json>] [--gc-grace-hours 24] [--no-gc]
+
+KIS_QUOTE_APP_KEY=… KIS_QUOTE_APP_SECRET=… KIS_QUOTE_ENV=prod KIS_QUOTE_BASE_URL=https://openapi.koreainvestment.com:9443 \
+  .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_bars --provider kis_us --market US --date 2026-09-25 \
+  --lake-root data/lake/canonical --token-cache-dir data/state [--universe <file>] [--symbols AAPL,XOM] [--max-missing 0]
+
+# 매일(예약 작업이 부른다 — 등록은 운영 승인): 마감된 최근 거래일 중 lake 에 없는 날만
+.venv/Scripts/python.exe scripts/ops/ingest_daily.py --market KR|US --lake-root data/lake/canonical \
+  --state-dir data/state --env-file env/trade.env [--catch-up 5] [--session-date YYYY-MM-DD]
 ```
+
+종료코드 = 0 성공·재관측 · 2 provider(자격·HTTP·0행·마감 전 거래일) · 3 lake·충돌 · 4 커밋했지만 결손 > `--max-missing`.
 
 ### pin 레지스트리 (`lake_pins.v1`)
 
@@ -115,20 +127,23 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 
 | 항목 | 규칙 | 이유 |
 |---|---|---|
-| `instrument_id` | 기본 = KRX 단축코드 6자리 **원문 그대로**. `--symbol-master <lake-root>` 를 주면 커밋된 symbol master(S8 E-5b)가 판정한 불투명 영구 id | 오늘 디스크의 모든 세대가 raw 표기라 기본을 바꾸지 않는다. 컷오버는 명시적인 세대 마이그레이션 한 번이어야 한다(GPT-PROPOSAL-0003 §1) |
+| `instrument_id` | 기본 = provider 심볼 **원문 그대로** — KR = KRX 단축코드 6자리(`005930`), US = 유니버스 심볼(`AAPL`). `stock-migrate`(기본)·`stock-stream`(resolver 없음, US `NAS:AAPL` → `AAPL`)과 같은 표기. `--symbol-master <lake-root>` 를 주면 커밋된 symbol master(S8 E-5b)가 판정한 불투명 영구 id | 오늘 디스크의 모든 세대가 raw 표기라 기본을 바꾸지 않는다. 컷오버는 명시적인 세대 마이그레이션 한 번이어야 한다(GPT-PROPOSAL-0003 §1) |
 | 판정 실패 심볼 | `--symbol-master` 판정이 UNKNOWN·AMBIGUOUS 인 심볼은 **커밋에서 빠지고** manifest `unresolved_symbols` 에 사유와 함께 남는다. 남은 행이 0 이면 종료코드 2 이고 사유가 그렇게 말한다 | 파서가 id 를 지어내면 한 종목이 영구 id 두 개를 갖는다. 판정은 봉마다 그 봉의 `ts_ns` 로 한다 — 지금 시각으로 물으면 이름이 바뀐 종목의 과거 봉이 오늘의 주인에게 붙는다 |
 | `id_scheme` | manifest 에 `raw`/`canonical`, generation 계보에 `id-scheme:<표기>`. 커밋된 세대의 표기와 이번 실행의 표기가 다르면 **합치지 않고 종료코드 3** | 기간 파티션은 누적 커밋이라 기존 행과 이번 행이 한 세대에 들어간다. 표기가 다르면 그 세대가 provider 심볼과 영구 id 를 동시에 갖고, 둘은 생긴 게 같고 뜻이 달라 나중 reader 가 구분할 수 없다. 컷오버는 명시적인 세대 마이그레이션 한 번이지 옵션 바뀐 재실행이 아니다 |
 | `ts_ns` | 거래일 정규장 개장(KR 09:00 KST) | 봉 라벨 = 구간 시작. 날짜만 아는 값을 00:00 으로 찍는 것은 금지(IMP-50 §13). 상수는 `rust/stock-data/src/calendar/session.rs::KR_CONTINUOUS_OPEN` 과 같다 |
 | `pit_available_at_ns` | **응답 수신 완료 시각** | 일봉은 장 마감 후 발행된다. 거래일 00:00 도 개장 시각도 "알려진 순간"이 아니다 |
 | `price_scale` | 원문 문자열의 소수 자릿수를 `Decimal` 로 정확히 센 값(행 단위) | float 를 거치면 반올림 출처를 증명할 수 없다. KRX 일봉은 정수 원이라 실측 0 |
 | `quality` | 거래대금(`ACC_TRDVAL`) 결손 = `DEGRADED`, 그 외 `HEALTHY` | 결손을 0 으로 쓰지 않는다 |
-| 체결 없는 종목 | 가격 4개가 모두 0 + 거래량 0 = **커밋 제외**, manifest `no_trade_symbols` 에 기록 | KRX 는 미거래를 가격 0 으로 준다. 0 은 가격이 아니라 부재이고 bars 가격 열은 non-nullable 이다. 일부만 0 이거나 거래량이 있는데 0 이면 손상된 원문이라 오류 |
+| 체결 없는 종목 | 가격 4개가 모두 0 + 거래량 0 = **행이 아니다**. 같은 커밋의 generation 계보에 `bar-status:D1:<date>:NO_TRADE:<instrument_id>` 표지 + manifest `no_trade_symbols` | KRX 는 미거래를 가격 0 으로 준다. 0 은 가격이 아니라 부재이고 bars 가격 열은 non-nullable 이다. 일부만 0 이거나 거래량이 있는데 0 이면 손상된 원문이라 오류(KR) · 그 종목만 결손(US) |
+| 수집 범위·결손 (IMP-50 §8, GPT B-0018 P0-2) | 커밋마다 계보에 `coverage:D1:<date>:<source_id>:<ALL \| LISTED:<n>:<sha16>>` 한 줄. 종목별로 부르는 provider(US)가 받지 못한 종목 = `bar-status:…:MISSING:<id>` + manifest `missing_symbols`(사유). reader 판정 = 행 있음 → `TRADED` · `NO_TRADE` 표지 → 체결 없음 · 그 밖(표지 `MISSING` 또는 무표지) → 결손 · 그날 `coverage:` 가 없으면 수집되지 않은 날. 우선순위 행 > NO_TRADE > MISSING | job manifest 가 아니라 세대 자체가 말해야 lake reader 가 job 기록 없이 구분한다. 표지는 `id-scheme:` 과 같은 자리(계보)라 행과 원자적으로 커밋되고 재실행에서 같은 바이트다. 체결 행이 있는 봉을 나중에 NO_TRADE 라고 하면 종료코드 3(가격 없는 revision 을 쓸 수 없고 한쪽을 고르지 않는다) |
 | `source_revisions` | `krx_openapi:<date>:<endpoint>:<응답 sha256>` 정렬 | 계보는 lake 가 재시도에서 **순서까지** 정확 비교한다. 응답에서 기계적으로 유도돼야 재실행이 멱등하다 |
 | 파티션 | `stockcore.bars_partition` 이 준 것 그대로 — `D1` 은 거래일이 아니라 **한 달**(`market=KR/tf=D1/period=2026-09`) | 기간 절삭은 `stock_domain::lake::bars_period` 단일 지점. Python 이 `date[:7]` 을 하면 같은 규칙이 두 곳에 생긴다 |
 | 커밋 내용 | 기존 세대를 read-back 해 이번 행과 합친 **전체 스냅샷** | lake 세대는 델타가 아니다. 같은 달 둘째 날을 이번 행만으로 커밋하면 첫째 날 행이 사라진다 |
 | `source_revisions` 합집합 | 기존 세대의 계보 ∪ 이번 응답의 계보 | 한 세대의 행이 여러 실행에서 왔으므로 출처도 전부 남아야 하고, lake 의 재시도 검증이 계보를 정확 비교한다 |
-| 이미 커밋된 봉과 값 충돌 | `BarConflictError` → 종료코드 3 | 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지 않는다. 이 검사가 조용한 덮어쓰기를 막는 유일한 지점이고, 정정은 `revision` 을 올린 새 행이다 |
-| `expected_prev` | 새 파티션 0 · 새 행 없음(재실행) `CURRENT - 1` · 새 행 있음(누적) `CURRENT` | 재실행은 lake 의 멱등 경로로 들어가 같은 generation 을 돌려받고, 누적은 CAS 로 다음 세대를 발행한다. `rust/stock-migrate/src/bars.rs` 이관기와 같은 규칙 |
+| 이미 커밋된 봉을 다른 값으로 다시 받음 (IMP-50 §9, GPT B-0018 P0-1) | 커밋된 **최신 revision** 과 값(open…close·volume·turnover·quality, scale 무관)을 비교. 같으면 재관측(원천이 달라도) · **같은 원천의 다른 값 = 정정**: 기존 행은 그대로, `revision = 최신 + 1` 행을 이번 수신 시각으로 덧붙임, manifest `revised_bars` · 다른 원천의 다른 값, 또는 최신 revision 보다 늦지 않은 수신 시각의 정정 = `BarConflictError` → 종료코드 3 | 과거 결정이 읽은 행은 다시 쓰지 않는다. reader 는 알려진 시각까지의 최고 revision 을 고른다(`lake_daily.rs` backfill). 두 원천의 불일치는 이긴 쪽을 자동으로 고르지 않는다(§15). 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지 않으므로 이 병합이 조용한 덮어쓰기를 막는 유일한 지점이다 |
+| `expected_prev` | 새 파티션 0 · 새 행이나 새 표지 있음 `CURRENT` · 둘 다 없고 응답 계보도 이미 세대에 있음(재실행) `CURRENT - 1` · 둘 다 없는데 응답 계보만 새로움 = **커밋 안 함**(manifest `committed=false`, `skipped` 사유) | 재실행은 lake 의 멱등 경로로 들어가 같은 generation 을 돌려받고, 누적은 CAS 로 다음 세대를 발행한다. 행을 만들지 않은 응답 계보는 세대에 넣지 않는다(응답의 다른 칸만 바뀌어도 세대가 늘거나 재시도 검증이 깨지지 않게) |
+| 마감 전 거래일 | 실행 시각이 그날 정규장 완료(KR 15:30 KST · US 16:00 ET) 전이면 호출 없이 종료코드 2 | KIS 는 장중에 그날의 부분 일봉을 준다. reader 도 마감 전 수신을 PIT 위반으로 거부한다 |
+| US 일봉 (`kis_us`) | KIS `HHDFS76240000` · `MODP=0` 원가 · 유니버스 파일의 `EXCD`(NAS·NYS·AMS, 추측 없음) · 요청 날짜(뉴욕 날짜) 행만 · `ts_ns` = 09:30 America/New_York · 거래대금(`tamt`, 소수 가능)은 행의 price_scale 로 · 종목별 호출 실패·그날 행 없음·손상 행 = 그 종목 `MISSING`(사유) · 처음 5개 연속 실패면 중단 | KR 일봉(KRX)이 거래소 원가라 같은 뜻으로 맞춘다 — `bars.v1` 에는 수정가/원가 열이 없다. 시세 전용 키(`KIS_QUOTE_*`)만, 호출 간격·초당 한도 재시도·토큰 캐시는 `providers/kis.py` |
 | 커밋 뒤 gc | 커밋이 durable 해지면 같은 파티션에 `stockcore.lake_gc`(기본 유예 24h · `--gc-grace-hours` · `--no-gc`). dry-run 은 돌지 않는다 | 세대는 스냅샷이라 커밋마다 직전 세대가 도달 불가가 되고, gc 가 없으면 그대로 남는다 — 월 파티션 실측 16.9× 잔류(`docs/research/2026-09-21-lake-partition-bench/` §결론 4) |
 | pin 게이트 | 현재 root-bound 권위 검증과 dataset+partition 매핑이 모두 있어야 gc를 실행한다(위 표) | replay·trial 이 이름한 세대를 모르는 채로 지우면 재생이 깨진다. 모르면 보존이 fail-safe 다 |
 | gc 실패 | 종료코드를 바꾸지 않는다(0 유지). manifest `gc` = `{"error": …}` + stderr | 커밋은 이미 durable 하다. 청소 실패로 실패를 보고하면 스케줄러가 멀쩡히 들어간 하루치를 다시 넣으려 한다. 그렇다고 삼키지도 않는다 |
@@ -160,10 +175,15 @@ BOK_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_conte
 
 ## 알려진 한계
 
-- `bars.v1` 에는 NO_TRADE 열이 없다. 체결 없는 종목은 **행 자체가 없음**으로만 표현되고, 그
-  종목 목록은 job manifest 에만 남는다(IMP-50 §8 의 NO_TRADE ↔ MISSING 구분은 스키마 확장 대기).
-- 거래일 여부를 판단하지 않는다. KRX 는 휴장일·미발행·인증 문제를 모두 0행으로 주므로 0행은
-  기본적으로 실패(종료코드 2)이고, 호출자가 `--allow-empty` 로 예상을 선언해야 정상 종료다.
+- `bars.v1` 에는 NO_TRADE 열이 없다. 체결 없음·결손은 generation 계보 표지(`coverage:`·`bar-status:`)로
+  남는다 — 행과 같은 커밋이지만 행 단위 PIT 는 없다(표지의 수신 시각 = 그 표지가 처음 들어간 세대의 커밋
+  시각). Rust reader(`stock-host` `lake_daily.rs`)는 아직 표지를 읽지 않는다.
+- `stock-migrate` 이관분(`bars.v1`, 레거시 차트 시리즈)은 **수정주가**(`adjusted: true` 만 이관)이고 이 job 의
+  KRX·KIS 일봉은 **원가**다. 이관 이후 기업행위(분할·병합)가 생기면 한 종목의 이력에 두 뜻이 이어 붙는다 —
+  조정 계수 계층(IMP-50 §14)이 생기기 전까지 그 종목은 운영자가 확인해야 한다.
+- job 은 거래일 여부를 판단하지 않는다. KRX 는 휴장일·미발행·인증 문제를 모두 0행으로 주므로 0행은
+  기본적으로 실패(종료코드 2)이고, 호출자가 `--allow-empty` 로 예상을 선언해야 정상 종료다. 거래일 선택은
+  `scripts/ops/ingest_daily.py`(`exchange_calendars` XKRX·XNYS)가 한다.
 - intraday(분봉) 버킷 파티션은 `stockcore.lake_commit_bars(buckets=...)` 로 열려 있으나 이
   job 은 D1 만 수집한다. 저빈도 tf 에 `buckets` 를 주면 `ValueError` 다(기간 파티션은 이미
   경계가 잡혀 있다).

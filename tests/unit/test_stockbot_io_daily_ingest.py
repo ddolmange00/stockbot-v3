@@ -1,0 +1,483 @@
+"""US 일봉 provider(`kis_us`) · 커밋된 US 유니버스 · 매일 적재 진입점(`scripts/ops/ingest_daily.py`).
+
+전부 오프라인이다: HTTP 는 `httpx.MockTransport`, lake·state 는 `tmp_path`, 시계와 거래일 표는 주입한다.
+실 KIS·KRX 호출과 실제 `data/` 읽기·쓰기는 이 파일 어디에도 없다(커밋된 유니버스 파일은 저장소 소스다).
+
+고정하는 계약:
+
+* US 일봉 = 시세 전용 키 · 유니버스가 준 거래소(`EXCD`) · 원가(`MODP=0`) · 요청 날짜 행만 · 09:30 ET 라벨
+* 종목별 결손은 값이다 — 체결 없음(`NO_TRADE`)·결손(`MISSING`)이 세대 계보 표지로 남고, 결손이
+  `--max-missing` 을 넘으면 커밋 뒤 종료코드 4
+* 진입점 = 마감된 거래일 중 lake 에 없는 날만 적재, 재실행은 호출 0, 부분 수집은 결손 종목만 다시
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+_REPO = Path(__file__).resolve().parents[2]
+if str(_REPO / "python") not in sys.path:
+    sys.path.insert(0, str(_REPO / "python"))
+
+import stockcore  # noqa: E402
+from stockbot_io.jobs.ingest_bars import EXIT_PARTIAL, EXIT_PROVIDER, main  # noqa: E402
+from stockbot_io.normalize.bars import bar_coverage_of, session_open_ns  # noqa: E402
+from stockbot_io.universe import US_DEFAULT_UNIVERSE, UniverseError, load_universe  # noqa: E402
+
+US_DATE = "2026-09-25"
+US_XYMD = "20260925"
+#: 2026-09-25 17:00 EDT — 마감(16:00) + 여유 30분 뒤.
+US_NOW = int(datetime(2026, 9, 25, 21, 0, tzinfo=UTC).timestamp()) * 10**9
+US_PARTITION = "market=US/tf=D1/period=2026-09"
+QUOTE_ENV = {
+    "KIS_QUOTE_APP_KEY": "fictional-app-key",
+    "KIS_QUOTE_APP_SECRET": "fictional-app-secret",
+    "KIS_QUOTE_ENV": "prod",
+    "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
+}
+
+
+class Clock:
+    def __init__(self, start: int) -> None:
+        self.now = start
+
+    def __call__(self) -> int:
+        self.now += 1_000_000
+        return self.now
+
+
+def universe_file(tmp_path: Path, members: list[tuple[str, str]]) -> Path:
+    path = tmp_path / "universe.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "stockbot_universe.v1",
+                "universe_id": "US_TEST",
+                "version": "1.0.0",
+                "market": "US",
+                "id_scheme": "raw",
+                "members": [{"instrument_id": s, "symbol": s, "kis_excd": x} for s, x in members],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def us_row(xymd: str = US_XYMD, **overrides: str) -> dict[str, str]:
+    row = {
+        "xymd": xymd,
+        "clos": "228.4400",
+        "sign": "2",
+        "diff": "0.9200",
+        "rate": "+0.40",
+        "open": "227.5200",
+        "high": "229.1000",
+        "low": "226.8000",
+        "tvol": "45000000",
+        "tamt": "10280000000.5",
+    }
+    row.update(overrides)
+    return row
+
+
+def kis_client(
+    responses: dict[str, list[dict[str, str]]], seen: list[httpx.Request] | None = None
+) -> httpx.Client:
+    """토큰 발급 + 종목별 일봉 응답. 응답 목록이 없는 심볼은 KIS 거부(rt_cd 1)다."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(
+                200, json={"access_token": "fictional-token", "expires_in": 86_400}
+            )
+        if seen is not None:
+            seen.append(request)
+        symbol = request.url.params["SYMB"]
+        if symbol not in responses:
+            return httpx.Response(200, json={"rt_cd": "1", "msg_cd": "EGW00999", "msg1": "없음"})
+        excd = request.url.params["EXCD"]
+        return httpx.Response(
+            200,
+            json={
+                "rt_cd": "0",
+                "msg_cd": "MCA00000",
+                "output1": {"rsym": f"D{excd}{symbol}", "zdiv": "4", "nrec": "100"},
+                "output2": responses[symbol],
+            },
+        )
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def us_argv(lake_root: Path, tmp_path: Path, universe: Path, *extra: str) -> list[str]:
+    return [
+        "--provider",
+        "kis_us",
+        "--market",
+        "US",
+        "--date",
+        US_DATE,
+        "--lake-root",
+        str(lake_root),
+        "--token-cache-dir",
+        str(tmp_path / "state"),
+        "--universe",
+        str(universe),
+        *extra,
+    ]
+
+
+def job_manifests(lake_root: Path) -> list[dict[str, Any]]:
+    return [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted((lake_root.parent / "jobs").glob("*.json"))
+    ]
+
+
+# ── 커밋된 US 유니버스 ──────────────────────────────────────────────────────
+
+
+def test_committed_us_universe_names_a_kis_venue_for_every_member() -> None:
+    universe = load_universe(US_DEFAULT_UNIVERSE)
+    assert universe.market == "US" and universe.id_scheme == "raw"
+    assert len(universe.members) == 135
+    assert {m.kis_excd for m in universe.members} <= {"NAS", "NYS", "AMS"}
+    # raw 표기 = provider 심볼이 곧 lake·러너의 instrument_id 다(stock-stream `NAS:AAPL` → `AAPL`).
+    assert all(m.instrument_id == m.symbol for m in universe.members)
+    assert universe.venues()["AAPL"] == "NAS" and universe.venues()["XOM"] == "NYS"
+    assert universe.ref.startswith("US_LEGACY_CHART_SERIES@1.0.0#")
+
+
+def test_a_universe_without_a_venue_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(UniverseError, match="kis_excd"):
+        load_universe(universe_file(tmp_path, [("AAPL", "NASDAQ")]))
+
+
+# ── US 일봉 job ─────────────────────────────────────────────────────────────
+
+
+def test_us_daily_commits_traded_and_marks_no_trade_and_missing(tmp_path: Path) -> None:
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("AAPL", "NAS"), ("XOM", "NYS"), ("IMO", "AMS")])
+    responses = {
+        # 요청일 행 + 그 전날 행(응답은 약 100일치다 — 요청일만 쓴다).
+        "AAPL": [us_row(), us_row("20260924", clos="227.5200")],
+        "XOM": [us_row(open="0", high="0", low="0", clos="0", tvol="0", tamt="0")],
+        # 요청일 행이 없다 = 결손(미발행·정지·원천 누락은 여기서 구분하지 않는다).
+        "IMO": [us_row("20260924")],
+    }
+    seen: list[httpx.Request] = []
+    with kis_client(responses, seen) as client:
+        code = main(
+            us_argv(lake_root, tmp_path, universe),
+            client=client,
+            now_ns=Clock(US_NOW),
+            environ=QUOTE_ENV,
+            sleep=lambda _s: None,
+        )
+    assert code == EXIT_PARTIAL, "결손 1 > --max-missing 0 → 커밋 뒤 4"
+
+    params = {r.url.params["SYMB"]: r for r in seen}
+    assert {s: r.url.params["EXCD"] for s, r in params.items()} == {
+        "AAPL": "NAS",
+        "XOM": "NYS",
+        "IMO": "AMS",
+    }
+    for request in seen:
+        assert request.method == "GET"
+        assert request.url.path == "/uapi/overseas-price/v1/quotations/dailyprice"
+        assert request.headers["tr_id"] == "HHDFS76240000"
+        assert request.url.params["MODP"] == "0", "원가 — KR 일봉(KRX)과 같은 뜻"
+        assert request.url.params["BYMD"] == US_XYMD and request.url.params["GUBN"] == "0"
+
+    outcome = stockcore.lake_read_bars(str(lake_root), "US", "D1", US_DATE)
+    (row,) = outcome["rows"]
+    assert row["instrument_id"] == "AAPL" and row["market"] == "US"
+    assert row["ts_ns"] == session_open_ns("US", US_DATE)  # 09:30 America/New_York
+    assert (row["close"], row["price_scale"]) == (2_284_400, 4)
+    # 거래대금은 행의 price_scale 로 적힌다(reader 가 그 scale 로 읽는다).
+    assert row["turnover"] == 102_800_000_005_000
+    assert row["source_id"] == "kis_overseas_dailyprice" and row["revision"] == 0
+    assert row["pit_available_at_ns"] > US_NOW
+
+    coverage = bar_coverage_of(outcome["source_revisions"])
+    ((source, scope),) = coverage.coverage[("D1", US_DATE)]
+    assert source == "kis_overseas_dailyprice" and scope.startswith("LISTED:3:")
+    assert coverage.statuses == {
+        ("D1", US_DATE, "XOM"): "NO_TRADE",
+        ("D1", US_DATE, "IMO"): "MISSING",
+    }
+    (manifest,) = job_manifests(lake_root)
+    assert manifest["committed"] is True and manifest["exit_code"] == EXIT_PARTIAL
+    assert manifest["no_trade_symbols"] == ["XOM"]
+    assert [m.split(":")[0] for m in manifest["missing_symbols"]] == ["IMO"]
+    assert manifest["token"] == {"issued": True, "cache_error": None}
+    text = json.dumps(manifest)
+    assert all(
+        value not in text
+        for value in ("fictional-app-key", "fictional-app-secret", "fictional-token")
+    )
+
+
+def test_us_daily_before_the_new_york_close_is_refused(tmp_path: Path) -> None:
+    """KIS 는 장중에 그날의 부분 일봉을 준다 — 마감 전 요청은 호출 전에 거부한다."""
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("AAPL", "NAS")])
+    seen: list[httpx.Request] = []
+    during = US_NOW - 2 * 3_600 * 10**9  # 15:00 EDT
+    with kis_client({"AAPL": [us_row()]}, seen) as client:
+        code = main(
+            us_argv(lake_root, tmp_path, universe),
+            client=client,
+            now_ns=Clock(during),
+            environ=QUOTE_ENV,
+        )
+    assert code == EXIT_PROVIDER
+    assert seen == []
+
+
+def test_us_daily_refuses_a_quote_namespace_with_an_account(tmp_path: Path) -> None:
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("AAPL", "NAS")])
+    with kis_client({"AAPL": [us_row()]}) as client:
+        code = main(
+            us_argv(lake_root, tmp_path, universe),
+            client=client,
+            now_ns=Clock(US_NOW),
+            environ={**QUOTE_ENV, "KIS_QUOTE_ACCOUNT_NO": "00000000"},
+        )
+    assert code == EXIT_PROVIDER
+    (manifest,) = job_manifests(lake_root)
+    assert "KIS_QUOTE_ACCOUNT_NO" in manifest["error"] and "00000000" not in json.dumps(manifest)
+
+
+def test_us_daily_refuses_a_symbol_outside_the_universe(tmp_path: Path) -> None:
+    """거래소를 추측하지 않는다 — 유니버스에 없는 심볼은 부르지 않는다."""
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("AAPL", "NAS")])
+    seen: list[httpx.Request] = []
+    with kis_client({"AAPL": [us_row()]}, seen) as client:
+        code = main(
+            us_argv(lake_root, tmp_path, universe, "--symbols", "MSFT"),
+            client=client,
+            now_ns=Clock(US_NOW),
+            environ=QUOTE_ENV,
+        )
+    assert code == EXIT_PROVIDER and seen == []
+
+
+# ── 매일 적재 진입점 ─────────────────────────────────────────────────────────
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location(
+        "ingest_daily_under_test", _REPO / "scripts" / "ops" / "ingest_daily.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ingest_daily = _load_script()
+
+
+def kr_close(day: date) -> int:
+    return int(datetime(day.year, day.month, day.day, 6, 30, tzinfo=UTC).timestamp()) * 10**9
+
+
+KR_DAYS = [date(2026, 9, 22), date(2026, 9, 23)]
+#: 2026-09-23 19:00 KST.
+KR_NOW = int(datetime(2026, 9, 23, 10, 0, tzinfo=UTC).timestamp()) * 10**9
+
+
+def kr_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
+    assert market == "KR"
+    return [(d, kr_close(d)) for d in KR_DAYS if start <= d <= end]
+
+
+def krx_client(seen: list[str], *, empty: set[str] = frozenset()) -> httpx.Client:
+    """basDd 마다 같은 두 종목. `empty` 에 든 날짜는 0행(미발행)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bas_dd = request.url.params["basDd"]
+        seen.append(bas_dd)
+        if bas_dd in empty:
+            return httpx.Response(200, json={"OutBlock_1": []})
+        rows = []
+        if request.url.path.endswith("stk_bydd_trd"):
+            rows = [
+                {
+                    "BAS_DD": bas_dd,
+                    "ISU_CD": code,
+                    "TDD_OPNPRC": "100",
+                    "TDD_HGPRC": "110",
+                    "TDD_LWPRC": "90",
+                    "TDD_CLSPRC": "105",
+                    "ACC_TRDVOL": "10",
+                    "ACC_TRDVAL": "1000",
+                }
+                for code in ("005930", "000660")
+            ]
+        return httpx.Response(200, json={"OutBlock_1": rows})
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def kr_argv(tmp_path: Path, *extra: str) -> list[str]:
+    return [
+        "--market",
+        "KR",
+        "--lake-root",
+        str(tmp_path / "canonical"),
+        "--state-dir",
+        str(tmp_path / "state"),
+        "--api-key-env",
+        "KRX_TEST_KEY",
+        *extra,
+    ]
+
+
+def test_daily_entry_point_fills_missing_sessions_once(tmp_path: Path) -> None:
+    lake_root = tmp_path / "canonical"
+    env = {"KRX_TEST_KEY": "fictional-krx-key"}
+    seen: list[str] = []
+    with krx_client(seen) as client:
+        code = ingest_daily.main(
+            kr_argv(tmp_path),
+            client=client,
+            now_ns=Clock(KR_NOW),
+            environ=env,
+            sessions=kr_sessions,
+        )
+    assert code == 0
+    assert sorted(set(seen)) == ["20260922", "20260923"]
+    outcome = stockcore.lake_read_bars(str(lake_root), "KR", "D1", "2026-09-23")
+    assert {(r["instrument_id"], r["ts_ns"]) for r in outcome["rows"]} == {
+        (code, session_open_ns("KR", d.isoformat()))
+        for code in ("005930", "000660")
+        for d in KR_DAYS
+    }
+    generation = stockcore.lake_current_generation(
+        str(lake_root), "bars", "market=KR/tf=D1/period=2026-09"
+    )
+
+    # 다시 돌리면 원천을 부르지 않는다 — 세대도 그대로다.
+    seen.clear()
+    with krx_client(seen) as client:
+        again = ingest_daily.main(
+            kr_argv(tmp_path),
+            client=client,
+            now_ns=Clock(KR_NOW),
+            environ=env,
+            sessions=kr_sessions,
+        )
+    assert again == 0 and seen == []
+    assert (
+        stockcore.lake_current_generation(str(lake_root), "bars", "market=KR/tf=D1/period=2026-09")
+        == generation
+    )
+    log = (tmp_path / "state" / "logs" / "ingest_daily" / "KR-2026-09-23.log").read_text(
+        encoding="utf-8"
+    )
+    assert "이미 있다" in log and "fictional-krx-key" not in log
+
+
+def test_daily_entry_point_reports_an_unpublished_session_as_a_failure(tmp_path: Path) -> None:
+    """KRX 는 미발행을 0행으로 준다 — 거래일인데 0행이면 성공이 아니라 2(나중에 다시)."""
+    seen: list[str] = []
+    with krx_client(seen, empty={"20260923"}) as client:
+        code = ingest_daily.main(
+            kr_argv(tmp_path),
+            client=client,
+            now_ns=Clock(KR_NOW),
+            environ={"KRX_TEST_KEY": "k"},
+            sessions=kr_sessions,
+        )
+    assert code == EXIT_PROVIDER
+    # 앞선 날은 들어갔다 — 다음 실행은 09-23 만 부른다.
+    seen.clear()
+    with krx_client(seen) as client:
+        assert (
+            ingest_daily.main(
+                kr_argv(tmp_path),
+                client=client,
+                now_ns=Clock(KR_NOW),
+                environ={"KRX_TEST_KEY": "k"},
+                sessions=kr_sessions,
+            )
+            == 0
+        )
+    assert set(seen) == {"20260923"}
+
+
+def test_env_file_supplies_only_the_markets_names(tmp_path: Path) -> None:
+    env_file = tmp_path / "trade.env"
+    env_file.write_text(
+        "# comment\nKRX_TEST_KEY='from-file'\nKIS_APP_KEY=order-key-must-not-load\nexport OTHER=x\n",
+        encoding="utf-8",
+    )
+    assert ingest_daily.read_env_file(env_file, ["KRX_TEST_KEY"]) == {"KRX_TEST_KEY": "from-file"}
+    seen: list[str] = []
+    with krx_client(seen) as client:
+        code = ingest_daily.main(
+            kr_argv(tmp_path, "--env-file", str(env_file)),
+            client=client,
+            now_ns=Clock(KR_NOW),
+            environ={},
+            sessions=kr_sessions,
+        )
+    assert code == 0 and seen
+
+
+def test_daily_entry_point_refills_only_the_missing_us_symbols(tmp_path: Path) -> None:
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("AAPL", "NAS"), ("IMO", "AMS")])
+    us_day = date(2026, 9, 25)
+
+    def us_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
+        close = int(datetime(2026, 9, 25, 20, 0, tzinfo=UTC).timestamp()) * 10**9
+        return [(us_day, close)] if start <= us_day <= end else []
+
+    argv = [
+        "--market",
+        "US",
+        "--lake-root",
+        str(lake_root),
+        "--state-dir",
+        str(tmp_path / "state"),
+        "--universe",
+        str(universe),
+    ]
+    clock = Clock(US_NOW)
+    run = {"now_ns": clock, "environ": QUOTE_ENV, "sessions": us_sessions, "sleep": lambda _s: None}
+    seen: list[httpx.Request] = []
+    with kis_client({"AAPL": [us_row()], "IMO": [us_row("20260924")]}, seen) as client:
+        first = ingest_daily.main(argv, client=client, **run)
+    assert first == EXIT_PARTIAL
+
+    seen.clear()
+    later = {
+        "AAPL": [us_row()],
+        "IMO": [us_row(clos="30.0000", open="29.5", high="30.5", low="29")],
+    }
+    with kis_client(later, seen) as client:
+        second = ingest_daily.main(argv, client=client, **run)
+    assert second == 0
+    assert [r.url.params["SYMB"] for r in seen] == ["IMO"], "받은 종목은 다시 부르지 않는다"
+    rows = stockcore.lake_read_bars(str(lake_root), "US", "D1", US_DATE)["rows"]
+    assert sorted(r["instrument_id"] for r in rows) == ["AAPL", "IMO"]
+    # 세 번째 실행 — 결손 표지가 남아 있어도 행이 있으니 할 일이 없다.
+    seen.clear()
+    with kis_client({}, seen) as client:
+        third = ingest_daily.main(argv, client=client, **run)
+    assert third == 0 and seen == []

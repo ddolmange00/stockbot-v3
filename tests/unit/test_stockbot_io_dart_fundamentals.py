@@ -150,6 +150,35 @@ def test_missing_required_source_field_refused(body, key):
             adapter.normalize(adapter.fetch(RawRequest("KR", "2025-12-31")))
 
 
+@pytest.mark.parametrize(
+    ("rcept_dt", "accepted"),
+    [("20270116", True), ("20270117", False)],
+)
+def test_receipt_date_is_compared_on_the_korean_calendar(body, rcept_dt, accepted):
+    """GPT B-0026/B-0028 (L19). 2027-01-16 00:30 KST 수신 = UTC 로는 01-15 이다. 접수일은 한국
+    날짜이므로 그날 접수분은 수신 뒤 공개가 아니다 — UTC 날로 재면 오늘 공시가 거부된다.
+    다음 날 접수일은 여전히 거부된다."""
+    fetched = NOW + 7 * 3_600 * 10**9 + 30 * 60 * 10**9  # 2027-01-15T15:30Z = 01-16 00:30 KST
+    body["list"] = [dict(body["list"][0], rcept_dt=rcept_dt)]
+    with client_for(body) as client:
+        adapter = DartFundamentalsProvider(
+            "fictional-secret-key",
+            client,
+            corp_code="00999999",
+            bsns_year="2025",
+            reprt_code="11011",
+            symbol_master="fictional-symbol-master",
+            now_ns=lambda: fetched,
+        )
+        raw = adapter.fetch(RawRequest("KR", "2025-12-31"))
+        if accepted:
+            (row,) = adapter.normalize(raw)
+            assert row["available_date"] == "2027-01-16"
+        else:
+            with pytest.raises(ValueError, match="after ingestion"):
+                adapter.normalize(raw)
+
+
 def test_missing_currency_is_degraded_and_ofs_is_reported(body):
     del body["list"][0]["currency"]
     body["list"][1]["fs_div"] = "OFS"

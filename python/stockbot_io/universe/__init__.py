@@ -1,0 +1,142 @@
+"""커밋된 스캔 유니버스 입력(`stockbot_universe.v1`) — 수집 job 과 shadow_config 생성기가 같은 파일을 읽는다.
+
+유니버스는 코드 안의 목록이 아니라 **판본이 붙은 파일**이다. 파일 하나가 시장·id 표기·구성 규칙·
+종목별 KIS 거래소 코드를 함께 말하므로, 일봉 수집(`ingest_bars --provider kis_us`)과 러너 배포
+(`shadow_config` 의 `instrument_id`)가 서로 다른 목록을 들고 갈라질 수 없다.
+
+현재 판본:
+
+* ``us_legacy_chart_series.v1.json`` — US 135 종목. 레거시 분석 워커가 일봉 차트 시리즈를 남긴 종목
+  전부(= `stock-migrate bars --market US` 가 옮길 수 있는 이력과 같은 집합)에 NASDAQ Symbol Directory
+  의 상장 거래소를 붙였다. 선별된 유니버스가 아니라 레거시 선정을 물려받은 집합이다(파일의
+  ``construction_rule``). 정본(STRATEGY §2)에는 US 하한(시총 3억 USD · 20일 ADV 1,000만 USD)만 있고
+  멤버 목록은 없다.
+
+검증은 읽을 때 한다 — 파일이 틀리면 수집이 조용히 줄지 않고 오류다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+SCHEMA = "stockbot_universe.v1"
+#: KIS 해외 시세 TR 의 거래소 코드(`EXCD`). 미국은 이 셋뿐이다(`rust/stock-stream/src/hot.rs` `UsVenue`).
+US_KIS_EXCD = frozenset({"NAS", "NYS", "AMS"})
+#: 이 패키지에 커밋된 기본 US 유니버스.
+US_DEFAULT_UNIVERSE = Path(__file__).with_name("us_legacy_chart_series.v1.json")
+
+
+class UniverseError(ValueError):
+    """유니버스 파일이 계약과 다르다."""
+
+
+@dataclass(frozen=True)
+class UniverseMember:
+    """유니버스 한 종목."""
+
+    #: lake·러너가 조인하는 id. ``id_scheme = raw`` 면 provider 심볼 그대로(`AAPL`).
+    instrument_id: str
+    #: provider 에 보내는 심볼.
+    symbol: str
+    #: KIS 해외 거래소 코드(US 만). KR 은 None.
+    kis_excd: str | None
+
+
+@dataclass(frozen=True)
+class Universe:
+    """판본이 붙은 유니버스."""
+
+    universe_id: str
+    version: str
+    market: str
+    id_scheme: str
+    members: tuple[UniverseMember, ...]
+    #: 파일 바이트의 sha256 — 어느 판본을 읽었는지의 증거(manifest·shadow_config 에 남길 값).
+    sha256: str
+
+    @property
+    def ref(self) -> str:
+        """``<universe_id>@<version>#<sha256 앞 16자>``."""
+        return f"{self.universe_id}@{self.version}#{self.sha256[:16]}"
+
+    def symbols(self) -> tuple[str, ...]:
+        return tuple(member.symbol for member in self.members)
+
+    def venues(self) -> dict[str, str]:
+        """심볼 → KIS 거래소 코드. US 전용."""
+        return {m.symbol: m.kis_excd for m in self.members if m.kis_excd is not None}
+
+
+def _text(item: dict[str, Any], key: str, where: str) -> str:
+    value = item.get(key)
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        raise UniverseError(f"{where}: {key} 가 비었거나 앞뒤 공백이 있다")
+    return value
+
+
+def load_universe(path: Path | str = US_DEFAULT_UNIVERSE) -> Universe:
+    """파일을 읽어 검증한다. 형식·중복·거래소 코드 위반은 :class:`UniverseError`."""
+    raw = Path(path).read_bytes()
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise UniverseError(f"{path}: JSON 이 아니다 ({type(exc).__name__})") from exc
+    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
+        raise UniverseError(f"{path}: schema 가 {SCHEMA} 가 아니다")
+    market = _text(doc, "market", str(path))
+    if market not in ("KR", "US"):
+        raise UniverseError(f"{path}: market 은 KR·US 중 하나다 ({market!r})")
+    id_scheme = _text(doc, "id_scheme", str(path))
+    if id_scheme != "raw":
+        # canonical 표기 유니버스는 symbol master 판정이 먼저다 — 지금 수집 경로는 raw 만 쓴다.
+        raise UniverseError(f"{path}: id_scheme {id_scheme!r} 는 아직 지원하지 않는다(raw 만)")
+    items = doc.get("members")
+    if not isinstance(items, list) or not items:
+        raise UniverseError(f"{path}: members 가 비어 있다")
+    members: list[UniverseMember] = []
+    seen_ids: set[str] = set()
+    seen_symbols: set[str] = set()
+    for index, item in enumerate(items):
+        where = f"{path} members[{index}]"
+        if not isinstance(item, dict):
+            raise UniverseError(f"{where}: 객체가 아니다")
+        instrument_id = _text(item, "instrument_id", where)
+        symbol = _text(item, "symbol", where)
+        if id_scheme == "raw" and instrument_id != symbol:
+            raise UniverseError(
+                f"{where}: raw 표기인데 instrument_id {instrument_id} ≠ symbol {symbol}"
+            )
+        excd = item.get("kis_excd")
+        if market == "US":
+            if excd not in US_KIS_EXCD:
+                raise UniverseError(f"{where}: kis_excd {excd!r} 는 NAS·NYS·AMS 가 아니다")
+        elif excd is not None:
+            raise UniverseError(f"{where}: KR 종목에 kis_excd 가 있다")
+        if instrument_id in seen_ids or symbol in seen_symbols:
+            raise UniverseError(f"{where}: {symbol} 이 두 번 있다")
+        seen_ids.add(instrument_id)
+        seen_symbols.add(symbol)
+        members.append(UniverseMember(instrument_id=instrument_id, symbol=symbol, kis_excd=excd))
+    return Universe(
+        universe_id=_text(doc, "universe_id", str(path)),
+        version=_text(doc, "version", str(path)),
+        market=market,
+        id_scheme=id_scheme,
+        members=tuple(members),
+        sha256=hashlib.sha256(raw).hexdigest(),
+    )
+
+
+__all__ = [
+    "SCHEMA",
+    "US_DEFAULT_UNIVERSE",
+    "US_KIS_EXCD",
+    "Universe",
+    "UniverseError",
+    "UniverseMember",
+    "load_universe",
+]

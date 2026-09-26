@@ -307,14 +307,41 @@ def test_merge_of_the_same_day_carries_the_first_observation_time() -> None:
     assert merged.rows == committed, "재수집이 available_at 을 미래로 밀지 않는다"
 
 
-def test_a_changed_value_for_a_committed_bar_is_a_conflict_not_an_overwrite() -> None:
+def test_a_same_source_correction_is_the_next_revision_not_an_overwrite() -> None:
+    """GPT B-0018 P0-1 · IMP-50 §9. r0 은 그대로, r1 이 정정의 수신 시각으로 붙는다."""
     committed = [committed_bar("005930")]
-    corrected = [committed_bar("005930", close=71_600)]
+    corrected = [committed_bar("005930", close=71_600, pit_available_at_ns=FETCHED_AT_NS + 1)]
+    merged = merge_with_committed(committed, corrected)
+
+    assert (merged.added_rows, merged.carried_pit_rows) == (1, 0)
+    assert merged.rows[0] == committed[0], "커밋된 r0 은 글자 하나 바뀌지 않는다"
+    assert merged.rows[1] == {**corrected[0], "revision": 1}
+    (note,) = merged.revised
+    assert "r0 → r1" in note and "close: 71500 → 71600" in note
+
+    # 정정의 정정 = r2 — 최신 revision 과 비교한다.
+    again = [committed_bar("005930", close=71_700, pit_available_at_ns=FETCHED_AT_NS + 2)]
+    assert [r["revision"] for r in merge_with_committed(merged.rows, again).rows] == [0, 1, 2]
+    # 같은 값을 다른 scale 로 적어도 같은 값이다(정정이 아니다).
+    rescaled = [committed_bar("005930", open=710_000, high=720_000, low=705_000, close=715_000,
+                              turnover=8_800_000_000, price_scale=1)]
+    assert merge_with_committed(committed, rescaled).added_rows == 0
+
+
+def test_a_correction_not_received_later_or_from_another_source_is_a_conflict() -> None:
+    committed = [committed_bar("005930")]
+    same_instant = [committed_bar("005930", close=71_600)]
+    with pytest.raises(BarConflictError, match="수신 시각"):
+        merge_with_committed(committed, same_instant)
+
+    other_source = [
+        committed_bar("005930", close=71_600, source_id="other", pit_available_at_ns=FETCHED_AT_NS + 1)
+    ]
     with pytest.raises(BarConflictError) as caught:
-        merge_with_committed(committed, corrected)
+        merge_with_committed(committed, other_source)
     message = str(caught.value)
     assert "close" in message and "71500" in message and "71600" in message
-    assert "revision" in message
+    assert "krx_openapi" in message and "other" in message
 
 
 def test_the_same_key_twice_in_one_collection_is_refused() -> None:

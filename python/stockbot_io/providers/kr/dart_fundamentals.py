@@ -20,8 +20,9 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import stockcore
@@ -37,6 +38,8 @@ from ..base import (
 )
 
 ENDPOINT = "fnlttSinglAcnt"
+#: DART 접수일(`rcept_dt`)의 달력 — 한국 날짜.
+_KST = ZoneInfo("Asia/Seoul")
 BASE_URL = "https://opendart.fss.or.kr/api/"
 METRICS = {
     "매출액": "REVENUE",
@@ -200,8 +203,10 @@ class DartFundamentalsProvider:
                 if not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", receipt):
                     raise ValueError(f"{where}: invalid rcept_dt")
                 available = date.fromisoformat(receipt).isoformat()
+                # rcept_dt 는 한국 날짜다. 수신 시각도 한국 날짜로 읽어야 00:00~09:00 KST 수신분이
+                # UTC 전날로 떨어져 오늘 접수 공시를 "수신 뒤 공개"로 거부하지 않는다(B-0026/B-0028).
                 ingest_day = (
-                    datetime.fromtimestamp(payload.fetched_at_ns // 1_000_000_000, UTC)
+                    datetime.fromtimestamp(payload.fetched_at_ns // 1_000_000_000, _KST)
                     .date()
                     .isoformat()
                 )

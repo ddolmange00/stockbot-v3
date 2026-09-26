@@ -351,29 +351,168 @@ def test_rerun_keeps_the_same_generation(lake_root) -> None:
     assert latest["carried_pit_rows"] == 3
 
 
-def test_changed_content_for_the_same_date_is_refused_as_a_lake_error(lake_root) -> None:
+def test_a_corrected_bar_is_appended_as_the_next_revision(lake_root) -> None:
+    """GPT B-0018 P0-1. 같은 원천이 커밋된 봉을 다른 값으로 다시 주면 거부가 아니라 정정이다 —
+    r0 은 한 글자도 바뀌지 않고, r1 이 이번 수신 시각으로 덧붙는다. 과거 결정이 읽은 행은 남는다."""
     clock = Clock()
     with client_for() as client:
         assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_OK
+    before = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
 
     corrected = {
         KOSPI_PATH: [krx_row("005930", TDD_CLSPRC="71,600"), krx_row("000660")],
         KOSDAQ_PATH: [krx_row("035720", MKT_NM="KOSDAQ")],
     }
     with client_for(corrected) as client:
-        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_LAKE
+        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_OK
 
-    # 정정은 조용한 덮어쓰기가 아니라 거부다(revision 으로 올려야 한다).
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 2
+    after = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
+    by_key = {(r["instrument_id"], r["ts_ns"], r["revision"]): r for r in after["rows"]}
+    assert len(after["rows"]) == 4
+    for row in before["rows"]:
+        assert by_key[(row["instrument_id"], row["ts_ns"], row["revision"])] == row
+    r1 = by_key[("005930", EXPECTED_TS_NS, 1)]
+    r0 = by_key[("005930", EXPECTED_TS_NS, 0)]
+    assert (r0["close"], r1["close"]) == (71_500, 71_600)
+    assert r1["pit_available_at_ns"] > r0["pit_available_at_ns"]
+    assert r1["source_id"] == r0["source_id"] == "krx_openapi"
+    # 정정 응답의 계보가 세대에 들어간다(원래 응답 계보도 남는다).
+    assert set(before["source_revisions"]) < set(after["source_revisions"])
+
+    latest = max(manifests(lake_root), key=lambda m: m["started_at_ns"])
+    assert latest["committed"] is True
+    (revised,) = latest["revised_bars"]
+    assert revised.startswith(f"005930 {EXPECTED_TS_NS}: r0 → r1") and "71600" in revised
+
+    # 같은 정정을 다시 받으면 새 revision 이 아니라 재관측이다.
+    with client_for(corrected) as client:
+        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_OK
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 2
+
+
+def _commit_foreign_row(lake_root: Path, **overrides: Any) -> None:
+    """다른 원천(`legacy_chart`)이 이미 커밋한 같은 날 005930 봉 — 이관분과 같은 자리."""
+    row = {
+        "instrument_id": "005930",
+        "market": "KR",
+        "ts_ns": EXPECTED_TS_NS,
+        "open": 71_000,
+        "high": 72_000,
+        "low": 70_500,
+        "close": 71_500,
+        "price_scale": 0,
+        "volume": 12_345,
+        "turnover": 880_000_000,
+        "pit_available_at_ns": EXPECTED_TS_NS + 7 * 3_600 * 10**9,
+        "quality": "HEALTHY",
+        "source_id": "legacy_chart",
+        "revision": 0,
+    }
+    row.update(overrides)
+    stockcore.lake_commit_bars(
+        str(lake_root),
+        "KR",
+        "D1",
+        DATE,
+        [row],
+        writer_id="test.foreign",
+        source_revisions=["legacy:bars_x", "id-scheme:raw"],
+        expected_prev=0,
+    )
+
+
+def test_another_sources_different_value_is_refused_not_revised(lake_root) -> None:
+    """IMP-50 §15: 두 원천이 다르면 이긴 쪽을 고르지 않는다. 정정은 같은 원천만이다."""
+    _commit_foreign_row(lake_root, close=71_400)
+    with client_for() as client:
+        assert main(argv(lake_root), client=client, now_ns=Clock()) == EXIT_LAKE
+
     assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
-    rows = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)["rows"]
-    assert {row["close"] for row in rows} == {71_500}
     latest = manifests(lake_root)[-1]
-    assert latest["exit_code"] == EXIT_LAKE
-    # 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지 않는다 — 거부 지점은 병합이고,
-    # 메시지가 어떤 열이 어떻게 달라졌는지 말한다.
     assert "커밋된 세대와 충돌" in latest["error"]
-    assert "close" in latest["error"]
-    assert "71600" in latest["error"] or "71_600" in latest["error"]
+    assert "legacy_chart" in latest["error"] and "close" in latest["error"]
+
+
+def test_another_sources_equal_value_is_the_same_fact(lake_root) -> None:
+    """값이 같으면 원천이 달라도 재관측이다 — 커밋된 행을 그대로 두고 나머지 종목만 들어간다."""
+    _commit_foreign_row(lake_root)
+    with client_for() as client:
+        assert main(argv(lake_root), client=client, now_ns=Clock()) == EXIT_OK
+
+    rows = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)["rows"]
+    assert len(rows) == 3
+    (samsung,) = [r for r in rows if r["instrument_id"] == "005930"]
+    assert samsung["source_id"] == "legacy_chart"
+    assert samsung["revision"] == 0
+
+
+# ── 체결 없음 ↔ 결손 (GPT B-0018 P0-2) ─────────────────────────────────────
+
+
+def test_no_trade_is_stated_by_the_generation_itself(lake_root) -> None:
+    """체결 없는 종목은 행이 될 수 없다(가격 열 non-nullable). 그 사실은 job manifest 가 아니라
+    같은 커밋의 세대 계보에 표지로 남아, lake reader 가 job 기록 없이 NO_TRADE 와 결손을 구분한다."""
+    from stockbot_io.normalize.bars import bar_coverage_of
+
+    halted = krx_row(
+        "000660",
+        TDD_OPNPRC="0",
+        TDD_HGPRC="0",
+        TDD_LWPRC="0",
+        TDD_CLSPRC="0",
+        ACC_TRDVOL="0",
+        ACC_TRDVAL="0",
+    )
+    boards = {
+        KOSPI_PATH: [krx_row("005930"), halted],
+        KOSDAQ_PATH: [krx_row("035720", MKT_NM="KOSDAQ")],
+    }
+    clock = Clock()
+    with client_for(boards) as client:
+        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_OK
+
+    outcome = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
+    assert {row["instrument_id"] for row in outcome["rows"]} == {"005930", "035720"}
+    coverage = bar_coverage_of(outcome["source_revisions"])
+    assert coverage.coverage == {("D1", DATE): [("krx_openapi", "ALL")]}
+    assert coverage.statuses == {("D1", DATE, "000660"): "NO_TRADE"}
+    # 표지가 없는 종목(보드에 없던 것)은 체결 없음이 아니다 — reader 는 결손으로 읽는다.
+    assert ("D1", DATE, "999999") not in coverage.statuses
+
+    # 재실행은 같은 세대(표지도 같은 바이트다).
+    with client_for(boards) as client:
+        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_OK
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
+
+    # 체결이 있었던 봉을 원천이 나중에 체결 없음이라고 하면 한쪽을 고르지 않는다.
+    flipped = {
+        KOSPI_PATH: [
+            krx_row(
+                "005930",
+                TDD_OPNPRC="0",
+                TDD_HGPRC="0",
+                TDD_LWPRC="0",
+                TDD_CLSPRC="0",
+                ACC_TRDVOL="0",
+            ),
+            halted,
+        ],
+        KOSDAQ_PATH: [krx_row("035720", MKT_NM="KOSDAQ")],
+    }
+    with client_for(flipped) as client:
+        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_LAKE
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
+
+
+def test_a_session_that_has_not_closed_is_refused(lake_root) -> None:
+    """마감 전 수신은 확정 봉이 아니다(KIS 는 장중 부분 봉을 준다, reader 는 PIT 위반으로 거부)."""
+    before_close = Clock(start=EXPECTED_TS_NS + 6 * 3_600 * 10**9)  # 15:00 KST
+    with client_for() as client:
+        assert main(argv(lake_root), client=client, now_ns=before_close) == EXIT_PROVIDER
+    (manifest,) = manifests(lake_root)
+    assert "끝나지 않았다" in manifest["error"]
+    assert not lake_root.exists()
 
 
 # ── 기간 파티션 누적 (S8 E-5a) ──────────────────────────────────────────────
@@ -405,8 +544,8 @@ def test_a_second_trading_day_of_the_month_accumulates_into_the_next_generation(
         assert by_key[(row["instrument_id"], row["ts_ns"])] == row
     # 계보는 합집합이다: 세대 안의 행이 두 실행에서 왔으므로 출처도 둘 다 남는다.
     assert set(day_one["source_revisions"]) < set(both["source_revisions"])
-    # 두 날 × 두 보드 + 표기 항목 하나(합집합이므로 한 번만 남는다).
-    assert len(both["source_revisions"]) == 5
+    # 두 날 × 두 보드 + 날마다 coverage 표지 하나 + 표기 항목 하나(합집합이므로 한 번만 남는다).
+    assert len(both["source_revisions"]) == 7
     assert [rev for rev in both["source_revisions"] if rev.startswith("id-scheme:")] == [
         "id-scheme:raw"
     ]
@@ -430,7 +569,8 @@ def test_a_second_trading_day_of_the_month_accumulates_into_the_next_generation(
 
 
 def test_a_new_month_starts_a_new_partition(lake_root) -> None:
-    clock = Clock()
+    # 10-01 마감(15:30 KST) 뒤의 시계 — 마감 전 거래일은 받지 않는다.
+    clock = Clock(start=EXPECTED_TS_NS + 13 * 86_400 * 10**9)
     with client_for() as client:
         assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_OK
     with client_for(boards_for(BAS_DD_10)) as client:

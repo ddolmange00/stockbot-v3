@@ -69,7 +69,7 @@ class JobManifest:
     finished_at_ns: int
     exit_code: int
     source_revisions: list[str] = field(default_factory=list)
-    #: 체결이 없어 커밋에서 제외된 종목(가격 0 을 쓰지 않기 위해).
+    #: 체결이 없어 행이 되지 않은 종목(가격 0 을 쓰지 않기 위해). 세대 계보에는 `NO_TRADE` 표지로 남는다.
     no_trade_symbols: list[str] = field(default_factory=list)
     #: `quality = DEGRADED` 로 기록된 행 수.
     degraded_rows: int = 0
@@ -82,6 +82,11 @@ class JobManifest:
     unresolved_symbols: list[str] = field(default_factory=list)
     #: 행으로 만들지 않은 항목과 사유(시장 맥락 job — 창 밖 수신·값 없음·이미 커밋된 다른 값 등).
     skipped: list[str] = field(default_factory=list)
+    #: 정정으로 덧붙인 revision — `"<instrument> <ts_ns>: r<이전> → r<새>, <열>: <이전> → <새>"`.
+    revised_bars: list[str] = field(default_factory=list)
+    #: 요청했는데 그날 봉을 받지 못한 종목과 사유(`"<symbol>: <사유>"`). 세대 계보에는 `MISSING`
+    #: 표지로 남는다.
+    missing_symbols: list[str] = field(default_factory=list)
     #: 커밋 뒤 같은 파티션에 돌린 lake gc 의 결과(`run_partition_gc`). `None` = 부르지도 않았다 —
     #: dry-run · 커밋 없음 · `--no-gc`. 어느 쪽인지는 `dry_run`·`committed` 가 말한다.
     #: pin 상태를 모르면 `{"skipped": …}` 로 보존하고, 실패는 `{"error": …}` 다. 어느 쪽이든

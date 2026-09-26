@@ -1,0 +1,966 @@
+{
+ "schema": "stockbot_universe.v1",
+ "universe_id": "US_LEGACY_CHART_SERIES",
+ "version": "1.0.0",
+ "market": "US",
+ "id_scheme": "raw",
+ "valid_from": "2026-09-26",
+ "construction_rule": "the 135 US symbols that have a legacy daily chart series (data/observe/chart_series/US_<SYMBOL>_1d.json, listed 2026-09-26) - the symbols the legacy US analysis worker analysed; each joined to its listing exchange in the NASDAQ Symbol Directory (data/state/us_universe_master.json, source_date 20260926, filter common_stock_name_markers.v3). Not a screened universe: it inherits the legacy selection.",
+ "exchange_source": {
+  "source": "nasdaqtrader_symbol_directory",
+  "source_date": "20260926",
+  "filter_revision": "common_stock_name_markers.v3"
+ },
+ "kis_excd_map": {
+  "NASDAQ": "NAS",
+  "NYSE": "NYS",
+  "AMEX": "AMS"
+ },
+ "members": [
+  {
+   "instrument_id": "AAPL",
+   "symbol": "AAPL",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Apple Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "ABSI",
+   "symbol": "ABSI",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Absci Corporation - Common Stock"
+  },
+  {
+   "instrument_id": "ACMR",
+   "symbol": "ACMR",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "ACM Research, Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "AEHL",
+   "symbol": "AEHL",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Antelope Enterprise Holdings Limited - Class A Ordinary Shares"
+  },
+  {
+   "instrument_id": "AEHR",
+   "symbol": "AEHR",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Aehr Test Systems - Common Stock"
+  },
+  {
+   "instrument_id": "ALMR",
+   "symbol": "ALMR",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Alamar Biosciences, Inc. - Class A common stock"
+  },
+  {
+   "instrument_id": "ALMS",
+   "symbol": "ALMS",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Alumis Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "AMBA",
+   "symbol": "AMBA",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Ambarella, Inc. - Ordinary Shares"
+  },
+  {
+   "instrument_id": "AMRX",
+   "symbol": "AMRX",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Amneal Pharmaceuticals, Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "ARM",
+   "symbol": "ARM",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Arm Holdings plc - American Depositary Shares"
+  },
+  {
+   "instrument_id": "ARQT",
+   "symbol": "ARQT",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Arcutis Biotherapeutics, Inc. - Common stock"
+  },
+  {
+   "instrument_id": "ATEC",
+   "symbol": "ATEC",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Alphatec Holdings, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "ATOM",
+   "symbol": "ATOM",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Atomera Incorporated - Common Stock"
+  },
+  {
+   "instrument_id": "AVAV",
+   "symbol": "AVAV",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "AeroVironment, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "BAND",
+   "symbol": "BAND",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Bandwidth Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "BBNX",
+   "symbol": "BBNX",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Beta Bionics, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "BCAT",
+   "symbol": "BCAT",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "BlackRock Capital Allocation Term Trust Common Shares of Beneficial Interest"
+  },
+  {
+   "instrument_id": "BDRX",
+   "symbol": "BDRX",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Biodexa Pharmaceuticals plc - American Depositary Shares"
+  },
+  {
+   "instrument_id": "BIAF",
+   "symbol": "BIAF",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "bioAffinity Technologies, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "BKV",
+   "symbol": "BKV",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "BKV Corporation Common Stock"
+  },
+  {
+   "instrument_id": "BLTE",
+   "symbol": "BLTE",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Belite Bio, Inc - American Depositary Shares"
+  },
+  {
+   "instrument_id": "BMO",
+   "symbol": "BMO",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Bank Of Montreal Common Stock"
+  },
+  {
+   "instrument_id": "BNS",
+   "symbol": "BNS",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Bank Nova Scotia Halifax Pfd 3 Ordinary Shares"
+  },
+  {
+   "instrument_id": "BNY",
+   "symbol": "BNY",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "The Bank of New York Mellon Corporation Common Stock"
+  },
+  {
+   "instrument_id": "BPOP",
+   "symbol": "BPOP",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Popular, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "BRUN",
+   "symbol": "BRUN",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Boost Run Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "BWIN",
+   "symbol": "BWIN",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "The Baldwin Insurance Group, Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "BY",
+   "symbol": "BY",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Byline Bancorp, Inc. Common Stock"
+  },
+  {
+   "instrument_id": "CAH",
+   "symbol": "CAH",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Cardinal Health, Inc. Common Stock"
+  },
+  {
+   "instrument_id": "CHPT",
+   "symbol": "CHPT",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "ChargePoint Holdings, Inc. Common Stock"
+  },
+  {
+   "instrument_id": "CLBK",
+   "symbol": "CLBK",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Columbia Financial, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "CM",
+   "symbol": "CM",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Canadian Imperial Bank of Commerce Common Stock"
+  },
+  {
+   "instrument_id": "CNI",
+   "symbol": "CNI",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Canadian National Railway Company Common Stock"
+  },
+  {
+   "instrument_id": "CNO",
+   "symbol": "CNO",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "CNO Financial Group, Inc. Common Stock"
+  },
+  {
+   "instrument_id": "CON",
+   "symbol": "CON",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Concentra Group Holdings Parent, Inc. Common Stock"
+  },
+  {
+   "instrument_id": "CRML",
+   "symbol": "CRML",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Critical Metals Corp. - Ordinary Shares"
+  },
+  {
+   "instrument_id": "CSR",
+   "symbol": "CSR",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "D/B/A Centerspace Common Stock"
+  },
+  {
+   "instrument_id": "CSX",
+   "symbol": "CSX",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "CSX Corporation - Common Stock"
+  },
+  {
+   "instrument_id": "CVX",
+   "symbol": "CVX",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Chevron Corporation Common Stock"
+  },
+  {
+   "instrument_id": "CYPH",
+   "symbol": "CYPH",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Cypherpunk Technologies Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "DCOY",
+   "symbol": "DCOY",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Decoy Therapeutics Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "DELL",
+   "symbol": "DELL",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Dell Technologies Inc. Class C Common Stock"
+  },
+  {
+   "instrument_id": "DFDV",
+   "symbol": "DFDV",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "DeFi Development Corp. - Common Stock"
+  },
+  {
+   "instrument_id": "DNA",
+   "symbol": "DNA",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Ginkgo Bioworks Holdings, Inc. Class A Common Stock"
+  },
+  {
+   "instrument_id": "DYN",
+   "symbol": "DYN",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Dyne Therapeutics, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "E",
+   "symbol": "E",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "ENI S.p.A. Common Stock"
+  },
+  {
+   "instrument_id": "EIX",
+   "symbol": "EIX",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Edison International Common Stock"
+  },
+  {
+   "instrument_id": "ELMT",
+   "symbol": "ELMT",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "The Elmet Group Co. - Common Stock"
+  },
+  {
+   "instrument_id": "EPD",
+   "symbol": "EPD",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Enterprise Products Partners L.P. Common Stock"
+  },
+  {
+   "instrument_id": "ET",
+   "symbol": "ET",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Energy Transfer LP Common Units"
+  },
+  {
+   "instrument_id": "FPS",
+   "symbol": "FPS",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Forgent Power Solutions, Inc. Class A Common Stock"
+  },
+  {
+   "instrument_id": "FRNM",
+   "symbol": "FRNM",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Freenome, Inc. - Common stock"
+  },
+  {
+   "instrument_id": "FSLY",
+   "symbol": "FSLY",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Fastly, Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "GEMI",
+   "symbol": "GEMI",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Gemini Space Station, Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "GNRC",
+   "symbol": "GNRC",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Generac Holdlings Inc. Common Stock"
+  },
+  {
+   "instrument_id": "GPRO",
+   "symbol": "GPRO",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "GoPro, Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "GRAL",
+   "symbol": "GRAL",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "GRAIL, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "GRML",
+   "symbol": "GRML",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Greenland Mines Ltd - Common Stock"
+  },
+  {
+   "instrument_id": "IEX",
+   "symbol": "IEX",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "IDEX Corporation Common Stock"
+  },
+  {
+   "instrument_id": "IMCC",
+   "symbol": "IMCC",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "IM Cannabis Corp. - Common Shares"
+  },
+  {
+   "instrument_id": "IMO",
+   "symbol": "IMO",
+   "kis_excd": "AMS",
+   "listing_exchange": "AMEX",
+   "name": "Imperial Oil Limited Common Stock"
+  },
+  {
+   "instrument_id": "INHD",
+   "symbol": "INHD",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Inno Holdings Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "INOD",
+   "symbol": "INOD",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Innodata Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "IRD",
+   "symbol": "IRD",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Opus Genetics, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "IRWD",
+   "symbol": "IRWD",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Ironwood Pharmaceuticals, Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "JNJ",
+   "symbol": "JNJ",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Johnson & Johnson Common Stock"
+  },
+  {
+   "instrument_id": "KO",
+   "symbol": "KO",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Coca-Cola Company (The) Common Stock"
+  },
+  {
+   "instrument_id": "MAZE",
+   "symbol": "MAZE",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Maze Therapeutics, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "MFC",
+   "symbol": "MFC",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Manulife Financial Corporation Common Stock"
+  },
+  {
+   "instrument_id": "MLYS",
+   "symbol": "MLYS",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Mineralys Therapeutics, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "MOBX",
+   "symbol": "MOBX",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Mobix Labs, Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "MPLX",
+   "symbol": "MPLX",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "MPLX LP Common Units Representing Limited Partner Interests"
+  },
+  {
+   "instrument_id": "MSS",
+   "symbol": "MSS",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Maison Solutions Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "NCT",
+   "symbol": "NCT",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Intercont (Cayman) Limited - Class A Ordinary shares"
+  },
+  {
+   "instrument_id": "NDSN",
+   "symbol": "NDSN",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Nordson Corporation - Common Stock"
+  },
+  {
+   "instrument_id": "NTB",
+   "symbol": "NTB",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Bank of N.T. Butterfield & Son Limited (The) Voting Ordinary Shares"
+  },
+  {
+   "instrument_id": "NTSK",
+   "symbol": "NTSK",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Netskope, Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "NUAI",
+   "symbol": "NUAI",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "New Era Energy & Digital, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "NVDA",
+   "symbol": "NVDA",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "NVIDIA Corporation - Common Stock"
+  },
+  {
+   "instrument_id": "ODD",
+   "symbol": "ODD",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "ODDITY Tech Ltd. - Class A Ordinary Shares"
+  },
+  {
+   "instrument_id": "OSBC",
+   "symbol": "OSBC",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Old Second Bancorp, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "PAA",
+   "symbol": "PAA",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Plains All American Pipeline, L.P. - Common Units representing Limited Partner Interests"
+  },
+  {
+   "instrument_id": "PAGP",
+   "symbol": "PAGP",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Plains GP Holdings, L.P. - Class A Shares representing limited partner interests"
+  },
+  {
+   "instrument_id": "PBA",
+   "symbol": "PBA",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Pembina Pipeline Corp. Ordinary Shares (Canada)"
+  },
+  {
+   "instrument_id": "PBAM",
+   "symbol": "PBAM",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Private Bancorp of America, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "PBF",
+   "symbol": "PBF",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "PBF Energy Inc. Class A Common Stock"
+  },
+  {
+   "instrument_id": "PDM",
+   "symbol": "PDM",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Piedmont Realty Trust, Inc. Class A Common Stock"
+  },
+  {
+   "instrument_id": "PEBO",
+   "symbol": "PEBO",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Peoples Bancorp Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "PFE",
+   "symbol": "PFE",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Pfizer, Inc. Common Stock"
+  },
+  {
+   "instrument_id": "PFG",
+   "symbol": "PFG",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Principal Financial Group Inc - Common Stock"
+  },
+  {
+   "instrument_id": "PHVS",
+   "symbol": "PHVS",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Pharvaris N.V. - Ordinary Shares"
+  },
+  {
+   "instrument_id": "PLTR",
+   "symbol": "PLTR",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Palantir Technologies Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "PNTG",
+   "symbol": "PNTG",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "The Pennant Group, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "PS",
+   "symbol": "PS",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Pershing Square Inc. Common Stock"
+  },
+  {
+   "instrument_id": "PSIX",
+   "symbol": "PSIX",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Power Solutions International, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "PSX",
+   "symbol": "PSX",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Phillips 66 Common Stock"
+  },
+  {
+   "instrument_id": "QMCO",
+   "symbol": "QMCO",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Quantum Corporation - Common Stock"
+  },
+  {
+   "instrument_id": "ROIV",
+   "symbol": "ROIV",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Roivant Sciences Ltd. - Common Shares"
+  },
+  {
+   "instrument_id": "RPRX",
+   "symbol": "RPRX",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Royalty Pharma plc - Class A Ordinary Shares"
+  },
+  {
+   "instrument_id": "RUM",
+   "symbol": "RUM",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "RUM Group Inc. - Class A Common Stock"
+  },
+  {
+   "instrument_id": "RY",
+   "symbol": "RY",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Royal Bank Of Canada Common Stock"
+  },
+  {
+   "instrument_id": "SAIL",
+   "symbol": "SAIL",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "SailPoint, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "SDGR",
+   "symbol": "SDGR",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Schrodinger, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "SECZ",
+   "symbol": "SECZ",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Securitize Corp. Common Stock"
+  },
+  {
+   "instrument_id": "SEDG",
+   "symbol": "SEDG",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "SolarEdge Technologies, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "SHEL",
+   "symbol": "SHEL",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Shell PLC American Depositary Shares (each representing two (2) Ordinary Shares)"
+  },
+  {
+   "instrument_id": "SIG",
+   "symbol": "SIG",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Signet Jewelers Limited Common Shares"
+  },
+  {
+   "instrument_id": "SKYQ",
+   "symbol": "SKYQ",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Sky Quarry Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "SLAB",
+   "symbol": "SLAB",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Silicon Laboratories, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "SLF",
+   "symbol": "SLF",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Sun Life Financial Inc. Common Stock"
+  },
+  {
+   "instrument_id": "SOBO",
+   "symbol": "SOBO",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "South Bow Corporation Common Shares"
+  },
+  {
+   "instrument_id": "SPSC",
+   "symbol": "SPSC",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "SPS Commerce, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "SSL",
+   "symbol": "SSL",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Sasol Ltd. American Depositary Shares"
+  },
+  {
+   "instrument_id": "STBA",
+   "symbol": "STBA",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "S&T Bancorp, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "STT",
+   "symbol": "STT",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "State Street Corporation Common Stock"
+  },
+  {
+   "instrument_id": "SU",
+   "symbol": "SU",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Suncor Energy  Inc. Common Stock"
+  },
+  {
+   "instrument_id": "SUN",
+   "symbol": "SUN",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Sunoco LP Common Units representing limited partner interests"
+  },
+  {
+   "instrument_id": "SWMR",
+   "symbol": "SWMR",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Swarmer, Inc - common stock"
+  },
+  {
+   "instrument_id": "TARS",
+   "symbol": "TARS",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Tarsus Pharmaceuticals, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "TD",
+   "symbol": "TD",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Toronto Dominion Bank (The) Common Stock"
+  },
+  {
+   "instrument_id": "TEN",
+   "symbol": "TEN",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Tsakos Energy Navigation Ltd Common Shares"
+  },
+  {
+   "instrument_id": "TNON",
+   "symbol": "TNON",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Tenon Medical, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "TSLA",
+   "symbol": "TSLA",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Tesla, Inc.  - Common Stock"
+  },
+  {
+   "instrument_id": "TSSI",
+   "symbol": "TSSI",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "TSS, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "TTE",
+   "symbol": "TTE",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "TotalEnergies SE Ordinary Shares"
+  },
+  {
+   "instrument_id": "TYRA",
+   "symbol": "TYRA",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Tyra Biosciences, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "VKTX",
+   "symbol": "VKTX",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Viking Therapeutics, Inc. - Common Stock"
+  },
+  {
+   "instrument_id": "WAY",
+   "symbol": "WAY",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Waystar Holding Corp. - Common Stock"
+  },
+  {
+   "instrument_id": "WBD",
+   "symbol": "WBD",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Warner Bros. Discovery, Inc. - Series A Common Stock"
+  },
+  {
+   "instrument_id": "WES",
+   "symbol": "WES",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "Western Midstream Partners, LP Common Units Representing Limited Partner Interests"
+  },
+  {
+   "instrument_id": "WETO",
+   "symbol": "WETO",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Wetour Robotics Limited - Ordinary Shares"
+  },
+  {
+   "instrument_id": "WLTH",
+   "symbol": "WLTH",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Wealthfront Corporation - Common Stock"
+  },
+  {
+   "instrument_id": "WSFS",
+   "symbol": "WSFS",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "WSFS Financial Corporation - Common Stock"
+  },
+  {
+   "instrument_id": "XOM",
+   "symbol": "XOM",
+   "kis_excd": "NYS",
+   "listing_exchange": "NYSE",
+   "name": "ExxonMobil Holdings Corporation Common Stock"
+  },
+  {
+   "instrument_id": "ZS",
+   "symbol": "ZS",
+   "kis_excd": "NAS",
+   "listing_exchange": "NASDAQ",
+   "name": "Zscaler, Inc. - Common Stock"
+  }
+ ]
+}
