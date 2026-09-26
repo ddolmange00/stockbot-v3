@@ -11,7 +11,7 @@ description: STOCKBOT V3의 스캔·전략·진입·측정 로직을 설계할 �
 - `stockbot/shared/quant`
 - `STRATEGY.md` 해당 절과 대응 패키지 `README.md`
 
-US 작업은 같은 원칙을 `us_trade/`에 적용하되 `PLAN.md` 슬라이스 순서를 앞당기지 않는다.
+US 작업은 같은 원칙을 `stockbot/markets/us`와 `us_*` 모듈에 적용하되 `PLAN.md` 슬라이스 순서를 앞당기지 않는다.
 
 ## 불변식
 
@@ -25,7 +25,7 @@ US 작업은 같은 원칙을 `us_trade/`에 적용하되 `PLAN.md` 슬라이스
 8. **runtime 관통:** detector나 registry 존재만으로 완료 처리하지 않는다. scenario → trigger → risk → shadow
    manage/exit → ledger/measurement 소비를 확인한다.
 9. **LLM 권한 제한:** 설명·보조 해석만 허용하고 BUY/SELL·risk override 권한을 주지 않는다.
-10. **Shadow 우선:** Phase 1에서 실주문 능력이나 Discord 확장을 함께 끌어오지 않는다.
+10. **Shadow 우선:** Shadow 단계에서 실주문 능력이나 Discord 확장을 함께 끌어오지 않는다.
 
 ## 설계 산출물
 
@@ -36,6 +36,6 @@ US 작업은 같은 원칙을 `us_trade/`에 적용하되 `PLAN.md` 슬라이스
 - 실패·부재·stale 처리
 - 측정 계약과 승격 기준
 - 테스트·평일 probe·운영 검증
-- 소유 SH-ID와 계층 plan
+- 소유 `PLAN.md` ID와 `plan/<주제>.md` 절
 
 기존 V2·구 `flow/`·삭제 경로는 아이디어 참고만 가능하며 현재 코드에 재현됐는지 직접 확인한다.

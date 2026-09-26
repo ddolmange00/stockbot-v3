@@ -387,7 +387,7 @@ def test_s2_resolved_setup_ignores_price_case2_falls_to_shared_generic(playbook,
     유무·값과 완전 무관(byte-identical·불변식 1 — watcher/shadow/risk 소비값 불변). 진입 레벨 부재(case②)
     후보는 SL4 로 generic 지지-눌림에 **강등 산출**되며, 이때 값은 archetype-None(playbook=None) 후보의
     generic 과 **동일**해야 한다(공유 generic 경로 재사용·per-playbook 날조 0). ⚠️ case② 강등은 shadow-
-    소비 scenario_stop/target 을 바꾼다 → order-path 인접(lead 승인·deep-review 대상)."""
+    소비 scenario_stop/target 을 바꾼다 → order-path 인접(lead 승인·review 대상)."""
     base = build_trade_plan(playbook, kl, None, atr)                 # price 미지정(구경로)
     with_price = build_trade_plan(playbook, kl, None, atr, price=price)
     got = (with_price.entry_anchor, with_price.plan_stop, with_price.target,

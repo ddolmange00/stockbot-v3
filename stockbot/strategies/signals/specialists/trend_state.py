@@ -52,7 +52,7 @@ def compute_trend_state(
     p = params or TrendStateParams()
     if len(bars) < p.min_bars:
         return None
-    # WINDOWED validity(deep-review 2026-06-11 MINOR): 소비 윈도우(최근 min_bars봉)만 검증한다.
+    # WINDOWED validity(review 2026-06-11 MINOR): 소비 윈도우(최근 min_bars봉)만 검증한다.
     # 전체 history를 검증하면 MA50/MA200/close에 안 들어가는 옛날 손상봉 1개가 분류 가능한 종목을
     # cohort에서 탈락시켜 history 길이 상관 선택편향(M1 forward-edge 오염). 윈도우 밖 glitch는 무해.
     window = bars[-p.min_bars :]

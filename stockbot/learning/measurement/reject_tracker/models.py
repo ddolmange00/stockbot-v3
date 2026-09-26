@@ -396,7 +396,7 @@ class VerdictParams:
             raise ValueError("fallback_thin_turnover_krw must be finite > 0")
         if not self.spread_tiers_bps:
             # 빈 tier = A6a 얇은-종목 비용 보호가 조용히 꺼짐(모든 turnover가 base 스프레드) —
-            # 비활성화는 명시적 결정이어야 한다(deep-review NIT, fail-loud).
+            # 비활성화는 명시적 결정이어야 한다(review NIT, fail-loud).
             raise ValueError("spread_tiers_bps must be non-empty (A6a thin-name protection)")
         prev_upper = 0.0
         for tier in self.spread_tiers_bps:

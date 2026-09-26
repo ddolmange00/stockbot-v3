@@ -157,7 +157,7 @@ class SizingParams:
         ):
             if not (math.isfinite(_val) and _val > 0):
                 raise ValueError(f"SizingParams.{_name} must be a finite number > 0, got {_val!r}")
-        # deep-review 2026-06-10: _atr_mult's invalid-multiple guard falls back to THIS value —
+        # review 2026-06-10: _atr_mult's invalid-multiple guard falls back to THIS value —
         # a non-positive fallback would pass the guard and crash size_long mid-tick
         # (ZeroDivisionError). Validate at construction (fail-loud at boot, not in the order tick).
         if not (isinstance(self.atr_mult_fallback, (int, float))

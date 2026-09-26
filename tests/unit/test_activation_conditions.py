@@ -64,7 +64,7 @@ class TestSpreadOk:
         assert SpreadOk(P).evaluate(_ctx({"spread_bps": 45.0}, tier="small")) is PASS
 
     def test_unknown_tier_uses_fallback(self):
-        # fallback = strictest row(25bps, deep-review 2026-06-10) — unknown은 어느 실제 tier보다
+        # fallback = strictest row(25bps, review 2026-06-10) — unknown은 어느 실제 tier보다
         # 느슨하면 안 된다(보수 폴백 계약).
         assert SpreadOk(P).evaluate(_ctx({"spread_bps": 25.0}, tier="weird")) is PASS
         assert SpreadOk(P).evaluate(_ctx({"spread_bps": 26.0}, tier="weird")) is FAIL

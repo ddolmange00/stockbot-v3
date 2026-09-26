@@ -2640,7 +2640,7 @@ class ShadowBook:
         """무장된 resting limit 1건(복합키)을 1틱 평가: stale/volume reap → 체결(풀백) → 보류. order_loop
         resting limit 충실 미러. ``key`` = pending_limits 복합키(③-b 순회 축 — 공존 setup 각각 독립 평가).
 
-        ⚠️ **fill-before-stop, NO price-based support reap**(deep-review MAJOR): buy LIMIT 은 price 가 stop(<limit)
+        ⚠️ **fill-before-stop, NO price-based support reap**(review MAJOR): buy LIMIT 은 price 가 stop(<limit)
         까지 가려면 **반드시 limit 을 먼저 통과**한다 — 즉 이미 limit 에서 체결됐다(order_loop.py:2099-2111: resting
         LIMIT 은 market<=limit 에 reconcile 체결 + synthetic stop=stop_loss<limit 무장 → gap-down=체결@limit 후
         stop-out 손실). 따라서 price<=stop 을 '취소'로 처리하면 fast-drop/gap-through **손실 trade 를 cohort 에서
@@ -4870,7 +4870,7 @@ class ShadowBook:
                 _anchor_raw = equity.get("session_anchor_equity_krw")  # R3-s2 L1(구 book 부재=None)
                 _anchor = float(_anchor_raw) if _anchor_raw is not None else None
                 # 비유한(NaN/inf) 복원값 = 게이트 무음 무력화(비교 항상 False) → 기본값 유지 + 경고
-                # (deep-review r1: shadow-equity-restore-nan 적출·fail-open 차단).
+                # (review r1: shadow-equity-restore-nan 적출·fail-open 차단).
                 if not (math.isfinite(_tot) and math.isfinite(_tod)) or (
                     _pk is not None and not math.isfinite(_pk)
                 ) or (_anchor is not None and not math.isfinite(_anchor)):

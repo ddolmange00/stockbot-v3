@@ -157,7 +157,7 @@ def test_params_reject_bad_stall_bars(bad):
 @pytest.mark.parametrize("bad", [0, 0.0, -0.1, math.nan, math.inf, True])
 def test_params_reject_bad_min_mfe(bad):
     # 0.0 must be rejected: it makes the stall trigger unreachable (mfe<0 impossible), silently
-    # disabling the governor (deep-review Finding 1).
+    # disabling the governor (review Finding 1).
     with pytest.raises(TimeStopError):
         TimeStopParams(stall_bars=5, min_mfe_r=bad)
 

@@ -35,7 +35,7 @@ def test_audit_is_not_vacuous():
     # and that it really inspects the doctrine/playbook cross-references it is meant to protect
     paths = {p for _, p in refs}
     assert ".claude/agents/_SHARED_DOCTRINE.md" in paths
-    assert ".claude/workflows/deep-review.js" in paths
+    assert ".claude/rules/internal_review.md" in paths
     sources = {src for src, _ in refs}
     assert {"AGENTS.md", "CLAUDE.md"} <= sources
 

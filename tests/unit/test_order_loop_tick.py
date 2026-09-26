@@ -1626,7 +1626,7 @@ def test_order_tick_expired_first_row_blocks_symbol(tmp_path):
 
 
 def test_run_order_loop_threads_scheduler_across_ticks(tmp_path):
-    """Integration (deep-review coverage gap): run_order_loop threads the scheduler + per-tick tick_mono
+    """Integration (review coverage gap): run_order_loop threads the scheduler + per-tick tick_mono
     into order_tick, so the budget applies and tiers are RECORDED across ticks via the PRODUCTION path
     (not a hand-injected now_mono). 5 candidates, budget 2, 2 ticks → each tick polls exactly 2, and the
     scheduler accrues entries for the polled symbols across ticks (cross-tick cadence is real)."""

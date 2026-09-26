@@ -272,7 +272,7 @@ def test_vote_without_levels_creates_no_playbook_entry():
 
 
 def test_invalid_level_values_dropped_at_merge_order_independent():
-    """deep-review 2026-06-10: NaN은 min/max 인자 순서 의존(결정론 깨짐), 비양수/inf 1개는 writer
+    """review 2026-06-10: NaN은 min/max 인자 순서 의존(결정론 깨짐), 비양수/inf 1개는 writer
     self-validate에서 파일 전체를 죽임 → 병합 ingress에서 양수 유한값만 수용(드랍+로그)."""
     bad = _level_vote("bad", {"support": float("nan"), "resistance": float("inf"),
                               "prior_low": -5.0, "orb_high": 0.0}, ["SWING_PULLBACK_BUY"])
@@ -294,7 +294,7 @@ def test_all_invalid_levels_yield_empty_not_poisoned():
 
 
 def test_allowed_playbooks_order_independent_and_watcher_identical():
-    """deep-review 2026-06-10 MAJOR(실행 실증): key_levels만 순서무관이고 allowed_playbooks는
+    """review 2026-06-10 MAJOR(실행 실증): key_levels만 순서무관이고 allowed_playbooks는
     vote 순서 의존이라 watcher primary(=[0])가 흔들려 같은 vote 집합이 PULLBACK_LIMIT(limit=
     10500) vs WATCH(미진입)로 갈렸다. PLAYBOOK_ORDER canonical 정렬로 고정 — end-to-end까지 핀."""
     from stockbot.entry.watch.watcher import Watcher
@@ -547,7 +547,7 @@ def test_confluence_tag_order_independent():
 
 
 def test_confluence_tag_excludes_above_price_clusters():
-    # deep-review 2026-06-11: LEVEL_CONFLUENCE는 현재가 '이하'(지지) zone만 — bar.close=100인데
+    # review 2026-06-11: LEVEL_CONFLUENCE는 현재가 '이하'(지지) zone만 — bar.close=100인데
     # support 후보가 전부 현재가 위(110/110.5 = 저항)면 바운스 cohort 아님 → 태그 없음.
     a = _level_vote("e1", {"support": 110.0}, ["SWING_PULLBACK_BUY"])
     b = _level_vote("e2", {"prior_low": 110.5}, ["SWING_PULLBACK_BUY"])

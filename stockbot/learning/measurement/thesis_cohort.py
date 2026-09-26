@@ -22,11 +22,11 @@ DEFERRED (no data yet → small-T no-op, 원칙 D anti-dangling): the live forwa
 DSR/purged-PBO + ≥2-disjoint-cohort probation + F2 held-out (reuse run_overfitting_analysis /
 improvement_loop when thesis cohorts have accumulated enough distinct trading days).
 
-MEASUREMENT-DESIGN CHOICES (design §4 left these "M1 설계 시 확정"; deep-review-hardened 2026-06-09):
+MEASUREMENT-DESIGN CHOICES (design §4 left these "M1 설계 시 확정"; review-hardened 2026-06-09):
   - FORWARD ANCHOR = the record's ``last_seen`` (its snapshot time), NOT a caller-supplied date. The
     bucketing FEATURES (state, days_tracked, velocity) are finalized at last_seen, so the forward window
     MUST start strictly after last_seen or those features would be read from inside the window (a
-    MAJOR-6 look-ahead leak that circularly inflates the "rising" bucket — caught by deep-review). Cohort
+    MAJOR-6 look-ahead leak that circularly inflates the "rising" bucket — caught by review). Cohort
     GROUPING by first_seen (design §4) is a SEPARATE axis carried on the record, not the forward anchor.
   - ``thesis_velocity`` = monotone-improve FRACTION of the per-day rank trajectory (rank is 1-based, so
     a DROP in rank = improvement). The design offered "regression slope OR monotone-improve count"; the
@@ -129,7 +129,7 @@ def thesis_forward_outcome(
     and including last_seen. Anchoring the forward window at last_seen (sessions strictly after) is the
     ONLY choice that keeps those bucketing FEATURES out of the forward window (a first_seen anchor would
     let velocity/state — finalized at last_seen — be read from inside the forward window = MAJOR-6 leak,
-    which is exactly the circular-inflation deep-review caught). Cohort GROUPING still uses first_seen
+    which is exactly the circular-inflation review caught). Cohort GROUPING still uses first_seen
     (design §4) — that is a separate axis carried on the record, not the forward anchor.
 
     Look-ahead: sessions with ``trading_date <= last_seen`` are dropped here (day-granularity strict-

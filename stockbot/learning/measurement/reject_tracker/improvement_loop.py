@@ -249,7 +249,7 @@ def split_into_cohorts(
     shared market regime). Each cohort gets every entry whose date falls in its block. A cohort with
     no entries is dropped (returns fewer than ``n_cohorts``). Pure (no network).
 
-    ``embargo_dates`` (deep-review 2026-06-10 MAJOR — cohort 경계 forward-label 겹침): 인접 cohort는
+    ``embargo_dates`` (review 2026-06-10 MAJOR — cohort 경계 forward-label 겹침): 인접 cohort는
     날짜로는 disjoint지만 forward 윈도우(forward_days 세션)는 경계를 넘는다 — cohort A 마지막 진입의
     라벨 윈도우가 cohort B 첫 진입들의 윈도우와 겹쳐, 한 번의 시장 이벤트가 "독립" probation 두 코호트를
     동시에 통과시킬 수 있다. 첫 블록 이후 각 블록의 앞 ``embargo_dates``개 distinct 날짜를 DROP하면
@@ -758,7 +758,7 @@ def run_improvement_loop(
         entries, n_cohorts=thresholds.min_cohorts, embargo_dates=max(0, forward_days - 1)
     )
 
-    # Forward-completeness clock (deep-review 2026-06-10 MAJOR): the MEASUREMENT side now rides the
+    # Forward-completeness clock (review 2026-06-10 MAJOR): the MEASUREMENT side now rides the
     # same session-close gate the tag side already had (partition_by_forward_complete) — a not-yet-
     # elapsed horizon must not enter the DSR/PBO matrix as a premature VERTICAL. None → wall clock
     # (live default); tests pass an explicit now to stay clock-independent.

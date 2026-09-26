@@ -71,7 +71,7 @@ def test_corrupt_bar_in_window_none():
 
 
 def test_windowed_validity_ignores_ancient_corrupt_bar():
-    # deep-review 2026-06-11 MINOR: 소비 윈도우 '밖'의 옛날 손상봉은 분류를 막지 않는다
+    # review 2026-06-11 MINOR: 소비 윈도우 '밖'의 옛날 손상봉은 분류를 막지 않는다
     # (history 길이 상관 cohort 선택편향 제거). min_bars=200 → bars[5]는 윈도우(마지막 200) 밖.
     bars = _ramp(100.0, 300.0, 260)
     bars[5] = _Bar("d", 100.0, 90.0, 95.0, 100.0, 1000.0)  # 255봉 전(윈도우 밖) 손상

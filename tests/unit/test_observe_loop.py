@@ -708,7 +708,7 @@ def test_main_ignores_legacy_budget_keys(tmp_path, monkeypatch, legacy_key):
 
 
 def test_main_wires_kill_switch_source(tmp_path, monkeypatch):
-    # 2.6-⑥ deep-review MAJOR: main 이 kill_switch_active 콜러블을 실제 kill_switch.json 리더로 주입해야 한다
+    # 2.6-⑥ review MAJOR: main 이 kill_switch_active 콜러블을 실제 kill_switch.json 리더로 주입해야 한다
     # (이전엔 미주입 → default lambda:False → observe 가 kill 영구 무시·inert). 콜러블이 파일을 fail-safe 재읽기.
     import json as _json
     captured = _run_main_capturing(tmp_path, monkeypatch)
@@ -1175,7 +1175,7 @@ def test_adaptive_loop_always_polls_held(tmp_path):
 
 
 def test_adaptive_loop_held_does_not_starve_candidate_budget(tmp_path):
-    # deep-review MAJOR: a held position is force-polled by observe_once but must NOT consume the
+    # review MAJOR: a held position is force-polled by observe_once but must NOT consume the
     # candidate poll budget. With 1 holding (빙그레) + calls_per_tick=1, a candidate is still polled
     # EVERY pass (the old held=last_held made pass 2+ poll only 빙그레 and starved candidates).
     rt, http = _runtime(tmp_path, _router())  # default balance carries the 빙그레 holding
@@ -1253,7 +1253,7 @@ def test_observe_loop_uses_candidate_reloader_each_pass(tmp_path):
     assert {c.symbol for c in views[0].candidates} == {"000660"}
     assert {c.symbol for c in views[1].candidates} == {"000660", "000661"}  # live reload picked up B
     assert "000661" in views[1].fresh.entry_evals                          # newly-reloaded one observed
-    # invariant 7 (deep-review): fresh observations are a subset of the pass's ACTIVE candidate set —
+    # invariant 7 (review): fresh observations are a subset of the pass's ACTIVE candidate set —
     # the stockbot/surface/dashboard/history can never project a candidate the pass did not actually observe.
     for v in views:
         assert set(v.fresh.entry_evals) <= {c.symbol for c in v.candidates}

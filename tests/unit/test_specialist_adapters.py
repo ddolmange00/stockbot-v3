@@ -676,7 +676,7 @@ def test_reversal_engine_capitulation_tag():
 
 
 def test_reversal_engine_no_reversal_with_capitulation():
-    # deep-review S4: 가장 decision-relevant cohort — '패닉 falling knife'(반등 미확정 + 항복거래량).
+    # review S4: 가장 decision-relevant cohort — '패닉 falling knife'(반등 미확정 + 항복거래량).
     # 지지선이 항복 거래량과 함께 그냥 뚫리는 신호(S1xS3xS4 교차서 held-support와 분리할 대상).
     vote = adapters.reversal_confirmation_engine(
         _classified(_reversal_history(reversal=False, capitulation=True))

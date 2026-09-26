@@ -7,7 +7,7 @@
 
 첫값 기준(transitive-drift 차단): 다음 멤버가 클러스터의 **첫(최저) 값 + tol** 이내여야 같은 zone.
 직전 최고값 기준이면 A~B·B~C 는 tol 이내지만 A~C 는 tol 초과인 레벨들이 chain 으로 한 wide zone
-(폭 >2*tol)이 돼 "한 가격대" 의도를 깨고 count 를 부풀린다(deep-review 2026-06-11 MINOR). 첫값
+(폭 >2*tol)이 돼 "한 가격대" 의도를 깨고 count 를 부풀린다(review 2026-06-11 MINOR). 첫값
 기준 = zone 전체 폭 <= tol 보장(tight band).
 
 순수·결정론: 입력이 **클러스터 키로 오름차순 정렬돼 있다고 가정**한다(정렬·동가 tie-break 은 소비자

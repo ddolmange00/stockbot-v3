@@ -71,7 +71,7 @@ def test_clear_disclosure_carries_no_risk_flags():
 
 
 def test_neutral_disclosure_is_clear():
-    # deep-review 2026-06-11: 평가됨+부정공시 없음 → DISCLOSURE_CLEAR(provenance), None(미평가) 아님
+    # review 2026-06-11: 평가됨+부정공시 없음 → DISCLOSURE_CLEAR(provenance), None(미평가) 아님
     assert disclosure_vote(_assess("정기주주총회결과")).votes == [TAG_DISCLOSURE_CLEAR]
 
 

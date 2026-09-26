@@ -628,7 +628,7 @@ class ObserveReport:
     # regime unavailable/unclassified. Observability only — NOT a gate.
     kospi_regime_state: str | None = None
     # 2.6-⑥: kill switch 의 권위값(observe_once 입력). 대시보드가 gate_decisions reasons 를 스캔해 역산하던 것은
-    # 후보 0건이면 빈 dict → any()=False → kill ON 인데 OFF 로 거짓표시(deep-review MINOR). 직접 저장해 해소.
+    # 후보 0건이면 빈 dict → any()=False → kill ON 인데 OFF 로 거짓표시(review MINOR). 직접 저장해 해소.
     kill_switch_active: bool = False
     oldest_snapshot_at_utc: str | None = None
     reconcile_blocking_count: int | None = None
@@ -745,7 +745,7 @@ class _ShowAllCache:
         # Overlay only USABLE fresh snapshots — a polled-but-unpriced candidate (fresh value None) keeps
         # its last-good cached snapshot rather than blanking it, so the merged row stays coherent (the
         # cached eval + its cached price from the same poll) and its advancing last-seen age already
-        # signals the staleness (deep-review MINOR: snaps.update(fresh.snapshots) overwrote a good cached
+        # signals the staleness (review MINOR: snaps.update(fresh.snapshots) overwrote a good cached
         # price with a fresh None, pairing a stale eval with a blank price).
         snaps.update({s: v for s, v in fresh.snapshots.items() if v is not None})
         return replace(fresh, entry_evals=evals, snapshots=snaps)
@@ -2266,7 +2266,7 @@ def _run_shadow_step(
     # Per-symbol isolation (flow/10/plan/03 §5.4 contract): each symbol's lifecycle call is wrapped so a
     # single poisoned record (clock-skew submitted_at, malformed restore) can NEVER abort the whole shadow
     # step — without it one bad symbol silently disables ALL new shadow entries every pass (and survives
-    # restart). The outer observe_once try/except remains a second layer (deep-review MAJOR).
+    # restart). The outer observe_once try/except remains a second layer (review MAJOR).
     def _guard(symbol: str, fn: Callable[[], object]) -> None:
         try:
             fn()
@@ -3370,7 +3370,7 @@ def build_observe_dashboard_state(
         )
     # 2.6-⑥: kill state 는 report 의 권위값(observe_once 입력)을 직접 읽는다. 이전엔 gate_decisions reasons 를
     # 스캔(any())해 역산했는데 후보 0건이면 빈 dict → False → kill ON 인데 OFF 거짓표시(장전/마감후/전부만료/
-    # 전부미가격 = 정확히 운영자가 kill 상태를 알아야 할 때)였다(deep-review MINOR).
+    # 전부미가격 = 정확히 운영자가 kill 상태를 알아야 할 때)였다(review MINOR).
     system = SystemStatus(
         loop_running=True,  # an observe pass IS running — unblanks the panel (template gate)
         kill_switch_active=report.kill_switch_active,
@@ -3598,7 +3598,7 @@ def run_observe_loop(
             )  # held aren't scheduler entries (only candidates are)
             # held=() — the whole calls_per_tick budget goes to CANDIDATES. observe_once force-polls the
             # current holdings on top regardless, so feeding held into select_due would only steal
-            # candidate slots (deep-review MAJOR: N external holdings could starve candidate polling).
+            # candidate slots (review MAJOR: N external holdings could starve candidate polling).
             poll_symbols = scheduler.select_due(now_mono, candidate_symbols, held=())
         # P1-6: observe는 read-only(주문 0)이라 단일 패스의 KIS read 실패로 그날 전체를 죽일 이유가 없다
         # — fail-loud 계약은 '신뢰 못 할 데이터로 행동'을 막는 것인데 observe는 행동(주문/보호청산)을 하지
@@ -5320,7 +5320,7 @@ def main(argv: list[str] | None = None) -> None:
         shadow_comparison_books=shadow_comparison_books,  # Task 6: 독립 자본 LLM 비교 2-arm
         # 2.6-⑥ kill-switch 소스 배선: order_loop(order_loop.py:3442)처럼 매 패스 kill_switch.json 을 fail-safe
         # 재읽기 → 대시보드 kill 표시 + shadow 진입 게이트(would_trigger 의 gate_allowed)가 실제 kill 을 반영.
-        # 이전엔 main 이 콜러블을 안 넘겨 default lambda:False → kill 영구 무시(plumb 됐으나 inert·deep-review MAJOR).
+        # 이전엔 main 이 콜러블을 안 넘겨 default lambda:False → kill 영구 무시(plumb 됐으나 inert·review MAJOR).
         kill_switch_active=lambda: read_active(_kill_switch_path),
         # B-2 운영자 진입 pause — kill 동형(매 패스 fail-safe 재읽기·손상=paused 보수). EXIT 무접촉.
         entry_paused=lambda: read_pause_active(entry_pause_path(state_root)),

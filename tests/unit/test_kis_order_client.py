@@ -345,7 +345,7 @@ def test_order_persistent_rate_limit_single_post_then_raise():
 
 
 def test_order_raw_429_non_json_still_brakes():
-    """deep-review #1: a raw HTTP 429 with a NON-envelope body (an intermediary proxy/CDN
+    """review #1: a raw HTTP 429 with a NON-envelope body (an intermediary proxy/CDN
     page — _safe_json -> None -> no rt_cd/msg_cd) used to NO-OP the brake (the gate was
     `msg_cd in _RATE_LIMIT_CODES`, and msg_cd was None). It now trips the process-wide brake
     on the 429 status so a throttle storm still slows the SHARED limiter (protective reads).
@@ -365,7 +365,7 @@ def test_order_raw_429_non_json_still_brakes():
 
 
 def test_order_text_signalled_rate_limit_brakes_without_code():
-    """deep-review #1 (V2-grounded): KIS has surfaced the per-second throttle in the msg1 TEXT,
+    """review #1 (V2-grounded): KIS has surfaced the per-second throttle in the msg1 TEXT,
     not only via EGW00201 (V2 data/brokers/kis.py:_is_rate_limit_response matched both). A
     reject whose msg_cd is NOT EGW00201 but whose msg1 says "초당 거래건수 초과" now trips the
     brake — before the fix the code-only gate let it slip. The order still raises (1 POST)."""
@@ -515,7 +515,7 @@ def test_order_token_expiry_forces_real_reauth_then_reposts():
 
 
 def test_egw00133_is_terminal_not_rate_limited_on_data_path():
-    """REGRESSION LOCK (deep-review, option c): EGW00133 is the token-ISSUANCE 1/min code
+    """REGRESSION LOCK (review, option c): EGW00133 is the token-ISSUANCE 1/min code
     (auth.py), NOT a data/order rate-limit — it was removed from _RATE_LIMIT_CODES. A
     data/order response carrying it must raise TERMINALLY (no rate-limit treatment) and
     must NOT engage the process rate-limit brake. Re-adding EGW00133 to the set would flip
@@ -532,7 +532,7 @@ def test_egw00133_is_terminal_not_rate_limited_on_data_path():
 
 
 def test_order_non200_token_expiry_forces_refresh_and_retries():
-    """The NON-200 token-expiry order branch (deep-review coverage gap) + EGW00121 coverage
+    """The NON-200 token-expiry order branch (review coverage gap) + EGW00121 coverage
     (every other token test uses EGW00123). An HTTP 401 carrying EGW00121 on an order POST
     force-refreshes the token and re-POSTs once (pre-acceptance safe), then succeeds —
     locking transport's non-200 force_token path for orders."""
@@ -548,7 +548,7 @@ def test_order_non200_token_expiry_forces_refresh_and_retries():
 
 
 def test_order_persistent_token_expiry_bounded_repost_count():
-    """REGRESSION LOCK (deep-review): option b keeps token-expiry retry ON for orders, so a
+    """REGRESSION LOCK (review): option b keeps token-expiry retry ON for orders, so a
     PERSISTENT EGW00123 re-POSTs the SAME order up to max_retries+1 = 3 times then raises.
     This is the pre-acceptance retry policy (an auth-time reject means the broker never
     processed the order). The test PINS the bound so any change to the order token-retry

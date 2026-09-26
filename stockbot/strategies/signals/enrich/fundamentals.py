@@ -288,7 +288,7 @@ def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote |
     트레이더/진입층 소비 = block 등급이 risk_flags "disclosure_block"으로 운반(ranker 병합 →
     RiskEngine DISCLOSURE_RISK hard block) — CLEAR는 측정 cohort용 태그(BLOCK 로직 무영향)."""
     if assessment is None:
-        return None   # 미평가/데이터 부재 → omit(평가-깨끗과 구분, deep-review 2026-06-11 MAJOR)
+        return None   # 미평가/데이터 부재 → omit(평가-깨끗과 구분, review 2026-06-11 MAJOR)
     risk_flags: list[str] = []
     if assessment.block_entry:
         tag = TAG_DISCLOSURE_BLOCK_RISK

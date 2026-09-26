@@ -1239,7 +1239,7 @@ def test_d7_persist_failure_does_not_kill_entry(tmp_path, monkeypatch):
 # ============================================================ 슬라이스 2.5: PULLBACK_LIMIT resting limit
 # order_loop 충실 미러(order_loop.py:1899-1992): PULLBACK_LIMIT 은 관측가 즉시 진입이 아니라 앵커(limit_price)에
 # buy LIMIT 을 rest 하고 limit_price 로 사이징한다. 체결은 가격이 앵커로 풀백(price<=limit)할 때 앵커에서 일어난다.
-# 미체결은 stale/계획무효로 reap. deep-review MAJOR-2(shadow 가 앵커 위 관측가에 즉시 진입+오사이징) 해소.
+# 미체결은 stale/계획무효로 reap. review MAJOR-2(shadow 가 앵커 위 관측가에 즉시 진입+오사이징) 해소.
 
 def _pullback_cand(symbol: str = "005930", *, scenario_stop: float = 70000.0):
     # 풀백 플레이북(IMMEDIATE 없음). limit_price 는 호출부가 명시.
@@ -1326,7 +1326,7 @@ def test_pullback_holds_while_price_above_anchor(tmp_path):
 
 
 def test_pullback_gap_down_fills_at_anchor_then_stops_out(tmp_path):
-    # deep-review MAJOR: gap-through to <= stop is NOT a cancel. A buy LIMIT must cross limit_price first →
+    # review MAJOR: gap-through to <= stop is NOT a cancel. A buy LIMIT must cross limit_price first →
     # it FILLED@anchor; the loss is then recorded by manage's stop-out (dropping it = upward cohort bias).
     book = _book(tmp_path)
     book.consider_entry(
@@ -1431,7 +1431,7 @@ def test_pullback_limit_tick_rounded_down_like_order_loop(tmp_path):
 
 
 def test_pending_corrupt_submitted_at_self_heals(tmp_path):
-    # deep-review MAJOR/⑫: future-dated submitted_at(clock-skew) → decide_stale_timeout raises. consider_pending
+    # review MAJOR/⑫: future-dated submitted_at(clock-skew) → decide_stale_timeout raises. consider_pending
     # 은 이를 corrupt 로 reap(self-heal) — raise 를 흘려 매 패스 shadow step 을 죽이지 않게.
     book = ShadowBook(tmp_path, run_id=_RUN_ID, limit_timeout_sec=60.0)
     book.consider_entry(
@@ -1878,7 +1878,7 @@ def test_multileg_real_exit_fills_have_distinct_ids(tmp_path):
 
 
 def test_stale_forced_exit_applies_slippage(tmp_path):
-    # 2.6-③ 일관성(deep-review): 강제청산도 MARKET SELL → slippage 차감(flat fallback·blind 라 호가 없음).
+    # 2.6-③ 일관성(review): 강제청산도 MARKET SELL → slippage 차감(flat fallback·blind 라 호가 없음).
     # manage 청산만 비용 차감하고 강제청산은 무비용이면 net-R 비일관(낙관).
     book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)

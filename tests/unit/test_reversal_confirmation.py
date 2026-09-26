@@ -102,7 +102,7 @@ def test_params_overridable():
 
 
 def test_capitulation_baseline_excludes_recent_window():
-    # deep-review S4: baseline(cap window 직전 평균)에 큰 거래량이 새면 분모↑ → vrat 희석.
+    # review S4: baseline(cap window 직전 평균)에 큰 거래량이 새면 분모↑ → vrat 희석.
     # 항복일이 baseline에 안 들어가야(window[:-cap_lookback]) vrat이 정직하다는 걸 검증.
     bars = _base(30, close=100.0, vol=1000.0)
     bars[-1] = _bar(102.0, o=98.0, vol=3000.0)  # 단독이면 vrat 3.0 (has_cap True)
@@ -113,7 +113,7 @@ def test_capitulation_baseline_excludes_recent_window():
 
 
 def test_capitulation_max_over_cap_window_not_just_last_bar():
-    # deep-review S4: capitulation은 cap window의 MAX 거래량 — 마지막 봉이 아닌 봉의 spike도 잡힘
+    # review S4: capitulation은 cap window의 MAX 거래량 — 마지막 봉이 아닌 봉의 spike도 잡힘
     bars = _base(30, close=100.0, vol=1000.0)
     bars[-1] = _bar(102.0, o=98.0, vol=1000.0)  # 최신봉은 정상 거래량
     bars[-3].volume = 5000.0  # cap window(마지막5) 안, 비-최신 spike

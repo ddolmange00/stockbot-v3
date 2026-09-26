@@ -170,7 +170,7 @@ _BOARD_SCALAR_FIELDS = (
 
 def _opt_float(v: object) -> float | None:
     # finite only — non-finite(nan/inf)는 None. 'None=산출 불가 정직' 계약 + trade_journal._opt_float 정합
-    # (deep-review drift trap): 2단계 cohort 소비자가 nan/inf 로 regime-sliced aggregate 를 오염하는 것 차단.
+    # (review drift trap): 2단계 cohort 소비자가 nan/inf 로 regime-sliced aggregate 를 오염하는 것 차단.
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         return None
     return float(v)

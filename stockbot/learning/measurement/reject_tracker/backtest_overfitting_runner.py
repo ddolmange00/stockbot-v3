@@ -176,7 +176,7 @@ class OverfittingReport:
     # M7 transparency: signals whose turnover was unknown → conservative thin-floor cost (A6a),
     # NOT an optimistic flat assumption. High counts = the turnover plumbing needs attention.
     cost_flat_fallback_count: int = 0
-    # Forward-completeness transparency (deep-review 2026-06-10 MAJOR): signals excluded upstream
+    # Forward-completeness transparency (review 2026-06-10 MAJOR): signals excluded upstream
     # because their forward horizon had not fully elapsed (premature-VERTICAL guard). Parity with
     # TagReport's excluded_incomplete — surfaced, never silently dropped.
     excluded_incomplete_count: int = 0
@@ -378,7 +378,7 @@ def build_signal_paths(
     session's turnover proxy rides on ``SignalPath.turnover_krw`` for size-aware costing (M7).
     Symbols with no evaluable path are omitted (honest — never a fabricated flat path).
 
-    FORWARD-COMPLETENESS GATE (deep-review 2026-06-10 MAJOR — required ``now_iso``): a signal is
+    FORWARD-COMPLETENESS GATE (review 2026-06-10 MAJOR — required ``now_iso``): a signal is
     evaluable ONLY when its full ``forward_days`` horizon has elapsed — the window must contain
     ``forward_days`` forward bars AND the LAST forward session must be closed per
     ``forward_session_complete`` (same clock rule as tag_verdict — single source). Without this,
@@ -728,7 +728,7 @@ def run_overfitting_analysis(
             cost_flat_fallback_count += 1
         size_cost_pct = vparams.round_trip_for(turnover)
         # 롱 현물의 손실 하한 = -100%(전액). dust-turnover prior가 sqrt-impact 비용을 폭발시켜
-        # 불가능한 sub-(-100)% 수익률을 만들면 Sharpe 분산이 오염된다(deep-review MINOR) —
+        # 불가능한 sub-(-100)% 수익률을 만들면 Sharpe 분산이 오염된다(review MINOR) —
         # 비용은 보수 방향이므로 -100 클램프만(낙관 방향 변경 없음).
         signal_net[key] = max(
             -100.0, summ.total_net_return_pct + flat_cost_pct - size_cost_pct
@@ -747,7 +747,7 @@ def run_overfitting_analysis(
             if cfg.selects({"engine_votes": list(e.tags)}, e.rank):
                 col[session_idx[key[1]]] += signal_net[key]
                 # descriptive 통계(avg/win_rate)는 평가가능 신호만 — NONE forward를 0.0 '거래'로
-                # 세면 flat 거래 날조(deep-review MINOR). 컬럼 padding(0.0)은 M5 설계 그대로.
+                # 세면 flat 거래 날조(review MINOR). 컬럼 padding(0.0)은 M5 설계 그대로.
                 if key in evaluable_keys:
                     sel_nets.append(signal_net[key])
                 n_selected += 1
@@ -902,7 +902,7 @@ class HorizonDsr:
     best_config: str | None
     best_sharpe: float | None
     n_trials: int                     # = FULL config count N (within-horizon; never valued-only —
-    #                                   deep-review 2026-06-10: valued-only conditions the trial
+    #                                   review 2026-06-10: valued-only conditions the trial
     #                                   count on observed results = under-deflation)
     expected_max_sharpe: float | None
     deflated_sharpe_ratio: float | None
@@ -983,7 +983,7 @@ class MultiHorizonReport:
     global_deflated_sharpe_ratio: float | None
     global_dsr_significant: bool            # best-of-(N·H) DSR > 0.95 (cross-horizon corrected)
     caveat: str
-    # Transparency parity with OverfittingReport (deep-review 2026-06-10 MINOR — '동형 적용' 계약):
+    # Transparency parity with OverfittingReport (review 2026-06-10 MINOR — '동형 적용' 계약):
     # M7 thin-floor fallback uses + upstream forward-incomplete exclusions, surfaced here too.
     cost_flat_fallback_count: int = 0
     excluded_incomplete_count: int = 0
@@ -1145,7 +1145,7 @@ def run_multi_horizon_analysis(
             )
 
     # ── Per-horizon DSR: best-of-N within each horizon, deflated by the FULL config count N —
-    #    NOT the valued-only count (deep-review 2026-06-10 MAJOR: conditioning the trial count on
+    #    NOT the valued-only count (review 2026-06-10 MAJOR: conditioning the trial count on
     #    observed results under-deflates = the single-horizon M5/MINOR-2 convention, mirrored). The
     #    trial-Sharpe variance is still over the VALUED Sharpes (degenerate columns have UNDEFINED
     #    Sharpe — including them as 0 would fabricate a value), same as the global N·H DSR. ──
@@ -1350,10 +1350,10 @@ def main(argv: list[str] | None = None) -> int:
     configs = discover_configs(entries, topk=args.topk)
     # When --horizons is set, fetch the forward path ONCE to the MAX horizon so every horizon's bars
     # are available for truncation (no per-horizon re-fetch). Never BELOW forward_days — a smaller
-    # max(horizons) must not silently shrink the single-horizon report's window (deep-review MINOR).
+    # max(horizons) must not silently shrink the single-horizon report's window (review MINOR).
     if args.horizons:
         # 비싼 KRX fetch/단일-호라이즌 분석 후에야 multi 분석 안에서 raise되면 리포트까지 잃는다
-        # (deep-review MINOR) — 입력 검증은 작업 전에.
+        # (review MINOR) — 입력 검증은 작업 전에.
         validate_horizons(args.horizons)
     fetch_days = (
         max(max(args.horizons), args.forward_days) if args.horizons else args.forward_days

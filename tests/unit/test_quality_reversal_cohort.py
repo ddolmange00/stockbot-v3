@@ -2,7 +2,7 @@
 
 우량(FUND_QUALITY_STRONG ∧ disclosure 평가됨 ∧ ¬BLOCK) x 반전(REVERSAL_CANDLE_CONFIRMED) 3층:
 VALUE_PULLBACK_COHORT / QUALITY_DIP_ONLY / REVERSAL_ONLY. 미평가(disclosure 미배선·fundamentals
-미평가)는 어느 cohort에도 안 샘(deep-review 2026-06-11 MAJOR — 측정 무결성).
+미평가)는 어느 cohort에도 안 샘(review 2026-06-11 MAJOR — 측정 무결성).
 """
 from __future__ import annotations
 

@@ -17,7 +17,7 @@ ACCUMULATE excluded) one rung ABOVE this module in the precedence lattice. The t
 exits and must stay distinct in the cohort: this one = "never moved" (stall ∧ low MFE), that one =
 "the SWING horizon expired" (1일~수주 정의 + 모멘텀 12개월 후 반전). This module still refuses to
 flush on a calendar alone — its own MFE gate is unchanged. Methodology + adversarial design
-review (Codex GPT-5.5 + deep-review, verified against real code) live in
+review (Codex GPT-5.5 + review, verified against real code) live in
 ``flow/09_position_management/research/00_time_stop_methodology.md``.
 
 DESIGN INVARIANTS (why this shape):

@@ -136,6 +136,20 @@ def main(argv: list[str] | None = None) -> int:
 
     status_text = STATUS.read_text(encoding="utf-8")
     claude_text = CLAUDE.read_text(encoding="utf-8")
+    # Direct-reference mode keeps STATUS as the only cursor source.
+    # Retain the existing PLAN/STATUS consistency check; do not recreate a mirror.
+    if "<!-- aibrain:status-direct -->" in claude_text:
+        if "@AGENTS.md" not in claude_text or "aibrain/state/STATUS.md" not in claude_text:
+            print("ERROR: direct instruction/cursor references are missing")
+            return 1
+        drift = check_plan_slice_drift(PLAN.read_text(encoding="utf-8") if PLAN.exists() else "", status_text)
+        if drift:
+            print(drift)
+            return 1
+        if not args.quiet:
+            print("STATUS direct-reference mode; no CLAUDE mirror is written")
+        return 0
+
     new_block = render_block(extract_cursor(status_text))
 
     if args.check:

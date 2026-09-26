@@ -1263,7 +1263,7 @@ class LoopLedger:
     # (transition only; in-memory라 재시작 후 재breach면 재알림 — daily_loss_alerted와 동일 정책).
     peak_equity_krw: float = 0.0
     cumulative_dd_alerted: bool = False
-    # Kill switch vs RESTING LIMIT BUY (deep-review 2026-06-10 MAJOR): the kill switch blocks NEW
+    # Kill switch vs RESTING LIMIT BUY (review 2026-06-10 MAJOR): the kill switch blocks NEW
     # submissions but cannot un-rest an already-ACKNOWLEDGED L1/L2 pullback LIMIT — it can FILL and
     # acquire NEW exposure AFTER the red button. Auto-cancel needs the L3 cancel path (probe-gated:
     # paper working-order visibility / partial-fill-on-cancel race), so until L3 the loop SURFACES
@@ -2141,7 +2141,7 @@ def _submit_market_sell(
     against broker truth; we never assume "still fully held" (would risk re-submitting and
     over-selling) NOR "already flat" (would risk dropping a still-open position).
 
-    KisAuthError is caught HERE too (deep-review #5): it is NOT a KisApiError subclass, so a
+    KisAuthError is caught HERE too (review #5): it is NOT a KisApiError subclass, so a
     token-expiry force-refresh that FAILS inside the submit transport (transport.py force=True ->
     auth._issue raise) would otherwise escape this guard, propagate past order_tick (no try there
     after the AUTH PROBE), and CRASH the live loop — bypassing the graceful UNKNOWN + reconcile
@@ -2195,7 +2195,7 @@ def _submit_market_sell(
         # scale-in / clamp survivor); keying the post-fill size off the position qty makes a
         # full exit POP correctly and lets any leftover holding surface as naked (fail-loud),
         # instead of leaving a phantom remainder managed (fail-open).
-        # Deficit-aware (deep-review MAJOR: phantom remainder): when the SELL was qty-capped to
+        # Deficit-aware (review MAJOR: phantom remainder): when the SELL was qty-capped to
         # the attributable holding, the position-size baseline must be capped TOO — else a capped
         # FULL exit's fill computes qty_open - capped > 0 and a phantom managed remainder (shares
         # that do not exist at the broker) survives the pop, feeding _compute_mtm/daily-loss with
@@ -4808,7 +4808,7 @@ def _submit_entry_buy(
     the symbol) and let the reconcile sweep resolve it against broker truth; we never assume
     "still flat", which would risk a naked, unmanaged position.
 
-    KisAuthError is caught HERE too (deep-review #5): it is NOT a KisApiError subclass, so a
+    KisAuthError is caught HERE too (review #5): it is NOT a KisApiError subclass, so a
     token-expiry force-refresh that FAILS inside the submit transport (transport.py force=True ->
     auth._issue raise) would otherwise escape this guard, propagate past order_tick (no try there
     after the AUTH PROBE), and CRASH the live loop — bypassing the graceful UNKNOWN + reconcile
@@ -5146,7 +5146,7 @@ def _tick_sync(
     #    included so a resting LIMIT / in-flight BUY that has dropped out of the candidate scan still
     #    gets a live price — its RG-M2 gross contribution is then market-priced, not floored off the
     #    stop (a legacy intent without a durable commit_price would otherwise UNDER-count the gross
-    #    cap; Codex /codex-safety + deep-review MAJOR). None = transient gap.
+    #    cap; Codex /codex-safety + review MAJOR). None = transient gap.
     # P2-2 ADAPTIVE POLL BUDGET. managed / held / open-BUY symbols are the MANDATORY watch — ALWAYS
     # polled (synthetic-stop price, gross-exposure mark, exit-fill price, resting-LIMIT monitor) and
     # NEVER charged to the candidate budget (invariant #1: a saturated candidate set must never starve
@@ -5732,7 +5732,7 @@ def _tick_protect(
     # The single-consumer stale-protection counts (staleness / alerted_stale) are cleared at the exit
     # pop (the only managed-removal site today). Prune them HERE too as a structural BACKSTOP so the
     # invariant "a stale-protection count exists only for a LIVE managed symbol" is enforced every tick
-    # rather than left to every future managed-removal path remembering to clear (deep-review residual
+    # rather than left to every future managed-removal path remembering to clear (review residual
     # risk). Section F above (re)stamps a managed symbol's count, so pruning the non-managed remainder
     # is safe and idempotent — and structurally prevents the spurious-protective-SELL-on-re-entry leak.
     for symbol in [s for s in ledger.staleness if s not in managed_symbols_post]:
@@ -7383,7 +7383,7 @@ def order_tick(
     (BalanceParseError) propagate. A working SELL whose sidecar is missing would raise in
     exit_context — a fail-loud wiring tripwire. (A KisAuthError raised LATER, inside an order
     submit transport — AFTER durable state is written — is NOT fail-loud: the submit wrappers fold
-    it into the graceful UNKNOWN + reconcile contract, deep-review #5.)
+    it into the graceful UNKNOWN + reconcile contract, review #5.)
     """
     from stockbot.shared.legacy_retirement import require_legacy_authority
     require_legacy_authority()

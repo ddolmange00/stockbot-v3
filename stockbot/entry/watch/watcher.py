@@ -242,7 +242,7 @@ class WatcherParams:
     atr_chase_scale_max: float = 2.0
 
     def __post_init__(self) -> None:
-        # deep-review 2026-06-10 NIT(실행 실증): _pullback이 band를 chase보다 먼저 검사하므로
+        # review 2026-06-10 NIT(실행 실증): _pullback이 band를 chase보다 먼저 검사하므로
         # pullback_band_pct > chase_cap_pct 오설정이 resting-limit 존을 조용히 확장한다(체결
         # 거리가 멀어진 가격에 LIMIT 제출). 생성 시점 fail-loud — 주문경로 설정 footgun 차단.
         for name in (
@@ -388,7 +388,7 @@ def _resolve_trigger(
     so a flat level for a HIGHER-priority source outranks a paired level for a lower one.
 
     ``snapshot.*`` sources read the LIVE feed, not the candidate file — they can never be
-    "paired" (deep-review 2026-06-10: labeling a snapshot read ``paired.snapshot.vwap`` falsely
+    "paired" (review 2026-06-10: labeling a snapshot read ``paired.snapshot.vwap`` falsely
     attributed live-feed data to the file thesis, poisoning the paired-vs-flat measurement axis).
     """
     for source in sources:

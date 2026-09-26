@@ -124,7 +124,7 @@ def test_hard_block_invalid_reason_dropped():
 
 
 def test_from_dict_rejects_nonfinite_numeric():
-    # non-finite(nan/inf) → None (finite only·trade_journal._opt_float 정합, deep-review drift trap)
+    # non-finite(nan/inf) → None (finite only·trade_journal._opt_float 정합, review drift trap)
     assert MarketContext.from_dict({"cross_board_divergence_20d": float("nan")}).cross_board_divergence_20d is None
     assert MarketContext.from_dict({"cross_board_divergence_20d": float("inf")}).cross_board_divergence_20d is None
     assert MarketContext.from_dict({"cross_board_divergence_20d": 0.5}).cross_board_divergence_20d == 0.5

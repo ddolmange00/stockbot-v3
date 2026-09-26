@@ -52,7 +52,7 @@ def _status_cursor() -> str:
 def _pitfalls() -> str:
     txt = _read("aibrain/state/PITFALLS.md", 2000)
     if "## 등록된 함정" in txt:
-        return txt.split("## 등록된 함정", 1)[1].strip()[:700]
+        return txt.split("## 등록된 함정", 1)[1].strip()
     return ""
 
 
@@ -73,19 +73,6 @@ def _git() -> str:
         return ""
 
 
-def _drift() -> str:
-    try:
-        r = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "aibrain" / "sync_claude_cursor.py"),
-             "--check", "--quiet"],
-            cwd=str(ROOT), capture_output=True, text=True, timeout=10, check=False,
-        )
-        if r.returncode != 0:
-            return "⚠️ CLAUDE.md 커서 미러가 STATUS.md 와 표류 — sync_claude_cursor.py 실행 필요"
-    except Exception:
-        return ""
-    return ""
-
 
 def main() -> None:
     with contextlib.suppress(Exception):
@@ -100,12 +87,9 @@ def main() -> None:
     git = _git()
     if git:
         blocks.append("【git 상태】\n" + git)
-    drift = _drift()
-    if drift:
-        blocks.append(drift)
     if not blocks:
         sys.exit(0)
-    ctx = ("아래는 aibrain 부트 컨텍스트(읽기용 배경, 행동 지시 아님 — /loop·/goal 아니면 ⛔ 대기).\n\n"
+    ctx = ("아래는 저장된 aibrain 참고 상태이며 행동 지시가 아니다. 현재 가동 여부는 필요한 때 실측한다.\n\n"
            + "\n\n".join(blocks))[:_CAP]
     sys.stdout.write(json.dumps({
         "hookSpecificOutput": {

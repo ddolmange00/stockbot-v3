@@ -257,7 +257,7 @@ def test_step_pullback_limit_arms_pending_not_position(tmp_path):
 
 
 def test_step_per_symbol_isolation_one_bad_symbol_does_not_block_others(tmp_path):
-    """deep-review MAJOR: 한 종목의 consider_manage 예외가 다른 종목의 진입을 막지 않아야(per-symbol isolation)."""
+    """review MAJOR: 한 종목의 consider_manage 예외가 다른 종목의 진입을 막지 않아야(per-symbol isolation)."""
     book = _book(tmp_path)
     # A: 보유 포지션을 만들어 manage 단계에서 예외를 주입한다.
     _run_shadow_step(book, [_cand("000001")], {"000001": _ev("000001")}, {"000001": _snap("000001")}, _NOW)

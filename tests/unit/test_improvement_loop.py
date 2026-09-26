@@ -571,7 +571,7 @@ def test_replay_cohort_source_stamps_reduced_funnel():
 
 
 def test_cohort_boundary_embargo_removes_forward_overlap():
-    """deep-review 2026-06-10 MAJOR: 인접 cohort는 날짜로는 disjoint지만 forward 윈도우가 경계를
+    """review 2026-06-10 MAJOR: 인접 cohort는 날짜로는 disjoint지만 forward 윈도우가 경계를
     넘어 한 이벤트가 '독립' probation 둘을 동시 통과시킬 수 있다 → embargo_dates(fd-1)로 다음
     블록 앞 날짜를 드랍."""
     from stockbot.learning.measurement.reject_tracker.improvement_loop import split_into_cohorts

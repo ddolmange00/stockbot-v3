@@ -462,7 +462,7 @@ def test_baseline_consecutive_failures_escalate_once_per_key():
 
 
 def test_feed_wide_failure_gate_bounds_blocking_attempts():
-    """deep-review MAJOR (tick stall): after ANY failed fetch, other symbols' uncached baselines
+    """review MAJOR (tick stall): after ANY failed fetch, other symbols' uncached baselines
     must NOT each fire their own blocking attempt in the same window — at most one failed fetch
     per gate window across the whole feed (a timeout-mode attempt blocks the order tick ~46s)."""
     from datetime import timedelta

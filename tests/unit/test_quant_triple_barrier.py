@@ -181,7 +181,7 @@ def test_barriers_validation():
         Barriers(upper_pct=5.0, lower_pct=-150.0, max_bars=5)
 
 
-# ── gap-through stop fill honesty (deep-review 2026-06-10 MAJOR) ──────────────────────
+# ── gap-through stop fill honesty (review 2026-06-10 MAJOR) ──────────────────────
 
 
 def test_lower_gap_through_open_reprices_loss_at_open():

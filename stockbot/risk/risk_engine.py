@@ -95,7 +95,7 @@ class RiskParams:
         # ``float('inf')`` (an env typo), and ``projected_pct > nan`` / ``> inf`` is ALWAYS False —
         # which would SILENTLY DISABLE the cap (fail-OPEN into a trade). A safety cap must never
         # silently turn off: a non-finite / non-positive value raises at construction so the loader
-        # halts loudly for the operator to fix (deep-review MAJOR). >0 (not >=0): a 0% cap would
+        # halts loudly for the operator to fix (review MAJOR). >0 (not >=0): a 0% cap would
         # block every entry, which is a kill switch, not a gross cap — reject it as a likely typo.
         if not math.isfinite(self.max_gross_exposure_pct) or self.max_gross_exposure_pct <= 0:
             raise ValueError(

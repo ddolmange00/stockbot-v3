@@ -82,7 +82,7 @@ def first_touch(
     - 어떤 horizontal도 horizon 내 미접촉 → VERTICAL: touch_index=horizon-1(시간 배리어),
       수익률=마지막 유효 close. 유효 close 전무 → NONE. 봉 0개 → NONE.
 
-    ``opens`` (optional, deep-review 2026-06-10 MAJOR — 갭스루 체결가 정직화): LOWER 터치 봉의
+    ``opens`` (optional, review 2026-06-10 MAJOR — 갭스루 체결가 정직화): LOWER 터치 봉의
     시가가 이미 lower_level 이하면(갭다운 스루) 실체결가는 스톱가가 아니라 **그 시가**(또는 그 이하)
     — 수익률을 lower_pct가 아닌 시가 기준으로 기재한다(항상 ≤ lower_pct = 보수 방향만). UPPER의
     갭업 스루는 target보다 *좋게* 체결되므로 target 기재가 이미 보수적 → 변경 없음(비대칭 의도).

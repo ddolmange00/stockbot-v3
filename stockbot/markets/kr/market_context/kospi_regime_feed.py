@@ -60,7 +60,7 @@ _KOSDAQ_ISCD_PRIOR = "1001"   # KIS 코드계 실측 확정 — env KOSDAQ_INDEX
 _FETCH_CALENDAR_DAYS = 420    # target >= 264 completed trading bars for the canonical trend LABEL
 _MA_WINDOW = 20
 _RETRY_COOLDOWN_S = 60.0      # failed-fetch retry cadence (bounded KIS load, not per-tick)
-_RETRY_COOLDOWN_MAX_S = 600.0  # exponential-backoff ceiling (deep-review MAJOR: a timeout-mode
+_RETRY_COOLDOWN_MAX_S = 600.0  # exponential-backoff ceiling (review MAJOR: a timeout-mode
 #                                outage costs ~46s of BLOCKING tick time per attempt — fixed 60s
 #                                retries would stall the stop-check cadence all session; backoff
 #                                bounds the steady-state stall to ~1 attempt / 10 min)
@@ -196,7 +196,7 @@ class KospiRegimeFeed:
         # Keep only COMPLETED bars = strictly BEFORE today (b.date < td, lexicographic on YYYYMMDD).
         # This drops today's partial intraday bar AND any FUTURE-dated bar (clock skew / bad data)
         # that ``!= td`` would have let through as the "latest" close — a look-ahead leak into both
-        # the regime numbers and the 3-state label (deep-review). On a holiday no today/future row
+        # the regime numbers and the 3-state label (review). On a holiday no today/future row
         # exists -> nothing dropped.
         completed = [b for b in bars if b.date < td]
         if len(completed) < self._window + 1:
@@ -215,7 +215,7 @@ class KospiRegimeFeed:
         # P5-1 (RG-M3): attach the canonical 3-state LABEL from the completed OHLC bars
         # (observability/cohort axis + conviction sizing-context, NOT a gate). state None (short
         # warmup < 264 bars, or a capped payload) is fine — the regime NUMBERS still come through.
-        # Defensive try (deep-review): the label is a non-essential overlay — a classify exception
+        # Defensive try (review): the label is a non-essential overlay — a classify exception
         # must NEVER drop the whole regime report, so degrade to state=None, never propagate.
         try:
             state = classify_kospi_state(completed)

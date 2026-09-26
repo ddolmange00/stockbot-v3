@@ -284,7 +284,7 @@ def test_feed_attaches_bear_state():
 
 
 def test_feed_short_warmup_state_none_numbers_present():
-    # measurement-integrity (deep-review): a SHORT payload (25 bars << 264 canonical floor)
+    # measurement-integrity (review): a SHORT payload (25 bars << 264 canonical floor)
     # → honest-None state, but the regime NUMBERS (need only window+1=21) still come through.
     feed = KospiRegimeFeed(_FakeClient(_payload(_completed_25())), now_fn=_now)
     reg = feed.get_regime()

@@ -214,7 +214,7 @@ def test_select_due_dedups_duplicate_input_symbols():
 
 
 def test_scheduler_params_reject_bad_budget():
-    # Codex + deep-review MAJOR: a misconfigured env must fail LOUD at boot, not silently freeze entries
+    # Codex + review MAJOR: a misconfigured env must fail LOUD at boot, not silently freeze entries
     # (calls_per_tick 0 → budget 0 → no candidate ever polled) or drop held (negative slice).
     import pytest
     with pytest.raises(ValueError):

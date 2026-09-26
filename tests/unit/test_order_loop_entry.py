@@ -755,7 +755,7 @@ def test_submit_rejection_marks_order_unknown(tmp_path):
 
 
 def test_kisautherror_is_not_kisapierror_premise():
-    """deep-review #5 premise (원칙 A): KisAuthError is NOT a KisApiError subclass, so the
+    """review #5 premise (원칙 A): KisAuthError is NOT a KisApiError subclass, so the
     submit wrappers' `except KisApiError` did NOT catch it — it escaped to crash the loop. The
     fix widens those guards to `except (KisApiError, KisAuthError)`; this locks the premise so a
     future re-parenting of the exceptions makes the dependency explicit rather than silently inert."""
@@ -763,7 +763,7 @@ def test_kisautherror_is_not_kisapierror_premise():
 
 
 def test_submit_buy_auth_error_marks_unknown_no_escape(tmp_path, monkeypatch):
-    """deep-review #5 (BUY, end-to-end): a KisAuthError raised inside submit_buy — a token-expiry
+    """review #5 (BUY, end-to-end): a KisAuthError raised inside submit_buy — a token-expiry
     force-refresh that FAILED inside the submit transport, AFTER durable state was written — must
     NOT escape order_tick and crash the live loop. It is folded into the SAME graceful UNKNOWN +
     reconcile contract as a KisApiError (the AUTH PROBE at step A keeps its own fail-loud, which
@@ -791,7 +791,7 @@ def test_submit_buy_auth_error_marks_unknown_no_escape(tmp_path, monkeypatch):
 
 
 def test_submit_sell_auth_error_marks_unknown_no_escape(tmp_path, monkeypatch):
-    """deep-review #5 (SELL): a KisAuthError raised inside submit_sell (force-refresh failed,
+    """review #5 (SELL): a KisAuthError raised inside submit_sell (force-refresh failed,
     durable OSM/sidecar already written) must NOT escape — the protective exit is marked UNKNOWN
     (BLOCKING) and reconcile owns its fate, never crashing the loop nor assuming flat/held."""
     runtime, rt, _ = _rt(tmp_path)
@@ -1147,7 +1147,7 @@ def _make_decision(run_id: str, *, entry: float = 72600.0, stop: float = 71000.0
 
 
 def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
-    """RG-M2 (Codex /codex-safety + deep-review): the gross exposure cap GROWS within a tick. The
+    """RG-M2 (Codex /codex-safety + review): the gross exposure cap GROWS within a tick. The
     risk check sizes each proposal at the FULL sizing.qty (27 sh * 72_600 = 19.6% of 10M equity); the
     1st passes a 25% cap and commits (ENTER_SMALL halves it to ~9.4%, recorded as a durable open-buy
     intent with its commit_price). The 2nd candidate's projected gross = committed 9.4% + proposed
@@ -1413,7 +1413,7 @@ def test_missing_market_cap_falls_back_to_unknown_tier(tmp_path):
 
 
 def test_tier_drives_activation_gate_not_just_sizer(tmp_path):
-    """deep-review 2026-06-10 MAJOR(activation-tier-wiring-unpinned): mutation 실증 — order_loop의
+    """review 2026-06-10 MAJOR(activation-tier-wiring-unpinned): mutation 실증 — order_loop의
     ActivationContext에서 tier=tier를 지워도(기본값 "large" 회귀) 전 스위트가 통과했었다. 이 테스트가
     그 배선을 고정한다: 같은 +24% VWAP 과확장이 micro(cap 22%)에선 차단, large(cap 30%)에선 통과."""
     # price 72600, vwap 58548 -> 과확장 = (72600-58548)/58548 = +24.0% (22 < 24 < 30)

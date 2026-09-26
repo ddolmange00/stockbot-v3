@@ -332,7 +332,7 @@ def test_grow_then_terminal_emits_single_entry_fill_sum_correct(tmp_path):
 
 
 def test_scale_out_records_all_legs_in_closed_outcome(tmp_path):
-    """deep-review MAJOR 회귀핀: TP1 부분익절(50@1100)+최종청산(50@1050)이 ClosedOutcome 에 trade 전체
+    """review MAJOR 회귀핀: TP1 부분익절(50@1100)+최종청산(50@1050)이 ClosedOutcome 에 trade 전체
     (closed_qty=100·realized_gross=전 leg 합·exit VWAP)로 기록(최종 leg만 기록하던 왜곡 차단)."""
     sink = TradeJournalSink(tmp_path)
     dec = _decision(qty=100, entry=1000.0, stop=900.0)
@@ -425,7 +425,7 @@ def test_in_session_entry_snapshot_not_re_emitted_per_tick(tmp_path):
 
 
 def test_partial_exit_breakeven_raise_emits_stop_moved(tmp_path):
-    """deep-review MINOR 회귀핀: TP1 PARTIAL_EXIT 에 동반된 breakeven stop 상향도 STOP_MOVED 로 포착
+    """review MINOR 회귀핀: TP1 PARTIAL_EXIT 에 동반된 breakeven stop 상향도 STOP_MOVED 로 포착
     (action 무관·new_stop>prev 면 emit). 이전엔 TRAIL/TIGHTEN_SL 만 잡아 누락됐음."""
     sink = TradeJournalSink(tmp_path)
     sink.trade_id_by_symbol[SYM] = ENTRY_OID

@@ -311,7 +311,7 @@ def test_partial_exit_submits_sell_and_advances_stop_state(tmp_path):
 
 
 def test_partial_exit_submit_failure_does_not_consume_tp_rung(tmp_path):
-    """Codex/deep-review: a TP1 PARTIAL_EXIT whose SELL submit RAISES (broker reject -> OSM SELL
+    """Codex/review: a TP1 PARTIAL_EXIT whose SELL submit RAISES (broker reject -> OSM SELL
     UNKNOWN, action='submit_error') must NOT advance the rung. The stop-raise + state advance are
     ONE atomic transition with the partial sale; applying them when ZERO shares were sold would mark
     TP1 done forever (manage() only re-asks TP1 from INITIAL_RISK) and silently desync the scale-out
@@ -1546,7 +1546,7 @@ def test_full_exit_zero_attributable_blocks_sell_loud(tmp_path):
 
 
 def test_deficit_capped_full_exit_fill_pops_no_phantom(tmp_path):
-    """deep-review MAJOR (phantom position): a deficit-capped FULL_EXIT (held 6 < qty_open 10,
+    """review MAJOR (phantom position): a deficit-capped FULL_EXIT (held 6 < qty_open 10,
     SELL capped to 6) must POP the position when the capped SELL fills — the 4-share 'remainder'
     does not exist at the broker, and keeping it managed would feed _compute_mtm/daily-loss with
     phantom P&L every tick until restart."""
@@ -1572,7 +1572,7 @@ def test_deficit_capped_full_exit_fill_pops_no_phantom(tmp_path):
 
 
 def test_partial_exit_deficit_no_shares_does_not_consume_tp_rung(tmp_path):
-    """deep-review NIT: zero-attributable PARTIAL_EXIT (deficit_no_shares) must NOT advance the
+    """review NIT: zero-attributable PARTIAL_EXIT (deficit_no_shares) must NOT advance the
     TP state/stop in place — the rung would be marked done with zero shares sold and never re-ask."""
     runtime, rt, _, _ = _rt(tmp_path, rows=[], price=71000.0)  # TP1 zone, nothing held
     alerts: list[str] = []

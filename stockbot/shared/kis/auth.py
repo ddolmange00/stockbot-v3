@@ -63,7 +63,7 @@ def token_cache_path(
 
     The credential fingerprint is in the FILENAME (not only bound inside the file):
     processes holding DIFFERENT app keys then use SEPARATE files and never
-    ping-pong-overwrite one shared cache (deep-review token-cache-cross-credential
+    ping-pong-overwrite one shared cache (review token-cache-cross-credential
     -thrash). Processes holding the SAME key share one file — the intended
     cross-process single-issuance. The fingerprint is a non-secret 16-hex SHA-256
     prefix; the token / appsecret are never part of the path.

@@ -65,7 +65,7 @@ class ActivationParams:
     spread_reject_bps_by_tier: dict[str, float] = field(
         default_factory=lambda: {"mega": 25.0, "large": 30.0, "mid": 40.0, "small": 50.0, "micro": 50.0}
     )
-    # Unknown-tier fallback = the STRICTEST row (deep-review 2026-06-10: a fallback looser
+    # Unknown-tier fallback = the STRICTEST row (review 2026-06-10: a fallback looser
     # than any real tier would make "unknown rides a conservative fallback" false).
     spread_reject_bps_fallback: float = 25.0
 

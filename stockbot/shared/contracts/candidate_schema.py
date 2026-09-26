@@ -84,7 +84,7 @@ if frozenset(CANDIDATE_TYPE_ORDER) != CANDIDATE_TYPES:
         f"extra={sorted(frozenset(CANDIDATE_TYPE_ORDER) - CANDIDATE_TYPES)}"
     )
 
-# Canonical playbook ORDER (deep-review 2026-06-10 MAJOR: allowed_playbooks가 vote 순서로
+# Canonical playbook ORDER (review 2026-06-10 MAJOR: allowed_playbooks가 vote 순서로
 # 쌓여 watcher의 primary(=[0])가 엔진 등록 순서에 의존 — 같은 두 vote를 뒤집으면
 # PULLBACK_LIMIT@support vs WATCH로 라이브 진입 여부가 갈렸다). 이 tuple이 결정론 계약의
 # 단일 출처: ranker가 allowed_playbooks를 이 순서로 정렬한다. ⚠️ 이 순서는 "측정된 우선순위
@@ -1026,7 +1026,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     symbol = _req_str(raw, "symbol", prefix=f"candidates[{idx}]")
     if symbol != symbol.strip():
         # symbol은 identity 키(보유/중복/만료 비교 전부 문자열 동등) — ' NVDA'≠'NVDA' silent 불일치
-        # 차단(deep-review 2026-06-10 MINOR: canonical 강제, 조용한 strip 보정 아님=fail-loud).
+        # 차단(review 2026-06-10 MINOR: canonical 강제, 조용한 strip 보정 아님=fail-loud).
         raise CandidateSchemaError(
             f"candidates[{idx}].symbol must not have surrounding whitespace: {symbol!r}"
         )
@@ -1923,7 +1923,7 @@ def _req_score(raw: dict[str, Any], key: str, prefix: str = "root") -> float:
 
 def _validate_date(value: str) -> None:
     # strptime은 '2026-5-9'(비제로패딩)도 수용 — trading_date는 파일명/코호트 키로 문자열 동등비교
-    # 되므로 canonical 형식 강제(round-trip, deep-review 2026-06-10 MINOR).
+    # 되므로 canonical 형식 강제(round-trip, review 2026-06-10 MINOR).
     try:
         dt = datetime.strptime(value, "%Y-%m-%d")
     except ValueError as exc:

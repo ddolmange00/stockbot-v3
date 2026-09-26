@@ -324,7 +324,7 @@ _FLAG_DISCLOSURE_BLOCK = "disclosure_block"
 
 def _sort_allowed_playbooks(allowed_playbooks: list[str]) -> None:
     """allowed_playbooks 를 PLAYBOOK_ORDER canonical 순으로 정렬(in-place). 등재분 먼저(order 인덱스),
-    미등재는 뒤(이름순) — vote/부여 순서 무관 동일 출력(결정론 계약, deep-review 2026-06-10 MAJOR)."""
+    미등재는 뒤(이름순) — vote/부여 순서 무관 동일 출력(결정론 계약, review 2026-06-10 MAJOR)."""
     order = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
     allowed_playbooks.sort(key=lambda pb: (order.get(pb, len(PLAYBOOK_ORDER)), pb))
 
@@ -434,7 +434,7 @@ def _tag_value_pullback_buy(
 
 
 def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
-    # ingress 가드(deep-review 2026-06-10): 양수 유한값만 병합. ①NaN은 min/max가 인자 순서
+    # ingress 가드(review 2026-06-10): 양수 유한값만 병합. ①NaN은 min/max가 인자 순서
     # 의존이라 "결정론" 보장을 깨고(min(nan,x)=nan vs min(x,nan)=x) ②비양수/inf 1개가 writer
     # self-validate에서 파일 전체를 죽인다(quarantine 약속 위반 — 후보 1개 레벨 버그가 그 스캔의
     # 모든 후보를 잃게 함). 현 adapter 12곳은 전부 >0 가드를 갖지만(+inf는 통과) seam 차원에서
@@ -838,7 +838,7 @@ def _merge_specialist_votes(
             if p not in allowed_playbooks:
                 allowed_playbooks.append(p)
 
-    # 결정론 정렬(deep-review 2026-06-10 MAJOR): vote 순서대로 쌓인 playbook은 엔진 등록 순서에
+    # 결정론 정렬(review 2026-06-10 MAJOR): vote 순서대로 쌓인 playbook은 엔진 등록 순서에
     # 의존 → watcher primary(=[0])가 흔들려 같은 vote 집합이 PULLBACK_LIMIT vs WATCH로 갈렸다
     # (실행 실증). PLAYBOOK_ORDER(스키마 canonical) 순으로 정렬 — vote 순서 무관 동일 출력.
     # 미등재 playbook은 화이트리스트 검증(writer quarantine)이 어차피 거르지만, 정렬은 robust하게
@@ -913,7 +913,7 @@ def _tag_confluence_cohorts(
             if lv is not None:
                 support_cands.append(lv)
     confl = compute_level_confluence(support_cands, price=bar.close, atr=bar.atr_14)
-    # 현재가 '이하'(지지) confluence zone만 태그한다(deep-review 2026-06-11 MINOR: max_count는
+    # 현재가 '이하'(지지) confluence zone만 태그한다(review 2026-06-11 MINOR: max_count는
     # price-agnostic이라 현재가 위 저항선 클러스터도 카운트→바운스 cohort 오염). nearest_support_zone
     # = center<=price 가장 가까운 지지 zone → 그 count가 "buy-below 지지 밀집도" 측정축.
     zone = confl.nearest_support_zone

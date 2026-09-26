@@ -164,7 +164,7 @@ def test_bad_config_fails_loud_even_with_none_mfe():
 @pytest.mark.parametrize("bad", [0.0, -10.0, math.nan, math.inf, -math.inf, True])
 def test_invalid_per_share_risk_fails_loud(bad):
     # per_share_risk SCALES the armed stop: a corrupt R must fail loud, never silently no-op
-    # (raise_only(max(stop, NaN))==stop) nor arm a +inf / loss-locking (negative-R) stop (deep-review).
+    # (raise_only(max(stop, NaN))==stop) nor arm a +inf / loss-locking (negative-R) stop (review).
     with pytest.raises(ValueError):
         arm_breakeven_stop(_INIT_STOP, _ENTRY, bad, 1.0, 0.8, 0.5, mark_price=_MARK)
 

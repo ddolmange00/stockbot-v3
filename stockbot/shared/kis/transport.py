@@ -76,7 +76,7 @@ def _is_rate_limited(http_status: int, payload: dict | None) -> bool:
     code OR a throttle phrase in the msg1/msg text. ALSO treats a raw HTTP 429 as a
     throttle so a NON-envelope body (an intermediary proxy/CDN 429 with no parseable
     rt_cd/msg_cd — _safe_json -> None) still trips the BRAKE instead of a no-op
-    (deep-review #1). This widens ONLY the process-wide cooldown (note_rate_limited),
+    (review #1). This widens ONLY the process-wide cooldown (note_rate_limited),
     never the retry/raise control flow: orders still raise on the first throttle and
     never re-POST. A false positive (some unrelated 429) is harmless — it only adds a
     brief process cooldown; the call still raises its KisApiError.

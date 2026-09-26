@@ -306,7 +306,7 @@ def test_feature_snapshot_rejects_lookahead_keys():
 
 
 def test_feature_snapshot_defensive_copy_blocks_post_construction_mutation():
-    # 생성 후 caller dict mutation이 EntrySnapshot 직렬화에 새면 안 됨 (deep-review aliasing hole)
+    # 생성 후 caller dict mutation이 EntrySnapshot 직렬화에 새면 안 됨 (review aliasing hole)
     d = {"scout_score": 0.8}
     es = EntrySnapshot(**_entry_kwargs(feature_snapshot=d))
     d["realized_net_pnl_krw"] = 99999.0  # caller가 생성 후 look-ahead 키 주입

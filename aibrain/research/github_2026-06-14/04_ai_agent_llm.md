@@ -54,7 +54,7 @@ Risk Management + Portfolio Manager
 - A주(중국), HK, KR 포함 비US 시장 alpha 벤치마크 지원(비US 티커 Yahoo Finance 경유)
 - **주문:** 시뮬레이션 거래소에만 전달. 진짜 주문 없음(연구용).
 
-**V3 관련 포인트:** Bull vs Bear 디베이트가 V3 `deep-review` find→refute와 동형. 결정 로그→다음 분석 피드백 루프가 V3 `improvement_loop`와 동형.
+**V3 관련 포인트:** Bull vs Bear 디베이트는 find→refute 2단 적대 검수와 동형. 결정 로그→다음 분석 피드백 루프가 V3 `improvement_loop`와 동형.
 
 ---
 
@@ -184,7 +184,7 @@ Round 2: Bear → Bull의 주장에 반증
 Round 3: Research Manager가 디베이트 수렴 → 투자 계획
 ```
 
-**V3 적용:** deep-review 하니스의 find→refute 2단 구조가 이것과 동형. CandidateBrief에 "이 종목의 bear case 3가지를 먼저 열거하라" 섹션 추가.
+**V3 적용:** find→refute 2단 적대 검수 구조가 이것과 동형. CandidateBrief에 "이 종목의 bear case 3가지를 먼저 열거하라" 섹션 추가.
 
 ### 3-3. 두 수준 LLM 분리 (TauricResearch/simonlin1212)
 
@@ -221,10 +221,10 @@ class AgentContract:
 
 **V3 적용:** CandidateBrief에 `thesis_store`(watchlist 추적) 데이터를 단기/중기로 분류해 LLM 컨텍스트에 다르게 주입 — "이 종목은 3일째 READY 상태, score_history 상승 중" 중기 기억으로.
 
-### 3-6. Cold·적대 프레이밍 (V3 deep-review 이미 보유, 타 repo 미보유)
+### 3-6. Cold·적대 프레이밍 (타 repo 미보유)
 
 **V3 기존 패턴 — 외부 repo 대비 강점:**
-- V3 `deep-review.js`의 "저자 결론을 reviewer에 먹이지 않는다" 규율이 타 repo에는 부재.
+- "저자 결론을 reviewer에 먹이지 않는다" 규율이 타 repo에는 부재.
 - TradingAgents는 결정 로그를 PM 프롬프트에 주입하는데, 이것이 anchoring 편향 원인이 될 수 있음.
 
 ---

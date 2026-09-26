@@ -325,7 +325,7 @@ def test_gross_exposure_custom_cap_blocks_below_100():
 
 def test_gross_exposure_cap_rejects_non_finite_or_non_positive():
     # FAIL-CLOSED: a misconfigured cap must raise at construction, never silently disable the cap
-    # (projected_pct > nan / > inf is always False -> fail-OPEN). deep-review MAJOR.
+    # (projected_pct > nan / > inf is always False -> fail-OPEN). review MAJOR.
     for bad in (float("nan"), float("inf"), 0.0, -5.0):
         with pytest.raises(ValueError):
             RiskParams(max_gross_exposure_pct=bad)

@@ -87,7 +87,7 @@ _ELAPSED_FRAC_FLOOR = 0.05
 # day-cached — one 09:00 transient used to suppress a symbol's atr/rvol (no entry) all session.
 _RETRY_COOLDOWN_S = 60.0      # per-(symbol, date) retry cadence after a failed fetch
 _RETRY_COOLDOWN_MAX_S = 600.0  # per-key exponential-backoff ceiling
-# Feed-wide gate after ANY failed fetch (deep-review MAJOR: a timeout-mode KIS outage costs ~46s
+# Feed-wide gate after ANY failed fetch (review MAJOR: a timeout-mode KIS outage costs ~46s
 # of BLOCKING tick time per attempt; with K candidates expiring together one tick would stack
 # K x 46s and delay the synthetic-stop cadence by minutes). While the gate is up, uncached
 # baselines return the honest-None placeholder WITHOUT fetching — at most ~1 failed attempt per

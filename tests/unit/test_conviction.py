@@ -222,7 +222,7 @@ def test_grade_cohort_axis_composite_key():
     assert base["SWING_BREAKOUT"].n == 4
 
 
-# ----------------------------------------------------------------- deep-review r1 보강 테스트
+# ----------------------------------------------------------------- review r1 보강 테스트
 def test_realized_vol_computation():
     from stockbot.markets.kr.market_context.kospi_regime import compute_kospi_regime
 

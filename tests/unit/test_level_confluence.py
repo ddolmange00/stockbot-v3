@@ -100,14 +100,14 @@ def test_touch_at_price_counts_as_support():
 
 
 def test_zero_atr_exact_dups_corroborate():
-    # atr<=0 → 톨러런스 0 → 정확히 같은 값만 한 zone. dedup 제거(deep-review): 두 source가 같은
+    # atr<=0 → 톨러런스 0 → 정확히 같은 값만 한 zone. dedup 제거(review): 두 source가 같은
     # 9800을 emit하면 corroboration count 2(가장 강한 confluence), 9810은 별개 단일.
     r = compute_level_confluence([9800.0, 9800.0, 9810.0], price=10000.0, atr=0.0)
     assert r.max_count == 2
 
 
 def test_exact_match_cross_source_corroborates():
-    # deep-review 2026-06-11: dedup 제거 — 서로 다른 source가 같은 값 emit = corroboration(count↑).
+    # review 2026-06-11: dedup 제거 — 서로 다른 source가 같은 값 emit = corroboration(count↑).
     # (호출자 ranker는 source당 1개씩 dict로 넣어 same-source 반복은 구조적으로 없음.)
     r = compute_level_confluence([9800.0, 9800.0, 9800.0], price=10000.0, atr=100.0)
     assert r.max_count == 3  # 세 source가 정확히 같은 지지 → 가장 강한 confluence
@@ -132,7 +132,7 @@ def test_deterministic_order_count_desc():
 
 
 def test_transitive_drift_bounded_by_tolerance():
-    # deep-review 2026-06-11: 첫값 기준 → zone 폭 ≤ tol. [100,104,108,112] tol=10*0.5=5:
+    # review 2026-06-11: 첫값 기준 → zone 폭 ≤ tol. [100,104,108,112] tol=10*0.5=5:
     # 100시작·104(폭4≤5)·108(폭8>5 새 zone)·112(폭4) → 두 zone(각 count2), 한 wide zone 아님.
     r = compute_level_confluence([100.0, 104.0, 108.0, 112.0], price=200.0, atr=10.0)
     assert r.max_count == 2

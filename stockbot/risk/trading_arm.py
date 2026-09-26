@@ -35,7 +35,7 @@ TRADING_ARM_FILE = "trading_arm.json"
 # (~6.5h) yet expires the SAME day, long before the next 09:00 run. A fat-fingered --arm-minutes
 # (e.g. 4800/48000 from an extra digit) is CLAMPED to this so the gate's own defense-against-
 # operator-error cannot itself be turned into multi-day unattended trading by one keystroke
-# (deep-review MAJOR — B-1-4 is a guard against operator error; it must not have a 1-keystroke footgun).
+# (review MAJOR — B-1-4 is a guard against operator error; it must not have a 1-keystroke footgun).
 MAX_ARM_MINUTES = 720.0
 
 

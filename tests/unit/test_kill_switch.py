@@ -37,7 +37,7 @@ def test_read_active_corrupt_is_fail_safe_active(tmp_path):
 def test_read_active_non_dict_json_is_fail_safe_active(tmp_path):
     # valid JSON but NOT an object: data.get would raise AttributeError and escape the
     # decode-error guard, crashing read_active every tick. Must fail-safe ACTIVE like an
-    # unreadable file (deep-review 2026-06-11, pre-shakeout abort-path robustness).
+    # unreadable file (review 2026-06-11, pre-shakeout abort-path robustness).
     p = _path(tmp_path)
     for payload in ("[]", '"active"', "42", "true", "null"):
         p.write_text(payload, encoding="utf-8")

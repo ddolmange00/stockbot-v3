@@ -151,7 +151,7 @@ class SchedulerParams:
     stale_cap_sec: float = 60.0    # fetch 실패 backoff 상한
 
     def __post_init__(self) -> None:
-        # Boot-time range check (was the ONE order-path param dataclass without one — Codex + deep-review
+        # Boot-time range check (was the ONE order-path param dataclass without one — Codex + review
         # MAJOR). calls_per_tick flows straight from env (CANDIDATE_SNAPSHOTS_PER_TICK — observe/order
         # 공통 단일 키, SH-2.5③에서 구 모드별 키 제거) via int(); a
         # misconfigured 0 would silently freeze ALL entries forever
@@ -198,7 +198,7 @@ class ObserveScheduler:
         # split OUT of the old shared "urgent" bucket: when >= budget candidates stay HOT and due
         # every tick (a saturated near-entry set), a NEW candidate — which sorted AFTER the overdue
         # HOT rows (key=now vs their key<now) — would NEVER win a slot, so a first poll could be
-        # starved INDEFINITELY (deep-review/Codex MAJOR). Giving NEW its own reserved slice (like the
+        # starved INDEFINITELY (review/Codex MAJOR). Giving NEW its own reserved slice (like the
         # existing non-HOT reserve) bounds the wait so every candidate gets a first snapshot even
         # under HOT saturation.
         new: list[str] = []                       # e is None -> never polled (first-poll prompt)

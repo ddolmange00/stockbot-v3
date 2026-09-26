@@ -64,7 +64,7 @@ def compute_level_confluence(
     톨러런스 0(정확히 같은 값만 묶임) = 보수(과병합 회피). 결정론: 정렬 후 greedy 인접 그룹핑.
     """
     p = params or ConfluenceParams()
-    # NO set-dedup(deep-review 2026-06-11 MINOR): 서로 다른 specialist가 EXACT 동일 support를
+    # NO set-dedup(review 2026-06-11 MINOR): 서로 다른 specialist가 EXACT 동일 support를
     # emit하면 가장 강한 corroboration인데, set-dedup은 그걸 1로 합쳐 confluence 0으로 떨궈 측정
     # cohort서 제외했다(측정편향). 호출자(ranker)는 vote별 _LEVEL_MIN_KEYS dict로 source당 1개씩만
     # 넣어 same-source 중복이 구조적으로 없으므로, 정렬만 하고 dedup하지 않는다(cross-source 보존).

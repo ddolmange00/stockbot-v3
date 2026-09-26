@@ -9,7 +9,7 @@
 cohort로 학습이 돈다(설계 §4.4 — AND-faithful 0이어도 substrate 생존).
 
 우량 = FUND_QUALITY_STRONG(Piotroski 상위) ∧ **DART disclosure 평가됨** ∧ 차단공시 없음(설계 §4.1).
-★deep-review 2026-06-11 MAJOR: 종전 'DISCLOSURE_BLOCK_RISK 부재'는 DART 미배선(DART_API_KEY 부재/
+★review 2026-06-11 MAJOR: 종전 'DISCLOSURE_BLOCK_RISK 부재'는 DART 미배선(DART_API_KEY 부재/
 실패) 시에도 항상 참이라, 실제 차단공시(상폐/횡령) 종목이 우량으로 오염됐다(cohort 측정 누수).
 → '평가됨'을 적극 요구(DISCLOSURE_CLEAR/WARN/BLOCK 중 하나가 있어야 disclosure가 돌았다는 증거).
 미평가(셋 다 없음=미배선)면 우량 판정 보류(cohort 분류 안 함). 마찬가지로 REVERSAL_ONLY(비우량)도

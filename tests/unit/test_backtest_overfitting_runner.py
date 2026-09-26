@@ -936,7 +936,7 @@ def test_same_day_signals_are_one_session_period():
     assert report.deflated_sharpe_ratio is None    # 1 session can never support DSR
 
 
-# ── forward-completeness gate (deep-review 2026-06-10 MAJOR: premature-VERTICAL guard) ──
+# ── forward-completeness gate (review 2026-06-10 MAJOR: premature-VERTICAL guard) ──
 
 
 def test_incomplete_horizon_excluded_and_surfaced():
@@ -993,7 +993,7 @@ def test_excluded_incomplete_count_rides_report():
     assert rep.to_dict()["excluded_incomplete_count"] == 7
 
 
-# ── per-horizon DSR deflates by the FULL config count (deep-review MAJOR) ──────────────
+# ── per-horizon DSR deflates by the FULL config count (review MAJOR) ──────────────
 
 
 def test_per_horizon_dsr_n_trials_is_full_config_count():
@@ -1021,7 +1021,7 @@ def test_per_horizon_dsr_n_trials_is_full_config_count():
 
 
 def test_single_horizon_dsr_n_trials_is_full_config_count():
-    """deep-review 2026-06-10 MAJOR(coverage, mutation 실증): 단일-호라이즌 n_trials=len(configs)
+    """review 2026-06-10 MAJOR(coverage, mutation 실증): 단일-호라이즌 n_trials=len(configs)
     full-N 컨벤션이 어느 테스트에도 핀 안 됨 — :n_trials를 valued-only로 mutate해도 전 스위트
     green이었다. degenerate config(아무것도 선택 안 함=Sharpe None) 포함 시 expected_max_sharpe가
     full-N으로 계산됨을 identity로 고정(improvement_loop 승격 게이트가 소비하는 바로 그 경로)."""
@@ -1049,7 +1049,7 @@ def test_single_horizon_dsr_n_trials_is_full_config_count():
 
 
 def test_dust_turnover_cost_clamped_at_minus_100():
-    """deep-review MINOR: dust-turnover prior가 sqrt-impact 비용을 폭발시켜 불가능한 sub-(-100)%
+    """review MINOR: dust-turnover prior가 sqrt-impact 비용을 폭발시켜 불가능한 sub-(-100)%
     수익률을 만들면 Sharpe 분산 오염 — 롱 손실 하한 -100% 클램프(비용은 보수 방향이라 클램프만)."""
     from stockbot.learning.backtest import SignalPath
     from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
@@ -1070,7 +1070,7 @@ def test_dust_turnover_cost_clamped_at_minus_100():
 
 
 def test_none_forward_excluded_from_descriptive_stats():
-    """deep-review MINOR: NONE forward(평가불가) 신호가 descriptive avg/win_rate에 0.0 '거래'로
+    """review MINOR: NONE forward(평가불가) 신호가 descriptive avg/win_rate에 0.0 '거래'로
     들어가면 flat 거래 날조 — 세션 컬럼 padding(M5)은 유지하되 descriptive는 평가가능만."""
     import math as _math
 

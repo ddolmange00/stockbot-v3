@@ -200,7 +200,7 @@ class TradeJournalSink:
             ))
 
         # 3) STOP_MOVED: stop 이 실제로 올라간 모든 eval(raise-only·new>prev). TRAIL/TIGHTEN_SL 의 연속/
-        #    이산 상향뿐 아니라 PARTIAL_EXIT(TP1) 에 동반되는 breakeven 상향도 포착(deep-review MINOR).
+        #    이산 상향뿐 아니라 PARTIAL_EXIT(TP1) 에 동반되는 breakeven 상향도 포착(review MINOR).
         #    HOLD(new==prev)·FULL_EXIT stop_hit(상향 아님)은 new>prev 가 아니라 자연히 제외.
         for sym, ev in manage_evals.items():
             prev = pre_manage_stops.get(sym)
@@ -354,7 +354,7 @@ class TradeJournalSink:
                 )
             if not row.closed:
                 # 부분익절 leg 의 사유는 최종 close 가 읽지 않는다(최종 leg 사유만 사용) → terminal 시 prune
-                # (exit_reason_by_order 무한증가 차단·deep-review MINOR). working(non-terminal)이면 유지.
+                # (exit_reason_by_order 무한증가 차단·review MINOR). working(non-terminal)이면 유지.
                 if sell_terminal:
                     self.exit_reason_by_order.pop(row.osm_order_id, None)
                 continue
@@ -397,7 +397,7 @@ class TradeJournalSink:
         decided_at = getattr(dec, "decided_at_utc", "")
         if not isinstance(decided_at, str) or not decided_at:
             # decided_at_utc 가 비면 build_closed_trades 의 _req_str 가 read 시 reject(silent drop) →
-            # write-read 비대칭. 여기서 fail-loud-skip(경고+미emit)로 비대칭 차단(deep-review MINOR).
+            # write-read 비대칭. 여기서 fail-loud-skip(경고+미emit)로 비대칭 차단(review MINOR).
             log.warning(
                 "trade_journal_entry_snapshot_skip",
                 extra={"trade_id": trade_id, "symbol": pos.symbol, "reason": "empty decided_at_utc"},

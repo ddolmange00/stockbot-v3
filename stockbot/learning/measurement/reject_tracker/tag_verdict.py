@@ -188,7 +188,7 @@ def forward_session_complete(forward_date: str, now_iso: str, market: str) -> bo
 
     past date → True; today(KST) → only after the 15:30 KST close; future → False. Prevents
     a same-day run (e.g. today's premarket file before 15:30) from scoring on a partial high.
-    Public (deep-review 2026-06-10): backtest_overfitting_runner's forward-completeness gate
+    Public (review 2026-06-10): backtest_overfitting_runner's forward-completeness gate
     reuses this exact session-close rule (single source — no second clock convention).
     """
     now = datetime.fromisoformat(now_iso).astimezone(ZoneInfo(MARKET_TIMEZONES[market]))

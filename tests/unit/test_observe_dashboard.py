@@ -139,7 +139,7 @@ def _report(
 
 
 def test_kill_switch_active_shown_even_with_empty_watchlist():
-    # 2.6-⑥ deep-review MINOR: 후보 0건이면 gate_decisions 빈 dict → 옛 any() 역산은 kill OFF 거짓표시.
+    # 2.6-⑥ review MINOR: 후보 0건이면 gate_decisions 빈 dict → 옛 any() 역산은 kill OFF 거짓표시.
     # report 의 권위 kill_switch_active 를 직접 읽어 ON 을 정확히 표시(장전/마감후/전부만료 = kill 알아야 할 때).
     report = _report(entry_evals={}, gate_decisions={}, snapshots={}, kill_switch_active=True)
     state = build_observe_dashboard_state(report, (), generated_at=_TS)
@@ -496,7 +496,7 @@ def test_watchlistview_tier_absent_from_dict_is_none():
 
 
 def test_show_all_cache_keeps_good_snapshot_when_fresh_unpriced():
-    # deep-review MINOR: a polled-but-unpriced candidate (fresh snapshot None) must keep its last-good
+    # review MINOR: a polled-but-unpriced candidate (fresh snapshot None) must keep its last-good
     # cached snapshot in the merged view, not overwrite it with None (coherent stale row + advancing age).
     cache = _ShowAllCache()
     r1 = _report(
