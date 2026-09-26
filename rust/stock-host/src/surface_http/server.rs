@@ -34,6 +34,7 @@
 //! | `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1`, built per request from the importer's atlas index; unknown instrument `404` |
 //! | `GET /api/v1/atlas/knowledge` | `ui.knowledge.v1` |
 //! | `GET /api/v1/atlas/library` | `ui.report_library.v1` |
+//! | `GET /api/v1/commands` · `POST /api/v1/commands` · `GET /api/v1/commands/receipt?id=` | plan/UI.md §22 operator commands ([`super::command`]) — the one write route |
 //! | `GET /ws/v1` | `hello` then `invalidate` messages |
 //! | any method on any other `/api/*` or `/ws/*` path | `404` JSON |
 //! | another method on a route above | `405` |
@@ -47,7 +48,9 @@
 //! cannot be read right now (contention, a vanished file) is `503` with
 //! `Retry-After` — not a verdict, nothing is kept.
 //!
-//! There is no write route. Every request must name a loopback `Host`
+//! The only write route is `POST /api/v1/commands` (plan/UI.md §22 — the
+//! audited human path, brakes only, same-origin + token; see
+//! [`super::command`]). Every request must name a loopback `Host`
 //! (DNS-rebinding guard) and a WebSocket upgrade from a browser must come
 //! from a loopback `Origin`.
 //!
@@ -96,6 +99,8 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     /// `ui/desk/dist` and its compressed-file cache.
     pub assets: Arc<Assets>,
+    /// Operator commands (plan/UI.md §22): the one write route and its gate.
+    pub commands: Arc<super::command::Gate>,
 }
 
 /// The router.
@@ -138,6 +143,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/atlas/library", get(atlas_library))
         .route("/ws/v1", get(websocket))
         .merge(super::analysis::routes())
+        .merge(super::command::routes())
         .fallback(fallback)
         .layer(middleware::from_fn(loopback_host))
         .with_state(state)

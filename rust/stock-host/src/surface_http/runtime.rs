@@ -1384,17 +1384,19 @@ fn supervisor_fresh(
 
 /// The supervisor judgement of one deployment: `(alive, pid, lifecycle,
 /// last_check_ns, heartbeat_age_sec, broker_write_capable, reason)`.
-struct RunnerFacts {
-    alive: Option<bool>,
+pub(super) struct RunnerFacts {
+    pub(super) alive: Option<bool>,
     pid: Option<u32>,
-    lifecycle: Option<String>,
+    pub(super) lifecycle: Option<String>,
     last_check_ns: Option<i64>,
     heartbeat_age_sec: Option<f64>,
     broker_write_capable: Option<bool>,
-    reason: Option<String>,
+    pub(super) reason: Option<String>,
 }
 
-fn runner_facts(deployment: &Deployment, now_ns: i64) -> RunnerFacts {
+/// The judgement of one state directory's supervisor documents — also what
+/// the operator-command gate asks before it forwards (plan/UI.md §22).
+pub(super) fn runner_facts(health: &HealthDocs, now_ns: i64) -> RunnerFacts {
     let mut out = RunnerFacts {
         alive: None,
         pid: None,
@@ -1404,7 +1406,7 @@ fn runner_facts(deployment: &Deployment, now_ns: i64) -> RunnerFacts {
         broker_write_capable: None,
         reason: None,
     };
-    let supervisor = match &deployment.health.stockctl {
+    let supervisor = match &health.stockctl {
         Doc::Missing => {
             out.reason = Some(
                 "감독기 문서(health/stockctl.json) 없음 — stockctl 이 이 폴더를 감독하지 않음"
@@ -1422,7 +1424,7 @@ fn runner_facts(deployment: &Deployment, now_ns: i64) -> RunnerFacts {
         out.reason = Some(reason);
         return out;
     }
-    let child = match deployment.health.child("stock-runtime") {
+    let child = match health.child("stock-runtime") {
         None | Some(Doc::Missing) => {
             out.reason = Some("stock-runtime 건강 문서 없음".into());
             if matches!(supervisor.phase.code(), "FAILED" | "STOPPED") {
@@ -1486,7 +1488,12 @@ pub fn runner_block(read: &RuntimeRead) -> Value {
     let per: Vec<(String, RunnerFacts)> = read
         .deployments
         .iter()
-        .map(|d| (d.state_dir.display().to_string(), runner_facts(d, now_ns)))
+        .map(|d| {
+            (
+                d.state_dir.display().to_string(),
+                runner_facts(&d.health, now_ns),
+            )
+        })
         .collect();
     let alive = if per.iter().any(|(_, f)| f.alive == Some(false)) {
         Some(false)

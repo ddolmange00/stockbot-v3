@@ -1,0 +1,186 @@
+{
+  "data": {
+    "blank_reason": null,
+    "configured": true,
+    "csrf_token": "<token>",
+    "limits": {
+      "body_max_bytes": 4096,
+      "id_prefix": "desk-",
+      "rate_max": 10,
+      "rate_window_ms": 60000,
+      "reason_max_chars": 500,
+      "ttl_ms": 60000
+    },
+    "pipe": {
+      "account": "KR-SHADOW-1",
+      "state_dir": "<state>"
+    },
+    "platform": {
+      "lifecycle_state": "RECOVERING",
+      "runtime_alive": true,
+      "runtime_blank_reason": null,
+      "supervisor_blank_reason": null,
+      "supervisor_live": true
+    },
+    "recent": [],
+    "recent_blank_reason": "human.sqlite 에 명령 기록 없음",
+    "scopes": [
+      {
+        "account_id": "KR-SHADOW-1",
+        "commands": [
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "PAUSE_NEW_RISK",
+            "notice": "이 계좌의 첫 제어 명령 — 러너가 제어 기록 없는 계좌를 '킬 켜짐'으로 초기화(UNINITIALIZED_FAIL_CLOSED)하므로 긴급 차단(킬)도 함께 켜지고, 러너에는 해제 경로가 없음",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "KILL_ACTIVATE",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 받지 않는 명령 — 킬 해제는 위험을 늘리는 명령이라 이 Shadow 러너가 거부함(stock-runtime human::effect). 해제 경로는 백엔드 공백",
+            "block": "NOT_ALLOWED",
+            "kind": "KILL_RELEASE",
+            "notice": null,
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "REQUEST_RECONCILE",
+            "notice": "이 계좌의 첫 제어 명령 — 러너가 제어 기록 없는 계좌를 '킬 켜짐'으로 초기화(UNINITIALIZED_FAIL_CLOSED)하므로 긴급 차단(킬)도 함께 켜지고, 러너에는 해제 경로가 없음",
+            "risk_class": "RISK_REDUCING"
+          }
+        ],
+        "control": {
+          "blank_reason": "제어 기록 없음(한 번도 걸린 적 없음)",
+          "kill_engaged": false,
+          "paused": false,
+          "reconcile_requested": false
+        },
+        "gaps": [
+          {
+            "field": "resume_new_risk",
+            "reason": "러너 명령 어휘(HumanCommandKind)에 일시정지 해제가 없음 — 재개 경로는 백엔드 공백"
+          }
+        ],
+        "market": "KR",
+        "revision": 0,
+        "revision_blank_reason": null,
+        "scope": "MARKET",
+        "target": {
+          "id": "KR-SHADOW-1",
+          "kind": "SYSTEM"
+        }
+      },
+      {
+        "account_id": "US-SHADOW-1",
+        "commands": [
+          {
+            "allowed": false,
+            "blank_reason": "러너 명령 통로(human pipe)가 받는 계좌는 KR-SHADOW-1 하나 — 이 시장 계좌 US-SHADOW-1 는 통로 밖(배포 identities.human_account)",
+            "block": "NOT_ALLOWED",
+            "kind": "PAUSE_NEW_RISK",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너 명령 통로(human pipe)가 받는 계좌는 KR-SHADOW-1 하나 — 이 시장 계좌 US-SHADOW-1 는 통로 밖(배포 identities.human_account)",
+            "block": "NOT_ALLOWED",
+            "kind": "KILL_ACTIVATE",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 받지 않는 명령 — 킬 해제는 위험을 늘리는 명령이라 이 Shadow 러너가 거부함(stock-runtime human::effect). 해제 경로는 백엔드 공백",
+            "block": "NOT_ALLOWED",
+            "kind": "KILL_RELEASE",
+            "notice": null,
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너 명령 통로(human pipe)가 받는 계좌는 KR-SHADOW-1 하나 — 이 시장 계좌 US-SHADOW-1 는 통로 밖(배포 identities.human_account)",
+            "block": "NOT_ALLOWED",
+            "kind": "REQUEST_RECONCILE",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          }
+        ],
+        "control": null,
+        "gaps": [
+          {
+            "field": "resume_new_risk",
+            "reason": "러너 명령 어휘(HumanCommandKind)에 일시정지 해제가 없음 — 재개 경로는 백엔드 공백"
+          }
+        ],
+        "market": "US",
+        "revision": null,
+        "revision_blank_reason": "명령 통로 밖 계좌 — 이 표면이 revision 을 쓸 일이 없음",
+        "scope": "MARKET",
+        "target": {
+          "id": "US-SHADOW-1",
+          "kind": "SYSTEM"
+        }
+      },
+      {
+        "account_id": "KR-SHADOW-1",
+        "commands": [
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "DRAIN",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "STOP",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          }
+        ],
+        "control": null,
+        "gaps": [],
+        "market": null,
+        "revision": 0,
+        "revision_blank_reason": null,
+        "scope": "PLATFORM",
+        "target": {
+          "id": "KR-SHADOW-1",
+          "kind": "SYSTEM"
+        }
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "mtime": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "human.sqlite 없음 — 아직 한 번도 명령이 기록되지 않음",
+      "mtime": null,
+      "name": "human_db",
+      "path": "<state>/human.sqlite",
+      "status": "MISSING"
+    }
+  ]
+}

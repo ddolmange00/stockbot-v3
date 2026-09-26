@@ -1,0 +1,42 @@
+{
+  "data": {
+    "asked_at": "2026-09-26T00:00:00.000000Z",
+    "command_id": "desk-stale-0000001",
+    "door_error": null,
+    "expected_revision": 7,
+    "in_flight": false,
+    "kind": "PAUSE_NEW_RISK",
+    "ledger": {
+      "applied_at": "2026-09-26T00:00:00.000000Z",
+      "expires_at": "2026-09-26T00:00:00.000000Z",
+      "intake": "ACCEPTED_STALE",
+      "received_at": "2026-09-26T00:00:00.000000Z",
+      "rejection": null,
+      "stale_observed": [
+        {
+          "at": "2026-09-26T00:00:00.000000Z",
+          "current_revision": 0,
+          "expected_revision": 7,
+          "stage": "INTAKE"
+        },
+        {
+          "at": "2026-09-26T00:00:00.000000Z",
+          "current_revision": 0,
+          "expected_revision": 7,
+          "stage": "DISPATCH"
+        }
+      ],
+      "state": "APPLIED"
+    },
+    "ledger_blank_reason": null,
+    "phase": "APPLIED",
+    "reason": "화면이 낡았어도 멈춘다",
+    "reason_blank_reason": null,
+    "settled": true,
+    "target": {
+      "id": "KR-SHADOW-1",
+      "kind": "SYSTEM"
+    }
+  },
+  "files": []
+}

@@ -52,6 +52,67 @@ pub fn read_dispatched(path: &Path, request: &HumanRequest) -> Result<()> {
     Ok(())
 }
 
+/// `human.sqlite` opened read-only (never created), or `None` when it does not
+/// exist yet. The desk's receipts read the ledger through this and [`load`] —
+/// the same replay the writer verifies — and never hold its lease.
+fn open_read_only(path: &Path) -> Result<Option<Connection>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(DomainError::from)?;
+    conn.busy_timeout(std::time::Duration::from_millis(250))
+        .map_err(DomainError::from)?;
+    conn.pragma_update(None, "query_only", true)
+        .map_err(DomainError::from)?;
+    Ok(Some(conn))
+}
+
+/// One command as the durable ledger holds it, replayed and checked exactly as
+/// the writer does, read-only (plan/UI.md §22 — the desk's receipt).
+pub fn read_record(path: &Path, id: &CommandId) -> Result<Option<CommandRecord>> {
+    let Some(conn) = open_read_only(path)? else {
+        return Ok(None);
+    };
+    // One read snapshot: the row and its journal must come from one commit.
+    let tx = conn.unchecked_transaction().map_err(DomainError::from)?;
+    let record = load(&tx, id)?.and_then(|(_, kernel)| kernel.record(id).cloned());
+    Ok(record)
+}
+
+/// The newest `limit` commands (by issue time), each replayed as
+/// [`read_record`] does, read-only.
+pub fn read_recent(path: &Path, limit: usize) -> Result<Vec<CommandRecord>> {
+    let Some(conn) = open_read_only(path)? else {
+        return Ok(Vec::new());
+    };
+    let tx = conn.unchecked_transaction().map_err(DomainError::from)?;
+    let ids: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT command_id FROM human_commands ORDER BY issued_at_ns DESC, command_id DESC LIMIT ?1")
+            .map_err(DomainError::from)?;
+        stmt.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(DomainError::from)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(DomainError::from)?
+    };
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let id = CommandId::new(id).map_err(invalid)?;
+        if let Some((_, kernel)) = load(&tx, &id)?
+            && let Some(record) = kernel.record(&id)
+        {
+            out.push(record.clone());
+        }
+    }
+    Ok(out)
+}
+
 // Journal envelope written once per state change; the intake carries the whole
 // durable request on purpose, so the variant size gap is the audit record.
 #[allow(clippy::large_enum_variant)]

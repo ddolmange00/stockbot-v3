@@ -17,7 +17,10 @@
 //!   else refuses the start. Requests must also name a loopback `Host`.
 //! * **Read only.** The data comes from [`crate::legacy_import`] (files the
 //!   Python dashboard already reads, plus two read-only process queries for
-//!   the runner PID); no route writes (see `server` for the 404/405 split).
+//!   the runner PID); no route writes (see `server` for the 404/405 split)
+//!   except `POST /api/v1/commands` (plan/UI.md §22, [`command`]): with
+//!   `--stockctl-config`, an operator brake handed to the audited
+//!   `stock-human` path — no order, no mode change, same-origin + token.
 //!   No provider, broker or network call exists here.
 //! * **Materialised.** A dedicated thread polls the files (default 1 s),
 //!   re-imports only changed ones, rebuilds the read models and publishes a
@@ -31,6 +34,7 @@ pub mod account_toss;
 pub mod analysis;
 pub mod atlas;
 pub mod briefing;
+pub mod command;
 pub mod discover;
 pub mod envelope;
 pub mod filecache;
@@ -63,7 +67,7 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:9120";
 /// Default importer poll interval.
 pub const DEFAULT_POLL_MS: u64 = 1000;
 
-const USAGE: &str = "usage: stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000] [--runtime-state <dir>]... [--shadow-config <path>]...";
+const USAGE: &str = "usage: stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000] [--runtime-state <dir>]... [--shadow-config <path>]... [--stockctl-config <stockctl.toml>]";
 
 /// Why `serve` refused to start or stopped.
 #[derive(Debug, thiserror::Error)]
@@ -198,6 +202,15 @@ pub struct Running {
 /// `/assets/*` compression starts in the background; a request that arrives
 /// first compresses its file itself.
 pub async fn start(config: ServeConfig) -> Result<Running, ServeError> {
+    start_with_commands(config, command::Gate::disabled()).await
+}
+
+/// [`start`] with the operator-command gate of plan/UI.md §22 (`serve_main`
+/// builds it from `--stockctl-config`; tests hand in a harnessed door).
+pub async fn start_with_commands(
+    config: ServeConfig,
+    commands: command::Gate,
+) -> Result<Running, ServeError> {
     let bind = parse_bind(&config.bind.to_string())?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
@@ -235,6 +248,7 @@ pub async fn start(config: ServeConfig) -> Result<Running, ServeError> {
         store,
         hub: Arc::clone(&hub),
         assets,
+        commands: Arc::new(commands),
     });
     let (shutdown, signal) = oneshot::channel::<()>();
     let server = tokio::spawn(async move {
@@ -292,7 +306,29 @@ impl Drop for Running {
 
 /// Entry point of `stock-surface serve <args…>` (the arguments after `serve`).
 pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
-    let result = ServeConfig::from_args(args).and_then(|config| {
+    let parsed = command::take_stockctl_flag(args)
+        .map_err(|error| ServeError::Usage(format!("{error}; {USAGE}")))
+        .and_then(|(stockctl, rest)| {
+            let config = ServeConfig::from_args(rest)?;
+            let commands = match stockctl {
+                None => command::Gate::disabled(),
+                Some(path) => {
+                    // The command path names one state directory: the one whose
+                    // runtime the stockctl.toml starts.
+                    let [state_dir] = config.runtime.state_dirs.as_slice() else {
+                        return Err(ServeError::Usage(format!(
+                            "--stockctl-config needs exactly one --runtime-state; {USAGE}"
+                        )));
+                    };
+                    let command_config = command::CommandConfig::from_stockctl(state_dir, &path)
+                        .map_err(ServeError::Usage)?;
+                    let door = Arc::new(command::StockHumanDoor::new(command_config.clone()));
+                    command::Gate::new(command_config, door)
+                }
+            };
+            Ok((config, commands))
+        });
+    let result = parsed.and_then(|(config, commands)| {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -305,7 +341,7 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
                 .iter()
                 .map(|dir| dir.display().to_string())
                 .collect();
-            let running = start(config).await?;
+            let running = start_with_commands(config, commands).await?;
             println!(
                 "{}",
                 serde_json::json!({

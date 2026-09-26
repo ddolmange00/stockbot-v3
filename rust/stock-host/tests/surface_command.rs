@@ -1,0 +1,957 @@
+//! plan/UI.md §22 — the operator-command routes of `stock-surface serve`
+//! (`GET|POST /api/v1/commands`, `GET /api/v1/commands/receipt`).
+//!
+//! The state directory is a real runtime's: `HostService` (ServiceKind::Runtime)
+//! owns `runtime.sqlite`, both Shadow accounts are opened through
+//! `initialize_execution_account`, the supervisor owner record is a real
+//! `supervisor::lock::Lock` held by this test process, and the health documents
+//! are the real `supervisor::health` types carrying the runtime's own
+//! `snapshot()`.
+//!
+//! The audited path is harnessed in-process: [`HarnessDoor`] runs
+//! `stock-human`'s own sequence (src/bin/stock-human.rs — runtime revision read,
+//! durable intake in `human.sqlite`, prepare, runtime apply, finish) against
+//! `HumanStore` and the runtime's `human_revision` / `apply_human`, as
+//! `human_control.rs` does. No pipe and no process: the Windows pipe and the
+//! `stock-human` child are `StockHumanDoor`'s, covered by the process goldens.
+//!
+//! Goldens live in `tests/fixtures/commands/golden/` (the desk's vitest and its
+//! FIXTURE mode read them); `STOCK_HOST_UPDATE_GOLDEN=1` rewrites them. Paths
+//! become `<state>`, the token `<token>`, instants one fixed instant.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Money;
+use stock_domain::sqlite::LeasePolicy;
+use stock_execution::AccountKey;
+use stock_host::human::{HumanStore, HumanSubmission};
+use stock_host::service::{HostService, Time};
+use stock_host::supervisor::health::{self, ChildHealth, ChildMeta, Phase, SupervisorHealth};
+use stock_host::supervisor::legacy::LegacyScan;
+use stock_host::supervisor::lock::Lock;
+use stock_host::surface_http::command::{CommandConfig, Gate, HumanDoor};
+use stock_host::surface_http::{ServeConfig, parse_bind, start_with_commands};
+use stock_runtime::human::HumanRequest;
+use stock_runtime::lifecycle::{ServiceKind, ServiceState};
+use stock_surface::{ActorAuth, ActorId, AuthMethod, CommandRecord};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const PRINCIPAL: &str = "S-1-5-21-TEST-OPERATOR";
+const PIPE_ACCOUNT: &str = "KR-SHADOW-1";
+const US_ACCOUNT: &str = "US-SHADOW-1";
+const FIXED_AT: &str = "2026-09-26T00:00:00.000000Z";
+
+fn now_ns() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap()
+}
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(tag: &str) -> Temp {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "surface-command-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Temp(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// ── the harnessed audited path ─────────────────────────────────────────────
+
+/// `stock-human`'s sequence, in-process (see the module doc).
+struct HarnessDoor {
+    dir: PathBuf,
+    runtime: Mutex<HostService>,
+    epoch: Instant,
+    calls: AtomicUsize,
+}
+
+impl HarnessDoor {
+    fn time(&self) -> Time {
+        Time {
+            monotonic_ns: 1 + i64::try_from(self.epoch.elapsed().as_nanos()).unwrap(),
+            unix_ns: now_ns(),
+        }
+    }
+
+    fn run(&self, submission: &HumanSubmission) -> Result<CommandRecord, String> {
+        let e = |error: &dyn std::fmt::Display| error.to_string();
+        let mut runtime = self.runtime.lock().unwrap();
+        let at = self.time();
+        let mut store =
+            HumanStore::open(&self.dir, at.unix_ns, LeasePolicy::DEFAULT).map_err(|x| e(&x))?;
+        let peer = ActorAuth::new(
+            ActorId::new(PRINCIPAL).unwrap(),
+            AuthMethod::WindowsSid,
+            PRINCIPAL,
+            at.unix_ns,
+        )
+        .unwrap();
+        let id = submission.command.command_id().clone();
+        let existing = store.request(&id).map_err(|x| e(&x))?;
+        let request = match existing.clone() {
+            Some(old) => {
+                if old.command != submission.command || old.account != submission.account {
+                    return Err("command id conflict".into());
+                }
+                old
+            }
+            None => {
+                let mut request = HumanRequest {
+                    account: submission.account.clone(),
+                    command: submission.command.clone(),
+                    evidence: submission.approval.clone().with_actor_auth(peer.clone()),
+                    received_at_ns: at.unix_ns,
+                    intake_revision: 0,
+                };
+                request.intake_revision = runtime
+                    .human_revision(&request, self.time())
+                    .map_err(|x| e(&x))?;
+                request.received_at_ns = self.time().unix_ns;
+                request
+            }
+        };
+        let intake_at = if existing.is_some() {
+            at.unix_ns
+        } else {
+            request.received_at_ns
+        };
+        store
+            .receive(request.clone(), &peer, intake_at)
+            .map_err(|x| e(&x))?;
+        // recover(): Inspect, prepare, Apply, finish — stock-human's own order.
+        let record = store.record(&id).map_err(|x| e(&x))?.unwrap();
+        if !matches!(record.state().code(), "APPLIED" | "REJECTED") {
+            let t = self.time();
+            store.renew(t.unix_ns).map_err(|x| e(&x))?;
+            let revision = if record.state().code() == "DISPATCHED" {
+                0
+            } else {
+                runtime.human_revision(&request, t).map_err(|x| e(&x))?
+            };
+            if let Some(dispatched) = store.prepare(&id, t.unix_ns, revision).map_err(|x| e(&x))? {
+                let receipt = runtime
+                    .apply_human(&dispatched, &peer, self.time())
+                    .map_err(|x| e(&x))?;
+                store.finish(&receipt).map_err(|x| e(&x))?;
+            }
+        }
+        let record = store.record(&id).map_err(|x| e(&x))?.unwrap();
+        store.release().map_err(|x| e(&x))?;
+        Ok(record)
+    }
+}
+
+impl HumanDoor for HarnessDoor {
+    fn principal(&self) -> Result<String, String> {
+        Ok(PRINCIPAL.to_string())
+    }
+
+    fn submit(&self, submission: &HumanSubmission) -> Result<CommandRecord, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.run(submission)
+    }
+}
+
+/// Shares one door between the gate and the test's assertions.
+struct Shared(Arc<HarnessDoor>);
+
+impl HumanDoor for Shared {
+    fn principal(&self) -> Result<String, String> {
+        self.0.principal()
+    }
+
+    fn submit(&self, submission: &HumanSubmission) -> Result<CommandRecord, String> {
+        self.0.submit(submission)
+    }
+}
+
+// ── the fixture ─────────────────────────────────────────────────────────────
+
+struct Fixture {
+    temp: Temp,
+    door: Arc<HarnessDoor>,
+    _lock: Option<Lock>,
+    _repo: Temp,
+}
+
+impl Fixture {
+    fn state(&self) -> &Path {
+        &self.temp.0
+    }
+
+    fn config(&self) -> CommandConfig {
+        CommandConfig {
+            state_dir: self.state().to_path_buf(),
+            namespace: "stockbot-test".into(),
+            runtime_sid: PRINCIPAL.into(),
+            operator_sid: PRINCIPAL.into(),
+            account: PIPE_ACCOUNT.into(),
+            human_exe: PathBuf::from("stock-human.exe"),
+        }
+    }
+
+    fn runtime_db(&self) -> Connection {
+        Connection::open(self.state().join("runtime.sqlite")).unwrap()
+    }
+
+    /// The supervisor documents `stockctl` publishes, from the real types and
+    /// the runtime's own snapshot, observed now.
+    fn publish_health(&self, runtime_running: bool) {
+        let dir = self.state().to_path_buf();
+        let observed = now_ns();
+        let supervisor = SupervisorHealth {
+            pid: std::process::id(),
+            start_time_ns: observed - 3_600_000_000_000,
+            started_at_ns: observed - 3_600_000_000_000,
+            observed_at_ns: observed,
+            phase: Phase::Serving,
+            state_dir: dir.clone(),
+            health_stale_after_ms: 600_000,
+            legacy_daemon_detected: false,
+            legacy_autostart_detected: false,
+            legacy_scan_incomplete: false,
+            legacy: LegacyScan::default(),
+            services: vec!["STOCK_RUNTIME".into()],
+            fault: None,
+        };
+        health::publish(
+            &dir,
+            "stockctl.json",
+            &serde_json::to_vec(&supervisor).unwrap(),
+        )
+        .unwrap();
+        let snapshot = serde_json::to_value(self.door.runtime.lock().unwrap().snapshot()).unwrap();
+        let child = ChildHealth {
+            service: "STOCK_RUNTIME".into(),
+            supervisor: ChildMeta {
+                supervisor_pid: std::process::id(),
+                pid: Some(4101),
+                start_time_ns: Some(observed - 3_600_000_000_000),
+                started_at_ns: Some(observed - 3_600_000_000_000),
+                last_snapshot_ns: Some(observed - 1_000_000_000),
+                observed_at_ns: observed,
+                running: runtime_running,
+                restarts: 0,
+                health_stale: false,
+                drain_observed: false,
+                unrecognised_output: 0,
+                exit_code: if runtime_running { None } else { Some(3) },
+                fault: None,
+            },
+            snapshot: Some(snapshot),
+        };
+        health::publish(
+            &dir,
+            "stock-runtime.json",
+            &serde_json::to_vec(&child).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+/// A runtime over a fresh state directory with the KR and US Shadow accounts
+/// open. `supervised` = a live supervisor owner record and a running runtime
+/// in the published health.
+fn fixture(tag: &str, supervised: bool) -> Fixture {
+    let temp = Temp::new(tag);
+    let epoch = Instant::now();
+    let time = Time {
+        monotonic_ns: 1,
+        unix_ns: now_ns(),
+    };
+    let mut runtime = HostService::open(
+        &temp.0,
+        ServiceKind::Runtime,
+        "surface-command-test",
+        time,
+        LeasePolicy::DEFAULT,
+        10_000,
+    )
+    .unwrap();
+    for (account, market, opening) in [
+        (PIPE_ACCOUNT, MarketId::Kr, 20_000_000),
+        (US_ACCOUNT, MarketId::Us, 15_000),
+    ] {
+        runtime
+            .initialize_execution_account(
+                &AccountKey::new(account, market).unwrap(),
+                Money::new(opening, 0).unwrap(),
+                Time {
+                    monotonic_ns: 2,
+                    unix_ns: now_ns(),
+                },
+            )
+            .unwrap();
+    }
+    let door = Arc::new(HarnessDoor {
+        dir: temp.0.clone(),
+        runtime: Mutex::new(runtime),
+        epoch,
+        calls: AtomicUsize::new(0),
+    });
+    let lock = supervised.then(|| Lock::acquire(&temp.0, now_ns()).unwrap().0);
+    let fx = Fixture {
+        temp,
+        door,
+        _lock: lock,
+        _repo: Temp::new(&format!("{tag}-repo")),
+    };
+    fx.publish_health(supervised);
+    fx
+}
+
+async fn serve(fx: &Fixture) -> stock_host::surface_http::Running {
+    let gate = Gate::new(fx.config(), Arc::new(Shared(Arc::clone(&fx.door))));
+    start_with_commands(
+        ServeConfig {
+            bind: parse_bind("127.0.0.1:0").unwrap(),
+            repo_root: fx._repo.0.clone(),
+            assets: fx._repo.0.join("dist"),
+            poll: Duration::from_millis(500),
+            runtime: Default::default(),
+        },
+        gate,
+    )
+    .await
+    .unwrap()
+}
+
+// ── HTTP ─────────────────────────────────────────────────────────────────────
+
+struct Reply {
+    status: u16,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|error| {
+            panic!(
+                "not JSON ({error}): {}",
+                String::from_utf8_lossy(&self.body)
+            )
+        })
+    }
+
+    fn code(&self) -> String {
+        self.json()["error_code"].as_str().unwrap_or("").to_string()
+    }
+}
+
+fn dechunk(mut data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let end = data.windows(2).position(|w| w == b"\r\n").unwrap();
+        let size = std::str::from_utf8(&data[..end]).unwrap();
+        let size = usize::from_str_radix(size.split(';').next().unwrap().trim(), 16).unwrap();
+        data = &data[end + 2..];
+        if size == 0 {
+            return out;
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size + 2..];
+    }
+}
+
+async fn http(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Reply {
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut raw))
+        .await
+        .expect("response within 10 s")
+        .unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8(raw[..split].to_vec()).unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let mut body = raw[split + 4..].to_vec();
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        body = dechunk(&body);
+    }
+    Reply { status, body }
+}
+
+async fn availability(addr: SocketAddr) -> Value {
+    let reply = http(addr, "GET", "/api/v1/commands", &[], b"").await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let envelope = reply.json();
+    assert_eq!(envelope["schema"], "ui.human_command.v1");
+    assert_eq!(envelope["source"]["kind"], "RUNTIME");
+    envelope
+}
+
+fn token(envelope: &Value) -> String {
+    envelope["data"]["csrf_token"].as_str().unwrap().to_string()
+}
+
+/// A POST as the desk page sends it.
+async fn post(addr: SocketAddr, token: &str, body: &Value) -> Reply {
+    let origin = format!("http://{addr}");
+    http(
+        addr,
+        "POST",
+        "/api/v1/commands",
+        &[
+            ("Origin", origin.as_str()),
+            ("Content-Type", "application/json"),
+            ("X-Desk-Token", token),
+            ("Sec-Fetch-Site", "same-origin"),
+        ],
+        body.to_string().as_bytes(),
+    )
+    .await
+}
+
+fn command(id: &str, kind: &str, revision: u64, reason: &str) -> Value {
+    json!({
+        "command_id": id,
+        "kind": kind,
+        "target": {"kind": "SYSTEM", "id": PIPE_ACCOUNT},
+        "expected_revision": revision,
+        "reason": reason,
+    })
+}
+
+/// Follows the receipt until the door has answered.
+async fn settled(addr: SocketAddr, id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let reply = http(
+            addr,
+            "GET",
+            &format!("/api/v1/commands/receipt?id={id}"),
+            &[],
+            b"",
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        let envelope = reply.json();
+        assert_eq!(envelope["schema"], "ui.human_command_receipt.v1");
+        if envelope["data"]["settled"] == true {
+            return envelope["data"].clone();
+        }
+        assert!(Instant::now() < deadline, "command {id} never settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// ── goldens ─────────────────────────────────────────────────────────────────
+
+fn golden_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/commands/golden")
+}
+
+/// `<state>` for the temp directory, `<token>` for the token, one fixed
+/// instant for every RFC 3339 value: the golden pins shape and facts.
+fn normalized(value: &Value, state: &Path) -> Value {
+    let text = state.display().to_string();
+    let escaped = text.replace('\\', "\\\\");
+    let raw = serde_json::to_string(value).unwrap();
+    let raw = raw.replace(&escaped, "<state>").replace(&text, "<state>");
+    let mut out: Value = serde_json::from_str(&raw).unwrap();
+    scrub(&mut out, None);
+    out
+}
+
+fn scrub(value: &mut Value, key: Option<&str>) {
+    match value {
+        Value::String(text) => {
+            if key == Some("csrf_token") {
+                *text = "<token>".into();
+            } else if text.starts_with("<state>") {
+                *text = text.replace('\\', "/");
+            } else if key.is_some_and(|k| k == "at" || k.ends_with("_at"))
+                && text.len() >= 20
+                && text.as_bytes()[4] == b'-'
+                && text.ends_with('Z')
+            {
+                *text = FIXED_AT.into();
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                scrub(v, Some(k));
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| scrub(item, key)),
+        _ => {}
+    }
+}
+
+fn golden(name: &str, envelope: &Value, state: &Path) {
+    let actual = normalized(
+        &json!({"data": envelope["data"], "files": envelope["source"]["files"]}),
+        state,
+    );
+    let path = golden_dir().join(format!("{name}.json"));
+    if std::env::var_os("STOCK_HOST_UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing golden {} — run with STOCK_HOST_UPDATE_GOLDEN=1 and review it",
+            path.display()
+        )
+    });
+    let expected: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(actual, expected, "golden {name} differs");
+}
+
+fn ledger_rows(state: &Path) -> i64 {
+    let path = state.join("human.sqlite");
+    if !path.is_file() {
+        return 0;
+    }
+    Connection::open(path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM human_commands", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn command_row<'a>(envelope: &'a Value, scope: usize, kind: &str) -> &'a Value {
+    envelope["data"]["scopes"][scope]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["kind"] == kind)
+        .unwrap()
+}
+
+// ── tests ────────────────────────────────────────────────────────────────────
+
+/// What the runtime allows now: KR (the pipe's account) may be paused, killed
+/// and reconciled; kill release is refused by the runtime and has no button
+/// power; US is outside the one-account pipe; drain/stop need the live
+/// supervisor. The token is handed out by the same-origin GET.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_desk_is_told_what_the_runtime_allows_and_why_not() {
+    let fx = fixture("ready", true);
+    let running = serve(&fx).await;
+    let envelope = availability(running.addr).await;
+    let data = &envelope["data"];
+    assert_eq!(data["configured"], true);
+    assert_eq!(token(&envelope).len(), 64);
+    assert_eq!(data["platform"]["runtime_alive"], true);
+    assert_eq!(data["platform"]["supervisor_live"], true);
+    let kr = &data["scopes"][0];
+    assert_eq!(kr["market"], "KR");
+    assert_eq!(kr["account_id"], PIPE_ACCOUNT);
+    assert_eq!(kr["revision"], 0);
+    for kind in ["PAUSE_NEW_RISK", "KILL_ACTIVATE", "REQUEST_RECONCILE"] {
+        assert_eq!(command_row(&envelope, 0, kind)["allowed"], true, "{kind}");
+    }
+    assert_eq!(command_row(&envelope, 0, "KILL_RELEASE")["allowed"], false);
+    assert_eq!(
+        command_row(&envelope, 0, "KILL_RELEASE")["risk_class"],
+        "RISK_INCREASING"
+    );
+    assert!(command_row(&envelope, 0, "PAUSE_NEW_RISK")["notice"].is_string());
+    assert_eq!(
+        command_row(&envelope, 0, "KILL_ACTIVATE")["notice"],
+        Value::Null
+    );
+    let us = &data["scopes"][1];
+    assert_eq!(us["account_id"], US_ACCOUNT);
+    assert_eq!(us["revision"], Value::Null);
+    assert_eq!(command_row(&envelope, 1, "KILL_ACTIVATE")["allowed"], false);
+    for kind in ["DRAIN", "STOP"] {
+        assert_eq!(command_row(&envelope, 2, kind)["allowed"], true, "{kind}");
+    }
+    golden("human_command_ready", &envelope, fx.state());
+    running.stop().await.unwrap();
+}
+
+/// A POST from anywhere but this server's own page — or without the JSON
+/// type, the token, a bounded body, an offered brake, the pipe's target or a
+/// reason — is refused before anything is written or forwarded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
+    let fx = fixture("refuse", true);
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let token = token(&availability(addr).await);
+    let good = command("desk-refused-0001", "PAUSE_NEW_RISK", 0, "점검");
+    let origin = format!("http://{addr}");
+    let send = |headers: Vec<(&'static str, String)>, body: Vec<u8>| async move {
+        let pairs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        http(addr, "POST", "/api/v1/commands", &pairs, &body).await
+    };
+    let base = |origin: &str, kind: &str, token: &str| {
+        vec![
+            ("Origin", origin.to_string()),
+            ("Content-Type", kind.to_string()),
+            ("X-Desk-Token", token.to_string()),
+        ]
+    };
+    let body = good.to_string().into_bytes();
+
+    // Origin: another site, another loopback port, none at all, a cross-site fetch.
+    for other in ["http://evil.example", "http://127.0.0.1:1", "null"] {
+        let reply = send(base(other, "application/json", &token), body.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (403, "ORIGIN_REFUSED"),
+            "{other}"
+        );
+    }
+    let mut no_origin = base(&origin, "application/json", &token);
+    no_origin.remove(0);
+    let reply = send(no_origin, body.clone()).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (403, "ORIGIN_REFUSED")
+    );
+    let mut cross_site = base(&origin, "application/json", &token);
+    cross_site.push(("Sec-Fetch-Site", "cross-site".into()));
+    assert_eq!(send(cross_site, body.clone()).await.status, 403);
+
+    // A form post (no preflight) and a missing or wrong token.
+    let reply = send(base(&origin, "text/plain", &token), body.clone()).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (415, "CONTENT_TYPE_REFUSED")
+    );
+    let mut no_token = base(&origin, "application/json", &token);
+    no_token.pop();
+    let reply = send(no_token, body.clone()).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (403, "TOKEN_REFUSED")
+    );
+    let reply = send(base(&origin, "application/json", "0000"), body.clone()).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (403, "TOKEN_REFUSED")
+    );
+
+    // Past the headers (each counts toward the rate): body size, shape, id,
+    // kind, target, reason.
+    let reply = post(addr, &token, &json!({"pad": "x".repeat(5000)})).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (413, "BODY_TOO_LARGE")
+    );
+    let mut extra = good.clone();
+    extra["payload"] = json!({"qty": 1});
+    assert_eq!(post(addr, &token, &extra).await.code(), "INVALID_BODY");
+    let reply = post(
+        addr,
+        &token,
+        &command("stockctl-drain-1", "DRAIN", 0, "점검"),
+    )
+    .await;
+    assert_eq!(reply.code(), "INVALID_COMMAND_ID");
+    for kind in ["KILL_RELEASE", "LIVE_ENABLE", "NEW_ENTRY", "EXIT", "ORDER"] {
+        let reply = post(addr, &token, &command("desk-refused-0002", kind, 0, "점검")).await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (422, "KIND_NOT_OFFERED"),
+            "{kind}"
+        );
+    }
+    let mut us = good.clone();
+    us["target"]["id"] = json!(US_ACCOUNT);
+    assert_eq!(post(addr, &token, &us).await.code(), "TARGET_REFUSED");
+    assert_eq!(
+        post(
+            addr,
+            &token,
+            &command("desk-refused-0003", "PAUSE_NEW_RISK", 0, "   ")
+        )
+        .await
+        .code(),
+        "REASON_REQUIRED"
+    );
+
+    // Ten POSTs a minute: the eleventh is refused whatever it carries.
+    let reply = post(addr, &token, &good).await;
+    assert_eq!((reply.status, reply.code().as_str()), (429, "RATE_LIMITED"));
+
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ledger_rows(fx.state()), 0);
+    assert!(!fx.state().join("desk_command_reasons.jsonl").exists());
+    running.stop().await.unwrap();
+}
+
+/// A kill goes through the ledger to the runtime's control row; the same id
+/// again answers the first verdict without a second dispatch; the same id with
+/// another reason is a conflict; the desk then sees the kill as in effect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kill_is_applied_once_and_the_same_id_answers_the_first_verdict() {
+    let fx = fixture("kill", true);
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let token = token(&availability(addr).await);
+    let body = command(
+        "desk-kill-0000001",
+        "KILL_ACTIVATE",
+        0,
+        "장 급변 — 신규 진입 막기",
+    );
+
+    let first = post(addr, &token, &body).await;
+    assert_eq!(
+        first.status,
+        202,
+        "{}",
+        String::from_utf8_lossy(&first.body)
+    );
+    let receipt = settled(addr, "desk-kill-0000001").await;
+    assert_eq!(receipt["phase"], "APPLIED");
+    assert_eq!(receipt["ledger"]["intake"], "ACCEPTED");
+    assert_eq!(receipt["reason"], "장 급변 — 신규 진입 막기");
+    let engaged: i64 = fx
+        .runtime_db()
+        .query_row(
+            "SELECT engaged FROM kill_switch WHERE account_id = ?1",
+            [PIPE_ACCOUNT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(engaged, 1);
+
+    let again = post(addr, &token, &body).await;
+    assert_eq!(again.status, 200);
+    assert_eq!(again.json()["data"]["phase"], "APPLIED");
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 1);
+    let mut other = body.clone();
+    other["reason"] = json!("다른 사유");
+    let conflict = post(addr, &token, &other).await;
+    assert_eq!(
+        (conflict.status, conflict.code().as_str()),
+        (409, "COMMAND_ID_CONFLICT")
+    );
+    assert_eq!(ledger_rows(fx.state()), 1);
+
+    // The runtime's own state now says the kill (and with it the pause) is on.
+    fx.publish_health(true);
+    let envelope = availability(addr).await;
+    assert_eq!(envelope["data"]["scopes"][0]["revision"], 1);
+    assert_eq!(
+        envelope["data"]["scopes"][0]["control"]["kill_engaged"],
+        true
+    );
+    assert_eq!(command_row(&envelope, 0, "KILL_ACTIVATE")["allowed"], false);
+    assert_eq!(
+        command_row(&envelope, 0, "PAUSE_NEW_RISK")["allowed"],
+        false
+    );
+    assert_eq!(
+        envelope["data"]["recent"][0]["command_id"],
+        "desk-kill-0000001"
+    );
+    let refused = post(
+        addr,
+        &token,
+        &command("desk-kill-0000002", "KILL_ACTIVATE", 1, "다시"),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (409, "NOT_ALLOWED")
+    );
+    running.stop().await.unwrap();
+}
+
+/// IN-0037: a brake names a revision the target has moved past; the ledger
+/// lets it through and records the waiver — the receipt carries it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_brake_on_a_moved_revision_passes_and_the_waiver_is_on_the_receipt() {
+    let fx = fixture("stale", true);
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let token = token(&availability(addr).await);
+    let reply = post(
+        addr,
+        &token,
+        &command(
+            "desk-stale-0000001",
+            "PAUSE_NEW_RISK",
+            7,
+            "화면이 낡았어도 멈춘다",
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, 202);
+    settled(addr, "desk-stale-0000001").await;
+    let envelope = http(
+        addr,
+        "GET",
+        "/api/v1/commands/receipt?id=desk-stale-0000001",
+        &[],
+        b"",
+    )
+    .await
+    .json();
+    let data = &envelope["data"];
+    assert_eq!(data["phase"], "APPLIED");
+    assert_eq!(data["ledger"]["intake"], "ACCEPTED_STALE");
+    assert_eq!(data["ledger"]["stale_observed"][0]["expected_revision"], 7);
+    assert_eq!(data["ledger"]["stale_observed"][0]["current_revision"], 0);
+    golden("human_command_receipt_stale", &envelope, fx.state());
+    // The notice the desk showed before this first pause is what the runtime
+    // did: an account without control rows is initialised kill-engaged.
+    let (engaged, reason): (i64, String) = fx
+        .runtime_db()
+        .query_row(
+            "SELECT engaged, reason FROM kill_switch WHERE account_id = ?1",
+            [PIPE_ACCOUNT],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((engaged, reason.as_str()), (1, "UNINITIALIZED_FAIL_CLOSED"));
+    running.stop().await.unwrap();
+}
+
+/// A drain moves the runtime's lifecycle; after it the desk offers neither
+/// drain nor stop again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drain_takes_the_runtime_out_of_service_and_closes_the_platform_buttons() {
+    let fx = fixture("drain", true);
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let token = token(&availability(addr).await);
+    let reply = post(
+        addr,
+        &token,
+        &command("desk-drain-0000001", "DRAIN", 0, "장 마감 정리"),
+    )
+    .await;
+    assert_eq!(reply.status, 202);
+    assert_eq!(
+        settled(addr, "desk-drain-0000001").await["phase"],
+        "APPLIED"
+    );
+    assert_eq!(
+        fx.door.runtime.lock().unwrap().snapshot().lifecycle_state,
+        ServiceState::Draining
+    );
+    fx.publish_health(true);
+    let envelope = availability(addr).await;
+    assert_eq!(envelope["data"]["platform"]["lifecycle_state"], "DRAINING");
+    for kind in ["DRAIN", "STOP"] {
+        assert_eq!(command_row(&envelope, 2, kind)["allowed"], false, "{kind}");
+    }
+    running.stop().await.unwrap();
+}
+
+/// No supervisor and no running runtime: every command says why, and a POST
+/// answers NOT_RUNNING without touching the ledger (the desk starts nothing).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_platform_that_is_not_running_answers_not_running() {
+    let fx = fixture("down", false);
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    assert_eq!(envelope["data"]["platform"]["runtime_alive"], false);
+    assert_eq!(envelope["data"]["platform"]["supervisor_live"], false);
+    assert_eq!(
+        command_row(&envelope, 0, "KILL_ACTIVATE")["block"],
+        "NOT_RUNNING"
+    );
+    assert_eq!(command_row(&envelope, 2, "STOP")["block"], "NOT_RUNNING");
+    golden("human_command_not_running", &envelope, fx.state());
+    let token = token(&envelope);
+    for (id, kind) in [
+        ("desk-down-00000001", "KILL_ACTIVATE"),
+        ("desk-down-00000002", "STOP"),
+    ] {
+        let reply = post(addr, &token, &command(id, kind, 0, "멈춤 확인")).await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (503, "NOT_RUNNING"),
+            "{kind}"
+        );
+    }
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ledger_rows(fx.state()), 0);
+    running.stop().await.unwrap();
+}
+
+/// Without `--stockctl-config` the routes still answer: nothing is offered,
+/// the reason says how commands are turned on, and a POST is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_command_path_everything_is_off_with_the_reason() {
+    let repo = Temp::new("off-repo");
+    let running = stock_host::surface_http::start(ServeConfig {
+        bind: parse_bind("127.0.0.1:0").unwrap(),
+        repo_root: repo.0.clone(),
+        assets: repo.0.join("dist"),
+        poll: Duration::from_millis(500),
+        runtime: Default::default(),
+    })
+    .await
+    .unwrap();
+    let envelope = availability(running.addr).await;
+    assert_eq!(envelope["data"]["configured"], false);
+    assert_eq!(envelope["data"]["csrf_token"], Value::Null);
+    assert!(
+        envelope["data"]["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("--stockctl-config")
+    );
+    let reply = post(
+        running.addr,
+        "x",
+        &command("desk-off-00000001", "STOP", 0, "x"),
+    )
+    .await;
+    assert_eq!(reply.status, 403);
+    running.stop().await.unwrap();
+}
