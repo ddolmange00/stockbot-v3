@@ -13,7 +13,9 @@
    (KR = Asia/Seoul, US = America/New_York).
 2. 날마다 lake 를 읽어 **이미 있는 날은 건너뛴다** — 그날 봉 행이 하나라도 있거나 `coverage:` 표지가
    있으면 있는 날이다(`stock-migrate` 이관분에는 표지가 없어 행으로 판정한다). 있는 날이라도 계보에
-   행 없는 `MISSING` 종목이 남아 있으면 그 종목만 다시 받는다(부분 수집 채움).
+   행 없는 `MISSING` 종목이 남아 있거나, US 유니버스 멤버 중 그날 행도 `NO_TRADE` 표지도 없는 종목이
+   있으면 그 종목만 다시 받는다(부분 수집·이관분 빈칸 채움). 영구히 받을 수 없는 종목(상장폐지 등)은
+   창(5거래일) 동안 매 실행 다시 부르고 결손으로 남는다 — `--max-missing` 또는 유니버스 판본으로 다룬다.
 3. 없는 날마다 `stockbot_io.jobs.ingest_bars` 를 같은 프로세스에서 한 번 부른다 — KR = ``--provider krx``
    (보드 전체), US = ``--provider kis_us``(커밋된 유니버스). 그 job 이 멱등이므로 이 스크립트를 몇 번
    돌려도 같은 세대가 늘지 않는다.
@@ -58,10 +60,12 @@ import stockcore  # noqa: E402
 from stockbot_io.jobs import ingest_bars  # noqa: E402
 from stockbot_io.normalize.bars import (  # noqa: E402
     BAR_STATUS_MISSING,
+    BAR_STATUS_NO_TRADE,
     bar_coverage_of,
     session_open_ns,
 )
 from stockbot_io.providers.kis import FORBIDDEN_QUOTE_VARS  # noqa: E402
+from stockbot_io.universe import US_DEFAULT_UNIVERSE, UniverseError, load_universe  # noqa: E402
 
 EXIT_USAGE = 1
 #: 여러 날의 종료코드를 하나로 — 무거운 순.
@@ -210,11 +214,17 @@ def _run_lock(path: Path, now_s: Callable[[], float]):
 
 
 def day_states(
-    lake_root: Path, market: str, days: Sequence[date]
+    lake_root: Path,
+    market: str,
+    days: Sequence[date],
+    expected: Sequence[str] | None = None,
 ) -> dict[date, tuple[bool, list[str]]]:
-    """날마다 (lake 에 있는가, 행 없이 `MISSING` 으로 남은 종목). 파티션(달)마다 한 번만 읽는다.
+    """날마다 (lake 에 있는가, 다시 받아야 할 종목). 파티션(달)마다 한 번만 읽는다.
 
     있는 날 = 그날 봉 행이 하나라도 있거나 `coverage:` 표지가 있다. 파티션이 없으면 없는 날이다.
+    다시 받을 종목 = 행 없이 `MISSING` 표지만 남은 종목, 그리고 `expected`(명시 유니버스, US)를 주면
+    그 멤버 중 그날 행도 `NO_TRADE` 표지도 없는 종목 — 이관분(`stock-migrate`)처럼 표지 없이 일부
+    종목만 있는 날도 빈 종목을 채운다.
     """
     states: dict[date, tuple[bool, list[str]]] = {}
     by_partition: dict[str, list[date]] = {}
@@ -246,6 +256,13 @@ def day_states(
                 and status == BAR_STATUS_MISSING
                 and instrument not in traded
             )
+            if expected is not None and present:
+                no_trade = {
+                    instrument
+                    for (tf, day_iso, instrument), status in coverage.statuses.items()
+                    if tf == "D1" and day_iso == date_iso and status == BAR_STATUS_NO_TRADE
+                }
+                missing = sorted(set(missing) | (set(expected) - traded - no_trade))
             states[day] = (present, missing)
     return states
 
@@ -331,11 +348,22 @@ def main(
         log("[ingest_daily] 마감된 거래일이 창 안에 없다 — 할 일 없음")
         return 0
 
+    expected: tuple[str, ...] | None = None
+    if args.market == "US":
+        # 유니버스가 명시돼 있으므로 날마다 빈 종목을 셀 수 있다(job 과 같은 파일을 읽는다).
+        try:
+            universe = load_universe(Path(args.universe) if args.universe else US_DEFAULT_UNIVERSE)
+        except (OSError, UniverseError) as exc:
+            log(f"[ingest_daily] 유니버스를 읽지 못했다: {exc}")
+            return EXIT_USAGE
+        expected = tuple(member.instrument_id for member in universe.members)
+        log(f"[ingest_daily] 유니버스 {universe.ref} ({len(expected)} 종목)")
+
     results: list[dict[str, Any]] = []
     try:
         with _run_lock(state_dir / f"ingest_daily.{args.market}.lock", lambda: now_ns() / 1e9):
             try:
-                states = day_states(lake_root, args.market, days)
+                states = day_states(lake_root, args.market, days, expected)
             except (RuntimeError, ValueError) as exc:
                 log(f"[ingest_daily] lake 를 읽지 못했다: {type(exc).__name__}: {exc}")
                 return ingest_bars.EXIT_LAKE

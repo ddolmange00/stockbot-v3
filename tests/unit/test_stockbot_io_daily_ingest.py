@@ -476,8 +476,70 @@ def test_daily_entry_point_refills_only_the_missing_us_symbols(tmp_path: Path) -
     assert [r.url.params["SYMB"] for r in seen] == ["IMO"], "받은 종목은 다시 부르지 않는다"
     rows = stockcore.lake_read_bars(str(lake_root), "US", "D1", US_DATE)["rows"]
     assert sorted(r["instrument_id"] for r in rows) == ["AAPL", "IMO"]
-    # 세 번째 실행 — 결손 표지가 남아 있어도 행이 있으니 할 일이 없다.
+    # 세 번째 실행 — 결손 표지가 남아 있어도 행이 있으니 할 일이 없다(유니버스 전원이 행을 가졌다).
     seen.clear()
     with kis_client({}, seen) as client:
         third = ingest_daily.main(argv, client=client, **run)
     assert third == 0 and seen == []
+
+
+def test_a_migrated_day_with_some_symbols_gets_only_the_blanks(tmp_path: Path) -> None:
+    """이관분(`stock-migrate`, 표지 없음)이 유니버스 일부만 가진 날 — 있는 종목은 다시 부르지 않는다
+    (다른 원천의 행과 값을 겨루지 않는다), 빈 종목만 받는다."""
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("AAPL", "NAS"), ("IMO", "AMS")])
+    stockcore.lake_commit_bars(
+        str(lake_root),
+        "US",
+        "D1",
+        US_DATE,
+        [
+            {
+                "instrument_id": "AAPL",
+                "market": "US",
+                "ts_ns": session_open_ns("US", US_DATE),
+                "open": 22_752,
+                "high": 22_910,
+                "low": 22_680,
+                "close": 22_844,
+                "price_scale": 2,
+                "volume": 45_000_000,
+                "turnover": None,
+                "pit_available_at_ns": US_NOW - 10**9,
+                "quality": "HEALTHY",
+                "source_id": "kis_us_daily_history",
+                "revision": 0,
+            }
+        ],
+        writer_id="test.migrate",
+        source_revisions=["legacy_chart_series:bars_x", "id-scheme:raw"],
+        expected_prev=0,
+    )
+    us_day = date(2026, 9, 25)
+    close = int(datetime(2026, 9, 25, 20, 0, tzinfo=UTC).timestamp()) * 10**9
+    seen: list[httpx.Request] = []
+    with kis_client({"AAPL": [us_row()], "IMO": [us_row()]}, seen) as client:
+        code = ingest_daily.main(
+            [
+                "--market",
+                "US",
+                "--lake-root",
+                str(lake_root),
+                "--state-dir",
+                str(tmp_path / "state"),
+                "--universe",
+                str(universe),
+            ],
+            client=client,
+            now_ns=Clock(US_NOW),
+            environ=QUOTE_ENV,
+            sessions=lambda m, s, e: [(us_day, close)] if s <= us_day <= e else [],
+            sleep=lambda _s: None,
+        )
+    assert code == 0
+    assert [r.url.params["SYMB"] for r in seen] == ["IMO"]
+    rows = stockcore.lake_read_bars(str(lake_root), "US", "D1", US_DATE)["rows"]
+    assert {(r["instrument_id"], r["source_id"]) for r in rows} == {
+        ("AAPL", "kis_us_daily_history"),
+        ("IMO", "kis_overseas_dailyprice"),
+    }
