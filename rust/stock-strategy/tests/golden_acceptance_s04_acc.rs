@@ -7,24 +7,24 @@
 //!
 //! # Which document proves which half
 //!
-//! The canonical S04 under `strategies/packages/` compiles: every name its
-//! guards read has a registered producer and a declaration (the S-4b
-//! producers — candidate-scoped breakout geometry over `OHLCV.M15`,
-//! `SESSION.ACTIVITY`, `STRUCTURE.BREAKOUT` — and the discovery policy it
-//! pins). The canonical ACC still reads names no producer answers to —
-//! `hidden_gem_grade` (§3-2) and the market-direction gate
-//! `BENCHMARK.MA50_MA200` (§7-2 "기준지수 > MA50 AND MA50 > MA200") among
-//! them — and since `STRATEGY.md:155` makes 미선언 capability 사용 a
-//! compile-time reject, it stays a **deterministic refusal** until they land,
-//! asserted here rather than blessed
-//! (`aibrain/intake/gpt auto check/GPT-AUTO-CHECK-0005.md` P0). Satisfying
-//! ACC's gate with a close-enough producer such as `REGIME.TREND` would be the
-//! semantic substitution `GPT-AUTO-CHECK-0010` §3 rejects.
+//! Both canonical packages under `strategies/packages/` compile: every name
+//! their guards read has a registered capability and a declaration. S04 reads
+//! the S-4b producers — candidate-scoped breakout geometry over `OHLCV.M15`,
+//! `SESSION.ACTIVITY`, `STRUCTURE.BREAKOUT` — and pins its discovery policy.
+//! ACC reads the §7-2 market-direction gate `BENCHMARK.MA50_MA200` ("기준지수
+//! 50일선 위 ∧ 50 > 200", produced by `stock-host` `composition/derive_acc.rs`)
+//! and four ACCUMULATE capabilities registered ahead of any producer
+//! (`registry::capability` module doc) — so it compiles and the runtime gate
+//! holds it `NOT_READY`. Satisfying ACC's gate with a close-enough producer
+//! such as `REGIME.TREND` would be the semantic substitution
+//! `GPT-AUTO-CHECK-0010` §3 rejects, and the binding test below keeps it out.
 //!
-//! The grammar half is therefore proved on the two **declared-only variants**
-//! in `tests/fixtures/accept/`: byte-for-byte the canonical packages except for
-//! the three entry guards (and one extra `FEATURE.sma_20` declaration in ACC),
-//! which read only inputs the package declares. What they prove:
+//! The grammar half is proved on the two **declared-only variants** in
+//! `tests/fixtures/accept/`: the canonical packages as they stood before their
+//! producers, with the three entry guards reading only inputs the package
+//! declares (and one extra `FEATURE.sma_20` declaration in ACC; the canonical
+//! ACC has since added its five ACCUMULATE declarations and session-time
+//! staleness). What they prove:
 //!
 //! 1. both variants compile through [`compile`] with the three builtin
 //!    registries;
@@ -111,22 +111,20 @@ fn refuse(source: &str) -> CompileError {
     compile(source, &context()).expect_err("fixture must be refused")
 }
 
-/// The canonical S04 compiles now that its producers exist, pinning the
-/// discovery rule it declares and leaving its target to the position policy
-/// (`target = "NONE"`, `STRATEGY.md` §4 trail mode); the canonical ACC is the
-/// frozen reject rather than an accident of ordering.
+/// The canonical S04 compiles, pinning the discovery rule it declares and
+/// leaving its target to the position policy (`target = "NONE"`,
+/// `STRATEGY.md` §4 trail mode). The canonical ACC compiles too: its §7-2
+/// market-direction gate `BENCHMARK.MA50_MA200` has a producer
+/// (`stock-host` `composition/derive_acc.rs`) and is producer-derived — no
+/// timeframe, no bar warmup — and its other guard names read the four
+/// ACCUMULATE capabilities registered ahead of any producer, which it
+/// declares `REQUIRED`, so the runtime gate holds it `NOT_READY` until they
+/// are produced.
 ///
-/// ACC's refusal is at `CAPABILITY_CHECK` and names the *first* thing stage 4
-/// cannot accept — the declaration list is verified against the registry
-/// before any guard is bound (`src/capability.rs` `capability_check`): it
-/// declares `BENCHMARK.MA50_MA200`, the §7-2 market-direction gate whose
-/// producer does not exist, so it is `UNKNOWN_CAPABILITY` naming that id. Its
-/// unbound guard identifiers (`hidden_gem_grade`, `market_direction_gate`) are
-/// asserted below on isolated guards, so that the acceptance of this pair can
-/// never be restored by binding only the name this test happens to report
-/// first.
+/// The declared-only variants still refuse a guard name whose capability they
+/// do not declare, naming it: declaring is what makes a name readable.
 #[test]
-fn canonical_s04_compiles_and_canonical_acc_is_a_deterministic_refusal() {
+fn canonical_s04_and_canonical_acc_both_compile() {
     let s04 = compile_fixture(&S04_CANONICAL);
     let ir = &s04.frozen.ir;
     assert_eq!(
@@ -134,17 +132,42 @@ fn canonical_s04_compiles_and_canonical_acc_is_a_deterministic_refusal() {
         Some("D1_BREAKOUT_DETECTORS_V1")
     );
     assert_eq!(ir.scenario.coordinates.target, None);
-    assert_eq!(
-        refuse(&ACC_CANONICAL),
-        CompileError::UnknownCapability("BENCHMARK.MA50_MA200".to_owned())
-    );
-    let error = refuse(&ACC_CANONICAL);
-    assert_eq!(error.stage(), Stage::CapabilityCheck);
-    assert_eq!(error.code(), "UNKNOWN_CAPABILITY");
+
+    let acc = compile_fixture(&ACC_CANONICAL);
+    let ir = &acc.frozen.ir;
+    assert_eq!(acc.manifest.strategy_id, "ACC_HIDDEN_GEM");
+    assert!(matches!(
+        ir.capital_policy,
+        CapitalPolicy::TargetWeight { .. }
+    ));
+    assert_eq!(ir.discovery.policy_ref, None);
+    let required: Vec<&str> = ir
+        .data_contract
+        .required
+        .iter()
+        .map(|item| item.capability.as_str())
+        .collect();
+    for id in [
+        "BENCHMARK.MA50_MA200",
+        "HIDDEN_GEM.GRADE",
+        "PROMOTION.SWING_TO_ACCUMULATE",
+        "ACCUMULATION.TRANCHE_DUE",
+        "THESIS.INVALIDATION",
+    ] {
+        let item = ir
+            .data_contract
+            .required
+            .iter()
+            .find(|item| item.capability.as_str() == id)
+            .unwrap_or_else(|| panic!("{id} is required, got {required:?}"));
+        assert_eq!(item.timeframe, None, "{id}");
+        assert_eq!(item.warmup_bars, 0, "{id}");
+        assert_eq!(item.max_staleness_ms, 35_100_000, "{id}");
+    }
 
     // The identifiers the audit named, isolated so that nothing earlier in the
     // same guard — or in the declaration list — can mask them. `tick_rvol` has
-    // a producer now (`SESSION.ACTIVITY`), which the package does not declare.
+    // a producer (`SESSION.ACTIVITY`), which the package does not declare.
     let tick_rvol = S04.replace(
         r#"can_trigger = "close > zone_hi AND volume > 0""#,
         r#"can_trigger = "tick_rvol >= 2.0""#,
@@ -157,44 +180,36 @@ fn canonical_s04_compiles_and_canonical_acc_is_a_deterministic_refusal() {
     );
     let hidden_gem = ACC.replace(
         r#"can_trigger = "close > sma_20 AND trading_days""#,
-        r#"can_trigger = "hidden_gem_grade""#,
+        r#"can_trigger = "hidden_gem_grade == 'A'""#,
     );
+    assert_ne!(hidden_gem, *ACC);
     assert_eq!(
         refuse(&hidden_gem),
-        CompileError::UndeclaredInput {
-            field: "entry.can_trigger".to_owned(),
-            identifier: "hidden_gem_grade".to_owned(),
+        CompileError::CapabilityMissingRequired {
+            capability: "HIDDEN_GEM.GRADE (entry.can_trigger hidden_gem_grade)".to_owned(),
         }
     );
 }
 
 /// `market_direction_gate` is the name ACC's canonical `entry.can_trigger`
-/// reads for the §7-2 hard gate "기준지수 > MA50 AND MA50 > MA200, 지수
-/// 데이터 UNKNOWN → HOLD_NEW_ENTRY". No binding answers to it, and none may
-/// be added that points it at a different meaning — `REGIME.TREND` is the
-/// ordinary regime vote over the instrument series, not a benchmark-index
-/// predicate (`GPT-AUTO-CHECK-0010` §3 REJECT and its follow-up detail).
-///
-/// The gate is therefore represented as an explicitly *unmet* requirement: the
-/// capability id is declared by the package and deliberately absent from the
-/// registry until S8 E produces the benchmark identity, the exact MA50/MA200
-/// predicate and a producer-derived warmup.
+/// reads for the §7-2 hard gate "기준지수 50일선 위 ∧ 50 > 200, 지수 데이터
+/// unknown → 보류". It binds `BENCHMARK.MA50_MA200` — the benchmark predicate
+/// itself — and nothing points it at a different meaning: `REGIME.TREND` is
+/// the ordinary regime vote over a series, not this predicate
+/// (`GPT-AUTO-CHECK-0010` §3 REJECT and its follow-up detail).
 #[test]
-fn the_market_direction_gate_has_no_binding_and_is_never_regime_trend() {
+fn the_market_direction_gate_binds_the_benchmark_and_never_regime_trend() {
     let ctx = context();
+    let benchmark = CapabilityId("BENCHMARK.MA50_MA200".to_owned());
 
-    // Not in the binding table, and unbound at every timeframe.
-    assert!(inputs::source("market_direction_gate").is_none());
-    assert!(
-        !inputs::BINDINGS
-            .iter()
-            .any(|(name, _)| *name == "market_direction_gate"),
-        "the gate identifier must not be bound by registry/inputs.rs"
+    assert_eq!(
+        inputs::source("market_direction_gate"),
+        Some(inputs::InputSource::Capability("BENCHMARK.MA50_MA200"))
     );
     for timeframe in [None, Some(Timeframe::D1)] {
         assert_eq!(
             inputs::bind("market_direction_gate", timeframe, ctx.capabilities),
-            inputs::Binding::Unbound
+            inputs::Binding::Capability(benchmark.clone())
         );
     }
     // `REGIME.TREND` keeps its own identifier, and no second name aliases it.
@@ -209,27 +224,33 @@ fn the_market_direction_gate_has_no_binding_and_is_never_regime_trend() {
                 && *source == inputs::InputSource::Capability("REGIME.TREND")),
         "no second identifier may alias REGIME.TREND"
     );
-
-    // The gate's capability is deliberately unregistered, which is the refusal
-    // the canonical package carries.
-    assert!(
-        ctx.capabilities
-            .get(&CapabilityId("BENCHMARK.MA50_MA200".to_owned()))
-            .is_none()
+    // The gate is the one name of its capability.
+    assert_eq!(
+        inputs::BINDINGS
+            .iter()
+            .filter(|(_, source)| *source
+                == inputs::InputSource::Capability("BENCHMARK.MA50_MA200"))
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>(),
+        ["market_direction_gate"]
     );
 
-    // Even with the declaration out of the way, the guard name is unbound: the
-    // gate cannot be satisfied by anything the platform produces today.
+    // Producer-derived: no timeframe pin, no registry warmup, REQUIRED ceiling.
+    let spec = ctx.capabilities.get(&benchmark).expect("registered");
+    assert_eq!(spec.timeframe, None);
+    assert_eq!(spec.min_warmup_bars, None);
+    assert!(!spec.grants_broker_write);
+
+    // A package that reads the gate must declare it.
     let gate_only = ACC.replace(
         r#"can_trigger = "close > sma_20 AND trading_days""#,
-        r#"can_trigger = "market_direction_gate == PASS""#,
+        r#"can_trigger = "market_direction_gate == 'PASS'""#,
     );
     assert_ne!(gate_only, *ACC);
     assert_eq!(
         refuse(&gate_only),
-        CompileError::UndeclaredInput {
-            field: "entry.can_trigger".to_owned(),
-            identifier: "market_direction_gate".to_owned(),
+        CompileError::CapabilityMissingRequired {
+            capability: "BENCHMARK.MA50_MA200 (entry.can_trigger market_direction_gate)".to_owned(),
         }
     );
 }
@@ -369,13 +390,15 @@ fn compilation_is_deterministic_across_runs() {
         assert_eq!(first.fingerprint, second.fingerprint);
         assert_eq!(first, second);
     }
-    // The canonical S04 compiles deterministically, and a refusal is a pure
-    // function of its input too.
+    // The canonical packages compile deterministically.
     assert_eq!(
         compile_fixture(&S04_CANONICAL),
         compile_fixture(&S04_CANONICAL)
     );
-    assert_eq!(refuse(&ACC_CANONICAL), refuse(&ACC_CANONICAL));
+    assert_eq!(
+        compile_fixture(&ACC_CANONICAL),
+        compile_fixture(&ACC_CANONICAL)
+    );
 }
 
 #[test]
@@ -543,7 +566,7 @@ fn no_compilation_stage_reports_a_lowering_diagnostic() {
         assert!(compiled.is_ok(), "{:?}", compiled.err());
     }
     assert!(compile(&S04_CANONICAL, &ctx).is_ok());
-    assert_ne!(refuse(&ACC_CANONICAL).stage(), Stage::Lower);
+    assert!(compile(&ACC_CANONICAL, &ctx).is_ok());
     for (name, source) in REJECTS {
         let error = compile(source, &ctx).expect_err(name);
         assert_ne!(error.stage(), Stage::Lower, "{name}: {error:?}");

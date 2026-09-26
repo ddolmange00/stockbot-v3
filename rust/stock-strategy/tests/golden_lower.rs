@@ -1153,25 +1153,41 @@ fn an_artifact_whose_source_no_longer_compiles_reports_the_compile_stage() {
 
 // -------------------------------------------------------- (f) refusal ordering
 
-/// The canonical S04 lowers to its artifacts, with its discovery pin frozen in
-/// `dependency_versions`; the canonical ACC is still a deterministic
-/// compile-stage refusal, so `compile_and_lower` never produces an artifact for
-/// it (`GPT-AUTO-CHECK-0005` P0). Lowering cannot launder an unresolved input.
+/// Both canonical packages lower to their artifacts, and the source-bound
+/// loader proves each one. S04's discovery pin is frozen in
+/// `dependency_versions`; the canonical ACC — compilable now that its §7-2
+/// gate has a producer (`GPT-AUTO-CHECK-0005` P0 closed by production, not by
+/// a laundered input) — pins no discovery rule and freezes its own scenario,
+/// accumulation, position and exit policies.
 #[test]
-fn the_canonical_s04_lowers_and_the_canonical_acc_never_does() {
-    let (s04, _artifacts) =
+fn both_canonical_packages_lower_and_load() {
+    let (s04, s04_artifacts) =
         compile_and_lower(&S04_CANONICAL, &context()).expect("the canonical S04 lowers");
     assert!(
         s04.frozen
             .dependency_versions
             .contains_key("policy:D1_BREAKOUT_DETECTORS_V1")
     );
-    // ACC is refused on the declared market-direction gate whose producer does
-    // not exist (`GPT-AUTO-CHECK-0010` §3), at stage 4.
-    let error = compile_and_lower(&ACC_CANONICAL, &context())
-        .expect_err("the canonical ACC must be refused");
-    assert_eq!(error.stage(), Stage::CapabilityCheck);
-    assert_eq!(error.code(), "UNKNOWN_CAPABILITY");
+    let (acc, acc_artifacts) =
+        compile_and_lower(&ACC_CANONICAL, &context()).expect("the canonical ACC lowers");
+    for pin in [
+        "policy:ACC_SCENARIO_FACTORY_V1",
+        "policy:EQUAL_12_TRANCHE_V1",
+        "policy:ACC_PM_V1",
+        "policy:ACC_EXIT_V1",
+    ] {
+        assert!(acc.frozen.dependency_versions.contains_key(pin), "{pin}");
+    }
+    assert!(
+        !acc.frozen
+            .dependency_versions
+            .contains_key("policy:D1_BREAKOUT_DETECTORS_V1")
+    );
+    for (compiled, artifacts) in [(&s04, &s04_artifacts), (&acc, &acc_artifacts)] {
+        let verified = load_spkg(&artifacts.spkg_pb, &context()).expect("the artifact verifies");
+        assert_eq!(verified.compiled.package_hash, compiled.package_hash);
+    }
+    assert_ne!(s04.package_hash, acc.package_hash);
 }
 
 // ---------------------------------------------------- (i) discovery policy pin

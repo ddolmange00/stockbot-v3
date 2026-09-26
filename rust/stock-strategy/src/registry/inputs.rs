@@ -13,7 +13,10 @@
 //! 1. every entry names its producer, the same standard
 //!    [`crate::registry::capability`] holds itself to: a `rust/stock-data`
 //!    kernel with its `file:line`, or — for the S-4b rows registered ahead of
-//!    their kernels — the kernel file and symbol. A **candidate-scoped** entry
+//!    their kernels — the kernel file and symbol; for the four ACCUMULATE rows
+//!    registered ahead of any producer (`registry::capability` module doc),
+//!    the canonical sentence that defines the value and "none yet", so their
+//!    capability is declared but never available. A **candidate-scoped** entry
 //!    ([`InputSource::Scenario`]) is legitimately produced by a `stock-data`
 //!    geometry kernel that the host applies to one candidate's frozen
 //!    trigger, not by a per-instrument fact;
@@ -97,6 +100,11 @@ pub enum Binding {
 /// | `event_window` | `EVENT.WINDOWS` | `event_windows.rs:984` `active_event_windows` |
 /// | `bar_quality` | `QUALITY.BARS` | `quality.rs:309` `check_quality` |
 /// | `daily_series_integrity` | `INTEGRITY.DAILY_SERIES` | `integrity.rs:417` `daily_series_integrity` |
+/// | `market_direction_gate` | `BENCHMARK.MA50_MA200` | the market benchmark's completed `D1` closes (`STRATEGY.md` §7-2), published by `stock-host` `composition/derive_acc.rs` |
+/// | `hidden_gem_grade` | `HIDDEN_GEM.GRADE` | none yet — `STRATEGY.md` §3-2 (`registry::capability` module doc) |
+/// | `promoted_from_swing` | `PROMOTION.SWING_TO_ACCUMULATE` | none yet — `STRATEGY.md` §7-3 |
+/// | `next_tranche_due` | `ACCUMULATION.TRANCHE_DUE` | none yet — `STRATEGY.md` §7-2 |
+/// | `thesis_invalidation` | `THESIS.INVALIDATION` | none yet — `STRATEGY.md` §7-2 exit reason ① |
 ///
 /// The candidate-scoped rows read the latest completed bar of the trigger
 /// timeframe against the candidate's frozen trigger `T`: `level_respect` is
@@ -117,7 +125,7 @@ pub enum Binding {
 /// market's turnover floor. The bar field `turnover` stays one bar's value.
 ///
 /// Sorted by identifier so a reader can find a name and a duplicate is visible.
-pub const BINDINGS: [(&str, InputSource); 34] = [
+pub const BINDINGS: [(&str, InputSource); 39] = [
     ("bar_quality", InputSource::Capability("QUALITY.BARS")),
     (
         "breadth_internals",
@@ -137,13 +145,29 @@ pub const BINDINGS: [(&str, InputSource); 34] = [
         InputSource::Capability("FACTOR.DYNAMIC_MOMENTUM"),
     ),
     ("event_window", InputSource::Capability("EVENT.WINDOWS")),
+    (
+        "hidden_gem_grade",
+        InputSource::Capability("HIDDEN_GEM.GRADE"),
+    ),
     ("high", InputSource::Bar),
     ("kr_flow_state", InputSource::Capability("REGIME.KR_FLOW")),
     ("level_respect", InputSource::Scenario),
     ("low", InputSource::Bar),
+    (
+        "market_direction_gate",
+        InputSource::Capability("BENCHMARK.MA50_MA200"),
+    ),
     ("market_posture", InputSource::Capability("REGIME.POSTURE")),
     ("market_risk", InputSource::Capability("FACTOR.MARKET_RISK")),
+    (
+        "next_tranche_due",
+        InputSource::Capability("ACCUMULATION.TRANCHE_DUE"),
+    ),
     ("open", InputSource::Bar),
+    (
+        "promoted_from_swing",
+        InputSource::Capability("PROMOTION.SWING_TO_ACCUMULATE"),
+    ),
     (
         "residual_momentum",
         InputSource::Capability("FACTOR.RESIDUAL_MOMENTUM"),
@@ -158,6 +182,10 @@ pub const BINDINGS: [(&str, InputSource); 34] = [
     ),
     ("swing_high", InputSource::Capability("STRUCTURE.SWINGS")),
     ("swing_low", InputSource::Capability("STRUCTURE.SWINGS")),
+    (
+        "thesis_invalidation",
+        InputSource::Capability("THESIS.INVALIDATION"),
+    ),
     ("tick_rvol", InputSource::Capability("SESSION.ACTIVITY")),
     (
         "trading_days",

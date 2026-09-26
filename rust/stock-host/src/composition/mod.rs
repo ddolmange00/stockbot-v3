@@ -3,6 +3,7 @@
 mod bars;
 mod boot;
 pub mod derive;
+pub mod derive_acc;
 pub mod discovery;
 mod dispatch;
 mod input;

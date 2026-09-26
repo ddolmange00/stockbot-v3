@@ -22,6 +22,7 @@
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
+//! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
 //!
 //! Each fact is published only once its producer's own warmup is met (C11: the
 //! requirement's `warmup_bars` is 0 and the producer decides): a feature needs
@@ -146,6 +147,7 @@ use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 
 use super::bars::{BarProvenance, BarStore, HeldBar};
+use super::derive_acc::{self, BenchmarkGate};
 use super::{CompositionError, Result, RuntimeComposition, TruthView};
 
 // ── the published vocabulary ────────────────────────────────────────────────
@@ -270,6 +272,8 @@ pub struct Derivation {
     instruments: BTreeMap<String, Instrument>,
     /// The latest `M15` boundary each market was re-measured at.
     boundaries: BTreeMap<&'static str, i64>,
+    /// The ACCUMULATE market-direction gate (`derive_acc.rs`).
+    benchmark: BenchmarkGate,
 }
 
 impl core::fmt::Debug for Derivation {
@@ -435,6 +439,7 @@ impl Derivation {
         for declared in truth.derived_routes() {
             let capability = DERIVED_CAPABILITIES
                 .into_iter()
+                .chain(derive_acc::DERIVED_CAPABILITIES)
                 .find(|known| *known == declared.capability.as_str())
                 .ok_or_else(|| {
                     contract(format!(
@@ -467,6 +472,9 @@ impl Derivation {
         if declares(BREAKOUT) {
             daily_need = daily_need.max(MOMENTUM_52W_MIN_BARS + QUEUE_TTL_TRADING_DAYS as usize);
         }
+        if declares(derive_acc::BENCHMARK_GATE) {
+            daily_need = daily_need.max(derive_acc::SLOW_WINDOW);
+        }
         if declares(ZONES) {
             let longest = MA_LEVEL_PERIODS.into_iter().max().unwrap_or(0);
             daily_need = daily_need.max(longest).max(ATR_PERIOD + 1);
@@ -496,7 +504,24 @@ impl Derivation {
             tape_from_ns,
             instruments: BTreeMap::new(),
             boundaries: BTreeMap::new(),
+            benchmark: BenchmarkGate::default(),
         })
+    }
+
+    /// Names the benchmark whose completed `D1` bars each market's
+    /// `BENCHMARK.MA50_MA200` is read from (`derive_acc.rs`). Every market
+    /// with a declared gate route needs one, and a benchmark needs its
+    /// market's route (`BenchmarkGate::new`); a derivation that declares no
+    /// gate takes an empty list.
+    pub fn with_benchmarks(mut self, benchmarks: &[(MarketId, String)]) -> Result<Self> {
+        let routed = self
+            .routes
+            .keys()
+            .filter(|(_, capability)| *capability == derive_acc::BENCHMARK_GATE)
+            .map(|(market, _)| *market)
+            .collect();
+        self.benchmark = BenchmarkGate::new(&routed, benchmarks)?;
+        Ok(self)
     }
 
     fn route(&self, market: MarketId, capability: &'static str) -> Option<&(String, ProviderId)> {
@@ -573,8 +598,9 @@ impl Datum {
 impl Derivation {
     /// The facts one drained view derives (module doc), in a stable order:
     /// the view's own instrument — session activity, daily facts, the zones
-    /// of an `H1` bar — then the `M15` re-measurement of every instrument, in
-    /// instrument order.
+    /// of an `H1` bar — then the market-direction gate (`derive_acc.rs`,
+    /// in instrument order), then the `M15` re-measurement of every
+    /// instrument, in instrument order.
     ///
     /// `bars` must have observed `view` and every view delivered before it,
     /// and none after it (module doc). A refusal changes nothing.
@@ -591,11 +617,19 @@ impl Derivation {
         };
         let mut out = Vec::new();
         let derived = self.calendars.contains_key(view.market.code());
-        if derived {
+        // A benchmark is context, not universe (`derive_acc.rs`): its own
+        // views derive none of this module's facts.
+        if derived && !self.benchmark.is_benchmark(&view.instrument) {
             self.prints(&mut state, view, bars, &mut out)?;
             self.daily(&mut state, view, bars, &mut out)?;
             self.hour(&mut state, view, &mut out)?;
         }
+        let (gate, gate_step) = self.benchmark.on_view(
+            view,
+            bars,
+            self.route(view.market, derive_acc::BENCHMARK_GATE),
+        )?;
+        out.extend(gate);
         let (remeasured, passed) = self.remeasure(view, &mut state, bars, &mut out)?;
         for (instrument, fact) in remeasured {
             if let Some(held) = self.instruments.get_mut(&instrument) {
@@ -606,6 +640,7 @@ impl Derivation {
             self.instruments.insert(view.instrument.clone(), state);
         }
         self.boundaries.extend(passed);
+        self.benchmark.commit(gate_step);
         Ok(out)
     }
 
@@ -1044,7 +1079,7 @@ impl Derivation {
 /// News is judged on the datum — values, codes, flags, quality — never on its
 /// clocks: the same datum measured again after an input's correction was
 /// knowable at its first publication already, which stands.
-fn stamp(
+pub(super) fn stamp(
     published: &BTreeMap<&'static str, NormalizedFact>,
     capability: &'static str,
     mut fact: NormalizedFact,
@@ -1088,7 +1123,11 @@ fn publish(
 
 /// Every completed bar the store holds on `timeframe` for `instrument`,
 /// oldest first; empty when it holds none.
-fn held_bars<'s>(bars: &'s BarStore, instrument: &str, timeframe: Timeframe) -> Result<&'s [Bar]> {
+pub(super) fn held_bars<'s>(
+    bars: &'s BarStore,
+    instrument: &str,
+    timeframe: Timeframe,
+) -> Result<&'s [Bar]> {
     match bars.completed_len(instrument, timeframe) {
         0 => Ok(&[]),
         held => bars

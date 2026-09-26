@@ -735,6 +735,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             weekly_from_daily: true,
             facts: vec![SESSION_ACTIVITY],
             tape_from_ns: day(9, 0, 0),
+            benchmarks: Vec::new(),
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,

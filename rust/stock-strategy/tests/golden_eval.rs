@@ -79,8 +79,9 @@ fn acc() -> EvalContext<'static> {
     EvalContext::from_ir(&ACC, &CAPABILITIES)
 }
 
-/// A canonical package through stages 1-2 only: it is refused at stage 4, so
-/// there is no IR, but its declarations and guard texts are real.
+/// A canonical package through stages 1-2 only: its declarations and guard
+/// texts, judged by the VM on their own (the whole pipeline is
+/// `golden_acceptance_s04_acc.rs`'s).
 fn canonical(source: &str) -> RawPackage {
     let parsed = parse(&lf(source)).expect("canonical package parses");
     schema_validate(&parsed).expect("canonical package is schema-valid")
@@ -1264,13 +1265,16 @@ fn a_type_fixed_in_one_guard_reaches_the_inputs_compared_with_it_in_another() {
 
 // ------------------------------------------------- ⑦ the canonical guards
 
-/// The canonical S04's three guards compile: their names are candidate-scoped
-/// inputs over the declared `OHLCV.M15` and `SESSION.ACTIVITY` values. The
-/// canonical ACC still reads names nobody produces, so the VM refuses its three
-/// guard texts, and each refused atom on its own, so neither binding one name
-/// nor admitting one construct can pass a guard.
+/// The canonical packages' guards compile. S04's names are candidate-scoped
+/// inputs over the declared `OHLCV.M15` and `SESSION.ACTIVITY` values; ACC's
+/// read the §7-2 market-direction gate (`BENCHMARK.MA50_MA200`) and the four
+/// ACCUMULATE capabilities registered ahead of their producers. ACC's grade
+/// and gate words are quoted code literals: a bare `A` / `PASS` is a name like
+/// any other and still refused (`GPT-AUTO-CHECK-0078`/`0079` — the quoting is
+/// load-bearing, and producer absence was the only other reason a canonical
+/// guard was refused).
 #[test]
-fn the_canonical_s04_guards_compile_and_the_acc_guards_are_refused() {
+fn the_canonical_guards_of_both_packages_compile() {
     let s04 = canonical(include_str!(
         "../../../strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml"
     ));
@@ -1293,79 +1297,102 @@ fn the_canonical_s04_guards_compile_and_the_acc_guards_are_refused() {
     assert_eq!(s04_invalidate, "trigger_level_break_intraday");
     assert_eq!(
         acc.entry.can_arm,
-        "hidden_gem_grade == A OR promoted_from_swing"
+        "hidden_gem_grade == 'A' OR promoted_from_swing"
     );
     assert_eq!(
         acc.entry.can_trigger,
-        "market_direction_gate == PASS AND next_tranche_due"
+        "market_direction_gate == 'PASS' AND next_tranche_due"
     );
     assert_eq!(acc_invalidate, "thesis_invalidation");
 
+    // The bare enum words are names, bound to nothing.
     let no_producer = |identifier: &str, offset: usize| {
         undeclared(identifier, offset, UndeclaredCause::NoProducer)
     };
-    for (text, ctx, expected) in [
-        (
-            acc.entry.can_arm.as_str(),
-            &acc_ctx,
-            no_producer("hidden_gem_grade", 0),
-        ),
-        (
-            acc.entry.can_trigger.as_str(),
-            &acc_ctx,
-            no_producer("market_direction_gate", 0),
-        ),
-        (
-            acc_invalidate,
-            &acc_ctx,
-            no_producer("thesis_invalidation", 0),
-        ),
-        // Every refused atom of the compound guards, alone.
-        (
-            "hidden_gem_grade == A",
-            &acc_ctx,
-            no_producer("hidden_gem_grade", 0),
-        ),
-        (
-            "promoted_from_swing",
-            &acc_ctx,
-            no_producer("promoted_from_swing", 0),
-        ),
-        (
-            "market_direction_gate == PASS",
-            &acc_ctx,
-            no_producer("market_direction_gate", 0),
-        ),
-        (
-            "next_tranche_due",
-            &acc_ctx,
-            no_producer("next_tranche_due", 0),
-        ),
-        // The bare enum words after a declared name: still names, still unbound.
-        ("close == A", &acc_ctx, no_producer("A", 9)),
-        ("close == PASS", &acc_ctx, no_producer("PASS", 9)),
+    for (text, expected) in [
+        ("hidden_gem_grade == A", no_producer("A", 20)),
+        ("market_direction_gate == PASS", no_producer("PASS", 25)),
+        ("close == A", no_producer("A", 9)),
+        ("close == PASS", no_producer("PASS", 9)),
     ] {
-        assert_eq!(refusal(text, ctx), expected, "{text:?}");
+        assert_eq!(refusal(text, &acc_ctx), expected, "{text:?}");
     }
 
     // S04's three guards compile over the trigger timeframe's bars and the
-    // session activity the package declares.
+    // session activity the package declares; ACC's over the gate and the four
+    // ACCUMULATE capabilities. One binding per input, in input-name order.
     let m15 = CapabilityId("OHLCV.M15".to_owned());
     let activity = CapabilityId("SESSION.ACTIVITY".to_owned());
-    // One binding per input, in input-name order.
-    for (text, bindings) in [
+    let id = |text: &str| CapabilityId(text.to_owned());
+    for (text, ctx, bindings) in [
         (
             s04.entry.can_arm.as_str(),
+            &s04_ctx,
             vec![m15.clone(), activity.clone()],
         ),
         (
             s04.entry.can_trigger.as_str(),
+            &s04_ctx,
             vec![m15.clone(), activity.clone(), activity.clone(), activity],
         ),
-        (s04_invalidate, vec![m15]),
+        (s04_invalidate, &s04_ctx, vec![m15]),
+        (
+            acc.entry.can_arm.as_str(),
+            &acc_ctx,
+            vec![id("HIDDEN_GEM.GRADE"), id("PROMOTION.SWING_TO_ACCUMULATE")],
+        ),
+        (
+            acc.entry.can_trigger.as_str(),
+            &acc_ctx,
+            vec![id("BENCHMARK.MA50_MA200"), id("ACCUMULATION.TRANCHE_DUE")],
+        ),
+        (acc_invalidate, &acc_ctx, vec![id("THESIS.INVALIDATION")]),
     ] {
-        assert_eq!(program(text, &s04_ctx).bindings(), bindings, "{text}");
+        assert_eq!(program(text, ctx).bindings(), bindings, "{text}");
     }
+
+    // The §7-2 order "시장 방향 게이트 먼저": PASS lets a due tranche trigger,
+    // FAIL holds it, and an unknown gate decides nothing — never a pass.
+    let trigger = program(&acc.entry.can_trigger, &acc_ctx);
+    let due = || ("next_tranche_due", healthy(Value::Bool(true)));
+    assert_eq!(
+        trigger.evaluate(&input([
+            ("market_direction_gate", healthy(code("PASS"))),
+            due()
+        ])),
+        Ok(Verdict::True)
+    );
+    assert_eq!(
+        trigger.evaluate(&input([
+            ("market_direction_gate", healthy(code("FAIL"))),
+            due()
+        ])),
+        Ok(Verdict::False)
+    );
+    assert_eq!(
+        trigger.evaluate(&input([due()])),
+        Ok(undecidable([(
+            "market_direction_gate",
+            QualityOrMissing::NotSupplied
+        )]))
+    );
+    // The grade reads its literal; with no producer there is no slot, and
+    // nothing arms.
+    let arm = program(&acc.entry.can_arm, &acc_ctx);
+    assert_eq!(
+        arm.evaluate(&input([
+            ("hidden_gem_grade", healthy(code("B"))),
+            ("promoted_from_swing", healthy(Value::Bool(false))),
+        ])),
+        Ok(Verdict::False)
+    );
+    assert_eq!(
+        arm.evaluate(&input([])),
+        Ok(undecidable([
+            ("hidden_gem_grade", QualityOrMissing::NotSupplied),
+            ("promoted_from_swing", QualityOrMissing::NotSupplied),
+        ]))
+    );
 }
 
 // ------------------------------------------------- ⑧ runtime type mismatch

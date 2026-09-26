@@ -101,6 +101,18 @@
 //! planner and the venue's preflight and fills see one book; under `NONE` the
 //! tape is bars-only.
 //!
+//! # Benchmarks
+//!
+//! `runner.derivations.benchmarks` — `[{ "market": "KR", "instrument_id":
+//! "<id>" }]`, the one key a document may omit (it then names none) — names
+//! the instrument whose completed `D1` bars each market's
+//! `BENCHMARK.MA50_MA200` (the ACCUMULATE market-direction gate,
+//! `composition/derive_acc.rs`) is read from. Every market whose derived facts
+//! include the gate names exactly one, and no other market names any. The
+//! daily backfill reads a benchmark's history with its market's universe; a
+//! benchmark is context, not universe — it is not an `instruments` entry, and
+//! the host derives nothing tradable from it.
+//!
 //! # Validated at load
 //!
 //! Before any database or transport opens: the file's digest; the boot
@@ -179,6 +191,7 @@ use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::{CapabilityBinding, digest};
 
 use crate::composition::derive::DERIVED_CAPABILITIES;
+use crate::composition::derive_acc::{self, BenchmarkGate};
 use crate::composition::discovery::DiscoveryPlanner;
 use crate::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use crate::composition::quotes::LakeQuotes;
@@ -361,6 +374,19 @@ struct DerivationsDecl {
     weekly_from_daily: bool,
     facts: Vec<String>,
     tape_from_ns: i64,
+    /// The one key a document may leave out: a deployment that derives no
+    /// `BENCHMARK.MA50_MA200` names no benchmark (module doc, "Benchmarks").
+    #[serde(default)]
+    benchmarks: Vec<BenchmarkDecl>,
+}
+
+/// The instrument whose completed `D1` bars a market's
+/// `BENCHMARK.MA50_MA200` is read from (`derive_acc.rs`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BenchmarkDecl {
+    market: MarketId,
+    instrument_id: String,
 }
 
 /// The trial axes the runtime cannot prove; the two model versions are
@@ -848,6 +874,7 @@ impl ShadowConfig {
         for name in &runner.derivations.facts {
             let known = DERIVED_CAPABILITIES
                 .iter()
+                .chain(derive_acc::DERIVED_CAPABILITIES.iter())
                 .copied()
                 .find(|capability| *capability == name.as_str())
                 .ok_or_else(|| {
@@ -871,6 +898,12 @@ impl ShadowConfig {
             weekly_from_daily: runner.derivations.weekly_from_daily,
             facts,
             tape_from_ns: runner.derivations.tape_from_ns,
+            benchmarks: runner
+                .derivations
+                .benchmarks
+                .into_iter()
+                .map(|benchmark| (benchmark.market, benchmark.instrument_id))
+                .collect(),
         };
         let axes = runner.trial;
         if [
@@ -934,6 +967,14 @@ impl ShadowConfig {
                 .with_derived_facts(&derivations.facts)
                 .map_err(composition)?;
         }
+        // Every market deriving the gate names its benchmark, and only those.
+        let routed = truth
+            .derived_routes()
+            .into_iter()
+            .filter(|route| route.capability.as_str() == derive_acc::BENCHMARK_GATE)
+            .map(|route| route.market.code())
+            .collect();
+        BenchmarkGate::new(&routed, &derivations.benchmarks).map_err(composition)?;
         let calendars = accounts
             .iter()
             .map(|account| {
@@ -1044,11 +1085,20 @@ impl ShadowConfig {
                 let to = last_session_before(calendar.as_ref(), now.unix_ns)?;
                 let boot =
                     BootInputs::load(&self.boot_bytes, &self.boot_sha256).map_err(composition)?;
+                // The universe of the market, and its benchmark: the gate reads
+                // the benchmark's history like any daily lane.
                 let instruments = self
                     .instruments
                     .iter()
                     .filter(|(_, symbol)| symbol.market() == history.market)
                     .map(|(id, _)| id.as_str().to_owned())
+                    .chain(
+                        self.derivations
+                            .benchmarks
+                            .iter()
+                            .filter(|(market, _)| *market == history.market)
+                            .map(|(_, id)| id.clone()),
+                    )
                     .collect();
                 let backfill = LakeDailyBackfill::new(
                     &boot,

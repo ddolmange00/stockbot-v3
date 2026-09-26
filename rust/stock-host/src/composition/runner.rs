@@ -418,6 +418,10 @@ pub struct Derivations {
     /// journal stops) keeps the instant the journal's runner derived under;
     /// a later one (a gap the journal cannot fill) takes this one.
     pub tape_from_ns: i64,
+    /// The benchmark instrument each market's `BENCHMARK.MA50_MA200` is read
+    /// from (`derive_acc.rs`) — one per market that derives it, none
+    /// otherwise ([`Derivation::with_benchmarks`]).
+    pub benchmarks: Vec<(MarketId, String)>,
 }
 
 /// What a Shadow trial states that the runtime cannot prove: the deployment's
@@ -1735,7 +1739,13 @@ impl Runner {
                 (Some(carried), Some(at)) if config.derivations.tape_from_ns <= at => carried,
                 _ => config.derivations.tape_from_ns,
             };
-            derivation = Some(Derivation::new(&truth, &bars, tape_from).map_err(composition)?);
+            derivation = Some(
+                Derivation::new(&truth, &bars, tape_from)
+                    .and_then(|derivation| {
+                        derivation.with_benchmarks(&config.derivations.benchmarks)
+                    })
+                    .map_err(composition)?,
+            );
             tape_from_ns = Some(tape_from);
         }
 

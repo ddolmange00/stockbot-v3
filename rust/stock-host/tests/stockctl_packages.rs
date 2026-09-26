@@ -77,10 +77,10 @@ fn acc() -> PathBuf {
     repository("../stock-strategy/tests/fixtures/accept/ACC_HIDDEN_GEM_declared_only.toml")
 }
 
-/// The canonical ACC: a deterministic compile refusal until its producers exist
-/// (its market-direction gate `BENCHMARK.MA50_MA200` has none).
-fn acc_canonical() -> PathBuf {
-    repository("../../strategies/packages/ACC_HIDDEN_GEM/1.0.0/strategy.toml")
+/// A deterministic compile refusal: a guard reads a name no producer answers
+/// to (the stock-strategy reject corpus). The canonical packages both compile.
+fn refused_source() -> PathBuf {
+    repository("../stock-strategy/tests/fixtures/reject/undeclared_input_guard_identifier.toml")
 }
 
 fn read(path: &Path) -> String {
@@ -619,23 +619,23 @@ fn a_registered_row_that_does_not_reproduce_refuses_the_whole_batch() {
     }
 }
 
-/// The canonical ACC reads a capability that has no producer yet, so it is a
-/// deterministic compile refusal. Compilation precedes the lease: the command
-/// writes nothing and claims nothing, the valid source before it included.
+/// A source whose guard reads an unbound name is a deterministic compile
+/// refusal. Compilation precedes the lease: the command writes nothing and
+/// claims nothing, the valid source before it included.
 #[test]
 fn a_compile_refusal_takes_no_lease() {
     let state = State::booted("canonical");
     let before = state.lease();
-    let refusal = packages::register(state.path(), &[s04(), acc_canonical()], &at(1), ACTOR)
-        .expect_err("the canonical ACC does not compile");
+    let refusal = packages::register(state.path(), &[s04(), refused_source()], &at(1), ACTOR)
+        .expect_err("the source does not compile");
     assert_eq!(refusal.code(), "COMPILE_REFUSED");
     match &refusal {
         PackagesError::CompileRefused { origin, error } => {
             assert!(
-                origin.ends_with("strategy.toml") && origin.contains("ACC_HIDDEN_GEM"),
+                origin.ends_with("undeclared_input_guard_identifier.toml"),
                 "{origin}"
             );
-            assert_eq!(error.code(), "UNKNOWN_CAPABILITY");
+            assert_eq!(error.code(), "UNDECLARED_INPUT");
             assert_eq!(error.stage().code(), "CAPABILITY_CHECK");
         }
         other => panic!("expected CompileRefused, got {other:?}"),
@@ -643,7 +643,7 @@ fn a_compile_refusal_takes_no_lease() {
     assert!(
         refusal
             .to_string()
-            .contains("CAPABILITY_CHECK/UNKNOWN_CAPABILITY")
+            .contains("CAPABILITY_CHECK/UNDECLARED_INPUT")
     );
     assert_eq!(state.count("package_record"), 0);
     assert_eq!(state.lease(), before, "the lease was never claimed");

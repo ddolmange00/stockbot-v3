@@ -728,8 +728,8 @@ fn builtin_bar_capabilities_are_exactly_the_supported_timeframes() {
     // Registering the same id twice would overwrite silently, so the total is
     // pinned: 8 bars + 4 structure + 1 session + 13 features + 2 calendar
     // + 5 regime + 1 breadth + 1 sector RS + 3 factor + 1 event + 1 quality
-    // + 1 integrity.
-    assert_eq!(builtin.specs.len(), 41);
+    // + 1 integrity + 5 ACCUMULATE (benchmark gate + four ahead of producer).
+    assert_eq!(builtin.specs.len(), 46);
 }
 
 #[test]
@@ -774,13 +774,22 @@ fn no_registered_capability_grants_broker_write() {
 
 // ------------------------------------------------- S-4b registrations
 
-/// The two S-4b ids carry no timeframe pin, a REQUIRED ceiling and no
-/// registry warmup: their producers publish only once their own history is
-/// met, so a package declares them without `timeframe` or `warmup_bars`.
+/// The two S-4b ids and the five ACCUMULATE ids carry no timeframe pin, a
+/// REQUIRED ceiling and no registry warmup: their producers publish only once
+/// their own history is met (four of them have none yet and publish nothing),
+/// so a package declares them without `timeframe` or `warmup_bars`.
 #[test]
 fn the_s4b_capabilities_are_timeframe_free_with_a_required_ceiling() {
     let builtin = capability::builtin();
-    for id in ["SESSION.ACTIVITY", "STRUCTURE.BREAKOUT"] {
+    for id in [
+        "SESSION.ACTIVITY",
+        "STRUCTURE.BREAKOUT",
+        "BENCHMARK.MA50_MA200",
+        "HIDDEN_GEM.GRADE",
+        "PROMOTION.SWING_TO_ACCUMULATE",
+        "ACCUMULATION.TRANCHE_DUE",
+        "THESIS.INVALIDATION",
+    ] {
         let spec = builtin
             .get(&CapabilityId(id.to_owned()))
             .unwrap_or_else(|| panic!("{id} is registered"));

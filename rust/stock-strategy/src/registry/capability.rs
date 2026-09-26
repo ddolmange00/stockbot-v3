@@ -29,6 +29,21 @@
 //! a fact, the runtime has no state for them and [`CapabilityGate`] blocks every
 //! package that requires them — nothing reads as available because it is
 //! registered.
+//!
+//! The canonical ACCUMULATE package (`STRATEGY.md` §7-2) adds one produced id
+//! and four registered ahead of any producer:
+//!
+//! * `BENCHMARK.MA50_MA200` — the §7-2 market-direction gate, published by
+//!   `rust/stock-host/src/composition/derive_acc.rs` from the market
+//!   benchmark's completed `D1` bars;
+//! * `HIDDEN_GEM.GRADE` (§3-2), `PROMOTION.SWING_TO_ACCUMULATE` (§7-3),
+//!   `ACCUMULATION.TRANCHE_DUE` (§7-2 twelve-tranche plan) and
+//!   `THESIS.INVALIDATION` (§7-2 exit reason ①) — their meaning is the
+//!   canonical sentence each cites, but the data it needs is not collected
+//!   (financial statements, report coverage, holdings, flows, a tranche
+//!   cadence, event judgement), so **no host derivation publishes them**. A
+//!   package that requires one is blocked by [`CapabilityGate`] on every view:
+//!   honest `NOT_READY`, never a default value.
 
 use std::collections::BTreeMap;
 
@@ -300,6 +315,8 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
 /// | `STRUCTURE.SWINGS` · `ZONES` · `TRENDLINES` | `structure/swings.rs:149`, `structure/level_map.rs:1169`, `structure/trendline.rs:382` |
 /// | `STRUCTURE.BREAKOUT` | `structure/breakout.rs` daily detectors, published by `stock-host` `composition/derive.rs` (S-4b) |
 /// | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band`, published by `stock-host` `composition/derive.rs` (S-4b) |
+/// | `BENCHMARK.MA50_MA200` | the market benchmark's completed `D1` closes, published by `stock-host` `composition/derive_acc.rs` |
+/// | `HIDDEN_GEM.GRADE` · `PROMOTION.SWING_TO_ACCUMULATE` · `ACCUMULATION.TRANCHE_DUE` · `THESIS.INVALIDATION` | none yet (module doc) |
 /// | `FEATURE.*` | `feature_registry.rs:523` (13 specs) |
 /// | `CALENDAR.*` | `calendar/session.rs:410`, `calendar/trading_days.rs:71` |
 /// | `REGIME.*` | `regime.rs:809/885/1146/1230/1305` |
@@ -370,6 +387,41 @@ pub fn builtin() -> CapabilityRegistry {
     // published by `stock-host` `composition/derive.rs`. Timeframe free and
     // producer-derived like `STRUCTURE.BREAKOUT`.
     add("SESSION.ACTIVITY".to_owned(), None, Required, None);
+
+    // The market-direction gate of `STRATEGY.md` §7-2 ("기준지수 50일선 위 ∧
+    // 50 > 200", unknown → hold): code `market_direction_gate` (`PASS` |
+    // `FAIL`), code `benchmark_instrument`, values `benchmark_close`,
+    // `benchmark_sma50`, `benchmark_sma200` (exact, price scale + 2 / + 3).
+    // Published per consuming instrument by `stock-host`
+    // `composition/derive_acc.rs` from the completed `D1` bars of the benchmark
+    // the deployment names for the market, once 200 are held — timeframe free
+    // and producer-derived like `STRUCTURE.BREAKOUT`. Not `REGIME.TREND`: that
+    // is the regime vote over a series, not this predicate on the benchmark.
+    add("BENCHMARK.MA50_MA200".to_owned(), None, Required, None);
+
+    // Registered ahead of any producer (module doc): the canonical sentence
+    // fixes the meaning, the data behind it is not collected, and nothing
+    // publishes a fact — a package requiring one is blocked, never defaulted.
+    // `STRATEGY.md` §3-2 grade: code `hidden_gem_grade` (`A` | `B` | `C`).
+    // Needs conditions ① quality (KIS financials, DART TTM), ② neglect (report
+    // inbox, foreign + institutional holdings), ③ catalyst (DART buybacks,
+    // insider and KIS flows, earnings surprise), ④ chart (daily bars).
+    add("HIDDEN_GEM.GRADE".to_owned(), None, Required, None);
+    // `STRATEGY.md` §7-3 promotion: flag `promoted_from_swing`. Needs the
+    // HIDDEN_GEM condition count (`stock-position` `PromotionGate`).
+    add(
+        "PROMOTION.SWING_TO_ACCUMULATE".to_owned(),
+        None,
+        Required,
+        None,
+    );
+    // `STRATEGY.md` §7-2 twelve equal tranches: flag `next_tranche_due`. Needs
+    // a tranche cadence (the canon states none) and a TARGET_WEIGHT buy plan.
+    add("ACCUMULATION.TRANCHE_DUE".to_owned(), None, Required, None);
+    // `STRATEGY.md` §7-2 exit reason ① thesis invalidation (financial
+    // deterioration, catalyst gone, governance event): flag
+    // `thesis_invalidation`. Needs the §7-2 event judgement.
+    add("THESIS.INVALIDATION".to_owned(), None, Required, None);
 
     // Registry-defined features; the feature registry owns kind/unit/warmup.
     for (id, min_observations) in BUILTIN_FEATURES {
