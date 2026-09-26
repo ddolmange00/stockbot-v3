@@ -1,5 +1,15 @@
 //! One-shot, non-UI break-glass console. Restart first recovers the outbox,
 //! then accepts newline-delimited HumanSubmission JSON from inherited stdin.
+//!
+//! Recovery settles every pending command on its own (`human::settle`): an
+//! expired RECEIVED command expires here, a runtime refusal ends its command
+//! REJECTED with the runtime's reason, and a command the runtime cannot answer
+//! now stays recoverable — none of them holds back another command or the
+//! submission on stdin. Only a failure of `human.sqlite` itself stops the run,
+//! naming the command. A console killed mid-run (TerminateProcess) cannot hand
+//! its writer lease back; a console started within
+//! `stock_domain::sqlite::LEASE_TTL_NS` (30 s) of the killed one's last
+//! heartbeat is refused (`LeaseHeld`), and one started after it claims it.
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     match run() {
@@ -27,13 +37,49 @@ fn now() -> stock_host::service::Result<i64> {
     )
     .map_err(|_| HostError::Contract("clock overflow"))
 }
+
+/// The runtime's human pipe, one connection per exchange.
+#[cfg(windows)]
+struct Pipe<'a> {
+    runtime: &'a tokio::runtime::Runtime,
+    namespace: &'a str,
+    runtime_sid: &'a str,
+}
+#[cfg(windows)]
+impl stock_host::human::HumanTransport for Pipe<'_> {
+    fn exchange(
+        &mut self,
+        message: &stock_host::human_ipc::HumanMessage,
+    ) -> stock_host::service::Result<stock_host::human_ipc::HumanResponse> {
+        use stock_host::human_ipc::windows::HumanClient;
+        self.runtime.block_on(async {
+            let mut client = HumanClient::connect(self.namespace, self.runtime_sid).await?;
+            client.exchange(message).await
+        })
+    }
+}
+
+#[cfg(windows)]
+fn report(id: &stock_surface::CommandId, settled: &stock_host::human::Settled) {
+    use stock_host::human::Settled;
+    match settled {
+        Settled::Terminal => {}
+        Settled::Retry(why) => {
+            eprintln!("command {id} stays recoverable (next stock-human run): {why}");
+        }
+        Settled::Foreign => {
+            eprintln!("command {id} was taken in by another principal; left for it");
+        }
+    }
+}
+
 #[cfg(windows)]
 fn run() -> stock_host::service::Result<()> {
     use std::io::{BufRead, Read};
     use stock_domain::sqlite::LeasePolicy;
     use stock_host::{
-        human::{HumanStore, HumanSubmission},
-        human_ipc::{HumanMessage, HumanResponse, windows::HumanClient},
+        human::{self, HumanStore, HumanSubmission, HumanTransport},
+        human_ipc::{HumanMessage, HumanResponse},
         service::HostError,
     };
     use stock_runtime::human::HumanRequest;
@@ -48,16 +94,28 @@ fn run() -> stock_host::service::Result<()> {
         .enable_all()
         .build()?;
     let principal = stock_ipc::windows::process_user_sid(None)?;
+    let mut pipe = Pipe {
+        runtime: &runtime,
+        namespace: &args[1],
+        runtime_sid: &args[2],
+    };
+    let mut clock = now;
     let mut store = HumanStore::open(std::path::Path::new(&args[0]), now()?, LeasePolicy::DEFAULT)?;
     // Blocking stdin runs outside the async runtime. No runtime/execd writer,
     // credentials, broker client or live-enable capability exists in this bin.
-    loop {
-        let pending = store.pending()?;
-        if pending.is_empty() {
-            break;
+    match human::recover_pending(&mut store, &principal, &mut pipe, &mut clock) {
+        Ok(outcomes) => {
+            for (id, settled) in &outcomes {
+                report(id, settled);
+            }
         }
-        for id in pending {
-            runtime.block_on(recover(&mut store, &id, &args[1], &args[2], &principal))?;
+        Err((id, error)) => {
+            let _ = store.release();
+            match id {
+                Some(id) => eprintln!("human ledger failed while recovering command {id}"),
+                None => eprintln!("human ledger failed while listing pending commands"),
+            }
+            return Err(error);
         }
     }
     store.release()?;
@@ -103,18 +161,22 @@ fn run() -> stock_host::service::Result<()> {
                     received_at_ns: at,
                     intake_revision: 0,
                 };
-                request.intake_revision = runtime.block_on(async {
-                    let mut client = HumanClient::connect(&args[1], &args[2]).await?;
-                    match client
-                        .exchange(&HumanMessage::Inspect {
-                            request: request.clone(),
-                        })
-                        .await?
-                    {
-                        HumanResponse::Revision { revision } => Ok(revision),
-                        _ => Err(HostError::Contract("runtime revision read refused")),
+                request.intake_revision = match pipe.exchange(&HumanMessage::Inspect {
+                    request: request.clone(),
+                })? {
+                    HumanResponse::Revision { revision } => revision,
+                    HumanResponse::Refused { reason, .. } => {
+                        // Nothing was taken in: the refusal is the answer.
+                        eprintln!(
+                            "runtime refused command {id} before intake: {}",
+                            reason.as_deref().unwrap_or("no reason given")
+                        );
+                        return Err(HostError::Contract("runtime revision read refused"));
                     }
-                })?;
+                    HumanResponse::Receipt { .. } => {
+                        return Err(HostError::Contract("runtime revision read refused"));
+                    }
+                };
                 request.received_at_ns = now()?;
                 request
             };
@@ -127,69 +189,22 @@ fn run() -> stock_host::service::Result<()> {
                     request.received_at_ns
                 },
             )?;
-            runtime.block_on(recover(&mut store, &id, &args[1], &args[2], &principal))?;
+            let settled = human::settle(&mut store, &id, &principal, &mut pipe, &mut clock)
+                .inspect_err(|_| eprintln!("human ledger failed while settling command {id}"))?;
+            report(&id, &settled);
             println!("{}", serde_json::to_string(&store.record(&id)?)?);
-            Ok(())
+            // A submission the runtime has not answered is not done: the exit
+            // status says so, as it did before recovery was per command.
+            match settled {
+                human::Settled::Terminal => Ok(()),
+                _ => Err(HostError::Contract(
+                    "runtime did not answer; the durable command stays recoverable",
+                )),
+            }
         })();
         let released = store.release();
         submitted?;
         released?;
-    }
-    Ok(())
-}
-#[cfg(windows)]
-async fn recover(
-    store: &mut stock_host::human::HumanStore,
-    id: &stock_surface::CommandId,
-    namespace: &str,
-    runtime_sid: &str,
-    principal: &str,
-) -> stock_host::service::Result<()> {
-    use stock_host::{
-        human_ipc::{HumanMessage, HumanResponse, windows::HumanClient},
-        service::HostError,
-    };
-    let request = store
-        .request(id)?
-        .ok_or(HostError::Contract("missing durable command"))?;
-    if request
-        .evidence
-        .actor_auth()
-        .is_none_or(|auth| auth.principal() != principal)
-    {
-        return Err(HostError::Contract(
-            "recovery requires the original authenticated principal",
-        ));
-    }
-    let record = store
-        .record(id)?
-        .ok_or(HostError::Contract("missing record"))?;
-    if matches!(
-        record.state(),
-        stock_domain::human::HumanCommandState::Applied
-            | stock_domain::human::HumanCommandState::Rejected
-    ) {
-        return Ok(());
-    }
-    store.renew(now()?)?;
-    let mut client = HumanClient::connect(namespace, runtime_sid).await?;
-    let revision = if record.state() == stock_domain::human::HumanCommandState::Dispatched {
-        0
-    } else {
-        match client.exchange(&HumanMessage::Inspect { request }).await? {
-            HumanResponse::Revision { revision } => revision,
-            _ => return Err(HostError::Contract("runtime revision read refused")),
-        }
-    };
-    if let Some(request) = store.prepare(id, now()?, revision)? {
-        match client.exchange(&HumanMessage::Apply { request }).await? {
-            HumanResponse::Receipt { receipt } => store.finish(&receipt)?,
-            _ => {
-                return Err(HostError::Contract(
-                    "runtime dispatch refused; durable command retained",
-                ));
-            }
-        }
     }
     Ok(())
 }

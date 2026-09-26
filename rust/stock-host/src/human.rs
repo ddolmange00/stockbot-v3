@@ -11,9 +11,10 @@ use stock_domain::sqlite::{self, LeasePolicy, WriterConnection, WriterId};
 use stock_runtime::human::{HumanReceipt, HumanRequest, bind_peer};
 use stock_surface::{
     AccountId, ActorAuth, CommandId, CommandLedger, CommandRecord, HumanCommand,
-    HumanDecisionEvent, HumanDecisionRow, IntakeVerdict, RiskApproval,
+    HumanDecisionEvent, HumanDecisionRow, IntakeVerdict, RejectReason, Rejection, RiskApproval,
 };
 
+use crate::human_ipc::{HumanMessage, HumanResponse};
 use crate::service::{HostError, Result};
 
 pub(crate) fn invalid(error: impl std::fmt::Display) -> DomainError {
@@ -57,9 +58,23 @@ pub fn read_dispatched(path: &Path, request: &HumanRequest) -> Result<()> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 enum Operation {
-    Intake { request: HumanRequest },
-    Dispatch { at_ns: i64, revision: u64 },
-    Finish { receipt: Box<HumanReceipt> },
+    Intake {
+        request: HumanRequest,
+    },
+    Dispatch {
+        at_ns: i64,
+        revision: u64,
+    },
+    Finish {
+        receipt: Box<HumanReceipt>,
+    },
+    /// The runtime answered that it holds no receipt for this command and
+    /// will not take it (`HumanResponse::Refused { terminal: true }`), so the
+    /// console ends it here with the runtime's reason.
+    Refuse {
+        at_ns: i64,
+        rejection: Rejection,
+    },
 }
 
 fn replay(
@@ -99,6 +114,14 @@ fn replay(
                     .reject(id, reason.clone(), receipt.evaluated_at_ns)
                     .map_err(invalid)?,
             }
+        }
+        Operation::Refuse { at_ns, rejection } => {
+            if rejection.reason() != RejectReason::RuntimeRefused {
+                return Err(invalid("a console refusal is always RUNTIME_REFUSED"));
+            }
+            kernel
+                .reject(id, rejection.clone(), *at_ns)
+                .map_err(invalid)?;
         }
     }
     Ok(())
@@ -312,6 +335,31 @@ impl HumanStore {
             append(tx,&request,&kernel,&operation)
         })?)
     }
+    /// Ends a RECEIVED or DISPATCHED command REJECTED (`RUNTIME_REFUSED`,
+    /// `detail`) because the runtime answered that it holds no receipt for it
+    /// and will not take it. A command that is already terminal is left as it
+    /// is: this never overwrites an answer.
+    pub fn refuse(&mut self, id: &CommandId, detail: &str, now_ns: i64) -> Result<()> {
+        let rejection = Rejection::new(RejectReason::RuntimeRefused, detail)?;
+        Ok(self.writer.write_transaction(|tx| {
+            let (request, mut kernel) = load(tx, id)?.ok_or_else(|| invalid("unknown command"))?;
+            if matches!(
+                kernel
+                    .record(id)
+                    .ok_or_else(|| invalid("missing record"))?
+                    .state(),
+                State::Applied | State::Rejected
+            ) {
+                return Ok(());
+            }
+            let operation = Operation::Refuse {
+                at_ns: now_ns,
+                rejection,
+            };
+            replay(&mut kernel, &request, &operation)?;
+            append(tx, &request, &kernel, &operation)
+        })?)
+    }
     pub fn record(&self, id: &CommandId) -> Result<Option<CommandRecord>> {
         Ok(self
             .writer
@@ -375,4 +423,169 @@ pub struct HumanSubmission {
     pub account: AccountId,
     pub command: HumanCommand,
     pub approval: RiskApproval,
+}
+
+// ── recovery: every pending command is settled on its own ─────────────────────
+
+/// One request/response exchange with the runtime's human pipe. `Err` means
+/// the exchange produced no answer (pipe unavailable, timeout, bad frame): the
+/// command it carried stays where the ledger has it.
+pub trait HumanTransport {
+    fn exchange(&mut self, message: &HumanMessage) -> Result<HumanResponse>;
+}
+
+/// Where one pending command stands after [`settle`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// APPLIED or REJECTED in the ledger (possibly already before this run).
+    Terminal,
+    /// Still RECEIVED/DISPATCHED: the runtime gave no answer or could not
+    /// evaluate it now. The next console run tries again; nothing else waits.
+    Retry(String),
+    /// Taken in under another OS principal; only that principal may resend it.
+    Foreign,
+}
+
+/// Settles one RECEIVED/DISPATCHED command against the runtime.
+///
+/// * RECEIVED past its TTL: expired here by the kernel's own dispatch check,
+///   without contacting the runtime (a command nobody handed on cannot have
+///   been acted on).
+/// * RECEIVED: the runtime's current revision, then DISPATCHED, then applied.
+/// * DISPATCHED: resent verbatim, even past its TTL — the runtime's receipt
+///   says whether it acted before the TTL ran out.
+/// * A terminal refusal (the runtime holds no receipt and will not take it)
+///   ends the command REJECTED with the runtime's reason.
+/// * Anything else (no answer, a runtime that cannot evaluate now) is
+///   [`Settled::Retry`].
+///
+/// `Err` is reserved for the ledger itself — a `human.sqlite` read or write
+/// that failed or contradicted its journal — and is the only outcome after
+/// which a caller must stop.
+pub fn settle(
+    store: &mut HumanStore,
+    id: &CommandId,
+    principal: &str,
+    runtime: &mut impl HumanTransport,
+    clock: &mut impl FnMut() -> Result<i64>,
+) -> Result<Settled> {
+    let request = store
+        .request(id)?
+        .ok_or(HostError::Contract("missing durable command"))?;
+    if request
+        .evidence
+        .actor_auth()
+        .is_none_or(|auth| auth.principal() != principal)
+    {
+        return Ok(Settled::Foreign);
+    }
+    let state = store
+        .record(id)?
+        .ok_or(HostError::Contract("missing record"))?
+        .state();
+    let now = clock()?;
+    store.renew(now)?;
+    let dispatched = match state {
+        State::Applied | State::Rejected => return Ok(Settled::Terminal),
+        State::Dispatched => request,
+        State::Received if now > request.command.expires_at_ns() => {
+            // The kernel's dispatch refuses an expired command before it looks
+            // at any revision, so the revision passed is the command's own and
+            // nothing about the runtime is recorded or invented.
+            let revision = request.command.expected_revision();
+            if store.prepare(id, now, revision)?.is_some() {
+                return Err(HostError::Contract(
+                    "an expired command was dispatched instead of expired",
+                ));
+            }
+            return Ok(Settled::Terminal);
+        }
+        State::Received => {
+            let revision = match runtime.exchange(&HumanMessage::Inspect { request }) {
+                Ok(HumanResponse::Revision { revision }) => revision,
+                Ok(response) => return refused(store, id, response, clock),
+                Err(error) => return Ok(Settled::Retry(error.to_string())),
+            };
+            match store.prepare(id, clock()?, revision)? {
+                Some(request) => request,
+                // Expired or stale at the handoff: REJECTED by the kernel.
+                None => return Ok(Settled::Terminal),
+            }
+        }
+    };
+    match runtime.exchange(&HumanMessage::Apply {
+        request: dispatched,
+    }) {
+        Ok(HumanResponse::Receipt { receipt }) => {
+            store.finish(&receipt)?;
+            Ok(Settled::Terminal)
+        }
+        Ok(response) => refused(store, id, response, clock),
+        Err(error) => Ok(Settled::Retry(error.to_string())),
+    }
+}
+
+fn refused(
+    store: &mut HumanStore,
+    id: &CommandId,
+    response: HumanResponse,
+    clock: &mut impl FnMut() -> Result<i64>,
+) -> Result<Settled> {
+    match response {
+        HumanResponse::Refused {
+            reason,
+            terminal: true,
+        } => {
+            let detail = reason.unwrap_or_else(|| "runtime refused the command".to_owned());
+            store.refuse(id, &detail, clock()?)?;
+            Ok(Settled::Terminal)
+        }
+        HumanResponse::Refused { reason, .. } => {
+            Ok(Settled::Retry(reason.unwrap_or_else(|| {
+                "runtime could not evaluate the command now".to_owned()
+            })))
+        }
+        _ => Ok(Settled::Retry(
+            "the runtime answered with a response of another kind".to_owned(),
+        )),
+    }
+}
+
+/// A `human.sqlite` failure met during recovery and the command it was met on
+/// (`None`: the pending list itself).
+pub type LedgerFailure = (Option<CommandId>, HostError);
+
+/// Settles every pending command once, oldest first, each on its own: one
+/// command the runtime refuses or cannot reach is recorded or left for the
+/// next run, and the rest are still settled.
+///
+/// # Errors
+///
+/// The ledger failure of the first command whose settlement hit one, with that
+/// command's id (`None` when the pending list itself could not be read) — the
+/// only case in which a caller must not go on.
+pub fn recover_pending(
+    store: &mut HumanStore,
+    principal: &str,
+    runtime: &mut impl HumanTransport,
+    clock: &mut impl FnMut() -> Result<i64>,
+) -> std::result::Result<Vec<(CommandId, Settled)>, LedgerFailure> {
+    let mut outcomes: Vec<(CommandId, Settled)> = Vec::new();
+    loop {
+        let next: Vec<CommandId> = store
+            .pending()
+            .map_err(|error| (None, error))?
+            .into_iter()
+            .filter(|id| outcomes.iter().all(|(done, _)| done != id))
+            .collect();
+        if next.is_empty() {
+            return Ok(outcomes);
+        }
+        for id in next {
+            match settle(store, &id, principal, runtime, clock) {
+                Ok(settled) => outcomes.push((id, settled)),
+                Err(error) => return Err((Some(id), error)),
+            }
+        }
+    }
 }

@@ -1,7 +1,12 @@
 //! Dedicated local human control pipe, separate from execution and telemetry.
 //! Frames provide bounds/CRC; OS peer SID verification provides authentication.
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
-use stock_runtime::human::{HumanReceipt, HumanRequest};
+use stock_runtime::human::{HumanReceipt, HumanRequest, bind_peer};
+use stock_surface::{AccountId, ActorAuth, ActorId, AuthMethod};
+
+use crate::service::{HostError, HostService, Result, Time};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
@@ -9,12 +14,126 @@ pub enum HumanMessage {
     Inspect { request: HumanRequest },
     Apply { request: HumanRequest },
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "response", deny_unknown_fields)]
 pub enum HumanResponse {
-    Revision { revision: u64 },
-    Receipt { receipt: Box<HumanReceipt> },
-    Refused,
+    Revision {
+        revision: u64,
+    },
+    Receipt {
+        receipt: Box<HumanReceipt>,
+    },
+    /// The runtime did not take the command. `terminal` says the runtime read
+    /// its own state and holds no receipt for this command, so the console may
+    /// end the command REJECTED with `reason`; otherwise the runtime could not
+    /// evaluate it now (fenced, stopped, storage fault) and the command stays
+    /// recoverable. An answer without the fields is the non-terminal one.
+    Refused {
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        terminal: bool,
+    },
+}
+
+impl HumanResponse {
+    fn refused(reason: &str, terminal: bool) -> Self {
+        Self::Refused {
+            reason: Some(reason.to_owned()),
+            terminal,
+        }
+    }
+}
+
+/// The refusals after which the runtime is known to hold no receipt for the
+/// command and will not take it: the peer is not the command's actor, the
+/// durable ledger does not show it dispatched, a protective target belongs to
+/// another account, or a draining runtime (which returns any receipt it
+/// already has first). Every other failure — fenced or stopped writer, storage
+/// or clock fault — leaves the command recoverable.
+fn terminal(error: &HostError) -> Option<&'static str> {
+    match error {
+        HostError::Contract(
+            reason @ ("runtime is draining"
+            | "unauthenticated human runtime dispatch"
+            | "human command was not durably received"
+            | "human command lacks matching durable DISPATCHED evidence"
+            | "position belongs to another account"),
+        ) => Some(reason),
+        _ => None,
+    }
+}
+
+fn refused_by(error: &HostError) -> HumanResponse {
+    match terminal(error) {
+        Some(reason) => HumanResponse::refused(reason, true),
+        None => HumanResponse::refused(
+            match error {
+                HostError::Contract(reason) => reason,
+                HostError::Fenced => "HOST_WRITER_FENCED",
+                HostError::Domain(_) => "DURABLE_STATE_FAILED",
+                _ => "RUNTIME_UNAVAILABLE",
+            },
+            false,
+        ),
+    }
+}
+
+/// The runtime's answer to one human message from the verified OS principal
+/// `principal`, over a pipe that serves `accounts`. The pipe server calls
+/// exactly this; it has no Windows dependency so its decisions are tested
+/// in-process.
+pub fn answer(
+    host: &mut HostService,
+    accounts: &BTreeSet<AccountId>,
+    message: &HumanMessage,
+    principal: &str,
+    now: Time,
+) -> Result<HumanResponse> {
+    let auth = ActorAuth::new(
+        ActorId::new(principal)?,
+        AuthMethod::WindowsSid,
+        principal,
+        now.unix_ns,
+    )?;
+    let (HumanMessage::Inspect { request } | HumanMessage::Apply { request }) = message;
+    if !bind_peer(request, &auth) {
+        return Ok(HumanResponse::refused(
+            "verified IPC peer does not own the command's actor provenance",
+            true,
+        ));
+    }
+    // Account-scoped commands act on the account they name; DRAIN and STOP act
+    // on this whole process whichever served account they are recorded under
+    // (`stock_runtime::human::HumanEffect`).
+    let served = accounts.contains(&request.account);
+    Ok(match message {
+        HumanMessage::Inspect { .. } if !served => {
+            HumanResponse::refused("account is not served by this runtime's human pipe", true)
+        }
+        HumanMessage::Inspect { request } => match host.human_revision(request, now) {
+            Ok(revision) => HumanResponse::Revision { revision },
+            Err(error) => refused_by(&error),
+        },
+        // A receipt the runtime already wrote is a fact and is returned even
+        // when the account is no longer served; only a command it never took
+        // is refused.
+        HumanMessage::Apply { request } if !served => match host.human_receipt(request, now) {
+            Ok(Some(receipt)) => HumanResponse::Receipt {
+                receipt: Box::new(receipt),
+            },
+            Ok(None) => {
+                HumanResponse::refused("account is not served by this runtime's human pipe", true)
+            }
+            Err(error) => refused_by(&error),
+        },
+        HumanMessage::Apply { request } => match host.apply_human(request, &auth, now) {
+            Ok(receipt) => HumanResponse::Receipt {
+                receipt: Box::new(receipt),
+            },
+            Err(error) => refused_by(&error),
+        },
+    })
 }
 
 #[cfg(windows)]
@@ -25,7 +144,7 @@ pub mod windows {
     use std::time::Duration;
     use stock_ipc::windows::{Client, Endpoint, PipeIdentities};
     use stock_ipc::{Channel, DecodeEvent, Execution, Frame};
-    use stock_surface::{AccountId, ActorAuth, ActorId, AuthMethod};
+    use stock_surface::AccountId;
     use tokio::sync::{mpsc, oneshot};
     use tokio::time::timeout;
 
@@ -178,38 +297,13 @@ pub mod windows {
             })
         }
         pub fn handle(&self, incoming: Incoming, host: &mut HostService, now: Time) -> Result<()> {
-            let auth = ActorAuth::new(
-                ActorId::new(&incoming.principal)?,
-                AuthMethod::WindowsSid,
+            let response = super::answer(
+                host,
+                &self.accounts,
+                &incoming.message,
                 &incoming.principal,
-                now.unix_ns,
+                now,
             )?;
-            let request = match &incoming.message {
-                HumanMessage::Inspect { request } | HumanMessage::Apply { request } => request,
-            };
-            // Account-scoped commands act on the account they name; DRAIN and
-            // STOP act on this whole process whichever served account they
-            // are recorded under (`stock_runtime::human::HumanEffect`).
-            let response = if !self.accounts.contains(&request.account)
-                || !stock_runtime::human::bind_peer(request, &auth)
-            {
-                HumanResponse::Refused
-            } else {
-                match &incoming.message {
-                    HumanMessage::Inspect { request } => match host.human_revision(request, now) {
-                        Ok(revision) => HumanResponse::Revision { revision },
-                        Err(_) => HumanResponse::Refused,
-                    },
-                    HumanMessage::Apply { request } => {
-                        match host.apply_human(request, &auth, now) {
-                            Ok(receipt) => HumanResponse::Receipt {
-                                receipt: Box::new(receipt),
-                            },
-                            Err(_) => HumanResponse::Refused,
-                        }
-                    }
-                }
-            };
             // A dropped response leaves a durable DISPATCHED command to retry.
             let _ = incoming.reply.send(response);
             Ok(())

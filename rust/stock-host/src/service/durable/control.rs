@@ -169,20 +169,48 @@ impl DurableExecution {
         if self.kind != ServiceKind::Runtime {
             return Err(HostError::Contract("only runtime evaluates humans"));
         }
+        let (state, position) = self
+            .writer
+            .read(|conn| Ok((account(conn, &request.account)?, position(conn, request)?)))?;
+        // A fact about the command, not a storage fault: the console may end
+        // it (`human_ipc::answer`).
+        if position
+            .as_ref()
+            .is_some_and(|p| p.account != request.account)
+        {
+            return Err(HostError::Contract("position belongs to another account"));
+        }
+        Ok(if request.command.target().kind() == EntityKind::Position {
+            position.map_or(0, |p| p.revision)
+        } else {
+            state.map_or(0, |s| s.revision)
+        })
+    }
+    /// The receipt already stored for `request`'s command id, checked against
+    /// the stored intake exactly as a replay in [`Self::apply_human`] is.
+    pub fn human_receipt(&self, request: &HumanRequest) -> Result<Option<HumanReceipt>> {
+        if self.kind != ServiceKind::Runtime {
+            return Err(HostError::Contract("only runtime evaluates humans"));
+        }
         Ok(self.writer.read(|conn| {
-            let state = account(conn, &request.account)?;
-            let position = position(conn, request)?;
-            if position
-                .as_ref()
-                .is_some_and(|p| p.account != request.account)
-            {
-                return Err(invalid("position belongs to another account"));
+            let old: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT request_json,receipt_json FROM human_runtime_receipts WHERE command_id=?1",
+                    [request.command.command_id().as_str()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((original, receipt)) = old else {
+                return Ok(None);
+            };
+            if original != json(request)? {
+                return Err(invalid("runtime command id conflict"));
             }
-            Ok(if request.command.target().kind() == EntityKind::Position {
-                position.map_or(0, |p| p.revision)
-            } else {
-                state.map_or(0, |s| s.revision)
-            })
+            let receipt: HumanReceipt = parse(&receipt)?;
+            if receipt.request != *request {
+                return Err(invalid("runtime receipt identity conflict"));
+            }
+            Ok(Some(receipt))
         })?)
     }
     pub fn apply_human(

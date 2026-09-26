@@ -586,6 +586,18 @@ impl HostService {
         self.durable.human_revision(request)
     }
 
+    /// The receipt the runtime already wrote for `request`, if any. A stored
+    /// request that differs from `request` under the same command id is an
+    /// error, not "no receipt".
+    pub fn human_receipt(
+        &mut self,
+        request: &stock_runtime::human::HumanRequest,
+        now: Time,
+    ) -> Result<Option<stock_runtime::human::HumanReceipt>> {
+        self.guard(now)?;
+        self.durable.human_receipt(request)
+    }
+
     pub fn apply_human(
         &mut self,
         request: &stock_runtime::human::HumanRequest,
@@ -594,6 +606,12 @@ impl HostService {
     ) -> Result<stock_runtime::human::HumanReceipt> {
         self.guard(now)?;
         if self.fsm.state() == ServiceState::Draining {
+            // A receipt already written is returned, never withheld: an ACK
+            // lost before this drain must not read as a command the runtime
+            // refused. Only a command it never took is refused now.
+            if let Some(receipt) = self.durable.human_receipt(request)? {
+                return Ok(receipt);
+            }
             return Err(HostError::Contract("runtime is draining"));
         }
         crate::human::read_dispatched(&self.directory.join("human.sqlite"), request)?;

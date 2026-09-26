@@ -1,10 +1,12 @@
 use rusqlite::{Connection, params};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use stock_domain::{human::HumanCommandState as State, numeric::Fixed, sqlite::LeasePolicy};
 use stock_host::{
-    human::HumanStore,
-    service::{HostService, Time},
+    human::{HumanStore, HumanTransport, Settled, recover_pending, settle},
+    human_ipc::{HumanMessage, HumanResponse, answer},
+    service::{HostError, HostService, Time},
 };
 use stock_runtime::{
     human::{HumanEffect, HumanHandoff, HumanRequest},
@@ -1218,4 +1220,234 @@ fn a_corrupt_control_row_cannot_be_released() {
         .query_row("SELECT engaged FROM kill_switch", [], |r| r.get(0))
         .unwrap();
     assert_eq!(engaged, 1);
+}
+
+// ── console recovery: each pending command is settled on its own ─────────────
+
+/// The runtime's human pipe in-process: the pipe server's own decision
+/// (`human_ipc::answer`) over `accounts`, with exchanges about `unreachable`
+/// failing as a dead pipe would.
+struct Pipe<'a> {
+    host: &'a mut HostService,
+    accounts: BTreeSet<AccountId>,
+    at: i64,
+    unreachable: Option<&'static str>,
+    exchanges: usize,
+}
+impl<'a> Pipe<'a> {
+    fn new(host: &'a mut HostService, accounts: &[&str], at: i64) -> Self {
+        Self {
+            host,
+            accounts: accounts
+                .iter()
+                .map(|a| AccountId::new(*a).unwrap())
+                .collect(),
+            at,
+            unreachable: None,
+            exchanges: 0,
+        }
+    }
+}
+impl HumanTransport for Pipe<'_> {
+    fn exchange(&mut self, message: &HumanMessage) -> stock_host::service::Result<HumanResponse> {
+        self.exchanges += 1;
+        let (HumanMessage::Inspect { request } | HumanMessage::Apply { request }) = message;
+        if self.unreachable == Some(request.command.command_id().as_str()) {
+            return Err(HostError::Contract("human runtime pipe unavailable"));
+        }
+        self.at += 1;
+        answer(
+            self.host,
+            &self.accounts,
+            message,
+            auth().principal(),
+            now(self.at),
+        )
+    }
+}
+fn clock_from(start: i64) -> impl FnMut() -> stock_host::service::Result<i64> {
+    let mut t = start;
+    move || {
+        t += 1;
+        Ok(now(t).unix_ns)
+    }
+}
+fn rejection_of(surface: &HumanStore, id: &str) -> (RejectReason, String) {
+    let record = surface
+        .record(&CommandId::new(id).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.state(), State::Rejected, "{id}");
+    let rejection = record.rejection().unwrap();
+    (rejection.reason(), rejection.detail().to_string())
+}
+fn state_of(surface: &HumanStore, id: &str) -> State {
+    surface
+        .record(&CommandId::new(id).unwrap())
+        .unwrap()
+        .unwrap()
+        .state()
+}
+
+/// A KR command the runtime will never take (its account is not served) and a
+/// US command whose pipe exchange fails are left behind by earlier consoles.
+/// Neither holds back the US kill: the KR ones end REJECTED with the runtime's
+/// reason, the unreachable one stays recoverable, and the kill is applied.
+#[test]
+fn a_stuck_kr_command_does_not_block_a_us_kill() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let kr_pause = request(
+        "kr-pause",
+        "KR-SHADOW-1",
+        reducing(RiskReducing::PauseNewRisk),
+        0,
+    );
+    persist(&mut surface, &kr_pause);
+    dispatch(&mut surface, &kr_pause, 3);
+    let kr_reconcile = request(
+        "kr-reconcile",
+        "KR-SHADOW-1",
+        reducing(RiskReducing::RequestReconcile),
+        0,
+    );
+    persist(&mut surface, &kr_reconcile);
+    let us_unreached = request(
+        "us-pause-unreached",
+        "US-SHADOW-1",
+        reducing(RiskReducing::PauseNewRisk),
+        0,
+    );
+    persist(&mut surface, &us_unreached);
+    let us_kill = request(
+        "us-kill",
+        "US-SHADOW-1",
+        reducing(RiskReducing::KillActivate),
+        0,
+    );
+    persist(&mut surface, &us_kill);
+
+    let mut pipe = Pipe::new(&mut runtime, &["US-SHADOW-1"], 10);
+    pipe.unreachable = Some("us-pause-unreached");
+    let outcomes = recover_pending(
+        &mut surface,
+        auth().principal(),
+        &mut pipe,
+        &mut clock_from(10),
+    )
+    .unwrap();
+    drop(pipe);
+    let outcome = |id: &str| {
+        outcomes
+            .iter()
+            .find(|(done, _)| done.as_str() == id)
+            .map(|(_, settled)| settled.clone())
+            .unwrap()
+    };
+    assert_eq!(outcome("kr-pause"), Settled::Terminal);
+    assert_eq!(outcome("kr-reconcile"), Settled::Terminal);
+    assert_eq!(outcome("us-kill"), Settled::Terminal);
+    assert!(matches!(outcome("us-pause-unreached"), Settled::Retry(_)));
+
+    for id in ["kr-pause", "kr-reconcile"] {
+        let (reason, detail) = rejection_of(&surface, id);
+        assert_eq!(reason, RejectReason::RuntimeRefused);
+        assert!(detail.contains("not served"), "{detail}");
+    }
+    assert_eq!(state_of(&surface, "us-kill"), State::Applied);
+    assert_eq!(state_of(&surface, "us-pause-unreached"), State::Received);
+    assert!(
+        runtime
+            .account_control(&AccountId::new("US-SHADOW-1").unwrap(), now(20))
+            .unwrap()
+            .kill_engaged
+    );
+    // The KR commands never reached the runtime's book.
+    assert_eq!(
+        count(&temp.db("runtime.sqlite"), "human_runtime_receipts"),
+        1
+    );
+}
+
+/// A RECEIVED command whose TTL ran out is expired by the console itself: the
+/// kernel's own dispatch check, no runtime exchange at all.
+#[test]
+fn an_expired_received_command_is_expired_locally() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let req = request("stale-kill", "KR", reducing(RiskReducing::KillActivate), 0);
+    persist(&mut surface, &req);
+    let mut pipe = Pipe::new(&mut runtime, &["KR"], 200);
+    let settled = settle(
+        &mut surface,
+        req.command.command_id(),
+        auth().principal(),
+        &mut pipe,
+        &mut clock_from(150),
+    )
+    .unwrap();
+    assert_eq!(settled, Settled::Terminal);
+    assert_eq!(pipe.exchanges, 0, "the runtime was not asked");
+    drop(pipe);
+    assert_eq!(
+        rejection_of(&surface, "stale-kill").0,
+        RejectReason::Expired
+    );
+    assert_eq!(count(&temp.db("runtime.sqlite"), "kill_switch"), 0);
+}
+
+/// A draining runtime refuses a command it never took — which then ends
+/// REJECTED — but returns the receipt of one it already applied (a lost ACK is
+/// not a refusal). The next boot takes a later STOP.
+#[test]
+fn a_draining_runtime_refuses_a_queued_command_and_a_later_stop_goes_through() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let drain = request("drain", "KR", reducing(RiskReducing::Drain), 0);
+    persist(&mut surface, &drain);
+    let drain = dispatch(&mut surface, &drain, 3);
+    let kill = request("queued-kill", "KR", reducing(RiskReducing::KillActivate), 0);
+    persist(&mut surface, &kill);
+    dispatch(&mut surface, &kill, 3);
+    // The DRAIN reached the runtime; its ACK did not reach the console.
+    let drained = runtime.apply_human(&drain, &auth(), now(4)).unwrap();
+    assert_eq!(drained.result, Ok(HumanEffect::Drain));
+    assert_eq!(runtime.snapshot().lifecycle_state, ServiceState::Draining);
+
+    let mut pipe = Pipe::new(&mut runtime, &["KR"], 10);
+    let outcomes = recover_pending(
+        &mut surface,
+        auth().principal(),
+        &mut pipe,
+        &mut clock_from(10),
+    )
+    .unwrap();
+    drop(pipe);
+    assert!(outcomes.iter().all(|(_, s)| *s == Settled::Terminal));
+    assert_eq!(state_of(&surface, "drain"), State::Applied);
+    let (reason, detail) = rejection_of(&surface, "queued-kill");
+    assert_eq!(reason, RejectReason::RuntimeRefused);
+    assert_eq!(detail, "runtime is draining");
+    assert_eq!(count(&temp.db("runtime.sqlite"), "kill_switch"), 0);
+
+    drop(runtime);
+    let mut runtime = temp.runtime(20);
+    let stop = request("stop", "KR", reducing(RiskReducing::Stop), 0);
+    persist(&mut surface, &stop);
+    let mut pipe = Pipe::new(&mut runtime, &["KR"], 30);
+    let settled = settle(
+        &mut surface,
+        stop.command.command_id(),
+        auth().principal(),
+        &mut pipe,
+        &mut clock_from(30),
+    )
+    .unwrap();
+    drop(pipe);
+    assert_eq!(settled, Settled::Terminal);
+    assert_eq!(state_of(&surface, "stop"), State::Applied);
+    assert_eq!(runtime.snapshot().lifecycle_state, ServiceState::Draining);
 }
