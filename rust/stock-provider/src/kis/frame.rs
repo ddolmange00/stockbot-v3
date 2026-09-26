@@ -1,5 +1,6 @@
 //! KIS realtime frame parser — `H0STCNT0` (KRX trade), `H0NXCNT0` (NXT trade),
-//! `H0STASP0` (KRX book) and `HDFSCNT0` (overseas trade).
+//! `H0STASP0` (KRX book), `HDFSCNT0` (overseas trade) and `HDFSASP0` (US
+//! level-1 book).
 //!
 //! # Wire shape
 //!
@@ -55,7 +56,8 @@ use stock_domain::time::Pit4;
 
 use crate::error::ProviderError;
 use crate::kis::fields::{
-    NXT_TRADE_FIELDS, OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT,
+    NXT_TRADE_FIELDS, OVERSEAS_QUOTE_FIELDS, OVERSEAS_QUOTE_LEGACY_FIELD_COUNT,
+    OVERSEAS_QUOTE_LEGACY_SCHEMA, OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT,
     OVERSEAS_TRADE_LEGACY_SCHEMA, QUOTE_FIELDS, TRADE_FIELDS, index_of,
 };
 
@@ -67,6 +69,10 @@ pub const NXT_TRADE_TR_ID: &str = "H0NXCNT0";
 pub const QUOTE_TR_ID: &str = "H0STASP0";
 /// Overseas trade (해외주식 체결) TR id.
 pub const OVERSEAS_TRADE_TR_ID: &str = "HDFSCNT0";
+/// Overseas book (해외주식 실시간호가, US level 1) TR id.
+pub const OVERSEAS_QUOTE_TR_ID: &str = "HDFSASP0";
+/// Columns in one current-schema `HDFSASP0` record.
+pub const OVERSEAS_QUOTE_FIELD_COUNT: usize = OVERSEAS_QUOTE_FIELDS.len();
 /// Columns in one `H0STCNT0` record.
 pub const TRADE_FIELD_COUNT: usize = TRADE_FIELDS.len();
 /// Columns in one `H0NXCNT0` record.
@@ -126,6 +132,18 @@ const O_LOCAL_TIME: usize = index_of(&OVERSEAS_TRADE_FIELDS, "XHMS");
 const O_LAST: usize = index_of(&OVERSEAS_TRADE_FIELDS, "LAST");
 const O_TRADE_VOLUME: usize = index_of(&OVERSEAS_TRADE_FIELDS, "EVOL");
 const O_ACC_VOLUME: usize = index_of(&OVERSEAS_TRADE_FIELDS, "TVOL");
+
+// --- HDFSASP0 column indices, derived by name at compile time --------------
+const OQ_SYMBOL: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "symb");
+const OQ_SCALE: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "zdiv");
+const OQ_LOCAL_DATE: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "xymd");
+const OQ_LOCAL_TIME: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "xhms");
+const OQ_TOTAL_BID_SIZE: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "bvol");
+const OQ_TOTAL_ASK_SIZE: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "avol");
+const OQ_BID_PRICE: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "pbid1");
+const OQ_ASK_PRICE: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "pask1");
+const OQ_BID_SIZE: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "vbid1");
+const OQ_ASK_SIZE: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "vask1");
 
 // --- H0STASP0 column indices, derived by name at compile time --------------
 const Q_SYMBOL: usize = index_of(&QUOTE_FIELDS, "MKSC_SHRN_ISCD");
@@ -637,6 +655,89 @@ impl OverseasTradeFrame {
     }
 }
 
+/// One decoded current-schema `HDFSASP0` record — an overseas level-1 book.
+///
+/// One level each side, as KIS publishes it for US listings. Prices are at
+/// the frame's own `zdiv`, sizes are counts; a `0` size is a padded (absent)
+/// side, which [`crate::quote`] decides, not this parser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverseasQuoteFrame {
+    instrument_id: InstrumentId,
+    market: MarketId,
+    price_scale: u8,
+    local_date: String,
+    time_of_day: TimeOfDay,
+    bid: RawLevel,
+    ask: RawLevel,
+    total_bid_size: Fixed,
+    total_ask_size: Fixed,
+    pit: StreamPit,
+    raw: Vec<String>,
+}
+
+impl OverseasQuoteFrame {
+    /// `symb` — the venue symbol as published.
+    pub const fn instrument_id(&self) -> &InstrumentId {
+        &self.instrument_id
+    }
+
+    /// Always [`MarketId::Us`] for this feed.
+    pub const fn market(&self) -> MarketId {
+        self.market
+    }
+
+    /// Venue tag of the channel, as on [`OverseasTradeFrame::venue`].
+    pub const fn venue(&self) -> &'static str {
+        VENUE_OVERSEAS
+    }
+
+    /// `zdiv` — decimal places both prices are quoted with.
+    pub const fn price_scale(&self) -> u8 {
+        self.price_scale
+    }
+
+    /// `xymd` — local date, `YYYYMMDD`, verbatim.
+    pub fn local_date(&self) -> &str {
+        &self.local_date
+    }
+
+    /// `xhms` — local time of the book.
+    pub const fn time_of_day(&self) -> TimeOfDay {
+        self.time_of_day
+    }
+
+    /// `pbid1` / `vbid1`.
+    pub const fn bid(&self) -> RawLevel {
+        self.bid
+    }
+
+    /// `pask1` / `vask1`.
+    pub const fn ask(&self) -> RawLevel {
+        self.ask
+    }
+
+    /// `bvol` — total resting bid size.
+    pub const fn total_bid_size(&self) -> Fixed {
+        self.total_bid_size
+    }
+
+    /// `avol` — total resting ask size.
+    pub const fn total_ask_size(&self) -> Fixed {
+        self.total_ask_size
+    }
+
+    /// The three stream clocks; `occurred_at_ns` is `xhms` on the venue's
+    /// [`SessionClock`].
+    pub const fn pit(&self) -> StreamPit {
+        self.pit
+    }
+
+    /// All 16 columns verbatim.
+    pub fn raw(&self) -> &[String] {
+        &self.raw
+    }
+}
+
 /// Venue tag of a KRX frame.
 pub const VENUE_KRX: &str = "KRX";
 /// Venue tag of an NXT frame.
@@ -655,6 +756,8 @@ pub enum KisRecord {
     Quote(Box<KisQuoteFrame>),
     /// `HDFSCNT0` trade (overseas, current 25-column schema).
     OverseasTrade(Box<OverseasTradeFrame>),
+    /// `HDFSASP0` level-1 book (overseas, current 16-column schema).
+    OverseasQuote(Box<OverseasQuoteFrame>),
 }
 
 /// Decodes one realtime line into its `data_count` records.
@@ -699,6 +802,7 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
         NXT_TRADE_TR_ID => NXT_TRADE_FIELD_COUNT,
         QUOTE_TR_ID => QUOTE_FIELD_COUNT,
         OVERSEAS_TRADE_TR_ID => OVERSEAS_TRADE_FIELD_COUNT,
+        OVERSEAS_QUOTE_TR_ID => OVERSEAS_QUOTE_FIELD_COUNT,
         other => {
             return Err(ProviderError::Unsupported {
                 tr: other.to_string(),
@@ -743,6 +847,22 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
         });
     }
 
+    if tr == OVERSEAS_QUOTE_TR_ID
+        && fields.len()
+            == count
+                .checked_mul(OVERSEAS_QUOTE_LEGACY_FIELD_COUNT)
+                .ok_or(ProviderError::Overflow("parse_frame::legacy_fields"))?
+    {
+        return Err(ProviderError::UnsupportedSchema {
+            tr: tr.to_string(),
+            schema: OVERSEAS_QUOTE_LEGACY_SCHEMA.to_string(),
+            reason: format!(
+                "{OVERSEAS_QUOTE_LEGACY_FIELD_COUNT} columns per record; this build decodes the \
+                 current {OVERSEAS_QUOTE_FIELD_COUNT}-column schema and will not shift indices"
+            ),
+        });
+    }
+
     if fields.len() != expected {
         return Err(ProviderError::Malformed {
             tr: tr.to_string(),
@@ -762,6 +882,9 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
             QUOTE_TR_ID => KisRecord::Quote(Box::new(parse_quote(chunk, clock)?)),
             OVERSEAS_TRADE_TR_ID => {
                 KisRecord::OverseasTrade(Box::new(parse_overseas_trade(chunk, clock)?))
+            }
+            OVERSEAS_QUOTE_TR_ID => {
+                KisRecord::OverseasQuote(Box::new(parse_overseas_quote(chunk, clock)?))
             }
             // `field_count` was resolved from the same match above.
             other => {
@@ -881,6 +1004,43 @@ fn parse_overseas_trade(
         price,
         trade_volume,
         accumulated_volume,
+        pit: StreamPit::stream(occurred_at_ns, clock.ingested_at_ns()),
+        raw: fields.iter().map(|f| (*f).to_string()).collect(),
+    })
+}
+
+fn parse_overseas_quote(
+    fields: &[&str],
+    clock: SessionClock,
+) -> Result<OverseasQuoteFrame, ProviderError> {
+    let tr = OVERSEAS_QUOTE_TR_ID;
+    let instrument_id = instrument(tr, fields[OQ_SYMBOL])?;
+    let price_scale = overseas_scale(tr, fields[OQ_SCALE])?;
+    let local_date = date_string(tr, "xymd", fields[OQ_LOCAL_DATE])?;
+    let time_of_day = TimeOfDay::parse(tr, "xhms", fields[OQ_LOCAL_TIME])?;
+    // Sizes are counts, not money: no zdiv scaling.
+    let level = |price: usize, price_name: &str, size: usize, size_name: &str| {
+        Ok::<RawLevel, ProviderError>(RawLevel {
+            price: decimal(tr, price_name, fields[price], price_scale)?,
+            size: decimal(tr, size_name, fields[size], 0)?,
+        })
+    };
+    let bid = level(OQ_BID_PRICE, "pbid1", OQ_BID_SIZE, "vbid1")?;
+    let ask = level(OQ_ASK_PRICE, "pask1", OQ_ASK_SIZE, "vask1")?;
+    let total_bid_size = decimal(tr, "bvol", fields[OQ_TOTAL_BID_SIZE], 0)?;
+    let total_ask_size = decimal(tr, "avol", fields[OQ_TOTAL_ASK_SIZE], 0)?;
+    let occurred_at_ns = clock.occurred_at_ns(tr, time_of_day)?;
+
+    Ok(OverseasQuoteFrame {
+        instrument_id,
+        market: MarketId::Us,
+        price_scale,
+        local_date,
+        time_of_day,
+        bid,
+        ask,
+        total_bid_size,
+        total_ask_size,
         pit: StreamPit::stream(occurred_at_ns, clock.ingested_at_ns()),
         raw: fields.iter().map(|f| (*f).to_string()).collect(),
     })

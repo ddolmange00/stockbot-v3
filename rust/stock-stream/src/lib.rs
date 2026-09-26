@@ -19,6 +19,9 @@
 //! | [`pipeline`] | [`stock_lake`] | what is committed in a partition |
 //! | [`quotes`] | [`stock_provider::quote`] · [`stock_lake`] | (end-of-second book rows, this crate) |
 //! | [`hot`] | [`stock_feed::alloc`] | which instruments may hold a scarce subscription |
+//! | [`hot_demand`] | [`stock_feed::alloc`] | (the runtime's HOT demand document, read here, written by `stock-host`) |
+//! | [`schedule`] | [`stock_data::calendar`] | which market session is live, in its own zone |
+//! | [`collector`] | all of the above | (the supervised multi-market, multi-day run) |
 //! | [`config`] | [`stock_domain`] · [`stock_data::calendar`] | identity, market, session zone |
 //!
 //! # Data flow
@@ -59,12 +62,15 @@
 #![warn(missing_docs)]
 
 pub mod auth;
+pub mod collector;
 pub mod config;
 pub mod error;
 pub mod facts;
 pub mod hot;
+pub mod hot_demand;
 pub mod pipeline;
 pub mod quotes;
+pub mod schedule;
 pub mod session;
 
 pub use error::StreamError;

@@ -266,6 +266,136 @@ async fn target_changes_unsubscribe_then_subscribe_the_difference() {
     );
 }
 
+/// A KIS acknowledgement of a request for `tr_key` on `H0STCNT0`.
+fn ack(tr_key: &str, rt_cd: &str, msg_cd: &str) -> String {
+    format!(
+        r#"{{"header":{{"tr_id":"H0STCNT0","tr_key":"{tr_key}","encrypt":"N"}},"body":{{"rt_cd":"{rt_cd}","msg_cd":"{msg_cd}","msg1":"provider text"}}}}"#
+    )
+}
+
+/// Waits for the first `Acknowledged` event, passing everything else.
+async fn next_ack(events: &mut mpsc::Receiver<SessionEvent>) -> SessionEvent {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
+            Ok(Some(event @ SessionEvent::Acknowledged { .. })) => return event,
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the session stopped"),
+            Err(_) => panic!("no acknowledgement within the timeout"),
+        }
+    }
+}
+
+/// GPT-AUTO-CHECK B-0016: a feed is held when KIS accepts it, not when the
+/// request leaves the socket.
+#[tokio::test]
+async fn a_feed_is_held_only_once_acknowledged() {
+    let mut server = MockWs::start().await;
+    let (_targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, mut events_rx) = mpsc::channel(64);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let session = KisWsSession::new(fast_config(server.url()), fixed_approval());
+    let metrics = session.metrics();
+    tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
+
+    let sent = server.next_text().await.expect("subscribe");
+    assert!(sent.contains("\"tr_type\":\"1\""), "{sent}");
+    assert!(
+        common::wait_until(|| metrics.pending() == 1, Duration::from_secs(5)).await,
+        "the request is pending"
+    );
+    assert_eq!(metrics.held(), 0, "sent is not held");
+
+    server.push(ack("005930", "0", "OPSP0000"));
+    assert_eq!(
+        next_ack(&mut events_rx).await,
+        SessionEvent::Acknowledged {
+            action: SubscribeAction::Subscribe,
+            subscription: subscription("H0STCNT0", "005930"),
+            accepted: true,
+            msg_cd: Some("OPSP0000".to_string()),
+        }
+    );
+    assert_eq!((metrics.held(), metrics.pending()), (1, 0));
+}
+
+/// GPT-AUTO-CHECK B-0016, the cap=1 case: the one slot is held by `005930`;
+/// the targets move to `000660`, so `005930` is released and `000660`
+/// claimed. KIS refuses the **unsubscribe**. That is not a refused subscribe
+/// of anything, the slot is not free, and the connection's view of its
+/// capacity cannot be trusted any more: the session reports the refused
+/// unsubscribe as exactly that, reconnects, and the new connection holds the
+/// targets only — never the feed it failed to release.
+#[tokio::test]
+async fn a_refused_unsubscribe_keeps_the_slot_and_reconnects_to_the_targets() {
+    let mut server = MockWs::start().await;
+    let (targets_tx, targets_rx) = watch::channel(vec![subscription("H0STCNT0", "005930")]);
+    let (events_tx, mut events_rx) = mpsc::channel(256);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let session = KisWsSession::new(fast_config(server.url()), fixed_approval());
+    let metrics = session.metrics();
+    tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
+
+    server.next_text().await.expect("subscribe 005930");
+    server.push(ack("005930", "0", "OPSP0000"));
+    next_ack(&mut events_rx).await;
+    assert_eq!(metrics.held(), 1);
+
+    targets_tx
+        .send(vec![subscription("H0STCNT0", "000660")])
+        .expect("targets updated");
+    let diff = server.take_text(2).await;
+    assert!(
+        diff[0].contains("\"tr_type\":\"2\"") && diff[0].contains("005930"),
+        "{diff:?}"
+    );
+    assert!(
+        diff[1].contains("\"tr_type\":\"1\"") && diff[1].contains("000660"),
+        "{diff:?}"
+    );
+    // Still held: the unsubscribe has not been answered.
+    assert_eq!(metrics.held(), 1);
+
+    server.push(ack("005930", "1", "OPSP0003"));
+    assert_eq!(
+        next_ack(&mut events_rx).await,
+        SessionEvent::Acknowledged {
+            action: SubscribeAction::Unsubscribe,
+            subscription: subscription("H0STCNT0", "005930"),
+            accepted: false,
+            msg_cd: Some("OPSP0003".to_string()),
+        },
+        "a refused unsubscribe is reported as one, not as a refused subscribe"
+    );
+
+    // The connection is replaced, and the new one asks for the targets only.
+    let mut disconnected = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !disconnected && tokio::time::Instant::now() < deadline {
+        if let Ok(Some(SessionEvent::Disconnected { category })) =
+            tokio::time::timeout(Duration::from_secs(1), events_rx.recv()).await
+        {
+            assert_eq!(category, "unsubscribe refused");
+            disconnected = true;
+        }
+    }
+    assert!(disconnected, "the connection is closed after the refusal");
+    let resubscribed = server.next_text().await.expect("subscribe after reconnect");
+    assert!(
+        resubscribed.contains("\"tr_type\":\"1\"") && resubscribed.contains("000660"),
+        "{resubscribed}"
+    );
+    assert!(server.connections() >= 2);
+    assert_eq!(metrics.refused(), 1);
+    // Nothing else was asked for on the new connection: no request for the
+    // feed the old one failed to release.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), server.next_text())
+            .await
+            .is_err(),
+        "only the target is subscribed on the new connection"
+    );
+}
+
 // --- 3. keepalive ----------------------------------------------------------
 
 #[test]

@@ -1,0 +1,1407 @@
+//! The supervised collector: `stock-stream <state-dir> …`, a long-lived child
+//! of `stockctl` that serves every configured market's sessions in turn.
+//!
+//! ```text
+//!  stockctl ──stdin {"request":"HEALTH"|"DRAIN"|"STOP"}──▶ stock-stream <state-dir>
+//!           ◀──stdout one JSON snapshot per change / per HEALTH──
+//!
+//!  loop:  schedule::plan(now)          (KR 08:50–15:40 KST, US 09:20–16:10 ET)
+//!         ├─ no window: idle, no socket, until the next window or a control
+//!         └─ a window:  SessionSpec(market, date) ─▶ Pipeline + LakeWriter (+ QuoteWriter)
+//!                       HotSet(market, cap 40) ◀── hot_demand.v1 (runtime) + --symbols
+//!                       KisWsSession ── targets follow the demand, acks decide what is held
+//!                       at the window's end: close the open second, commit, close the socket
+//! ```
+//!
+//! # Why a session per window
+//!
+//! A `Pipeline` is bound to one market and one session date (its session clock
+//! and its partitions are that date's), and the KIS subscription cap belongs
+//! to the connection. KR and US windows never overlap, so each window gets a
+//! fresh pipeline, a fresh HOT set with the whole cap, and a fresh connection;
+//! nothing of one market's day leaks into the next. A restart inside a window
+//! continues the day's partitions: the lake writer seeds itself from the
+//! committed generation.
+//!
+//! # The control channel
+//!
+//! The same stdin/stdout contract the three platform services speak
+//! (`stock_host::local`), so the supervisor's reader consumes it unchanged:
+//! `HEALTH` prints the snapshot, `DRAIN` and `STOP` both end the run the one
+//! way the collector can end — close the socket, close the open second, commit
+//! what is held, exit 0. End of input means the supervisor is gone, and the
+//! collector ends the same way rather than keep a socket and a lake writer
+//! nobody supervises.
+//!
+//! # What health says
+//!
+//! [`CollectorState`] is the collector's own verdict, and only `IDLE` and
+//! `STREAMING` are serving. Every other state is a reason intraday facts are
+//! not arriving, named: the calendar does not know today, the runtime is not
+//! publishing its demand, the socket is not held, the feed went silent, an
+//! open position did not fit under the cap. The snapshot also lists, per
+//! demanded instrument, whether it is subscribed and if not why — what does
+//! not fit is recorded, never dropped in silence.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Serialize;
+use stock_data::calendar::{MarketCalendar, TradingDaySet, UsRuleCalendar};
+use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_feed::alloc::{Demand, DemandReason, KIS_WS_SUBSCRIPTION_CAP_DEFAULT};
+use stock_feed::sequence::SeqState;
+use tokio::sync::{mpsc, watch};
+
+use crate::config::{EnvFile, SessionSpec, StreamCredentials};
+use crate::error::StreamError;
+use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue};
+use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
+use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
+use crate::quotes::{QuoteCommitUnit, QuoteWriter};
+use crate::schedule::{self, Plan, Window};
+use crate::session::{
+    ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SessionMetrics,
+    SubscribeAction, Subscription,
+};
+use crate::wall_clock_ns;
+
+/// Contract string the collector publishes as its `service`.
+pub const SERVICE_CODE: &str = "STOCK_STREAM";
+/// Bounded capacity of the session event channel. Full means the session waits.
+pub const EVENT_CHANNEL_CAPACITY: usize = 2048;
+/// Eviction cooldown handed to the HOT allocator.
+pub const HOT_COOLDOWN_NS: i64 = 30 * 1_000_000_000;
+/// Timeout on the approval exchange.
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the runtime's demand is read again inside a window.
+pub const DEMAND_POLL: Duration = Duration::from_secs(2);
+/// How often an idle collector re-plans even with no window in sight.
+pub const IDLE_RECHECK: Duration = Duration::from_secs(60);
+/// Wait before a session that failed (refused approval, …) is opened again
+/// inside its window.
+pub const SESSION_RETRY: Duration = Duration::from_secs(60);
+/// How long an instrument whose feed KIS refused is held out of the HOT set.
+pub const REFUSAL_HOLD_NS: i64 = 5 * 60 * 1_000_000_000;
+/// How often counters are logged.
+pub const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+
+// ── control ─────────────────────────────────────────────────────────────────
+
+/// A supervisor request, read from stdin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Print the snapshot now.
+    Health,
+    /// `DRAIN` or `STOP`: end the run.
+    Stop,
+    /// End of input: the supervisor is gone. Ends the run like `STOP`.
+    Closed,
+}
+
+/// Reads one control line in the platform's request vocabulary
+/// (`{"request":"HEALTH"}`). `None` for a line that is not a request this
+/// process answers — `RECONCILE` included: the collector reconciles nothing.
+pub fn parse_control(line: &str) -> Option<Control> {
+    let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    match value.get("request")?.as_str()? {
+        "HEALTH" => Some(Control::Health),
+        "DRAIN" | "STOP" => Some(Control::Stop),
+        _ => None,
+    }
+}
+
+/// Reads stdin on its own thread, a line at a time and bounded, as the
+/// platform services do: a blocked read never holds up the session loop.
+fn control_channel() -> mpsc::Receiver<Control> {
+    let (send, receive) = mpsc::channel(16);
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Read};
+        let mut stdin = std::io::stdin().lock();
+        loop {
+            let mut line = Vec::new();
+            match stdin.by_ref().take(65_537).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => {
+                    let _ = send.blocking_send(Control::Closed);
+                    break;
+                }
+                Ok(_) if line.len() > 65_536 => {
+                    eprintln!("control request exceeds 65536 bytes");
+                    let _ = send.blocking_send(Control::Closed);
+                    break;
+                }
+                Ok(_) => match parse_control(&String::from_utf8_lossy(&line)) {
+                    Some(control) => {
+                        if send.blocking_send(control).is_err() {
+                            break;
+                        }
+                    }
+                    None => eprintln!("control request not answered by the collector"),
+                },
+            }
+        }
+    });
+    receive
+}
+
+// ── identity on the wire ──────────────────────────────────────────────────────
+
+/// An instrument id, read as a KIS wire identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireInstrument {
+    /// Market it trades on.
+    pub market: MarketId,
+    /// The ticker KIS subscribes by (six digits for KR).
+    pub ticker: String,
+    /// The US listing venue, when the id named one.
+    pub us_venue: Option<UsVenue>,
+}
+
+/// Reads an instrument id as a wire identity.
+///
+/// Accepted spellings, each of which names its venue or is unambiguous:
+/// `KRX:005930` and `005930` (KR), `NAS:AAPL` / `NYS:KO` / `AMS:…` (US, the
+/// venue spellings [`UsVenue::parse`] takes), and a bare US ticker when the
+/// market is known to be US — its venue must then come from the configured
+/// venue map, or the HOT set refuses it. Anything else is refused, never
+/// guessed: the wrong key subscribes to another security.
+///
+/// # Errors
+///
+/// [`StreamError::UnsupportedTarget`] for an id that names no wire identity,
+/// or names one of another market than `market`.
+pub fn wire_instrument(id: &str, market: Option<MarketId>) -> Result<WireInstrument, StreamError> {
+    let id = id.trim();
+    let refused = |reason: String| StreamError::UnsupportedTarget { reason };
+    let wire = match id.split_once(':') {
+        Some((venue, ticker)) if venue.eq_ignore_ascii_case("KRX") => WireInstrument {
+            market: MarketId::Kr,
+            ticker: ticker.trim().to_ascii_uppercase(),
+            us_venue: None,
+        },
+        Some((venue, ticker)) => WireInstrument {
+            market: MarketId::Us,
+            ticker: ticker.trim().to_ascii_uppercase(),
+            us_venue: Some(UsVenue::parse(venue).map_err(|_| {
+                refused(format!(
+                    "{id:?} names venue {venue:?}, which is not KRX or a US venue"
+                ))
+            })?),
+        },
+        None => {
+            let six_digits = id.len() == 6 && id.bytes().all(|byte| byte.is_ascii_digit());
+            let market = match market {
+                Some(market) => market,
+                None if six_digits => MarketId::Kr,
+                None => {
+                    return Err(refused(format!(
+                        "{id:?} names no venue; spell it KRX:<code> or <NAS|NYS|AMS>:<ticker>"
+                    )));
+                }
+            };
+            WireInstrument {
+                market,
+                ticker: id.to_ascii_uppercase(),
+                us_venue: None,
+            }
+        }
+    };
+    if let Some(expected) = market
+        && expected != wire.market
+    {
+        return Err(refused(format!(
+            "{id:?} is a {} instrument, demanded for {}",
+            wire.market.code(),
+            expected.code()
+        )));
+    }
+    if wire.ticker.is_empty() {
+        return Err(refused(format!("{id:?} names no ticker")));
+    }
+    Ok(wire)
+}
+
+/// Reads a US venue map file: a JSON object `{"AAPL": "NAS", "KO": "NYS"}`.
+///
+/// # Errors
+///
+/// [`StreamError::Config`] for an unreadable or malformed file, or a venue
+/// [`UsVenue::parse`] refuses.
+pub fn load_us_venues(path: &Path) -> Result<BTreeMap<String, UsVenue>, StreamError> {
+    let refused = |reason: String| StreamError::Config {
+        field: "--us-venues",
+        reason,
+    };
+    let bytes =
+        std::fs::read(path).map_err(|error| refused(format!("{}: {error}", path.display())))?;
+    let raw: BTreeMap<String, String> = serde_json::from_slice(&bytes)
+        .map_err(|error| refused(format!("not a ticker → venue object: {error}")))?;
+    raw.into_iter()
+        .map(|(ticker, venue)| Ok((ticker.trim().to_ascii_uppercase(), UsVenue::parse(&venue)?)))
+        .collect()
+}
+
+// ── health ────────────────────────────────────────────────────────────────────
+
+/// The collector's own verdict on its feed. Only [`CollectorState::Idle`] and
+/// [`CollectorState::Streaming`] are serving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CollectorState {
+    /// No session window is open, or one is and nothing is demanded HOT: no
+    /// socket is held, by design.
+    Idle,
+    /// A window is open and demands are waiting for their acknowledgements.
+    Connecting,
+    /// A window is open, feeds are held and data arrives.
+    Streaming,
+    /// Feeds are held and nothing has arrived for the tracker's tolerance.
+    FeedStale,
+    /// No window can be planned: a market's calendar has no verdict for the
+    /// date in question.
+    CalendarUnknown,
+    /// A window is open and the runtime has published no demand.
+    DemandMissing,
+    /// The demand is older than its tolerance; the last one is followed.
+    DemandStale,
+    /// The demand file cannot be read; the last good one is followed.
+    DemandInvalid,
+    /// An open position or working order has no feed: capital unwatched.
+    CapacityBreach,
+    /// The websocket session ended with a failure and is retried.
+    SessionFailed,
+}
+
+/// Everything [`collector_state`] judges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StateInputs {
+    /// A session window is open.
+    pub in_window: bool,
+    /// A market's calendar has no verdict where a window was looked for.
+    pub calendar_unknown: bool,
+    /// The demand's standing.
+    pub demand: DemandStanding,
+    /// Wire subscriptions the HOT set wants held.
+    pub wanted: usize,
+    /// Wire subscriptions the connection holds by acknowledgement.
+    pub held: u64,
+    /// The pipeline's sequence tracker reports the feed stale.
+    pub feed_stale: bool,
+    /// A protective instrument was left without a feed.
+    pub capacity_breach: bool,
+    /// The session task ended in failure and waits for its retry.
+    pub session_failed: bool,
+}
+
+/// Where the runtime's demand stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DemandStanding {
+    /// No `hot_demand.v1.json` exists.
+    #[default]
+    Missing,
+    /// The last read failed; the last good document is followed.
+    Invalid,
+    /// Older than [`HOT_DEMAND_STALE_NS`].
+    Stale,
+    /// Current.
+    Fresh,
+}
+
+/// The collector's state from what it observes. Pure.
+pub fn collector_state(inputs: StateInputs) -> CollectorState {
+    if !inputs.in_window {
+        return if inputs.calendar_unknown {
+            CollectorState::CalendarUnknown
+        } else {
+            CollectorState::Idle
+        };
+    }
+    if inputs.session_failed {
+        return CollectorState::SessionFailed;
+    }
+    if inputs.capacity_breach {
+        return CollectorState::CapacityBreach;
+    }
+    match inputs.demand {
+        DemandStanding::Missing => return CollectorState::DemandMissing,
+        DemandStanding::Invalid => return CollectorState::DemandInvalid,
+        DemandStanding::Stale => return CollectorState::DemandStale,
+        DemandStanding::Fresh => {}
+    }
+    if inputs.wanted == 0 {
+        return CollectorState::Idle;
+    }
+    if inputs.held == 0 {
+        return CollectorState::Connecting;
+    }
+    if inputs.feed_stale {
+        return CollectorState::FeedStale;
+    }
+    CollectorState::Streaming
+}
+
+/// A session window, as published.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WindowView {
+    /// Market.
+    pub market: MarketId,
+    /// Exchange-local date.
+    pub date: String,
+    /// Early close that day.
+    pub early_close: bool,
+    /// Socket opens, Unix ns.
+    pub start_ns: i64,
+    /// Socket closes, Unix ns.
+    pub end_ns: i64,
+}
+
+impl From<&Window> for WindowView {
+    fn from(window: &Window) -> WindowView {
+        WindowView {
+            market: window.market,
+            date: window.date_iso(),
+            early_close: window.early_close,
+            start_ns: window.start_ns,
+            end_ns: window.end_ns,
+        }
+    }
+}
+
+/// A market and date without a calendar verdict.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnknownView {
+    /// Market.
+    pub market: MarketId,
+    /// Exchange-local date.
+    pub date: String,
+}
+
+/// The runtime's demand, as read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DemandView {
+    /// Standing.
+    pub standing: DemandStanding,
+    /// `produced_at_ns` of the document followed.
+    pub produced_at_ns: Option<i64>,
+    /// Who wrote it.
+    pub producer: Option<String>,
+    /// Entries per market code.
+    pub entries: BTreeMap<String, usize>,
+    /// Entries for a market this collector does not serve.
+    pub unserved: usize,
+    /// Instruments the producer could not place in a market.
+    pub unplaced: usize,
+    /// Why the last read failed.
+    pub error: Option<String>,
+}
+
+/// One demanded instrument's standing in the active session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DemandLine {
+    /// The id the demand named.
+    pub instrument_id: String,
+    /// The ticker it subscribes by, when it has one.
+    pub wire: Option<String>,
+    /// The allocator reason.
+    pub reason: DemandReason,
+    /// `SUBSCRIBED`, `REJECTED`, `UNSUPPORTED` or `NOT_ALLOCATED`.
+    pub status: &'static str,
+    /// Why, when it is not subscribed.
+    pub detail: Option<String>,
+}
+
+/// The HOT set of the active session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct HotView {
+    /// Wire subscriptions the targets hold.
+    pub wire_units: usize,
+    /// The cap.
+    pub limit: usize,
+    /// Per demanded instrument.
+    pub demands: Vec<DemandLine>,
+    /// Protective instruments without a feed.
+    pub capacity_breach: Vec<String>,
+}
+
+/// What the connection holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct WireView {
+    /// Held by acknowledgement.
+    pub held: u64,
+    /// Sent, not yet acknowledged.
+    pub pending: u64,
+    /// Refused by KIS, over the session.
+    pub refused: u64,
+    /// Reconnects scheduled, over the session.
+    pub reconnects: u64,
+}
+
+/// One snapshot, printed on change and on every `HEALTH`.
+///
+/// No timestamp of its own, like the read model's: when it was seen is the
+/// supervisor's fact (`ChildMeta::last_snapshot_ns`), and a document that
+/// changed every tick would make "on change" mean always.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CollectorSnapshot {
+    /// Always [`SERVICE_CODE`].
+    pub service: &'static str,
+    /// `STARTING` while it serves (no readiness is declared for it),
+    /// `DRAINING` while it closes its last window, then `STOPPED`.
+    pub lifecycle_state: &'static str,
+    /// No readiness conditions are declared for the collector.
+    pub readiness_declared: bool,
+    /// No execution transport exists here.
+    pub execution_connected: bool,
+    /// The credential has no account field: nothing here can order.
+    pub broker_write_capable: bool,
+    /// The collector's verdict.
+    pub collector_state: CollectorState,
+    /// Markets served.
+    pub markets: Vec<MarketId>,
+    /// The window being served.
+    pub session: Option<WindowView>,
+    /// The next window.
+    pub next_session: Option<WindowView>,
+    /// A second live window, not served (a configuration error).
+    pub overlapping_session: Option<WindowView>,
+    /// Dates without a calendar verdict.
+    pub calendar_unknown: Vec<UnknownView>,
+    /// The runtime's demand.
+    pub demand: DemandView,
+    /// The active session's HOT set.
+    pub hot: Option<HotView>,
+    /// The connection.
+    pub wire: WireView,
+    /// Bar rows committed, this process.
+    pub rows_committed: u64,
+    /// Quote rows committed, this process.
+    pub quote_rows_committed: u64,
+    /// Last failure, safe to show.
+    pub fault: Option<String>,
+}
+
+// ── the collector ─────────────────────────────────────────────────────────────
+
+/// `stock-stream <state-dir> …` options.
+#[derive(Clone, Debug)]
+pub struct CollectorOptions {
+    /// The state directory the supervisor started it in; the runtime's demand
+    /// is read from it.
+    pub state_dir: PathBuf,
+    /// Explicit env file.
+    pub env_file: PathBuf,
+    /// Markets served, each in its own windows.
+    pub markets: Vec<MarketId>,
+    /// Canonical lake root.
+    pub lake_root: Option<PathBuf>,
+    /// The runtime's boot document, for its calendar section.
+    pub calendar: PathBuf,
+    /// Also hold and persist the book of every market served (KRX ten levels, US level 1).
+    pub quotes: bool,
+    /// Operator demands (`ON_DEMAND_UI`), `KRX:005930` / `NAS:AAPL`.
+    pub symbols: Vec<String>,
+    /// Ticker → venue map for bare US tickers.
+    pub us_venues: BTreeMap<String, UsVenue>,
+    /// Connect, subscribe and aggregate; commit nothing.
+    pub dry_run: bool,
+}
+
+/// How a window ended.
+enum Served {
+    Stop,
+    WindowEnded,
+}
+
+/// A running websocket session.
+struct Link {
+    events: mpsc::Receiver<SessionEvent>,
+    shutdown: watch::Sender<bool>,
+    targets: watch::Sender<Vec<Subscription>>,
+    handle: tokio::task::JoinHandle<Result<(), StreamError>>,
+    metrics: std::sync::Arc<SessionMetrics>,
+}
+
+impl Link {
+    async fn close(self) -> Result<(), StreamError> {
+        let _ = self.shutdown.send(true);
+        drop(self.events);
+        match self.handle.await {
+            Ok(Ok(()) | Err(StreamError::EventChannelClosed)) => Ok(()),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(StreamError::Config {
+                field: "session task",
+                reason: "did not finish cleanly".to_string(),
+            }),
+        }
+    }
+}
+
+struct Collector {
+    options: CollectorOptions,
+    credentials: StreamCredentials,
+    kr: TradingDaySet,
+    us: UsRuleCalendar,
+    started_at_ns: i64,
+    lifecycle: &'static str,
+    plan: Plan,
+    demand: Option<HotDemandDocument>,
+    demand_view: DemandView,
+    session: Option<Window>,
+    hot_view: Option<HotView>,
+    wire: WireView,
+    feed_stale: bool,
+    capacity_breach: bool,
+    session_failed: bool,
+    rows_committed: u64,
+    quote_rows_committed: u64,
+    fault: Option<String>,
+    printed: Option<String>,
+}
+
+impl Collector {
+    fn calendars(&self) -> Vec<&dyn MarketCalendar> {
+        self.options
+            .markets
+            .iter()
+            .map(|market| -> &dyn MarketCalendar {
+                match market {
+                    MarketId::Kr => &self.kr,
+                    MarketId::Us => &self.us,
+                }
+            })
+            .collect()
+    }
+
+    fn snapshot(&self) -> CollectorSnapshot {
+        let state = collector_state(StateInputs {
+            in_window: self.session.is_some(),
+            calendar_unknown: !self.plan.unknown.is_empty(),
+            demand: self.demand_view.standing,
+            wanted: self.hot_view.as_ref().map_or(0, |hot| hot.wire_units),
+            held: self.wire.held,
+            feed_stale: self.feed_stale,
+            capacity_breach: self.capacity_breach,
+            session_failed: self.session_failed,
+        });
+        CollectorSnapshot {
+            service: SERVICE_CODE,
+            lifecycle_state: self.lifecycle,
+            readiness_declared: false,
+            execution_connected: false,
+            broker_write_capable: false,
+            collector_state: state,
+            markets: self.options.markets.clone(),
+            session: self.session.as_ref().map(WindowView::from),
+            next_session: self.plan.next.as_ref().map(WindowView::from),
+            overlapping_session: self.plan.overlapping.as_ref().map(WindowView::from),
+            calendar_unknown: self
+                .plan
+                .unknown
+                .iter()
+                .map(|day| UnknownView {
+                    market: day.market,
+                    date: day.date.format("%Y-%m-%d").to_string(),
+                })
+                .collect(),
+            demand: self.demand_view.clone(),
+            hot: self.hot_view.clone(),
+            wire: self.wire,
+            rows_committed: self.rows_committed,
+            quote_rows_committed: self.quote_rows_committed,
+            fault: self.fault.clone(),
+        }
+    }
+
+    /// Prints the snapshot when it changed, or always when asked.
+    fn publish(&mut self, asked: bool) -> Result<(), StreamError> {
+        use std::io::Write;
+        let document =
+            serde_json::to_string(&self.snapshot()).map_err(|_| StreamError::Config {
+                field: "snapshot",
+                reason: "could not be serialized".to_string(),
+            })?;
+        if asked || self.printed.as_deref() != Some(document.as_str()) {
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "{document}")
+                .and_then(|()| stdout.flush())
+                .map_err(|error| StreamError::Io {
+                    path: "<stdout>".to_string(),
+                    kind: error.kind().to_string(),
+                })?;
+            self.printed = Some(document);
+        }
+        Ok(())
+    }
+
+    fn replan(&mut self, now_ns: i64) -> Result<(), StreamError> {
+        let plan = schedule::plan(now_ns, &self.calendars())?;
+        self.plan = plan;
+        Ok(())
+    }
+
+    /// Reads the runtime's demand. A failed read keeps the last good document.
+    fn refresh_demand(&mut self, now_ns: i64) {
+        match HotDemandDocument::read(&self.options.state_dir) {
+            Ok(Some(document)) => {
+                self.demand = Some(document);
+                self.demand_view.error = None;
+                self.demand_view.standing = DemandStanding::Fresh;
+            }
+            Ok(None) => {
+                self.demand = None;
+                self.demand_view.error = None;
+                self.demand_view.standing = DemandStanding::Missing;
+            }
+            Err(error) => {
+                self.demand_view.error = Some(error.to_string());
+                self.demand_view.standing = DemandStanding::Invalid;
+            }
+        }
+        if let Some(document) = &self.demand {
+            if self.demand_view.standing == DemandStanding::Fresh
+                && now_ns.saturating_sub(document.produced_at_ns) > HOT_DEMAND_STALE_NS
+            {
+                self.demand_view.standing = DemandStanding::Stale;
+            }
+            self.demand_view.produced_at_ns = Some(document.produced_at_ns);
+            self.demand_view.producer = Some(document.producer.clone());
+            let mut entries: BTreeMap<String, usize> = BTreeMap::new();
+            let mut unserved = 0;
+            for entry in &document.entries {
+                *entries.entry(entry.market.code().to_string()).or_default() += 1;
+                if !self.options.markets.contains(&entry.market) {
+                    unserved += 1;
+                }
+            }
+            self.demand_view.entries = entries;
+            self.demand_view.unserved = unserved;
+            self.demand_view.unplaced = document.unplaced.len();
+        } else {
+            self.demand_view.produced_at_ns = None;
+            self.demand_view.producer = None;
+            self.demand_view.entries = BTreeMap::new();
+            self.demand_view.unserved = 0;
+            self.demand_view.unplaced = 0;
+        }
+    }
+
+    fn hot_config(&self, market: MarketId) -> HotConfig {
+        match market {
+            MarketId::Kr => HotConfig {
+                include_quote: self.options.quotes,
+                ..HotConfig::kr()
+            },
+            MarketId::Us => HotConfig {
+                include_quote: self.options.quotes,
+                ..HotConfig::us(self.options.us_venues.clone())
+            },
+        }
+    }
+
+    /// One allocation cycle over the runtime's demand and the operator's list
+    /// for `market`, with the per-instrument standing recorded.
+    fn allocate(&mut self, hot: &mut HotSet, now_ns: i64) -> Result<HotUpdate, StreamError> {
+        let market = hot.market();
+        let mut demands: Vec<Demand> = Vec::new();
+        let mut lines: Vec<DemandLine> = Vec::new();
+        // Ticker → the ids that named it, for the per-instrument record.
+        let mut named: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut claims: Vec<(String, DemandReason, Option<String>, i64)> = Vec::new();
+        if let Some(document) = &self.demand {
+            for entry in document.entries.iter().filter(|e| e.market == market) {
+                claims.push((
+                    entry.instrument_id.clone(),
+                    entry.reason,
+                    entry.strategy_id.clone(),
+                    entry.requested_at_ns,
+                ));
+            }
+        }
+        for symbol in &self.options.symbols {
+            if wire_instrument(symbol, None).is_ok_and(|wire| wire.market == market) {
+                // A human request: it may take spare capacity but never push a
+                // trading claim out (IN-0065).
+                claims.push((
+                    symbol.clone(),
+                    DemandReason::OnDemandUi,
+                    None,
+                    self.started_at_ns,
+                ));
+            }
+        }
+        for (instrument_id, reason, strategy_id, requested_at_ns) in claims {
+            let index = lines.len();
+            let mut line = DemandLine {
+                instrument_id: instrument_id.clone(),
+                wire: None,
+                reason,
+                status: "UNSUPPORTED",
+                detail: None,
+            };
+            let wire = wire_instrument(&instrument_id, Some(market)).and_then(|wire| {
+                if let Some(venue) = wire.us_venue {
+                    hot.declare_us_venue(&wire.ticker, venue)?;
+                }
+                let id = InstrumentId::new(wire.ticker.as_str())?;
+                Ok((wire, id))
+            });
+            match wire {
+                Ok((wire, id)) => {
+                    line.wire = Some(wire.ticker.clone());
+                    line.status = "NOT_ALLOCATED";
+                    named.entry(wire.ticker).or_default().push(index);
+                    demands.push(Demand {
+                        instrument_id: id,
+                        reason,
+                        strategy_id,
+                        requested_at_ns,
+                        weight: 1,
+                    });
+                }
+                Err(error) => line.detail = Some(error.to_string()),
+            }
+            lines.push(line);
+        }
+        let update = hot.apply(&demands, now_ns)?;
+        let mut mark = |ticker: &str, status: &'static str, detail: Option<String>| {
+            for index in named.get(ticker).into_iter().flatten() {
+                lines[*index].status = status;
+                lines[*index].detail = detail.clone();
+            }
+        };
+        for granted in &update.allocation.subscribed {
+            mark(granted.instrument_id.as_str(), "SUBSCRIBED", None);
+        }
+        for rejection in &update.allocation.rejected {
+            mark(
+                rejection.instrument_id.as_str(),
+                "REJECTED",
+                Some(rejection.reason.code().to_string()),
+            );
+        }
+        for unsupported in &update.unsupported {
+            mark(
+                unsupported.instrument_id.as_str(),
+                "UNSUPPORTED",
+                Some(unsupported.reason.clone()),
+            );
+        }
+        // Logged when its standing changes, not on every poll: the snapshot
+        // carries the standing all the time.
+        let previous: Vec<DemandLine> = self
+            .hot_view
+            .as_ref()
+            .map(|hot| hot.demands.clone())
+            .unwrap_or_default();
+        for line in lines
+            .iter()
+            .filter(|line| line.status != "SUBSCRIBED" && !previous.contains(line))
+        {
+            tracing::warn!(
+                instrument = %line.instrument_id,
+                reason = line.reason.code(),
+                status = line.status,
+                detail = line.detail.as_deref().unwrap_or(""),
+                "HOT demand without a feed: its intraday facts stay not ready"
+            );
+        }
+        self.capacity_breach = update.capacity_breach.is_some();
+        self.hot_view = Some(HotView {
+            wire_units: update.wire_units(),
+            limit: hot.limit(),
+            demands: lines,
+            capacity_breach: update
+                .capacity_breach
+                .as_ref()
+                .map(|breach| {
+                    breach
+                        .unsubscribed
+                        .iter()
+                        .map(|id| id.as_str().to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        });
+        Ok(update)
+    }
+
+    fn connect(&self, targets: Vec<Subscription>) -> Result<Link, StreamError> {
+        let (targets_tx, targets_rx) = watch::channel::<Vec<Subscription>>(targets);
+        let (events_tx, events) = mpsc::channel::<SessionEvent>(EVENT_CHANNEL_CAPACITY);
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let http = reqwest::Client::builder()
+            .timeout(APPROVAL_TIMEOUT)
+            .build()
+            .map_err(|_| StreamError::ApprovalTransport {
+                stage: "building the http client",
+            })?;
+        // Re-issued on every connect, as the Python reference implementation does.
+        let approval = ApprovalSource::Kis(KisApproval::new(
+            http,
+            self.credentials.rest_base(),
+            self.credentials.app_key().clone(),
+            self.credentials.app_secret().clone(),
+        ));
+        let session = KisWsSession::new(SessionConfig::new(self.credentials.ws_url())?, approval);
+        let metrics = session.metrics();
+        let handle = tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
+        Ok(Link {
+            events,
+            shutdown,
+            targets: targets_tx,
+            handle,
+            metrics,
+        })
+    }
+
+    fn note_wire(&mut self, link: Option<&Link>, pipeline: &Pipeline, now_ns: i64) {
+        self.wire = match link {
+            Some(link) => WireView {
+                held: link.metrics.held(),
+                pending: link.metrics.pending(),
+                refused: link.metrics.refused(),
+                reconnects: link.metrics.reconnects(),
+            },
+            None => WireView::default(),
+        };
+        // Silence is judged inside the trading session only: before the open
+        // and after the close a quiet feed is the market, not an outage.
+        let trading = self.session.as_ref().is_some_and(|window| {
+            let lead = i64::from(schedule::WINDOW_LEAD_MINUTES) * 60 * 1_000_000_000;
+            let lag = i64::from(schedule::WINDOW_LAG_MINUTES) * 60 * 1_000_000_000;
+            now_ns >= window.start_ns + lead && now_ns < window.end_ns - lag
+        });
+        self.feed_stale = trading && matches!(pipeline.sequence_state(), SeqState::Stale { .. });
+    }
+
+    fn commit(
+        &self,
+        pipeline: &mut Pipeline,
+        writer: Option<&mut LakeWriter>,
+        quote_writer: Option<&mut QuoteWriter>,
+        now_ns: i64,
+        force: bool,
+    ) -> Result<(), StreamError> {
+        let units = pipeline.take_ready(now_ns, force)?;
+        commit_bars(pipeline, writer, self.options.dry_run, &units)?;
+        let units = pipeline.take_ready_quotes(now_ns, force)?;
+        commit_quotes(pipeline, quote_writer, self.options.dry_run, &units)
+    }
+
+    /// Serves one window until it ends or a stop arrives.
+    async fn serve(
+        &mut self,
+        window: Window,
+        control: &mut mpsc::Receiver<Control>,
+    ) -> Result<Served, StreamError> {
+        let market = window.market;
+        let spec = SessionSpec::resolve(market, &window.date_iso(), true, window.early_close)?;
+        tracing::info!(market = market.code(), date = %spec.date_iso(), "session window opened");
+        // The flag that subscribes the book is the one that persists it, for
+        // either market's book (KRX `H0STASP0`, US `HDFSASP0`).
+        let persist_quotes = self.options.quotes;
+        let mut pipeline = Pipeline::new(PipelineConfig {
+            persist_quotes,
+            ..PipelineConfig::for_session(spec)
+        })?;
+        let writer_id = format!("stock-stream-{}", std::process::id());
+        let (mut writer, mut quote_writer) = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) => (
+                Some(LakeWriter::new(root.clone(), writer_id.clone())),
+                persist_quotes.then(|| QuoteWriter::new(root.clone(), writer_id)),
+            ),
+            _ => (None, None),
+        };
+        let mut hot = HotSet::new(
+            self.hot_config(market),
+            KIS_WS_SUBSCRIPTION_CAP_DEFAULT,
+            HOT_COOLDOWN_NS,
+        )?;
+        let base_rows = self.rows_committed;
+        let base_quotes = self.quote_rows_committed;
+        self.session = Some(window.clone());
+        self.session_failed = false;
+        let now = wall_clock_ns()?;
+        self.refresh_demand(now);
+        let update = self.allocate(&mut hot, now)?;
+        let mut link = Some(self.connect(update.targets)?);
+        let mut retry_at: Option<tokio::time::Instant> = None;
+        self.note_wire(link.as_ref(), &pipeline, now);
+        self.publish(false)?;
+
+        let remaining = u64::try_from(window.end_ns.saturating_sub(now)).unwrap_or(0);
+        let window_end = tokio::time::sleep(Duration::from_nanos(remaining));
+        tokio::pin!(window_end);
+        let mut poll = tokio::time::interval(DEMAND_POLL);
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut report = tokio::time::interval(REPORT_INTERVAL);
+        report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let outcome = loop {
+            let event = tokio::select! {
+                () = &mut window_end => break Served::WindowEnded,
+                request = control.recv() => match request {
+                    Some(Control::Health) => {
+                        self.publish(true)?;
+                        continue;
+                    }
+                    Some(Control::Stop | Control::Closed) | None => break Served::Stop,
+                },
+                event = next_event(&mut link) => event,
+                () = retry(retry_at) => {
+                    retry_at = None;
+                    self.session_failed = false;
+                    link = Some(self.connect(hot.targets())?);
+                    continue;
+                }
+                _ = poll.tick() => {
+                    let now = wall_clock_ns()?;
+                    if now >= window.end_ns {
+                        break Served::WindowEnded;
+                    }
+                    self.refresh_demand(now);
+                    let before = hot.targets();
+                    let update = self.allocate(&mut hot, now)?;
+                    if update.targets != before
+                        && let Some(link) = &link
+                    {
+                        let _ = link.targets.send(update.targets);
+                    }
+                    pipeline.on_idle(now)?;
+                    self.note_wire(link.as_ref(), &pipeline, now);
+                    self.publish(false)?;
+                    continue;
+                }
+                _ = report.tick() => {
+                    let counters = pipeline.counters();
+                    tracing::info!(
+                        market = market.code(),
+                        frames = counters.frames,
+                        records = counters.records,
+                        bars_finalized = counters.bars_finalized,
+                        rows_committed = counters.rows_committed,
+                        quote_rows_committed = counters.quote_rows_committed,
+                        control_rejected = counters.control_rejected,
+                        held = self.wire.held,
+                        pending = self.wire.pending,
+                        "stock-stream heartbeat"
+                    );
+                    continue;
+                }
+            };
+            let now = wall_clock_ns()?;
+            match event {
+                // The session task ended: a refused approval, or a transport it
+                // gave up on. The window stays open and the session is retried.
+                None => {
+                    if let Some(ended) = link.take()
+                        && let Err(error) = ended.close().await
+                    {
+                        tracing::error!(code = error.code(), "kis session ended: {error}");
+                        self.fault = Some(format!("session: {}", error.code()));
+                    }
+                    self.session_failed = true;
+                    retry_at = Some(tokio::time::Instant::now() + SESSION_RETRY);
+                }
+                Some(SessionEvent::Frame(frame)) => {
+                    // Refusals are acted on from the session's acknowledgement,
+                    // which knows which request was answered.
+                    let _ = pipeline.on_frame(frame.as_str(), now)?;
+                }
+                Some(SessionEvent::Acknowledged {
+                    action,
+                    subscription,
+                    accepted,
+                    msg_cd,
+                }) => {
+                    if !accepted {
+                        tracing::error!(
+                            tr_id = %subscription.tr_id,
+                            tr_key = %subscription.tr_key,
+                            action = action.tr_type(),
+                            msg_cd = msg_cd.as_deref().unwrap_or("<absent>"),
+                            "KIS refused a request"
+                        );
+                    }
+                    if action == SubscribeAction::Subscribe && !accepted {
+                        hot.hold_refused(&subscription, now.saturating_add(REFUSAL_HOLD_NS));
+                        let update = self.allocate(&mut hot, now)?;
+                        if let Some(link) = &link {
+                            let _ = link.targets.send(update.targets);
+                        }
+                    }
+                }
+                Some(
+                    SessionEvent::Idle
+                    | SessionEvent::Disconnected { .. }
+                    | SessionEvent::Reconnecting { .. },
+                ) => pipeline.on_idle(now)?,
+                Some(SessionEvent::Heartbeat) => pipeline.on_transport_keepalive(now)?,
+                Some(SessionEvent::Connected | SessionEvent::Requested { .. }) => {}
+            }
+            self.commit(
+                &mut pipeline,
+                writer.as_mut(),
+                quote_writer.as_mut(),
+                now,
+                false,
+            )?;
+            self.rows_committed = base_rows + pipeline.counters().rows_committed;
+            self.quote_rows_committed = base_quotes + pipeline.counters().quote_rows_committed;
+            self.note_wire(link.as_ref(), &pipeline, now);
+            self.publish(false)?;
+        };
+
+        // The window is over or a stop arrived: close the socket, then close
+        // the open second and write what is held, so the tail of the session
+        // is not lost with the process.
+        if let Some(link) = link.take()
+            && let Err(error) = link.close().await
+        {
+            tracing::error!(code = error.code(), "kis session ended: {error}");
+        }
+        let now = wall_clock_ns()?;
+        pipeline.close_bars_until(now, now)?;
+        self.commit(
+            &mut pipeline,
+            writer.as_mut(),
+            quote_writer.as_mut(),
+            now,
+            true,
+        )?;
+        self.rows_committed = base_rows + pipeline.counters().rows_committed;
+        self.quote_rows_committed = base_quotes + pipeline.counters().quote_rows_committed;
+        tracing::info!(
+            market = market.code(),
+            date = %window.date_iso(),
+            rows_committed = pipeline.counters().rows_committed,
+            quote_rows_committed = pipeline.counters().quote_rows_committed,
+            "session window closed"
+        );
+        self.session = None;
+        self.hot_view = None;
+        self.capacity_breach = false;
+        self.session_failed = false;
+        self.wire = WireView::default();
+        self.feed_stale = false;
+        Ok(outcome)
+    }
+}
+
+async fn next_event(link: &mut Option<Link>) -> Option<SessionEvent> {
+    match link {
+        Some(link) => link.events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn retry(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Commits the due bar units, or reports what a dry run would have written.
+///
+/// A lake failure propagates: a writer that cannot write is data loss, not a
+/// gap, and continuing would accumulate a session's bars in memory behind a
+/// broken destination.
+///
+/// # Errors
+///
+/// The writer's.
+pub fn commit_bars(
+    pipeline: &mut Pipeline,
+    writer: Option<&mut LakeWriter>,
+    dry_run: bool,
+    units: &[CommitUnit],
+) -> Result<(), StreamError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    match (writer, dry_run) {
+        (Some(writer), false) => {
+            for unit in units {
+                let rows = unit.rows();
+                // fsync-bound; kept off the reactor thread.
+                tokio::task::block_in_place(|| writer.commit(unit))?;
+                pipeline.record_commit(rows);
+            }
+        }
+        _ => {
+            let rows: usize = units.iter().map(CommitUnit::rows).sum();
+            tracing::info!(rows, units = units.len(), "dry-run: bars not committed");
+        }
+    }
+    Ok(())
+}
+
+/// [`commit_bars`] for the end-of-second books.
+///
+/// # Errors
+///
+/// The writer's.
+pub fn commit_quotes(
+    pipeline: &mut Pipeline,
+    writer: Option<&mut QuoteWriter>,
+    dry_run: bool,
+    units: &[QuoteCommitUnit],
+) -> Result<(), StreamError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    match (writer, dry_run) {
+        (Some(writer), false) => {
+            for unit in units {
+                let rows = unit.rows();
+                // fsync-bound; kept off the reactor thread.
+                tokio::task::block_in_place(|| writer.commit(unit))?;
+                pipeline.record_quote_commit(rows);
+            }
+        }
+        _ => {
+            let rows: usize = units.iter().map(QuoteCommitUnit::rows).sum();
+            tracing::info!(
+                rows,
+                units = units.len(),
+                "dry-run: quote rows not committed"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Runs the supervised collector until `STOP`, `DRAIN` or end of input.
+///
+/// # Errors
+///
+/// A refused configuration before anything connects, a lake write failure, or
+/// a snapshot that cannot be written. A websocket failure is not an error
+/// here: it is retried inside the window and published.
+pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
+    if options.markets.is_empty() {
+        return Err(StreamError::Config {
+            field: "--market",
+            reason: "names no market".to_string(),
+        });
+    }
+    let env_file = EnvFile::read(&options.env_file)?;
+    let credentials = StreamCredentials::from_env_file(&env_file)?;
+    let boot = std::fs::read(&options.calendar).map_err(|error| StreamError::Config {
+        field: "--calendar",
+        reason: format!("{}: {error}", options.calendar.display()),
+    })?;
+    let (kr, us) = schedule::calendars_from_boot(&boot)?;
+    for symbol in &options.symbols {
+        // Refused at boot rather than at the first window: a typo in the
+        // operator's list must not wait for the open to surface.
+        wire_instrument(symbol, None)?;
+    }
+    tracing::info!(
+        namespace = credentials.namespace().code(),
+        env = credentials.env().code(),
+        markets = ?options.markets.iter().map(|m| m.code()).collect::<Vec<_>>(),
+        dry_run = options.dry_run,
+        "stock-stream supervised boot"
+    );
+    let mut control = control_channel();
+    let started_at_ns = wall_clock_ns()?;
+    let mut collector = Collector {
+        options,
+        credentials,
+        kr,
+        us,
+        started_at_ns,
+        lifecycle: "STARTING",
+        plan: Plan::default(),
+        demand: None,
+        demand_view: DemandView::default(),
+        session: None,
+        hot_view: None,
+        wire: WireView::default(),
+        feed_stale: false,
+        capacity_breach: false,
+        session_failed: false,
+        rows_committed: 0,
+        quote_rows_committed: 0,
+        fault: None,
+        printed: None,
+    };
+    loop {
+        let now = wall_clock_ns()?;
+        collector.replan(now)?;
+        collector.refresh_demand(now);
+        if let Some(window) = collector.plan.active.clone() {
+            if let Some(overlap) = &collector.plan.overlapping {
+                tracing::error!(
+                    served = window.market.code(),
+                    not_served = overlap.market.code(),
+                    "two market windows overlap; the one that began first is served"
+                );
+            }
+            collector.publish(false)?;
+            match collector.serve(window, &mut control).await? {
+                Served::Stop => break,
+                Served::WindowEnded => continue,
+            }
+        }
+        collector.publish(false)?;
+        let wait = collector.plan.next.as_ref().map_or(IDLE_RECHECK, |next| {
+            let until = u64::try_from(next.start_ns.saturating_sub(now)).unwrap_or(0);
+            Duration::from_nanos(until).min(IDLE_RECHECK)
+        });
+        tokio::select! {
+            request = control.recv() => match request {
+                Some(Control::Health) => collector.publish(true)?,
+                Some(Control::Stop | Control::Closed) | None => break,
+            },
+            () = tokio::time::sleep(wait) => {}
+        }
+    }
+    collector.lifecycle = "DRAINING";
+    collector.publish(false)?;
+    collector.lifecycle = "STOPPED";
+    collector.publish(true)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The health contract: only an idle or a streaming collector serves, and
+    /// every reason intraday facts are not arriving has its own name.
+    #[test]
+    fn only_idle_and_streaming_are_serving_states() {
+        let streaming = StateInputs {
+            in_window: true,
+            demand: DemandStanding::Fresh,
+            wanted: 6,
+            held: 6,
+            ..StateInputs::default()
+        };
+        assert_eq!(collector_state(streaming), CollectorState::Streaming);
+        for (label, inputs, expected) in [
+            (
+                "between sessions",
+                StateInputs::default(),
+                CollectorState::Idle,
+            ),
+            (
+                "calendar blind",
+                StateInputs {
+                    calendar_unknown: true,
+                    ..StateInputs::default()
+                },
+                CollectorState::CalendarUnknown,
+            ),
+            (
+                "nothing demanded",
+                StateInputs {
+                    wanted: 0,
+                    held: 0,
+                    ..streaming
+                },
+                CollectorState::Idle,
+            ),
+            (
+                "runtime silent",
+                StateInputs {
+                    demand: DemandStanding::Missing,
+                    ..streaming
+                },
+                CollectorState::DemandMissing,
+            ),
+            (
+                "runtime quiet too long",
+                StateInputs {
+                    demand: DemandStanding::Stale,
+                    ..streaming
+                },
+                CollectorState::DemandStale,
+            ),
+            (
+                "no ack yet",
+                StateInputs {
+                    held: 0,
+                    ..streaming
+                },
+                CollectorState::Connecting,
+            ),
+            (
+                "feed silent",
+                StateInputs {
+                    feed_stale: true,
+                    ..streaming
+                },
+                CollectorState::FeedStale,
+            ),
+            (
+                "position unwatched",
+                StateInputs {
+                    capacity_breach: true,
+                    ..streaming
+                },
+                CollectorState::CapacityBreach,
+            ),
+            (
+                "session failed",
+                StateInputs {
+                    session_failed: true,
+                    ..streaming
+                },
+                CollectorState::SessionFailed,
+            ),
+        ] {
+            assert_eq!(collector_state(inputs), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_wire_identity_names_its_venue_or_is_refused() {
+        let kr = wire_instrument("KRX:005930", None).expect("KRX id");
+        assert_eq!((kr.market, kr.ticker.as_str()), (MarketId::Kr, "005930"));
+        assert_eq!(
+            wire_instrument("005930", None).expect("bare code").market,
+            MarketId::Kr
+        );
+        let us = wire_instrument("NAS:aapl", None).expect("US id");
+        assert_eq!(
+            (us.market, us.ticker.as_str(), us.us_venue),
+            (MarketId::Us, "AAPL", Some(UsVenue::Nas))
+        );
+        // A bare ticker is US only when the demand said so.
+        assert!(wire_instrument("AAPL", None).is_err());
+        assert_eq!(
+            wire_instrument("AAPL", Some(MarketId::Us))
+                .expect("US demand")
+                .us_venue,
+            None
+        );
+        // A market the id contradicts, and a venue that is not one.
+        assert!(wire_instrument("KRX:005930", Some(MarketId::Us)).is_err());
+        assert!(wire_instrument("LSE:VOD", None).is_err());
+    }
+
+    #[test]
+    fn control_lines_are_the_platform_request_vocabulary() {
+        assert_eq!(
+            parse_control(r#"{"request":"HEALTH"}"#),
+            Some(Control::Health)
+        );
+        assert_eq!(parse_control(r#"{"request":"DRAIN"}"#), Some(Control::Stop));
+        assert_eq!(
+            parse_control("{\"request\":\"STOP\"}\n"),
+            Some(Control::Stop)
+        );
+        assert_eq!(
+            parse_control(r#"{"request":"RECONCILE","request_id":"r"}"#),
+            None
+        );
+        assert_eq!(parse_control("STOP"), None);
+    }
+}

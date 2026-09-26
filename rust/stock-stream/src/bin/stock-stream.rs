@@ -2,7 +2,7 @@
 //!
 //! Reads credentials from an explicit env file, opens the KIS realtime socket
 //! for the HOT symbols it is given, aggregates 1-second bars and commits them to
-//! the canonical lake. With `--quotes` it also holds the KRX book and commits
+//! the canonical lake. With `--quotes` it also holds the book (KRX, or US level 1) and commits
 //! each instrument's end-of-second book to the `quotes` dataset, on the bars'
 //! commit cadence.
 //!
@@ -20,6 +20,20 @@
 //! and the pending bars (and books) are committed before the process exits.
 //!
 //! `--dry-run` connects, subscribes, parses and aggregates, and commits nothing.
+//!
+//! # Supervised mode
+//!
+//! ```text
+//! stock-stream <state-dir> --env-file env/trade.env --market KR,US \
+//!              --lake-root <lake> --calendar <boot.json> [--quotes] \
+//!              [--symbols KRX:005930,NAS:AAPL] [--us-venues <file>] [--dry-run]
+//! ```
+//!
+//! A state directory as the first argument is how `stockctl` starts every
+//! child. The process then runs for as long as it is supervised: it serves
+//! each market's session windows in turn from the runtime's own calendar,
+//! follows the HOT demand the runtime publishes in that directory, and speaks
+//! the platform's stdin/stdout control contract (`stock_stream::collector`).
 
 #![forbid(unsafe_code)]
 
@@ -32,38 +46,47 @@ use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason, KIS_WS_SUBSCRIPTION_CAP_DEFAULT};
+use stock_stream::collector::{
+    self, APPROVAL_TIMEOUT, CollectorOptions, EVENT_CHANNEL_CAPACITY, HOT_COOLDOWN_NS,
+    REFUSAL_HOLD_NS, commit_bars as commit, commit_quotes,
+};
 use stock_stream::config::{EnvFile, SessionSpec, StreamCredentials};
 use stock_stream::error::StreamError;
 use stock_stream::hot::{HotConfig, HotSet, UsVenue};
-use stock_stream::pipeline::{CommitUnit, FrameOutcome, LakeWriter, Pipeline, PipelineConfig};
-use stock_stream::quotes::{QuoteCommitUnit, QuoteWriter};
+use stock_stream::pipeline::{LakeWriter, Pipeline, PipelineConfig};
+use stock_stream::quotes::QuoteWriter;
 use stock_stream::session::{
-    ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, Subscription,
+    ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SubscribeAction,
+    Subscription,
 };
 use stock_stream::wall_clock_ns;
 use tokio::sync::{mpsc, watch};
 
-/// Bounded capacity of the session event channel. Full means the session waits.
-const EVENT_CHANNEL_CAPACITY: usize = 2048;
-/// Eviction cooldown handed to the HOT allocator.
-const HOT_COOLDOWN_NS: i64 = 30 * 1_000_000_000;
-/// Timeout on the approval exchange.
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the run reports its counters.
 const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 
 const USAGE: &str = "\
 stock-stream — KIS HOT websocket collector (S8 E-4a)
 
+one session, started by hand:
   --env-file <path>      env file; KIS_QUOTE_* is preferred, KIS_* is the fallback (required)
   --market <KR|US>       market of the HOT symbols (required)
   --symbols <a,b,c>      initial HOT symbols; US entries are <VENUE>:<TICKER>, e.g. NAS:AAPL
   --lake-root <path>     canonical lake root, e.g. data/lake/canonical (required unless --dry-run)
   --session-date <date>  YYYY-MM-DD; defaults to today in the venue's zone
-  --quotes               also hold the KRX order book feed (costs one wire slot per instrument)
+  --quotes               also hold the book (KRX H0STASP0 / US HDFSASP0 level 1; one wire slot per instrument)
                          and commit each instrument's end-of-second book to the quotes dataset
   --dry-run              connect, subscribe and aggregate; commit nothing
   --help                 this text
+
+supervised (stockctl), every session of every market until stopped:
+  stock-stream <state-dir> --env-file <path> --market KR[,US] --calendar <boot.json>
+               --lake-root <path> [--quotes] [--symbols KRX:005930,NAS:AAPL]
+               [--us-venues <ticker-to-venue.json>] [--dry-run]
+  <state-dir>            the directory stockctl starts every child in; the runtime's
+                         hot_demand.v1.json is read from it
+  --calendar <path>      the runtime's boot document; its `calendar` section decides the sessions
+  --us-venues <path>     JSON {\"AAPL\": \"NAS\"} for US demands named by bare ticker
 ";
 
 #[derive(Debug)]
@@ -183,16 +206,106 @@ fn resolve_symbols(
     Ok((ids, venues))
 }
 
+/// Parses `stock-stream <state-dir> …`.
+fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError> {
+    let mut iter = argv.into_iter().skip(1);
+    let state_dir = PathBuf::from(iter.next().ok_or(StreamError::Config {
+        field: "state directory",
+        reason: "is required".to_string(),
+    })?);
+    let mut env_file: Option<PathBuf> = None;
+    let mut markets: Vec<MarketId> = Vec::new();
+    let mut lake_root: Option<PathBuf> = None;
+    let mut calendar: Option<PathBuf> = None;
+    let mut symbols: Vec<String> = Vec::new();
+    let mut us_venues = BTreeMap::new();
+    let mut quotes = false;
+    let mut dry_run = false;
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--dry-run" => dry_run = true,
+            "--quotes" => quotes = true,
+            "--env-file" => env_file = Some(PathBuf::from(value(&mut iter, "--env-file")?)),
+            "--lake-root" => lake_root = Some(PathBuf::from(value(&mut iter, "--lake-root")?)),
+            "--calendar" => calendar = Some(PathBuf::from(value(&mut iter, "--calendar")?)),
+            "--us-venues" => {
+                us_venues =
+                    collector::load_us_venues(&PathBuf::from(value(&mut iter, "--us-venues")?))?;
+            }
+            "--market" => {
+                for raw in value(&mut iter, "--market")?.split(',') {
+                    let market = MarketId::from_code(&raw.trim().to_ascii_uppercase())?;
+                    if markets.contains(&market) {
+                        return Err(StreamError::Config {
+                            field: "--market",
+                            reason: format!("{} is named twice", market.code()),
+                        });
+                    }
+                    markets.push(market);
+                }
+            }
+            "--symbols" => {
+                symbols = value(&mut iter, "--symbols")?
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            other => {
+                return Err(StreamError::Config {
+                    field: "argument",
+                    reason: format!("unknown flag {other:?}"),
+                });
+            }
+        }
+    }
+    let required = |field: &'static str| StreamError::Config {
+        field,
+        reason: "is required".to_string(),
+    };
+    if lake_root.is_none() && !dry_run {
+        return Err(StreamError::Config {
+            field: "--lake-root",
+            reason: "is required unless --dry-run is given".to_string(),
+        });
+    }
+    Ok(CollectorOptions {
+        state_dir,
+        env_file: env_file.ok_or_else(|| required("--env-file"))?,
+        markets,
+        lake_root,
+        calendar: calendar.ok_or_else(|| required("--calendar"))?,
+        quotes,
+        symbols,
+        us_venues,
+        dry_run,
+    })
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
+    // stderr, not stdout: under a supervisor stdout is the health channel,
+    // and a log line there would be read as a snapshot that failed to parse.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
 
-    match run().await {
+    let argv: Vec<String> = std::env::args().collect();
+    let supervised = argv.get(1).is_some_and(|first| !first.starts_with('-'));
+    let result = if supervised {
+        match supervised_options(argv) {
+            Ok(options) => collector::run(options).await,
+            Err(error) => Err(error),
+        }
+    } else {
+        run().await
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             // `StreamError` never carries a credential; see `error.rs`.
@@ -238,7 +351,10 @@ async fn run() -> Result<(), StreamError> {
             include_quote: args.quotes,
             ..HotConfig::kr()
         },
-        MarketId::Us => HotConfig::us(us_venues),
+        MarketId::Us => HotConfig {
+            include_quote: args.quotes,
+            ..HotConfig::us(us_venues)
+        },
     };
     let mut hot = HotSet::new(hot_config, KIS_WS_SUBSCRIPTION_CAP_DEFAULT, HOT_COOLDOWN_NS)?;
     let demands = symbols
@@ -349,18 +465,32 @@ async fn run() -> Result<(), StreamError> {
         let now_ns = wall_clock_ns()?;
         match event {
             SessionEvent::Frame(frame) => {
-                if let FrameOutcome::Control {
-                    rejected: Some(subscription),
-                    ..
-                } = pipeline.on_frame(frame.as_str(), now_ns)?
-                    && hot.note_subscribe_rejected(&subscription).is_some()
+                // A refusal is acted on from the session's acknowledgement,
+                // which knows whether a subscribe or an unsubscribe was
+                // answered (GPT-AUTO-CHECK B-0016).
+                let _ = pipeline.on_frame(frame.as_str(), now_ns)?;
+            }
+            SessionEvent::Acknowledged {
+                action: SubscribeAction::Subscribe,
+                subscription,
+                accepted: false,
+                ..
+            } => {
+                // The feed we were granted is not live. The instrument is held
+                // out for a while so the next cycle does not ask again at once,
+                // and the target set is corrected so the session stops
+                // believing it wants it.
+                if hot
+                    .hold_refused(&subscription, now_ns.saturating_add(REFUSAL_HOLD_NS))
+                    .is_some()
+                    || hot.note_subscribe_rejected(&subscription).is_some()
                 {
-                    // The feed we were granted is not live. Re-plan is the
-                    // lifecycle loop's (S8 D); until then the target set is
-                    // corrected so the session stops believing it holds one.
                     let _ = targets_tx.send(hot.targets());
                 }
             }
+            // An accepted request, or a refused unsubscribe — the session
+            // itself reconnects to a known wire state for the latter.
+            SessionEvent::Acknowledged { .. } => {}
             SessionEvent::Idle
             | SessionEvent::Disconnected { .. }
             | SessionEvent::Reconnecting { .. } => {
@@ -413,68 +543,4 @@ async fn run() -> Result<(), StreamError> {
             reason: "did not finish cleanly".to_string(),
         }),
     }
-}
-
-/// Commits the due units, or reports what a dry run would have written.
-///
-/// A lake failure propagates: a writer that cannot write is data loss, not a
-/// gap, and continuing would accumulate a session's bars in memory behind a
-/// broken destination.
-fn commit(
-    pipeline: &mut Pipeline,
-    writer: Option<&mut LakeWriter>,
-    dry_run: bool,
-    units: &[CommitUnit],
-) -> Result<(), StreamError> {
-    if units.is_empty() {
-        return Ok(());
-    }
-    match (writer, dry_run) {
-        (Some(writer), false) => {
-            for unit in units {
-                let rows = unit.rows();
-                // fsync-bound; kept off the reactor thread.
-                tokio::task::block_in_place(|| writer.commit(unit))?;
-                pipeline.record_commit(rows);
-            }
-        }
-        _ => {
-            let rows: usize = units.iter().map(CommitUnit::rows).sum();
-            tracing::info!(rows, units = units.len(), "dry-run: bars not committed");
-        }
-    }
-    Ok(())
-}
-
-/// [`commit`] for the end-of-second books: the due units are committed, or a
-/// dry run reports what it would have written. A lake failure propagates for
-/// the same reason.
-fn commit_quotes(
-    pipeline: &mut Pipeline,
-    writer: Option<&mut QuoteWriter>,
-    dry_run: bool,
-    units: &[QuoteCommitUnit],
-) -> Result<(), StreamError> {
-    if units.is_empty() {
-        return Ok(());
-    }
-    match (writer, dry_run) {
-        (Some(writer), false) => {
-            for unit in units {
-                let rows = unit.rows();
-                // fsync-bound; kept off the reactor thread.
-                tokio::task::block_in_place(|| writer.commit(unit))?;
-                pipeline.record_quote_commit(rows);
-            }
-        }
-        _ => {
-            let rows: usize = units.iter().map(QuoteCommitUnit::rows).sum();
-            tracing::info!(
-                rows,
-                units = units.len(),
-                "dry-run: quote rows not committed"
-            );
-        }
-    }
-    Ok(())
 }

@@ -9,6 +9,10 @@
 //!                  lake/canonical/quotes/market=KR/tf=S1/date=…/bucket=NN
 //! ```
 //!
+//! A US session feeds the same path from `HDFSASP0` (level 1, one level a
+//! side, `quote::normalize_overseas`) into `market=US`, priced at the frame's
+//! own `zdiv` (the row's `price_scale`); its provenance names that TR.
+//!
 //! # Why the book is persisted
 //!
 //! The runtime process reads the lake, not this process's memory. Without a
@@ -103,7 +107,7 @@ use stock_lake::schema::quotes_schema_v1;
 // Re-exported: a consumer of a committed generation has to be able to name the
 // version it read without depending on the lake crate itself.
 pub use stock_lake::schema::QUOTES_V1;
-use stock_provider::kis::frame::QUOTE_TR_ID;
+use stock_provider::kis::frame::{OVERSEAS_QUOTE_TR_ID, QUOTE_TR_ID};
 use stock_provider::quote::{CanonicalQuote, Level, QuoteQualityKind};
 
 use crate::config::SessionSpec;
@@ -500,8 +504,13 @@ pub(crate) fn quote_commit_units(
         let partition = quotes_partition(session.market(), date, &row.instrument_id, buckets)?;
         groups.entry(partition).or_default().push(row);
     }
+    // The feed the books came from: the KRX ten-level book or the US level 1.
+    let book_tr = match session.market() {
+        MarketId::Kr => QUOTE_TR_ID,
+        MarketId::Us => OVERSEAS_QUOTE_TR_ID,
+    };
     let mut source_revisions = vec![
-        format!("{SOURCE_ID}:{QUOTE_TR_ID}:{date}"),
+        format!("{SOURCE_ID}:{book_tr}:{date}"),
         stock_symbol::id_scheme_marker(id_scheme.code()),
     ];
     source_revisions.sort();

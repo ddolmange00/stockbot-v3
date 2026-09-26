@@ -456,6 +456,76 @@ fn venue_codes_match_the_kis_spelling() {
     assert!(UsVenue::parse("LSE").is_err());
 }
 
+/// A feed KIS refused holds its instrument out of the set: the capacity goes
+/// to the next claim, the instrument is reported with the refusal instead of
+/// being silently absent, and it is not asked for again until the hold ends —
+/// a permanently refused key must not be re-requested every cycle.
+#[test]
+fn a_refused_feed_holds_its_instrument_out_and_says_why() {
+    // Cap 2 = one KR instrument (two trade feeds).
+    let mut hot = HotSet::new(HotConfig::kr(), 2, 0).expect("allocator builds");
+    let demands = [
+        demand("005930", DemandReason::EntryNearCandidate, SECOND),
+        demand("000660", DemandReason::EntryNearCandidate, 2 * SECOND),
+    ];
+    let update = hot.apply(&demands, 3 * SECOND).expect("allocation");
+    assert_eq!(
+        feeds(&update.targets),
+        ["H0NXCNT0:005930", "H0STCNT0:005930"]
+    );
+
+    let refused = Subscription::new(TR_KRX_TRADE, "005930").expect("feed");
+    assert_eq!(
+        hot.hold_refused(&refused, 100 * SECOND),
+        Some(instrument("005930"))
+    );
+    // A feed nobody was granted names no instrument.
+    let stranger = Subscription::new(TR_KRX_TRADE, "035720").expect("feed");
+    assert_eq!(hot.hold_refused(&stranger, 100 * SECOND), None);
+
+    let held_out = hot.apply(&demands, 4 * SECOND).expect("allocation");
+    assert_eq!(
+        feeds(&held_out.targets),
+        ["H0NXCNT0:000660", "H0STCNT0:000660"],
+        "the slot goes to the next claim"
+    );
+    assert_eq!(held_out.unsupported.len(), 1);
+    assert_eq!(held_out.unsupported[0].instrument_id, instrument("005930"));
+    assert!(
+        held_out.unsupported[0].reason.contains("H0STCNT0/005930"),
+        "{}",
+        held_out.unsupported[0].reason
+    );
+
+    // After the hold, it competes again.
+    let back = hot.apply(&demands, 100 * SECOND).expect("allocation");
+    assert!(back.unsupported.is_empty(), "{:?}", back.unsupported);
+}
+
+/// A US venue named by the demand is learned; the same ticker named under
+/// another venue later is refused, never moved to another listing.
+#[test]
+fn a_us_venue_is_learned_once_and_never_moved() {
+    let mut hot = HotSet::new(HotConfig::us(BTreeMap::new()), 8, 0).expect("allocator builds");
+    hot.declare_us_venue("aapl", UsVenue::Nas).expect("learned");
+    hot.declare_us_venue("AAPL", UsVenue::Nas)
+        .expect("same venue again");
+    assert!(hot.declare_us_venue("AAPL", UsVenue::Nys).is_err());
+    let update = hot
+        .apply(
+            &[demand("AAPL", DemandReason::OpenPosition, SECOND)],
+            SECOND,
+        )
+        .expect("allocation");
+    assert_eq!(
+        feeds(&update.targets),
+        [
+            format!("{TR_OVERSEAS_TRADE}:DNASAAPL"),
+            format!("{TR_OVERSEAS_TRADE}:RBAQAAPL")
+        ]
+    );
+}
+
 // ── S8 E-5b: canonical demands still have to reach a KIS tr_key ─────────────
 
 /// A master that issues one id and opens the windows given for it.

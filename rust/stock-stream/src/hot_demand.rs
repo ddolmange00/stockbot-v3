@@ -1,0 +1,327 @@
+//! `hot_demand.v1`: the runtime's statement of which instruments need intraday
+//! facts, and the collector's reading of it.
+//!
+//! `STRATEGY.md` §9 makes the KIS minute/quote/US tick feeds HOT data — "후보
+//! 대기·보유·주문만, 전 유니버스 금지" — and the KIS socket carries 40 wire
+//! subscriptions. The runtime is the only process that knows which positions
+//! are open, which orders are working and which candidates are waiting; the
+//! collector is the only one that holds the socket. This file is the one
+//! channel between them:
+//!
+//! ```text
+//!  stock-runtime (runner tick) ──atomic write──▶ <state-dir>/hot_demand.v1.json
+//!                                                        │ read, polled
+//!                                                        ▼
+//!  stock-stream (supervised) ── HotSet::apply ── stock_feed::alloc (IN-0065)
+//! ```
+//!
+//! A file, not a socket or a database view, on purpose: it is one small
+//! document with one writer and one reader, the supervisor already starts both
+//! processes with the same state directory as their first argument, a reader
+//! needs no lock on the runtime's `runtime.sqlite` (whose writer lease the
+//! runtime holds), and a document written by temp-file-and-rename is never
+//! seen half written. The writer is `stock_host::composition::hot_set`.
+//!
+//! # What the document says, and what it does not
+//!
+//! Each entry is a [`Demand`] in the allocator's own vocabulary
+//! (`OPEN_POSITION > PENDING_ORDER > ENTRY_NEAR_CANDIDATE`) plus the market it
+//! trades on. The collector decides nothing about priority: the allocator
+//! does, with its cap, its cooldown and its capacity-breach rule. What cannot
+//! fit is the allocator's `rejected`/`capacity_breach`, and the collector
+//! publishes it — an instrument without a feed has no intraday facts, which
+//! the runner reads as `DATA_NOT_READY`, never as a quiet market.
+//!
+//! An instrument the producer could not place in a market is listed in
+//! [`HotDemandDocument::unplaced`] rather than guessed into one.
+//!
+//! # Staleness
+//!
+//! `produced_at_ns` is the runner's tick instant, and the runner rewrites the
+//! document at least every [`HOT_DEMAND_REPUBLISH_NS`] even when nothing
+//! changed. A reader that finds it older than [`HOT_DEMAND_STALE_NS`] keeps
+//! following the last set it read — dropping the feeds of open positions
+//! because their producer went quiet would be the worse error — and says the
+//! set is stale.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_feed::alloc::Demand;
+// Re-exported: the producer states its demands in the allocator's vocabulary
+// without depending on the allocator's crate.
+pub use stock_feed::alloc::DemandReason;
+
+use crate::error::StreamError;
+
+/// Schema tag of the document.
+pub const HOT_DEMAND_SCHEMA: &str = "hot_demand.v1";
+
+/// File name below the state directory.
+pub const HOT_DEMAND_FILE: &str = "hot_demand.v1.json";
+
+/// The producer rewrites an unchanged document at least this often.
+pub const HOT_DEMAND_REPUBLISH_NS: i64 = 30 * 1_000_000_000;
+
+/// A document older than this is stale to its reader: four republications
+/// missed.
+pub const HOT_DEMAND_STALE_NS: i64 = 4 * HOT_DEMAND_REPUBLISH_NS;
+
+/// Where the document lives.
+pub fn hot_demand_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(HOT_DEMAND_FILE)
+}
+
+/// One instrument's claim on HOT capacity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotDemandEntry {
+    /// Market it trades on.
+    pub market: MarketId,
+    /// The runtime's instrument id, verbatim.
+    pub instrument_id: String,
+    /// The allocator reason (IN-0065).
+    pub reason: DemandReason,
+    /// Strategy holding the claim; `None` for an engine-wide claim.
+    pub strategy_id: Option<String>,
+    /// When the claim was raised — the allocator's FIFO tie-break inside one
+    /// rank. For a candidate, the instant it started waiting (`OBSERVING`).
+    pub requested_at_ns: i64,
+}
+
+/// An instrument the producer wanted to name and could not place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnplacedDemand {
+    /// The runtime's instrument id.
+    pub instrument_id: String,
+    /// The reason it would have carried.
+    pub reason: DemandReason,
+    /// Why it has no market, safe to show.
+    pub why: String,
+}
+
+/// `hot_demand.v1`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotDemandDocument {
+    /// Always [`HOT_DEMAND_SCHEMA`].
+    pub schema: String,
+    /// The producer's instant, Unix nanoseconds.
+    pub produced_at_ns: i64,
+    /// Who wrote it (process and release), for a reader's report.
+    pub producer: String,
+    /// The demands, sorted by `(market, rank, requested_at_ns, instrument_id)`.
+    pub entries: Vec<HotDemandEntry>,
+    /// Demands without a market, sorted by instrument id.
+    pub unplaced: Vec<UnplacedDemand>,
+}
+
+impl HotDemandDocument {
+    /// A document with its entries in canonical order, so an unchanged set
+    /// serializes to unchanged bytes.
+    pub fn new(
+        produced_at_ns: i64,
+        producer: impl Into<String>,
+        mut entries: Vec<HotDemandEntry>,
+        mut unplaced: Vec<UnplacedDemand>,
+    ) -> HotDemandDocument {
+        entries.sort_by(|left, right| {
+            (
+                left.market.code(),
+                left.reason.rank(),
+                left.requested_at_ns,
+                left.instrument_id.as_str(),
+                left.strategy_id.as_deref(),
+            )
+                .cmp(&(
+                    right.market.code(),
+                    right.reason.rank(),
+                    right.requested_at_ns,
+                    right.instrument_id.as_str(),
+                    right.strategy_id.as_deref(),
+                ))
+        });
+        entries.dedup();
+        unplaced.sort_by(|left, right| {
+            (left.instrument_id.as_str(), left.reason.rank())
+                .cmp(&(right.instrument_id.as_str(), right.reason.rank()))
+        });
+        unplaced.dedup();
+        HotDemandDocument {
+            schema: HOT_DEMAND_SCHEMA.to_string(),
+            produced_at_ns,
+            producer: producer.into(),
+            entries,
+            unplaced,
+        }
+    }
+
+    /// Everything but the instant, for "did the set change".
+    pub fn same_set(&self, other: &HotDemandDocument) -> bool {
+        self.entries == other.entries && self.unplaced == other.unplaced
+    }
+
+    /// The document's demands for one market, as allocator [`Demand`]s. The
+    /// weight is a placeholder: `HotSet::apply` re-prices every demand from
+    /// its own feed count.
+    ///
+    /// # Errors
+    ///
+    /// [`StreamError::Config`] for an instrument id `InstrumentId` refuses.
+    pub fn demands(&self, market: MarketId) -> Result<Vec<Demand>, StreamError> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.market == market)
+            .map(|entry| {
+                Ok(Demand {
+                    instrument_id: InstrumentId::new(entry.instrument_id.as_str())?,
+                    reason: entry.reason,
+                    strategy_id: entry.strategy_id.clone(),
+                    requested_at_ns: entry.requested_at_ns,
+                    weight: 1,
+                })
+            })
+            .collect()
+    }
+
+    /// Parses and checks a document.
+    ///
+    /// # Errors
+    ///
+    /// [`StreamError::Config`] for invalid JSON, another schema, an unknown
+    /// key, or a negative instant.
+    pub fn parse(bytes: &[u8]) -> Result<HotDemandDocument, StreamError> {
+        let document: HotDemandDocument =
+            serde_json::from_slice(bytes).map_err(|error| StreamError::Config {
+                field: "hot demand",
+                reason: format!("not a {HOT_DEMAND_SCHEMA} document: {error}"),
+            })?;
+        if document.schema != HOT_DEMAND_SCHEMA {
+            return Err(StreamError::Config {
+                field: "hot demand",
+                reason: format!("schema {:?} is not {HOT_DEMAND_SCHEMA}", document.schema),
+            });
+        }
+        if document.produced_at_ns <= 0
+            || document
+                .entries
+                .iter()
+                .any(|entry| entry.requested_at_ns < 0)
+        {
+            return Err(StreamError::Config {
+                field: "hot demand",
+                reason: "instants must be Unix nanoseconds".to_string(),
+            });
+        }
+        Ok(document)
+    }
+
+    /// Reads `<state-dir>/hot_demand.v1.json`. `Ok(None)` when the runtime has
+    /// not written one yet.
+    ///
+    /// # Errors
+    ///
+    /// The OS error for an unreadable file; [`HotDemandDocument::parse`]'s for
+    /// an invalid one.
+    pub fn read(state_dir: &Path) -> Result<Option<HotDemandDocument>, StreamError> {
+        match std::fs::read(hot_demand_path(state_dir)) {
+            Ok(bytes) => HotDemandDocument::parse(&bytes).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(StreamError::Config {
+                field: "hot demand",
+                reason: format!("{}: {error}", hot_demand_path(state_dir).display()),
+            }),
+        }
+    }
+
+    /// Writes the document with a temp file, a sync and a rename, so a reader
+    /// sees the previous complete document or this one, never a part.
+    ///
+    /// # Errors
+    ///
+    /// The OS error from creating, writing, syncing or renaming.
+    pub fn write(&self, state_dir: &Path) -> io::Result<()> {
+        use std::io::Write;
+        let path = hot_demand_path(state_dir);
+        let staging = state_dir.join(format!(".{HOT_DEMAND_FILE}.tmp-{}", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        {
+            let mut file = std::fs::File::create(&staging)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&staging, path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(market: MarketId, id: &str, reason: DemandReason, at: i64) -> HotDemandEntry {
+        HotDemandEntry {
+            market,
+            instrument_id: id.to_string(),
+            reason,
+            strategy_id: Some("S04_SWING_BREAKOUT".to_string()),
+            requested_at_ns: at,
+        }
+    }
+
+    /// The same set in any order is the same document, a round trip through
+    /// the file is exact, and a document of another shape is refused.
+    #[test]
+    fn the_document_is_canonical_and_round_trips() {
+        let a = entry(
+            MarketId::Kr,
+            "KRX:005930",
+            DemandReason::EntryNearCandidate,
+            5,
+        );
+        let b = entry(MarketId::Kr, "KRX:000660", DemandReason::OpenPosition, 9);
+        let c = entry(
+            MarketId::Us,
+            "NAS:AAPL",
+            DemandReason::EntryNearCandidate,
+            1,
+        );
+        let one = HotDemandDocument::new(10, "p", vec![a.clone(), b.clone(), c.clone()], vec![]);
+        let two = HotDemandDocument::new(11, "p", vec![c, a, b.clone()], vec![]);
+        assert!(one.same_set(&two));
+        // Market, then priority: the open position leads KR.
+        assert_eq!(one.entries[0], b);
+
+        let dir = std::env::temp_dir().join(format!(
+            "stock-stream-hot-demand-{}-{}",
+            std::process::id(),
+            crate::short_digest(format!("{:?}", std::time::SystemTime::now()).as_bytes())
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        assert_eq!(HotDemandDocument::read(&dir).expect("absent"), None);
+        one.write(&dir).expect("written");
+        assert_eq!(
+            HotDemandDocument::read(&dir).expect("read"),
+            Some(one.clone())
+        );
+        assert_eq!(
+            one.demands(MarketId::Kr)
+                .expect("demands")
+                .iter()
+                .map(|d| d.instrument_id.as_str().to_string())
+                .collect::<Vec<_>>(),
+            ["KRX:000660", "KRX:005930"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut other = serde_json::to_value(&one).expect("json");
+        other["schema"] = serde_json::json!("hot_demand.v0");
+        assert!(HotDemandDocument::parse(other.to_string().as_bytes()).is_err());
+        let mut extra = serde_json::to_value(&one).expect("json");
+        extra["priority_override"] = serde_json::json!(true);
+        assert!(HotDemandDocument::parse(extra.to_string().as_bytes()).is_err());
+    }
+}

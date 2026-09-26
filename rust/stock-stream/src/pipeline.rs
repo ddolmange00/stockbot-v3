@@ -120,10 +120,12 @@ use stock_provider::aggregate::{
     BarEvent, BarStatus, LiveBar, SessionRules, TickAggregator, Trade,
 };
 use stock_provider::kis::frame::{
-    KisRecord, NXT_TRADE_TR_ID, OVERSEAS_TRADE_TR_ID, QUOTE_TR_ID, SessionClock, TRADE_TR_ID,
-    VENUE_KRX, parse_frame,
+    KisRecord, NXT_TRADE_TR_ID, OVERSEAS_QUOTE_TR_ID, OVERSEAS_TRADE_TR_ID, QUOTE_TR_ID,
+    SessionClock, TRADE_TR_ID, VENUE_KRX, VENUE_OVERSEAS, parse_frame,
 };
-use stock_provider::quote::{CanonicalQuote, QuoteQualityKind, Venue, normalize};
+use stock_provider::quote::{
+    CanonicalQuote, QuoteQualityKind, Venue, normalize, normalize_overseas,
+};
 use stock_symbol::resolver::{Resolution, ResolveQuery, Resolver};
 use stock_symbol::venue::Venue as SymbolVenue;
 
@@ -355,9 +357,13 @@ pub enum FrameOutcome {
     Control {
         /// `rt_cd` as the server wrote it, when present.
         rt_cd: Option<String>,
-        /// Set when the server refused the subscription this acknowledges. The
-        /// caller degrades the instrument's capability and re-plans the HOT
-        /// set; a refused feed that nobody notices is an unwatched position.
+        /// Set when the server refused the request this acknowledges, naming
+        /// its feed. Which request that was — a subscribe or an unsubscribe —
+        /// the pipeline cannot tell: it never sees the requests. The session
+        /// matches the answer to what it sent and reports it as
+        /// [`crate::session::SessionEvent::Acknowledged`], and that is what a
+        /// caller acts on (GPT-AUTO-CHECK B-0016: a refused unsubscribe is not
+        /// a refused subscribe). This field is the count's evidence only.
         rejected: Option<Subscription>,
     },
     /// The line was refused. `code` is a [`StreamError::code`] value.
@@ -667,6 +673,7 @@ pub struct Pipeline {
     last_evict_second: Option<i64>,
     counters: PipelineCounters,
     krx_venue: Venue,
+    overseas_venue: Venue,
 }
 
 impl Pipeline {
@@ -677,6 +684,7 @@ impl Pipeline {
             (NXT_TRADE_TR_ID.to_string(), config.dedup_ttl_ns),
             (QUOTE_TR_ID.to_string(), config.dedup_ttl_ns),
             (OVERSEAS_TRADE_TR_ID.to_string(), config.dedup_ttl_ns),
+            (OVERSEAS_QUOTE_TR_ID.to_string(), config.dedup_ttl_ns),
         ]);
         let sequence = SeqTracker::new(
             config.stale_after_ns,
@@ -694,6 +702,7 @@ impl Pipeline {
             last_evict_second: None,
             counters: PipelineCounters::default(),
             krx_venue: Venue::new(VENUE_KRX)?,
+            overseas_venue: Venue::new(VENUE_OVERSEAS)?,
             config,
         })
     }
@@ -950,6 +959,12 @@ impl Pipeline {
                 frame.pit().occurred_at_ns(),
                 frame.raw().join("^"),
             ),
+            KisRecord::OverseasQuote(frame) => (
+                OVERSEAS_QUOTE_TR_ID,
+                frame.instrument_id().as_str(),
+                frame.pit().occurred_at_ns(),
+                frame.raw().join("^"),
+            ),
         };
 
         let key = DedupKey::from_event(&EventRef {
@@ -1031,41 +1046,89 @@ impl Pipeline {
                 Ok(0)
             }
             KisRecord::Quote(frame) => {
-                match normalize(
+                let quote = normalize(
                     frame.as_ref(),
                     &self.krx_venue,
                     None,
                     0,
                     now_ns,
                     self.config.quote_sla_ns,
-                ) {
-                    Ok(quote) => {
-                        let Some(instrument) = self.resolve_instrument(
-                            frame.instrument_id(),
-                            Some(SymbolVenue::Krx),
-                            frame.pit().occurred_at_ns(),
-                            QUOTE_TR_ID,
-                        ) else {
-                            return Ok(0);
-                        };
-                        self.counters.quotes = self.counters.quotes.saturating_add(1);
-                        self.count_book_condition(quote.quality().kind());
-                        if self.config.persist_quotes {
-                            self.hold_quote_second(&instrument, frame.market(), &quote, now_ns);
-                        }
-                        self.quotes.insert(instrument.as_str().to_string(), quote);
-                    }
-                    Err(err) => {
-                        self.counters.quotes_rejected =
-                            self.counters.quotes_rejected.saturating_add(1);
-                        tracing::warn!(
-                            code = StreamError::from(err).code(),
-                            instrument = %frame.instrument_id(),
-                            "book snapshot refused"
-                        );
-                    }
-                }
+                );
+                self.take_book(
+                    quote,
+                    frame.instrument_id(),
+                    frame.market(),
+                    Some(SymbolVenue::Krx),
+                    frame.pit().occurred_at_ns(),
+                    QUOTE_TR_ID,
+                    now_ns,
+                );
                 Ok(0)
+            }
+            KisRecord::OverseasQuote(frame) => {
+                if !self.market_matches(frame.market(), frame.instrument_id()) {
+                    return Ok(0);
+                }
+                let quote = normalize_overseas(
+                    frame.as_ref(),
+                    &self.overseas_venue,
+                    None,
+                    0,
+                    now_ns,
+                    self.config.quote_sla_ns,
+                );
+                // Venue lookup as for the overseas trades: the frame names the
+                // channel, not the exchange.
+                self.take_book(
+                    quote,
+                    frame.instrument_id(),
+                    frame.market(),
+                    None,
+                    frame.pit().occurred_at_ns(),
+                    OVERSEAS_QUOTE_TR_ID,
+                    now_ns,
+                );
+                Ok(0)
+            }
+        }
+    }
+
+    /// One normalized book (KRX or US level 1): counted, held as the
+    /// instrument's latest book, and — when the collector persists books —
+    /// handed to its open quote second. A refused book is counted and logged.
+    #[allow(clippy::too_many_arguments)]
+    fn take_book(
+        &mut self,
+        quote: Result<CanonicalQuote, stock_provider::error::ProviderError>,
+        instrument_id: &InstrumentId,
+        market: MarketId,
+        venue: Option<SymbolVenue>,
+        occurred_at_ns: i64,
+        tr_id: &'static str,
+        now_ns: i64,
+    ) {
+        match quote {
+            Ok(quote) => {
+                let Some(instrument) =
+                    self.resolve_instrument(instrument_id, venue, occurred_at_ns, tr_id)
+                else {
+                    return;
+                };
+                self.counters.quotes = self.counters.quotes.saturating_add(1);
+                self.count_book_condition(quote.quality().kind());
+                if self.config.persist_quotes {
+                    self.hold_quote_second(&instrument, market, &quote, now_ns);
+                }
+                self.quotes.insert(instrument.as_str().to_string(), quote);
+            }
+            Err(err) => {
+                self.counters.quotes_rejected = self.counters.quotes_rejected.saturating_add(1);
+                tracing::warn!(
+                    code = StreamError::from(err).code(),
+                    instrument = %instrument_id,
+                    tr_id,
+                    "book snapshot refused"
+                );
             }
         }
     }

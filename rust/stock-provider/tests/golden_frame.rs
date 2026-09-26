@@ -10,12 +10,14 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_provider::error::ProviderError;
 use stock_provider::kis::fields::{
-    NXT_TRADE_FIELDS, OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT,
+    NXT_TRADE_FIELDS, OVERSEAS_QUOTE_FIELDS, OVERSEAS_QUOTE_LEGACY_FIELD_COUNT,
+    OVERSEAS_QUOTE_LEGACY_SCHEMA, OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT,
     OVERSEAS_TRADE_LEGACY_SCHEMA, QUOTE_FIELDS, TRADE_FIELDS, index_of,
 };
 use stock_provider::kis::frame::{
-    KisRecord, NXT_TRADE_FIELD_COUNT, OVERSEAS_TRADE_FIELD_COUNT, QUOTE_FIELD_COUNT, SessionClock,
-    TRADE_FIELD_COUNT, TimeOfDay, TradeSide, VENUE_KRX, VENUE_NXT, VENUE_OVERSEAS, parse_frame,
+    KisRecord, NXT_TRADE_FIELD_COUNT, OVERSEAS_QUOTE_FIELD_COUNT, OVERSEAS_TRADE_FIELD_COUNT,
+    QUOTE_FIELD_COUNT, SessionClock, TRADE_FIELD_COUNT, TimeOfDay, TradeSide, VENUE_KRX, VENUE_NXT,
+    VENUE_OVERSEAS, parse_frame,
 };
 
 /// `2026-09-21 00:00:00 +09:00` — the session the fixtures carry in `BSOP_DATE`.
@@ -646,8 +648,90 @@ fn the_legacy_overseas_schema_is_refused_by_name_not_index_shifted() {
     }
 }
 
+/// Builds a current-schema `HDFSASP0` line: the 16 official columns
+/// (`OVERSEAS_QUOTE_FIELDS`, `examples_user/overseas_stock/overseas_stock_functions_ws.py`).
+fn overseas_book_line(zdiv: &str, bid: (&str, &str), ask: (&str, &str)) -> String {
+    let mut payload = vec!["0".to_string(); OVERSEAS_QUOTE_FIELD_COUNT];
+    let mut set = |name: &str, value: &str| {
+        payload[index_of(&OVERSEAS_QUOTE_FIELDS, name)] = value.to_string();
+    };
+    set("symb", "AAPL");
+    set("zdiv", zdiv);
+    set("xymd", "20260921");
+    set("xhms", "093000");
+    set("kymd", "20260921");
+    set("khms", "223000");
+    set("bvol", "1200");
+    set("avol", "900");
+    set("pbid1", bid.0);
+    set("vbid1", bid.1);
+    set("pask1", ask.0);
+    set("vask1", ask.1);
+    format!("0|HDFSASP0|1|{}", payload.join("^"))
+}
+
+/// The US level-1 book: one level a side, priced at the frame's own `zdiv`,
+/// sizes as counts, the time the local `xhms` on the venue's session clock.
+#[test]
+fn an_overseas_book_is_one_level_at_its_own_scale() {
+    let line = overseas_book_line("4", ("193.4500", "300"), ("193.4700", "200"));
+    let frame = match parse_frame(&line, clock()).expect("parses").pop() {
+        Some(KisRecord::OverseasQuote(frame)) => *frame,
+        other => panic!("expected an overseas book, got {other:?}"),
+    };
+    assert_eq!(frame.instrument_id().as_str(), "AAPL");
+    assert_eq!(frame.market(), MarketId::Us);
+    assert_eq!(frame.venue(), VENUE_OVERSEAS);
+    assert_eq!(frame.price_scale(), 4);
+    assert_eq!(
+        frame.bid().price,
+        Fixed::new(1_934_500, 4).expect("scale 4")
+    );
+    assert_eq!(frame.bid().size, won(300));
+    assert_eq!(
+        frame.ask().price,
+        Fixed::new(1_934_700, 4).expect("scale 4")
+    );
+    assert_eq!(frame.ask().size, won(200));
+    assert_eq!(frame.total_bid_size(), won(1_200));
+    assert_eq!(frame.total_ask_size(), won(900));
+    assert_eq!(frame.local_date(), "20260921");
+    assert_eq!(
+        frame.pit().occurred_at_ns(),
+        SESSION_MIDNIGHT_NS + 34_200 * 1_000_000_000,
+        "09:30:00 on the supplied session clock"
+    );
+    assert_eq!(frame.raw().len(), OVERSEAS_QUOTE_FIELD_COUNT);
+
+    // A price finer than the declared scale is a header/body disagreement.
+    assert!(matches!(
+        parse_frame(
+            &overseas_book_line("2", ("193.455", "1"), ("193.46", "1")),
+            clock()
+        ),
+        Err(ProviderError::Malformed { .. })
+    ));
+}
+
+#[test]
+fn the_legacy_overseas_book_is_refused_by_name_not_index_shifted() {
+    let mut payload = vec!["0".to_string(); OVERSEAS_QUOTE_LEGACY_FIELD_COUNT];
+    payload[0] = "DNASAAPL".to_string();
+    payload[1] = "AAPL".to_string();
+    let line = format!("0|HDFSASP0|1|{}", payload.join("^"));
+    match parse_frame(&line, clock()) {
+        Err(ProviderError::UnsupportedSchema { tr, schema, .. }) => {
+            assert_eq!(tr, "HDFSASP0");
+            assert_eq!(schema, OVERSEAS_QUOTE_LEGACY_SCHEMA);
+        }
+        other => panic!("the legacy 17-column book must be refused, got {other:?}"),
+    }
+}
+
 #[test]
 fn every_schema_has_its_own_column_count() {
+    assert_eq!(OVERSEAS_QUOTE_FIELD_COUNT, 16);
+    assert_eq!(OVERSEAS_QUOTE_LEGACY_FIELD_COUNT, 17);
     assert_eq!(TRADE_FIELD_COUNT, 46);
     assert_eq!(NXT_TRADE_FIELD_COUNT, 46);
     assert_eq!(QUOTE_FIELD_COUNT, 59);

@@ -74,6 +74,9 @@ pub const TR_NXT_TRADE: &str = "H0NXCNT0";
 pub const TR_KRX_QUOTE: &str = "H0STASP0";
 /// Overseas trade feed.
 pub const TR_OVERSEAS_TRADE: &str = "HDFSCNT0";
+/// Overseas level-1 book feed (free for US listings; `stock_provider::kis::fields`
+/// cites the official source).
+pub const TR_OVERSEAS_QUOTE: &str = "HDFSASP0";
 
 /// A US venue, in the two spellings KIS uses for it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -129,7 +132,7 @@ pub struct HotConfig {
     /// KR instrument's liveness is not observable from KRX alone, but they are
     /// **not** merged into a KRX bar (see [`crate::pipeline`]).
     pub include_nxt: bool,
-    /// Also hold the KRX order book feed.
+    /// Also hold the book: `H0STASP0` (KRX, ten levels) or `HDFSASP0` (US, level 1).
     pub include_quote: bool,
     /// Venue per US instrument, keyed by the **provider ticker**. A US
     /// instrument absent from this map is refused rather than guessed — the
@@ -161,8 +164,10 @@ impl HotConfig {
         }
     }
 
-    /// US defaults: the two overseas feeds, no book (KIS publishes no
-    /// `H0STASP0` equivalent on this channel).
+    /// US defaults: the two overseas trade feeds, book **off**. The book is
+    /// `HDFSASP0` (level 1, free for US listings), opt-in with `include_quote`
+    /// for the same wire-budget reason as the KRX book; it takes the
+    /// `D<venue><symbol>` key only — the `R` day-market key has no book.
     pub fn us(us_venues: BTreeMap<String, UsVenue>) -> HotConfig {
         HotConfig {
             market: MarketId::Us,
@@ -301,13 +306,15 @@ impl HotConfig {
                         reason: format!("US symbol {code:?} has no known venue"),
                     }
                 })?;
-                Ok(vec![
-                    Subscription::new(
-                        TR_OVERSEAS_TRADE,
-                        format!("D{}{code}", venue.realtime_code()),
-                    )?,
+                let realtime_key = format!("D{}{code}", venue.realtime_code());
+                let mut out = vec![
+                    Subscription::new(TR_OVERSEAS_TRADE, &realtime_key)?,
                     Subscription::new(TR_OVERSEAS_TRADE, format!("R{}{code}", venue.day_code()))?,
-                ])
+                ];
+                if self.include_quote {
+                    out.push(Subscription::new(TR_OVERSEAS_QUOTE, &realtime_key)?);
+                }
+                Ok(out)
             }
         }
     }
@@ -353,6 +360,12 @@ pub struct HotSet {
     allocator: Allocator,
     config: HotConfig,
     targets: BTreeSet<Subscription>,
+    /// Instruments granted in the last cycle, with the instant it ran at.
+    granted: Vec<InstrumentId>,
+    granted_at_ns: i64,
+    /// Instruments whose feed KIS refused, held out of the allocation until
+    /// the instant, with the refused feed — [`HotSet::hold_refused`].
+    refused: BTreeMap<String, (i64, Subscription)>,
 }
 
 impl HotSet {
@@ -366,7 +379,76 @@ impl HotSet {
             allocator,
             config,
             targets: BTreeSet::new(),
+            granted: Vec::new(),
+            granted_at_ns: 0,
+            refused: BTreeMap::new(),
         })
+    }
+
+    /// Market every demand of this set belongs to.
+    pub fn market(&self) -> MarketId {
+        self.config.market
+    }
+
+    /// Declares the listing venue of a US ticker that a demand named it with
+    /// (`NAS:AAPL`). A ticker already known under another venue is refused: the
+    /// venue letter is part of the wire key, and changing it would move a held
+    /// subscription to another listing.
+    pub fn declare_us_venue(&mut self, ticker: &str, venue: UsVenue) -> Result<(), StreamError> {
+        let ticker = ticker.trim().to_ascii_uppercase();
+        match self.config.us_venues.get(&ticker) {
+            Some(known) if *known != venue => Err(StreamError::UnsupportedTarget {
+                reason: format!(
+                    "US symbol {ticker:?} is already subscribed under {} and was named under {}",
+                    known.realtime_code(),
+                    venue.realtime_code()
+                ),
+            }),
+            Some(_) => Ok(()),
+            None => {
+                self.config.us_venues.insert(ticker, venue);
+                Ok(())
+            }
+        }
+    }
+
+    /// Records that KIS refused one of the feeds granted to an instrument, and
+    /// holds that instrument out of every allocation until `until_ns`.
+    ///
+    /// Without the hold the next cycle would grant the same feed again, KIS
+    /// would refuse it again, and a permanently refused key (an entitlement the
+    /// account lacks, a code KIS does not list) would be re-requested every few
+    /// seconds. While held out, the instrument is reported in
+    /// [`HotUpdate::unsupported`] with the refusal — it has no feed and says
+    /// why — and its capacity goes to the next claim.
+    ///
+    /// Returns the instrument, or `None` when the refused feed belongs to no
+    /// instrument granted in the last cycle.
+    pub fn hold_refused(
+        &mut self,
+        subscription: &Subscription,
+        until_ns: i64,
+    ) -> Option<InstrumentId> {
+        let at_ns = self.granted_at_ns;
+        let instrument = self.granted.iter().find(|instrument| {
+            self.config
+                .subscriptions_for(instrument, at_ns)
+                .is_ok_and(|feeds| feeds.contains(subscription))
+        })?;
+        let instrument = instrument.clone();
+        self.targets.remove(subscription);
+        self.refused.insert(
+            instrument.as_str().to_string(),
+            (until_ns, subscription.clone()),
+        );
+        tracing::error!(
+            instrument = %instrument,
+            tr_id = %subscription.tr_id,
+            tr_key = %subscription.tr_key,
+            until_ns,
+            "a granted HOT feed was refused by the provider; the instrument is held out"
+        );
+        Some(instrument)
     }
 
     /// How the demands this set takes spell their instrument ids.
@@ -396,7 +478,18 @@ impl HotSet {
     pub fn apply(&mut self, demands: &[Demand], now_ns: i64) -> Result<HotUpdate, StreamError> {
         let mut priced = Vec::with_capacity(demands.len());
         let mut unsupported = Vec::new();
+        self.refused.retain(|_, (until_ns, _)| *until_ns > now_ns);
         for demand in demands {
+            if let Some((until_ns, feed)) = self.refused.get(demand.instrument_id.as_str()) {
+                unsupported.push(UnsupportedDemand {
+                    instrument_id: demand.instrument_id.clone(),
+                    reason: format!(
+                        "KIS refused its feed {}/{}; held out until {until_ns}",
+                        feed.tr_id, feed.tr_key
+                    ),
+                });
+                continue;
+            }
             match self.config.subscriptions_for(&demand.instrument_id, now_ns) {
                 Ok(feeds) => {
                     let weight =
@@ -430,6 +523,7 @@ impl HotSet {
                 .as_str()
                 .cmp(right.instrument_id.as_str())
         });
+        unsupported.dedup_by(|left, right| left.instrument_id == right.instrument_id);
 
         // Trial run: the allocator carries cooldown and subscription memory, so
         // a cycle that fails validation must not leave half of it applied.
@@ -458,6 +552,12 @@ impl HotSet {
             });
         }
         self.allocator = trial;
+        self.granted = allocation
+            .subscribed
+            .iter()
+            .map(|subscription| subscription.instrument_id.clone())
+            .collect();
+        self.granted_at_ns = now_ns;
 
         let added: Vec<Subscription> = wanted.difference(&self.targets).cloned().collect();
         let removed: Vec<Subscription> = self.targets.difference(&wanted).cloned().collect();

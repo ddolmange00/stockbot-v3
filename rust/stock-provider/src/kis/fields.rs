@@ -179,6 +179,35 @@ pub const OVERSEAS_TRADE_LEGACY_FIELD_COUNT: usize = 26;
 /// Schema id reported when a legacy 26-column overseas frame arrives.
 pub const OVERSEAS_TRADE_LEGACY_SCHEMA: &str = "HDFSCNT0-legacy-26";
 
+/// The 16 columns of the current `HDFSASP0` (해외주식 실시간호가 [실시간-021]),
+/// in wire order and in the official spelling.
+///
+/// Source: `koreainvestment/open-trading-api`
+/// `examples_user/overseas_stock/overseas_stock_functions_ws.py::asking_price`
+/// and `examples_llm/overseas_stock/asking_price/asking_price.py` (identical
+/// lists); Korean names from `chk_asking_price.py`'s `COLUMN_MAPPING`: 종목코드,
+/// 소숫점자리수, 현지일자, 현지시간, 한국일자, 한국시간, 매수총잔량, 매도총잔량,
+/// 매수총잔량대비, 매도총잔량대비, 매수호가1, 매도호가1, 매수잔량1, 매도잔량1,
+/// 매수잔량대비1, 매도잔량대비1. The same file states the entitlement: "미국시세
+/// 실시간 1호가(매수/매도) 시세가 무료로 제공됩니다" — one level each side, free,
+/// for US listings; Asian venues need a paid subscription and are not served
+/// here. The key is the `D<venue><symbol>` of the trade feed (`DNASAAPL`).
+///
+/// Like `HDFSCNT0`, the legacy dispatcher
+/// (`legacy/websocket/python/ws_domestic+overseas_stock.py::stockhoka_overseas`)
+/// reads a **17**-column record with an extra leading 실시간종목코드; that count
+/// is refused by schema id, not index-shifted.
+pub const OVERSEAS_QUOTE_FIELDS: [&str; 16] = [
+    "symb", "zdiv", "xymd", "xhms", "kymd", "khms", "bvol", "avol", "bdvl", "advl", "pbid1",
+    "pask1", "vbid1", "vask1", "dbid1", "dask1",
+];
+
+/// Column count of the legacy official `HDFSASP0` sample.
+pub const OVERSEAS_QUOTE_LEGACY_FIELD_COUNT: usize = 17;
+
+/// Schema id reported when a legacy 17-column overseas book arrives.
+pub const OVERSEAS_QUOTE_LEGACY_SCHEMA: &str = "HDFSASP0-legacy-17";
+
 /// Byte-wise `&str` equality usable in a `const fn`.
 const fn str_eq(left: &str, right: &str) -> bool {
     let (left, right) = (left.as_bytes(), right.as_bytes());

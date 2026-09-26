@@ -29,7 +29,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Fixed;
 
 use crate::error::ProviderError;
-use crate::kis::frame::{DEPTH_LEVELS, KisQuoteFrame, RawLevel, StreamPit};
+use crate::kis::frame::{DEPTH_LEVELS, KisQuoteFrame, OverseasQuoteFrame, RawLevel, StreamPit};
 
 provider_enum! {
     /// Which side of the book a fact belongs to.
@@ -540,6 +540,35 @@ pub fn normalize(
         bid,
         ask,
         depth,
+        frame.pit(),
+        source_seq,
+        revision,
+        now_ns,
+        sla_ns,
+    )
+}
+
+/// Normalizes a KIS `HDFSASP0` frame (US level 1) into a [`CanonicalQuote`]
+/// with a one-level ladder, by the same rules as [`normalize`]: a zero size is
+/// an absent side, a zero price under a non-zero size is refused, both prices
+/// keep the frame's own `zdiv` scale, and staleness is the SLA rule on the
+/// frame's clocks.
+pub fn normalize_overseas(
+    frame: &OverseasQuoteFrame,
+    venue: &Venue,
+    source_seq: Option<u64>,
+    revision: u32,
+    now_ns: i64,
+    sla_ns: i64,
+) -> Result<CanonicalQuote, ProviderError> {
+    let bid = Level::from_raw(frame.bid())?;
+    let ask = Level::from_raw(frame.ask())?;
+    CanonicalQuote::new(
+        frame.instrument_id().clone(),
+        venue.clone(),
+        bid,
+        ask,
+        vec![(bid, ask)],
         frame.pit(),
         source_seq,
         revision,

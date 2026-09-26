@@ -62,7 +62,7 @@
 //! [`IMP-CODE-RULES`]: https://example.invalid
 //! [`plan/S8.md`]: https://example.invalid
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -306,6 +306,139 @@ pub fn heartbeat_frame(raw: &str) -> Option<&str> {
     (tr_id == PINGPONG_TR_ID).then_some(raw)
 }
 
+/// A KIS acknowledgement of a subscribe/unsubscribe request, reduced to the
+/// three fields this crate reads: the feed it names (`header.tr_id`,
+/// `header.tr_key` — ours, we sent them), whether it was accepted
+/// (`body.rt_cd == "0"`) and the fixed `body.msg_cd`. `msg1` is provider text
+/// and the rest of the body can carry key material (`output.key`/`iv`); neither
+/// is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ack {
+    /// Feed the acknowledgement names.
+    pub subscription: Subscription,
+    /// `rt_cd == "0"`.
+    pub accepted: bool,
+    /// `msg_cd`, when present.
+    pub msg_cd: Option<String>,
+}
+
+/// Reads a control frame as an [`Ack`]. `None` for market data, a
+/// `PINGPONG`, or a control frame that names no feed or carries no `rt_cd`.
+pub fn parse_ack(raw: &str) -> Option<Ack> {
+    if !raw.trim_start().starts_with('{') {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let text = |parent: &str, name: &str| -> Option<String> {
+        value.get(parent)?.get(name)?.as_str().map(str::to_string)
+    };
+    let tr_id = text("header", "tr_id")?;
+    if tr_id == PINGPONG_TR_ID {
+        return None;
+    }
+    let subscription = Subscription::new(tr_id, text("header", "tr_key")?).ok()?;
+    let rt_cd = text("body", "rt_cd")?;
+    Some(Ack {
+        subscription,
+        accepted: rt_cd == "0",
+        msg_cd: text("body", "msg_cd"),
+    })
+}
+
+/// What one connection holds, by acknowledgement (GPT-AUTO-CHECK B-0016).
+///
+/// A request that was **sent** changes nothing here but the pending queue; a
+/// feed is held only once KIS accepted its subscribe, and stops being held only
+/// once KIS accepted its unsubscribe. A refused unsubscribe therefore leaves
+/// the feed held and its slot taken — which is what the server may well still
+/// be carrying.
+///
+/// Acknowledgements are matched to requests per feed in the order the requests
+/// went out: the socket is ordered and KIS answers each request once.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WireState {
+    held: BTreeSet<Subscription>,
+    pending: BTreeMap<Subscription, VecDeque<SubscribeAction>>,
+}
+
+impl WireState {
+    /// An empty connection.
+    pub fn new() -> WireState {
+        WireState::default()
+    }
+
+    /// Feeds held by acknowledgement.
+    pub fn held(&self) -> &BTreeSet<Subscription> {
+        &self.held
+    }
+
+    /// Requests sent and not yet acknowledged.
+    pub fn pending(&self) -> usize {
+        self.pending.values().map(VecDeque::len).sum()
+    }
+
+    /// Whether the feed will be held once every pending request is answered
+    /// as asked.
+    fn heading_to_hold(&self, subscription: &Subscription) -> bool {
+        match self.pending.get(subscription).and_then(VecDeque::back) {
+            Some(SubscribeAction::Subscribe) => true,
+            Some(SubscribeAction::Unsubscribe) => false,
+            None => self.held.contains(subscription),
+        }
+    }
+
+    /// The requests that move this connection to `wanted`: unsubscribes, then
+    /// subscribes, each sorted. A feed already on its way to the wanted state
+    /// is not asked for twice.
+    pub fn plan(&self, wanted: &BTreeSet<Subscription>) -> (Vec<Subscription>, Vec<Subscription>) {
+        let releases: BTreeSet<Subscription> = self
+            .held
+            .iter()
+            .chain(self.pending.keys())
+            .filter(|subscription| {
+                !wanted.contains(*subscription) && self.heading_to_hold(subscription)
+            })
+            .cloned()
+            .collect();
+        let claims: Vec<Subscription> = wanted
+            .iter()
+            .filter(|subscription| !self.heading_to_hold(subscription))
+            .cloned()
+            .collect();
+        (releases.into_iter().collect(), claims)
+    }
+
+    /// Records a request written to the socket.
+    pub fn sent(&mut self, action: SubscribeAction, subscription: &Subscription) {
+        self.pending
+            .entry(subscription.clone())
+            .or_default()
+            .push_back(action);
+    }
+
+    /// Applies an acknowledgement and returns the request it answers, or
+    /// `None` when nothing was pending for that feed (an unsolicited or
+    /// duplicate acknowledgement changes nothing).
+    pub fn acknowledge(&mut self, ack: &Ack) -> Option<SubscribeAction> {
+        let queue = self.pending.get_mut(&ack.subscription)?;
+        let action = queue.pop_front()?;
+        if queue.is_empty() {
+            self.pending.remove(&ack.subscription);
+        }
+        match (action, ack.accepted) {
+            (SubscribeAction::Subscribe, true) => {
+                self.held.insert(ack.subscription.clone());
+            }
+            (SubscribeAction::Unsubscribe, true) => {
+                self.held.remove(&ack.subscription);
+            }
+            // Refused subscribe: never held. Refused unsubscribe: still held.
+            (_, false) => {}
+        }
+        Some(action)
+    }
+}
+
 /// Where a connection gets its approval key.
 ///
 /// An enum rather than a trait object: there are exactly two cases, and a
@@ -375,12 +508,37 @@ impl KisApproval {
 pub enum SessionEvent {
     /// The socket is open.
     Connected,
-    /// A subscribe or unsubscribe request was sent.
+    /// A subscribe or unsubscribe request was sent. Sent is not held: the feed
+    /// changes hands only on its [`SessionEvent::Acknowledged`].
     Requested {
         /// Open or close.
         action: SubscribeAction,
         /// Feed the request names.
         subscription: Subscription,
+    },
+    /// KIS answered a request this connection sent, matched to it by the feed
+    /// it names and the order the requests went out in. The acknowledgement
+    /// frame itself is also forwarded as a [`SessionEvent::Frame`] first.
+    ///
+    /// * subscribe accepted — the feed is held from now on;
+    /// * subscribe refused — it was never held; the caller degrades the
+    ///   instrument and re-plans, the session does not retry by itself;
+    /// * unsubscribe accepted — the slot is free from now on;
+    /// * unsubscribe refused — the feed is **still held** as far as this
+    ///   connection can tell, and its slot is not free. The session closes the
+    ///   connection and reconnects, so the new connection holds exactly the
+    ///   targets and nothing the server may still be carrying for the old one
+    ///   (GPT-AUTO-CHECK B-0016).
+    Acknowledged {
+        /// The request being answered.
+        action: SubscribeAction,
+        /// Feed it names.
+        subscription: Subscription,
+        /// `rt_cd == "0"`.
+        accepted: bool,
+        /// KIS `msg_cd`, a fixed code vocabulary (`OPSP0000`, …) — never
+        /// `msg1`, which is provider text.
+        msg_cd: Option<String>,
     },
     /// A market-data frame. The payload is carried, not printable.
     Frame(RedactedFrame),
@@ -412,9 +570,28 @@ pub struct SessionMetrics {
     connects: AtomicU64,
     reconnects: AtomicU64,
     requests_sent: AtomicU64,
+    held: AtomicU64,
+    pending: AtomicU64,
+    refused: AtomicU64,
 }
 
 impl SessionMetrics {
+    /// Feeds the open connection holds — acknowledged subscribes, less
+    /// acknowledged unsubscribes. `0` while disconnected.
+    pub fn held(&self) -> u64 {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// Requests sent on the open connection and not yet acknowledged.
+    pub fn pending(&self) -> u64 {
+        self.pending.load(Ordering::Relaxed)
+    }
+
+    /// Requests KIS refused, over the life of the session.
+    pub fn refused(&self) -> u64 {
+        self.refused.load(Ordering::Relaxed)
+    }
+
     /// Market-data frames handed to the consumer.
     pub fn frames_forwarded(&self) -> u64 {
         self.frames_forwarded.load(Ordering::Relaxed)
@@ -715,9 +892,41 @@ impl KisWsSession {
         self.emit(events, SessionEvent::Connected).await?;
 
         let (mut sink, mut source) = socket.split();
-        let mut active: BTreeSet<Subscription> = BTreeSet::new();
+        // A fresh connection holds nothing, whatever the previous one held.
+        let mut wire = WireState::new();
+        self.publish_wire(&wire);
         let mut last_inbound = Instant::now();
-        self.apply_targets(&approval, &mut sink, &mut active, &wanted, events)
+        let outcome = self
+            .connected_loop(
+                &approval,
+                &mut sink,
+                &mut source,
+                &mut wire,
+                targets,
+                events,
+                shutdown,
+                wanted,
+                &mut last_inbound,
+            )
+            .await;
+        self.publish_wire(&WireState::new());
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn connected_loop(
+        &self,
+        approval: &ApprovalKey,
+        sink: &mut WsSink,
+        source: &mut futures_util::stream::SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>,
+        wire: &mut WireState,
+        targets: &mut watch::Receiver<Vec<Subscription>>,
+        events: &mpsc::Sender<SessionEvent>,
+        shutdown: &mut watch::Receiver<bool>,
+        wanted: Vec<Subscription>,
+        last_inbound: &mut Instant,
+    ) -> Result<Outcome, StreamError> {
+        self.apply_targets(approval, sink, wire, &wanted, events)
             .await?;
 
         loop {
@@ -734,7 +943,7 @@ impl KisWsSession {
                         return Ok(Outcome::Shutdown);
                     }
                     let wanted = targets.borrow().clone();
-                    self.apply_targets(&approval, &mut sink, &mut active, &wanted, events).await?;
+                    self.apply_targets(approval, sink, wire, &wanted, events).await?;
                 }
 
                 received = timeout(self.config.recv_timeout, source.next()) => {
@@ -755,9 +964,9 @@ impl KisWsSession {
                             return Ok(Outcome::Closed(ws_category(&err)));
                         }
                         Ok(Some(Ok(message))) => {
-                            last_inbound = Instant::now();
+                            *last_inbound = Instant::now();
                             if let Some(outcome) =
-                                self.handle_message(message, &mut sink, events).await?
+                                self.handle_message(message, sink, wire, events).await?
                             {
                                 return Ok(outcome);
                             }
@@ -768,11 +977,22 @@ impl KisWsSession {
         }
     }
 
+    /// Mirrors a connection's wire state into the shared gauges.
+    fn publish_wire(&self, wire: &WireState) {
+        self.metrics
+            .held
+            .store(wire.held().len() as u64, Ordering::Relaxed);
+        self.metrics
+            .pending
+            .store(wire.pending() as u64, Ordering::Relaxed);
+    }
+
     /// Returns `Some` when the connection is over.
     async fn handle_message(
         &self,
         message: Message,
         sink: &mut WsSink,
+        wire: &mut WireState,
         events: &mpsc::Sender<SessionEvent>,
     ) -> Result<Option<Outcome>, StreamError> {
         match message {
@@ -787,10 +1007,42 @@ impl KisWsSession {
                         })?;
                     SessionMetrics::bump(&self.metrics.heartbeats);
                     self.emit(events, SessionEvent::Heartbeat).await?;
-                } else {
-                    SessionMetrics::bump(&self.metrics.frames_forwarded);
-                    self.emit(events, SessionEvent::Frame(RedactedFrame::new(raw)))
-                        .await?;
+                    return Ok(None);
+                }
+                SessionMetrics::bump(&self.metrics.frames_forwarded);
+                self.emit(events, SessionEvent::Frame(RedactedFrame::new(raw)))
+                    .await?;
+                let Some(ack) = parse_ack(raw) else {
+                    return Ok(None);
+                };
+                let Some(action) = wire.acknowledge(&ack) else {
+                    // Nothing pending for that feed: not an answer to us.
+                    return Ok(None);
+                };
+                self.publish_wire(wire);
+                if !ack.accepted {
+                    SessionMetrics::bump(&self.metrics.refused);
+                }
+                self.emit(
+                    events,
+                    SessionEvent::Acknowledged {
+                        action,
+                        subscription: ack.subscription.clone(),
+                        accepted: ack.accepted,
+                        msg_cd: ack.msg_cd.clone(),
+                    },
+                )
+                .await?;
+                if action == SubscribeAction::Unsubscribe && !ack.accepted {
+                    // The slot is not known to be free, so nothing this
+                    // connection says about its capacity can be trusted. A new
+                    // connection starts from nothing held.
+                    tracing::warn!(
+                        tr_id = %ack.subscription.tr_id,
+                        tr_key = %ack.subscription.tr_key,
+                        "KIS refused an unsubscribe; reconnecting to a known wire state"
+                    );
+                    return Ok(Some(Outcome::Closed("unsubscribe refused".to_string())));
                 }
                 Ok(None)
             }
@@ -815,16 +1067,16 @@ impl KisWsSession {
         &self,
         approval: &ApprovalKey,
         sink: &mut WsSink,
-        active: &mut BTreeSet<Subscription>,
+        wire: &mut WireState,
         wanted: &[Subscription],
         events: &mpsc::Sender<SessionEvent>,
     ) -> Result<(), StreamError> {
         let wanted: BTreeSet<Subscription> = wanted.iter().cloned().collect();
         // Releases first: a slot freed before a new claim asks for it is the
         // difference between a diff that fits under the KIS cap and one that
-        // does not.
-        let removals: Vec<Subscription> = active.difference(&wanted).cloned().collect();
-        let additions: Vec<Subscription> = wanted.difference(active).cloned().collect();
+        // does not. What is held or pending is the connection's by
+        // acknowledgement ([`WireState`]), never by what was sent.
+        let (removals, additions) = wire.plan(&wanted);
 
         for subscription in removals {
             self.send_request(
@@ -835,7 +1087,8 @@ impl KisWsSession {
                 events,
             )
             .await?;
-            active.remove(&subscription);
+            wire.sent(SubscribeAction::Unsubscribe, &subscription);
+            self.publish_wire(wire);
         }
         for subscription in additions {
             self.send_request(
@@ -846,7 +1099,8 @@ impl KisWsSession {
                 events,
             )
             .await?;
-            active.insert(subscription);
+            wire.sent(SubscribeAction::Subscribe, &subscription);
+            self.publish_wire(wire);
         }
         Ok(())
     }

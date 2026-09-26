@@ -566,3 +566,82 @@ fn without_persist_quotes_no_book_is_held() {
     assert_eq!(counters.quotes, 3, "the books still reach the latest book");
     assert_eq!(counters.quote_rows_closed, 0);
 }
+
+/// The US level-1 book (`HDFSASP0`, the 16 official columns) takes the same
+/// path into `quotes.v1`: one row per second, `market=US`, priced at the
+/// frame's own `zdiv` rather than at the KRX whole-won scale, with the US TR
+/// named in the generation's provenance.
+#[test]
+fn a_us_level_one_book_is_a_quotes_row_at_its_own_scale() {
+    use stock_provider::kis::fields::OVERSEAS_QUOTE_FIELDS;
+
+    let root = TempRoot::new("quotes-us-level-one");
+    let us = SessionSpec::resolve(MarketId::Us, SESSION_DATE, true, false).expect("US session");
+    let mut pipeline = Pipeline::new(PipelineConfig {
+        persist_quotes: true,
+        batch_rows: 1,
+        ..PipelineConfig::for_session(us.clone())
+    })
+    .expect("pipeline builds");
+    let at_us =
+        |seconds_past_open: i64| us.midnight_ns() + (OPEN_OFFSET_S + seconds_past_open) * SECOND;
+    let mut fields = vec!["0".to_string(); OVERSEAS_QUOTE_FIELDS.len()];
+    let mut set = |name: &str, value: &str| {
+        fields[index_of(&OVERSEAS_QUOTE_FIELDS, name)] = value.to_string();
+    };
+    set("symb", "AAPL");
+    set("zdiv", "4");
+    set("xymd", "20260921");
+    set("xhms", &hhmmss(10));
+    set("kymd", "20260921");
+    set("khms", "223010");
+    set("bvol", "1200");
+    set("avol", "900");
+    set("pbid1", "193.4500");
+    set("vbid1", "300");
+    set("pask1", "193.4700");
+    set("vask1", "200");
+    let line = format!("0|HDFSASP0|1|{}", fields.join("^"));
+    let received = at_us(10) + 50 * MS;
+    feed(&mut pipeline, &line, received);
+
+    let mut writer = QuoteWriter::new(root.path(), "golden-quotes-us");
+    let units = pipeline
+        .take_ready_quotes(received + 100 * MS, true)
+        .expect("flush");
+    let manifests = commit(&mut writer, &units);
+    assert_eq!(
+        manifests[0].source_revisions(),
+        [
+            "id-scheme:raw".to_string(),
+            format!("kis-ws:HDFSASP0:{SESSION_DATE}")
+        ]
+    );
+    let partition = quotes_partition(MarketId::Us, SESSION_DATE, "AAPL", INTRADAY_DEFAULT_BUCKETS)
+        .expect("partition");
+    assert!(partition.starts_with("market=US/"), "{partition}");
+    let rows = read_committed_quotes(root.path(), &partition)
+        .expect("reads back")
+        .expect("committed")
+        .rows;
+    assert_eq!(
+        rows,
+        vec![QuoteRow {
+            instrument_id: "AAPL".to_string(),
+            market: "US".to_string(),
+            venue: "OVERSEAS".to_string(),
+            ts_ns: at_us(10),
+            occurred_at_ns: at_us(10),
+            bid_price: Some(1_934_500),
+            bid_size: Some(300),
+            ask_price: Some(1_934_700),
+            ask_size: Some(200),
+            price_scale: Some(4),
+            quality: QuoteQualityKind::Normal,
+            pit_available_at_ns: received,
+            ingested_at_ns: received,
+            source_id: "kis-ws".to_string(),
+            revision: 0,
+        }]
+    );
+}
