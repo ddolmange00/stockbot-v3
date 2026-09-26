@@ -146,6 +146,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
             open_days: kr_open_days(),
         },
         us_revision: "nyse-acc-fixture-v1".into(),
+        us: None,
     };
     let bindings = routes
         .iter()
