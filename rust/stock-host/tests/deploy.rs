@@ -375,7 +375,6 @@ pipe_namespace = "stockbot-golden"
 runtime_sid = "S-1-5-21-1-2-3-1001"
 execd_sid = "S-1-5-80-4267341169-2882910712-659946508-2704364837-2204554466"
 operator_sid = "S-1-5-21-1-2-3-1001"
-human_account = "KR"
 
 [deployment]
 isolated_service_identity = true
@@ -579,8 +578,25 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
             &out.join(deploy::DEPLOYMENT_FILE).display().to_string()
         ));
     }
-    assert!(has(&config.runtime_args, "--human-account", "KR"));
+    // The human pipe serves every account the deployment opens, each market's
+    // own, and no other name (the operator file declares none of its own).
+    let served: Vec<&str> = config
+        .runtime_args
+        .windows(2)
+        .filter(|pair| pair[0] == "--human-account")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    assert_eq!(served, ["KR-SHADOW-1", "US-SHADOW-1"]);
     assert!(!args(&config.execd_args).contains(&"--human-pipe"));
+    // The platform STOP is recorded under a served account.
+    assert!(
+        generated
+            .commands
+            .iter()
+            .any(|command| command.contains(" stop ") && command.contains("--account KR-SHADOW-1")),
+        "{:?}",
+        generated.commands
+    );
     assert_eq!(config.restart_limit, 10);
     let collector = config.collector.expect("the collector is supervised");
     assert!(has(&collector.args, "--market", "KR,US"));
@@ -601,6 +617,8 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
     assert!(first.collector.is_none());
     assert!(!args(&first.runtime_args).contains(&"--shadow-config"));
     assert!(has(&first.runtime_args, "--pipe", "stockbot-golden"));
+    assert!(has(&first.runtime_args, "--human-account", "KR-SHADOW-1"));
+    assert!(has(&first.runtime_args, "--human-account", "US-SHADOW-1"));
     assert_eq!(
         read_json(&out.join(deploy::US_VENUES_FILE)),
         json!({"AAPL": "NAS"})

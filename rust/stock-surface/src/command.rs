@@ -198,16 +198,22 @@ code_enum! {
     /// Commands that increase exposure (`IMP-60` §4: *"ADD / new entry / kill
     /// release / live enable"*).
     ///
-    /// Releasing the kill switch and enabling live trading add risk by
-    /// removing a brake, which is why they sit beside `ADD` rather than beside
-    /// their activating counterparts in [`RiskReducing`].
+    /// Releasing the kill switch, resuming new risk after a pause and enabling
+    /// live trading add risk by removing a brake, which is why they sit beside
+    /// `ADD` rather than beside their activating counterparts in
+    /// [`RiskReducing`]: all five `IMP-60` §4 axes, and a revision that moved
+    /// under the operator is `STALE_COMMAND`, never waived.
     pub enum RiskIncreasing {
         /// Take a planned rung on an open position.
         Add => "ADD",
         /// Open a position that does not exist yet.
         NewEntry => "NEW_ENTRY",
-        /// Clear the kill switch.
+        /// Clear the kill switch (`STRATEGY.md` §8: 해제 수동). The new-risk
+        /// pause the kill carried stays until [`RiskIncreasing::ResumeNewRisk`].
         KillRelease => "KILL_RELEASE",
+        /// Lift a [`RiskReducing::PauseNewRisk`]: new entries may be admitted
+        /// again. Never automatic; refused while the kill switch is engaged.
+        ResumeNewRisk => "RESUME_NEW_RISK",
         /// Enable live order submission.
         LiveEnable => "LIVE_ENABLE",
     }
@@ -266,10 +272,11 @@ pub enum HumanCommandKind {
 
 impl HumanCommandKind {
     /// Every command, in declaration order.
-    pub const ALL: [HumanCommandKind; 13] = [
+    pub const ALL: [HumanCommandKind; 14] = [
         HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable),
         HumanCommandKind::RiskReducing(RiskReducing::Reduce),
         HumanCommandKind::RiskReducing(RiskReducing::Exit),

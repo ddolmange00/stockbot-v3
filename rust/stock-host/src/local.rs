@@ -123,7 +123,8 @@ fn options() -> Result<Options> {
     let mut execd_sid = None;
     let mut human_namespace = None;
     let mut human_sid = None;
-    let mut human_account = None;
+    // Repeated once per account the deployment opened (one per market).
+    let mut human_accounts: Vec<String> = Vec::new();
     let mut boot_path = None;
     let mut boot_hash = None;
     let mut deployment = None;
@@ -144,7 +145,13 @@ fn options() -> Result<Options> {
             "--execd-sid" => &mut execd_sid,
             "--human-pipe" => &mut human_namespace,
             "--human-sid" => &mut human_sid,
-            "--human-account" => &mut human_account,
+            "--human-account" => {
+                if human_accounts.contains(&value) {
+                    return Err(HostError::Contract("duplicate service option"));
+                }
+                human_accounts.push(value);
+                continue;
+            }
             "--boot" => &mut boot_path,
             "--boot-sha256" => &mut boot_hash,
             "--deployment" => &mut deployment,
@@ -161,26 +168,29 @@ fn options() -> Result<Options> {
     let human = match (
         human_namespace,
         human_sid,
-        human_account,
+        human_accounts.is_empty(),
         runtime_sid.clone(),
     ) {
-        (None, None, None, _) => None,
-        (Some(namespace), Some(operator_sid), Some(account), Some(runtime_sid)) => {
+        (None, None, true, _) => None,
+        (Some(namespace), Some(operator_sid), false, Some(runtime_sid)) => {
             Some(crate::human_ipc::windows::HumanPipeOptions {
                 namespace,
                 operator_sid,
                 runtime_sid,
-                account: stock_surface::AccountId::new(account)?,
+                accounts: human_accounts
+                    .into_iter()
+                    .map(stock_surface::AccountId::new)
+                    .collect::<std::result::Result<_, _>>()?,
             })
         }
         _ => {
             return Err(HostError::Contract(
-                "human pipe requires runtime/operator SIDs and one explicit account",
+                "human pipe requires runtime/operator SIDs and at least one explicit account",
             ));
         }
     };
     #[cfg(not(windows))]
-    if human_namespace.is_some() || human_sid.is_some() || human_account.is_some() {
+    if human_namespace.is_some() || human_sid.is_some() || !human_accounts.is_empty() {
         return Err(HostError::Contract(
             "authenticated human pipe requires Windows",
         ));

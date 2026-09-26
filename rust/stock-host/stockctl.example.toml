@@ -20,7 +20,8 @@ runtime_args = [
     "--execd-sid", "S-1-5-80-0-0-0-0-0",
     "--human-pipe", "stockbot-human",
     "--human-sid", "S-1-5-21-0-0-0-1000",
-    "--human-account", "KR",
+    "--human-account", "KR-SHADOW-1",
+    "--human-account", "US-SHADOW-1",
 ]
 execd_args = [
     "--session", "stock-host.execution.v1",

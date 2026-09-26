@@ -508,6 +508,7 @@ fn every_risk_increasing_command_needs_the_same_five() {
         RiskIncreasing::Add,
         RiskIncreasing::NewEntry,
         RiskIncreasing::KillRelease,
+        RiskIncreasing::ResumeNewRisk,
         RiskIncreasing::LiveEnable,
     ] {
         let kind = HumanCommandKind::RiskIncreasing(kind);
@@ -702,6 +703,7 @@ fn command_codes_are_stable() {
             "ADD",
             "NEW_ENTRY",
             "KILL_RELEASE",
+            "RESUME_NEW_RISK",
             "LIVE_ENABLE",
             "REDUCE",
             "EXIT",
@@ -1024,10 +1026,11 @@ const PROTECTION: [RiskReducing; 7] = [
 ];
 
 /// The commands that add exposure or remove a brake — no waiver.
-const INCREASING: [RiskIncreasing; 4] = [
+const INCREASING: [RiskIncreasing; 5] = [
     RiskIncreasing::Add,
     RiskIncreasing::NewEntry,
     RiskIncreasing::KillRelease,
+    RiskIncreasing::ResumeNewRisk,
     RiskIncreasing::LiveEnable,
 ];
 

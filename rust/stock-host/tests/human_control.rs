@@ -300,9 +300,12 @@ fn stale_neutral_and_risk_increase_refuse_and_approval_never_enables_live() {
     let temp = Temp::new();
     let mut surface = temp.surface(1);
     let mut runtime = temp.runtime(1);
+    // A release or resume of a brake that is not on is refused like the
+    // commands this runtime never takes: no control row appears for nothing.
     for kind in [
         HumanCommandKind::Neutral(NeutralCommand::Note),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable),
     ] {
         let mut stale = request(&format!("stale-{}", kind.code()), "KR", kind, 2);
@@ -460,10 +463,12 @@ fn kill_is_account_scoped_persistent_and_files_cannot_override_it() {
         runtime.account_control(&kr.account, now(7)).unwrap().reason,
         "HUMAN_COMMAND:kr"
     );
-    assert_eq!(
-        runtime.account_control(&us.account, now(7)).unwrap().reason,
-        "UNINITIALIZED_FAIL_CLOSED"
-    );
+    // STRATEGY.md §8 부재=inactive: US's first control starts from the
+    // account's open state, so its pause is a pause and nothing more — the
+    // kill stays off (it used to be engaged fail-closed by any first command).
+    let us_control = runtime.account_control(&us.account, now(7)).unwrap();
+    assert_eq!(us_control.reason, "ACCOUNT_OPEN");
+    assert_eq!((us_control.kill_engaged, us_control.paused), (false, true));
     assert!(
         runtime
             .account_control(&AccountId::new("missing").unwrap(), now(7))
@@ -474,12 +479,8 @@ fn kill_is_account_scoped_persistent_and_files_cannot_override_it() {
         .execute("UPDATE kill_switch SET engaged=0 WHERE account_id='KR'", [])
         .unwrap();
     assert!(runtime.account_control(&kr.account, now(8)).is_err());
-    assert!(
-        runtime
-            .account_control(&us.account, now(8))
-            .unwrap()
-            .kill_engaged
-    );
+    let us_control = runtime.account_control(&us.account, now(8)).unwrap();
+    assert_eq!((us_control.kill_engaged, us_control.paused), (false, true));
 }
 
 #[test]
@@ -872,4 +873,349 @@ fn human_decision_roundtrip_is_exact_idempotent_and_append_only() {
         )
         .unwrap();
     assert_eq!(reason, "HOLD");
+}
+
+// ── manual release and resume (STRATEGY.md §8: 해제 수동) ─────────────────────
+
+/// A brake release as the operator sends it: all five `IMP-60` §4 axes, bound
+/// to this command and to the control revision `revision` the screen showed.
+fn release(id: &str, account: &str, kind: RiskIncreasing, revision: u64) -> HumanRequest {
+    let mut req = request(
+        id,
+        account,
+        HumanCommandKind::RiskIncreasing(kind),
+        revision,
+    );
+    req.evidence = req
+        .evidence
+        .with_state_refresh(StateRefresh::new(revision, now(1).unix_ns).unwrap())
+        .with_expected_revision(revision)
+        .with_confirm(ExplicitConfirm::new(auth().actor().clone(), now(1).unix_ns).unwrap())
+        .with_approval(
+            ApprovalEvent::new(
+                ApprovalId::new(format!("approval-{id}")).unwrap(),
+                auth().actor().clone(),
+                now(1).unix_ns,
+            )
+            .unwrap(),
+        );
+    req
+}
+
+/// Takes `req` in, dispatches it against the revision it was taken in at,
+/// applies it and finishes the ledger row from the runtime's receipt.
+fn apply(
+    surface: &mut HumanStore,
+    runtime: &mut HostService,
+    req: &HumanRequest,
+    t: i64,
+) -> stock_runtime::human::HumanReceipt {
+    persist(surface, req);
+    let req = dispatch(surface, req, t);
+    let receipt = runtime.apply_human(&req, &auth(), now(t)).unwrap();
+    surface.finish(&receipt).unwrap();
+    receipt
+}
+
+fn refused_by_runtime(receipt: &stock_runtime::human::HumanReceipt) -> String {
+    let rejection = receipt.result.as_ref().unwrap_err();
+    assert_eq!(rejection.reason(), RejectReason::RuntimeRefused);
+    rejection.detail().to_string()
+}
+
+/// Kill then release, pause then resume: each brake comes off only by its own
+/// manual command, at the revision it names, recorded with the actor and the
+/// revision it produced. The release leaves the pause the kill carried.
+#[test]
+fn a_kill_and_a_pause_come_off_only_by_their_own_manual_command() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let kr = AccountId::new("KR").unwrap();
+    let control = |runtime: &mut HostService, t: i64| runtime.account_control(&kr, now(t)).unwrap();
+
+    // Pause (rev 0 → 1), then resume naming rev 1 (→ 2).
+    let pause = request("pause", "KR", reducing(RiskReducing::PauseNewRisk), 0);
+    assert!(apply(&mut surface, &mut runtime, &pause, 3).result.is_ok());
+    assert_eq!(control(&mut runtime, 3).revision, 1);
+    let resume = release("resume", "KR", RiskIncreasing::ResumeNewRisk, 1);
+    let receipt = apply(&mut surface, &mut runtime, &resume, 4);
+    assert_eq!(receipt.result, Ok(HumanEffect::ResumeNewRisk));
+    let after = receipt.control_after.clone().unwrap();
+    assert_eq!(
+        (after.kill_engaged, after.paused, after.revision),
+        (false, false, 2)
+    );
+    assert_eq!(control(&mut runtime, 4), after);
+    assert_eq!(
+        surface
+            .record(resume.command.command_id())
+            .unwrap()
+            .unwrap()
+            .state(),
+        State::Applied
+    );
+
+    // Kill (rev 2 → 3). A resume under the kill is refused and writes nothing.
+    let kill = request("kill", "KR", reducing(RiskReducing::KillActivate), 2);
+    assert!(apply(&mut surface, &mut runtime, &kill, 5).result.is_ok());
+    let early = release("resume-under-kill", "KR", RiskIncreasing::ResumeNewRisk, 3);
+    let receipt = apply(&mut surface, &mut runtime, &early, 6);
+    assert!(refused_by_runtime(&receipt).contains("release it before resuming"));
+    assert!(receipt.control_after.is_none());
+    let killed = control(&mut runtime, 6);
+    assert_eq!(
+        (killed.kill_engaged, killed.paused, killed.revision),
+        (true, true, 3)
+    );
+
+    // Release naming rev 3 (→ 4): the kill goes off, its pause stays, and the
+    // row says who released it and by which command.
+    let off = release("release", "KR", RiskIncreasing::KillRelease, 3);
+    let receipt = apply(&mut surface, &mut runtime, &off, 7);
+    assert_eq!(receipt.result, Ok(HumanEffect::KillRelease));
+    assert_eq!(receipt.revision, 3, "judged against the revision it named");
+    let released = control(&mut runtime, 7);
+    assert_eq!(
+        (released.kill_engaged, released.paused, released.revision),
+        (false, true, 4)
+    );
+    assert_eq!(released.reason, "HUMAN_COMMAND:release");
+    assert_eq!(released.actor, auth().principal());
+    assert_eq!(released.engaged_at_unix_s, 0);
+
+    // A second release has nothing to release; the resume that follows does.
+    let again = release("release-again", "KR", RiskIncreasing::KillRelease, 4);
+    let receipt = apply(&mut surface, &mut runtime, &again, 8);
+    assert!(refused_by_runtime(&receipt).contains("not engaged"));
+    let resume = release(
+        "resume-after-release",
+        "KR",
+        RiskIncreasing::ResumeNewRisk,
+        4,
+    );
+    assert!(apply(&mut surface, &mut runtime, &resume, 9).result.is_ok());
+    let open = control(&mut runtime, 9);
+    assert_eq!(
+        (open.kill_engaged, open.paused, open.revision),
+        (false, false, 5)
+    );
+
+    // Every command is on the runtime's receipt book, refusals included, and
+    // nothing here reached execution.
+    let db = temp.db("runtime.sqlite");
+    assert_eq!(count(&db, "human_runtime_receipts"), 7);
+    assert_eq!(count(&db, "human_execution_handoffs"), 0);
+    assert!(!runtime.snapshot().broker_write_capable);
+}
+
+/// A release is not a protective command: a revision that moved under the
+/// operator refuses it (`STALE_COMMAND`) at intake and again at the runtime,
+/// where a brake would have been waived.
+#[test]
+fn a_release_naming_a_stale_revision_is_refused_at_intake_and_at_the_runtime() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let kill = request("kill", "KR", reducing(RiskReducing::KillActivate), 0);
+    assert!(apply(&mut surface, &mut runtime, &kill, 3).result.is_ok());
+
+    // Intake: the screen showed rev 0, the runtime is at rev 1.
+    let mut stale = release("stale-at-intake", "KR", RiskIncreasing::KillRelease, 0);
+    stale.intake_revision = 1;
+    persist(&mut surface, &stale);
+    assert_eq!(
+        surface
+            .record(stale.command.command_id())
+            .unwrap()
+            .unwrap()
+            .rejection()
+            .unwrap()
+            .reason(),
+        RejectReason::StaleCommand
+    );
+
+    // Runtime: current at intake and at the surface's dispatch, then a pause
+    // lands (rev 1 → 2) before the runtime applies it.
+    let late = release("stale-at-runtime", "KR", RiskIncreasing::KillRelease, 1);
+    persist(&mut surface, &late);
+    let late = dispatch(&mut surface, &late, 4);
+    let pause = request("pause", "KR", reducing(RiskReducing::PauseNewRisk), 1);
+    assert!(apply(&mut surface, &mut runtime, &pause, 5).result.is_ok());
+    let receipt = runtime.apply_human(&late, &auth(), now(6)).unwrap();
+    assert_eq!(
+        receipt.result.as_ref().unwrap_err().reason(),
+        RejectReason::StaleCommand
+    );
+    surface.finish(&receipt).unwrap();
+    let control = runtime
+        .account_control(&AccountId::new("KR").unwrap(), now(7))
+        .unwrap();
+    assert!(control.kill_engaged, "a stale release releases nothing");
+    assert_eq!(control.revision, 2);
+}
+
+/// Only the operator's own verified principal releases anything: a peer that
+/// is not the command's actor is refused before any receipt, and a
+/// confirmation clicked by someone else is refused by the kernel.
+#[test]
+fn a_release_by_anyone_but_the_operator_is_refused() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let kill = request("kill", "KR", reducing(RiskReducing::KillActivate), 0);
+    assert!(apply(&mut surface, &mut runtime, &kill, 3).result.is_ok());
+
+    let off = release("release", "KR", RiskIncreasing::KillRelease, 1);
+    persist(&mut surface, &off);
+    let off = dispatch(&mut surface, &off, 4);
+    let attacker = ActorAuth::new(
+        ActorId::new("attacker").unwrap(),
+        AuthMethod::WindowsSid,
+        "attacker",
+        now(1).unix_ns,
+    )
+    .unwrap();
+    assert!(runtime.apply_human(&off, &attacker, now(5)).is_err());
+    assert_eq!(
+        count(&temp.db("runtime.sqlite"), "human_runtime_receipts"),
+        1,
+        "only the kill"
+    );
+
+    let mut other = release(
+        "release-confirmed-by-other",
+        "KR",
+        RiskIncreasing::KillRelease,
+        1,
+    );
+    other.evidence = RiskApproval::none()
+        .with_actor_auth(auth())
+        .with_state_refresh(StateRefresh::new(1, now(1).unix_ns).unwrap())
+        .with_expected_revision(1)
+        .with_confirm(
+            ExplicitConfirm::new(ActorId::new("someone-else").unwrap(), now(1).unix_ns).unwrap(),
+        )
+        .with_approval(
+            ApprovalEvent::new(
+                ApprovalId::new("approval-other").unwrap(),
+                auth().actor().clone(),
+                now(1).unix_ns,
+            )
+            .unwrap(),
+        );
+    persist(&mut surface, &other);
+    assert!(
+        surface
+            .prepare(other.command.command_id(), now(6).unix_ns, 1)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        surface
+            .record(other.command.command_id())
+            .unwrap()
+            .unwrap()
+            .rejection()
+            .unwrap()
+            .reason(),
+        RejectReason::ActorMismatch
+    );
+    assert!(
+        runtime
+            .account_control(&AccountId::new("KR").unwrap(), now(7))
+            .unwrap()
+            .kill_engaged
+    );
+}
+
+/// Each market's account is addressed on its own: a kill on US leaves KR at
+/// its open state, a release sent to KR has nothing to release, a release
+/// whose target names the other account is refused, and only the release
+/// sent to US clears US.
+#[test]
+fn us_and_kr_controls_are_addressed_to_their_own_accounts() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let (kr, us) = (
+        AccountId::new("KR-SHADOW-1").unwrap(),
+        AccountId::new("US-SHADOW-1").unwrap(),
+    );
+    let kill = request(
+        "kill-us",
+        us.as_str(),
+        reducing(RiskReducing::KillActivate),
+        0,
+    );
+    assert!(apply(&mut surface, &mut runtime, &kill, 3).result.is_ok());
+    assert!(runtime.account_control(&us, now(3)).unwrap().kill_engaged);
+    assert!(
+        runtime.account_control(&kr, now(3)).is_err(),
+        "KR has no row"
+    );
+
+    let wrong = release("release-kr", kr.as_str(), RiskIncreasing::KillRelease, 0);
+    let receipt = apply(&mut surface, &mut runtime, &wrong, 4);
+    assert!(refused_by_runtime(&receipt).contains("not engaged"));
+    assert!(runtime.account_control(&us, now(4)).unwrap().kill_engaged);
+    assert_eq!(
+        count(&temp.db("runtime.sqlite"), "human_account_control"),
+        1
+    );
+
+    let mut crossed = release(
+        "release-crossed",
+        us.as_str(),
+        RiskIncreasing::KillRelease,
+        1,
+    );
+    crossed.command = HumanCommand::new(
+        crossed.command.command_id().clone(),
+        auth().actor().clone(),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
+        EntityRef::new(EntityKind::System, EntityId::new(kr.as_str()).unwrap()).unwrap(),
+        1,
+        now(1).unix_ns,
+        now(100).unix_ns,
+        HumanPayload::empty(),
+    )
+    .unwrap();
+    let receipt = apply(&mut surface, &mut runtime, &crossed, 5);
+    assert!(refused_by_runtime(&receipt).contains("SYSTEM target"));
+    assert!(runtime.account_control(&us, now(5)).unwrap().kill_engaged);
+
+    let right = release("release-us", us.as_str(), RiskIncreasing::KillRelease, 1);
+    assert!(apply(&mut surface, &mut runtime, &right, 6).result.is_ok());
+    assert!(!runtime.account_control(&us, now(6)).unwrap().kill_engaged);
+    assert!(
+        runtime.account_control(&kr, now(6)).is_err(),
+        "KR untouched"
+    );
+}
+
+/// A control row that contradicts its receipt is unreadable: nothing can be
+/// released from it (the kill it may hide stays ACTIVE for every gate).
+#[test]
+fn a_corrupt_control_row_cannot_be_released() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let kill = request("kill", "KR", reducing(RiskReducing::KillActivate), 0);
+    assert!(apply(&mut surface, &mut runtime, &kill, 3).result.is_ok());
+    temp.db("runtime.sqlite")
+        .execute("UPDATE human_account_control SET paused=0", [])
+        .unwrap();
+    let kr = AccountId::new("KR").unwrap();
+    assert!(runtime.account_control(&kr, now(4)).is_err());
+    let off = release("release", "KR", RiskIncreasing::KillRelease, 1);
+    persist(&mut surface, &off);
+    let off = dispatch(&mut surface, &off, 5);
+    assert!(runtime.apply_human(&off, &auth(), now(6)).is_err());
+    let db = temp.db("runtime.sqlite");
+    assert_eq!(count(&db, "human_runtime_receipts"), 1, "only the kill");
+    let engaged: i64 = db
+        .query_row("SELECT engaged FROM kill_switch", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(engaged, 1);
 }

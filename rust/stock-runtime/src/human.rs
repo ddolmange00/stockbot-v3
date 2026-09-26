@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use stock_domain::numeric::Fixed;
 use stock_surface::{
     AccountId, ActorAuth, CommandId, CommandLedger, CommandOutcome, EntityKind, HumanCommand,
-    HumanCommandKind, PayloadValue, RejectReason, Rejection, RiskApproval, RiskReducing,
+    HumanCommandKind, PayloadValue, RejectReason, Rejection, RiskApproval, RiskIncreasing,
+    RiskReducing,
 };
 
 /// Immutable durable intake plus the evidence supplied by the trusted boundary.
@@ -34,8 +35,10 @@ pub fn bind_peer(request: &HumanRequest, peer: &ActorAuth) -> bool {
     })
 }
 
-/// The authoritative per-account control snapshot. A missing/invalid SQL row
-/// is an error, never this value with false flags filled in.
+/// The authoritative per-account control snapshot. An invalid or contradicted
+/// SQL row is an error, never this value with false flags filled in; an
+/// account no control command ever reached has no row and is at its open
+/// state — kill off, no pause (`STRATEGY.md` §8 부재=inactive).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountControl {
@@ -135,6 +138,14 @@ pub enum HumanEffect {
     KillActivate,
     /// Pause new risk for the account.
     PauseNewRisk,
+    /// Release the account's engaged kill switch (`STRATEGY.md` §8: 해제
+    /// 수동). The pause the kill carried stays; lifting it is
+    /// [`HumanEffect::ResumeNewRisk`]. The host refuses it when no kill is
+    /// engaged, so a release never writes a row for nothing.
+    KillRelease,
+    /// Lift the account's new-risk pause. The host refuses it while the kill
+    /// switch is engaged or when no pause is in force.
+    ResumeNewRisk,
     /// Take this runtime out of service through its own shutdown plan. Not a
     /// handoff: the host that persisted this receipt is the process that drains.
     Drain,
@@ -216,15 +227,45 @@ pub fn evaluate(
     })
 }
 
+/// An account-scoped command names its account as the SYSTEM target and
+/// carries nothing else: no payload can be reinterpreted as a scope.
+fn account_target(request: &HumanRequest) -> Result<(), &'static str> {
+    let command = &request.command;
+    if command.target().kind() != EntityKind::System
+        || command.target().id().as_str() != request.account.as_str()
+        || !command.payload().is_empty()
+    {
+        return Err("account controls require SYSTEM target equal to account and an empty payload");
+    }
+    Ok(())
+}
+
 fn effect(
     request: &HumanRequest,
     position: Option<&PositionControl>,
 ) -> Result<HumanEffect, &'static str> {
     let command = &request.command;
-    let HumanCommandKind::RiskReducing(kind) = command.kind() else {
-        return Err(
-            "risk-increasing and unsupported commands are disabled; live enable and kill release are refused",
-        );
+    let kind = match command.kind() {
+        HumanCommandKind::RiskReducing(kind) => kind,
+        // The two manual brake releases `STRATEGY.md` §8 asks for. They reach
+        // this point only with all five `IMP-60` §4 axes bound to this command
+        // and its revision unmoved (the kernel refuses a stale risk increase).
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease) => {
+            account_target(request)?;
+            return Ok(HumanEffect::KillRelease);
+        }
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk) => {
+            account_target(request)?;
+            return Ok(HumanEffect::ResumeNewRisk);
+        }
+        HumanCommandKind::RiskIncreasing(
+            RiskIncreasing::Add | RiskIncreasing::NewEntry | RiskIncreasing::LiveEnable,
+        )
+        | HumanCommandKind::Neutral(_) => {
+            return Err(
+                "risk-increasing and unsupported commands are disabled; live enable is refused",
+            );
+        }
     };
     // Account-scoped commands, matched exhaustively: a new brake cannot inherit
     // another one's effect by falling into a catch-all arm.
@@ -240,14 +281,7 @@ fn effect(
         RiskReducing::Reduce | RiskReducing::Exit => None,
     };
     if let Some(effect) = account_scoped {
-        if command.target().kind() != EntityKind::System
-            || command.target().id().as_str() != request.account.as_str()
-            || !command.payload().is_empty()
-        {
-            return Err(
-                "account controls require SYSTEM target equal to account and an empty payload",
-            );
-        }
+        account_target(request)?;
         return Ok(effect);
     }
     let position = position.ok_or("protective target is not an open long position")?;

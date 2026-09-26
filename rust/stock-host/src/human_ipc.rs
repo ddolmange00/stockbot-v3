@@ -21,6 +21,7 @@ pub enum HumanResponse {
 pub mod windows {
     use super::{HumanMessage, HumanResponse};
     use crate::service::{HostError, HostService, Result, Time};
+    use std::collections::BTreeSet;
     use std::time::Duration;
     use stock_ipc::windows::{Client, Endpoint, PipeIdentities};
     use stock_ipc::{Channel, DecodeEvent, Execution, Frame};
@@ -37,7 +38,9 @@ pub mod windows {
         pub namespace: String,
         pub runtime_sid: String,
         pub operator_sid: String,
-        pub account: AccountId,
+        /// Every account this deployment opened (one per market). Each command
+        /// is addressed to exactly one of them; nothing else is served.
+        pub accounts: BTreeSet<AccountId>,
     }
     pub struct Incoming {
         message: HumanMessage,
@@ -46,12 +49,18 @@ pub mod windows {
     }
     pub struct HumanServer {
         pub incoming: mpsc::Receiver<Incoming>,
-        account: AccountId,
+        accounts: BTreeSet<AccountId>,
     }
     impl HumanServer {
-        /// Bind before opening databases. The configured account is an OS-host
-        /// permission, not a scope a request is allowed to choose for itself.
+        /// Bind before opening databases. The configured accounts are an
+        /// OS-host permission, not a scope a request may choose for itself: a
+        /// request names one of them or is refused.
         pub fn start(options: HumanPipeOptions) -> Result<Self> {
+            if options.accounts.is_empty() {
+                return Err(HostError::Contract(
+                    "human pipe requires at least one account",
+                ));
+            }
             let endpoint = Endpoint::<Execution>::new(&format!("{}-human", options.namespace))?;
             let identities =
                 PipeIdentities::for_human_control(&options.runtime_sid, &options.operator_sid)?;
@@ -165,7 +174,7 @@ pub mod windows {
             });
             Ok(Self {
                 incoming,
-                account: options.account,
+                accounts: options.accounts,
             })
         }
         pub fn handle(&self, incoming: Incoming, host: &mut HostService, now: Time) -> Result<()> {
@@ -178,7 +187,10 @@ pub mod windows {
             let request = match &incoming.message {
                 HumanMessage::Inspect { request } | HumanMessage::Apply { request } => request,
             };
-            let response = if request.account != self.account
+            // Account-scoped commands act on the account they name; DRAIN and
+            // STOP act on this whole process whichever served account they
+            // are recorded under (`stock_runtime::human::HumanEffect`).
+            let response = if !self.accounts.contains(&request.account)
                 || !stock_runtime::human::bind_peer(request, &auth)
             {
                 HumanResponse::Refused

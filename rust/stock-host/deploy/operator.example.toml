@@ -171,7 +171,9 @@ pipe_namespace = "stockbot-shadow"
 runtime_sid = "S-1-5-21-REPLACE"      # the user stockctl runs as: `whoami /user`
 execd_sid = "S-1-5-80-REPLACE"        # a dedicated principal distinct from runtime_sid (owner decision)
 operator_sid = "S-1-5-21-REPLACE"     # who types `stockctl stop`: normally runtime_sid
-human_account = "KR"                  # `stockctl stop … --account KR`
+# The human pipe serves every markets.<code>.account_id (KR-SHADOW-1, US-SHADOW-1): one
+# `--human-account` each, generated. `stockctl stop … --account KR-SHADOW-1` stops the whole
+# platform; a kill/pause/release/resume/reconcile acts on the account it names.
 
 [deployment]
 execd_has_broker_credentials = false # Shadow: execd's venue is the Shadow book, no broker key (a measured key overrules this)

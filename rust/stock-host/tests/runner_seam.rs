@@ -38,7 +38,7 @@ use stock_position::{
     PositionState, Purpose, Reservation, ReservationClass, Side, Sleeve,
 };
 use stock_runtime::event::EventId;
-use stock_runtime::human::{HumanHandoff, HumanRequest, PositionControl};
+use stock_runtime::human::{HumanHandoff, HumanReceipt, HumanRequest, PositionControl};
 use stock_runtime::lifecycle::{ReadyCondition, ServiceKind as K, ServiceState};
 use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
 use stock_runtime::replay::ReplayMode;
@@ -50,8 +50,9 @@ use stock_runtime::{ReproCapsule, TrialSpec, TrialSpecHash};
 use stock_strategy::ir::RawIdentity;
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DiscoverySignal};
 use stock_surface::{
-    AccountId, ActorAuth, ActorId, AuthMethod, CommandId, EntityId, EntityKind, EntityRef,
-    HumanCommand, HumanCommandKind, HumanPayload, RiskApproval, RiskReducing,
+    AccountId, ActorAuth, ActorId, ApprovalEvent, ApprovalId, AuthMethod, CommandId, EntityId,
+    EntityKind, EntityRef, ExplicitConfirm, HumanCommand, HumanCommandKind, HumanPayload,
+    RiskApproval, RiskClass, RiskIncreasing, RiskReducing, StateRefresh,
 };
 use world::*;
 
@@ -823,82 +824,72 @@ fn auth(at_ns: i64) -> ActorAuth {
     .unwrap()
 }
 
-/// Applies an authenticated `PAUSE_NEW_RISK` through the human store, exactly
-/// as the surface → runtime path does.
-fn pause(world: &mut World) {
+/// Applies one authenticated account control to `ACCOUNT_KR` through the human
+/// store, exactly as the surface → runtime path does. `revision` is the control
+/// revision the operator's screen showed; a brake release (risk-increasing)
+/// carries all five `IMP-60` §4 axes bound to it.
+fn control(world: &mut World, id: &str, kind: HumanCommandKind, revision: u64) -> HumanReceipt {
     let now = world.tick();
     let mut store = HumanStore::open(&world.dir.0, now.unix_ns, policy()).unwrap();
+    let actor = auth(now.unix_ns);
+    let mut evidence = RiskApproval::none().with_actor_auth(actor.clone());
+    if kind.risk_class() == RiskClass::Increasing {
+        evidence = evidence
+            .with_state_refresh(StateRefresh::new(revision, now.unix_ns).unwrap())
+            .with_expected_revision(revision)
+            .with_confirm(ExplicitConfirm::new(actor.actor().clone(), now.unix_ns).unwrap())
+            .with_approval(
+                ApprovalEvent::new(
+                    ApprovalId::new(format!("approval-{id}")).unwrap(),
+                    actor.actor().clone(),
+                    now.unix_ns,
+                )
+                .unwrap(),
+            );
+    }
     let request = HumanRequest {
         account: AccountId::new(ACCOUNT_KR).unwrap(),
         command: HumanCommand::new(
-            CommandId::new("cmd-pause").unwrap(),
-            auth(now.unix_ns).actor().clone(),
-            HumanCommandKind::RiskReducing(RiskReducing::PauseNewRisk),
+            CommandId::new(id).unwrap(),
+            actor.actor().clone(),
+            kind,
             EntityRef::new(EntityKind::System, EntityId::new(ACCOUNT_KR).unwrap()).unwrap(),
-            0,
+            revision,
             now.unix_ns,
             now.unix_ns + 1_000_000_000_000,
             HumanPayload::empty(),
         )
         .unwrap(),
-        evidence: RiskApproval::none().with_actor_auth(auth(now.unix_ns)),
+        evidence,
         received_at_ns: now.unix_ns,
-        intake_revision: 0,
+        intake_revision: revision,
     };
     assert!(
         store
-            .receive(request.clone(), &auth(now.unix_ns), now.unix_ns)
+            .receive(request.clone(), &actor, now.unix_ns)
             .unwrap()
             .is_first()
     );
     let now = world.tick();
     let dispatched = store
-        .prepare(request.command.command_id(), now.unix_ns, 0)
+        .prepare(request.command.command_id(), now.unix_ns, revision)
         .unwrap()
         .unwrap();
-    world
+    let receipt = world
         .runtime()
         .apply_human(&dispatched, &auth(now.unix_ns), now)
         .unwrap();
+    store.finish(&receipt).unwrap();
+    store.release().unwrap();
+    receipt
 }
 
-/// The state a release of the kill would leave: switch off, pause still on,
-/// every row agreeing with the receipt the control row names. No command in
-/// this build releases a kill (the first human command engages it
-/// fail-closed), so the receipt is written as the storage contract requires.
-fn release_kill_keeping_the_pause(world: &World) {
-    let db = world.db(K::Runtime);
-    let last: String = db
-        .query_row(
-            "SELECT last_command_id FROM human_account_control WHERE account_id=?1",
-            [ACCOUNT_KR],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let receipt: String = db
-        .query_row(
-            "SELECT receipt_json FROM human_runtime_receipts WHERE command_id=?1",
-            [&last],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let mut receipt: Value = serde_json::from_str(&receipt).unwrap();
-    receipt["control_after"]["kill_engaged"] = json!(false);
-    db.execute(
-        "INSERT INTO human_runtime_receipts VALUES ('cmd-release',?1,'{}',?2)",
-        rusqlite::params![ACCOUNT_KR, receipt.to_string()],
-    )
-    .unwrap();
-    db.execute(
-        "UPDATE human_account_control SET last_command_id='cmd-release' WHERE account_id=?1",
-        [ACCOUNT_KR],
-    )
-    .unwrap();
-    db.execute(
-        "UPDATE kill_switch SET engaged=0 WHERE account_id=?1",
-        [ACCOUNT_KR],
-    )
-    .unwrap();
+fn reducing(kind: RiskReducing) -> HumanCommandKind {
+    HumanCommandKind::RiskReducing(kind)
+}
+
+fn increasing(kind: RiskIncreasing) -> HumanCommandKind {
+    HumanCommandKind::RiskIncreasing(kind)
 }
 
 /// `STRATEGY.md` §8: an absent kill is inactive, an unreadable one is active,
@@ -919,13 +910,18 @@ fn kill_and_pause_are_visible_and_a_paused_account_is_refused_by_reserve() {
             .is_err()
     );
 
-    // Paused by a human; the first command engages the kill fail-closed.
-    pause(&mut world);
-    let paused = view(&mut world);
-    assert_eq!((paused.kill, paused.paused), (KillView::Engaged, true));
-
-    // The kill released, the pause kept: the pause alone refuses new risk.
-    release_kill_keeping_the_pause(&world);
+    // Paused by a human. The account's first control starts from its open
+    // state (부재=inactive), so the pause is the only brake: the kill is off.
+    assert!(
+        control(
+            &mut world,
+            "cmd-pause",
+            reducing(RiskReducing::PauseNewRisk),
+            0
+        )
+        .result
+        .is_ok()
+    );
     let only_paused = view(&mut world);
     assert_eq!(
         (only_paused.kill, only_paused.paused),
@@ -972,6 +968,153 @@ fn kill_and_pause_are_visible_and_a_paused_account_is_refused_by_reserve() {
         ))
     ));
     assert!(!world.runtime().snapshot().fenced);
+}
+
+/// `STRATEGY.md` §8 해제 수동, through the order gate: a released kill leaves
+/// its pause and still refuses new risk; a resume under a kill, or a release
+/// naming a revision that has moved, changes nothing; only the release and the
+/// resume, each naming the current revision, open the account to a BUY again.
+#[test]
+fn a_kill_comes_off_only_by_release_and_resume_at_the_current_revision() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    assert!(
+        control(
+            &mut world,
+            "cmd-kill",
+            reducing(RiskReducing::KillActivate),
+            0
+        )
+        .result
+        .is_ok()
+    );
+    assert_eq!(
+        (view(&mut world).kill, view(&mut world).paused),
+        (KillView::Engaged, true)
+    );
+
+    let early = control(
+        &mut world,
+        "cmd-resume-early",
+        increasing(RiskIncreasing::ResumeNewRisk),
+        1,
+    );
+    assert!(early.result.is_err());
+    let stale = control(
+        &mut world,
+        "cmd-release-stale",
+        increasing(RiskIncreasing::KillRelease),
+        0,
+    );
+    assert!(stale.result.is_err(), "revision 0 is not the current 1");
+    assert_eq!(view(&mut world).kill, KillView::Engaged);
+
+    assert!(
+        control(
+            &mut world,
+            "cmd-release",
+            increasing(RiskIncreasing::KillRelease),
+            1
+        )
+        .result
+        .is_ok()
+    );
+    assert_eq!(
+        (view(&mut world).kill, view(&mut world).paused),
+        (KillView::Clear, true)
+    );
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let add = buy_plan(&mut world, "i-released", "lot-1", 1, 10);
+    refused(
+        submit_tick(&mut world, vec![add]),
+        "new risk is paused for this account",
+    );
+
+    assert!(
+        control(
+            &mut world,
+            "cmd-resume",
+            increasing(RiskIncreasing::ResumeNewRisk),
+            2
+        )
+        .result
+        .is_ok()
+    );
+    let open = view(&mut world);
+    assert_eq!((open.kill, open.paused), (KillView::Clear, false));
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let add = buy_plan(&mut world, "i-resumed", "lot-1", 1, 20);
+    let receipt = submit_tick(&mut world, vec![add]).unwrap();
+    assert_eq!(receipt.admitted, vec!["i-resumed".to_string()]);
+}
+
+/// AGENTS §2 / `STRATEGY.md` §8: neither brake blocks a protective exit. The
+/// order gate (`execution/runtime.rs` admission) judges kill and pause for a
+/// BUY only; a SELL of an owned lot is admitted under either.
+#[test]
+fn a_kill_or_a_pause_never_refuses_a_protective_exit() {
+    for (brake, kind, kill) in [
+        ("cmd-kill", RiskReducing::KillActivate, KillView::Engaged),
+        ("cmd-pause", RiskReducing::PauseNewRisk, KillView::Clear),
+    ] {
+        let mut world = World::new();
+        world.initialize(&kr());
+        let mut filled = ScriptAdapter::filling("F-1");
+        world.buy("W01", "i-open", "lot-1", 10, &mut filled, 10);
+        assert!(control(&mut world, brake, reducing(kind), 0).result.is_ok());
+        let brakes = view(&mut world);
+        assert_eq!((brakes.kill, brakes.paused), (kill, true), "{brake}");
+
+        let held = world.local_qty();
+        let orders = world.mirror();
+        world.reconcile(ACCOUNT_KR, held, orders);
+        let add = buy_plan(&mut world, "i-add", "lot-2", 1, 30);
+        assert!(submit_tick(&mut world, vec![add]).is_err(), "{brake}");
+
+        let protect = sell_plan(
+            &mut world,
+            "i-protect",
+            "lot-1",
+            10,
+            Purpose::ProtectiveExit,
+            40,
+        );
+        let receipt = submit_tick(&mut world, vec![protect]).unwrap();
+        assert_eq!(receipt.admitted, vec!["i-protect".to_string()], "{brake}");
+    }
+}
+
+/// 판독불가=ACTIVE: control rows that contradict the receipt that wrote them,
+/// or that are gone although a receipt says a control was written, read as
+/// an unreadable kill — never as an account at its open state.
+#[test]
+fn contradicted_or_lost_control_rows_read_as_an_active_kill() {
+    for tamper in [
+        "UPDATE kill_switch SET engaged=1",
+        "DELETE FROM kill_switch; DELETE FROM human_account_control;",
+    ] {
+        let mut world = World::new();
+        world.initialize(&kr());
+        assert!(
+            control(
+                &mut world,
+                "cmd-pause",
+                reducing(RiskReducing::PauseNewRisk),
+                0
+            )
+            .result
+            .is_ok()
+        );
+        assert_eq!(view(&mut world).kill, KillView::Clear);
+        world.db(K::Runtime).execute_batch(tamper).unwrap();
+        assert_eq!(view(&mut world).kill, KillView::Unreadable, "{tamper}");
+        world.reconcile(ACCOUNT_KR, 0, Vec::new());
+        let add = buy_plan(&mut world, "i-tampered", "lot-1", 1, 10);
+        refused(
+            submit_tick(&mut world, vec![add]),
+            "new risk requires fresh reconcile and disengaged kill",
+        );
+    }
 }
 
 // ── H3: runtime → execd cancel ──────────────────────────────────────────────

@@ -294,9 +294,12 @@ pub struct IdentitiesDecl {
     pub runtime_sid: String,
     pub execd_sid: String,
     /// The Windows principal that runs `stockctl stop|drain|reconcile`.
+    ///
+    /// The accounts the human pipe serves are not declared here: they are
+    /// every `markets.<code>.account_id` (one `--human-account` each), so a
+    /// market's kill, pause, release and resume are addressed to its own
+    /// account and no market is left unreachable.
     pub operator_sid: String,
-    /// The account the human pipe serves (`stockctl stop --account`).
-    pub human_account: String,
     /// `--session`; absent = the services' default.
     #[serde(default)]
     pub session: Option<String>,
@@ -1210,9 +1213,12 @@ fn stockctl_files(
         ids.pipe_namespace.clone(),
         "--human-sid".to_owned(),
         ids.operator_sid.clone(),
-        "--human-account".to_owned(),
-        ids.human_account.clone(),
     ]);
+    // Every account the deployment opens, in market order: the human pipe
+    // serves each, and nothing else.
+    for market in markets {
+        runtime_args.extend(["--human-account".to_owned(), market.decl.account_id.clone()]);
+    }
     let mut execd_args = common;
     let mut collector = None;
     if let Some((path, sha256)) = shadow {
@@ -1499,10 +1505,8 @@ fn identities(ids: &IdentitiesDecl) -> Result<()> {
             "identities: runtime and execd must have distinct Windows SIDs",
         ));
     }
-    if ids.pipe_namespace.trim().is_empty() || ids.human_account.trim().is_empty() {
-        return Err(refuse(
-            "identities: pipe_namespace and human_account are required",
-        ));
+    if ids.pipe_namespace.trim().is_empty() {
+        return Err(refuse("identities: pipe_namespace is required"));
     }
     Ok(())
 }
@@ -1812,12 +1816,18 @@ fn commands(
     let ctl = bin("stockctl.exe");
     let state = text(&operator.paths.state_dir);
     let ids = &operator.identities;
+    // STOP acts on the whole platform; the ledger records it under one served
+    // account, the first market's (`generate` refuses an empty `markets`).
+    let recorded_under = operator
+        .markets
+        .values()
+        .next()
+        .map_or("", |market| market.account_id.as_str());
     let stop = |config: &Path| {
         format!(
-            "{ctl} stop {state} --namespace {} --runtime-sid {} --account {} --config {}",
+            "{ctl} stop {state} --namespace {} --runtime-sid {} --account {recorded_under} --config {}",
             ids.pipe_namespace,
             ids.runtime_sid,
-            ids.human_account,
             text(config)
         )
     };

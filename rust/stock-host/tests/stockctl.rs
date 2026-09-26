@@ -147,6 +147,7 @@ impl Setup {
     "--human-pipe", "{namespace}",
     "--human-sid", "{sid}",
     "--human-account", "KR",
+    "--human-account", "US",
 ]
 execd_args = [
     "--deployment", '{deployment}',
@@ -485,7 +486,34 @@ fn cold_boot_publishes_health_reconciles_and_stop_releases_the_directory() {
         "{refused:?}"
     );
 
-    let stop = setup.control("stop");
+    // An account the runtime's human pipe does not serve is refused before
+    // anything is taken in: the pipe answers only for its own accounts.
+    let unserved = setup.run(
+        "reconcile",
+        &[
+            "--namespace",
+            &setup.namespace,
+            "--runtime-sid",
+            &setup.sid,
+            "--account",
+            "JP",
+        ],
+    );
+    assert!(!unserved.status.success(), "{unserved:?}");
+
+    // STOP is platform-wide: the second served account records it just as
+    // well, and the whole platform goes down.
+    let stop = setup.run(
+        "stop",
+        &[
+            "--namespace",
+            &setup.namespace,
+            "--runtime-sid",
+            &setup.sid,
+            "--account",
+            "US",
+        ],
+    );
     assert!(stop.status.success(), "{stop:?}");
     assert_eq!(started.wait_exit(90), 0);
 

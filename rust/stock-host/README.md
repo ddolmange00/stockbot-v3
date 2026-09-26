@@ -61,8 +61,12 @@ hands it to execd through the durable outbox. Execd stores `RECONCILE_REQUESTED`
 and exposes it in health. **Receipt ACK is not broker reconciliation success.**
 
 Runtime-only flags: `--human-pipe <namespace> --human-sid <operator SID>
---human-account <account>` bind the human control pipe (`stock-human
-<human-state-directory> <namespace> <runtime-sid>` is the client);
+--human-account <account>…` bind the human control pipe (`stock-human
+<human-state-directory> <namespace> <runtime-sid>` is the client).
+`--human-account` repeats once per account the deployment opened (one per
+market); a command names one of them or is refused. Kill, pause, release,
+resume and reconcile act on the account they name; DRAIN/STOP act on the whole
+process under whichever served account records them;
 `--boot <runtime boot inputs> --boot-sha256 <hash>` pin the provider/capability
 composition. Execd refuses both groups.
 

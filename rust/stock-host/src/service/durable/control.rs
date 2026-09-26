@@ -62,7 +62,22 @@ fn account(
         actor,
         engaged_at_unix_s,
     ) = match (control, kill) {
-        (None, None) => return Ok(None),
+        // Absent means "nobody ever put a control on this account" only while
+        // no receipt says otherwise: a control row that some applied command
+        // wrote and that is now gone is a lost row, not an account at its
+        // open state, and reads as unreadable (STRATEGY.md §8 판독불가=ACTIVE).
+        (None, None) => {
+            let written: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM human_runtime_receipts WHERE account_id=?1 \
+                 AND json_extract(receipt_json,'$.control_after') IS NOT NULL)",
+                [id.as_str()],
+                |r| r.get(0),
+            )?;
+            if written {
+                return Err(invalid("control rows missing behind an applied receipt"));
+            }
+            return Ok(None);
+        }
         (Some((rev, pause, reconcile, last, at)), Some((engaged, reason, actor, seconds))) => (
             u64::try_from(rev).map_err(|_| invalid("negative control revision"))?,
             pause,
@@ -215,18 +230,42 @@ impl DurableExecution {
                     }
                 }
             }
+            // A manual release lifts a brake that is actually on, and nothing
+            // else (STRATEGY.md §8: 해제 수동). A release of nothing is refused
+            // and recorded, not written as a new control revision. A resume
+            // under an engaged kill is refused: the kill carries the pause.
+            let kill_engaged=existing.as_ref().is_some_and(|c|c.kill_engaged);
+            let paused=existing.as_ref().is_some_and(|c|c.paused);
+            let refused=match &receipt.result {
+                Ok(HumanEffect::KillRelease) if !kill_engaged => Some("kill switch is not engaged; nothing to release"),
+                Ok(HumanEffect::ResumeNewRisk) if kill_engaged => Some("kill switch is engaged; release it before resuming new risk"),
+                Ok(HumanEffect::ResumeNewRisk) if !paused => Some("new risk is not paused; nothing to resume"),
+                _ => None,
+            };
+            if let Some(why)=refused {
+                receipt.result=Err(refusal(why).map_err(invalid)?);
+            }
             // A lifecycle command changes no account control state: DRAIN/STOP
             // are carried out by this process now, and latching them into the
             // control row would make a later boot inherit a shutdown nobody
             // asked it for. The receipt is the whole durable record.
             if let Ok(effect)=&receipt.result && !matches!(effect,HumanEffect::Drain|HumanEffect::Stop) {
+                // STRATEGY.md §8 부재=inactive: an account nobody ever put a
+                // control on is at its open state — kill off, no pause — and
+                // the first control command starts from exactly that, not from
+                // an engaged kill. An unreadable row never reaches this point:
+                // `account` refused it above and the whole command with it.
                 let mut control=existing.unwrap_or(AccountControl {
-                    account:request.account.clone(),revision:0,kill_engaged:true,paused:true,reconcile_requested:false,
-                    reason:"UNINITIALIZED_FAIL_CLOSED".into(),actor:peer.principal().into(),engaged_at_unix_s:now.unix_ns/1_000_000_000,updated_at_ns:now.unix_ns,
+                    account:request.account.clone(),revision:0,kill_engaged:false,paused:false,reconcile_requested:false,
+                    reason:"ACCOUNT_OPEN".into(),actor:peer.principal().into(),engaged_at_unix_s:0,updated_at_ns:now.unix_ns,
                 });
                 match effect {
                     HumanEffect::KillActivate=>{control.kill_engaged=true;control.paused=true;control.reason=format!("HUMAN_COMMAND:{id}");control.actor=peer.principal().into();control.engaged_at_unix_s=now.unix_ns/1_000_000_000;}
                     HumanEffect::PauseNewRisk=>control.paused=true,
+                    // The kill goes off; the pause it carried stays until a
+                    // separate RESUME_NEW_RISK names the revision this writes.
+                    HumanEffect::KillRelease=>{control.kill_engaged=false;control.reason=format!("HUMAN_COMMAND:{id}");control.actor=peer.principal().into();control.engaged_at_unix_s=0;}
+                    HumanEffect::ResumeNewRisk=>control.paused=false,
                     HumanEffect::Handoff(HumanHandoff::Reconcile {..})=>control.reconcile_requested=true,
                     HumanEffect::Handoff(HumanHandoff::Protect {..})=>{}
                     // Excluded by the guard above; no control row is written.

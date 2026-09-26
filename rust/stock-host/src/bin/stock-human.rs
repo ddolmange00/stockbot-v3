@@ -80,52 +80,60 @@ fn run() -> stock_host::service::Result<()> {
         let id = submission.command.command_id().clone();
         let at = now()?;
         let mut store = HumanStore::open(std::path::Path::new(&args[0]), at, LeasePolicy::DEFAULT)?;
-        let peer = ActorAuth::new(
-            ActorId::new(&principal)?,
-            AuthMethod::WindowsSid,
-            &principal,
-            at,
-        )?;
-        let request = if let Some(old) = store.request(&id)? {
-            if old.command != submission.command || old.account != submission.account {
-                return Err(HostError::Contract("command id conflict"));
-            }
-            old
-        } else {
-            let mut request = HumanRequest {
-                account: submission.account,
-                command: submission.command,
-                evidence: submission.approval.with_actor_auth(peer.clone()),
-                received_at_ns: at,
-                intake_revision: 0,
-            };
-            request.intake_revision = runtime.block_on(async {
-                let mut client = HumanClient::connect(&args[1], &args[2]).await?;
-                match client
-                    .exchange(&HumanMessage::Inspect {
-                        request: request.clone(),
-                    })
-                    .await?
-                {
-                    HumanResponse::Revision { revision } => Ok(revision),
-                    _ => Err(HostError::Contract("runtime revision read refused")),
+        // A refused submission (an account the runtime does not serve, a
+        // runtime that is down) still hands the lease back, so the next
+        // console is not held off for a lease TTL by one that already exited.
+        let submitted = (|| -> stock_host::service::Result<()> {
+            let peer = ActorAuth::new(
+                ActorId::new(&principal)?,
+                AuthMethod::WindowsSid,
+                &principal,
+                at,
+            )?;
+            let request = if let Some(old) = store.request(&id)? {
+                if old.command != submission.command || old.account != submission.account {
+                    return Err(HostError::Contract("command id conflict"));
                 }
-            })?;
-            request.received_at_ns = now()?;
-            request
-        };
-        store.receive(
-            request.clone(),
-            &peer,
-            if store.request(&id)?.is_some() {
-                at
+                old
             } else {
-                request.received_at_ns
-            },
-        )?;
-        runtime.block_on(recover(&mut store, &id, &args[1], &args[2], &principal))?;
-        println!("{}", serde_json::to_string(&store.record(&id)?)?);
-        store.release()?;
+                let mut request = HumanRequest {
+                    account: submission.account,
+                    command: submission.command,
+                    evidence: submission.approval.with_actor_auth(peer.clone()),
+                    received_at_ns: at,
+                    intake_revision: 0,
+                };
+                request.intake_revision = runtime.block_on(async {
+                    let mut client = HumanClient::connect(&args[1], &args[2]).await?;
+                    match client
+                        .exchange(&HumanMessage::Inspect {
+                            request: request.clone(),
+                        })
+                        .await?
+                    {
+                        HumanResponse::Revision { revision } => Ok(revision),
+                        _ => Err(HostError::Contract("runtime revision read refused")),
+                    }
+                })?;
+                request.received_at_ns = now()?;
+                request
+            };
+            store.receive(
+                request.clone(),
+                &peer,
+                if store.request(&id)?.is_some() {
+                    at
+                } else {
+                    request.received_at_ns
+                },
+            )?;
+            runtime.block_on(recover(&mut store, &id, &args[1], &args[2], &principal))?;
+            println!("{}", serde_json::to_string(&store.record(&id)?)?);
+            Ok(())
+        })();
+        let released = store.release();
+        submitted?;
+        released?;
     }
     Ok(())
 }

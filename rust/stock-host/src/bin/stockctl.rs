@@ -5,9 +5,9 @@
 //! stockctl start <state-dir> [--config stockctl.toml]   foreground supervisor: cold boot in dependency order
 //! stockctl health <state-dir> [--json] [--config ...]   read published health of every supervised child; anything not serving = exit 1
 //! stockctl legacy-attest <state-dir> [--config ...]     administrator, once: seal the scheduled-task store
-//! stockctl drain <state-dir> --namespace N --runtime-sid S --account KR
-//! stockctl stop <state-dir> --namespace N --runtime-sid S --account KR
-//! stockctl reconcile <state-dir> --namespace N --runtime-sid S --account KR
+//! stockctl drain <state-dir> --namespace N --runtime-sid S --account KR-SHADOW-1
+//! stockctl stop <state-dir> --namespace N --runtime-sid S --account KR-SHADOW-1
+//! stockctl reconcile <state-dir> --namespace N --runtime-sid S --account US-SHADOW-1
 //! stockctl verify-platform-100 -- <verify_platform_100 arguments>
 //! stockctl packages register <state-dir> <strategy.toml>...
 //! stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision N
@@ -28,6 +28,13 @@
 //! durable by `stock-human`, dispatched over the authenticated human pipe and
 //! ended by an APPLIED/REJECTED receipt (IN-0019, IN-0037, IN-0093). There is no
 //! request file, and no verb here speaks IPC itself.
+//!
+//! `--account` is always stated, never defaulted, and must be one of the
+//! accounts the runtime's human pipe serves (its `--human-account` values —
+//! every market's account in a generated deployment); anything else is refused
+//! by the runtime before a command is taken in. `reconcile` acts on the account
+//! it names. `drain` and `stop` act on the whole platform: the account is only
+//! the address the ledger records them under, so any served account stops it.
 //!
 //! `packages` is the strategy registry in `runtime.sqlite`
 //! (`stock_host::packages`): `register` compiles and records packages,
@@ -66,9 +73,9 @@ const USAGE: &str = "usage:
   stockctl start <state-dir> [--config <stockctl.toml>]
   stockctl health <state-dir> [--json] [--config <stockctl.toml>]
   stockctl legacy-attest <state-dir> [--config <stockctl.toml>]
-  stockctl drain <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>] [--timeout-ms <n>]
-  stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>] [--timeout-ms <n>]
-  stockctl reconcile <state-dir> --namespace <n> --runtime-sid <sid> --account <id> [--config <f>]
+  stockctl drain <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>] [--timeout-ms <n>]
+  stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>] [--timeout-ms <n>]
+  stockctl reconcile <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>]
   stockctl verify-platform-100 -- <verify_platform_100 arguments>
   stockctl packages register <state-dir> <strategy.toml>...
   stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision <n>
