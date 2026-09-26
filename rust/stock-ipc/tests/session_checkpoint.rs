@@ -1,7 +1,7 @@
 use stock_ipc::session::SessionCheckpoint;
 use stock_ipc::{
     Channel, ChannelKind, DecodeEvent, Execution, Frame, FrameDecoder, FrameHeader, Handshake,
-    Health, IpcError, PROTOCOL_VERSION, Session, Telemetry, encode,
+    Health, IpcError, PROTOCOL_VERSION, Session, SessionEvent, Telemetry, encode,
 };
 
 #[test]
@@ -117,6 +117,56 @@ fn exact_and_streaming_validation_share_the_same_wire_contract() {
             check::<Telemetry>(&bytes);
         }
     }
+}
+
+/// GPT-AUTO-CHECK B-0033: a checkpoint of `last_acked = 50`, `last_received =
+/// 100`. The frames 51..99 were seen by a process that no longer exists; this
+/// one has handled none of them. A replay that starts at 100 would let a
+/// cumulative ack of 100 cover them, and 51..99 would then count as duplicates
+/// and never be handled at all. The restored replay must start no later than
+/// 51, and nothing above what this process was delivered can be acknowledged.
+#[test]
+fn restored_replay_starts_at_the_first_unacknowledged_frame() {
+    let checkpoint =
+        SessionCheckpoint::new(Channel::Execution, "persisted", 0, 50, 0, 100).unwrap();
+    let frame = |seq: u64| Frame::new(Channel::Execution, seq, b"work").unwrap();
+    let peer = Handshake::new("persisted", 0, PROTOCOL_VERSION).unwrap();
+
+    let mut skipping = Session::<Execution>::restore(checkpoint.clone()).unwrap();
+    skipping.connect(&peer).unwrap();
+    assert_eq!(
+        skipping.ack(100),
+        Err(IpcError::AckBeyondSequence { last: 50, got: 100 }),
+        "nothing past the durable ack was delivered to this process"
+    );
+    assert_eq!(
+        skipping.receive(frame(100)),
+        SessionEvent::Reject(IpcError::SequenceGap {
+            expected: 51,
+            got: 100
+        })
+    );
+    assert_eq!(skipping.health(), Health::Isolated);
+    assert_eq!(skipping.last_acked_seq(), 50);
+
+    let mut session = Session::<Execution>::restore(checkpoint).unwrap();
+    session.connect(&peer).unwrap();
+    for seq in 51..=100 {
+        assert!(matches!(
+            session.receive(frame(seq)),
+            SessionEvent::AmbiguousReplay { .. }
+        ));
+        assert_eq!(
+            session.ack(seq + 1),
+            Err(IpcError::AckBeyondSequence {
+                last: seq,
+                got: seq + 1
+            })
+        );
+    }
+    session.ack(100).unwrap();
+    assert!(matches!(session.receive(frame(101)), SessionEvent::Frame(_)));
+    assert_eq!(session.duplicate_count(), 0);
 }
 
 #[test]

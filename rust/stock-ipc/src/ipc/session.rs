@@ -219,6 +219,11 @@ pub struct Session<C: ChannelKind> {
     peer_last_acked: u64,
     last_received_seq: u64,
     connection_received_seq: u64,
+    /// Highest inbound sequence this process has delivered (or restored as
+    /// already acknowledged). A restored `last_received_seq` above it was seen
+    /// by a process that no longer exists, so it is not ackable until it is
+    /// re-delivered here (GPT-AUTO-CHECK B-0033).
+    delivered_seq: u64,
     replay_through: u64,
     duplicate_count: u64,
     has_connected: bool,
@@ -252,6 +257,8 @@ impl<C: ChannelKind> Session<C> {
         session.last_acked_seq = checkpoint.last_acked_seq;
         session.peer_last_acked = checkpoint.peer_last_acked;
         session.last_received_seq = checkpoint.last_received_seq;
+        // Only what was durably acknowledged survives into this process.
+        session.delivered_seq = checkpoint.last_acked_seq;
         // An empty prior connection has no correctness-relevant history.
         session.has_connected = checkpoint.last_sent_seq != 0 || checkpoint.last_received_seq != 0;
         Ok(session)
@@ -267,6 +274,7 @@ impl<C: ChannelKind> Session<C> {
             peer_last_acked: 0,
             last_received_seq: 0,
             connection_received_seq: 0,
+            delivered_seq: 0,
             replay_through: 0,
             duplicate_count: 0,
             has_connected: false,
@@ -375,7 +383,7 @@ impl<C: ChannelKind> Session<C> {
     /// Acking ambiguity asserts its idempotency check has finished.
     pub fn ack(&mut self, seq: u64) -> Result<(), IpcError> {
         self.require_connected()?;
-        check_ack(self.last_acked_seq, seq, self.last_received_seq)?;
+        check_ack(self.last_acked_seq, seq, self.delivered_seq)?;
         self.last_acked_seq = seq;
         Ok(())
     }
@@ -406,8 +414,23 @@ impl<C: ChannelKind> Session<C> {
             self.duplicate_count = self.duplicate_count.saturating_add(1);
             return SessionEvent::Duplicate { seq };
         }
-        // A reconnect may begin at any already-seen seq; after its first frame,
-        // the new physical stream must be contiguous too. Never skip unseen seqs.
+        // A reconnect may begin at an already-seen seq, but no later than the
+        // first one not durably acknowledged: our handshake told the peer to
+        // resend from `last_acked_seq + 1`, and a replay that starts above it
+        // would let a cumulative ack cover frames this consumer never handled
+        // (GPT-AUTO-CHECK B-0033). After the first frame the new physical
+        // stream must be contiguous too. Never skip unseen seqs.
+        let first_unacked = self.last_acked_seq.saturating_add(1);
+        if self.connection_received_seq == 0
+            && seq <= self.last_received_seq
+            && seq > first_unacked
+        {
+            self.isolate();
+            return SessionEvent::Reject(IpcError::SequenceGap {
+                expected: first_unacked,
+                got: seq,
+            });
+        }
         let starting_replay = self.connection_received_seq == 0 && seq <= self.last_received_seq;
         let base = if self.connection_received_seq == 0 {
             self.last_received_seq
@@ -426,6 +449,7 @@ impl<C: ChannelKind> Session<C> {
         }
         self.connection_received_seq = seq;
         self.last_received_seq = self.last_received_seq.max(seq);
+        self.delivered_seq = self.delivered_seq.max(seq);
         if seq <= self.replay_through {
             SessionEvent::AmbiguousReplay { seq, frame }
         } else {
