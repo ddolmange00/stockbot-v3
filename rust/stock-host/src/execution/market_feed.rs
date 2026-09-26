@@ -123,6 +123,7 @@ use stock_execution::{MarketPoint, Ppm, QuoteSnapshot, SessionPhase, Trade, Trad
 use stock_stream::pipeline::{BARS_DATASET, BarRow, CommittedBars, read_committed_bars};
 
 use super::{MarketSnapshot, ShadowExecutionAdapter};
+use crate::composition::at_market_scale;
 use crate::composition::runner::QuoteSource;
 use crate::service::Time;
 
@@ -262,7 +263,13 @@ pub fn bar_path(bar: &BarRow) -> [i64; POINTS_PER_BAR] {
 ///
 /// # Errors
 ///
-/// [`FeedError::Bar`] for a row that cannot be true — an unknown quality code,
+/// Prices are the bar's at its market's one price scale, the runtime's rule
+/// (`composition/source.rs`, "One price scale per market"), so a book the
+/// quote reader answers at that scale meets a bar whose frame carried fewer
+/// decimals.
+///
+/// [`FeedError::Bar`] for a row that cannot be true — a price scale finer
+/// than the market's and the lake's finest, an unknown quality code,
 /// a non-positive price, a high below the open or close, a low above them, a
 /// negative volume, or an instant that leaves `i64` — and for a book at
 /// another price scale than the bar's or observed after its point.
@@ -272,6 +279,11 @@ pub fn bar_points(
     hints: &[Option<ImpactHint>; POINTS_PER_BAR],
     books: &[Option<(QuoteSnapshot, i64)>; POINTS_PER_BAR],
 ) -> Result<[MarketSnapshot; POINTS_PER_BAR], FeedError> {
+    // The market's one price scale, the runtime's rule
+    // (`composition/source.rs`, "One price scale per market").
+    let mut scaled = bar.clone();
+    at_market_scale(&mut scaled).map_err(|error| FeedError::bar(bar, error.to_string()))?;
+    let bar = &scaled;
     let quality = Quality::from_code(&bar.quality)
         .map_err(|error| FeedError::bar(bar, format!("quality: {error}")))?;
     for (name, raw) in [
@@ -520,6 +532,26 @@ impl LakeDailyHints {
         let tz = market_tz(self.market);
         let mut rows: BTreeMap<String, Vec<DailyRow>> = BTreeMap::new();
         for row in committed.iter().flat_map(|bars| bars.rows.iter()) {
+            // The market's one price scale (`composition/source.rs`, "One
+            // price scale per market"); a row it refuses leaves the month
+            // unread rather than a window of mixed scales.
+            let mut scaled = row.clone();
+            if let Err(error) = at_market_scale(&mut scaled) {
+                let error = FeedError::bar(row, error.to_string());
+                let mut pin = PartitionPin::of(partition, committed.as_ref());
+                pin.unreadable = Some(error.to_string());
+                self.reads.insert(partition.to_string(), pin);
+                self.months.insert(
+                    partition.to_string(),
+                    DailyMonth {
+                        read_for: today,
+                        complete: false,
+                        rows: BTreeMap::new(),
+                    },
+                );
+                return Err(error);
+            }
+            let row = &scaled;
             rows.entry(row.instrument_id.clone())
                 .or_default()
                 .push(DailyRow {
@@ -1387,10 +1419,20 @@ fn release(
             return Ok(());
         }
         *budget -= 1;
-        let Some(row) = tape.pending.remove(&ts) else {
+        let Some(mut row) = tape.pending.remove(&ts) else {
             return Ok(());
         };
         tape.released.insert(ts, row.revision);
+        // Prices at the market's one scale before the book is looked up at
+        // it (`composition/source.rs`, "One price scale per market"): the
+        // quote reader answers at that scale, whatever decimals a frame had.
+        if let Err(error) = at_market_scale(&mut row) {
+            report.bars_malformed += 1;
+            report
+                .degraded
+                .push(FeedError::bar(&row, error.to_string()).to_string());
+            continue;
+        }
         let session = match sources.calendar.session_state(ts) {
             Ok(state) => phase_of(state),
             Err(error) => {

@@ -1775,6 +1775,140 @@ fn a_feed_refuses_a_foreign_calendar_or_an_impossible_bucket_count() {
     assert!(ShadowMarketFeed::new(&rig.lake, MarketId::Kr, us, Box::new(NoImpactHints)).is_err());
 }
 
+/// The execd feed reads every bar at its market's one price scale, the
+/// runtime's rule (`composition/source.rs`, "One price scale per market"): a
+/// US second whose frame carried two decimals comes onto the tape at four,
+/// so the collector's book — which the quote reader answers at four — is on
+/// its points, and the print is at four too. A bar at five decimals is finer
+/// than the US scale and the lake's finest: refused, never rounded, and the
+/// tape moves on without it.
+#[test]
+fn a_us_bar_at_cents_meets_the_book_at_the_us_price_scale_and_a_finer_one_is_refused() {
+    const AAPL: &str = "US:AAPL";
+    let date = NaiveDate::from_ymd_opt(2026, 9, 22).unwrap();
+    // 09:30 EDT.
+    let open = date
+        .and_hms_opt(13, 30, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_nanos_opt()
+        .unwrap();
+    let us_sec = |second: i64| open + second * SECOND;
+    let us_bar = |second: i64, close: i64, scale: u8| BarRow {
+        instrument_id: AAPL.to_string(),
+        market: "US".to_string(),
+        price_scale: scale,
+        ts_ns: us_sec(second),
+        pit_available_at_ns: us_sec(second) + KNOWABLE_AFTER_NS,
+        ingested_at_ns: Some(us_sec(second) + KNOWABLE_AFTER_NS),
+        ..bar(AAPL, 0, (close, close, close, close), 400)
+    };
+    // $150.00 / $150.04 at four decimals, 100 ms into each second.
+    let us_book = |second: i64| QuoteRow {
+        instrument_id: AAPL.to_string(),
+        market: "US".to_string(),
+        venue: "NASD".to_string(),
+        price_scale: Some(4),
+        ..book_row(second, (1_500_000, 400), (1_500_400, 400))
+    };
+    let dir = Temp::new();
+    let lake = dir.0.clone();
+    let s1 = stock_lake::layout::from_domain_partition(
+        "bars",
+        &bars_partition_bucketed(
+            MarketId::Us,
+            Timeframe::S1,
+            &date.to_string(),
+            AAPL,
+            INTRADAY_DEFAULT_BUCKETS,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // Seconds 0..4 at cents ($150.00), second 4 at five decimals.
+    let mut rows: Vec<BarRow> = (0..4).map(|second| us_bar(second, 15_000, 2)).collect();
+    rows.push(us_bar(4, 15_000_000, 5));
+    commit_rows(&lake, &s1, rows);
+    QuoteWriter::new(&lake, "execd-driver-golden")
+        .commit(&QuoteCommitUnit {
+            partition: quotes_partition(
+                MarketId::Us,
+                &date.to_string(),
+                AAPL,
+                INTRADAY_DEFAULT_BUCKETS,
+            )
+            .unwrap(),
+            rows: (0..5)
+                .map(|second| {
+                    let mut row = us_book(second);
+                    row.ts_ns = us_sec(second);
+                    row.occurred_at_ns = us_sec(second) + 100_000_000;
+                    row.pit_available_at_ns = us_sec(second) + 200_000_000;
+                    row.ingested_at_ns = us_sec(second) + 200_000_000;
+                    row
+                })
+                .collect(),
+            source_revisions: Vec::new(),
+        })
+        .unwrap();
+
+    let us: Arc<dyn MarketCalendar + Send + Sync> =
+        Arc::new(stock_data::calendar::UsRuleCalendar::nyse("execd-driver-golden").unwrap());
+    let mut feed = ShadowMarketFeed::new(&lake, MarketId::Us, us, Box::new(NoImpactHints))
+        .unwrap()
+        .with_book(Box::new(LakeQuotes::new(&lake)), BOOK_TOLERANCE)
+        .unwrap();
+    feed.register(InstrumentId::new(AAPL).unwrap());
+    let mut adapter = shadow_venue();
+    let report = feed
+        .advance(
+            &mut adapter,
+            Time {
+                monotonic_ns: 10 * SECOND,
+                unix_ns: us_sec(10),
+            },
+        )
+        .unwrap();
+    assert_eq!(report.bars_released, 4, "the four cent seconds");
+    assert_eq!(
+        report.points_quoted,
+        4 * POINT_OFFSETS_NS.len() - 1,
+        "every point carries the book — but the day's first, before any book was knowable"
+    );
+    assert_eq!(report.bars_malformed, 1, "the five-decimal second");
+    assert_eq!(report.degraded.len(), 1, "{:?}", report.degraded);
+    assert!(
+        report.degraded[0].contains("finer than the US price scale 4"),
+        "{:?}",
+        report.degraded
+    );
+
+    // The print and the book of a cent bar, at four decimals.
+    let book = QuoteSnapshot::new(
+        Price::new(1_500_000, 4).unwrap(),
+        Price::new(1_500_400, 4).unwrap(),
+        qty(400),
+        qty(400),
+        Quality::Healthy,
+    )
+    .unwrap();
+    let books = POINT_OFFSETS_NS.map(|offset| Some((book, us_sec(0) + offset - 1)));
+    let points = bar_points(
+        &us_bar(0, 15_000, 2),
+        SessionPhase::Regular,
+        &[None; POINT_OFFSETS_NS.len()],
+        &books,
+    )
+    .expect("a cent bar meets a four-decimal book");
+    for point in points {
+        assert_eq!(
+            point.point().trade().expect("a print").price(),
+            Price::new(1_500_000, 4).unwrap()
+        );
+        assert!(point.point().quote().is_some());
+    }
+}
+
 /// A pair is reconciled on the first tick, again only once the interval has
 /// passed, and at the end of any tick in which the venue answered for it.
 #[test]

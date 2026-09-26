@@ -292,7 +292,7 @@ pub const FINEST_LAKE_PRICE_SCALE: u8 = 4;
 /// market"). Refused ([`SourceError::Row`]), never rounded: a row finer than
 /// both, a market code outside the contract, and a value the rescale takes
 /// out of `i64`.
-pub(super) fn at_market_scale(row: &mut BarRow) -> Result<(), SourceError> {
+pub(crate) fn at_market_scale(row: &mut BarRow) -> Result<(), SourceError> {
     let at = |row: &BarRow| {
         format!(
             "{} at {} revision {}",
