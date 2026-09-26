@@ -206,6 +206,7 @@ fn document_with(routes: &[(&str, &str, i64)], m15_provider: &str) -> BootDocume
             open_days: open_days(),
         },
         us_revision: "nyse-lanes-fixture-v1".into(),
+        us: None,
     };
     let bindings = routes
         .iter()

@@ -255,6 +255,7 @@ fn document() -> BootDocument {
             open_days: open_days(),
         },
         us_revision: "nyse-runner-fixture-v1".into(),
+        us: None,
     };
     let bindings = ROUTES
         .iter()
@@ -694,7 +695,6 @@ fn trial() -> TrialProvenance {
         universe_snapshot: "universe-runner-golden".into(),
         corporate_action_revision: "ca-runner-golden".into(),
         execution_model_version: "realistic_fill.v2".into(),
-        cost_model_version: "kr-cost-2026".into(),
         preregistered_change_axis: "NONE".into(),
     }
 }

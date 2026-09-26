@@ -426,6 +426,11 @@ pub struct Derivations {
 
 /// What a Shadow trial states that the runtime cannot prove: the deployment's
 /// own facts, recorded as supplied. Every field is non-blank.
+///
+/// A trial's cost model is not among them: it is the version of its
+/// account's fee schedule ([`RunnerAccount::fees`]) — the schedule execd's
+/// venue of that market prices with — so a deployment of several markets
+/// states each market's own, never one for all.
 #[derive(Clone, Debug)]
 pub struct TrialProvenance {
     /// Universe snapshot the run traded from.
@@ -435,8 +440,6 @@ pub struct TrialProvenance {
     /// execd's fill model (`REALISTIC_FILL_RULE_ID` in a Shadow deployment):
     /// another process's configuration.
     pub execution_model_version: String,
-    /// execd's cost model: another process's configuration.
-    pub cost_model_version: String,
     /// The single axis the deployment registered as changed.
     pub preregistered_change_axis: String,
 }
@@ -1582,7 +1585,6 @@ impl Runner {
             &provenance.universe_snapshot,
             &provenance.corporate_action_revision,
             &provenance.execution_model_version,
-            &provenance.cost_model_version,
             &provenance.preregistered_change_axis,
         ]
         .iter()
@@ -3536,6 +3538,18 @@ impl Runner {
     /// One Shadow trial declaration per package of the active set, its data
     /// window starting at `at_ns` (module doc, "Runs and trials").
     fn declare(&self, market: MarketId, at_ns: i64) -> Vec<TrialDeclaration> {
+        // The market's account's fee schedule: the cost model its venue
+        // prices with (`TrialProvenance`). Runs are opened for accounts only,
+        // so the market always has one.
+        let cost_model_version = self
+            .accounts
+            .iter()
+            .find(|account| account.key.market() == market)
+            .map(|account| match &account.policy.fees {
+                FeeSchedule::Kr(model) => model.version().as_str().to_owned(),
+                FeeSchedule::Us(model) => model.version().as_str().to_owned(),
+            })
+            .unwrap_or_default();
         let calendar_revision = self
             .composition
             .boot
@@ -3567,7 +3581,7 @@ impl Runner {
                     universe_snapshot: self.trial.universe_snapshot.clone(),
                     corporate_action_revision: self.trial.corporate_action_revision.clone(),
                     execution_model_version: self.trial.execution_model_version.clone(),
-                    cost_model_version: self.trial.cost_model_version.clone(),
+                    cost_model_version: cost_model_version.clone(),
                     preregistered_change_axis: self.trial.preregistered_change_axis.clone(),
                     declared_at_ns: at_ns,
                 }

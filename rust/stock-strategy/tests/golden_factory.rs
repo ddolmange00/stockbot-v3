@@ -474,17 +474,99 @@ fn every_label_without_a_rule_is_refused_in_coordinate_order() {
 
 // ------------------------------------------------- market and calendar
 
+/// 2026-10-28 (Wednesday) 10:00 EDT (UTC−4).
+const US_CREATED_NS: i64 = 1_793_196_000 * SECOND_NS;
+/// 2026-11-04 (Wednesday) 10:00 EST (UTC−5): the 5th NYSE trading day after
+/// the creation (Oct 29, 30, Nov 2, 3, 4), across the 2026-11-01 fall-back.
+const US_EXPIRY_NS: i64 = 1_793_804_400 * SECOND_NS;
+
+/// A US price in dollars at scale 4 — the SEC Rule 612 band scale, the one
+/// a sub-dollar tick needs.
+fn usd(raw: i64) -> Fixed {
+    Fixed::new(raw, 4).expect("scale 4")
+}
+
+/// The canonical S04 on a US instrument: the same package, the same
+/// factory, the market adapter is the instrument's tick grid and calendar.
+/// A rectangle breakout at $150.037 (off the cent grid), last $151.20, the
+/// kernel's base at $146.00, ATR $3.00.
 #[test]
-fn a_us_instrument_is_not_ready_and_the_calendar_must_be_the_instruments() {
-    let mut us = standard();
-    us.market = MarketId::Us;
-    assert_eq!(refused(&us), FactoryRefusal::UsNotReady);
-    assert_eq!(refused(&us).code(), "US_NOT_READY");
+fn a_us_breakout_becomes_facts_on_the_us_grid_and_the_new_york_clock() {
+    let mut registry = CandidateRegistry::new();
+    let signal = DiscoverySignal::new(
+        InstrumentId::new("US:AAPL").expect("instrument"),
+        SCOPE,
+        Horizon::Days,
+        pit(US_CREATED_NS),
+    )
+    .expect("signal");
+    let id = registry
+        .discover(&signal, &S04.identity, DiscoveryAxis::Structural)
+        .expect("discover")
+        .candidate_id;
+    registry
+        .advance(&id, CandidateState::Observing, US_CREATED_NS)
+        .expect("observe");
+    let record = registry.get(&id).expect("record");
+    let nyse = UsRuleCalendar::nyse("golden-us").expect("NYSE calendar");
+
+    let level = usd(1_500_370);
+    // SEC Rule 612: $0.01 at and above $1, nearest.
+    let entry = trigger_level(MarketId::Us, level).expect("US entry");
+    assert_eq!(entry, usd(1_500_400));
+    let inputs = SwingInputs {
+        market: MarketId::Us,
+        last_price: usd(1_512_000),
+        breakout: BreakoutDetection {
+            breakout_level: level,
+            base_low: Some(usd(1_400_000)),
+            detector: "RECTANGLE".to_owned(),
+        },
+        support_zone: SupportZone {
+            anchor: entry,
+            resolution: verdict(BaseLowProvenance::Found, Some(usd(1_460_000))),
+        },
+        atr_14: AtrValue::new(3.0, 4).expect("atr"),
+    };
+    let scenario = swing_v1(&S04, record, &inputs, &nyse).expect("US facts");
+    let facts = &scenario.facts;
+    assert_eq!(facts.entry_price, usd(1_500_400));
+    // floor $146.00 − 0.4 × $3.00: the buffer is legacy's float
+    // 1.2000000000000002, a $1.2001 delta rounded up, so $144.7999 — deeper
+    // than 1.0 ATR — and down to the cent, $144.79 (legacy's float pipeline
+    // lands on the same tick).
+    assert_eq!(facts.stop_price, Some(usd(1_447_900)));
+    assert_eq!(facts.target_price, None);
+    assert_eq!(scenario.provenance.floor_source, FloorSource::BaseLow);
+    assert!(!scenario.provenance.atr_floor_widened);
+    // The same 10:00 New York wall clock five trading days on: 7 days and one
+    // hour of UTC, since the clocks fell back on the Sunday between.
+    assert_eq!(facts.expiry_at_ns, US_EXPIRY_NS);
+    assert_eq!(US_EXPIRY_NS - US_CREATED_NS, 7 * DAY_NS + 3_600 * SECOND_NS);
+    on_candidate_ready(record, facts, &S04).expect("the kernel takes the US facts");
     assert_eq!(
-        trigger_level(MarketId::Us, px(50_000)),
-        Err(FactoryRefusal::UsNotReady)
+        swing_v1(&S04, record, &inputs, &nyse),
+        Ok(scenario.clone()),
+        "same inputs, same facts"
     );
 
+    // A US price that cannot hold its own tick is the kernel's refusal, never
+    // a rounded guess; a KR calendar cannot count a US instrument's days.
+    assert_eq!(
+        trigger_level(MarketId::Us, px(150)).map_err(|refusal| refusal.code()),
+        Err("KERNEL_REFUSED")
+    );
+    assert_eq!(
+        swing_v1(&S04, record, &inputs, &*CALENDAR),
+        Err(FactoryRefusal::CalendarMarketMismatch {
+            instrument: MarketId::Us,
+            calendar: MarketId::Kr,
+        })
+    );
+}
+
+#[test]
+fn the_calendar_must_be_the_instruments() {
     let nyse = UsRuleCalendar::nyse("golden-us").expect("NYSE calendar");
     let (registry, id) = observing(CREATED_NS);
     let record = registry.get(&id).expect("record");
@@ -941,7 +1023,6 @@ fn every_refusal_has_a_distinct_stable_code() {
             coordinate: "target",
             label: None,
         },
-        FactoryRefusal::UsNotReady,
         FactoryRefusal::CalendarMarketMismatch {
             instrument: MarketId::Kr,
             calendar: MarketId::Us,
@@ -993,7 +1074,6 @@ fn every_refusal_has_a_distinct_stable_code() {
             "SUPPORT_ZONE_INCONSISTENT",
             "UNSUPPORTED_LABEL",
             "UNSUPPORTED_SCENARIO_FACTORY",
-            "US_NOT_READY",
             "ZONE_ANCHOR_MISMATCH",
         ])
     );

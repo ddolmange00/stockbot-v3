@@ -60,6 +60,20 @@
 //! revision of every lot those fills touched, and preflight is priced against
 //! that book (`ShadowExecutionAdapter::account`). Nothing injects it.
 //!
+//! # One venue per market
+//!
+//! A driver holds one venue and its tape per market ([`ExecdDriver::new`],
+//! [`ExecdDriver::with_venue`]): each books its own market's accounts — the
+//! KR and US accounts are independent books (`STRATEGY.md` §1) — and prices
+//! on its own market's tape. Every call the chain makes is routed to the
+//! venue of the order's market: `preflight` by the handoff's account, the
+//! rest by the order's account, which each venue declares; a truth answer
+//! comes from the venue of the pair's account. A driver of one venue routes
+//! everything to it, as it always did, and that venue answers for an account
+//! or a market it does not trade exactly as it would alone. With several, an
+//! account no venue books has no venue: its calls are refused and it is not
+//! watched.
+//!
 //! # Restart
 //!
 //! A restarted venue starts with an empty book and an empty tape. On its first
@@ -399,11 +413,53 @@ impl Seen {
     }
 }
 
-/// The venue as the chain sees it during one drive: every call is forwarded
-/// unchanged, and what was asked is noted.
+/// One market's venue and the tape that feeds it.
+struct Venue {
+    adapter: ShadowExecutionAdapter,
+    feed: ShadowMarketFeed,
+}
+
+/// The venues of a driver, in market order, never empty, and the market of
+/// every account they book (module doc, "One venue per market").
+struct Venues {
+    venues: Vec<Venue>,
+    accounts: BTreeMap<String, MarketId>,
+}
+
+impl Venues {
+    /// The index of `market`'s venue — the only venue's, for a driver of one.
+    fn of_market(&self, market: MarketId) -> Option<usize> {
+        if let [_] = self.venues.as_slice() {
+            return Some(0);
+        }
+        self.venues
+            .iter()
+            .position(|venue| venue.adapter.market() == market)
+    }
+
+    /// The index of the venue that books `account_id` — the only venue's,
+    /// for a driver of one.
+    fn of_account(&self, account_id: &str) -> Option<usize> {
+        if let [_] = self.venues.as_slice() {
+            return Some(0);
+        }
+        let market = self.accounts.get(account_id)?;
+        self.of_market(*market)
+    }
+
+    fn account_venue(&mut self, account_id: &str) -> Result<&mut Venue, String> {
+        let index = self
+            .of_account(account_id)
+            .ok_or_else(|| format!("no shadow venue books account {account_id}"))?;
+        Ok(&mut self.venues[index])
+    }
+}
+
+/// The venues as the chain sees them during one drive: every call is
+/// forwarded unchanged to the venue of the order's market, and what was
+/// asked is noted.
 struct Probe<'a> {
-    venue: &'a mut ShadowExecutionAdapter,
-    market: MarketId,
+    venues: &'a mut Venues,
     seen: Seen,
 }
 
@@ -414,22 +470,38 @@ impl ExecutionAdapter for Probe<'_> {
         now_ns: i64,
     ) -> Result<PreflightInput, String> {
         self.seen.preflight = true;
-        if handoff.account().market() == self.market {
+        let market = handoff.account().market();
+        if self
+            .venues
+            .venues
+            .iter()
+            .any(|venue| venue.adapter.market() == market)
+        {
             self.seen.order = Some((
                 handoff.order.account_id().to_owned(),
                 handoff.order.instrument_id().clone(),
             ));
         }
-        self.venue.preflight(handoff, now_ns)
+        let index = self
+            .venues
+            .of_market(market)
+            .ok_or_else(|| format!("no shadow venue trades {}", market.code()))?;
+        self.venues.venues[index].adapter.preflight(handoff, now_ns)
     }
 
     fn build_payload(&mut self, order: &OrderIntent) -> Result<Value, String> {
-        self.venue.build_payload(order)
+        self.venues
+            .account_venue(order.account_id())?
+            .adapter
+            .build_payload(order)
     }
 
     fn simulate(&mut self, order: &OrderRecord) -> Result<Vec<OrderEvent>, String> {
         self.seen.submitted = true;
-        let answer = self.venue.simulate(order);
+        let answer = self
+            .venues
+            .account_venue(order.intent().account_id())
+            .and_then(|venue| venue.adapter.simulate(order));
         self.seen.count(&answer);
         answer
     }
@@ -442,7 +514,10 @@ impl ExecutionAdapter for Probe<'_> {
                 order.intent().instrument_id().clone(),
             )
         });
-        let answer = self.venue.cancel(order);
+        let answer = self
+            .venues
+            .account_venue(order.intent().account_id())
+            .and_then(|venue| venue.adapter.cancel(order));
         self.seen.count(&answer);
         answer
     }
@@ -455,14 +530,20 @@ impl ExecutionAdapter for Probe<'_> {
                 order.intent().instrument_id().clone(),
             )
         });
-        let answer = self.venue.progress(order, now_ns);
+        let answer = self
+            .venues
+            .account_venue(order.intent().account_id())
+            .and_then(|venue| venue.adapter.progress(order, now_ns));
         self.seen.news = answer.as_ref().is_ok_and(|events| !events.is_empty());
         self.seen.count(&answer);
         answer
     }
 
     fn shadow_results(&self, intent_id: &str) -> Option<&ArmResults> {
-        self.venue.shadow_results(intent_id)
+        self.venues
+            .venues
+            .iter()
+            .find_map(|venue| venue.adapter.shadow_results(intent_id))
     }
 }
 
@@ -487,10 +568,59 @@ fn observation_id(
     )
 }
 
-/// The execd loop body for a Shadow venue.
-pub struct ExecdDriver {
-    venue: ShadowExecutionAdapter,
+/// Adds `venue` and its tape `feed` to `venues`, opening every account of
+/// `accounts` in its book ([`ExecdDriver::with_venue`]).
+fn add_venue(
+    venues: &mut Venues,
+    mut venue: ShadowExecutionAdapter,
     feed: ShadowMarketFeed,
+    accounts: &ShadowAccountConfig,
+) -> Result<(), DriverError> {
+    let market = venue.market();
+    let refuse = |reason: String| DomainError::InvalidField {
+        field: "shadow_venue".to_string(),
+        reason,
+    };
+    if feed.market() != market {
+        return Err(refuse(format!(
+            "a {} tape cannot feed a {} venue",
+            feed.market().code(),
+            market.code()
+        ))
+        .into());
+    }
+    if venues
+        .venues
+        .iter()
+        .any(|held| held.adapter.market() == market)
+    {
+        return Err(refuse(format!("two {} venues", market.code())).into());
+    }
+    for (account_id, initial_cash) in accounts.accounts() {
+        if venues.accounts.contains_key(account_id) {
+            return Err(refuse(format!("{account_id} is booked by two venues")).into());
+        }
+        venue.open_account(account_id, initial_cash)?;
+    }
+    for (account_id, _) in accounts.accounts() {
+        venues.accounts.insert(account_id.to_string(), market);
+    }
+    let at = venues
+        .venues
+        .partition_point(|held| held.adapter.market().code() < market.code());
+    venues.venues.insert(
+        at,
+        Venue {
+            adapter: venue,
+            feed,
+        },
+    );
+    Ok(())
+}
+
+/// The execd loop body for the Shadow venues, one per market.
+pub struct ExecdDriver {
+    venues: Venues,
     pairs: BTreeMap<(String, String), Pair>,
     /// Account and instrument of every order the probe saw, by intent.
     orders: BTreeMap<String, (String, String)>,
@@ -506,19 +636,20 @@ impl ExecdDriver {
     ///
     /// # Errors
     ///
-    /// [`DriverError::Venue`] when the venue already booked one of the
-    /// accounts with other cash.
+    /// [`DriverError::Venue`] when the feed is another market's, or the venue
+    /// already booked one of the accounts with other cash.
     pub fn new(
-        mut venue: ShadowExecutionAdapter,
+        venue: ShadowExecutionAdapter,
         feed: ShadowMarketFeed,
         accounts: &ShadowAccountConfig,
     ) -> Result<ExecdDriver, DriverError> {
-        for (account_id, initial_cash) in accounts.accounts() {
-            venue.open_account(account_id, initial_cash)?;
-        }
+        let mut venues = Venues {
+            venues: Vec::new(),
+            accounts: BTreeMap::new(),
+        };
+        add_venue(&mut venues, venue, feed, accounts)?;
         Ok(ExecdDriver {
-            venue,
-            feed,
+            venues,
             pairs: BTreeMap::new(),
             orders: BTreeMap::new(),
             cursor: None,
@@ -527,12 +658,36 @@ impl ExecdDriver {
         })
     }
 
+    /// The driver with another market's venue: `venue`, its tape `feed`, its
+    /// book opening every account `accounts` declares (module doc, "One venue
+    /// per market").
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Venue`] when the driver already has a venue of that
+    /// market, the feed is another market's, an account is already booked by
+    /// another venue, or the venue already booked one of the accounts with
+    /// other cash.
+    pub fn with_venue(
+        mut self,
+        venue: ShadowExecutionAdapter,
+        feed: ShadowMarketFeed,
+        accounts: &ShadowAccountConfig,
+    ) -> Result<ExecdDriver, DriverError> {
+        add_venue(&mut self.venues, venue, feed, accounts)?;
+        Ok(self)
+    }
+
     /// Watches `(account_id, instrument)`: its tape is fed and its truth
     /// reconciled from the next tick on, whether or not an order on it exists
     /// yet — new risk on an instrument needs `MATCHED` truth *before* its first
-    /// intent. Returns whether the pair is new.
+    /// intent. Returns whether the pair is new; an account no venue books
+    /// (several venues, none of them its own) is not watched.
     pub fn watch(&mut self, account_id: &str, instrument: InstrumentId) -> bool {
-        self.feed.register(instrument.clone());
+        let Ok(venue) = self.venues.account_venue(account_id) else {
+            return false;
+        };
+        venue.feed.register(instrument.clone());
         let key = (account_id.to_string(), instrument.as_str().to_string());
         if self.pairs.contains_key(&key) {
             return false;
@@ -549,19 +704,55 @@ impl ExecdDriver {
             .collect()
     }
 
-    /// The venue.
-    pub const fn venue(&self) -> &ShadowExecutionAdapter {
-        &self.venue
+    /// The venue — of a driver of several, the first in market order.
+    pub fn venue(&self) -> &ShadowExecutionAdapter {
+        &self.venues.venues[0].adapter
     }
 
-    /// The venue, to hand it symbols or the kill latch.
-    pub const fn venue_mut(&mut self) -> &mut ShadowExecutionAdapter {
-        &mut self.venue
+    /// The venue, to hand it symbols or the kill latch — of a driver of
+    /// several, the first in market order ([`ExecdDriver::venues_mut`]).
+    pub fn venue_mut(&mut self) -> &mut ShadowExecutionAdapter {
+        &mut self.venues.venues[0].adapter
     }
 
-    /// The feed.
-    pub const fn feed(&self) -> &ShadowMarketFeed {
-        &self.feed
+    /// The feed — of a driver of several, the first in market order.
+    pub fn feed(&self) -> &ShadowMarketFeed {
+        &self.venues.venues[0].feed
+    }
+
+    /// The venue of `market`, when the driver has one.
+    pub fn venue_of(&self, market: MarketId) -> Option<&ShadowExecutionAdapter> {
+        self.venues
+            .venues
+            .iter()
+            .find(|venue| venue.adapter.market() == market)
+            .map(|venue| &venue.adapter)
+    }
+
+    /// The feed of `market`, when the driver has one.
+    pub fn feed_of(&self, market: MarketId) -> Option<&ShadowMarketFeed> {
+        self.venues
+            .venues
+            .iter()
+            .find(|venue| venue.feed.market() == market)
+            .map(|venue| &venue.feed)
+    }
+
+    /// Every venue, in market order — to hand each the kill latch.
+    pub fn venues_mut(&mut self) -> impl Iterator<Item = &mut ShadowExecutionAdapter> {
+        self.venues
+            .venues
+            .iter_mut()
+            .map(|venue| &mut venue.adapter)
+    }
+
+    /// The markets the driver has a venue of, in market order.
+    pub fn markets(&self) -> Vec<MarketId> {
+        self.venues
+            .venues
+            .iter()
+            .map(|venue| venue.adapter.market())
+            .collect()
     }
 
     /// One step at `now`: tape, truth, drives, progress (module docs).
@@ -575,20 +766,52 @@ impl ExecdDriver {
     /// recorded in the report instead.
     pub fn tick(&mut self, host: &mut HostService, now: Time) -> Result<DriverReport, DriverError> {
         let mut report = DriverReport::default();
+        let book = if self.restored && self.seated {
+            Vec::new()
+        } else {
+            host.execution_book()?
+        };
         if !self.restored {
+            // Each triple goes back to the venue of its order's account.
+            let accounts: BTreeMap<&str, &str> = book
+                .iter()
+                .map(|order| {
+                    (
+                        order.handoff.order.intent_id(),
+                        order.handoff.order.account_id(),
+                    )
+                })
+                .collect();
             for arms in host.shadow_results()? {
-                self.venue.restore(arms)?;
+                let venue = self.venue_for_intent(&accounts, arms.intent_id())?;
+                self.venues.venues[venue].adapter.restore(arms)?;
                 report.restored += 1;
             }
             self.restored = true;
         }
-        self.venue.note_instant(now.unix_ns);
-        report.feed = self.feed.advance(&mut self.venue, now)?;
+        for venue in &mut self.venues.venues {
+            venue.adapter.note_instant(now.unix_ns);
+            let advance = venue.feed.advance(&mut venue.adapter, now)?;
+            report.feed.absorb(advance);
+        }
         if !self.seated {
             // After the tape: an order the old process lost track of is
             // re-derived on the tape up to `now`.
-            for order in host.execution_book()? {
-                self.venue.restore_order(&order, now.unix_ns)?;
+            for order in &book {
+                let index = self
+                    .venues
+                    .of_account(order.handoff.order.account_id())
+                    .ok_or_else(|| DomainError::InvalidField {
+                        field: "execution_book".to_string(),
+                        reason: format!(
+                            "{} is an order of account {}, which no shadow venue books",
+                            order.handoff.order.intent_id(),
+                            order.handoff.order.account_id()
+                        ),
+                    })?;
+                self.venues.venues[index]
+                    .adapter
+                    .restore_order(order, now.unix_ns)?;
                 report.restored_orders += 1;
             }
             self.seated = true;
@@ -604,8 +827,14 @@ impl ExecdDriver {
         // which every answer rightly omits.
         let held: BTreeSet<(String, String)> = known
             .iter()
-            .filter(|intent_id| self.venue.submitted_at_ns(intent_id).is_some())
-            .filter_map(|intent_id| self.orders.get(intent_id).cloned())
+            .filter_map(|intent_id| {
+                let key = self.orders.get(intent_id)?;
+                let venue = self.venues.of_account(&key.0)?;
+                self.venues.venues[venue]
+                    .adapter
+                    .submitted_at_ns(intent_id)
+                    .map(|_| key.clone())
+            })
             .collect();
         self.reconcile_due(host, now, &held, &mut report)?;
 
@@ -634,6 +863,25 @@ impl ExecdDriver {
         Ok(report)
     }
 
+    /// The venue of the order `intent_id` names, by its account in `accounts`
+    /// (intent → account, from execd's book) — the only venue's, for a
+    /// driver of one.
+    fn venue_for_intent(
+        &self,
+        accounts: &BTreeMap<&str, &str>,
+        intent_id: &str,
+    ) -> Result<usize, DomainError> {
+        let found = match accounts.get(intent_id) {
+            Some(account) => self.venues.of_account(account),
+            None if self.venues.venues.len() == 1 => Some(0),
+            None => None,
+        };
+        found.ok_or_else(|| DomainError::InvalidField {
+            field: "shadow_results".to_string(),
+            reason: format!("{intent_id} has a three-arm result and no venue that booked it"),
+        })
+    }
+
     /// Drives one intent and restates its pair when the venue answered.
     /// `Ok(false)` when that restatement could not be made: a later intent on
     /// the pair would be judged on `RECOVERING` truth and refused for good, so
@@ -646,8 +894,7 @@ impl ExecdDriver {
         report: &mut DriverReport,
     ) -> Result<bool, DriverError> {
         let mut probe = Probe {
-            venue: &mut self.venue,
-            market: self.feed.market(),
+            venues: &mut self.venues,
             seen: Seen::default(),
         };
         let result = host.drive_execution(intent_id, &mut probe, now, CrashPoint::None);
@@ -697,7 +944,9 @@ impl ExecdDriver {
         report.fills += seen.fills;
         report.filled_qty = report.filled_qty.saturating_add(seen.filled_qty);
         let (account, instrument) = seen.order.as_ref()?;
-        self.feed.register(instrument.clone());
+        if let Ok(venue) = self.venues.account_venue(account) {
+            venue.feed.register(instrument.clone());
+        }
         let key = (account.clone(), instrument.as_str().to_string());
         self.orders.insert(intent_id.to_string(), key.clone());
         let pair = self
@@ -779,9 +1028,20 @@ impl ExecdDriver {
         };
         let (account_id, _) = key;
         let instrument = pair.instrument.clone();
-        let mut observation =
-            self.venue
-                .observe(account_id, &instrument, now.unix_ns, RECONCILE_VALIDITY_NS)?;
+        let Some(venue) = self.venues.of_account(account_id) else {
+            report.reconcile_refused.push(ReconcileRefusal {
+                account_id: account_id.clone(),
+                instrument_id: instrument.as_str().to_string(),
+                reason: "no shadow venue books the account".to_string(),
+            });
+            return Ok(false);
+        };
+        let mut observation = self.venues.venues[venue].adapter.observe(
+            account_id,
+            &instrument,
+            now.unix_ns,
+            RECONCILE_VALIDITY_NS,
+        )?;
         if host
             .snapshot()
             .unacked_frames
@@ -801,7 +1061,7 @@ impl ExecdDriver {
         // Through the venue: an order this answer seals at execd (one the
         // venue re-derived after a restart) takes the venue's three-arm result
         // in the same transaction.
-        match host.reconcile_venue(observation, &self.venue, now) {
+        match host.reconcile_venue(observation, &self.venues.venues[venue].adapter, now) {
             Ok(()) => {
                 if let Some(pair) = self.pairs.get_mut(key) {
                     pair.reconciled_mono_ns = Some(now.monotonic_ns);

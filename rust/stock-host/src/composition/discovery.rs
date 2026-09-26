@@ -73,7 +73,7 @@
 //!
 //! | when | reason | code |
 //! |---|---|---|
-//! | the factory, the entry's tick rounding or a key-level kernel refuses | `STRUCTURE_LOST` | the refusal's code (`STALE_BREAKOUT`, `US_NOT_READY`, …, `KERNEL_REFUSED`) |
+//! | the factory, the entry's tick rounding or a key-level kernel refuses | `STRUCTURE_LOST` | the refusal's code (`STALE_BREAKOUT`, `ENTRY_UNREACHABLE`, …, `KERNEL_REFUSED`) |
 //! | the calendar cannot place the latest `D1` bar in a trading week (it does not know a day of that week) | `STRUCTURE_LOST` | `CALENDAR_UNKNOWN` — the factory's code for a day the calendar does not know |
 //! | the breakout fact is `HEALTHY` and no detection is live | `STRUCTURE_LOST` | `DETECTION_ENDED` |
 //! | the live detection is a later one than the candidate was discovered from (an earlier one is not its own: it waits) | `SUPERSEDED` | `DETECTION_SUPERSEDED` |

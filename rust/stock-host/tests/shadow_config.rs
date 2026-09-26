@@ -23,7 +23,8 @@ use std::path::{Path, PathBuf};
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone, Weekday};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use stock_data::cost::KrCostModel;
+use stock_data::calendar::UsRuleCalendar;
+use stock_data::cost::{KrCostModel, UsCostModel};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::error::DomainError;
 use stock_domain::exec_mode::ExecutionMode;
@@ -39,7 +40,9 @@ use stock_execution::{
 };
 use stock_host::composition::derive::SESSION_ACTIVITY;
 use stock_host::composition::runner::{QuoteSource, Runner, TickBudget, TickReport};
-use stock_host::composition::{BootDocument, CalendarInput, KrCalendarInput, session_revision};
+use stock_host::composition::{
+    BootDocument, CalendarInput, KrCalendarInput, UsCalendarInput, session_revision,
+};
 use stock_host::execution::driver::RECONCILE_INTERVAL_NS;
 use stock_host::packages::{self, Member};
 use stock_host::service::{Clock, HostError, HostService, Result as HostResult, Time};
@@ -142,6 +145,7 @@ fn money(raw: i64) -> Money {
 /// The venue session of a KR trading day: its 15:30 completion.
 fn session(text: &str) -> VenueSession {
     VenueSession {
+        market: MarketId::Kr,
         date: date(text),
         end_ns: kst(date(text), 15, 30, 0),
     }
@@ -165,21 +169,90 @@ fn open_days() -> BTreeSet<NaiveDate> {
     open
 }
 
+/// The US routes the two-market boot adds: the day's prints, the daily bars
+/// and the session activity derived onto them.
+const US_ROUTES: [(&str, &str, &str, i64, Freshness); 3] = [
+    ("us-s1", "OHLCV.S1", "KIS_WS", 5 * MINUTE, Freshness::Event),
+    ("us-d1", "OHLCV.D1", "KIS_WS", 5 * DAY, Freshness::Event),
+    (
+        "us-activity",
+        SESSION_ACTIVITY,
+        "KIS_WS",
+        HOUR,
+        Freshness::Event,
+    ),
+];
+
+/// The US account of the two-market deployment, and its stated cash:
+/// 15,000.00 USD, at cents.
+const US_ACCOUNT: &str = "US-SHADOW-1";
+const US_OPENING: i64 = 1_500_000;
+const US_INSTRUMENT: &str = "US:AAPL";
+/// A day the NYSE rule opens and the operator's US table states closed.
+const US_CLOSED: &str = "2026-09-23";
+
+/// The NYSE rule's open days of 2022–2026, but [`US_CLOSED`]: the US table an
+/// operator states.
+fn us_open_days() -> BTreeSet<NaiveDate> {
+    let rule = UsRuleCalendar::nyse("nyse-shadow-config-v1").expect("NYSE rules");
+    let mut open = BTreeSet::new();
+    let mut cursor = date("2022-01-01");
+    while cursor <= date("2026-12-31") {
+        if rule.is_trading_day(cursor).expect("a verdict") && cursor != date(US_CLOSED) {
+            open.insert(cursor);
+        }
+        cursor = cursor.succ_opt().expect("next day");
+    }
+    open
+}
+
+/// `date` at `h:m` EDT (UTC−4), ns.
+fn edt(date: NaiveDate, h: u32, m: u32) -> i64 {
+    FixedOffset::west_opt(4 * 3600)
+        .expect("EDT")
+        .with_ymd_and_hms(date.year(), date.month(), date.day(), h, m, 0)
+        .single()
+        .expect("an EDT instant")
+        .timestamp_nanos_opt()
+        .expect("in range")
+}
+
+/// The venue session of a US trading day: its 16:00 EDT completion.
+fn us_session(text: &str) -> VenueSession {
+    VenueSession {
+        market: MarketId::Us,
+        date: date(text),
+        end_ns: edt(date(text), 16, 0),
+    }
+}
+
 /// The boot document, of `mode`.
 fn boot_document(mode: ExecutionMode) -> BootDocument {
+    boot_document_with(mode, None)
+}
+
+/// The boot document, of `mode`; with `us` open days, the two-market boot:
+/// the US routes bound too, and the operator's US table.
+fn boot_document_with(mode: ExecutionMode, us: Option<BTreeSet<NaiveDate>>) -> BootDocument {
     let route = |id: &str, primary: &str| {
         json!({
             "capability": id, "primary": primary, "fallback": [],
             "semantic_equivalence": "EXACT", "timestamp_semantics": "exchange_event_time",
-            "revision_policy": "append_revision", "unit": "KRW",
+            "revision_policy": "append_revision",
+            "unit": if id.starts_with("us-") { "USD" } else { "KRW" },
             "class": "NEW_ENTRY", "budget_priority": "REQUIRED_LIVE_TRUTH"
         })
     };
+    let every: Vec<(&str, &str, &str, i64, Freshness)> = ROUTES
+        .iter()
+        .chain(if us.is_some() { &US_ROUTES[..] } else { &[] })
+        .copied()
+        .collect();
     let budget = json!({"req_per_sec": 100, "concurrent": 10, "daily_quota": 100000,
         "monthly_quota": 1000000, "monthly_cost_cap": {"raw": 0, "scale": 0},
         "cost_per_request": {"raw": 0, "scale": 0}});
     let row = json!({"auth": "KEYED", "hysteresis_n": 2, "requires_resync": true});
-    let routes: Vec<Value> = ROUTES
+    let routes: Vec<Value> = every
         .iter()
         .map(|(id, _, primary, _, _)| route(id, primary))
         .collect();
@@ -199,14 +272,24 @@ fn boot_document(mode: ExecutionMode) -> BootDocument {
             open_days: open_days(),
         },
         us_revision: "nyse-shadow-config-v1".into(),
+        us: us.map(|open_days| UsCalendarInput {
+            revision: "nyse-shadow-config-v1".into(),
+            start: date("2022-01-01"),
+            end: date("2026-12-31"),
+            open_days,
+        }),
     };
-    let bindings = ROUTES
+    let bindings = every
         .iter()
         .map(
             |(route, capability, _, freshness_ns, freshness_clock)| CapabilityBinding {
                 route: (*route).into(),
                 capability: (*capability).into(),
-                market: MarketId::Kr,
+                market: if route.starts_with("us-") {
+                    MarketId::Us
+                } else {
+                    MarketId::Kr
+                },
                 freshness_ns: *freshness_ns,
                 freshness_clock: *freshness_clock,
                 conflict_tolerance: Fixed::new(0, 0).expect("fixed"),
@@ -427,6 +510,64 @@ impl Deploy {
         })
     }
 
+    /// Writes the two-market boot document over `us` open days; its path and
+    /// digest.
+    fn two_market_boot(&self, us: BTreeSet<NaiveDate>) -> (PathBuf, String) {
+        let bytes = serde_json::to_vec(&boot_document_with(ExecutionMode::Shadow, Some(us)))
+            .expect("boot bytes");
+        let path = self
+            .dir
+            .0
+            .join(format!("boot-two-{}.json", &digest(&bytes)[..12]));
+        std::fs::write(&path, &bytes).expect("boot written");
+        (path, digest(&bytes))
+    }
+
+    /// The complete document of one deployment trading KR and US: a KR and a
+    /// US account, each with its own cash and schedule, a universe of both
+    /// markets, a daily feed and history per market, one venue per market,
+    /// over the two-market boot.
+    fn two_markets(&self) -> Value {
+        let (boot, sha256) = self.two_market_boot(us_open_days());
+        let kr = self.document();
+        let mut us_venue = kr["venue"].clone();
+        us_venue["market"] = json!("US");
+        let mut us_history = kr["runner"]["daily_history"].clone();
+        us_history["market"] = json!("US");
+        us_history["route"] = json!("us-d1");
+        let mut document = with(
+            &with(&kr, "/boot/path", json!(boot)),
+            "/boot/sha256",
+            json!(sha256),
+        );
+        document["accounts"]
+            .as_array_mut()
+            .expect("accounts")
+            .push(json!({
+                "market": "US", "account_id": US_ACCOUNT,
+                "opening_cash": {"raw": US_OPENING, "scale": 2},
+                "fee_schedule": "US-CASH-2026-04"
+            }));
+        document["instruments"]
+            .as_array_mut()
+            .expect("instruments")
+            .push(json!({
+                "instrument_id": US_INSTRUMENT,
+                "venue_symbol": {"market": "US", "symbol": "AAPL",
+                                 "valid_from_ns": 0, "valid_to_ns": null},
+                "exchange": "NASD"
+            }));
+        document["runner"]["daily_feeds"]
+            .as_array_mut()
+            .expect("daily feeds")
+            .push(json!({"market": "US", "route": "us-d1",
+                         "provider": "KIS_WS", "ingest": "ROW"}));
+        document["runner"]["daily_history"] =
+            json!([kr["runner"]["daily_history"].clone(), us_history]);
+        document["venue"] = json!([kr["venue"].clone(), us_venue]);
+        document
+    }
+
     /// Writes `document` and loads it under its own digest.
     fn load(&self, document: &Value) -> HostResult<ShadowConfig> {
         let bytes = serde_json::to_vec_pretty(document).expect("config bytes");
@@ -503,10 +644,9 @@ fn a_complete_config_gives_both_processes_the_same_numbers() {
     assert_eq!(
         (
             runner.trial.execution_model_version.as_str(),
-            runner.trial.cost_model_version.as_str(),
             runner.trial.universe_snapshot.as_str(),
         ),
-        (REALISTIC_FILL_RULE_ID, "KR-CASH-2026-01", UNIVERSE),
+        (REALISTIC_FILL_RULE_ID, UNIVERSE),
         "the venue's models, and the stated axes"
     );
     assert_eq!(
@@ -588,7 +728,7 @@ fn a_complete_config_gives_both_processes_the_same_numbers() {
         )],
         "every account of the venue's market, every instrument of the universe"
     );
-    assert_eq!(venue.session(), session("2026-09-22"));
+    assert_eq!(venue.session(), [session("2026-09-22")]);
 }
 
 /// The runtime's opening is immutable: the same config again changes nothing,
@@ -791,7 +931,11 @@ fn every_value_out_of_contract_is_refused() {
             json!(0),
             "quote_max_age_ns must be positive",
         ),
-        ("/venue/market", json!("US"), "KR order-cash payload only"),
+        (
+            "/venue/market",
+            json!("US"),
+            "every account trades the market of a venue",
+        ),
         (
             "/venue/lot_size",
             json!(0),
@@ -829,7 +973,7 @@ fn every_value_out_of_contract_is_refused() {
         (
             "/accounts/0/market",
             json!("US"),
-            "every account trades the venue's market",
+            "every account trades the market of a venue",
         ),
         (
             "/accounts/0/opening_cash",
@@ -869,7 +1013,7 @@ fn every_value_out_of_contract_is_refused() {
         (
             "/instruments/0/venue_symbol/market",
             json!("US"),
-            "every venue symbol is of the venue's market",
+            "every venue symbol is of a venue's market",
         ),
         (
             "/runner/feeds/0/partition",
@@ -1042,7 +1186,7 @@ fn execd_answers_one_session_at_a_time() {
     )
     .expect("execd opens");
     let mut venue = ShadowExecd::new(config.clone(), &execd, opened).expect("the venue");
-    assert_eq!(venue.session(), session("2026-09-22"));
+    assert_eq!(venue.session(), [session("2026-09-22")]);
     let last = kst(date("2026-09-22"), 23, 59, 59) + NS - 1;
     assert_eq!(venue.roll(&execd, time(last)).expect("roll"), None);
     assert_eq!(
@@ -1054,7 +1198,7 @@ fn execd_answers_one_session_at_a_time() {
             to: session("2026-09-23"),
         })
     );
-    assert_eq!(venue.session(), session("2026-09-23"));
+    assert_eq!(venue.session(), [session("2026-09-23")]);
     assert_eq!(
         venue.driver().watched(),
         [(
@@ -1131,16 +1275,17 @@ fn execd_answers_one_session_at_a_time() {
     let mut held = ShadowExecd::new(config, world.execd(), at).expect("the venue");
     assert_eq!(
         held.session(),
-        VenueSession {
+        [VenueSession {
+            market: MarketId::Kr,
             date: own,
             end_ns: kst(own, 15, 30, 0),
-        },
+        }],
         "a venue opens on the session of the oldest order still working"
     );
     assert_eq!(
         held.roll(world.execd(), at).expect("roll"),
         Some(Rollover::Held {
-            session: held.session(),
+            session: held.session()[0],
             working_since_ns: submitted,
         })
     );
@@ -1490,4 +1635,417 @@ fn a_tail_config_follows_the_day_the_collector_committed() {
             .any(|g| g.contains(PARTITION) && g.contains("\"generation\":1")),
         "the partition the tail read: {generations:?}"
     );
+}
+
+// ── one deployment, two markets ─────────────────────────────────────────────
+
+/// One config runs KR and US together, each market on its own account, cash,
+/// fee schedule, calendar and venue (`STRATEGY.md` §1: the two accounts are
+/// independent books): the runtime opens 20,000,000 KRW and 15,000.00 USD
+/// apart, each venue books only its market's account, every account is
+/// watched on its own market's instruments, and each venue answers for its
+/// own market's session — KR in Seoul time, US in New York time on the
+/// operator's table — rolling apart, one market per call.
+#[test]
+fn one_config_runs_kr_and_us_each_on_its_own_account_calendar_and_venue() {
+    let deploy = Deploy::new();
+    let config = deploy
+        .load(&deploy.two_markets())
+        .expect("KR and US load together");
+    assert_eq!(config.markets(), [MarketId::Kr, MarketId::Us]);
+    let now = time(day(8, 50, 0));
+    let runner = config
+        .runner_config(RELEASE, now)
+        .expect("the runner's config");
+    let kr = AccountKey::new(ACCOUNT, MarketId::Kr).expect("key");
+    let us = AccountKey::new(US_ACCOUNT, MarketId::Us).expect("key");
+    assert_eq!(
+        runner
+            .accounts
+            .iter()
+            .map(|account| (account.key.clone(), account.fees.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                kr.clone(),
+                FeeSchedule::Kr(KrCostModel::default_2026().expect("KR fees"))
+            ),
+            (
+                us.clone(),
+                FeeSchedule::Us(UsCostModel::default_2026().expect("US fees"))
+            ),
+        ],
+        "each account on its own market's schedule"
+    );
+    assert!(runner.daily.is_some(), "both markets' daily backfills");
+
+    let state = Temp::new();
+    let mut runtime = HostService::open(
+        &state.0,
+        ServiceKind::Runtime,
+        "shadow-config",
+        now,
+        lease(),
+        DAY,
+    )
+    .expect("the runtime opens");
+    let execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        now,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    config
+        .initialize_accounts(&mut runtime, now)
+        .expect("both accounts open");
+    assert_eq!(
+        runtime.capital_view(&kr, now).expect("KR").opening,
+        money(OPENING)
+    );
+    assert_eq!(
+        runtime.capital_view(&us, now).expect("US").opening,
+        Money::new(US_OPENING, 2).expect("usd")
+    );
+
+    let mut venue = ShadowExecd::new(config.clone(), &execd, now).expect("execd's side");
+    let books = |venue: &ShadowExecd| {
+        let driver = venue.driver();
+        let cash = |market, account: &str| {
+            driver
+                .venue_of(market)
+                .expect("a venue per market")
+                .account(account)
+                .map(|book| book.snapshot().cash_available())
+                .ok()
+        };
+        (
+            cash(MarketId::Kr, ACCOUNT),
+            cash(MarketId::Us, US_ACCOUNT),
+            cash(MarketId::Kr, US_ACCOUNT),
+            cash(MarketId::Us, ACCOUNT),
+        )
+    };
+    let independent = (
+        Some(money(OPENING)),
+        Some(Money::new(US_OPENING, 2).expect("usd")),
+        None,
+        None,
+    );
+    assert_eq!(
+        books(&venue),
+        independent,
+        "each venue books its own market's account and knows no other"
+    );
+    assert_eq!(venue.driver().markets(), [MarketId::Kr, MarketId::Us]);
+    assert_eq!(
+        venue
+            .driver()
+            .watched()
+            .into_iter()
+            .map(|(account, instrument)| (account, instrument.as_str().to_owned()))
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            (ACCOUNT.to_string(), INSTRUMENT.to_string()),
+            (US_ACCOUNT.to_string(), US_INSTRUMENT.to_string()),
+        ]),
+        "every account on its own market's instruments only"
+    );
+    // 08:50 KST is 19:50 EDT the evening before: the US venue still answers
+    // for Monday's session, over at 16:00 New York time.
+    assert_eq!(
+        venue.session(),
+        [session("2026-09-22"), us_session("2026-09-21")]
+    );
+
+    // Seoul's midnight rolls KR; New York is still on Tuesday morning, a
+    // later date than its venue's Monday — rolled at the next call.
+    let seoul_midnight = time(kst(date("2026-09-23"), 0, 0, 0));
+    assert_eq!(
+        venue.roll(&execd, seoul_midnight).expect("roll"),
+        Some(Rollover::Rolled {
+            from: session("2026-09-22"),
+            to: session("2026-09-23"),
+        })
+    );
+    assert_eq!(
+        venue.roll(&execd, seoul_midnight).expect("roll"),
+        Some(Rollover::Rolled {
+            from: us_session("2026-09-21"),
+            to: us_session("2026-09-22"),
+        })
+    );
+    assert_eq!(venue.roll(&execd, seoul_midnight).expect("roll"), None);
+    // New York's midnight rolls US only — past Wednesday, which the
+    // operator's US table closes, to Thursday. KR stays on its Wednesday.
+    let new_york_midnight = time(edt(date("2026-09-23"), 0, 0));
+    assert_eq!(
+        venue.roll(&execd, new_york_midnight).expect("roll"),
+        Some(Rollover::Rolled {
+            from: us_session("2026-09-22"),
+            to: us_session("2026-09-24"),
+        })
+    );
+    assert_eq!(venue.roll(&execd, new_york_midnight).expect("roll"), None);
+    assert_eq!(
+        venue.session(),
+        [session("2026-09-23"), us_session("2026-09-24")]
+    );
+    assert_eq!(
+        books(&venue),
+        independent,
+        "a rollover keeps both books apart"
+    );
+}
+
+/// The two-market document keeps every per-market rule: one venue, one
+/// account, one daily history per market; every account's market has a venue
+/// and every venue's market an account; a US instrument names its exchange,
+/// a KR one none; a US venue's routing and a US account's schedule are
+/// checked like KR's; and the operator's US table may close a day the NYSE
+/// rule opens, never open one it closes.
+#[test]
+fn the_two_market_config_keeps_every_per_market_rule() {
+    let deploy = Deploy::new();
+    let complete = deploy.two_markets();
+    deploy.load(&complete).expect("the complete document loads");
+    let kr_account = complete["accounts"][0].clone();
+    let kr_venue = complete["venue"][0].clone();
+    let cases: Vec<(Value, &str)> = vec![
+        (
+            with(&complete, "/venue/1/market", json!("KR")),
+            "one venue per market",
+        ),
+        (
+            with(&complete, "/venue", json!([])),
+            "venue must name at least one venue",
+        ),
+        (
+            with(&complete, "/venue", json!([kr_venue])),
+            "every account trades the market of a venue",
+        ),
+        (
+            with(&complete, "/accounts", json!([kr_account])),
+            "a venue's market has no account",
+        ),
+        (
+            with(&complete, "/accounts/1/market", json!("KR")),
+            "one account per market",
+        ),
+        (
+            with(&complete, "/accounts/1/account_id", json!(ACCOUNT)),
+            "an account id is declared twice",
+        ),
+        (
+            with(
+                &complete,
+                "/accounts/1/fee_schedule",
+                json!("KR-CASH-2026-01"),
+            ),
+            "fee_schedule names no schedule",
+        ),
+        (
+            without(&complete, "/instruments/1/exchange"),
+            "a US instrument names the exchange its orders route to",
+        ),
+        (
+            with(&complete, "/instruments/0/exchange", json!("NASD")),
+            "only a US instrument names an exchange",
+        ),
+        (
+            with(&complete, "/instruments/1/exchange", json!("LSE")),
+            "unknown variant",
+        ),
+        (
+            with(&complete, "/venue/1/routing/cano", json!(" ")),
+            "venue.routing must name the shadow book",
+        ),
+        (
+            with(&complete, "/venue/1/routing/extra", json!(1)),
+            "unknown field `extra`",
+        ),
+        (
+            without(&complete, "/venue/1/lot_size"),
+            "missing field `lot_size`",
+        ),
+        (
+            with(&complete, "/runner/daily_history/1/market", json!("KR")),
+            "one daily_history per market",
+        ),
+        (
+            with(&complete, "/runner/daily_history/1/route", json!("kr-d1")),
+            "daily_history's route binds no OHLCV.D1 of its market",
+        ),
+    ];
+    for (document, reason) in cases {
+        match deploy.load(&document) {
+            Err(error) => assert!(error.to_string().contains(reason), "{reason}: {error}"),
+            Ok(_) => panic!("{reason}: accepted"),
+        }
+    }
+
+    // The operator's US table: Thanksgiving is closed by the rule.
+    let mut opened = us_open_days();
+    opened.insert(date("2026-11-26"));
+    let (boot, sha256) = deploy.two_market_boot(opened);
+    let refused = deploy
+        .load(&with(
+            &with(&complete, "/boot/path", json!(boot)),
+            "/boot/sha256",
+            json!(sha256),
+        ))
+        .expect_err("a US table that opens a NYSE holiday is refused");
+    assert!(
+        refused.to_string().contains("the NYSE rule has no session"),
+        "{refused}"
+    );
+}
+
+/// September's NYSE sessions before 2026-09-22 of the US instrument, each
+/// labelled at its 09:30 EDT open and received at 16:05 EDT, at cents.
+fn us_september() -> Vec<BarRow> {
+    us_open_days()
+        .range(date("2026-09-01")..date("2026-09-22"))
+        .map(|session| {
+            let received = edt(*session, 16, 5);
+            BarRow {
+                instrument_id: US_INSTRUMENT.to_string(),
+                market: "US".to_string(),
+                ts_ns: edt(*session, 9, 30),
+                open: 15_000,
+                high: 15_050,
+                low: 14_950,
+                close: 15_000,
+                price_scale: 2,
+                volume: DAILY_VOLUME,
+                turnover: None,
+                pit_available_at_ns: received,
+                quality: "HEALTHY".to_string(),
+                source_id: "us_daily".to_string(),
+                revision: 0,
+                ingested_at_ns: Some(received + NS),
+            }
+        })
+        .collect()
+}
+
+/// The runtime of the two-market config runs each market on its own session
+/// clock: one boot backfills each market's daily history up to the journal's
+/// start — the earlier of the two local midnights, New York's — so each
+/// market's Monday bar arrives through its own daily feed at the first tick,
+/// under its own source; and each account's run opens at its own market's
+/// open — KR at 09:00 KST, US only at 09:30 EDT (22:30 KST) — as
+/// `run:<account>:<its date>`.
+#[test]
+fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
+    let deploy = Deploy::new();
+    LakeWriter::new(deploy.lake.0.clone(), "shadow-config-golden-us")
+        .commit(&CommitUnit {
+            partition: "market=US/tf=D1/period=2026-09".to_string(),
+            rows: us_september(),
+            source_revisions: Vec::new(),
+        })
+        .expect("the US month committed");
+    let config = deploy
+        .load(&deploy.two_markets())
+        .expect("KR and US load together");
+    let state = Temp::new();
+    deploy_s04(&state.0);
+    let boot_at = time(day(8, 55, 0));
+    let mut runtime = HostService::open(
+        &state.0,
+        ServiceKind::Runtime,
+        "shadow-config",
+        boot_at,
+        lease(),
+        DAY,
+    )
+    .expect("the runtime opens");
+    runtime.note_clock_sync(Ok(synchronized(boot_at)), &clock_policy(), boot_at);
+    config
+        .initialize_accounts(&mut runtime, boot_at)
+        .expect("both accounts open");
+    let mut runner = Runner::boot(
+        &mut runtime,
+        config
+            .runner_config(RELEASE, boot_at)
+            .expect("the runner's config"),
+        boot_at,
+    )
+    .expect("the runner boots on both markets");
+    let latest = |runner: &Runner| {
+        let day = |instrument: &str| {
+            runner
+                .bars()
+                .latest_completed(instrument, Timeframe::D1)
+                .map(|bar| bar.provenance.occurred_at_ns)
+        };
+        (day(INSTRUMENT), day(US_INSTRUMENT))
+    };
+    assert_eq!(
+        latest(&runner),
+        (
+            Some(kst(date("2026-09-18"), 15, 30, 0)),
+            Some(edt(date("2026-09-18"), 16, 0)),
+        ),
+        "the backfill stops before either Monday bar was received"
+    );
+
+    let mut clock = Script(boot_at);
+    let mut runs = Vec::new();
+    for (name, at) in [
+        ("kr-open", day(9, 0, 1)),
+        ("kr-close", day(15, 30, 0)),
+        ("before-us-open", kst(date("2026-09-22"), 22, 29, 0)),
+        ("us-open", kst(date("2026-09-22"), 22, 31, 0)),
+    ] {
+        clock.0 = time(at);
+        let report = runner
+            .tick(&mut runtime, &mut clock, config.budget())
+            .unwrap_or_else(|error| panic!("the {name} tick failed: {error:?}"));
+        assert!(
+            report.refused.is_none() && report.refusals.is_empty(),
+            "{name}: {:?} {:?}",
+            report.refused,
+            report.refusals
+        );
+        runs.push((
+            name,
+            runner.run_of(ACCOUNT).map(str::to_owned),
+            runner.run_of(US_ACCOUNT).map(str::to_owned),
+        ));
+        if name == "kr-open" {
+            assert_eq!(
+                latest(&runner),
+                (
+                    Some(kst(date("2026-09-21"), 15, 30, 0)),
+                    Some(edt(date("2026-09-21"), 16, 0)),
+                ),
+                "each market's Monday bar, from its own daily feed"
+            );
+        }
+    }
+    let kr_run = format!("run:{ACCOUNT}:2026-09-22");
+    let us_run = format!("run:{US_ACCOUNT}:2026-09-22");
+    assert_eq!(runs[0], ("kr-open", Some(kr_run.clone()), None));
+    assert_eq!(
+        runs[2].2, None,
+        "the US account's run waits for New York's open"
+    );
+    assert_eq!(runs[3].2, Some(us_run), "and opens at it");
+    let journal = journaled(&state.0);
+    assert_eq!(
+        (
+            journal.get("daily:KR").copied(),
+            journal.get("daily:US").copied()
+        ),
+        (
+            Some(i64::try_from(september().len()).expect("count")),
+            Some(i64::try_from(us_september().len()).expect("count")),
+        ),
+        "each market's daily bars under its own source"
+    );
+    assert!(!runtime.snapshot().fenced);
 }

@@ -69,7 +69,7 @@
 //!
 //! ## Session activity
 //!
-//! One regular-session accumulator per KR instrument (`intraday::SessionAccumulator`,
+//! One regular-session accumulator per instrument (`intraday::SessionAccumulator`,
 //! C3), fed the `S1` bars the views serve, in tape order. A correction of the
 //! latest bar — the only `S1` correction a view can carry, since common truth
 //! keeps the latest sample — replaces it. At each admitted bar the fact is
@@ -93,15 +93,23 @@
 //! * `session_turnover` is the exact sum of the bars' traded value at the
 //!   market money scale (floored, so a floor comparison never passes on a
 //!   rounded-up sum), absent once an admitted bar reported none;
-//!   `turnover_floor` is the v1 fixed floor with `turnover_floor_basis =
-//!   fixed_fallback` (the legacy `FLOOR_BASIS_FIXED_FALLBACK`).
+//!   `turnover_floor` is the market's v1 fixed floor ([`SessionTerms`]):
+//!   each market reuses its own universe's daily liquidity floor as the
+//!   intraday cumulative floor, the way the legacy X-1 gate does
+//!   (`stockbot/entry/watch/entry_confirm.py:112-120`).
+//!
+//!   | market | floor | money scale | `turnover_floor_basis` |
+//!   |---|---|---|---|
+//!   | KR | 5,000,000,000 KRW ([`KR_TURNOVER_FLOOR_KRW`]) | 0 (whole won) | `fixed_fallback` — v1 does not recalibrate (legacy `FLOOR_BASIS_FIXED_FALLBACK`) |
+//!   | US | 10,000,000 USD ([`US_TURNOVER_FLOOR_USD`]) | 2 (cents) | `fixed_mode` — the US floor is fixed by rule, it has no recalibration (legacy `FLOOR_BASIS_FIXED_MODE`) |
 //! * Quality: the worst of the session's admitted bars. Its totals are
 //!   `DEGRADED` when they miss bars: the session opened before the tape this
 //!   derivation reads began ([`Derivation::new`]'s `tape_from_ns`), or a bar
 //!   it served could not be read. A bar the view never served (a route still
 //!   proving itself, a lane in recovery) never reaches the derivation at all.
-//! * **US publishes no session activity** (C18: US S04 is NOT_READY until US
-//!   daily bars and a US turnover-floor semantics exist).
+//! * Sessions are the boot calendar's, in the market's own zone (KR
+//!   `Asia/Seoul`, US `America/New_York` with its daylight saving): nothing
+//!   here states an offset.
 //!
 //! # Clocks and revisions
 //!
@@ -213,9 +221,20 @@ pub const SESSION_START_NS: &str = "session_start_ns";
 /// `stockbot/markets/kr/sources/krx_universe.py` `KR_MIN_TURNOVER_KRW`). The
 /// recalibrated quantile floor is v2 (`S4B_MAP` §1.5).
 pub const KR_TURNOVER_FLOOR_KRW: i64 = 5_000_000_000;
-/// `turnover_floor_basis` of the v1 floor — the legacy
+/// `turnover_floor_basis` of the KR v1 floor — the legacy
 /// `FLOOR_BASIS_FIXED_FALLBACK` (`krx_universe.py:345`), verbatim.
 pub const FIXED_FALLBACK: &str = "fixed_fallback";
+/// The US turnover floor v1: 10,000,000 USD, the legacy US scanner's
+/// liquidity floor — `US_SCAN_MIN_ADV_USD`'s default, the 20-day average
+/// dollar volume cut (`stockbot/strategies/us_scan.py:152`,
+/// `stockbot/app/us_scan_runner.py:15,112`, `STRATEGY.md` §2 US 유동성 하한),
+/// applied to the session's cumulative turnover as KR applies its universe
+/// floor (`STRATEGY.md` §5-1 확인 게이트).
+pub const US_TURNOVER_FLOOR_USD: i64 = 10_000_000;
+/// `turnover_floor_basis` of the US v1 floor — the legacy
+/// `FLOOR_BASIS_FIXED_MODE` (`krx_universe.py:344`), verbatim: the US floor is
+/// fixed by rule and never recalibrated, so it is no fallback.
+pub const FIXED_MODE: &str = "fixed_mode";
 
 /// Daily bars the breakout needs before it publishes: the shorter of the two
 /// detectors' own histories (`RECTANGLE_MIN_BARS`, `MOMENTUM_52W_MIN_BARS`).
@@ -237,24 +256,33 @@ const STAT_SCALE_CAP: u8 = 6;
 const PRINTS: &str = "OHLCV.S1";
 const HOURS: &str = "OHLCV.H1";
 
-/// The terms a market's session activity is published under. `None` = none
-/// is (C18: US).
+/// The terms a market's session activity is published under (module doc,
+/// "Session activity").
 #[derive(Clone, Copy, Debug)]
 struct SessionTerms {
     /// The turnover floor, in whole units of the money scale below.
     floor_raw: i64,
     /// The money scale session turnover and the floor are published at: KRW
-    /// is whole won (KRX `ACC_TRDVAL`, the floor, `python/stockbot_io/README.md`).
+    /// is whole won (KRX `ACC_TRDVAL`, the floor, `python/stockbot_io/README.md`),
+    /// USD is cents.
     money_scale: u8,
+    /// `turnover_floor_basis`.
+    basis: &'static str,
 }
 
-const fn session_terms(market: MarketId) -> Option<SessionTerms> {
+const fn session_terms(market: MarketId) -> SessionTerms {
     match market {
-        MarketId::Kr => Some(SessionTerms {
+        MarketId::Kr => SessionTerms {
             floor_raw: KR_TURNOVER_FLOOR_KRW,
             money_scale: 0,
-        }),
-        MarketId::Us => None,
+            basis: FIXED_FALLBACK,
+        },
+        MarketId::Us => SessionTerms {
+            // 10,000,000 USD in cents.
+            floor_raw: US_TURNOVER_FLOOR_USD * 100,
+            money_scale: 2,
+            basis: FIXED_MODE,
+        },
     }
 }
 
@@ -652,9 +680,7 @@ impl Derivation {
         bars: &BarStore,
         out: &mut Vec<NormalizedFact>,
     ) -> Result<()> {
-        if session_terms(view.market).is_none()
-            || self.route(view.market, SESSION_ACTIVITY).is_none()
-        {
+        if self.route(view.market, SESSION_ACTIVITY).is_none() {
             return Ok(());
         }
         let Some(print) = view.facts.get(&CapabilityId(PRINTS.to_string())) else {
@@ -718,9 +744,7 @@ impl Derivation {
         now: i64,
         bars: &BarStore,
     ) -> Result<Option<NormalizedFact>> {
-        let Some(terms) = session_terms(market) else {
-            return Ok(None);
-        };
+        let terms = session_terms(market);
         let calendar = self.calendar(market)?;
         let Some(fraction) = session_elapsed_fraction(calendar, market, at_ns) else {
             return Ok(None);
@@ -761,7 +785,7 @@ impl Derivation {
             .value(SESSION_VOLUME, volume)
             .value(TURNOVER_FLOOR, fixed(terms.floor_raw, terms.money_scale)?)
             .value(SESSION_START_NS, fixed(session_start, 0)?)
-            .code(TURNOVER_FLOOR_BASIS, FIXED_FALLBACK);
+            .code(TURNOVER_FLOOR_BASIS, terms.basis);
         if let Some(turnover) = turnover {
             datum = datum.value(SESSION_TURNOVER, turnover);
         }
@@ -1012,7 +1036,7 @@ impl Derivation {
         let mut passed = Vec::new();
         for (code, calendar) in &self.calendars {
             let market = MarketId::from_code(code).map_err(|error| contract(error.to_string()))?;
-            if session_terms(market).is_none() || self.route(market, SESSION_ACTIVITY).is_none() {
+            if self.route(market, SESSION_ACTIVITY).is_none() {
                 continue;
             }
             let Some(boundary) = latest_boundary(calendar.as_ref(), market, now) else {

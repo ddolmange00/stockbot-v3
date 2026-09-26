@@ -20,7 +20,9 @@ pub use bars::{
     Admitted, BarProvenance, BarRejected, BarStore, BarsUnavailable, CompletedBar, RevisionRecord,
     WarmupState, bar_timeframe, interval_ns,
 };
-pub use boot::{BootDocument, BootInputs, CalendarInput, KrCalendarInput, session_revision};
+pub use boot::{
+    BootDocument, BootInputs, CalendarInput, KrCalendarInput, UsCalendarInput, session_revision,
+};
 pub use dispatch::{
     DecisionEvidence, DryExecution, ExecutionEvidence, ExecutionInputs, ExecutionReadAdapter,
     PlannedOrder, RunEvidence, StrategyDispatch, StrategyKernel, verify_parity,

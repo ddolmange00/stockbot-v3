@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use stock_data::cost::KrCostModel;
+use stock_data::cost::{KrCostModel, UsCostModel};
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
 use stock_domain::instrument::{InstrumentId, VenueSymbol};
@@ -36,7 +36,8 @@ use stock_execution::{
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::execution::{
     CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, MarketSnapshot, ObservationScope,
-    RunLink, RunOpening, ShadowExecutionAdapter, ShadowVenue, TickCommit,
+    RunLink, RunOpening, ShadowExecutionAdapter, ShadowVenue, TickCommit, UsExchange,
+    UsOrderRouting,
 };
 use stock_host::service::{HostError, HostService, Time};
 use stock_position::{Purpose, Side};
@@ -168,6 +169,16 @@ fn tick_of(
     plans: Vec<ExecutionPlan>,
     cancels: Vec<CancelRequest>,
 ) -> TickCommit {
+    tick_on(world, plans, cancels, (RUN, ACCOUNT))
+}
+
+/// [`tick_of`] on the decision run `run` of `account`.
+fn tick_on(
+    world: &mut World,
+    plans: Vec<ExecutionPlan>,
+    cancels: Vec<CancelRequest>,
+    (run, account): (&str, &str),
+) -> TickCommit {
     let state = world.runtime().runner_state().unwrap();
     let mut seq = state.issued_seq;
     let mut links = Vec::new();
@@ -193,7 +204,7 @@ fn tick_of(
             );
             parent = Some(link.link_id.clone());
             links.push(RunLink {
-                run_id: RUN.into(),
+                run_id: run.into(),
                 link,
             });
         }
@@ -202,8 +213,8 @@ fn tick_of(
         tick_seq: state.last_tick_seq + 1,
         issued_seq: seq,
         runs: vec![RunOpening {
-            run_id: RUN.into(),
-            account_id: ACCOUNT.into(),
+            run_id: run.into(),
+            account_id: account.into(),
             replay_mode: ReplayMode::Shadow,
             release_identity: "a".repeat(64),
         }],
@@ -475,9 +486,19 @@ impl World {
     /// Hands the adapter's own broker truth to execd, then on to the runtime —
     /// the only way a new-risk reservation becomes admissible.
     fn reconcile(&mut self, adapter: &mut ShadowExecutionAdapter) {
+        self.reconcile_on(adapter, ACCOUNT, &instrument());
+    }
+
+    /// [`World::reconcile`] for any account and instrument the adapter books.
+    fn reconcile_on(
+        &mut self,
+        adapter: &mut ShadowExecutionAdapter,
+        account: &str,
+        instrument: &InstrumentId,
+    ) {
         let now = self.now();
         let observation = adapter
-            .observe(ACCOUNT, &instrument(), now.unix_ns, 1_000_000_000)
+            .observe(account, instrument, now.unix_ns, 1_000_000_000)
             .unwrap();
         assert_eq!(observation.scope, ObservationScope::AllOrders);
         let now = self.tick();
@@ -486,10 +507,14 @@ impl World {
     }
 
     fn account_revision(&self) -> u64 {
+        self.account_revision_of(ACCOUNT)
+    }
+
+    fn account_revision_of(&self, account: &str) -> u64 {
         self.db(K::Runtime)
             .query_row(
                 "SELECT revision FROM execution_accounts WHERE account_id=?1",
-                [ACCOUNT],
+                [account],
                 |r| r.get::<_, i64>(0),
             )
             .map(|value| u64::try_from(value).unwrap())
@@ -640,10 +665,14 @@ impl World {
     /// The revision the runtime's book holds lot `lot` at
     /// (`open_positions.state_revision`).
     fn lot_revision(&self, lot: &str) -> u64 {
+        self.lot_revision_of(ACCOUNT, lot)
+    }
+
+    fn lot_revision_of(&self, account: &str, lot: &str) -> u64 {
         self.db(K::Runtime)
             .query_row(
                 "SELECT state_revision FROM open_positions WHERE position_id=?1",
-                [format!("{ACCOUNT}:{lot}")],
+                [format!("{account}:{lot}")],
                 |r| r.get::<_, i64>(0),
             )
             .map(|value| u64::try_from(value).unwrap())
@@ -2005,4 +2034,337 @@ fn an_order_sealed_while_execd_was_down_takes_the_venues_triple_at_its_reconcile
             assert!(world.shadow_rows(&id).is_empty());
         }
     }
+}
+
+// ── the US venue ────────────────────────────────────────────────────────────
+
+const US_ACCOUNT: &str = "US-ACCT-1";
+
+fn us() -> AccountKey {
+    AccountKey::new(US_ACCOUNT, MarketId::Us).unwrap()
+}
+
+fn aapl() -> InstrumentId {
+    InstrumentId::new("US:AAPL").unwrap()
+}
+
+/// Dollars at cents: the US account's money scale and its prices'.
+fn usd(raw: i64) -> Price {
+    Price::new(raw, 2).unwrap()
+}
+
+/// A US venue on the 2026 US schedule, routing the overseas `order` body.
+fn us_venue() -> ShadowVenue {
+    let fees = UsCostModel::default_2026().unwrap();
+    let versions = ModelVersions::new(
+        stock_execution::fill_model::REALISTIC_FILL_RULE_ID,
+        fees.version().as_str(),
+    )
+    .unwrap();
+    ShadowVenue::new(
+        FeeSchedule::Us(fees),
+        stress(),
+        versions,
+        StaleThresholds::new(
+            WARN_TIER_NS,
+            ENTRY_BLOCK_TIER_NS,
+            ESCALATE_TIER_NS,
+            60_000_000_000,
+        )
+        .unwrap(),
+        UsOrderRouting::new("SHADOW-BOOK", "01").unwrap(),
+        0,
+        0,
+        SESSION_END_NS,
+        1,
+    )
+    .unwrap()
+}
+
+/// The US venue booking the $15,000.00 account, knowing `AAPL` and — when
+/// `exchange` — its exchange.
+fn us_adapter(exchange: bool) -> ShadowExecutionAdapter {
+    let mut adapter = ShadowExecutionAdapter::new(us_venue());
+    adapter
+        .open_account(US_ACCOUNT, Money::new(1_500_000, 2).unwrap())
+        .unwrap();
+    adapter
+        .declare_symbol(
+            &aapl(),
+            VenueSymbol::new(MarketId::Us, "AAPL", 0, None).unwrap(),
+        )
+        .unwrap();
+    if exchange {
+        adapter.declare_exchange(&aapl(), UsExchange::Nasd).unwrap();
+    }
+    adapter
+}
+
+/// A continuous US point: bid $150.00, ask $150.04, a print at the bid, the
+/// impact hints a MARKET order needs.
+fn us_regular(at_ns: i64) -> MarketSnapshot {
+    MarketSnapshot::new(
+        MarketPoint::new(
+            at_ns,
+            Some(
+                QuoteSnapshot::new(
+                    usd(15_000),
+                    usd(15_004),
+                    qty(10_000),
+                    qty(10_000),
+                    Quality::Healthy,
+                )
+                .unwrap(),
+            ),
+            Some(Trade::new(usd(15_000), qty(10_000), TradeOrigin::Tick).unwrap()),
+            SessionPhase::Regular,
+            None,
+            Some(qty(1_000_000)),
+            Some(Ppm::new(20_000).unwrap()),
+        )
+        .unwrap(),
+        Quality::Healthy,
+    )
+}
+
+/// One US plan of `side` on lot `lot`: `limit` `None` is a MARKET order.
+fn us_plan(
+    intent_id: &str,
+    lot: &str,
+    side: Side,
+    shares: i64,
+    limit: Option<Price>,
+    reservation: Price,
+    revisions: (u64, u64),
+) -> ExecutionPlan {
+    let intent = StrategyIntent::new(
+        IntentId::new(intent_id).unwrap(),
+        StrategyId::new("S04").unwrap(),
+        pin("S04"),
+        Some(LotId::new(lot).unwrap()),
+        us(),
+        aapl(),
+        side,
+        qty(shares),
+        limit,
+        ordering(1),
+    )
+    .unwrap()
+    .with_provenance(ActionProvenance {
+        book: EconomicBook::Shadow,
+        actor: ActionActor::Auto,
+    });
+    ExecutionPlan {
+        intents: vec![intent],
+        intent_revision: 1,
+        expected_account_revision: revisions.0,
+        expected_position_revision: revisions.1,
+        purpose: match side {
+            Side::Buy => Purpose::Add,
+            Side::Sell => Purpose::ProtectiveExit,
+        },
+        tif: TimeInForce::Day,
+        reservation_price: reservation,
+        fee_budget: Money::new(1_000, 2).unwrap(),
+        decision: decision(intent_id),
+    }
+}
+
+/// The KIS overseas `order` request (`koreainvestment/open-trading-api`
+/// `examples_llm/overseas_stock/order/order.py`, commit `b4e62497`): the path
+/// (line 25), the real-environment US TR id of the side (113 buy, 130 sell)
+/// and the eleven body keys, every one present (156-168) — `ORD_DVSN` `00`
+/// (58), `ORD_SVR_DVSN_CD` `0` (57), a sell's `SLL_TYPE` `00` and a buy's
+/// empty (127, 144).
+fn overseas_order(tr_id: &str, qty: i64, price: &str, sell_type: &str) -> Value {
+    json!({
+        "path": "/uapi/overseas-stock/v1/trading/order",
+        "method": "POST",
+        "tr_id": tr_id,
+        "body": {
+            "CANO": "SHADOW-BOOK",
+            "ACNT_PRDT_CD": "01",
+            "OVRS_EXCG_CD": "NASD",
+            "PDNO": "AAPL",
+            "ORD_QTY": qty.to_string(),
+            "OVRS_ORD_UNPR": price,
+            "CTAC_TLNO": "",
+            "MGCO_APTM_ODNO": "",
+            "SLL_TYPE": sell_type,
+            "ORD_SVR_DVSN_CD": "0",
+            "ORD_DVSN": "00",
+        },
+    })
+}
+
+/// `plan/LIVE.md` LIVE-1, US: the would-submit payload of a US order is the
+/// KIS overseas `order` request, key for key — a LIMIT buy on `TTTT1002U` at
+/// its limit ($150.10), and a protective MARKET sell on `TTTT1006U` stated as the
+/// marketable limit the legacy US runner sends (30 bp below the decision's
+/// price, up onto the cent grid: $151.00 → $150.55), since the overseas body
+/// has no regular-session market code — while the venue still fills it as
+/// the MARKET it is. The US account is its own book, beside the KR one the
+/// world opened.
+#[test]
+fn a_us_order_builds_the_overseas_order_request() {
+    let mut world = World::new();
+    let now = world.tick();
+    world
+        .runtime()
+        .initialize_execution_account(&us(), Money::new(1_500_000, 2).unwrap(), now)
+        .unwrap();
+    let mut adapter = us_adapter(true);
+    world.reconcile_on(&mut adapter, US_ACCOUNT, &aapl());
+
+    let revision = world.account_revision_of(US_ACCOUNT);
+    let buy = world.submit(us_plan(
+        "us-buy",
+        "lot-us",
+        Side::Buy,
+        SHARES,
+        Some(usd(15_010)),
+        usd(15_010),
+        (revision, 0),
+    ));
+    let at = world.reserve();
+    adapter
+        .observe_market(&aapl(), us_regular(at.unix_ns))
+        .unwrap();
+    world.drive(&buy, &mut adapter, at).unwrap();
+    let request = |payload: &str| serde_json::from_str::<Value>(payload).unwrap();
+    let (payload, _) = world.payload(&buy).expect("a US buy builds a payload");
+    assert_eq!(
+        request(&payload),
+        overseas_order("TTTT1002U", SHARES, "150.10", "")
+    );
+    assert_eq!(world.order_state(&buy), "FILLED");
+
+    // The lot the buy opened, sold by a protective MARKET exit.
+    world.reconcile_on(&mut adapter, US_ACCOUNT, &aapl());
+    let exit = us_plan(
+        "us-sell",
+        "lot-us",
+        Side::Sell,
+        SHARES,
+        None,
+        usd(15_100),
+        (
+            world.account_revision_of(US_ACCOUNT),
+            world.lot_revision_of(US_ACCOUNT, "lot-us"),
+        ),
+    );
+    let tick = tick_on(
+        &mut world,
+        vec![exit],
+        Vec::new(),
+        ("run-shadow-us", US_ACCOUNT),
+    );
+    let now = world.tick();
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+    world.pump();
+    let at = world.reserve();
+    adapter
+        .observe_market(&aapl(), us_regular(at.unix_ns))
+        .unwrap();
+    world.drive("us-sell", &mut adapter, at).unwrap();
+    let (sell, _) = world
+        .payload("us-sell")
+        .expect("a US sell builds a payload");
+    assert_eq!(
+        request(&sell),
+        overseas_order("TTTT1006U", SHARES, "150.55", "00")
+    );
+    assert_eq!(
+        world.order_state("us-sell"),
+        "FILLED",
+        "the venue fills a MARKET"
+    );
+    // The KR account was never touched: two books.
+    assert_eq!(
+        adapter.account(US_ACCOUNT).unwrap().snapshot().market(),
+        MarketId::Us
+    );
+}
+
+/// What a US payload cannot state is refused, never guessed: a MARKET buy
+/// (no regular-session market code), an instrument whose exchange was never
+/// declared (no `OVRS_EXCG_CD` from a ticker); a KR venue takes no US
+/// exchange, and a venue's routing is its fee schedule's market's. A refused
+/// payload writes no would-submit row and leaves the intent to be driven
+/// again.
+#[test]
+fn a_us_payload_that_cannot_be_sourced_is_refused() {
+    let open = |world: &mut World| {
+        let now = world.tick();
+        world
+            .runtime()
+            .initialize_execution_account(&us(), Money::new(1_500_000, 2).unwrap(), now)
+            .unwrap();
+    };
+    let refused = |exchange: bool, limit: Option<Price>| {
+        let mut world = World::new();
+        open(&mut world);
+        let mut adapter = us_adapter(exchange);
+        world.reconcile_on(&mut adapter, US_ACCOUNT, &aapl());
+        let revision = world.account_revision_of(US_ACCOUNT);
+        let id = world.submit(us_plan(
+            "us-refused",
+            "lot-refused",
+            Side::Buy,
+            SHARES,
+            limit,
+            usd(15_004),
+            (revision, 0),
+        ));
+        let at = world.reserve();
+        adapter
+            .observe_market(&aapl(), us_regular(at.unix_ns))
+            .unwrap();
+        let result = world.drive(&id, &mut adapter, at);
+        assert!(
+            matches!(result, Err(HostError::Contract(reason)) if reason.contains("payload")),
+            "{result:?}"
+        );
+        assert!(world.payload(&id).is_none());
+        assert_eq!(world.order_state(&id), "PREFLIGHT");
+    };
+    refused(true, None);
+    refused(false, Some(usd(15_004)));
+
+    assert!(
+        shadow_adapter()
+            .declare_exchange(&aapl(), UsExchange::Nasd)
+            .is_err(),
+        "a KR venue routes KRX"
+    );
+    let fees = UsCostModel::default_2026().unwrap();
+    let versions = ModelVersions::new(
+        stock_execution::fill_model::REALISTIC_FILL_RULE_ID,
+        fees.version().as_str(),
+    )
+    .unwrap();
+    assert!(
+        ShadowVenue::new(
+            FeeSchedule::Us(fees),
+            stress(),
+            versions,
+            StaleThresholds::new(
+                WARN_TIER_NS,
+                ENTRY_BLOCK_TIER_NS,
+                ESCALATE_TIER_NS,
+                60_000_000_000,
+            )
+            .unwrap(),
+            KrOrderRouting::new("SHADOW-BOOK", "01").unwrap(),
+            0,
+            0,
+            SESSION_END_NS,
+            1,
+        )
+        .is_err(),
+        "a US venue cannot route the KR body"
+    );
 }

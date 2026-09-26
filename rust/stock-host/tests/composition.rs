@@ -60,6 +60,7 @@ fn document(mode: Mode) -> BootDocument {
             ]),
         },
         us_revision: "nyse-fixture-v1".into(),
+        us: None,
     };
     let binding = |route: &str, capability: &str, market| CapabilityBinding {
         route: route.into(),

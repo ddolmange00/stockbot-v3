@@ -15,7 +15,7 @@
 //! | method | input it is given | what it produces |
 //! |---|---|---|
 //! | `preflight` | the handoff and the host's instant | the four [`PreflightInput`] observations: the broker, market and quote views projected from one [`MarketSnapshot`], and the account from the venue's own book |
-//! | `build_payload` | the [`OrderIntent`] | the KIS `order-cash` request, field for field |
+//! | `build_payload` | the [`OrderIntent`] | the KIS request a live run would send, field for field: KR `order-cash`, US overseas `order` |
 //! | `simulate` | execd's [`OrderRecord`] | the REALISTIC arm as [`OrderEvent`]s |
 //! | `progress` | execd's working [`OrderRecord`] and the host's instant | the fills the tape up to that instant reached and execd lacks, then the remainder's expiry once the deadline is on the tape |
 //! | `cancel` | execd's [`OrderRecord`] in `PENDING_CANCEL` | the fills the tape reached before the cancel and execd lacks, then `CancelAck` for whatever is still working |
@@ -83,13 +83,19 @@
 //!
 //! # What is still a gap
 //!
-//! * **US routing.** [`build_payload`](ShadowExecutionAdapter::build_payload)
-//!   refuses a non-KR order: the overseas `order` body needs `OVRS_EXCG_CD`,
-//!   which no value in this workspace supplies.
-//! * **TIF.** The KR `order-cash` body has no time-in-force field, and the
-//!   official sources reachable here state `ORD_DVSN` `00` 지정가 and `01`
-//!   시장가 only (the portal's full code list renders only in a browser), so a
-//!   non-`DAY` order is refused rather than mapped to a code that cannot be
+//! * **US market orders.** The KIS overseas `order` body has no market code
+//!   for the regular session (`ORD_DVSN` buy `00`/`32`/`34`, sell
+//!   `00`/`31`/`32`/`33`/`34`, `order.py:58` — `31`/`33` are the opening and
+//!   closing auctions). A `MARKET` `SELL` is stated as the marketable limit the
+//!   legacy US live runner sends for it ([`US_MARKET_SELL_AGGRESSION_BP`]); a
+//!   `MARKET` `BUY` is refused. The venue still prices the order as the
+//!   `MARKET` it is: the payload is the live body, the fill is the Shadow
+//!   model's, and a live limit that a gap runs through can miss where the
+//!   Shadow fill does not (`[U]`, `plan/LIVE.md` LIVE-12).
+//! * **TIF.** Neither the KR `order-cash` nor the US `order` body has a
+//!   time-in-force field, and the official sources reachable here state no
+//!   code for one (the portal's full code list renders only in a browser), so
+//!   a non-`DAY` order is refused rather than mapped to a code that cannot be
 //!   sourced.
 //! * **Producers.** The market tape and the venue symbol are injected
 //!   ([`ShadowExecutionAdapter::observe_market`] — the lake-fed
@@ -181,6 +187,49 @@ const KIS_TR_ID_CASH_BUY: &str = "TTTC0012U";
 /// The real-environment (실전) TR id of a cash sell (`order_cash.py:105`); the
 /// paper (모의) one is `VTTC0011U` (`order_cash.py:112`).
 const KIS_TR_ID_CASH_SELL: &str = "TTTC0011U";
+
+// ──────────────────────────────────────────── the KIS overseas order request
+//
+// Read off the same repository at the same commit
+// (`b4e6249714418aa57833d1cbbbced39cbcc5b125`):
+// `examples_llm/overseas_stock/order/order.py` — 해외주식 주문 [v1_해외주식-001]:
+// the path (line 25), the exchange codes (50), the price (53: a market order
+// states `"0"`, never blank), `ORD_SVR_DVSN_CD` (57), the `ORD_DVSN` codes per
+// TR id (58), the US TR ids for NASD/NYSE/AMEX (111-113 buy, 128-130 sell),
+// `SLL_TYPE` (127 buy blank, 144 sell `00`) and the eleven body keys
+// (156-168). No order was ever sent: that KIS accepts this body is `[U]`.
+
+/// The US overseas `order` endpoint (`order.py:25`).
+pub const KIS_US_ORDER_PATH: &str = "/uapi/overseas-stock/v1/trading/order";
+
+/// The real-environment TR id of a US buy on NASD/NYSE/AMEX (`order.py:113`);
+/// the paper one is `VTTT1002U`.
+const KIS_TR_ID_US_BUY: &str = "TTTT1002U";
+
+/// The real-environment TR id of a US sell on NASD/NYSE/AMEX (`order.py:130`);
+/// the paper one is `VTTT1001U`.
+const KIS_TR_ID_US_SELL: &str = "TTTT1006U";
+
+/// `ORD_DVSN` `00` 지정가, the one code both US TR ids take in the regular
+/// session (`order.py:58`).
+const KIS_US_ORD_DVSN_LIMIT: &str = "00";
+
+/// `SLL_TYPE` of a US sell (`order.py:144`); a buy sends it blank (`:127`).
+const KIS_US_SLL_TYPE_SELL: &str = "00";
+
+/// `ORD_SVR_DVSN_CD`: `"0"` (Default) (`order.py:57`).
+const KIS_US_ORD_SVR_DVSN_CD: &str = "0";
+
+/// How far below the decision's price a US `MARKET` `SELL`'s marketable limit
+/// sits, in basis points: 30 bp — the legacy US live runner's
+/// `US_LIVE_EXIT_AGGRESSION_PCT` default 0.3 % (`stockbot/app/us_order_runner.py:789-790`),
+/// its rule "시장가 매도 부재 → marketable LIMIT(관측가 − aggression)" (`:552-585`),
+/// rounded up onto the tick grid as its sell path rounds
+/// (`stockbot/execution/us_kis_order_client.py:136-142`). The price it is
+/// taken below is the plan's `reservation_price` — for an exit, the lot's
+/// mark when management decided it — so the body is a function of the
+/// intent alone and a retried drive states it again unchanged.
+pub const US_MARKET_SELL_AGGRESSION_BP: i64 = 30;
 
 /// The most events one simulated order may produce.
 ///
@@ -368,6 +417,105 @@ impl KrOrderRouting {
     }
 }
 
+/// The account axes of the KIS overseas `order` body that no [`OrderIntent`]
+/// carries — the same two as the KR body's, stated for the same reason
+/// ([`KrOrderRouting`]). The TR id is the real-environment id of the side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsOrderRouting {
+    cano: String,
+    account_product_code: String,
+}
+
+impl UsOrderRouting {
+    /// Builds the routing, refusing a blank field.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a blank value.
+    pub fn new(
+        cano: impl Into<String>,
+        account_product_code: impl Into<String>,
+    ) -> Result<UsOrderRouting, DomainError> {
+        let KrOrderRouting {
+            cano,
+            account_product_code,
+        } = KrOrderRouting::new(cano, account_product_code)?;
+        Ok(UsOrderRouting {
+            cano,
+            account_product_code,
+        })
+    }
+
+    /// `tr_id` header for this side.
+    const fn tr_id(side: Side) -> &'static str {
+        match side {
+            Side::Buy => KIS_TR_ID_US_BUY,
+            Side::Sell => KIS_TR_ID_US_SELL,
+        }
+    }
+}
+
+/// The US exchange an instrument's overseas order is routed to:
+/// `OVRS_EXCG_CD` (`order.py:50`), the three the US TR ids take (`:112`,
+/// `:129`).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize,
+)]
+pub enum UsExchange {
+    /// `NASD` 나스닥.
+    #[serde(rename = "NASD")]
+    Nasd,
+    /// `NYSE` 뉴욕.
+    #[serde(rename = "NYSE")]
+    Nyse,
+    /// `AMEX` 아멕스.
+    #[serde(rename = "AMEX")]
+    Amex,
+}
+
+impl UsExchange {
+    /// The `OVRS_EXCG_CD` value.
+    pub const fn code(self) -> &'static str {
+        match self {
+            UsExchange::Nasd => "NASD",
+            UsExchange::Nyse => "NYSE",
+            UsExchange::Amex => "AMEX",
+        }
+    }
+}
+
+/// The routing of a venue's orders: which KIS body its payload is, and the
+/// account axes that body carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrderRouting {
+    /// The KR `order-cash` body.
+    Kr(KrOrderRouting),
+    /// The US overseas `order` body.
+    Us(UsOrderRouting),
+}
+
+impl OrderRouting {
+    /// The market whose body this is.
+    pub const fn market(&self) -> MarketId {
+        match self {
+            OrderRouting::Kr(_) => MarketId::Kr,
+            OrderRouting::Us(_) => MarketId::Us,
+        }
+    }
+}
+
+impl From<KrOrderRouting> for OrderRouting {
+    fn from(routing: KrOrderRouting) -> OrderRouting {
+        OrderRouting::Kr(routing)
+    }
+}
+
+impl From<UsOrderRouting> for OrderRouting {
+    fn from(routing: UsOrderRouting) -> OrderRouting {
+        OrderRouting::Us(routing)
+    }
+}
+
 // ────────────────────────────────────────────────────────────── venue profile
 
 /// Everything about the simulated venue that is a declared input.
@@ -381,7 +529,7 @@ pub struct ShadowVenue {
     stress: StressProfile,
     versions: ModelVersions,
     stale: StaleThresholds,
-    routing: KrOrderRouting,
+    routing: OrderRouting,
     decision_latency_ns: i64,
     submit_latency_ns: i64,
     session_end_ns: i64,
@@ -393,21 +541,33 @@ impl ShadowVenue {
     ///
     /// # Errors
     ///
-    /// [`DomainError::InvalidField`] for a negative latency or a lot size below
+    /// [`DomainError::InvalidField`] for a negative latency, a lot size below
     /// one share — the broker lot grid has no default, exactly as
-    /// [`BrokerSnapshot::new`] states.
+    /// [`BrokerSnapshot::new`] states — or a routing of another market than
+    /// the fee schedule's: a venue builds the one body of its market.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         fees: FeeSchedule,
         stress: StressProfile,
         versions: ModelVersions,
         stale: StaleThresholds,
-        routing: KrOrderRouting,
+        routing: impl Into<OrderRouting>,
         decision_latency_ns: i64,
         submit_latency_ns: i64,
         session_end_ns: i64,
         lot_size: i64,
     ) -> Result<ShadowVenue, DomainError> {
+        let routing = routing.into();
+        if routing.market() != fees.market() {
+            return Err(refuse(
+                "venue.routing",
+                format!(
+                    "a {} routing cannot route a {} venue's orders",
+                    routing.market().code(),
+                    fees.market().code()
+                ),
+            ));
+        }
         for (field, value) in [
             ("venue.decision_latency_ns", decision_latency_ns),
             ("venue.submit_latency_ns", submit_latency_ns),
@@ -618,6 +778,8 @@ pub struct ShadowExecutionAdapter {
     /// The cash each account opened with.
     accounts: BTreeMap<String, Money>,
     symbols: BTreeMap<String, VenueSymbol>,
+    /// The US exchange of each instrument (a US venue only).
+    exchanges: BTreeMap<String, UsExchange>,
     tapes: BTreeMap<String, Vec<MarketSnapshot>>,
     /// The instant each order was submitted at, fixed once it was.
     submissions: BTreeMap<String, i64>,
@@ -641,6 +803,7 @@ impl ShadowExecutionAdapter {
             kill: KillState::Clear,
             accounts: BTreeMap::new(),
             symbols: BTreeMap::new(),
+            exchanges: BTreeMap::new(),
             tapes: BTreeMap::new(),
             submissions: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -740,6 +903,38 @@ impl ShadowExecutionAdapter {
         }
         self.symbols.insert(instrument.as_str().to_string(), symbol);
         Ok(())
+    }
+
+    /// Declares the US exchange one instrument's orders are routed to
+    /// (`OVRS_EXCG_CD`). A US order of an instrument with none is refused its
+    /// payload: the exchange is never guessed from the symbol.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] when the venue is not a US one.
+    pub fn declare_exchange(
+        &mut self,
+        instrument: &InstrumentId,
+        exchange: UsExchange,
+    ) -> Result<(), DomainError> {
+        if self.venue.market() != MarketId::Us {
+            return Err(refuse(
+                "symbol.exchange",
+                format!(
+                    "{} names a US exchange; this venue trades {}",
+                    instrument.as_str(),
+                    self.venue.market().code()
+                ),
+            ));
+        }
+        self.exchanges
+            .insert(instrument.as_str().to_string(), exchange);
+        Ok(())
+    }
+
+    /// The market this venue trades.
+    pub const fn market(&self) -> MarketId {
+        self.venue.market()
     }
 
     /// Appends one market observation for `instrument`.
@@ -1228,7 +1423,127 @@ fn kis_price(price: Price) -> Result<String, DomainError> {
     Ok(price.raw().to_string())
 }
 
+/// Renders a US price the way the overseas body states it (`order.py:71`,
+/// `"145.00"`): two decimals at and above $1, four below — the SEC Rule 612
+/// band's own decimals, so the text is exact
+/// (`stockbot/execution/us_kis_order_client.py:48-52`). A price off the tick
+/// grid is refused rather than rounded.
+fn kis_us_price(price: Price) -> Result<String, DomainError> {
+    let aligned = stock_data::tick::is_tick_aligned(MarketId::Us, price)
+        .map_err(|error| refuse("payload.OVRS_ORD_UNPR", error.to_string()))?;
+    if !aligned {
+        return Err(refuse(
+            "payload.OVRS_ORD_UNPR",
+            format!(
+                "raw {} at scale {} is off the US tick grid",
+                price.raw(),
+                price.scale()
+            ),
+        ));
+    }
+    // At the finer band's scale, a dollar is 10,000.
+    let fine = price.normalize_to(price.scale().max(4))?;
+    let unit = 10_i64
+        .checked_pow(u32::from(fine.scale()))
+        .ok_or(DomainError::NumericOverflow)?;
+    let decimals: u8 = if fine.raw() >= unit { 2 } else { 4 };
+    // Aligned on the band's grid, so nothing past `decimals` is dropped.
+    let drop = 10_i64
+        .checked_pow(u32::from(fine.scale() - decimals))
+        .ok_or(DomainError::NumericOverflow)?;
+    let raw = fine.raw() / drop;
+    let whole = 10_i64.pow(u32::from(decimals));
+    Ok(format!(
+        "{}.{:0width$}",
+        raw / whole,
+        raw % whole,
+        width = usize::from(decimals)
+    ))
+}
+
+/// The marketable limit a US `MARKET` `SELL` is stated at
+/// ([`US_MARKET_SELL_AGGRESSION_BP`]): `reference × (1 − 30 bp)`, floored onto
+/// the exact grid of the finer band, then up onto the tick grid.
+fn us_marketable_sell_limit(reference: Price) -> Result<Price, DomainError> {
+    if reference.raw() <= 0 {
+        return Err(refuse(
+            "payload.OVRS_ORD_UNPR",
+            "a market sell's reference price is not positive",
+        ));
+    }
+    let reference = reference.normalize_to(reference.scale().max(4))?;
+    let raw =
+        i128::from(reference.raw()) * i128::from(10_000 - US_MARKET_SELL_AGGRESSION_BP) / 10_000;
+    let below = Price::new(
+        i64::try_from(raw).map_err(|_| DomainError::NumericOverflow)?,
+        reference.scale(),
+    )?;
+    stock_data::tick::round_to_market_tick(MarketId::Us, below, RoundMode::Up)
+        .map_err(|error| refuse("payload.OVRS_ORD_UNPR", error.to_string()))
+}
+
 impl ShadowExecutionAdapter {
+    /// The KIS overseas `order` body of `order` (the constants' block, "the
+    /// KIS overseas order request"), for `symbol`.
+    fn us_payload(
+        &self,
+        routing: &UsOrderRouting,
+        order: &OrderIntent,
+        symbol: &VenueSymbol,
+    ) -> Result<Value, DomainError> {
+        let exchange = self
+            .exchanges
+            .get(order.instrument_id().as_str())
+            .ok_or_else(|| {
+                refuse(
+                    "payload.OVRS_EXCG_CD",
+                    format!("no US exchange for {}", order.instrument_id().as_str()),
+                )
+            })?;
+        let price = match (order.kind(), order.limit_price(), order.side()) {
+            (OrderKind::Limit, Some(limit), _) => limit,
+            (OrderKind::Limit, None, _) => {
+                return Err(refuse(
+                    "payload.OVRS_ORD_UNPR",
+                    "a LIMIT order has no limit price",
+                ));
+            }
+            (OrderKind::Market, _, Side::Sell) => {
+                us_marketable_sell_limit(self.plan(order.intent_id())?.reservation_price)?
+            }
+            (OrderKind::Market, _, Side::Buy) => {
+                return Err(refuse(
+                    "payload.ORD_DVSN",
+                    "the overseas buy has no market code in the regular session \
+                     (ORD_DVSN 00/32/34, order.py:58)",
+                ));
+            }
+        };
+        // The eleven keys of the official body, every one always present
+        // (`order.py:156-168`).
+        Ok(json!({
+            "path": KIS_US_ORDER_PATH,
+            "method": "POST",
+            "tr_id": UsOrderRouting::tr_id(order.side()),
+            "body": {
+                "CANO": routing.cano,
+                "ACNT_PRDT_CD": routing.account_product_code,
+                "OVRS_EXCG_CD": exchange.code(),
+                "PDNO": symbol.symbol(),
+                "ORD_QTY": order.qty().raw().to_string(),
+                "OVRS_ORD_UNPR": kis_us_price(price)?,
+                "CTAC_TLNO": "",
+                "MGCO_APTM_ODNO": "",
+                "SLL_TYPE": match order.side() {
+                    Side::Sell => KIS_US_SLL_TYPE_SELL,
+                    Side::Buy => "",
+                },
+                "ORD_SVR_DVSN_CD": KIS_US_ORD_SVR_DVSN_CD,
+                "ORD_DVSN": KIS_US_ORD_DVSN_LIMIT,
+            },
+        }))
+    }
+
     /// Prices the `IMP-80` §9 triple of an order the venue's last answer
     /// sealed, once: on its whole life on the tape, from the last touch before
     /// its submission to the instant it ended.
@@ -1785,19 +2100,12 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
 
     fn build_payload(&mut self, order: &OrderIntent) -> std::result::Result<Value, String> {
         let build = || -> Result<Value, DomainError> {
-            if self.venue.market() != MarketId::Kr {
-                return Err(refuse(
-                    "payload.market",
-                    "only the KR order-cash body has a field canon in this repository; \
-                     the overseas body needs an OVRS_EXCG_CD no value here supplies",
-                ));
-            }
             if order.tif() != TimeInForce::Day {
                 return Err(refuse(
                     "payload.tif",
                     format!(
-                        "the KR order-cash body carries no time-in-force field and ORD_DVSN \
-                         has no sourced code for {}",
+                        "neither the KR order-cash nor the US order body carries a \
+                         time-in-force field and ORD_DVSN has no sourced code for {}",
                         order.tif().code()
                     ),
                 ));
@@ -1834,6 +2142,10 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                     format!("must be whole shares, got scale {}", order.qty().scale()),
                 ));
             }
+            let routing = match &self.venue.routing {
+                OrderRouting::Kr(routing) => routing,
+                OrderRouting::Us(routing) => return self.us_payload(routing, order, symbol),
+            };
             let (division, price) = match (order.kind(), order.limit_price()) {
                 (OrderKind::Limit, Some(limit)) => (KIS_ORD_DVSN_LIMIT, kis_price(limit)?),
                 (OrderKind::Limit, None) => {
@@ -1851,8 +2163,8 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                 "method": "POST",
                 "tr_id": KrOrderRouting::tr_id(order.side()),
                 "body": {
-                    "CANO": self.venue.routing.cano,
-                    "ACNT_PRDT_CD": self.venue.routing.account_product_code,
+                    "CANO": routing.cano,
+                    "ACNT_PRDT_CD": routing.account_product_code,
                     "PDNO": symbol.symbol(),
                     "ORD_DVSN": division,
                     "ORD_QTY": order.qty().raw().to_string(),

@@ -22,8 +22,9 @@
 //!   when no support lies below;
 //! * session activity is the regular-session pace at each print and at each
 //!   `M15` boundary a view passes, never pairs one session's totals with
-//!   another's clock, marks what its sums miss, waits for its baseline, and is
-//!   never published for US;
+//!   another's clock, marks what its sums miss, waits for its baseline, and
+//!   runs on each market's own session and floor — US in New York time at
+//!   its 10,000,000 USD floor;
 //! * a refused view changes nothing;
 //! * a derived datum has one source, and derived facts are drained and served
 //!   like any other; the same inputs give the same facts through common truth,
@@ -238,6 +239,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
             open_days: open_days(),
         },
         us_revision: "nyse-derive-fixture-v1".into(),
+        us: None,
     };
     let bindings = routes
         .iter()
@@ -1711,11 +1713,13 @@ fn us_history(bars: &mut BarStore) {
 }
 
 /// Session activity waits for its baseline — 20 completed days before the
-/// session — and is never published for a US instrument, warm or not.
+/// session — and a US instrument's is its own market's: the regular session
+/// in New York time (09:30 EDT open), the pace over its own 20-day baseline,
+/// the turnover at the USD money scale (cents) against the 10,000,000 USD
+/// floor, `fixed_mode`, and each `M15` boundary of the US session.
 #[test]
-fn session_activity_waits_for_its_baseline_and_is_kr_only() {
+fn session_activity_waits_for_its_baseline_and_runs_on_each_markets_session() {
     let mut world = session_world();
-    // APPLE's baseline is warm: C18 is all that keeps it silent.
     us_history(&mut world.bars);
     assert!(world.bars.completed_len(APPLE, Timeframe::D1) >= 20);
     let mut derivation = world.derivation(0);
@@ -1734,21 +1738,67 @@ fn session_activity_waits_for_its_baseline_and_is_kr_only() {
         .expect("derived");
     assert_eq!(on(&enough, "kr-session").len(), 1, "20 days");
 
-    // US prints through its session and past a boundary: nothing, although
-    // the US session-activity route is declared.
+    // US prints through its session and past a boundary: one fact at each
+    // print's end, then the 10:00 EDT boundary re-measures the quiet
+    // instrument.
+    let calendar = world.truth.calendar_handle(MarketId::Us);
+    let us_activity = |fact: &NormalizedFact, measured_at_ns: i64, volume: i64| {
+        assert_eq!(fact.route, "us-session");
+        assert_eq!(fact.market, MarketId::Us);
+        assert_eq!(fact.occurred_at_ns, measured_at_ns);
+        assert_eq!(fact.values[derived::SESSION_VOLUME], fixed(volume, 0));
+        // 23,000 × volume dollars, at cents.
+        assert_eq!(
+            fact.values[derived::SESSION_TURNOVER],
+            fixed(23_000 * volume * 100, 2)
+        );
+        assert_eq!(
+            fact.values[derived::TURNOVER_FLOOR],
+            fixed(derived::US_TURNOVER_FLOOR_USD * 100, 2)
+        );
+        assert_eq!(
+            fact.values[derived::TURNOVER_FLOOR],
+            fixed(1_000_000_000, 2)
+        );
+        assert_eq!(fact.codes[derived::TURNOVER_FLOOR_BASIS], "fixed_mode");
+        assert_eq!(
+            fact.values[derived::SESSION_START_NS],
+            fixed(edt(NEXT_SESSION, 9, 30), 0)
+        );
+        let rvol = rvol_pace(
+            Some(fixed(volume, 0)),
+            Some(fixed(1_000, 0)),
+            session_elapsed_fraction(calendar.as_ref(), MarketId::Us, measured_at_ns),
+        )
+        .expect("kernel")
+        .expect("a pace");
+        assert_eq!(fact.values[derived::TICK_RVOL], rvol);
+        assert_eq!(
+            fact.codes.get(derived::RVOL_BAND).map(String::as_str),
+            rvol_band(rvol, &RVOL_BANDS_COLD_START).map(|band| band.code())
+        );
+    };
     let mut us = world.derivation(0);
-    for minute in [30, 44, 46] {
-        let out = us
-            .on_view(
-                &printed(&print(APPLE, edt(NEXT_SESSION, 9, minute), 23_000, 100)),
-                &world.bars,
-            )
-            .expect("derived");
-        assert!(out.is_empty(), "{out:?}");
+    for (count, minute) in [30, 44, 46].into_iter().enumerate() {
+        let tick = print(APPLE, edt(NEXT_SESSION, 9, minute), 23_000, 100);
+        let out = us.on_view(&printed(&tick), &world.bars).expect("derived");
+        assert!(on(&out, "kr-session").is_empty());
+        let volume = 100 * (i64::try_from(count).expect("small") + 1);
+        us_activity(one(&out, "us-session"), tick.occurred_at_ns, volume);
     }
     let out = us
         .on_view(
             &view(MarketId::Us, APPLE, edt(NEXT_SESSION, 10, 0), vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    us_activity(one(&out, "us-session"), edt(NEXT_SESSION, 10, 0), 300);
+
+    // A print before the US open is no session's: nothing.
+    let mut early = world.derivation(0);
+    let out = early
+        .on_view(
+            &printed(&print(APPLE, edt(NEXT_SESSION, 9, 29), 23_000, 100)),
             &world.bars,
         )
         .expect("derived");

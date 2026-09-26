@@ -744,6 +744,28 @@ pub struct FeedAdvance {
     pub degraded: Vec<String>,
 }
 
+impl FeedAdvance {
+    /// Adds another feed's advance of the same step — a driver of several
+    /// markets reports one advance: the counts summed, the reads and the
+    /// degradations appended in feed order.
+    pub fn absorb(&mut self, other: FeedAdvance) {
+        self.bars_released += other.bars_released;
+        self.points_admitted += other.points_admitted;
+        self.hints_missing += other.hints_missing;
+        self.points_quoted += other.points_quoted;
+        self.books_past_tolerance += other.books_past_tolerance;
+        self.markers += other.markers;
+        self.backlog += other.backlog;
+        self.revisions_ignored += other.revisions_ignored;
+        self.late_bars += other.late_bars;
+        self.points_behind_tape += other.points_behind_tape;
+        self.bars_unclassified += other.bars_unclassified;
+        self.bars_malformed += other.bars_malformed;
+        self.partitions.extend(other.partitions);
+        self.degraded.extend(other.degraded);
+    }
+}
+
 /// One registered instrument's position on its tape.
 #[derive(Debug)]
 struct InstrumentTape {

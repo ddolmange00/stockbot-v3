@@ -182,6 +182,7 @@ fn boot_document(anchor_ns: i64) -> BootDocument {
             open_days: BTreeSet::from([day, day + chrono::Duration::days(1)]),
         },
         us_revision: "nyse-replay-fixture-v1".into(),
+        us: None,
     };
     BootDocument {
         runtime: RuntimeConfigSnapshot {

@@ -31,7 +31,7 @@
 //! | stop `base_low` | `floor − 0.4 ATR`, widened to at least `1.0 ATR` below the entry, down to the tick grid, `0 < stop < entry` | `trade_plan.py:88-89,701-726` |
 //! | target | none: a breakout runs on the PM trail (template `T01`) | `scenario_template.py:124-127,163`, `trade_plan.py:667` |
 //! | expiry `queue_ttl_5_trading_days` | the creation instant's local time of day on the 5th trading day after its local date | `scenario_queue.py:136,1344-1368` |
-//! | market | a US instrument is refused (`US_NOT_READY`): no US daily lane and no US turnover-floor semantics exist yet | — |
+//! | market | one rule for KR and US: the market adapter is the instrument's tick grid (`stock_data::tick`, KRX 호가가격단위 / SEC Rule 612) and its calendar, in its own zone | `ARCHITECTURE.md` §3 |
 //!
 //! The support zone is selected outside this module: the host builds the
 //! instrument's key levels (`stock_data::structure::key_levels::build_key_levels`)
@@ -71,14 +71,19 @@
 //! cannot bind; the ATR horizon does when the ATR is under 10 / 7.5 ≈ 1.33 %
 //! of the price.
 //!
-//! The expiry is `created + N × 24 h`, `N` the calendar days from the
-//! creation's local date to the 5th trading day after it — legacy's
-//! `created + timedelta(days=span)`. In the KR zone (a fixed +09:00, no
-//! daylight saving) that is the same local time of day on the target date; a
-//! market with daylight saving needs a local-time mapping, which belongs to
-//! the US factory (US is refused before this step). An unknown day on the way
-//! is `CALENDAR_UNKNOWN`: legacy's calendar-day fallback is not ported, an
-//! unknown calendar is not a known lifetime.
+//! The expiry is the creation's local time of day, in the market's zone, on
+//! the 5th trading day after the creation's local date — legacy's
+//! `created + timedelta(days=span)`, whose rule is the same local time of
+//! day (STR-16, `scenario_queue.py:1344-1368`, "시각(HH:MM)은 적재 시각
+//! 그대로"). In the KR zone (a fixed +09:00, no daylight saving) that is
+//! exactly `created + N × 24 h`; in `America/New_York` a span across a
+//! daylight-saving change is an hour longer or shorter, so the wall clock
+//! stays where it was. The local time is mapped through the zone: an
+//! ambiguous one (a fall-back hour) takes the earlier instant, one that does
+//! not exist (a spring-forward gap — a Sunday 02:00–03:00, never a trading
+//! day) is `CALENDAR_UNKNOWN`. An unknown day on the way is `CALENDAR_UNKNOWN`
+//! too: legacy's calendar-day fallback is not ported, an unknown calendar is
+//! not a known lifetime.
 //!
 //! # Refusals
 //!
@@ -91,7 +96,6 @@
 //! | `AMBIGUOUS_SCENARIO_FACTORY` | the IR pins more than one |
 //! | `UNSUPPORTED_SCENARIO_FACTORY` | the pin has no producer here (another id, or another version) |
 //! | `UNSUPPORTED_LABEL` | a coordinate label the factory has no rule for (entry, stop, target, expiry, in that order) |
-//! | `US_NOT_READY` | a US instrument |
 //! | `CALENDAR_MARKET_MISMATCH` | the calendar is another market's |
 //! | `MIXED_SCALE` | an input off the breakout level's grid |
 //! | `NOT_POSITIVE` | a non-positive last price or breakout level |
@@ -101,7 +105,7 @@
 //! | `ZONE_ANCHOR_MISMATCH` | the support zone was selected at another price than the entry |
 //! | `SUPPORT_ZONE_INCONSISTENT` | a base-low resolution the kernel cannot give at the entry: a found or too-deep verdict without its zone, or with a low not strictly between zero and the entry; an absent verdict with a zone; a verdict that measured nothing (`base_low_no_input` — the factory always has its anchor and ATR) |
 //! | `DEGENERATE_STOP` | the stop is not above zero, or not below the entry |
-//! | `CALENDAR_UNKNOWN` | an unknown day before the 5th trading day |
+//! | `CALENDAR_UNKNOWN` | an unknown day before the 5th trading day, or an expiry local time the zone does not have on that day |
 //! | `KERNEL_REFUSED` | a `stock-data` kernel refused (an ATR whose reach horizon or stop buffer leaves `i64`, …) |
 
 use stock_data::calendar::{MarketCalendar, add_trading_days, local_datetime, market_tz};
@@ -163,8 +167,6 @@ pub const REACH_ATR_PER_SESSION: f64 = 1.5;
 /// `scenario_template.py:270` `REACH_MAX_FRACTION_OF_PRICE = 0.30`). `[U]`: a
 /// conservative prior matched to the KR daily price limit (−30 %).
 pub const REACH_MAX_PERCENT_OF_PRICE: i64 = 30;
-
-const NANOS_PER_DAY: i64 = 86_400_000_000_000;
 
 /// The scenario factories this crate has a producer for, by exact pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,9 +356,6 @@ pub enum FactoryRefusal {
         coordinate: &'static str,
         label: Option<String>,
     },
-    /// A US instrument: no US daily lane and no US turnover-floor semantics.
-    #[error("US scenarios are not ready: no US daily lane and no US turnover-floor semantics")]
-    UsNotReady,
     /// The calendar is another market's.
     #[error("the {calendar} calendar cannot count {instrument} trading days")]
     CalendarMarketMismatch {
@@ -410,7 +409,6 @@ impl FactoryRefusal {
             Self::AmbiguousFactory { .. } => "AMBIGUOUS_SCENARIO_FACTORY",
             Self::UnsupportedFactory { .. } => "UNSUPPORTED_SCENARIO_FACTORY",
             Self::UnsupportedLabel { .. } => "UNSUPPORTED_LABEL",
-            Self::UsNotReady => "US_NOT_READY",
             Self::CalendarMarketMismatch { .. } => "CALENDAR_MARKET_MISMATCH",
             Self::MixedScale { .. } => "MIXED_SCALE",
             Self::NotPositive { .. } => "NOT_POSITIVE",
@@ -429,9 +427,6 @@ impl FactoryRefusal {
 /// The entry `trigger_level`: `breakout_level` on `market`'s tick grid,
 /// nearest. The host selects the support zone at this price ([`SupportZone`]).
 pub fn trigger_level(market: MarketId, breakout_level: Price) -> Result<Price, FactoryRefusal> {
-    if market == MarketId::Us {
-        return Err(FactoryRefusal::UsNotReady);
-    }
     positive("breakout_level", breakout_level)?;
     let entry = round_to_market_tick(market, breakout_level, RoundMode::Nearest)?;
     if entry.raw() <= 0 {
@@ -503,9 +498,6 @@ pub fn swing_v1(
 ) -> Result<SwingScenario, FactoryRefusal> {
     let factory = ScenarioFactory::of(ir)?;
     swing_labels(&ir.scenario.coordinates)?;
-    if inputs.market == MarketId::Us {
-        return Err(FactoryRefusal::UsNotReady);
-    }
     if calendar.market() != inputs.market {
         return Err(FactoryRefusal::CalendarMarketMismatch {
             instrument: inputs.market,
@@ -696,15 +688,20 @@ fn stop_price(
 }
 
 /// The instant [`QUEUE_TTL_TRADING_DAYS`] trading days after `created_at_ns`,
-/// at its local time of day (module doc, "Arithmetic").
+/// at its local time of day in the calendar's zone (module doc,
+/// "Arithmetic").
 fn queue_expiry(calendar: &dyn MarketCalendar, created_at_ns: i64) -> Result<i64, FactoryRefusal> {
-    let created = local_datetime(created_at_ns, market_tz(calendar.market())).date_naive();
-    let target = add_trading_days(calendar, created, QUEUE_TTL_TRADING_DAYS)?
+    let zone = market_tz(calendar.market());
+    let created = local_datetime(created_at_ns, zone);
+    let target = add_trading_days(calendar, created.date_naive(), QUEUE_TTL_TRADING_DAYS)?
         .ok_or(FactoryRefusal::CalendarUnknown { created_at_ns })?;
-    target
-        .signed_duration_since(created)
-        .num_days()
-        .checked_mul(NANOS_PER_DAY)
-        .and_then(|span| created_at_ns.checked_add(span))
+    // The creation's wall clock, nanoseconds included, on the target date.
+    let expiry = target
+        .and_time(created.time())
+        .and_local_timezone(zone)
+        .earliest()
+        .ok_or(FactoryRefusal::CalendarUnknown { created_at_ns })?;
+    expiry
+        .timestamp_nanos_opt()
         .ok_or(FactoryRefusal::Kernel(KernelError::Overflow))
 }

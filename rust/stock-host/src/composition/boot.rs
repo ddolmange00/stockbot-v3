@@ -34,11 +34,70 @@ pub struct KrCalendarInput {
     pub open_days: BTreeSet<NaiveDate>,
 }
 
+/// The US session table an operator states, as the KR one is stated: the
+/// open days of `start..=end` (both inclusive). Early closes are not stated —
+/// they are the NYSE rule's (`us_early_close_days`) on the stated open days.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsCalendarInput {
+    pub revision: String,
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    pub open_days: BTreeSet<NaiveDate>,
+}
+
+/// The boot calendar. `us` absent (the key omitted, as every document before
+/// it) is the NYSE rule calendar under `us_revision`; present, it is the
+/// operator's table, which may only close days the rule opens — a stated
+/// open day the rule calls a weekend or a holiday is refused — and must name
+/// `us_revision` as its own revision.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CalendarInput {
     pub kr: KrCalendarInput,
     pub us_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub us: Option<UsCalendarInput>,
+}
+
+/// The US calendar a boot runs: the rule's, or the operator's table.
+#[derive(Clone, Debug)]
+enum UsCalendar {
+    Rules(UsRuleCalendar),
+    Table(TradingDaySet),
+}
+
+impl UsCalendar {
+    fn from_input(revision: &str, table: Option<UsCalendarInput>) -> Result<UsCalendar> {
+        let rules = UsRuleCalendar::nyse(revision)?;
+        let Some(table) = table else {
+            return Ok(UsCalendar::Rules(rules));
+        };
+        if table.revision != revision {
+            return Err(CompositionError::Contract(
+                "calendar.us.revision is not calendar.us_revision".into(),
+            ));
+        }
+        let mut early = BTreeSet::new();
+        for day in &table.open_days {
+            if !rules.is_trading_day(*day)? {
+                return Err(CompositionError::Contract(format!(
+                    "calendar.us states {day} open; the NYSE rule has no session on it"
+                )));
+            }
+            if rules.is_early_close_day(*day)? {
+                early.insert(*day);
+            }
+        }
+        Ok(UsCalendar::Table(TradingDaySet::new(
+            MarketId::Us,
+            table.open_days,
+            early,
+            BTreeSet::new(),
+            (table.start, table.end),
+            &table.revision,
+        )?))
+    }
 }
 
 /// One immutable boot artifact; its bytes are pinned by the process launcher.
@@ -57,7 +116,7 @@ pub struct BootInputs {
     pub(super) profile: FaultProfile,
     pub(super) capabilities: CapabilityRegistry,
     pub(super) kr: TradingDaySet,
-    pub(super) us: UsRuleCalendar,
+    us: UsCalendar,
 }
 
 impl BootInputs {
@@ -116,7 +175,7 @@ impl BootInputs {
             (doc.calendar.kr.start, doc.calendar.kr.end),
             &doc.calendar.kr.revision,
         )?;
-        let us = UsRuleCalendar::nyse(&doc.calendar.us_revision)?;
+        let us = UsCalendar::from_input(&doc.calendar.us_revision, doc.calendar.us)?;
         Ok(Self {
             config: doc.runtime,
             registry,
@@ -134,7 +193,10 @@ impl BootInputs {
     pub(super) fn calendar(&self, market: MarketId) -> &dyn MarketCalendar {
         match market {
             MarketId::Kr => &self.kr,
-            MarketId::Us => &self.us,
+            MarketId::Us => match &self.us {
+                UsCalendar::Rules(rules) => rules,
+                UsCalendar::Table(table) => table,
+            },
         }
     }
 
@@ -146,7 +208,10 @@ impl BootInputs {
     ) -> Arc<dyn MarketCalendar + Send + Sync> {
         match market {
             MarketId::Kr => Arc::new(self.kr.clone()),
-            MarketId::Us => Arc::new(self.us.clone()),
+            MarketId::Us => match &self.us {
+                UsCalendar::Rules(rules) => Arc::new(rules.clone()),
+                UsCalendar::Table(table) => Arc::new(table.clone()),
+            },
         }
     }
 }

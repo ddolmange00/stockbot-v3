@@ -357,6 +357,7 @@ fn document() -> BootDocument {
             open_days: open_weekdays(),
         },
         us_revision: "nyse-scan-fixture-v1".into(),
+        us: None,
     };
     let bindings = ROUTES
         .iter()
