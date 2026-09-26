@@ -1,0 +1,303 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_4af408efd5ce955cf9ab5781",
+      "evidence_set_id": "evidence_d629c61ecfdce373dbf2876d",
+      "pit_cutoff": "2026-09-22T23:17:48.285539Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "credit_balance": {
+        "as_of": null,
+        "blank_reason": "credit_balance provider not configured",
+        "evidence_section": "credit_balance",
+        "health": "UNSUPPORTED",
+        "note": null,
+        "value": null
+      },
+      "governance": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": null,
+        "evidence_section": "governance",
+        "health": "LIVE",
+        "note": "dilution_events: 조회창(20230924~20260923)에 해당 공시 없음",
+        "value": {
+          "as_of": "2026-09-22T23:17:48.285539Z",
+          "blank_reasons": [
+            [
+              "dilution_events",
+              "조회창(20230924~20260923)에 해당 공시 없음"
+            ]
+          ],
+          "dilution_events": [],
+          "dilution_proxies": [],
+          "insider_trades": [
+            {
+              "derivative": null,
+              "filed_date": "2026-09-22",
+              "major_shareholder": null,
+              "officer_role": "독립이사",
+              "ownership_change_pct": 0.0,
+              "ownership_nature": null,
+              "ownership_pct": 0.0,
+              "receipt_no": "20260922000524",
+              "registration": "등기임원",
+              "reporter": "허은녕",
+              "security_title": null,
+              "shares_after": 200.0,
+              "shares_change": 200.0,
+              "transaction_code": null,
+              "transaction_date": null,
+              "transaction_price": null
+            },
+            {
+              "derivative": null,
+              "filed_date": "2026-09-18",
+              "major_shareholder": null,
+              "officer_role": "독립이사",
+              "ownership_change_pct": 0.0,
+              "ownership_nature": null,
+              "ownership_pct": 0.0,
+              "receipt_no": "20260918000212",
+              "registration": "등기임원",
+              "reporter": "조혜경",
+              "security_title": null,
+              "shares_after": 800.0,
+              "shares_change": 300.0,
+              "transaction_code": null,
+              "transaction_date": null,
+              "transaction_price": null
+            },
+            {
+              "derivative": null,
+              "filed_date": "2026-09-18",
+              "major_shareholder": null,
+              "officer_role": "독립이사",
+              "ownership_change_pct": 0.0,
+              "ownership_nature": null,
+              "ownership_pct": 0.0,
+              "receipt_no": "20260918000191",
+              "registration": "등기임원",
+              "reporter": "이혁재",
+              "security_title": null,
+              "shares_after": 348.0,
+              "shares_change": 148.0,
+              "transaction_code": null,
+              "transaction_date": null,
+              "transaction_price": null
+            }
+          ],
+          "major_holders": [
+            {
+              "contract_pct": 0.64,
+              "contract_shares": 37250000.0,
+              "cusip": null,
+              "event_date": null,
+              "filed_date": "2026-08-28",
+              "holding_pct": 19.69,
+              "holding_pct_change": -0.0,
+              "issuer_cik": null,
+              "previous_accession": null,
+              "reason": "- 보유주식수 변동\n- 보유주식등에 관한 계약의 변경",
+              "receipt_no": "20260828001916",
+              "report_type": "일반",
+              "reporter": "삼성물산",
+              "rule": null,
+              "security_title": null,
+              "shared_dispositive_power": null,
+              "shared_voting_power": null,
+              "shares": 1151123790.0,
+              "shares_change": -152009.0,
+              "sole_dispositive_power": null,
+              "sole_voting_power": null
+            },
+            {
+              "contract_pct": 0.68,
+              "contract_shares": 39580000.0,
+              "cusip": null,
+              "event_date": null,
+              "filed_date": "2026-07-31",
+              "holding_pct": 19.69,
+              "holding_pct_change": -0.0,
+              "issuer_cik": null,
+              "previous_accession": null,
+              "reason": "- 보유주식수 변동\n- 보유주식등에 관한 계약의 변경",
+              "receipt_no": "20260731000779",
+              "report_type": "일반",
+              "reporter": "삼성물산",
+              "rule": null,
+              "security_title": null,
+              "shared_dispositive_power": null,
+              "shared_voting_power": null,
+              "shares": 1151275799.0,
+              "shares_change": -99646.0,
+              "sole_dispositive_power": null,
+              "sole_voting_power": null
+            },
+            {
+              "contract_pct": 0.72,
+              "contract_shares": 41914000.0,
+              "cusip": null,
+              "event_date": null,
+              "filed_date": "2026-07-24",
+              "holding_pct": 19.69,
+              "holding_pct_change": -0.0,
+              "issuer_cik": null,
+              "previous_accession": null,
+              "reason": "- 보유주식수 변동\n- 보유주식등에 관한 계약의 변경",
+              "receipt_no": "20260724000625",
+              "report_type": "일반",
+              "reporter": "삼성물산",
+              "rule": null,
+              "security_title": null,
+              "shared_dispositive_power": null,
+              "shared_voting_power": null,
+              "shares": 1151375445.0,
+              "shares_change": -34587.0,
+              "sole_dispositive_power": null,
+              "sole_voting_power": null
+            }
+          ],
+          "repurchase_periods": [],
+          "source_revision": "dart_governance_52b221181949c129c5c0a384",
+          "sources": [
+            "elestock",
+            "majorstock",
+            "tsstkAqDecsn",
+            "tsstkDpDecsn",
+            "cvbdIsDecsn",
+            "bdwtIsDecsn",
+            "piicDecsn"
+          ],
+          "treasury_events": [
+            {
+              "amount_krw": 14999999992000.0,
+              "common_shares": 53285968.0,
+              "decided_date": "2026-08-21",
+              "filed_date": "2026-08-21",
+              "kind": "ACQUISITION",
+              "method": "유가증권시장을 통한 장내 매수",
+              "period_end": "2026-11-21",
+              "period_start": "2026-08-24",
+              "preferred_shares": null,
+              "purpose": "임직원 주식보상",
+              "receipt_no": "20260821000616"
+            },
+            {
+              "amount_krw": 322755945000.0,
+              "common_shares": 1132477.0,
+              "decided_date": "2026-07-13",
+              "filed_date": "2026-07-13",
+              "kind": "DISPOSAL",
+              "method": "기타처분",
+              "period_end": "2026-07-13",
+              "period_start": "2026-07-13",
+              "preferred_shares": null,
+              "purpose": "임원 등 성과급의 자기주식 지급",
+              "receipt_no": "20260713000395"
+            },
+            {
+              "amount_krw": 344532012000.0,
+              "common_shares": 1083434.0,
+              "decided_date": "2026-07-07",
+              "filed_date": "2026-07-07",
+              "kind": "DISPOSAL",
+              "method": "기타처분",
+              "period_end": "2026-07-08",
+              "period_start": "2026-07-08",
+              "preferred_shares": null,
+              "purpose": "직원 주식보상",
+              "receipt_no": "20260707000403"
+            }
+          ],
+          "window_end": "2026-09-23",
+          "window_start": "2023-09-24"
+        }
+      },
+      "institutional_ownership": {
+        "as_of": null,
+        "blank_reason": "분석 정본에 값 없음 — 이 축의 근거 구획도 없음",
+        "evidence_section": "institutional_ownership",
+        "health": null,
+        "note": null,
+        "value": null
+      },
+      "investor_flow": {
+        "as_of": null,
+        "blank_reason": "investor_flow provider not configured",
+        "evidence_section": "investor_flow",
+        "health": "UNSUPPORTED",
+        "note": null,
+        "value": null
+      },
+      "short_flow": {
+        "as_of": null,
+        "blank_reason": "short_flow provider not configured",
+        "evidence_section": "short_flow",
+        "health": "UNSUPPORTED",
+        "note": null,
+        "value": null
+      },
+      "short_interest": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": null,
+        "evidence_section": "short",
+        "health": "STALE",
+        "note": null,
+        "value": {
+          "balance_qty": 7521987.0,
+          "change_basis": null,
+          "cover_signal": false,
+          "data_date": "2026-09-02",
+          "observed_at": "2026-09-22T23:17:48.285539Z",
+          "ratio_denominator_basis": null,
+          "ratio_denominator_date": null,
+          "ratio_denominator_qty": null,
+          "rel_change_pct": 0.0,
+          "short_ratio_pct": 0.13,
+          "source_revision": "krx_short_971d773a278006db040a0b85",
+          "surge_risk": false
+        }
+      },
+      "supply_snapshot": {
+        "as_of": null,
+        "blank_reason": "ownership provider not configured",
+        "evidence_section": "ownership",
+        "health": "UNSUPPORTED",
+        "note": null,
+        "value": null
+      }
+    },
+    "identity": {
+      "address": "경기도 수원시 영통구  삼성로 129 (매탄동)",
+      "ceo_name": "전영현, 노태문",
+      "corp_class": "Y",
+      "corp_code": "00126380",
+      "established_date": "1969-01-13",
+      "fiscal_month": 12,
+      "homepage_url": "https://www.samsung.com/sec",
+      "industry": null,
+      "industry_code": "264",
+      "ir_url": null,
+      "market_cap_krw": 1616496000000000.0,
+      "market_cap_usd": null,
+      "name": "삼성전자",
+      "sector": "전기·전자"
+    },
+    "market": "KR",
+    "name": "삼성전자",
+    "name_blank_reason": null,
+    "section": "flow",
+    "symbol": "005930"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/KR_005930.json",
+      "status": "OK"
+    }
+  ]
+}

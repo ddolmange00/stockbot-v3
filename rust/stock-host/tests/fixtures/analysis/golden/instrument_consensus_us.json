@@ -1,0 +1,1845 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_08465b7fb5e1bebcc591c8b2",
+      "evidence_set_id": "evidence_688b3e9aa758b4623eef3ef9",
+      "pit_cutoff": "2026-09-22T16:54:42.142231Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "consensus": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "consensus",
+        "health": "LIVE",
+        "note": "Finnhub 애널리스트 의견 집계(매수/보유/매도 카운트) · 증권사별 목표가는 무료 티어 부재 — 국장 컨센서스보다 밀도 낮음",
+        "value": {
+          "aggregate_opinion_score": null,
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "changed_count": 0,
+          "firm_count": 0,
+          "latest_date": "2026-09-01",
+          "opinions": [],
+          "recency_window_days": null,
+          "recommendations": [
+            {
+              "buy": 41,
+              "hold": 3,
+              "period": "2026-09-01",
+              "sell": 1,
+              "strong_buy": 24,
+              "strong_sell": 0
+            },
+            {
+              "buy": 41,
+              "hold": 3,
+              "period": "2026-08-01",
+              "sell": 1,
+              "strong_buy": 23,
+              "strong_sell": 0
+            },
+            {
+              "buy": 40,
+              "hold": 4,
+              "period": "2026-07-01",
+              "sell": 1,
+              "strong_buy": 24,
+              "strong_sell": 0
+            },
+            {
+              "buy": 39,
+              "hold": 4,
+              "period": "2026-06-01",
+              "sell": 1,
+              "strong_buy": 24,
+              "strong_sell": 0
+            }
+          ],
+          "row_cap_reached": false,
+          "source_revision": "finnhub_rec_1804c0e5a3446823708f2d1e",
+          "sources": [
+            "finnhub_recommendation_trends"
+          ],
+          "target_firm_count": null,
+          "target_latest_date": null,
+          "target_oldest_date": null,
+          "target_price_avg": null,
+          "target_price_high": null,
+          "target_price_low": null,
+          "target_price_median": null,
+          "target_price_sample": 0,
+          "targets_stale": null,
+          "window_end": "2026-09-22",
+          "window_start": "2026-03-06"
+        }
+      },
+      "upcoming_earnings": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "earnings_event",
+        "health": "LIVE",
+        "note": null,
+        "value": {
+          "eps_estimate": 2.5231,
+          "event_date": "2026-11-17",
+          "hour": "amc",
+          "observed_at": "2026-09-22T16:54:42.142231Z",
+          "revenue_estimate": 111273704778.0,
+          "source_revision": "finnhub_earnings_d0ec0f9f767d4a8c3cab71a1"
+        }
+      },
+      "us_research": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "us_research",
+        "health": "LIVE",
+        "note": "미사용 component: 섹터 공식 데이터",
+        "value": {
+          "components": [
+            {
+              "as_of": "2026-09-22T16:54:42.142231Z",
+              "blank_reason": null,
+              "cadence": "10-Q / 10-K",
+              "coverage": 1.0,
+              "health": "LIVE",
+              "key": "capital_quality",
+              "label": "자본배분·이익의 질",
+              "records": [
+                {
+                  "kind": "ANNUAL",
+                  "metrics": [
+                    {
+                      "key": "operating_cash_flow",
+                      "label": "영업현금흐름",
+                      "unit": "USD",
+                      "value": 102718000000.0
+                    },
+                    {
+                      "key": "net_income",
+                      "label": "순이익",
+                      "unit": "USD",
+                      "value": 120067000000.0
+                    },
+                    {
+                      "key": "free_cash_flow",
+                      "label": "잉여현금흐름",
+                      "unit": "USD",
+                      "value": 96676000000.0
+                    },
+                    {
+                      "key": "rd",
+                      "label": "R&D",
+                      "unit": "USD",
+                      "value": 18497000000.0
+                    },
+                    {
+                      "key": "sbc",
+                      "label": "주식보상비용",
+                      "unit": "USD",
+                      "value": 6386000000.0
+                    },
+                    {
+                      "key": "capex",
+                      "label": "설비투자",
+                      "unit": "USD",
+                      "value": 6042000000.0
+                    },
+                    {
+                      "key": "dividends",
+                      "label": "현금배당",
+                      "unit": "USD",
+                      "value": 974000000.0
+                    },
+                    {
+                      "key": "repurchases",
+                      "label": "자사주 매입",
+                      "unit": "USD",
+                      "value": 40086000000.0
+                    },
+                    {
+                      "key": "diluted_shares",
+                      "label": "희석 가중평균 주식수",
+                      "unit": "shares",
+                      "value": 24514000000.0
+                    },
+                    {
+                      "key": "rd_to_revenue_pct",
+                      "label": "R&D/매출",
+                      "unit": "%",
+                      "value": 8.565884652076058
+                    },
+                    {
+                      "key": "sbc_to_revenue_pct",
+                      "label": "SBC/매출",
+                      "unit": "%",
+                      "value": 2.9573303448211985
+                    },
+                    {
+                      "key": "capex_to_revenue_pct",
+                      "label": "CapEx/매출",
+                      "unit": "%",
+                      "value": 2.7980253591308615
+                    },
+                    {
+                      "key": "repurchases_to_revenue_pct",
+                      "label": "자사주매입/매출",
+                      "unit": "%",
+                      "value": 18.563661791810613
+                    },
+                    {
+                      "key": "cash_conversion_pct",
+                      "label": "영업현금/순이익",
+                      "unit": "%",
+                      "value": 85.5505675997568
+                    }
+                  ],
+                  "note": "손익 basis=ANNUAL, 현금흐름 basis=ANNUAL",
+                  "period": "2026-01-25",
+                  "record_id": "capital:1045810:2026-01-25:ANNUAL",
+                  "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+                  "title": "2026 FY 자본배분·현금전환"
+                },
+                {
+                  "kind": "ANNUAL",
+                  "metrics": [
+                    {
+                      "key": "operating_cash_flow",
+                      "label": "영업현금흐름",
+                      "unit": "USD",
+                      "value": 64089000000.0
+                    },
+                    {
+                      "key": "net_income",
+                      "label": "순이익",
+                      "unit": "USD",
+                      "value": 72880000000.0
+                    },
+                    {
+                      "key": "free_cash_flow",
+                      "label": "잉여현금흐름",
+                      "unit": "USD",
+                      "value": 60853000000.0
+                    },
+                    {
+                      "key": "rd",
+                      "label": "R&D",
+                      "unit": "USD",
+                      "value": 12914000000.0
+                    },
+                    {
+                      "key": "sbc",
+                      "label": "주식보상비용",
+                      "unit": "USD",
+                      "value": 4737000000.0
+                    },
+                    {
+                      "key": "capex",
+                      "label": "설비투자",
+                      "unit": "USD",
+                      "value": 3236000000.0
+                    },
+                    {
+                      "key": "dividends",
+                      "label": "현금배당",
+                      "unit": "USD",
+                      "value": 834000000.0
+                    },
+                    {
+                      "key": "repurchases",
+                      "label": "자사주 매입",
+                      "unit": "USD",
+                      "value": 33706000000.0
+                    },
+                    {
+                      "key": "diluted_shares",
+                      "label": "희석 가중평균 주식수",
+                      "unit": "shares",
+                      "value": 24804000000.0
+                    },
+                    {
+                      "key": "rd_to_revenue_pct",
+                      "label": "R&D/매출",
+                      "unit": "%",
+                      "value": 9.89601293516326
+                    },
+                    {
+                      "key": "sbc_to_revenue_pct",
+                      "label": "SBC/매출",
+                      "unit": "%",
+                      "value": 3.629968505023104
+                    },
+                    {
+                      "key": "capex_to_revenue_pct",
+                      "label": "CapEx/매출",
+                      "unit": "%",
+                      "value": 2.479750492348483
+                    },
+                    {
+                      "key": "repurchases_to_revenue_pct",
+                      "label": "자사주매입/매출",
+                      "unit": "%",
+                      "value": 25.828946259300977
+                    },
+                    {
+                      "key": "cash_conversion_pct",
+                      "label": "영업현금/순이익",
+                      "unit": "%",
+                      "value": 87.93770581778266
+                    }
+                  ],
+                  "note": "손익 basis=ANNUAL, 현금흐름 basis=ANNUAL",
+                  "period": "2025-01-26",
+                  "record_id": "capital:1045810:2025-01-26:ANNUAL",
+                  "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+                  "title": "2025 FY 자본배분·현금전환"
+                },
+                {
+                  "kind": "ANNUAL",
+                  "metrics": [
+                    {
+                      "key": "operating_cash_flow",
+                      "label": "영업현금흐름",
+                      "unit": "USD",
+                      "value": 28090000000.0
+                    },
+                    {
+                      "key": "net_income",
+                      "label": "순이익",
+                      "unit": "USD",
+                      "value": 29760000000.0
+                    },
+                    {
+                      "key": "free_cash_flow",
+                      "label": "잉여현금흐름",
+                      "unit": "USD",
+                      "value": 27021000000.0
+                    },
+                    {
+                      "key": "rd",
+                      "label": "R&D",
+                      "unit": "USD",
+                      "value": 8675000000.0
+                    },
+                    {
+                      "key": "sbc",
+                      "label": "주식보상비용",
+                      "unit": "USD",
+                      "value": 3549000000.0
+                    },
+                    {
+                      "key": "capex",
+                      "label": "설비투자",
+                      "unit": "USD",
+                      "value": 1069000000.0
+                    },
+                    {
+                      "key": "dividends",
+                      "label": "현금배당",
+                      "unit": "USD",
+                      "value": 395000000.0
+                    },
+                    {
+                      "key": "repurchases",
+                      "label": "자사주 매입",
+                      "unit": "USD",
+                      "value": 9533000000.0
+                    },
+                    {
+                      "key": "diluted_shares",
+                      "label": "희석 가중평균 주식수",
+                      "unit": "shares",
+                      "value": 24940000000.0
+                    },
+                    {
+                      "key": "rd_to_revenue_pct",
+                      "label": "R&D/매출",
+                      "unit": "%",
+                      "value": 14.239519385443684
+                    },
+                    {
+                      "key": "sbc_to_revenue_pct",
+                      "label": "SBC/매출",
+                      "unit": "%",
+                      "value": 5.825481763566528
+                    },
+                    {
+                      "key": "capex_to_revenue_pct",
+                      "label": "CapEx/매출",
+                      "unit": "%",
+                      "value": 1.7547027346442992
+                    },
+                    {
+                      "key": "repurchases_to_revenue_pct",
+                      "label": "자사주매입/매출",
+                      "unit": "%",
+                      "value": 15.647877613998226
+                    },
+                    {
+                      "key": "cash_conversion_pct",
+                      "label": "영업현금/순이익",
+                      "unit": "%",
+                      "value": 94.38844086021506
+                    }
+                  ],
+                  "note": "손익 basis=ANNUAL, 현금흐름 basis=ANNUAL",
+                  "period": "2024-01-28",
+                  "record_id": "capital:1045810:2024-01-28:ANNUAL",
+                  "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+                  "title": "2024 FY 자본배분·현금전환"
+                },
+                {
+                  "kind": "QUARTERLY",
+                  "metrics": [
+                    {
+                      "key": "operating_cash_flow",
+                      "label": "영업현금흐름",
+                      "unit": "USD",
+                      "value": 24077000000.0
+                    },
+                    {
+                      "key": "net_income",
+                      "label": "순이익",
+                      "unit": "USD",
+                      "value": 59688000000.0
+                    },
+                    {
+                      "key": "free_cash_flow",
+                      "label": "잉여현금흐름",
+                      "unit": "USD",
+                      "value": 21400000000.0
+                    },
+                    {
+                      "key": "rd",
+                      "label": "R&D",
+                      "unit": "USD",
+                      "value": 7054000000.0
+                    },
+                    {
+                      "key": "sbc",
+                      "label": "주식보상비용",
+                      "unit": "USD",
+                      "value": 2027000000.0
+                    },
+                    {
+                      "key": "dividends",
+                      "label": "현금배당",
+                      "unit": "USD",
+                      "value": 6000000000.0
+                    },
+                    {
+                      "key": "diluted_shares",
+                      "label": "희석 가중평균 주식수",
+                      "unit": "shares",
+                      "value": 24285000000.0
+                    },
+                    {
+                      "key": "rd_to_revenue_pct",
+                      "label": "R&D/매출",
+                      "unit": "%",
+                      "value": 7.331040001662839
+                    },
+                    {
+                      "key": "sbc_to_revenue_pct",
+                      "label": "SBC/매출",
+                      "unit": "%",
+                      "value": 2.106608744452874
+                    },
+                    {
+                      "key": "cash_conversion_pct",
+                      "label": "영업현금/순이익",
+                      "unit": "%",
+                      "value": 40.33809140865836
+                    }
+                  ],
+                  "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M",
+                  "period": "2026-07-26",
+                  "record_id": "capital:1045810:2026-07-26:QUARTERLY",
+                  "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+                  "title": "2027 2Q 자본배분·현금전환"
+                },
+                {
+                  "kind": "QUARTERLY",
+                  "metrics": [
+                    {
+                      "key": "operating_cash_flow",
+                      "label": "영업현금흐름",
+                      "unit": "USD",
+                      "value": 50344000000.0
+                    },
+                    {
+                      "key": "net_income",
+                      "label": "순이익",
+                      "unit": "USD",
+                      "value": 58321000000.0
+                    },
+                    {
+                      "key": "free_cash_flow",
+                      "label": "잉여현금흐름",
+                      "unit": "USD",
+                      "value": 48587000000.0
+                    },
+                    {
+                      "key": "rd",
+                      "label": "R&D",
+                      "unit": "USD",
+                      "value": 6321000000.0
+                    },
+                    {
+                      "key": "sbc",
+                      "label": "주식보상비용",
+                      "unit": "USD",
+                      "value": 1928000000.0
+                    },
+                    {
+                      "key": "capex",
+                      "label": "설비투자",
+                      "unit": "USD",
+                      "value": 1757000000.0
+                    },
+                    {
+                      "key": "dividends",
+                      "label": "현금배당",
+                      "unit": "USD",
+                      "value": 243000000.0
+                    },
+                    {
+                      "key": "repurchases",
+                      "label": "자사주 매입",
+                      "unit": "USD",
+                      "value": 19312000000.0
+                    },
+                    {
+                      "key": "diluted_shares",
+                      "label": "희석 가중평균 주식수",
+                      "unit": "shares",
+                      "value": 24391000000.0
+                    },
+                    {
+                      "key": "rd_to_revenue_pct",
+                      "label": "R&D/매출",
+                      "unit": "%",
+                      "value": 7.744899834589231
+                    },
+                    {
+                      "key": "sbc_to_revenue_pct",
+                      "label": "SBC/매출",
+                      "unit": "%",
+                      "value": 2.362310849721252
+                    },
+                    {
+                      "key": "capex_to_revenue_pct",
+                      "label": "CapEx/매출",
+                      "unit": "%",
+                      "value": 2.1527905409544816
+                    },
+                    {
+                      "key": "repurchases_to_revenue_pct",
+                      "label": "자사주매입/매출",
+                      "unit": "%",
+                      "value": 23.662316976046068
+                    },
+                    {
+                      "key": "cash_conversion_pct",
+                      "label": "영업현금/순이익",
+                      "unit": "%",
+                      "value": 86.32225099020935
+                    }
+                  ],
+                  "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M",
+                  "period": "2026-04-26",
+                  "record_id": "capital:1045810:2026-04-26:QUARTERLY",
+                  "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+                  "title": "2027 1Q 자본배분·현금전환"
+                },
+                {
+                  "kind": "QUARTERLY",
+                  "metrics": [
+                    {
+                      "key": "operating_cash_flow",
+                      "label": "영업현금흐름",
+                      "unit": "USD",
+                      "value": 23751000000.0
+                    },
+                    {
+                      "key": "net_income",
+                      "label": "순이익",
+                      "unit": "USD",
+                      "value": 31910000000.0
+                    },
+                    {
+                      "key": "free_cash_flow",
+                      "label": "잉여현금흐름",
+                      "unit": "USD",
+                      "value": 22115000000.0
+                    },
+                    {
+                      "key": "rd",
+                      "label": "R&D",
+                      "unit": "USD",
+                      "value": 4705000000.0
+                    },
+                    {
+                      "key": "sbc",
+                      "label": "주식보상비용",
+                      "unit": "USD",
+                      "value": 1655000000.0
+                    },
+                    {
+                      "key": "diluted_shares",
+                      "label": "희석 가중평균 주식수",
+                      "unit": "shares",
+                      "value": 24483000000.0
+                    },
+                    {
+                      "key": "rd_to_revenue_pct",
+                      "label": "R&D/매출",
+                      "unit": "%",
+                      "value": 8.253517173630847
+                    },
+                    {
+                      "key": "sbc_to_revenue_pct",
+                      "label": "SBC/매출",
+                      "unit": "%",
+                      "value": 2.903203171595972
+                    },
+                    {
+                      "key": "cash_conversion_pct",
+                      "label": "영업현금/순이익",
+                      "unit": "%",
+                      "value": 74.43121278596051
+                    }
+                  ],
+                  "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M",
+                  "period": "2025-10-26",
+                  "record_id": "capital:1045810:2025-10-26:QUARTERLY",
+                  "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+                  "title": "2026 3Q 자본배분·현금전환"
+                },
+                {
+                  "kind": "QUARTERLY",
+                  "metrics": [
+                    {
+                      "key": "operating_cash_flow",
+                      "label": "영업현금흐름",
+                      "unit": "USD",
+                      "value": 15365000000.0
+                    },
+                    {
+                      "key": "net_income",
+                      "label": "순이익",
+                      "unit": "USD",
+                      "value": 26422000000.0
+                    },
+                    {
+                      "key": "free_cash_flow",
+                      "label": "잉여현금흐름",
+                      "unit": "USD",
+                      "value": 13470000000.0
+                    },
+                    {
+                      "key": "rd",
+                      "label": "R&D",
+                      "unit": "USD",
+                      "value": 4291000000.0
+                    },
+                    {
+                      "key": "sbc",
+                      "label": "주식보상비용",
+                      "unit": "USD",
+                      "value": 1624000000.0
+                    },
+                    {
+                      "key": "dividends",
+                      "label": "현금배당",
+                      "unit": "USD",
+                      "value": 244000000.0
+                    },
+                    {
+                      "key": "diluted_shares",
+                      "label": "희석 가중평균 주식수",
+                      "unit": "shares",
+                      "value": 24532000000.0
+                    },
+                    {
+                      "key": "rd_to_revenue_pct",
+                      "label": "R&D/매출",
+                      "unit": "%",
+                      "value": 9.17998416875254
+                    },
+                    {
+                      "key": "sbc_to_revenue_pct",
+                      "label": "SBC/매출",
+                      "unit": "%",
+                      "value": 3.4743170100335883
+                    },
+                    {
+                      "key": "cash_conversion_pct",
+                      "label": "영업현금/순이익",
+                      "unit": "%",
+                      "value": 58.15229732798426
+                    }
+                  ],
+                  "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M",
+                  "period": "2025-07-27",
+                  "record_id": "capital:1045810:2025-07-27:QUARTERLY",
+                  "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+                  "title": "2026 2Q 자본배분·현금전환"
+                },
+                {
+                  "kind": "QUARTERLY",
+                  "metrics": [
+                    {
+                      "key": "operating_cash_flow",
+                      "label": "영업현금흐름",
+                      "unit": "USD",
+                      "value": 27414000000.0
+                    },
+                    {
+                      "key": "net_income",
+                      "label": "순이익",
+                      "unit": "USD",
+                      "value": 18775000000.0
+                    },
+                    {
+                      "key": "free_cash_flow",
+                      "label": "잉여현금흐름",
+                      "unit": "USD",
+                      "value": 26187000000.0
+                    },
+                    {
+                      "key": "rd",
+                      "label": "R&D",
+                      "unit": "USD",
+                      "value": 3989000000.0
+                    },
+                    {
+                      "key": "sbc",
+                      "label": "주식보상비용",
+                      "unit": "USD",
+                      "value": 1474000000.0
+                    },
+                    {
+                      "key": "capex",
+                      "label": "설비투자",
+                      "unit": "USD",
+                      "value": 1227000000.0
+                    },
+                    {
+                      "key": "dividends",
+                      "label": "현금배당",
+                      "unit": "USD",
+                      "value": 244000000.0
+                    },
+                    {
+                      "key": "repurchases",
+                      "label": "자사주 매입",
+                      "unit": "USD",
+                      "value": 14095000000.0
+                    },
+                    {
+                      "key": "diluted_shares",
+                      "label": "희석 가중평균 주식수",
+                      "unit": "shares",
+                      "value": 24611000000.0
+                    },
+                    {
+                      "key": "rd_to_revenue_pct",
+                      "label": "R&D/매출",
+                      "unit": "%",
+                      "value": 9.053152376197175
+                    },
+                    {
+                      "key": "sbc_to_revenue_pct",
+                      "label": "SBC/매출",
+                      "unit": "%",
+                      "value": 3.3452861876446827
+                    },
+                    {
+                      "key": "capex_to_revenue_pct",
+                      "label": "CapEx/매출",
+                      "unit": "%",
+                      "value": 2.7847124506377376
+                    },
+                    {
+                      "key": "repurchases_to_revenue_pct",
+                      "label": "자사주매입/매출",
+                      "unit": "%",
+                      "value": 31.989015478189824
+                    },
+                    {
+                      "key": "cash_conversion_pct",
+                      "label": "영업현금/순이익",
+                      "unit": "%",
+                      "value": 146.0133155792277
+                    }
+                  ],
+                  "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M",
+                  "period": "2025-04-27",
+                  "record_id": "capital:1045810:2025-04-27:QUARTERLY",
+                  "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+                  "title": "2026 1Q 자본배분·현금전환"
+                }
+              ],
+              "revision": "sec_capital_366891f8ae33ce8fe7b1b5a4",
+              "source": "SEC EDGAR companyfacts"
+            },
+            {
+              "as_of": "2026-09-22T16:54:42.142231Z",
+              "blank_reason": null,
+              "cadence": "event-driven",
+              "coverage": 1.0,
+              "health": "LIVE",
+              "key": "equity_supply",
+              "label": "희석·주식 공급 파이프라인",
+              "records": [
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-09-21T20:22:56+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 30460.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24100000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 6786532.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "09/21/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "05/22/2026"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Teter Timothy S."
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-09-21",
+                  "record_id": "supply:0001921094-26-001040",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426001040/primary_doc.xml",
+                  "title": "144 · 2026-09-21"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-09-17T21:29:01+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 34918.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24100000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 7658914.12
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "09/17/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "06/16/2026"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Colette Kress"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASD"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-09-17",
+                  "record_id": "supply:0001958244-26-000615",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000195824426000615/primary_doc.xml",
+                  "title": "144 · 2026-09-17"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-09-02T20:57:14+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 5000000.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24100000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 1087200000.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "09/02/2026"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "MARK A STEVENS"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-09-02",
+                  "record_id": "supply:0001628280-26-060177",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000162828026060177/primary_doc.xml",
+                  "title": "144 · 2026-09-02"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-08-31T20:14:26+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 30000.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24100000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 6536514.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "08/31/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "05/22/2026"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Teter Timothy S."
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-08-31",
+                  "record_id": "supply:0001921094-26-000969",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000969/primary_doc.xml",
+                  "title": "144 · 2026-08-31"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-06-22T20:55:42+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 4594.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24200000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 967909.86
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "06/22/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "09/18/2025"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "DONALD ROBERTSON"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-06-22",
+                  "record_id": "supply:0001950047-26-006396",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000195004726006396/primary_doc.xml",
+                  "title": "144 · 2026-06-22"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-06-18T22:25:34+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 1700000.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24200000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 347905000.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "06/18/2026"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "MARK A STEVENS"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-06-18",
+                  "record_id": "supply:0001628280-26-044430",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000162828026044430/primary_doc.xml",
+                  "title": "144 · 2026-06-18"
+                },
+                {
+                  "kind": "SEC_OFFERING_FILING",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "424B5"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-06-17T00:47:08+00:00"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-06-17",
+                  "record_id": "supply:0001193125-26-273139",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000119312526273139/d118718d424b5.htm",
+                  "title": "424B5 · 2026-06-17"
+                },
+                {
+                  "kind": "SEC_OFFERING_FILING",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "424B5"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-06-15T11:44:55+00:00"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-06-15",
+                  "record_id": "supply:0001193125-26-270302",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000119312526270302/d118718d424b5.htm",
+                  "title": "424B5 · 2026-06-15"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-06-03T19:49:28+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 15500.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24200000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 3343863.05
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "06/03/2026"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Neal Stephen C"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-06-03",
+                  "record_id": "supply:0001973727-26-000026",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000197372726000026/primary_doc.xml",
+                  "title": "144 · 2026-06-03"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-05-27T20:05:09+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 625.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24200000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 133750.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "05/27/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "12/10/2025"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Dabiri John"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-05-27",
+                  "record_id": "supply:0001921094-26-000561",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000561/primary_doc.xml",
+                  "title": "144 · 2026-05-27"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-03-20T22:28:58+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 1700000.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24300000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 303552000.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "03/20/2026"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "MARK A STEVENS"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-03-20",
+                  "record_id": "supply:0001628280-26-020268",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000162828026020268/primary_doc.xml",
+                  "title": "144 · 2026-03-20"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-03-20T21:24:34+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 62650.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24300000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 10819655.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "03/20/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "03/04/2025"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Colette Kress"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASD"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-03-20",
+                  "record_id": "supply:0001958244-26-000168",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000195824426000168/primary_doc.xml",
+                  "title": "144 · 2026-03-20"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-03-20T20:36:22+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 5396.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24300000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 963509.76
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "03/20/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "09/18/2025"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "DONALD ROBERTSON"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-03-20",
+                  "record_id": "supply:0001950047-26-002865",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000195004726002865/primary_doc.xml",
+                  "title": "144 · 2026-03-20"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144/A"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-03-19T21:29:19+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 300000.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24300000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 54676153.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "03/18/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "09/19/2025"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Puri Ajay K"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-03-19",
+                  "record_id": "supply:0001921094-26-000344",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000344/primary_doc.xml",
+                  "title": "144/A · 2026-03-19"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-03-19T20:18:20+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 19000.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24300000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 3357549.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "03/19/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "11/25/2024"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Shah Aarti S."
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-03-19",
+                  "record_id": "supply:0001921094-26-000343",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000343/primary_doc.xml",
+                  "title": "144 · 2026-03-19"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-03-18T20:04:49+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 300000.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24300000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 54676153.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "03/18/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "09/19/2025"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Puri Ajay K"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-03-18",
+                  "record_id": "supply:0001921094-26-000341",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000341/primary_doc.xml",
+                  "title": "144 · 2026-03-18"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-03-13T20:24:43+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 3004.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24300000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 555440.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "03/13/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "12/10/2025"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Dabiri John"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-03-13",
+                  "record_id": "supply:0001921094-26-000315",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000315/primary_doc.xml",
+                  "title": "144 · 2026-03-13"
+                },
+                {
+                  "kind": "FORM_144_PROPOSED_SALE",
+                  "metrics": [
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "144"
+                    },
+                    {
+                      "key": "accepted_at",
+                      "label": "SEC 접수",
+                      "value": "2026-03-10T20:02:13+00:00"
+                    },
+                    {
+                      "key": "units_to_be_sold",
+                      "label": "매각 예정 수량",
+                      "unit": "shares",
+                      "value": 300000.0
+                    },
+                    {
+                      "key": "units_outstanding",
+                      "label": "발행 주식수",
+                      "unit": "shares",
+                      "value": 24300000000.0
+                    },
+                    {
+                      "key": "aggregate_market_value",
+                      "label": "예정 시장가치",
+                      "unit": "USD",
+                      "value": 54756038.0
+                    },
+                    {
+                      "key": "approx_sale_date",
+                      "label": "예정 매각일",
+                      "value": "03/10/2026"
+                    },
+                    {
+                      "key": "plan_adoption_date",
+                      "label": "10b5-1 채택일",
+                      "value": "09/19/2025"
+                    },
+                    {
+                      "key": "seller",
+                      "label": "매각 예정자",
+                      "value": "Puri Ajay K"
+                    },
+                    {
+                      "key": "exchange",
+                      "label": "거래소",
+                      "value": "NASDAQ"
+                    },
+                    {
+                      "key": "rule_10b5_1",
+                      "label": "10b5-1 계획 표식",
+                      "value": "present"
+                    }
+                  ],
+                  "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.",
+                  "period": "2026-03-10",
+                  "record_id": "supply:0001921094-26-000296",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000296/primary_doc.xml",
+                  "title": "144 · 2026-03-10"
+                }
+              ],
+              "revision": "sec_supply_6fd30bb0ea3316da9cfb5535",
+              "source": "SEC submissions + filing documents"
+            }
+          ],
+          "observed_at": "2026-09-22T16:54:42.142231Z",
+          "source_revision": "us_research_70c1369e7fefd0e62107995e"
+        }
+      }
+    },
+    "identity": {
+      "address": null,
+      "ceo_name": null,
+      "corp_class": "NASDAQ",
+      "corp_code": null,
+      "established_date": null,
+      "fiscal_month": null,
+      "homepage_url": null,
+      "industry": "Semiconductors",
+      "industry_code": null,
+      "ir_url": null,
+      "market_cap_krw": null,
+      "market_cap_usd": 5479858000000.0,
+      "name": "NVIDIA Corporation - Common Stock",
+      "sector": "Technology"
+    },
+    "market": "US",
+    "name": null,
+    "name_blank_reason": "종목명 사전에 NVDA 없음",
+    "section": "consensus",
+    "symbol": "NVDA"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/US_NVDA.json",
+      "status": "OK"
+    }
+  ]
+}

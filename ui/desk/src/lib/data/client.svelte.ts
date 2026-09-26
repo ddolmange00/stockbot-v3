@@ -15,12 +15,14 @@ import type {
 } from './briefing';
 import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
+import type { InstrumentRequest } from './instrument';
 import {
   mergeTopic,
   type DemandTopicId,
   type DictionaryMeta,
   type FactsOutcome,
   type FactsRequest,
+  type InstrumentOutcome,
   type FetchError,
   type FixtureVariant,
   type FromWorker,
@@ -96,6 +98,7 @@ const lookupWaiters = new Map<number, (result: LookupResult) => void>();
 const reportWaiters = new Map<number, (outcome: ReportOutcome) => void>();
 const factsWaiters = new Map<number, (outcome: FactsOutcome) => void>();
 const runtimeWaiters = new Map<number, (outcome: RuntimeOutcome) => void>();
+const instrumentWaiters = new Map<number, (outcome: InstrumentOutcome) => void>();
 
 function send(message: ToWorker): void {
   worker?.postMessage(message);
@@ -168,6 +171,14 @@ function handle(message: FromWorker): void {
       const resolve = runtimeWaiters.get(message.id);
       if (resolve) {
         runtimeWaiters.delete(message.id);
+        resolve(message.outcome);
+      }
+      break;
+    }
+    case 'instrument': {
+      const resolve = instrumentWaiters.get(message.id);
+      if (resolve) {
+        instrumentWaiters.delete(message.id);
         resolve(message.outcome);
       }
       break;
@@ -252,6 +263,8 @@ function workerFailed(reason: string): void {
   factsWaiters.clear();
   for (const resolve of runtimeWaiters.values()) resolve({ kind: 'error', error });
   runtimeWaiters.clear();
+  for (const resolve of instrumentWaiters.values()) resolve({ kind: 'error', error });
+  instrumentWaiters.clear();
 }
 
 /**
@@ -327,6 +340,16 @@ export function requestRuntime(req: RuntimeRequest): Promise<RuntimeOutcome> {
   return new Promise((resolve) => {
     runtimeWaiters.set(id, resolve);
     send({ t: 'runtime', id, req });
+  });
+}
+
+/** §19 종목분석 조회 모델(개요 탭 · 차트 · 러너 사실 · P-01) 한 번. */
+export function requestInstrument(req: InstrumentRequest): Promise<InstrumentOutcome> {
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
+  const id = nextId++;
+  return new Promise((resolve) => {
+    instrumentWaiters.set(id, resolve);
+    send({ t: 'instrument', id, req });
   });
 }
 

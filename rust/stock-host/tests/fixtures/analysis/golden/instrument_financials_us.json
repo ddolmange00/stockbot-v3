@@ -1,0 +1,314 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_08465b7fb5e1bebcc591c8b2",
+      "evidence_set_id": "evidence_688b3e9aa758b4623eef3ef9",
+      "pit_cutoff": "2026-09-22T16:54:42.142231Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "business_facts": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "business",
+        "health": "LIVE",
+        "note": "SEC 10-K Item 1 원문 발췌 — 자동 요약·번역 없음",
+        "value": [
+          {
+            "accession_number": "0001045810-26-000021",
+            "filed_at": "2026-02-25T21:42:19.000000Z",
+            "form_type": "10-K",
+            "source_revision": "sec_business_6a7d7d78da95f33dda021b0b",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm",
+            "text": "SEC 10-K Item 1 원문 발췌 1: Our Company\nNVIDIA pioneered accelerated computing to help solve the most challenging computational problems. NVIDIA is now a data center scale AI infrastructure company reshaping all industries. Our technology stack includes the foundational NVIDIA CUDA development platform that runs on all NVIDIA GPUs, as well as hundreds of domain-specific software libraries, frameworks, algorithms, software development kits, or SDKs, and application programming interfaces, or APIs."
+          },
+          {
+            "accession_number": "0001045810-26-000021",
+            "filed_at": "2026-02-25T21:42:19.000000Z",
+            "form_type": "10-K",
+            "source_revision": "sec_business_abe8158172bd00d99b8b6287",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm",
+            "text": "SEC 10-K Item 1 원문 발췌 2: In fiscal year 2026, we unveiled the NVIDIA Rubin platform, which is expected to commence production shipments in the second half of fiscal year 2027. Built for agentic AI and reasoning, it excels at processing multi-step problem-solving and massive long-context workflows, delivering up to a 10x reduction in cost per token compared to Blackwell. For physical AI, we provide an end-to-end platform spanning data center infrastructure, open models, systems, embedded compute modules, and software stacks to train, simulate, and deploy advanced automation and robotics solutions. Gaming\nGaming is the largest entertainment industry, with PC gaming as the predominant platform."
+          }
+        ]
+      },
+      "periods": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "fundamentals",
+        "health": "LIVE",
+        "note": null,
+        "value": [
+          {
+            "bonds_payable": null,
+            "capital_stock": 24000000.0,
+            "cash_and_equivalents": 10605000000.0,
+            "cash_flow_basis": "ANNUAL",
+            "coverage": 1.0,
+            "currency": "USD",
+            "current_ratio_pct": 390.52638124553056,
+            "debt_ratio_pct": 31.47628947251308,
+            "eps": 4.9,
+            "fiscal_quarter": null,
+            "fiscal_year": 2026,
+            "free_cash_flow": 96676000000.0,
+            "gross_margin_pct": 71.06808435754708,
+            "income_basis": "ANNUAL",
+            "interest_coverage": null,
+            "interest_paid": null,
+            "long_term_borrowings": 7469000000.0,
+            "net_debt": -2137000000.0,
+            "net_income": 120067000000.0,
+            "net_income_yoy_pct": 64.74615806805708,
+            "operating_cash_flow": 102718000000.0,
+            "operating_profit": 130387000000.0,
+            "operating_profit_yoy_pct": 60.076363055995486,
+            "period": "2026 FY",
+            "period_type": "ANNUAL",
+            "proxy_fields": [],
+            "revenue": 215938000000.0,
+            "revenue_yoy_pct": 65.4735357900948,
+            "roa_pct": 75.41802238665343,
+            "short_term_borrowings": 999000000.0,
+            "short_term_financial_assets": null,
+            "source_revision": "sec:1045810:2026:FY",
+            "statement_scope": "CONSOLIDATED",
+            "total_assets": 206803000000.0,
+            "total_equity": 157293000000.0,
+            "total_liabilities": 49510000000.0,
+            "unit": 1
+          },
+          {
+            "bonds_payable": null,
+            "capital_stock": 24000000.0,
+            "cash_and_equivalents": 8589000000.0,
+            "cash_flow_basis": "ANNUAL",
+            "coverage": 1.0,
+            "currency": "USD",
+            "current_ratio_pct": 443.9851498864077,
+            "debt_ratio_pct": 40.68476054811098,
+            "eps": 2.94,
+            "fiscal_quarter": null,
+            "fiscal_year": 2025,
+            "free_cash_flow": 60853000000.0,
+            "gross_margin_pct": 74.98869705816992,
+            "income_basis": "ANNUAL",
+            "interest_coverage": 331.109756097561,
+            "interest_paid": 246000000.0,
+            "long_term_borrowings": 8463000000.0,
+            "net_debt": -126000000.0,
+            "net_income": 72880000000.0,
+            "net_income_yoy_pct": 144.89247311827958,
+            "operating_cash_flow": 64089000000.0,
+            "operating_profit": 81453000000.0,
+            "operating_profit_yoy_pct": 147.0368797767803,
+            "period": "2025 FY",
+            "period_type": "ANNUAL",
+            "proxy_fields": [],
+            "revenue": 130497000000.0,
+            "revenue_yoy_pct": 114.20340763599356,
+            "roa_pct": 82.19749730726502,
+            "short_term_borrowings": 0.0,
+            "short_term_financial_assets": null,
+            "source_revision": "sec:1045810:2025:FY",
+            "statement_scope": "CONSOLIDATED",
+            "total_assets": 111601000000.0,
+            "total_equity": 79327000000.0,
+            "total_liabilities": 32274000000.0,
+            "unit": 1
+          },
+          {
+            "bonds_payable": null,
+            "capital_stock": 25000000.0,
+            "cash_and_equivalents": 7280000000.0,
+            "cash_flow_basis": "ANNUAL",
+            "coverage": 1.0,
+            "currency": "USD",
+            "current_ratio_pct": 417.1291505973097,
+            "debt_ratio_pct": 52.93405928614639,
+            "eps": 1.19,
+            "fiscal_quarter": null,
+            "fiscal_year": 2024,
+            "free_cash_flow": 27021000000.0,
+            "gross_margin_pct": 72.71757329043696,
+            "income_basis": "ANNUAL",
+            "interest_coverage": 130.84126984126985,
+            "interest_paid": 252000000.0,
+            "long_term_borrowings": 8459000000.0,
+            "net_debt": 2429000000.0,
+            "net_income": 29760000000.0,
+            "net_income_yoy_pct": 581.3186813186813,
+            "operating_cash_flow": 28090000000.0,
+            "operating_profit": 32972000000.0,
+            "operating_profit_yoy_pct": 680.5871212121212,
+            "period": "2024 FY",
+            "period_type": "ANNUAL",
+            "proxy_fields": [],
+            "revenue": 60922000000.0,
+            "revenue_yoy_pct": 125.8545265811522,
+            "roa_pct": 55.67299597792535,
+            "short_term_borrowings": 1250000000.0,
+            "short_term_financial_assets": null,
+            "source_revision": "sec:1045810:2024:FY",
+            "statement_scope": "CONSOLIDATED",
+            "total_assets": 65728000000.0,
+            "total_equity": 42978000000.0,
+            "total_liabilities": 22750000000.0,
+            "unit": 1
+          },
+          {
+            "bonds_payable": null,
+            "capital_stock": 24000000.0,
+            "cash_and_equivalents": 22443000000.0,
+            "cash_flow_basis": "QUARTER_3M",
+            "coverage": 1.0,
+            "currency": "USD",
+            "current_ratio_pct": 458.8949069016016,
+            "debt_ratio_pct": 39.866540893686896,
+            "eps": 2.46,
+            "fiscal_quarter": 2,
+            "fiscal_year": 2027,
+            "free_cash_flow": 21400000000.0,
+            "gross_margin_pct": 74.97531723844068,
+            "income_basis": "QUARTER_3M",
+            "interest_coverage": null,
+            "interest_paid": null,
+            "long_term_borrowings": 32366000000.0,
+            "net_debt": 10923000000.0,
+            "net_income": 59688000000.0,
+            "net_income_yoy_pct": 125.90265687684506,
+            "operating_cash_flow": 24077000000.0,
+            "operating_profit": 63734000000.0,
+            "operating_profit_yoy_pct": 124.0998593530239,
+            "period": "2027 2Q",
+            "period_type": "QUARTERLY",
+            "proxy_fields": [],
+            "revenue": 96221000000.0,
+            "revenue_yoy_pct": 105.85114348672528,
+            "roa_pct": 22.648769150500403,
+            "short_term_borrowings": 1000000000.0,
+            "short_term_financial_assets": null,
+            "source_revision": "sec:1045810:2027:Q2",
+            "statement_scope": "CONSOLIDATED",
+            "total_assets": 320272000000.0,
+            "total_equity": 228984000000.0,
+            "total_liabilities": 91288000000.0,
+            "unit": 1
+          }
+        ]
+      },
+      "piotroski": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "fundamentals",
+        "health": "LIVE",
+        "note": null,
+        "value": {
+          "cfo_proxy_used": false,
+          "components": [
+            [
+              "ni_positive",
+              true
+            ],
+            [
+              "cfo_positive",
+              true
+            ],
+            [
+              "roa_increase",
+              false
+            ],
+            [
+              "cfo_gt_ni",
+              false
+            ],
+            [
+              "leverage_decrease",
+              true
+            ],
+            [
+              "current_ratio_increase",
+              false
+            ],
+            [
+              "no_new_issuance",
+              true
+            ],
+            [
+              "gross_margin_increase",
+              false
+            ],
+            [
+              "asset_turnover_increase",
+              false
+            ]
+          ],
+          "coverage": 9,
+          "current_period": "2026 FY",
+          "f_score": 4,
+          "fundamentals_revision": "sec:1045810:2026:FY",
+          "missing_components": [],
+          "prior_period": "2025 FY",
+          "source": "dart_annual_pair"
+        }
+      },
+      "valuation": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "fundamentals",
+        "health": "LIVE",
+        "note": null,
+        "value": {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "bps": 9.408497000575233,
+          "bps_source": "sec",
+          "eps": 4.9,
+          "fundamentals_revision": "sec:1045810:2026:FY",
+          "interest_coverage": null,
+          "kis_reference_pbr": null,
+          "net_debt": -2137000000.0,
+          "pbr": 24.362552274394716,
+          "pbr_reference_deviation_pct": null,
+          "pbr_reference_mismatch": null,
+          "pbr_source": "sec",
+          "per": 46.778571428571425,
+          "price": 229.215,
+          "price_revision": "bars_16641b63661272de7ec5686f",
+          "shares_basis": "SEC_DILUTED_WAVG",
+          "shares_outstanding": 24338000000.0
+        }
+      }
+    },
+    "identity": {
+      "address": null,
+      "ceo_name": null,
+      "corp_class": "NASDAQ",
+      "corp_code": null,
+      "established_date": null,
+      "fiscal_month": null,
+      "homepage_url": null,
+      "industry": "Semiconductors",
+      "industry_code": null,
+      "ir_url": null,
+      "market_cap_krw": null,
+      "market_cap_usd": 5479858000000.0,
+      "name": "NVIDIA Corporation - Common Stock",
+      "sector": "Technology"
+    },
+    "market": "US",
+    "name": null,
+    "name_blank_reason": "종목명 사전에 NVDA 없음",
+    "section": "financials",
+    "symbol": "NVDA"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/US_NVDA.json",
+      "status": "OK"
+    }
+  ]
+}

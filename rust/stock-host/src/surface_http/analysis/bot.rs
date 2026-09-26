@@ -1,0 +1,346 @@
+//! `ui.runtime_instrument.v1` — what the Rust Shadow runner holds for one
+//! instrument (`plan/UI.md` §19): its candidates and their scenarios (A2 ·
+//! the 시나리오 tab), its no-trade records, its positions, a timeline of the
+//! state entries the runner stamped. Read on request through the §16
+//! read-only opener (one deferred read transaction per database).
+//!
+//! The runner keeps no market column: the instrument ids are the ones the
+//! deployment's `shadow_config.v1` names with this market and venue symbol
+//! ([`InstrumentMap::ids_of`](crate::surface_http::runtime::read::InstrumentMap::ids_of)).
+//! An instrument no deployment names is outside the runner's universe — the
+//! lists are empty *because the runner does not look at it*, and
+//! `tracked: false` with the reason says so.
+//!
+//! Rows are the §16 projections (`candidate_row`, `no_trade_row`,
+//! `position_row`). The scenario cards (A · B · C) are the open candidates
+//! that carry a scenario, in the Z4 order (expiry soonest, then id), the
+//! first three lettered by that order — the letter is a position, not a
+//! grade. Nothing is computed: distance to entry, P&L, R and the evaluation
+//! request are `gaps[]`.
+
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, OptionalExtension, ToSql};
+use serde_json::{Value, json};
+
+use super::Instrument;
+use crate::legacy_import::SourceStatus;
+use crate::surface_http::briefing::NameIndex;
+use crate::surface_http::runtime::read::{
+    Candidate, Defect, NoTrade, POSITION_COLUMNS, Position, candidate_rows, no_trade_rows,
+    position_rows,
+};
+use crate::surface_http::runtime::{
+    Answer, RuntimeConfig, candidate_row, no_trade_row, open_all, position_row, sql_refused,
+    waiting_order,
+};
+
+/// Candidates read per deployment (newest first).
+const CANDIDATES: usize = 200;
+/// Closed candidates published.
+const CLOSED: usize = 20;
+/// No-trade records published.
+const NO_TRADES: usize = 50;
+/// Timeline rows.
+const TIMELINE: usize = 100;
+/// Scenario cards.
+const CARDS: [&str; 3] = ["A", "B", "C"];
+
+/// What one deployment holds for the instrument.
+#[derive(Default)]
+struct Held {
+    candidates: Vec<Candidate>,
+    no_trades: Vec<NoTrade>,
+    positions: Vec<Position>,
+    families: BTreeMap<String, (String, i64)>,
+    defects: Vec<Defect>,
+}
+
+fn read_held(conn: &Connection, ids: &[String], held: &mut Held) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for id in ids {
+        let sql = format!(
+            "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE instrument_id = ?1 \
+             ORDER BY created_at_ns DESC, candidate_id LIMIT {CANDIDATES}"
+        );
+        held.candidates.extend(candidate_rows(
+            &tx,
+            &sql,
+            &[id as &dyn ToSql],
+            &mut held.defects,
+        )?);
+        // candidate_id = instrument_id ':' … (the table's CHECK), so the
+        // prefix selects the instrument's records; the record's own
+        // instrument then confirms it.
+        let prefix = format!("{id}:");
+        let length = i64::try_from(prefix.chars().count()).unwrap_or(i64::MAX);
+        let records = no_trade_rows(
+            &tx,
+            "WHERE substr(r.candidate_id, 1, ?2) = ?1",
+            &[&prefix as &dyn ToSql, &length],
+            NO_TRADES,
+            &mut held.defects,
+        )?;
+        held.no_trades
+            .extend(records.into_iter().filter(|r| &r.instrument_id == id));
+        held.positions.extend(position_rows(
+            &tx,
+            &format!(
+                "SELECT {POSITION_COLUMNS} FROM position_state WHERE instrument_id = ?1 ORDER BY updated_at_ns DESC, position_id"
+            ),
+            &[id as &dyn ToSql],
+            &mut held.defects,
+        )?);
+        if let Some((family, at)) = tx
+            .query_row(
+                "SELECT family, decision_at_ns FROM instrument_family WHERE instrument_id = ?1",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?
+        {
+            held.families.insert(id.clone(), (family, at));
+        }
+    }
+    tx.finish()
+}
+
+fn gap(field: &str, reason: &str) -> Value {
+    json!({"field": field, "reason": reason})
+}
+
+fn gaps() -> Vec<Value> {
+    vec![
+        gap(
+            "current_price",
+            "종목 현재가 — 러너가 게시하지 않음(시세 조회 모델 없음)",
+        ),
+        gap(
+            "entry_distance_pct",
+            "진입까지 거리 — 현재가 생산자 없음 · 표면·화면은 계산하지 않음",
+        ),
+        gap("entry_band", "진입 밴드 — 러너 시나리오는 진입 가격 하나"),
+        gap("unrealized_pnl", "평가 손익 — 러너가 게시하지 않음"),
+        gap("r_multiple", "R 배수 — 러너가 게시하지 않음"),
+        gap(
+            "scenario_revisions",
+            "시나리오 개정 이력 — 후보 기록은 최신 시나리오 하나만 보관",
+        ),
+        gap(
+            "evaluation_request",
+            "시나리오 평가 요청 — 쓰기 명령은 운영 명령 단계(명령 확인 모달) 뒤",
+        ),
+        gap(
+            "manual_position",
+            "실계좌(Toss) 보유 — Rust 표면에 계좌 조회 모델 없음",
+        ),
+    ]
+}
+
+/// The cards' order and letters.
+fn scenario_cards(open: &[&Candidate], rows: &BTreeMap<String, Value>) -> Vec<Value> {
+    open.iter()
+        .filter(|c| c.record.scenario.is_some())
+        .take(CARDS.len())
+        .zip(CARDS)
+        .map(|(c, slot)| {
+            json!({
+                "slot": slot,
+                "candidate": rows.get(c.record.id.as_str()).cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect()
+}
+
+/// Timeline rows: each state the runner stamped on a candidate, and each
+/// no-trade decision — newest first.
+fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
+    let mut rows: Vec<(String, Value)> = Vec::new();
+    for c in candidates {
+        let base = |at: &Value, state: &str, terminal: &Value| {
+            at.as_str().map(|at| {
+                (
+                    at.to_string(),
+                    json!({
+                        "at": at, "kind": "CANDIDATE", "candidate_id": c["candidate_id"],
+                        "strategy_id": c["strategy_id"], "state": state,
+                        "terminal_reason": terminal, "reasons": null,
+                    }),
+                )
+            })
+        };
+        rows.extend(base(&c["created_at"], "DISCOVERED", &Value::Null));
+        rows.extend(base(&c["observing_at"], "OBSERVING", &Value::Null));
+        rows.extend(base(&c["ready_at"], "SCENARIO_READY", &Value::Null));
+        rows.extend(base(&c["ended_at"], "CLOSED", &c["terminal_reason"]));
+    }
+    for r in no_trades {
+        if let Some(at) = r["decided_at"].as_str() {
+            rows.push((
+                at.to_string(),
+                json!({
+                    "at": at, "kind": "NO_TRADE", "candidate_id": r["candidate_id"],
+                    "strategy_id": null, "state": null, "terminal_reason": null,
+                    "reasons": r["reasons"],
+                }),
+            ));
+        }
+    }
+    // RFC 3339 UTC with fixed width sorts as text.
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.into_iter()
+        .take(TIMELINE)
+        .map(|(_, row)| row)
+        .collect()
+}
+
+/// `ui.runtime_instrument.v1`.
+pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument) -> Answer {
+    let opened = open_all(config);
+    let ids = opened.instruments.ids_of(inst.market, &inst.symbol);
+    let mut held = Held::default();
+    for (_, runtime, _) in &opened.deployments {
+        if let Some(conn) = runtime {
+            read_held(conn, &ids, &mut held).map_err(sql_refused)?;
+        }
+    }
+    let db_reasons: Vec<String> = opened
+        .files
+        .iter()
+        .filter(|f| f.name == "runtime_db" && f.status != SourceStatus::Ok)
+        .filter_map(|f| f.blank_reason.clone())
+        .collect();
+    let (status, blank) = if !config.configured() {
+        (
+            "NOT_CONFIGURED",
+            Some(
+                "러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".to_string(),
+            ),
+        )
+    } else if !opened.instruments.configured() {
+        (
+            "NOT_READY",
+            Some("배포 설정(--shadow-config)이 없어 종목을 러너 종목으로 잇지 못함".to_string()),
+        )
+    } else if !db_reasons.is_empty() {
+        ("NOT_READY", Some(db_reasons.join("; ")))
+    } else {
+        ("READY", None)
+    };
+    let tracked =
+        (status != "NOT_CONFIGURED" && opened.instruments.configured()).then_some(!ids.is_empty());
+    let tracked_reason = match tracked {
+        Some(false) => Some(format!(
+            "배포 설정에 {} {} 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)",
+            inst.market, inst.symbol
+        )),
+        _ => None,
+    };
+    let ready = status == "READY";
+    let families = &held.families;
+    let row_of = |c: &Candidate| candidate_row(c, &opened.instruments, Some(families), names);
+    let mut open: Vec<&Candidate> = held
+        .candidates
+        .iter()
+        .filter(|c| c.record.state.code() != "CLOSED")
+        .collect();
+    open.sort_by(|a, b| waiting_order(a, b));
+    let mut closed: Vec<&Candidate> = held
+        .candidates
+        .iter()
+        .filter(|c| c.record.state.code() == "CLOSED")
+        .collect();
+    closed.sort_by(|a, b| {
+        let end = |c: &Candidate| c.record.terminal.map_or(i64::MIN, |t| t.at_ns);
+        end(b)
+            .cmp(&end(a))
+            .then_with(|| a.record.id.as_str().cmp(b.record.id.as_str()))
+    });
+    let rows: BTreeMap<String, Value> = held
+        .candidates
+        .iter()
+        .map(|c| (c.record.id.as_str().to_string(), row_of(c)))
+        .collect();
+    let open_rows: Vec<Value> = open
+        .iter()
+        .filter_map(|c| rows.get(c.record.id.as_str()).cloned())
+        .collect();
+    let closed_rows: Vec<Value> = closed
+        .iter()
+        .take(CLOSED)
+        .filter_map(|c| rows.get(c.record.id.as_str()).cloned())
+        .collect();
+    let cards = scenario_cards(&open, &rows);
+    let with_scenario = open.iter().filter(|c| c.record.scenario.is_some()).count();
+    let mut no_trades: Vec<&NoTrade> = held.no_trades.iter().collect();
+    no_trades.sort_by(|a, b| {
+        b.decided_at_ns
+            .cmp(&a.decided_at_ns)
+            .then_with(|| a.candidate_id.cmp(&b.candidate_id))
+    });
+    let no_trade_rows: Vec<Value> = no_trades
+        .iter()
+        .take(NO_TRADES)
+        .map(|r| no_trade_row(r, &opened.instruments, names))
+        .collect();
+    let open_positions: Vec<Value> = held
+        .positions
+        .iter()
+        .filter(|p| p.state.phase().code() != "CLOSED")
+        .map(|p| position_row(p, &opened.instruments, names))
+        .collect();
+    let closed_positions = held
+        .positions
+        .iter()
+        .filter(|p| p.state.phase().code() == "CLOSED")
+        .count();
+    let all_rows: Vec<Value> = held.candidates.iter().map(&row_of).collect();
+    let scenario_blank = if !cards.is_empty() {
+        None
+    } else if let Some(reason) = blank.clone().filter(|_| !ready) {
+        Some(reason)
+    } else if let Some(reason) = tracked_reason.clone() {
+        Some(reason)
+    } else if !open.is_empty() {
+        Some(format!(
+            "열린 후보 {}건 — 아직 시나리오 없음(발견·관찰 단계)",
+            open.len()
+        ))
+    } else if let Some(last) = closed.first() {
+        Some(format!(
+            "열린 후보 없음 — 최근 후보 종결({})",
+            last.record
+                .terminal
+                .map_or("사유 미상", |t| t.reason.code())
+        ))
+    } else {
+        Some("러너 후보 기록 없음 — 이 종목에서 발견된 후보가 아직 없음".to_string())
+    };
+    let (name, name_reason) = super::overview::dictionary_name(names, inst);
+    Ok((
+        json!({
+            "market": inst.market,
+            "symbol": inst.symbol,
+            "name": name,
+            "name_blank_reason": name_reason,
+            "runtime_source": {"kind": "RUNTIME", "status": status, "blank_reason": blank},
+            "instrument_ids": ids,
+            "tracked": tracked,
+            "tracked_blank_reason": tracked_reason,
+            "scenario_cards": cards,
+            "scenario_cards_total_count": with_scenario,
+            "scenario_blank_reason": scenario_blank,
+            "open": open_rows,
+            "closed": closed_rows,
+            "closed_total_count": closed.len(),
+            "no_trades": no_trade_rows,
+            "no_trades_total_count": held.no_trades.len(),
+            "positions": open_positions,
+            "closed_positions": closed_positions,
+            "timeline": timeline(&all_rows, &no_trade_rows),
+            "gaps": gaps(),
+            "row_defects": held.defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
+        }),
+        opened.files,
+    ))
+}

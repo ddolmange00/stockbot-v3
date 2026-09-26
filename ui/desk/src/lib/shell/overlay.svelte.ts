@@ -28,7 +28,9 @@ export type OverlayContent =
   | { type: 'runtimeLane'; market: 'KR' | 'US'; lane: string }
   | { type: 'runtimeNoTrade'; market: 'KR' | 'US'; reason: string | null }
   /** P-09 비교 모달(§6 — 가운데 720px) — 시장 후보의 비교 바구니(최대 3). 모달이라 주소(`?d=`)에 남기지 않는다. */
-  | { type: 'compare' };
+  | { type: 'compare' }
+  /** §19 P-06 종목 공시·뉴스 모달 — 종목분석 공시·뉴스 탭 · 종합 A3 · P-01 의 사건 id(ui.instrument_overview.v1 news). 모달이라 주소에 남기지 않는다. */
+  | { type: 'instrumentEvent'; market: 'KR' | 'US'; symbol: string; id: string };
 
 export type OverlayKind = 'drawer' | 'modal' | 'popover';
 

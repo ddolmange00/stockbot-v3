@@ -1,0 +1,98 @@
+{
+  "data": {
+    "as_of": null,
+    "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
+    "bar_count": 3,
+    "basis": "COMPLETED_DAILY_BAR",
+    "columns": [
+      "trade_date",
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume",
+      "turnover",
+      "quality"
+    ],
+    "id_schemes": [
+      "raw"
+    ],
+    "last_trade_date": "2026-09-02",
+    "market": "US",
+    "months_read": [
+      "period=2026-09",
+      "period=2026-08"
+    ],
+    "received_at": "2026-09-02T20:30:00.000000Z",
+    "rows": [
+      [
+        "2026-08-31",
+        "225.75",
+        "229.75",
+        "224.25",
+        "227.25",
+        150000,
+        null,
+        "HEALTHY"
+      ],
+      [
+        "2026-09-01",
+        "227.71",
+        "231.71",
+        "226.21",
+        "229.21",
+        160500,
+        null,
+        "HEALTHY"
+      ],
+      [
+        "2026-09-02",
+        "227.00",
+        "231.00",
+        "225.50",
+        "228.50",
+        140000,
+        null,
+        "HEALTHY"
+      ]
+    ],
+    "rows_blank_reason": null,
+    "schema_versions": [
+      "bars.v2"
+    ],
+    "symbol": "NVDA",
+    "tf": "D1",
+    "timeframes": [
+      {
+        "available": true,
+        "blank_reason": null,
+        "tf": "D1"
+      },
+      {
+        "available": false,
+        "blank_reason": "주봉 — 조회 모델 v1 은 일봉만(표면은 봉을 묶지 않음)",
+        "tf": "W1"
+      },
+      {
+        "available": false,
+        "blank_reason": "월봉 — 조회 모델 v1 은 일봉만(표면은 봉을 묶지 않음)",
+        "tf": "MN1"
+      },
+      {
+        "available": false,
+        "blank_reason": "분봉 — lake 에 이 시장 S1 파티션 없음(Rust 수집기 stock-stream 가동 전)",
+        "tf": "INTRADAY"
+      }
+    ],
+    "total_count": 3,
+    "unread": []
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "lake_bars_d1",
+      "path": "data/lake/canonical/bars/market=US/tf=D1",
+      "status": "OK"
+    }
+  ]
+}

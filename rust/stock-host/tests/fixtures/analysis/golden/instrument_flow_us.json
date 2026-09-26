@@ -1,0 +1,353 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_08465b7fb5e1bebcc591c8b2",
+      "evidence_set_id": "evidence_688b3e9aa758b4623eef3ef9",
+      "pit_cutoff": "2026-09-22T16:54:42.142231Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "credit_balance": {
+        "as_of": null,
+        "blank_reason": "종목별 신용잔고의 검증된 미국 등가 원장이 없어 UNSUPPORTED.",
+        "evidence_section": "credit_balance",
+        "health": "UNSUPPORTED",
+        "note": null,
+        "value": null
+      },
+      "governance": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "governance",
+        "health": "LIVE",
+        "note": "treasury_events: 미국 실제 자사주 집계는 repurchase_periods에 표시; 이 축의 이사회 승인 이벤트는 미배선.; dilution_events: EPS 분모 희석은 dilution_proxies에 표시; CB·워런트·RSU 전량 잠재희석은 공시 주석 원문 없이는 산출하지 않음.",
+        "value": {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "blank_reasons": [
+            [
+              "treasury_events",
+              "미국 실제 자사주 집계는 repurchase_periods에 표시; 이 축의 이사회 승인 이벤트는 미배선."
+            ],
+            [
+              "dilution_events",
+              "EPS 분모 희석은 dilution_proxies에 표시; CB·워런트·RSU 전량 잠재희석은 공시 주석 원문 없이는 산출하지 않음."
+            ]
+          ],
+          "dilution_events": [],
+          "dilution_proxies": [
+            {
+              "accession_number": "0001045810-26-000075",
+              "antidilutive_excluded_shares": 7000000.0,
+              "basic_weighted_average_shares": 24190000000.0,
+              "diluted_weighted_average_shares": 24285000000.0,
+              "dilution_pct": 0.3927242662257131,
+              "filed_date": "2026-08-26",
+              "incremental_dilutive_shares": 95000000.0,
+              "period_end": "2026-07-26",
+              "period_start": "2026-04-27"
+            },
+            {
+              "accession_number": "0001045810-26-000075",
+              "antidilutive_excluded_shares": 52000000.0,
+              "basic_weighted_average_shares": 24238000000.0,
+              "diluted_weighted_average_shares": 24338000000.0,
+              "dilution_pct": 0.4125752949913359,
+              "filed_date": "2026-08-26",
+              "incremental_dilutive_shares": 100000000.0,
+              "period_end": "2026-07-26",
+              "period_start": "2026-01-26"
+            },
+            {
+              "accession_number": "0001045810-26-000075",
+              "antidilutive_excluded_shares": 3000000.0,
+              "basic_weighted_average_shares": 24366000000.0,
+              "diluted_weighted_average_shares": 24532000000.0,
+              "dilution_pct": 0.6812771895263892,
+              "filed_date": "2026-08-26",
+              "incremental_dilutive_shares": 166000000.0,
+              "period_end": "2025-07-27",
+              "period_start": "2025-04-28"
+            }
+          ],
+          "insider_trades": [
+            {
+              "derivative": false,
+              "filed_date": "2026-09-18",
+              "major_shareholder": null,
+              "officer_role": "EVP & Chief Financial Officer",
+              "ownership_change_pct": null,
+              "ownership_nature": "DIRECT",
+              "ownership_pct": null,
+              "receipt_no": "0001588670-26-000014",
+              "registration": null,
+              "reporter": "Kress Colette",
+              "security_title": "Common",
+              "shares_after": 795340.0,
+              "shares_change": -4681.0,
+              "transaction_code": "S",
+              "transaction_date": "2026-09-17",
+              "transaction_price": 218.0144
+            },
+            {
+              "derivative": false,
+              "filed_date": "2026-09-18",
+              "major_shareholder": null,
+              "officer_role": "EVP & Chief Financial Officer",
+              "ownership_change_pct": null,
+              "ownership_nature": "DIRECT",
+              "ownership_pct": null,
+              "receipt_no": "0001588670-26-000014",
+              "registration": null,
+              "reporter": "Kress Colette",
+              "security_title": "Common",
+              "shares_after": 774971.0,
+              "shares_change": -20369.0,
+              "transaction_code": "S",
+              "transaction_date": "2026-09-17",
+              "transaction_price": 219.0172
+            },
+            {
+              "derivative": false,
+              "filed_date": "2026-09-18",
+              "major_shareholder": null,
+              "officer_role": "EVP & Chief Financial Officer",
+              "ownership_change_pct": null,
+              "ownership_nature": "DIRECT",
+              "ownership_pct": null,
+              "receipt_no": "0001588670-26-000014",
+              "registration": null,
+              "reporter": "Kress Colette",
+              "security_title": "Common",
+              "shares_after": 765103.0,
+              "shares_change": -9868.0,
+              "transaction_code": "S",
+              "transaction_date": "2026-09-17",
+              "transaction_price": 219.5932
+            }
+          ],
+          "major_holders": [
+            {
+              "contract_pct": null,
+              "contract_shares": null,
+              "cusip": "N97284108",
+              "event_date": "2026-07-13",
+              "filed_date": "2026-07-20",
+              "holding_pct": 9.3,
+              "holding_pct_change": null,
+              "issuer_cik": 1513845,
+              "previous_accession": null,
+              "reason": null,
+              "receipt_no": "0001045810-26-000062",
+              "report_type": "SCHEDULE 13G",
+              "reporter": "NVIDIA Corporation",
+              "rule": "Rule 13d-1(c)",
+              "security_title": "Class A Ordinary Shares",
+              "shared_dispositive_power": 0.0,
+              "shared_voting_power": 0.0,
+              "shares": 22256412.0,
+              "shares_change": null,
+              "sole_dispositive_power": 22256412.0,
+              "sole_voting_power": 22256412.0
+            },
+            {
+              "contract_pct": null,
+              "contract_shares": null,
+              "cusip": "67066G104",
+              "event_date": "2026-03-31",
+              "filed_date": "2026-04-28",
+              "holding_pct": 7.31,
+              "holding_pct_change": null,
+              "issuer_cik": 1045810,
+              "previous_accession": null,
+              "reason": null,
+              "receipt_no": "0002100119-26-000017",
+              "report_type": "SCHEDULE 13G",
+              "reporter": "Vanguard Capital Management",
+              "rule": "Rule 13d-1(b)",
+              "security_title": "Common Stock",
+              "shared_dispositive_power": 0.0,
+              "shared_voting_power": 0.0,
+              "shares": 1777408252.0,
+              "shares_change": null,
+              "sole_dispositive_power": 1777408252.0,
+              "sole_voting_power": 238857870.0
+            },
+            {
+              "contract_pct": null,
+              "contract_shares": null,
+              "cusip": "67066G104",
+              "event_date": "2026-03-13",
+              "filed_date": "2026-03-26",
+              "holding_pct": 0.0,
+              "holding_pct_change": null,
+              "issuer_cik": 1045810,
+              "previous_accession": null,
+              "reason": null,
+              "receipt_no": "0000102909-26-000426",
+              "report_type": "SCHEDULE 13G/A",
+              "reporter": "The Vanguard Group",
+              "rule": "Rule 13d-1(b)",
+              "security_title": "Common Stock",
+              "shared_dispositive_power": 0.0,
+              "shared_voting_power": 0.0,
+              "shares": 0.0,
+              "shares_change": null,
+              "sole_dispositive_power": 0.0,
+              "sole_voting_power": 0.0
+            }
+          ],
+          "repurchase_periods": [
+            {
+              "accession_number": "0001045810-26-000075",
+              "amount": null,
+              "amount_tag": null,
+              "currency": "USD",
+              "filed_date": "2026-08-26",
+              "period_end": "2026-07-26",
+              "period_start": "2026-04-27",
+              "shares": 94000000.0,
+              "shares_tag": "StockRepurchasedAndRetiredDuringPeriodShares"
+            },
+            {
+              "accession_number": "0001045810-26-000075",
+              "amount": 39044000000.0,
+              "amount_tag": "PaymentsForRepurchaseOfCommonStock",
+              "currency": "USD",
+              "filed_date": "2026-08-26",
+              "period_end": "2026-07-26",
+              "period_start": "2026-01-26",
+              "shares": 203000000.0,
+              "shares_tag": "StockRepurchasedAndRetiredDuringPeriodShares"
+            },
+            {
+              "accession_number": "0001045810-26-000075",
+              "amount": null,
+              "amount_tag": null,
+              "currency": "USD",
+              "filed_date": "2026-08-26",
+              "period_end": "2025-07-27",
+              "period_start": "2025-04-28",
+              "shares": 67000000.0,
+              "shares_tag": "StockRepurchasedAndRetiredDuringPeriodShares"
+            }
+          ],
+          "source_revision": "sec_governance_7074f79737a3a1e5ed4f5879",
+          "sources": [
+            "sec_form4",
+            "sec_schedule13",
+            "sec_companyfacts_capital"
+          ],
+          "treasury_events": [],
+          "window_end": "2026-09-22",
+          "window_start": "2025-09-22"
+        }
+      },
+      "institutional_ownership": {
+        "as_of": null,
+        "blank_reason": "PIT-valid structured Schedule 13D/G에서 단일 CUSIP을 확정하지 못해 13F를 종목에 연결할 수 없음.",
+        "evidence_section": "institutional_ownership",
+        "health": "UNSUPPORTED",
+        "note": null,
+        "value": null
+      },
+      "investor_flow": {
+        "as_of": null,
+        "blank_reason": "일별 투자자 분해는 미국 등가가 없다 — 13F를 일별 순매수로 변환하지 않는다.",
+        "evidence_section": "investor_flow",
+        "health": "UNSUPPORTED",
+        "note": null,
+        "value": null
+      },
+      "short_flow": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "short_flow",
+        "health": "LIVE",
+        "note": "FINRA TRF/ADF 공개거래만 포함하며 거래소 전체 공매도량이 아님; 대차잔고 원천은 없음",
+        "value": {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "loan_rows": [],
+          "sale_rows": [
+            {
+              "accum_short_qty": null,
+              "accum_short_ratio_pct": null,
+              "close": null,
+              "date": "2026-09-21",
+              "short_avg_price": null,
+              "short_qty": 15836534.530714,
+              "short_value": null,
+              "short_value_ratio_pct": null,
+              "short_volume_ratio_pct": 34.315588978641706,
+              "trade_value": null,
+              "volume": 46149680.078552
+            }
+          ],
+          "source_revision": "finra_regsho_a816b0a245f5deaef0a02fdb",
+          "sources": [
+            "finra_regsho_consolidated_nms"
+          ]
+        }
+      },
+      "short_interest": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "short",
+        "health": "LIVE",
+        "note": "FINRA 반월 잔고이며 SEC 주식수 분모와 기준일이 다를 수 있음",
+        "value": {
+          "balance_qty": 298301619.0,
+          "change_basis": "PREVIOUS_SEMIMONTHLY_SETTLEMENT",
+          "cover_signal": false,
+          "data_date": "2026-08-31",
+          "observed_at": "2026-09-22T16:54:42.142231Z",
+          "ratio_denominator_basis": "SEC_DILUTED_WAVG",
+          "ratio_denominator_date": "2026-07-26",
+          "ratio_denominator_qty": 24338000000.0,
+          "rel_change_pct": 4.32,
+          "short_ratio_pct": 1.2256620059166734,
+          "source_revision": "finra_short_19657f94448577b531a05244",
+          "surge_risk": false
+        }
+      },
+      "supply_snapshot": {
+        "as_of": null,
+        "blank_reason": "미국은 KR 같은 일별 투자자 순매수 원장이 없다 — SEC 13F 분기 보유는 별도 institutional_ownership 축에 표시하며 일별 순매수로 변환하지 않는다.",
+        "evidence_section": "ownership",
+        "health": "UNSUPPORTED",
+        "note": null,
+        "value": null
+      }
+    },
+    "identity": {
+      "address": null,
+      "ceo_name": null,
+      "corp_class": "NASDAQ",
+      "corp_code": null,
+      "established_date": null,
+      "fiscal_month": null,
+      "homepage_url": null,
+      "industry": "Semiconductors",
+      "industry_code": null,
+      "ir_url": null,
+      "market_cap_krw": null,
+      "market_cap_usd": 5479858000000.0,
+      "name": "NVIDIA Corporation - Common Stock",
+      "sector": "Technology"
+    },
+    "market": "US",
+    "name": null,
+    "name_blank_reason": "종목명 사전에 NVDA 없음",
+    "section": "flow",
+    "symbol": "NVDA"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/US_NVDA.json",
+      "status": "OK"
+    }
+  ]
+}

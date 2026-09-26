@@ -390,7 +390,7 @@ fn field(section: Option<&Section>, key: &str) -> Value {
 
 /// An ISO 8601 time as RFC 3339 UTC; `Err` names why it is not one — a
 /// time without an offset is ambiguous, so it is refused, not read as UTC.
-fn utc_time(text: &str) -> Result<String, String> {
+pub(crate) fn utc_time(text: &str) -> Result<String, String> {
     match fromisoformat_utc(text.trim()) {
         Some((instant, true)) => rfc3339_micros(instant).ok_or_else(|| format!("범위 밖({text})")),
         Some((_, false)) => Err(format!("시간대 없음({text})")),
@@ -484,7 +484,7 @@ fn normalize_times(value: &mut Value) {
 }
 
 /// [`normalize_times`] on an owned value.
-fn passthrough(mut value: Value) -> Value {
+pub(crate) fn passthrough(mut value: Value) -> Value {
     normalize_times(&mut value);
     value
 }

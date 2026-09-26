@@ -1,0 +1,98 @@
+<script lang="ts">
+  /**
+   * 종목 공시·뉴스 한 행(§5.4 공시·뉴스 탭 · 종합 A3) — 해석 먼저: 제목 → 원문 기반 한 줄(핵심 변화·의미) → 위험도 → 서식.
+   * 원문 줄이 없으면 생산자 사유 원문을 흐리게(뉴스 = "기사 본문 미수집 — 제목·링크만"). 제목을 누르면 P-06(이 종목의 그 사건).
+   */
+  import type { EventRow } from '../../data/briefing';
+  import { kstStamp } from '../../format';
+  import { say } from '../../glossary';
+  import { now } from '../../now.svelte';
+  import { overlays } from '../../shell/overlay.svelte';
+  import { EVENT_TYPE_LABEL } from '../brief/EventLine.svelte';
+  import { oneLine } from '../brief/event';
+
+  let { event, market, symbol }: { event: EventRow; market: 'KR' | 'US'; symbol: string } = $props();
+
+  const when = $derived(event.at ? kstStamp(event.at, now.minute) : event.filed_date ? `접수일 ${event.filed_date}` : (event.date ?? '시각 없음'));
+  const said = $derived(oneLine(event.interpretation, event.reaction));
+  const why = $derived.by(() => {
+    const i = event.interpretation;
+    const doc = i?.document_status ? ` (문서 ${say('document', i.document_status, i.document_status)})` : '';
+    const base = i?.blank_reason ?? event.blank_reason;
+    return base === null ? null : `${base}${doc}`;
+  });
+
+  function open(e: Event) {
+    overlays.open('modal', { type: 'instrumentEvent', market, symbol, id: event.id }, { returnFocus: e.currentTarget as HTMLElement });
+  }
+</script>
+
+<div class="ev">
+  <p class="meta">
+    <span class="tnum">{when}</span>
+    <span>{EVENT_TYPE_LABEL[event.type]}</span>
+    {#if event.source?.name}<span>{event.source.name}</span>{/if}
+    {#if event.classification?.form_label}<span class="chip">{event.classification.form_label}</span>{/if}
+    {#if event.classification?.risk_level}<span class="chip risk">{say('risk', event.classification.risk_level, event.classification.risk_level)}</span>{/if}
+  </p>
+  <button type="button" class="title" onclick={open}>{event.title ?? event.id}</button>
+  {#if said}
+    <p class="said">{said}</p>
+  {:else if why}
+    <p class="why">{why}</p>
+  {/if}
+</div>
+
+<style>
+  .ev {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .chip {
+    padding: 0 4px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    color: var(--ink2);
+  }
+
+  .risk {
+    color: var(--ink);
+  }
+
+  .title {
+    text-align: left;
+    font-size: var(--fs-15);
+    font-weight: 500;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .title:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .said {
+    font-size: var(--fs-14);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .why {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+</style>

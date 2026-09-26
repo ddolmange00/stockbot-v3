@@ -312,6 +312,16 @@ impl InstrumentMap {
             .map(|(_, symbol)| symbol.as_str())
     }
 
+    /// The instrument ids the deployment names with this market and venue
+    /// symbol (the instrument page's reverse lookup, plan/UI.md §19).
+    pub fn ids_of(&self, market: &str, symbol: &str) -> Vec<String> {
+        self.map
+            .iter()
+            .filter(|(_, (m, s))| m == market && s == symbol)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Whether any deployment configuration was given.
     pub fn configured(&self) -> bool {
         !self.files.is_empty()
@@ -576,7 +586,7 @@ pub struct ExecFacts {
 
 // ── queries ─────────────────────────────────────────────────────────────────
 
-type Sql<T> = rusqlite::Result<T>;
+pub(crate) type Sql<T> = rusqlite::Result<T>;
 
 fn lease(conn: &Connection, db: &'static str) -> Sql<Option<Lease>> {
     conn.query_row(
@@ -595,7 +605,7 @@ fn lease(conn: &Connection, db: &'static str) -> Sql<Option<Lease>> {
     .optional()
 }
 
-fn candidate_rows(
+pub(crate) fn candidate_rows(
     conn: &Connection,
     sql: &str,
     args: &[&dyn rusqlite::ToSql],
@@ -677,7 +687,7 @@ pub fn lane_rows(
     candidate_rows(conn, &sql, &[&arg], defects)
 }
 
-fn position_rows(
+pub(crate) fn position_rows(
     conn: &Connection,
     sql: &str,
     args: &[&dyn rusqlite::ToSql],
@@ -742,7 +752,7 @@ fn position_rows(
     Ok(out)
 }
 
-const POSITION_COLUMNS: &str = "position_id, account_id, instrument_id, lot_id, applied_cursor, row_version, updated_at_ns, state_json, sidecar_json";
+pub(crate) const POSITION_COLUMNS: &str = "position_id, account_id, instrument_id, lot_id, applied_cursor, row_version, updated_at_ns, state_json, sidecar_json";
 
 /// One position by id (request-time).
 pub fn position_by_id(
@@ -823,7 +833,7 @@ fn no_trade_from(
 const NO_TRADE_SELECT: &str = "SELECT r.candidate_id, r.decided_at_ns, r.counterfactual, r.data_quality, r.record_json, o.labeled_at_ns, o.label_json \
      FROM no_trade_record r LEFT JOIN no_trade_outcome o ON o.candidate_id = r.candidate_id AND o.decided_at_ns = r.decided_at_ns";
 
-fn no_trade_rows(
+pub(crate) fn no_trade_rows(
     conn: &Connection,
     filter: &str,
     args: &[&dyn rusqlite::ToSql],

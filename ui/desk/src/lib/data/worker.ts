@@ -16,6 +16,7 @@
 import { parseDiscover, parseScreener, parseWatchlist } from './discover';
 import { parseMarketContext } from './market_context';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
+import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
 import {
   parseAutomation,
   parseBriefing,
@@ -66,6 +67,7 @@ import {
   type ReportOutcome,
   type ReportRequest,
   type RuntimeOutcome,
+  type InstrumentOutcome,
   type ToWorker,
   type TopicEnvelopes,
   type TopicId,
@@ -695,6 +697,48 @@ async function runtimeDetail(id: number, req: RuntimeRequest): Promise<void> {
   else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
 }
 
+/** §19 종목분석 — 주소 → 마지막 봉투와 ETag(최근 24건). 같은 종목·탭을 다시 열면 대부분 304. */
+const INSTRUMENT_CACHE_LIMIT = 24;
+const instrumentCache = new Map<string, { env: InstrumentEnvelope; etag: string | null }>();
+
+/** §19 종목분석 조회 모델 — 주제가 아니라 요청 때 한 번(재시도는 화면의 [다시 시도]). */
+async function instrument(id: number, req: InstrumentRequest): Promise<void> {
+  const path = instrumentPath(req);
+  const reply = (outcome: InstrumentOutcome) => scope.postMessage({ t: 'instrument', id, outcome });
+  const parse = (raw: unknown) => parseInstrument(req.kind, raw);
+  if (fixture !== null) {
+    const variant = fixture;
+    const f = await loadFixtures();
+    const golden = f.fixtureInstrument(variant, req);
+    if (golden === null) {
+      reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — ${f.FIXTURE_INSTRUMENT_SCOPE}`, path, retrying: false } });
+      return;
+    }
+    try {
+      reply({ kind: 'ready', env: parse(structuredClone(golden)) });
+    } catch (e) {
+      const message = e instanceof ContractError ? `계약 불일치 — ${e.message}` : errorText(e);
+      reply({ kind: 'error', error: { kind: 'contract', status: null, message, path, retrying: false } });
+    }
+    return;
+  }
+  const cached = instrumentCache.get(path) ?? null;
+  const got = await fetchOnce(path, parse, cached?.etag ?? null);
+  if (got.kind === 'error') {
+    reply({ kind: 'error', error: got.error });
+    return;
+  }
+  const entry = got.kind === 'ready' ? { env: got.value, etag: got.etag } : cached;
+  if (!entry) {
+    reply({ kind: 'error', error: { kind: 'http', status: 304, message: '캐시 없이 304 응답', path, retrying: false } });
+    return;
+  }
+  instrumentCache.delete(path);
+  instrumentCache.set(path, entry);
+  while (instrumentCache.size > INSTRUMENT_CACHE_LIMIT) instrumentCache.delete(instrumentCache.keys().next().value as string);
+  reply({ kind: 'ready', env: entry.env });
+}
+
 // ─────────────────────────────── 검색 ───────────────────────────────
 
 let searchCtrl: AbortController | null = null;
@@ -778,6 +822,9 @@ scope.addEventListener('message', (event) => {
       break;
     case 'runtime':
       void runtimeDetail(m.id, m.req);
+      break;
+    case 'instrument':
+      void instrument(m.id, m.req);
       break;
     case 'warm-dictionary':
       warmDictionary();

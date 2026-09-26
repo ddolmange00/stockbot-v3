@@ -1,0 +1,840 @@
+//! `ui.instrument_overview.v1` — the stored company analysis of one
+//! instrument, one tab at a time (`plan/UI.md` §19).
+//!
+//! Source: `data/observe/company_analysis/<M>_<S>.json`, the file the Python
+//! `/api/stock/analysis` route projects (`build_full_analysis_view`). The file
+//! is read whole and closed, then parsed: a file that cannot be read right
+//! now (contention with the writer's replace) is `503` with `Retry-After`; an
+//! absent file is `MISSING`; one that is not `company_analysis.v1` of this
+//! instrument is `UNREADABLE` — both `200` with `analysis: null` and why.
+//!
+//! What is carried is the stored facts only. The legacy view adds two blocks
+//! it computes when asked (`investment_sleeves`, `horizon_decision_scores`,
+//! `analyze_symbol.py`); they are not stored, and this surface does not
+//! compute them — they are `gaps[]`. Rule sentences are not carried:
+//! a disclosure's `summary_line` (a template, or the findings joined),
+//! `analysis_lenses` and the `filing_items` tags. A disclosure is shaped like
+//! a `ui.event_radar.v1` item (§15, four-step interpretation from the
+//! document only), so P-06 reads both the same way.
+//!
+//! Each block names the evidence section it rests on (`evidence_section`)
+//! and carries that section's `health` / `as_of`, and — when it is empty —
+//! the producer's own reason (`evidence.sections[].blank_reason`), or says
+//! the producer left none.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+
+use super::Instrument;
+use crate::legacy_import::SourceStatus;
+use crate::legacy_import::py::{fromisoformat_utc, kst_date, normalized_date, rfc3339_micros};
+use crate::surface_http::briefing::{NameIndex, passthrough, utc_time};
+use crate::surface_http::envelope::SourceFile;
+use crate::surface_http::runtime::{Answer, Refused};
+
+/// The schema the file must declare.
+const ANALYSIS_SCHEMA: &str = "company_analysis.v1";
+/// Disclosures on the overview tab (A3 "최신 핵심 공시").
+const LATEST_DISCLOSURES: usize = 4;
+
+/// The tab a request reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    /// 종합 (A3 · A4) + chart marks.
+    Overview,
+    /// 재무.
+    Financials,
+    /// 공시·뉴스.
+    News,
+    /// 수급·가격.
+    Flow,
+    /// 컨센서스.
+    Consensus,
+    /// 관계·섹터.
+    Relations,
+    /// 근거·품질.
+    Evidence,
+}
+
+impl Section {
+    /// `section` of a request (default `overview`), or `422`.
+    pub fn parse(raw: Option<&str>) -> Result<Section, Refused> {
+        Ok(match raw {
+            None | Some("overview") => Section::Overview,
+            Some("financials") => Section::Financials,
+            Some("news") => Section::News,
+            Some("flow") => Section::Flow,
+            Some("consensus") => Section::Consensus,
+            Some("relations") => Section::Relations,
+            Some("evidence") => Section::Evidence,
+            Some(other) => {
+                return Err(Refused::Invalid(
+                    "INVALID_SECTION",
+                    format!(
+                        "section {other} 은 overview·financials·news·flow·consensus·relations·evidence 가 아님"
+                    ),
+                ));
+            }
+        })
+    }
+
+    /// The wire name.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Section::Overview => "overview",
+            Section::Financials => "financials",
+            Section::News => "news",
+            Section::Flow => "flow",
+            Section::Consensus => "consensus",
+            Section::Relations => "relations",
+            Section::Evidence => "evidence",
+        }
+    }
+}
+
+/// The analysis file as one request read it.
+pub enum Stored {
+    /// No file.
+    Missing,
+    /// Present, not this instrument's `company_analysis.v1`.
+    Unreadable(String),
+    /// The parsed document.
+    Loaded(Map<String, Value>),
+}
+
+/// Repository-relative path of an instrument's analysis.
+pub fn relative_path(inst: &Instrument) -> String {
+    format!(
+        "data/observe/company_analysis/{}_{}.json",
+        inst.market, inst.symbol
+    )
+}
+
+/// Reads the file whole (then closes it) and checks its contract. `Err` is
+/// a read that failed this time — `503`, nothing kept.
+pub fn load(root: &Path, inst: &Instrument) -> Result<(Stored, SourceFile), Refused> {
+    let relative = relative_path(inst);
+    let path = root.join(&relative);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((
+                Stored::Missing,
+                SourceFile {
+                    name: "company_analysis",
+                    path: relative,
+                    mtime: None,
+                    status: SourceStatus::Missing,
+                    blank_reason: Some(missing_reason().to_string()),
+                },
+            ));
+        }
+        Err(error) => {
+            return Err(Refused::Unavailable(format!(
+                "종목분석 정본을 지금 읽을 수 없음 — {error}"
+            )));
+        }
+    };
+    let mtime = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(crate::legacy_import::system_time_us)
+        .and_then(rfc3339_micros);
+    let stored = match serde_json::from_slice::<Value>(&bytes) {
+        Err(error) => Stored::Unreadable(format!("JSON 아님 — {error}")),
+        Ok(Value::Object(doc)) => check(doc, inst),
+        Ok(_) => Stored::Unreadable("최상위가 객체가 아님".to_string()),
+    };
+    let (status, reason) = match &stored {
+        Stored::Unreadable(reason) => (SourceStatus::Unreadable, Some(reason.clone())),
+        _ => (SourceStatus::Ok, None),
+    };
+    Ok((
+        stored,
+        SourceFile {
+            name: "company_analysis",
+            path: relative,
+            mtime,
+            status,
+            blank_reason: reason,
+        },
+    ))
+}
+
+fn missing_reason() -> &'static str {
+    "저장된 종목분석 정본 없음 — 분석 생산은 Python 분석 워커 몫(화면의 분석 요청은 운영 명령 단계 뒤)"
+}
+
+fn check(doc: Map<String, Value>, inst: &Instrument) -> Stored {
+    let schema = doc.get("schema_version").and_then(Value::as_str);
+    if schema != Some(ANALYSIS_SCHEMA) {
+        return Stored::Unreadable(format!(
+            "schema_version {} — 이 표면은 {ANALYSIS_SCHEMA} 만 읽음",
+            schema.unwrap_or("없음")
+        ));
+    }
+    let identity = doc.get("identity").and_then(Value::as_object);
+    let market = identity
+        .and_then(|i| i.get("market"))
+        .and_then(Value::as_str);
+    let symbol = identity
+        .and_then(|i| i.get("symbol"))
+        .and_then(Value::as_str);
+    if market != Some(inst.market) || !symbol.is_some_and(|s| s.eq_ignore_ascii_case(&inst.symbol))
+    {
+        return Stored::Unreadable(format!(
+            "정본 신원 {}:{} 가 요청 {}:{} 와 다름",
+            market.unwrap_or("?"),
+            symbol.unwrap_or("?"),
+            inst.market,
+            inst.symbol
+        ));
+    }
+    Stored::Loaded(doc)
+}
+
+/// The analysis with its evidence sections indexed by name.
+pub struct Doc<'a> {
+    doc: &'a Map<String, Value>,
+    evidence: BTreeMap<&'a str, &'a Map<String, Value>>,
+    missing: Vec<&'a str>,
+}
+
+impl<'a> Doc<'a> {
+    /// Indexes `doc`.
+    pub fn new(doc: &'a Map<String, Value>) -> Doc<'a> {
+        let evidence = doc
+            .get("evidence")
+            .and_then(|e| e.get("sections"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .filter_map(|section| {
+                section
+                    .get("section")
+                    .or_else(|| section.get("source"))
+                    .and_then(Value::as_str)
+                    .map(|name| (name, section))
+            })
+            .collect();
+        let missing = doc
+            .get("missing_capabilities")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        Doc {
+            doc,
+            evidence,
+            missing,
+        }
+    }
+
+    /// A top-level key.
+    pub fn get(&self, key: &str) -> Option<&'a Value> {
+        self.doc.get(key).filter(|v| !v.is_null())
+    }
+
+    fn text(&self, key: &str) -> Value {
+        self.doc.get(key).cloned().unwrap_or(Value::Null)
+    }
+
+    /// `{value, evidence_section, health, as_of, note, blank_reason}` — the
+    /// value as stored (times normalized), and why it is empty when it is.
+    pub fn block(&self, key: &str, evidence: &str) -> Value {
+        let value = self.get(key).cloned();
+        let empty = match &value {
+            None => true,
+            Some(Value::Array(list)) => list.is_empty(),
+            Some(Value::Object(map)) => map.is_empty(),
+            Some(_) => false,
+        };
+        let section = self.evidence.get(evidence);
+        let producer_reason = section
+            .and_then(|s| s.get("blank_reason"))
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty());
+        let blank = empty.then(|| self.empty_reason(evidence, producer_reason));
+        json!({
+            "value": value.map(carried),
+            "evidence_section": evidence,
+            "health": section.and_then(|s| s.get("health")).cloned(),
+            "as_of": section.map_or(Value::Null, |s| time_value(s.get("as_of"))),
+            "note": if empty { Value::Null } else { producer_reason.map_or(Value::Null, |r| json!(r)) },
+            "blank_reason": blank,
+        })
+    }
+
+    fn empty_reason(&self, evidence: &str, producer: Option<&str>) -> String {
+        match (producer, self.missing.contains(&evidence)) {
+            (Some(reason), _) => reason.to_string(),
+            (None, true) => {
+                format!("생산자가 이 축({evidence})을 빠진 능력으로 적음 — 사유 문장 없음")
+            }
+            (None, false) if self.evidence.contains_key(evidence) => {
+                "분석 정본에 값 없음 — 근거 구획은 있으나 사유를 남기지 않음".to_string()
+            }
+            (None, false) => "분석 정본에 값 없음 — 이 축의 근거 구획도 없음".to_string(),
+        }
+    }
+}
+
+/// [`passthrough`] and the analysis' own `*_as_of` keys (`price_as_of`),
+/// which the shared time rule does not name: RFC 3339 UTC, or `null` and the
+/// object's `blank_reason` says why. A date-only value stays as written.
+fn carried(value: Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            Value::Object(map) => {
+                let mut reasons: Vec<String> = Vec::new();
+                for (key, item) in map.iter_mut() {
+                    match item {
+                        Value::String(text) if key.ends_with("_as_of") && text.len() > 10 => {
+                            match utc_time(text) {
+                                Ok(stamp) => *item = Value::String(stamp),
+                                Err(why) => {
+                                    reasons.push(format!("{key} {why}"));
+                                    *item = Value::Null;
+                                }
+                            }
+                        }
+                        Value::Array(_) | Value::Object(_) => walk(item),
+                        _ => {}
+                    }
+                }
+                if !reasons.is_empty() {
+                    let joined = match map.get("blank_reason").and_then(Value::as_str) {
+                        Some(existing) if !existing.is_empty() => {
+                            format!("{existing} · {}", reasons.join(" · "))
+                        }
+                        _ => reasons.join(" · "),
+                    };
+                    map.insert("blank_reason".into(), Value::String(joined));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut value = passthrough(value);
+    walk(&mut value);
+    value
+}
+
+/// An RFC 3339 UTC time, or `null` (an unparseable one too — the block's
+/// health still says what the producer judged).
+fn time_value(value: Option<&Value>) -> Value {
+    value
+        .and_then(Value::as_str)
+        .and_then(|text| utc_time(text).ok())
+        .map_or(Value::Null, Value::String)
+}
+
+fn https(value: Option<&Value>) -> Value {
+    match value.and_then(Value::as_str) {
+        Some(url) if url.starts_with("https://") => json!(url),
+        _ => Value::Null,
+    }
+}
+
+/// `(sort key µs, row)` rows, newest first, ties by id descending.
+fn newest_first(mut rows: Vec<(i64, String, Value)>) -> Vec<Value> {
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    rows.into_iter().map(|(_, _, row)| row).collect()
+}
+
+/// The instant a date-only row sorts at: that KST day's 00:00.
+fn date_key(date: Option<&str>) -> i64 {
+    date.and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map_or(i64::MIN, |d| {
+            d.and_utc().timestamp_micros() - 9 * 3_600_000_000
+        })
+}
+
+/// The instrument's disclosures as `ui.event_radar.v1` items, newest first.
+///
+/// A DART row (`source_revision` `dart:…`) carries only its receipt date —
+/// the producer writes `rcept_dt` as `T00:00:00+09:00`
+/// (`dart_analysis_loaders.py`) — so its `at` is `null` and the day is
+/// `filed_date`; a SEC row carries its acceptance instant.
+pub fn disclosure_items(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Vec<Value> {
+    let rows = doc
+        .get("disclosures")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .map(|row| disclosure_item(row, inst, name))
+        .collect();
+    newest_first(rows)
+}
+
+fn disclosure_item(
+    row: &Map<String, Value>,
+    inst: &Instrument,
+    name: &Value,
+) -> (i64, String, Value) {
+    let mut reasons: Vec<String> = Vec::new();
+    let revision = row
+        .get("source_revision")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let date_only = revision.starts_with("dart:");
+    let filed_raw = row.get("filed_at").and_then(Value::as_str);
+    let parsed = filed_raw.and_then(fromisoformat_utc);
+    let filed_date =
+        filed_raw.and_then(|t| normalized_date(Some(&json!(t.get(..10).unwrap_or_default()))));
+    let at = match (date_only, parsed) {
+        (true, _) => {
+            reasons.push("접수 시각 없음(DART 접수일만)".to_string());
+            Value::Null
+        }
+        (false, Some((micros, true))) => rfc3339_micros(micros).map_or(Value::Null, Value::String),
+        (false, Some((_, false))) => {
+            reasons.push("접수 시각에 시간대 없음".to_string());
+            Value::Null
+        }
+        (false, None) => {
+            if filed_raw.is_some() {
+                reasons.push("접수 시각 해석 불가".to_string());
+            }
+            Value::Null
+        }
+    };
+    let micros = at.as_str().and_then(fromisoformat_utc).map(|(m, _)| m);
+    let date = micros.and_then(kst_date).or_else(|| filed_date.clone());
+    let receipt = row
+        .get("receipt_no")
+        .and_then(Value::as_str)
+        .unwrap_or(revision);
+    let id = format!("DISC:{}:{receipt}", inst.market);
+    let source_name = revision
+        .split(':')
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase);
+    let url = https(row.get("source_url"));
+    if url.is_null() && row.get("source_url").is_some_and(|u| !u.is_null()) {
+        reasons.push("https 아닌 원문 URL 은 싣지 않음".to_string());
+    }
+    let findings: Vec<Value> = row
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| f.is_object())
+        .map(|f| carried(f.clone()))
+        .collect();
+    let mut interpretation_reasons: Vec<&str> = Vec::new();
+    let key_changes = if findings.is_empty() {
+        interpretation_reasons.push("원문 추출 사실 없음");
+        Value::Null
+    } else {
+        Value::Array(findings)
+    };
+    let meaning = match row.get("llm_digest").and_then(Value::as_object) {
+        Some(digest) => json!({
+            "text": digest.get("summary"),
+            "keywords": digest.get("keywords"),
+            "cited_finding_ids": digest.get("cited_finding_ids"),
+            "model": digest.get("model"),
+            "generated_at": time_value(digest.get("created_at")),
+            "basis": "DOCUMENT",
+        }),
+        None => {
+            interpretation_reasons.push("원문 AI 요약 없음");
+            Value::Null
+        }
+    };
+    interpretation_reasons.push("방향·리스크 판단 없음 — 생산자 미제공");
+    let title = row.get("title").cloned().unwrap_or(Value::Null);
+    let key = micros.unwrap_or_else(|| date_key(date.as_deref()));
+    let item = json!({
+        "id": id,
+        "type": "DISCLOSURE",
+        "market": inst.market,
+        "at": at,
+        "seen_at": null,
+        "date": date,
+        "filed_date": filed_date,
+        "title": title,
+        "source": {"name": source_name, "url": url},
+        "importance": null,
+        "classification": {
+            "category_label": null,
+            "form_label": row.get("form_type"),
+            "risk_level": row.get("risk_level"),
+        },
+        "symbols": [{"code": inst.symbol, "name": name, "market": inst.market}],
+        "interpretation": {
+            "what": title,
+            "key_changes": key_changes,
+            "meaning": meaning,
+            "direction_risk": null,
+            "status": null,
+            "document_status": row.get("document_status"),
+            "blank_reason": interpretation_reasons.join(" · "),
+        },
+        "ai_note": null,
+        "provider_text": null,
+        "reaction": null,
+        "blank_reason": if reasons.is_empty() { Value::Null } else { json!(reasons.join(" · ")) },
+    });
+    (key, receipt.to_string(), item)
+}
+
+/// The instrument's news as `ui.event_radar.v1` items (title and link only —
+/// no article body is collected), newest first.
+pub fn news_items(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Vec<Value> {
+    let rows = doc
+        .get("news")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .map(|row| {
+            let mut reasons = vec!["기사 본문 미수집 — 제목·링크만".to_string()];
+            let published = row.get("published_at").and_then(Value::as_str);
+            let micros = match published.map(fromisoformat_utc) {
+                Some(Some((micros, true))) => Some(micros),
+                Some(Some((_, false))) => {
+                    reasons.push("게시 시각에 시간대 없음".to_string());
+                    None
+                }
+                Some(None) => {
+                    reasons.push("게시 시각 해석 불가".to_string());
+                    None
+                }
+                None => None,
+            };
+            let url = https(row.get("url"));
+            if url.is_null() && row.get("url").is_some_and(|u| !u.is_null()) {
+                reasons.push("https 아닌 원문 URL 은 싣지 않음".to_string());
+            }
+            let revision = row
+                .get("source_revision")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let item = json!({
+                "id": format!("NEWS:{}:{revision}", inst.market),
+                "type": "NEWS",
+                "market": inst.market,
+                "at": micros.and_then(rfc3339_micros),
+                "seen_at": null,
+                "date": micros.and_then(kst_date),
+                "title": row.get("title"),
+                "source": {"name": row.get("source"), "url": url},
+                "importance": null,
+                "classification": null,
+                "symbols": [{"code": inst.symbol, "name": name, "market": inst.market}],
+                "interpretation": null,
+                "ai_note": null,
+                "provider_text": null,
+                "reaction": null,
+                "blank_reason": reasons.join(" · "),
+            });
+            (micros.unwrap_or(i64::MIN), revision, item)
+        })
+        .collect();
+    newest_first(rows)
+}
+
+fn identity_json(doc: &Doc<'_>) -> Value {
+    let Some(identity) = doc.get("identity").and_then(Value::as_object) else {
+        return Value::Null;
+    };
+    let pick = |key: &str| identity.get(key).cloned().unwrap_or(Value::Null);
+    json!({
+        "name": pick("name"),
+        "sector": pick("sector"),
+        "industry": pick("industry"),
+        "industry_code": pick("industry_code"),
+        "corp_class": pick("corp_class"),
+        "corp_code": pick("corp_code"),
+        "market_cap_krw": pick("market_cap_krw"),
+        "market_cap_usd": pick("market_cap_usd"),
+        "ceo_name": pick("ceo_name"),
+        "address": pick("address"),
+        "established_date": pick("established_date"),
+        "fiscal_month": pick("fiscal_month"),
+        "homepage_url": https(identity.get("homepage_url")),
+        "ir_url": https(identity.get("ir_url")),
+    })
+}
+
+fn meta_json(doc: &Doc<'_>) -> Value {
+    json!({
+        "analysis_id": doc.text("analysis_id"),
+        "revision": doc.text("revision"),
+        "evidence_set_id": doc.get("evidence").and_then(|e| e.get("evidence_set_id")).cloned(),
+        "pit_cutoff": time_value(doc.get("pit_cutoff")),
+        "schema_version": doc.text("schema_version"),
+    })
+}
+
+fn gap(field: &str, reason: &str) -> Value {
+    json!({"field": field, "reason": reason})
+}
+
+/// The two legacy view blocks this surface does not compute.
+fn computed_gaps() -> Vec<Value> {
+    vec![
+        gap(
+            "horizon_decision_scores",
+            "지평 점수 — 정본에 저장되지 않음(legacy 화면이 요청 때 Python 으로 계산) · Rust 표면은 계산하지 않음",
+        ),
+        gap(
+            "investment_sleeves",
+            "슬리브 신호·반대 근거 — 정본에 저장되지 않음(legacy 화면이 요청 때 Python 으로 계산) · Rust 표면은 계산하지 않음",
+        ),
+    ]
+}
+
+fn overview_body(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Value {
+    let disclosures = disclosure_items(doc, inst, name);
+    let marks: Vec<Value> = disclosures
+        .iter()
+        .map(|item| {
+            json!({
+                "id": item["id"],
+                "date": item["date"],
+                "title": item["title"],
+                "risk_level": item["classification"]["risk_level"],
+            })
+        })
+        .collect();
+    let technicals = doc.get("technicals").and_then(Value::as_object);
+    let week52 = match technicals {
+        Some(t) => json!({
+            "high": t.get("high_252"),
+            "low": t.get("low_252"),
+            "price": t.get("price"),
+            "as_of": time_value(t.get("as_of")),
+            "blank_reason": null,
+        }),
+        None => json!({
+            "high": null, "low": null, "price": null, "as_of": null,
+            "blank_reason": "52주 고저 — 분석 정본에 기술지표(technicals) 없음",
+        }),
+    };
+    let piotroski = doc.get("piotroski").and_then(Value::as_object).map_or_else(
+        || {
+            json!({"f_score": null, "coverage": null, "current_period": null, "prior_period": null,
+                  "blank_reason": doc.block("piotroski", "fundamentals")["blank_reason"]})
+        },
+        |p| {
+            json!({
+                "f_score": p.get("f_score"),
+                "coverage": p.get("coverage"),
+                "current_period": p.get("current_period"),
+                "prior_period": p.get("prior_period"),
+                "blank_reason": null,
+            })
+        },
+    );
+    let business = doc
+        .get("business_facts")
+        .and_then(Value::as_array)
+        .and_then(|list| list.first())
+        .and_then(Value::as_object)
+        .map_or_else(
+            || json!({"text": null, "source_url": null, "blank_reason": doc.block("business_facts", "business")["blank_reason"]}),
+            |fact| json!({"text": fact.get("text"), "source_url": https(fact.get("source_url")), "blank_reason": null}),
+        );
+    let mut gaps = computed_gaps();
+    gaps.push(gap(
+        "week52_position",
+        "52주 위치(%) — 생산자 미제공 · 화면·표면은 계산하지 않음(고저 원값만)",
+    ));
+    let snapshot = doc.get("market_snapshot").and_then(Value::as_object);
+    let flow_null = snapshot.is_none_or(|s| {
+        s.get("foreign_net_buy_krw").is_none_or(Value::is_null)
+            && s.get("institution_net_buy_krw").is_none_or(Value::is_null)
+    });
+    if flow_null {
+        gaps.push(gap(
+            "investor_today",
+            "외국인·기관 오늘 순매수 — 분석 정본 값 없음(국장 투자자 수급 원천 미배선 · 미장 등가 원장 없음)",
+        ));
+    }
+    json!({
+        "snapshot": doc.block("market_snapshot", "price_bars"),
+        "valuation": doc.block("valuation", "fundamentals"),
+        "derived": doc.block("derived_metrics", "derived_metrics"),
+        "technicals": doc.block("technicals", "price_bars"),
+        "week52": week52,
+        "piotroski": piotroski,
+        "business_summary": business,
+        "latest_disclosures": disclosures.iter().take(LATEST_DISCLOSURES).cloned().collect::<Vec<_>>(),
+        "disclosure_total": disclosures.len(),
+        "disclosure_marks": marks,
+        "gaps": gaps,
+    })
+}
+
+fn relations_body(doc: &Doc<'_>) -> Value {
+    let identity = doc.get("identity").and_then(Value::as_object);
+    let cap = doc
+        .get("derived_metrics")
+        .and_then(|d| d.get("market_cap"))
+        .and_then(Value::as_object);
+    let from = |map: Option<&Map<String, Value>>, key: &str| {
+        map.and_then(|m| m.get(key)).cloned().unwrap_or(Value::Null)
+    };
+    let governance = doc.get("governance").and_then(Value::as_object);
+    let holders = governance.and_then(|g| g.get("major_holders")).cloned();
+    json!({
+        "sector": {
+            "sector": from(identity, "sector"),
+            "industry": from(identity, "industry"),
+            "industry_code": from(identity, "industry_code"),
+            "sector_rank": from(cap, "sector_rank"),
+            "sector_peer_count": from(cap, "sector_peer_count"),
+            "rank_asof": from(cap, "rank_asof"),
+            "rank_blank_reason": if cap.is_none() {
+                json!("섹터 시총 순위 — 분석 정본에 없음(미장 시총은 USD 로 identity 에만)")
+            } else {
+                from(cap, "rank_blank_reason")
+            },
+        },
+        "major_holders": {
+            "value": holders.map(carried),
+            "evidence_section": "governance",
+            "blank_reason": if governance.is_none() {
+                json!(doc.block("governance", "governance")["blank_reason"])
+            } else {
+                Value::Null
+            },
+        },
+        "graph": null,
+        "graph_blank_reason": "관계망(같은 섹터·지분 겹침·같은 뉴스·같은 ETF) 조회 모델 없음 — 지도·자료실 단계의 관계망 모델이 생산",
+        "peers": null,
+        "peers_blank_reason": "섹터 동료 표 조회 모델 없음 — 지도·자료실 단계의 섹터 모델이 생산",
+    })
+}
+
+fn evidence_body(doc: &Doc<'_>) -> Value {
+    let sections: Vec<Value> = doc
+        .get("evidence")
+        .and_then(|e| e.get("sections"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|s| carried(s.clone()))
+        .collect();
+    let detail = |key: &str| {
+        doc.get(key)
+            .and_then(|v| v.get("blank_reasons"))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    json!({
+        "pit_cutoff": time_value(doc.get("pit_cutoff")),
+        "sections": sections,
+        "missing_capabilities": doc.missing,
+        "detail_blank_reasons": {
+            "derived_metrics": detail("derived_metrics"),
+            "governance": detail("governance"),
+        },
+    })
+}
+
+/// The body of one tab.
+pub fn body(doc: &Doc<'_>, inst: &Instrument, name: &Value, section: Section) -> Value {
+    match section {
+        Section::Overview => overview_body(doc, inst, name),
+        Section::Financials => json!({
+            "periods": doc.block("financial_periods", "fundamentals"),
+            "valuation": doc.block("valuation", "fundamentals"),
+            "piotroski": doc.block("piotroski", "fundamentals"),
+            "business_facts": doc.block("business_facts", "business"),
+        }),
+        Section::News => {
+            let disclosures = disclosure_items(doc, inst, name);
+            let news = news_items(doc, inst, name);
+            let mut d = doc.block("disclosures", "disclosures");
+            let mut n = doc.block("news", "news");
+            for (block, items) in [(&mut d, disclosures), (&mut n, news)] {
+                if let Value::Object(map) = block {
+                    map.remove("value");
+                    map.insert("total".into(), json!(items.len()));
+                    map.insert("items".into(), Value::Array(items));
+                }
+            }
+            json!({"disclosures": d, "news": n})
+        }
+        Section::Flow => json!({
+            "supply_snapshot": doc.block("supply_snapshot", "ownership"),
+            "investor_flow": doc.block("investor_flow", "investor_flow"),
+            "short_interest": doc.block("short_interest", "short"),
+            "short_flow": doc.block("short_flow", "short_flow"),
+            "credit_balance": doc.block("credit_balance", "credit_balance"),
+            "institutional_ownership": doc.block("institutional_ownership", "institutional_ownership"),
+            "governance": doc.block("governance", "governance"),
+        }),
+        Section::Consensus => json!({
+            "consensus": doc.block("consensus", "consensus"),
+            "upcoming_earnings": doc.block("upcoming_earnings", "earnings_event"),
+            "us_research": doc.block("us_research", "us_research"),
+        }),
+        Section::Relations => relations_body(doc),
+        Section::Evidence => evidence_body(doc),
+    }
+}
+
+/// The dictionary name of the instrument (`null` + why when it has none).
+pub fn dictionary_name(names: &NameIndex, inst: &Instrument) -> (Value, Value) {
+    match names.resolve(Some(inst.market), &inst.symbol) {
+        Ok((name, _)) => (json!(name), Value::Null),
+        Err(reason) => (Value::Null, json!(reason)),
+    }
+}
+
+/// `ui.instrument_overview.v1`.
+pub fn read(root: &Path, names: &NameIndex, inst: &Instrument, section: Section) -> Answer {
+    let (stored, file) = load(root, inst)?;
+    let (name, name_reason) = dictionary_name(names, inst);
+    let (analysis, identity, body_value, blank) = match &stored {
+        Stored::Loaded(map) => {
+            let doc = Doc::new(map);
+            (
+                meta_json(&doc),
+                identity_json(&doc),
+                body(&doc, inst, &name, section),
+                Value::Null,
+            )
+        }
+        Stored::Missing => (
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            json!(missing_reason()),
+        ),
+        Stored::Unreadable(reason) => (
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            json!(format!("종목분석 정본을 읽을 수 없음 — {reason}")),
+        ),
+    };
+    Ok((
+        json!({
+            "market": inst.market,
+            "symbol": inst.symbol,
+            "section": section.code(),
+            "name": name,
+            "name_blank_reason": name_reason,
+            "analysis": analysis,
+            "identity": identity,
+            "body": body_value,
+            "blank_reason": blank,
+        }),
+        vec![file],
+    ))
+}

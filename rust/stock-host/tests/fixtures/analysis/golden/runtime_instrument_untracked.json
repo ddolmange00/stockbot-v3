@@ -1,0 +1,82 @@
+{
+  "data": {
+    "closed": [],
+    "closed_positions": 0,
+    "closed_total_count": 0,
+    "gaps": [
+      {
+        "field": "current_price",
+        "reason": "종목 현재가 — 러너가 게시하지 않음(시세 조회 모델 없음)"
+      },
+      {
+        "field": "entry_distance_pct",
+        "reason": "진입까지 거리 — 현재가 생산자 없음 · 표면·화면은 계산하지 않음"
+      },
+      {
+        "field": "entry_band",
+        "reason": "진입 밴드 — 러너 시나리오는 진입 가격 하나"
+      },
+      {
+        "field": "unrealized_pnl",
+        "reason": "평가 손익 — 러너가 게시하지 않음"
+      },
+      {
+        "field": "r_multiple",
+        "reason": "R 배수 — 러너가 게시하지 않음"
+      },
+      {
+        "field": "scenario_revisions",
+        "reason": "시나리오 개정 이력 — 후보 기록은 최신 시나리오 하나만 보관"
+      },
+      {
+        "field": "evaluation_request",
+        "reason": "시나리오 평가 요청 — 쓰기 명령은 운영 명령 단계(명령 확인 모달) 뒤"
+      },
+      {
+        "field": "manual_position",
+        "reason": "실계좌(Toss) 보유 — Rust 표면에 계좌 조회 모델 없음"
+      }
+    ],
+    "instrument_ids": [],
+    "market": "KR",
+    "name": "카카오",
+    "name_blank_reason": null,
+    "no_trades": [],
+    "no_trades_total_count": 0,
+    "open": [],
+    "positions": [],
+    "row_defects": [],
+    "runtime_source": {
+      "blank_reason": null,
+      "kind": "RUNTIME",
+      "status": "READY"
+    },
+    "scenario_blank_reason": "배포 설정에 KR 035720 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)",
+    "scenario_cards": [],
+    "scenario_cards_total_count": 0,
+    "symbol": "035720",
+    "timeline": [],
+    "tracked": false,
+    "tracked_blank_reason": "배포 설정에 KR 035720 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    }
+  ]
+}

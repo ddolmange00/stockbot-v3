@@ -1,0 +1,308 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_4af408efd5ce955cf9ab5781",
+      "evidence_set_id": "evidence_d629c61ecfdce373dbf2876d",
+      "pit_cutoff": "2026-09-22T23:17:48.285539Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "business_facts": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": null,
+        "evidence_section": "business",
+        "health": "LIVE",
+        "note": null,
+        "value": [
+          {
+            "receipt_no": "20260310002820",
+            "source_revision": "dart_business_sentence_9a1030b28307e4a7dc7b1a53",
+            "text": "당사는 본사를 거점으로 한국과 DX 부문 산하 해외 9개 지역총괄 및 DS 부문 산하 해외 5개 지역총괄의 생산ㆍ판매법인, SDC 및 Harman 산하 종속기업 등 308개의 종속기업으로 구성된 글로벌 전자 기업입니다."
+          },
+          {
+            "receipt_no": "20260310002820",
+            "source_revision": "dart_business_sentence_dfeeadab32c18ffc8967cfa1",
+            "text": "지역별로 보면, 국내에서는 DX 부문 및 DS 부문 등을 총괄하는 본사와 34개의 종속기업이 사업을 운영하고 있습니다."
+          }
+        ]
+      },
+      "periods": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": null,
+        "evidence_section": "fundamentals",
+        "health": "LIVE",
+        "note": null,
+        "value": [
+          {
+            "bonds_payable": 7134000000.0,
+            "capital_stock": 897514000000.0,
+            "cash_and_equivalents": 57856378000000.0,
+            "cash_flow_basis": "ANNUAL",
+            "coverage": 0.9411764705882352,
+            "currency": "KRW",
+            "current_ratio_pct": 232.7614645009478,
+            "debt_ratio_pct": 29.93712690499687,
+            "eps": 6605.0,
+            "fiscal_quarter": null,
+            "fiscal_year": 2025,
+            "free_cash_flow": null,
+            "gross_margin_pct": 39.37892286557561,
+            "income_basis": "ANNUAL",
+            "interest_coverage": 92.8215166159283,
+            "interest_paid": 469730000000.0,
+            "long_term_borrowings": 6479517000000.0,
+            "net_debt": -101759768000000.0,
+            "net_income": 45206805000000.0,
+            "net_income_yoy_pct": 31.219251750098277,
+            "operating_cash_flow": 85315148000000.0,
+            "operating_profit": 43601051000000.0,
+            "operating_profit_yoy_pct": 33.230773574533075,
+            "period": "2025FY",
+            "period_type": "ANNUAL",
+            "proxy_fields": [],
+            "revenue": 333605938000000.0,
+            "revenue_yoy_pct": 10.880093313642895,
+            "roa_pct": 8.360219954531726,
+            "short_term_borrowings": 17574980000000.0,
+            "short_term_financial_assets": 67965021000000.0,
+            "source_revision": "dart:20260310002820:11011:CONSOLIDATED",
+            "statement_scope": "CONSOLIDATED",
+            "total_assets": 566942110000000.0,
+            "total_equity": 436320337000000.0,
+            "total_liabilities": 130621773000000.0,
+            "unit": 1
+          },
+          {
+            "bonds_payable": 14530000000.0,
+            "capital_stock": 897514000000.0,
+            "cash_and_equivalents": 53705579000000.0,
+            "cash_flow_basis": "ANNUAL",
+            "coverage": 0.9411764705882352,
+            "currency": "KRW",
+            "current_ratio_pct": 243.29933623533063,
+            "debt_ratio_pct": 27.931897811908623,
+            "eps": 4950.0,
+            "fiscal_quarter": null,
+            "fiscal_year": 2024,
+            "free_cash_flow": null,
+            "gross_margin_pct": 37.99258547776552,
+            "income_basis": "ANNUAL",
+            "interest_coverage": 48.47938594087244,
+            "interest_paid": 675049000000.0,
+            "long_term_borrowings": 3935860000000.0,
+            "net_debt": -95492019000000.0,
+            "net_income": 34451351000000.0,
+            "net_income_yoy_pct": 122.45191804792374,
+            "operating_cash_flow": 72982621000000.0,
+            "operating_profit": 32725961000000.0,
+            "operating_profit_yoy_pct": 398.3414131557661,
+            "period": "2024FY",
+            "period_type": "ANNUAL",
+            "proxy_fields": [],
+            "revenue": 300870903000000.0,
+            "revenue_yoy_pct": 16.195311176612968,
+            "roa_pct": 7.100165812975108,
+            "short_term_borrowings": 13172504000000.0,
+            "short_term_financial_assets": 58909334000000.0,
+            "source_revision": "dart:20250311001085:11011:CONSOLIDATED",
+            "statement_scope": "CONSOLIDATED",
+            "total_assets": 514531948000000.0,
+            "total_equity": 402192070000000.0,
+            "total_liabilities": 112339878000000.0,
+            "unit": 1
+          },
+          {
+            "bonds_payable": 537618000000.0,
+            "capital_stock": 897514000000.0,
+            "cash_and_equivalents": 69080893000000.0,
+            "cash_flow_basis": "ANNUAL",
+            "coverage": 0.9411764705882352,
+            "currency": "KRW",
+            "current_ratio_pct": 258.76647522488673,
+            "debt_ratio_pct": 25.35983733846436,
+            "eps": 2131.0,
+            "fiscal_quarter": null,
+            "fiscal_year": 2023,
+            "free_cash_flow": null,
+            "gross_margin_pct": 30.33454888189257,
+            "income_basis": "ANNUAL",
+            "interest_coverage": 7.774412181495955,
+            "interest_paid": 844691000000.0,
+            "long_term_borrowings": 3724850000000.0,
+            "net_debt": -80394748000000.0,
+            "net_income": 15487100000000.0,
+            "net_income_yoy_pct": -72.17256877694692,
+            "operating_cash_flow": 44137427000000.0,
+            "operating_profit": 6566976000000.0,
+            "operating_profit_yoy_pct": -84.86056662308712,
+            "period": "2023FY",
+            "period_type": "ANNUAL",
+            "proxy_fields": [],
+            "revenue": 258935494000000.0,
+            "revenue_yoy_pct": -14.325404881875926,
+            "roa_pct": 3.425097400260487,
+            "short_term_borrowings": 7114601000000.0,
+            "short_term_financial_assets": 22690924000000.0,
+            "source_revision": "dart:20240312000736:11011:CONSOLIDATED",
+            "statement_scope": "CONSOLIDATED",
+            "total_assets": 455905980000000.0,
+            "total_equity": 363677865000000.0,
+            "total_liabilities": 92228115000000.0,
+            "unit": 1
+          },
+          {
+            "bonds_payable": 7668000000.0,
+            "capital_stock": 897514000000.0,
+            "cash_and_equivalents": 92916382000000.0,
+            "cash_flow_basis": "QUARTER_3M",
+            "coverage": 0.9411764705882352,
+            "currency": "KRW",
+            "current_ratio_pct": 282.9667380301115,
+            "debt_ratio_pct": 31.10095471631653,
+            "eps": 10849.0,
+            "fiscal_quarter": 2,
+            "fiscal_year": 2026,
+            "free_cash_flow": null,
+            "gross_margin_pct": 69.56331177000139,
+            "income_basis": "QUARTER_3M",
+            "interest_coverage": 968.0611390556548,
+            "interest_paid": 92445000000.0,
+            "long_term_borrowings": 7485103000000.0,
+            "net_debt": -168750136000000.0,
+            "net_income": 71624461000000.0,
+            "net_income_yoy_pct": 1299.8899819894125,
+            "operating_cash_flow": 105081086000000.0,
+            "operating_profit": 89492412000000.0,
+            "operating_profit_yoy_pct": 1813.843479666736,
+            "period": "2026 반기",
+            "period_type": "QUARTERLY",
+            "proxy_fields": [],
+            "revenue": 171499470000000.0,
+            "revenue_yoy_pct": 129.99589747740927,
+            "roa_pct": 10.79964403441954,
+            "short_term_borrowings": 13710121000000.0,
+            "short_term_financial_assets": 97036646000000.0,
+            "source_revision": "dart:20260814003699:11012:CONSOLIDATED",
+            "statement_scope": "CONSOLIDATED",
+            "total_assets": 759480516000000.0,
+            "total_equity": 579309676000000.0,
+            "total_liabilities": 180170840000000.0,
+            "unit": 1
+          }
+        ]
+      },
+      "piotroski": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": null,
+        "evidence_section": "fundamentals",
+        "health": "LIVE",
+        "note": null,
+        "value": {
+          "cfo_proxy_used": false,
+          "components": [
+            [
+              "ni_positive",
+              true
+            ],
+            [
+              "cfo_positive",
+              true
+            ],
+            [
+              "roa_increase",
+              true
+            ],
+            [
+              "cfo_gt_ni",
+              true
+            ],
+            [
+              "leverage_decrease",
+              false
+            ],
+            [
+              "current_ratio_increase",
+              false
+            ],
+            [
+              "no_new_issuance",
+              true
+            ],
+            [
+              "gross_margin_increase",
+              true
+            ],
+            [
+              "asset_turnover_increase",
+              true
+            ]
+          ],
+          "coverage": 9,
+          "current_period": "2025FY",
+          "f_score": 7,
+          "fundamentals_revision": "dart:20260310002820:11011:CONSOLIDATED",
+          "missing_components": [],
+          "prior_period": "2024FY",
+          "source": "dart_annual_pair"
+        }
+      },
+      "valuation": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": null,
+        "evidence_section": "fundamentals",
+        "health": "LIVE",
+        "note": null,
+        "value": {
+          "as_of": "2026-09-22T22:00:42.926563Z",
+          "bps": null,
+          "bps_source": null,
+          "eps": 6605.0,
+          "fundamentals_revision": "dart:20260310002820:11011:CONSOLIDATED",
+          "interest_coverage": 92.8215166159283,
+          "kis_reference_pbr": null,
+          "net_debt": -101759768000000.0,
+          "pbr": null,
+          "pbr_reference_deviation_pct": null,
+          "pbr_reference_mismatch": null,
+          "pbr_source": null,
+          "per": 41.86222558667676,
+          "price": 276500.0,
+          "price_revision": "bars_5a04d109dcd099adf40ac184",
+          "shares_basis": null,
+          "shares_outstanding": null
+        }
+      }
+    },
+    "identity": {
+      "address": "경기도 수원시 영통구  삼성로 129 (매탄동)",
+      "ceo_name": "전영현, 노태문",
+      "corp_class": "Y",
+      "corp_code": "00126380",
+      "established_date": "1969-01-13",
+      "fiscal_month": 12,
+      "homepage_url": "https://www.samsung.com/sec",
+      "industry": null,
+      "industry_code": "264",
+      "ir_url": null,
+      "market_cap_krw": 1616496000000000.0,
+      "market_cap_usd": null,
+      "name": "삼성전자",
+      "sector": "전기·전자"
+    },
+    "market": "KR",
+    "name": "삼성전자",
+    "name_blank_reason": null,
+    "section": "financials",
+    "symbol": "005930"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/KR_005930.json",
+      "status": "OK"
+    }
+  ]
+}

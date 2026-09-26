@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * P-01 종목 퀵 드로어 — 단계 3에서 ui.symbol_quick.v1 로 채운다. 지금은 빈 드로어 + 계획 내용·동작 자리.
+   * P-01 종목 퀵 드로어(§6) — 본문은 §19 ui.symbol_quick.v1 한 번 요청(SymbolQuick, 지연 로드). 동작 단추는 여기.
+   * 비교(P-09 — 단계 4)·관심 추가(P-11 — 명령 계약 뒤)는 자리만.
    * 이름은 종목 사전(ui.symbol_dictionary.v1)에서만 찾고, 없으면 코드만 적는다.
    */
   import { desk, lookupSymbol, type LookupResult } from '../../data/client.svelte';
@@ -52,6 +53,10 @@
     router.navigate(analysisPath(market, code));
   }
 
+  // §19 본문(ui.symbol_quick.v1 · 미니 차트)은 처음 열 때 받는다 — 셸 첫 청크에 차트 코드가 섞이지 않게.
+  let quick: Promise<typeof import('./SymbolQuick.svelte')> | null = null;
+  const quickModule = () => (quick ??= import('./SymbolQuick.svelte'));
+
   function openGraph() {
     overlays.close(entry.id, false);
     router.navigate('/atlas/graph');
@@ -73,15 +78,15 @@
     </span>
   {/snippet}
 
-  <p class="stage"><span class="chip">단계 3에서 연결</span> P-01 종목 퀵 드로어 — ui.symbol_quick.v1 한 번 요청(목표 20KB 이내)</p>
-  <ol class="plan">
-    <li><b>① 머리</b> 한글명·코드·거래소·섹터 칩·현재가·등락·세션·as-of</li>
-    <li><b>② 미니 차트</b> 60일 + 봇 레벨</li>
-    <li><b>③ 봇 좌표</b> 후보 등급·시나리오 상태·보유 여부·오늘 최근 이벤트 1</li>
-    <li><b>④ 해석 3줄</b> 최신 핵심 공시 4단 또는 지평 점수</li>
-    <li><b>⑤ 최근 이벤트 3</b></li>
-    <li><b>⑥ 관계 상위 3</b></li>
-  </ol>
+  {#if market === 'KR' || market === 'US'}
+    {#await quickModule() then m}
+      <m.default {market} {code} />
+    {:catch e}
+      <p class="stage">P-01 본문을 불러오지 못했습니다 — {e instanceof Error ? e.message : String(e)}</p>
+    {/await}
+  {:else}
+    <p class="stage">시장 {market} — 종목 퀵 조회는 국장(KR)·미장(US)만</p>
+  {/if}
 
   {#snippet footer()}
     <div class="actions">
@@ -119,33 +124,6 @@
     font-size: var(--fs-14);
     color: var(--ink2);
     margin-bottom: 16px;
-  }
-
-  .chip {
-    font-size: var(--fs-12);
-    color: var(--accent);
-    background: var(--accent-soft);
-    border-radius: var(--r-chip);
-    padding: 4px 8px;
-  }
-
-  .plan {
-    display: grid;
-    gap: 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .plan li {
-    padding: 10px 0;
-    border-bottom: 1px solid var(--line);
-    font-size: var(--fs-14);
-    color: var(--ink2);
-  }
-
-  .plan b {
-    font-weight: 600;
-    color: var(--ink);
-    margin-right: 8px;
   }
 
   .actions {

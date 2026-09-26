@@ -1349,3 +1349,69 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 슬리브 목표 비중 · 섹터 귀속 · 운용 규율(슬리브 규율 · 전이 트리거) — 러너 배포 설정·패키지에 항목 없음.
 - 닫힌 로트의 `position_state` 가 러너에서 CLOSED 로 남는지는 실데이터로 아직 확인 못 함(골든은 그 행이 없어 슬리브·1R 이 `null` + 사유).
 - legacy 연구 지표(R1·R2·R3)는 Python 장부 기준이라 가져오지 않았다 — Rust 러너 기준 생산자가 생기면 같은 칸에 싣는다.
+
+## 19 단계 3 계약 — 종목분석 조회 모델 v1 (정본: 이 절 · 2026-09-26)
+
+> 원천 세 가지를 한 종목으로 묶는다 — 저장 분석 정본(`LEGACY_IMPORT`, Python 분석 워커가 쓴 `data/observe/company_analysis/<M>_<S>.json`) · lake 완료 일봉(`data/lake/canonical/bars/market=<M>/tf=D1`, 커밋 세대 읽기) · Rust Shadow 러너 사실(`RUNTIME`, §16 읽기 전용 어댑터). 국장·미장 같은 배치·같은 깊이. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 상속한다. 모두 **요청 때 읽는다**(async 스레드 밖, 쓰기·쓰기 잠금·프로세스 기동 0) — 종목 수만큼 미리 물질화하지 않는다.
+
+| 주소 | 조회 모델 | 원천(`source.kind`) | 쓰는 곳 |
+|---|---|---|---|
+| `GET /api/v1/instrument?market=&symbol=&section=overview\|financials\|news\|flow\|consensus\|relations\|evidence` | `ui.instrument_overview.v1` | 분석 정본(`LEGACY_IMPORT`) | 고정 머리 · 종합 A3·A4 · 차트 탭 기술지표·공시 핀 · 재무 · 공시·뉴스 · 수급·가격 · 컨센서스 · 관계·섹터 · 근거·품질 · P-06 |
+| `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=1–1000, 기본 731]` | `ui.instrument_chart.v1` | lake 일봉(`LEGACY_IMPORT` — `ui.market_context.v1` 과 같은 lake 읽기) | 종합 A1 · 차트 탭 |
+| `GET /api/v1/runtime/instrument?market=&symbol=` | `ui.runtime_instrument.v1` | 러너(`RUNTIME`) | 머리 봇 좌표 · A2 시나리오 A·B·C · A5 · 시나리오 탭 · 차트 레벨 |
+| `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | 세 원천(`COMPOSITE`) | P-01 종목 퀵 드로어(한 번 요청) |
+
+§11 목록과의 대응: `ui.instrument_overview.v1`(탭별 요청) · `ui.instrument_chart.v1` · `ui.symbol_quick.v1` 은 이름 그대로, A2 의 `ui.scenario_detail.v1` 자리는 러너 원천 `ui.runtime_instrument.v1`(§16 과 같은 `runtime_*` 계열), `ui.relationship_graph.v1` 은 이 단계에서 만들지 않는다(관계·섹터 탭은 공백 줄).
+
+요청 규칙: `market` = `KR`·`US`, `symbol` = 생산자 파일 문법(`[A-Za-z0-9._-]`, `.` 로 시작 금지, 1–16자, 대문자로) — 어긋나면 422. `section`·`tf`(`D1` 만)·`limit` 도 어휘 밖이면 422. 정본이 없거나 lake 에 봉이 없거나 러너 유니버스 밖 종목은 **200 + 사유**(404 아님 — 화면이 칸이 비는 이유를 말해야 한다). 정본 파일을 지금 읽을 수 없으면(생산자 교체와 경합) 503 + `Retry-After: 1`, 러너 DB 를 지금 읽을 수 없으면 §16 과 같이 503.
+
+공통 규칙(이번 추가):
+
+- **정본은 통째로 읽고 바로 닫은 뒤 파싱**(§15 D11 과 같은 이유 — 생산자 `os.replace` 가 열린 파일을 만나지 않게). `schema_version == company_analysis.v1` 이고 `identity.market/symbol` 이 요청과 같아야 한다 — 아니면 `UNREADABLE` + 사유, `analysis: null`.
+- **저장된 사실만.** legacy `/api/stock/analysis` 가 요청 때 Python 으로 계산해 붙이던 `horizon_decision_scores`(지평 점수) · `investment_sleeves`(슬리브 신호·반대 근거)는 정본에 저장되지 않는다 — Rust 표면도 계산하지 않고 `gaps[]` 로 싣는다. 규칙 문장(공시 `summary_line` · `analysis_lenses` · `filing_items` 태그)은 싣지 않는다(§15 "템플릿 문장은 어떤 응답에도").
+- **구획 = Block** `{value, evidence_section, health, as_of, note, blank_reason}` — 값은 정본 원문(시각 키는 RFC3339 UTC 로, `*_as_of` 포함), `evidence_section` = 그 값이 기대는 정본 근거 구획(`evidence.sections[].section`), `health`·`as_of` = 그 구획의 생산자 판정. 값이 비면 사유 = 생산자 `blank_reason` 원문 → 없으면 "빠진 능력으로 적음" → "근거 구획은 있으나 사유 없음" → "근거 구획도 없음" 순. 값이 있을 때의 생산자 메모는 `note`. 새 낡음 임계는 만들지 않는다(생산자 `health == STALE` 만).
+- 근거 구획 매핑: identity→`identity` · 사업 사실→`business` · 기간 재무·밸류에이션·피오트로스키→`fundamentals` · 공시→`disclosures` · 가격 스냅숏·기술지표→`price_bars` · 뉴스→`news` · 투자자 순매수(`supply_snapshot`)→`ownership` · 공매도 잔고→`short` · 컨센서스→`consensus` · 투자자별 흐름→`investor_flow` · 공매도·대차 흐름→`short_flow` · 파생 지표→`derived_metrics` · 지배구조→`governance` · 신용잔고→`credit_balance` · 기관 보유→`institutional_ownership` · 실적 일정→`earnings_event` · 미국 리서치→`us_research`.
+- **공시·뉴스 행 = §15 `ui.event_radar.v1` 사건 행 모양**(같은 가드·같은 4단 규칙): `id` = `DISC:<M>:<접수번호>` · `NEWS:<M>:<source_revision>`, 무엇 = 제목 · 핵심 변화 = `findings[]`(근거·위치 동봉) · 의미 = `llm_digest.summary`(원문 AI 요약, `basis:"DOCUMENT"`) · 방향·리스크 = `null`(생산자 미제공). 분류 칩 = `form_type`·`risk_level`(해석 아님). **DART 행은 접수일만**(`source_revision` `dart:…` — 생산자가 `rcept_dt` 를 `T00:00:00+09:00` 로 적는다) → `at: null` + `filed_date` + 사유, SEC 행은 접수 시각. 뉴스는 기사 본문을 모으지 않아 `interpretation: null` + "기사 본문 미수집 — 제목·링크만". URL 은 https 만. 정렬 = 최신 먼저(시각, 없으면 그 날 KST 0시), 같으면 id 내림차순 — 화면은 순서를 바꾸지 않는다(거르기만).
+- 종목명은 §14 사전 조인(`name` + `name_blank_reason`), 머리는 사전 → 서버 조인 → 정본 `identity.name` 순.
+
+모델별 필드:
+
+- `ui.instrument_overview.v1` — `market · symbol · section · name · name_blank_reason · analysis{analysis_id, revision, evidence_set_id, pit_cutoff, schema_version} · identity{name, sector, industry, industry_code, corp_class, corp_code, market_cap_krw, market_cap_usd, ceo_name, address, established_date, fiscal_month, homepage_url, ir_url} · body · blank_reason`. `body` 는 `section` 마다:
+  - `overview` = `snapshot`(market_snapshot) · `valuation` · `derived`(derived_metrics) · `technicals` · `week52{high, low, price, as_of, blank_reason}`(technicals `high_252`/`low_252` 원값 — 위치 %는 계산하지 않음) · `piotroski{f_score, coverage, current_period, prior_period, blank_reason}` · `business_summary{text, source_url, blank_reason}`(사업 사실 첫 문장 원문) · `latest_disclosures[≤4]` · `disclosure_total` · `disclosure_marks[{id, date, title, risk_level}]`(차트 핀) · `gaps[]` = `horizon_decision_scores` · `investment_sleeves` · `week52_position` · (둘 다 null 이면) `investor_today`.
+  - `financials` = `periods`(financial_periods, 통화·단위는 행 값 그대로 — 환산 없음) · `valuation` · `piotroski` · `business_facts`.
+  - `news` = `disclosures{…Block 머리, total, items[]}` · `news{…, total, items[]}`.
+  - `flow` = `supply_snapshot` · `investor_flow` · `short_interest` · `short_flow` · `credit_balance` · `institutional_ownership` · `governance`(내부자 거래·주요 주주·자사주·희석 — 수급·가격 탭의 지분 쪽).
+  - `consensus` = `consensus` · `upcoming_earnings` · `us_research`.
+  - `relations` = `sector{sector, industry, industry_code, sector_rank, sector_peer_count, rank_asof, rank_blank_reason}` · `major_holders{value, evidence_section, blank_reason}` · `graph: null` + `graph_blank_reason` · `peers: null` + `peers_blank_reason`(관계망·섹터 동료 모델은 지도·자료실 단계).
+  - `evidence` = `pit_cutoff` · `sections[]`(정본 `evidence.sections` 원문) · `missing_capabilities[]` · `detail_blank_reasons{derived_metrics, governance}`.
+- `ui.instrument_chart.v1` — `market · symbol · tf:"D1" · basis:"COMPLETED_DAILY_BAR" · columns[trade_date, open, high, low, close, volume, turnover, quality] · rows[[…]] | null + rows_blank_reason · bar_count · total_count · last_trade_date · as_of: null + as_of_blank_reason("일봉 — 거래일만") · received_at(보인 봉의 최대 수신 시각) · months_read[] · unread[] · schema_versions[] · id_schemes[] · timeframes[{tf, available, blank_reason}]`.
+  - 원천 = 커밋 세대 읽기(`CURRENT` → 매니페스트 → sha256 검증 파일, `stock_stream::pipeline::read_committed_bars`). 최신 달부터 읽어 1000봉에서 멈춘다. lake id 는 raw 티커(`id-scheme:raw`, 배포 생성기 규칙) — 종목 기호 = id. 한 날의 여러 revision 은 가장 높은 것(정정 = 새 revision). 거래일 = 봉 라벨(정규장 시작)의 시장 현지 날짜. 값은 행 scale 의 10진 문자열(반올림·환산·묶기 없음). lake 의 `D1` 행은 끝난 세션만(쓰는 쪽 계약 — `stock-migrate` `INCOMPLETE_SESSION`), 표면은 다시 판정하지 않는다.
+  - 검증 못 한 파일·못 읽은 달은 `unread[]` 에 이름을 적고 원천 파일 상태 `UNREADABLE` — 짧아진 시계열을 온전한 것처럼 보이지 않는다. 시장 폴더가 없으면 `rows: null` + `MISSING`.
+  - `timeframes` = `D1` 가능 · `W1`·`MN1` "조회 모델 v1 은 일봉만(표면은 봉을 묶지 않음)" · `INTRADAY` "lake 에 S1 파티션 없음(수집기 가동 전)" 또는 "S1 은 있으나 v1 은 일봉만".
+  - 캐시: 종목별 시계열을 달마다의 `CURRENT` 세대 목록을 키로 16개 보관(요청마다 달별 `CURRENT` 몇 바이트만 읽는다 — 새 커밋 = 새 키).
+- `ui.runtime_instrument.v1` — `market · symbol · name · runtime_source{kind:"RUNTIME", status(READY|NOT_READY|NOT_CONFIGURED), blank_reason} · instrument_ids[] · tracked(true|false|null) · tracked_blank_reason · scenario_cards[{slot, candidate}] · scenario_cards_total_count · scenario_blank_reason · open[] · closed[≤20] · closed_total_count · no_trades[≤50] · no_trades_total_count · positions[] · closed_positions · timeline[≤100] · gaps[] · row_defects[]`.
+  - 종목 → 러너 id: 배포 `shadow_config.v1` 에서 이 시장·기호로 적힌 id(역방향 조회). 없으면 `tracked: false` + "러너 유니버스 밖 종목"(목록이 비는 것은 러너가 보지 않기 때문 — 빈 판정 아님). 설정·배포가 없으면 `tracked: null`.
+  - 행은 §16 투영 그대로(`candidate_row` · `no_trade_row` · `position_row`). 후보 = `candidate_record WHERE instrument_id`(최근 200) · 미진입 = `candidate_id` 앞머리(`<id>:` — 표 CHECK) + 기록의 `instrument_id` 확인 · 포지션 = `position_state WHERE instrument_id`(열린 것만 행, 닫힌 수는 `closed_positions`). 한 배포당 지연 읽기 트랜잭션 하나.
+  - **시나리오 A·B·C** = 시나리오가 있는 열린 후보를 Z4 순서(만료 이른 순, 같으면 id)로 앞 3개, 글자는 그 순서의 위치(등급 아님). 카드가 없으면 `scenario_blank_reason`(배포 미지정 · 유니버스 밖 · 열린 후보 n건 시나리오 전 · 최근 종결 사유 · 후보 기록 없음).
+  - `timeline` = 후보마다 러너가 찍은 상태 시각(발견·관찰·시나리오 준비·종결) + 미진입 결정, 늦은 순.
+  - `gaps[]` = `current_price` · `entry_distance_pct` · `entry_band` · `unrealized_pnl` · `r_multiple` · `scenario_revisions`(후보 기록은 최신 시나리오 하나) · `evaluation_request`(쓰기 명령은 운영 명령 단계 뒤) · `manual_position`(Toss 실계좌 조회 모델 없음).
+- `ui.symbol_quick.v1`(P-01) — `market · symbol · name · header{sector, industry, corp_class, snapshot(Block)} | null · analysis_blank_reason · mini_chart{columns, rows(최근 60봉), rows_blank_reason, last_trade_date} · bot{runtime_source, tracked, tracked_blank_reason, open_count, card(첫 카드), scenario_cards_total_count, scenario_blank_reason, positions[], latest_no_trade} · lead_disclosure(해석 칸이 있는 최신 공시 하나 — 없으면 최신 공시) · recent_events[≤3]{id, type, title, at, date}(공시+뉴스 최신 먼저) · relations: null + relations_blank_reason`. 세 원천을 같은 읽기로 만든다(페이지와 드로어가 다른 말을 하지 않게). 골든 두 종목 본문 20KB 미만(테스트가 강제).
+
+화면 배치(§5.4 · §6 그대로):
+
+- 머리 H = 이름·코드·시장·거래소(`corp_class` 사전)·섹터 칩(P-07)·업종 · 분석 기준가·세션·as-of(지연이면 호박 칩) · "등락 — 생산자 없음" · 봇 좌표(러너 시나리오 상태·Shadow 보유·유니버스 밖/원천 사유 · "후보 등급 — 러너 어휘에 없음") · ♥·[시나리오 평가 요청] 비활성(명령 계약 뒤). 스크롤 고정은 잔여(머리는 PageFrame 머리 안 — 공용 틀 변경이 필요).
+- 종합 = A1 차트(러너 레벨 선 + 공시 핀, 레벨에 올리면 그 카드 강조) · A2 카드 · A3 지평 점수·슬리브 공백 줄 → 최신 공시 4단 → 사업 개요 원문 · A4 판독줄(기준가·시총·PER·PBR·EPS·52주 고저·피오트로스키·마지막 일봉 거래대금, 공백 줄: 52주 위치·외국인/기관 오늘·등락) · A5 Shadow 보유(P-03) + 평가 손익·실계좌 공백 줄.
+- 차트 탭 = 큰 차트 + 공시 핀 번호 목록(→ P-06) + 생산자 기술지표 원값. 시나리오 탭 = 카드 · 열린 후보·최근 종결(→ P-02) · 미진입 · 전이 타임라인. 재무 = 기간 표 + 매출·영업이익·순이익 막대(최대값 대비 배치) + 밸류에이션·피오트로스키·사업 사실. 공시·뉴스 = 유형·위험도 거르기 + 해석 먼저 행(→ P-06). 수급·가격·컨센서스 = 구획 차례(값 또는 생산자 사유). 관계·섹터 = 섹터 사실 + 관계망·동료 공백 줄 + 주요 주주 원문. 근거·품질 = 정본 신원 · 근거 구획 표 · 빠진 능력 · 칸별 빈 사유.
+- 러너 사실은 페이지가 보이는 동안 15초마다 다시 확인(ETag 로 대부분 304), 나머지는 탭을 열 때 한 번. 메인 스레드는 주소별 마지막 봉투 32개, Worker 는 ETag 24개를 들고 있어 탭을 오가도 곧바로 그린다.
+- P-06(종목) = 새 모달 `InstrumentEventModal`(모달 내용 `instrumentEvent{market, symbol, id}` — 주소에 남기지 않음): news 구획에서 id 로 찾아 4단 · 원문 추출 사실(접힘) · 의미 출처 · [원문 열기 ↗]. P-01 = `SymbolDrawer` 본문을 `SymbolQuick`(지연 로드)으로.
+
+구현 반영(2026-09-26, 실데이터 측정 — 디버그 빌드, 원문 크기):
+
+- 005930: 개요 23KB · 공시·뉴스 110KB(공시 100건 + findings) · 재무 17KB · 수급 31KB · 컨센서스 1.3KB · 관계 12.6KB · 근거 9.5KB · 일봉 730개 54KB(마지막 거래일 2026-09-23 — lake 가 그 뒤로 갱신되지 않음). NVDA: 개요 19KB · 공시·뉴스 47KB · 컨센서스 97KB(`us_research`) · 일봉 731개 62KB. 정본 읽기 3–24ms. 일봉 첫 읽기(캐시 없음) 국장 2.1초 · 미장 1.0초(디버그 빌드 — 달마다 전 종목 parquet 을 sha256 검증·해독), 캐시 3–7ms. 첫 읽기가 §11 서버 조회 p95 50ms 를 넘는다 — 릴리스 빌드 실측과 달별 종목 색인(해독 결과 보관) 여부는 잔여.
+
+백엔드 공백(생산자 필요 — lead 로):
+
+- 종목 현재가·등락·실시간 분봉(수집기 S1 lake 가 생기면 분봉 모델), 주봉·월봉(묶기 규칙을 가진 생산자), 52주 위치.
+- 지평 점수·슬리브 신호의 저장(Python 분석 워커가 정본에 저장하거나 Rust 연구 모델이 생산) — 그 전까지 A3 규칙 기반 칸은 공백 줄.
+- 관계망·섹터 동료 모델(지도·자료실 단계) · 러너 후보 등급 · 시나리오 개정 이력 · 평가 요청 상태(명령 단계) · Toss 실계좌 보유.
+- 국장 기술지표·컨센서스·투자자 흐름·신용잔고(정본에 생산자 사유가 있고 칸에 그대로 보인다 — §8 패리티 표와 같은 공백).

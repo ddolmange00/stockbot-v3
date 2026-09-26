@@ -1,0 +1,275 @@
+/**
+ * 종목분석의 화면 계산 — 표시 형식과 배치만 만든다(§19). 값·점수·판정은 만들지 않는다:
+ * 레벨 선은 러너가 준 가격(시나리오 진입·손절·목표 · 포지션 평단·손절)을 그대로 옮기고, 이름표는 출처 이름일 뿐이다.
+ * 생산자 키의 한국어 이름표는 구조 렌더러(ValueView)의 `labels` 로 준다 — 원 키는 툴팁에 남는다.
+ */
+import type { Level } from './CandleChart.svelte';
+import type { ScenarioCard } from '../../data/instrument';
+import type { PositionRow } from '../../data/runtime';
+import { decimalText } from '../auto/view';
+
+/** 시나리오 카드 · 포지션 → 차트 레벨(가격이 없는 칸은 선이 없다). */
+export function levelsOf(cards: readonly ScenarioCard[], positions: readonly PositionRow[]): Level[] {
+  const out: Level[] = [];
+  for (const card of cards) {
+    const s = card.candidate.scenario;
+    if (!s) continue;
+    out.push({ key: `${card.slot}:entry`, price: s.entry, label: `${card.slot} 진입 ${decimalText(s.entry)}`, tone: 'entry' });
+    if (s.stop) out.push({ key: `${card.slot}:stop`, price: s.stop, label: `${card.slot} 손절 ${decimalText(s.stop)}`, tone: 'stop' });
+    if (s.target) out.push({ key: `${card.slot}:target`, price: s.target, label: `${card.slot} 목표 ${decimalText(s.target)}`, tone: 'target' });
+  }
+  for (const p of positions) {
+    out.push({ key: `pos:${p.position_id}:avg`, price: p.avg_price, label: `보유 평단 ${decimalText(p.avg_price)}`, tone: 'avg' });
+    if (p.stop) out.push({ key: `pos:${p.position_id}:stop`, price: p.stop, label: `보유 손절 ${decimalText(p.stop)}`, tone: 'stop' });
+  }
+  return out;
+}
+
+/** 레벨 키의 카드 칸(`A:entry` → `A`) — 레벨에 올리면 그 카드를 강조한다. */
+export function slotOfLevel(key: string | null): string | null {
+  if (key === null || key.startsWith('pos:')) return null;
+  return key.split(':')[0] ?? null;
+}
+
+/** 생산자 건강(§15 어휘) → 톤(LIVE = 청록 · STALE·PARTIAL = 호박 · 그 밖 = 흐림). */
+export function healthTone(health: string | null): 'ok' | 'warn' | 'crit' | 'muted' {
+  if (health === 'LIVE') return 'ok';
+  if (health === 'STALE' || health === 'PARTIAL' || health === 'PENDING') return 'warn';
+  if (health === 'BROKEN') return 'crit';
+  return 'muted';
+}
+
+/** 분석 정본 근거 구획 이름(생산자 `evidence.sections[].section`) → 화면 이름. 모르면 원문. */
+export const EVIDENCE_SECTION_LABEL: Readonly<Record<string, string>> = {
+  identity: '기업 정보',
+  business: '사업 내용',
+  fundamentals: '재무제표',
+  disclosures: '공시',
+  price_bars: '가격 봉',
+  news: '뉴스',
+  ownership: '투자자 순매수',
+  short: '공매도 잔고',
+  consensus: '컨센서스',
+  investor_flow: '투자자별 흐름',
+  short_flow: '공매도·대차 흐름',
+  derived_metrics: '파생 지표',
+  governance: '지배구조·자본거래',
+  credit_balance: '신용잔고',
+  institutional_ownership: '기관 보유',
+  earnings_event: '실적 발표 일정',
+  us_research: '미국 리서치',
+};
+
+/** 생산자 키 이름표(구조 렌더러 `labels`) — 실데이터 정본에 나온 키만. */
+export const ANALYSIS_KEY_LABELS: Readonly<Record<string, string>> = {
+  as_of: '기준 시각',
+  observed_at: '관측 시각',
+  source_revision: '원천 리비전',
+  price: '가격',
+  price_as_of: '가격 시각',
+  price_currency: '통화',
+  price_session: '가격 세션',
+  expected_session: '예상 세션',
+  price_status: '가격 상태',
+  price_source: '가격 출처',
+  regular_close: '정규장 종가',
+  provider_asof: '공급자 시각',
+  bar_revision: '봉 리비전',
+  intraday_bar_revision: '분봉 리비전',
+  intraday_interval: '분봉 간격',
+  intraday_bar_revisions: '분봉 리비전들',
+  foreign_net_buy_krw: '외국인 순매수(원)',
+  institution_net_buy_krw: '기관 순매수(원)',
+  listed_shares: '상장 주식 수',
+  shares_basis: '주식 수 기준',
+  paid_in_capital_raw: '자본금 원문',
+  face_value: '액면가',
+  reference_pbr: '참고 PBR',
+  price_revision: '가격 리비전',
+  fundamentals_revision: '재무 리비전',
+  eps: 'EPS',
+  per: 'PER',
+  pbr: 'PBR',
+  bps: 'BPS',
+  shares_outstanding: '발행 주식 수',
+  kis_reference_pbr: 'KIS 참고 PBR',
+  pbr_reference_deviation_pct: 'PBR 참고치 괴리(%)',
+  pbr_reference_mismatch: 'PBR 참고치 불일치',
+  net_debt: '순부채',
+  interest_coverage: '이자보상배율',
+  pbr_source: 'PBR 출처',
+  bps_source: 'BPS 출처',
+  drawdown: '고점 대비 낙폭',
+  lookback_bars: '돌아본 봉 수',
+  window_start_date: '창 시작일',
+  window_end_date: '창 끝일',
+  peak_close: '최고 종가',
+  peak_close_date: '최고 종가일',
+  peak_high: '최고가',
+  peak_high_date: '최고가일',
+  drawdown_from_close_pct: '최고 종가 대비(%)',
+  drawdown_from_high_pct: '최고가 대비(%)',
+  peak_scope: '고점 범위',
+  preferred_spread: '우선주 괴리',
+  market_cap: '시가총액',
+  market_cap_krw: '시가총액(원)',
+  market_cap_usd: '시가총액(USD)',
+  market_cap_revision: '시총 리비전',
+  sector: '섹터',
+  sector_rank: '섹터 내 순위',
+  sector_peer_count: '섹터 종목 수',
+  rank_blank_reason: '순위 공백 사유',
+  rank_asof: '순위 기준일',
+  blank_reasons: '빈 칸 사유',
+  period: '기간',
+  period_type: '기간 종류',
+  fiscal_year: '회계연도',
+  fiscal_quarter: '분기',
+  statement_scope: '재무제표 범위',
+  currency: '통화',
+  unit: '단위',
+  coverage: '커버리지',
+  proxy_fields: '대리값 칸',
+  income_basis: '손익 기준',
+  cash_flow_basis: '현금흐름 기준',
+  revenue: '매출',
+  operating_profit: '영업이익',
+  net_income: '순이익',
+  total_assets: '자산총계',
+  total_liabilities: '부채총계',
+  total_equity: '자본총계',
+  capital_stock: '자본금',
+  operating_cash_flow: '영업현금흐름',
+  free_cash_flow: '잉여현금흐름',
+  roa_pct: 'ROA(%)',
+  debt_ratio_pct: '부채비율(%)',
+  current_ratio_pct: '유동비율(%)',
+  gross_margin_pct: '매출총이익률(%)',
+  revenue_yoy_pct: '매출 전년 대비(%)',
+  operating_profit_yoy_pct: '영업이익 전년 대비(%)',
+  net_income_yoy_pct: '순이익 전년 대비(%)',
+  cash_and_equivalents: '현금성 자산',
+  short_term_financial_assets: '단기금융자산',
+  short_term_borrowings: '단기차입금',
+  bonds_payable: '사채',
+  long_term_borrowings: '장기차입금',
+  interest_paid: '이자 지급',
+  f_score: 'F-점수',
+  source: '원천',
+  current_period: '이번 기간',
+  prior_period: '이전 기간',
+  cfo_proxy_used: '영업현금흐름 대리값',
+  components: '구성',
+  missing_components: '빠진 구성',
+  data_date: '자료일',
+  short_ratio_pct: '공매도 비율(%)',
+  balance_qty: '잔고 수량',
+  rel_change_pct: '변화율(%)',
+  cover_signal: '숏커버 신호',
+  surge_risk: '급증 위험',
+  ratio_denominator_qty: '비율 분모 수량',
+  ratio_denominator_date: '분모 기준일',
+  ratio_denominator_basis: '분모 기준',
+  change_basis: '변화 기준',
+  sale_rows: '공매도 거래',
+  loan_rows: '대차',
+  sources: '원천들',
+  insider_trades: '내부자 거래',
+  major_holders: '주요 주주',
+  treasury_events: '자사주',
+  dilution_events: '희석 사건',
+  repurchase_periods: '자사주 매입 기간',
+  dilution_proxies: '희석 대리 지표',
+  window_start: '조회 시작',
+  window_end: '조회 끝',
+  opinions: '의견',
+  latest_date: '최근일',
+  firm_count: '증권사 수',
+  target_price_sample: '목표가 표본',
+  target_price_avg: '목표가 평균',
+  target_price_median: '목표가 중앙값',
+  target_price_high: '목표가 최고',
+  target_price_low: '목표가 최저',
+  changed_count: '변경 수',
+  row_cap_reached: '행 상한 도달',
+  target_firm_count: '목표가 증권사 수',
+  target_latest_date: '목표가 최근일',
+  target_oldest_date: '목표가 가장 오래된 날',
+  targets_stale: '목표가 낡음',
+  recency_window_days: '최근성 창(일)',
+  recommendations: '추천 분포',
+  aggregate_opinion_score: '의견 종합 점수',
+  event_date: '발표일',
+  hour: '발표 시간대',
+  eps_estimate: 'EPS 예상',
+  revenue_estimate: '매출 예상',
+  text: '원문',
+  receipt_no: '접수 번호',
+  accession_number: 'SEC 접수 번호',
+  form_type: '서식',
+  filed_at: '제출 시각',
+  source_url: '원문 주소',
+  atr14: 'ATR(14)',
+  rsi14: 'RSI(14)',
+  sma5: '이동평균 5',
+  sma20: '이동평균 20',
+  sma60: '이동평균 60',
+  sma120: '이동평균 120',
+  sma240: '이동평균 240',
+  bb_lower: '볼린저 하단',
+  bb_mid: '볼린저 중심',
+  bb_upper: '볼린저 상단',
+  high_252: '52주 최고',
+  low_252: '52주 최저',
+  prior_high: '직전 고가',
+  prior_low: '직전 저가',
+  supply_bucket: '매물대 구간',
+  supply_zone_lo: '매물대 하단',
+  supply_zone_hi: '매물대 상단',
+  supply_zone_strength: '매물대 강도',
+  vp_poc: '거래량 최빈 가격',
+  vp_vah: '거래량 상단',
+  vp_val: '거래량 하단',
+  swing_support: '스윙 지지',
+  swing_resistance: '스윙 저항',
+  beta: '베타',
+  beta_window_days: '베타 창(일)',
+  beta_sample: '베타 표본',
+  beta_benchmark: '베타 기준',
+  realized_vol_annual_pct: '실현 변동성(연, %)',
+  residual_vol_annual_pct: '잔차 변동성(연, %)',
+  bar_count: '봉 수',
+  section: '구획',
+  revision: '리비전',
+  health: '건강',
+  member_revisions: '구성 리비전',
+  blank_reason: '빈 칸 사유',
+};
+
+/** 재무 기간 표의 열(서버 키 순서가 아니라 읽는 순서 — 값은 서버 원값). */
+export const PERIOD_COLUMNS: readonly string[] = [
+  'revenue',
+  'operating_profit',
+  'net_income',
+  'gross_margin_pct',
+  'revenue_yoy_pct',
+  'operating_profit_yoy_pct',
+  'eps',
+  'roa_pct',
+  'debt_ratio_pct',
+  'operating_cash_flow',
+];
+
+/** 큰 금액의 자릿수 표기(원값 그대로 — 단위 환산 없음). */
+export function numberText(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return value === null || value === undefined ? '—' : String(value);
+  const abs = Math.abs(value);
+  const digits = abs >= 1000 ? 0 : abs >= 1 ? 2 : 4;
+  return value.toLocaleString('en-US', { maximumFractionDigits: digits });
+}
+
+/** 객체에서 키 하나(없으면 null). */
+export function field(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  return Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : null;
+}

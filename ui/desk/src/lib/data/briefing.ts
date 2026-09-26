@@ -1353,7 +1353,7 @@ function parseReaction(r: Obj, path: string, sink: RowDefect[]): EventReaction {
   };
 }
 
-function parseEventRow(value: unknown, path: string, sink: RowDefect[]): EventRow {
+export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): EventRow {
   const o = obj(value, path);
   const type = oneOf(has(o, 'type', path), `${path}.type`, EVENT_TYPES);
   return {

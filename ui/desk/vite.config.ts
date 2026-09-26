@@ -11,7 +11,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     // 개발 빌드의 FIXTURE 모드는 Rust 생산자 골든을 직접 읽는다(운영 번들에는 들어가지 않음).
-    fs: { allow: ['.', '../../rust/stock-host/tests/fixtures/legacy/golden'] },
+    fs: { allow: ['.', '../../rust/stock-host/tests/fixtures/legacy/golden', '../../rust/stock-host/tests/fixtures/analysis/golden'] },
     proxy: {
       '/api': { target: SURFACE },
       '/ws': { target: SURFACE, ws: true },

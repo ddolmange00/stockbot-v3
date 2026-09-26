@@ -1,0 +1,80 @@
+/**
+ * §19 종목분석 가드 — Rust 생산자 골든(fixtures/analysis/golden, surface_analysis.rs)을 화면 가드가 그대로 읽는가, 그리고 계약이
+ * 어긋나면(열 순서가 바뀐 봉 · 모르는 원천 상태) 추측하지 않고 멈추는가.
+ */
+import { describe, expect, it } from 'vitest';
+import { fixtureInstrument } from '../fixtures/instrument';
+import { ContractError } from './guard';
+import { SECTIONS, parseBot, parseChart, parseInstrument, parseOverview, parseQuick, type InstrumentRequest } from './instrument';
+
+const MARKETS = [
+  ['KR', '005930'],
+  ['US', 'NVDA'],
+] as const;
+
+function golden(req: InstrumentRequest): unknown {
+  const env = fixtureInstrument(req);
+  expect(env, JSON.stringify(req)).not.toBeNull();
+  return structuredClone(env);
+}
+
+describe('§19 골든 — 국장·미장 같은 깊이', () => {
+  it('분석 정본 7탭 · 차트 · 러너 사실 · P-01 이 두 시장 모두 가드를 통과한다', () => {
+    for (const [market, symbol] of MARKETS) {
+      for (const section of SECTIONS) {
+        const env = parseOverview(golden({ kind: 'overview', market, symbol, section }));
+        expect(env.data.content?.section).toBe(section);
+        expect(env.data.analysis?.analysis_id).toMatch(/^analysis_/);
+        expect(env.data.defects).toEqual([]);
+      }
+      const chart = parseChart(golden({ kind: 'chart', market, symbol }));
+      expect(chart.data.bars?.length).toBeGreaterThan(0);
+      expect(chart.data.timeframes.find((t) => t.tf === 'D1')?.available).toBe(true);
+      const bot = parseBot(golden({ kind: 'bot', market, symbol }));
+      expect(bot.data.tracked).toBe(true);
+      expect(bot.data.scenario_cards[0]?.slot).toBe('A');
+      const quick = parseQuick(golden({ kind: 'quick', market, symbol }));
+      expect(quick.data.mini.bars?.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('미장 공시는 접수 시각, 국장 DART 공시는 접수일만(시각을 지어내지 않음)', () => {
+    const kr = parseOverview(golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'news' }));
+    const us = parseOverview(golden({ kind: 'overview', market: 'US', symbol: 'NVDA', section: 'news' }));
+    if (kr.data.content?.section !== 'news' || us.data.content?.section !== 'news') throw new Error('news');
+    const dart = kr.data.content.body.disclosures.items[0];
+    expect(dart.at).toBeNull();
+    expect(dart.filed_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(us.data.content.body.disclosures.items[0].at).toMatch(/Z$/);
+    // 뉴스는 기사 본문을 모으지 않아 해석이 없고 사유가 있다.
+    const news = kr.data.content.body.news.items[0];
+    expect(news.interpretation).toBeNull();
+    expect(news.blank_reason).toContain('기사 본문 미수집');
+  });
+
+  it('러너 유니버스 밖 종목은 빈 목록이 아니라 사유로 말한다', () => {
+    const out = parseBot(golden({ kind: 'bot', market: 'KR', symbol: '035720' }));
+    expect(out.data.tracked).toBe(false);
+    expect(out.data.scenario_blank_reason).toContain('유니버스 밖');
+  });
+});
+
+describe('§19 가드 — 어긋나면 멈춘다', () => {
+  it('봉 열 순서가 바뀌면 계약 불일치(화면이 열을 추측하지 않음)', () => {
+    const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: { columns: string[] } };
+    env.data.columns = ['trade_date', 'close', 'high', 'low', 'open', 'volume', 'turnover', 'quality'];
+    expect(() => parseInstrument('chart', env)).toThrow(ContractError);
+  });
+
+  it('가격이 10진 문자열이 아니면(수로 반올림된 값) 거부', () => {
+    const env = golden({ kind: 'chart', market: 'US', symbol: 'NVDA' }) as { data: { rows: unknown[][] } };
+    env.data.rows[0][4] = 229.21;
+    expect(() => parseInstrument('chart', env)).toThrow(ContractError);
+  });
+
+  it('러너 원천 상태가 계약 어휘 밖이면 거부', () => {
+    const env = golden({ kind: 'bot', market: 'US', symbol: 'NVDA' }) as { data: { runtime_source: { status: string } } };
+    env.data.runtime_source.status = 'MAYBE';
+    expect(() => parseInstrument('bot', env)).toThrow(ContractError);
+  });
+});

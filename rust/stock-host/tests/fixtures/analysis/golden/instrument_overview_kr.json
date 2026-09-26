@@ -1,0 +1,432 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_4af408efd5ce955cf9ab5781",
+      "evidence_set_id": "evidence_d629c61ecfdce373dbf2876d",
+      "pit_cutoff": "2026-09-22T23:17:48.285539Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "business_summary": {
+        "blank_reason": null,
+        "source_url": null,
+        "text": "당사는 본사를 거점으로 한국과 DX 부문 산하 해외 9개 지역총괄 및 DS 부문 산하 해외 5개 지역총괄의 생산ㆍ판매법인, SDC 및 Harman 산하 종속기업 등 308개의 종속기업으로 구성된 글로벌 전자 기업입니다."
+      },
+      "derived": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": null,
+        "evidence_section": "derived_metrics",
+        "health": "LIVE",
+        "note": "preferred_spread: 우선주 괴리: 후보 pin 재분석 경로는 KIS 시세를 호출하지 않음",
+        "value": {
+          "as_of": "2026-09-22T23:17:48.285539Z",
+          "bar_revision": "bars_5a04d109dcd099adf40ac184",
+          "blank_reasons": [
+            [
+              "preferred_spread",
+              "우선주 괴리: 후보 pin 재분석 경로는 KIS 시세를 호출하지 않음"
+            ]
+          ],
+          "drawdown": {
+            "drawdown_from_close_pct": 23.724137931034484,
+            "drawdown_from_high_pct": 26.168224299065415,
+            "lookback_bars": 731,
+            "peak_close": 362500.0,
+            "peak_close_date": "2026-06-18",
+            "peak_high": 374500.0,
+            "peak_high_date": "2026-06-19",
+            "peak_scope": "LOOKBACK_WINDOW",
+            "price": 276500.0,
+            "window_end_date": "2026-09-22",
+            "window_start_date": "2023-09-19"
+          },
+          "market_cap": {
+            "market_cap_krw": 1616496000000000.0,
+            "market_cap_revision": "candidate_market_cap:7375e48d6861:005930:bars_5a04d109dcd099adf40ac184",
+            "rank_asof": "20260923",
+            "rank_blank_reason": null,
+            "sector": "전기·전자",
+            "sector_peer_count": 84,
+            "sector_rank": 1
+          },
+          "preferred_spread": null,
+          "source_revision": "derived_34f29d486142098c555ed4f2"
+        }
+      },
+      "disclosure_marks": [
+        {
+          "date": "2026-08-21",
+          "id": "DISC:KR:20260821000616",
+          "risk_level": "INFO",
+          "title": "주요사항보고서(자기주식취득결정)"
+        },
+        {
+          "date": "2026-07-30",
+          "id": "DISC:KR:20260730800103",
+          "risk_level": "INFO",
+          "title": "[기재정정]연결재무제표기준영업(잠정)실적(공정공시)"
+        },
+        {
+          "date": "2026-07-30",
+          "id": "DISC:KR:20260730800077",
+          "risk_level": "INFO",
+          "title": "연결재무제표기준영업(잠정)실적(공정공시)"
+        },
+        {
+          "date": "2026-07-24",
+          "id": "DISC:KR:20260724000625",
+          "risk_level": "CAUTION",
+          "title": "주식등의대량보유상황보고서(일반)"
+        },
+        {
+          "date": "2026-07-23",
+          "id": "DISC:KR:20260723800875",
+          "risk_level": "INFO",
+          "title": "풍문또는보도에대한해명(미확정)"
+        }
+      ],
+      "disclosure_total": 5,
+      "gaps": [
+        {
+          "field": "horizon_decision_scores",
+          "reason": "지평 점수 — 정본에 저장되지 않음(legacy 화면이 요청 때 Python 으로 계산) · Rust 표면은 계산하지 않음"
+        },
+        {
+          "field": "investment_sleeves",
+          "reason": "슬리브 신호·반대 근거 — 정본에 저장되지 않음(legacy 화면이 요청 때 Python 으로 계산) · Rust 표면은 계산하지 않음"
+        },
+        {
+          "field": "week52_position",
+          "reason": "52주 위치(%) — 생산자 미제공 · 화면·표면은 계산하지 않음(고저 원값만)"
+        },
+        {
+          "field": "investor_today",
+          "reason": "외국인·기관 오늘 순매수 — 분석 정본 값 없음(국장 투자자 수급 원천 미배선 · 미장 등가 원장 없음)"
+        }
+      ],
+      "latest_disclosures": [
+        {
+          "ai_note": null,
+          "at": null,
+          "blank_reason": "접수 시각 없음(DART 접수일만)",
+          "classification": {
+            "category_label": null,
+            "form_label": "CAPITAL",
+            "risk_level": "INFO"
+          },
+          "date": "2026-08-21",
+          "filed_date": "2026-08-21",
+          "id": "DISC:KR:20260821000616",
+          "importance": null,
+          "interpretation": {
+            "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
+            "direction_risk": null,
+            "document_status": "NOT_REQUESTED",
+            "key_changes": null,
+            "meaning": null,
+            "status": null,
+            "what": "주요사항보고서(자기주식취득결정)"
+          },
+          "market": "KR",
+          "provider_text": null,
+          "reaction": null,
+          "seen_at": null,
+          "source": {
+            "name": "DART",
+            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260821000616"
+          },
+          "symbols": [
+            {
+              "code": "005930",
+              "market": "KR",
+              "name": "삼성전자"
+            }
+          ],
+          "title": "주요사항보고서(자기주식취득결정)",
+          "type": "DISCLOSURE"
+        },
+        {
+          "ai_note": null,
+          "at": null,
+          "blank_reason": "접수 시각 없음(DART 접수일만)",
+          "classification": {
+            "category_label": null,
+            "form_label": "EARNINGS",
+            "risk_level": "INFO"
+          },
+          "date": "2026-07-30",
+          "filed_date": "2026-07-30",
+          "id": "DISC:KR:20260730800103",
+          "importance": null,
+          "interpretation": {
+            "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
+            "direction_risk": null,
+            "document_status": "NOT_REQUESTED",
+            "key_changes": null,
+            "meaning": null,
+            "status": null,
+            "what": "[기재정정]연결재무제표기준영업(잠정)실적(공정공시)"
+          },
+          "market": "KR",
+          "provider_text": null,
+          "reaction": null,
+          "seen_at": null,
+          "source": {
+            "name": "DART",
+            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260730800103"
+          },
+          "symbols": [
+            {
+              "code": "005930",
+              "market": "KR",
+              "name": "삼성전자"
+            }
+          ],
+          "title": "[기재정정]연결재무제표기준영업(잠정)실적(공정공시)",
+          "type": "DISCLOSURE"
+        },
+        {
+          "ai_note": null,
+          "at": null,
+          "blank_reason": "접수 시각 없음(DART 접수일만)",
+          "classification": {
+            "category_label": null,
+            "form_label": "EARNINGS",
+            "risk_level": "INFO"
+          },
+          "date": "2026-07-30",
+          "filed_date": "2026-07-30",
+          "id": "DISC:KR:20260730800077",
+          "importance": null,
+          "interpretation": {
+            "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
+            "direction_risk": null,
+            "document_status": "NOT_REQUESTED",
+            "key_changes": null,
+            "meaning": null,
+            "status": null,
+            "what": "연결재무제표기준영업(잠정)실적(공정공시)"
+          },
+          "market": "KR",
+          "provider_text": null,
+          "reaction": null,
+          "seen_at": null,
+          "source": {
+            "name": "DART",
+            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260730800077"
+          },
+          "symbols": [
+            {
+              "code": "005930",
+              "market": "KR",
+              "name": "삼성전자"
+            }
+          ],
+          "title": "연결재무제표기준영업(잠정)실적(공정공시)",
+          "type": "DISCLOSURE"
+        },
+        {
+          "ai_note": null,
+          "at": null,
+          "blank_reason": "접수 시각 없음(DART 접수일만)",
+          "classification": {
+            "category_label": null,
+            "form_label": "OWNERSHIP",
+            "risk_level": "CAUTION"
+          },
+          "date": "2026-07-24",
+          "filed_date": "2026-07-24",
+          "id": "DISC:KR:20260724000625",
+          "importance": null,
+          "interpretation": {
+            "blank_reason": "방향·리스크 판단 없음 — 생산자 미제공",
+            "direction_risk": null,
+            "document_status": "PARSED",
+            "key_changes": [
+              {
+                "category": "dilution",
+                "evidence_basis": "BODY",
+                "finding_id": "F-000625-f8ceb529ac",
+                "importance": "HIGH",
+                "source_locator": "block:140",
+                "text": "주 권 | 신주인수권이표시된것 | 전환사채권 | 신주인수권부사채권 | 교환사채권 | 증권예탁증권 | 기타 | 합 계"
+              },
+              {
+                "category": "debt",
+                "evidence_basis": "BODY",
+                "finding_id": "F-000625-dd59af0c67",
+                "importance": "MEDIUM",
+                "source_locator": "block:207",
+                "text": "연번 | 주식등의 수 | 대출금액 | 채무자 | 이자율 | 담보유지비율 | 기타"
+              },
+              {
+                "category": "debt",
+                "evidence_basis": "BODY",
+                "finding_id": "F-000625-e14de96aec",
+                "importance": "MEDIUM",
+                "source_locator": "block:224",
+                "text": "※ 상기 '채무자'란의 경우 기재 요령에 따라 주식담보제공자와 동일하여 기재를 생략하였습니다."
+              },
+              {
+                "category": "debt",
+                "evidence_basis": "BODY",
+                "finding_id": "F-000625-e278114157",
+                "importance": "MEDIUM",
+                "source_locator": "block:280",
+                "text": "성명 | 생년월일 또는사업자등록번호등 | 자기자금(H) | 차입금(I) | 기타(J) | 계(H+I+J)"
+              }
+            ],
+            "meaning": {
+              "basis": "DOCUMENT",
+              "cited_finding_ids": [
+                "F-000625-f8ceb529ac",
+                "F-000625-dd59af0c67",
+                "F-000625-e14de96aec",
+                "F-000625-e278114157"
+              ],
+              "generated_at": "2026-09-05T04:23:02.717886Z",
+              "keywords": [
+                "삼성전자주식회사",
+                "삼성물산주식회사",
+                "대량보유상황보고서",
+                "보유주식수 변동",
+                "계약의 변경",
+                "특별관계자",
+                "담보계약"
+              ],
+              "model": "gemma4:12b",
+              "text": "삼성물산주식회사가 삼성전자주식회사의 주식등의 대량보유상황을 보고한 건으로, 보고서 작성기준일 현재 보유주식수 및 관련 계약 변경 사항을 포함하고 있습니다."
+            },
+            "status": null,
+            "what": "주식등의대량보유상황보고서(일반)"
+          },
+          "market": "KR",
+          "provider_text": null,
+          "reaction": null,
+          "seen_at": null,
+          "source": {
+            "name": "DART",
+            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260724000625"
+          },
+          "symbols": [
+            {
+              "code": "005930",
+              "market": "KR",
+              "name": "삼성전자"
+            }
+          ],
+          "title": "주식등의대량보유상황보고서(일반)",
+          "type": "DISCLOSURE"
+        }
+      ],
+      "piotroski": {
+        "blank_reason": null,
+        "coverage": 9,
+        "current_period": "2025FY",
+        "f_score": 7,
+        "prior_period": "2024FY"
+      },
+      "snapshot": {
+        "as_of": "2026-09-22T22:00:42.926563Z",
+        "blank_reason": null,
+        "evidence_section": "price_bars",
+        "health": "STALE",
+        "note": null,
+        "value": {
+          "bar_revision": "bars_5a04d109dcd099adf40ac184",
+          "expected_session": null,
+          "face_value": null,
+          "foreign_net_buy_krw": null,
+          "institution_net_buy_krw": null,
+          "intraday_bar_revision": null,
+          "intraday_bar_revisions": {},
+          "intraday_interval": null,
+          "listed_shares": null,
+          "paid_in_capital_raw": null,
+          "price": 276500.0,
+          "price_as_of": "2026-09-22T22:00:42.926563Z",
+          "price_currency": null,
+          "price_session": null,
+          "price_source": null,
+          "price_status": null,
+          "provider_asof": null,
+          "reference_pbr": null,
+          "regular_close": null,
+          "shares_basis": null
+        }
+      },
+      "technicals": {
+        "as_of": "2026-09-22T22:00:42.926563Z",
+        "blank_reason": "생산자가 이 축(price_bars)을 빠진 능력으로 적음 — 사유 문장 없음",
+        "evidence_section": "price_bars",
+        "health": "STALE",
+        "note": null,
+        "value": null
+      },
+      "valuation": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": null,
+        "evidence_section": "fundamentals",
+        "health": "LIVE",
+        "note": null,
+        "value": {
+          "as_of": "2026-09-22T22:00:42.926563Z",
+          "bps": null,
+          "bps_source": null,
+          "eps": 6605.0,
+          "fundamentals_revision": "dart:20260310002820:11011:CONSOLIDATED",
+          "interest_coverage": 92.8215166159283,
+          "kis_reference_pbr": null,
+          "net_debt": -101759768000000.0,
+          "pbr": null,
+          "pbr_reference_deviation_pct": null,
+          "pbr_reference_mismatch": null,
+          "pbr_source": null,
+          "per": 41.86222558667676,
+          "price": 276500.0,
+          "price_revision": "bars_5a04d109dcd099adf40ac184",
+          "shares_basis": null,
+          "shares_outstanding": null
+        }
+      },
+      "week52": {
+        "as_of": null,
+        "blank_reason": "52주 고저 — 분석 정본에 기술지표(technicals) 없음",
+        "high": null,
+        "low": null,
+        "price": null
+      }
+    },
+    "identity": {
+      "address": "경기도 수원시 영통구  삼성로 129 (매탄동)",
+      "ceo_name": "전영현, 노태문",
+      "corp_class": "Y",
+      "corp_code": "00126380",
+      "established_date": "1969-01-13",
+      "fiscal_month": 12,
+      "homepage_url": "https://www.samsung.com/sec",
+      "industry": null,
+      "industry_code": "264",
+      "ir_url": null,
+      "market_cap_krw": 1616496000000000.0,
+      "market_cap_usd": null,
+      "name": "삼성전자",
+      "sector": "전기·전자"
+    },
+    "market": "KR",
+    "name": "삼성전자",
+    "name_blank_reason": null,
+    "section": "overview",
+    "symbol": "005930"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/KR_005930.json",
+      "status": "OK"
+    }
+  ]
+}

@@ -42,6 +42,8 @@ import screenerGolden from '../../../../../rust/stock-host/tests/fixtures/discov
 import watchlistGolden from '../../../../../rust/stock-host/tests/fixtures/discover/golden/watchlist.json';
 import type { FactsRequest, FixtureVariant, ReportRequest, TopicId } from '../data/protocol';
 import type { RuntimeRequest } from '../data/runtime';
+import type { InstrumentRequest } from '../data/instrument';
+import { fixtureInstrument as instrumentGolden } from './instrument';
 
 interface GoldenFile {
   name: string;
@@ -275,4 +277,10 @@ const GOLDEN_DISCOVER: Record<'discoverKr' | 'discoverUs' | 'watchlist' | 'scree
 export function discoverEnvelope(id: keyof typeof GOLDEN_DISCOVER) {
   const g = GOLDEN_DISCOVER[id];
   return goldenEnvelope(g.schema, g.id, GOLDEN_NOW.a, g.golden);
+}
+
+/** §19 종목분석 골든(국장 005930 · 미장 NVDA) — 변형(now_a·now_b)과 무관한 한 벌. */
+export { FIXTURE_INSTRUMENT_SCOPE } from './instrument';
+export function fixtureInstrument(_variant: FixtureVariant, req: InstrumentRequest): unknown {
+  return instrumentGolden(req);
 }

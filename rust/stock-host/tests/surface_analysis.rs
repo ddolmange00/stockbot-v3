@@ -1,0 +1,839 @@
+//! `plan/UI.md` §19 — the 종목분석 read models, KR (005930) and US (NVDA) at
+//! one depth.
+//!
+//! The fixture is what the producers write: the two stored analyses in
+//! `tests/fixtures/analysis/sources/company_analysis/` (real producer files,
+//! trimmed by `gen_sources.py` and checked by the producer's own contract),
+//! daily bars committed by the platform's lake writer
+//! (`stock_stream::pipeline::LakeWriter`), and a runner state directory the
+//! production writers filled (`support/world.rs` — the runtime's own
+//! `commit_tick` with candidates from the kernel's `CandidateRegistry`).
+//!
+//! Goldens live in `tests/fixtures/analysis/golden/` (the desk's vitest and its
+//! FIXTURE mode read them); `STOCK_HOST_UPDATE_GOLDEN=1` rewrites them — review
+//! the diff by eye.
+
+#[path = "support/world.rs"]
+mod world;
+
+#[path = "support/legacy_repo.rs"]
+mod legacy_repo;
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use serde_json::{Value, json};
+use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+use stock_domain::discovery::DiscoveryAxis;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::{Money, Price};
+use stock_domain::quality::Quality;
+use stock_domain::scenario::{
+    Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+};
+use stock_domain::time::Pit4;
+use stock_execution::LotId;
+use stock_host::execution::{CandidateCommit, CrashPoint, PositionCommit, TickCommit};
+use stock_host::legacy_import::Importer;
+use stock_host::surface_http::analysis::overview::{self, Section};
+use stock_host::surface_http::analysis::{self, Instrument, bot, chart, quick};
+use stock_host::surface_http::briefing::NameIndex;
+use stock_host::surface_http::hub::Hub;
+use stock_host::surface_http::materializer::{Materializer, ProcessFacts};
+use stock_host::surface_http::runtime::{Answer, RuntimeConfig};
+use stock_host::surface_http::{ServeConfig, parse_bind, start};
+use stock_position::{
+    PlannedLadder, PositionOpen, PositionState, Reservation, ReservationClass, Sleeve,
+};
+use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
+use stock_runtime::trial::PackagePin;
+use stock_strategy::ir::RawIdentity;
+use stock_strategy::lifecycle::{CandidateRegistry, DiscoverySignal};
+use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use world::*;
+
+const HOUR: i64 = 3_600_000_000_000;
+const DAY: i64 = 24 * HOUR;
+const NS: i64 = 1_000_000_000;
+
+// ── the stored analyses ─────────────────────────────────────────────────────
+
+fn sources() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/analysis/sources")
+}
+
+fn install_analyses(root: &Path) {
+    let to = root.join("data/observe/company_analysis");
+    std::fs::create_dir_all(&to).unwrap();
+    for name in ["KR_005930.json", "US_NVDA.json"] {
+        std::fs::copy(sources().join("company_analysis").join(name), to.join(name)).unwrap();
+    }
+}
+
+// ── the lake ────────────────────────────────────────────────────────────────
+
+/// `day` at `hour:minute` in a zone `offset_h` hours east of UTC.
+fn local(day: &str, hour: u32, minute: u32, offset_h: i64) -> i64 {
+    NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .unwrap()
+        .and_hms_opt(hour, minute, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_nanos_opt()
+        .unwrap()
+        - offset_h * HOUR
+}
+
+/// The KRX daily row: labelled at 09:00 KST, received at 16:05.
+fn kr_row(instrument: &str, day: &str, close: i64, volume: i64) -> BarRow {
+    let received = local(day, 16, 5, 9);
+    BarRow {
+        instrument_id: instrument.to_string(),
+        market: "KR".to_string(),
+        ts_ns: local(day, 9, 0, 9),
+        open: close - 500,
+        high: close + 1_000,
+        low: close - 1_500,
+        close,
+        price_scale: 0,
+        volume,
+        turnover: Some(close * volume),
+        pit_available_at_ns: received,
+        quality: "HEALTHY".to_string(),
+        source_id: "krx_openapi".to_string(),
+        revision: 0,
+        ingested_at_ns: Some(received + NS),
+    }
+}
+
+/// The US daily row: labelled at 09:30 EDT (UTC−4), received at 16:30.
+fn us_row(instrument: &str, day: &str, close: i64, volume: i64, revision: u32) -> BarRow {
+    let received = local(day, 16, 30, -4) + i64::from(revision) * HOUR;
+    BarRow {
+        instrument_id: instrument.to_string(),
+        market: "US".to_string(),
+        ts_ns: local(day, 9, 30, -4),
+        open: close - 150,
+        high: close + 250,
+        low: close - 300,
+        close,
+        price_scale: 2,
+        volume,
+        turnover: None,
+        pit_available_at_ns: received,
+        quality: "HEALTHY".to_string(),
+        source_id: "us_daily".to_string(),
+        revision,
+        ingested_at_ns: Some(received + NS),
+    }
+}
+
+fn commit(lake: &Path, partition: &str, mut rows: Vec<BarRow>) {
+    rows.sort_by(|a, b| a.key().cmp(&b.key()));
+    LakeWriter::new(lake, "fixture-analysis")
+        .commit(&CommitUnit {
+            partition: partition.to_string(),
+            rows,
+            source_revisions: vec!["id-scheme:raw".to_string()],
+        })
+        .unwrap();
+}
+
+/// Two KR months and two US months; NVDA's 2026-09-01 has a correction
+/// (revision 1) that must win.
+fn install_lake(root: &Path) {
+    let lake = root.join("data/lake/canonical");
+    std::fs::create_dir_all(&lake).unwrap();
+    commit(
+        &lake,
+        "market=KR/tf=D1/period=2026-08",
+        vec![
+            kr_row("005930", "2026-08-27", 270_000, 1_000),
+            kr_row("005930", "2026-08-28", 272_500, 1_200),
+            kr_row("000660", "2026-08-28", 610_000, 800),
+        ],
+    );
+    commit(
+        &lake,
+        "market=KR/tf=D1/period=2026-09",
+        vec![
+            kr_row("005930", "2026-09-01", 275_000, 1_500),
+            kr_row("005930", "2026-09-02", 276_500, 1_100),
+            kr_row("000660", "2026-09-01", 615_000, 900),
+        ],
+    );
+    commit(
+        &lake,
+        "market=US/tf=D1/period=2026-08",
+        vec![us_row("NVDA", "2026-08-31", 22_725, 150_000, 0)],
+    );
+    commit(
+        &lake,
+        "market=US/tf=D1/period=2026-09",
+        vec![
+            us_row("NVDA", "2026-09-01", 22_900, 160_000, 0),
+            us_row("NVDA", "2026-09-01", 22_921, 160_500, 1),
+            us_row("NVDA", "2026-09-02", 22_850, 140_000, 0),
+        ],
+    );
+}
+
+// ── the runner ──────────────────────────────────────────────────────────────
+
+fn pit(at_ns: i64) -> Pit4 {
+    Pit4::new(at_ns, at_ns, at_ns, at_ns).unwrap()
+}
+
+fn discover(
+    registry: &mut CandidateRegistry,
+    instrument: &str,
+    scope: &str,
+    at_ns: i64,
+) -> CandidateId {
+    let signal = DiscoverySignal::new(
+        InstrumentId::new(instrument).unwrap(),
+        scope,
+        Horizon::Days,
+        pit(at_ns),
+    )
+    .unwrap();
+    registry
+        .discover(
+            &signal,
+            &RawIdentity {
+                strategy_id: "S04".into(),
+                version: "1.0.0".into(),
+            },
+            DiscoveryAxis::Structural,
+        )
+        .unwrap()
+        .candidate_id
+}
+
+fn scenario(
+    id: &CandidateId,
+    tag: &str,
+    entry: i64,
+    stop: i64,
+    target: i64,
+    scale: u8,
+    expiry_ns: i64,
+) -> ScenarioEnvelope {
+    ScenarioEnvelope::new(
+        format!("scn-{tag}"),
+        1,
+        id.clone(),
+        Horizon::Days,
+        "20일 고점 돌파 뒤 눌림 확인".into(),
+        vec!["BREAKOUT_RETEST".into()],
+        ScenarioCoordinates::new(
+            Price::new(entry, scale).unwrap(),
+            Some(Price::new(stop, scale).unwrap()),
+            Some(Price::new(target, scale).unwrap()),
+            "M15 종가 돌파".into(),
+            expiry_ns,
+        )
+        .unwrap(),
+        vec![Invalidation {
+            kind: InvalidationKind::PriceStop,
+            spec: format!("close < {stop}"),
+        }],
+        "S04.pm.v1".into(),
+        vec![],
+    )
+    .unwrap()
+}
+
+fn refusal(id: &CandidateId, instrument: &str, at_ns: i64, reason: NoTradeReason) -> NoTradeRecord {
+    NoTradeRecord::new(NoTradeRecordDraft {
+        candidate_id: id.clone(),
+        instrument_id: InstrumentId::new(instrument).unwrap(),
+        decided_at: pit(at_ns),
+        counterfactual: Counterfactual::Policy,
+        reasons: vec![reason.clone()],
+        evidence_refs: vec![format!("read_set:{at_ns}")],
+        data_quality: if reason == NoTradeReason::DataNotReady {
+            Quality::Stale
+        } else {
+            Quality::Healthy
+        },
+        strategy_package: PackagePin::new("S04", "b".repeat(64), "1.0.0").unwrap(),
+        missing_condition: Some("can_trigger".into()),
+        capital_denial: None,
+        competing_opportunity: None,
+        order_ref: None,
+    })
+    .unwrap()
+}
+
+fn position_state(instrument: &str, qty_raw: i64, avg: i64, stop: i64) -> PositionState {
+    PositionState::open(PositionOpen {
+        pin: pin("S04"),
+        instrument_id: InstrumentId::new(instrument).unwrap(),
+        qty: qty(qty_raw),
+        avg_price: price(avg),
+        initial_stop: Some(price(stop)),
+        initial_risk_1r: money((avg - stop) * qty_raw),
+        ladder: PlannedLadder::empty(),
+        sleeve: Sleeve::Swing,
+        reservation: Reservation::new(ReservationClass::HardReserved, qty(qty_raw), price(avg))
+            .unwrap(),
+        opened_at_seq: ordering(1),
+        clock_ns: 1_000,
+    })
+    .unwrap()
+}
+
+/// The deployment names 005930, 000660 and NVDA by their raw tickers (the
+/// deployment generator's id scheme) — 035720 is outside the universe.
+fn shadow_config(dir: &Path) -> PathBuf {
+    let instrument = |id: &str, market: &str| json!({"instrument_id": id, "venue_symbol": {"market": market, "symbol": id, "valid_from_ns": 0, "valid_to_ns": null}});
+    let document = json!({
+        "schema": "shadow_config.v1",
+        "instruments": [instrument("005930", "KR"), instrument("000660", "KR"), instrument("NVDA", "US")],
+    });
+    let path = dir.join("shadow_config.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+    path
+}
+
+/// 005930: two scenarios (A soonest expiry, B), one observing, one closed, a
+/// refusal and an open position. NVDA: one scenario, one closed, a refusal.
+fn fill_runner(world: &mut World) {
+    world.initialize(&kr());
+    let now = world.tick();
+    world
+        .runtime()
+        .initialize_execution_account(&us(), Money::new(1_500_000, 2).unwrap(), now)
+        .unwrap();
+    let t0 = BASE_NS - 8 * HOUR;
+    let expiry = BASE_NS + 3 * DAY;
+    let mut registry = CandidateRegistry::new();
+    let observing = |registry: &mut CandidateRegistry, instrument: &str, scope: &str, at: i64| {
+        let id = discover(registry, instrument, scope, at);
+        registry
+            .advance(&id, CandidateState::Observing, at + HOUR)
+            .unwrap();
+        id
+    };
+    // KR: B expires after A, so the cards read A = kr_a, B = kr_b.
+    let kr_b = observing(&mut registry, "005930", "base-2", t0);
+    registry
+        .attach_scenario(
+            &kr_b,
+            scenario(&kr_b, "kr-b", 280_000, 268_000, 300_000, 0, expiry + DAY),
+            t0 + 2 * HOUR,
+        )
+        .unwrap();
+    let kr_a = observing(&mut registry, "005930", "base-1", t0 + 10);
+    registry
+        .attach_scenario(
+            &kr_a,
+            scenario(&kr_a, "kr-a", 277_000, 269_500, 292_000, 0, expiry),
+            t0 + 2 * HOUR + 10,
+        )
+        .unwrap();
+    let _kr_watch = observing(&mut registry, "005930", "base-3", t0 + 20);
+    let kr_closed = discover(&mut registry, "005930", "base-4", t0 + 30);
+    registry
+        .close(
+            &kr_closed,
+            CandidateTerminalReason::HorizonExpired,
+            t0 + 3 * HOUR,
+        )
+        .unwrap();
+    let _other = discover(&mut registry, "000660", "base-1", t0 + 40);
+    let us_a = observing(&mut registry, "NVDA", "base-1", t0 + 50);
+    registry
+        .attach_scenario(
+            &us_a,
+            scenario(&us_a, "us-a", 23_100, 22_400, 24_800, 2, expiry + HOUR),
+            t0 + 2 * HOUR + 50,
+        )
+        .unwrap();
+    let us_closed = discover(&mut registry, "NVDA", "base-2", t0 + 60);
+    registry
+        .close(
+            &us_closed,
+            CandidateTerminalReason::StructureLost,
+            t0 + 4 * HOUR,
+        )
+        .unwrap();
+    let candidates: Vec<CandidateCommit> = registry
+        .records()
+        .into_iter()
+        .map(|record| CandidateCommit {
+            record,
+            expected_row_version: None,
+        })
+        .collect();
+    let decided = t0 + 5 * HOUR;
+    let issued = world.runtime().runner_state().unwrap().issued_seq;
+    let tick = TickCommit {
+        tick_seq: 0,
+        issued_seq: issued,
+        journal: vec![json!({"tick": 1, "source": "fixture"})],
+        candidates,
+        families: Vec::new(),
+        no_trades: vec![
+            refusal(&kr_a, "005930", decided, NoTradeReason::EntryNotTriggered),
+            refusal(&us_a, "NVDA", decided + 40, NoTradeReason::DataNotReady),
+        ],
+        allocations: Vec::new(),
+        runs: Vec::new(),
+        links: Vec::new(),
+        positions: vec![PositionCommit {
+            position_id: format!("{ACCOUNT_KR}:lot-kr-1"),
+            account_id: ACCOUNT_KR.into(),
+            lot_id: LotId::new("lot-kr-1").unwrap(),
+            state: position_state("005930", 30, 271_000, 262_000),
+            sidecar: json!({"stage": 0, "sessions_seen": 1}),
+            applied_cursor: 0,
+            expected_row_version: None,
+        }],
+        plans: Vec::new(),
+        cancels: Vec::new(),
+    };
+    let now = world.tick();
+    let mut tick = tick;
+    tick.tick_seq = u64::try_from(now.monotonic_ns).unwrap();
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+}
+
+// ── the fixture ─────────────────────────────────────────────────────────────
+
+struct Fixture {
+    world: World,
+    repo: legacy_repo::LegacyRepo,
+    config: RuntimeConfig,
+    names: NameIndex,
+}
+
+fn fixture(tag: &str) -> Fixture {
+    let mut world = World::new();
+    fill_runner(&mut world);
+    let repo = legacy_repo::LegacyRepo::full(tag);
+    install_analyses(repo.root());
+    install_lake(repo.root());
+    let mut importer = Importer::new(repo.root());
+    importer.poll_at(legacy_repo::now_a());
+    let names = NameIndex::build(
+        &importer.sources.kr_master.outcome,
+        &importer.sources.us_master.outcome,
+    );
+    let config = RuntimeConfig {
+        state_dirs: vec![world.dir.0.clone()],
+        shadow_configs: vec![shadow_config(&world.dir.0)],
+    };
+    Fixture {
+        world,
+        repo,
+        config,
+        names,
+    }
+}
+
+fn kr_samsung() -> Instrument {
+    analysis::instrument(Some("KR"), Some("005930")).unwrap()
+}
+
+fn us_nvda() -> Instrument {
+    analysis::instrument(Some("US"), Some("NVDA")).unwrap()
+}
+
+// ── goldens ─────────────────────────────────────────────────────────────────
+
+/// Temp paths become `<repo>` / `<state>`: a golden pins shape and facts.
+fn normalized(value: &Value, fx: &Fixture) -> Value {
+    let mut raw = serde_json::to_string(value).unwrap();
+    for (path, token) in [
+        (fx.world.dir.0.clone(), "<state>"),
+        (fx.repo.root().to_path_buf(), "<repo>"),
+    ] {
+        let text = path.display().to_string();
+        raw = raw
+            .replace(&text.replace('\\', "\\\\"), token)
+            .replace(&text, token);
+        // One golden on every platform: a separator after the token is `/`.
+        raw = raw.replace(&format!("{token}\\\\"), &format!("{token}/"));
+    }
+    serde_json::from_str(&raw).unwrap()
+}
+
+fn golden_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/analysis/golden")
+}
+
+fn golden(name: &str, actual: &Value) {
+    let path = golden_dir().join(format!("{name}.json"));
+    if std::env::var_os("STOCK_HOST_UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(actual).unwrap() + "\n").unwrap();
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing golden {} — run with STOCK_HOST_UPDATE_GOLDEN=1 and review it",
+            path.display()
+        )
+    });
+    let expected: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(actual, &expected, "golden {name} differs");
+}
+
+fn answer_golden(name: &str, answer: Answer, fx: &Fixture) -> Value {
+    let (data, files) = answer.unwrap();
+    let files: Vec<Value> = files
+        .iter()
+        .map(|f| json!({"name": f.name, "path": f.path, "status": f.status.code(), "blank_reason": f.blank_reason}))
+        .collect();
+    let out = normalized(&json!({"data": data, "files": files}), fx);
+    golden(name, &out);
+    out
+}
+
+/// No response carries a rule sentence or a template (plan/UI.md §15).
+fn assert_no_template(value: &Value) {
+    match value {
+        Value::Object(map) => {
+            for key in [
+                "summary_line",
+                "analysis_lenses",
+                "filing_items",
+                "why_it_matters",
+            ] {
+                assert!(!map.contains_key(key), "{key} carried: {value}");
+            }
+            map.values().for_each(assert_no_template);
+        }
+        Value::Array(items) => items.iter().for_each(assert_no_template),
+        _ => {}
+    }
+}
+
+const SECTIONS: [(Section, &str); 7] = [
+    (Section::Overview, "overview"),
+    (Section::Financials, "financials"),
+    (Section::News, "news"),
+    (Section::Flow, "flow"),
+    (Section::Consensus, "consensus"),
+    (Section::Relations, "relations"),
+    (Section::Evidence, "evidence"),
+];
+
+#[test]
+fn golden_instrument_models_for_both_markets() {
+    let fx = fixture("analysis-golden");
+    let root = fx.repo.root();
+    for (inst, tag) in [(kr_samsung(), "kr"), (us_nvda(), "us")] {
+        for (section, name) in SECTIONS {
+            let out = answer_golden(
+                &format!("instrument_{name}_{tag}"),
+                overview::read(root, &fx.names, &inst, section),
+                &fx,
+            );
+            assert_no_template(&out);
+            assert_eq!(out["files"][0]["status"], "OK", "{tag} {name}");
+            assert!(out["data"]["analysis"]["analysis_id"].is_string());
+        }
+    }
+
+    // The overview carries both computed legacy blocks as gaps, never values.
+    let (kr_overview, _) =
+        overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
+    let gaps: Vec<&str> = kr_overview["body"]["gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["field"].as_str().unwrap())
+        .collect();
+    assert!(gaps.contains(&"horizon_decision_scores") && gaps.contains(&"investment_sleeves"));
+    // A DART row has a receipt day, not an instant.
+    let first = &kr_overview["body"]["latest_disclosures"][0];
+    assert_eq!(first["at"], Value::Null, "{first}");
+    assert!(first["filed_date"].is_string());
+    // KR has no technicals: the block says why rather than showing zeros.
+    assert_eq!(kr_overview["body"]["technicals"]["value"], Value::Null);
+    assert!(kr_overview["body"]["technicals"]["blank_reason"].is_string());
+    // US: a SEC filing keeps its acceptance instant.
+    let (us_news, _) = overview::read(root, &fx.names, &us_nvda(), Section::News).unwrap();
+    let sec = &us_news["body"]["disclosures"]["items"][0];
+    assert!(sec["at"].as_str().unwrap().ends_with('Z'), "{sec}");
+
+    // Charts: completed daily bars, oldest first, the correction wins.
+    let reads = analysis::InstrumentReads::new(root);
+    let kr_chart = answer_golden(
+        "instrument_chart_kr",
+        chart::read(&reads, &kr_samsung(), 731),
+        &fx,
+    );
+    assert_eq!(kr_chart["data"]["bar_count"], 4);
+    assert_eq!(kr_chart["data"]["rows"][0][0], "2026-08-27");
+    assert_eq!(kr_chart["data"]["last_trade_date"], "2026-09-02");
+    let us_chart = answer_golden(
+        "instrument_chart_us",
+        chart::read(&reads, &us_nvda(), 731),
+        &fx,
+    );
+    assert_eq!(
+        us_chart["data"]["rows"][1],
+        json!([
+            "2026-09-01",
+            "227.71",
+            "231.71",
+            "226.21",
+            "229.21",
+            160500,
+            null,
+            "HEALTHY"
+        ])
+    );
+    assert_eq!(reads.charts().len(), 2);
+
+    // The runner's view: A/B in expiry order, the observing one open without a card.
+    let kr_bot = answer_golden(
+        "runtime_instrument_kr",
+        bot::read(&fx.config, &fx.names, &kr_samsung()),
+        &fx,
+    );
+    let data = &kr_bot["data"];
+    assert_eq!(
+        data["runtime_source"]["status"], "READY",
+        "{}",
+        data["runtime_source"]
+    );
+    assert_eq!(data["tracked"], true);
+    assert_eq!(data["scenario_cards"][0]["slot"], "A");
+    assert_eq!(
+        data["scenario_cards"][0]["candidate"]["scenario"]["entry"],
+        "277000"
+    );
+    assert_eq!(
+        data["scenario_cards"][1]["candidate"]["scenario"]["entry"],
+        "280000"
+    );
+    assert_eq!(data["scenario_cards"].as_array().unwrap().len(), 2);
+    assert_eq!(data["open"].as_array().unwrap().len(), 3);
+    assert_eq!(data["closed_total_count"], 1);
+    assert_eq!(data["positions"][0]["qty"], "30");
+    assert_eq!(data["no_trades"].as_array().unwrap().len(), 1);
+    let us_bot = answer_golden(
+        "runtime_instrument_us",
+        bot::read(&fx.config, &fx.names, &us_nvda()),
+        &fx,
+    );
+    assert_eq!(
+        us_bot["data"]["scenario_cards"][0]["candidate"]["scenario"]["entry"],
+        "231.00"
+    );
+    assert_eq!(us_bot["data"]["positions"], json!([]));
+
+    // Outside the runner's universe: said, not shown as an empty verdict.
+    let outside = analysis::instrument(Some("KR"), Some("035720")).unwrap();
+    let untracked = answer_golden(
+        "runtime_instrument_untracked",
+        bot::read(&fx.config, &fx.names, &outside),
+        &fx,
+    );
+    assert_eq!(untracked["data"]["tracked"], false);
+    assert!(
+        untracked["data"]["scenario_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("유니버스 밖")
+    );
+
+    // P-01: one request, the same facts.
+    let hub = Arc::new(Hub::default());
+    let mut materializer = Materializer::new(
+        root,
+        hub,
+        ProcessFacts {
+            bind: "127.0.0.1:0".into(),
+            started_at_us: 0,
+            poll: Duration::from_millis(1000),
+            assets: root.join("dist"),
+            runtime: fx.config.clone(),
+        },
+    );
+    materializer.prime();
+    let store = materializer.store();
+    for (inst, tag) in [(kr_samsung(), "kr"), (us_nvda(), "us")] {
+        let out = answer_golden(
+            &format!("symbol_quick_{tag}"),
+            quick::read(&store, &inst),
+            &fx,
+        );
+        assert_no_template(&out);
+        let body = serde_json::to_vec(&out["data"]).unwrap();
+        assert!(body.len() < 20 * 1024, "{tag} P-01 {} bytes", body.len());
+    }
+}
+
+/// Hostile inputs: an absent analysis, one of another instrument, a lake
+/// month whose file does not verify, no runner configured.
+#[test]
+fn missing_foreign_or_corrupt_sources_say_why() {
+    let fx = fixture("analysis-hostile");
+    let root = fx.repo.root();
+    let absent = analysis::instrument(Some("KR"), Some("000660")).unwrap();
+    let (data, files) = overview::read(root, &fx.names, &absent, Section::Overview).unwrap();
+    assert_eq!(data["analysis"], Value::Null);
+    assert!(data["blank_reason"].is_string());
+    assert_eq!(files[0].status.code(), "MISSING");
+
+    // A file whose identity is another instrument is refused, not shown.
+    std::fs::copy(
+        root.join("data/observe/company_analysis/KR_005930.json"),
+        root.join("data/observe/company_analysis/KR_000660.json"),
+    )
+    .unwrap();
+    let (data, files) = overview::read(root, &fx.names, &absent, Section::Overview).unwrap();
+    assert_eq!(data["analysis"], Value::Null);
+    assert_eq!(files[0].status.code(), "UNREADABLE");
+
+    // A month whose parquet does not verify: its bars are missing and said so.
+    let september = root.join("data/lake/canonical/bars/market=KR/tf=D1/period=2026-09");
+    let generation = std::fs::read_to_string(september.join("CURRENT")).unwrap();
+    let part = std::fs::read_dir(september.join(format!("gen-{}", generation.trim())))
+        .unwrap()
+        .find_map(|e| {
+            let e = e.unwrap();
+            e.file_name()
+                .to_string_lossy()
+                .ends_with(".parquet")
+                .then(|| e.path())
+        })
+        .unwrap();
+    let mut bytes = std::fs::read(&part).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    std::fs::write(&part, bytes).unwrap();
+    let reads = analysis::InstrumentReads::new(root);
+    let (data, files) = chart::read(&reads, &kr_samsung(), 731).unwrap();
+    assert_eq!(files[0].status.code(), "UNREADABLE");
+    assert_eq!(data["bar_count"], 2, "August stays: {data}");
+    assert!(!data["unread"].as_array().unwrap().is_empty());
+
+    // No lake for the market at all.
+    std::fs::remove_dir_all(root.join("data/lake/canonical/bars/market=US")).unwrap();
+    let (data, files) = chart::read(&reads, &us_nvda(), 731).unwrap();
+    assert_eq!(data["rows"], Value::Null);
+    assert_eq!(files[0].status.code(), "MISSING");
+
+    // No runner named: NOT_CONFIGURED, no empty verdict.
+    let (data, _) = bot::read(&RuntimeConfig::default(), &fx.names, &kr_samsung()).unwrap();
+    assert_eq!(data["runtime_source"]["status"], "NOT_CONFIGURED");
+    assert_eq!(data["tracked"], Value::Null);
+    assert!(data["scenario_blank_reason"].is_string());
+}
+
+// ── the routes ──────────────────────────────────────────────────────────────
+
+async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut raw))
+        .await
+        .expect("response within 10 s")
+        .unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8(raw[..split].to_vec()).unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let mut body = raw[split + 4..].to_vec();
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        let mut out = Vec::new();
+        let mut data = &body[..];
+        loop {
+            let end = data.windows(2).position(|w| w == b"\r\n").unwrap();
+            let size = usize::from_str_radix(std::str::from_utf8(&data[..end]).unwrap().trim(), 16)
+                .unwrap();
+            data = &data[end + 2..];
+            if size == 0 {
+                break;
+            }
+            out.extend_from_slice(&data[..size]);
+            data = &data[size + 2..];
+        }
+        body = out;
+    }
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_serves_instrument_models() {
+    let fx = fixture("analysis-http");
+    let running = start(ServeConfig {
+        bind: parse_bind("127.0.0.1:0").unwrap(),
+        repo_root: fx.repo.root().to_path_buf(),
+        assets: fx.repo.root().join("dist"),
+        poll: Duration::from_millis(100),
+        runtime: fx.config.clone(),
+    })
+    .await
+    .unwrap();
+    let addr = running.addr;
+    for (market, symbol) in [("KR", "005930"), ("US", "NVDA")] {
+        for section in ["overview", "news", "evidence"] {
+            let (status, body) = get(
+                addr,
+                &format!("/api/v1/instrument?market={market}&symbol={symbol}&section={section}"),
+            )
+            .await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["schema"], "ui.instrument_overview.v1");
+            assert_eq!(body["source"]["kind"], "LEGACY_IMPORT");
+            assert_eq!(body["data"]["section"], section);
+        }
+        let (status, body) = get(
+            addr,
+            &format!("/api/v1/instrument/chart?market={market}&symbol={symbol}"),
+        )
+        .await;
+        assert_eq!(
+            (status, body["schema"].as_str()),
+            (200, Some("ui.instrument_chart.v1"))
+        );
+        let (status, body) = get(
+            addr,
+            &format!("/api/v1/runtime/instrument?market={market}&symbol={symbol}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["source"]["kind"], "RUNTIME");
+        let (status, body) = get(
+            addr,
+            &format!("/api/v1/instrument/quick?market={market}&symbol={symbol}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["schema"], "ui.symbol_quick.v1");
+        assert_eq!(body["source"]["kind"], "COMPOSITE");
+    }
+    for refused in [
+        "/api/v1/instrument?market=JP&symbol=7203",
+        "/api/v1/instrument?market=KR&symbol=..%2Fsecret",
+        "/api/v1/instrument?market=KR&symbol=005930&section=everything",
+        "/api/v1/instrument/chart?market=KR&symbol=005930&tf=W1",
+        "/api/v1/instrument/chart?market=KR&symbol=005930&limit=0",
+        "/api/v1/runtime/instrument?market=KR",
+    ] {
+        let (status, _) = get(addr, refused).await;
+        assert_eq!(status, 422, "{refused}");
+    }
+    running.stop().await.unwrap();
+}

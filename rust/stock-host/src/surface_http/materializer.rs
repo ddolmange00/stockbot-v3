@@ -346,6 +346,8 @@ pub struct Store {
     names: RwLock<Arc<NameIndex>>,
     /// What the runner adapter reads (plan/UI.md §16).
     runtime: RuntimeConfig,
+    /// The repository root and the instrument read caches (plan/UI.md §19).
+    instrument: super::analysis::InstrumentReads,
 }
 
 fn read<T>(slot: &RwLock<Arc<T>>) -> Arc<T> {
@@ -357,7 +359,7 @@ fn write<T>(slot: &RwLock<Arc<T>>, value: T) {
 }
 
 impl Store {
-    fn new(poll: Duration, runtime: RuntimeConfig) -> Store {
+    fn new(poll: Duration, runtime: RuntimeConfig, root: &Path) -> Store {
         Store {
             models: Model::ALL
                 .into_iter()
@@ -397,6 +399,7 @@ impl Store {
             poll,
             names: RwLock::new(Arc::new(NameIndex::default())),
             runtime,
+            instrument: super::analysis::InstrumentReads::new(root),
         }
     }
 
@@ -408,6 +411,11 @@ impl Store {
     /// What the runner adapter reads.
     pub fn runtime_config(&self) -> &RuntimeConfig {
         &self.runtime
+    }
+
+    /// The instrument reads (plan/UI.md §19): repository root and caches.
+    pub fn instrument(&self) -> &super::analysis::InstrumentReads {
+        &self.instrument
     }
 
     fn slot(&self, model: Model) -> &Slot {
@@ -547,7 +555,7 @@ impl Materializer {
         Materializer {
             importer: Importer::new(root),
             lake: LakeFeatures::new(root),
-            store: Arc::new(Store::new(facts.poll, facts.runtime.clone())),
+            store: Arc::new(Store::new(facts.poll, facts.runtime.clone(), root)),
             hub,
             facts,
             names: Arc::new(NameIndex::default()),

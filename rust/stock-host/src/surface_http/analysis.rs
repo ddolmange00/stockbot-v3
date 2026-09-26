@@ -1,0 +1,308 @@
+//! 종목분석 read models (`plan/UI.md` §19, stage 3): one instrument, KR and
+//! US at the same depth.
+//!
+//! | route | model | source |
+//! |---|---|---|
+//! | `GET /api/v1/instrument?market=&symbol=&section=` | `ui.instrument_overview.v1` | `LEGACY_IMPORT` — the stored analysis `data/observe/company_analysis/<M>_<S>.json` ([`overview`]) |
+//! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` bars of `data/lake/canonical` ([`chart`]) |
+//! | `GET /api/v1/runtime/instrument?market=&symbol=` | `ui.runtime_instrument.v1` | `RUNTIME` — the Rust Shadow runner's facts for the instrument ([`bot`]) |
+//! | `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | `COMPOSITE` — the three above, cut to the P-01 drawer ([`quick`]) |
+//!
+//! Every route is read when requested, off the async threads, and never
+//! writes: the analysis file is read whole and closed before it is parsed
+//! (the producer's `os.replace` must never meet an open handle), the lake is
+//! read through its committed-generation reader, the runner's databases
+//! through the §16 read-only opener. Nothing here computes a price, a score,
+//! a distance or a verdict: a value no producer writes is a `gaps[]` entry or
+//! `null` with its reason.
+//!
+//! `market` is `KR` or `US` and `symbol` the producer's own file grammar
+//! (`[A-Za-z0-9._-]`, not starting with `.`, at most 16, upper-cased) — any
+//! other is `422`. An instrument without a stored analysis, without lake bars
+//! or outside the runner's universe is `200` with the reason, never `404`: the
+//! page must say why a column is empty.
+
+pub mod bot;
+pub mod chart;
+pub mod overview;
+pub mod quick;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::Response;
+use axum::routing::get;
+
+use super::envelope::{Effort, Published};
+use super::materializer::{Store, now_us};
+use super::runtime::{Answer, Refused};
+use super::server::{AppState, json_error, respond};
+
+/// `ui.instrument_overview.v1`.
+pub const INSTRUMENT_OVERVIEW: &str = "ui.instrument_overview.v1";
+/// `ui.instrument_chart.v1`.
+pub const INSTRUMENT_CHART: &str = "ui.instrument_chart.v1";
+/// `ui.runtime_instrument.v1`.
+pub const RUNTIME_INSTRUMENT: &str = "ui.runtime_instrument.v1";
+/// `ui.symbol_quick.v1`.
+pub const SYMBOL_QUICK: &str = "ui.symbol_quick.v1";
+/// `source.kind` of the P-01 model: its files come from the three sources.
+pub const COMPOSITE_KIND: &str = "COMPOSITE";
+
+/// The longest symbol a request may name.
+const SYMBOL_MAX: usize = 16;
+
+/// The repository root the instrument reads resolve against, and the lake
+/// series cache.
+#[derive(Debug)]
+pub struct InstrumentReads {
+    root: PathBuf,
+    charts: chart::ChartCache,
+}
+
+impl InstrumentReads {
+    /// Reads below `root` (the `--repo-root`).
+    pub fn new(root: &Path) -> InstrumentReads {
+        InstrumentReads {
+            root: root.to_path_buf(),
+            charts: chart::ChartCache::default(),
+        }
+    }
+
+    /// The repository root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The lake series cache.
+    pub fn charts(&self) -> &chart::ChartCache {
+        &self.charts
+    }
+}
+
+/// A validated instrument request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instrument {
+    /// `KR` or `US`.
+    pub market: &'static str,
+    /// The venue symbol, upper-cased.
+    pub symbol: String,
+}
+
+/// `market` + `symbol` of a request, or `422`.
+pub fn instrument(market: Option<&str>, symbol: Option<&str>) -> Result<Instrument, Refused> {
+    let market = match market {
+        Some("KR") => "KR",
+        Some("US") => "US",
+        _ => {
+            return Err(Refused::Invalid(
+                "INVALID_MARKET",
+                "market 은 KR 또는 US".into(),
+            ));
+        }
+    };
+    let symbol = symbol
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let valid = !symbol.is_empty()
+        && symbol.len() <= SYMBOL_MAX
+        && !symbol.starts_with('.')
+        && symbol
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !valid {
+        return Err(Refused::Invalid(
+            "INVALID_SYMBOL",
+            format!("symbol 은 영문·숫자·. _ - 1–{SYMBOL_MAX}자"),
+        ));
+    }
+    Ok(Instrument { market, symbol })
+}
+
+type QueryPairs = Result<Query<Vec<(String, String)>>, QueryRejection>;
+
+/// The last value of `key` (a repeated parameter keeps its last value).
+pub fn last<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .rev()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
+}
+
+/// One request-time read: the store, the query pairs and the request's clock.
+type Reader = fn(&Store, &[(String, String)], i64) -> Answer;
+
+/// Reads off the async threads and answers with the §14 envelope.
+async fn read_model(
+    state: AppState,
+    query: QueryPairs,
+    headers: HeaderMap,
+    kind: &'static str,
+    schema: &'static str,
+    read: Reader,
+) -> Response {
+    let pairs = match query {
+        Ok(Query(pairs)) => pairs,
+        Err(_) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_QUERY",
+                "query string is not form-encoded",
+            );
+        }
+    };
+    let store = Arc::clone(&state.store);
+    let task = tokio::task::spawn_blocking(move || {
+        let now = now_us();
+        read(&store, &pairs, now).map(|(data, files)| {
+            Published::build_kind(
+                kind,
+                schema,
+                &data,
+                &files,
+                now,
+                String::new(),
+                Effort::Dynamic,
+            )
+        })
+    })
+    .await;
+    match task {
+        Ok(Ok(published)) => respond(&published, &headers),
+        Ok(Err(Refused::Invalid(code, message))) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
+        }
+        Ok(Err(Refused::NotFound(message))) => {
+            json_error(StatusCode::NOT_FOUND, "INSTRUMENT_NOT_FOUND", &message)
+        }
+        Ok(Err(Refused::Unavailable(message))) => {
+            let mut response = json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "INSTRUMENT_READ_RETRY",
+                &message,
+            );
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            response
+        }
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INSTRUMENT_TASK_FAILED",
+            "instrument read task failed",
+        ),
+    }
+}
+
+async fn overview_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        super::envelope::SOURCE_KIND,
+        INSTRUMENT_OVERVIEW,
+        |store, pairs, _| {
+            let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
+            let section = overview::Section::parse(last(pairs, "section"))?;
+            overview::read(store.instrument().root(), &store.names(), &inst, section)
+        },
+    )
+    .await
+}
+
+async fn chart_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        super::envelope::SOURCE_KIND,
+        INSTRUMENT_CHART,
+        |store, pairs, _| {
+            let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
+            chart::check_tf(last(pairs, "tf"))?;
+            let limit = chart::parse_limit(last(pairs, "limit"))?;
+            chart::read(store.instrument(), &inst, limit)
+        },
+    )
+    .await
+}
+
+async fn bot_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        super::runtime::SOURCE_KIND,
+        RUNTIME_INSTRUMENT,
+        |store, pairs, _| {
+            let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
+            bot::read(store.runtime_config(), &store.names(), &inst)
+        },
+    )
+    .await
+}
+
+async fn quick_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        COMPOSITE_KIND,
+        SYMBOL_QUICK,
+        |store, pairs, _| {
+            let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
+            quick::read(store, &inst)
+        },
+    )
+    .await
+}
+
+/// The four routes, merged into the server's router.
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/instrument", get(overview_route))
+        .route("/api/v1/instrument/chart", get(chart_route))
+        .route("/api/v1/instrument/quick", get(quick_route))
+        .route("/api/v1/runtime/instrument", get(bot_route))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symbol_grammar_is_the_producer_file_grammar() {
+        assert_eq!(
+            instrument(Some("US"), Some(" nvda ")).unwrap().symbol,
+            "NVDA"
+        );
+        assert_eq!(instrument(Some("KR"), Some("005930")).unwrap().market, "KR");
+        for bad in ["", ".x", "../x", "a/b", "a\\b", "ABCDEFGHIJKLMNOPQ", "삼성"] {
+            assert!(instrument(Some("KR"), Some(bad)).is_err(), "{bad}");
+        }
+        assert!(instrument(Some("JP"), Some("7203")).is_err());
+        assert!(instrument(None, Some("7203")).is_err());
+    }
+}

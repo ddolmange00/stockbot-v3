@@ -1,0 +1,2929 @@
+{
+ "schema_version": "company_analysis.v1",
+ "analysis_id": "analysis_08465b7fb5e1bebcc591c8b2",
+ "revision": "company_analysis:stock_analyze_once.v1",
+ "pit_cutoff": "2026-09-22T16:54:42.142231+00:00",
+ "evidence": {
+  "schema_version": "instrument_evidence.v1",
+  "evidence_set_id": "evidence_688b3e9aa758b4623eef3ef9",
+  "symbol": "NVDA",
+  "market": "US",
+  "pit_cutoff": "2026-09-22T16:54:42.142231+00:00",
+  "sections": [
+   {
+    "source": "nasdaq_symbol_directory+nasdaq_screener",
+    "section": "identity",
+    "revision": "us_profile_36942f9decc1030424415102",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "member_revisions": [
+     "us_profile_36942f9decc1030424415102"
+    ]
+   },
+   {
+    "source": "sec_10k_item1",
+    "section": "business",
+    "revision": "sec_business_manifest_27057c266c596e8cafba7a7b",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "blank_reason": "SEC 10-K Item 1 원문 발췌 — 자동 요약·번역 없음",
+    "member_revisions": [
+     "sec_business_6a7d7d78da95f33dda021b0b",
+     "sec_business_abe8158172bd00d99b8b6287",
+     "sec_business_c02c3cab89361da11b33bd59",
+     "sec_business_56137a5c5b1be1fbfeccd2ec"
+    ]
+   },
+   {
+    "source": "sec_edgar_companyfacts",
+    "section": "fundamentals",
+    "revision": "sec_financial_32027bc573262a3429aaaa41",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "member_revisions": [
+     "sec:1045810:2026:FY",
+     "sec:1045810:2025:FY",
+     "sec:1045810:2024:FY",
+     "sec:1045810:2027:Q2",
+     "sec:1045810:2027:Q1",
+     "sec:1045810:2026:Q3",
+     "sec:1045810:2026:Q2",
+     "sec:1045810:2026:Q1",
+     "sec:1045810:2025:Q3",
+     "sec:1045810:2025:Q2",
+     "sec:1045810:2025:Q1"
+    ]
+   },
+   {
+    "source": "sec_submissions+filing_documents",
+    "section": "disclosures",
+    "revision": "sec_disclosures_manifest_c50c2aaf73a9bce37a34e795",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "blank_reason": "일부 SEC 공시는 본문/첨부 fetch 실패 또는 문서 예산 초과로 metadata만 포함.",
+    "member_revisions": [
+     "sec:filing:0001045810-26-000078:d484e9718ac23cff",
+     "sec:filing:0001045810-26-000075:405479d5755be806",
+     "sec:filing:0001045810-26-000073:5c3b4356c345575b",
+     "sec:filing:0001045810-26-000069:31db427bc6ed9506",
+     "sec:filing:0001045810-26-000060:986e3fc1a0d8ae2b",
+     "sec:filing:0001045810-26-000056:fddc068d8a62d0df",
+     "sec:filing:0001193125-26-275783:85f0fe1666da8a2e",
+     "sec:filing:0001045810-26-000052:87dcb82a55a4a0af",
+     "sec:filing:0001045810-26-000051:b6a8b5c0debb3d32",
+     "sec:filing:0001045810-26-000036:4e4e4b4b6908afd8",
+     "sec:filing:0001045810-26-000028:9dc9342a6510acc7",
+     "sec:filing:0001045810-26-000026:c75b9ab172c06bb1",
+     "sec:filing:0001045810-26-000024",
+     "sec:filing:0001045810-26-000021",
+     "sec:filing:0001045810-26-000019",
+     "sec:filing:0001045810-26-000003",
+     "sec:filing:0001045810-25-000230",
+     "sec:filing:0001045810-25-000228",
+     "sec:filing:0001045810-25-000209",
+     "sec:filing:0001045810-25-000207"
+    ]
+   },
+   {
+    "source": "kis_us_quote_and_daily_history",
+    "section": "price_bars",
+    "revision": "us_market_2eabf9e3cd6be52895447af0",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "member_revisions": [
+     "bars_16641b63661272de7ec5686f",
+     "us_quote_5e57ee7ff41151f430d7ab56",
+     "bars_1e09981acb2bb501d743ecaa",
+     "bars_f0883d2203de262ecfc9e911",
+     "bars_fabbba9277f3573660f20193"
+    ]
+   },
+   {
+    "source": "finnhub_company_news",
+    "section": "news",
+    "revision": "finnhub_news_manifest_b41a8099b57eec586d5df7d8",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "member_revisions": [
+     "finnhub_news_05f5488e8a11fbcdf3ea245e",
+     "finnhub_news_e0c20c4ab2f5d6a92c44945b",
+     "finnhub_news_9a35a97ae133fec14e6dff69",
+     "finnhub_news_b264b3274730c28df475ea09",
+     "finnhub_news_44273e05a4d6171b11c68746",
+     "finnhub_news_1ed47d766243ecf30b5e2f93",
+     "finnhub_news_e6ecf4a94b896e556b198307",
+     "finnhub_news_080e3e67be58d20b81e7dcdf",
+     "finnhub_news_ec228d39f35ef46a57d55f31",
+     "finnhub_news_e46355ad2bd68c71f88d8d3b",
+     "finnhub_news_64c73f9548bf7984a35ac7e1",
+     "finnhub_news_2f9336de21dbec4dc2a689ee"
+    ]
+   },
+   {
+    "source": "ownership_provider",
+    "section": "ownership",
+    "health": "UNSUPPORTED",
+    "blank_reason": "미국은 KR 같은 일별 투자자 순매수 원장이 없다 — SEC 13F 분기 보유는 별도 institutional_ownership 축에 표시하며 일별 순매수로 변환하지 않는다."
+   },
+   {
+    "source": "finra_consolidated_short_interest+sec_shares",
+    "section": "short",
+    "revision": "finra_short_19657f94448577b531a05244",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "blank_reason": "FINRA 반월 잔고이며 SEC 주식수 분모와 기준일이 다를 수 있음",
+    "member_revisions": [
+     "finra_short_19657f94448577b531a05244"
+    ]
+   },
+   {
+    "source": "finnhub_recommendation_trends",
+    "section": "consensus",
+    "revision": "finnhub_rec_1804c0e5a3446823708f2d1e",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "blank_reason": "Finnhub 애널리스트 의견 집계(매수/보유/매도 카운트) · 증권사별 목표가는 무료 티어 부재 — 국장 컨센서스보다 밀도 낮음",
+    "member_revisions": [
+     "finnhub_rec_1804c0e5a3446823708f2d1e"
+    ]
+   },
+   {
+    "source": "investor_flow_provider",
+    "section": "investor_flow",
+    "health": "UNSUPPORTED",
+    "blank_reason": "일별 투자자 분해는 미국 등가가 없다 — 13F를 일별 순매수로 변환하지 않는다."
+   },
+   {
+    "source": "finra_regsho_consolidated_nms",
+    "section": "short_flow",
+    "revision": "finra_regsho_a816b0a245f5deaef0a02fdb",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "blank_reason": "FINRA TRF/ADF 공개거래만 포함하며 거래소 전체 공매도량이 아님; 대차잔고 원천은 없음",
+    "member_revisions": [
+     "finra_regsho_a816b0a245f5deaef0a02fdb"
+    ]
+   },
+   {
+    "source": "derived_from_pinned_bars",
+    "section": "derived_metrics",
+    "revision": "us_derived_40b39e68c28deec68bafe37a",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "blank_reason": "market_cap: 미장 시총은 USD 라 KRW 표준 블록(MarketCapStanding)에 넣지 않는다 — 값은 identity.market_cap_usd, NASDAQ 동일 산업 순위는 surface context.peers에 표시한다.; preferred_spread: 우선주 괴리는 한국 시장 구조 지표라 미장에 해당 없음.",
+    "member_revisions": [
+     "us_derived_40b39e68c28deec68bafe37a",
+     "bars_16641b63661272de7ec5686f"
+    ]
+   },
+   {
+    "source": "sec_governance",
+    "section": "governance",
+    "revision": "sec_governance_7074f79737a3a1e5ed4f5879",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "blank_reason": "treasury_events: 미국 실제 자사주 집계는 repurchase_periods에 표시; 이 축의 이사회 승인 이벤트는 미배선.; dilution_events: EPS 분모 희석은 dilution_proxies에 표시; CB·워런트·RSU 전량 잠재희석은 공시 주석 원문 없이는 산출하지 않음.",
+    "member_revisions": [
+     "sec_governance_7074f79737a3a1e5ed4f5879"
+    ]
+   },
+   {
+    "source": "credit_balance_provider",
+    "section": "credit_balance",
+    "health": "UNSUPPORTED",
+    "blank_reason": "종목별 신용잔고의 검증된 미국 등가 원장이 없어 UNSUPPORTED."
+   },
+   {
+    "source": "institutional_ownership_provider",
+    "section": "institutional_ownership",
+    "health": "UNSUPPORTED",
+    "blank_reason": "PIT-valid structured Schedule 13D/G에서 단일 CUSIP을 확정하지 못해 13F를 종목에 연결할 수 없음."
+   },
+   {
+    "source": "finnhub_earnings_calendar",
+    "section": "earnings_event",
+    "revision": "finnhub_earnings_d0ec0f9f767d4a8c3cab71a1",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 1.0,
+    "member_revisions": [
+     "finnhub_earnings_d0ec0f9f767d4a8c3cab71a1"
+    ]
+   },
+   {
+    "source": "sec+finnhub+us_official_research_bundle",
+    "section": "us_research",
+    "revision": "us_research_70c1369e7fefd0e62107995e",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "health": "LIVE",
+    "coverage": 0.8571428571428571,
+    "blank_reason": "미사용 component: 섹터 공식 데이터",
+    "member_revisions": [
+     "sec_capital_366891f8ae33ce8fe7b1b5a4",
+     "sec_supply_6fd30bb0ea3316da9cfb5535",
+     "sec_segment_44be186526c36178072c5a08",
+     "earnings_history_ac71452ad134acab51d7b512",
+     "ftd_a38b7bb409b14c889b1f3768",
+     "nport_f9f7cbcfcf40550778c16540"
+    ]
+   }
+  ]
+ },
+ "identity": {
+  "symbol": "NVDA",
+  "market": "US",
+  "name": "NVIDIA Corporation - Common Stock",
+  "corp_code": null,
+  "sector": "Technology",
+  "industry": "Semiconductors",
+  "market_cap_krw": null,
+  "market_cap_usd": 5479858000000.0,
+  "industry_code": null,
+  "ceo_name": null,
+  "corp_class": "NASDAQ",
+  "address": null,
+  "established_date": null,
+  "fiscal_month": null,
+  "homepage_url": null,
+  "ir_url": null
+ },
+ "business_facts": [
+  {
+   "text": "SEC 10-K Item 1 원문 발췌 1: Our Company\nNVIDIA pioneered accelerated computing to help solve the most challenging computational problems. NVIDIA is now a data center scale AI infrastructure company reshaping all industries. Our technology stack includes the foundational NVIDIA CUDA development platform that runs on all NVIDIA GPUs, as well as hundreds of domain-specific software libraries, frameworks, algorithms, software development kits, or SDKs, and application programming interfaces, or APIs.",
+   "source_revision": "sec_business_6a7d7d78da95f33dda021b0b",
+   "accession_number": "0001045810-26-000021",
+   "form_type": "10-K",
+   "filed_at": "2026-02-25T21:42:19+00:00",
+   "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm"
+  },
+  {
+   "text": "SEC 10-K Item 1 원문 발췌 2: In fiscal year 2026, we unveiled the NVIDIA Rubin platform, which is expected to commence production shipments in the second half of fiscal year 2027. Built for agentic AI and reasoning, it excels at processing multi-step problem-solving and massive long-context workflows, delivering up to a 10x reduction in cost per token compared to Blackwell. For physical AI, we provide an end-to-end platform spanning data center infrastructure, open models, systems, embedded compute modules, and software stacks to train, simulate, and deploy advanced automation and robotics solutions. Gaming\nGaming is the largest entertainment industry, with PC gaming as the predominant platform.",
+   "source_revision": "sec_business_abe8158172bd00d99b8b6287",
+   "accession_number": "0001045810-26-000021",
+   "form_type": "10-K",
+   "filed_at": "2026-02-25T21:42:19+00:00",
+   "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm"
+  }
+ ],
+ "financial_periods": [
+  {
+   "period": "2026 FY",
+   "period_type": "ANNUAL",
+   "fiscal_year": 2026,
+   "fiscal_quarter": null,
+   "statement_scope": "CONSOLIDATED",
+   "currency": "USD",
+   "unit": 1,
+   "source_revision": "sec:1045810:2026:FY",
+   "coverage": 1.0,
+   "proxy_fields": [],
+   "income_basis": "ANNUAL",
+   "cash_flow_basis": "ANNUAL",
+   "revenue": 215938000000.0,
+   "operating_profit": 130387000000.0,
+   "net_income": 120067000000.0,
+   "total_assets": 206803000000.0,
+   "total_liabilities": 49510000000.0,
+   "total_equity": 157293000000.0,
+   "capital_stock": 24000000.0,
+   "operating_cash_flow": 102718000000.0,
+   "free_cash_flow": 96676000000.0,
+   "eps": 4.9,
+   "roa_pct": 75.41802238665343,
+   "debt_ratio_pct": 31.47628947251308,
+   "current_ratio_pct": 390.52638124553056,
+   "gross_margin_pct": 71.06808435754708,
+   "revenue_yoy_pct": 65.4735357900948,
+   "operating_profit_yoy_pct": 60.076363055995486,
+   "net_income_yoy_pct": 64.74615806805708,
+   "cash_and_equivalents": 10605000000.0,
+   "short_term_financial_assets": null,
+   "short_term_borrowings": 999000000.0,
+   "bonds_payable": null,
+   "long_term_borrowings": 7469000000.0,
+   "interest_paid": null,
+   "interest_coverage": null,
+   "net_debt": -2137000000.0
+  },
+  {
+   "period": "2025 FY",
+   "period_type": "ANNUAL",
+   "fiscal_year": 2025,
+   "fiscal_quarter": null,
+   "statement_scope": "CONSOLIDATED",
+   "currency": "USD",
+   "unit": 1,
+   "source_revision": "sec:1045810:2025:FY",
+   "coverage": 1.0,
+   "proxy_fields": [],
+   "income_basis": "ANNUAL",
+   "cash_flow_basis": "ANNUAL",
+   "revenue": 130497000000.0,
+   "operating_profit": 81453000000.0,
+   "net_income": 72880000000.0,
+   "total_assets": 111601000000.0,
+   "total_liabilities": 32274000000.0,
+   "total_equity": 79327000000.0,
+   "capital_stock": 24000000.0,
+   "operating_cash_flow": 64089000000.0,
+   "free_cash_flow": 60853000000.0,
+   "eps": 2.94,
+   "roa_pct": 82.19749730726502,
+   "debt_ratio_pct": 40.68476054811098,
+   "current_ratio_pct": 443.9851498864077,
+   "gross_margin_pct": 74.98869705816992,
+   "revenue_yoy_pct": 114.20340763599357,
+   "operating_profit_yoy_pct": 147.0368797767803,
+   "net_income_yoy_pct": 144.89247311827958,
+   "cash_and_equivalents": 8589000000.0,
+   "short_term_financial_assets": null,
+   "short_term_borrowings": 0.0,
+   "bonds_payable": null,
+   "long_term_borrowings": 8463000000.0,
+   "interest_paid": 246000000.0,
+   "interest_coverage": 331.109756097561,
+   "net_debt": -126000000.0
+  },
+  {
+   "period": "2024 FY",
+   "period_type": "ANNUAL",
+   "fiscal_year": 2024,
+   "fiscal_quarter": null,
+   "statement_scope": "CONSOLIDATED",
+   "currency": "USD",
+   "unit": 1,
+   "source_revision": "sec:1045810:2024:FY",
+   "coverage": 1.0,
+   "proxy_fields": [],
+   "income_basis": "ANNUAL",
+   "cash_flow_basis": "ANNUAL",
+   "revenue": 60922000000.0,
+   "operating_profit": 32972000000.0,
+   "net_income": 29760000000.0,
+   "total_assets": 65728000000.0,
+   "total_liabilities": 22750000000.0,
+   "total_equity": 42978000000.0,
+   "capital_stock": 25000000.0,
+   "operating_cash_flow": 28090000000.0,
+   "free_cash_flow": 27021000000.0,
+   "eps": 1.19,
+   "roa_pct": 55.67299597792535,
+   "debt_ratio_pct": 52.93405928614639,
+   "current_ratio_pct": 417.1291505973097,
+   "gross_margin_pct": 72.71757329043696,
+   "revenue_yoy_pct": 125.85452658115221,
+   "operating_profit_yoy_pct": 680.5871212121212,
+   "net_income_yoy_pct": 581.3186813186813,
+   "cash_and_equivalents": 7280000000.0,
+   "short_term_financial_assets": null,
+   "short_term_borrowings": 1250000000.0,
+   "bonds_payable": null,
+   "long_term_borrowings": 8459000000.0,
+   "interest_paid": 252000000.0,
+   "interest_coverage": 130.84126984126985,
+   "net_debt": 2429000000.0
+  },
+  {
+   "period": "2027 2Q",
+   "period_type": "QUARTERLY",
+   "fiscal_year": 2027,
+   "fiscal_quarter": 2,
+   "statement_scope": "CONSOLIDATED",
+   "currency": "USD",
+   "unit": 1,
+   "source_revision": "sec:1045810:2027:Q2",
+   "coverage": 1.0,
+   "proxy_fields": [],
+   "income_basis": "QUARTER_3M",
+   "cash_flow_basis": "QUARTER_3M",
+   "revenue": 96221000000.0,
+   "operating_profit": 63734000000.0,
+   "net_income": 59688000000.0,
+   "total_assets": 320272000000.0,
+   "total_liabilities": 91288000000.0,
+   "total_equity": 228984000000.0,
+   "capital_stock": 24000000.0,
+   "operating_cash_flow": 24077000000.0,
+   "free_cash_flow": 21400000000.0,
+   "eps": 2.46,
+   "roa_pct": 22.648769150500403,
+   "debt_ratio_pct": 39.866540893686896,
+   "current_ratio_pct": 458.89490690160164,
+   "gross_margin_pct": 74.97531723844068,
+   "revenue_yoy_pct": 105.85114348672529,
+   "operating_profit_yoy_pct": 124.0998593530239,
+   "net_income_yoy_pct": 125.90265687684506,
+   "cash_and_equivalents": 22443000000.0,
+   "short_term_financial_assets": null,
+   "short_term_borrowings": 1000000000.0,
+   "bonds_payable": null,
+   "long_term_borrowings": 32366000000.0,
+   "interest_paid": null,
+   "interest_coverage": null,
+   "net_debt": 10923000000.0
+  }
+ ],
+ "disclosures": [
+  {
+   "receipt_no": "0001045810-26-000078",
+   "title": "8-K · 8.01 기타 중요사건",
+   "filed_at": "2026-09-03T12:03:56+00:00",
+   "risk_level": "CAUTION",
+   "source_revision": "sec:filing:0001045810-26-000078:d484e9718ac23cff",
+   "form_type": "8-K",
+   "filing_items": [
+    "8.01"
+   ],
+   "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000078/nvda-20260902.htm",
+   "summary_line": "[F-000078-fb9fbb57a5] On September 2, 2026, NVIDIA Corporation (“NVIDIA”) entered into a definitive agreement to acquire Hugging Face, Inc. (“Hugging Face”). Hugging Face operates a platform and community for developing, sharing and deploying open-source models, datasets and applications. | [F-000078-e8177439c6] SEC submissions metadata에 8-K Item 8.01 (기타 중요사건)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+   "document_status": "PARSED",
+   "analysis_lenses": [
+    "유동성·계속기업·현금 runway",
+    "희석(ATM·shelf·워런트·전환증권·역분할)",
+    "상장유지·거래정지·감사인·내부통제",
+    "계약의 금액·지급방향·마일스톤·해지권·IP",
+    "특수관계자·우발채무·소송",
+    "재고·주문·가동률·고객집중·수출통제",
+    "capex·공급계약·공정 수율",
+    "사건 성격·금액·시점"
+   ],
+   "findings": [
+    {
+     "finding_id": "F-000078-fb9fbb57a5",
+     "category": "contract",
+     "importance": "HIGH",
+     "text": "On September 2, 2026, NVIDIA Corporation (“NVIDIA”) entered into a definitive agreement to acquire Hugging Face, Inc. (“Hugging Face”). Hugging Face operates a platform and community for developing, sharing and deploying open-source models, datasets and applications.",
+     "filing_item": "8.01",
+     "evidence_basis": "BODY",
+     "source_locator": "block:1"
+    },
+    {
+     "finding_id": "F-000078-e8177439c6",
+     "category": "sec_8k_item",
+     "importance": "INFO",
+     "text": "SEC submissions metadata에 8-K Item 8.01 (기타 중요사건)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+     "filing_item": "8.01",
+     "evidence_basis": "METADATA"
+    }
+   ]
+  },
+  {
+   "receipt_no": "0001045810-26-000075",
+   "title": "10-Q · 분기보고서",
+   "filed_at": "2026-08-26T20:36:00+00:00",
+   "risk_level": "CAUTION",
+   "source_revision": "sec:filing:0001045810-26-000075:405479d5755be806",
+   "form_type": "10-Q",
+   "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000075/nvda-20260726.htm",
+   "summary_line": "[F-000075-f74286f3a2] Cash and cash equivalents | $ | 22,443 | | | $ | 10,605 | [F-000075-ced5c772f6] export controls, which required us to offer degraded products to the Chinese market, discriminated unfairly against customers in the China market and therefore violated the terms of China’s approval of our Mellanox acquisition. | [F-000075-ba096870fc] (3)    Included investments in unregistered warrants and preferred stock convertible to common stock in public companies.",
+   "document_status": "PARSED",
+   "analysis_lenses": [
+    "유동성·계속기업·현금 runway",
+    "희석(ATM·shelf·워런트·전환증권·역분할)",
+    "상장유지·거래정지·감사인·내부통제",
+    "계약의 금액·지급방향·마일스톤·해지권·IP",
+    "특수관계자·우발채무·소송",
+    "재고·주문·가동률·고객집중·수출통제",
+    "capex·공급계약·공정 수율"
+   ],
+   "findings": [
+    {
+     "finding_id": "F-000075-f74286f3a2",
+     "category": "liquidity",
+     "importance": "HIGH",
+     "text": "Cash and cash equivalents | $ | 22,443 | | | $ | 10,605",
+     "evidence_basis": "BODY",
+     "source_locator": "block:145"
+    },
+    {
+     "finding_id": "F-000075-ced5c772f6",
+     "category": "regulatory",
+     "importance": "HIGH",
+     "text": "export controls, which required us to offer degraded products to the Chinese market, discriminated unfairly against customers in the China market and therefore violated the terms of China’s approval of our Mellanox acquisition.",
+     "evidence_basis": "BODY",
+     "source_locator": "block:1047|part:7"
+    },
+    {
+     "finding_id": "F-000075-ba096870fc",
+     "category": "dilution",
+     "importance": "HIGH",
+     "text": "(3)    Included investments in unregistered warrants and preferred stock convertible to common stock in public companies.",
+     "evidence_basis": "BODY",
+     "source_locator": "block:424"
+    },
+    {
+     "finding_id": "F-000075-8853b2be1f",
+     "category": "export_control",
+     "importance": "HIGH",
+     "text": "Entity List or other USG restricted parties lists (which is expected to change from time to time), and generally fulfill our contractual obligations and have a material adverse effect on our business.",
+     "evidence_basis": "BODY",
+     "source_locator": "block:1039|part:5"
+    },
+    {
+     "finding_id": "F-000075-73a7591e7e",
+     "category": "litigation",
+     "importance": "HIGH",
+     "text": "The plaintiffs in the putative securities class action lawsuit, captioned 4:18-cv-07669-HSG, initially filed on December 21, 2018 in the United States District Court for the Northern District of California, and titled In Re NVIDIA Corporation Securities Litigation, filed an amended complaint on May 13, 2020.",
+     "evidence_basis": "BODY",
+     "source_locator": "block:674"
+    },
+    {
+     "finding_id": "F-000075-63d2aee87f",
+     "category": "contract",
+     "importance": "HIGH",
+     "text": "(3)    Related to the Groq, Inc. non-exclusive license agreement.",
+     "evidence_basis": "BODY",
+     "source_locator": "block:506"
+    },
+    {
+     "finding_id": "F-000075-2a13343991",
+     "category": "inventory",
+     "importance": "MEDIUM",
+     "text": "In November 2024, the Financial Accounting Standards Board, or FASB, issued a new accounting standard requiring disclosures of certain additional expense information on an annual and interim basis, including, among other items, the amounts of purchases of inventory, employee compensation, depreciation, and intangible asset amortization included within each income statement expense caption, as applicable.",
+     "evidence_basis": "BODY",
+     "source_locator": "block:321"
+    },
+    {
+     "finding_id": "F-000075-090ff82e35",
+     "category": "capacity",
+     "importance": "MEDIUM",
+     "text": "Utilization | (401) | | | (156) | | | (589) | | | (236)",
+     "evidence_basis": "BODY",
+     "source_locator": "block:664"
+    }
+   ]
+  },
+  {
+   "receipt_no": "0001045810-26-000073",
+   "title": "8-K · 2.02 영업실적 및 재무상태 · 9.01 재무제표·첨부자료",
+   "filed_at": "2026-08-26T20:21:19+00:00",
+   "risk_level": "INFO",
+   "source_revision": "sec:filing:0001045810-26-000073:5c3b4356c345575b",
+   "form_type": "8-K",
+   "filing_items": [
+    "2.02",
+    "9.01"
+   ],
+   "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000073/nvda-20260826.htm",
+   "summary_line": "[F-000073-9c83bf2dcd] SEC submissions metadata에 8-K Item 2.02 (영업실적 및 재무상태)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음. | [F-000073-6dac40637f] SEC submissions metadata에 8-K Item 9.01 (재무제표·첨부자료)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+   "document_status": "PARSED",
+   "analysis_lenses": [
+    "유동성·계속기업·현금 runway",
+    "희석(ATM·shelf·워런트·전환증권·역분할)",
+    "상장유지·거래정지·감사인·내부통제",
+    "계약의 금액·지급방향·마일스톤·해지권·IP",
+    "특수관계자·우발채무·소송",
+    "재고·주문·가동률·고객집중·수출통제",
+    "capex·공급계약·공정 수율",
+    "실적·가이던스·비GAAP 조정",
+    "첨부 exhibit 원문·재무표"
+   ],
+   "findings": [
+    {
+     "finding_id": "F-000073-9c83bf2dcd",
+     "category": "sec_8k_item",
+     "importance": "INFO",
+     "text": "SEC submissions metadata에 8-K Item 2.02 (영업실적 및 재무상태)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+     "filing_item": "2.02",
+     "evidence_basis": "METADATA"
+    },
+    {
+     "finding_id": "F-000073-6dac40637f",
+     "category": "sec_8k_item",
+     "importance": "INFO",
+     "text": "SEC submissions metadata에 8-K Item 9.01 (재무제표·첨부자료)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+     "filing_item": "9.01",
+     "evidence_basis": "METADATA"
+    }
+   ]
+  },
+  {
+   "receipt_no": "0001045810-26-000069",
+   "title": "8-K · 1.01 중요계약 체결 · 2.03 직접금융 의무·부외약정 · 7.01 Regulation FD 공시",
+   "filed_at": "2026-08-17T12:41:33+00:00",
+   "risk_level": "CAUTION",
+   "source_revision": "sec:filing:0001045810-26-000069:31db427bc6ed9506",
+   "form_type": "8-K",
+   "filing_items": [
+    "1.01",
+    "2.03",
+    "7.01"
+   ],
+   "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000069/nvda-20260817.htm",
+   "summary_line": "[F-000069-c9ffdf4c80] Upon a Trigger Event, NVIDIA may elect to (i) assume the applicable lease, (ii) require the Lessor to seek to relet the applicable premises, (iii) initiate a sale process, (iv) allow the applicable lease to be terminated, or (v) defer the exercise of these remedies for up to one year while paying specified project agreement costs. | [F-000069-871d57b0d1] On August 17, 2026, NVIDIA entered into multiple residual value guaranties (collectively, the “Agreements”) with SB Energy (the “Lessor”) relating to leases for approximately 4.25 gigawatts of IT load in the aggregate at the Portsmouth Site. An Agreement generally will become effective upon commencement of the applicable lease. NVIDIA also can provide credit support to secure approximately an additional 3.8 gigawatts at the Portsmouth Site, exercisable in its sole discretion. | [F-000069-1d0225a5b7] NVIDIA’s obligations under an Agreement will terminate upon the earliest to occur of (i) the 20th anniversary of the commencement of the applicable lease, (ii) the termination of the applicable lease by OpenAI in accordance with its terms, (iii) OpenAI achieving a satisfactory credit rating, and (iv) other customary termination events.",
+   "document_status": "PARSED",
+   "analysis_lenses": [
+    "유동성·계속기업·현금 runway",
+    "희석(ATM·shelf·워런트·전환증권·역분할)",
+    "상장유지·거래정지·감사인·내부통제",
+    "계약의 금액·지급방향·마일스톤·해지권·IP",
+    "특수관계자·우발채무·소송",
+    "재고·주문·가동률·고객집중·수출통제",
+    "capex·공급계약·공정 수율",
+    "계약 금액·현금방향·해지권·IP",
+    "원금·금리·만기·담보·covenant",
+    "공개된 핵심 사실·가이던스"
+   ],
+   "findings": [
+    {
+     "finding_id": "F-000069-c9ffdf4c80",
+     "category": "contract",
+     "importance": "HIGH",
+     "text": "Upon a Trigger Event, NVIDIA may elect to (i) assume the applicable lease, (ii) require the Lessor to seek to relet the applicable premises, (iii) initiate a sale process, (iv) allow the applicable lease to be terminated, or (v) defer the exercise of these remedies for up to one year while paying specified project agreement costs.",
+     "filing_item": "1.01",
+     "evidence_basis": "BODY",
+     "source_locator": "block:6"
+    },
+    {
+     "finding_id": "F-000069-871d57b0d1",
+     "category": "contract",
+     "importance": "HIGH",
+     "text": "On August 17, 2026, NVIDIA entered into multiple residual value guaranties (collectively, the “Agreements”) with SB Energy (the “Lessor”) relating to leases for approximately 4.25 gigawatts of IT load in the aggregate at the Portsmouth Site. An Agreement generally will become effective upon commencement of the applicable lease. NVIDIA also can provide credit support to secure approximately an additional 3.8 gigawatts at the Portsmouth Site, exercisable in its sole discretion.",
+     "filing_item": "1.01",
+     "evidence_basis": "BODY",
+     "source_locator": "block:3"
+    },
+    {
+     "finding_id": "F-000069-1d0225a5b7",
+     "category": "contract",
+     "importance": "HIGH",
+     "text": "NVIDIA’s obligations under an Agreement will terminate upon the earliest to occur of (i) the 20th anniversary of the commencement of the applicable lease, (ii) the termination of the applicable lease by OpenAI in accordance with its terms, (iii) OpenAI achieving a satisfactory credit rating, and (iv) other customary termination events.",
+     "filing_item": "1.01",
+     "evidence_basis": "BODY",
+     "source_locator": "block:6|part:2"
+    },
+    {
+     "finding_id": "F-000069-450ed428aa",
+     "category": "sec_8k_item",
+     "importance": "MEDIUM",
+     "text": "SEC submissions metadata에 8-K Item 1.01 (중요계약 체결)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+     "filing_item": "1.01",
+     "evidence_basis": "METADATA"
+    },
+    {
+     "finding_id": "F-000069-28eeffca29",
+     "category": "sec_8k_item",
+     "importance": "MEDIUM",
+     "text": "SEC submissions metadata에 8-K Item 2.03 (직접금융 의무·부외약정)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+     "filing_item": "2.03",
+     "evidence_basis": "METADATA"
+    },
+    {
+     "finding_id": "F-000069-4436b8b74b",
+     "category": "sec_8k_item",
+     "importance": "INFO",
+     "text": "SEC submissions metadata에 8-K Item 7.01 (Regulation FD 공시)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+     "filing_item": "7.01",
+     "evidence_basis": "METADATA"
+    }
+   ]
+  }
+ ],
+ "market_snapshot": {
+  "price": 229.215,
+  "price_as_of": "2026-09-22T16:54:42.142231+00:00",
+  "bar_revision": "bars_16641b63661272de7ec5686f",
+  "foreign_net_buy_krw": null,
+  "institution_net_buy_krw": null,
+  "intraday_bar_revision": "bars_fabbba9277f3573660f20193",
+  "intraday_interval": "15m",
+  "intraday_bar_revisions": {
+   "1m": "bars_1e09981acb2bb501d743ecaa",
+   "5m": "bars_f0883d2203de262ecfc9e911",
+   "15m": "bars_fabbba9277f3573660f20193"
+  },
+  "listed_shares": null,
+  "shares_basis": null,
+  "paid_in_capital_raw": null,
+  "face_value": null,
+  "reference_pbr": null,
+  "price_currency": "USD",
+  "price_session": "CLOSED_REFERENCE",
+  "expected_session": "REGULAR",
+  "price_status": "REFERENCE",
+  "price_source": "kis_overseas_quote_close_reference",
+  "provider_asof": null,
+  "regular_close": 227.25
+ },
+ "supply_snapshot": null,
+ "short_interest": {
+  "data_date": "2026-08-31",
+  "observed_at": "2026-09-22T16:54:42.142231+00:00",
+  "source_revision": "finra_short_19657f94448577b531a05244",
+  "short_ratio_pct": 1.2256620059166734,
+  "balance_qty": 298301619.0,
+  "rel_change_pct": 4.32,
+  "cover_signal": false,
+  "surge_risk": false,
+  "ratio_denominator_qty": 24338000000.0,
+  "ratio_denominator_date": "2026-07-26",
+  "ratio_denominator_basis": "SEC_DILUTED_WAVG",
+  "change_basis": "PREVIOUS_SEMIMONTHLY_SETTLEMENT"
+ },
+ "news": [
+  {
+   "title": "AMD Holds Flat After Joining the $1 Trillion Club",
+   "published_at": "2026-09-22T15:56:00+00:00",
+   "source": "Yahoo",
+   "url": "https://finnhub.io/api/news?id=aca6c48f552a9639261e81be80a0412603bfc4bf03ae4c09439c566d0035c8ce",
+   "source_revision": "finnhub_news_05f5488e8a11fbcdf3ea245e"
+  },
+  {
+   "title": "Nvidia Gains as Apple Pulls AI Off the Meter",
+   "published_at": "2026-09-22T15:49:39+00:00",
+   "source": "Yahoo",
+   "url": "https://finnhub.io/api/news?id=0f3e2249080cb45434dcabf774b7c0917c8b512cc2c7c30464eb49761d7046b4",
+   "source_revision": "finnhub_news_e0c20c4ab2f5d6a92c44945b"
+  },
+  {
+   "title": "Why Labcorp Holdings Stock Dropped Today",
+   "published_at": "2026-09-22T15:44:09+00:00",
+   "source": "Yahoo",
+   "url": "https://finnhub.io/api/news?id=29afb0d0da9a758635b415b21af875d0fd597d54c01f2d721169f070844a7f15",
+   "source_revision": "finnhub_news_9a35a97ae133fec14e6dff69"
+  },
+  {
+   "title": "AI Fears Are Reaching Fever Pitch But I’m Not Slowing Down My Nvidia Accumulation",
+   "published_at": "2026-09-22T15:43:16+00:00",
+   "source": "Yahoo",
+   "url": "https://finnhub.io/api/news?id=268e9edb92e5efb4a187a24f06b7d11008678dd44dab0736581ff9f9565126b3",
+   "source_revision": "finnhub_news_b264b3274730c28df475ea09"
+  }
+ ],
+ "valuation": {
+  "as_of": "2026-09-22T16:54:42.142231+00:00",
+  "price": 229.215,
+  "price_revision": "bars_16641b63661272de7ec5686f",
+  "fundamentals_revision": "sec:1045810:2026:FY",
+  "eps": 4.9,
+  "per": 46.778571428571425,
+  "pbr": 24.362552274394716,
+  "bps": 9.408497000575233,
+  "shares_outstanding": 24338000000.0,
+  "shares_basis": "SEC_DILUTED_WAVG",
+  "kis_reference_pbr": null,
+  "pbr_reference_deviation_pct": null,
+  "pbr_reference_mismatch": null,
+  "net_debt": -2137000000.0,
+  "interest_coverage": null,
+  "pbr_source": "sec",
+  "bps_source": "sec"
+ },
+ "technicals": {
+  "as_of": "2026-09-22T16:54:42.142231+00:00",
+  "price": 229.215,
+  "bar_revision": "bars_16641b63661272de7ec5686f",
+  "bar_count": 1000,
+  "atr14": 6.20676102823994,
+  "rsi14": 59.764575198343785,
+  "sma5": 222.421,
+  "sma20": 220.41190500000002,
+  "sma60": 212.41695166666668,
+  "sma120": 208.94292416666667,
+  "sma240": 196.632995,
+  "bb_lower": 207.80872889943313,
+  "bb_mid": 220.41190500000002,
+  "bb_upper": 233.0150811005669,
+  "high_252": 236.0005,
+  "low_252": 163.8953,
+  "prior_high": 228.5,
+  "prior_low": 221.56,
+  "supply_bucket": "CLEAR",
+  "supply_zone_lo": null,
+  "supply_zone_hi": null,
+  "supply_zone_strength": null,
+  "vp_poc": 209.7714564264996,
+  "vp_vah": 223.73666874003948,
+  "vp_val": 195.80624411295975,
+  "swing_support": 208.93,
+  "swing_resistance": 231.7502,
+  "beta": 1.9090096208857463,
+  "beta_window_days": 60,
+  "beta_sample": 60,
+  "beta_benchmark": "S&P500(SPY)",
+  "realized_vol_annual_pct": 39.802968721553675,
+  "residual_vol_annual_pct": 32.93332593864276
+ },
+ "consensus": {
+  "as_of": "2026-09-22T16:54:42.142231+00:00",
+  "source_revision": "finnhub_rec_1804c0e5a3446823708f2d1e",
+  "window_start": "2026-03-06",
+  "window_end": "2026-09-22",
+  "opinions": [],
+  "sources": [
+   "finnhub_recommendation_trends"
+  ],
+  "latest_date": "2026-09-01",
+  "firm_count": 0,
+  "target_price_sample": 0,
+  "target_price_avg": null,
+  "target_price_median": null,
+  "target_price_high": null,
+  "target_price_low": null,
+  "changed_count": 0,
+  "row_cap_reached": false,
+  "target_firm_count": null,
+  "target_latest_date": null,
+  "target_oldest_date": null,
+  "targets_stale": null,
+  "recency_window_days": null,
+  "recommendations": [
+   {
+    "period": "2026-09-01",
+    "strong_buy": 24,
+    "buy": 41,
+    "hold": 3,
+    "sell": 1,
+    "strong_sell": 0
+   },
+   {
+    "period": "2026-08-01",
+    "strong_buy": 23,
+    "buy": 41,
+    "hold": 3,
+    "sell": 1,
+    "strong_sell": 0
+   },
+   {
+    "period": "2026-07-01",
+    "strong_buy": 24,
+    "buy": 40,
+    "hold": 4,
+    "sell": 1,
+    "strong_sell": 0
+   },
+   {
+    "period": "2026-06-01",
+    "strong_buy": 24,
+    "buy": 39,
+    "hold": 4,
+    "sell": 1,
+    "strong_sell": 0
+   }
+  ],
+  "aggregate_opinion_score": null
+ },
+ "investor_flow": null,
+ "short_flow": {
+  "as_of": "2026-09-22T16:54:42.142231+00:00",
+  "source_revision": "finra_regsho_a816b0a245f5deaef0a02fdb",
+  "sale_rows": [
+   {
+    "date": "2026-09-21",
+    "close": null,
+    "short_qty": 15836534.530714,
+    "short_value": null,
+    "short_volume_ratio_pct": 34.315588978641706,
+    "short_value_ratio_pct": null,
+    "short_avg_price": null,
+    "accum_short_qty": null,
+    "accum_short_ratio_pct": null,
+    "volume": 46149680.078552,
+    "trade_value": null
+   }
+  ],
+  "loan_rows": [],
+  "sources": [
+   "finra_regsho_consolidated_nms"
+  ]
+ },
+ "derived_metrics": {
+  "as_of": "2026-09-22T16:54:42.142231+00:00",
+  "source_revision": "us_derived_40b39e68c28deec68bafe37a",
+  "bar_revision": "bars_16641b63661272de7ec5686f",
+  "drawdown": {
+   "lookback_bars": 1000,
+   "window_start_date": "2022-09-27",
+   "window_end_date": "2026-09-22",
+   "price": 229.215,
+   "peak_close": 235.2023,
+   "peak_close_date": "2026-05-14",
+   "peak_high": 236.0005,
+   "peak_high_date": "2026-05-14",
+   "drawdown_from_close_pct": 2.545595855142575,
+   "drawdown_from_high_pct": 2.8752057728691187,
+   "peak_scope": "LOOKBACK_WINDOW"
+  },
+  "preferred_spread": null,
+  "market_cap": null,
+  "blank_reasons": [
+   [
+    "market_cap",
+    "미장 시총은 USD 라 KRW 표준 블록(MarketCapStanding)에 넣지 않는다 — 값은 identity.market_cap_usd, NASDAQ 동일 산업 순위는 surface context.peers에 표시한다."
+   ],
+   [
+    "preferred_spread",
+    "우선주 괴리는 한국 시장 구조 지표라 미장에 해당 없음."
+   ]
+  ]
+ },
+ "piotroski": {
+  "f_score": 4,
+  "coverage": 9,
+  "source": "dart_annual_pair",
+  "fundamentals_revision": "sec:1045810:2026:FY",
+  "current_period": "2026 FY",
+  "prior_period": "2025 FY",
+  "cfo_proxy_used": false,
+  "components": [
+   [
+    "ni_positive",
+    true
+   ],
+   [
+    "cfo_positive",
+    true
+   ],
+   [
+    "roa_increase",
+    false
+   ],
+   [
+    "cfo_gt_ni",
+    false
+   ],
+   [
+    "leverage_decrease",
+    true
+   ],
+   [
+    "current_ratio_increase",
+    false
+   ],
+   [
+    "no_new_issuance",
+    true
+   ],
+   [
+    "gross_margin_increase",
+    false
+   ],
+   [
+    "asset_turnover_increase",
+    false
+   ]
+  ],
+  "missing_components": []
+ },
+ "governance": {
+  "as_of": "2026-09-22T16:54:42.142231+00:00",
+  "source_revision": "sec_governance_7074f79737a3a1e5ed4f5879",
+  "insider_trades": [
+   {
+    "filed_date": "2026-09-18",
+    "receipt_no": "0001588670-26-000014",
+    "reporter": "Kress Colette",
+    "officer_role": "EVP & Chief Financial Officer",
+    "registration": null,
+    "major_shareholder": null,
+    "shares_after": 795340.0,
+    "shares_change": -4681.0,
+    "ownership_pct": null,
+    "ownership_change_pct": null,
+    "transaction_date": "2026-09-17",
+    "transaction_code": "S",
+    "transaction_price": 218.0144,
+    "security_title": "Common",
+    "ownership_nature": "DIRECT",
+    "derivative": false
+   },
+   {
+    "filed_date": "2026-09-18",
+    "receipt_no": "0001588670-26-000014",
+    "reporter": "Kress Colette",
+    "officer_role": "EVP & Chief Financial Officer",
+    "registration": null,
+    "major_shareholder": null,
+    "shares_after": 774971.0,
+    "shares_change": -20369.0,
+    "ownership_pct": null,
+    "ownership_change_pct": null,
+    "transaction_date": "2026-09-17",
+    "transaction_code": "S",
+    "transaction_price": 219.0172,
+    "security_title": "Common",
+    "ownership_nature": "DIRECT",
+    "derivative": false
+   },
+   {
+    "filed_date": "2026-09-18",
+    "receipt_no": "0001588670-26-000014",
+    "reporter": "Kress Colette",
+    "officer_role": "EVP & Chief Financial Officer",
+    "registration": null,
+    "major_shareholder": null,
+    "shares_after": 765103.0,
+    "shares_change": -9868.0,
+    "ownership_pct": null,
+    "ownership_change_pct": null,
+    "transaction_date": "2026-09-17",
+    "transaction_code": "S",
+    "transaction_price": 219.5932,
+    "security_title": "Common",
+    "ownership_nature": "DIRECT",
+    "derivative": false
+   }
+  ],
+  "major_holders": [
+   {
+    "filed_date": "2026-07-20",
+    "receipt_no": "0001045810-26-000062",
+    "reporter": "NVIDIA Corporation",
+    "report_type": "SCHEDULE 13G",
+    "shares": 22256412.0,
+    "shares_change": null,
+    "holding_pct": 9.3,
+    "holding_pct_change": null,
+    "contract_shares": null,
+    "contract_pct": null,
+    "reason": null,
+    "event_date": "2026-07-13",
+    "issuer_cik": 1513845,
+    "cusip": "N97284108",
+    "security_title": "Class A Ordinary Shares",
+    "previous_accession": null,
+    "rule": "Rule 13d-1(c)",
+    "sole_voting_power": 22256412.0,
+    "shared_voting_power": 0.0,
+    "sole_dispositive_power": 22256412.0,
+    "shared_dispositive_power": 0.0
+   },
+   {
+    "filed_date": "2026-04-28",
+    "receipt_no": "0002100119-26-000017",
+    "reporter": "Vanguard Capital Management",
+    "report_type": "SCHEDULE 13G",
+    "shares": 1777408252.0,
+    "shares_change": null,
+    "holding_pct": 7.31,
+    "holding_pct_change": null,
+    "contract_shares": null,
+    "contract_pct": null,
+    "reason": null,
+    "event_date": "2026-03-31",
+    "issuer_cik": 1045810,
+    "cusip": "67066G104",
+    "security_title": "Common Stock",
+    "previous_accession": null,
+    "rule": "Rule 13d-1(b)",
+    "sole_voting_power": 238857870.0,
+    "shared_voting_power": 0.0,
+    "sole_dispositive_power": 1777408252.0,
+    "shared_dispositive_power": 0.0
+   },
+   {
+    "filed_date": "2026-03-26",
+    "receipt_no": "0000102909-26-000426",
+    "reporter": "The Vanguard Group",
+    "report_type": "SCHEDULE 13G/A",
+    "shares": 0.0,
+    "shares_change": null,
+    "holding_pct": 0.0,
+    "holding_pct_change": null,
+    "contract_shares": null,
+    "contract_pct": null,
+    "reason": null,
+    "event_date": "2026-03-13",
+    "issuer_cik": 1045810,
+    "cusip": "67066G104",
+    "security_title": "Common Stock",
+    "previous_accession": null,
+    "rule": "Rule 13d-1(b)",
+    "sole_voting_power": 0.0,
+    "shared_voting_power": 0.0,
+    "sole_dispositive_power": 0.0,
+    "shared_dispositive_power": 0.0
+   }
+  ],
+  "treasury_events": [],
+  "dilution_events": [],
+  "repurchase_periods": [
+   {
+    "period_start": "2026-04-27",
+    "period_end": "2026-07-26",
+    "filed_date": "2026-08-26",
+    "accession_number": "0001045810-26-000075",
+    "amount": null,
+    "shares": 94000000.0,
+    "currency": "USD",
+    "amount_tag": null,
+    "shares_tag": "StockRepurchasedAndRetiredDuringPeriodShares"
+   },
+   {
+    "period_start": "2026-01-26",
+    "period_end": "2026-07-26",
+    "filed_date": "2026-08-26",
+    "accession_number": "0001045810-26-000075",
+    "amount": 39044000000.0,
+    "shares": 203000000.0,
+    "currency": "USD",
+    "amount_tag": "PaymentsForRepurchaseOfCommonStock",
+    "shares_tag": "StockRepurchasedAndRetiredDuringPeriodShares"
+   },
+   {
+    "period_start": "2025-04-28",
+    "period_end": "2025-07-27",
+    "filed_date": "2026-08-26",
+    "accession_number": "0001045810-26-000075",
+    "amount": null,
+    "shares": 67000000.0,
+    "currency": "USD",
+    "amount_tag": null,
+    "shares_tag": "StockRepurchasedAndRetiredDuringPeriodShares"
+   }
+  ],
+  "dilution_proxies": [
+   {
+    "period_start": "2026-04-27",
+    "period_end": "2026-07-26",
+    "filed_date": "2026-08-26",
+    "accession_number": "0001045810-26-000075",
+    "basic_weighted_average_shares": 24190000000.0,
+    "diluted_weighted_average_shares": 24285000000.0,
+    "incremental_dilutive_shares": 95000000.0,
+    "dilution_pct": 0.3927242662257131,
+    "antidilutive_excluded_shares": 7000000.0
+   },
+   {
+    "period_start": "2026-01-26",
+    "period_end": "2026-07-26",
+    "filed_date": "2026-08-26",
+    "accession_number": "0001045810-26-000075",
+    "basic_weighted_average_shares": 24238000000.0,
+    "diluted_weighted_average_shares": 24338000000.0,
+    "incremental_dilutive_shares": 100000000.0,
+    "dilution_pct": 0.4125752949913359,
+    "antidilutive_excluded_shares": 52000000.0
+   },
+   {
+    "period_start": "2025-04-28",
+    "period_end": "2025-07-27",
+    "filed_date": "2026-08-26",
+    "accession_number": "0001045810-26-000075",
+    "basic_weighted_average_shares": 24366000000.0,
+    "diluted_weighted_average_shares": 24532000000.0,
+    "incremental_dilutive_shares": 166000000.0,
+    "dilution_pct": 0.6812771895263892,
+    "antidilutive_excluded_shares": 3000000.0
+   }
+  ],
+  "window_start": "2025-09-22",
+  "window_end": "2026-09-22",
+  "sources": [
+   "sec_form4",
+   "sec_schedule13",
+   "sec_companyfacts_capital"
+  ],
+  "blank_reasons": [
+   [
+    "treasury_events",
+    "미국 실제 자사주 집계는 repurchase_periods에 표시; 이 축의 이사회 승인 이벤트는 미배선."
+   ],
+   [
+    "dilution_events",
+    "EPS 분모 희석은 dilution_proxies에 표시; CB·워런트·RSU 전량 잠재희석은 공시 주석 원문 없이는 산출하지 않음."
+   ]
+  ]
+ },
+ "credit_balance": null,
+ "institutional_ownership": null,
+ "upcoming_earnings": {
+  "event_date": "2026-11-17",
+  "observed_at": "2026-09-22T16:54:42.142231+00:00",
+  "source_revision": "finnhub_earnings_d0ec0f9f767d4a8c3cab71a1",
+  "hour": "amc",
+  "eps_estimate": 2.5231,
+  "revenue_estimate": 111273704778.0
+ },
+ "us_research": {
+  "observed_at": "2026-09-22T16:54:42.142231+00:00",
+  "source_revision": "us_research_70c1369e7fefd0e62107995e",
+  "components": [
+   {
+    "key": "capital_quality",
+    "label": "자본배분·이익의 질",
+    "source": "SEC EDGAR companyfacts",
+    "cadence": "10-Q / 10-K",
+    "health": "LIVE",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "revision": "sec_capital_366891f8ae33ce8fe7b1b5a4",
+    "records": [
+     {
+      "record_id": "capital:1045810:2026-01-25:ANNUAL",
+      "kind": "ANNUAL",
+      "title": "2026 FY 자본배분·현금전환",
+      "period": "2026-01-25",
+      "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+      "metrics": [
+       {
+        "key": "operating_cash_flow",
+        "label": "영업현금흐름",
+        "value": 102718000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "net_income",
+        "label": "순이익",
+        "value": 120067000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "free_cash_flow",
+        "label": "잉여현금흐름",
+        "value": 96676000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "rd",
+        "label": "R&D",
+        "value": 18497000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "sbc",
+        "label": "주식보상비용",
+        "value": 6386000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "capex",
+        "label": "설비투자",
+        "value": 6042000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "dividends",
+        "label": "현금배당",
+        "value": 974000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "repurchases",
+        "label": "자사주 매입",
+        "value": 40086000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "diluted_shares",
+        "label": "희석 가중평균 주식수",
+        "value": 24514000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "rd_to_revenue_pct",
+        "label": "R&D/매출",
+        "value": 8.565884652076058,
+        "unit": "%"
+       },
+       {
+        "key": "sbc_to_revenue_pct",
+        "label": "SBC/매출",
+        "value": 2.9573303448211985,
+        "unit": "%"
+       },
+       {
+        "key": "capex_to_revenue_pct",
+        "label": "CapEx/매출",
+        "value": 2.7980253591308615,
+        "unit": "%"
+       },
+       {
+        "key": "repurchases_to_revenue_pct",
+        "label": "자사주매입/매출",
+        "value": 18.563661791810613,
+        "unit": "%"
+       },
+       {
+        "key": "cash_conversion_pct",
+        "label": "영업현금/순이익",
+        "value": 85.5505675997568,
+        "unit": "%"
+       }
+      ],
+      "note": "손익 basis=ANNUAL, 현금흐름 basis=ANNUAL"
+     },
+     {
+      "record_id": "capital:1045810:2025-01-26:ANNUAL",
+      "kind": "ANNUAL",
+      "title": "2025 FY 자본배분·현금전환",
+      "period": "2025-01-26",
+      "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+      "metrics": [
+       {
+        "key": "operating_cash_flow",
+        "label": "영업현금흐름",
+        "value": 64089000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "net_income",
+        "label": "순이익",
+        "value": 72880000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "free_cash_flow",
+        "label": "잉여현금흐름",
+        "value": 60853000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "rd",
+        "label": "R&D",
+        "value": 12914000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "sbc",
+        "label": "주식보상비용",
+        "value": 4737000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "capex",
+        "label": "설비투자",
+        "value": 3236000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "dividends",
+        "label": "현금배당",
+        "value": 834000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "repurchases",
+        "label": "자사주 매입",
+        "value": 33706000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "diluted_shares",
+        "label": "희석 가중평균 주식수",
+        "value": 24804000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "rd_to_revenue_pct",
+        "label": "R&D/매출",
+        "value": 9.896012935163261,
+        "unit": "%"
+       },
+       {
+        "key": "sbc_to_revenue_pct",
+        "label": "SBC/매출",
+        "value": 3.629968505023104,
+        "unit": "%"
+       },
+       {
+        "key": "capex_to_revenue_pct",
+        "label": "CapEx/매출",
+        "value": 2.479750492348483,
+        "unit": "%"
+       },
+       {
+        "key": "repurchases_to_revenue_pct",
+        "label": "자사주매입/매출",
+        "value": 25.828946259300977,
+        "unit": "%"
+       },
+       {
+        "key": "cash_conversion_pct",
+        "label": "영업현금/순이익",
+        "value": 87.93770581778266,
+        "unit": "%"
+       }
+      ],
+      "note": "손익 basis=ANNUAL, 현금흐름 basis=ANNUAL"
+     },
+     {
+      "record_id": "capital:1045810:2024-01-28:ANNUAL",
+      "kind": "ANNUAL",
+      "title": "2024 FY 자본배분·현금전환",
+      "period": "2024-01-28",
+      "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+      "metrics": [
+       {
+        "key": "operating_cash_flow",
+        "label": "영업현금흐름",
+        "value": 28090000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "net_income",
+        "label": "순이익",
+        "value": 29760000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "free_cash_flow",
+        "label": "잉여현금흐름",
+        "value": 27021000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "rd",
+        "label": "R&D",
+        "value": 8675000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "sbc",
+        "label": "주식보상비용",
+        "value": 3549000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "capex",
+        "label": "설비투자",
+        "value": 1069000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "dividends",
+        "label": "현금배당",
+        "value": 395000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "repurchases",
+        "label": "자사주 매입",
+        "value": 9533000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "diluted_shares",
+        "label": "희석 가중평균 주식수",
+        "value": 24940000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "rd_to_revenue_pct",
+        "label": "R&D/매출",
+        "value": 14.239519385443684,
+        "unit": "%"
+       },
+       {
+        "key": "sbc_to_revenue_pct",
+        "label": "SBC/매출",
+        "value": 5.825481763566528,
+        "unit": "%"
+       },
+       {
+        "key": "capex_to_revenue_pct",
+        "label": "CapEx/매출",
+        "value": 1.7547027346442992,
+        "unit": "%"
+       },
+       {
+        "key": "repurchases_to_revenue_pct",
+        "label": "자사주매입/매출",
+        "value": 15.647877613998226,
+        "unit": "%"
+       },
+       {
+        "key": "cash_conversion_pct",
+        "label": "영업현금/순이익",
+        "value": 94.38844086021506,
+        "unit": "%"
+       }
+      ],
+      "note": "손익 basis=ANNUAL, 현금흐름 basis=ANNUAL"
+     },
+     {
+      "record_id": "capital:1045810:2026-07-26:QUARTERLY",
+      "kind": "QUARTERLY",
+      "title": "2027 2Q 자본배분·현금전환",
+      "period": "2026-07-26",
+      "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+      "metrics": [
+       {
+        "key": "operating_cash_flow",
+        "label": "영업현금흐름",
+        "value": 24077000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "net_income",
+        "label": "순이익",
+        "value": 59688000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "free_cash_flow",
+        "label": "잉여현금흐름",
+        "value": 21400000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "rd",
+        "label": "R&D",
+        "value": 7054000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "sbc",
+        "label": "주식보상비용",
+        "value": 2027000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "dividends",
+        "label": "현금배당",
+        "value": 6000000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "diluted_shares",
+        "label": "희석 가중평균 주식수",
+        "value": 24285000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "rd_to_revenue_pct",
+        "label": "R&D/매출",
+        "value": 7.331040001662839,
+        "unit": "%"
+       },
+       {
+        "key": "sbc_to_revenue_pct",
+        "label": "SBC/매출",
+        "value": 2.106608744452874,
+        "unit": "%"
+       },
+       {
+        "key": "cash_conversion_pct",
+        "label": "영업현금/순이익",
+        "value": 40.33809140865836,
+        "unit": "%"
+       }
+      ],
+      "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M"
+     },
+     {
+      "record_id": "capital:1045810:2026-04-26:QUARTERLY",
+      "kind": "QUARTERLY",
+      "title": "2027 1Q 자본배분·현금전환",
+      "period": "2026-04-26",
+      "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+      "metrics": [
+       {
+        "key": "operating_cash_flow",
+        "label": "영업현금흐름",
+        "value": 50344000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "net_income",
+        "label": "순이익",
+        "value": 58321000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "free_cash_flow",
+        "label": "잉여현금흐름",
+        "value": 48587000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "rd",
+        "label": "R&D",
+        "value": 6321000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "sbc",
+        "label": "주식보상비용",
+        "value": 1928000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "capex",
+        "label": "설비투자",
+        "value": 1757000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "dividends",
+        "label": "현금배당",
+        "value": 243000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "repurchases",
+        "label": "자사주 매입",
+        "value": 19312000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "diluted_shares",
+        "label": "희석 가중평균 주식수",
+        "value": 24391000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "rd_to_revenue_pct",
+        "label": "R&D/매출",
+        "value": 7.744899834589231,
+        "unit": "%"
+       },
+       {
+        "key": "sbc_to_revenue_pct",
+        "label": "SBC/매출",
+        "value": 2.362310849721252,
+        "unit": "%"
+       },
+       {
+        "key": "capex_to_revenue_pct",
+        "label": "CapEx/매출",
+        "value": 2.1527905409544816,
+        "unit": "%"
+       },
+       {
+        "key": "repurchases_to_revenue_pct",
+        "label": "자사주매입/매출",
+        "value": 23.662316976046068,
+        "unit": "%"
+       },
+       {
+        "key": "cash_conversion_pct",
+        "label": "영업현금/순이익",
+        "value": 86.32225099020935,
+        "unit": "%"
+       }
+      ],
+      "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M"
+     },
+     {
+      "record_id": "capital:1045810:2025-10-26:QUARTERLY",
+      "kind": "QUARTERLY",
+      "title": "2026 3Q 자본배분·현금전환",
+      "period": "2025-10-26",
+      "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+      "metrics": [
+       {
+        "key": "operating_cash_flow",
+        "label": "영업현금흐름",
+        "value": 23751000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "net_income",
+        "label": "순이익",
+        "value": 31910000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "free_cash_flow",
+        "label": "잉여현금흐름",
+        "value": 22115000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "rd",
+        "label": "R&D",
+        "value": 4705000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "sbc",
+        "label": "주식보상비용",
+        "value": 1655000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "diluted_shares",
+        "label": "희석 가중평균 주식수",
+        "value": 24483000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "rd_to_revenue_pct",
+        "label": "R&D/매출",
+        "value": 8.253517173630847,
+        "unit": "%"
+       },
+       {
+        "key": "sbc_to_revenue_pct",
+        "label": "SBC/매출",
+        "value": 2.903203171595972,
+        "unit": "%"
+       },
+       {
+        "key": "cash_conversion_pct",
+        "label": "영업현금/순이익",
+        "value": 74.43121278596051,
+        "unit": "%"
+       }
+      ],
+      "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M"
+     },
+     {
+      "record_id": "capital:1045810:2025-07-27:QUARTERLY",
+      "kind": "QUARTERLY",
+      "title": "2026 2Q 자본배분·현금전환",
+      "period": "2025-07-27",
+      "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+      "metrics": [
+       {
+        "key": "operating_cash_flow",
+        "label": "영업현금흐름",
+        "value": 15365000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "net_income",
+        "label": "순이익",
+        "value": 26422000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "free_cash_flow",
+        "label": "잉여현금흐름",
+        "value": 13470000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "rd",
+        "label": "R&D",
+        "value": 4291000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "sbc",
+        "label": "주식보상비용",
+        "value": 1624000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "dividends",
+        "label": "현금배당",
+        "value": 244000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "diluted_shares",
+        "label": "희석 가중평균 주식수",
+        "value": 24532000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "rd_to_revenue_pct",
+        "label": "R&D/매출",
+        "value": 9.17998416875254,
+        "unit": "%"
+       },
+       {
+        "key": "sbc_to_revenue_pct",
+        "label": "SBC/매출",
+        "value": 3.4743170100335883,
+        "unit": "%"
+       },
+       {
+        "key": "cash_conversion_pct",
+        "label": "영업현금/순이익",
+        "value": 58.15229732798426,
+        "unit": "%"
+       }
+      ],
+      "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M"
+     },
+     {
+      "record_id": "capital:1045810:2025-04-27:QUARTERLY",
+      "kind": "QUARTERLY",
+      "title": "2026 1Q 자본배분·현금전환",
+      "period": "2025-04-27",
+      "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json",
+      "metrics": [
+       {
+        "key": "operating_cash_flow",
+        "label": "영업현금흐름",
+        "value": 27414000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "net_income",
+        "label": "순이익",
+        "value": 18775000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "free_cash_flow",
+        "label": "잉여현금흐름",
+        "value": 26187000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "rd",
+        "label": "R&D",
+        "value": 3989000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "sbc",
+        "label": "주식보상비용",
+        "value": 1474000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "capex",
+        "label": "설비투자",
+        "value": 1227000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "dividends",
+        "label": "현금배당",
+        "value": 244000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "repurchases",
+        "label": "자사주 매입",
+        "value": 14095000000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "diluted_shares",
+        "label": "희석 가중평균 주식수",
+        "value": 24611000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "rd_to_revenue_pct",
+        "label": "R&D/매출",
+        "value": 9.053152376197177,
+        "unit": "%"
+       },
+       {
+        "key": "sbc_to_revenue_pct",
+        "label": "SBC/매출",
+        "value": 3.3452861876446827,
+        "unit": "%"
+       },
+       {
+        "key": "capex_to_revenue_pct",
+        "label": "CapEx/매출",
+        "value": 2.7847124506377376,
+        "unit": "%"
+       },
+       {
+        "key": "repurchases_to_revenue_pct",
+        "label": "자사주매입/매출",
+        "value": 31.989015478189824,
+        "unit": "%"
+       },
+       {
+        "key": "cash_conversion_pct",
+        "label": "영업현금/순이익",
+        "value": 146.0133155792277,
+        "unit": "%"
+       }
+      ],
+      "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M"
+     }
+    ],
+    "blank_reason": null,
+    "coverage": 1.0
+   },
+   {
+    "key": "equity_supply",
+    "label": "희석·주식 공급 파이프라인",
+    "source": "SEC submissions + filing documents",
+    "cadence": "event-driven",
+    "health": "LIVE",
+    "as_of": "2026-09-22T16:54:42.142231+00:00",
+    "revision": "sec_supply_6fd30bb0ea3316da9cfb5535",
+    "records": [
+     {
+      "record_id": "supply:0001921094-26-001040",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-09-21",
+      "period": "2026-09-21",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426001040/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-09-21T20:22:56+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 30460.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24100000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 6786532.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "09/21/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "05/22/2026"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Teter Timothy S."
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001958244-26-000615",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-09-17",
+      "period": "2026-09-17",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000195824426000615/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-09-17T21:29:01+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 34918.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24100000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 7658914.12,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "09/17/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "06/16/2026"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Colette Kress"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASD"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001628280-26-060177",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-09-02",
+      "period": "2026-09-02",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000162828026060177/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-09-02T20:57:14+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 5000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24100000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 1087200000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "09/02/2026"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "MARK A STEVENS"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001921094-26-000969",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-08-31",
+      "period": "2026-08-31",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000969/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-08-31T20:14:26+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 30000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24100000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 6536514.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "08/31/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "05/22/2026"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Teter Timothy S."
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001950047-26-006396",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-06-22",
+      "period": "2026-06-22",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000195004726006396/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-06-22T20:55:42+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 4594.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24200000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 967909.86,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "06/22/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "09/18/2025"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "DONALD ROBERTSON"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001628280-26-044430",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-06-18",
+      "period": "2026-06-18",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000162828026044430/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-06-18T22:25:34+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 1700000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24200000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 347905000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "06/18/2026"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "MARK A STEVENS"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001193125-26-273139",
+      "kind": "SEC_OFFERING_FILING",
+      "title": "424B5 · 2026-06-17",
+      "period": "2026-06-17",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000119312526273139/d118718d424b5.htm",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "424B5"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-06-17T00:47:08+00:00"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001193125-26-270302",
+      "kind": "SEC_OFFERING_FILING",
+      "title": "424B5 · 2026-06-15",
+      "period": "2026-06-15",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000119312526270302/d118718d424b5.htm",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "424B5"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-06-15T11:44:55+00:00"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001973727-26-000026",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-06-03",
+      "period": "2026-06-03",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000197372726000026/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-06-03T19:49:28+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 15500.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24200000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 3343863.05,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "06/03/2026"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Neal Stephen C"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001921094-26-000561",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-05-27",
+      "period": "2026-05-27",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000561/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-05-27T20:05:09+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 625.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24200000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 133750.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "05/27/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "12/10/2025"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Dabiri John"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001628280-26-020268",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-03-20",
+      "period": "2026-03-20",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000162828026020268/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-03-20T22:28:58+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 1700000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24300000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 303552000.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "03/20/2026"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "MARK A STEVENS"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001958244-26-000168",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-03-20",
+      "period": "2026-03-20",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000195824426000168/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-03-20T21:24:34+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 62650.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24300000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 10819655.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "03/20/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "03/04/2025"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Colette Kress"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASD"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001950047-26-002865",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-03-20",
+      "period": "2026-03-20",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000195004726002865/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-03-20T20:36:22+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 5396.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24300000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 963509.76,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "03/20/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "09/18/2025"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "DONALD ROBERTSON"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001921094-26-000344",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144/A · 2026-03-19",
+      "period": "2026-03-19",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000344/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144/A"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-03-19T21:29:19+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 300000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24300000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 54676153.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "03/18/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "09/19/2025"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Puri Ajay K"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001921094-26-000343",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-03-19",
+      "period": "2026-03-19",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000343/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-03-19T20:18:20+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 19000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24300000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 3357549.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "03/19/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "11/25/2024"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Shah Aarti S."
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001921094-26-000341",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-03-18",
+      "period": "2026-03-18",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000341/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-03-18T20:04:49+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 300000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24300000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 54676153.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "03/18/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "09/19/2025"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Puri Ajay K"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001921094-26-000315",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-03-13",
+      "period": "2026-03-13",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000315/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-03-13T20:24:43+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 3004.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24300000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 555440.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "03/13/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "12/10/2025"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Dabiri John"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     },
+     {
+      "record_id": "supply:0001921094-26-000296",
+      "kind": "FORM_144_PROPOSED_SALE",
+      "title": "144 · 2026-03-10",
+      "period": "2026-03-10",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000192109426000296/primary_doc.xml",
+      "metrics": [
+       {
+        "key": "form",
+        "label": "양식",
+        "value": "144"
+       },
+       {
+        "key": "accepted_at",
+        "label": "SEC 접수",
+        "value": "2026-03-10T20:02:13+00:00"
+       },
+       {
+        "key": "units_to_be_sold",
+        "label": "매각 예정 수량",
+        "value": 300000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "units_outstanding",
+        "label": "발행 주식수",
+        "value": 24300000000.0,
+        "unit": "shares"
+       },
+       {
+        "key": "aggregate_market_value",
+        "label": "예정 시장가치",
+        "value": 54756038.0,
+        "unit": "USD"
+       },
+       {
+        "key": "approx_sale_date",
+        "label": "예정 매각일",
+        "value": "03/10/2026"
+       },
+       {
+        "key": "plan_adoption_date",
+        "label": "10b5-1 채택일",
+        "value": "09/19/2025"
+       },
+       {
+        "key": "seller",
+        "label": "매각 예정자",
+        "value": "Puri Ajay K"
+       },
+       {
+        "key": "exchange",
+        "label": "거래소",
+        "value": "NASDAQ"
+       },
+       {
+        "key": "rule_10b5_1",
+        "label": "10b5-1 계획 표식",
+        "value": "present"
+       }
+      ],
+      "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+     }
+    ],
+    "blank_reason": null,
+    "coverage": 1.0
+   }
+  ]
+ },
+ "missing_capabilities": [
+  "ownership",
+  "investor_flow",
+  "credit_balance",
+  "institutional_ownership"
+ ]
+}

@@ -1,0 +1,364 @@
+{
+  "data": {
+    "analysis_blank_reason": null,
+    "bot": {
+      "card": {
+        "candidate": {
+          "blank_reason": null,
+          "candidate_id": "005930:S04@1.0.0:base-1:DAYS:1",
+          "created_at": "2023-11-14T14:13:20.000000Z",
+          "decision": null,
+          "discovery_axis": "STRUCTURAL",
+          "ended_at": null,
+          "entry_state": "WATCH",
+          "family": null,
+          "horizon": "DAYS",
+          "instrument_id": "005930",
+          "last_step_at": null,
+          "last_why_not": null,
+          "market": "KR",
+          "name": "삼성전자",
+          "observing_at": "2023-11-14T15:13:20.000000Z",
+          "order": null,
+          "ready_at": "2023-11-14T16:13:20.000000Z",
+          "revision": 2,
+          "scenario": {
+            "entry": "277000",
+            "entry_opportunities": [
+              "BREAKOUT_RETEST"
+            ],
+            "expiry_at": "2023-11-17T22:13:20.000000Z",
+            "invalidation": [
+              {
+                "kind": "PRICE_STOP",
+                "spec": "close < 269500"
+              }
+            ],
+            "market_sentence": "20일 고점 돌파 뒤 눌림 확인",
+            "policy_version": "S04.pm.v1",
+            "revision": 1,
+            "scenario_id": "scn-kr-a",
+            "stop": "269500",
+            "target": "292000",
+            "wait_label": "M15 종가 돌파"
+          },
+          "state": "SCENARIO_READY",
+          "strategy_id": "S04",
+          "strategy_version": "1.0.0",
+          "structural_scope": "base-1",
+          "symbol": "005930",
+          "terminal_reason": null
+        },
+        "slot": "A"
+      },
+      "latest_no_trade": {
+        "blank_reason": null,
+        "candidate_id": "005930:S04@1.0.0:base-1:DAYS:1",
+        "counterfactual": "POLICY_COUNTERFACTUAL",
+        "data_quality": "HEALTHY",
+        "decided_at": "2023-11-14T19:13:20.000000Z",
+        "evidence_refs": [
+          "read_set:1699989200000000000"
+        ],
+        "instrument_id": "005930",
+        "missing_condition": "can_trigger",
+        "name": "삼성전자",
+        "outcome": null,
+        "reasons": [
+          "ENTRY_NOT_TRIGGERED"
+        ],
+        "symbol": "005930"
+      },
+      "open_count": 3,
+      "positions": [
+        {
+          "account_id": "KR-ACCT-1",
+          "applied_cursor": 0,
+          "avg_price": "271000",
+          "blank_reason": null,
+          "cost_basis": "8130000",
+          "entry_decision_id": "dec-S04",
+          "exit_orders": 0,
+          "initial_risk_1r": "270000",
+          "initial_stop": "262000",
+          "instrument_id": "005930",
+          "kill": "CLEAR",
+          "lot_id": "lot-kr-1",
+          "mark": null,
+          "name": "삼성전자",
+          "package_version": "1.0.0",
+          "per_share_risk": "9000",
+          "phase": "OPEN",
+          "position_id": "KR-ACCT-1:lot-kr-1",
+          "protection_due_at": null,
+          "qty": "30",
+          "row_version": 1,
+          "scenario_id": "scn-S04",
+          "scenario_revision": 3,
+          "sidecar": {
+            "sessions_seen": 1,
+            "stage": 0
+          },
+          "sleeve": "SWING",
+          "stop": "262000",
+          "strategy": "S04",
+          "symbol": "005930",
+          "updated_at": "2023-11-14T22:13:20.000000Z"
+        }
+      ],
+      "runtime_source": {
+        "blank_reason": null,
+        "kind": "RUNTIME",
+        "status": "READY"
+      },
+      "scenario_blank_reason": null,
+      "scenario_cards_total_count": 2,
+      "tracked": true,
+      "tracked_blank_reason": null
+    },
+    "header": {
+      "corp_class": "Y",
+      "industry": null,
+      "sector": "전기·전자",
+      "snapshot": {
+        "as_of": "2026-09-22T22:00:42.926563Z",
+        "blank_reason": null,
+        "evidence_section": "price_bars",
+        "health": "STALE",
+        "note": null,
+        "value": {
+          "bar_revision": "bars_5a04d109dcd099adf40ac184",
+          "expected_session": null,
+          "face_value": null,
+          "foreign_net_buy_krw": null,
+          "institution_net_buy_krw": null,
+          "intraday_bar_revision": null,
+          "intraday_bar_revisions": {},
+          "intraday_interval": null,
+          "listed_shares": null,
+          "paid_in_capital_raw": null,
+          "price": 276500.0,
+          "price_as_of": "2026-09-22T22:00:42.926563Z",
+          "price_currency": null,
+          "price_session": null,
+          "price_source": null,
+          "price_status": null,
+          "provider_asof": null,
+          "reference_pbr": null,
+          "regular_close": null,
+          "shares_basis": null
+        }
+      }
+    },
+    "lead_disclosure": {
+      "ai_note": null,
+      "at": null,
+      "blank_reason": "접수 시각 없음(DART 접수일만)",
+      "classification": {
+        "category_label": null,
+        "form_label": "OWNERSHIP",
+        "risk_level": "CAUTION"
+      },
+      "date": "2026-07-24",
+      "filed_date": "2026-07-24",
+      "id": "DISC:KR:20260724000625",
+      "importance": null,
+      "interpretation": {
+        "blank_reason": "방향·리스크 판단 없음 — 생산자 미제공",
+        "direction_risk": null,
+        "document_status": "PARSED",
+        "key_changes": [
+          {
+            "category": "dilution",
+            "evidence_basis": "BODY",
+            "finding_id": "F-000625-f8ceb529ac",
+            "importance": "HIGH",
+            "source_locator": "block:140",
+            "text": "주 권 | 신주인수권이표시된것 | 전환사채권 | 신주인수권부사채권 | 교환사채권 | 증권예탁증권 | 기타 | 합 계"
+          },
+          {
+            "category": "debt",
+            "evidence_basis": "BODY",
+            "finding_id": "F-000625-dd59af0c67",
+            "importance": "MEDIUM",
+            "source_locator": "block:207",
+            "text": "연번 | 주식등의 수 | 대출금액 | 채무자 | 이자율 | 담보유지비율 | 기타"
+          },
+          {
+            "category": "debt",
+            "evidence_basis": "BODY",
+            "finding_id": "F-000625-e14de96aec",
+            "importance": "MEDIUM",
+            "source_locator": "block:224",
+            "text": "※ 상기 '채무자'란의 경우 기재 요령에 따라 주식담보제공자와 동일하여 기재를 생략하였습니다."
+          },
+          {
+            "category": "debt",
+            "evidence_basis": "BODY",
+            "finding_id": "F-000625-e278114157",
+            "importance": "MEDIUM",
+            "source_locator": "block:280",
+            "text": "성명 | 생년월일 또는사업자등록번호등 | 자기자금(H) | 차입금(I) | 기타(J) | 계(H+I+J)"
+          }
+        ],
+        "meaning": {
+          "basis": "DOCUMENT",
+          "cited_finding_ids": [
+            "F-000625-f8ceb529ac",
+            "F-000625-dd59af0c67",
+            "F-000625-e14de96aec",
+            "F-000625-e278114157"
+          ],
+          "generated_at": "2026-09-05T04:23:02.717886Z",
+          "keywords": [
+            "삼성전자주식회사",
+            "삼성물산주식회사",
+            "대량보유상황보고서",
+            "보유주식수 변동",
+            "계약의 변경",
+            "특별관계자",
+            "담보계약"
+          ],
+          "model": "gemma4:12b",
+          "text": "삼성물산주식회사가 삼성전자주식회사의 주식등의 대량보유상황을 보고한 건으로, 보고서 작성기준일 현재 보유주식수 및 관련 계약 변경 사항을 포함하고 있습니다."
+        },
+        "status": null,
+        "what": "주식등의대량보유상황보고서(일반)"
+      },
+      "market": "KR",
+      "provider_text": null,
+      "reaction": null,
+      "seen_at": null,
+      "source": {
+        "name": "DART",
+        "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260724000625"
+      },
+      "symbols": [
+        {
+          "code": "005930",
+          "market": "KR",
+          "name": "삼성전자"
+        }
+      ],
+      "title": "주식등의대량보유상황보고서(일반)",
+      "type": "DISCLOSURE"
+    },
+    "market": "KR",
+    "mini_chart": {
+      "columns": [
+        "trade_date",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "turnover",
+        "quality"
+      ],
+      "last_trade_date": "2026-09-02",
+      "rows": [
+        [
+          "2026-08-27",
+          "269500",
+          "271000",
+          "268500",
+          "270000",
+          1000,
+          "270000000",
+          "HEALTHY"
+        ],
+        [
+          "2026-08-28",
+          "272000",
+          "273500",
+          "271000",
+          "272500",
+          1200,
+          "327000000",
+          "HEALTHY"
+        ],
+        [
+          "2026-09-01",
+          "274500",
+          "276000",
+          "273500",
+          "275000",
+          1500,
+          "412500000",
+          "HEALTHY"
+        ],
+        [
+          "2026-09-02",
+          "276000",
+          "277500",
+          "275000",
+          "276500",
+          1100,
+          "304150000",
+          "HEALTHY"
+        ]
+      ],
+      "rows_blank_reason": null
+    },
+    "name": "삼성전자",
+    "name_blank_reason": null,
+    "recent_events": [
+      {
+        "at": "2026-09-22T23:12:00.000000Z",
+        "date": "2026-09-23",
+        "id": "NEWS:KR:naver_news_e8e156ab6c7ef3e8cd5f7a17",
+        "title": "키움증권 \" 삼성전자 , HBM·파운드리 중장기 성장성 주목\"",
+        "type": "NEWS"
+      },
+      {
+        "at": "2026-09-22T23:12:00.000000Z",
+        "date": "2026-09-23",
+        "id": "NEWS:KR:naver_news_7992d373ef6ab72d8f500552",
+        "title": "[더벨][이슈 & 보드] 삼성전자 신제윤 의장, 성과급 논란 속 주식 매입 ...",
+        "type": "NEWS"
+      },
+      {
+        "at": "2026-09-22T23:07:00.000000Z",
+        "date": "2026-09-23",
+        "id": "NEWS:KR:naver_news_598df52e9d1c92756efa88d5",
+        "title": "[마켓뷰] 추석 앞둔 코스피, 미 기술주 강세에 상승세 이어갈까",
+        "type": "NEWS"
+      }
+    ],
+    "relations": null,
+    "relations_blank_reason": "관계 상위 3 — 관계망 조회 모델 없음(지도·자료실 단계)",
+    "symbol": "005930"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/KR_005930.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "lake_bars_d1",
+      "path": "data/lake/canonical/bars/market=KR/tf=D1",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    }
+  ]
+}

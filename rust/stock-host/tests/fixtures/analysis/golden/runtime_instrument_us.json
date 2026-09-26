@@ -1,0 +1,285 @@
+{
+  "data": {
+    "closed": [
+      {
+        "blank_reason": "종목명 사전에 NVDA 없음",
+        "candidate_id": "NVDA:S04@1.0.0:base-2:DAYS:1",
+        "created_at": "2023-11-14T14:13:20.000000Z",
+        "decision": null,
+        "discovery_axis": "STRUCTURAL",
+        "ended_at": "2023-11-14T18:13:20.000000Z",
+        "entry_state": null,
+        "family": null,
+        "horizon": "DAYS",
+        "instrument_id": "NVDA",
+        "last_step_at": null,
+        "last_why_not": null,
+        "market": "US",
+        "name": null,
+        "observing_at": null,
+        "order": null,
+        "ready_at": null,
+        "revision": 1,
+        "scenario": null,
+        "state": "CLOSED",
+        "strategy_id": "S04",
+        "strategy_version": "1.0.0",
+        "structural_scope": "base-2",
+        "symbol": "NVDA",
+        "terminal_reason": "STRUCTURE_LOST"
+      }
+    ],
+    "closed_positions": 0,
+    "closed_total_count": 1,
+    "gaps": [
+      {
+        "field": "current_price",
+        "reason": "종목 현재가 — 러너가 게시하지 않음(시세 조회 모델 없음)"
+      },
+      {
+        "field": "entry_distance_pct",
+        "reason": "진입까지 거리 — 현재가 생산자 없음 · 표면·화면은 계산하지 않음"
+      },
+      {
+        "field": "entry_band",
+        "reason": "진입 밴드 — 러너 시나리오는 진입 가격 하나"
+      },
+      {
+        "field": "unrealized_pnl",
+        "reason": "평가 손익 — 러너가 게시하지 않음"
+      },
+      {
+        "field": "r_multiple",
+        "reason": "R 배수 — 러너가 게시하지 않음"
+      },
+      {
+        "field": "scenario_revisions",
+        "reason": "시나리오 개정 이력 — 후보 기록은 최신 시나리오 하나만 보관"
+      },
+      {
+        "field": "evaluation_request",
+        "reason": "시나리오 평가 요청 — 쓰기 명령은 운영 명령 단계(명령 확인 모달) 뒤"
+      },
+      {
+        "field": "manual_position",
+        "reason": "실계좌(Toss) 보유 — Rust 표면에 계좌 조회 모델 없음"
+      }
+    ],
+    "instrument_ids": [
+      "NVDA"
+    ],
+    "market": "US",
+    "name": null,
+    "name_blank_reason": "종목명 사전에 NVDA 없음",
+    "no_trades": [
+      {
+        "blank_reason": "종목명 사전에 NVDA 없음",
+        "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
+        "counterfactual": "POLICY_COUNTERFACTUAL",
+        "data_quality": "STALE",
+        "decided_at": "2023-11-14T19:13:20.000000Z",
+        "evidence_refs": [
+          "read_set:1699989200000000040"
+        ],
+        "instrument_id": "NVDA",
+        "missing_condition": "can_trigger",
+        "name": null,
+        "outcome": null,
+        "reasons": [
+          "DATA_NOT_READY"
+        ],
+        "symbol": "NVDA"
+      }
+    ],
+    "no_trades_total_count": 1,
+    "open": [
+      {
+        "blank_reason": "종목명 사전에 NVDA 없음",
+        "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
+        "created_at": "2023-11-14T14:13:20.000000Z",
+        "decision": null,
+        "discovery_axis": "STRUCTURAL",
+        "ended_at": null,
+        "entry_state": "WATCH",
+        "family": null,
+        "horizon": "DAYS",
+        "instrument_id": "NVDA",
+        "last_step_at": null,
+        "last_why_not": null,
+        "market": "US",
+        "name": null,
+        "observing_at": "2023-11-14T15:13:20.000000Z",
+        "order": null,
+        "ready_at": "2023-11-14T16:13:20.000000Z",
+        "revision": 2,
+        "scenario": {
+          "entry": "231.00",
+          "entry_opportunities": [
+            "BREAKOUT_RETEST"
+          ],
+          "expiry_at": "2023-11-17T23:13:20.000000Z",
+          "invalidation": [
+            {
+              "kind": "PRICE_STOP",
+              "spec": "close < 22400"
+            }
+          ],
+          "market_sentence": "20일 고점 돌파 뒤 눌림 확인",
+          "policy_version": "S04.pm.v1",
+          "revision": 1,
+          "scenario_id": "scn-us-a",
+          "stop": "224.00",
+          "target": "248.00",
+          "wait_label": "M15 종가 돌파"
+        },
+        "state": "SCENARIO_READY",
+        "strategy_id": "S04",
+        "strategy_version": "1.0.0",
+        "structural_scope": "base-1",
+        "symbol": "NVDA",
+        "terminal_reason": null
+      }
+    ],
+    "positions": [],
+    "row_defects": [],
+    "runtime_source": {
+      "blank_reason": null,
+      "kind": "RUNTIME",
+      "status": "READY"
+    },
+    "scenario_blank_reason": null,
+    "scenario_cards": [
+      {
+        "candidate": {
+          "blank_reason": "종목명 사전에 NVDA 없음",
+          "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
+          "created_at": "2023-11-14T14:13:20.000000Z",
+          "decision": null,
+          "discovery_axis": "STRUCTURAL",
+          "ended_at": null,
+          "entry_state": "WATCH",
+          "family": null,
+          "horizon": "DAYS",
+          "instrument_id": "NVDA",
+          "last_step_at": null,
+          "last_why_not": null,
+          "market": "US",
+          "name": null,
+          "observing_at": "2023-11-14T15:13:20.000000Z",
+          "order": null,
+          "ready_at": "2023-11-14T16:13:20.000000Z",
+          "revision": 2,
+          "scenario": {
+            "entry": "231.00",
+            "entry_opportunities": [
+              "BREAKOUT_RETEST"
+            ],
+            "expiry_at": "2023-11-17T23:13:20.000000Z",
+            "invalidation": [
+              {
+                "kind": "PRICE_STOP",
+                "spec": "close < 22400"
+              }
+            ],
+            "market_sentence": "20일 고점 돌파 뒤 눌림 확인",
+            "policy_version": "S04.pm.v1",
+            "revision": 1,
+            "scenario_id": "scn-us-a",
+            "stop": "224.00",
+            "target": "248.00",
+            "wait_label": "M15 종가 돌파"
+          },
+          "state": "SCENARIO_READY",
+          "strategy_id": "S04",
+          "strategy_version": "1.0.0",
+          "structural_scope": "base-1",
+          "symbol": "NVDA",
+          "terminal_reason": null
+        },
+        "slot": "A"
+      }
+    ],
+    "scenario_cards_total_count": 1,
+    "symbol": "NVDA",
+    "timeline": [
+      {
+        "at": "2023-11-14T19:13:20.000000Z",
+        "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
+        "kind": "NO_TRADE",
+        "reasons": [
+          "DATA_NOT_READY"
+        ],
+        "state": null,
+        "strategy_id": null,
+        "terminal_reason": null
+      },
+      {
+        "at": "2023-11-14T18:13:20.000000Z",
+        "candidate_id": "NVDA:S04@1.0.0:base-2:DAYS:1",
+        "kind": "CANDIDATE",
+        "reasons": null,
+        "state": "CLOSED",
+        "strategy_id": "S04",
+        "terminal_reason": "STRUCTURE_LOST"
+      },
+      {
+        "at": "2023-11-14T16:13:20.000000Z",
+        "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
+        "kind": "CANDIDATE",
+        "reasons": null,
+        "state": "SCENARIO_READY",
+        "strategy_id": "S04",
+        "terminal_reason": null
+      },
+      {
+        "at": "2023-11-14T15:13:20.000000Z",
+        "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
+        "kind": "CANDIDATE",
+        "reasons": null,
+        "state": "OBSERVING",
+        "strategy_id": "S04",
+        "terminal_reason": null
+      },
+      {
+        "at": "2023-11-14T14:13:20.000000Z",
+        "candidate_id": "NVDA:S04@1.0.0:base-2:DAYS:1",
+        "kind": "CANDIDATE",
+        "reasons": null,
+        "state": "DISCOVERED",
+        "strategy_id": "S04",
+        "terminal_reason": null
+      },
+      {
+        "at": "2023-11-14T14:13:20.000000Z",
+        "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
+        "kind": "CANDIDATE",
+        "reasons": null,
+        "state": "DISCOVERED",
+        "strategy_id": "S04",
+        "terminal_reason": null
+      }
+    ],
+    "tracked": true,
+    "tracked_blank_reason": null
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    }
+  ]
+}

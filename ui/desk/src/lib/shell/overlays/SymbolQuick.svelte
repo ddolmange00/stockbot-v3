@@ -1,0 +1,215 @@
+<script lang="ts">
+  /**
+   * P-01 종목 퀵 드로어 본문(§6 · §19 `ui.symbol_quick.v1` 한 번 요청, 목표 20KB 이내) —
+   * ① 머리(섹터·분석 기준가·세션·as-of) ② 미니 차트 60일 + 봇 레벨 ③ 봇 좌표(러너 시나리오 상태·보유·최근 미진입) ④ 해석(최신 공시 4단)
+   * ⑤ 최근 이벤트 3 ⑥ 관계 상위 3(조회 모델 없음 — 서버 공백 줄). 값은 서버 그대로, 없는 칸은 서버 사유.
+   * 처음 열 때 받는다(셸 첫 청크에 차트 코드가 섞이지 않게 — SymbolDrawer 가 지연 로드).
+   */
+  import type { RuntimeMarket } from '../../data/runtime';
+  import { kstStamp } from '../../format';
+  import { say } from '../../glossary';
+  import { now } from '../../now.svelte';
+  import CandleChart from '../../pages/analysis/CandleChart.svelte';
+  import { InstrumentQuery } from '../../pages/analysis/query.svelte';
+  import { field, levelsOf, numberText } from '../../pages/analysis/view';
+  import { steps } from '../../pages/brief/event';
+  import { decimalText } from '../../pages/auto/view';
+  import Term from '../../widgets/Term.svelte';
+  import Blank from '../../widgets/state/Blank.svelte';
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
+  import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import StaleChip from '../../widgets/state/StaleChip.svelte';
+  import { overlays } from '../overlay.svelte';
+
+  let { market, code }: { market: RuntimeMarket; code: string } = $props();
+
+  const q = new InstrumentQuery<{ kind: 'quick'; market: RuntimeMarket; symbol: string }>();
+  const req = $derived({ kind: 'quick' as const, market, symbol: code });
+  $effect(() => q.set(req));
+
+  const d = $derived(q.state.env?.data ?? null);
+  const snap = $derived(d?.header?.snapshot ?? null);
+  const levels = $derived(d ? levelsOf(d.bot.card ? [d.bot.card] : [], d.bot.positions) : []);
+  const lead = $derived(d?.lead_disclosure ?? null);
+  const leadSteps = $derived(lead ? steps(lead.interpretation, lead.reaction).slice(1) : []);
+
+  function openEvent(id: string) {
+    overlays.open('modal', { type: 'instrumentEvent', market, symbol: code, id });
+  }
+</script>
+
+{#if d}
+  <section class="blk" aria-label="머리">
+    <p class="row">
+      {#if d.header?.sector}<span class="chip">{d.header.sector}</span>{/if}
+      {#if d.header?.industry}<span class="dim">{d.header.industry}</span>{/if}
+      {#if d.header?.corp_class}<span class="dim"><Term domain="exchange" code={d.header.corp_class} /></span>{/if}
+    </p>
+    {#if snap && field(snap.value, 'price') !== null}
+      <p class="row">
+        <span class="px tnum">{numberText(field(snap.value, 'price'))}</span>
+        <span class="dim">분석 기준가</span>
+        {#if field(snap.value, 'price_session')}<span class="dim"><Term domain="priceSession" code={field(snap.value, 'price_session') as string} /></span>{/if}
+        {#if snap.health === 'STALE'}<StaleChip asOf={snap.as_of} />{:else if typeof field(snap.value, 'price_as_of') === 'string'}<span class="dim tnum">as-of {kstStamp(field(snap.value, 'price_as_of') as string, now.minute)}</span>{/if}
+      </p>
+      <ContractGap field="등락" reason="실시간 시세 조회 모델 없음 — 분석 기준가만" compact />
+    {:else}
+      <Blank reason={d.analysis_blank_reason ?? snap?.blank_reason ?? null} compact />
+    {/if}
+  </section>
+
+  <section class="blk" aria-label="미니 차트">
+    {#if d.mini.bars && d.mini.bars.length}
+      <CandleChart bars={d.mini.bars} {levels} height={150} interactive={false} initialSpan={60} label="{code} 최근 일봉 {d.mini.bars.length}개" />
+      <p class="dim tnum">일봉 {d.mini.bars.length}개 · 마지막 거래일 {d.mini.last_trade_date ?? '—'}{levels.length ? ' · 선 = 러너 레벨' : ''}</p>
+    {:else}
+      <Blank reason={d.mini.bars_blank_reason} compact />
+    {/if}
+  </section>
+
+  <section class="blk" aria-label="봇 좌표">
+    <h3>봇 좌표</h3>
+    {#if d.bot.tracked === false}
+      <p class="dim">{d.bot.tracked_blank_reason}</p>
+    {:else if d.bot.runtime_source.status !== 'READY'}
+      <p class="warn">러너 {say('runtimeSource', d.bot.runtime_source.status, d.bot.runtime_source.status)} — {d.bot.runtime_source.blank_reason ?? '사유 미제공'}</p>
+    {/if}
+    {#if d.bot.card}
+      {@const c = d.bot.card.candidate}
+      <p class="row">
+        <span class="slot mono">{d.bot.card.slot}</span>
+        <span>{c.strategy_id}</span>
+        <span><Term domain="candidateState" code={c.state} />{#if c.entry_state} · <Term domain="entryState" code={c.entry_state} />{/if}</span>
+        {#if c.scenario}<span class="tnum">진입 {decimalText(c.scenario.entry)}{c.scenario.stop ? ` · 손절 ${decimalText(c.scenario.stop)}` : ''}{c.scenario.target ? ` · 목표 ${decimalText(c.scenario.target)}` : ''}</span>{/if}
+      </p>
+      {#if d.bot.scenario_cards_total_count > 1}<p class="dim">시나리오 {d.bot.scenario_cards_total_count}건 — 전부는 종목분석 시나리오 탭</p>{/if}
+    {:else}
+      <p class="dim">시나리오 — {d.bot.scenario_blank_reason ?? '없음'}</p>
+    {/if}
+    <p class="row">
+      <span>열린 후보 {d.bot.open_count ?? '—'}</span>
+      <span>Shadow 보유 {d.bot.positions.length ? `${d.bot.positions.length}건` : '없음'}</span>
+    </p>
+    {#if d.bot.latest_no_trade}
+      {@const n = d.bot.latest_no_trade}
+      <p class="dim">최근 미진입 {n.decided_at ? kstStamp(n.decided_at, now.minute) : ''} — {n.reasons.map((x) => say('noTrade', x, x)).join(' · ')}</p>
+    {/if}
+    <ContractGap field="후보 등급" reason="러너 후보는 등급을 게시하지 않음" compact />
+  </section>
+
+  <section class="blk" aria-label="해석">
+    <h3>해석 — 최신 공시(원문 기반)</h3>
+    {#if lead}
+      <button type="button" class="ev" onclick={() => openEvent(lead.id)}>{lead.title ?? lead.id}</button>
+      {#each leadSteps as s (s.label)}
+        {#if s.lines.length}<p class="step"><span class="sk">{s.label}</span> {s.lines[0]}</p>{/if}
+      {/each}
+      {#if lead.interpretation?.blank_reason}<p class="dim">{lead.interpretation.blank_reason}</p>{/if}
+    {:else}
+      <Blank reason={d.analysis_blank_reason ?? '분석 정본에 공시 없음'} compact />
+    {/if}
+  </section>
+
+  <section class="blk" aria-label="최근 이벤트">
+    <h3>최근 이벤트</h3>
+    {#each d.recent_events as e (e.id)}
+      <p class="row">
+        <span class="dim tnum">{e.at ? kstStamp(e.at, now.minute) : (e.date ?? '')}</span>
+        <button type="button" class="ev" onclick={() => openEvent(e.id)}>{e.title ?? e.id}</button>
+      </p>
+    {:else}
+      <p class="dim">최근 이벤트 없음</p>
+    {/each}
+  </section>
+
+  <section class="blk" aria-label="관계">
+    <ContractGap field="관계 상위 3" reason={d.relations_blank_reason} compact />
+  </section>
+  {#if q.state.error}<ErrorState error={q.state.error} pending={q.state.pending} onretry={() => q.reload(req)} compact />{/if}
+{:else if q.state.error}
+  <ErrorState error={q.state.error} pending={q.state.pending} onretry={() => q.reload(req)} />
+{:else}
+  <SkLines lines={10} />
+{/if}
+
+<style>
+  .blk {
+    display: grid;
+    gap: 6px;
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .blk:first-child {
+    border-top: none;
+    padding-top: 0;
+  }
+
+  h3 {
+    font-size: var(--fs-13);
+    font-weight: 500;
+    color: var(--ink3);
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    font-size: var(--fs-14);
+    color: var(--ink);
+  }
+
+  .px {
+    font-size: var(--fs-18);
+    font-weight: 600;
+  }
+
+  .chip {
+    padding: 1px 6px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    font-size: var(--fs-13);
+  }
+
+  .slot {
+    font-weight: 700;
+    color: var(--accent);
+  }
+
+  .dim {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .warn {
+    font-size: var(--fs-13);
+    color: var(--warn);
+    overflow-wrap: anywhere;
+  }
+
+  .ev {
+    text-align: left;
+    font-size: var(--fs-14);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .ev:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .step {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .sk {
+    color: var(--ink3);
+    margin-right: 6px;
+  }
+</style>

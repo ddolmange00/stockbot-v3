@@ -29,6 +29,7 @@
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request |
 //! | `GET /api/v1/runtime/review?market=KR\|US` | `ui.runtime_review.v1` (plan/UI.md §18), read on request |
+//! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/runtime/instrument?market=&symbol=` | plan/UI.md §19 종목분석, read on request ([`super::analysis`]) |
 //! | `GET /ws/v1` | `hello` then `invalidate` messages |
 //! | any method on any other `/api/*` or `/ws/*` path | `404` JSON |
 //! | another method on a route above | `405` |
@@ -123,12 +124,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
         .route("/api/v1/runtime/review", get(runtime_review))
         .route("/ws/v1", get(websocket))
+        .merge(super::analysis::routes())
         .fallback(fallback)
         .layer(middleware::from_fn(loopback_host))
         .with_state(state)
 }
 
-fn json_error(status: StatusCode, code: &str, message: &str) -> Response {
+pub(super) fn json_error(status: StatusCode, code: &str, message: &str) -> Response {
     let body = json!({"error_code": code, "error": message}).to_string();
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
@@ -231,7 +233,7 @@ fn pick<'a>(
 
 /// The envelope bytes (compressed when accepted), or `304` when the client
 /// already has them.
-fn respond(published: &Published, headers: &HeaderMap) -> Response {
+pub(super) fn respond(published: &Published, headers: &HeaderMap) -> Response {
     let Ok(etag) = HeaderValue::from_str(&format!("W/\"{}\"", published.snapshot_id)) else {
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,

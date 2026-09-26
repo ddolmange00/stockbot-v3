@@ -1,0 +1,338 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_4af408efd5ce955cf9ab5781",
+      "evidence_set_id": "evidence_d629c61ecfdce373dbf2876d",
+      "pit_cutoff": "2026-09-22T23:17:48.285539Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "detail_blank_reasons": {
+        "derived_metrics": [
+          [
+            "preferred_spread",
+            "우선주 괴리: 후보 pin 재분석 경로는 KIS 시세를 호출하지 않음"
+          ]
+        ],
+        "governance": [
+          [
+            "dilution_events",
+            "조회창(20230924~20260923)에 해당 공시 없음"
+          ]
+        ]
+      },
+      "missing_capabilities": [
+        "price_bars",
+        "ownership",
+        "short",
+        "consensus",
+        "investor_flow",
+        "short_flow",
+        "credit_balance",
+        "industry",
+        "valuation_shares_outstanding"
+      ],
+      "pit_cutoff": "2026-09-22T23:17:48.285539Z",
+      "sections": [
+        {
+          "as_of": "2026-09-22T21:57:20.939382Z",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "dart_company_b6ccaa765d077766d7e5fc28",
+            "kis_sector_092b06b0b1c76a4a04fa84ad",
+            "candidate_market_cap:7375e48d6861:005930:bars_5a04d109dcd099adf40ac184"
+          ],
+          "revision": "identity_manifest_2e55e622ecf4026f3a415209",
+          "section": "identity",
+          "source": "opendart_company+kis_sector_taxonomy+candidate_market_cap_pin"
+        },
+        {
+          "as_of": "2026-09-22T23:17:48.285539Z",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "dart_business_sentence_9a1030b28307e4a7dc7b1a53",
+            "dart_business_sentence_dfeeadab32c18ffc8967cfa1",
+            "dart_business_sentence_3781ceeadead6eb8cf6a489a",
+            "dart_business_sentence_d2347f4405daa9091da8df14",
+            "dart_business_sentence_5560580ec751ac2cdf954d76"
+          ],
+          "revision": "dart_business_manifest_96b96f0b98b7e6d0ba0d43f3",
+          "section": "business",
+          "source": "opendart_document"
+        },
+        {
+          "as_of": "2026-09-22T23:17:48.285539Z",
+          "coverage": 0.9411764705882354,
+          "health": "LIVE",
+          "member_revisions": [
+            "dart:20260310002820:11011:CONSOLIDATED",
+            "dart:20250311001085:11011:CONSOLIDATED",
+            "dart:20240312000736:11011:CONSOLIDATED",
+            "dart:20260814003699:11012:CONSOLIDATED",
+            "dart:20260515002181:11013:CONSOLIDATED",
+            "dart:20251114002447:11014:CONSOLIDATED",
+            "dart:20250814003156:11012:CONSOLIDATED",
+            "dart:20250515001922:11013:CONSOLIDATED",
+            "dart:20241114002642:11014:CONSOLIDATED",
+            "dart:20240814003284:11012:CONSOLIDATED",
+            "dart:20240516001421:11013:CONSOLIDATED"
+          ],
+          "revision": "dart_financial_manifest_39b5bc12d2eb119e5fcba1fa",
+          "section": "fundamentals",
+          "source": "opendart_full_financial"
+        },
+        {
+          "as_of": "2026-09-22T23:17:48.285539Z",
+          "blank_reason": "구조화 공시 일부 미확인: accnutAdtorNmNdAdtOpinion=UNAVAILABLE",
+          "coverage": 0.8333333333333334,
+          "health": "LIVE",
+          "member_revisions": [
+            "dart:disclosure:20260730800077",
+            "dart:disclosure:20260730800103",
+            "dart:disclosure:20260821000616",
+            "dart:disclosure:20260723800875",
+            "dart:disclosure:20260730000503",
+            "dart:disclosure:20260730000505",
+            "dart:disclosure:20260730000518",
+            "dart:disclosure:20260724000625:fa98bfc6392a941e",
+            "dart:disclosure:20260731000779:2b5fb1d9c97fbac3",
+            "dart:disclosure:20260731801296",
+            "dart:disclosure:20260828001916:76581d699c08f2ec",
+            "dart:disclosure:20260908800624:15ad0597c2298fd2",
+            "dart:disclosure:20260909000516:6f7a8899d5e68b55",
+            "dart:disclosure:20260918800754:68dc2cc0dc152083",
+            "dart:disclosure:20260730800137",
+            "dart:disclosure:20260730800822",
+            "dart:disclosure:20260730800825",
+            "dart:disclosure:20260814002809",
+            "dart:disclosure:20260821800763",
+            "dart:disclosure:20260821800837",
+            "dart:disclosure:20260721001325",
+            "dart:disclosure:20260721001329",
+            "dart:disclosure:20260721001330",
+            "dart:disclosure:20260721001331",
+            "dart:disclosure:20260721001333",
+            "dart:disclosure:20260721001337",
+            "dart:disclosure:20260721001338",
+            "dart:disclosure:20260721001345",
+            "dart:disclosure:20260721001346",
+            "dart:disclosure:20260721001348",
+            "dart:disclosure:20260721001351",
+            "dart:disclosure:20260721001353",
+            "dart:disclosure:20260721001358",
+            "dart:disclosure:20260721001360",
+            "dart:disclosure:20260721001362",
+            "dart:disclosure:20260721001365",
+            "dart:disclosure:20260721001369",
+            "dart:disclosure:20260722000161",
+            "dart:disclosure:20260722000429",
+            "dart:disclosure:20260723000114",
+            "dart:disclosure:20260727000099",
+            "dart:disclosure:20260728000302",
+            "dart:disclosure:20260729000314",
+            "dart:disclosure:20260729000343",
+            "dart:disclosure:20260729000512",
+            "dart:disclosure:20260729000521",
+            "dart:disclosure:20260730000240",
+            "dart:disclosure:20260731000690",
+            "dart:disclosure:20260731000755",
+            "dart:disclosure:20260803000004",
+            "dart:disclosure:20260803000043",
+            "dart:disclosure:20260803000173",
+            "dart:disclosure:20260803000197",
+            "dart:disclosure:20260804000499",
+            "dart:disclosure:20260804000531",
+            "dart:disclosure:20260804000544",
+            "dart:disclosure:20260805000010",
+            "dart:disclosure:20260805000166",
+            "dart:disclosure:20260805000203",
+            "dart:disclosure:20260805000333",
+            "dart:disclosure:20260806000001",
+            "dart:disclosure:20260806000098",
+            "dart:disclosure:20260806000236",
+            "dart:disclosure:20260806000484",
+            "dart:disclosure:20260807000357",
+            "dart:disclosure:20260807000459",
+            "dart:disclosure:20260807000528",
+            "dart:disclosure:20260807000626",
+            "dart:disclosure:20260807000756",
+            "dart:disclosure:20260810000078",
+            "dart:disclosure:20260810000227",
+            "dart:disclosure:20260810000256",
+            "dart:disclosure:20260810000353",
+            "dart:disclosure:20260811000011",
+            "dart:disclosure:20260811000285",
+            "dart:disclosure:20260814003055",
+            "dart:disclosure:20260814003162",
+            "dart:disclosure:20260814003549",
+            "dart:disclosure:20260814003672",
+            "dart:disclosure:20260814003699",
+            "dart:disclosure:20260814003747",
+            "dart:disclosure:20260814003844",
+            "dart:disclosure:20260814003912",
+            "dart:disclosure:20260814003950",
+            "dart:disclosure:20260814003973",
+            "dart:disclosure:20260820000040",
+            "dart:disclosure:20260820000290",
+            "dart:disclosure:20260821000262",
+            "dart:disclosure:20260824000222",
+            "dart:disclosure:20260826000434",
+            "dart:disclosure:20260826000445",
+            "dart:disclosure:20260828001836",
+            "dart:disclosure:20260831000066",
+            "dart:disclosure:20260831000250",
+            "dart:disclosure:20260909000113:b48c9ba416943c56",
+            "dart:disclosure:20260914000248:a1bdc7fc42c6312c",
+            "dart:disclosure:20260917000097:883003f2be0ddf89",
+            "dart:disclosure:20260918000191:52705f2ee19d4f38",
+            "dart:disclosure:20260918000212:d0a5e9b8bb9601f2",
+            "dart:disclosure:20260922000524:3e9898d8d725afe6"
+          ],
+          "revision": "dart_disclosure_manifest_5592baef88fb5f856f8b9ad0",
+          "section": "disclosures",
+          "source": "opendart_disclosure_list+structured_endpoints"
+        },
+        {
+          "as_of": "2026-09-22T22:00:42.926563Z",
+          "coverage": 1.0,
+          "health": "STALE",
+          "member_revisions": [
+            "bars_5a04d109dcd099adf40ac184"
+          ],
+          "revision": "candidate_market_3840a306ab6b10367a5210d3",
+          "section": "price_bars",
+          "source": "candidate_pinned_chart_and_mark"
+        },
+        {
+          "as_of": "2026-09-22T23:17:48.285539Z",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "naver_news_7992d373ef6ab72d8f500552",
+            "naver_news_e8e156ab6c7ef3e8cd5f7a17",
+            "naver_news_598df52e9d1c92756efa88d5",
+            "naver_news_8ff2c1a5d1e0bff5a1a0436d",
+            "naver_news_8b599dabe6fc99afc1b7b714",
+            "naver_news_2a3613f7350e54cc9d3f720b",
+            "naver_news_3c0226dcb279447dd0f6e049",
+            "naver_news_ecb66b457b094af95c0b0b36",
+            "naver_news_8ab8ce182c62272f614c5b6f",
+            "naver_news_36c404514eea29b5462040cc",
+            "naver_news_df40cd89ae8184036a12d6d3",
+            "naver_news_7fc3cdff802184e932ecc240",
+            "naver_news_a48c41e82e8cff091a61046a",
+            "naver_news_2c6a843da504d649cb1357dc",
+            "naver_news_5a23b62f04a3b533b034f3b7",
+            "naver_news_69e0c0c5a3476faa8d83477c",
+            "naver_news_dcb25953e1d2674470a64155",
+            "naver_news_b1e12d8a1a93f646f9ea55e8",
+            "naver_news_07da84ebbf9721503e395551",
+            "naver_news_a3f6de0809cc449da9f06975"
+          ],
+          "revision": "naver_news_manifest_d2801223c0a1675dc8978660",
+          "section": "news",
+          "source": "naver_news_search"
+        },
+        {
+          "blank_reason": "ownership provider not configured",
+          "health": "UNSUPPORTED",
+          "section": "ownership",
+          "source": "ownership_provider"
+        },
+        {
+          "as_of": "2026-09-22T23:17:48.285539Z",
+          "coverage": 1.0,
+          "health": "STALE",
+          "member_revisions": [
+            "krx_short_971d773a278006db040a0b85"
+          ],
+          "revision": "krx_short_971d773a278006db040a0b85",
+          "section": "short",
+          "source": "krx_short_interest"
+        },
+        {
+          "blank_reason": "consensus provider not configured",
+          "health": "UNSUPPORTED",
+          "section": "consensus",
+          "source": "consensus_provider"
+        },
+        {
+          "blank_reason": "investor_flow provider not configured",
+          "health": "UNSUPPORTED",
+          "section": "investor_flow",
+          "source": "investor_flow_provider"
+        },
+        {
+          "blank_reason": "short_flow provider not configured",
+          "health": "UNSUPPORTED",
+          "section": "short_flow",
+          "source": "short_flow_provider"
+        },
+        {
+          "as_of": "2026-09-22T23:17:48.285539Z",
+          "blank_reason": "preferred_spread: 우선주 괴리: 후보 pin 재분석 경로는 KIS 시세를 호출하지 않음",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "derived_34f29d486142098c555ed4f2",
+            "bars_5a04d109dcd099adf40ac184"
+          ],
+          "revision": "derived_34f29d486142098c555ed4f2",
+          "section": "derived_metrics",
+          "source": "derived_from_pinned_bars"
+        },
+        {
+          "as_of": "2026-09-22T23:17:48.285539Z",
+          "blank_reason": "dilution_events: 조회창(20230924~20260923)에 해당 공시 없음",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "dart_governance_52b221181949c129c5c0a384"
+          ],
+          "revision": "dart_governance_52b221181949c129c5c0a384",
+          "section": "governance",
+          "source": "elestock+majorstock+tsstkAqDecsn+tsstkDpDecsn+cvbdIsDecsn+bdwtIsDecsn+piicDecsn"
+        },
+        {
+          "blank_reason": "credit_balance provider not configured",
+          "health": "UNSUPPORTED",
+          "section": "credit_balance",
+          "source": "credit_balance_provider"
+        }
+      ]
+    },
+    "identity": {
+      "address": "경기도 수원시 영통구  삼성로 129 (매탄동)",
+      "ceo_name": "전영현, 노태문",
+      "corp_class": "Y",
+      "corp_code": "00126380",
+      "established_date": "1969-01-13",
+      "fiscal_month": 12,
+      "homepage_url": "https://www.samsung.com/sec",
+      "industry": null,
+      "industry_code": "264",
+      "ir_url": null,
+      "market_cap_krw": 1616496000000000.0,
+      "market_cap_usd": null,
+      "name": "삼성전자",
+      "sector": "전기·전자"
+    },
+    "market": "KR",
+    "name": "삼성전자",
+    "name_blank_reason": null,
+    "section": "evidence",
+    "symbol": "005930"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/KR_005930.json",
+      "status": "OK"
+    }
+  ]
+}

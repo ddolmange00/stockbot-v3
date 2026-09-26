@@ -27,6 +27,7 @@ import { SCHEMA } from './contracts';
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
 import type { MarketContextEnvelope } from './market_context';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
+import type { InstrumentEnvelope, InstrumentRequest } from './instrument';
 
 /**
  * 구독 주제. `path` = §14·§15 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
@@ -239,6 +240,8 @@ export interface FactsRequest {
 export type ReportOutcome = { kind: 'ready'; env: SessionReportEnvelope } | { kind: 'error'; error: FetchError };
 /** §16 요청 때 읽는 러너 모델(P-02·03·04·05) 한 번. */
 export type RuntimeOutcome = { kind: 'ready'; env: RuntimeDetailEnvelope } | { kind: 'error'; error: FetchError };
+/** §19 종목분석 조회 모델(요청 때 읽음) 한 번. */
+export type InstrumentOutcome = { kind: 'ready'; env: InstrumentEnvelope } | { kind: 'error'; error: FetchError };
 export type FactsOutcome = { kind: 'ready'; env: ReportFactsEnvelope } | { kind: 'error'; error: FetchError };
 
 /** FIXTURE 변형(개발 빌드 전용) — Rust 골든 now_a · now_b. */
@@ -253,7 +256,8 @@ export type ToWorker =
   | { t: 'lookup'; id: number; market: string; code: string }
   | { t: 'report'; id: number; req: ReportRequest }
   | { t: 'facts'; id: number; req: FactsRequest }
-  | { t: 'runtime'; id: number; req: RuntimeRequest };
+  | { t: 'runtime'; id: number; req: RuntimeRequest }
+  | { t: 'instrument'; id: number; req: InstrumentRequest };
 
 export type FromWorker =
   | { t: 'health'; state: TopicWire<HealthEnvelope> }
@@ -283,6 +287,7 @@ export type FromWorker =
   | { t: 'report'; id: number; outcome: ReportOutcome }
   | { t: 'facts'; id: number; outcome: FactsOutcome }
   | { t: 'runtime'; id: number; outcome: RuntimeOutcome }
+  | { t: 'instrument'; id: number; outcome: InstrumentOutcome }
   | { t: 'log'; level: 'warn' | 'error'; message: string };
 
 /** 리포트 본문 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */

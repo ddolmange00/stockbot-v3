@@ -1,0 +1,108 @@
+{
+  "data": {
+    "as_of": null,
+    "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
+    "bar_count": 4,
+    "basis": "COMPLETED_DAILY_BAR",
+    "columns": [
+      "trade_date",
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume",
+      "turnover",
+      "quality"
+    ],
+    "id_schemes": [
+      "raw"
+    ],
+    "last_trade_date": "2026-09-02",
+    "market": "KR",
+    "months_read": [
+      "period=2026-09",
+      "period=2026-08"
+    ],
+    "received_at": "2026-09-02T07:05:00.000000Z",
+    "rows": [
+      [
+        "2026-08-27",
+        "269500",
+        "271000",
+        "268500",
+        "270000",
+        1000,
+        "270000000",
+        "HEALTHY"
+      ],
+      [
+        "2026-08-28",
+        "272000",
+        "273500",
+        "271000",
+        "272500",
+        1200,
+        "327000000",
+        "HEALTHY"
+      ],
+      [
+        "2026-09-01",
+        "274500",
+        "276000",
+        "273500",
+        "275000",
+        1500,
+        "412500000",
+        "HEALTHY"
+      ],
+      [
+        "2026-09-02",
+        "276000",
+        "277500",
+        "275000",
+        "276500",
+        1100,
+        "304150000",
+        "HEALTHY"
+      ]
+    ],
+    "rows_blank_reason": null,
+    "schema_versions": [
+      "bars.v2"
+    ],
+    "symbol": "005930",
+    "tf": "D1",
+    "timeframes": [
+      {
+        "available": true,
+        "blank_reason": null,
+        "tf": "D1"
+      },
+      {
+        "available": false,
+        "blank_reason": "주봉 — 조회 모델 v1 은 일봉만(표면은 봉을 묶지 않음)",
+        "tf": "W1"
+      },
+      {
+        "available": false,
+        "blank_reason": "월봉 — 조회 모델 v1 은 일봉만(표면은 봉을 묶지 않음)",
+        "tf": "MN1"
+      },
+      {
+        "available": false,
+        "blank_reason": "분봉 — lake 에 이 시장 S1 파티션 없음(Rust 수집기 stock-stream 가동 전)",
+        "tf": "INTRADAY"
+      }
+    ],
+    "total_count": 4,
+    "unread": []
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "lake_bars_d1",
+      "path": "data/lake/canonical/bars/market=KR/tf=D1",
+      "status": "OK"
+    }
+  ]
+}

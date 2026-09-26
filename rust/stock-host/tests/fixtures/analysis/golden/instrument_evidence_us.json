@@ -1,0 +1,302 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_08465b7fb5e1bebcc591c8b2",
+      "evidence_set_id": "evidence_688b3e9aa758b4623eef3ef9",
+      "pit_cutoff": "2026-09-22T16:54:42.142231Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "detail_blank_reasons": {
+        "derived_metrics": [
+          [
+            "market_cap",
+            "미장 시총은 USD 라 KRW 표준 블록(MarketCapStanding)에 넣지 않는다 — 값은 identity.market_cap_usd, NASDAQ 동일 산업 순위는 surface context.peers에 표시한다."
+          ],
+          [
+            "preferred_spread",
+            "우선주 괴리는 한국 시장 구조 지표라 미장에 해당 없음."
+          ]
+        ],
+        "governance": [
+          [
+            "treasury_events",
+            "미국 실제 자사주 집계는 repurchase_periods에 표시; 이 축의 이사회 승인 이벤트는 미배선."
+          ],
+          [
+            "dilution_events",
+            "EPS 분모 희석은 dilution_proxies에 표시; CB·워런트·RSU 전량 잠재희석은 공시 주석 원문 없이는 산출하지 않음."
+          ]
+        ]
+      },
+      "missing_capabilities": [
+        "ownership",
+        "investor_flow",
+        "credit_balance",
+        "institutional_ownership"
+      ],
+      "pit_cutoff": "2026-09-22T16:54:42.142231Z",
+      "sections": [
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "us_profile_36942f9decc1030424415102"
+          ],
+          "revision": "us_profile_36942f9decc1030424415102",
+          "section": "identity",
+          "source": "nasdaq_symbol_directory+nasdaq_screener"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "blank_reason": "SEC 10-K Item 1 원문 발췌 — 자동 요약·번역 없음",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "sec_business_6a7d7d78da95f33dda021b0b",
+            "sec_business_abe8158172bd00d99b8b6287",
+            "sec_business_c02c3cab89361da11b33bd59",
+            "sec_business_56137a5c5b1be1fbfeccd2ec"
+          ],
+          "revision": "sec_business_manifest_27057c266c596e8cafba7a7b",
+          "section": "business",
+          "source": "sec_10k_item1"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "sec:1045810:2026:FY",
+            "sec:1045810:2025:FY",
+            "sec:1045810:2024:FY",
+            "sec:1045810:2027:Q2",
+            "sec:1045810:2027:Q1",
+            "sec:1045810:2026:Q3",
+            "sec:1045810:2026:Q2",
+            "sec:1045810:2026:Q1",
+            "sec:1045810:2025:Q3",
+            "sec:1045810:2025:Q2",
+            "sec:1045810:2025:Q1"
+          ],
+          "revision": "sec_financial_32027bc573262a3429aaaa41",
+          "section": "fundamentals",
+          "source": "sec_edgar_companyfacts"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "blank_reason": "일부 SEC 공시는 본문/첨부 fetch 실패 또는 문서 예산 초과로 metadata만 포함.",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "sec:filing:0001045810-26-000078:d484e9718ac23cff",
+            "sec:filing:0001045810-26-000075:405479d5755be806",
+            "sec:filing:0001045810-26-000073:5c3b4356c345575b",
+            "sec:filing:0001045810-26-000069:31db427bc6ed9506",
+            "sec:filing:0001045810-26-000060:986e3fc1a0d8ae2b",
+            "sec:filing:0001045810-26-000056:fddc068d8a62d0df",
+            "sec:filing:0001193125-26-275783:85f0fe1666da8a2e",
+            "sec:filing:0001045810-26-000052:87dcb82a55a4a0af",
+            "sec:filing:0001045810-26-000051:b6a8b5c0debb3d32",
+            "sec:filing:0001045810-26-000036:4e4e4b4b6908afd8",
+            "sec:filing:0001045810-26-000028:9dc9342a6510acc7",
+            "sec:filing:0001045810-26-000026:c75b9ab172c06bb1",
+            "sec:filing:0001045810-26-000024",
+            "sec:filing:0001045810-26-000021",
+            "sec:filing:0001045810-26-000019",
+            "sec:filing:0001045810-26-000003",
+            "sec:filing:0001045810-25-000230",
+            "sec:filing:0001045810-25-000228",
+            "sec:filing:0001045810-25-000209",
+            "sec:filing:0001045810-25-000207"
+          ],
+          "revision": "sec_disclosures_manifest_c50c2aaf73a9bce37a34e795",
+          "section": "disclosures",
+          "source": "sec_submissions+filing_documents"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "bars_16641b63661272de7ec5686f",
+            "us_quote_5e57ee7ff41151f430d7ab56",
+            "bars_1e09981acb2bb501d743ecaa",
+            "bars_f0883d2203de262ecfc9e911",
+            "bars_fabbba9277f3573660f20193"
+          ],
+          "revision": "us_market_2eabf9e3cd6be52895447af0",
+          "section": "price_bars",
+          "source": "kis_us_quote_and_daily_history"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "finnhub_news_05f5488e8a11fbcdf3ea245e",
+            "finnhub_news_e0c20c4ab2f5d6a92c44945b",
+            "finnhub_news_9a35a97ae133fec14e6dff69",
+            "finnhub_news_b264b3274730c28df475ea09",
+            "finnhub_news_44273e05a4d6171b11c68746",
+            "finnhub_news_1ed47d766243ecf30b5e2f93",
+            "finnhub_news_e6ecf4a94b896e556b198307",
+            "finnhub_news_080e3e67be58d20b81e7dcdf",
+            "finnhub_news_ec228d39f35ef46a57d55f31",
+            "finnhub_news_e46355ad2bd68c71f88d8d3b",
+            "finnhub_news_64c73f9548bf7984a35ac7e1",
+            "finnhub_news_2f9336de21dbec4dc2a689ee"
+          ],
+          "revision": "finnhub_news_manifest_b41a8099b57eec586d5df7d8",
+          "section": "news",
+          "source": "finnhub_company_news"
+        },
+        {
+          "blank_reason": "미국은 KR 같은 일별 투자자 순매수 원장이 없다 — SEC 13F 분기 보유는 별도 institutional_ownership 축에 표시하며 일별 순매수로 변환하지 않는다.",
+          "health": "UNSUPPORTED",
+          "section": "ownership",
+          "source": "ownership_provider"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "blank_reason": "FINRA 반월 잔고이며 SEC 주식수 분모와 기준일이 다를 수 있음",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "finra_short_19657f94448577b531a05244"
+          ],
+          "revision": "finra_short_19657f94448577b531a05244",
+          "section": "short",
+          "source": "finra_consolidated_short_interest+sec_shares"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "blank_reason": "Finnhub 애널리스트 의견 집계(매수/보유/매도 카운트) · 증권사별 목표가는 무료 티어 부재 — 국장 컨센서스보다 밀도 낮음",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "finnhub_rec_1804c0e5a3446823708f2d1e"
+          ],
+          "revision": "finnhub_rec_1804c0e5a3446823708f2d1e",
+          "section": "consensus",
+          "source": "finnhub_recommendation_trends"
+        },
+        {
+          "blank_reason": "일별 투자자 분해는 미국 등가가 없다 — 13F를 일별 순매수로 변환하지 않는다.",
+          "health": "UNSUPPORTED",
+          "section": "investor_flow",
+          "source": "investor_flow_provider"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "blank_reason": "FINRA TRF/ADF 공개거래만 포함하며 거래소 전체 공매도량이 아님; 대차잔고 원천은 없음",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "finra_regsho_a816b0a245f5deaef0a02fdb"
+          ],
+          "revision": "finra_regsho_a816b0a245f5deaef0a02fdb",
+          "section": "short_flow",
+          "source": "finra_regsho_consolidated_nms"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "blank_reason": "market_cap: 미장 시총은 USD 라 KRW 표준 블록(MarketCapStanding)에 넣지 않는다 — 값은 identity.market_cap_usd, NASDAQ 동일 산업 순위는 surface context.peers에 표시한다.; preferred_spread: 우선주 괴리는 한국 시장 구조 지표라 미장에 해당 없음.",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "us_derived_40b39e68c28deec68bafe37a",
+            "bars_16641b63661272de7ec5686f"
+          ],
+          "revision": "us_derived_40b39e68c28deec68bafe37a",
+          "section": "derived_metrics",
+          "source": "derived_from_pinned_bars"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "blank_reason": "treasury_events: 미국 실제 자사주 집계는 repurchase_periods에 표시; 이 축의 이사회 승인 이벤트는 미배선.; dilution_events: EPS 분모 희석은 dilution_proxies에 표시; CB·워런트·RSU 전량 잠재희석은 공시 주석 원문 없이는 산출하지 않음.",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "sec_governance_7074f79737a3a1e5ed4f5879"
+          ],
+          "revision": "sec_governance_7074f79737a3a1e5ed4f5879",
+          "section": "governance",
+          "source": "sec_governance"
+        },
+        {
+          "blank_reason": "종목별 신용잔고의 검증된 미국 등가 원장이 없어 UNSUPPORTED.",
+          "health": "UNSUPPORTED",
+          "section": "credit_balance",
+          "source": "credit_balance_provider"
+        },
+        {
+          "blank_reason": "PIT-valid structured Schedule 13D/G에서 단일 CUSIP을 확정하지 못해 13F를 종목에 연결할 수 없음.",
+          "health": "UNSUPPORTED",
+          "section": "institutional_ownership",
+          "source": "institutional_ownership_provider"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "coverage": 1.0,
+          "health": "LIVE",
+          "member_revisions": [
+            "finnhub_earnings_d0ec0f9f767d4a8c3cab71a1"
+          ],
+          "revision": "finnhub_earnings_d0ec0f9f767d4a8c3cab71a1",
+          "section": "earnings_event",
+          "source": "finnhub_earnings_calendar"
+        },
+        {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "blank_reason": "미사용 component: 섹터 공식 데이터",
+          "coverage": 0.8571428571428571,
+          "health": "LIVE",
+          "member_revisions": [
+            "sec_capital_366891f8ae33ce8fe7b1b5a4",
+            "sec_supply_6fd30bb0ea3316da9cfb5535",
+            "sec_segment_44be186526c36178072c5a08",
+            "earnings_history_ac71452ad134acab51d7b512",
+            "ftd_a38b7bb409b14c889b1f3768",
+            "nport_f9f7cbcfcf40550778c16540"
+          ],
+          "revision": "us_research_70c1369e7fefd0e62107995e",
+          "section": "us_research",
+          "source": "sec+finnhub+us_official_research_bundle"
+        }
+      ]
+    },
+    "identity": {
+      "address": null,
+      "ceo_name": null,
+      "corp_class": "NASDAQ",
+      "corp_code": null,
+      "established_date": null,
+      "fiscal_month": null,
+      "homepage_url": null,
+      "industry": "Semiconductors",
+      "industry_code": null,
+      "ir_url": null,
+      "market_cap_krw": null,
+      "market_cap_usd": 5479858000000.0,
+      "name": "NVIDIA Corporation - Common Stock",
+      "sector": "Technology"
+    },
+    "market": "US",
+    "name": null,
+    "name_blank_reason": "종목명 사전에 NVDA 없음",
+    "section": "evidence",
+    "symbol": "NVDA"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/US_NVDA.json",
+      "status": "OK"
+    }
+  ]
+}

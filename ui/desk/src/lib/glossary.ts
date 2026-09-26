@@ -90,7 +90,9 @@ export type Domain =
   | 'economicBook'
   | 'intervention'
   | 'bookComponent'
-  | 'inputSnapshot';
+  | 'inputSnapshot'
+  | 'exchange'
+  | 'priceSession';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -657,6 +659,25 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   attribution: {
     ORDER_ID: '주문 귀속',
     UNKNOWN_RECONCILED: '대사로 귀속',
+  },
+  // ── §19 종목분석(분석 정본 identity.corp_class · market_snapshot 세션 코드 — 골든 fixtures/analysis/golden) ──
+  exchange: {
+    Y: '유가증권시장',
+    K: '코스닥',
+    NASDAQ: '나스닥',
+    NYSE: '뉴욕증권거래소',
+    AMEX: 'NYSE American',
+  },
+  priceSession: {
+    CLOSED_REFERENCE: '장 마감 참조가',
+    CLOSED: '장 마감',
+    REGULAR: '정규장',
+    PRE: '프리마켓',
+    AFTER: '애프터마켓',
+    DAY: '주간 거래',
+    REFERENCE: '참조가',
+    LIVE: '실시간',
+    CLOSE: '종가',
   },
   execMode: {
     REPLAY: '재현',

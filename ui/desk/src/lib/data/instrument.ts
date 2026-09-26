@@ -1,0 +1,676 @@
+/**
+ * plan/UI.md §19 종목분석 조회 모델 v1 — 타입과 런타임 가드(요청 때 읽는 네 모델).
+ *
+ * - `ui.instrument_overview.v1`(저장 분석 정본, 탭별 `section`) · `ui.instrument_chart.v1`(lake 완료 일봉) ·
+ *   `ui.runtime_instrument.v1`(러너 사실) · `ui.symbol_quick.v1`(P-01 한 번 요청).
+ * - 생산자 구획 값(`Block.value`)은 형식이 생산자마다 달라 JSON 그대로 받는다 — 화면은 구조 렌더러와 이 파일이 이름 붙인 필드로만
+ *   그린다. 값을 모르면 서버가 `null` + 사유(`blank_reason`)를 보낸다. 가드는 null 을 0·빈 목록으로 바꾸지 않는다.
+ * - 러너 행(후보·미진입·포지션)은 §16 가드(runtime.ts)를 그대로 쓴다. 공시·뉴스 행은 §15 사건 가드(briefing.ts)를 그대로 쓴다.
+ */
+import { parseEventRow, type EventRow } from './briefing';
+import {
+  blankReasonRequired,
+  boolOrNull,
+  date,
+  dateOrNull,
+  fail,
+  has,
+  lenientList,
+  list,
+  looseId,
+  nullableObj,
+  num,
+  numOrNull,
+  obj,
+  oneOf,
+  opt,
+  parseEnvelope,
+  str,
+  strOrNull,
+  time,
+  timeOrNull,
+  type Envelope,
+  type JsonObject,
+  type Obj,
+  type RowDefect,
+} from './guard';
+import {
+  MARKETS,
+  decimal,
+  decimalOrNull,
+  parseCandidateRow,
+  parseNoTradeRow,
+  parsePositionRow,
+  type CandidateRow,
+  type Gap,
+  type NoTradeRow,
+  type PositionRow,
+  type RuntimeMarket,
+} from './runtime';
+
+export const INSTRUMENT_SCHEMA = {
+  overview: 'ui.instrument_overview.v1',
+  chart: 'ui.instrument_chart.v1',
+  bot: 'ui.runtime_instrument.v1',
+  quick: 'ui.symbol_quick.v1',
+} as const;
+
+export const SECTIONS = ['overview', 'financials', 'news', 'flow', 'consensus', 'relations', 'evidence'] as const;
+export type InstrumentSection = (typeof SECTIONS)[number];
+
+/** 요청 때 읽는 네 모델의 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
+export type InstrumentRequest =
+  | { kind: 'overview'; market: RuntimeMarket; symbol: string; section: InstrumentSection }
+  | { kind: 'chart'; market: RuntimeMarket; symbol: string }
+  | { kind: 'bot'; market: RuntimeMarket; symbol: string }
+  | { kind: 'quick'; market: RuntimeMarket; symbol: string };
+
+export function instrumentPath(req: InstrumentRequest): string {
+  const q = new URLSearchParams({ market: req.market, symbol: req.symbol });
+  switch (req.kind) {
+    case 'overview':
+      q.set('section', req.section);
+      return `/api/v1/instrument?${q}`;
+    case 'chart':
+      return `/api/v1/instrument/chart?${q}`;
+    case 'bot':
+      return `/api/v1/runtime/instrument?${q}`;
+    case 'quick':
+      return `/api/v1/instrument/quick?${q}`;
+  }
+}
+
+/** 주소의 시장 값이 러너 어휘(KR·US)인가 — 아니면 화면이 요청하지 않고 사유를 적는다. */
+export function isMarket(value: string | null): value is RuntimeMarket {
+  return value !== null && (MARKETS as readonly string[]).includes(value);
+}
+
+// ─────────────────────────────── 공통 부품 ───────────────────────────────
+
+/** 생산자 구획 하나 — 값(원문) · 근거 구획 · 생산자 건강 · as-of · 값이 있을 때의 생산자 메모 · 비었을 때의 사유. */
+export interface Block {
+  value: unknown;
+  evidence_section: string;
+  health: string | null;
+  as_of: string | null;
+  note: string | null;
+  blank_reason: string | null;
+}
+
+function parseBlock(value: unknown, path: string): Block {
+  const o = obj(value, path);
+  return {
+    value: has(o, 'value', path),
+    evidence_section: str(has(o, 'evidence_section', path), `${path}.evidence_section`),
+    health: strOrNull(has(o, 'health', path), `${path}.health`),
+    as_of: timeOrNull(has(o, 'as_of', path), `${path}.as_of`),
+    note: strOrNull(has(o, 'note', path), `${path}.note`),
+    blank_reason: blankReasonRequired(o, path),
+  };
+}
+
+/** 사건 목록 구획(공시·뉴스) — 항목은 §15 사건 행. */
+export interface EventBlock extends Omit<Block, 'value'> {
+  total: number;
+  items: EventRow[];
+}
+
+function parseEventBlock(value: unknown, path: string, sink: RowDefect[]): EventBlock {
+  const o = obj(value, path);
+  return {
+    evidence_section: str(has(o, 'evidence_section', path), `${path}.evidence_section`),
+    health: strOrNull(has(o, 'health', path), `${path}.health`),
+    as_of: timeOrNull(has(o, 'as_of', path), `${path}.as_of`),
+    note: strOrNull(has(o, 'note', path), `${path}.note`),
+    blank_reason: blankReasonRequired(o, path),
+    total: num(has(o, 'total', path), `${path}.total`),
+    items: lenientList(has(o, 'items', path), `${path}.items`, (v, p) => parseEventRow(v, p, sink), sink, looseId('id')),
+  };
+}
+
+function parseGaps(value: unknown, path: string): Gap[] {
+  return list(value, path, (g, p) => {
+    const o = obj(g, p);
+    return { field: str(has(o, 'field', p), `${p}.field`), reason: str(has(o, 'reason', p), `${p}.reason`) };
+  });
+}
+
+function json(value: unknown, path: string): JsonObject | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return o as JsonObject;
+}
+
+// ─────────────────────────────── ui.instrument_overview.v1 ───────────────────────────────
+
+export interface AnalysisMeta {
+  analysis_id: string | null;
+  revision: string | null;
+  evidence_set_id: string | null;
+  pit_cutoff: string | null;
+  schema_version: string | null;
+}
+
+export interface OverviewBody {
+  snapshot: Block;
+  valuation: Block;
+  derived: Block;
+  technicals: Block;
+  week52: { high: number | null; low: number | null; price: number | null; as_of: string | null; blank_reason: string | null };
+  piotroski: { f_score: number | null; coverage: number | null; current_period: string | null; prior_period: string | null; blank_reason: string | null };
+  business_summary: { text: string | null; source_url: string | null; blank_reason: string | null };
+  latest_disclosures: EventRow[];
+  disclosure_total: number;
+  disclosure_marks: { id: string; date: string | null; title: string | null; risk_level: string | null }[];
+  gaps: Gap[];
+}
+
+export interface FinancialsBody {
+  periods: Block;
+  valuation: Block;
+  piotroski: Block;
+  business_facts: Block;
+}
+
+export interface NewsBody {
+  disclosures: EventBlock;
+  news: EventBlock;
+}
+
+export const FLOW_KEYS = ['supply_snapshot', 'investor_flow', 'short_interest', 'short_flow', 'credit_balance', 'institutional_ownership', 'governance'] as const;
+export const CONSENSUS_KEYS = ['consensus', 'upcoming_earnings', 'us_research'] as const;
+export type FlowBody = Record<(typeof FLOW_KEYS)[number], Block>;
+export type ConsensusBody = Record<(typeof CONSENSUS_KEYS)[number], Block>;
+
+export interface RelationsBody {
+  sector: {
+    sector: string | null;
+    industry: string | null;
+    industry_code: string | null;
+    sector_rank: number | null;
+    sector_peer_count: number | null;
+    rank_asof: string | null;
+    rank_blank_reason: string | null;
+  };
+  major_holders: { value: unknown; evidence_section: string; blank_reason: string | null };
+  graph_blank_reason: string;
+  peers_blank_reason: string;
+}
+
+export interface EvidenceBody {
+  pit_cutoff: string | null;
+  sections: JsonObject[];
+  missing_capabilities: string[];
+  detail_blank_reasons: { derived_metrics: unknown; governance: unknown };
+}
+
+export type SectionBody =
+  | { section: 'overview'; body: OverviewBody }
+  | { section: 'financials'; body: FinancialsBody }
+  | { section: 'news'; body: NewsBody }
+  | { section: 'flow'; body: FlowBody }
+  | { section: 'consensus'; body: ConsensusBody }
+  | { section: 'relations'; body: RelationsBody }
+  | { section: 'evidence'; body: EvidenceBody };
+
+export interface OverviewData {
+  market: RuntimeMarket;
+  symbol: string;
+  section: InstrumentSection;
+  name: string | null;
+  name_blank_reason: string | null;
+  analysis: AnalysisMeta | null;
+  /** 정본 identity 의 표시용 사실(이름·섹터·업종·거래소 코드·시총·주소 …) — 원문 그대로. */
+  identity: JsonObject | null;
+  /** 분석 정본이 없거나 읽을 수 없으면 null(사유 = blank_reason). */
+  content: SectionBody | null;
+  blank_reason: string | null;
+  defects: RowDefect[];
+}
+
+export type OverviewEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.overview, OverviewData>;
+
+function parseSectionBody(section: InstrumentSection, value: unknown, path: string, sink: RowDefect[]): SectionBody {
+  const o = obj(value, path);
+  const block = (key: string) => parseBlock(has(o, key, path), `${path}.${key}`);
+  switch (section) {
+    case 'overview': {
+      const w = obj(has(o, 'week52', path), `${path}.week52`);
+      const p = obj(has(o, 'piotroski', path), `${path}.piotroski`);
+      const b = obj(has(o, 'business_summary', path), `${path}.business_summary`);
+      return {
+        section,
+        body: {
+          snapshot: block('snapshot'),
+          valuation: block('valuation'),
+          derived: block('derived'),
+          technicals: block('technicals'),
+          week52: {
+            high: numOrNull(has(w, 'high', path), `${path}.week52.high`),
+            low: numOrNull(has(w, 'low', path), `${path}.week52.low`),
+            price: numOrNull(has(w, 'price', path), `${path}.week52.price`),
+            as_of: timeOrNull(has(w, 'as_of', path), `${path}.week52.as_of`),
+            blank_reason: blankReasonRequired(w, `${path}.week52`),
+          },
+          piotroski: {
+            f_score: numOrNull(has(p, 'f_score', path), `${path}.piotroski.f_score`),
+            coverage: numOrNull(has(p, 'coverage', path), `${path}.piotroski.coverage`),
+            current_period: strOrNull(has(p, 'current_period', path), `${path}.piotroski.current_period`),
+            prior_period: strOrNull(has(p, 'prior_period', path), `${path}.piotroski.prior_period`),
+            blank_reason: blankReasonRequired(p, `${path}.piotroski`),
+          },
+          business_summary: {
+            text: strOrNull(has(b, 'text', path), `${path}.business_summary.text`),
+            source_url: strOrNull(has(b, 'source_url', path), `${path}.business_summary.source_url`),
+            blank_reason: blankReasonRequired(b, `${path}.business_summary`),
+          },
+          latest_disclosures: lenientList(has(o, 'latest_disclosures', path), `${path}.latest_disclosures`, (v, ip) => parseEventRow(v, ip, sink), sink, looseId('id')),
+          disclosure_total: num(has(o, 'disclosure_total', path), `${path}.disclosure_total`),
+          disclosure_marks: list(has(o, 'disclosure_marks', path), `${path}.disclosure_marks`, (v, mp) => {
+            const m = obj(v, mp);
+            return {
+              id: str(has(m, 'id', mp), `${mp}.id`),
+              date: dateOrNull(has(m, 'date', mp), `${mp}.date`),
+              title: strOrNull(has(m, 'title', mp), `${mp}.title`),
+              risk_level: strOrNull(has(m, 'risk_level', mp), `${mp}.risk_level`),
+            };
+          }),
+          gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),
+        },
+      };
+    }
+    case 'financials':
+      return { section, body: { periods: block('periods'), valuation: block('valuation'), piotroski: block('piotroski'), business_facts: block('business_facts') } };
+    case 'news':
+      return {
+        section,
+        body: {
+          disclosures: parseEventBlock(has(o, 'disclosures', path), `${path}.disclosures`, sink),
+          news: parseEventBlock(has(o, 'news', path), `${path}.news`, sink),
+        },
+      };
+    case 'flow':
+      return { section, body: Object.fromEntries(FLOW_KEYS.map((k) => [k, block(k)])) as FlowBody };
+    case 'consensus':
+      return { section, body: Object.fromEntries(CONSENSUS_KEYS.map((k) => [k, block(k)])) as ConsensusBody };
+    case 'relations': {
+      const s = obj(has(o, 'sector', path), `${path}.sector`);
+      const h = obj(has(o, 'major_holders', path), `${path}.major_holders`);
+      const sp = `${path}.sector`;
+      return {
+        section,
+        body: {
+          sector: {
+            sector: strOrNull(has(s, 'sector', sp), `${sp}.sector`),
+            industry: strOrNull(has(s, 'industry', sp), `${sp}.industry`),
+            industry_code: strOrNull(has(s, 'industry_code', sp), `${sp}.industry_code`),
+            sector_rank: numOrNull(has(s, 'sector_rank', sp), `${sp}.sector_rank`),
+            sector_peer_count: numOrNull(has(s, 'sector_peer_count', sp), `${sp}.sector_peer_count`),
+            rank_asof: strOrNull(has(s, 'rank_asof', sp), `${sp}.rank_asof`),
+            rank_blank_reason: strOrNull(has(s, 'rank_blank_reason', sp), `${sp}.rank_blank_reason`),
+          },
+          major_holders: {
+            value: has(h, 'value', path),
+            evidence_section: str(has(h, 'evidence_section', path), `${path}.major_holders.evidence_section`),
+            blank_reason: blankReasonRequired(h, `${path}.major_holders`),
+          },
+          graph_blank_reason: str(has(o, 'graph_blank_reason', path), `${path}.graph_blank_reason`),
+          peers_blank_reason: str(has(o, 'peers_blank_reason', path), `${path}.peers_blank_reason`),
+        },
+      };
+    }
+    case 'evidence': {
+      const d = obj(has(o, 'detail_blank_reasons', path), `${path}.detail_blank_reasons`);
+      return {
+        section,
+        body: {
+          pit_cutoff: timeOrNull(has(o, 'pit_cutoff', path), `${path}.pit_cutoff`),
+          sections: list(has(o, 'sections', path), `${path}.sections`, (v, sp) => json(v, sp) ?? fail(sp, '객체', v)),
+          missing_capabilities: list(has(o, 'missing_capabilities', path), `${path}.missing_capabilities`, (v, mp) => str(v, mp)),
+          detail_blank_reasons: { derived_metrics: opt(d, 'derived_metrics') ?? null, governance: opt(d, 'governance') ?? null },
+        },
+      };
+    }
+  }
+}
+
+export function parseOverview(raw: unknown): OverviewEnvelope {
+  return parseEnvelope(raw, INSTRUMENT_SCHEMA.overview, (value, path) => {
+    const o = obj(value, path);
+    const defects: RowDefect[] = [];
+    const section = oneOf(has(o, 'section', path), `${path}.section`, SECTIONS);
+    const body = has(o, 'body', path);
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
+      symbol: str(has(o, 'symbol', path), `${path}.symbol`),
+      section,
+      name: strOrNull(has(o, 'name', path), `${path}.name`),
+      name_blank_reason: strOrNull(has(o, 'name_blank_reason', path), `${path}.name_blank_reason`),
+      analysis: nullableObj(has(o, 'analysis', path), `${path}.analysis`, (a, p) => ({
+        analysis_id: strOrNull(has(a, 'analysis_id', p), `${p}.analysis_id`),
+        revision: strOrNull(has(a, 'revision', p), `${p}.revision`),
+        evidence_set_id: strOrNull(has(a, 'evidence_set_id', p), `${p}.evidence_set_id`),
+        pit_cutoff: timeOrNull(has(a, 'pit_cutoff', p), `${p}.pit_cutoff`),
+        schema_version: strOrNull(has(a, 'schema_version', p), `${p}.schema_version`),
+      })),
+      identity: json(has(o, 'identity', path), `${path}.identity`),
+      content: body === null ? null : parseSectionBody(section, body, `${path}.body`, defects),
+      blank_reason: blankReasonRequired(o, path),
+      defects,
+    };
+  });
+}
+
+// ─────────────────────────────── ui.instrument_chart.v1 ───────────────────────────────
+
+/** 서버 `columns` 순서(바뀌면 계약 불일치로 멈춘다 — 화면이 열을 추측하지 않게). */
+export const CHART_COLUMNS = ['trade_date', 'open', 'high', 'low', 'close', 'volume', 'turnover', 'quality'] as const;
+
+export interface Bar {
+  date: string;
+  /** 서버 10진 문자열(원값) — 그리기에만 수로 옮긴다. */
+  open: string;
+  high: string;
+  low: string;
+  close: string;
+  volume: number;
+  turnover: string | null;
+  quality: string;
+}
+
+export interface Timeframe {
+  tf: string;
+  available: boolean;
+  blank_reason: string | null;
+}
+
+export interface ChartData {
+  market: RuntimeMarket;
+  symbol: string;
+  tf: string;
+  basis: string;
+  bars: Bar[] | null;
+  bars_blank_reason: string | null;
+  bar_count: number;
+  total_count: number | null;
+  last_trade_date: string | null;
+  as_of_blank_reason: string | null;
+  received_at: string | null;
+  months_read: string[];
+  unread: string[];
+  schema_versions: string[];
+  id_schemes: string[];
+  timeframes: Timeframe[];
+}
+
+export type ChartEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.chart, ChartData>;
+
+function parseBars(columns: unknown, rows: unknown, path: string): Bar[] | null {
+  const cols = list(columns, `${path}.columns`, (v, p) => str(v, p));
+  if (cols.join() !== CHART_COLUMNS.join()) fail(`${path}.columns`, CHART_COLUMNS.join(','), columns);
+  if (rows === null) return null;
+  return list(rows, `${path}.rows`, (v, p) => {
+    if (!Array.isArray(v) || v.length !== CHART_COLUMNS.length) fail(p, `${CHART_COLUMNS.length}칸 행`, v);
+    return {
+      date: date(v[0], `${p}[0]`),
+      open: decimal(v[1], `${p}[1]`),
+      high: decimal(v[2], `${p}[2]`),
+      low: decimal(v[3], `${p}[3]`),
+      close: decimal(v[4], `${p}[4]`),
+      volume: num(v[5], `${p}[5]`),
+      turnover: decimalOrNull(v[6], `${p}[6]`),
+      quality: str(v[7], `${p}[7]`),
+    };
+  });
+}
+
+function parseTimeframes(value: unknown, path: string): Timeframe[] {
+  return list(value, path, (v, p) => {
+    const o = obj(v, p);
+    return {
+      tf: str(has(o, 'tf', p), `${p}.tf`),
+      available: has(o, 'available', p) === true,
+      blank_reason: blankReasonRequired(o, p),
+    };
+  });
+}
+
+export function parseChart(raw: unknown): ChartEnvelope {
+  return parseEnvelope(raw, INSTRUMENT_SCHEMA.chart, (value, path) => {
+    const o = obj(value, path);
+    const strs = (key: string) => list(has(o, key, path), `${path}.${key}`, (v, p) => str(v, p));
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
+      symbol: str(has(o, 'symbol', path), `${path}.symbol`),
+      tf: str(has(o, 'tf', path), `${path}.tf`),
+      basis: str(has(o, 'basis', path), `${path}.basis`),
+      bars: parseBars(has(o, 'columns', path), has(o, 'rows', path), path),
+      bars_blank_reason: strOrNull(has(o, 'rows_blank_reason', path), `${path}.rows_blank_reason`),
+      bar_count: num(has(o, 'bar_count', path), `${path}.bar_count`),
+      total_count: numOrNull(has(o, 'total_count', path), `${path}.total_count`),
+      last_trade_date: dateOrNull(has(o, 'last_trade_date', path), `${path}.last_trade_date`),
+      as_of_blank_reason: strOrNull(has(o, 'as_of_blank_reason', path), `${path}.as_of_blank_reason`),
+      received_at: timeOrNull(has(o, 'received_at', path), `${path}.received_at`),
+      months_read: strs('months_read'),
+      unread: strs('unread'),
+      schema_versions: strs('schema_versions'),
+      id_schemes: strs('id_schemes'),
+      timeframes: parseTimeframes(has(o, 'timeframes', path), `${path}.timeframes`),
+    };
+  });
+}
+
+// ─────────────────────────────── ui.runtime_instrument.v1 ───────────────────────────────
+
+export const INSTRUMENT_SOURCE_STATUSES = ['READY', 'NOT_READY', 'NOT_CONFIGURED'] as const;
+
+export interface InstrumentSource {
+  kind: 'RUNTIME';
+  status: (typeof INSTRUMENT_SOURCE_STATUSES)[number];
+  blank_reason: string | null;
+}
+
+export interface ScenarioCard {
+  slot: string;
+  candidate: CandidateRow;
+}
+
+export interface InstrumentTimelineRow {
+  at: string;
+  kind: 'CANDIDATE' | 'NO_TRADE';
+  candidate_id: string;
+  strategy_id: string | null;
+  state: string | null;
+  terminal_reason: string | null;
+  reasons: string[] | null;
+}
+
+export interface BotData {
+  market: RuntimeMarket;
+  symbol: string;
+  name: string | null;
+  name_blank_reason: string | null;
+  runtime_source: InstrumentSource;
+  instrument_ids: string[];
+  /** 러너 유니버스 안(true) · 밖(false) · 모름(null — 배포 미지정·설정 없음). */
+  tracked: boolean | null;
+  tracked_blank_reason: string | null;
+  scenario_cards: ScenarioCard[];
+  scenario_cards_total_count: number;
+  scenario_blank_reason: string | null;
+  open: CandidateRow[];
+  closed: CandidateRow[];
+  closed_total_count: number;
+  no_trades: NoTradeRow[];
+  no_trades_total_count: number;
+  positions: PositionRow[];
+  closed_positions: number;
+  timeline: InstrumentTimelineRow[];
+  gaps: Gap[];
+  row_defects: { table: string; key: string; reason: string }[];
+  defects: RowDefect[];
+}
+
+export type BotEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.bot, BotData>;
+
+function parseInstrumentSource(value: unknown, path: string): InstrumentSource {
+  const o = obj(value, path);
+  if (has(o, 'kind', path) !== 'RUNTIME') fail(`${path}.kind`, '"RUNTIME"', o.kind);
+  return {
+    kind: 'RUNTIME',
+    status: oneOf(has(o, 'status', path), `${path}.status`, INSTRUMENT_SOURCE_STATUSES),
+    blank_reason: blankReasonRequired(o, path),
+  };
+}
+
+function parseCard(value: unknown, path: string): ScenarioCard {
+  const o = obj(value, path);
+  return { slot: str(has(o, 'slot', path), `${path}.slot`), candidate: parseCandidateRow(has(o, 'candidate', path), `${path}.candidate`) };
+}
+
+function parseTimelineRow(value: unknown, path: string): InstrumentTimelineRow {
+  const o = obj(value, path);
+  const reasons = has(o, 'reasons', path);
+  return {
+    at: time(has(o, 'at', path), `${path}.at`),
+    kind: oneOf(has(o, 'kind', path), `${path}.kind`, ['CANDIDATE', 'NO_TRADE'] as const),
+    candidate_id: str(has(o, 'candidate_id', path), `${path}.candidate_id`),
+    strategy_id: strOrNull(has(o, 'strategy_id', path), `${path}.strategy_id`),
+    state: strOrNull(has(o, 'state', path), `${path}.state`),
+    terminal_reason: strOrNull(has(o, 'terminal_reason', path), `${path}.terminal_reason`),
+    reasons: reasons === null ? null : list(reasons, `${path}.reasons`, (v, p) => str(v, p)),
+  };
+}
+
+function parseBotData(o: Obj, path: string, defects: RowDefect[]): BotData {
+  return {
+    market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
+    symbol: str(has(o, 'symbol', path), `${path}.symbol`),
+    name: strOrNull(has(o, 'name', path), `${path}.name`),
+    name_blank_reason: strOrNull(has(o, 'name_blank_reason', path), `${path}.name_blank_reason`),
+    runtime_source: parseInstrumentSource(has(o, 'runtime_source', path), `${path}.runtime_source`),
+    instrument_ids: list(has(o, 'instrument_ids', path), `${path}.instrument_ids`, (v, p) => str(v, p)),
+    tracked: boolOrNull(has(o, 'tracked', path), `${path}.tracked`),
+    tracked_blank_reason: strOrNull(has(o, 'tracked_blank_reason', path), `${path}.tracked_blank_reason`),
+    scenario_cards: lenientList(has(o, 'scenario_cards', path), `${path}.scenario_cards`, parseCard, defects, looseId('slot')),
+    scenario_cards_total_count: num(has(o, 'scenario_cards_total_count', path), `${path}.scenario_cards_total_count`),
+    scenario_blank_reason: strOrNull(has(o, 'scenario_blank_reason', path), `${path}.scenario_blank_reason`),
+    open: lenientList(has(o, 'open', path), `${path}.open`, parseCandidateRow, defects, looseId('candidate_id')),
+    closed: lenientList(has(o, 'closed', path), `${path}.closed`, parseCandidateRow, defects, looseId('candidate_id')),
+    closed_total_count: num(has(o, 'closed_total_count', path), `${path}.closed_total_count`),
+    no_trades: lenientList(has(o, 'no_trades', path), `${path}.no_trades`, parseNoTradeRow, defects, looseId('candidate_id')),
+    no_trades_total_count: num(has(o, 'no_trades_total_count', path), `${path}.no_trades_total_count`),
+    positions: lenientList(has(o, 'positions', path), `${path}.positions`, parsePositionRow, defects, looseId('position_id')),
+    closed_positions: num(has(o, 'closed_positions', path), `${path}.closed_positions`),
+    timeline: lenientList(has(o, 'timeline', path), `${path}.timeline`, parseTimelineRow, defects, looseId('candidate_id')),
+    gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),
+    row_defects: list(has(o, 'row_defects', path), `${path}.row_defects`, (v, p) => {
+      const d = obj(v, p);
+      return { table: str(has(d, 'table', p), `${p}.table`), key: str(has(d, 'key', p), `${p}.key`), reason: str(has(d, 'reason', p), `${p}.reason`) };
+    }),
+    defects,
+  };
+}
+
+export function parseBot(raw: unknown): BotEnvelope {
+  return parseEnvelope(raw, INSTRUMENT_SCHEMA.bot, (value, path) => parseBotData(obj(value, path), path, []));
+}
+
+// ─────────────────────────────── ui.symbol_quick.v1 ───────────────────────────────
+
+export interface QuickData {
+  market: RuntimeMarket;
+  symbol: string;
+  name: string | null;
+  name_blank_reason: string | null;
+  header: { sector: string | null; industry: string | null; corp_class: string | null; snapshot: Block } | null;
+  analysis_blank_reason: string | null;
+  mini: { bars: Bar[] | null; bars_blank_reason: string | null; last_trade_date: string | null };
+  bot: {
+    runtime_source: InstrumentSource;
+    tracked: boolean | null;
+    tracked_blank_reason: string | null;
+    open_count: number | null;
+    card: ScenarioCard | null;
+    scenario_cards_total_count: number;
+    scenario_blank_reason: string | null;
+    positions: PositionRow[];
+    latest_no_trade: NoTradeRow | null;
+  };
+  lead_disclosure: EventRow | null;
+  recent_events: { id: string; type: string; title: string | null; at: string | null; date: string | null }[];
+  relations_blank_reason: string;
+  defects: RowDefect[];
+}
+
+export type QuickEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.quick, QuickData>;
+
+export function parseQuick(raw: unknown): QuickEnvelope {
+  return parseEnvelope(raw, INSTRUMENT_SCHEMA.quick, (value, path) => {
+    const o = obj(value, path);
+    const defects: RowDefect[] = [];
+    const m = obj(has(o, 'mini_chart', path), `${path}.mini_chart`);
+    const b = obj(has(o, 'bot', path), `${path}.bot`);
+    const bp = `${path}.bot`;
+    const lead = has(o, 'lead_disclosure', path);
+    const latest = has(b, 'latest_no_trade', bp);
+    const card = has(b, 'card', bp);
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
+      symbol: str(has(o, 'symbol', path), `${path}.symbol`),
+      name: strOrNull(has(o, 'name', path), `${path}.name`),
+      name_blank_reason: strOrNull(has(o, 'name_blank_reason', path), `${path}.name_blank_reason`),
+      header: nullableObj(has(o, 'header', path), `${path}.header`, (h, hp) => ({
+        sector: strOrNull(has(h, 'sector', hp), `${hp}.sector`),
+        industry: strOrNull(has(h, 'industry', hp), `${hp}.industry`),
+        corp_class: strOrNull(has(h, 'corp_class', hp), `${hp}.corp_class`),
+        snapshot: parseBlock(has(h, 'snapshot', hp), `${hp}.snapshot`),
+      })),
+      analysis_blank_reason: strOrNull(has(o, 'analysis_blank_reason', path), `${path}.analysis_blank_reason`),
+      mini: {
+        bars: parseBars(has(m, 'columns', path), has(m, 'rows', path), `${path}.mini_chart`),
+        bars_blank_reason: strOrNull(has(m, 'rows_blank_reason', path), `${path}.mini_chart.rows_blank_reason`),
+        last_trade_date: dateOrNull(has(m, 'last_trade_date', path), `${path}.mini_chart.last_trade_date`),
+      },
+      bot: {
+        runtime_source: parseInstrumentSource(has(b, 'runtime_source', bp), `${bp}.runtime_source`),
+        tracked: boolOrNull(has(b, 'tracked', bp), `${bp}.tracked`),
+        tracked_blank_reason: strOrNull(has(b, 'tracked_blank_reason', bp), `${bp}.tracked_blank_reason`),
+        open_count: numOrNull(has(b, 'open_count', bp), `${bp}.open_count`),
+        card: card === null ? null : parseCard(card, `${bp}.card`),
+        scenario_cards_total_count: num(has(b, 'scenario_cards_total_count', bp), `${bp}.scenario_cards_total_count`),
+        scenario_blank_reason: strOrNull(has(b, 'scenario_blank_reason', bp), `${bp}.scenario_blank_reason`),
+        positions: lenientList(has(b, 'positions', bp), `${bp}.positions`, parsePositionRow, defects, looseId('position_id')),
+        latest_no_trade: latest === null ? null : parseNoTradeRow(latest, `${bp}.latest_no_trade`),
+      },
+      lead_disclosure: lead === null ? null : parseEventRow(lead, `${path}.lead_disclosure`, defects),
+      recent_events: list(has(o, 'recent_events', path), `${path}.recent_events`, (v, p) => {
+        const e = obj(v, p);
+        return {
+          id: str(has(e, 'id', p), `${p}.id`),
+          type: str(has(e, 'type', p), `${p}.type`),
+          title: strOrNull(has(e, 'title', p), `${p}.title`),
+          at: timeOrNull(has(e, 'at', p), `${p}.at`),
+          date: dateOrNull(has(e, 'date', p), `${p}.date`),
+        };
+      }),
+      relations_blank_reason: str(has(o, 'relations_blank_reason', path), `${path}.relations_blank_reason`),
+      defects,
+    };
+  });
+}
+
+export type InstrumentEnvelope = OverviewEnvelope | ChartEnvelope | BotEnvelope | QuickEnvelope;
+
+export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): InstrumentEnvelope {
+  switch (kind) {
+    case 'overview':
+      return parseOverview(raw);
+    case 'chart':
+      return parseChart(raw);
+    case 'bot':
+      return parseBot(raw);
+    case 'quick':
+      return parseQuick(raw);
+  }
+}

@@ -38,6 +38,12 @@
     return import('./overlays/CompareModal.svelte');
   }
   const compareModule = () => (compareModal ??= loadCompareModal());
+  // §19 종목분석 P-06(종목 공시·뉴스 한 건) — 처음 열 때 받는다.
+  let instrumentEventModal: ReturnType<typeof loadInstrumentEventModal> | null = null;
+  function loadInstrumentEventModal() {
+    return import('./overlays/InstrumentEventModal.svelte');
+  }
+  const instrumentEventModule = () => (instrumentEventModal ??= loadInstrumentEventModal());
 
   function onPointerDown(event: PointerEvent) {
     const top = overlays.top;
@@ -110,6 +116,13 @@
       <m.default {entry} />
     {:catch e}
       {@render loadFailed(entry.id, 'P-09 비교', e)}
+    {/await}
+  {:else if entry.content.type === 'instrumentEvent'}
+    {@const c = entry.content}
+    {#await instrumentEventModule() then m}
+      <m.default {entry} market={c.market} symbol={c.symbol} id={c.id} />
+    {:catch e}
+      {@render loadFailed(entry.id, 'P-06 종목 공시·뉴스 모달', e)}
     {/await}
   {/if}
 {/each}

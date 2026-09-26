@@ -1,0 +1,131 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_08465b7fb5e1bebcc591c8b2",
+      "evidence_set_id": "evidence_688b3e9aa758b4623eef3ef9",
+      "pit_cutoff": "2026-09-22T16:54:42.142231Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "graph": null,
+      "graph_blank_reason": "관계망(같은 섹터·지분 겹침·같은 뉴스·같은 ETF) 조회 모델 없음 — 지도·자료실 단계의 관계망 모델이 생산",
+      "major_holders": {
+        "blank_reason": null,
+        "evidence_section": "governance",
+        "value": [
+          {
+            "contract_pct": null,
+            "contract_shares": null,
+            "cusip": "N97284108",
+            "event_date": "2026-07-13",
+            "filed_date": "2026-07-20",
+            "holding_pct": 9.3,
+            "holding_pct_change": null,
+            "issuer_cik": 1513845,
+            "previous_accession": null,
+            "reason": null,
+            "receipt_no": "0001045810-26-000062",
+            "report_type": "SCHEDULE 13G",
+            "reporter": "NVIDIA Corporation",
+            "rule": "Rule 13d-1(c)",
+            "security_title": "Class A Ordinary Shares",
+            "shared_dispositive_power": 0.0,
+            "shared_voting_power": 0.0,
+            "shares": 22256412.0,
+            "shares_change": null,
+            "sole_dispositive_power": 22256412.0,
+            "sole_voting_power": 22256412.0
+          },
+          {
+            "contract_pct": null,
+            "contract_shares": null,
+            "cusip": "67066G104",
+            "event_date": "2026-03-31",
+            "filed_date": "2026-04-28",
+            "holding_pct": 7.31,
+            "holding_pct_change": null,
+            "issuer_cik": 1045810,
+            "previous_accession": null,
+            "reason": null,
+            "receipt_no": "0002100119-26-000017",
+            "report_type": "SCHEDULE 13G",
+            "reporter": "Vanguard Capital Management",
+            "rule": "Rule 13d-1(b)",
+            "security_title": "Common Stock",
+            "shared_dispositive_power": 0.0,
+            "shared_voting_power": 0.0,
+            "shares": 1777408252.0,
+            "shares_change": null,
+            "sole_dispositive_power": 1777408252.0,
+            "sole_voting_power": 238857870.0
+          },
+          {
+            "contract_pct": null,
+            "contract_shares": null,
+            "cusip": "67066G104",
+            "event_date": "2026-03-13",
+            "filed_date": "2026-03-26",
+            "holding_pct": 0.0,
+            "holding_pct_change": null,
+            "issuer_cik": 1045810,
+            "previous_accession": null,
+            "reason": null,
+            "receipt_no": "0000102909-26-000426",
+            "report_type": "SCHEDULE 13G/A",
+            "reporter": "The Vanguard Group",
+            "rule": "Rule 13d-1(b)",
+            "security_title": "Common Stock",
+            "shared_dispositive_power": 0.0,
+            "shared_voting_power": 0.0,
+            "shares": 0.0,
+            "shares_change": null,
+            "sole_dispositive_power": 0.0,
+            "sole_voting_power": 0.0
+          }
+        ]
+      },
+      "peers": null,
+      "peers_blank_reason": "섹터 동료 표 조회 모델 없음 — 지도·자료실 단계의 섹터 모델이 생산",
+      "sector": {
+        "industry": "Semiconductors",
+        "industry_code": null,
+        "rank_asof": null,
+        "rank_blank_reason": "섹터 시총 순위 — 분석 정본에 없음(미장 시총은 USD 로 identity 에만)",
+        "sector": "Technology",
+        "sector_peer_count": null,
+        "sector_rank": null
+      }
+    },
+    "identity": {
+      "address": null,
+      "ceo_name": null,
+      "corp_class": "NASDAQ",
+      "corp_code": null,
+      "established_date": null,
+      "fiscal_month": null,
+      "homepage_url": null,
+      "industry": "Semiconductors",
+      "industry_code": null,
+      "ir_url": null,
+      "market_cap_krw": null,
+      "market_cap_usd": 5479858000000.0,
+      "name": "NVIDIA Corporation - Common Stock",
+      "sector": "Technology"
+    },
+    "market": "US",
+    "name": null,
+    "name_blank_reason": "종목명 사전에 NVDA 없음",
+    "section": "relations",
+    "symbol": "NVDA"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/US_NVDA.json",
+      "status": "OK"
+    }
+  ]
+}

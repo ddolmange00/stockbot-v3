@@ -826,7 +826,7 @@ pub(super) fn lanes_json(read: &RuntimeRead, market: &str) -> Value {
     json!({"open": rows, "closed": closed_rows, "open_total": open_total, "closed_total": closed_total})
 }
 
-fn waiting_order(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+pub(crate) fn waiting_order(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
     let expiry = |c: &Candidate| {
         c.record
             .scenario
@@ -1818,17 +1818,17 @@ pub fn page(offset: Option<&str>, limit: Option<&str>) -> Result<(usize, usize),
 }
 
 /// The deployments a request-time read opens: `(state_dir, runtime, execution)`.
-struct Opened {
-    deployments: Vec<(
+pub(crate) struct Opened {
+    pub(crate) deployments: Vec<(
         PathBuf,
         Option<rusqlite::Connection>,
         Option<rusqlite::Connection>,
     )>,
-    files: Vec<SourceFile>,
-    instruments: InstrumentMap,
+    pub(crate) files: Vec<SourceFile>,
+    pub(crate) instruments: InstrumentMap,
 }
 
-fn open_all(config: &RuntimeConfig) -> Opened {
+pub(crate) fn open_all(config: &RuntimeConfig) -> Opened {
     let instruments = InstrumentMap::load(&config.shadow_configs);
     let mut files = Vec::new();
     for (path, status, reason) in &instruments.files {
@@ -1864,7 +1864,7 @@ fn open_all(config: &RuntimeConfig) -> Opened {
     }
 }
 
-fn sql_refused(error: rusqlite::Error) -> Refused {
+pub(crate) fn sql_refused(error: rusqlite::Error) -> Refused {
     Refused::Unavailable(format!("러너 DB 읽기 실패 — {error}"))
 }
 
