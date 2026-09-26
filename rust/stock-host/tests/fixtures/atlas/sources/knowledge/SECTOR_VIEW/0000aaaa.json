@@ -1,0 +1,10 @@
+{
+ "schema_version": "knowledge_item.v1",
+ "item_id": "0000aaaa",
+ "kind": "SECTOR_VIEW",
+ "title": "섹터 없는 섹터 관점",
+ "content": "x",
+ "source": "y",
+ "registered_at": "2026-09-23T02:00:00+00:00",
+ "sector": null
+}

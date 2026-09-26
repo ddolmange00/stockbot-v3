@@ -1,0 +1,17 @@
+{
+ "schema_version": "knowledge_item.v1",
+ "item_id": "235d1eff4fa6a04c9c141490f654203a",
+ "kind": "SYMBOL_THESIS",
+ "title": "삼성전자(005930) 기업분석",
+ "content": "핵심 논지\n리포트 목표주가: 92,000원(그 리포트의 주장)\n투자의견: 매수",
+ "source": "951ff3ac",
+ "source_file": "KB증권_삼성전자_20260805.pdf",
+ "registered_at": "2026-09-22T22:44:56.197309+00:00",
+ "symbol": "005930",
+ "sector": null,
+ "published_date": "2026-08-05",
+ "tags": [
+  "broker_report",
+  "KB증권"
+ ]
+}

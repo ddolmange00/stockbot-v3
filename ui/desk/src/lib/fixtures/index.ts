@@ -43,6 +43,14 @@ import watchlistGolden from '../../../../../rust/stock-host/tests/fixtures/disco
 import accountA from '../../../../../rust/stock-host/tests/fixtures/stage6/golden/account_now_a.json';
 import dataHealthA from '../../../../../rust/stock-host/tests/fixtures/stage6/golden/data_health_now_a.json';
 import logTailA from '../../../../../rust/stock-host/tests/fixtures/stage6/golden/log_tail_now_a.json';
+import atlasKnowledge from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/knowledge.json';
+import atlasMapKr from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/market_map_kr.json';
+import atlasMapUs from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/market_map_us.json';
+import atlasRelationsKr005930 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_kr_005930.json';
+import atlasRelationsKr088980 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_kr_088980.json';
+import atlasRelationsUsNvda from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_us_nvda.json';
+import atlasLibrary from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/report_library.json';
+import type { RelationsRequest } from '../data/atlas';
 import type { FactsRequest, FixtureVariant, ReportRequest, TopicId } from '../data/protocol';
 import type { RuntimeRequest } from '../data/runtime';
 import type { InstrumentRequest } from '../data/instrument';
@@ -160,6 +168,11 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
     case 'systemData':
     case 'systemLogs':
       return stage6Envelope(id);
+    case 'atlasMapKr':
+    case 'atlasMapUs':
+    case 'atlasKnowledge':
+    case 'atlasLibrary':
+      return atlasEnvelope(id);
     default: {
       const brief = GOLDEN_BRIEF[id];
       if (!brief || variant !== 'a') return null;
@@ -310,3 +323,34 @@ function stage6Envelope(id: keyof typeof GOLDEN_STAGE6) {
   const g = GOLDEN_STAGE6[id];
   return goldenEnvelope(g.schema, g.id, STAGE6_GOLDEN_NOW, unpinned(g.golden) as Golden);
 }
+// ─────────────────────────────── §21 지도·자료실 ───────────────────────────────
+
+/**
+ * §21 골든(`rust/stock-host/tests/fixtures/atlas/golden/` — `surface_atlas.rs` 가 합성 저장소·레이크·배포 설정을 읽어 만든
+ * `data`·`files`). 저장소 경로는 `<repo>` 로 바뀌어 있다. 두 변형이 같은 골든을 쓴다.
+ */
+const GOLDEN_ATLAS: Record<'atlasMapKr' | 'atlasMapUs' | 'atlasKnowledge' | 'atlasLibrary', { schema: string; golden: Golden; id: string }> = {
+  atlasMapKr: { schema: 'ui.market_map.v1', golden: atlasMapKr as Golden, id: 'f1a0c3e5b7d92a01' },
+  atlasMapUs: { schema: 'ui.market_map.v1', golden: atlasMapUs as Golden, id: 'f1a0c3e5b7d92a02' },
+  atlasKnowledge: { schema: 'ui.knowledge.v1', golden: atlasKnowledge as Golden, id: 'f1a0c3e5b7d92a03' },
+  atlasLibrary: { schema: 'ui.report_library.v1', golden: atlasLibrary as Golden, id: 'f1a0c3e5b7d92a04' },
+};
+
+/** 지도 골든이 평가된 시각(`surface_atlas.rs` `NOW_US`). */
+export const ATLAS_GOLDEN_NOW = '2026-09-26T00:00:00Z';
+
+export function atlasEnvelope(id: keyof typeof GOLDEN_ATLAS) {
+  const g = GOLDEN_ATLAS[id];
+  return goldenEnvelope(g.schema, g.id, ATLAS_GOLDEN_NOW, g.golden);
+}
+
+/** 관계망 골든은 세 건(국장 005930 2단계 · 미장 NVDA 2단계 · 국장 088980 1단계) — 같은 종목·단계만. */
+export function fixtureRelations(req: RelationsRequest): unknown {
+  const wrap = (golden: Golden, id: string) => goldenEnvelope('ui.relationship_graph.v1', id, ATLAS_GOLDEN_NOW, golden);
+  if (req.market === 'KR' && req.code === '005930' && req.depth === 2) return wrap(atlasRelationsKr005930 as Golden, 'f1a0c3e5b7d92b01');
+  if (req.market === 'US' && req.code.toUpperCase() === 'NVDA' && req.depth === 2) return wrap(atlasRelationsUsNvda as Golden, 'f1a0c3e5b7d92b02');
+  if (req.market === 'KR' && req.code === '088980' && req.depth === 1) return wrap(atlasRelationsKr088980 as Golden, 'f1a0c3e5b7d92b03');
+  return null;
+}
+
+export const FIXTURE_RELATIONS_SCOPE = 'FIXTURE 골든 = 국장 005930(2단계) · 미장 NVDA(2단계) · 국장 088980(1단계) 세 건';

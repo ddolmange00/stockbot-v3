@@ -1,0 +1,18 @@
+{
+ "instruments": [
+  {
+   "instrument_id": "KR:005930",
+   "venue_symbol": {
+    "market": "KR",
+    "symbol": "005930"
+   }
+  },
+  {
+   "instrument_id": "US:NVDA",
+   "venue_symbol": {
+    "market": "US",
+    "symbol": "NVDA"
+   }
+  }
+ ]
+}

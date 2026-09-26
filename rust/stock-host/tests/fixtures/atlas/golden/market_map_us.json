@@ -1,0 +1,473 @@
+{
+  "data": {
+    "blank_reason": null,
+    "bot": {
+      "bound_count": 1,
+      "candidate_count": 0,
+      "held_count": 0,
+      "lake": {
+        "blank_reason": null,
+        "instruments": 1,
+        "nodes_with_bars": 1,
+        "partitions": 1,
+        "status": "OK"
+      },
+      "not_on_map": [],
+      "runtime_source": {
+        "as_of": null,
+        "as_of_basis": "RUNNER_JOURNAL",
+        "as_of_blank_reason": "러너 틱 기록 없음",
+        "blank_reason": "<repo>/deploy/state — runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); <repo>/deploy/state — execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); 미장 Shadow 계좌가 열린 러너 배포 없음",
+        "deployments": [
+          {
+            "execution": {
+              "blank_reason": "execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+              "expected_generation": 5,
+              "generation": null,
+              "status": "MISSING"
+            },
+            "markets": [],
+            "runtime": {
+              "blank_reason": "runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+              "expected_generation": 9,
+              "generation": null,
+              "status": "MISSING"
+            },
+            "state_dir": "<repo>/deploy/state"
+          }
+        ],
+        "kind": "RUNTIME",
+        "status": "NOT_READY"
+      }
+    },
+    "bot_states": [
+      {
+        "bound": true,
+        "candidate_states": [],
+        "candidates": 0,
+        "entry_states": [],
+        "held": 0
+      }
+    ],
+    "columns": [
+      "code",
+      "name",
+      "board",
+      "sector",
+      "industry",
+      "fund",
+      "mcap",
+      "x",
+      "y",
+      "r",
+      "bot"
+    ],
+    "counts": {
+      "mcap_known": 5,
+      "nodes": 7,
+      "sector_assigned": 5,
+      "sectors": 4
+    },
+    "funds": [
+      {
+        "as_of": "2026-09-24",
+        "code": "XLE",
+        "connects": true,
+        "count": 1,
+        "id": "XLE",
+        "mcap_known": 1,
+        "mcap_sum": 480000000000,
+        "name": "Energy Select Sector SPDR ETF",
+        "name_status": "OK"
+      },
+      {
+        "as_of": "2026-09-24",
+        "code": "XLF",
+        "connects": true,
+        "count": 1,
+        "id": "XLF",
+        "mcap_known": 1,
+        "mcap_sum": 700000000000,
+        "name": "Financial Select Sector SPDR ETF",
+        "name_status": "OK"
+      },
+      {
+        "as_of": "2026-09-24",
+        "code": "XLK",
+        "connects": true,
+        "count": 3,
+        "id": "XLK",
+        "mcap_known": 3,
+        "mcap_sum": 10700000000000,
+        "name": "Technology Select Sector SPDR ETF",
+        "name_status": "OK"
+      }
+    ],
+    "funds_blank_reason": null,
+    "gaps": [
+      {
+        "field": "day_change",
+        "reason": "오늘 등락 — 전 종목 등락을 내는 생산자가 없음(수집기는 관심 종목만 받고, 일봉 등락 값은 게시되지 않음)"
+      },
+      {
+        "field": "business_relations",
+        "reason": "사업 관계(고객·공급·경쟁·지분) — 관계 그래프를 만드는 생산자가 없음"
+      },
+      {
+        "field": "market_transmission",
+        "reason": "시장 반응 전파 강도 — 일봉 원장 기반 전파를 산출하는 생산자가 없음"
+      },
+      {
+        "field": "theme_exposure",
+        "reason": "테마·키워드 노출도 — 테마 분류 생산자가 없음"
+      },
+      {
+        "field": "instrument_capability",
+        "reason": "종목별 데이터 능력 상태 — 러너가 종목 단위로 게시하지 않음(서비스 단위 누락 목록은 시스템 페이지)"
+      }
+    ],
+    "industries": [
+      {
+        "code": "Semiconductors",
+        "connects": true,
+        "count": 1,
+        "id": "US:I:Semiconductors",
+        "mcap_known": 1,
+        "mcap_sum": 4200000000000,
+        "name": "Semiconductors",
+        "name_status": "OK"
+      },
+      {
+        "code": "Computer Manufacturing",
+        "connects": true,
+        "count": 1,
+        "id": "US:I:Computer Manufacturing",
+        "mcap_known": 1,
+        "mcap_sum": 3400000000000,
+        "name": "Computer Manufacturing",
+        "name_status": "OK"
+      },
+      {
+        "code": "Computer Software: Prepackaged Software",
+        "connects": true,
+        "count": 1,
+        "id": "US:I:Computer Software: Prepackaged Software",
+        "mcap_known": 1,
+        "mcap_sum": 3100000000000,
+        "name": "Computer Software: Prepackaged Software",
+        "name_status": "OK"
+      },
+      {
+        "code": "Major Banks",
+        "connects": true,
+        "count": 1,
+        "id": "US:I:Major Banks",
+        "mcap_known": 1,
+        "mcap_sum": 700000000000,
+        "name": "Major Banks",
+        "name_status": "OK"
+      },
+      {
+        "code": "Integrated oil Companies",
+        "connects": true,
+        "count": 1,
+        "id": "US:I:Integrated oil Companies",
+        "mcap_known": 1,
+        "mcap_sum": 480000000000,
+        "name": "Integrated oil Companies",
+        "name_status": "OK"
+      }
+    ],
+    "industries_blank_reason": null,
+    "layout": {
+      "bounds": [
+        -353,
+        -407,
+        353,
+        407
+      ],
+      "scale": 100
+    },
+    "link_kinds": [
+      {
+        "basis": "NASDAQ 스크리너 섹터(12분류, 미장 섹터 정본) — 섹터가 없는 종목은 잇지 않음",
+        "blank_reason": null,
+        "column": "sector",
+        "kind": "SECTOR",
+        "label": "같은 섹터",
+        "status": "OK"
+      },
+      {
+        "basis": "NASDAQ 스크리너 세부 업종",
+        "blank_reason": null,
+        "column": "industry",
+        "kind": "INDUSTRY",
+        "label": "같은 세부 업종",
+        "status": "OK"
+      },
+      {
+        "basis": "SPDR 섹터 ETF 편입 — 관측 전용 · 판단 가중 0 · S&P 500 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
+        "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
+        "column": "fund",
+        "kind": "SECTOR_ETF",
+        "label": "같은 섹터 ETF",
+        "status": "OK"
+      },
+      {
+        "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
+        "blank_reason": null,
+        "column": null,
+        "kind": "LINKED",
+        "label": "연계 자산",
+        "status": "OK"
+      }
+    ],
+    "links": [
+      {
+        "a": {
+          "blank_reason": null,
+          "code": "005930",
+          "market": "KR"
+        },
+        "b": {
+          "blank_reason": null,
+          "code": "NVDA",
+          "market": "US"
+        },
+        "evidence_url": "https://example.com/evidence",
+        "label": "반도체 수요 연계",
+        "relation_id": "005930-NVDA-SEMI_DEMAND",
+        "relation_type": "INDUSTRY_DEMAND_PROXY",
+        "verified_at": "2026-09-20"
+      }
+    ],
+    "links_blank_reason": null,
+    "market": "US",
+    "mcap_unit": "USD",
+    "row_defects": [],
+    "rows": [
+      [
+        "AAPL",
+        "애플",
+        "NASDAQ",
+        0,
+        1,
+        2,
+        3400000000000,
+        -145,
+        -34,
+        36,
+        null
+      ],
+      [
+        "JPM",
+        "JPMorgan Chase & Co.",
+        "NYSE",
+        1,
+        3,
+        1,
+        700000000000,
+        82,
+        324,
+        16,
+        null
+      ],
+      [
+        "MSFT",
+        "마이크로소프트",
+        "NASDAQ",
+        0,
+        2,
+        2,
+        3100000000000,
+        -186,
+        39,
+        34,
+        null
+      ],
+      [
+        "NVDA",
+        "엔비디아",
+        "NASDAQ",
+        0,
+        0,
+        2,
+        4200000000000,
+        -235,
+        -34,
+        40,
+        0
+      ],
+      [
+        "SPCX",
+        "블랭크체크",
+        "NYSE",
+        3,
+        null,
+        null,
+        null,
+        230,
+        0,
+        14,
+        null
+      ],
+      [
+        "TINY",
+        "Tiny Holdings",
+        "US",
+        3,
+        null,
+        null,
+        null,
+        272,
+        0,
+        14,
+        null
+      ],
+      [
+        "XOM",
+        "엑슨모빌",
+        "NYSE",
+        2,
+        4,
+        0,
+        480000000000,
+        82,
+        -324,
+        16,
+        null
+      ]
+    ],
+    "sectors": [
+      {
+        "code": "Technology",
+        "connects": true,
+        "count": 3,
+        "id": "US:Technology",
+        "mcap_known": 3,
+        "mcap_sum": 10700000000000,
+        "name": "Technology",
+        "name_status": "OK",
+        "r": 161,
+        "x": -192,
+        "y": 0
+      },
+      {
+        "code": "Finance",
+        "connects": true,
+        "count": 1,
+        "id": "US:Finance",
+        "mcap_known": 1,
+        "mcap_sum": 700000000000,
+        "name": "Finance",
+        "name_status": "OK",
+        "r": 83,
+        "x": 82,
+        "y": 324
+      },
+      {
+        "code": "Energy",
+        "connects": true,
+        "count": 1,
+        "id": "US:Energy",
+        "mcap_known": 1,
+        "mcap_sum": 480000000000,
+        "name": "Energy",
+        "name_status": "OK",
+        "r": 83,
+        "x": 82,
+        "y": -324
+      },
+      {
+        "code": "UNASSIGNED",
+        "connects": false,
+        "count": 2,
+        "id": "US:UNASSIGNED",
+        "mcap_known": 0,
+        "mcap_sum": null,
+        "name": null,
+        "name_status": "UNASSIGNED",
+        "r": 102,
+        "x": 251,
+        "y": 0
+      }
+    ],
+    "sources_as_of": [
+      {
+        "as_of": "2026-09-26",
+        "blank_reason": null,
+        "fetched_at": "2026-09-26T04:01:37+00:00",
+        "source": "us_universe_master"
+      },
+      {
+        "as_of": "2026-09-25",
+        "blank_reason": null,
+        "fetched_at": null,
+        "source": "nasdaq_screener"
+      },
+      {
+        "as_of": "2026-09-25",
+        "blank_reason": null,
+        "fetched_at": "2026-09-25T17:04:19Z",
+        "source": "us_sector_etf_holdings"
+      }
+    ],
+    "status": "READY"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "nasdaq_screener",
+      "path": "data/us/observe/universe/nasdaq_screener.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_sector_etf_holdings",
+      "path": "data/us/state/us_sector_etf_holdings.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "linked_ideas",
+      "path": "data/state/linked_ideas.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "lake_d1",
+      "path": "data/lake/canonical/bars",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<repo>/deploy/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+      "name": "runtime_db",
+      "path": "<repo>/deploy/state/runtime.sqlite",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+      "name": "execution_db",
+      "path": "<repo>/deploy/state/execution.sqlite",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "감독기가 이 문서를 게시하지 않음",
+      "name": "health_stockctl",
+      "path": "<repo>/deploy/state/health/stockctl.json",
+      "status": "MISSING"
+    }
+  ]
+}

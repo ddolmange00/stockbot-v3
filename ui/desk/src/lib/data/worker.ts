@@ -14,6 +14,7 @@
  *   예제로 대체하는 경로도 없다.
  */
 import { parseDiscover, parseScreener, parseWatchlist } from './discover';
+import { parseKnowledge, parseMarketMap, parseRelationshipGraph, parseReportLibrary, relationsPath, type RelationsRequest } from './atlas';
 import { parseMarketContext } from './market_context';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
@@ -66,6 +67,7 @@ import {
   type FixtureVariant,
   type FromWorker,
   type ReportOutcome,
+  type RelationsOutcome,
   type ReportRequest,
   type RuntimeOutcome,
   type InstrumentOutcome,
@@ -111,6 +113,10 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   account: parseAccount,
   systemData: parseDataHealth,
   systemLogs: parseLogTail,
+  atlasMapKr: parseMarketMap,
+  atlasMapUs: parseMarketMap,
+  atlasKnowledge: parseKnowledge,
+  atlasLibrary: parseReportLibrary,
 };
 
 /** 지금 페이지가 요구하는 주제(§15 브리핑 · §16 러너 원천). */
@@ -743,6 +749,30 @@ async function instrument(id: number, req: InstrumentRequest): Promise<void> {
   reply({ kind: 'ready', env: entry.env });
 }
 
+/** §21 관계망 — 주제가 아니라 한 번 조회(서버 메모리에서 만든다, 재시도는 화면의 [다시 시도]). */
+async function relations(id: number, req: RelationsRequest): Promise<void> {
+  const path = relationsPath(req);
+  const reply = (outcome: RelationsOutcome) => scope.postMessage({ t: 'relations', id, outcome });
+  if (fixture !== null) {
+    const f = await loadFixtures();
+    const golden = f.fixtureRelations(req);
+    if (golden === null) {
+      reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — ${f.FIXTURE_RELATIONS_SCOPE}`, path, retrying: false } });
+      return;
+    }
+    try {
+      reply({ kind: 'ready', env: parseRelationshipGraph(structuredClone(golden)) });
+    } catch (e) {
+      const message = e instanceof ContractError ? `계약 불일치 — ${e.message}` : errorText(e);
+      reply({ kind: 'error', error: { kind: 'contract', status: null, message, path, retrying: false } });
+    }
+    return;
+  }
+  const got = await fetchOnce(path, parseRelationshipGraph, null);
+  if (got.kind === 'ready') reply({ kind: 'ready', env: got.value });
+  else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
+}
+
 // ─────────────────────────────── 검색 ───────────────────────────────
 
 let searchCtrl: AbortController | null = null;
@@ -829,6 +859,9 @@ scope.addEventListener('message', (event) => {
       break;
     case 'instrument':
       void instrument(m.id, m.req);
+      break;
+    case 'relations':
+      void relations(m.id, m.req);
       break;
     case 'warm-dictionary':
       warmDictionary();

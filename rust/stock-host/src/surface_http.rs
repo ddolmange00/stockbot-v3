@@ -29,6 +29,7 @@
 
 pub mod account_toss;
 pub mod analysis;
+pub mod atlas;
 pub mod briefing;
 pub mod discover;
 pub mod envelope;

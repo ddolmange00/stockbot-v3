@@ -44,6 +44,12 @@
     return import('./overlays/InstrumentEventModal.svelte');
   }
   const instrumentEventModule = () => (instrumentEventModal ??= loadInstrumentEventModal());
+  // §21 P-13 리포트·지식 드로어 — 지도·자료실에서 처음 열 때 받는다.
+  let atlasDrawer: ReturnType<typeof loadAtlasDrawer> | null = null;
+  function loadAtlasDrawer() {
+    return import('../pages/atlas/AtlasItemDrawer.svelte');
+  }
+  const atlasModule = () => (atlasDrawer ??= loadAtlasDrawer());
 
   function onPointerDown(event: PointerEvent) {
     const top = overlays.top;
@@ -103,6 +109,15 @@
       {/key}
     {:catch e}
       {@render loadFailed(entry.id, '러너 원천 드로어', e)}
+    {/await}
+  {:else if entry.content.type === 'atlasItem'}
+    {@const c = entry.content}
+    {#await atlasModule() then m}
+      {#key c}
+        <m.default {entry} source={c.source} id={c.id} />
+      {/key}
+    {:catch e}
+      {@render loadFailed(entry.id, 'P-13 리포트·지식 드로어', e)}
     {/await}
   {:else if entry.content.type === 'sector'}
     {@const c = entry.content}

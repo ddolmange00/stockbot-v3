@@ -1493,3 +1493,64 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 - 시장별 일별 NAV 표본(자본 표본이 원화 환산 합계만 저장) · 입금 보정 자본곡선(STR-1 잔여) · 체결의 계획 준수 복기(`build_plan_review`) 이관 · 보유 조언(명령 계약 뒤) · 보이는 종목 시세 구독.
 - Rust 서비스 로그 파일(감독기가 자식 stderr 를 상속만 함) · 표면 쪽 거래 달력(D1 신선도 · 완결성 낡음을 표면이 판정하려면 필요 — 지금은 러너·생산자 몫으로 둔다).
+## 21 단계 7 계약 — 지도·자료실 조회 모델 v1 (정본: 이 절 · 2026-09-26)
+
+> §5.7 "무엇이 무엇과 연결돼 있고, 봇은 무엇을 아는가". 구 `/v2`(`/api/v2/map`, `market_map_reader.py`)를 이 페이지로 흡수했다. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 그대로 상속한다. 원천은 `LEGACY_IMPORT`(생산자가 이미 쓰는 파일 읽기 전용) + 레이크 `D1` 읽기 전용 + §16 러너 어댑터(`RUNTIME`, 있을 때). 서버 = `rust/stock-host/src/surface_http/atlas.rs`(+ `atlas/{sources,layout,lake,library}.rs`).
+
+| 주소 | 조회 모델 | 쓰는 곳 | topic | 실측(2026-09-26 실저장소 · 원문 / br) |
+|---|---|---|---|---|
+| `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` | 시장 지도 M1·M2 · 관계망 검색 | `atlas_map_kr` · `atlas_map_us` | 국장 2,719종목 208KB / 52KB · 미장 6,179종목 558KB / 149KB |
+| `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1` | 관계망 · M2 "봇이 아는 것" · (단계 3 종목분석 관계·섹터 탭이 depth=1 로 재사용) | — (요청 때 메모리에서 만듦, 0.3ms) | 005930 depth 2 약 4KB |
+| `GET /api/v1/atlas/knowledge` | `ui.knowledge.v1` | 지식 · P-13 | `atlas_knowledge` | 2.4KB / 0.9KB |
+| `GET /api/v1/atlas/library` | `ui.report_library.v1` | 자료실 · P-13 | `atlas_library` | 6.5KB / 2.2KB |
+
+지도는 **보고 있는 시장 하나만** 받는다(페이지당 300KB 전송 예산 — 국장 52KB · 미장 149KB, 둘 다 받아도 201KB). 목록이 1MB 를 넘으면 §15 규칙대로 잘리고 `_total_count`·`_truncated`(현재 실데이터는 상한 아래). 서버 첫 틱(레이크 전 파티션 sha256 검증 포함)은 디버그 빌드 실측 6.7초 — 기동 때 한 번, 그 뒤는 바뀐 원천만.
+
+원천(모두 읽기 전용 · 파일은 통째로 읽고 닫은 뒤 파싱 · 바뀐 것만 다시 읽음):
+
+| 이름 | 경로 | 쓰는 필드 · 생산자 규칙 |
+|---|---|---|
+| `kis_sector_master` | `data/state/kis_sector_master.json`(`version` 1) | 국장 종목 = `markets.<시장구분>.<코드> = [이름, 그룹, 대분류, 중분류, 소분류]`(5칸이 아닌 행은 뺌). 업종 축 = **중분류, `0000` 이면 대분류**(`kis_sector_master._sector_axis`). 두 시장구분에 같은 코드 = 싣지 않고 `row_defects` |
+| `kis_sector_names` | `data/state/kis_sector_names.json` | 업종 코드 → 이름(빈 이름 버림). 이름이 없는 코드 = `name: null` · `name_status: "UNRESOLVED"`(이름을 짓지 않음) |
+| `kis_value_master` | `data/state/kis_value_master.json` | 시총 = 행 3번째 칸(억원, 정수만 — 12칸이 아닌 행 · 정수가 아닌 값은 `null`) |
+| `us_universe_master` | `data/state/us_universe_master.json`(`us_universe_master.v1`) | 미장 종목 = `symbols[]`(티커 대문자, 중복은 첫 행). 이름 = `name_ko` → `name` → 티커(§14 사전과 같은 규칙), 거래소 = `exchange`(없으면 `US`) |
+| `nasdaq_screener` | `data/us/observe/universe/nasdaq_screener.json` | 미장 섹터 정본(owner 2026-09-06) — `sector`(12분류) · `industry` · `marketCap`(USD, 비었거나 0 이하 = `null`). 필수 키가 빠진 행이 있으면 파일 전체 `UNREADABLE`(`parse_screener_rows` fail-loud). 티커 `/` → `.` |
+| `us_sector_etf_holdings` | `data/us/state/us_sector_etf_holdings.json`(`us_sector_etf_holdings.v1`) | SPDR 섹터 ETF 11펀드 편입 — **관측 전용 · 판단 가중 0 · S&P 500 구성 종목만**. 두 펀드에 든 종목은 어느 쪽에도 잇지 않는다(`sector_map_from_holdings`) |
+| `linked_ideas` | `data/state/linked_ideas.json`(`linked_ideas.v1`) | 연계 자산 — 생산자가 1차 근거로 활성화한 행만(`ACTIVE`). 근거 주소가 https 가 아니면 `null`. 반대편 종목의 시장은 행에 없어 **명부로 찾는다**(국장·미장 명부 중 한쪽에만 있을 때만, 아니면 `market: null` + 사유) |
+| `lake_d1` | `data/lake/canonical/bars/market=<M>/tf=D1/period=*` | 종목별 첫·마지막 일봉 거래일과 세션 수(`read_committed_bars`, sha256 검증). 날짜 = 봉 라벨의 시장 현지 날짜. 60초에 한 번만 보고, 세대가 바뀐 파티션만 다시 읽음. 검증 실패 파일은 사유로 |
+| 러너(§16) | `--runtime-state` · `--shadow-config` | 배포 설정이 부르는 종목(`bound`) · 열린 후보(상태·진입 상태·전략) · 열린 포지션 수. 배포가 없으면 `NOT_CONFIGURED` |
+| `knowledge` | `data/knowledge/<SYMBOL_THESIS\|SECTOR_VIEW\|STRATEGY_NOTE>/*.json`(`knowledge_item.v1`) | `knowledge_base.knowledge_summary` 와 같은 검사(계약 위반 파일은 `broken`) — 파생 SQLite 색인은 열지 않음 |
+| `broker_reports` · `report_inbox` | `data/observe/broker_reports/<코드\|UNMATCHED>/*.json`(`broker_report.v1`) · `data/inbox/reports` | `BrokerReportReader.library` 와 같은 검사. 받은 편지함 = 파일 수(폴더·점 파일 제외 — `processed/` 는 세지 않음) |
+
+**연결의 정의(#13)** — 연결은 생산자가 준 **소속**뿐이다. 두 종목은 같은 묶음(국장 KIS 지수업종 · 미장 NASDAQ 섹터 · NASDAQ 세부 업종 · SPDR 섹터 ETF)에 속하거나 연계 자산 행으로 이어질 때만 연결이다. 무엇이 연결인지는 모델마다 `link_kinds` 가 선언하고, 화면은 그 열만 맞춰 본다. 관계 세기·상관·전파·점수는 어디에도 없다(생산자 없음 → `gaps`). 생산자가 분류하지 않은 종목(`UNASSIGNED` — KIS 분류 없음 · 스크리너 섹터 빈칸)은 지도에 놓이지만 **아무것도 잇지 않는다**(`connects: false`) — 예전 `/v2` 에서 한 종목을 누르면 전 종목이 뜨던 문제의 원인(거래소·미분류 같은 비연결 묶음)을 막는다.
+
+모델별 필드:
+
+- `ui.market_map.v1` — `market · status(READY|NOT_READY) · blank_reason · sources_as_of[{source, as_of(YYYY-MM-DD), fetched_at(생산자 원문), blank_reason}] · counts{nodes, sectors, sector_assigned, mcap_known} · mcap_unit(KRW_100M|USD) · layout{scale:100, bounds[4]} · sectors[] · industries[] · industries_blank_reason · funds[] · funds_blank_reason · columns · rows[[…]] · bot_states[] · bot · link_kinds[] · links[] · links_blank_reason · row_defects[] · gaps[]`.
+  - 묶음 행 = `id · code · name · name_status(OK|UNRESOLVED|UNASSIGNED) · connects · count · mcap_known · mcap_sum · as_of(펀드만)` + 업종 원만 `x · y · r`. 순서 = 시총 합 큰 순(같으면 id), 분류 없음은 맨 뒤 · 펀드는 티커 순.
+  - `columns` = `code · name · board · sector · industry · fund · mcap · x · y · r · bot`(열 순서 배열 — 사전 모델과 같은 방식). `sector`·`industry`·`fund` = 묶음 목록의 번호(없으면 `null`), `mcap` = 원 단위(국장 억원 · 미장 달러, 없으면 `null` — 0 으로 바꾸지 않음), `bot` = `bot_states` 번호(러너가 아는 것이 없으면 `null`).
+  - `x·y·r` = 서버가 계산한 그림 좌표(값이 아니다): 반지름 ∝ √시총(시장마다 한 척도, 중앙값 종목 = 0.34, 0.16~2.6, 시총 없음 = 0.14 고정), 업종 안은 시총 큰 순 원 채우기(d3 `packSiblings` 전선 알고리즘, 겹침 0), 업종 원도 같은 방식 — 결정적, ×100 정수. 화면은 배치를 계산하지 않는다.
+  - `bot_states[] = {bound, candidates, candidate_states[], entry_states[], held}` · `bot = {runtime_source(§16 머리 그대로), bound_count, candidate_count, held_count, not_on_map[](배포 종목 중 이 지도에 없는 코드), lake{status, blank_reason, partitions, instruments, nodes_with_bars}}`.
+  - `link_kinds[] = {kind(SECTOR|INDUSTRY|SECTOR_ETF|LINKED), column, label, status(OK|EMPTY|NOT_READY|UNSUPPORTED), basis, blank_reason}` — 두 시장이 같은 네 종류·같은 순서. 국장 `INDUSTRY`·`SECTOR_ETF` = `UNSUPPORTED`(원천 없음, §8 미지원 칩).
+  - `links[] = {relation_id, relation_type, label, verified_at, evidence_url, a{market, code, blank_reason}, b{…}}` — 이 시장에 닿는 활성 연계만(다른 시장 끝은 목록에만 보임).
+  - `gaps[]`(두 시장 같은 문장) = `day_change`(색 = 오늘 등락 — 전 종목 등락 생산자 없음) · `business_relations` · `market_transmission` · `theme_exposure` · `instrument_capability`.
+- `ui.relationship_graph.v1` — `market · code · depth · center{code, name, board, mcap, mcap_unit, sector, industry|null, industry_blank_reason, fund|null, fund_blank_reason} · bot{lake{status(OK|NO_BARS|MISSING|UNREADABLE), first_date, last_date, sessions, blank_reason}, runtime{status, blank_reason, as_of, bound, candidates[{candidate_id, state, entry_state, strategy_id}], held}} · groups[{kind, id, code, name, name_status, connects, as_of, basis, peer_count, members[], members_truncated, blank_reason}] · links[{relation_id, relation_type, label, verified_at, evidence_url, other{market, code, name, sector(2단계), blank_reason}}] · links_blank_reason · link_kinds · gaps`.
+  - 1단계 = 묶음과 연계만(`members: []`), 2단계 = 각 묶음의 다른 종목 **시총 큰 순 상위 20**(시총 없음은 뒤, 같으면 코드 — 이 절이 정한 선별) + 연계 종목의 업종. `connects: false` 묶음은 멤버를 싣지 않는다. 러너 배포가 없으면 `bound`·`held` = `null`(모름 ≠ 아님).
+  - `market` 은 `KR`·`US`, `depth` 는 1·2(어긋나면 422), 명부에 없는 종목은 404.
+- `ui.knowledge.v1` — `status(OK|EMPTY|BROKEN) · blank_reason · total · by_kind{SYMBOL_THESIS, SECTOR_VIEW, STRATEGY_NOTE} · symbol_count · sector_count · items[{item_id, kind, title, content(≤2000자), source, source_file, registered_at, registered_at_blank_reason, symbol, name, market, sector, published_date, tags, blank_reason}](등록 늦은 순, 200 상한) · growth[{date, added, total}](등록일 기준 누적) · first_registered_at · broken[{file, reason}] · learning: null · learning_blank_reason`. 학습(사후 판정 — 방향 등급 적중)은 복기·검증 조회 모델의 원천이라 여기 싣지 않고 사유만(§7 "학습 → 지식 병합"의 잔여).
+- `ui.report_library.v1` — `status · blank_reason · count · counts{COMPANY_REPORT, STRATEGY_MATERIAL, UNKNOWN} · items[{file_sha256, source_file, registered_at, doc_kind, doc_kind_reason, title, symbol, name, symbol_confidence, symbol_candidates, broker, published_date, target_price_krw, opinion(각 `_blank_reason` 동반), full_text_chars, extractor, summary{thesis, target_basis, risks, key_points, keywords, key_metrics, model, generated_at}|null, summary_blank_reason, processed_relpath, source_url(https), discovery_source, strategy_proposal_ids, strategy_blank_reason}](등록 늦은 순, 200 상한) · broken[] · inbox{pending, path, blank_reason}`. **원문 발췌(`text_excerpt`)는 싣지 않는다**(기록이 `LOCAL_ONLY` — `project_research_item` 규칙). 원문 PDF 는 서빙하지 않고 보관 경로만.
+
+화면(§5.7 그대로):
+
+- 시장 지도 = 머리 요약(종목·업종·분류·시총·레이크 일봉·배포·후보·보유 수 + 원천 기준일) · [국장·미장] · M1 캔버스(9/12, Canvas 2D — 좌표 그대로 · 의미 줌 · 휠/끌기/업종 확대/더블클릭 전체 · 고리 = 봇이 아는 종목 · 점선 원 = 분류 없음) · M1 아래 계약 공백 줄(색 = 오늘 등락 등) · M2(3/12) 검색 · 선택 종목 요약(업종·세부 업종·섹터 ETF·시총 · 연결 종류별 수 · 다른 시장 연계 · 봇이 아는 것 = 레이크 일봉 기간 + 러너 원천 · [빠른 보기 = P-01] [관계망에서 보기] [종목분석]) · 업종 범례(= 필터) · 연결 기준(`link_kinds.basis`).
+- 클릭 = **선택 + 연결 종목만 강조(나머지 흐림) + M2 요약**. P-01 은 [빠른 보기]·관계망 더블클릭으로 연다(DECISION — P-01 드로어가 M2 옆 패널을 덮지 않게).
+- 관계망 = 선택 종목 중심 SVG 방사 그래프(1단계 묶음·연계, 2단계 멤버) · 관계 유형 토글 · 옆 목록(유형 · 근거 · 멤버 · 연계 근거 주소) · 점 클릭 = 중심 이동 · 더블클릭 = 종목분석. 선은 "같은 묶음" 뿐, 굵기·거리로 세기를 흉내 내지 않는다.
+- 지식 = 요약(건수·종류별·종목·섹터·축적 시작) · 성장 스파크라인 · 항목 목록(→ P-13) · 읽지 못한 기록 · 학습 계약 공백 줄. 자료실 = 요약(종류별 · 받은 편지함 대기) · 종류 필터 · 목록(요약 논지 한 줄 = 리서치 라운지) · [PDF 업로드] 비활성(P-11 전).
+- P-13 = §6 필드 그대로(종류 · 종목(신뢰도) · 증권사 · 발간일 · 목표가(결측 사유) · 투자의견 · 요약(로컬 모델 표기) · 원본 파일 · 보관 경로 · 등록 시각 · 해시).
+
+남은 공백(생산자 필요 — lead 로):
+
+- 오늘 등락 색(M1 "색 = 오늘 등락")·렌즈 미니 차트 — 전 종목 등락 생산자 없음 · 종목 차트 조회 모델(단계 3) 뒤. 등락 변경분 WS 도 그 뒤.
+- 사업 관계(DAT-20) · 실제 시장 반응 전파(DAT-15) · 테마 노출(DAT-19) · 종목별 capability 상태.
+- 연계 자산 등록부(`config/linked_asset_registry.json`)는 1건이며 1차 근거 없음으로 비활성 — 실데이터 `links` 는 0 건(`EMPTY` + 생산자 사유).
+- P-07 섹터 퀵 모달의 구성 종목 상하위 5 · 관련 이벤트 3(§15 D9) — 구성 종목은 이 지도의 업종 멤버로 채울 수 있으나 "상승/하락 상위"는 등락 생산자가 없어 여전히 공백. 이 단계에서 P-07 은 바꾸지 않았다.

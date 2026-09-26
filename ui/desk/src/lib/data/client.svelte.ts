@@ -3,6 +3,7 @@
  * 여기서는 값을 만들지 않는다. 받은 봉투를 그대로 두고, 화면은 그 필드만 그린다.
  */
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
+import type { KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
 import type {
   AutomationEnvelope,
@@ -27,6 +28,7 @@ import {
   type FetchError,
   type FixtureVariant,
   type FromWorker,
+  type RelationsOutcome,
   type ReportOutcome,
   type ReportRequest,
   type RuntimeOutcome,
@@ -75,6 +77,11 @@ class DeskData {
   account = $state.raw<TopicState<AccountEnvelope>>(IDLE);
   systemData = $state.raw<TopicState<DataHealthEnvelope>>(IDLE);
   systemLogs = $state.raw<TopicState<LogTailEnvelope>>(IDLE);
+  /** §21 지도·자료실 — 페이지가 열려 있는 동안 갱신(떠나도 마지막 값은 남는다). */
+  atlasMapKr = $state.raw<TopicState<MarketMapEnvelope>>(IDLE);
+  atlasMapUs = $state.raw<TopicState<MarketMapEnvelope>>(IDLE);
+  atlasKnowledge = $state.raw<TopicState<KnowledgeEnvelope>>(IDLE);
+  atlasLibrary = $state.raw<TopicState<ReportLibraryEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -104,6 +111,7 @@ const reportWaiters = new Map<number, (outcome: ReportOutcome) => void>();
 const factsWaiters = new Map<number, (outcome: FactsOutcome) => void>();
 const runtimeWaiters = new Map<number, (outcome: RuntimeOutcome) => void>();
 const instrumentWaiters = new Map<number, (outcome: InstrumentOutcome) => void>();
+const relationsWaiters = new Map<number, (outcome: RelationsOutcome) => void>();
 
 function send(message: ToWorker): void {
   worker?.postMessage(message);
@@ -181,6 +189,26 @@ function handle(message: FromWorker): void {
     case 'systemLogs':
       desk.systemLogs = mergeTopic(desk.systemLogs, message.state);
       break;
+    case 'atlasMapKr':
+      desk.atlasMapKr = mergeTopic(desk.atlasMapKr, message.state);
+      break;
+    case 'atlasMapUs':
+      desk.atlasMapUs = mergeTopic(desk.atlasMapUs, message.state);
+      break;
+    case 'atlasKnowledge':
+      desk.atlasKnowledge = mergeTopic(desk.atlasKnowledge, message.state);
+      break;
+    case 'atlasLibrary':
+      desk.atlasLibrary = mergeTopic(desk.atlasLibrary, message.state);
+      break;
+    case 'relations': {
+      const resolve = relationsWaiters.get(message.id);
+      if (resolve) {
+        relationsWaiters.delete(message.id);
+        resolve(message.outcome);
+      }
+      break;
+    }
     case 'runtime': {
       const resolve = runtimeWaiters.get(message.id);
       if (resolve) {
@@ -270,6 +298,10 @@ function workerFailed(reason: string): void {
   desk.account = { kind: 'error', env: desk.account.env, error, at, retryAt: null };
   desk.systemData = { kind: 'error', env: desk.systemData.env, error, at, retryAt: null };
   desk.systemLogs = { kind: 'error', env: desk.systemLogs.env, error, at, retryAt: null };
+  desk.atlasMapKr = { kind: 'error', env: desk.atlasMapKr.env, error, at, retryAt: null };
+  desk.atlasMapUs = { kind: 'error', env: desk.atlasMapUs.env, error, at, retryAt: null };
+  desk.atlasKnowledge = { kind: 'error', env: desk.atlasKnowledge.env, error, at, retryAt: null };
+  desk.atlasLibrary = { kind: 'error', env: desk.atlasLibrary.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });
@@ -282,6 +314,8 @@ function workerFailed(reason: string): void {
   runtimeWaiters.clear();
   for (const resolve of instrumentWaiters.values()) resolve({ kind: 'error', error });
   instrumentWaiters.clear();
+  for (const resolve of relationsWaiters.values()) resolve({ kind: 'error', error });
+  relationsWaiters.clear();
 }
 
 /**
@@ -367,6 +401,16 @@ export function requestInstrument(req: InstrumentRequest): Promise<InstrumentOut
   return new Promise((resolve) => {
     instrumentWaiters.set(id, resolve);
     send({ t: 'instrument', id, req });
+  });
+}
+
+/** §21 관계망 한 번(한 종목 중심, depth 1|2). */
+export function requestRelations(req: RelationsRequest): Promise<RelationsOutcome> {
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
+  const id = nextId++;
+  return new Promise((resolve) => {
+    relationsWaiters.set(id, resolve);
+    send({ t: 'relations', id, req });
   });
 }
 

@@ -1,0 +1,16 @@
+{
+ "schema_version": "knowledge_item.v1",
+ "item_id": "fcb1e0ce69c4cc7a345ec427dedf251f",
+ "kind": "STRATEGY_NOTE",
+ "title": "전고점 돌파 매매",
+ "content": "진입: 전고점 돌파 시 거래량 확인 후 진입\n청산: 돌파선 아래 손절",
+ "source": "a3479280",
+ "source_file": "돌파매매기법.pdf",
+ "registered_at": "2026-09-23T01:00:00+00:00",
+ "symbol": null,
+ "sector": null,
+ "published_date": null,
+ "tags": [
+  "strategy_material"
+ ]
+}

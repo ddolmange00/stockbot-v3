@@ -1,0 +1,50 @@
+{
+ "schema_version": "broker_report.v1",
+ "symbol_candidates": [],
+ "broker": "KB증권",
+ "broker_blank_reason": null,
+ "target_price_krw": 92000,
+ "target_price_blank_reason": null,
+ "opinion": "매수",
+ "opinion_blank_reason": null,
+ "title_blank_reason": null,
+ "text_excerpt": "원문 발췌는 표면에 싣지 않는다",
+ "full_text_chars": 54234,
+ "text_blank_reason": null,
+ "extractor": "pdftotext",
+ "summary_blank_reason": null,
+ "discovery_source": "NAVER_SEARCH_WEBKR",
+ "strategy_proposal_ids": [],
+ "strategy_blank_reason": "문서 종류가 COMPANY_REPORT 라 전략 추출을 하지 않았습니다.",
+ "source_file": "KB증권_삼성전자_20260805.pdf",
+ "file_sha256": "7ce366552199ede83b930c84316e05b1714e49b85c77e583980015a1926848cc",
+ "registered_at": "2026-09-22T22:40:00.000000+00:00",
+ "symbol": "005930",
+ "symbol_confidence": "HIGH",
+ "symbol_blank_reason": null,
+ "published_date": "2026-08-05",
+ "published_date_blank_reason": null,
+ "title": "삼성전자 기업분석",
+ "summary": {
+  "thesis": "메모리 업황 회복",
+  "target_basis": "PBR 1.5배",
+  "risks": [
+   "환율"
+  ],
+  "model": "qwen3.5:9b",
+  "generated_at": "2026-09-22T22:41:00+00:00",
+  "key_points": [
+   "HBM 공급 확대"
+  ],
+  "keywords": [
+   "HBM"
+  ],
+  "key_metrics": [
+   "목표주가 92,000원"
+  ]
+ },
+ "processed_relpath": "processed/KB증권_삼성전자_20260805__7ce366552199.pdf",
+ "source_url": "https://example.com/report.pdf",
+ "doc_kind": "COMPANY_REPORT",
+ "doc_kind_reason": "휴리스틱(종목리포트 신호 2 · 전략 신호 0) = COMPANY_REPORT"
+}

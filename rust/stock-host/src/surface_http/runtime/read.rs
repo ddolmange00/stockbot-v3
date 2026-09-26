@@ -322,6 +322,14 @@ impl InstrumentMap {
             .collect()
     }
 
+    /// Every attributed instrument: `(instrument_id, market, venue symbol)`
+    /// (the atlas marks the ones a deployment names — plan/UI.md §21).
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.map
+            .iter()
+            .map(|(id, (market, symbol))| (id.as_str(), market.as_str(), symbol.as_str()))
+    }
+
     /// Whether any deployment configuration was given.
     pub fn configured(&self) -> bool {
         !self.files.is_empty()

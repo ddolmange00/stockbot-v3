@@ -1,0 +1,37 @@
+{
+ "schema": "linked_ideas.v1",
+ "status": "OBSERVED",
+ "as_of": "2026-09-26T09:31:12+00:00",
+ "blank_reason": null,
+ "rows": [
+  {
+   "relation_id": "005930-NVDA-SEMI_DEMAND",
+   "kr_symbol": "005930",
+   "linked_symbol": "NVDA",
+   "relation_type": "INDUSTRY_DEMAND_PROXY",
+   "label": "반도체 수요 연계",
+   "status": "ACTIVE",
+   "verified_at": "2026-09-20",
+   "evidence_url": "https://example.com/evidence",
+   "common_sessions": 0,
+   "spread_returns": [],
+   "zscore": null
+  },
+  {
+   "relation_id": "000660-XYZ",
+   "kr_symbol": "000660",
+   "linked_symbol": "XYZ",
+   "relation_type": "INDUSTRY_DEMAND_PROXY",
+   "label": "명부 밖 종목",
+   "status": "ACTIVE",
+   "verified_at": "2026-09-20",
+   "evidence_url": "http://insecure.example.com"
+  },
+  {
+   "relation_id": "disabled",
+   "kr_symbol": "005380",
+   "linked_symbol": "AAPL",
+   "status": "DISABLED_NO_PRIMARY_EVIDENCE"
+  }
+ ]
+}

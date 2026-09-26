@@ -62,6 +62,10 @@ export const SCHEMA = {
   account: 'ui.account.v1',
   dataHealth: 'ui.data_health.v1',
   logTail: 'ui.log_tail.v1',
+  /** §21 지도·자료실(가드는 atlas.ts). */
+  marketMap: 'ui.market_map.v1',
+  knowledge: 'ui.knowledge.v1',
+  reportLibrary: 'ui.report_library.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];

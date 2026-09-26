@@ -1,0 +1,203 @@
+{
+  "data": {
+    "bot": {
+      "lake": {
+        "blank_reason": null,
+        "first_date": "2026-08-31",
+        "last_date": "2026-09-24",
+        "sessions": 4,
+        "status": "OK"
+      },
+      "runtime": {
+        "as_of": null,
+        "blank_reason": "<repo>/deploy/state — runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); <repo>/deploy/state — execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); 국장 Shadow 계좌가 열린 러너 배포 없음",
+        "bound": true,
+        "candidates": [],
+        "held": 0,
+        "status": "NOT_READY"
+      }
+    },
+    "center": {
+      "board": "KOSPI",
+      "code": "005930",
+      "fund": null,
+      "fund_blank_reason": "국장 섹터 ETF 편입 원천 없음",
+      "industry": null,
+      "industry_blank_reason": "국장 세부 업종 원천 없음 — 업종은 KIS 지수업종 한 층",
+      "mcap": 4500000,
+      "mcap_unit": "KRW_100M",
+      "name": "삼성전자",
+      "sector": {
+        "code": "0013",
+        "connects": true,
+        "id": "KR:0013",
+        "kind": "SECTOR",
+        "name": "전기·전자",
+        "name_status": "OK"
+      }
+    },
+    "code": "005930",
+    "depth": 2,
+    "gaps": [
+      {
+        "field": "day_change",
+        "reason": "오늘 등락 — 전 종목 등락을 내는 생산자가 없음(수집기는 관심 종목만 받고, 일봉 등락 값은 게시되지 않음)"
+      },
+      {
+        "field": "business_relations",
+        "reason": "사업 관계(고객·공급·경쟁·지분) — 관계 그래프를 만드는 생산자가 없음"
+      },
+      {
+        "field": "market_transmission",
+        "reason": "시장 반응 전파 강도 — 일봉 원장 기반 전파를 산출하는 생산자가 없음"
+      },
+      {
+        "field": "theme_exposure",
+        "reason": "테마·키워드 노출도 — 테마 분류 생산자가 없음"
+      },
+      {
+        "field": "instrument_capability",
+        "reason": "종목별 데이터 능력 상태 — 러너가 종목 단위로 게시하지 않음(서비스 단위 누락 목록은 시스템 페이지)"
+      }
+    ],
+    "groups": [
+      {
+        "as_of": null,
+        "basis": "KIS 지수업종 중분류(중분류가 없으면 대분류) — 업종이 없는 종목은 잇지 않음",
+        "blank_reason": null,
+        "code": "0013",
+        "connects": true,
+        "id": "KR:0013",
+        "kind": "SECTOR",
+        "members": [
+          {
+            "code": "000660",
+            "mcap": 1500000,
+            "name": "SK하이닉스"
+          },
+          {
+            "code": "042700",
+            "mcap": null,
+            "name": "한미반도체"
+          }
+        ],
+        "members_truncated": false,
+        "name": "전기·전자",
+        "name_status": "OK",
+        "peer_count": 2
+      }
+    ],
+    "link_kinds": [
+      {
+        "basis": "KIS 지수업종 중분류(중분류가 없으면 대분류) — 업종이 없는 종목은 잇지 않음",
+        "blank_reason": null,
+        "column": "sector",
+        "kind": "SECTOR",
+        "label": "같은 업종",
+        "status": "OK"
+      },
+      {
+        "basis": "국장 업종 원천은 한 층(KIS 지수업종)뿐",
+        "blank_reason": "국장 세부 업종 원천 없음",
+        "column": "industry",
+        "kind": "INDUSTRY",
+        "label": "같은 세부 업종",
+        "status": "UNSUPPORTED"
+      },
+      {
+        "basis": "국장 섹터 ETF 편입 원천 없음",
+        "blank_reason": "국장 섹터 ETF 편입 원천 없음",
+        "column": "fund",
+        "kind": "SECTOR_ETF",
+        "label": "같은 섹터 ETF",
+        "status": "UNSUPPORTED"
+      },
+      {
+        "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
+        "blank_reason": null,
+        "column": null,
+        "kind": "LINKED",
+        "label": "연계 자산",
+        "status": "OK"
+      }
+    ],
+    "links": [
+      {
+        "evidence_url": "https://example.com/evidence",
+        "label": "반도체 수요 연계",
+        "other": {
+          "blank_reason": null,
+          "code": "NVDA",
+          "market": "US",
+          "name": "엔비디아",
+          "sector": {
+            "id": "US:Technology",
+            "name": "Technology",
+            "name_status": "OK"
+          }
+        },
+        "relation_id": "005930-NVDA-SEMI_DEMAND",
+        "relation_type": "INDUSTRY_DEMAND_PROXY",
+        "verified_at": "2026-09-20"
+      }
+    ],
+    "links_blank_reason": null,
+    "market": "KR"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_names",
+      "path": "data/state/kis_sector_names.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_value_master",
+      "path": "data/state/kis_value_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "linked_ideas",
+      "path": "data/state/linked_ideas.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "lake_d1",
+      "path": "data/lake/canonical/bars",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<repo>/deploy/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+      "name": "runtime_db",
+      "path": "<repo>/deploy/state/runtime.sqlite",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+      "name": "execution_db",
+      "path": "<repo>/deploy/state/execution.sqlite",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "감독기가 이 문서를 게시하지 않음",
+      "name": "health_stockctl",
+      "path": "<repo>/deploy/state/health/stockctl.json",
+      "status": "MISSING"
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+ "schema": "us_sector_etf_holdings.v1",
+ "utc_date": "2026-09-25",
+ "generated_at_utc": "2026-09-25T17:04:19Z",
+ "role": "OBSERVATION_ONLY_NOT_SECTOR_SSOT",
+ "decision_weight": 0.0,
+ "funds": [
+  {
+   "fund_ticker": "XLK",
+   "fund_name": "Technology Select Sector SPDR ETF",
+   "as_of": "2026-09-24",
+   "holding_count": 4,
+   "holdings": [
+    {
+     "symbol": "AAPL"
+    },
+    {
+     "symbol": "MSFT"
+    },
+    {
+     "symbol": "NVDA"
+    },
+    {
+     "symbol": "BOTH"
+    }
+   ]
+  },
+  {
+   "fund_ticker": "XLF",
+   "fund_name": "Financial Select Sector SPDR ETF",
+   "as_of": "2026-09-24",
+   "holding_count": 2,
+   "holdings": [
+    {
+     "symbol": "JPM"
+    },
+    {
+     "symbol": "BOTH"
+    }
+   ]
+  },
+  {
+   "fund_ticker": "XLE",
+   "fund_name": "Energy Select Sector SPDR ETF",
+   "as_of": "2026-09-24",
+   "holding_count": 1,
+   "holdings": [
+    {
+     "symbol": "XOM"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,84 @@
+{
+  "data": {
+    "blank_reason": null,
+    "broken": [
+      {
+        "file": "0000aaaa.json",
+        "reason": "SECTOR_VIEW requires sector"
+      }
+    ],
+    "by_kind": {
+      "SECTOR_VIEW": 0,
+      "STRATEGY_NOTE": 1,
+      "SYMBOL_THESIS": 1
+    },
+    "first_registered_at": "2026-09-22T22:44:56.197309Z",
+    "growth": [
+      {
+        "added": 1,
+        "date": "2026-09-22",
+        "total": 1
+      },
+      {
+        "added": 1,
+        "date": "2026-09-23",
+        "total": 2
+      }
+    ],
+    "items": [
+      {
+        "blank_reason": null,
+        "content": "진입: 전고점 돌파 시 거래량 확인 후 진입\n청산: 돌파선 아래 손절",
+        "item_id": "fcb1e0ce69c4cc7a345ec427dedf251f",
+        "kind": "STRATEGY_NOTE",
+        "market": null,
+        "name": null,
+        "published_date": null,
+        "registered_at": "2026-09-23T01:00:00.000000Z",
+        "registered_at_blank_reason": null,
+        "sector": null,
+        "source": "a3479280",
+        "source_file": "돌파매매기법.pdf",
+        "symbol": null,
+        "tags": [
+          "strategy_material"
+        ],
+        "title": "전고점 돌파 매매"
+      },
+      {
+        "blank_reason": null,
+        "content": "핵심 논지\n리포트 목표주가: 92,000원(그 리포트의 주장)\n투자의견: 매수",
+        "item_id": "235d1eff4fa6a04c9c141490f654203a",
+        "kind": "SYMBOL_THESIS",
+        "market": "KR",
+        "name": "삼성전자",
+        "published_date": "2026-08-05",
+        "registered_at": "2026-09-22T22:44:56.197309Z",
+        "registered_at_blank_reason": null,
+        "sector": null,
+        "source": "951ff3ac",
+        "source_file": "KB증권_삼성전자_20260805.pdf",
+        "symbol": "005930",
+        "tags": [
+          "broker_report",
+          "KB증권"
+        ],
+        "title": "삼성전자(005930) 기업분석"
+      }
+    ],
+    "learning": null,
+    "learning_blank_reason": "학습(사후 판정 — 방향 등급 적중) — 원천은 표면 export 의 방향 등급 구획이고 복기·검증 조회 모델이 읽을 몫이라 여기에는 싣지 않음",
+    "sector_count": 0,
+    "status": "OK",
+    "symbol_count": 1,
+    "total": 2
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "knowledge",
+      "path": "data/knowledge",
+      "status": "OK"
+    }
+  ]
+}

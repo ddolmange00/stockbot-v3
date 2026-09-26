@@ -1,0 +1,55 @@
+{
+ "fetched_date": "20260925",
+ "rows": [
+  {
+   "symbol": "AAPL",
+   "name": "Apple",
+   "sector": "Technology",
+   "industry": "Computer Manufacturing",
+   "marketCap": "3400000000000.00",
+   "pctchange": "1.0%"
+  },
+  {
+   "symbol": "MSFT",
+   "name": "Microsoft",
+   "sector": "Technology",
+   "industry": "Computer Software: Prepackaged Software",
+   "marketCap": "3100000000000.00"
+  },
+  {
+   "symbol": "NVDA",
+   "name": "NVIDIA",
+   "sector": "Technology",
+   "industry": "Semiconductors",
+   "marketCap": "4200000000000.00"
+  },
+  {
+   "symbol": "JPM",
+   "name": "JPMorgan",
+   "sector": "Finance",
+   "industry": "Major Banks",
+   "marketCap": "700000000000.00"
+  },
+  {
+   "symbol": "XOM",
+   "name": "Exxon",
+   "sector": "Energy",
+   "industry": "Integrated oil Companies",
+   "marketCap": "480000000000.00"
+  },
+  {
+   "symbol": "SPCX",
+   "name": "Blank",
+   "sector": "",
+   "industry": "",
+   "marketCap": "0.00"
+  },
+  {
+   "symbol": "OTHER",
+   "name": "Not in universe",
+   "sector": "Finance",
+   "industry": "Major Banks",
+   "marketCap": "10.00"
+  }
+ ]
+}

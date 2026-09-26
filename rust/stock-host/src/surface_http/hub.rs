@@ -18,8 +18,8 @@ pub const CLIENT_QUEUE: usize = 64;
 
 /// Invalidation topics, in `hello` order (§14, then §15 — the two candidate
 /// views are separate topics — then DAT-22's market context, then §16's
-/// runner models, then §17's stage-4 models).
-pub const TOPICS: [&str; 21] = [
+/// runner models, then §17's stage-4 models, then §21's atlas).
+pub const TOPICS: [&str; 25] = [
     "safety",
     "index_strip",
     "symbols",
@@ -41,6 +41,10 @@ pub const TOPICS: [&str; 21] = [
     "discover_us",
     "watchlist",
     "screener",
+    "atlas_map_kr",
+    "atlas_map_us",
+    "atlas_knowledge",
+    "atlas_library",
 ];
 
 struct Client {

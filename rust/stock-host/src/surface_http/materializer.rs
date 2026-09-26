@@ -37,6 +37,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 
 use super::account_toss::{self, TossReader};
+use super::atlas::{self, Atlas, AtlasIndex};
 use super::briefing::{self, AiDate, NameIndex, View};
 use super::discover::{self, DiscoverFiles};
 use super::envelope::{Effort, Published, SourceFile, stable_key};
@@ -168,10 +169,18 @@ pub enum Model {
     DataHealth,
     /// `ui.log_tail.v1` (§20).
     LogTail,
+    /// `ui.market_map.v1`, KR (plan/UI.md §21).
+    AtlasMapKr,
+    /// `ui.market_map.v1`, US.
+    AtlasMapUs,
+    /// `ui.knowledge.v1`.
+    AtlasKnowledge,
+    /// `ui.report_library.v1`.
+    AtlasLibrary,
 }
 
 impl Model {
-    const ALL: [Model; 24] = [
+    const ALL: [Model; 28] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -196,6 +205,10 @@ impl Model {
         Model::Account,
         Model::DataHealth,
         Model::LogTail,
+        Model::AtlasMapKr,
+        Model::AtlasMapUs,
+        Model::AtlasKnowledge,
+        Model::AtlasLibrary,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -227,6 +240,10 @@ impl Model {
             Model::Account => ("account", account_toss::ACCOUNT),
             Model::DataHealth => ("data_health", system_ext::DATA_HEALTH),
             Model::LogTail => ("system_logs", system_ext::LOG_TAIL),
+            Model::AtlasMapKr => ("atlas_map_kr", atlas::MARKET_MAP),
+            Model::AtlasMapUs => ("atlas_map_us", atlas::MARKET_MAP),
+            Model::AtlasKnowledge => ("atlas_knowledge", atlas::KNOWLEDGE),
+            Model::AtlasLibrary => ("atlas_library", atlas::REPORT_LIBRARY),
         }
     }
 
@@ -259,6 +276,15 @@ impl Model {
         match market {
             "KR" => Some(Model::RuntimeAutoKr),
             "US" => Some(Model::RuntimeAutoUs),
+            _ => None,
+        }
+    }
+
+    /// The atlas map model of `market` (plan/UI.md §21).
+    pub fn atlas_map(market: &str) -> Option<Model> {
+        match market {
+            "KR" => Some(Model::AtlasMapKr),
+            "US" => Some(Model::AtlasMapUs),
             _ => None,
         }
     }
@@ -362,6 +388,8 @@ pub struct Store {
     runtime: RuntimeConfig,
     /// The repository root and the instrument read caches (plan/UI.md §19).
     instrument: super::analysis::InstrumentReads,
+    /// What an atlas relations request reads (plan/UI.md §21).
+    atlas: RwLock<Arc<AtlasIndex>>,
 }
 
 fn read<T>(slot: &RwLock<Arc<T>>) -> Arc<T> {
@@ -414,7 +442,13 @@ impl Store {
             names: RwLock::new(Arc::new(NameIndex::default())),
             runtime,
             instrument: super::analysis::InstrumentReads::new(root),
+            atlas: RwLock::new(Atlas::new(Path::new("")).index()),
         }
+    }
+
+    /// The atlas index the last tick built (plan/UI.md §21).
+    pub fn atlas(&self) -> Arc<AtlasIndex> {
+        read(&self.atlas)
     }
 
     /// The symbol dictionary index the last tick built.
@@ -554,6 +588,7 @@ pub struct Materializer {
     facts: ProcessFacts,
     names: Arc<NameIndex>,
     onsets: OnsetMemory,
+    atlas: Atlas,
     first: bool,
     /// The repository root (the §17 files the importer does not poll).
     root: PathBuf,
@@ -578,6 +613,7 @@ impl Materializer {
             facts,
             names: Arc::new(NameIndex::default()),
             onsets: OnsetMemory::new(),
+            atlas: Atlas::new(root),
             first: true,
             root: root.to_path_buf(),
             discover_files: DiscoverFiles::default(),
@@ -723,6 +759,23 @@ impl Materializer {
             system_ext::data_health(&self.system, &self.importer, &runtime_read),
         ));
         built.push((Model::LogTail, system_ext::log_tail(&self.system)));
+        // The atlas (plan/UI.md §21): republished only when its inputs moved.
+        let atlas = self.atlas.tick(now_us, &runtime_read, &self.names);
+        *self
+            .store
+            .atlas
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = self.atlas.index();
+        for (model, output) in [
+            (Model::AtlasMapKr, atlas.map_kr),
+            (Model::AtlasMapUs, atlas.map_us),
+            (Model::AtlasKnowledge, atlas.knowledge),
+            (Model::AtlasLibrary, atlas.library),
+        ] {
+            if let Some(output) = output {
+                built.push((model, output));
+            }
+        }
         for (model, output) in &built {
             if let Some(id) = self.publish(*model, output, now_us) {
                 report.invalidated.push((model.identity().0, id));

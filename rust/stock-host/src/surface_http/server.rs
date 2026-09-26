@@ -30,6 +30,10 @@
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request |
 //! | `GET /api/v1/runtime/review?market=KR\|US` | `ui.runtime_review.v1` (plan/UI.md §18), read on request |
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/runtime/instrument?market=&symbol=` | plan/UI.md §19 종목분석, read on request ([`super::analysis`]) |
+//! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
+//! | `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1`, built per request from the importer's atlas index; unknown instrument `404` |
+//! | `GET /api/v1/atlas/knowledge` | `ui.knowledge.v1` |
+//! | `GET /api/v1/atlas/library` | `ui.report_library.v1` |
 //! | `GET /ws/v1` | `hello` then `invalidate` messages |
 //! | any method on any other `/api/*` or `/ws/*` path | `404` JSON |
 //! | another method on a route above | `405` |
@@ -71,6 +75,7 @@ use axum::response::Response;
 use axum::routing::get;
 use serde_json::{Value, json};
 
+use super::atlas;
 use super::briefing;
 use super::envelope::{Effort, Encoded, Published, SourceFile};
 use super::hub::Hub;
@@ -127,6 +132,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/system/data", get(system_data))
         .route("/api/v1/system/logs", get(system_logs))
         .route("/api/v1/stack/health", get(stack_health))
+        .route("/api/v1/atlas/map", get(atlas_map))
+        .route("/api/v1/atlas/relations", get(atlas_relations))
+        .route("/api/v1/atlas/knowledge", get(atlas_knowledge))
+        .route("/api/v1/atlas/library", get(atlas_library))
         .route("/ws/v1", get(websocket))
         .merge(super::analysis::routes())
         .fallback(fallback)
@@ -529,6 +538,63 @@ async fn stack_health(State(state): State<AppState>) -> Response {
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+async fn atlas_map(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    match market_model(query, Model::atlas_map) {
+        Ok(model) => respond(&state.store.model(model), &headers),
+        Err(refusal) => refusal.response(),
+    }
+}
+
+async fn atlas_knowledge(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::AtlasKnowledge), &headers)
+}
+
+async fn atlas_library(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::AtlasLibrary), &headers)
+}
+
+/// `ui.relationship_graph.v1`: answered from the atlas index in memory (no
+/// file is read on the request).
+async fn atlas_relations(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let index = state.store.atlas();
+    match atlas::relations(
+        &index,
+        last(&pairs, "market"),
+        last(&pairs, "code"),
+        last(&pairs, "depth"),
+    ) {
+        Ok((data, files)) => respond(
+            &Published::build(
+                atlas::RELATIONSHIP_GRAPH,
+                &data,
+                &files,
+                now_us(),
+                String::new(),
+                Effort::Dynamic,
+            ),
+            &headers,
+        ),
+        Err(atlas::Refused::Invalid(code, message)) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
+        }
+        Err(atlas::Refused::NotFound(message)) => {
+            json_error(StatusCode::NOT_FOUND, "ATLAS_NOT_FOUND", &message)
+        }
+    }
 }
 
 /// One request-time runner read: the configured deployments, the name

@@ -1,0 +1,167 @@
+<script lang="ts">
+  /**
+   * 자료실 서브탭 — plan/UI.md §5.7(브리핑 "리서치 탭"이 여기로 이동, §7), 원천 = §21 `ui.report_library.v1`.
+   * 리포트 목록(종목 리포트 · 전략 자료 · 미분류) · 받은 편지함 대기 수 · 리서치 라운지(로컬 모델 요약 — 원문 발췌는 싣지 않는다).
+   * 행 클릭 = P-13. [PDF 업로드]는 쓰기라 명령 계약(P-11, 단계 8) 전에는 비활성.
+   */
+  import { demandTopics, desk } from '../../data/client.svelte';
+  import { kstStamp } from '../../format';
+  import { say } from '../../glossary';
+  import { now } from '../../now.svelte';
+  import { overlays } from '../../shell/overlay.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
+  import ToggleChip from '../../widgets/ToggleChip.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import Blank from '../../widgets/state/Blank.svelte';
+  import Term from '../../widgets/Term.svelte';
+  import TopicBody from '../brief/TopicBody.svelte';
+
+  $effect(() => demandTopics('atlas-library', ['atlasLibrary']));
+
+  let kind = $state<string | null>(null);
+</script>
+
+<div class="lib">
+  <TopicBody state={desk.atlasLibrary} topic="atlasLibrary">
+    {#snippet skeleton()}<SkLines lines={8} />{/snippet}
+    {#snippet children(env)}
+      {@const d = env.data}
+      <div class="head">
+        <p class="lead">
+          자료 <b class="tnum">{d.count.toLocaleString('ko-KR')}</b>건 ·
+          {#each Object.entries(d.counts) as [k, n], i (k)}{i ? ' · ' : ''}{say('docKind', k)} {n}{/each}
+          · 받은 편지함 대기 <span use:tip={d.inbox.blank_reason ?? `폴더 ${d.inbox.path}`}>{d.inbox.pending ?? '모름'}</span>
+        </p>
+        <button type="button" class="upload" aria-disabled="true" use:tip={'쓰기 명령 계약 대기 — P-11(단계 8) 전에는 업로드 없음. 지금은 data/inbox/reports/ 에 PDF 를 넣으면 워커가 처리합니다.'}>PDF 업로드</button>
+      </div>
+      <div class="filters" role="group" aria-label="종류">
+        {#each Object.keys(d.counts) as k (k)}
+          <ToggleChip label={say('docKind', k)} pressed={kind === k} ontoggle={() => (kind = kind === k ? null : k)} />
+        {/each}
+      </div>
+      {#if d.status !== 'OK'}<Blank reason={d.blank_reason} />{/if}
+      <ul class="rows">
+        {#each d.items.filter((r) => kind === null || r.doc_kind === kind) as r (r.file_sha256)}
+          <li>
+            <button type="button" onclick={(e) => overlays.open('drawer', { type: 'atlasItem', source: 'library', id: r.file_sha256 }, { returnFocus: e.currentTarget })}>
+              <span class="kind"><Term domain="docKind" code={r.doc_kind} /></span>
+              <span class="title">{r.title ?? r.source_file}</span>
+              <span class="meta">
+                {#if r.symbol}{r.name ?? r.symbol} <span class="mono">{r.symbol}</span> · {:else}<Term domain="symbolConfidence" code={r.symbol_confidence} /> · {/if}
+                {r.broker ?? '증권사 미상'} · 발간 {r.published_date ?? '미상'} · 목표가 {r.target_price_krw !== null ? `${r.target_price_krw.toLocaleString('ko-KR')}원` : '없음'} · 등록 {r.registered_at ? kstStamp(r.registered_at, now.ms) : (r.registered_at_blank_reason ?? '시각 없음')}
+              </span>
+              {#if r.summary}<span class="thesis">{r.summary.thesis}</span>{/if}
+            </button>
+          </li>
+        {/each}
+      </ul>
+      {#each d.cuts as c (c.list)}<p class="muted">전체 {c.total_count ?? '미상'} 중 {c.shown}건 — 응답 상한으로 잘림</p>{/each}
+      {#if d.broken.length}
+        <section aria-label="읽지 못한 기록">
+          <p class="k">읽지 못한 기록 {d.broken.length}건 — 목록에서 뺌(업로드는 남아 있을 수 있음)</p>
+          {#each d.broken as b, i (i)}<p class="muted">{b.file ?? '폴더'}: {b.reason}</p>{/each}
+        </section>
+      {/if}
+    {/snippet}
+  </TopicBody>
+</div>
+
+<style>
+  .lib {
+    display: grid;
+    gap: var(--sp-16);
+    min-width: 0;
+  }
+
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+
+  .lead {
+    font-size: var(--fs-15);
+    color: var(--ink);
+  }
+
+  .upload {
+    padding: 4px 12px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    color: var(--ink3);
+    cursor: not-allowed;
+  }
+
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .rows {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+  }
+
+  .rows li {
+    border-top: 1px solid var(--line);
+  }
+
+  .rows button {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: 2px;
+    text-align: left;
+    padding: 8px 4px;
+    color: var(--ink);
+  }
+
+  .rows button:hover {
+    background: var(--s1);
+  }
+
+  .kind {
+    grid-row: span 3;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .title {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .meta {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .thesis {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .k {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .muted {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .mono {
+    font-family: var(--f-mono);
+    font-size: 0.92em;
+  }
+</style>

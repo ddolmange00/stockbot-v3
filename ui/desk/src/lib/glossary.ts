@@ -101,7 +101,15 @@ export type Domain =
   | 'collector'
   | 'fence'
   | 'completeness'
-  | 'pipelineStage';
+  | 'pipelineStage'
+  // §21 지도·자료실(단계 7)
+  | 'linkKind'
+  | 'nameStatus'
+  | 'docKind'
+  | 'knowledgeKind'
+  | 'symbolConfidence'
+  | 'lakeCoverage'
+  | 'relationType';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -790,6 +798,46 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     scenario: '시나리오',
     entry: '진입',
     manage: '관리',
+  },
+  // ── §21 지도·자료실(골든 rust/stock-host/tests/fixtures/atlas/golden 과 생산자 어휘에서) ──
+  linkKind: {
+    SECTOR: '같은 업종',
+    INDUSTRY: '같은 세부 업종',
+    SECTOR_ETF: '같은 섹터 ETF',
+    LINKED: '연계 자산',
+    OK: '연결 원천 있음',
+    EMPTY: '연결 없음',
+    NOT_READY: '원천 준비 안 됨',
+    UNSUPPORTED: '미지원',
+  },
+  nameStatus: {
+    OK: '이름 있음',
+    UNRESOLVED: '이름 미해석',
+    UNASSIGNED: '분류 없음',
+  },
+  docKind: {
+    COMPANY_REPORT: '종목 리포트',
+    STRATEGY_MATERIAL: '전략 자료',
+    UNKNOWN: '미분류',
+  },
+  knowledgeKind: {
+    SYMBOL_THESIS: '종목 논지',
+    SECTOR_VIEW: '섹터 관점',
+    STRATEGY_NOTE: '전략 노트',
+  },
+  symbolConfidence: {
+    HIGH: '종목 확실',
+    MEDIUM: '종목 추정',
+    UNMATCHED: '종목 미매칭',
+  },
+  lakeCoverage: {
+    OK: '일봉 있음',
+    NO_BARS: '일봉 없음',
+    MISSING: '레이크 없음',
+    UNREADABLE: '레이크 판독 실패',
+  },
+  relationType: {
+    INDUSTRY_DEMAND_PROXY: '산업 수요 연계',
   },
   axis: {
     SUPPORT_CONFLUENCE: '지지 합류',

@@ -1,0 +1,126 @@
+{
+  "data": {
+    "blank_reason": null,
+    "broken": [
+      {
+        "file": "broken.json",
+        "reason": "unsupported broker report schema: \"broker_report.v0\""
+      }
+    ],
+    "count": 2,
+    "counts": {
+      "COMPANY_REPORT": 1,
+      "STRATEGY_MATERIAL": 1,
+      "UNKNOWN": 0
+    },
+    "inbox": {
+      "blank_reason": null,
+      "path": "data/inbox/reports",
+      "pending": 1
+    },
+    "items": [
+      {
+        "broker": null,
+        "broker_blank_reason": "증권사명 패턴(…증권/…금융투자)을 찾지 못했습니다.",
+        "discovery_source": "NAVER_SEARCH_WEBKR",
+        "doc_kind": "STRATEGY_MATERIAL",
+        "doc_kind_reason": "휴리스틱(전략 신호 3)",
+        "extractor": "pdftotext",
+        "file_sha256": "d7f813d844101dabe73ce5dd0308984d13e197cf8c24a527ad72c375cda5a5f5",
+        "full_text_chars": 54234,
+        "name": null,
+        "name_blank_reason": null,
+        "opinion": null,
+        "opinion_blank_reason": "투자의견 문구를 찾지 못했습니다.",
+        "processed_relpath": null,
+        "published_date": null,
+        "published_date_blank_reason": "발행일을 찾지 못했습니다.",
+        "registered_at": "2026-09-23T01:00:00.000000Z",
+        "registered_at_blank_reason": null,
+        "source_file": "돌파매매기법.pdf",
+        "source_url": null,
+        "strategy_blank_reason": null,
+        "strategy_proposal_ids": [
+          "prop-1"
+        ],
+        "summary": null,
+        "summary_blank_reason": "요약 모델 응답 없음",
+        "symbol": null,
+        "symbol_blank_reason": "종목코드를 찾지 못했습니다.",
+        "symbol_candidates": [],
+        "symbol_confidence": "UNMATCHED",
+        "target_price_blank_reason": "목표주가 문구 옆에서 숫자를 읽지 못했습니다.",
+        "target_price_krw": null,
+        "text_blank_reason": null,
+        "title": "돌파 매매 기법",
+        "title_blank_reason": null
+      },
+      {
+        "broker": "KB증권",
+        "broker_blank_reason": null,
+        "discovery_source": "NAVER_SEARCH_WEBKR",
+        "doc_kind": "COMPANY_REPORT",
+        "doc_kind_reason": "휴리스틱(종목리포트 신호 2 · 전략 신호 0) = COMPANY_REPORT",
+        "extractor": "pdftotext",
+        "file_sha256": "7ce366552199ede83b930c84316e05b1714e49b85c77e583980015a1926848cc",
+        "full_text_chars": 54234,
+        "name": "삼성전자",
+        "name_blank_reason": null,
+        "opinion": "매수",
+        "opinion_blank_reason": null,
+        "processed_relpath": "processed/KB증권_삼성전자_20260805__7ce366552199.pdf",
+        "published_date": "2026-08-05",
+        "published_date_blank_reason": null,
+        "registered_at": "2026-09-22T22:40:00.000000Z",
+        "registered_at_blank_reason": null,
+        "source_file": "KB증권_삼성전자_20260805.pdf",
+        "source_url": "https://example.com/report.pdf",
+        "strategy_blank_reason": "문서 종류가 COMPANY_REPORT 라 전략 추출을 하지 않았습니다.",
+        "strategy_proposal_ids": [],
+        "summary": {
+          "generated_at": "2026-09-22T22:41:00.000000Z",
+          "key_metrics": [
+            "목표주가 92,000원"
+          ],
+          "key_points": [
+            "HBM 공급 확대"
+          ],
+          "keywords": [
+            "HBM"
+          ],
+          "model": "qwen3.5:9b",
+          "risks": [
+            "환율"
+          ],
+          "target_basis": "PBR 1.5배",
+          "thesis": "메모리 업황 회복"
+        },
+        "summary_blank_reason": null,
+        "symbol": "005930",
+        "symbol_blank_reason": null,
+        "symbol_candidates": [],
+        "symbol_confidence": "HIGH",
+        "target_price_blank_reason": null,
+        "target_price_krw": 92000,
+        "text_blank_reason": null,
+        "title": "삼성전자 기업분석",
+        "title_blank_reason": null
+      }
+    ],
+    "status": "OK"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "broker_reports",
+      "path": "data/observe/broker_reports",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "report_inbox",
+      "path": "data/inbox/reports",
+      "status": "OK"
+    }
+  ]
+}
