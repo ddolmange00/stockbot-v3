@@ -226,7 +226,7 @@ impl Fixture {
             namespace: "stockbot-test".into(),
             runtime_sid: PRINCIPAL.into(),
             operator_sid: PRINCIPAL.into(),
-            account: PIPE_ACCOUNT.into(),
+            accounts: vec![PIPE_ACCOUNT.into(), US_ACCOUNT.into()],
             human_exe: PathBuf::from("stock-human.exe"),
         }
     }
@@ -603,10 +603,11 @@ fn command_row<'a>(envelope: &'a Value, scope: usize, kind: &str) -> &'a Value {
 
 // ── tests ────────────────────────────────────────────────────────────────────
 
-/// What the runtime allows now: KR (the pipe's account) may be paused, killed
-/// and reconciled; kill release is refused by the runtime and has no button
-/// power; US is outside the one-account pipe; drain/stop need the live
-/// supervisor. The token is handed out by the same-origin GET.
+/// What the runtime allows now: both markets' accounts (the pipe serves every
+/// account) may be paused, killed and reconciled from their open state; a kill
+/// release and a resume are offered only once a kill or a pause is in force;
+/// drain/stop need the live supervisor. The token is handed out by the
+/// same-origin GET.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_desk_is_told_what_the_runtime_allows_and_why_not() {
     let fx = fixture("ready", true);
@@ -629,15 +630,21 @@ async fn the_desk_is_told_what_the_runtime_allows_and_why_not() {
         command_row(&envelope, 0, "KILL_RELEASE")["risk_class"],
         "RISK_INCREASING"
     );
-    assert!(command_row(&envelope, 0, "PAUSE_NEW_RISK")["notice"].is_string());
     assert_eq!(
-        command_row(&envelope, 0, "KILL_ACTIVATE")["notice"],
-        Value::Null
+        command_row(&envelope, 0, "RESUME_NEW_RISK")["allowed"],
+        false
     );
+    for kind in ["PAUSE_NEW_RISK", "KILL_ACTIVATE", "REQUEST_RECONCILE"] {
+        assert_eq!(
+            command_row(&envelope, 0, kind)["notice"],
+            Value::Null,
+            "{kind}"
+        );
+    }
     let us = &data["scopes"][1];
     assert_eq!(us["account_id"], US_ACCOUNT);
-    assert_eq!(us["revision"], Value::Null);
-    assert_eq!(command_row(&envelope, 1, "KILL_ACTIVATE")["allowed"], false);
+    assert_eq!(us["revision"], 0);
+    assert_eq!(command_row(&envelope, 1, "KILL_ACTIVATE")["allowed"], true);
     for kind in ["DRAIN", "STOP"] {
         assert_eq!(command_row(&envelope, 2, kind)["allowed"], true, "{kind}");
     }
@@ -725,7 +732,9 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
     )
     .await;
     assert_eq!(reply.code(), "INVALID_COMMAND_ID");
-    for kind in ["KILL_RELEASE", "LIVE_ENABLE", "NEW_ENTRY", "EXIT", "ORDER"] {
+    // Orders, position commands and the other risk increases stay out: the
+    // only increases offered are the two manual releases.
+    for kind in ["LIVE_ENABLE", "NEW_ENTRY", "ADD", "REDUCE", "EXIT"] {
         let reply = post(addr, &token, &command("desk-refused-0002", kind, 0, "점검")).await;
         assert_eq!(
             (reply.status, reply.code().as_str()),
@@ -733,9 +742,12 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
             "{kind}"
         );
     }
-    let mut us = good.clone();
-    us["target"]["id"] = json!(US_ACCOUNT);
-    assert_eq!(post(addr, &token, &us).await.code(), "TARGET_REFUSED");
+    let mut elsewhere = good.clone();
+    elsewhere["target"]["id"] = json!("SOMEONE-ELSES-ACCOUNT");
+    assert_eq!(
+        post(addr, &token, &elsewhere).await.code(),
+        "TARGET_REFUSED"
+    );
     assert_eq!(
         post(
             addr,
@@ -875,17 +887,168 @@ async fn a_brake_on_a_moved_revision_passes_and_the_waiver_is_on_the_receipt() {
     assert_eq!(data["ledger"]["stale_observed"][0]["expected_revision"], 7);
     assert_eq!(data["ledger"]["stale_observed"][0]["current_revision"], 0);
     golden("human_command_receipt_stale", &envelope, fx.state());
-    // The notice the desk showed before this first pause is what the runtime
-    // did: an account without control rows is initialised kill-engaged.
-    let (engaged, reason): (i64, String) = fx
+    // A pause on an account with no control rows starts from the open state:
+    // the kill stays off (no more UNINITIALIZED_FAIL_CLOSED).
+    let engaged: Option<i64> = fx
         .runtime_db()
         .query_row(
-            "SELECT engaged, reason FROM kill_switch WHERE account_id = ?1",
+            "SELECT engaged FROM kill_switch WHERE account_id = ?1",
+            [PIPE_ACCOUNT],
+            |r| r.get(0),
+        )
+        .ok();
+    assert_ne!(engaged, Some(1));
+    running.stop().await.unwrap();
+}
+
+fn control_row(fx: &Fixture) -> (i64, i64, i64) {
+    let conn = fx.runtime_db();
+    let (revision, paused): (i64, i64) = conn
+        .query_row(
+            "SELECT revision, paused FROM human_account_control WHERE account_id = ?1",
             [PIPE_ACCOUNT],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!((engaged, reason.as_str()), (1, "UNINITIALIZED_FAIL_CLOSED"));
+    let engaged: i64 = conn
+        .query_row(
+            "SELECT engaged FROM kill_switch WHERE account_id = ?1",
+            [PIPE_ACCOUNT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (revision, engaged, paused)
+}
+
+/// STRATEGY §8 해제 수동: after a kill, the desk offers the kill release (not
+/// the resume, the kill still being on); a release that names a revision the
+/// operator did not see now is refused before anything is written; the
+/// release on the current revision goes through with all five §4 axes and
+/// keeps the pause; then the resume lifts it. A release with no kill on, or a
+/// resume under an engaged kill, is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kill_is_released_and_new_risk_resumed_only_by_current_revision_manual_commands() {
+    let fx = fixture("release", true);
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let token = token(&availability(addr).await);
+    let early = post(
+        addr,
+        &token,
+        &command("desk-rel-00000000", "KILL_RELEASE", 0, "킬 없음"),
+    )
+    .await;
+    assert_eq!((early.status, early.code().as_str()), (409, "NOT_ALLOWED"));
+
+    let kill = post(
+        addr,
+        &token,
+        &command("desk-rel-00000001", "KILL_ACTIVATE", 0, "급변"),
+    )
+    .await;
+    assert_eq!(kill.status, 202);
+    assert_eq!(settled(addr, "desk-rel-00000001").await["phase"], "APPLIED");
+    assert_eq!(control_row(&fx), (1, 1, 1));
+
+    fx.publish_health(true);
+    let envelope = availability(addr).await;
+    assert_eq!(command_row(&envelope, 0, "KILL_RELEASE")["allowed"], true);
+    assert!(
+        command_row(&envelope, 0, "KILL_RELEASE")["notice"]
+            .as_str()
+            .unwrap()
+            .contains("일시정지는 남는다")
+    );
+    golden("human_command_killed", &envelope, fx.state());
+    assert_eq!(
+        command_row(&envelope, 0, "RESUME_NEW_RISK")["allowed"],
+        false
+    );
+    let resume_under_kill = post(
+        addr,
+        &token,
+        &command("desk-rel-00000002", "RESUME_NEW_RISK", 1, "재개"),
+    )
+    .await;
+    assert_eq!(
+        (resume_under_kill.status, resume_under_kill.code().as_str()),
+        (409, "NOT_ALLOWED")
+    );
+    let calls = fx.door.calls.load(Ordering::SeqCst);
+    let stale = post(
+        addr,
+        &token,
+        &command("desk-rel-00000003", "KILL_RELEASE", 0, "낡은 화면"),
+    )
+    .await;
+    assert_eq!(
+        (stale.status, stale.code().as_str()),
+        (409, "STALE_REVISION")
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), calls);
+
+    let release = post(
+        addr,
+        &token,
+        &command("desk-rel-00000004", "KILL_RELEASE", 1, "장 안정 — 킬 해제"),
+    )
+    .await;
+    assert_eq!(
+        release.status,
+        202,
+        "{}",
+        String::from_utf8_lossy(&release.body)
+    );
+    let receipt = settled(addr, "desk-rel-00000004").await;
+    assert_eq!(receipt["phase"], "APPLIED", "{receipt}");
+    assert_eq!(receipt["ledger"]["intake"], "ACCEPTED");
+    // The kill is off and the pause the kill carried stays.
+    assert_eq!(control_row(&fx), (2, 0, 1));
+    let released = http(
+        addr,
+        "GET",
+        "/api/v1/commands/receipt?id=desk-rel-00000004",
+        &[],
+        b"",
+    )
+    .await
+    .json();
+    golden("human_command_receipt_kill_release", &released, fx.state());
+
+    fx.publish_health(true);
+    let envelope = availability(addr).await;
+    assert_eq!(command_row(&envelope, 0, "KILL_RELEASE")["allowed"], false);
+    assert_eq!(
+        command_row(&envelope, 0, "RESUME_NEW_RISK")["allowed"],
+        true
+    );
+    let resume = post(
+        addr,
+        &token,
+        &command("desk-rel-00000005", "RESUME_NEW_RISK", 2, "신규 진입 재개"),
+    )
+    .await;
+    assert_eq!(resume.status, 202);
+    assert_eq!(settled(addr, "desk-rel-00000005").await["phase"], "APPLIED");
+    assert_eq!(control_row(&fx), (3, 0, 0));
+    let resumed = http(
+        addr,
+        "GET",
+        "/api/v1/commands/receipt?id=desk-rel-00000005",
+        &[],
+        b"",
+    )
+    .await
+    .json();
+    golden("human_command_receipt_resume", &resumed, fx.state());
+
+    let again = post(
+        addr,
+        &token,
+        &command("desk-rel-00000006", "KILL_RELEASE", 3, "또"),
+    )
+    .await;
+    assert_eq!((again.status, again.code().as_str()), (409, "NOT_ALLOWED"));
     running.stop().await.unwrap();
 }
 
@@ -938,6 +1101,11 @@ async fn a_brake_is_forwarded_whatever_the_health_says_and_a_shutdown_needs_the_
     let kill = command_row(&envelope, 0, "KILL_ACTIVATE");
     assert_eq!(kill["allowed"], true);
     assert!(kill["notice"].as_str().unwrap().contains("표면 판정"));
+    // A release adds risk: it is offered only on a runtime confirmed running.
+    assert_eq!(
+        command_row(&envelope, 0, "RESUME_NEW_RISK")["block"],
+        "NOT_RUNNING"
+    );
     assert_eq!(command_row(&envelope, 2, "STOP")["block"], "NOT_RUNNING");
     golden("human_command_not_running", &envelope, fx.state());
     let token = token(&envelope);

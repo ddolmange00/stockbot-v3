@@ -164,7 +164,7 @@
         <dd>
           <span class="mono">{opened.revision ?? '—'}</span>
           {#if opened.revision === null && protective}<span class="warn"> · 모름({liveScope?.revision_blank_reason ?? '사유 미제공'}) — 보호 명령이라 0 을 싣고 보낸다: 원장이 실제 revision 과의 차이를 기록</span>{/if}
-          {#if liveScope && liveScope.revision !== opened.revision}<span class="warn"> · 연 뒤 바뀜: 지금 {liveScope.revision ?? '—'} (보호 명령은 통과하고 원장에 기록)</span>{/if}
+          {#if liveScope && liveScope.revision !== opened.revision}<span class="warn"> · 연 뒤 바뀜: 지금 {liveScope.revision ?? '—'} {protective ? '(보호 명령은 통과하고 원장에 기록)' : '(위험을 늘리는 명령은 거부됨 — 닫고 다시 열기)'}</span>{/if}
         </dd>
       </div>
       <div><dt>명령 id</dt><dd class="mono">{commandId}</dd></div>
@@ -179,6 +179,7 @@
       <p class="effect-big">{COMMAND_EFFECT[kind] ?? ''}</p>
       {#if liveRow?.notice}<p class="warn">{liveRow.notice}</p>{/if}
       {#if liveRow?.risk_class === 'RISK_REDUCING'}<p class="dim">보호 명령 — 대상 revision 이 바뀌어도 통과하고 그 사실이 원장에 기록된다(IN-0037)</p>{/if}
+      {#if liveRow?.risk_class === 'RISK_INCREASING'}<p class="warn">위험을 늘리는 수동 해제 — 1단의 revision({opened.revision ?? '—'})이 지금과 같아야 보낸다(바뀌면 서버·원장이 거부) · 최신 상태 확인 · revision · 이 확인 · 승인 · OS 인증 사용자 다섯 증거가 원장에 남는다</p>{/if}
       <p class="dim">사유 — {reason.trim()}</p>
     </section>
     <SlideConfirm label={say('humanCommand', kind)} enabled={allowed || fired} {server} onfire={() => void fire()} />

@@ -19,11 +19,18 @@
 //!   recorded), actor binding and the runtime's own refusal are the
 //!   `stock-surface` kernel's and the runtime's — this module re-implements
 //!   none of them and reports what the ledger wrote.
-//! * **Only brakes are offered.** [`OFFERED`] is five risk-reducing kinds:
-//!   engage the kill switch, pause new risk, request a reconcile, drain, stop.
-//!   No order, no position command, no risk-increasing command (kill release
-//!   and live enable are refused by the runtime anyway), no mode, env or
-//!   configuration change can be expressed in a request body.
+//! * **Brakes and their two manual releases only.** [`OFFERED`] is five
+//!   risk-reducing kinds (engage the kill switch, pause new risk, request a
+//!   reconcile, drain, stop) and exactly two risk-increasing ones, the manual
+//!   releases `STRATEGY.md` §8 asks for: `KILL_RELEASE` and `RESUME_NEW_RISK`.
+//!   A release carries all five `IMP-60` §4 axes (the operator's read of the
+//!   revision, that revision, the operator's confirmation, the approval, and —
+//!   attached by `stock-human` from the OS — the authenticated actor) and is
+//!   refused here already when the target's revision is not the one the
+//!   operator saw (the ledger refuses it again: no stale pass for a risk
+//!   increase). No order, no position command, no `ADD`/`NEW_ENTRY`/
+//!   `LIVE_ENABLE`, no mode, env or configuration change can be expressed in a
+//!   request body.
 //! * **Browser safety.** Every request already names a loopback `Host`
 //!   (`server::loopback_host`). A POST must also carry `Origin` equal to
 //!   `http://<Host>` (the page this server served — exact same origin), an
@@ -34,9 +41,10 @@
 //! * **Idempotent.** The client names the command id (`desk-…`); the same id
 //!   with the same request answers the first verdict and sends nothing again,
 //!   the same id with anything else is `409`.
-//! * **Not running is an answer.** No live supervisor, or a runtime that is not
-//!   running, answers `503 NOT_RUNNING` — the desk starts no process; the
-//!   commander center starts the stack.
+//! * **Not running is an answer.** A shutdown without a live supervisor, or a
+//!   release while the runtime is not confirmed running, answers
+//!   `503 NOT_RUNNING` — the desk starts no process; the commander center starts
+//!   the stack. A brake is never held back by that reading (it is a notice).
 //!
 //! What the runtime's contract has no field for — the operator's reason — is
 //! appended to [`REASONS_FILE`] beside `human.sqlite` *before* the command is
@@ -59,8 +67,9 @@ use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stock_surface::{
-    AccountId, ActorId, CommandId, CommandOutcome, CommandRecord, EntityId, EntityKind, EntityRef,
-    HumanCommand, HumanCommandKind, HumanPayload, RiskApproval, RiskIncreasing, RiskReducing,
+    AccountId, ActorId, ApprovalEvent, ApprovalId, CommandId, CommandOutcome, CommandRecord,
+    EntityId, EntityKind, EntityRef, ExplicitConfirm, HumanCommand, HumanCommandKind, HumanPayload,
+    RiskApproval, RiskIncreasing, RiskReducing, StateRefresh,
 };
 
 use super::envelope::{Effort, Published, SourceFile};
@@ -110,15 +119,23 @@ const DRAIN: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::Dra
 const STOP: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::Stop);
 const KILL_RELEASE: HumanCommandKind =
     HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease);
+const RESUME_NEW_RISK: HumanCommandKind =
+    HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk);
 
-/// The only kinds a POST may name — every one risk-reducing (IMP-60 §4).
-pub const OFFERED: [HumanCommandKind; 5] = [
+/// The only kinds a POST may name: five brakes and the two manual releases
+/// (IMP-60 §4 — the releases with every axis, the brakes with an actor).
+pub const OFFERED: [HumanCommandKind; 7] = [
     KILL_ACTIVATE,
     PAUSE_NEW_RISK,
     REQUEST_RECONCILE,
     DRAIN,
     STOP,
+    KILL_RELEASE,
+    RESUME_NEW_RISK,
 ];
+
+/// The two risk-increasing kinds [`OFFERED`] holds.
+const RELEASES: [HumanCommandKind; 2] = [KILL_RELEASE, RESUME_NEW_RISK];
 
 // ── configuration ────────────────────────────────────────────────────────────
 
@@ -135,8 +152,10 @@ pub struct CommandConfig {
     pub runtime_sid: String,
     /// `--human-sid`: the only principal the pipe accepts.
     pub operator_sid: String,
-    /// `--human-account`: the one account the pipe serves.
-    pub account: String,
+    /// Every `--human-account`: the accounts the pipe serves (one per market,
+    /// sorted). A market command names its market's account; DRAIN/STOP are
+    /// platform-wide and are recorded under the first.
+    pub accounts: Vec<String>,
     /// `stock-human.exe`.
     pub human_exe: PathBuf,
 }
@@ -178,14 +197,43 @@ impl CommandConfig {
             None => crate::supervisor::sibling_exe("stock-human.exe")
                 .map_err(|error| error.to_string())?,
         };
+        let mut accounts: Vec<String> = config
+            .runtime_args
+            .windows(2)
+            .filter(|pair| pair[0] == "--human-account")
+            .map(|pair| pair[1].clone())
+            .collect();
+        if accounts.is_empty() || accounts.iter().any(|a| a.trim().is_empty()) {
+            return Err(format!(
+                "{}: runtime_args 에 --human-account 가 없거나 비었음 — 러너 human pipe 가 받는 계좌가 없는 배포",
+                stockctl.display()
+            ));
+        }
+        accounts.sort();
+        if accounts.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(format!(
+                "{}: runtime_args 의 --human-account 가 겹침",
+                stockctl.display()
+            ));
+        }
         Ok(CommandConfig {
             state_dir: state_dir.to_path_buf(),
             namespace: flag("--human-pipe")?,
             runtime_sid: flag("--runtime-sid")?,
             operator_sid: flag("--human-sid")?,
-            account: flag("--human-account")?,
+            accounts,
             human_exe,
         })
+    }
+
+    /// The account DRAIN/STOP are recorded under (they act on the whole
+    /// runtime whichever served account they name).
+    fn platform_account(&self) -> Option<&str> {
+        self.accounts.first().map(String::as_str)
+    }
+
+    fn serves(&self, account: &str) -> bool {
+        self.accounts.iter().any(|a| a == account)
     }
 
     fn human_db(&self) -> PathBuf {
@@ -538,9 +586,6 @@ fn tcp_owner_pid(peer: SocketAddr, server: SocketAddr) -> Result<u32, String> {
     }
 }
 
-/// What the runtime does to an account nobody has put a control on yet.
-const FIRST_CONTROL_NOTICE: &str = "이 계좌의 첫 제어 명령 — 러너가 제어 기록 없는 계좌를 '킬 켜짐'으로 초기화(UNINITIALIZED_FAIL_CLOSED)하므로 긴급 차단(킬)도 함께 켜지고, 러너에는 해제 경로가 없음";
-
 /// Why commands are off when no `--stockctl-config` was given.
 const NOT_CONFIGURED: &str = "운영 명령 통로 미설정 — stock-surface serve --runtime-state <폴더> --stockctl-config <stockctl.toml>(러너 human pipe 배포)로 켜진다";
 
@@ -681,8 +726,16 @@ struct Now {
     accounts: Vec<(String, String)>,
     /// `accounts` is the last successful read, not this one.
     accounts_remembered: bool,
-    /// The pipe account's control row.
-    control: Control,
+    /// Each served account's control rows (absent = no row = the open state:
+    /// kill off, no pause, revision 0 — `service/durable/control.rs`).
+    controls: BTreeMap<String, Control>,
+}
+
+impl Now {
+    /// The control of `account` as its rows state it (default = no row).
+    fn control(&self, account: &str) -> Control {
+        self.controls.get(account).copied().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -736,13 +789,13 @@ fn read_now(config: &CommandConfig, now_ns: i64) -> Now {
         runtime_db,
         accounts: Vec::new(),
         accounts_remembered: false,
-        control: Control::default(),
+        controls: BTreeMap::new(),
     };
     if let Some(conn) = conn {
-        match read_accounts(&conn, &config.account) {
-            Ok((accounts, control)) => {
+        match read_accounts(&conn, &config.accounts) {
+            Ok((accounts, controls)) => {
                 now.accounts = accounts;
-                now.control = control;
+                now.controls = controls;
             }
             Err(error) => {
                 now.db_reason = Some(format!("{} 읽기 실패 — {error}", read::RUNTIME_DB));
@@ -752,12 +805,12 @@ fn read_now(config: &CommandConfig, now_ns: i64) -> Now {
     now
 }
 
-type AccountsAndControl = (Vec<(String, String)>, Control);
+type AccountsAndControls = (Vec<(String, String)>, BTreeMap<String, Control>);
 
 fn read_accounts(
     conn: &rusqlite::Connection,
-    account: &str,
-) -> rusqlite::Result<AccountsAndControl> {
+    served: &[String],
+) -> rusqlite::Result<AccountsAndControls> {
     use rusqlite::OptionalExtension;
     let tx = conn.unchecked_transaction()?;
     let accounts = {
@@ -767,31 +820,35 @@ fn read_accounts(
         stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let human: Option<(i64, i64, i64)> = tx
-        .query_row(
-            "SELECT revision, paused, reconcile_requested FROM human_account_control WHERE account_id = ?1",
-            [account],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let kill: Option<i64> = tx
-        .query_row(
-            "SELECT engaged FROM kill_switch WHERE account_id = ?1",
-            [account],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let mut control = Control {
-        kill_engaged: kill == Some(1),
-        recorded: human.is_some() || kill.is_some(),
-        ..Control::default()
-    };
-    if let Some((revision, paused, reconcile)) = human {
-        control.revision = u64::try_from(revision).unwrap_or(0);
-        control.paused = paused == 1;
-        control.reconcile_requested = reconcile == 1;
+    let mut controls = BTreeMap::new();
+    for account in served {
+        let human: Option<(i64, i64, i64)> = tx
+            .query_row(
+                "SELECT revision, paused, reconcile_requested FROM human_account_control WHERE account_id = ?1",
+                [account],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let kill: Option<i64> = tx
+            .query_row(
+                "SELECT engaged FROM kill_switch WHERE account_id = ?1",
+                [account],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut control = Control {
+            kill_engaged: kill == Some(1),
+            recorded: human.is_some() || kill.is_some(),
+            ..Control::default()
+        };
+        if let Some((revision, paused, reconcile)) = human {
+            control.revision = u64::try_from(revision).unwrap_or(0);
+            control.paused = paused == 1;
+            control.reconcile_requested = reconcile == 1;
+        }
+        controls.insert(account.clone(), control);
     }
-    Ok((accounts, control))
+    Ok((accounts, controls))
 }
 
 /// Why one command cannot be sent now.
@@ -860,6 +917,57 @@ fn runtime_notice(now: &Now) -> Option<String> {
     })
 }
 
+/// The block of a manual release (`KILL_RELEASE`, `RESUME_NEW_RISK`) on
+/// `account`. A release adds risk, so — unlike a brake — it is offered only on
+/// what this read can confirm: the runtime's rows read now (not a remembered
+/// account), the runtime running and not shutting down, and the state the
+/// runtime itself accepts the release in (`service/durable/control.rs`: a
+/// release only under an engaged kill; a resume only under a pause with the
+/// kill off — a kill release keeps the pause the kill carried).
+fn release_block(kind: HumanCommandKind, account: Option<&str>, now: &Now) -> Option<Block> {
+    let Some(account) = account else {
+        return Some(Block::NotAllowed("시장 계좌가 정해지지 않음".to_string()));
+    };
+    if let Some(reason) = &now.db_reason {
+        return Some(Block::NotAllowed(format!(
+            "러너 DB 를 지금 읽지 못해 현재 revision 을 확인할 수 없음 — 위험을 늘리는 명령은 보내지 않음({reason})"
+        )));
+    }
+    let why = now.runtime_reason.as_deref().unwrap_or("사유 미제공");
+    match now.runtime_alive {
+        Some(true) => {}
+        Some(false) => {
+            return Some(Block::NotRunning(format!(
+                "러너가 가동 중이 아님 — {why} · 해제·재개는 가동이 확인될 때만"
+            )));
+        }
+        None => {
+            return Some(Block::NotRunning(format!(
+                "러너 가동 여부 모름 — {why} · 해제·재개는 가동이 확인될 때만"
+            )));
+        }
+    }
+    if let Some(state) = now
+        .lifecycle
+        .as_deref()
+        .filter(|state| matches!(*state, "DRAINING" | "STOPPING" | "STOPPED"))
+    {
+        return Some(Block::NotAllowed(format!(
+            "러너가 종료 절차 중(수명 상태 {state}) — 해제·재개 없음"
+        )));
+    }
+    let c = now.control(account);
+    let refused = match kind {
+        KILL_RELEASE if !c.kill_engaged => Some("긴급 차단(킬)이 켜져 있지 않음"),
+        RESUME_NEW_RISK if c.kill_engaged => {
+            Some("긴급 차단(킬)이 켜져 있음 — 먼저 킬 해제, 그다음 재개")
+        }
+        RESUME_NEW_RISK if !c.paused => Some("신규 진입이 일시정지돼 있지 않음"),
+        _ => None,
+    };
+    refused.map(|reason| Block::NotAllowed(reason.to_string()))
+}
+
 fn supervisor_block(now: &Now) -> Option<Block> {
     match now.supervisor_live {
         Some(true) => None,
@@ -879,25 +987,20 @@ impl Gate {
             return Some(Block::NotAllowed(off));
         }
         let setup = self.setup.as_ref()?;
-        let pipe = setup.config.account.as_str();
-        if kind == KILL_RELEASE {
-            return Some(Block::NotAllowed(
-                "러너가 받지 않는 명령 — 킬 해제는 위험을 늘리는 명령이라 이 Shadow 러너가 거부함(stock-runtime human::effect). 해제 경로는 백엔드 공백".to_string(),
-            ));
-        }
         if !OFFERED.contains(&kind) {
             return Some(Block::NotAllowed(format!(
                 "데스크가 보내지 않는 명령 {}",
                 kind.code()
             )));
         }
+        let mut account: Option<&str> = None;
         if let Some(market) = market {
-            let account = now
+            let found = now
                 .accounts
                 .iter()
                 .find(|(m, _)| m == market)
                 .map(|(_, a)| a.as_str());
-            match account {
+            match found {
                 None if now.db_reason.is_some() => {
                     return Some(Block::NotAllowed(format!(
                         "{} 계좌를 모름 — 러너 DB 를 읽지 못했고 이 표면이 아직 한 번도 읽지 못함",
@@ -910,13 +1013,16 @@ impl Gate {
                         market_word(market)
                     )));
                 }
-                Some(account) if account != pipe => {
+                Some(found) if !setup.config.serves(found) => {
                     return Some(Block::NotAllowed(format!(
-                        "러너 명령 통로(human pipe)가 받는 계좌는 {pipe} 하나 — 이 시장 계좌 {account} 는 통로 밖(배포 identities.human_account)"
+                        "이 시장 계좌 {found} 가 러너 명령 통로(--human-account)에 없음 — stockctl.toml 의 runtime_args 를 확인"
                     )));
                 }
-                Some(_) => {}
+                Some(found) => account = Some(found),
             }
+        }
+        if RELEASES.contains(&kind) {
+            return release_block(kind, account, now);
         }
         if matches!(kind, DRAIN | STOP) {
             // A shutdown is gated as `stockctl drain|stop` gates it: a live
@@ -944,7 +1050,7 @@ impl Gate {
         if now.db_reason.is_some() {
             return None;
         }
-        let c = now.control;
+        let c = now.control(account.unwrap_or_default());
         let already = match kind {
             KILL_ACTIVATE if c.kill_engaged => Some("이미 켜져 있음"),
             PAUSE_NEW_RISK if c.paused => Some("이미 일시정지(킬이 켜지면 함께 정지)"),
@@ -960,26 +1066,27 @@ impl Gate {
         market: Option<&str>,
         now: &Now,
     ) -> Vec<Value> {
-        let pipe_market = market.is_some_and(|market| {
-            self.setup.as_ref().is_some_and(|setup| {
-                now.accounts
-                    .iter()
-                    .any(|(m, a)| m == market && *a == setup.config.account)
-            })
-        });
-        // service/durable/control.rs `apply_human`: an account with no control
-        // rows is initialised kill-engaged (`UNINITIALIZED_FAIL_CLOSED`) before
-        // any effect, so its first pause or reconcile also engages the kill.
-        let first_control = pipe_market && now.db_reason.is_none() && !now.control.recorded;
         let health = runtime_notice(now);
         kinds
             .iter()
             .map(|kind| {
                 let block = self.block(*kind, market, now);
-                let first = (first_control && matches!(*kind, PAUSE_NEW_RISK | REQUEST_RECONCILE))
-                    .then_some(FIRST_CONTROL_NOTICE.to_string());
-                let parts: Vec<String> = [first, health.clone()].into_iter().flatten().collect();
-                let notice = (block.is_none() && !parts.is_empty()).then(|| parts.join(" · "));
+                // A release is only offered on a runtime confirmed running, so
+                // the health notice belongs to the brakes and shutdowns.
+                let paused = market
+                    .and_then(|m| now.accounts.iter().find(|(am, _)| am == m))
+                    .is_some_and(|(_, account)| now.control(account).paused);
+                let notice = if *kind == KILL_RELEASE {
+                    // control.rs: a release keeps the pause the kill carried.
+                    (block.is_none() && paused).then(|| {
+                        "킬이 함께 건 일시정지는 남는다 — 신규 진입은 '신규 진입 재개'까지 해야 다시 열린다"
+                            .to_string()
+                    })
+                } else if RELEASES.contains(kind) {
+                    None
+                } else {
+                    health.clone().filter(|_| block.is_none())
+                };
                 json!({
                     "kind": kind.code(),
                     "risk_class": kind.risk_class().code(),
@@ -1014,28 +1121,31 @@ impl Gate {
         let config = &setup.config;
         let mut now = read_now(config, now_ns);
         self.remember_accounts(&mut now);
-        let pipe = config.account.as_str();
+        let platform = config.platform_account().unwrap_or_default();
         let revision = |account: Option<&str>| -> (Value, Option<String>) {
             if now.db_reason.is_some() {
                 return (Value::Null, now.db_reason.clone());
             }
             match account {
-                Some(a) if a == pipe => (Value::from(now.control.revision), None),
+                Some(a) if config.serves(a) => (Value::from(now.control(a).revision), None),
                 Some(_) => (
                     Value::Null,
-                    Some("명령 통로 밖 계좌 — 이 표면이 revision 을 쓸 일이 없음".to_string()),
+                    Some("러너 명령 통로 밖 계좌 — 이 표면이 revision 을 쓸 일이 없음".to_string()),
                 ),
                 None => (Value::Null, Some("계좌 없음".to_string())),
             }
         };
         let control = |account: Option<&str>| -> Value {
             match account {
-                Some(a) if a == pipe && now.db_reason.is_none() => json!({
-                    "kill_engaged": now.control.kill_engaged,
-                    "paused": now.control.paused,
-                    "reconcile_requested": now.control.reconcile_requested,
-                    "blank_reason": (!now.control.recorded).then_some("제어 기록 없음(한 번도 걸린 적 없음)"),
-                }),
+                Some(a) if config.serves(a) && now.db_reason.is_none() => {
+                    let c = now.control(a);
+                    json!({
+                        "kill_engaged": c.kill_engaged,
+                        "paused": c.paused,
+                        "reconcile_requested": c.reconcile_requested,
+                        "blank_reason": (!c.recorded).then_some("제어 기록 없음 — 열린 상태(킬 꺼짐 · 일시정지 없음)"),
+                    })
+                }
                 _ => Value::Null,
             }
         };
@@ -1056,20 +1166,17 @@ impl Gate {
                     "revision": rev,
                     "revision_blank_reason": rev_blank,
                     "control": control(account),
-                    "commands": self.command_rows(&[PAUSE_NEW_RISK, KILL_ACTIVATE, KILL_RELEASE, REQUEST_RECONCILE], Some(market), &now),
-                    "gaps": [{
-                        "field": "resume_new_risk",
-                        "reason": "러너 명령 어휘(HumanCommandKind)에 일시정지 해제가 없음 — 재개 경로는 백엔드 공백",
-                    }],
+                    "commands": self.command_rows(&[PAUSE_NEW_RISK, RESUME_NEW_RISK, KILL_ACTIVATE, KILL_RELEASE, REQUEST_RECONCILE], Some(market), &now),
+                    "gaps": [],
                 })
             })
             .collect();
-        let (rev, rev_blank) = revision(Some(pipe));
+        let (rev, rev_blank) = revision(Some(platform));
         scopes.push(json!({
             "scope": "PLATFORM",
             "market": null,
-            "account_id": pipe,
-            "target": {"kind": EntityKind::System.code(), "id": pipe},
+            "account_id": platform,
+            "target": {"kind": EntityKind::System.code(), "id": platform},
             "revision": rev,
             "revision_blank_reason": rev_blank,
             "control": null,
@@ -1121,7 +1228,7 @@ impl Gate {
             "blank_reason": self.off(),
             "csrf_token": self.off().is_none().then(|| self.token.clone()),
             "pipe": {
-                "account": pipe,
+                "accounts": config.accounts,
                 "state_dir": config.state_dir.display().to_string(),
             },
             "platform": {
@@ -1477,7 +1584,7 @@ fn check_headers(gate: &Gate, headers: &HeaderMap) -> Result<(), Refused> {
     Ok(())
 }
 
-fn check_body(bytes: &[u8], pipe: &str) -> Result<(Asked, HumanCommandKind), Refused> {
+fn check_body(bytes: &[u8], served: &[String]) -> Result<(Asked, HumanCommandKind), Refused> {
     let mut asked: Asked = serde_json::from_slice(bytes).map_err(|error| {
         unprocessable("INVALID_BODY", format!("본문이 명령 계약과 다름 — {error}"))
     })?;
@@ -1511,10 +1618,13 @@ fn check_body(bytes: &[u8], pipe: &str) -> Result<(Asked, HumanCommandKind), Ref
                 ),
             )
         })?;
-    if asked.target.kind != EntityKind::System.code() || asked.target.id != pipe {
+    if asked.target.kind != EntityKind::System.code() || !served.contains(&asked.target.id) {
         return Err(unprocessable(
             "TARGET_REFUSED",
-            format!("대상은 러너 명령 통로 계좌 SYSTEM:{pipe} 뿐"),
+            format!(
+                "대상은 러너 명령 통로 계좌 SYSTEM:{} 뿐",
+                served.join(" · SYSTEM:")
+            ),
         ));
     }
     let reason = asked.reason.trim();
@@ -1531,6 +1641,38 @@ fn check_body(bytes: &[u8], pipe: &str) -> Result<(Asked, HumanCommandKind), Ref
     // every idempotency comparison uses it.
     asked.reason = reason.to_string();
     Ok((asked, kind))
+}
+
+/// The `IMP-60` §4 evidence a manual release carries, all gathered at the
+/// instant this surface accepted it (`at_ns` — also the command's issue time):
+///
+/// * `state_refresh` — this surface's read of the target's control revision,
+///   which it has just checked equals `revision` (the one the operator saw);
+/// * `expected_revision` — that same revision;
+/// * `confirm` — the operator's slide-to-confirm, by the command's actor;
+/// * `approval` — the operator's own approval of this command (id =
+///   `<command id>-approval`, approver = the actor): the desk has one operator,
+///   so this is not dual control, and says so in its id;
+/// * `actor_auth` is not set here — `stock-human` attaches it from the OS.
+///
+/// The ledger binds all of them to the command (same actor, same revision,
+/// none after the dispatch instant, the refresh and the confirmation not
+/// before the command was issued).
+fn release_evidence(
+    id: &CommandId,
+    actor: &ActorId,
+    revision: u64,
+    at_ns: i64,
+) -> Result<RiskApproval, stock_surface::SurfaceError> {
+    Ok(RiskApproval::none()
+        .with_state_refresh(StateRefresh::new(revision, at_ns)?)
+        .with_expected_revision(revision)
+        .with_confirm(ExplicitConfirm::new(actor.clone(), at_ns)?)
+        .with_approval(ApprovalEvent::new(
+            ApprovalId::new(format!("{}-approval", id.as_str()))?,
+            actor.clone(),
+            at_ns,
+        )?))
 }
 
 /// What the gate decided for one POST.
@@ -1637,22 +1779,21 @@ impl Gate {
         let now_ns = now_us().saturating_mul(1_000);
         let mut now = read_now(config, now_ns);
         self.remember_accounts(&mut now);
+        let account = asked.target.id.clone();
         let market = match kind {
             DRAIN | STOP => None,
             _ => Some(
                 now.accounts
                     .iter()
-                    .find(|(_, account)| *account == config.account)
+                    .find(|(_, a)| *a == account)
                     .map(|(market, _)| market.clone())
                     .ok_or_else(|| {
                         let message = match &now.db_reason {
                             Some(reason) => format!(
-                                "러너 명령 통로 계좌 {} 의 시장을 모름 — 러너 DB 를 읽지 못했고({reason}) 이 표면이 아직 한 번도 읽지 못함",
-                                config.account
+                                "계좌 {account} 의 시장을 모름 — 러너 DB 를 읽지 못했고({reason}) 이 표면이 아직 한 번도 읽지 못함"
                             ),
                             None => format!(
-                                "러너 명령 통로 계좌 {} 가 어느 시장 Shadow 계좌도 아님 — 킬·일시정지·대사는 시장 계좌에만",
-                                config.account
+                                "계좌 {account} 가 어느 시장 Shadow 계좌도 아님 — 킬·일시정지·대사·해제는 시장 계좌에만"
                             ),
                         };
                         Refused(StatusCode::CONFLICT, "NOT_ALLOWED", message)
@@ -1666,19 +1807,34 @@ impl Gate {
             };
             return Err(Refused(status, block.code(), block.reason().to_string()));
         }
+        // A risk increase is sent only against the revision the operator saw:
+        // the ledger refuses a moved one (`STALE_COMMAND`, no waiver), and so
+        // does this surface before anything is written.
+        let current = now.control(&account).revision;
+        if RELEASES.contains(&kind) && asked.expected_revision != current {
+            return Err(Refused(
+                StatusCode::CONFLICT,
+                "STALE_REVISION",
+                format!(
+                    "화면의 revision {} ≠ 지금 {current} — 위험을 늘리는 명령은 낡은 화면으로 보내지 않음: 새로 보고 다시",
+                    asked.expected_revision
+                ),
+            ));
+        }
         let principal = setup
             .principal
             .as_ref()
             .map_err(|off| Refused(StatusCode::CONFLICT, "NOT_ALLOWED", off.clone()))?;
         let field =
             |error: stock_surface::SurfaceError| unprocessable("INVALID_BODY", error.to_string());
+        let actor = ActorId::new(principal.as_str()).map_err(field)?;
         let command = HumanCommand::new(
             id.clone(),
-            ActorId::new(principal.as_str()).map_err(field)?,
+            actor.clone(),
             kind,
             EntityRef::new(
                 EntityKind::System,
-                EntityId::new(config.account.as_str()).map_err(field)?,
+                EntityId::new(account.as_str()).map_err(field)?,
             )
             .map_err(field)?,
             asked.expected_revision,
@@ -1687,10 +1843,15 @@ impl Gate {
             HumanPayload::empty(),
         )
         .map_err(field)?;
+        let approval = if RELEASES.contains(&kind) {
+            release_evidence(&id, &actor, asked.expected_revision, now_ns).map_err(field)?
+        } else {
+            RiskApproval::none()
+        };
         let submission = HumanSubmission {
-            account: AccountId::new(config.account.as_str()).map_err(field)?,
+            account: AccountId::new(account.as_str()).map_err(field)?,
             command,
-            approval: RiskApproval::none(),
+            approval,
         };
         let line = Asked {
             reason: asked.reason.trim().to_string(),
@@ -1843,7 +2004,7 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
     if let Err(refused) = check_headers(&gate, &headers) {
         return refused.response();
     }
-    let Some(pipe) = gate.setup.as_ref().map(|s| s.config.account.clone()) else {
+    let Some(served) = gate.setup.as_ref().map(|s| s.config.accounts.clone()) else {
         return Refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "COMMANDS_NOT_CONFIGURED",
@@ -1888,7 +2049,7 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
         )
         .response();
     };
-    let (asked, kind) = match check_body(&bytes, &pipe) {
+    let (asked, kind) = match check_body(&bytes, &served) {
         Ok(checked) => checked,
         Err(refused) => return refused.response(),
     };
@@ -1935,10 +2096,18 @@ mod tests {
     }
 
     #[test]
-    fn only_brakes_are_offered() {
+    fn brakes_and_exactly_the_two_manual_releases_are_offered() {
         for kind in OFFERED {
-            assert!(kind.fail_safe_when_stale(), "{kind}");
+            assert_eq!(
+                kind.fail_safe_when_stale(),
+                !RELEASES.contains(&kind),
+                "{kind}"
+            );
         }
-        assert!(!OFFERED.contains(&KILL_RELEASE));
+        let increasing: Vec<_> = OFFERED
+            .into_iter()
+            .filter(|kind| !kind.fail_safe_when_stale())
+            .collect();
+        assert_eq!(increasing, RELEASES.to_vec());
     }
 }

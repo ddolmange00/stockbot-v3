@@ -30,7 +30,7 @@ import {
 export const COMMAND_SCHEMA = { availability: 'ui.human_command.v1', receipt: 'ui.human_command_receipt.v1' } as const;
 
 /** 데스크가 보낼 수 있는 명령(서버 `OFFERED` — 전부 위험 축소) + 서버가 거절 사유와 함께 보이는 킬 해제. */
-export const COMMAND_KINDS = ['PAUSE_NEW_RISK', 'KILL_ACTIVATE', 'KILL_RELEASE', 'REQUEST_RECONCILE', 'DRAIN', 'STOP'] as const;
+export const COMMAND_KINDS = ['PAUSE_NEW_RISK', 'RESUME_NEW_RISK', 'KILL_ACTIVATE', 'KILL_RELEASE', 'REQUEST_RECONCILE', 'DRAIN', 'STOP'] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 export const RISK_CLASSES = ['RISK_REDUCING', 'RISK_INCREASING', 'NEUTRAL'] as const;
 export const BLOCKS = ['NOT_RUNNING', 'NOT_ALLOWED'] as const;
@@ -102,7 +102,8 @@ export interface CommandsData {
   configured: boolean;
   blank_reason: string | null;
   csrf_token: string | null;
-  pipe: { account: string; state_dir: string } | null;
+  /** 러너 human pipe 가 받는 계좌 전부(시장마다 하나). */
+  pipe: { accounts: string[]; state_dir: string } | null;
   platform: {
     supervisor_live: boolean | null;
     supervisor_blank_reason: string | null;
@@ -254,7 +255,10 @@ export function parseCommandsData(value: unknown, path: string): CommandsData {
         ? null
         : (() => {
             const p = obj(pipe, `${path}.pipe`);
-            return { account: str(has(p, 'account', `${path}.pipe`), `${path}.pipe.account`), state_dir: str(has(p, 'state_dir', `${path}.pipe`), `${path}.pipe.state_dir`) };
+            return {
+              accounts: list(has(p, 'accounts', `${path}.pipe`), `${path}.pipe.accounts`, (a, ap) => str(a, ap)),
+              state_dir: str(has(p, 'state_dir', `${path}.pipe`), `${path}.pipe.state_dir`),
+            };
           })(),
     platform:
       platform === null

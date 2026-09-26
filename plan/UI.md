@@ -1557,13 +1557,13 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 ## 22 단계 8 계약 — 운영 명령 P-11 `ui.human_command.v1` (정본: 이 절 · 2026-09-26 대표님 승인)
 
-> 승인(2026-09-26): "승인할께 그리고 명칭을 좀 명확하게 하면 좋을듯하고 버튼 ui나 그런거 밀어서 실행하던가 꾹 눌러서 실행하던가 해서 잘못 누를일 없게 하면 좋을듯하다 이런 중요 버튼들은". 범위 = Rust 러너의 **운영 제어 명령**(브레이크)만. 주문·포지션 명령·위험 증가 명령·모드/env/설정 변경은 요청 본문으로 표현할 수 없다. legacy 데스크 쓰기(관심 추가·분석 요청·Toss 새로고침·개선 결정·PDF 업로드)는 문서화된 Rust 쓰기 경로가 없어 "운영 명령 계약 대기" 그대로(아래 후속).
+> 승인(2026-09-26): "승인할께 그리고 명칭을 좀 명확하게 하면 좋을듯하고 버튼 ui나 그런거 밀어서 실행하던가 꾹 눌러서 실행하던가 해서 잘못 누를일 없게 하면 좋을듯하다 이런 중요 버튼들은". 범위 = Rust 러너의 **운영 제어 명령**(브레이크)과 그 **수동 해제 둘**(킬 해제 · 신규 진입 재개 — 2026-09-26 대표님 "명세대로 맞추기", R-ctl 러너 변경 577ef471). 주문·포지션 명령·그 밖의 위험 증가 명령(ADD·NEW_ENTRY·LIVE_ENABLE)·모드/env/설정 변경은 요청 본문으로 표현할 수 없다. legacy 데스크 쓰기(관심 추가·분석 요청·Toss 새로고침·개선 결정·PDF 업로드)는 문서화된 Rust 쓰기 경로가 없어 "운영 명령 계약 대기" 그대로(아래 후속).
 
 권위(새 권위를 만들지 않는다):
 
-- 명령은 `stockctl drain|stop|reconcile` 과 **같은 감사 경로**로 간다: `HumanSubmission` 한 줄을 `stock-human <state-dir> <namespace> <runtime-sid>` 표준 입력에 넣는다 → `human.sqlite` 에 먼저 기록(RECEIVED) → 러너 revision 읽기 → DISPATCHED → 러너 human pipe 로 Apply → 영수증(APPLIED/REJECTED). 인증 = 이 표면 프로세스의 Windows 사용자 SID(파이프는 배포의 운영자 SID 만 받는다). TTL·revision(IN-0037: 브레이크는 바뀐 revision 을 통과하고 `StaleObserved` 기록)·actor 결합·러너 거부는 `stock-surface` 커널과 러너가 판정한다 — 표면은 원장이 쓴 것을 보고한다.
-- 파이프 정보는 배포의 `stockctl.toml`(`runtime_args` 의 `--human-pipe`·`--runtime-sid`·`--human-sid`·`--human-account`, `human_exe`)에서 읽는다: `stock-surface serve … --runtime-state <폴더> --stockctl-config <stockctl.toml>`(러너 상태 폴더 정확히 하나). 없으면 모든 명령이 꺼지고 그 사유를 보인다. 표면 프로세스 사용자가 `--human-sid` 와 다르면 꺼진다.
-- 감독기가 없으면 DRAIN·STOP 은 `503 NOT_RUNNING`(`stockctl drain|stop` 과 같은 조건) — 데스크는 프로세스를 켜지 않는다(스택 기동은 커맨더 센터). **브레이크(킬 켜기 · 일시정지 · 대사 요청)는 표면의 가동 판정(낡은 health · 감독기 결함 · 러너 DB 못 읽음)으로 막지 않는다** — 그때가 브레이크가 필요한 때다. 판정은 `notice` 로만 보이고 명령은 보낸다; 실제로 받았는지는 파이프·원장이 답한다(파이프가 답하지 않으면 영수증 `FAILED` + `door_error`, 원장 행 없음). 수정 2026-09-26(독립 안전 감사).
+- 명령은 `stockctl drain|stop|reconcile` 과 **같은 감사 경로**로 간다: `HumanSubmission` 한 줄을 `stock-human <state-dir> <namespace> <runtime-sid>` 표준 입력에 넣는다 → `human.sqlite` 에 먼저 기록(RECEIVED) → 러너 revision 읽기 → DISPATCHED → 러너 human pipe 로 Apply → 영수증(APPLIED/REJECTED). 인증 = 이 표면 프로세스의 Windows 사용자 SID(파이프는 배포의 운영자 SID 만 받는다). TTL·revision(IN-0037: 브레이크는 바뀐 revision 을 통과하고 `StaleObserved` 기록 · 해제는 `STALE_COMMAND` 로 거부 — 통과 없음)·IMP-60 §4 증거·actor 결합·러너 거부는 `stock-surface` 커널과 러너가 판정한다 — 표면은 원장이 쓴 것을 보고한다.
+- 파이프 정보는 배포의 `stockctl.toml`(`runtime_args` 의 `--human-pipe`·`--runtime-sid`·`--human-sid`·되풀이되는 `--human-account` 전부(시장마다 하나), `human_exe`)에서 읽는다: `stock-surface serve … --runtime-state <폴더> --stockctl-config <stockctl.toml>`(러너 상태 폴더 정확히 하나). 없으면 모든 명령이 꺼지고 그 사유를 보인다. 표면 프로세스 사용자가 `--human-sid` 와 다르면 꺼진다.
+- 감독기가 없으면 DRAIN·STOP 은 `503 NOT_RUNNING`(`stockctl drain|stop` 과 같은 조건), 해제·재개는 러너 가동이 확인되지 않으면 `503 NOT_RUNNING`(위험을 늘리는 명령은 확인되는 것에만) — 데스크는 프로세스를 켜지 않는다(스택 기동은 커맨더 센터). **브레이크(킬 켜기 · 일시정지 · 대사 요청)는 표면의 가동 판정(낡은 health · 감독기 결함 · 러너 DB 못 읽음)으로 막지 않는다** — 그때가 브레이크가 필요한 때다. 판정은 `notice` 로만 보이고 명령은 보낸다; 실제로 받았는지는 파이프·원장이 답한다(파이프가 답하지 않으면 영수증 `FAILED` + `door_error`, 원장 행 없음). 수정 2026-09-26(독립 안전 감사).
 
 | 주소 | 모델 | 쓰는 곳 |
 |---|---|---|
@@ -1576,20 +1576,20 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 POST 규칙(하나라도 어기면 쓰기·전달 0):
 
 - `Host` = 루프백(§14) · `Origin` = 정확히 `http://<Host>`(이 서버가 준 페이지) · `Sec-Fetch-Site` 가 있으면 `same-origin` · `Content-Type: application/json`(폼 전송은 preflight 없이 못 보냄 — 서버는 CORS 에 답하지 않는다) · `X-Desk-Token` = GET 이 준 프로세스별 토큰(256비트, 재기동마다 새로) · **접속 프로세스 = 운영자**: 토큰은 로컬의 어느 프로세스나 GET 으로 읽을 수 있으므로, 접속의 클라이언트 끝을 가진 프로세스를 OS 에 묻고(`GetExtendedTcpTable` `TCP_TABLE_OWNER_PID_ALL` 의 소유 PID → 그 프로세스 토큰의 사용자 SID, `stock_ipc::windows::process_user_sid`) 배포의 `--human-sid` 와 같을 때만 받는다 — 다르거나 확인하지 못하면 `403 PEER_REFUSED`(Windows 밖에서는 늘 거절) · 본문 4096바이트 이하 · 60초에 10번 · 한 번에 한 명령.
-- 본문 = `{command_id, kind, target{kind, id}, expected_revision, reason}`(모르는 필드 거부). `command_id` = `desk-` 로 시작하는 영숫자·`-`·`_` 13–64자(화면이 만든다). `kind` ∈ `PAUSE_NEW_RISK`·`KILL_ACTIVATE`·`REQUEST_RECONCILE`·`DRAIN`·`STOP`(전부 위험 축소). `target` = `SYSTEM:<파이프 계좌>` 만. `reason` = 공백 아닌 500자 이하.
-- 같은 id + 같은 본문 = 첫 판정(다시 보내지 않음) · 같은 id + 다른 본문 = `409 COMMAND_ID_CONFLICT`(사유는 앞뒤 공백을 걷어 낸 값으로 저장·비교) · 러너 상태가 지금 허용하지 않음 = `409 NOT_ALLOWED` + 사유 · DRAIN·STOP 에 감독기 없음 = `503 NOT_RUNNING`.
+- 본문 = `{command_id, kind, target{kind, id}, expected_revision, reason}`(모르는 필드 거부). `command_id` = `desk-` 로 시작하는 영숫자·`-`·`_` 13–64자(화면이 만든다). `kind` ∈ 위험 축소 `PAUSE_NEW_RISK`·`KILL_ACTIVATE`·`REQUEST_RECONCILE`·`DRAIN`·`STOP` + 수동 해제 `KILL_RELEASE`·`RESUME_NEW_RISK`(그 밖은 `422 KIND_NOT_OFFERED`). `target` = `SYSTEM:<러너 명령 통로가 받는 계좌>` — 시장 명령은 그 시장 계좌(`KR-SHADOW-1`·`US-SHADOW-1`), DRAIN·STOP 은 플랫폼 전체라 받는 계좌 어느 것이든(화면은 첫 계좌). `reason` = 공백 아닌 500자 이하.
+- **수동 해제(`KILL_RELEASE`·`RESUME_NEW_RISK`)** = 위험 증가 등급: ① `expected_revision` 이 그 계좌의 지금 `human_account_control.revision`(행 없으면 0)과 다르면 표면이 먼저 `409 STALE_REVISION`(원장도 `STALE_COMMAND` — 통과 없음) ② 킬 해제는 킬이 켜져 있을 때만, 재개는 일시정지 중이고 킬이 꺼져 있을 때만(러너 `control.rs` 와 같은 조건 — 킬 해제는 킬이 건 일시정지를 남긴다) ③ 러너 DB 를 지금 읽었고 러너 가동이 확인될 때만 ④ IMP-60 §4 다섯 증거를 싣는다: `state_refresh{read_model_revision = expected_revision, observed_at = 표면이 revision 을 확인한 순간 = 명령 issued_at}` · `expected_revision` · `confirm{actor = 명령 actor(표면 SID), confirmed_at = 같은 순간}`(밀어서 확인) · `approval{approval_id = <command_id>-approval, approver = 같은 운영자, granted_at = 같은 순간}` — **운영자 한 명의 자기 승인이지 이중 통제가 아니다**(id 에 그렇게 적힌다) · `actor_auth` 는 stock-human 이 OS 에서 붙인다.
+- 같은 id + 같은 본문 = 첫 판정(다시 보내지 않음) · 같은 id + 다른 본문 = `409 COMMAND_ID_CONFLICT`(사유는 앞뒤 공백을 걷어 낸 값으로 저장·비교) · 러너 상태가 지금 허용하지 않음 = `409 NOT_ALLOWED` + 사유 · 해제의 revision 이 낡음 = `409 STALE_REVISION` · DRAIN·STOP 에 감독기 없음 · 가동 확인 안 된 러너에 해제 = `503 NOT_RUNNING`.
 - 사유는 러너 명령 계약에 칸이 없다(계좌 제어 명령은 빈 payload 만 받는다). 표면이 **보내기 전에** `<state-dir>/desk_command_reasons.jsonl` 에 `{command_id, kind, target, expected_revision, reason, asked_at}` 한 줄을 한 번의 쓰기(줄 + 줄바꿈)로 붙이고 fsync 한다(못 쓰면 보내지 않음). 파일을 읽지 못하면(없음 제외) `503 REASONS_UNREADABLE` — 읽지 못한 기록을 "사유 없음"으로 보지 않는다. 해석되지 않는 줄은 버리지 않고 `reason_log.defects` 로 보고한다. 원장을 주석할 뿐 판정하지 않는다.
-- 명령의 `expected_revision` = 1단에서 본 revision(러너 DB 를 못 읽어 모르면 보호 명령에 한해 0 을 싣고 화면에 그렇게 적는다 — 원장이 실제 값과의 차이를 `StaleObserved` 로 기록), TTL = 60초(stockctl 과 같다), `actor` = 표면 프로세스 SID.
+- 명령의 `expected_revision` = 1단에서 본 revision(러너 DB 를 못 읽어 모르면 보호 명령에 한해 0 을 싣고 — 해제는 보내지 않는다 — 화면에 그렇게 적는다 — 원장이 실제 값과의 차이를 `StaleObserved` 로 기록), TTL = 60초(stockctl 과 같다), `actor` = 표면 프로세스 SID.
 - 러너 DB 를 지금 못 읽으면 시장 → 계좌 귀속은 이 표면이 마지막으로 읽은 값(계좌의 시장은 열린 뒤 바뀌지 않는다)을 쓰고 `notice` 에 그렇게 적는다. 한 번도 읽지 못했으면 그 시장의 명령은 `NOT_ALLOWED` + 사유.
 - 화면: `202` 뒤 영수증 조회가 실패하거나 POST 가 응답 전에 끊기면(시간 초과·연결 끊김·응답 형식 불일치·코드 없는 5xx) "보내지 않음"이라 하지 않는다 — **"결과 모름 — 영수증 확인 중"** 으로 명령 id 로 영수증을 다시 묻고(1초 간격 10번), `404` 면 "서버에 이 id 기록 없음 — 보내지지 않음", 끝내 못 받으면 **"결과 모름 — 영수증 확인 불가"** + id(P-10 기록에서 확인). "보내지 않음"은 서버가 JSON 오류 코드로 거절한 경우뿐.
 
 `ui.human_command.v1` 필드:
 
-- `configured · blank_reason`(명령 전체가 꺼진 이유) · `csrf_token`(꺼져 있으면 `null`) · `pipe{account, state_dir}` · `platform{supervisor_live, supervisor_blank_reason, runtime_alive, lifecycle_state, runtime_blank_reason}`(감독기 소유 기록 `stockctl.owner.json` + §16 `runner` 와 같은 `health/*.json` 판정) · `scopes[]` · `recent[]`(human.sqlite 최신 20, 원장 재생 검증을 거친 읽기 전용) · `recent_blank_reason` · `reason_log{status(OK|MISSING|DEFECTS|UNREADABLE), blank_reason, defects[{line, reason}]}|null` · `limits{ttl_ms, rate_max, rate_window_ms, body_max_bytes, reason_max_chars, id_prefix}`.
-- `scopes[]` = 국장 · 미장(`scope:"MARKET"`) · 플랫폼(`scope:"PLATFORM"`): `market · account_id(execution_accounts) · target{kind, id} · revision(human_account_control.revision, 기록 없으면 0 — 러너 human_revision 과 같은 값; 통로 밖 계좌는 null + 사유) · control{kill_engaged, paused, reconcile_requested, blank_reason} · commands[] · gaps[]`.
-- `commands[]` = `kind · risk_class · allowed · block(NOT_RUNNING|NOT_ALLOWED) · blank_reason · notice`. 시장 = `PAUSE_NEW_RISK · KILL_ACTIVATE · KILL_RELEASE(항상 꺼짐 — 러너가 거부하는 위험 증가 명령) · REQUEST_RECONCILE`, 플랫폼 = `DRAIN · STOP`. 꺼지는 조건(서버 판정 순서): 통로 미설정/운영자 SID 아님 → 시장 계좌 없음(러너 DB 를 한 번도 못 읽었으면 "계좌를 모름") → **시장 계좌 ≠ 파이프 계좌**(러너 human pipe 는 계좌 하나만 받는다) → DRAIN·STOP 만: 감독기 멈춤(`NOT_RUNNING`) · 수명 상태 DRAINING·STOPPING·STOPPED(러너가 두 번째 종료를 거부해 DISPATCHED 행이 남으므로) → 브레이크만: 러너 자신의 행이 이미 켜짐이라고 말함(킬 · 일시정지 · 대사 요청 대기 — DB 를 읽었을 때만). 러너 가동 판정·수명 상태·DB 읽기 실패는 브레이크를 막지 않는다(`notice`).
-- `notice` = 켜진 명령에 붙는 서버 주의 문장: ① 러너가 제어 기록이 없는 계좌를 "킬 켜짐"으로 초기화하므로(`UNINITIALIZED_FAIL_CLOSED`, `service/durable/control.rs apply_human`) **그 계좌의 첫 일시정지·대사 요청이 킬도 함께 켠다**(R-ctl 러너 변경이 들어오면 사라진다) ② 표면 판정(러너 가동 확인 안 됨 · 수명 상태 · DB 못 읽음 · 계좌는 마지막 값) + "그래도 보내면 파이프·원장이 답한다".
-- `gaps[]` = `resume_new_risk`(러너 명령 어휘에 일시정지 해제가 없음).
+- `configured · blank_reason`(명령 전체가 꺼진 이유) · `csrf_token`(꺼져 있으면 `null`) · `pipe{accounts[], state_dir}` · `platform{supervisor_live, supervisor_blank_reason, runtime_alive, lifecycle_state, runtime_blank_reason}`(감독기 소유 기록 `stockctl.owner.json` + §16 `runner` 와 같은 `health/*.json` 판정) · `scopes[]` · `recent[]`(human.sqlite 최신 20, 원장 재생 검증을 거친 읽기 전용) · `recent_blank_reason` · `reason_log{status(OK|MISSING|DEFECTS|UNREADABLE), blank_reason, defects[{line, reason}]}|null` · `limits{ttl_ms, rate_max, rate_window_ms, body_max_bytes, reason_max_chars, id_prefix}`.
+- `scopes[]` = 국장 · 미장(`scope:"MARKET"`) · 플랫폼(`scope:"PLATFORM"`): `market · account_id(execution_accounts) · target{kind, id} · revision(human_account_control.revision, 기록 없으면 0 — 러너 human_revision 과 같은 값; 통로 밖 계좌는 null + 사유) · control{kill_engaged, paused, reconcile_requested, blank_reason}(행 없음 = 열린 상태: 킬 꺼짐 · 일시정지 없음) · commands[] · gaps[](지금은 빈 목록)`.
+- `commands[]` = `kind · risk_class · allowed · block(NOT_RUNNING|NOT_ALLOWED) · blank_reason · notice`. 시장 = `PAUSE_NEW_RISK · RESUME_NEW_RISK · KILL_ACTIVATE · KILL_RELEASE · REQUEST_RECONCILE`(대표님 짝이 나란히), 플랫폼 = `DRAIN · STOP`. 꺼지는 조건(서버 판정 순서): 통로 미설정/운영자 SID 아님 → 시장 계좌 없음(러너 DB 를 한 번도 못 읽었으면 "계좌를 모름") · 그 계좌가 `--human-account` 에 없음 → 해제만: 러너 DB 지금 못 읽음 · 러너 가동 확인 안 됨(`NOT_RUNNING`) · 수명 상태 DRAINING·STOPPING·STOPPED · 킬 해제 = 킬 꺼짐 / 재개 = 킬 켜짐 또는 일시정지 아님 → DRAIN·STOP 만: 감독기 멈춤(`NOT_RUNNING`) · 수명 상태 DRAINING·STOPPING·STOPPED(러너가 두 번째 종료를 거부해 DISPATCHED 행이 남으므로) → 브레이크만: 러너 자신의 행이 이미 켜짐이라고 말함(킬 · 일시정지 · 대사 요청 대기 — DB 를 읽었을 때만). 러너 가동 판정·수명 상태·DB 읽기 실패는 브레이크를 막지 않는다(`notice`).
+- `notice` = 켜진 명령에 붙는 서버 주의 문장: 브레이크·종료 = 표면 판정(러너 가동 확인 안 됨 · 수명 상태 · DB 못 읽음 · 계좌는 마지막 값) + "그래도 보내면 파이프·원장이 답한다" · 킬 해제 = 일시정지 중이면 "킬이 함께 건 일시정지는 남는다 — 신규 진입은 '신규 진입 재개'까지".
 
 `ui.human_command_receipt.v1` = `command_id · kind · target · expected_revision · reason · reason_blank_reason · asked_at · phase(SENDING|RECEIVED|DISPATCHED|APPLIED|REJECTED|FAILED) · in_flight · settled · ledger{state, intake(ACCEPTED|ACCEPTED_STALE|REJECTED), received_at, applied_at, expires_at, rejection{reason, detail}, stale_observed[{stage, expected_revision, current_revision, at}]}|null · ledger_blank_reason · door_error`. `phase` = 원장 행의 상태(행이 없으면 전달 중 `SENDING`, 끝났으면 `FAILED`). `settled` = stock-human 이 답했음 — 그 뒤에도 RECEIVED/DISPATCHED 면 "다음 stock-human 실행 때 복구".
 
@@ -1598,9 +1598,9 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 | 코드 | 이름 | 단추 아래 한 줄(= 2단 영향 요약) |
 |---|---|---|
 | `PAUSE_NEW_RISK` | 신규 진입 일시정지 | 새 진입만 멈춘다 · 보유 관리·보호 청산은 계속 |
-| (없음) | 신규 진입 재개 | 꺼짐 — 러너 어휘에 해제 없음(백엔드 공백) |
-| `KILL_ACTIVATE` | 긴급 차단(킬) 켜기 | 신규 진입을 막고 일시정지도 켠다 · 대기 중 매수 주문은 취소 요청 · 보호 청산은 계속 · 해제는 러너에 경로 없음 |
-| `KILL_RELEASE` | 긴급 차단(킬) 해제 | 꺼짐 — 위험을 늘리는 명령이라 이 러너가 받지 않음 |
+| `RESUME_NEW_RISK` | 신규 진입 재개 | 신규 진입 재개 — 보유 관리는 계속 |
+| `KILL_ACTIVATE` | 긴급 차단(킬) 켜기 | 신규 진입을 막고 일시정지도 켠다 · 대기 중 매수 주문은 취소 요청 · 보호 청산은 계속 · 해제는 수동(킬 해제 → 신규 진입 재개) |
+| `KILL_RELEASE` | 긴급 차단(킬) 해제 | 신규 진입이 다시 가능해진다 — 일시정지는 따로 재개 |
 | `REQUEST_RECONCILE` | 장부 대사 요청 | 실행기(execd)에 장부 대사를 요청 · 주문 없음 · 매매 상태는 그대로 |
 | `DRAIN` | 봇 정상 종료(DRAIN) | 신규 위험을 멈추고 정리 절차로 · 감독기가 따라 스택을 내린다 · 다시 켜기는 커맨더 센터 |
 | `STOP` | 봇 종료(STOP) | DRAIN 과 같은 정리 절차 뒤 프로세스를 내리고 상태 폴더를 놓는다(즉시 끊기 아님) |
@@ -1614,12 +1614,12 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 화면:
 
 - 단추 = 이름 + 아래 한 줄 영향 + (꺼짐이면) 서버 사유 / (켜짐이면) 서버 `notice`. 시장 범위의 명령이 모두 같은 사유로 꺼져 있으면 사유를 한 번만. 누르면 P-11 — 단추 자체는 아무것도 보내지 않는다.
-- P-11 1단 = 무엇을(이름 + 영향) · 대상(`SYSTEM:<계좌>`) · 현재 revision(연 순간의 서버 값, 열어 둔 사이 바뀌면 둘 다) · 명령 id · 사유(필수) → [다음]. 2단 = 영향 요약 + 서버 `notice` + "보호 명령 — revision 이 바뀌어도 통과·기록" + **밀어서 확인** 하나: 손잡이를 끝까지 끌고 놓아야 보냄(끝 전에 놓으면 제자리, 제자리 길게 누르기는 보내지 않음) · 키보드 = 손잡이 포커스 뒤 Enter 1.2초(자동 반복 무시, 떼면 제자리) · 보낸 뒤 손잡이는 영수증 `phase` 칸(전송 중 → 접수됨 → 완료)만 따른다 — 완료 = 컨트롤 안 체크, 거부·실패 = 제자리 + 아래 사유 원문 · 진행 중·끝난 뒤 재입력 무시 · 모션 줄이기면 이동 애니메이션 끔. 결과 = 영수증(명령 id · 상태 · 접수 시각 · 원장 판정 · 거부 사유 · revision 화면 값 → 원장 값).
+- P-11 1단 = 무엇을(이름 + 영향) · 대상(`SYSTEM:<계좌>`) · 현재 revision(연 순간의 서버 값, 열어 둔 사이 바뀌면 둘 다) · 명령 id · 사유(필수) → [다음]. 2단 = 영향 요약 + 서버 `notice` + "보호 명령 — revision 이 바뀌어도 통과·기록"(해제는 "위험을 늘리는 수동 해제 — 1단 revision 이 지금과 같아야 보냄 · 다섯 증거가 원장에") + **밀어서 확인** 하나(해제도 같은 컨트롤 · 사유 필수): 손잡이를 끝까지 끌고 놓아야 보냄(끝 전에 놓으면 제자리, 제자리 길게 누르기는 보내지 않음) · 키보드 = 손잡이 포커스 뒤 Enter 1.2초(자동 반복 무시, 떼면 제자리) · 보낸 뒤 손잡이는 영수증 `phase` 칸(전송 중 → 접수됨 → 완료)만 따른다 — 완료 = 컨트롤 안 체크, 거부·실패 = 제자리 + 아래 사유 원문 · 진행 중·끝난 뒤 재입력 무시 · 모션 줄이기면 이동 애니메이션 끔. 결과 = 영수증(명령 id · 상태 · 접수 시각 · 원장 판정 · 거부 사유 · revision 화면 값 → 원장 값).
 - P-10 = 국장 · 미장 · 플랫폼 단추 줄 + 명령 기록(이 세션 영수증 + 서버 `recent`). Z1 = 그 시장 줄. 시스템 상태 = 플랫폼 줄. FIXTURE 모드 = 받지도 보내지도 않음.
 
 백엔드 공백 · 후속(lead 로):
 
-- **파이프 계좌 하나**: 러너 human pipe 는 `--human-account` 한 계좌만 받는다(`human_ipc.rs HumanServer::handle`). 배포 예시는 `human_account = "KR"` 인데 시장 계좌는 `KR-SHADOW-1`·`US-SHADOW-1` 이라 **지금 설정으로는 어느 시장의 킬·일시정지도 보낼 수 없다**(DRAIN·STOP 은 계좌와 무관하게 간다). 국장만이라도 켜려면 `identities.human_account = "KR-SHADOW-1"`; 두 시장을 다 받으려면 러너 쪽 계좌 목록 파이프가 필요.
-- **첫 제어 명령이 킬을 켠다**(위 `notice`) · **킬 해제·재개 경로 없음**(`KILL_RELEASE` 는 러너가 항상 거부, 재개 어휘 없음) — 한 번 걸면 그 계좌의 신규 진입은 러너 쪽 변경 없이는 다시 열리지 않는다.
+- (해소 2026-09-26, R-ctl 577ef471) 파이프가 계좌 하나만 받던 일 · 첫 제어 명령이 킬을 켜던 일(`UNINITIALIZED_FAIL_CLOSED`) · 킬 해제·재개 경로 없음 — 러너가 모든 시장 계좌를 받고, 행 없는 계좌는 열린 상태이며, 두 해제가 수동 명령으로 생겼다.
+- 해제의 승인은 운영자 자기 승인 한 겹이다(이중 통제가 필요하면 별도 승인자 경로를 명세해야 한다).
 - 사유의 원장 칸(HumanCommand/human.sql) — 지금은 표면의 사유 기록 파일.
 - legacy 쓰기(관심 추가·분류 변경·분석/시나리오 평가 요청·Toss 새로고침·개선 채택/보류·리포트 업로드)와 포지션 보호 명령(REDUCE/EXIT — 수동 청산은 live 전까지 표시하지 않음, §6 P-02)은 Rust 쓰기 경로·명령 어휘가 정해진 뒤.

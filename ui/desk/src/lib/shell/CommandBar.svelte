@@ -24,12 +24,8 @@
     const out: Item[] = [];
     for (const c of s.commands) {
       const why = c.allowed ? null : `${say('commandBlock', c.block, '보낼 수 없음')} — ${c.blank_reason ?? '사유 미제공'}`;
+      // 순서는 서버 순서(일시정지 · 재개 · 킬 켜기 · 킬 해제 · 대사 — 대표님 짝이 나란히).
       out.push({ key: c.kind, kind: c.kind, allowed: c.allowed && cs.kind === 'ready', why, notice: c.notice });
-      // 대표님 짝(일시정지 / 재개): 재개는 러너 어휘에 없어 서버 공백 줄로 온다 — 일시정지 바로 옆에 꺼진 단추로.
-      if (c.kind === 'PAUSE_NEW_RISK') {
-        const gap = s.gaps.find((g) => g.field === 'resume_new_risk');
-        if (gap) out.push({ key: 'RESUME_NEW_RISK', kind: 'RESUME_NEW_RISK', allowed: false, why: `백엔드 공백 — ${gap.reason}`, notice: null });
-      }
     }
     return out;
   });
@@ -44,8 +40,8 @@
           : (data?.blank_reason ?? null),
   );
 
-  // 시장 범위의 모든 명령이 같은 사유로 꺼져 있으면(예: 통로 밖 계좌·러너 멈춤) 사유는 한 번만 — 단추 밑에 되풀이하지 않는다.
-  // 킬 해제·재개는 그 자체의 사유(러너가 받지 않음·어휘 없음)라 따로 둔다.
+  // 브레이크가 모두 같은 사유로 꺼져 있으면(예: 계좌를 모름) 사유는 한 번만 — 단추 밑에 되풀이하지 않는다.
+  // 킬 해제·재개는 그 자체의 사유(킬·일시정지 상태 · 가동 확인)라 따로 둔다.
   const shared = $derived.by((): string | null => {
     const whys = items.filter((i) => i.kind !== 'KILL_RELEASE' && i.kind !== 'RESUME_NEW_RISK').map((i) => i.why);
     return whys.length > 1 && whys[0] !== null && whys.every((w) => w === whys[0]) ? whys[0] : null;

@@ -1,0 +1,232 @@
+{
+  "data": {
+    "blank_reason": null,
+    "configured": true,
+    "csrf_token": "<token>",
+    "limits": {
+      "body_max_bytes": 4096,
+      "id_prefix": "desk-",
+      "rate_max": 10,
+      "rate_window_ms": 60000,
+      "reason_max_chars": 500,
+      "ttl_ms": 60000
+    },
+    "pipe": {
+      "accounts": [
+        "KR-SHADOW-1",
+        "US-SHADOW-1"
+      ],
+      "state_dir": "<state>"
+    },
+    "platform": {
+      "lifecycle_state": "RECOVERING",
+      "runtime_alive": true,
+      "runtime_blank_reason": null,
+      "supervisor_blank_reason": null,
+      "supervisor_live": true
+    },
+    "reason_log": {
+      "blank_reason": null,
+      "defects": [],
+      "status": "OK"
+    },
+    "recent": [
+      {
+        "asked_at": "2026-09-26T00:00:00.000000Z",
+        "command_id": "desk-rel-00000001",
+        "door_error": null,
+        "expected_revision": 0,
+        "in_flight": false,
+        "kind": "KILL_ACTIVATE",
+        "ledger": {
+          "applied_at": "2026-09-26T00:00:00.000000Z",
+          "expires_at": "2026-09-26T00:00:00.000000Z",
+          "intake": "ACCEPTED",
+          "received_at": "2026-09-26T00:00:00.000000Z",
+          "rejection": null,
+          "stale_observed": [],
+          "state": "APPLIED"
+        },
+        "ledger_blank_reason": null,
+        "phase": "APPLIED",
+        "reason": "급변",
+        "reason_blank_reason": null,
+        "settled": true,
+        "target": {
+          "id": "KR-SHADOW-1",
+          "kind": "SYSTEM"
+        }
+      }
+    ],
+    "recent_blank_reason": null,
+    "scopes": [
+      {
+        "account_id": "KR-SHADOW-1",
+        "commands": [
+          {
+            "allowed": false,
+            "blank_reason": "이미 일시정지(킬이 켜지면 함께 정지)",
+            "block": "NOT_ALLOWED",
+            "kind": "PAUSE_NEW_RISK",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "긴급 차단(킬)이 켜져 있음 — 먼저 킬 해제, 그다음 재개",
+            "block": "NOT_ALLOWED",
+            "kind": "RESUME_NEW_RISK",
+            "notice": null,
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "이미 켜져 있음",
+            "block": "NOT_ALLOWED",
+            "kind": "KILL_ACTIVATE",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "KILL_RELEASE",
+            "notice": "킬이 함께 건 일시정지는 남는다 — 신규 진입은 '신규 진입 재개'까지 해야 다시 열린다",
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "REQUEST_RECONCILE",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          }
+        ],
+        "control": {
+          "blank_reason": null,
+          "kill_engaged": true,
+          "paused": true,
+          "reconcile_requested": false
+        },
+        "gaps": [],
+        "market": "KR",
+        "revision": 1,
+        "revision_blank_reason": null,
+        "scope": "MARKET",
+        "target": {
+          "id": "KR-SHADOW-1",
+          "kind": "SYSTEM"
+        }
+      },
+      {
+        "account_id": "US-SHADOW-1",
+        "commands": [
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "PAUSE_NEW_RISK",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "신규 진입이 일시정지돼 있지 않음",
+            "block": "NOT_ALLOWED",
+            "kind": "RESUME_NEW_RISK",
+            "notice": null,
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "KILL_ACTIVATE",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "긴급 차단(킬)이 켜져 있지 않음",
+            "block": "NOT_ALLOWED",
+            "kind": "KILL_RELEASE",
+            "notice": null,
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "REQUEST_RECONCILE",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          }
+        ],
+        "control": {
+          "blank_reason": "제어 기록 없음 — 열린 상태(킬 꺼짐 · 일시정지 없음)",
+          "kill_engaged": false,
+          "paused": false,
+          "reconcile_requested": false
+        },
+        "gaps": [],
+        "market": "US",
+        "revision": 0,
+        "revision_blank_reason": null,
+        "scope": "MARKET",
+        "target": {
+          "id": "US-SHADOW-1",
+          "kind": "SYSTEM"
+        }
+      },
+      {
+        "account_id": "KR-SHADOW-1",
+        "commands": [
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "DRAIN",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "kind": "STOP",
+            "notice": null,
+            "risk_class": "RISK_REDUCING"
+          }
+        ],
+        "control": null,
+        "gaps": [],
+        "market": null,
+        "revision": 1,
+        "revision_blank_reason": null,
+        "scope": "PLATFORM",
+        "target": {
+          "id": "KR-SHADOW-1",
+          "kind": "SYSTEM"
+        }
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "mtime": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "mtime": null,
+      "name": "human_db",
+      "path": "<state>/human.sqlite",
+      "status": "OK"
+    }
+  ]
+}
