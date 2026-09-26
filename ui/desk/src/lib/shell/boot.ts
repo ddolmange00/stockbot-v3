@@ -86,6 +86,7 @@ function runnerLine(safety: TopicState<SafetyEnvelope>): BootLine {
     parts.push('러너 정보 없음');
     tone = 'warn';
   } else {
+    if (r.source === 'RUST_RUNTIME') parts.push(`Rust 러너${r.lifecycle_state ? ` ${r.lifecycle_state}` : ''}`);
     parts.push(r.alive === true ? '가동' : r.alive === false ? '정지' : '가동 여부 미상');
     if (r.alive !== true) tone = 'warn';
     parts.push(r.heartbeat_age_sec !== null ? `heartbeat ${seconds(r.heartbeat_age_sec)}` : 'heartbeat 없음');

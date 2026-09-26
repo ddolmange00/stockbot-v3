@@ -21,7 +21,12 @@ export type OverlayContent =
   /** 공포·탐욕 상세 팝오버 — 시장판 게이지(국장 KOSPI · 미장 CNN)를 누른 마우스 옆(ui.market_context.v1 추이 · 구성 7지표). */
   | { type: 'fearGreed'; market: 'KR' | 'US' }
   /** 국장 지수 상세 팝오버(lake) — 시장판 VKOSPI 칸(ui.market_context.v1 지금 값 · 전일 대비율 · 일별 추이). */
-  | { type: 'lakeIndex'; name: 'vkospi' };
+  | { type: 'lakeIndex'; name: 'vkospi' }
+  /** §16 러너 원천 드로어 — P-02 후보·시나리오 · P-03 포지션 · P-04 레인 · P-05 미진입 사유(요청 때 읽음). */
+  | { type: 'runtimeCandidate'; id: string }
+  | { type: 'runtimePosition'; id: string }
+  | { type: 'runtimeLane'; market: 'KR' | 'US'; lane: string }
+  | { type: 'runtimeNoTrade'; market: 'KR' | 'US'; reason: string | null };
 
 export type OverlayKind = 'drawer' | 'modal' | 'popover';
 
@@ -48,6 +53,14 @@ export function drawerKey(content: OverlayContent): string | null {
       return content.focus === 'requests' ? 'caution:requests' : 'caution';
     case 'safety':
       return 'safety';
+    case 'runtimeCandidate':
+      return `rc:${content.id}`;
+    case 'runtimePosition':
+      return `rp:${content.id}`;
+    case 'runtimeLane':
+      return `rl:${content.market}:${content.lane}`;
+    case 'runtimeNoTrade':
+      return `rn:${content.market}:${content.reason ?? 'ALL'}`;
     default:
       return null;
   }
@@ -67,6 +80,15 @@ export function contentFromDrawerKey(key: string): OverlayContent | null {
   if (key.startsWith('sym:')) {
     const parts = marketAndRest(key.slice(4));
     return parts ? { type: 'symbol', market: parts[0], code: parts[1] } : null;
+  }
+  if (key.startsWith('rc:') && key.length > 3) return { type: 'runtimeCandidate', id: key.slice(3) };
+  if (key.startsWith('rp:') && key.length > 3) return { type: 'runtimePosition', id: key.slice(3) };
+  if (key.startsWith('rl:') || key.startsWith('rn:')) {
+    const parts = marketAndRest(key.slice(3));
+    if (!parts || (parts[0] !== 'KR' && parts[0] !== 'US')) return null;
+    const market = parts[0];
+    if (key.startsWith('rl:')) return { type: 'runtimeLane', market, lane: parts[1] };
+    return { type: 'runtimeNoTrade', market, reason: parts[1] === 'ALL' ? null : parts[1] };
   }
   return null;
 }

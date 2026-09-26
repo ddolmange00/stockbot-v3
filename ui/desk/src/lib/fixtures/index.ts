@@ -22,7 +22,18 @@ import reportIndex from '../../../../../rust/stock-host/tests/fixtures/legacy/go
 import reportIntradayLatest from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_intraday_latest.json';
 import dictionary from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/symbol_dictionary.json';
 import searchSamsung from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/symbol_search_samsung.json';
+import runtimeAccountKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_account_kr.json';
+import runtimeAccountUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_account_us.json';
+import runtimeAutoKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
+import runtimeAutoUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_us.json';
+import runtimeCandidateKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
+import runtimeHealth from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_health.json';
+import runtimeLaneKrClosed from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_lane_kr_closed.json';
+import runtimeNoTradeUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_no_trade_us.json';
+import runtimePositionKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_position_kr.json';
+import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
 import type { FactsRequest, FixtureVariant, ReportRequest, TopicId } from '../data/protocol';
+import type { RuntimeRequest } from '../data/runtime';
 
 interface GoldenFile {
   name: string;
@@ -121,6 +132,12 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
       return goldenEnvelope('ui.index_strip.v1', `f1a0c3e5b7d90${variant}03`, GOLDEN_NOW[variant], GOLDEN_STRIP[variant]);
     case 'symbolDictionary':
       return goldenEnvelope('ui.symbol_dictionary.v1', 'f1a0c3e5b7d90004', GOLDEN_NOW[variant], dictionary);
+    case 'runtimeAutoKr':
+    case 'runtimeAutoUs':
+    case 'runtimeAccountKr':
+    case 'runtimeAccountUs':
+    case 'runtimeSystem':
+      return runtimeEnvelope(id);
     default: {
       const brief = GOLDEN_BRIEF[id];
       if (!brief || variant !== 'a') return null;
@@ -168,3 +185,45 @@ export function fixtureSearch(variant: FixtureVariant, q: string): unknown {
         };
   return goldenEnvelope('ui.symbol_search.v1', 'f1a0c3e5b7d90005', GOLDEN_NOW[variant], { data, files: dictionary.files });
 }
+
+// ─────────────────────────────── §16 러너 원천 ───────────────────────────────
+
+/**
+ * §16 러너 원천 골든(`rust/stock-host/tests/fixtures/runtime/golden/` — `surface_runtime.rs` 가 실제 쓰기 경로로 채운 상태 폴더를
+ * 읽기 전용 어댑터로 읽은 `data`·`files`). 상태 폴더 경로는 골든에서 `<state>` 로 바뀌어 있다. 두 변형이 같은 골든을 쓴다.
+ */
+const GOLDEN_RUNTIME: Record<'runtimeAutoKr' | 'runtimeAutoUs' | 'runtimeAccountKr' | 'runtimeAccountUs' | 'runtimeSystem', { schema: string; golden: Golden; id: string }> = {
+  runtimeAutoKr: { schema: 'ui.runtime_auto.v1', golden: runtimeAutoKr as Golden, id: 'f1a0c3e5b7d91a01' },
+  runtimeAutoUs: { schema: 'ui.runtime_auto.v1', golden: runtimeAutoUs as Golden, id: 'f1a0c3e5b7d91a02' },
+  runtimeAccountKr: { schema: 'ui.runtime_account.v1', golden: runtimeAccountKr as Golden, id: 'f1a0c3e5b7d91a03' },
+  runtimeAccountUs: { schema: 'ui.runtime_account.v1', golden: runtimeAccountUs as Golden, id: 'f1a0c3e5b7d91a04' },
+  runtimeSystem: { schema: 'ui.runtime_health.v1', golden: runtimeHealth as Golden, id: 'f1a0c3e5b7d91a05' },
+};
+
+/** 러너 골든이 평가된 시각(생산자 테스트 `NOW_US` — world 시계 기준). */
+export const RUNTIME_GOLDEN_NOW = '2023-11-14T22:13:21Z';
+
+function runtimeEnvelope(id: keyof typeof GOLDEN_RUNTIME) {
+  const g = GOLDEN_RUNTIME[id];
+  return goldenEnvelope(g.schema, g.id, RUNTIME_GOLDEN_NOW, g.golden);
+}
+
+/** Rust 러너 기준 `ui.safety.v1.runner`(§16) 골든 — 셸 safety 골든에 끼워 쓰는 예제용. */
+export const GOLDEN_RUNNER_RUST = safetyRunnerRust;
+
+/** 요청 때 읽는 러너 모델 골든은 한 건씩(국장 종결 레인 · 국장 대기 후보 · 국장 포지션 · 미장 미진입) — 같은 요청만. */
+export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): unknown {
+  const wrap = (schema: string, id: string, golden: Golden) => goldenEnvelope(schema, id, RUNTIME_GOLDEN_NOW, golden);
+  switch (req.kind) {
+    case 'lane':
+      return req.market === 'KR' && req.lane === 'CLOSED' && req.offset === 0 ? wrap('ui.runtime_lane.v1', 'f1a0c3e5b7d91b01', runtimeLaneKrClosed as Golden) : null;
+    case 'candidate':
+      return req.id === runtimeCandidateKr.data.candidate.candidate_id ? wrap('ui.runtime_candidate.v1', 'f1a0c3e5b7d91b02', runtimeCandidateKr as Golden) : null;
+    case 'position':
+      return req.id === runtimePositionKr.data.position.position_id ? wrap('ui.runtime_position.v1', 'f1a0c3e5b7d91b03', runtimePositionKr as Golden) : null;
+    case 'noTrade':
+      return req.market === 'US' && req.reason === null && req.offset === 0 ? wrap('ui.runtime_no_trade.v1', 'f1a0c3e5b7d91b04', runtimeNoTradeUs as Golden) : null;
+  }
+}
+
+export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} · 미장 미진입(전부) 한 건씩`;

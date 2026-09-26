@@ -13,9 +13,10 @@ import type {
   SessionReportIndexEnvelope,
 } from './briefing';
 import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
+import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 import {
   mergeTopic,
-  type BriefTopicId,
+  type DemandTopicId,
   type DictionaryMeta,
   type FactsOutcome,
   type FactsRequest,
@@ -24,6 +25,7 @@ import {
   type FromWorker,
   type ReportOutcome,
   type ReportRequest,
+  type RuntimeOutcome,
   type SearchOutcome,
   type ToWorker,
   type TopicId,
@@ -54,6 +56,12 @@ class DeskData {
   sessionReports = $state.raw<TopicState<SessionReportIndexEnvelope>>(IDLE);
   /** DAT-22 시장 맥락(브리핑 주제). */
   marketContext = $state.raw<TopicState<MarketContextEnvelope>>(IDLE);
+  /** §16 러너 원천 — 자동매매·계좌·시스템 페이지가 열려 있는 동안 갱신(떠나도 마지막 값은 남는다). */
+  runtimeAutoKr = $state.raw<TopicState<RuntimeAutoEnvelope>>(IDLE);
+  runtimeAutoUs = $state.raw<TopicState<RuntimeAutoEnvelope>>(IDLE);
+  runtimeAccountKr = $state.raw<TopicState<RuntimeAccountEnvelope>>(IDLE);
+  runtimeAccountUs = $state.raw<TopicState<RuntimeAccountEnvelope>>(IDLE);
+  runtimeSystem = $state.raw<TopicState<RuntimeHealthEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -81,6 +89,7 @@ const searchWaiters = new Map<number, (outcome: SearchOutcome | null) => void>()
 const lookupWaiters = new Map<number, (result: LookupResult) => void>();
 const reportWaiters = new Map<number, (outcome: ReportOutcome) => void>();
 const factsWaiters = new Map<number, (outcome: FactsOutcome) => void>();
+const runtimeWaiters = new Map<number, (outcome: RuntimeOutcome) => void>();
 
 function send(message: ToWorker): void {
   worker?.postMessage(message);
@@ -122,6 +131,29 @@ function handle(message: FromWorker): void {
     case 'marketContext':
       desk.marketContext = mergeTopic(desk.marketContext, message.state);
       break;
+    case 'runtimeAutoKr':
+      desk.runtimeAutoKr = mergeTopic(desk.runtimeAutoKr, message.state);
+      break;
+    case 'runtimeAutoUs':
+      desk.runtimeAutoUs = mergeTopic(desk.runtimeAutoUs, message.state);
+      break;
+    case 'runtimeAccountKr':
+      desk.runtimeAccountKr = mergeTopic(desk.runtimeAccountKr, message.state);
+      break;
+    case 'runtimeAccountUs':
+      desk.runtimeAccountUs = mergeTopic(desk.runtimeAccountUs, message.state);
+      break;
+    case 'runtimeSystem':
+      desk.runtimeSystem = mergeTopic(desk.runtimeSystem, message.state);
+      break;
+    case 'runtime': {
+      const resolve = runtimeWaiters.get(message.id);
+      if (resolve) {
+        runtimeWaiters.delete(message.id);
+        resolve(message.outcome);
+      }
+      break;
+    }
     case 'report': {
       const resolve = reportWaiters.get(message.id);
       if (resolve) {
@@ -183,6 +215,11 @@ function workerFailed(reason: string): void {
   desk.candidates = { kind: 'error', env: desk.candidates.env, error, at, retryAt: null };
   desk.sessionReports = { kind: 'error', env: desk.sessionReports.env, error, at, retryAt: null };
   desk.marketContext = { kind: 'error', env: desk.marketContext.env, error, at, retryAt: null };
+  desk.runtimeAutoKr = { kind: 'error', env: desk.runtimeAutoKr.env, error, at, retryAt: null };
+  desk.runtimeAutoUs = { kind: 'error', env: desk.runtimeAutoUs.env, error, at, retryAt: null };
+  desk.runtimeAccountKr = { kind: 'error', env: desk.runtimeAccountKr.env, error, at, retryAt: null };
+  desk.runtimeAccountUs = { kind: 'error', env: desk.runtimeAccountUs.env, error, at, retryAt: null };
+  desk.runtimeSystem = { kind: 'error', env: desk.runtimeSystem.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });
@@ -191,6 +228,8 @@ function workerFailed(reason: string): void {
   reportWaiters.clear();
   for (const resolve of factsWaiters.values()) resolve({ kind: 'error', error });
   factsWaiters.clear();
+  for (const resolve of runtimeWaiters.values()) resolve({ kind: 'error', error });
+  runtimeWaiters.clear();
 }
 
 /**
@@ -225,10 +264,10 @@ export function warmDictionary(): void {
 }
 
 /** 화면 부품별 요구(페이지 · 열린 드로어·모달) — Worker 에는 합집합을 보낸다. */
-const demands = new Map<string, readonly BriefTopicId[]>();
+const demands = new Map<string, readonly DemandTopicId[]>();
 
 function flushDemand(): void {
-  const all = new Set<BriefTopicId>();
+  const all = new Set<DemandTopicId>();
   for (const topics of demands.values()) for (const t of topics) all.add(t);
   send({ t: 'demand', topics: [...all] });
 }
@@ -236,7 +275,7 @@ function flushDemand(): void {
 /**
  * 브리핑 주제(§15)를 쓰는 동안 요구한다. 돌려받은 함수를 부르면(부품이 사라질 때) 그 요구만 거둔다 — `$effect` 의 정리 함수로 쓴다.
  */
-export function demandTopics(owner: string, topics: readonly BriefTopicId[]): () => void {
+export function demandTopics(owner: string, topics: readonly DemandTopicId[]): () => void {
   demands.set(owner, topics);
   flushDemand();
   return () => {
@@ -256,6 +295,16 @@ export function requestReport(req: ReportRequest): Promise<ReportOutcome> {
   return new Promise((resolve) => {
     reportWaiters.set(id, resolve);
     send({ t: 'report', id, req });
+  });
+}
+
+/** §16 요청 때 읽는 러너 모델(P-02 후보 · P-03 포지션 · P-04 레인 · P-05 미진입) 한 번. */
+export function requestRuntime(req: RuntimeRequest): Promise<RuntimeOutcome> {
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
+  const id = nextId++;
+  return new Promise((resolve) => {
+    runtimeWaiters.set(id, resolve);
+    send({ t: 'runtime', id, req });
   });
 }
 

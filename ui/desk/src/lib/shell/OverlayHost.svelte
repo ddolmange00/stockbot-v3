@@ -26,6 +26,12 @@
   }
   const eventModule = () => (eventModal ??= loadEventModal());
   const sectorModule = () => (sectorModal ??= loadSectorModal());
+  // §16 러너 원천 드로어(P-02·03·04·05) — 자동매매 페이지에서 처음 열 때 받는다.
+  let runtimeDrawer: ReturnType<typeof loadRuntimeDrawer> | null = null;
+  function loadRuntimeDrawer() {
+    return import('./overlays/RuntimeDrawer.svelte');
+  }
+  const runtimeModule = () => (runtimeDrawer ??= loadRuntimeDrawer());
 
   function onPointerDown(event: PointerEvent) {
     const top = overlays.top;
@@ -76,6 +82,15 @@
       <m.default {entry} source={c.source} id={c.id} />
     {:catch e}
       {@render loadFailed(entry.id, 'P-06 이벤트 모달', e)}
+    {/await}
+  {:else if entry.content.type === 'runtimeCandidate' || entry.content.type === 'runtimePosition' || entry.content.type === 'runtimeLane' || entry.content.type === 'runtimeNoTrade'}
+    {@const c = entry.content}
+    {#await runtimeModule() then m}
+      {#key c}
+        <m.default {entry} content={c} />
+      {/key}
+    {:catch e}
+      {@render loadFailed(entry.id, '러너 원천 드로어', e)}
     {/await}
   {:else if entry.content.type === 'sector'}
     {@const c = entry.content}

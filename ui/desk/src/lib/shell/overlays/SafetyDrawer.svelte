@@ -1,9 +1,11 @@
 <script lang="ts">
   /**
-   * 운용 상태 드로어 — P-10 은 단계 2에서 완성한다. 지금은 ui.safety.v1 필드를 원문 그대로 적고,
-   * 운영 명령 버튼(진입 정지/재개 · KILL)은 자리만 둔다(P-11 계약 전 비활성 — 쓰기 0).
+   * 운용 상태 드로어(P-10) — ui.safety.v1(셸) + §16 ui.runtime_health.v1(Rust 러너 · execd · 감독기 · 시계 · 임대).
+   * 드로어가 열려 있는 동안 러너 원천 시스템 주제를 요구한다. 운영 명령 버튼(진입 정지/재개 · KILL)은 자리만 둔다(P-11 계약 전
+   * 비활성 — 쓰기 0).
    */
-  import { desk, retryTopic } from '../../data/client.svelte';
+  import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
+  import Term from '../../widgets/Term.svelte';
   import { ago, kstStamp, seconds } from '../../format';
   import { now } from '../../now.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
@@ -13,6 +15,9 @@
   import { tip } from '../tooltip.svelte';
 
   let { entry }: { entry: OverlayEntry } = $props();
+
+  $effect(() => demandTopics('p10-safety', ['runtimeSystem']));
+  const rt = $derived(desk.runtimeSystem.env?.data ?? null);
 
   const ROWS = ['모드', 'env', '주문 능력', '러너', '진입', 'KILL', '대기 제어 요청', '표면 스냅샷', '시장 세션'];
   const safety = $derived(desk.safety);
@@ -25,7 +30,7 @@
 
 <Drawer {entry} title="운용 상태">
   {#snippet subtitle()}
-    P-10 미리보기 — 단계 2에서 완성 · ui.safety.v1 원문
+    P-10 · ui.safety.v1 + 러너 원천
     {#if safety.env}· 생성 {kstStamp(safety.env.generated_at, now.ms)}{/if}
   {/snippet}
 
@@ -104,6 +109,41 @@
     {#if d.blank_reason}<p class="blank">빈 값 사유 — {d.blank_reason}</p>{/if}
   {/if}
 
+  {#if rt}
+    <h3 class="rt-h">Rust 러너 · 감독기</h3>
+    {#if rt.runtime_source.status !== 'READY'}<p class="blank"><Term domain="runtimeSource" code={rt.runtime_source.status} /> — {rt.runtime_source.blank_reason ?? '사유 미제공'}</p>{/if}
+    <dl class="kv">
+      {#each rt.supervisors as s (s.state_dir)}
+        <div>
+          <dt>감독기</dt>
+          <dd>
+            {#if s.phase}<Term domain="supervisorPhase" code={s.phase} />{:else}—{/if} · 문서 <span class="mono">{s.status}</span>
+            {#if s.observed_at}· {kstStamp(s.observed_at, now.ms)} ({ago(s.observed_at, now.ms)}){/if}
+            {#if s.legacy_daemon_detected}· legacy 데몬 감지{/if}
+            {#if s.blank_reason}<span class="r">{' — '}{s.blank_reason}</span>{/if}
+          </dd>
+        </div>
+      {/each}
+      {#each rt.services as sv (sv.state_dir + sv.file)}
+        <div>
+          <dt><Term domain="service" code={sv.service ?? sv.file} /></dt>
+          <dd>
+            <Term domain="lifecycle" code={sv.lifecycle_state} empty="수명 상태 없음" />
+            · {sv.supervisor?.running === true ? '실행 중' : sv.supervisor?.running === false ? `멈춤${sv.supervisor.exit_code !== null ? `(코드 ${sv.supervisor.exit_code})` : ''}` : '실행 여부 모름'}
+            {#if sv.clock}· 시계 <Term domain="clock" code={sv.clock.status} />{/if}
+            {#if sv.new_risk_blocked === true}· 신규 위험 차단{/if}
+            {#if sv.broker_write_capable === false}· 브로커 쓰기 없음{/if}
+            {#if sv.fault}<span class="r">{' — 결함 '}{sv.fault}</span>{/if}
+            {#if sv.blank_reason}<span class="r">{' — '}{sv.blank_reason}</span>{/if}
+          </dd>
+        </div>
+      {/each}
+      {#each rt.leases as l (l.state_dir + l.db)}
+        <div><dt>쓰기 임대</dt><dd><span class="mono">{l.db}</span> · <Term domain="service" code={l.writer} /> · heartbeat {l.heartbeat_at ? `${kstStamp(l.heartbeat_at, now.ms)} (${ago(l.heartbeat_at, now.ms)})` : '—'}</dd></div>
+      {/each}
+    </dl>
+  {/if}
+
   {#snippet footer()}
     <div class="cmds">
       <button type="button" class="cmd" aria-disabled="true" use:tip={'운영 명령 계약 대기 — P-11(단계 8) 전에는 쓰기 없음'}>진입 정지/재개</button>
@@ -174,5 +214,12 @@
   .why {
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .rt-h {
+    margin: 20px 0 8px;
+    font-size: var(--fs-14);
+    font-weight: 600;
+    color: var(--ink);
   }
 </style>

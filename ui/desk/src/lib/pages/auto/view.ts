@@ -1,0 +1,135 @@
+/**
+ * 자동매매 국장·미장(§5.2 Z1–Z8) · 계좌 · 시스템의 화면 계산 — 표시 형식과 배치만 만든다(plan/UI.md §16).
+ * 값·판정은 만들지 않는다: 상태·사유·건수는 서버 값 그대로, 없는 값은 서버가 선언한 계약 공백(`gaps`)으로만 말한다.
+ * 여기서 하는 계산은 셋뿐이다 — 10진 문자열의 자릿수 표기, 받은 시각과 지금의 차이(남은 시간·경과), 가격 사다리 눈금의 위치(배치).
+ */
+import { say } from '../../glossary';
+import type { Gap, Lanes, PositionRow, RuntimeControl, RuntimeMarket, RuntimeSource } from '../../data/runtime';
+
+export type Tone = 'ok' | 'warn' | 'crit' | 'muted';
+
+/** 서버 10진 문자열(`"-15000.25"`) → 자릿수 구분 표기(`"−15,000.25"`). 숫자로 바꾸지 않는다(반올림 없음). */
+export function decimalText(value: string): string {
+  const negative = value.startsWith('-');
+  const body = negative ? value.slice(1) : value;
+  const [whole, fraction] = body.split('.');
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${negative ? '−' : ''}${grouped}${fraction !== undefined ? `.${fraction}` : ''}`;
+}
+
+/** 금액 + 통화(국장 원 · 미장 USD). 통화는 계좌 행의 값이다 — 시장으로 추정하지 않는다. */
+export function moneyText(value: string, currency: string | null): string {
+  const unit = currency === 'KRW' ? '원' : currency ?? '';
+  return unit === '원' ? `${decimalText(value)}원` : `${decimalText(value)}${unit ? ` ${unit}` : ''}`;
+}
+
+/** 부호 방향(10진 문자열) — 한국 관례 색(상승 빨강 · 하락 파랑)을 고르는 데만 쓴다. */
+export function decimalDirection(value: string | null): 'up' | 'down' | 'flat' | null {
+  if (value === null) return null;
+  if (/^-/.test(value) && /[1-9]/.test(value)) return 'down';
+  if (/[1-9]/.test(value)) return 'up';
+  return 'flat';
+}
+
+/** 공통 머리(`runtime_source`) 한 줄 — 서버 상태 그대로(READY = 청록 · NOT_READY = 호박 · NOT_CONFIGURED = 흐림). */
+export function sourceLine(src: RuntimeSource): { tone: Tone; text: string; tip: string } {
+  const gens = src.deployments
+    .map((d) => `runtime 세대 ${d.runtime.generation ?? '—'}/${d.runtime.expected_generation} · execution 세대 ${d.execution.generation ?? '—'}/${d.execution.expected_generation}`)
+    .join(' · ');
+  const status = say('runtimeSource', src.status, src.status);
+  const tone: Tone = src.status === 'READY' ? 'ok' : src.status === 'NOT_READY' ? 'warn' : 'muted';
+  const text = src.blank_reason ? `${status} — ${src.blank_reason}` : status;
+  return { tone, text, tip: [`원천 RUNTIME`, gens || '배포 없음', src.as_of_blank_reason].filter(Boolean).join(' · ') };
+}
+
+/** 노선도 역(Z3) — 서버가 준 순서 그대로, 이름만 사전으로. 종결 레인은 건수만(목록은 P-04 페이지). */
+export interface Station {
+  key: string;
+  label: string;
+  code: string;
+  count: number;
+  terminal: boolean;
+}
+
+export function stations(lanes: Lanes): Station[] {
+  const open = lanes.open.map((l) => ({
+    key: l.entry_state ? `${l.state}:${l.entry_state}` : l.state,
+    label: l.entry_state ? say('entryState', l.entry_state, l.entry_state) : say('candidateState', l.state, l.state),
+    code: l.entry_state ? `${l.state} · ${l.entry_state}` : l.state,
+    count: l.count,
+    terminal: false,
+  }));
+  const closed = lanes.closed.map((l) => ({
+    key: `CLOSED:${l.terminal_reason}`,
+    label: say('terminal', l.terminal_reason, l.terminal_reason),
+    code: `CLOSED · ${l.terminal_reason}`,
+    count: l.count,
+    terminal: true,
+  }));
+  return [...open, ...closed];
+}
+
+/** 만료까지 남은 시간(받은 만료 시각 − 지금). 지난 만료는 "만료 시각 지남" — 판정은 러너가 한다(종결 레인으로 옮김). */
+export function untilText(iso: string | null, now: number): string {
+  if (iso === null) return '—';
+  const ms = Date.parse(iso) - now;
+  if (ms <= 0) return '만료 시각 지남';
+  const min = Math.floor(ms / 60_000);
+  if (min < 60) return `${min}분 남음`;
+  const hr = Math.floor(min / 60);
+  if (hr < 48) return `${hr}시간 ${min % 60}분 남음`;
+  return `${Math.floor(hr / 24)}일 ${hr % 24}시간 남음`;
+}
+
+/** 서버가 선언한 계약 공백 하나(없으면 null — 화면이 공백을 지어내지 않는다). */
+export function gapOf(gaps: readonly Gap[], field: string): Gap | null {
+  return gaps.find((g) => g.field === field) ?? null;
+}
+
+/**
+ * 가격 사다리 눈금(Z5) — 러너 포지션이 가진 가격(최초 손절 · 현재 손절 · 평단 · 기준가)만 한 줄 위에 놓는다. 위치는 그 가격들의
+ * 최소·최대 사이의 비율(배치일 뿐 값이 아니다). 가격이 하나뿐이면 가운데. "본전 보호" 같은 이름표는 러너가 게시하지 않으므로
+ * 붙이지 않는다(눈금 위치로만 보인다).
+ */
+export interface LadderMark {
+  key: 'initial_stop' | 'stop' | 'avg' | 'mark';
+  label: string;
+  value: string;
+  pos: number;
+}
+
+function asNumber(s: string): number {
+  return Number(s);
+}
+
+export function ladder(p: PositionRow): LadderMark[] {
+  const raw: { key: LadderMark['key']; label: string; value: string | null }[] = [
+    { key: 'initial_stop', label: '최초 손절', value: p.initial_stop },
+    { key: 'stop', label: '손절', value: p.stop },
+    { key: 'avg', label: '평단', value: p.avg_price },
+    { key: 'mark', label: '기준가', value: p.mark },
+  ];
+  const known = raw.filter((r): r is { key: LadderMark['key']; label: string; value: string } => r.value !== null);
+  const values = known.map((r) => asNumber(r.value));
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  return known.map((r) => ({
+    key: r.key,
+    label: r.label,
+    value: r.value,
+    pos: hi === lo ? 0.5 : (asNumber(r.value) - lo) / (hi - lo),
+  }));
+}
+
+/** Z1 의 시장 몫(KILL · 진입 정지) — 러너 제어 기록 그대로. 기록이 없으면 서버가 "제어 기록 없음"을 사유로 준다. */
+export function controlLine(control: RuntimeControl | null, reason: string | null): { tone: Tone; text: string; tip: string | null } {
+  if (control === null) return { tone: 'muted', text: '제어 상태 모름', tip: reason };
+  if (control.kill.engaged === true) {
+    return { tone: 'crit', text: `KILL 작동${control.kill.reason ? ` — ${control.kill.reason}` : ''}`, tip: control.kill.actor ? `작동 주체 ${control.kill.actor}` : null };
+  }
+  if (control.paused === true) return { tone: 'warn', text: '신규 진입 정지(보유 관리는 계속)', tip: control.blank_reason };
+  if (control.kill.engaged === null || control.paused === null) return { tone: 'muted', text: '제어 상태 일부 모름', tip: control.blank_reason };
+  return { tone: 'ok', text: 'KILL 해제 · 신규 진입 개방', tip: control.blank_reason };
+}
+
+export const MARKET_WORD: Record<RuntimeMarket, string> = { KR: '국장', US: '미장' };

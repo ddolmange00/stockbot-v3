@@ -1,0 +1,881 @@
+<script lang="ts">
+  /**
+   * 자동매매 국장/미장 — plan/UI.md §5.2 Z1–Z8, 원천 = §16 `ui.runtime_auto.v1`(Rust Shadow 러너 · 읽기 전용).
+   * 두 시장이 같은 배치·같은 깊이(시장 값만 다르다). 화면은 서버 값을 그린다 — 현재가·손익·R·리스크 예산·슬리브 성과처럼
+   * 러너가 게시하지 않는 값은 서버가 선언한 계약 공백(`gaps`) 줄로만 말한다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
+   * 사유를 보인다(0·빈 목록으로 바꾸지 않음). 운영 명령 단추는 자리만(P-11 계약 전 비활성 — 쓰기 0).
+   */
+  import { demandTopics, desk } from '../../data/client.svelte';
+  import type { RuntimeTopicId } from '../../data/protocol';
+  import type { CandidateRow, NoTradeReason, RuntimeAutoEnvelope, RuntimeMarket, TimelineRow } from '../../data/runtime';
+  import { ago, kstStamp } from '../../format';
+  import { say } from '../../glossary';
+  import { now } from '../../now.svelte';
+  import { overlays } from '../../shell/overlay.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
+  import Term from '../../widgets/Term.svelte';
+  import RowDefects from '../brief/RowDefects.svelte';
+  import TopicBody from '../brief/TopicBody.svelte';
+  import Section from './Section.svelte';
+  import { MARKET_WORD, controlLine, decimalDirection, decimalText, gapOf, ladder, moneyText, sourceLine, stations, untilText, type Tone } from './view';
+
+  let { market }: { market: RuntimeMarket } = $props();
+
+  const topicId = $derived<RuntimeTopicId>(market === 'KR' ? 'runtimeAutoKr' : 'runtimeAutoUs');
+  $effect(() => demandTopics(`auto-${market}`, [topicId, 'runtimeSystem']));
+
+  const topic = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
+  const safety = $derived(desk.safety.env?.data ?? null);
+
+  const TIMELINE_FILTERS = ['ALL', 'CANDIDATE', 'NO_TRADE', 'FILL'] as const;
+  const TIMELINE_LABEL: Record<(typeof TIMELINE_FILTERS)[number], string> = { ALL: '전부', CANDIDATE: '후보 상태', NO_TRADE: '미진입', FILL: '체결' };
+  let timelineFilter = $state<(typeof TIMELINE_FILTERS)[number]>('ALL');
+
+  function openCandidate(row: { candidate_id: string }, event: Event) {
+    overlays.open('drawer', { type: 'runtimeCandidate', id: row.candidate_id }, { returnFocus: event.currentTarget as HTMLElement });
+  }
+
+  function runnerTone(alive: boolean | null | undefined): Tone {
+    return alive === true ? 'ok' : alive === false ? 'crit' : 'muted';
+  }
+
+  function timelineShown(rows: TimelineRow[]): TimelineRow[] {
+    return timelineFilter === 'ALL' ? rows : rows.filter((r) => r.kind === timelineFilter);
+  }
+
+  function asOf(env: RuntimeAutoEnvelope): string {
+    const at = env.data.runtime_source.as_of;
+    return at ? `러너 틱 ${kstStamp(at, now.ms)} (${ago(at, now.ms)})` : `러너 틱 기록 없음`;
+  }
+
+  function candidateName(r: { name: string | null; symbol: string | null; instrument_id: string }): string {
+    return r.name ?? r.symbol ?? r.instrument_id;
+  }
+
+  function maxCount(counts: { count: number }[]): number {
+    return Math.max(1, ...counts.map((c) => c.count));
+  }
+</script>
+
+<div class="desk" data-market={market}>
+  <TopicBody state={topic} topic={topicId}>
+    {#snippet skeleton()}<div class="sk"><SkLines lines={8} /></div>{/snippet}
+    {#snippet children(env)}
+      {@const d = env.data}
+      {@const src = sourceLine(d.runtime_source)}
+      {@const control = controlLine(d.control, d.account_blank_reason)}
+      {@const runner = safety?.runner ?? null}
+
+      <!-- 요약(맨 위): 원천 준비 상태 · 시장 미상 후보 -->
+      <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[market]} 러너 원천 · {src.text}</p>
+      {#if d.unattributed.count > 0}
+        <p class="note">시장 미상 후보 {d.unattributed.count}건 — 배포 설정 종목 목록에 없는 종목({d.unattributed.instruments.join(', ')})은 어느 시장 탭에도 세지 않는다</p>
+      {/if}
+
+      <div class="grid">
+        <!-- Z1 운용 상태 띠 -->
+        <div class="z1">
+          <Section id="{market}-z1" eyebrow="Z1" title="운용 상태" meta={{ tone: control.tone, text: control.text, tip: control.tip }}>
+            <button type="button" class="band" onclick={(e) => overlays.open('drawer', { type: 'safety' }, { returnFocus: e.currentTarget })}>
+              <span class="cell"><span class="k">운용</span><span class="v">{say('mode', safety?.mode, '모드 모름')}{safety?.order_capability === 'DISABLED' ? ' · 주문 없음' : ''}</span></span>
+              <span class="cell">
+                <span class="k">러너</span>
+                <span class="v tone-{runnerTone(runner?.alive)}" use:tip={runner?.blank_reason ?? null}>
+                  {runner?.alive === true ? '가동' : runner?.alive === false ? '정지' : '가동 여부 모름'}
+                  {#if runner?.source === 'RUST_RUNTIME'} · Rust{#if runner.lifecycle_state} · <Term domain="lifecycle" code={runner.lifecycle_state} />{/if}{/if}
+                </span>
+              </span>
+              <span class="cell"><span class="k">브로커 쓰기</span><span class="v">{runner?.broker_write_capable === false ? '없음(러너 보고)' : runner?.broker_write_capable === true ? '있음' : '모름'}</span></span>
+              <span class="cell"><span class="k">heartbeat</span><span class="v tnum">{runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초` : '—'}{runner?.last_check_at ? ` · 점검 ${kstStamp(runner.last_check_at, now.ms)}` : ''}</span></span>
+              <span class="cell"><span class="k">기준 시각</span><span class="v tnum" use:tip={d.runtime_source.as_of_blank_reason}>{asOf(env)}</span></span>
+            </button>
+            <div class="cmds">
+              <button type="button" class="cmd" aria-disabled="true" use:tip={'운영 명령 계약 대기 — P-11(단계 8) 전에는 쓰기 없음'}>진입 정지/재개</button>
+              <button type="button" class="cmd" aria-disabled="true" use:tip={'운영 명령 계약 대기 — P-11(단계 8) 전에는 쓰기 없음'}>KILL</button>
+            </div>
+          </Section>
+        </div>
+
+        <!-- Z2 오늘 판독줄 -->
+        <div class="z2">
+          <Section id="{market}-z2" eyebrow="Z2" title="오늘 판독줄" meta={d.today ? { tone: 'muted', text: `현지 날짜 ${d.today.date}` } : null}>
+            {#if d.account}
+              {@const a = d.account}
+              <dl class="readout">
+                <div><dt>현금</dt><dd class="tnum">{moneyText(a.cash, a.currency)}</dd></div>
+                <div><dt>예약</dt><dd class="tnum">{moneyText(a.reserved, a.currency)}</dd></div>
+                <div><dt>투입</dt><dd class="tnum">{moneyText(a.deployed, a.currency)}</dd></div>
+                <div><dt>누적 실현 손익</dt><dd class="tnum dir-{decimalDirection(a.realized_pnl)}">{moneyText(a.realized_pnl, a.currency)}</dd></div>
+                <div><dt>보유</dt><dd class="tnum">{d.positions?.length ?? '—'}</dd></div>
+                <div><dt>진입 대기</dt><dd class="tnum">{d.waiting?.length ?? '—'}</dd></div>
+                <div><dt>오늘 체결</dt><dd class="tnum" use:tip={d.today?.fills_blank_reason ?? null}>{d.today?.fills ? `매수 ${d.today.fills.buy} · 매도 ${d.today.fills.sell}` : '—'}</dd></div>
+                <div><dt>오늘 미진입</dt><dd class="tnum">{d.today?.no_trade_total ?? '—'}</dd></div>
+                <div><dt>시작 자본</dt><dd class="tnum">{moneyText(a.opening, a.currency)}</dd></div>
+              </dl>
+            {:else}
+              <p class="blank">Shadow 계좌 없음 — {d.account_blank_reason ?? '사유 미제공'}</p>
+            {/if}
+            <div class="gaps">
+              {#each ['today_realized_pnl', 'unrealized_pnl', 'risk_budget_used'] as field (field)}
+                {@const g = gapOf(d.gaps, field)}
+                {#if g}<ContractGap field={field === 'today_realized_pnl' ? '오늘 실현 손익' : field === 'unrealized_pnl' ? '평가 손익' : '리스크 예산 사용률'} reason={g.reason} compact />{/if}
+              {/each}
+            </div>
+          </Section>
+        </div>
+
+        <!-- Z3 파이프라인 노선도 -->
+        <div class="z3">
+          <Section id="{market}-z3" eyebrow="Z3" title="파이프라인 노선도" meta={d.lanes ? { tone: 'muted', text: `열린 후보 ${d.lanes.open_total} · 종결 ${d.lanes.closed_total}` } : null}>
+            {#if d.lanes}
+              {@const all = stations(d.lanes)}
+              <ol class="line" aria-label="열린 레인(커널 순서)">
+                {#each all.filter((s) => !s.terminal) as s (s.key)}
+                  <li>
+                    <button type="button" class="station" class:empty={s.count === 0} use:tip={`원 코드 ${s.code}`}
+                      onclick={(e) => overlays.open('drawer', { type: 'runtimeLane', market, lane: s.key }, { returnFocus: e.currentTarget })}>
+                      <span class="count tnum">{s.count}</span>
+                      <span class="name">{s.label}</span>
+                    </button>
+                  </li>
+                {/each}
+              </ol>
+              <p class="side-title">종결 레인 — 건수만(목록은 누르면 페이지 단위)</p>
+              <ul class="side">
+                {#each all.filter((s) => s.terminal) as s (s.key)}
+                  <li>
+                    <button type="button" class="side-btn" use:tip={`원 코드 ${s.code}`}
+                      onclick={(e) => overlays.open('drawer', { type: 'runtimeLane', market, lane: s.key }, { returnFocus: e.currentTarget })}>
+                      {s.label} <span class="tnum">{s.count}</span>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {:else}
+              <p class="blank">레인 — {d.candidates_blank_reason ?? '사유 미제공'}</p>
+            {/if}
+          </Section>
+        </div>
+
+        <!-- Z4 대기 목록 -->
+        <div class="z4">
+          <Section id="{market}-z4" eyebrow="Z4" title="대기 목록" meta={d.waiting ? { tone: 'muted', text: `시나리오 준비 ${d.waiting.length}건 · 만료 이른 순` } : null}>
+            {#if d.waiting}
+              {#if d.waiting.length === 0}
+                <p class="blank">시나리오가 붙은 대기 후보 없음</p>
+              {:else}
+                <div class="tbl-wrap">
+                  <table class="tbl">
+                    <thead><tr><th>종목</th><th>진입 상태</th><th class="num">진입가</th><th class="num">손절</th><th class="num">목표</th><th>만료까지</th></tr></thead>
+                    <tbody>
+                      {#each d.waiting as r (r.candidate_id)}
+                        {@render waitingRow(r)}
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+              <div class="gaps">
+                {#each [['current_price', '현재가'], ['entry_band', '진입 밴드'], ['entry_distance_pct', '진입까지 %']] as [field, label] (field)}
+                  {@const g = gapOf(d.gaps, field)}
+                  {#if g}<ContractGap field={label} reason={g.reason} compact />{/if}
+                {/each}
+              </div>
+              {#if d.observing && d.observing.length > 0}
+                <details class="observing">
+                  <summary>관찰 중 {d.observing.length}건 — 아직 시나리오 없음</summary>
+                  <ul>
+                    {#each d.observing as r (r.candidate_id)}
+                      <li>
+                        <button type="button" class="link" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
+                        <span class="sub"><Term domain="candidateState" code={r.state} /> · {r.strategy_id}@{r.strategy_version} · 발견 {r.created_at ? kstStamp(r.created_at, now.minute) : '—'}</span>
+                      </li>
+                    {/each}
+                  </ul>
+                </details>
+              {/if}
+            {:else}
+              <p class="blank">대기 — {d.candidates_blank_reason ?? '사유 미제공'}</p>
+            {/if}
+          </Section>
+        </div>
+
+        <!-- Z5 보유·관리 -->
+        <div class="z5">
+          <Section id="{market}-z5" eyebrow="Z5" title="보유·관리" meta={d.positions ? { tone: 'muted', text: `보유 ${d.positions.length} · 청산 완료 ${d.closed_positions ?? '—'}` } : null}>
+            {#if d.positions}
+              {#if d.positions.length === 0}
+                <p class="blank">열린 포지션 없음</p>
+              {:else}
+                <div class="tbl-wrap">
+                  <table class="tbl">
+                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">기준가</th><th class="num">손절(최초→현재)</th><th class="num">1R</th><th>단계</th><th>가격 사다리</th></tr></thead>
+                    <tbody>
+                      {#each d.positions as p (p.position_id)}
+                        {@const open = (e: Event) => overlays.open('drawer', { type: 'runtimePosition', id: p.position_id }, { returnFocus: e.currentTarget as HTMLElement })}
+                        <tr class="row">
+                          <td><button type="button" class="link nm" onclick={open}>{candidateName(p)}</button>{#if p.symbol}<span class="code mono">{p.symbol}</span>{/if}</td>
+                          <td><Term domain="sleeve" code={p.sleeve} /></td>
+                          <td class="num tnum">{decimalText(p.qty)}</td>
+                          <td class="num tnum">{decimalText(p.avg_price)}</td>
+                          <td class="num tnum" use:tip={'포지션이 마지막으로 반영한 기준가(시세 조회 아님)'}>{p.mark ? decimalText(p.mark) : '—'}</td>
+                          <td class="num tnum">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}</td>
+                          <td class="num tnum">{decimalText(p.initial_risk_1r)}</td>
+                          <td><Term domain="positionPhase" code={p.phase} /></td>
+                          <td class="ladder-cell">
+                            <span class="ladder" aria-label="가격 사다리">
+                              {#each ladder(p) as m (m.key)}
+                                <span class="mk mk-{m.key}" style:left="{m.pos * 100}%" use:tip={`${m.label} ${decimalText(m.value)}`}></span>
+                              {/each}
+                            </span>
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+              <div class="gaps">
+                {#each [['unrealized_pnl', '손익(원·R)'], ['current_price', '현재가']] as [field, label] (field)}
+                  {@const g = gapOf(d.gaps, field)}
+                  {#if g}<ContractGap field={label} reason={g.reason} compact />{/if}
+                {/each}
+              </div>
+            {:else}
+              <p class="blank">보유 — {d.positions_blank_reason ?? '사유 미제공'}</p>
+            {/if}
+          </Section>
+        </div>
+
+        <!-- Z6 왜 못 샀나 -->
+        <div class="z6">
+          <Section id="{market}-z6" eyebrow="Z6" title="왜 못 샀나" meta={d.no_trade ? { tone: 'muted', text: d.no_trade.date ? `${d.no_trade.date} · ${d.no_trade.total}건` : '기록 없음' } : null}>
+            {#if d.no_trade}
+              {@const nt = d.no_trade}
+              {#if nt.blank_reason}<p class="blank">{nt.blank_reason}</p>{/if}
+              <ul class="bars">
+                {#each nt.counts as c (c.reason)}
+                  {@const openReason = (e: Event) => overlays.open('drawer', { type: 'runtimeNoTrade', market, reason: c.reason as NoTradeReason }, { returnFocus: e.currentTarget as HTMLElement })}
+                  <li>
+                    <button type="button" class="bar-row" onclick={openReason} disabled={nt.date === null}>
+                      <span class="bar-label"><Term domain="noTrade" code={c.reason} /></span>
+                      <span class="bar-track"><span class="bar" style:width="{(c.count / maxCount(nt.counts)) * 100}%"></span></span>
+                      <span class="bar-n tnum">{c.count}</span>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+              {#if nt.date !== null}
+                <button type="button" class="link" onclick={(e) => overlays.open('drawer', { type: 'runtimeNoTrade', market, reason: null }, { returnFocus: e.currentTarget })}>그날 미진입 전부 →</button>
+              {/if}
+            {:else}
+              <p class="blank">미진입 — {d.candidates_blank_reason ?? '사유 미제공'}</p>
+            {/if}
+          </Section>
+        </div>
+
+        <!-- Z7 오늘 타임라인 -->
+        <div class="z7">
+          <Section id="{market}-z7" eyebrow="Z7" title="타임라인" meta={{ tone: 'muted', text: `최근 ${d.timeline.length}건 · 러너 사실만(후보 상태 · 미진입 · 체결)` }}>
+            <div class="chips" role="group" aria-label="유형">
+              {#each TIMELINE_FILTERS as f (f)}
+                <button type="button" class="chip" aria-pressed={timelineFilter === f} onclick={() => (timelineFilter = f)}>{TIMELINE_LABEL[f]}</button>
+              {/each}
+            </div>
+            {#if d.timeline.length === 0}
+              <p class="blank">러너 사실 기록 없음</p>
+            {:else}
+              <ol class="feed">
+                {#each timelineShown(d.timeline) as r, i (`${r.kind}-${r.at}-${i}`)}
+                  <li class="feed-row">
+                    <span class="t tnum">{kstStamp(r.at, now.minute)}</span>
+                    {#if r.kind === 'CANDIDATE'}
+                      <span class="kind">후보</span>
+                      <button type="button" class="link" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
+                      <span class="what"><Term domain="candidateState" code={r.state} />{#if r.terminal_reason} · <Term domain="terminal" code={r.terminal_reason} />{/if}</span>
+                    {:else if r.kind === 'NO_TRADE'}
+                      <span class="kind">미진입</span>
+                      <button type="button" class="link" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
+                      <span class="what">{#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each}</span>
+                    {:else}
+                      <span class="kind">체결</span>
+                      <span class="nm">{candidateName(r)}</span>
+                      <span class="what"><Term domain="side" code={r.side} /> {decimalText(r.qty)} @ {decimalText(r.price)} · 수수료 {decimalText(r.fee)}</span>
+                    {/if}
+                  </li>
+                {/each}
+              </ol>
+            {/if}
+          </Section>
+        </div>
+
+        <!-- Z8 슬리브 성과 · 검증 한 줄 -->
+        <div class="z8">
+          <Section id="{market}-z8" eyebrow="Z8" title="성과 · 결정 기록" action={{ href: '/auto/review', label: '복기·검증 →' }}>
+            {@const g = gapOf(d.gaps, 'sleeve_performance')}
+            {#if g}<ContractGap field="슬리브 성과" reason={g.reason} compact />{/if}
+            {#if d.tape}
+              {#if d.tape.runs.length === 0}
+                <p class="blank">이 계좌의 결정 기록(run) 없음</p>
+              {:else}
+                <ul class="runs">
+                  {#each d.tape.runs as run (run.run_id)}
+                    <li>
+                      <span class="mono">{run.run_id}</span> · <Term domain="replayMode" code={run.replay_mode} /> · 링크 {run.link_count}
+                      {#if run.last_kind} · 마지막 <Term domain="tapeKind" code={run.last_kind} />{/if}
+                      · {run.sealed_at ? `봉인 ${kstStamp(run.sealed_at, now.minute)}` : '열림'}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            {:else}
+              <p class="blank">결정 기록 — {d.account_blank_reason ?? '계좌 없음'}</p>
+            {/if}
+          </Section>
+        </div>
+      </div>
+
+      {#if d.row_defects.length}
+        <details class="defects">
+          <summary>러너 DB 에서 읽지 못한 행 {d.row_defects.length}건 제외</summary>
+          <ul>{#each d.row_defects as x, i (i)}<li class="mono">{x.table} · {x.key} — {x.reason}</li>{/each}</ul>
+        </details>
+      {/if}
+      <RowDefects defects={d.defects} cuts={d.cuts} />
+    {/snippet}
+  </TopicBody>
+</div>
+
+{#snippet waitingRow(r: CandidateRow)}
+  {@const open = (e: Event) => openCandidate(r, e)}
+  <tr class="row">
+    <td>
+      <button type="button" class="link nm" onclick={open}>{candidateName(r)}</button>{#if r.symbol}<span class="code mono">{r.symbol}</span>{/if}
+      <span class="sub">{r.strategy_id}@{r.strategy_version}{#if r.family} · <Term domain="family" code={r.family.family} />{/if}</span>
+    </td>
+    <td><Term domain="entryState" code={r.entry_state} /></td>
+    <td class="num tnum">{r.scenario ? decimalText(r.scenario.entry) : '—'}</td>
+    <td class="num tnum">{r.scenario?.stop ? decimalText(r.scenario.stop) : '—'}</td>
+    <td class="num tnum">{r.scenario?.target ? decimalText(r.scenario.target) : '—'}</td>
+    <td class="tnum" use:tip={r.scenario?.expiry_at ? `만료 ${kstStamp(r.scenario.expiry_at, now.minute)}` : null}>{untilText(r.scenario?.expiry_at ?? null, now.minute)}</td>
+  </tr>
+{/snippet}
+
+<style>
+  .desk {
+    display: grid;
+    gap: var(--sp-16);
+    min-width: 0;
+  }
+
+  .sk {
+    max-width: 720px;
+  }
+
+  .source {
+    font-size: var(--fs-14);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .source .dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 8px;
+    border-radius: 50%;
+    background: var(--ink3);
+    vertical-align: 1px;
+  }
+
+  .source.tone-ok .dot {
+    background: var(--ok);
+  }
+
+  .source.tone-warn {
+    color: var(--warn);
+  }
+
+  .source.tone-warn .dot {
+    background: var(--warn);
+  }
+
+  .note {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    column-gap: var(--sp-24);
+    row-gap: var(--sp-32);
+  }
+
+  .z1,
+  .z2 {
+    grid-column: span 12;
+  }
+
+  .z3,
+  .z7 {
+    grid-column: span 7;
+  }
+
+  .z4,
+  .z8 {
+    grid-column: span 5;
+  }
+
+  .z5 {
+    grid-column: span 8;
+  }
+
+  .z6 {
+    grid-column: span 4;
+  }
+
+  @media (max-width: 1100px) {
+    .grid > div {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .band {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 28px;
+    width: 100%;
+    padding: 0;
+    text-align: left;
+    background: none;
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .cell {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .k {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .v {
+    font-size: var(--fs-15);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .tone-ok {
+    color: var(--ok);
+  }
+
+  .tone-crit {
+    color: var(--crit);
+  }
+
+  .tone-warn {
+    color: var(--warn);
+  }
+
+  .tone-muted {
+    color: var(--ink3);
+  }
+
+  .cmds {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .cmd {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: var(--r-chip);
+    padding: 4px 10px;
+    cursor: not-allowed;
+  }
+
+  .readout {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 28px;
+    margin: 0;
+  }
+
+  .readout div {
+    display: grid;
+    gap: 2px;
+  }
+
+  .readout dt {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .readout dd {
+    margin: 0;
+    font-size: var(--fs-16);
+    color: var(--ink);
+  }
+
+  .dir-up {
+    color: var(--up);
+  }
+
+  .dir-down {
+    color: var(--down);
+  }
+
+  .gaps {
+    display: grid;
+    gap: 2px;
+    margin-top: 10px;
+  }
+
+  .blank {
+    font-size: var(--fs-14);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  .line li {
+    position: relative;
+    flex: 1 1 88px;
+    min-width: 88px;
+  }
+
+  .line li::before {
+    content: '';
+    position: absolute;
+    top: 13px;
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: var(--line2);
+  }
+
+  .station {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 0 4px 6px;
+    background: none;
+    border: 0;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .station .count {
+    display: grid;
+    place-items: center;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 6px;
+    font: 600 var(--fs-13) / 1 var(--f-mono);
+    background: var(--bg);
+    border: 1px solid var(--ink2);
+    border-radius: 14px;
+  }
+
+  .station.empty .count {
+    border-color: var(--line2);
+    color: var(--ink3);
+  }
+
+  .station .name {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
+  .side-title {
+    margin-top: 14px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .side {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    padding: 0;
+    margin: 6px 0 0;
+    list-style: none;
+  }
+
+  .side-btn,
+  .link {
+    padding: 0;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    background: none;
+    border: 0;
+    border-bottom: 1px solid transparent;
+    cursor: pointer;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .side-btn:hover,
+  .link:hover {
+    color: var(--ink);
+    border-bottom-color: var(--line2);
+  }
+
+  .tbl-wrap {
+    overflow-x: auto;
+  }
+
+  .tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-14);
+  }
+
+  .tbl th {
+    padding: 0 8px 8px 0;
+    font-size: var(--fs-12);
+    font-weight: 500;
+    color: var(--ink3);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .tbl td {
+    padding: 8px 8px 8px 0;
+    border-top: 1px solid var(--line);
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  .tbl .num {
+    text-align: right;
+  }
+
+  .row:hover td,
+  .row:focus-within td {
+    background: var(--s1);
+  }
+
+  .nm {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .code {
+    margin-left: 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .sub {
+    display: block;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .ladder-cell {
+    min-width: 96px;
+  }
+
+  .ladder {
+    position: relative;
+    display: block;
+    height: 14px;
+    margin-top: 4px;
+    border-bottom: 1px solid var(--line2);
+  }
+
+  .mk {
+    position: absolute;
+    bottom: -4px;
+    width: 7px;
+    height: 7px;
+    margin-left: -3px;
+    border-radius: 50%;
+    background: var(--ink2);
+  }
+
+  .mk-initial_stop {
+    background: transparent;
+    border: 1px solid var(--ink3);
+  }
+
+  .mk-stop {
+    background: var(--crit);
+  }
+
+  .mk-avg {
+    background: var(--ink);
+  }
+
+  .mk-mark {
+    background: var(--accent);
+  }
+
+  .observing {
+    margin-top: 14px;
+    font-size: var(--fs-13);
+  }
+
+  .observing summary {
+    cursor: pointer;
+    color: var(--ink2);
+  }
+
+  .observing ul {
+    display: grid;
+    gap: 6px;
+    padding: 0;
+    margin: 8px 0 0;
+    list-style: none;
+  }
+
+  .bars {
+    display: grid;
+    gap: 2px;
+    padding: 0;
+    margin: 0 0 8px;
+    list-style: none;
+  }
+
+  .bar-row {
+    display: grid;
+    grid-template-columns: minmax(0, 11em) minmax(0, 1fr) 3ch;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 24px;
+    padding: 0;
+    background: none;
+    border: 0;
+    color: var(--ink);
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .bar-row:disabled {
+    cursor: default;
+  }
+
+  .bar-label {
+    font-size: var(--fs-13);
+    overflow-wrap: anywhere;
+  }
+
+  .bar-track {
+    height: 8px;
+    background: var(--s2);
+    border-radius: 4px;
+  }
+
+  .bar {
+    display: block;
+    height: 100%;
+    background: var(--ink2);
+    border-radius: 4px;
+  }
+
+  .bar-n {
+    font-size: var(--fs-13);
+    text-align: right;
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .chip {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 3px 10px;
+    cursor: pointer;
+  }
+
+  .chip[aria-pressed='true'] {
+    color: var(--ink);
+    border-color: var(--ink2);
+  }
+
+  .feed {
+    display: grid;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  .feed-row {
+    display: grid;
+    grid-template-columns: 9ch 5ch minmax(0, auto) minmax(0, 1fr);
+    align-items: baseline;
+    gap: 10px;
+    padding: 7px 0;
+    border-top: 1px solid var(--line);
+    font-size: var(--fs-13);
+  }
+
+  .feed-row .t {
+    color: var(--ink3);
+  }
+
+  .feed-row .kind {
+    color: var(--ink3);
+    font-size: var(--fs-12);
+  }
+
+  .feed-row .what {
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  @container (max-width: 420px) {
+    .feed-row {
+      grid-template-columns: 9ch minmax(0, 1fr);
+    }
+  }
+
+  .runs {
+    display: grid;
+    gap: 6px;
+    padding: 0;
+    margin: 8px 0 0;
+    list-style: none;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .defects {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+</style>

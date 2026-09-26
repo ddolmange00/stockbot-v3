@@ -1,0 +1,203 @@
+/**
+ * §16 러너 원천 가드 · 화면 계산.
+ * 입력은 손으로 쓴 예제가 아니라 Rust 생산자 골든(rust/stock-host/tests/fixtures/runtime/golden — 실제 쓰기 경로로 채운 상태 폴더를
+ * 읽기 전용 어댑터로 읽은 값)이다. 생산자 출력이 계약에서 벗어나면 여기서 먼저 깨진다.
+ */
+import { describe, expect, it } from 'vitest';
+import { GOLDEN_RUNNER_RUST, fixtureRuntime, fixtureTopic } from '../fixtures/index';
+import { contentFromDrawerKey, drawerKey } from '../shell/overlay.svelte';
+import { decimalText, ladder, stations, untilText } from '../pages/auto/view';
+import { ContractError, parseSafety } from './contracts';
+import { RUNTIME_TOPICS, topicForWs } from './protocol';
+import {
+  CANDIDATE_STATES,
+  ENTRY_STATES,
+  NO_TRADE_REASONS,
+  TERMINAL_REASONS,
+  parseRuntimeAccount,
+  parseRuntimeAuto,
+  parseRuntimeDetail,
+  parseRuntimeHealth,
+  runtimePath,
+  type RuntimeRequest,
+} from './runtime';
+
+// eslint 없는 테스트 전용 느슨한 모양 — 골든 복사본을 고쳐 가드가 거부하는지 본다.
+type Loose = Record<string, any>;
+
+const raw = (id: (typeof RUNTIME_TOPICS)[number]): Loose => structuredClone(fixtureTopic('a', id)) as Loose;
+
+function contractPath(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof ContractError) return e.path;
+    throw e;
+  }
+  throw new Error('ContractError 가 나지 않음');
+}
+
+describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊이)', () => {
+  it('자동매매 국장·미장 — 원천 RUNTIME · 세대 9/5 · 레인은 커널 어휘 순서 · 자본은 그 시장 계좌만', () => {
+    for (const [id, market, currency] of [
+      ['runtimeAutoKr', 'KR', 'KRW'],
+      ['runtimeAutoUs', 'US', 'USD'],
+    ] as const) {
+      const d = parseRuntimeAuto(raw(id)).data;
+      expect(d.market).toBe(market);
+      expect(d.runtime_source.kind).toBe('RUNTIME');
+      expect(d.runtime_source.status).toBe('READY');
+      expect(d.runtime_source.deployments[0].runtime.generation).toBe(9);
+      expect(d.runtime_source.deployments[0].execution.generation).toBe(5);
+      expect(d.account?.currency).toBe(currency);
+      expect(d.lanes?.open.map((l) => l.state)).toEqual(['DISCOVERED', 'OBSERVING', ...ENTRY_STATES.map(() => 'SCENARIO_READY')]);
+      expect(d.lanes?.closed.map((l) => l.terminal_reason)).toEqual([...TERMINAL_REASONS]);
+      expect(d.no_trade?.counts.map((c) => c.reason)).toEqual([...NO_TRADE_REASONS]);
+      expect(d.waiting?.length).toBe(1);
+      expect(d.positions?.length).toBe(1);
+      expect(d.defects).toEqual([]);
+      // 러너가 게시하지 않는 값은 서버가 공백으로 선언한다(화면이 만들지 않는다).
+      expect(d.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['current_price', 'unrealized_pnl', 'sleeve_performance']));
+    }
+  });
+
+  it('계좌 · 시스템 · 요청 때 읽는 네 모델', () => {
+    expect(parseRuntimeAccount(raw('runtimeAccountKr')).data.fills?.length).toBe(1);
+    expect(parseRuntimeAccount(raw('runtimeAccountUs')).data.fills).toEqual([]);
+    const health = parseRuntimeHealth(raw('runtimeSystem')).data;
+    expect(health.services.map((s) => s.service)).toEqual(['STOCK_EXECD', 'STOCK_RUNTIME', 'STOCK_SURFACE']);
+    expect(health.gaps.map((g) => g.field)).toContain('collector');
+    const requests: RuntimeRequest[] = [
+      { kind: 'lane', market: 'KR', lane: 'CLOSED', offset: 0, limit: 50 },
+      { kind: 'candidate', id: 'KR:005930:W01@1.0.0:base-1:DAYS:1' },
+      { kind: 'position', id: 'KR-ACCT-1:lot-kr-1' },
+      { kind: 'noTrade', market: 'US', reason: null, date: null, offset: 0, limit: 50 },
+    ];
+    for (const req of requests) {
+      const golden = fixtureRuntime('a', req);
+      expect(golden, req.kind).not.toBeNull();
+      expect(parseRuntimeDetail(req.kind, structuredClone(golden)).schema).toMatch(/^ui\.runtime_/);
+    }
+  });
+
+  it('주제 topic 이름 = 서버 hub 의 이름(runtime_auto_kr · … · runtime_system)', () => {
+    expect(topicForWs('runtime_auto_kr')).toBe('runtimeAutoKr');
+    expect(topicForWs('runtime_account_us')).toBe('runtimeAccountUs');
+    expect(topicForWs('runtime_system')).toBe('runtimeSystem');
+  });
+});
+
+describe('모르는 값은 null 로 남는다(0·빈 목록으로 바꾸지 않음)', () => {
+  it('NOT_READY 의 구획 = null + 사유 — 가드는 그대로 둔다', () => {
+    const r = raw('runtimeAutoKr');
+    r.data.runtime_source.status = 'NOT_READY';
+    r.data.runtime_source.blank_reason = 'runtime.sqlite 세대 8 — 이 표면은 세대 9 만 읽음';
+    for (const key of ['lanes', 'waiting', 'observing', 'no_trade', 'positions', 'account']) r.data[key] = null;
+    const d = parseRuntimeAuto(r).data;
+    expect(d.lanes).toBeNull();
+    expect(d.waiting).toBeNull();
+    expect(d.positions).toBeNull();
+    expect(d.account).toBeNull();
+  });
+
+  it('원천 종류가 RUNTIME 이 아니거나 금액이 숫자로 오면 계약 불일치', () => {
+    const wrongKind = raw('runtimeAutoUs');
+    wrongKind.data.runtime_source.kind = 'LEGACY_IMPORT';
+    expect(contractPath(() => parseRuntimeAuto(wrongKind))).toBe('$.data.runtime_source.kind');
+    const numeric = raw('runtimeAccountKr');
+    numeric.data.account.cash = 9969950;
+    expect(contractPath(() => parseRuntimeAccount(numeric))).toBe('$.data.account.cash');
+    const noGaps = raw('runtimeAutoKr');
+    delete noGaps.data.gaps;
+    expect(contractPath(() => parseRuntimeAuto(noGaps))).toBe('$.data.gaps');
+  });
+
+  it('계약 밖 상태의 행 하나는 그 행만 빠지고 사유가 남는다', () => {
+    const r = raw('runtimeAutoKr');
+    r.data.waiting.push({ ...r.data.waiting[0], candidate_id: 'bad', state: 'WATCHING' });
+    const d = parseRuntimeAuto(r).data;
+    expect(d.waiting?.map((w) => w.candidate_id)).not.toContain('bad');
+    expect(d.defects).toHaveLength(1);
+    expect(d.defects[0].id).toBe('bad');
+    expect(CANDIDATE_STATES).not.toContain('WATCHING');
+  });
+});
+
+describe('ui.safety.v1 runner — Rust 러너 판정', () => {
+  it('Rust 러너 블록(골든)은 원천·수명 상태·배포별 판정을 싣고, legacy 골든은 원천 없음(null)', () => {
+    const legacy = structuredClone(fixtureTopic('a', 'safety')) as Loose;
+    expect(parseSafety(legacy).data.runner?.source).toBeNull();
+    const rust = structuredClone(fixtureTopic('a', 'safety')) as Loose;
+    rust.data.runner = structuredClone(GOLDEN_RUNNER_RUST);
+    const runner = parseSafety(rust).data.runner;
+    expect(runner?.source).toBe('RUST_RUNTIME');
+    expect(runner?.alive).toBe(true);
+    expect(runner?.watchdog_verdict).toBeNull();
+    expect(runner?.deployments).toHaveLength(1);
+  });
+});
+
+describe('주소 · 드로어 키', () => {
+  it('요청 주소는 id 의 : 와 @ 를 인코딩한다', () => {
+    expect(runtimePath({ kind: 'candidate', id: 'KR:005930:W01@1.0.0:base-1:DAYS:1' })).toBe(
+      '/api/v1/runtime/candidate?id=KR%3A005930%3AW01%401.0.0%3Abase-1%3ADAYS%3A1',
+    );
+    expect(runtimePath({ kind: 'noTrade', market: 'KR', reason: 'CAPITAL_DENY', date: '2026-09-28', offset: 50, limit: 50 })).toBe(
+      '/api/v1/runtime/no-trade?market=KR&reason=CAPITAL_DENY&date=2026-09-28&offset=50&limit=50',
+    );
+  });
+
+  it('러너 드로어는 주소(?d=)로 복원된다 — 후보 id 의 : 를 포함해서', () => {
+    for (const content of [
+      { type: 'runtimeCandidate', id: 'KR:005930:W01@1.0.0:base-1:DAYS:1' },
+      { type: 'runtimePosition', id: 'KR-ACCT-1:lot-kr-1' },
+      { type: 'runtimeLane', market: 'US', lane: 'SCENARIO_READY:WATCH' },
+      { type: 'runtimeNoTrade', market: 'KR', reason: null },
+      { type: 'runtimeNoTrade', market: 'US', reason: 'DATA_NOT_READY' },
+    ] as const) {
+      const key = drawerKey(content);
+      expect(key).not.toBeNull();
+      expect(contentFromDrawerKey(key as string)).toEqual(content);
+    }
+    expect(contentFromDrawerKey('rl:JP:CLOSED')).toBeNull();
+  });
+});
+
+describe('화면 계산 — 표기와 배치만', () => {
+  it('10진 문자열은 자릿수만 구분한다(반올림·부동소수 변환 없음)', () => {
+    expect(decimalText('20000000')).toBe('20,000,000');
+    expect(decimalText('-15000.25')).toBe('−15,000.25');
+    expect(decimalText('0.000001')).toBe('0.000001');
+    expect(decimalText('123456789012345678.99')).toBe('123,456,789,012,345,678.99');
+  });
+
+  it('노선도 역 = 서버 순서 그대로(열린 7 + 종결 6), 이름만 사전', () => {
+    const lanes = parseRuntimeAuto(raw('runtimeAutoKr')).data.lanes;
+    if (!lanes) throw new Error('lanes');
+    const s = stations(lanes);
+    expect(s.map((x) => x.key)).toEqual([
+      'DISCOVERED',
+      'OBSERVING',
+      ...ENTRY_STATES.map((e) => `SCENARIO_READY:${e}`),
+      ...TERMINAL_REASONS.map((t) => `CLOSED:${t}`),
+    ]);
+    expect(s.find((x) => x.key === 'SCENARIO_READY:WATCH')?.label).toBe('진입 감시');
+    expect(s.filter((x) => x.terminal)).toHaveLength(6);
+  });
+
+  it('가격 사다리 = 포지션이 가진 가격만, 위치는 최소·최대 사이 비율', () => {
+    const p = parseRuntimeAuto(raw('runtimeAutoKr')).data.positions?.[0];
+    if (!p) throw new Error('position');
+    const marks = ladder(p);
+    expect(marks.map((m) => m.key)).toEqual(['initial_stop', 'stop', 'avg']);
+    expect(marks.find((m) => m.key === 'avg')?.pos).toBe(1);
+    expect(marks.find((m) => m.key === 'stop')?.pos).toBe(0);
+  });
+
+  it('만료까지 = 받은 만료 시각 − 지금(지난 만료는 판정하지 않고 "지남"만)', () => {
+    const at = Date.parse('2026-09-28T01:00:00Z');
+    expect(untilText('2026-09-28T03:30:00Z', at)).toBe('2시간 30분 남음');
+    expect(untilText('2026-09-27T00:00:00Z', at)).toBe('만료 시각 지남');
+    expect(untilText(null, at)).toBe('—');
+  });
+});

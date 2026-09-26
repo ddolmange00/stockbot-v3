@@ -154,6 +154,21 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
   레이아웃 이동을 확인 스크립트가 재현하는 용도. 값 칸은 골격과 같은 최소 높이(생산 모양 행 수)라 받은 행이 적거나 공백 사유여도
   칸이 줄지 않는다.
 
+## 자동매매 국장·미장 · 계좌 · 시스템 (§5.2 · §5.5 · §5.6 · §16 러너 원천 배선)
+
+- 원천 = Rust Shadow 러너(`stock-surface serve --runtime-state <dir> --shadow-config <path>`, 읽기 전용). 봉투 `source.kind` 는
+  `RUNTIME`, 모든 모델의 첫 키 `runtime_source`(상태 READY·NOT_READY·NOT_CONFIGURED · as-of = 러너 틱 기록 · 읽은 세대) — 화면 맨 위
+  한 줄로. 주제(요구되는 동안만): `runtimeAutoKr`·`runtimeAutoUs`(Z1–Z8) · `runtimeAccountKr`·`runtimeAccountUs`(계좌 Shadow 장부) ·
+  `runtimeSystem`(시스템 · P-10). WS topic = `runtime_auto_kr` … `runtime_system`.
+- 요청 때 읽는 넷(주제 아님, `requestRuntime`): P-02 후보·시나리오 · P-03 포지션 · P-04 레인(50건씩) · P-05 미진입(날짜·사유, 50건씩)
+  — `shell/overlays/RuntimeDrawer.svelte`(처음 열 때 받음), 주소 `?d=rc:<id>`·`rp:<id>`·`rl:<시장>:<레인>`·`rn:<시장>:<사유|ALL>`.
+- 가드(`data/runtime.ts`): 금액·가격·수량은 서버 10진 문자열 그대로(숫자로 바꾸지 않음 — 표기는 `pages/auto/view.ts decimalText`),
+  NOT_READY 의 구획 = null(빈 목록 아님) + 형제 키 `*_blank_reason`, 러너 문서 원문(관리 메모·사다리·경보 증거)은 구조 렌더러.
+- 러너가 게시하지 않는 값(현재가 · 진입 밴드 · 진입까지 % · 평가 손익 · R · 리스크 예산 · 슬리브 성과 · Toss 실계좌)은 서버가 싣는
+  `gaps[]` 를 계약 공백 줄로만 그린다. 화면 계산은 셋뿐 — 자릿수 표기 · 만료까지 남은 시간 · 가격 사다리 눈금 위치(배치).
+- FIXTURE 모드와 vitest 는 `rust/stock-host/tests/fixtures/runtime/golden/*.json`(실제 쓰기 경로로 채운 상태 폴더를 어댑터로 읽은
+  값)을 쓴다. 요청 때 읽는 넷의 골든은 한 건씩(국장 종결 레인 · 국장 대기 후보 · 국장 포지션 · 미장 미진입).
+
 ## 키보드
 
 `1`–`7` 페이지 · `[` `]` 서브탭 이전/다음 · `/` 또는 `Ctrl K` 검색 캡슐 펼침 · `Esc` 가장 위 오버레이 닫기.

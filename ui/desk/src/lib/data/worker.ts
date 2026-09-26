@@ -14,6 +14,7 @@
  *   예제로 대체하는 경로도 없다.
  */
 import { parseMarketContext } from './market_context';
+import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import {
   parseAutomation,
   parseBriefing,
@@ -39,6 +40,7 @@ import {
 } from './contracts';
 import {
   BRIEF_TOPICS,
+  DEMAND_TOPICS,
   FALLBACK_POLL_MS,
   HEALTH_POLL_MS,
   REQUEST_TIMEOUT_MS,
@@ -53,6 +55,7 @@ import {
   planWsMessage,
   reportPath,
   type BriefTopicId,
+  type DemandTopicId,
   type DictionaryMeta,
   type FactsOutcome,
   type FactsRequest,
@@ -61,6 +64,7 @@ import {
   type FromWorker,
   type ReportOutcome,
   type ReportRequest,
+  type RuntimeOutcome,
   type ToWorker,
   type TopicEnvelopes,
   type TopicId,
@@ -91,19 +95,28 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   candidates: parseCandidates,
   sessionReports: parseSessionReportIndex,
   marketContext: parseMarketContext,
+  runtimeAutoKr: parseRuntimeAuto,
+  runtimeAutoUs: parseRuntimeAuto,
+  runtimeAccountKr: parseRuntimeAccount,
+  runtimeAccountUs: parseRuntimeAccount,
+  runtimeSystem: parseRuntimeHealth,
 };
 
-/** 지금 페이지가 요구하는 브리핑 주제. */
-let demanded = new Set<BriefTopicId>();
+/** 지금 페이지가 요구하는 주제(§15 브리핑 · §16 러너 원천). */
+let demanded = new Set<DemandTopicId>();
 
 function isBriefTopic(id: TopicId): id is BriefTopicId {
   return (BRIEF_TOPICS as readonly TopicId[]).includes(id);
 }
 
-/** 받아야 하는 주제인가 — 셸 주제는 늘, 사전은 받기 시작한 뒤, 브리핑 주제는 요구되는 동안. */
+function isDemandTopic(id: TopicId): id is DemandTopicId {
+  return (DEMAND_TOPICS as readonly TopicId[]).includes(id);
+}
+
+/** 받아야 하는 주제인가 — 셸 주제는 늘, 사전은 받기 시작한 뒤, 브리핑·러너 주제는 요구되는 동안. */
 function wanted(id: TopicId): boolean {
   if (id === 'symbolDictionary') return runtime.symbolDictionary.started;
-  if (isBriefTopic(id)) return demanded.has(id);
+  if (isDemandTopic(id)) return demanded.has(id);
   return true;
 }
 
@@ -651,6 +664,32 @@ async function facts(id: number, req: FactsRequest): Promise<void> {
   else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
 }
 
+/** §16 요청 때 읽는 러너 모델(P-02·03·04·05) — 주제가 아니라 한 번 조회(재시도는 화면의 [다시 시도]). */
+async function runtimeDetail(id: number, req: RuntimeRequest): Promise<void> {
+  const path = runtimePath(req);
+  const reply = (outcome: RuntimeOutcome) => scope.postMessage({ t: 'runtime', id, outcome });
+  const parse = (raw: unknown) => parseRuntimeDetail(req.kind, raw);
+  if (fixture !== null) {
+    const variant = fixture;
+    const f = await loadFixtures();
+    const golden = f.fixtureRuntime(variant, req);
+    if (golden === null) {
+      reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — ${f.FIXTURE_RUNTIME_SCOPE}`, path, retrying: false } });
+      return;
+    }
+    try {
+      reply({ kind: 'ready', env: parse(structuredClone(golden)) });
+    } catch (e) {
+      const message = e instanceof ContractError ? `계약 불일치 — ${e.message}` : errorText(e);
+      reply({ kind: 'error', error: { kind: 'contract', status: null, message, path, retrying: false } });
+    }
+    return;
+  }
+  const got = await fetchOnce(path, parse, null);
+  if (got.kind === 'ready') reply({ kind: 'ready', env: got.value });
+  else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
+}
+
 // ─────────────────────────────── 검색 ───────────────────────────────
 
 let searchCtrl: AbortController | null = null;
@@ -731,6 +770,9 @@ scope.addEventListener('message', (event) => {
       break;
     case 'facts':
       void facts(m.id, m.req);
+      break;
+    case 'runtime':
+      void runtimeDetail(m.id, m.req);
       break;
     case 'warm-dictionary':
       warmDictionary();

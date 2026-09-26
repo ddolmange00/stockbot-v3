@@ -37,7 +37,36 @@ export type Domain =
   | 'axis'
   | 'severity'
   | 'value'
-  | 'reportKey';
+  | 'reportKey'
+  | 'candidateState'
+  | 'entryState'
+  | 'terminal'
+  | 'noTrade'
+  | 'counterfactual'
+  | 'dataQuality'
+  | 'lifecycle'
+  | 'supervisorPhase'
+  | 'positionPhase'
+  | 'sleeve'
+  | 'killState'
+  | 'family'
+  | 'horizon'
+  | 'discoveryAxis'
+  | 'side'
+  | 'orderState'
+  | 'reservation'
+  | 'runtimeSource'
+  | 'alertSeverity'
+  | 'alertState'
+  | 'deploymentState'
+  | 'service'
+  | 'clock'
+  | 'readiness'
+  | 'tapeKind'
+  | 'replayMode'
+  | 'invalidation'
+  | 'attribution'
+  | 'execMode';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -389,6 +418,211 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     kosdaq_bar_count: '코스닥 봉 수',
     vkospi: 'VKOSPI',
     rows: '행',
+  },
+  // ── §16 러너 원천(Rust 커널 어휘 — 골든 rust/stock-host/tests/fixtures/runtime/golden 과 커널 enum 에서) ──
+  candidateState: {
+    DISCOVERED: '발견',
+    OBSERVING: '관찰',
+    SCENARIO_READY: '시나리오 준비',
+    CLOSED: '종결',
+  },
+  entryState: {
+    WATCH: '진입 감시',
+    ARMED: '진입 조건 대기',
+    TRIGGERED: '진입 신호',
+    ORDER_PENDING: '주문 대기',
+    ACTIVE: '보유 중',
+  },
+  terminal: {
+    HORIZON_EXPIRED: '기간 만료',
+    STRUCTURE_LOST: '구조 이탈',
+    EVIDENCE_STALE: '근거 낡음',
+    THESIS_INVALIDATED: '논지 무효',
+    GRADE_DEMOTED: '등급 강등',
+    SUPERSEDED: '다른 후보로 대체',
+  },
+  noTrade: {
+    DATA_NOT_READY: '데이터 준비 안 됨',
+    FAMILY_MISMATCH: '가격 행동 유형 불일치',
+    ENTRY_NOT_TRIGGERED: '진입 조건 미충족',
+    SAFETY_DENY: '안전 거부',
+    CAPITAL_DENY: '자본 거부',
+    LIQUIDITY_DENY: '유동성 거부',
+    EXPIRED: '만료',
+    COMPETING_OPPORTUNITY: '다른 기회에 밀림',
+    THESIS_INVALIDATED: '진입 전 논지 무효',
+  },
+  counterfactual: {
+    POLICY_COUNTERFACTUAL: '정책 판단',
+    CAPITAL_COUNTERFACTUAL: '자본 판단',
+    EXECUTION_COUNTERFACTUAL: '집행 판단',
+  },
+  dataQuality: {
+    HEALTHY: '정상',
+    DEGRADED: '저하',
+    STALE: '지연',
+    MISSING: '없음',
+    UNSUPPORTED: '미지원',
+    CONFLICTED: '원천 충돌',
+  },
+  lifecycle: {
+    STARTING: '기동 중',
+    RECOVERING: '복구 중',
+    READY: '준비 완료',
+    DEGRADED: '저하',
+    DRAINING: '정리 중',
+    STOPPED: '정지',
+  },
+  supervisorPhase: {
+    STARTING: '기동 중',
+    SERVING: '가동',
+    DRAINING: '정리 중',
+    STOPPING: '멈추는 중',
+    STOPPED: '정지',
+    FAILED: '실패',
+  },
+  positionPhase: {
+    OPEN: '보유',
+    REDUCING: '일부 청산 중',
+    EXITING: '전량 청산 중',
+    CLOSED: '청산 완료',
+    UNKNOWN_RECOVERY: '확인 필요(복구)',
+  },
+  sleeve: {
+    SWING: '스윙',
+    ACCUMULATE: '적립',
+  },
+  killState: {
+    CLEAR: '해제',
+    ENGAGED: '작동',
+  },
+  family: {
+    F01_TREND_CONTINUATION: '추세 지속',
+    F02_BREAKOUT_CONTINUATION: '돌파 지속',
+    F03_BREAKOUT_FAILURE: '돌파 실패',
+    F04_PULLBACK_CONTINUATION: '눌림 뒤 지속',
+    F05_STRUCTURAL_BREAKDOWN: '구조 붕괴',
+    F06_REVERSAL: '반전',
+    F07_RANGE_STATE: '박스권',
+    F08_RECLAIM_RECOVERY: '되찾기 회복',
+    UNRESOLVED: '미판정',
+  },
+  horizon: {
+    INTRADAY: '당일',
+    DAYS: '며칠',
+    WEEKS: '몇 주',
+    MONTHS: '몇 달',
+  },
+  discoveryAxis: {
+    STRUCTURAL: '구조',
+    QUALITY: '품질',
+    ANOMALY: '이상 움직임',
+  },
+  side: {
+    BUY: '매수',
+    SELL: '매도',
+  },
+  orderState: {
+    INTENT: '의도',
+    PREFLIGHT: '사전 점검',
+    SUBMITTED: '제출',
+    ACK: '접수',
+    PARTIAL: '부분 체결',
+    PENDING_CANCEL: '취소 대기',
+    FILLED: '체결',
+    CANCELLED: '취소',
+    REJECTED: '거부',
+    UNKNOWN_RECOVERY: '확인 필요(복구)',
+  },
+  reservation: {
+    REQUESTED: '요청',
+    PREPARED: '준비',
+    SUBMITTING: '제출 중',
+    BROKER_ACK: '브로커 접수',
+    PARTIAL: '부분',
+    UNKNOWN: '모름',
+    RECOVERY_LOCK: '복구 잠금',
+    HARD_RESERVED: '확정 예약',
+    CONDITIONAL_CLAIM: '조건부 청구',
+    OPPORTUNISTIC: '여유 자본',
+  },
+  runtimeSource: {
+    READY: '준비됨',
+    NOT_READY: '준비 안 됨',
+    NOT_CONFIGURED: '배포 미지정',
+  },
+  alertSeverity: {
+    INFO: '알림',
+    WARN: '경고',
+    CRITICAL: '위험',
+    PAGING: '호출',
+  },
+  alertState: {
+    OPEN: '열림',
+    ACKED: '확인됨',
+    MUTED: '숨김',
+    RESOLVED: '해소',
+  },
+  deploymentState: {
+    ACTIVE: '신규 진입 허용',
+    NO_NEW: '신규 진입 없음',
+    RETIRED: '퇴역',
+  },
+  service: {
+    STOCK_RUNTIME: '러너(stock-runtime)',
+    STOCK_EXECD: '집행(stock-execd)',
+    STOCK_SURFACE: '표면(stock-surface)',
+  },
+  clock: {
+    HEALTHY: '정상',
+    UNKNOWN: '미측정',
+    SKEWED: '어긋남',
+    STALE: '측정 낡음',
+  },
+  readiness: {
+    SCHEMA_MIGRATION_DONE: '스키마 확인',
+    STATE_RECOVERED: '상태 복구',
+    CALENDAR_LOADED: '달력 적재',
+    COMMON_TRUTH_HEALTH: '공통 사실 건강',
+    EXECD_HANDSHAKE: 'execd 연결',
+    CREDENTIAL_HEALTH: '자격 증명',
+    BROKER_READ: '브로커 조회',
+    RECONCILE: '대사',
+    EXECUTION_MODE_LOADED: '실행 모드 적재',
+    NO_STATEMENT: '보고 없음',
+    REFUTED: '반증됨',
+  },
+  tapeKind: {
+    CANDIDATE_TRANSITION: '후보 전이',
+    SCENARIO_REVISION: '시나리오 개정',
+    ENTRY_PM_INTENT: '진입·관리 의도',
+    CAPITAL_DECISION: '자본 결정',
+    ORDER_INTENT: '주문 의도',
+    FILL: '체결',
+    POSITION_MUTATION: '포지션 변경',
+    OUTCOME: '결과',
+  },
+  replayMode: {
+    IDEAL_PIT_REPLAY: '이상 재현',
+    DELIVERY_REPLAY: '전달 재현',
+    SHADOW_REPLAY: '섀도',
+  },
+  invalidation: {
+    PRICE_STOP: '가격 손절',
+    THESIS: '논지',
+    CAPITAL_PLAN: '자본 계획',
+    DATA_VALIDITY: '데이터 유효성',
+  },
+  attribution: {
+    ORDER_ID: '주문 귀속',
+    UNKNOWN_RECONCILED: '대사로 귀속',
+  },
+  execMode: {
+    REPLAY: '재현',
+    SHADOW: '섀도',
+    LIVE_DRY_RUN: '실전 모의',
+    LIMITED_LIVE: '제한 실거래',
+    PRODUCTION_LIVE: '실거래',
   },
   axis: {
     SUPPORT_CONFLUENCE: '지지 합류',

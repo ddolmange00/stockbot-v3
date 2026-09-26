@@ -25,6 +25,7 @@ import type {
 } from './contracts';
 import { SCHEMA } from './contracts';
 import type { MarketContextEnvelope } from './market_context';
+import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 
 /**
  * 구독 주제. `path` = §14·§15 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
@@ -46,11 +47,25 @@ export const TOPICS = {
   sessionReports: { path: '/api/v1/briefing/reports', schema: SCHEMA.sessionReportIndex, ws: 'session_reports' },
   /** DAT-22 시장 맥락 — lake 의 시장 범위 feature(시장 폭 · VKOSPI · 장전 예상 · CNN 공포·탐욕). */
   marketContext: { path: '/api/v1/market-context', schema: SCHEMA.marketContext, ws: 'market_context' },
+  /** §16 러너 원천(`source.kind = RUNTIME`) — 시장마다 한 주제(자본은 시장별로만). */
+  runtimeAutoKr: { path: '/api/v1/runtime/auto?market=KR', schema: SCHEMA.runtimeAuto, ws: 'runtime_auto_kr' },
+  runtimeAutoUs: { path: '/api/v1/runtime/auto?market=US', schema: SCHEMA.runtimeAuto, ws: 'runtime_auto_us' },
+  runtimeAccountKr: { path: '/api/v1/runtime/account?market=KR', schema: SCHEMA.runtimeAccount, ws: 'runtime_account_kr' },
+  runtimeAccountUs: { path: '/api/v1/runtime/account?market=US', schema: SCHEMA.runtimeAccount, ws: 'runtime_account_us' },
+  runtimeSystem: { path: '/api/v1/runtime/system', schema: SCHEMA.runtimeHealth, ws: 'runtime_system' },
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
 export const BRIEF_TOPICS = ['briefing', 'sectorFlow', 'calendar', 'eventRadar', 'automation', 'candidates', 'sessionReports', 'marketContext'] as const;
 export type BriefTopicId = (typeof BRIEF_TOPICS)[number];
+
+/** §16 러너 원천 주제 — 자동매매·계좌·시스템 페이지(와 P-10)가 열려 있는 동안만 받는다. */
+export const RUNTIME_TOPICS = ['runtimeAutoKr', 'runtimeAutoUs', 'runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem'] as const;
+export type RuntimeTopicId = (typeof RUNTIME_TOPICS)[number];
+
+/** 요구가 있을 때만 받는 주제(셸 주제는 늘 받는다). */
+export type DemandTopicId = BriefTopicId | RuntimeTopicId;
+export const DEMAND_TOPICS: readonly DemandTopicId[] = [...BRIEF_TOPICS, ...RUNTIME_TOPICS];
 
 export const REPORT_PATH = '/api/v1/briefing/report';
 export const REPORT_FACTS_PATH = '/api/v1/briefing/report/facts';
@@ -86,6 +101,11 @@ export interface TopicEnvelopes {
   candidates: CandidateEnvelope;
   sessionReports: SessionReportIndexEnvelope;
   marketContext: MarketContextEnvelope;
+  runtimeAutoKr: RuntimeAutoEnvelope;
+  runtimeAutoUs: RuntimeAutoEnvelope;
+  runtimeAccountKr: RuntimeAccountEnvelope;
+  runtimeAccountUs: RuntimeAccountEnvelope;
+  runtimeSystem: RuntimeHealthEnvelope;
 }
 
 export type FetchErrorKind = 'network' | 'timeout' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
@@ -203,6 +223,8 @@ export interface FactsRequest {
 }
 
 export type ReportOutcome = { kind: 'ready'; env: SessionReportEnvelope } | { kind: 'error'; error: FetchError };
+/** §16 요청 때 읽는 러너 모델(P-02·03·04·05) 한 번. */
+export type RuntimeOutcome = { kind: 'ready'; env: RuntimeDetailEnvelope } | { kind: 'error'; error: FetchError };
 export type FactsOutcome = { kind: 'ready'; env: ReportFactsEnvelope } | { kind: 'error'; error: FetchError };
 
 /** FIXTURE 변형(개발 빌드 전용) — Rust 골든 now_a · now_b. */
@@ -211,12 +233,13 @@ export type FixtureVariant = 'a' | 'b';
 export type ToWorker =
   | { t: 'init'; fixture: FixtureVariant | null; origin: string; fixtureDelayMs: number }
   | { t: 'refetch'; topic: TopicId }
-  | { t: 'demand'; topics: BriefTopicId[] }
+  | { t: 'demand'; topics: DemandTopicId[] }
   | { t: 'warm-dictionary' }
   | { t: 'search'; id: number; q: string; limit: number }
   | { t: 'lookup'; id: number; market: string; code: string }
   | { t: 'report'; id: number; req: ReportRequest }
-  | { t: 'facts'; id: number; req: FactsRequest };
+  | { t: 'facts'; id: number; req: FactsRequest }
+  | { t: 'runtime'; id: number; req: RuntimeRequest };
 
 export type FromWorker =
   | { t: 'health'; state: TopicWire<HealthEnvelope> }
@@ -230,12 +253,18 @@ export type FromWorker =
   | { t: 'candidates'; state: TopicWire<CandidateEnvelope> }
   | { t: 'sessionReports'; state: TopicWire<SessionReportIndexEnvelope> }
   | { t: 'marketContext'; state: TopicWire<MarketContextEnvelope> }
+  | { t: 'runtimeAutoKr'; state: TopicWire<RuntimeAutoEnvelope> }
+  | { t: 'runtimeAutoUs'; state: TopicWire<RuntimeAutoEnvelope> }
+  | { t: 'runtimeAccountKr'; state: TopicWire<RuntimeAccountEnvelope> }
+  | { t: 'runtimeAccountUs'; state: TopicWire<RuntimeAccountEnvelope> }
+  | { t: 'runtimeSystem'; state: TopicWire<RuntimeHealthEnvelope> }
   | { t: 'dictionary'; state: TopicWire<DictionaryMeta> }
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }
   | { t: 'lookup'; id: number; ref: DictionaryEntry | null; dictionary: 'ready' | 'unavailable' }
   | { t: 'report'; id: number; outcome: ReportOutcome }
   | { t: 'facts'; id: number; outcome: FactsOutcome }
+  | { t: 'runtime'; id: number; outcome: RuntimeOutcome }
   | { t: 'log'; level: 'warn' | 'error'; message: string };
 
 /** 리포트 본문 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */

@@ -53,6 +53,9 @@ export const SCHEMA = {
   sessionReport: 'ui.session_report.v1',
   sessionReportFacts: 'ui.session_report_facts.v1',
   marketContext: 'ui.market_context.v1',
+  runtimeAuto: 'ui.runtime_auto.v1',
+  runtimeAccount: 'ui.runtime_account.v1',
+  runtimeHealth: 'ui.runtime_health.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];
@@ -120,6 +123,14 @@ export interface RunnerState {
   heartbeat_age_sec: number | null;
   watchdog_verdict: string | null;
   blank_reason: string | null;
+  /**
+   * §16: 판정 원천 — `RUST_RUNTIME`(감독기 문서) · `LEGACY_PID`(legacy PID 파일). 이 키가 없는 생산자(단계 0 골든)는 legacy.
+   * Rust 러너면 수명 상태·주문 능력(스냅샷 원문)·배포별 판정이 같이 온다.
+   */
+  source: string | null;
+  lifecycle_state: string | null;
+  broker_write_capable: boolean | null;
+  deployments: { state_dir: string; alive: boolean | null; lifecycle_state: string | null; blank_reason: string | null }[];
 }
 
 export interface EntryState {
@@ -232,6 +243,21 @@ function parseSafetyData(value: unknown, path: string): SafetyData {
       heartbeat_age_sec: numOrNull(has(r, 'heartbeat_age_sec', p), `${p}.heartbeat_age_sec`),
       watchdog_verdict: strOrNull(has(r, 'watchdog_verdict', p), `${p}.watchdog_verdict`),
       blank_reason: blankReasonRequired(r, p),
+      source: strOrNull(opt(r, 'source'), `${p}.source`),
+      lifecycle_state: strOrNull(opt(r, 'lifecycle_state'), `${p}.lifecycle_state`),
+      broker_write_capable: boolOrNull(opt(r, 'broker_write_capable'), `${p}.broker_write_capable`),
+      deployments: opt(r, 'deployments') === null
+        ? []
+        : arr(opt(r, 'deployments'), `${p}.deployments`).map((d, i) => {
+            const dp = `${p}.deployments[${i}]`;
+            const dO = obj(d, dp);
+            return {
+              state_dir: str(has(dO, 'state_dir', dp), `${dp}.state_dir`),
+              alive: boolOrNull(has(dO, 'alive', dp), `${dp}.alive`),
+              lifecycle_state: strOrNull(has(dO, 'lifecycle_state', dp), `${dp}.lifecycle_state`),
+              blank_reason: blankReasonRequired(dO, dp),
+            };
+          }),
     })),
     entry: nullableObj(has(o, 'entry', path), `${path}.entry`, (e, p) => ({
       paused: boolOrNull(has(e, 'paused', p), `${p}.paused`),
