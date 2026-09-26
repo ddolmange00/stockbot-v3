@@ -2,6 +2,7 @@
  * 메인 스레드 데이터 클라이언트 — Worker 가 보낸 검증된 조회 모델을 Svelte 상태로 노출한다.
  * 여기서는 값을 만들지 않는다. 받은 봉투를 그대로 두고, 화면은 그 필드만 그린다.
  */
+import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
 import type { MarketContextEnvelope } from './market_context';
 import type {
   AutomationEnvelope,
@@ -62,6 +63,11 @@ class DeskData {
   runtimeAccountKr = $state.raw<TopicState<RuntimeAccountEnvelope>>(IDLE);
   runtimeAccountUs = $state.raw<TopicState<RuntimeAccountEnvelope>>(IDLE);
   runtimeSystem = $state.raw<TopicState<RuntimeHealthEnvelope>>(IDLE);
+  /** §17 시장 후보 — 시장 후보 페이지가 열려 있는 동안 갱신(떠나도 마지막 값은 남는다). */
+  discoverKr = $state.raw<TopicState<DiscoverEnvelope>>(IDLE);
+  discoverUs = $state.raw<TopicState<DiscoverEnvelope>>(IDLE);
+  watchlist = $state.raw<TopicState<WatchlistEnvelope>>(IDLE);
+  screener = $state.raw<TopicState<ScreenerEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -146,6 +152,18 @@ function handle(message: FromWorker): void {
     case 'runtimeSystem':
       desk.runtimeSystem = mergeTopic(desk.runtimeSystem, message.state);
       break;
+    case 'discoverKr':
+      desk.discoverKr = mergeTopic(desk.discoverKr, message.state);
+      break;
+    case 'discoverUs':
+      desk.discoverUs = mergeTopic(desk.discoverUs, message.state);
+      break;
+    case 'watchlist':
+      desk.watchlist = mergeTopic(desk.watchlist, message.state);
+      break;
+    case 'screener':
+      desk.screener = mergeTopic(desk.screener, message.state);
+      break;
     case 'runtime': {
       const resolve = runtimeWaiters.get(message.id);
       if (resolve) {
@@ -220,6 +238,10 @@ function workerFailed(reason: string): void {
   desk.runtimeAccountKr = { kind: 'error', env: desk.runtimeAccountKr.env, error, at, retryAt: null };
   desk.runtimeAccountUs = { kind: 'error', env: desk.runtimeAccountUs.env, error, at, retryAt: null };
   desk.runtimeSystem = { kind: 'error', env: desk.runtimeSystem.env, error, at, retryAt: null };
+  desk.discoverKr = { kind: 'error', env: desk.discoverKr.env, error, at, retryAt: null };
+  desk.discoverUs = { kind: 'error', env: desk.discoverUs.env, error, at, retryAt: null };
+  desk.watchlist = { kind: 'error', env: desk.watchlist.env, error, at, retryAt: null };
+  desk.screener = { kind: 'error', env: desk.screener.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });

@@ -66,7 +66,24 @@ export type Domain =
   | 'replayMode'
   | 'invalidation'
   | 'attribution'
-  | 'execMode';
+  | 'execMode'
+  // §17 시장 후보(단계 4) — 실데이터 export(2026-09-26)·미장 후보·core 스크린·검색식 영수증에 나온 코드.
+  | 'origin'
+  | 'matchStatus'
+  | 'rejection'
+  | 'gate'
+  | 'funnelStage'
+  | 'thesisState'
+  | 'invalidationCode'
+  | 'watchAction'
+  | 'registration'
+  | 'classification'
+  | 'factorFamily'
+  | 'coreFlag'
+  | 'coreBlank'
+  | 'exclusion'
+  | 'capabilityCode'
+  | 'tag';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -141,6 +158,22 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SCREENER_EARNINGS_SURPRISE_DRIFT: '실적 서프라이즈 추세',
     SWING_PULLBACK_BUY: '스윙 눌림 매수',
     EVENT_CONTINUATION: '이벤트 지속',
+    SUPPORT_WAIT: '지지 대기',
+    REVERSAL_CONFIRM_WAIT: '반전 확인 대기',
+    SWING_TREND: '스윙 추세',
+    SWING_TREND_FOLLOW: '스윙 추세 추종',
+    WYCKOFF_SPRING: '와이코프 스프링',
+    GAP_FOLLOW: '갭 추종',
+    EVENT_DRIVEN: '이벤트 주도',
+    SCREENER_SWING_QUALITY: '스윙 품질',
+    SCREENER_MEGA_MULTIDAY: '대형 다일 돌파',
+    SCREENER_MEGA_MULTIDAY_NEAR: '대형 다일 돌파 근접',
+    SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR: '대형 다일 추세 템플릿 근접',
+    SCREENER_PULLBACK_MOMENTUM_LEADER: '눌림 모멘텀 주도주',
+    SCREENER_SUPPLY_LEADER: '수급 주도주',
+    SCREENER_SHORT_SQUEEZE_SETUP: '숏 스퀴즈 셋업',
+    SCREENER_52W_HIGH_LEADER: '52주 신고가 주도주',
+    SCREENER_LIMIT_UP_IMMINENT: '상한가 임박',
   },
   style: {
     SWING: '스윙',
@@ -152,6 +185,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   scanMode: {
     INTRADAY: '장중 스캔',
     CLOSE: '마감 스캔',
+    PREMARKET: '장전 스캔',
   },
   importance: {
     CRITICAL: '매우 중요',
@@ -630,6 +664,121 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CANDIDATE_TYPES: '후보 유형',
     PLAYBOOK_SCORE: '플레이북 점수',
     LEADERSHIP: '주도주',
+  },
+  origin: {
+    universe: '유니버스 스캔',
+    watchlist_seed: '관심종목에서',
+    US_EOD_SCAN: '미장 마감 스캔',
+  },
+  matchStatus: {
+    SUPPORTED: '정합',
+    REJECTED: '거부',
+    VALID: '정합 판정 있음',
+  },
+  rejection: {
+    stale_breakout: '돌파가 오래됨',
+    rr_below_floor: '손익비 하한 미달',
+    risk_budget_infeasible: '리스크 예산으로 불가',
+    NO_TEMPLATE: '맞는 템플릿 없음',
+    EXPIRED: '만료',
+  },
+  gate: {
+    TREND_UPTREND: '상승 추세',
+    VOLUME_DRYUP_PULLBACK: '눌림 거래량 감소',
+    SUPPORT_CONFLUENCE: '지지 합류',
+    TREND_TEMPLATE_PASS: '추세 템플릿 통과',
+    TREND_TEMPLATE_PASS_OR_NEAR: '추세 템플릿 통과·근접',
+    RS_LEADER: '상대강도 주도',
+    BASE_BREAKOUT: '베이스 돌파',
+    VOLUME_SUPPORT: '거래량 뒷받침',
+    PULLBACK_TIER: '눌림 깊이',
+    LEADER_RS_OR_THEME: '주도 상대강도·테마',
+    SUPPLY_STREAK: '수급 연속',
+    SHORT_COVER_FUEL: '숏 커버 여력',
+    SUE_PREMIUM: '실적 서프라이즈 크기',
+    DRIFT_DIRECTION: '추세 방향',
+    MOMENTUM_52W_BREAKOUT: '52주 신고가 돌파',
+    SECTOR_LEADING: '섹터 선도',
+    THEME_CLUSTER_MEMBER: '테마 군집 소속',
+    VOLUME_MONEY_SURGE: '거래대금 급증',
+    CLOSE_STRONG: '강한 종가',
+  },
+  funnelStage: {
+    UNIVERSE: '유니버스',
+    FILTERED: '품질·유동성',
+    SCOUT: '스카우트',
+    CANDIDATE: '후보',
+    UNIVERSE_FILTER: '유니버스 거름',
+    SCOUT_SCORE: '스카우트 점수',
+    NOT_PASSED: '기준 미통과',
+    ILLIQUID: '유동성 부족',
+    STALE_BARS: '봉 낡음',
+  },
+  thesisState: {
+    READY: '준비',
+    WATCHING: '관찰',
+    RETIRED: '폐기',
+  },
+  invalidationCode: {
+    trigger_level_break_intraday: '장중 트리거 레벨 이탈',
+    structure_break_intraday: '장중 구조 이탈',
+    rvol_collapse: '상대 거래량 붕괴',
+    sector_rs_break: '섹터 상대강도 이탈',
+  },
+  watchAction: {
+    setup_wait: '셋업 대기',
+    monitor: '지켜봄',
+  },
+  registration: {
+    auto: '자동',
+    manual: '직접',
+    screener: '검색식',
+  },
+  classification: {
+    CORE_ADMISSION: '장기 편입 후보',
+  },
+  factorFamily: {
+    value: '가치',
+    quality: '품질',
+    momentum: '모멘텀',
+    price_yield: '가격 수익률',
+    quality_non_price: '가격 무관 품질',
+  },
+  coreFlag: {
+    thin_liquidity: '유동성 얇음',
+  },
+  coreBlank: {
+    ttm_gross_profit_unavailable: '최근 4분기 매출총이익 없음',
+    book_value_inputs_unavailable: '장부가 입력 없음',
+    book_to_price_unavailable: '주가순자산 비율 없음',
+    gross_profit_to_assets_unavailable: '총자산 대비 매출총이익 없음',
+  },
+  exclusion: {
+    family_missing: '팩터군 없음',
+    insufficient_families: '팩터군 부족',
+    sec_facts_missing: 'SEC 재무 없음',
+    financials_filed_date_unknown: '재무 공시일 미상',
+    momentum_window_unusable: '모멘텀 창 사용 불가',
+    annual_period_unavailable: '연간 기간 없음',
+    sector_blank: '섹터 없음',
+    period_filed_unavailable: '기간 공시일 없음',
+    liquidity_window_unusable: '유동성 창 사용 불가',
+    corporate_action_suspect: '기업행동 의심',
+  },
+  capabilityCode: {
+    minute_bars: '분봉',
+    premarket_bars: '장전 봉',
+    opening_price: '시가',
+    time_adjusted_volume: '시간 보정 거래량',
+  },
+  tag: {
+    VOLUME_MONEY_SURGE_DETECTED: '거래대금 급증',
+    GAPDOWN_RECLAIM_DETECTED: '갭하락 되찾기',
+    TAIL_REVERSION_DETECTED: '꼬리 되돌림',
+    NEWS_VELOCITY_SURGE: '뉴스 급증',
+    TTM_SQUEEZE_FIRE_DETECTED: 'TTM 스퀴즈 발화',
+    LIMIT_UP_NEAR: '상한가 근접',
+    LIMIT_UP_MID: '상한가 중간',
   },
 };
 

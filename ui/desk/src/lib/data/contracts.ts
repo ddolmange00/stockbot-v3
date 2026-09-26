@@ -56,6 +56,9 @@ export const SCHEMA = {
   runtimeAuto: 'ui.runtime_auto.v1',
   runtimeAccount: 'ui.runtime_account.v1',
   runtimeHealth: 'ui.runtime_health.v1',
+  discover: 'ui.discover.v1',
+  watchlist: 'ui.watchlist.v1',
+  screener: 'ui.screener.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];

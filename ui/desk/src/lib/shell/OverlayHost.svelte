@@ -32,6 +32,12 @@
     return import('./overlays/RuntimeDrawer.svelte');
   }
   const runtimeModule = () => (runtimeDrawer ??= loadRuntimeDrawer());
+  // P-09 비교 모달 — 시장 후보 페이지에서 처음 열 때 받는다.
+  let compareModal: ReturnType<typeof loadCompareModal> | null = null;
+  function loadCompareModal() {
+    return import('./overlays/CompareModal.svelte');
+  }
+  const compareModule = () => (compareModal ??= loadCompareModal());
 
   function onPointerDown(event: PointerEvent) {
     const top = overlays.top;
@@ -98,6 +104,12 @@
       <m.default {entry} market={c.market} sector={c.sector} />
     {:catch e}
       {@render loadFailed(entry.id, 'P-07 섹터 퀵', e)}
+    {/await}
+  {:else if entry.content.type === 'compare'}
+    {#await compareModule() then m}
+      <m.default {entry} />
+    {:catch e}
+      {@render loadFailed(entry.id, 'P-09 비교', e)}
     {/await}
   {/if}
 {/each}

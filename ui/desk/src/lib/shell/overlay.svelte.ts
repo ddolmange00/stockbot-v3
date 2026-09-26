@@ -26,7 +26,9 @@ export type OverlayContent =
   | { type: 'runtimeCandidate'; id: string }
   | { type: 'runtimePosition'; id: string }
   | { type: 'runtimeLane'; market: 'KR' | 'US'; lane: string }
-  | { type: 'runtimeNoTrade'; market: 'KR' | 'US'; reason: string | null };
+  | { type: 'runtimeNoTrade'; market: 'KR' | 'US'; reason: string | null }
+  /** P-09 비교 모달(§6 — 가운데 720px) — 시장 후보의 비교 바구니(최대 3). 모달이라 주소(`?d=`)에 남기지 않는다. */
+  | { type: 'compare' };
 
 export type OverlayKind = 'drawer' | 'modal' | 'popover';
 

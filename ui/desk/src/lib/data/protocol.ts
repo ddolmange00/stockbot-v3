@@ -24,6 +24,7 @@ import type {
   SymbolSearchEnvelope,
 } from './contracts';
 import { SCHEMA } from './contracts';
+import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
 import type { MarketContextEnvelope } from './market_context';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 
@@ -53,6 +54,11 @@ export const TOPICS = {
   runtimeAccountKr: { path: '/api/v1/runtime/account?market=KR', schema: SCHEMA.runtimeAccount, ws: 'runtime_account_kr' },
   runtimeAccountUs: { path: '/api/v1/runtime/account?market=US', schema: SCHEMA.runtimeAccount, ws: 'runtime_account_us' },
   runtimeSystem: { path: '/api/v1/runtime/system', schema: SCHEMA.runtimeHealth, ws: 'runtime_system' },
+  /** §17 시장 후보(스캔 export + 러너 사실) — 시장마다 한 주제, 관심종목·검색식은 두 시장이 한 응답. */
+  discoverKr: { path: '/api/v1/discover?market=KR', schema: SCHEMA.discover, ws: 'discover_kr' },
+  discoverUs: { path: '/api/v1/discover?market=US', schema: SCHEMA.discover, ws: 'discover_us' },
+  watchlist: { path: '/api/v1/watchlist', schema: SCHEMA.watchlist, ws: 'watchlist' },
+  screener: { path: '/api/v1/screener', schema: SCHEMA.screener, ws: 'screener' },
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
@@ -63,9 +69,13 @@ export type BriefTopicId = (typeof BRIEF_TOPICS)[number];
 export const RUNTIME_TOPICS = ['runtimeAutoKr', 'runtimeAutoUs', 'runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem'] as const;
 export type RuntimeTopicId = (typeof RUNTIME_TOPICS)[number];
 
+/** §17 시장 후보 주제 — 시장 후보 페이지(와 P-09)가 열려 있는 동안만, 서브탭마다 필요한 것만 받는다. */
+export const DISCOVER_TOPICS = ['discoverKr', 'discoverUs', 'watchlist', 'screener'] as const;
+export type DiscoverTopicId = (typeof DISCOVER_TOPICS)[number];
+
 /** 요구가 있을 때만 받는 주제(셸 주제는 늘 받는다). */
-export type DemandTopicId = BriefTopicId | RuntimeTopicId;
-export const DEMAND_TOPICS: readonly DemandTopicId[] = [...BRIEF_TOPICS, ...RUNTIME_TOPICS];
+export type DemandTopicId = BriefTopicId | RuntimeTopicId | DiscoverTopicId;
+export const DEMAND_TOPICS: readonly DemandTopicId[] = [...BRIEF_TOPICS, ...RUNTIME_TOPICS, ...DISCOVER_TOPICS];
 
 export const REPORT_PATH = '/api/v1/briefing/report';
 export const REPORT_FACTS_PATH = '/api/v1/briefing/report/facts';
@@ -106,6 +116,10 @@ export interface TopicEnvelopes {
   runtimeAccountKr: RuntimeAccountEnvelope;
   runtimeAccountUs: RuntimeAccountEnvelope;
   runtimeSystem: RuntimeHealthEnvelope;
+  discoverKr: DiscoverEnvelope;
+  discoverUs: DiscoverEnvelope;
+  watchlist: WatchlistEnvelope;
+  screener: ScreenerEnvelope;
 }
 
 export type FetchErrorKind = 'network' | 'timeout' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
@@ -258,6 +272,10 @@ export type FromWorker =
   | { t: 'runtimeAccountKr'; state: TopicWire<RuntimeAccountEnvelope> }
   | { t: 'runtimeAccountUs'; state: TopicWire<RuntimeAccountEnvelope> }
   | { t: 'runtimeSystem'; state: TopicWire<RuntimeHealthEnvelope> }
+  | { t: 'discoverKr'; state: TopicWire<DiscoverEnvelope> }
+  | { t: 'discoverUs'; state: TopicWire<DiscoverEnvelope> }
+  | { t: 'watchlist'; state: TopicWire<WatchlistEnvelope> }
+  | { t: 'screener'; state: TopicWire<ScreenerEnvelope> }
   | { t: 'dictionary'; state: TopicWire<DictionaryMeta> }
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }

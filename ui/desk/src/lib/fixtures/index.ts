@@ -32,6 +32,10 @@ import runtimeLaneKrClosed from '../../../../../rust/stock-host/tests/fixtures/r
 import runtimeNoTradeUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_no_trade_us.json';
 import runtimePositionKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_position_kr.json';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
+import discoverKr from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_kr.json';
+import discoverUs from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_us.json';
+import screenerGolden from '../../../../../rust/stock-host/tests/fixtures/discover/golden/screener.json';
+import watchlistGolden from '../../../../../rust/stock-host/tests/fixtures/discover/golden/watchlist.json';
 import type { FactsRequest, FixtureVariant, ReportRequest, TopicId } from '../data/protocol';
 import type { RuntimeRequest } from '../data/runtime';
 
@@ -138,6 +142,11 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
     case 'runtimeAccountUs':
     case 'runtimeSystem':
       return runtimeEnvelope(id);
+    case 'discoverKr':
+    case 'discoverUs':
+    case 'watchlist':
+    case 'screener':
+      return discoverEnvelope(id);
     default: {
       const brief = GOLDEN_BRIEF[id];
       if (!brief || variant !== 'a') return null;
@@ -227,3 +236,22 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
 }
 
 export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} · 미장 미진입(전부) 한 건씩`;
+
+// ─────────────────────────────── §17 시장 후보 ───────────────────────────────
+
+/**
+ * §17 골든(`rust/stock-host/tests/fixtures/discover/golden/` — `surface_discover.rs` 가 stage-1 export 에 단계 4 생산자 열을 더하고
+ * 실제 쓰기 경로로 채운 러너 상태 폴더를 함께 읽은 `data`·`files`). 러너 상태 폴더는 `<state>`, 저장소 루트는 `<repo>` 로 바뀌어 있다.
+ * 생산자 테스트의 시계는 now_a(2026-09-23T03:02:00Z)다.
+ */
+const GOLDEN_DISCOVER: Record<'discoverKr' | 'discoverUs' | 'watchlist' | 'screener', { schema: string; golden: Golden; id: string }> = {
+  discoverKr: { schema: 'ui.discover.v1', golden: discoverKr as Golden, id: 'f1a0c3e5b7d91c01' },
+  discoverUs: { schema: 'ui.discover.v1', golden: discoverUs as Golden, id: 'f1a0c3e5b7d91c02' },
+  watchlist: { schema: 'ui.watchlist.v1', golden: watchlistGolden as Golden, id: 'f1a0c3e5b7d91c03' },
+  screener: { schema: 'ui.screener.v1', golden: screenerGolden as Golden, id: 'f1a0c3e5b7d91c04' },
+};
+
+export function discoverEnvelope(id: keyof typeof GOLDEN_DISCOVER) {
+  const g = GOLDEN_DISCOVER[id];
+  return goldenEnvelope(g.schema, g.id, GOLDEN_NOW.a, g.golden);
+}
