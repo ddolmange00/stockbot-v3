@@ -514,7 +514,18 @@ fn normalized(value: &Value, state: &Path) -> Value {
     let raw = raw.replace(&escaped, "<state>").replace(&text, "<state>");
     let mut out: Value = serde_json::from_str(&raw).unwrap();
     scrub_pids(&mut out);
+    slash_state_paths(&mut out);
     out
+}
+
+/// A golden pins the file under `<state>`, not this platform's separator.
+fn slash_state_paths(value: &mut Value) {
+    match value {
+        Value::String(text) if text.starts_with("<state>") => *text = text.replace('\\', "/"),
+        Value::Object(map) => map.values_mut().for_each(slash_state_paths),
+        Value::Array(items) => items.iter_mut().for_each(slash_state_paths),
+        _ => {}
+    }
 }
 
 fn scrub_pids(value: &mut Value) {
