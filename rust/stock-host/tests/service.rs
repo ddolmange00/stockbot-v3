@@ -107,6 +107,7 @@ fn host_observation(time: i64) -> HostObservation {
             broker_owner: K::Execd,
             runtime_has_broker_credentials: false,
             surface_has_broker_credentials: false,
+            execd_has_broker_credentials: true,
             isolated_service_identity: true,
         },
         available_disk_bytes: Some(2_000),

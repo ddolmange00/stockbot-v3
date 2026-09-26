@@ -269,11 +269,16 @@ impl Deployment {
     }
 
     /// The installer's declaration, overruled by what this process can measure about itself:
-    /// a runtime that actually carries broker credentials is a violation regardless of a file.
+    /// a runtime that actually carries broker credentials is a violation regardless of a file,
+    /// and an execd that carries them holds them — so it needs the isolated identity even when
+    /// the manifest declared a credential-free (Shadow) execd.
     fn credentials(&self) -> Result<CredentialOwnership> {
         let mut credentials = self.manifest.credentials.clone();
-        if self.kind == ServiceKind::Runtime && this_process_has_broker_credentials() {
-            credentials.runtime_has_broker_credentials = true;
+        let carries = this_process_has_broker_credentials();
+        match self.kind {
+            ServiceKind::Runtime if carries => credentials.runtime_has_broker_credentials = true,
+            ServiceKind::Execd if carries => credentials.execd_has_broker_credentials = true,
+            _ => {}
         }
         credentials.verify()?;
         Ok(credentials)

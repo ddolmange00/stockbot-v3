@@ -302,10 +302,20 @@ pub struct IdentitiesDecl {
     pub session: Option<String>,
 }
 
+const fn execd_holds_credentials() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentDecl {
-    /// The installer's attestation (`CredentialOwnership`); `false` refuses.
+    /// Whether execd holds broker credentials (`CredentialOwnership`). A Shadow
+    /// deployment's execd holds none: `false`. Absent = `true`, the stricter reading.
+    #[serde(default = "execd_holds_credentials")]
+    pub execd_has_broker_credentials: bool,
+    /// The installer's attestation (`CredentialOwnership`): execd runs as its own
+    /// service identity. Required (`false` refuses) whenever execd holds broker
+    /// credentials; a credential-free Shadow execd states the truth, normally `false`.
     pub isolated_service_identity: bool,
     pub minimum_disk_bytes: u64,
     pub observation_max_age_ns: i64,
@@ -1123,6 +1133,7 @@ fn host_deployment(operator: &OperatorFile) -> Value {
             "broker_owner": "STOCK_EXECD",
             "runtime_has_broker_credentials": false,
             "surface_has_broker_credentials": false,
+            "execd_has_broker_credentials": operator.deployment.execd_has_broker_credentials,
             "isolated_service_identity": operator.deployment.isolated_service_identity
         },
         "minimum_disk_bytes": operator.deployment.minimum_disk_bytes,

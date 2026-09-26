@@ -160,13 +160,28 @@ impl Compatibility {
 
 /// Declares ownership without containing a credential value. Service identity
 /// installation/ACL/rotation are external evidence, never implied by this type.
+///
+/// The isolated service identity protects the broker credentials execd owns, so
+/// it is required exactly when execd holds them. A Shadow deployment's execd holds
+/// none (its venue is the Shadow book; nothing reaches a broker) and states
+/// `execd_has_broker_credentials: false` with `isolated_service_identity: false`
+/// honestly (owner decision 2026-09-26). The declaration is overruled by what the
+/// process measures about itself (`cutover.rs`): an execd that carries a credential
+/// variable is treated as holding credentials and then needs the isolation. A
+/// document that omits the field is read as holding them — the stricter reading.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialOwnership {
     pub broker_owner: ServiceKind,
     pub runtime_has_broker_credentials: bool,
     pub surface_has_broker_credentials: bool,
+    #[serde(default = "held")]
+    pub execd_has_broker_credentials: bool,
     pub isolated_service_identity: bool,
+}
+
+const fn held() -> bool {
+    true
 }
 
 impl CredentialOwnership {
@@ -174,7 +189,7 @@ impl CredentialOwnership {
         if self.broker_owner != ServiceKind::Execd
             || self.runtime_has_broker_credentials
             || self.surface_has_broker_credentials
-            || !self.isolated_service_identity
+            || (self.execd_has_broker_credentials && !self.isolated_service_identity)
         {
             return Err(HostError::Contract("broker credential ownership violation"));
         }
@@ -249,4 +264,39 @@ pub fn verify_rollback_selection(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ownership(execd_holds: bool, isolated: bool) -> CredentialOwnership {
+        CredentialOwnership {
+            broker_owner: ServiceKind::Execd,
+            runtime_has_broker_credentials: false,
+            surface_has_broker_credentials: false,
+            execd_has_broker_credentials: execd_holds,
+            isolated_service_identity: isolated,
+        }
+    }
+
+    #[test]
+    fn the_isolated_identity_is_required_exactly_when_execd_holds_broker_credentials() {
+        assert!(ownership(true, true).verify().is_ok());
+        assert!(ownership(true, false).verify().is_err());
+        assert!(ownership(false, false).verify().is_ok());
+        assert!(ownership(false, true).verify().is_ok());
+        let mut runtime_holds = ownership(false, false);
+        runtime_holds.runtime_has_broker_credentials = true;
+        assert!(runtime_holds.verify().is_err());
+    }
+
+    #[test]
+    fn a_document_without_the_execd_field_reads_as_holding_credentials() {
+        let document = r#"{"broker_owner":"STOCK_EXECD","runtime_has_broker_credentials":false,
+            "surface_has_broker_credentials":false,"isolated_service_identity":false}"#;
+        let parsed: CredentialOwnership = serde_json::from_str(document).expect("parses");
+        assert!(parsed.execd_has_broker_credentials);
+        assert!(parsed.verify().is_err());
+    }
 }

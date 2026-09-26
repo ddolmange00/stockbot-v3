@@ -174,7 +174,8 @@ operator_sid = "S-1-5-21-REPLACE"     # who types `stockctl stop`: normally runt
 human_account = "KR"                  # `stockctl stop … --account KR`
 
 [deployment]
-isolated_service_identity = true      # installer attestation; see the report's note on execd_sid
+execd_has_broker_credentials = false # Shadow: execd's venue is the Shadow book, no broker key (a measured key overrules this)
+isolated_service_identity = false    # runtime and execd run as the same user (owner decision 2026-09-26: required only with broker credentials)
 minimum_disk_bytes = 5_368_709_120    # [U] 5 GiB free on the state volume
 observation_max_age_ns = 60_000_000_000
 
