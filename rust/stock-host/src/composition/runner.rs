@@ -1799,6 +1799,11 @@ impl Runner {
                 .as_deref()
                 .ok_or(HostError::Contract("a daily feed needs a lake root"))?;
             let (source, daily) = open_daily(root, feed, truth.boot.calendar(feed.market), now)?;
+            // Sessions the generation states NO_TRADE age the D1 capability
+            // like a bar of them would (`lake_daily.rs`, "Coverage").
+            truth
+                .cover(&feed.route, source.covered_sessions())
+                .map_err(composition)?;
             insert_source(
                 &mut sources,
                 format!("{DAILY_PREFIX}{}", feed.market.code()),
@@ -2496,6 +2501,9 @@ impl Runner {
             self.composition.boot.calendar(market),
         )
         .map_err(composition)?;
+        self.composition
+            .cover(&feed.route, source.covered_sessions())
+            .map_err(composition)?;
         let generation = source.provenance().generation;
         let slot = self
             .sources

@@ -5,6 +5,7 @@ use serde::Serialize;
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
 use stock_data::intraday::session_elapsed_ns;
 use stock_data::resample::{SessionPolicy, session_interval};
+use stock_domain::time::Clock;
 use stock_domain::{arrow_schema::Timeframe, market::MarketId, quality::Quality};
 use stock_provider::orchestrator::fault_profile::{DamageScope, FaultKind};
 use stock_provider::orchestrator::health::worse_of;
@@ -56,6 +57,37 @@ struct Lane {
 #[derive(Default)]
 pub struct CommonTruth {
     lanes: BTreeMap<Key, Lane>,
+    /// Sessions a source stated it covered without a row, per lane
+    /// ([`RuntimeComposition::cover`]): event instant → (available, ingested),
+    /// the earliest statement of each kept.
+    covered: BTreeMap<Key, BTreeMap<i64, (i64, i64)>>,
+}
+
+/// A session a source collected for an instrument and found no trade in —
+/// a `D1` generation's `bar-status:…:NO_TRADE` statement
+/// (`lake_daily.rs`, "Coverage"). It carries no value: the capability's value
+/// is still the instrument's last bar. It carries the three clocks a fact
+/// has, so the capability's age can be measured from it on the binding's
+/// own clock ([`RuntimeComposition::cover`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoveredSession {
+    /// The instrument.
+    pub instrument: String,
+    /// The session's completion — the event instant a bar of it would have.
+    pub occurred_at_ns: i64,
+    /// When the statement became knowable.
+    pub available_at_ns: i64,
+    /// When we received it.
+    pub ingested_at_ns: i64,
+}
+
+/// The instant of `clock` among a statement's three clocks.
+const fn clock_of(clock: Clock, occurred_ns: i64, available_ns: i64, ingested_ns: i64) -> i64 {
+    match clock {
+        Clock::Event => occurred_ns,
+        Clock::Knowledge => available_ns,
+        Clock::Engine => ingested_ns,
+    }
 }
 
 /// Read-only decision input. Never a provider response or dashboard snapshot.
@@ -614,6 +646,49 @@ impl RuntimeComposition {
         Ok(key)
     }
 
+    /// Records sessions a source covered on `route` without a row
+    /// ([`CoveredSession`]): from the decision instant it received one on,
+    /// the capability's age is measured from the newest such session later
+    /// than the lane's last fact, on the binding's own freshness clock —
+    /// an instrument that did not trade is as current as the session that
+    /// said so. Only an age: the value, the quality and the observation
+    /// count stay the last fact's, a lane without a fact stays `MISSING`,
+    /// and a session a source did not cover (never collected, or collected
+    /// and not received) changes nothing.
+    ///
+    /// Refused: a route the boot binds no capability to, and a statement
+    /// that breaks the PIT order `occurred <= available <= ingested`.
+    pub fn cover(&mut self, route: &str, sessions: &[CoveredSession]) -> Result<()> {
+        self.binding(route)?;
+        for session in sessions {
+            if session.instrument.trim().is_empty()
+                || session.occurred_at_ns > session.available_at_ns
+                || session.available_at_ns > session.ingested_at_ns
+            {
+                return Err(contract(format!(
+                    "a covered session of {:?} on {route} breaks occurred <= available <=                      ingested ({} {} {})",
+                    session.instrument,
+                    session.occurred_at_ns,
+                    session.available_at_ns,
+                    session.ingested_at_ns
+                )));
+            }
+        }
+        for session in sessions {
+            let marks = self
+                .truth
+                .covered
+                .entry((route.to_string(), session.instrument.clone()))
+                .or_default();
+            let stated = (session.available_at_ns, session.ingested_at_ns);
+            marks
+                .entry(session.occurred_at_ns)
+                .and_modify(|held| *held = (*held).min(stated))
+                .or_insert(stated);
+        }
+        Ok(())
+    }
+
     /// The last instant [`RuntimeComposition::tick`] accepted: the engine's
     /// present, which no later input may be applied before.
     pub const fn clock(&self) -> Time {
@@ -1104,6 +1179,26 @@ impl RuntimeComposition {
                     // in session time ([`within_freshness`]), so a daily bar is
                     // not stale over a weekend.
                     observed = fact.clock_ns(binding.freshness_clock);
+                    // A later session the source covered without a trade
+                    // ([`RuntimeComposition::cover`]), once received.
+                    if let Some(marks) = self
+                        .truth
+                        .covered
+                        .get(&(binding.route.clone(), instrument.to_string()))
+                    {
+                        for (occurred, (available, ingested)) in
+                            marks.range(fact.occurred_at_ns.saturating_add(1)..)
+                        {
+                            if *ingested <= now_ns {
+                                observed = observed.max(clock_of(
+                                    binding.freshness_clock,
+                                    *occurred,
+                                    *available,
+                                    *ingested,
+                                ));
+                            }
+                        }
+                    }
                     observations = lane.observations.get(provider).copied().unwrap_or(0);
                     // `ingested` is the latest of the three source clocks, so
                     // this one comparison rejects every future-dated datum.

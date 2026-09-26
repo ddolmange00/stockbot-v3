@@ -72,6 +72,25 @@
 //! cannot become a fact refuses the whole generation there and not halfway
 //! through a replay).
 //!
+//! # One price scale per market
+//!
+//! A lake row keeps the smallest price scale exact for it, so the rows of one
+//! market arrive at different scales (a US name at 2, a sub-dollar one at 4).
+//! Every lake reader of the runner — this replay, the tail, the daily source
+//! and the quote reader — brings a row's prices, turnover included, up to the
+//! market's one scale (`stock_domain::market::MarketId::price_scale`) before
+//! anything is built from it ([`at_market_scale`]); the planner compares
+//! scenario prices and ADV at the account's money scale, which is that same
+//! scale. Nothing is ever rounded. A bar finer than the market scale is
+//! refused when it is also finer than the deepest scale the lake's bar
+//! producers write ([`FINEST_LAKE_PRICE_SCALE`], 4 — so for US, whose scale is
+//! 4, every finer row); one within it is kept at its own scale, because the
+//! only such rows are a market's context lanes in points, not money — a KR
+//! index benchmark at 2 (`derive_acc.rs`) — and a tradable row there would
+//! reach the planner at another scale than the account's and be refused
+//! there (`SCALE_MISMATCH`), never rounded. A book (only tradables have one)
+//! finer than the market scale is refused.
+//!
 //! # Files that did not verify
 //!
 //! A generation with a quarantined file is refused whole
@@ -83,6 +102,8 @@
 use std::path::Path;
 
 use serde::Serialize;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::digest;
 use stock_stream::facts::NormalizedFact;
@@ -258,6 +279,64 @@ fn ingest_of(row: &BarRow, ingest: IngestClock, committed_at_ns: i64) -> Result<
     }
 }
 
+/// The deepest price scale the lake's bar producers write: the legacy
+/// migration's `MAX_PRICE_SCALE` (`stock-migrate`) and the daily ingest's
+/// (`python/stockbot_io/normalize/bars.py`, the commit's scale bound).
+pub const FINEST_LAKE_PRICE_SCALE: u8 = 4;
+
+/// Brings every price of `row` — `open` `high` `low` `close`, and `turnover`,
+/// which the lake keeps at the price scale — up to its market's one price
+/// scale ([`MarketId::price_scale`]), exactly (`Fixed::normalize_to`); a row
+/// finer than the market's scale and within [`FINEST_LAKE_PRICE_SCALE`] is a
+/// context lane in points and keeps its own (module doc, "One price scale per
+/// market"). Refused ([`SourceError::Row`]), never rounded: a row finer than
+/// both, a market code outside the contract, and a value the rescale takes
+/// out of `i64`.
+pub(super) fn at_market_scale(row: &mut BarRow) -> Result<(), SourceError> {
+    let at = |row: &BarRow| {
+        format!(
+            "{} at {} revision {}",
+            row.instrument_id, row.ts_ns, row.revision
+        )
+    };
+    let market = MarketId::from_code(&row.market)
+        .map_err(|error| SourceError::Row(format!("{}: {error}", at(row))))?;
+    let scale = market.price_scale();
+    if row.price_scale == scale {
+        return Ok(());
+    }
+    if row.price_scale > scale && row.price_scale <= FINEST_LAKE_PRICE_SCALE {
+        return Ok(());
+    }
+    if row.price_scale > scale {
+        return Err(SourceError::Row(format!(
+            "{}: price scale {} is finer than the {market} price scale {scale}",
+            at(row),
+            row.price_scale
+        )));
+    }
+    let from = row.price_scale;
+    let label = at(row);
+    let up = |raw: i64| {
+        Fixed::new(raw, from)
+            .and_then(|value| value.normalize_to(scale))
+            .map(Fixed::raw)
+            .map_err(|error| {
+                SourceError::Row(format!(
+                    "{label}: to the {market} price scale {scale}: {error}"
+                ))
+            })
+    };
+    let open = up(row.open)?;
+    let high = up(row.high)?;
+    let low = up(row.low)?;
+    let close = up(row.close)?;
+    let turnover = row.turnover.map(up).transpose()?;
+    (row.open, row.high, row.low, row.close, row.turnover) = (open, high, low, close, turnover);
+    row.price_scale = scale;
+    Ok(())
+}
+
 /// A bounded, replayable origin of runtime inputs.
 ///
 /// `next` is pull-based on purpose: the composition's queue is bounded and a
@@ -336,14 +415,16 @@ impl LakeReplaySource {
             ..
         } = committed;
 
-        // Every row becomes a fact once here, so a row that cannot is refused
+        // Every row is brought to its market's price scale and becomes a fact
+        // once here, so a row that cannot is refused
         // with the generation rather than halfway through a replay. Per row,
         // because that is the whole point of the row clock: the generation
         // instant is one number for rows that arrived minutes apart.
         // `from_bar` re-applies the PIT-4 order to whichever clock this is, so
         // a stored instant that precedes publication is refused here rather
         // than admitted to truth.
-        for row in &rows {
+        for row in &mut rows {
+            at_market_scale(row)?;
             let ingested_at_ns = ingest_of(row, ingest, committed_at_ns)?;
             NormalizedFact::from_bar(row, provider.clone(), route.to_string(), ingested_at_ns)
                 .map_err(SourceError::Row)?;

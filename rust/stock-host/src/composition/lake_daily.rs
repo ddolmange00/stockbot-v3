@@ -27,13 +27,47 @@
 //! | `occurred_at_ns` | the day's session completion on the calendar (`session_interval(D1)`; an early close is the early instant) |
 //! | `available_at_ns` | the row's `pit_available_at_ns` — the instant the daily bar was received |
 //! | `ingested_at_ns` | [`IngestClock::Row`]: the row's own `ingested_at_ns` (`bars.v2`); [`IngestClock::GenerationCommit`]: the generation's commit instant (`bars.v1` has no ingest column — asking it for the row clock is [`SourceError::ProvenanceMissing`]) |
-//! | `revision`, `quality`, values | the row's, as `NormalizedFact::from_bar` names them (`open` `high` `low` `close` at the price scale, `volume` at scale 0, `turnover` at the price scale when the row has one) |
+//! | `revision`, `quality`, values | the row's, as `NormalizedFact::from_bar` names them (`open` `high` `low` `close` at the market's price scale — `MarketId::price_scale`, `source.rs` "One price scale per market" —, `volume` at scale 0, `turnover` at that scale when the row has one) |
 //!
 //! A row on a day the calendar does not know is refused — the calendar is not
 //! asked to guess — and so is a row on a closed day or one not labelled at its
 //! day's regular open. The PIT-4 order (`occurred <= available <= ingested`)
 //! is checked on the result: a daily bar received before its session completed
 //! is refused, not re-stamped.
+//!
+//! # Coverage: a traded day, a day without a trade, a day not received
+//!
+//! A `bars` price column is non-nullable, so a session an instrument did not
+//! trade in is no row — and neither is a session nobody collected, or one the
+//! provider was asked for and did not answer. The daily ingest
+//! (`python/stockbot_io/normalize/bars.py`, "계보 표지") therefore states, in
+//! the generation's own lineage (`source_revisions`), which sessions it
+//! collected and what became of the instruments that are not rows:
+//!
+//! | lineage entry | states |
+//! |---|---|
+//! | `coverage:D1:<date>:<source_id>:<ALL or LISTED:n:sha16>` | the session was collected — the whole board, or a listed set of `n` symbols |
+//! | `bar-status:D1:<date>:NO_TRADE:<instrument_id>` | requested, and it did not trade |
+//! | `bar-status:D1:<date>:MISSING:<instrument_id>` | requested, and not received |
+//!
+//! [`DailyCoverage`] reads them strictly — an entry under either prefix that
+//! does not parse, names another timeframe, a date outside the partition's
+//! month or a day that is not a session is an error, never skipped — and
+//! answers one [`DayStatus`] per instrument and session, by precedence: a row
+//! (`TRADED`) over `NO_TRADE` over `MISSING`; a collected session with
+//! neither is `MISSING` (a listed collection that did not name the
+//! instrument, or a board that did not carry it); a session no entry covers
+//! was never collected (`UNCOVERED`). A migrated generation (`bars.v1`,
+//! history the ingest did not write) states nothing: its rows are rows and
+//! every other day is uncovered.
+//!
+//! Only `NO_TRADE` moves the capability's age: a session the source observed
+//! without a trade is as current as a bar of it would have been, so the daily
+//! source hands each such session without a row to common truth as a
+//! [`CoveredSession`] (`RuntimeComposition::cover`), stated at the
+//! generation's commit instant — the only instant the lineage records. A
+//! `MISSING` or uncovered session changes nothing: the capability ages from
+//! the last bar and goes `STALE` on its own budget, never a zero bar.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -56,8 +90,11 @@ use stock_stream::pipeline::{
 };
 
 use super::bars::{Admitted, BarStore, HeldBar, WeeklyLane, derived_fact};
-use super::source::whole;
-use super::{BootInputs, IngestClock, MarketSource, RuntimeInput, SourceError, SourceProvenance};
+use super::source::{at_market_scale, whole};
+use super::{
+    BootInputs, CoveredSession, IngestClock, MarketSource, RuntimeInput, SourceError,
+    SourceProvenance,
+};
 use crate::service::Time;
 
 /// `SourceProvenance::kind` of a replayed lake generation — the same kind
@@ -74,6 +111,287 @@ const WEEKLY: &str = "OHLCV.W1";
 /// The partition segment of a daily partition.
 const DAILY_SEGMENT: &str = "tf=D1";
 
+/// Lineage prefix of a collected session (`normalize/bars.py`
+/// `COVERAGE_MARKER_PREFIX`).
+const COVERAGE_PREFIX: &str = "coverage:";
+/// Lineage prefix of a bar that is not a row (`BAR_STATUS_MARKER_PREFIX`).
+const BAR_STATUS_PREFIX: &str = "bar-status:";
+/// The coverage scope of a whole board.
+const SCOPE_ALL: &str = "ALL";
+/// The coverage scope of a listed set: `LISTED:<n>:<first 16 hex of sha256>`.
+const SCOPE_LISTED: &str = "LISTED";
+/// Hex digits of a listed scope's digest.
+const LISTED_DIGEST_HEX: usize = 16;
+
+// ── coverage ────────────────────────────────────────────────────────────────
+
+/// What the daily generations read state about one instrument's session
+/// (module doc, "Coverage"). Ordered by precedence: a lower one wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DayStatus {
+    /// A row.
+    Traded,
+    /// Collected, requested, and it did not trade.
+    NoTrade,
+    /// Collected and not received: stated `MISSING`, or a collected session
+    /// with neither a row nor a statement for the instrument.
+    Missing,
+    /// No source collected the session.
+    Uncovered,
+}
+
+impl DayStatus {
+    /// The contract code (`stock_provider::aggregate::BarStatus` for the
+    /// first three).
+    pub const fn code(self) -> &'static str {
+        match self {
+            DayStatus::Traded => "TRADED",
+            DayStatus::NoTrade => "NO_TRADE",
+            DayStatus::Missing => "MISSING",
+            DayStatus::Uncovered => "UNCOVERED",
+        }
+    }
+}
+
+/// The sessions daily generations collected, and what they state about the
+/// instruments that are not rows (module doc, "Coverage").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DailyCoverage {
+    /// Collected sessions → the `(source_id, scope)` that collected each.
+    covered: BTreeMap<NaiveDate, BTreeSet<(String, String)>>,
+    /// `(instrument, session)` → `NoTrade` or `Missing`; `NoTrade` wins.
+    stated: BTreeMap<(String, NaiveDate), DayStatus>,
+    /// `(instrument, session)` of every row.
+    traded: BTreeSet<(String, NaiveDate)>,
+}
+
+impl DailyCoverage {
+    /// The status of `instrument`'s session on `date`, by precedence (module
+    /// doc, "Coverage").
+    pub fn status(&self, instrument: &str, date: NaiveDate) -> DayStatus {
+        let key = (instrument.to_owned(), date);
+        if self.traded.contains(&key) {
+            return DayStatus::Traded;
+        }
+        if let Some(status) = self.stated.get(&key) {
+            return *status;
+        }
+        if self.covered.contains_key(&date) {
+            DayStatus::Missing
+        } else {
+            DayStatus::Uncovered
+        }
+    }
+
+    /// The sources that collected the session on `date`, `(source_id,
+    /// scope)` each; empty when none did.
+    pub fn sources(&self, date: NaiveDate) -> Vec<(&str, &str)> {
+        self.covered.get(&date).map_or_else(Vec::new, |sources| {
+            sources
+                .iter()
+                .map(|(source, scope)| (source.as_str(), scope.as_str()))
+                .collect()
+        })
+    }
+
+    /// The latest session of `instrument` that is `TRADED` or `NO_TRADE` —
+    /// the session its capability is current as of.
+    pub fn latest_covered(&self, instrument: &str) -> Option<NaiveDate> {
+        let range =
+            (instrument.to_owned(), NaiveDate::MIN)..=(instrument.to_owned(), NaiveDate::MAX);
+        let traded = self
+            .traded
+            .range(range.clone())
+            .next_back()
+            .map(|(_, date)| *date);
+        let stated = self
+            .stated
+            .range(range)
+            .rev()
+            .find(|(_, status)| **status == DayStatus::NoTrade)
+            .map(|((_, date), _)| *date);
+        traded.max(stated)
+    }
+
+    /// The `(instrument, session)` pairs stated `NO_TRADE` that have no row.
+    fn no_trade(&self) -> impl Iterator<Item = (&str, NaiveDate)> {
+        self.stated
+            .iter()
+            .filter(|(key, status)| **status == DayStatus::NoTrade && !self.traded.contains(*key))
+            .map(|((instrument, date), _)| (instrument.as_str(), *date))
+    }
+
+    /// Adds what another generation states.
+    fn merge(&mut self, other: DailyCoverage) {
+        for (date, sources) in other.covered {
+            self.covered.entry(date).or_default().extend(sources);
+        }
+        for (key, status) in other.stated {
+            self.stated
+                .entry(key)
+                .and_modify(|held| *held = (*held).min(status))
+                .or_insert(status);
+        }
+        self.traded.extend(other.traded);
+    }
+
+    /// Reads a committed daily generation of the calendar's market: its rows,
+    /// and its lineage's coverage and bar-status entries (module doc,
+    /// "Coverage"). `keep` selects the sessions read; an entry of another
+    /// session is still parsed, so a malformed one is refused wherever it is.
+    ///
+    /// Refused ([`SourceError::Contract`]): an entry that does not parse,
+    /// another timeframe than `D1`, a date outside the partition's
+    /// `period=YYYY-MM` month, and a kept session the calendar does not open.
+    fn of(
+        partition: &str,
+        committed: &CommittedBars,
+        calendar: &dyn MarketCalendar,
+        keep: impl Fn(NaiveDate) -> bool,
+    ) -> Result<DailyCoverage, SourceError> {
+        let market = calendar.market();
+        let month = partition
+            .split('/')
+            .find_map(|segment| segment.strip_prefix("period="))
+            .map(str::to_owned);
+        let mut coverage = DailyCoverage::default();
+        for row in &committed.rows {
+            let date = local_datetime(row.ts_ns, market_tz(market)).date_naive();
+            if keep(date) {
+                coverage.traded.insert((row.instrument_id.clone(), date));
+            }
+        }
+        for entry in &committed.source_revisions {
+            let malformed = |why: &str| {
+                SourceError::Contract(format!(
+                    "{partition:?} generation {} lineage entry {entry:?}: {why}",
+                    committed.generation
+                ))
+            };
+            let (body, is_coverage) = if let Some(body) = entry.strip_prefix(COVERAGE_PREFIX) {
+                (body, true)
+            } else if let Some(body) = entry.strip_prefix(BAR_STATUS_PREFIX) {
+                (body, false)
+            } else {
+                continue;
+            };
+            let parts: Vec<&str> = body.splitn(4, ':').collect();
+            let [timeframe, day, third, fourth] = parts.as_slice() else {
+                return Err(malformed("not four fields"));
+            };
+            if *timeframe != Timeframe::D1.code() {
+                return Err(malformed("a daily generation states D1 sessions only"));
+            }
+            let date = NaiveDate::parse_from_str(day, "%Y-%m-%d")
+                .ok()
+                .filter(|date| date.format("%Y-%m-%d").to_string() == *day)
+                .ok_or_else(|| malformed("the date is not YYYY-MM-DD"))?;
+            if let Some(month) = &month
+                && date.format("%Y-%m").to_string() != *month
+            {
+                return Err(malformed("the date is outside the partition's month"));
+            }
+            let status = if is_coverage {
+                if !is_token(third) {
+                    return Err(malformed("no source id"));
+                }
+                if !is_scope(fourth) {
+                    return Err(malformed("the scope is neither ALL nor LISTED:<n>:<sha16>"));
+                }
+                None
+            } else {
+                if !is_token(fourth) {
+                    return Err(malformed("no instrument id"));
+                }
+                match *third {
+                    "NO_TRADE" => Some(DayStatus::NoTrade),
+                    "MISSING" => Some(DayStatus::Missing),
+                    _ => return Err(malformed("the status is neither NO_TRADE nor MISSING")),
+                }
+            };
+            if !keep(date) {
+                continue;
+            }
+            if !matches!(session_interval(Timeframe::D1, calendar, date), Ok(Some(_))) {
+                return Err(malformed("the date is not a session on the calendar"));
+            }
+            match status {
+                None => {
+                    coverage
+                        .covered
+                        .entry(date)
+                        .or_default()
+                        .insert(((*third).to_owned(), (*fourth).to_owned()));
+                }
+                Some(status) => {
+                    coverage
+                        .stated
+                        .entry(((*fourth).to_owned(), date))
+                        .and_modify(|held| *held = (*held).min(status))
+                        .or_insert(status);
+                }
+            }
+        }
+        Ok(coverage)
+    }
+}
+
+/// A non-empty field without whitespace.
+fn is_token(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(char::is_whitespace)
+}
+
+/// `ALL`, or `LISTED:<n>:<16 lowercase hex>`.
+fn is_scope(scope: &str) -> bool {
+    if scope == SCOPE_ALL {
+        return true;
+    }
+    let parts: Vec<&str> = scope.split(':').collect();
+    matches!(
+        parts.as_slice(),
+        [listed, count, digest]
+            if *listed == SCOPE_LISTED
+                && !count.is_empty()
+                && count.bytes().all(|byte| byte.is_ascii_digit())
+                && digest.len() == LISTED_DIGEST_HEX
+                && digest.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    )
+}
+
+/// The sessions `coverage` states `NO_TRADE` without a row, as common truth
+/// takes them (module doc, "Coverage"): completed at the session's end on the
+/// calendar, stated at the generation's commit instant. A statement committed
+/// before its session completed is refused ([`SourceError::Contract`]).
+fn covered_sessions(
+    partition: &str,
+    coverage: &DailyCoverage,
+    committed: &CommittedBars,
+    calendar: &dyn MarketCalendar,
+) -> Result<Vec<CoveredSession>, SourceError> {
+    let mut sessions = Vec::new();
+    for (instrument, date) in coverage.no_trade() {
+        let Ok(Some(day)) = session_interval(Timeframe::D1, calendar, date) else {
+            return Err(SourceError::Contract(format!(
+                "{partition:?}: {instrument} NO_TRADE on {date}, which is not a session"
+            )));
+        };
+        if committed.committed_at_ns < day.end_ns {
+            return Err(SourceError::Contract(format!(
+                "{partition:?} generation {} states {instrument} NO_TRADE on {date} before \
+                 that session completed",
+                committed.generation
+            )));
+        }
+        sessions.push(CoveredSession {
+            instrument: instrument.to_owned(),
+            occurred_at_ns: day.end_ns,
+            available_at_ns: committed.committed_at_ns,
+            ingested_at_ns: committed.committed_at_ns,
+        });
+    }
+    Ok(sessions)
+}
+
 // ── one row ─────────────────────────────────────────────────────────────────
 
 /// The daily fact of one committed `D1` row (module doc, "A lake row as a
@@ -82,8 +400,11 @@ const DAILY_SEGMENT: &str = "tf=D1";
 /// `calendar` is the row's market's — the boot calendar. Refused
 /// ([`SourceError::Row`]): a market code the calendar is not for, a day the
 /// calendar does not know, a closed day, a label that is not the day's
-/// regular open, a quality or market code outside the contract, and a result
-/// that breaks the PIT-4 order.
+/// regular open, a quality or market code outside the contract, a price
+/// scale finer than the market's and the lake's finest, and a result that
+/// breaks the PIT-4 order.
+/// Prices and turnover are the row's at the market's one price scale
+/// (`source.rs`, "One price scale per market").
 pub fn daily_fact(
     row: &BarRow,
     calendar: &dyn MarketCalendar,
@@ -91,6 +412,9 @@ pub fn daily_fact(
     provider: ProviderId,
     ingested_at_ns: i64,
 ) -> Result<NormalizedFact, SourceError> {
+    let mut scaled = row.clone();
+    at_market_scale(&mut scaled)?;
+    let row = &scaled;
     let at = || {
         format!(
             "{} at {} revision {}",
@@ -271,6 +595,8 @@ fn provenance_of(
 pub struct LakeDailySource {
     provenance: SourceProvenance,
     pending: VecDeque<NormalizedFact>,
+    coverage: DailyCoverage,
+    covered: Vec<CoveredSession>,
 }
 
 impl LakeDailySource {
@@ -288,6 +614,8 @@ impl LakeDailySource {
     ) -> Result<Self, SourceError> {
         let committed = committed(root, partition, calendar.market(), ingest)?;
         whole(partition, &committed)?;
+        let coverage = DailyCoverage::of(partition, &committed, calendar, |_| true)?;
+        let covered = covered_sessions(partition, &coverage, &committed, calendar)?;
         let mut ordered: Vec<(i64, u64, String, NormalizedFact)> =
             Vec::with_capacity(committed.rows.len());
         for (index, row) in committed.rows.iter().enumerate() {
@@ -309,12 +637,27 @@ impl LakeDailySource {
                 ordered.len(),
             ),
             pending: ordered.into_iter().map(|(_, _, _, fact)| fact).collect(),
+            coverage,
+            covered,
         })
     }
 
     /// Facts not yet emitted.
     pub fn remaining(&self) -> usize {
         self.pending.len()
+    }
+
+    /// What the generation states per instrument and session (module doc,
+    /// "Coverage").
+    pub const fn coverage(&self) -> &DailyCoverage {
+        &self.coverage
+    }
+
+    /// The sessions the generation states `NO_TRADE` without a row, for
+    /// `RuntimeComposition::cover` on this source's route (module doc,
+    /// "Coverage").
+    pub fn covered_sessions(&self) -> &[CoveredSession] {
+        &self.covered
     }
 }
 
@@ -352,6 +695,9 @@ pub struct BackfillReport {
     pub deferred: usize,
     /// The generations read, one per month of the range, in month order.
     pub partitions: Vec<SourceProvenance>,
+    /// What they state about each session of the range (module doc,
+    /// "Coverage"), for every instrument they name.
+    pub coverage: DailyCoverage,
 }
 
 impl BackfillReport {
@@ -454,6 +800,7 @@ impl LakeDailyBackfill {
         let calendar = self.calendar.as_ref();
         let market = history.market;
         let mut partitions = Vec::new();
+        let mut coverage = DailyCoverage::default();
         // (instrument, occurred) → the highest revision knowable at `until_ns`.
         let mut days: BTreeMap<(String, i64), NormalizedFact> = BTreeMap::new();
         let mut deferred = 0;
@@ -470,6 +817,17 @@ impl LakeDailyBackfill {
                     committed.quarantined.join("; ")
                 )));
             }
+            // What the generation states about the range's sessions — only
+            // when the statement was knowable at `until_ns` (the lineage's one
+            // instant is the commit); its rows count as they are admitted.
+            let mut stated = DailyCoverage::of(&partition, &committed, calendar, |date| {
+                history.from <= date && date <= history.to
+            })?;
+            stated.traded.clear();
+            if committed.committed_at_ns > until_ns {
+                stated = DailyCoverage::default();
+            }
+            coverage.merge(stated);
             let mut read = 0;
             for row in &committed.rows {
                 if !history.instruments.contains(&row.instrument_id) {
@@ -492,6 +850,7 @@ impl LakeDailyBackfill {
                     deferred += 1;
                     continue;
                 }
+                coverage.traded.insert((row.instrument_id.clone(), date));
                 let key = (fact.instrument.clone(), fact.occurred_at_ns);
                 if days
                     .get(&key)
@@ -521,6 +880,7 @@ impl LakeDailyBackfill {
             weekly: 0,
             deferred,
             partitions,
+            coverage,
         };
         let mut lanes: BTreeMap<String, WeeklyLane> = BTreeMap::new();
         // Keyed by instrument then day end: each instrument's days in order.

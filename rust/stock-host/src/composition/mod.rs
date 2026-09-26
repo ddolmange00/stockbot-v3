@@ -34,7 +34,7 @@ pub use source::{
     SourceProvenance, drain_source,
 };
 pub use truth::DerivedRoute;
-pub use truth::{Admission, CommonTruth, RuntimeComposition, TruthView};
+pub use truth::{Admission, CommonTruth, CoveredSession, RuntimeComposition, TruthView};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CompositionError {

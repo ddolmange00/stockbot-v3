@@ -94,7 +94,7 @@ use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BARS_DATASET, BARS_V2, BarRow, read_committed_bars};
 
 use super::runner::{day_start, session_of};
-use super::source::readable;
+use super::source::{at_market_scale, readable};
 use super::{IngestClock, MarketSource, RuntimeInput, SourceError, SourceProvenance, interval_ns};
 use crate::service::Time;
 
@@ -430,8 +430,12 @@ impl LakeTailSource {
             if self.queue.contains_key(&order) {
                 continue;
             }
+            // At the market's one price scale (`source.rs`, "One price scale
+            // per market").
+            let mut row = row.clone();
+            at_market_scale(&mut row)?;
             let fact = NormalizedFact::from_bar(
-                row,
+                &row,
                 self.provider.clone(),
                 self.route.clone(),
                 ingested_at_ns,

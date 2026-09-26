@@ -49,8 +49,16 @@
 //!
 //! A lake read that fails, a generation with a file that did not verify, a
 //! generation under another schema, a row that breaks the row contract or
-//! names another market: an error, never `None` — "absent" would hide a broken
-//! lake behind `DATA_NOT_READY`.
+//! names another market, a book finer than the market's price scale: an
+//! error, never `None` — "absent" would hide a broken lake behind
+//! `DATA_NOT_READY`.
+//!
+//! # Price scale
+//!
+//! Bid and ask are answered at the market's one price scale
+//! (`MarketId::price_scale`, `source.rs` "One price scale per market"),
+//! brought up exactly from the row's own; a finer row is refused, never
+//! rounded.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -197,7 +205,7 @@ impl QuoteSource for LakeQuotes {
             .or_default()
             .answer(&self.root, &partition, market, instrument, at_ns)?;
         match held {
-            Some(row) => preflight(&row),
+            Some(row) => preflight(&row, market),
             None => Ok(None),
         }
     }
@@ -311,7 +319,7 @@ impl Partition {
 
 /// The quote a row states, or `None` for a book with no two-sided top
 /// (module doc, "The answer").
-fn preflight(row: &QuoteRow) -> Result<Option<PreflightQuote>> {
+fn preflight(row: &QuoteRow, market: MarketId) -> Result<Option<PreflightQuote>> {
     let quality = match row.quality {
         QuoteQualityKind::Normal => Quality::Healthy,
         QuoteQualityKind::Stale => Quality::Stale,
@@ -334,9 +342,18 @@ fn preflight(row: &QuoteRow) -> Result<Option<PreflightQuote>> {
             row.quality.code()
         )));
     };
+    // The market's one price scale (module doc, "Price scale").
+    let market_scale = market.price_scale();
+    if scale > market_scale {
+        return Err(HostError::Composition(format!(
+            "quote row {} at {}: price scale {scale} is finer than the {market} price scale \
+             {market_scale}",
+            row.instrument_id, row.ts_ns
+        )));
+    }
     PreflightQuote::new(
-        Fixed::new(bid, scale)?,
-        Fixed::new(ask, scale)?,
+        Fixed::new(bid, scale)?.normalize_to(market_scale)?,
+        Fixed::new(ask, scale)?.normalize_to(market_scale)?,
         Fixed::new(bid_size, 0)?,
         Fixed::new(ask_size, 0)?,
         row.occurred_at_ns,

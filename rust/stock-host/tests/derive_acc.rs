@@ -390,6 +390,20 @@ fn expected(
     )
 }
 
+/// [`expected`] at the scale the lake reader hands the benchmark's bars on:
+/// brought up to the market's price scale when coarser (US 2 → 4), its own
+/// when finer (a KR index in points at 2) — `composition/source.rs`, "One
+/// price scale per market".
+fn expected_read(
+    side: &Side,
+    closes: &[i64],
+) -> (BTreeMap<String, Fixed>, BTreeMap<String, String>) {
+    let scale = side.scale.max(side.market.price_scale());
+    let factor = 10_i64.pow(u32::from(scale - side.scale));
+    let closes: Vec<i64> = closes.iter().map(|close| close * factor).collect();
+    expected(side.benchmark, &closes, scale)
+}
+
 // ── the predicate ────────────────────────────────────────────────────────────
 
 /// A rising benchmark passes and a falling one fails, in both markets, each
@@ -416,7 +430,7 @@ fn the_gate_is_the_benchmark_predicate_in_both_markets() {
                 .expect("derived");
             assert_eq!(out.len(), 1, "{}", side.market);
             let fact = &out[0];
-            let (values, codes) = expected(side.benchmark, &closes, side.scale);
+            let (values, codes) = expected_read(side, &closes);
             assert_eq!(fact.instrument, side.consumer);
             assert_eq!(fact.market, side.market);
             assert_eq!(fact.route, side.gate_route);
@@ -463,10 +477,7 @@ fn the_gate_is_strict_at_its_boundaries() {
                 .expect("derived");
             assert_eq!(out.len(), 1);
             assert_eq!(out[0].codes[MARKET_DIRECTION_GATE], gate, "{}", side.market);
-            assert_eq!(
-                out[0].values,
-                expected(side.benchmark, &closes, side.scale).0
-            );
+            assert_eq!(out[0].values, expected_read(side, &closes).0);
         }
     }
 }

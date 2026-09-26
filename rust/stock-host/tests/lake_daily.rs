@@ -47,11 +47,12 @@ use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_domain::time::Clock;
 use stock_host::composition::lake_daily::{
-    DailyHistory, LakeDailyBackfill, LakeDailySource, daily_fact,
+    DailyHistory, DayStatus, LakeDailyBackfill, LakeDailySource, daily_fact,
 };
 use stock_host::composition::{
-    Admission, BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput,
-    MarketSource, RuntimeComposition, RuntimeInput, SourceError, TruthView, session_revision,
+    Admission, BarStore, BootDocument, BootInputs, CalendarInput, CoveredSession, IngestClock,
+    KrCalendarInput, MarketSource, RuntimeComposition, RuntimeInput, SourceError, TruthView,
+    session_revision,
 };
 use stock_host::service::Time;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
@@ -464,7 +465,8 @@ fn an_early_close_ends_the_day_early_and_a_holiday_holds_no_bar() {
     assert_eq!(facts[0].occurred_at_ns, et("2025-11-26", 16, 0));
     // The day after Thanksgiving closes at 13:00 ET.
     assert_eq!(facts[1].occurred_at_ns, et("2025-11-28", 13, 0));
-    assert_eq!(facts[1].values["close"], fixed(23_500, 2));
+    // 235.00 USD, at the US price scale.
+    assert_eq!(facts[1].values["close"], fixed(2_350_000, 4));
     assert!(
         !facts[1].values.contains_key("turnover"),
         "absent stays absent"
@@ -501,6 +503,99 @@ fn an_early_close_ends_the_day_early_and_a_holiday_holds_no_bar() {
             "{refused}"
         );
     }
+}
+
+/// The lake keeps each row at its own smallest exact scale, so one US month
+/// holds rows at 2 and at 4; every fact comes out at the US price scale, 4,
+/// prices and turnover alike, exactly — and a row finer than it is refused,
+/// never rounded. KR rows are whole won, scale 0.
+#[test]
+fn every_daily_fact_is_at_its_markets_one_price_scale() {
+    let truth = composition(&document(&ROUTES));
+    let us = truth.calendar_handle(MarketId::Us);
+    let partition = "market=US/tf=D1/period=2025-11";
+    let open = |root: &Path| {
+        LakeDailySource::open(
+            root,
+            partition,
+            "us-d1",
+            provider(NYSE),
+            IngestClock::Row,
+            us.as_ref(),
+        )
+    };
+    // A sub-dollar name at four decimals, with turnover at the same scale.
+    let mut penny = us_row("XNAS:SNDL", "2025-11-26", 0, 1_000);
+    (penny.open, penny.high, penny.low, penny.close) = (8_100, 8_250, 8_000, 8_125);
+    penny.price_scale = 4;
+    penny.turnover = Some(8_125_000);
+    let mut cents = us_row(APPLE, "2025-11-26", 23_000, 100);
+    cents.turnover = Some(2_300_000);
+
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.root(), "fixture-us");
+    commit(&mut writer, partition, vec![cents, penny]);
+    let facts = drained(
+        &mut open(lake.root()).expect("mixed scales read"),
+        et("2025-12-31", 0, 0),
+    );
+    let by: BTreeMap<&str, &NormalizedFact> = facts
+        .iter()
+        .map(|fact| (fact.instrument.as_str(), fact))
+        .collect();
+    assert!(
+        facts.iter().all(|fact| fact
+            .values
+            .iter()
+            .filter(|(name, _)| name.as_str() != "volume")
+            .all(|(_, value)| value.scale() == 4)),
+        "one scale: {facts:?}"
+    );
+    // 230.00 → 230.0000, and its turnover 23,000.00 → 23,000.0000.
+    assert_eq!(by[APPLE].values["close"], fixed(2_300_000, 4));
+    assert_eq!(by[APPLE].values["turnover"], fixed(230_000_000, 4));
+    assert_eq!(by[APPLE].values["volume"], fixed(100, 0));
+    // Already at four decimals: unchanged.
+    assert_eq!(by["XNAS:SNDL"].values["close"], fixed(8_125, 4));
+    assert_eq!(by["XNAS:SNDL"].values["turnover"], fixed(8_125_000, 4));
+
+    // Five decimals is finer than the US scale: refused, not rounded.
+    let mut finer = us_row(APPLE, "2025-11-28", 0, 10);
+    (finer.open, finer.high, finer.low, finer.close) = (812_345, 812_345, 812_345, 812_345);
+    finer.price_scale = 5;
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.root(), "fixture-us");
+    commit(&mut writer, partition, vec![finer]);
+    let refused = open(lake.root()).expect_err("a scale-5 row is refused");
+    assert!(
+        matches!(&refused, SourceError::Row(reason) if reason.contains("finer than the US price scale 4")),
+        "{refused}"
+    );
+
+    // KR: whole won.
+    let kr = truth.calendar_handle(MarketId::Kr);
+    let fact = daily_fact(
+        &kr_row(SAMSUNG, "2025-06-02", 55_000, 1_000),
+        kr.as_ref(),
+        "kr-d1",
+        provider(KRX),
+        kst("2025-06-02", 16, 6),
+    )
+    .expect("a KR fact");
+    assert_eq!(fact.values["close"], fixed(55_000, 0));
+    // A KR index in points at 2 — a context lane, finer than money and
+    // within the lake's finest scale — keeps its own scale.
+    let mut index = kr_row("IDX:KOSPI", "2025-06-02", 256_512, 1_000);
+    index.price_scale = 2;
+    let fact = daily_fact(
+        &index,
+        kr.as_ref(),
+        "kr-d1",
+        provider(KRX),
+        kst("2025-06-02", 16, 6),
+    )
+    .expect("an index fact");
+    assert_eq!(fact.values["close"], fixed(256_512, 2));
 }
 
 /// A row the calendar cannot place is refused — never guessed — and so is a
@@ -1175,6 +1270,295 @@ fn a_backfill_refuses_a_hole_rather_than_read_it_as_quiet() {
         damaged.backfill(&mut bars, kst("2025-06-30", 0, 0)),
         Err(SourceError::ProvenanceMissing(_))
     ));
+}
+
+// ── coverage: traded, no trade, missing, uncovered ──────────────────────────
+
+/// Commits `rows` with `lineage` as the generation's own statements.
+fn commit_stating(writer: &mut LakeWriter, partition: &str, rows: Vec<BarRow>, lineage: &[&str]) {
+    writer
+        .commit(&CommitUnit {
+            partition: partition.to_string(),
+            rows,
+            source_revisions: lineage.iter().map(|entry| (*entry).to_string()).collect(),
+        })
+        .expect("committed generation");
+}
+
+/// A daily generation says what became of every session it collected — a
+/// row, no trade, not received — and a session it did not collect is
+/// uncovered; the precedence is row, then `NO_TRADE`, then `MISSING`. The
+/// sessions stated `NO_TRADE` without a row are what the source hands common
+/// truth, at the generation's commit instant; a backfill reports the same
+/// statuses for its range. A migrated generation states nothing: rows are
+/// rows.
+#[test]
+fn a_daily_generation_states_what_became_of_each_session() {
+    let lake = Temp::new();
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let kr = truth.calendar_handle(MarketId::Kr);
+    let mut writer = LakeWriter::new(lake.root(), "fixture-krx");
+    commit_stating(
+        &mut writer,
+        KR_JUNE,
+        vec![
+            kr_row(SAMSUNG, "2025-06-02", 55_000, 1_000),
+            kr_row(SAMSUNG, "2025-06-04", 56_000, 2_000),
+            kr_row(HYNIX, "2025-06-02", 200_000, 4_000),
+        ],
+        &[
+            "coverage:D1:2025-06-02:krx_openapi:ALL",
+            "coverage:D1:2025-06-04:krx_openapi:ALL",
+            "coverage:D1:2025-06-05:kis_kr:LISTED:3:0123456789abcdef",
+            // A row wins over a statement.
+            "bar-status:D1:2025-06-02:NO_TRADE:KRX:005930",
+            "bar-status:D1:2025-06-04:NO_TRADE:KRX:000660",
+            // NO_TRADE wins over MISSING.
+            "bar-status:D1:2025-06-05:MISSING:KRX:005930",
+            "bar-status:D1:2025-06-05:NO_TRADE:KRX:005930",
+            "bar-status:D1:2025-06-05:MISSING:KRX:066570",
+            "id-scheme:raw",
+        ],
+    );
+    let source = LakeDailySource::open(
+        lake.root(),
+        KR_JUNE,
+        "kr-d1",
+        provider(KRX),
+        IngestClock::Row,
+        kr.as_ref(),
+    )
+    .expect("a stated generation");
+    let coverage = source.coverage();
+    for (instrument, day, status) in [
+        (SAMSUNG, "2025-06-02", DayStatus::Traded),
+        (SAMSUNG, "2025-06-04", DayStatus::Traded),
+        (SAMSUNG, "2025-06-05", DayStatus::NoTrade),
+        (HYNIX, "2025-06-04", DayStatus::NoTrade),
+        // Collected, and neither a row nor a statement for it.
+        (HYNIX, "2025-06-05", DayStatus::Missing),
+        (LG, "2025-06-04", DayStatus::Missing),
+        (LG, "2025-06-05", DayStatus::Missing),
+        // Nobody collected the session.
+        (SAMSUNG, "2025-06-09", DayStatus::Uncovered),
+    ] {
+        assert_eq!(
+            coverage.status(instrument, date(day)),
+            status,
+            "{instrument} {day}"
+        );
+    }
+    assert_eq!(
+        coverage.sources(date("2025-06-05")),
+        [("kis_kr", "LISTED:3:0123456789abcdef")]
+    );
+    assert_eq!(coverage.latest_covered(SAMSUNG), Some(date("2025-06-05")));
+    assert_eq!(coverage.latest_covered(HYNIX), Some(date("2025-06-04")));
+    assert_eq!(coverage.latest_covered(LG), None, "MISSING is not covered");
+
+    let committed_at = source.provenance().committed_at_ns;
+    assert_eq!(
+        source.covered_sessions(),
+        [
+            CoveredSession {
+                instrument: HYNIX.to_string(),
+                occurred_at_ns: kst("2025-06-04", 15, 30),
+                available_at_ns: committed_at,
+                ingested_at_ns: committed_at,
+            },
+            CoveredSession {
+                instrument: SAMSUNG.to_string(),
+                occurred_at_ns: kst("2025-06-05", 15, 30),
+                available_at_ns: committed_at,
+                ingested_at_ns: committed_at,
+            },
+        ],
+        "NO_TRADE without a row only"
+    );
+
+    // The backfill reports the same statuses for its range, once they are
+    // knowable (the lineage's instant is the commit).
+    let inputs = boot(&doc);
+    let backfill =
+        LakeDailyBackfill::new(&inputs, history(lake.root(), "2025-06-02", "2025-06-05"))
+            .expect("a backfill");
+    let mut bars = store(&truth, false);
+    let report = backfill
+        .backfill(&mut bars, committed_at)
+        .expect("backfilled");
+    assert_eq!(
+        report.coverage.status(HYNIX, date("2025-06-04")),
+        DayStatus::NoTrade
+    );
+    assert_eq!(
+        report.coverage.status(SAMSUNG, date("2025-06-04")),
+        DayStatus::Traded
+    );
+    assert_eq!(
+        report.coverage.status(LG, date("2025-06-05")),
+        DayStatus::Missing
+    );
+    let mut earlier = store(&truth, false);
+    let before = backfill
+        .backfill(&mut earlier, committed_at - 1)
+        .expect("backfilled");
+    assert_eq!(
+        before.coverage.status(HYNIX, date("2025-06-04")),
+        DayStatus::Uncovered,
+        "a statement is not knowable before its commit"
+    );
+
+    // A migrated generation: rows are rows, every other session uncovered.
+    let migrated = Temp::new();
+    let mut writer = LakeWriter::without_row_ingest_clock(migrated.root(), "fixture-v1");
+    commit(
+        &mut writer,
+        KR_JUNE,
+        vec![kr_row(SAMSUNG, "2025-06-02", 55_000, 1_000)],
+    );
+    let source = LakeDailySource::open(
+        migrated.root(),
+        KR_JUNE,
+        "kr-d1",
+        provider(KRX),
+        IngestClock::GenerationCommit,
+        kr.as_ref(),
+    )
+    .expect("a migrated generation");
+    assert_eq!(
+        source.coverage().status(SAMSUNG, date("2025-06-02")),
+        DayStatus::Traded
+    );
+    assert_eq!(
+        source.coverage().status(SAMSUNG, date("2025-06-04")),
+        DayStatus::Uncovered
+    );
+    assert!(source.covered_sessions().is_empty());
+}
+
+/// A coverage or bar-status entry that does not parse is an error, never
+/// skipped: a statement the reader cannot read is not a statement of nothing.
+#[test]
+fn a_malformed_statement_refuses_the_generation() {
+    let truth = composition(&document(&ROUTES));
+    let kr = truth.calendar_handle(MarketId::Kr);
+    for entry in [
+        "coverage:D1:2025-06-02:krx_openapi",
+        "coverage:D1:2025-06-02::ALL",
+        "coverage:D1:2025-06-02:krx_openapi:SOME",
+        "coverage:D1:2025-06-02:krx_openapi:LISTED:3:0123456789ABCDEF",
+        "coverage:D1:2025-6-02:krx_openapi:ALL",
+        "coverage:M1:2025-06-02:krx_openapi:ALL",
+        // Another month than the partition's.
+        "coverage:D1:2025-07-01:krx_openapi:ALL",
+        // A holiday on the boot calendar.
+        "coverage:D1:2025-06-03:krx_openapi:ALL",
+        "bar-status:D1:2025-06-04:HALTED:KRX:000660",
+        "bar-status:D1:2025-06-04:NO_TRADE:",
+    ] {
+        let lake = Temp::new();
+        let mut writer = LakeWriter::new(lake.root(), "fixture-krx");
+        commit_stating(
+            &mut writer,
+            KR_JUNE,
+            vec![kr_row(SAMSUNG, "2025-06-02", 55_000, 1_000)],
+            &[entry],
+        );
+        let refused = LakeDailySource::open(
+            lake.root(),
+            KR_JUNE,
+            "kr-d1",
+            provider(KRX),
+            IngestClock::Row,
+            kr.as_ref(),
+        );
+        assert!(
+            matches!(&refused, Err(SourceError::Contract(reason)) if reason.contains(entry)),
+            "{entry}: {refused:?}"
+        );
+    }
+}
+
+/// A session a source covered without a trade ages the daily capability as a
+/// bar of it would have — from the decision instant the statement was
+/// received on; a session not covered (never collected, or collected and not
+/// received) leaves the capability to age from its last bar, and it goes
+/// `STALE` on its own budget.
+#[test]
+fn a_session_without_a_trade_keeps_the_daily_capability_current_and_a_missing_one_does_not() {
+    const HOUR_NS: i64 = 3_600 * NS;
+    let mut doc = document(&ROUTES);
+    // Seven hours of regular-session time: one full session and a half hour.
+    for binding in &mut doc.runtime.bindings {
+        if binding.route == "kr-d1" {
+            binding.freshness_ns = 7 * HOUR_NS;
+        }
+    }
+    let calendar = composition(&doc).calendar_handle(MarketId::Kr);
+    // Two sessions of bars, so the route has the successes it needs to serve.
+    let facts: Vec<NormalizedFact> = ["2025-05-30", "2025-06-02"]
+        .into_iter()
+        .map(|day| {
+            daily_fact(
+                &kr_row(SAMSUNG, day, 55_000, 1_000),
+                calendar.as_ref(),
+                "kr-d1",
+                provider(KRX),
+                kst(day, 16, 6),
+            )
+            .expect("a daily fact")
+        })
+        .collect();
+    let capability = CapabilityId("OHLCV.D1".to_string());
+    let judged = |cover: &[CoveredSession], at: i64| {
+        let mut truth = composition(&doc);
+        for fact in &facts {
+            let at = time(fact.ingested_at_ns + NS);
+            truth
+                .apply(RuntimeInput::Fact { fact: fact.clone() }, at)
+                .expect("applied");
+            truth.drain(at).expect("drained");
+        }
+        truth.cover("kr-d1", cover).expect("covered");
+        let view = truth.view(MarketId::Kr, SAMSUNG, 1, at).expect("a view");
+        let state = view.capabilities[&capability].clone();
+        (state.quality, state.observed_at_ns)
+    };
+    let no_trade = |ingested: i64| CoveredSession {
+        instrument: SAMSUNG.to_string(),
+        occurred_at_ns: kst("2025-06-04", 15, 30),
+        available_at_ns: ingested,
+        ingested_at_ns: ingested,
+    };
+    let noon = kst("2025-06-05", 12, 0);
+
+    // The last bar is of 06-02: by noon of 06-05 a full session (06-04) and
+    // three hours have passed.
+    assert_eq!(
+        judged(&[], noon),
+        (Quality::Stale, kst("2025-06-02", 15, 30)),
+        "missing or uncovered: the last bar ages"
+    );
+    // 06-04 was collected and SAMSUNG did not trade: three hours old.
+    assert_eq!(
+        judged(&[no_trade(kst("2025-06-04", 17, 0))], noon),
+        (Quality::Healthy, kst("2025-06-04", 15, 30))
+    );
+    // A statement received after the decision instant is not there yet.
+    assert_eq!(
+        judged(&[no_trade(noon + NS)], noon).0,
+        Quality::Stale,
+        "not before it was received"
+    );
+
+    // Refused: a route the boot binds nothing to, and a statement out of PIT
+    // order.
+    let mut truth = composition(&doc);
+    assert!(truth.cover("kr-nothing", &[]).is_err());
+    let mut early = no_trade(kst("2025-06-04", 17, 0));
+    early.available_at_ns = kst("2025-06-04", 15, 0);
+    assert!(truth.cover("kr-d1", &[early]).is_err());
 }
 
 /// Writes `lines` as JSON lines to `<CARGO_TARGET_TMPDIR>/wpc/<name>.jsonl` —
