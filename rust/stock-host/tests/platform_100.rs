@@ -273,17 +273,41 @@ impl Drop for Fixture {
     }
 }
 
+/// GPT-AUTO-CHECK A-0002 P0-1. The fixture attaches one arbitrary payload to
+/// every non-REPO check. That payload is not a soak, fault, restore, Shadow or
+/// live-dry report — nothing this build can check — so none of those rows may
+/// pass on it, and the platform is a published FAIL. The published verdict is
+/// still bound to its inputs and re-verifiable.
 #[test]
-fn executable_pass_is_bound_and_reverifiable() {
+fn executable_verdict_on_fixture_payload_is_fail_bound_and_reverifiable() {
     let mut fixture = Fixture::new();
     fixture.pass();
     let output = fixture.run("out", &[]);
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(fixture.acceptance("out")["status"], "PASS");
+    assert_eq!(fixture.acceptance("out")["status"], "FAIL");
+    for id in [
+        "P100.PLATFORM_100.FIVE_DAY_SOAK_PASS",
+        "P100.GROUP.90_FAULT_SOAK",
+        "P100.SHADOW_COMPLETE.RESTART",
+        "P100.SHADOW_COMPLETE.KR_E2E",
+        "P100.PLATFORM_100.SHADOW_COMPLETE_PASS",
+        "P100.PLATFORM_100.LIVE_READY_DRY_PASS",
+        PREFLIGHT,
+    ] {
+        let row = fixture.acceptance_row("out", id);
+        assert_eq!(row["status"], "NOT_RUN", "{id} passed on a fixture payload");
+        assert_eq!(row["evidence"], json!([]), "{id}");
+    }
+    let human = fs::read_to_string(fixture.root.join("out/platform_acceptance.txt")).unwrap();
+    assert!(
+        human.contains("an attestation cannot make this check PASS"),
+        "{human}"
+    );
     let receipt: Value = serde_json::from_slice(
         &fs::read(
             fixture
@@ -298,16 +322,65 @@ fn executable_pass_is_bound_and_reverifiable() {
         receipt["platform_acceptance_sha256"],
         hex::encode(Sha256::digest(bytes))
     );
-    assert!(
+    assert_eq!(
         fixture
             .run(
                 "verified",
                 &["--verify-report", "out/platform_acceptance.v1.json"]
             )
             .status
-            .success()
+            .code(),
+        Some(1),
+        "the published FAIL re-verifies against the same inputs"
     );
     assert_eq!(fs::read_dir(fixture.root.join("out")).unwrap().count(), 3);
+}
+
+/// Where a canonical report verifier exists, PASS goes through it and only
+/// it: a test-backed group passes on this bundle's `verify_repo.v1` report and
+/// fails on a failing one, never on the fixture payload; the bundle row is
+/// decided by the bundle itself; and the P1 policy stays below PASS while the
+/// intake map records unresolved P1 intakes (B-0057 P0-1).
+#[test]
+fn pass_goes_through_the_checks_canonical_verifier() {
+    const GROUP: &str = "P100.GROUP.10_CONTRACT";
+    const P1: &str = "P100.P1.IN-0048";
+    let mut fixture = Fixture::new();
+    fixture.pass();
+    let report = fixture.put(&fixture.report());
+    fixture.attest(GROUP, report.clone());
+    fixture.attest(P1, report);
+    let _ = fixture.run("out", &[]);
+    assert_eq!(fixture.acceptance_row("out", GROUP)["status"], "PASS");
+    assert_eq!(fixture.acceptance_row("out", P1)["status"], "PASS");
+    assert_eq!(
+        fixture.acceptance_row("out", "P100.PLATFORM_100.RELEASE_BUNDLE_FIXED")["status"],
+        "PASS",
+        "the clean, supply-chain-verified bundle is its own evidence"
+    );
+    assert_eq!(
+        fixture.acceptance_row("out", "P100.GROUP.20_KERNEL")["status"],
+        "NOT_RUN",
+        "the fixture payload is not a verify_repo report"
+    );
+    assert_eq!(
+        fixture.acceptance_row("out", "P100.PLATFORM_100.REQUIRED_P1_POLICY_SATISFIED")["status"],
+        "NOT_RUN"
+    );
+    let human = fs::read_to_string(fixture.root.join("out/platform_acceptance.txt")).unwrap();
+    assert!(
+        human.contains("IN-0028 (P1): unresolved intake"),
+        "{human}"
+    );
+
+    let mut failing = Fixture::new();
+    failing.pass();
+    let mut report = failing.report();
+    report["steps"][1]["status"] = "FAIL".into();
+    report["overall"] = "FAIL".into();
+    let report = failing.put(&report);
+    failing.attest(GROUP, report);
+    failing.assert_fail(&failing.run("out", &[]), GROUP, "FAIL");
 }
 
 #[test]
@@ -545,7 +618,7 @@ fn unknown_attestation_fields_and_path_traversal_are_fail() {
 fn tampered_report_refuses_without_partial_pass() {
     let mut fixture = Fixture::new();
     fixture.pass();
-    assert!(fixture.run("first", &[]).status.success());
+    assert_eq!(fixture.run("first", &[]).status.code(), Some(1));
     let mut report = fixture.acceptance("first");
     report["checks"][0]["status"] = "FAIL".into();
     fs::write(
@@ -567,7 +640,7 @@ fn tampered_report_refuses_without_partial_pass() {
 fn output_is_immutable_and_failed_publication_leaves_no_report() {
     let mut fixture = Fixture::new();
     fixture.pass();
-    assert!(fixture.run("out", &[]).status.success());
+    assert_eq!(fixture.run("out", &[]).status.code(), Some(1));
     let original = fs::read(fixture.root.join("out/platform_acceptance.v1.json")).unwrap();
     assert_eq!(fixture.run("out", &[]).status.code(), Some(2));
     assert_eq!(

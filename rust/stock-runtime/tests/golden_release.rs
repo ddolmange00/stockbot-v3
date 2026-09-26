@@ -13,7 +13,8 @@
 use stock_runtime::error::ReleaseError;
 use stock_runtime::promotion::ReleaseBundleId;
 use stock_runtime::release::verification::{
-    RequirementGraph, VERIFY_REPO_STEPS, registry_template,
+    INTAKE_RANGE, IntakeDisposition, P1_POLICY_CHECKS, REQUIREMENT_GRAPH_JSON, RequirementGraph,
+    RequirementSeverity, VERIFY_REPO_STEPS, registry_template,
 };
 use stock_runtime::release::{
     AcceptanceStatus, ArtifactEvidence, ArtifactName, ChangeKind, CheckId, CheckOutcome,
@@ -2473,8 +2474,16 @@ fn canonical_requirement_graph_is_the_frozen_check_set() {
             .iter()
             .map(|item| format!("P100.PLATFORM_100.{item}")),
     );
+    // Then the P1 policy rows (IN-0099: required P1 policy has rows to judge).
+    expected.extend(P1_POLICY_CHECKS.iter().map(|(id, _)| (*id).to_owned()));
     assert_eq!(ids, expected);
-    assert_eq!(ids.len(), 44);
+    assert_eq!(ids.len(), 44 + P1_POLICY_CHECKS.len());
+    assert!(
+        graph
+            .rows()
+            .any(|row| row.severity() == RequirementSeverity::P1),
+        "a P1 policy with no P1 row is satisfied vacuously (B-0057)"
+    );
 
     let mut requirements = std::collections::BTreeSet::new();
     for row in graph.rows() {
@@ -2503,6 +2512,94 @@ fn canonical_requirement_graph_is_the_frozen_check_set() {
             "P100.PLATFORM_100.TRACEABILITY_COMPLETE",
         ]
     );
+}
+
+/// GPT-AUTO-CHECK 0045 P0-A / B-0057 P0-1: the graph carries the `IN-0099`
+/// intake map, and it is the intake files' own map — every `IN-0011` …
+/// `IN-0099` once, its severity the intake's `priority`, an `applied` intake
+/// mapped to a check or recorded as unresolved, a `superseded` one recorded as
+/// superseded. The supply-chain intake (IN-0048) has its P1 row.
+#[test]
+fn intake_map_mirrors_the_intake_files_without_orphans() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("repository root")
+        .to_path_buf();
+    let graph = RequirementGraph::canonical().expect("frozen requirement graph");
+    let intakes = graph.intakes();
+    assert_eq!(intakes.len(), INTAKE_RANGE.count());
+    for intake in intakes {
+        let text =
+            std::fs::read_to_string(root.join(format!("aibrain/intake/{}.md", intake.id())))
+                .unwrap_or_else(|error| panic!("{}: {error}", intake.id()));
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(&format!("{name}: ")))
+                .unwrap_or_else(|| panic!("{} has no {name}", intake.id()))
+                .trim()
+                .to_owned()
+        };
+        assert_eq!(field("priority"), intake.severity().code(), "{}", intake.id());
+        match (field("status").as_str(), intake.disposition()) {
+            ("applied", IntakeDisposition::Check(_) | IntakeDisposition::Unresolved(_))
+            | ("superseded", IntakeDisposition::Superseded { .. }) => {}
+            (status, disposition) => {
+                panic!("{} is {status} but mapped as {disposition:?}", intake.id())
+            }
+        }
+    }
+    let supply_chain = intakes
+        .iter()
+        .find(|intake| intake.id() == "IN-0048")
+        .expect("IN-0048");
+    assert!(matches!(
+        supply_chain.disposition(),
+        IntakeDisposition::Check(check) if check.as_str() == "P100.P1.IN-0048"
+    ));
+}
+
+/// The intake map is validated, not believed: a copy of the frozen graph that
+/// drops an intake, leaves a P1 row with no P1 intake, sends an intake to a
+/// check of another severity or cites an intake its row is not the home of is
+/// refused before anything is judged against it.
+#[test]
+fn an_incomplete_intake_map_is_refused() {
+    let original: serde_json::Value =
+        serde_json::from_str(REQUIREMENT_GRAPH_JSON).expect("graph json");
+    assert!(RequirementGraph::parse(original.to_string().as_bytes()).is_ok());
+    let intake = |document: &mut serde_json::Value, id: &str| -> usize {
+        document["intakes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|entry| entry["id"] == id)
+            .unwrap()
+    };
+    let mutations: [(&str, fn(&mut serde_json::Value, usize)); 4] = [
+        ("dropped IN-0048", |document, at| {
+            document["intakes"].as_array_mut().unwrap().remove(at);
+        }),
+        ("IN-0048 unmapped: its P1 row is an orphan", |document, at| {
+            document["intakes"][at] = serde_json::json!({
+                "id": "IN-0048", "severity": "P1", "unresolved": "not yet"});
+        }),
+        ("P1 intake sent to a P0 check", |document, at| {
+            document["intakes"][at]["check_id"] = "P100.GROUP.95_LEGACY_RELEASE".into();
+        }),
+        ("unknown check", |document, at| {
+            document["intakes"][at]["check_id"] = "P100.P1.IN-9999".into();
+        }),
+    ];
+    for (label, mutate) in mutations {
+        let mut document = original.clone();
+        let at = intake(&mut document, "IN-0048");
+        mutate(&mut document, at);
+        assert!(
+            RequirementGraph::parse(document.to_string().as_bytes()).is_err(),
+            "{label}"
+        );
+    }
 }
 
 /// A traceability graph that names files and tests which do not exist traces

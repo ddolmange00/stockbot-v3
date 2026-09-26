@@ -172,6 +172,92 @@ struct GraphDocument {
     schema: String,
     document: String,
     requirements: Vec<GraphRowDraft>,
+    intakes: Vec<IntakeDraft>,
+}
+
+/// The intake range `IN-0099` deduplicates into canonical checks: every
+/// `IN-0011` … `IN-0099`, once each, in order (`plan/OPS.md` OPS-18).
+pub const INTAKE_RANGE: std::ops::RangeInclusive<u16> = 11..=99;
+
+/// The P1 policy checks, in document order after the §9/§10/§11/§14 rows.
+///
+/// One row per P1 intake whose implementation and tests are mapped. Frozen
+/// here, like the checklist rows, so the graph cannot add a P1 row that
+/// nothing requires or drop one that something does.
+pub const P1_POLICY_CHECKS: [(&str, LadderStage); 10] = [
+    ("P100.P1.IN-0034", LadderStage::Strategy),
+    ("P100.P1.IN-0038", LadderStage::HumanOps),
+    ("P100.P1.IN-0040", LadderStage::HumanOps),
+    ("P100.P1.IN-0046", LadderStage::Data),
+    ("P100.P1.IN-0048", LadderStage::LegacyRelease),
+    ("P100.P1.IN-0083", LadderStage::Validation),
+    ("P100.P1.IN-0088", LadderStage::Validation),
+    ("P100.P1.IN-0089", LadderStage::Validation),
+    ("P100.P1.IN-0091", LadderStage::Data),
+    ("P100.P1.IN-0093", LadderStage::HumanOps),
+];
+
+/// One intake's disposition in the graph (`IN-0099`): mapped to exactly one
+/// canonical check, left unresolved with the reason, or superseded with its
+/// evidence and — once recorded — the check that supersedes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntakeDraft {
+    id: String,
+    severity: RequirementSeverity,
+    #[serde(default)]
+    check_id: Option<String>,
+    #[serde(default)]
+    unresolved: Option<String>,
+    #[serde(default)]
+    superseded: Option<String>,
+    #[serde(default)]
+    superseding_check: Option<String>,
+}
+
+/// Where one intake's requirement is discharged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IntakeDisposition {
+    /// Deduplicated into this canonical check.
+    Check(CheckId),
+    /// Not mapped to an implementation and test yet; the reason is recorded.
+    /// An unresolved intake keeps its severity's §14 meta-check from passing.
+    Unresolved(String),
+    /// Superseded, with the evidence of that; `superseding` is the check that
+    /// took it over, `None` until one is recorded — which keeps §14
+    /// *traceability complete* from passing (`IN-0099`: *abandoned/rejected
+    /// requirement는 근거와 superseding check를 기록*).
+    Superseded {
+        /// Where the supersession is recorded.
+        evidence: String,
+        /// The check that took the requirement over.
+        superseding: Option<CheckId>,
+    },
+}
+
+/// One `IN-00xx` intake as the graph maps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntakeRequirement {
+    id: String,
+    severity: RequirementSeverity,
+    disposition: IntakeDisposition,
+}
+
+impl IntakeRequirement {
+    /// `IN-00xx`.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The intake's own priority.
+    pub const fn severity(&self) -> RequirementSeverity {
+        self.severity
+    }
+
+    /// Where it is discharged.
+    pub const fn disposition(&self) -> &IntakeDisposition {
+        &self.disposition
+    }
 }
 
 #[derive(Deserialize)]
@@ -247,7 +333,12 @@ impl RequirementRow {
 /// acceptance document is produced.
 pub struct RequirementGraph {
     rows: Vec<RequirementRow>,
+    intakes: Vec<IntakeRequirement>,
 }
+
+/// The compiled graph's bytes, for a test that must judge a mutated copy with
+/// [`RequirementGraph::parse`].
+pub const REQUIREMENT_GRAPH_JSON: &str = REQUIREMENT_GRAPH;
 
 fn canonical_checks() -> Vec<(String, LadderStage)> {
     let mut checks = Vec::new();
@@ -263,7 +354,22 @@ fn canonical_checks() -> Vec<(String, LadderStage)> {
     for item in Platform100Item::ALL {
         checks.push((format!("P100.PLATFORM_100.{item}"), LadderStage::Composite));
     }
+    for (check_id, stage) in P1_POLICY_CHECKS {
+        checks.push((check_id.to_owned(), stage));
+    }
     checks
+}
+
+/// `IN-00xx` for a number in [`INTAKE_RANGE`].
+fn intake_id(number: u16) -> String {
+    format!("IN-{number:04}")
+}
+
+/// Whether a requirement reference names an intake (`IN-` + four digits).
+fn is_intake_ref(reference: &str) -> bool {
+    reference
+        .strip_prefix("IN-")
+        .is_some_and(|digits| digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn unique<T: Ord>(values: &[T]) -> bool {
@@ -279,9 +385,27 @@ impl RequirementGraph {
     /// §9/§10/§11/§14's checks in document order, when a row names no
     /// requirement, implementation or test, when a row repeats an entry, when
     /// two rows claim the same requirement sentence, or when the three §14
-    /// derived meta-checks are not declared exactly once each.
+    /// derived meta-checks are not declared exactly once each — and when the
+    /// intake map is incomplete ([`RequirementGraph::parse`]).
     pub fn canonical() -> Result<RequirementGraph, ReleaseError> {
-        let document: GraphDocument = decode(REQUIREMENT_GRAPH.as_bytes())?;
+        RequirementGraph::parse(REQUIREMENT_GRAPH.as_bytes())
+    }
+
+    /// [`RequirementGraph::canonical`]'s validation applied to any bytes. Public
+    /// so a hostile copy of the frozen graph can be judged by the same rules.
+    ///
+    /// Besides the row rules, the intake map (`IN-0099`) must name every
+    /// `IN-0011` … `IN-0099` once, in order, each either mapped to a check of
+    /// its own severity, unresolved with a reason, or superseded with evidence;
+    /// an intake id a row cites must be one mapped to that row, and a mapped
+    /// intake must be cited by its row. Every P1 row must be the home of at
+    /// least one P1 intake — no orphan requirement, no orphan check.
+    ///
+    /// # Errors
+    ///
+    /// [`ReleaseError::InvalidField`] for any violation.
+    pub fn parse(bytes: &[u8]) -> Result<RequirementGraph, ReleaseError> {
+        let document: GraphDocument = decode(bytes)?;
         if document.schema != "platform_requirement_graph.v1" {
             return Err(invalid("unknown requirement graph schema"));
         }
@@ -352,7 +476,13 @@ impl RequirementGraph {
                 return Err(invalid("a §14 derived meta-check is on the wrong row"));
             }
         }
-        Ok(RequirementGraph { rows })
+        let intakes = intake_map(document.intakes, &rows)?;
+        Ok(RequirementGraph { rows, intakes })
+    }
+
+    /// Every `IN-0011` … `IN-0099` intake and where it is discharged.
+    pub fn intakes(&self) -> &[IntakeRequirement] {
+        &self.intakes
     }
 
     /// Every canonical requirement, in document order.
@@ -378,6 +508,105 @@ impl RequirementGraph {
             )
             && same(declared.test_ids(), &expected.test_ids)
     }
+}
+
+/// Validates the intake map against the rows (see [`RequirementGraph::parse`]).
+fn intake_map(
+    drafts: Vec<IntakeDraft>,
+    rows: &[RequirementRow],
+) -> Result<Vec<IntakeRequirement>, ReleaseError> {
+    let expected: Vec<String> = INTAKE_RANGE.map(intake_id).collect();
+    if drafts.len() != expected.len()
+        || drafts.iter().zip(&expected).any(|(draft, id)| &draft.id != id)
+    {
+        return Err(invalid(
+            "the intake map must name every IN-0011..IN-0099 exactly once, in order",
+        ));
+    }
+    let row_of = |check_id: &str| rows.iter().find(|row| row.check_id.as_str() == check_id);
+    let mut intakes = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let disposition = match (
+            draft.check_id,
+            draft.unresolved,
+            draft.superseded,
+            draft.superseding_check,
+        ) {
+            (Some(check_id), None, None, None) => {
+                let row = row_of(&check_id)
+                    .ok_or_else(|| invalid("an intake maps to a check the graph does not have"))?;
+                if row.severity != draft.severity || row.derivation.is_some_and(|d| {
+                    d != Derivation::Traceability
+                }) {
+                    return Err(invalid(
+                        "an intake maps to a check of another severity or to a derived verdict",
+                    ));
+                }
+                if !row
+                    .requirement_refs
+                    .iter()
+                    .any(|reference| reference.as_str() == draft.id)
+                {
+                    return Err(invalid("a mapped intake is not cited by its check"));
+                }
+                IntakeDisposition::Check(row.check_id.clone())
+            }
+            (None, Some(reason), None, None) if !reason.trim().is_empty() => {
+                IntakeDisposition::Unresolved(reason)
+            }
+            (None, None, Some(evidence), superseding) if !evidence.trim().is_empty() => {
+                let superseding = match superseding {
+                    Some(check_id) => Some(
+                        row_of(&check_id)
+                            .ok_or_else(|| invalid("a superseding check is not in the graph"))?
+                            .check_id
+                            .clone(),
+                    ),
+                    None => None,
+                };
+                IntakeDisposition::Superseded {
+                    evidence,
+                    superseding,
+                }
+            }
+            _ => {
+                return Err(invalid(
+                    "an intake needs exactly one of check_id, unresolved or superseded",
+                ));
+            }
+        };
+        intakes.push(IntakeRequirement {
+            id: draft.id,
+            severity: draft.severity,
+            disposition,
+        });
+    }
+    // Every intake a row cites must be one the map sends to that row.
+    for row in rows {
+        for reference in row.requirement_refs.iter().map(RequirementRef::as_str) {
+            if !is_intake_ref(reference) {
+                continue;
+            }
+            let homed = intakes.iter().any(|intake| {
+                intake.id == reference
+                    && intake.disposition == IntakeDisposition::Check(row.check_id.clone())
+            });
+            if !homed {
+                return Err(invalid(
+                    "a check cites an intake the intake map does not send to it",
+                ));
+            }
+        }
+        if row.severity == RequirementSeverity::P1
+            && !intakes.iter().any(|intake| {
+                intake.severity == RequirementSeverity::P1
+                    && intake.disposition == IntakeDisposition::Check(row.check_id.clone())
+            })
+        {
+            return Err(invalid("a P1 check discharges no P1 intake"));
+        }
+    }
+    Ok(intakes)
 }
 
 /// Creates an unexecuted registry from [`RequirementGraph::canonical`].
@@ -482,6 +711,15 @@ pub fn verify(
     let mut resolved = Vec::with_capacity(document.checks.len());
     for mut row in document.checks {
         let claimed = CheckStatus::from_code(&row.status)?;
+        if claimed == CheckStatus::Pass
+            && let EvidenceRule::Unverifiable(report) = EvidenceRule::of(&row.check_id)
+        {
+            diagnostics.push(format!(
+                "{}: no {report} verifier exists in this build; an attestation cannot make \
+                 this check PASS",
+                row.check_id
+            ));
+        }
         if claimed != CheckStatus::NotRun {
             let result = check_evidence(&release, &row, objects);
             let effective = match result {
@@ -506,6 +744,23 @@ pub fn verify(
     // canonical graph. The probe runs the same acceptance rules the final
     // document uses, so "own bundle", staleness and evidence availability mean
     // exactly what they mean in the published report.
+    for intake in graph.intakes() {
+        match intake.disposition() {
+            IntakeDisposition::Unresolved(reason) => diagnostics.push(format!(
+                "{} ({}): unresolved intake — {reason}",
+                intake.id(),
+                intake.severity().code()
+            )),
+            IntakeDisposition::Superseded {
+                evidence,
+                superseding: None,
+            } => diagnostics.push(format!(
+                "{}: superseded ({evidence}) but no superseding check is recorded",
+                intake.id()
+            )),
+            _ => {}
+        }
+    }
     let (probe, _) = PlatformAcceptance::report(&release, &build(&resolved)?);
     for row in &mut resolved {
         let Some(derivation) = graph
@@ -548,13 +803,39 @@ fn derive(
     graph: &RequirementGraph,
     probe: &PlatformAcceptance,
 ) -> CheckStatus {
-    let mut observed = CheckStatus::Pass;
+    // The intake map first: an intake with no implementation and test keeps
+    // its severity's verdict from passing, and a supersession without the
+    // check that took it over leaves traceability incomplete (IN-0099).
+    let open = graph.intakes().iter().any(|intake| match derivation {
+        Derivation::P0UnresolvedZero => {
+            intake.severity == RequirementSeverity::P0
+                && matches!(intake.disposition, IntakeDisposition::Unresolved(_))
+        }
+        Derivation::RequiredP1Policy => {
+            intake.severity == RequirementSeverity::P1
+                && matches!(intake.disposition, IntakeDisposition::Unresolved(_))
+        }
+        Derivation::Traceability => matches!(
+            intake.disposition,
+            IntakeDisposition::Superseded {
+                superseding: None,
+                ..
+            }
+        ),
+    });
+    let mut observed = if open {
+        CheckStatus::NotRun
+    } else {
+        CheckStatus::Pass
+    };
+    let mut covered = 0_usize;
     for row in graph.rows().filter(|row| row.derivation.is_none()) {
         match derivation {
             Derivation::P0UnresolvedZero if row.severity != RequirementSeverity::P0 => continue,
             Derivation::RequiredP1Policy if row.severity != RequirementSeverity::P1 => continue,
             _ => {}
         }
+        covered += 1;
         let Some(entry) = probe
             .checks()
             .iter()
@@ -577,6 +858,11 @@ fn derive(
             | (_, CheckStatus::Stale) => CheckStatus::NotRun,
             (CheckStatus::Pass, CheckStatus::Pass) => CheckStatus::Pass,
         };
+    }
+    // A summary of nothing is not a pass (GPT-AUTO-CHECK B-0057 P0-1: a graph
+    // with no P1 row made the P1 policy PASS vacuously).
+    if covered == 0 && observed == CheckStatus::Pass {
+        return CheckStatus::NotRun;
     }
     observed
 }
@@ -602,11 +888,97 @@ fn lower(row: &mut CheckRecordDraft, derived: CheckStatus) -> Result<Option<Stri
     )))
 }
 
+/// How a check's PASS is decided (GPT-AUTO-CHECK A-0002 P0-1).
+///
+/// An attestation binds a claim to a producer, a bundle and a time; it does not
+/// say what was observed. A row may therefore only pass through the canonical
+/// report its requirement is discharged by, checked by this module. A check
+/// whose canonical report has no verifier in this build — the five-day soak,
+/// the fault suite, the Shadow and live-ready-dry gates, the legacy-retire and
+/// defect observations — cannot be declared PASS here by any payload: it stays
+/// NOT_RUN until its verifier exists, and a FAIL it records is still a FAIL.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EvidenceRule {
+    /// Exactly one `verify_repo.v1` report (`scripts/verify_repo.py`).
+    VerifyRepo,
+    /// The row is discharged by its tests running green on this bundle's
+    /// clean source: exactly one `verify_repo.v1` report whose eight steps
+    /// resolve to PASS.
+    TestSuite,
+    /// The ReleaseBundle is its own evidence: [`ReleaseBundle::promotable`].
+    BundleFixed,
+    /// A §14 terminal meta-check, derived from graph coverage.
+    Derived,
+    /// No canonical verifier for this check's report exists in this build.
+    Unverifiable(&'static str),
+}
+
+impl EvidenceRule {
+    /// The rule for `check_id`. Unknown ids get no verifier.
+    pub fn of(check_id: &str) -> EvidenceRule {
+        const TESTED_GROUPS: [&str; 8] = [
+            "10_CONTRACT",
+            "20_KERNEL",
+            "30_STRATEGY",
+            "40_LIFECYCLE",
+            "50_DATA",
+            "60_HUMAN_OPS",
+            "70_VALIDATION",
+            "100_COMPOSITE",
+        ];
+        // A P1 policy row is one intake's implementation and tests.
+        if check_id.starts_with("P100.P1.") {
+            return EvidenceRule::TestSuite;
+        }
+        if let Some(group) = check_id.strip_prefix("P100.GROUP.") {
+            return match group {
+                "80_SHADOW" => EvidenceRule::Unverifiable("Shadow gate report"),
+                "90_FAULT_SOAK" => EvidenceRule::Unverifiable("fault suite / soak report"),
+                "95_LEGACY_RELEASE" => EvidenceRule::Unverifiable("legacy retire observation"),
+                _ if TESTED_GROUPS.contains(&group) => EvidenceRule::TestSuite,
+                _ => EvidenceRule::Unverifiable("no canonical report"),
+            };
+        }
+        if check_id.starts_with("P100.LIVE_READY_DRY.") {
+            return EvidenceRule::Unverifiable("live-ready dry probe report");
+        }
+        if check_id.starts_with("P100.SHADOW_COMPLETE.") {
+            return EvidenceRule::Unverifiable("Shadow gate report");
+        }
+        match check_id.strip_prefix("P100.PLATFORM_100.") {
+            Some("CANONICAL_P0_UNRESOLVED_ZERO")
+            | Some("REQUIRED_P1_POLICY_SATISFIED")
+            | Some("TRACEABILITY_COMPLETE") => EvidenceRule::Derived,
+            Some("VERIFY_REPO_PASS") => EvidenceRule::VerifyRepo,
+            Some("RELEASE_BUNDLE_FIXED") => EvidenceRule::BundleFixed,
+            Some("FIVE_DAY_SOAK_PASS") => {
+                EvidenceRule::Unverifiable("five-day soak report (recorded host samples)")
+            }
+            Some("SHADOW_COMPLETE_PASS") => EvidenceRule::Unverifiable("Shadow gate report"),
+            Some("LIVE_READY_DRY_PASS") => {
+                EvidenceRule::Unverifiable("live-ready dry probe report")
+            }
+            Some("LEGACY_PATH_AUTHORITY_ZERO") => {
+                EvidenceRule::Unverifiable("legacy retire observation")
+            }
+            Some("REQUIRED_CAPABILITY_READY") => {
+                EvidenceRule::Unverifiable("capability readiness report")
+            }
+            Some("S0_S1_S2_DEFECTS_ZERO") => EvidenceRule::Unverifiable("defect ledger"),
+            Some("BROKER_WRITE_PHYSICALLY_LOCKED") => {
+                EvidenceRule::Unverifiable("broker write lock observation")
+            }
+            _ => EvidenceRule::Unverifiable("no canonical report"),
+        }
+    }
+}
+
 fn check_evidence(
     release: &ReleaseBundle,
     row: &CheckRecordDraft,
     objects: &BTreeMap<String, Vec<u8>>,
 ) -> Result<CheckStatus, ReleaseError> {
+    let rule = EvidenceRule::of(&row.check_id);
     let mut status = CheckStatus::from_code(&row.status)?;
     let mut missing = row.evidence_refs.is_empty();
     for reference in &row.evidence_refs {
@@ -650,19 +1022,30 @@ fn check_evidence(
                 "real_submit_count belongs only to LIVE_READY_DRY_PASS",
             ));
         }
-        if row.check_id == "P100.PLATFORM_100.VERIFY_REPO_PASS" {
-            if evidence.attachments.len() != 1 {
-                return Err(invalid(
-                    "verify_repo requires exactly one structured report",
-                ));
-            }
-            if let Some(report) = object(&evidence.attachments[0], objects)? {
-                match verify_repo(report, release)? {
-                    CheckStatus::Fail => status = CheckStatus::Fail,
-                    CheckStatus::NotRun => missing = true,
-                    _ => (),
+        match rule {
+            EvidenceRule::VerifyRepo | EvidenceRule::TestSuite => {
+                if evidence.attachments.len() != 1 {
+                    return Err(invalid(
+                        "verify_repo requires exactly one structured report",
+                    ));
+                }
+                if let Some(report) = object(&evidence.attachments[0], objects)? {
+                    match verify_repo(report, release)? {
+                        CheckStatus::Fail => status = CheckStatus::Fail,
+                        CheckStatus::NotRun => missing = true,
+                        _ => (),
+                    }
                 }
             }
+            EvidenceRule::BundleFixed => match release.promotable() {
+                Ok(()) => (),
+                Err(ReleaseError::SupplyChainNotVerified) => missing = true,
+                Err(_) => status = CheckStatus::Fail,
+            },
+            // Its own verdict is overwritten by graph coverage in `verify`.
+            EvidenceRule::Derived => (),
+            // Whatever is attached, it is not a report this build can check.
+            EvidenceRule::Unverifiable(_) => missing = true,
         }
     }
     Ok(if status == CheckStatus::Fail {
