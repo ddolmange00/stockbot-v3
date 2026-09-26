@@ -1,0 +1,273 @@
+{
+  "data": {
+    "account": {
+      "account_id": "KR-ACCT-1",
+      "accrued_fee": "160",
+      "cash": "9982840",
+      "currency": "KRW",
+      "deployed": "20000",
+      "open_fee_basis": "50",
+      "opening": "10000000",
+      "realized_pnl": "2890",
+      "reserved": "0",
+      "revision": 15,
+      "scale": 0
+    },
+    "account_blank_reason": null,
+    "allocation": {
+      "book_at_cost": "10002890",
+      "by_sleeve": [
+        {
+          "cost_basis": "0",
+          "positions": 0,
+          "share_bp": 0,
+          "sleeve": "ACCUMULATE"
+        },
+        {
+          "cost_basis": "20000",
+          "positions": 1,
+          "share_bp": 10000,
+          "sleeve": "SWING"
+        }
+      ],
+      "components": [
+        {
+          "amount": "9982840",
+          "key": "CASH",
+          "share_bp": 9979
+        },
+        {
+          "amount": "0",
+          "key": "RESERVED",
+          "share_bp": 0
+        },
+        {
+          "amount": "20000",
+          "key": "DEPLOYED",
+          "share_bp": 19
+        },
+        {
+          "amount": "50",
+          "key": "OPEN_FEE_BASIS",
+          "share_bp": 0
+        }
+      ],
+      "sleeve_cost_total": "20000",
+      "sleeves_match_deployed": true
+    },
+    "attribution": {
+      "account_realized_pnl": "2890",
+      "accrued_fee": "160",
+      "by_instrument": [
+        {
+          "blank_reason": null,
+          "closed_lots": 1,
+          "fees": "160",
+          "instrument_id": "KR:005930",
+          "name": "삼성전자",
+          "open_lots": 1,
+          "realized_pnl": "2890",
+          "symbol": "005930"
+        }
+      ],
+      "instrument_count": 1,
+      "ledger_realized_total": "2890",
+      "open_fee_basis": "50",
+      "reconciled": true,
+      "reconciled_blank_reason": null,
+      "truncated": false
+    },
+    "blank_reason": null,
+    "gaps": [
+      {
+        "field": "valuation",
+        "reason": "평가액 · 수익률 · 노출 % — 종목 현재가·평가 손익 생산자 없음(원가 기준 장부만)",
+        "zone": "P1"
+      },
+      {
+        "field": "combined",
+        "reason": "국장·미장 합산 — 환율 생산자 없음",
+        "zone": "P1"
+      },
+      {
+        "field": "equity_curve",
+        "reason": "평가 NAV 곡선 · MDD — 평가 생산자 없음. 아래는 세션 봉인 장부(원가·실현 기준)",
+        "zone": "P2"
+      },
+      {
+        "field": "benchmark_race",
+        "reason": "벤치마크 레이스(브리핑에서 이동) — legacy `/api/portfolio` benchmark_race 는 legacy Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "zone": "P2"
+      },
+      {
+        "field": "sleeve_targets",
+        "reason": "목표 비중(공격·코어·현금) — 러너 배포 설정(shadow_config.v1)에 목표 비중 항목 없음",
+        "zone": "P3"
+      },
+      {
+        "field": "sector_allocation",
+        "reason": "섹터 배분 — 러너에 종목 → 섹터 귀속 없음",
+        "zone": "P3"
+      },
+      {
+        "field": "top_up_allocation",
+        "reason": "충전 배분 — 입금·충전 배분 계획 생산자 없음",
+        "zone": "P3"
+      },
+      {
+        "field": "unrealized_pnl",
+        "reason": "보유 손익 — 평가 손익 생산자 없음",
+        "zone": "P4"
+      },
+      {
+        "field": "thesis_state",
+        "reason": "논지 상태 — 보유 시나리오의 현재 판정 조회 모델 없음(시나리오 id 는 행에 있음)",
+        "zone": "P4"
+      },
+      {
+        "field": "sleeve_discipline",
+        "reason": "슬리브 규율(지평·손절폭·손익비) — legacy `/api/regime_plan` 은 legacy Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "zone": "P5"
+      },
+      {
+        "field": "placement_rationale",
+        "reason": "세부 배치 근거 — legacy Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "zone": "P5"
+      },
+      {
+        "field": "build_plan_status",
+        "reason": "구축 계획 상태(VALID) — legacy Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "zone": "P5"
+      },
+      {
+        "field": "market_scope",
+        "reason": "시장 범위 — legacy Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "zone": "P5"
+      },
+      {
+        "field": "transition_triggers",
+        "reason": "전이 트리거 — legacy Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "zone": "P5"
+      },
+      {
+        "field": "pre_event_positioning",
+        "reason": "지표 선행 포지셔닝(D-1) — legacy Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "zone": "P5"
+      },
+      {
+        "field": "tax_split",
+        "reason": "세금 분리 — 러너 체결 기록의 fee 는 수수료·세금 한 값",
+        "zone": "P6"
+      }
+    ],
+    "holdings": [
+      {
+        "account_id": "KR-ACCT-1",
+        "applied_cursor": 0,
+        "avg_price": "1000",
+        "blank_reason": null,
+        "cost_basis": "20000",
+        "entry_decision_id": "dec-W01",
+        "exit_orders": 0,
+        "initial_risk_1r": "1000",
+        "initial_stop": "950",
+        "instrument_id": "KR:005930",
+        "kill": "CLEAR",
+        "lot_id": "lot-kr-2",
+        "mark": null,
+        "name": "삼성전자",
+        "package_version": "1.0.0",
+        "per_share_risk": "50",
+        "phase": "OPEN",
+        "position_id": "KR-ACCT-1:lot-kr-2",
+        "protection_due_at": null,
+        "qty": "20",
+        "row_version": 1,
+        "scenario_id": "scn-W01",
+        "scenario_revision": 3,
+        "share_bp": 19,
+        "sidecar": {
+          "stage": 0
+        },
+        "sleeve": "SWING",
+        "stop": "950",
+        "strategy": "W01",
+        "symbol": "005930",
+        "updated_at": "2023-11-14T22:13:20.000000Z"
+      }
+    ],
+    "market": "KR",
+    "row_defects": [],
+    "sessions": {
+      "rows": [
+        {
+          "accounting_hash": null,
+          "blank_reason": "봉인 전 — 세션이 끝나고 보유·작업 주문이 없을 때 러너가 봉인",
+          "books": null,
+          "causal_hash": null,
+          "last_kind": "SCENARIO_REVISION",
+          "link_count": 2,
+          "opened_at": "2023-11-14T22:13:20.000000Z",
+          "release_identity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "replay_mode": "SHADOW_REPLAY",
+          "run_id": "run:KR-ACCT-1:2023-11-16",
+          "sealed_at": null,
+          "session": "2023-11-16"
+        },
+        {
+          "accounting_hash": "54703febd85612ceb48d87c46421a1c0f04338ec1f23260180e63cdf2ec92894",
+          "blank_reason": null,
+          "books": {
+            "book_at_cost": "10002890",
+            "opening": {
+              "external_inflows": "0",
+              "external_outflows": "0",
+              "opening_cash": "10000000"
+            },
+            "realized_pnl": "2890",
+            "terminal": {
+              "cash": "10002890",
+              "deployed": "0",
+              "fees_adjustment": "0",
+              "realized_pnl_adjustment": "-2890",
+              "reserved": "0",
+              "unsettled": "0"
+            }
+          },
+          "causal_hash": "0e427b4a5b00ac562e641c1573431b41d5c16e1567061184e34462742670b07a",
+          "last_kind": "SCENARIO_REVISION",
+          "link_count": 2,
+          "opened_at": "2023-11-14T22:13:20.000000Z",
+          "release_identity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "replay_mode": "SHADOW_REPLAY",
+          "run_id": "run:KR-ACCT-1:2023-11-15",
+          "sealed_at": "2023-11-14T22:13:20.000000Z",
+          "session": "2023-11-15"
+        }
+      ],
+      "sealed_in_rows": 1,
+      "total_count": 2,
+      "truncated": false
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>\\shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>\\runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>\\execution.sqlite",
+      "status": "OK"
+    }
+  ]
+}

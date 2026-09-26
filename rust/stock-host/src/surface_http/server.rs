@@ -27,6 +27,8 @@
 //! | `GET /api/v1/discover?market=KR\|US` | `ui.discover.v1` (plan/UI.md §17 — scan export joined with the runner) |
 //! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
+//! | `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request |
+//! | `GET /api/v1/runtime/review?market=KR\|US` | `ui.runtime_review.v1` (plan/UI.md §18), read on request |
 //! | `GET /ws/v1` | `hello` then `invalidate` messages |
 //! | any method on any other `/api/*` or `/ws/*` path | `404` JSON |
 //! | another method on a route above | `405` |
@@ -118,6 +120,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/discover", get(discover_model))
         .route("/api/v1/watchlist", get(watchlist_model))
         .route("/api/v1/screener", get(screener_model))
+        .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
+        .route("/api/v1/runtime/review", get(runtime_review))
         .route("/ws/v1", get(websocket))
         .fallback(fallback)
         .layer(middleware::from_fn(loopback_host))
@@ -614,6 +618,38 @@ async fn runtime_no_trade(
                 last(pairs, "limit"),
                 now,
             )
+        },
+    )
+    .await
+}
+
+async fn runtime_portfolio(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::review::RUNTIME_PORTFOLIO,
+        |config, names, pairs, _| runtime::review::portfolio(config, names, last(pairs, "market")),
+    )
+    .await
+}
+
+async fn runtime_review(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::review::RUNTIME_REVIEW,
+        |config, names, pairs, now| {
+            runtime::review::review(config, names, last(pairs, "market"), now)
         },
     )
     .await

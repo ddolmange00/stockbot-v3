@@ -15,6 +15,7 @@
 //! only.
 
 pub mod read;
+pub mod review;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
