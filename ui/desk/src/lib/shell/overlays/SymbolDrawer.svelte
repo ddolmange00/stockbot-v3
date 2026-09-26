@@ -1,12 +1,14 @@
 <script lang="ts">
   /**
    * P-01 종목 퀵 드로어(§6) — 본문은 §19 ui.symbol_quick.v1 한 번 요청(SymbolQuick, 지연 로드). 동작 단추는 여기.
-   * 비교(P-09 — 단계 4)·관심 추가(P-11 — 명령 계약 뒤)는 자리만.
+   * [비교에 담기] = 시장 후보 비교 바구니(P-09, 그 종목의 스캔 행이 있을 때만) · 관심 추가(P-11 — 명령 계약 뒤)는 자리만.
    * 이름은 종목 사전(ui.symbol_dictionary.v1)에서만 찾고, 없으면 코드만 적는다.
    */
-  import { desk, lookupSymbol, type LookupResult } from '../../data/client.svelte';
+  import { demandTopics, desk, lookupSymbol, type LookupResult } from '../../data/client.svelte';
   import { currentError, describeError } from '../../data/protocol';
   import { analysisPath } from '../../nav';
+  import { discoverState } from '../../pages/discover/state.svelte';
+  import { COMPARE_MAX, rowKey } from '../../pages/discover/view';
   import { router } from '../../router.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import Drawer from '../Drawer.svelte';
@@ -57,6 +59,29 @@
   let quick: Promise<typeof import('./SymbolQuick.svelte')> | null = null;
   const quickModule = () => (quick ??= import('./SymbolQuick.svelte'));
 
+  // [비교에 담기] — P-09 바구니는 시장 후보 스캔 행을 비교한다(행 키 = 시장:종목:순위). 드로어가 열린 동안 그 시장 후보 목록을
+  // 요구하고, 이 종목의 행이 있을 때만 담는다(행이 없으면 오늘 후보가 아니라는 사유 — 비교 행을 지어내지 않는다).
+  const discoverTopic = $derived(market === 'KR' ? 'discoverKr' : market === 'US' ? 'discoverUs' : null);
+  $effect(() => {
+    const topic = discoverTopic;
+    return topic ? demandTopics(`p01-compare-${entry.id}`, [topic]) : undefined;
+  });
+  const discoverEnv = $derived(market === 'KR' ? desk.discoverKr.env : market === 'US' ? desk.discoverUs.env : null);
+  const scanRow = $derived(discoverEnv?.data.rows?.find((r) => r.symbol === code) ?? null);
+  const compareKey = $derived(scanRow ? rowKey(scanRow) : null);
+  const inBasket = $derived(compareKey !== null && discoverState.compare.includes(compareKey));
+  const compareBlocked = $derived.by(() => {
+    if (discoverTopic === null) return `비교는 국장·미장 후보만 — 시장 ${market}`;
+    if (discoverEnv === null) return '시장 후보 목록을 받는 중';
+    if (compareKey === null) return '비교는 시장 후보 목록의 종목만 — 이 종목은 지금 후보 목록에 없음';
+    if (!inBasket && discoverState.compare.length >= COMPARE_MAX) return `비교 바구니는 최대 ${COMPARE_MAX}종목`;
+    return null;
+  });
+
+  function toggleCompare() {
+    if (compareKey !== null && compareBlocked === null) discoverState.toggleCompare(compareKey);
+  }
+
   function openGraph() {
     overlays.close(entry.id, false);
     router.navigate('/atlas/graph');
@@ -92,7 +117,9 @@
     <div class="actions">
       <button type="button" class="act primary" onclick={openAnalysis}>종목분석 열기</button>
       <button type="button" class="act" onclick={openGraph}>관계망에서 보기</button>
-      <button type="button" class="act" aria-disabled="true" use:tip={'비교 모달 P-09 는 단계 4에서 연결'}>비교에 담기</button>
+      <button type="button" class="act" aria-disabled={compareBlocked !== null} aria-pressed={inBasket} use:tip={compareBlocked} onclick={toggleCompare}>
+        {inBasket ? '비교에서 빼기' : '비교에 담기'}{discoverState.compare.length ? ` (${discoverState.compare.length}/${COMPARE_MAX})` : ''}
+      </button>
       <button type="button" class="act" aria-disabled="true" use:tip={'운영 명령 계약 대기 — P-11(단계 8) 전에는 쓰기 없음'}>관심 추가</button>
     </div>
   {/snippet}

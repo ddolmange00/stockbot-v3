@@ -135,7 +135,7 @@ fn us_row(instrument: &str, day: &str, close: i64, volume: i64, revision: u32) -
 }
 
 fn commit(lake: &Path, partition: &str, mut rows: Vec<BarRow>) {
-    rows.sort_by(|a, b| a.key().cmp(&b.key()));
+    rows.sort_by_key(BarRow::key);
     LakeWriter::new(lake, "fixture-analysis")
         .commit(&CommitUnit {
             partition: partition.to_string(),
@@ -256,7 +256,7 @@ fn refusal(id: &CandidateId, instrument: &str, at_ns: i64, reason: NoTradeReason
         instrument_id: InstrumentId::new(instrument).unwrap(),
         decided_at: pit(at_ns),
         counterfactual: Counterfactual::Policy,
-        reasons: vec![reason.clone()],
+        reasons: vec![reason],
         evidence_refs: vec![format!("read_set:{at_ns}")],
         data_quality: if reason == NoTradeReason::DataNotReady {
             Quality::Stale
