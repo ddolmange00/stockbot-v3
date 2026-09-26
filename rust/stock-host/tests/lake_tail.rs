@@ -270,26 +270,37 @@ fn the_day_before_its_first_commit_is_no_data_then_each_row_comes_once_in_availa
     );
 }
 
-/// No fact leaves before its own ingest instant, and the head of the queue is
-/// never overtaken: a bar received late holds back one knowable after it until
-/// its own receipt — the replay source's rule.
+/// No fact leaves before its own ingest instant, and the order is receipt
+/// order: a bar knowable first and received late does not hold back one
+/// received before it (`DELIVERY_REPLAY`: ingest delay *and* order); two bars
+/// received at one instant go by availability, then identity — the replay
+/// source's rule, fact for fact.
 #[test]
-fn nothing_leaves_before_its_ingest_instant_and_the_head_is_never_overtaken() {
+fn nothing_leaves_before_its_ingest_instant_and_the_order_is_receipt_order() {
     let lake = Temp::new();
     let mut late = bar(A, day(9, 0, 0), 0, day(9, 0, 9));
     late.pit_available_at_ns = day(9, 0, 5);
+    // Received together at +9 s with the late bar, knowable later than it.
+    let mut together = bar(C, day(9, 0, 2), 0, day(9, 0, 9));
+    together.pit_available_at_ns = day(9, 0, 8);
     let mut writer = LakeWriter::new(lake.0.clone(), "lake-tail-golden");
     commit(
         &mut writer,
-        vec![late, bar(B, day(9, 0, 1), 0, day(9, 0, 6))],
+        vec![late, together, bar(B, day(9, 0, 1), 0, day(9, 0, 6))],
     );
     let mut tail = tail(&lake.0);
-    assert!(drain(&mut tail, day(9, 0, 7)).is_empty());
+    let first = drain(&mut tail, day(9, 0, 7));
+    assert_eq!(
+        ids(&first),
+        [id(B, day(9, 0, 1), 0)],
+        "received at +6 s, not held behind a bar received at +9 s"
+    );
     assert!(taken(&mut tail, day(9, 0, 9) - 1).is_empty());
     let at_receipt = taken(&mut tail, day(9, 0, 9));
     assert_eq!(
         ids(&at_receipt),
-        [id(A, day(9, 0, 0), 0), id(B, day(9, 0, 1), 0)]
+        [id(A, day(9, 0, 0), 0), id(C, day(9, 0, 2), 0)],
+        "one receipt instant: availability, then identity"
     );
     assert_eq!(
         (at_receipt[0].available_at_ns, at_receipt[0].ingested_at_ns),

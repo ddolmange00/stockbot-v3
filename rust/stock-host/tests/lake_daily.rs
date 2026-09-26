@@ -1144,8 +1144,9 @@ fn a_backfill_refuses_a_hole_rather_than_read_it_as_quiet() {
         Err(SourceError::ProvenanceMissing(_))
     ));
 
-    // Damage one data file of the June generation: the replay source still
-    // opens it and names the file, the backfill refuses.
+    // Damage one data file of the June generation: the replay source and the
+    // backfill both refuse it — neither hands common truth or the bar store
+    // the rows of a generation that is not whole.
     let june = lake.root().join("bars").join(KR_JUNE);
     let data = files(&june)
         .into_iter()
@@ -1155,16 +1156,18 @@ fn a_backfill_refuses_a_hole_rather_than_read_it_as_quiet() {
     let middle = bytes.len() / 2;
     bytes[middle] ^= 0xFF;
     fs::write(&data, bytes).expect("damaged");
-    let source = LakeDailySource::open(
+    let refused = LakeDailySource::open(
         lake.root(),
         KR_JUNE,
         "kr-d1",
         provider(KRX),
         IngestClock::Row,
         truth.calendar_handle(MarketId::Kr).as_ref(),
-    )
-    .expect("a replay carries fewer rows and says so");
-    assert!(!source.provenance().quarantined.is_empty());
+    );
+    assert!(
+        matches!(&refused, Err(SourceError::ProvenanceMissing(reason)) if reason.contains("did not verify")),
+        "{refused:?}"
+    );
     let damaged = LakeDailyBackfill::new(&inputs, history(lake.root(), "2025-06-02", "2025-06-10"))
         .expect("a backfill");
     assert!(matches!(

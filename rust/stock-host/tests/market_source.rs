@@ -30,7 +30,10 @@ use stock_host::composition::{
 use stock_host::service::Time;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
-use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
+use stock_stream::error::StreamError;
+use stock_stream::pipeline::{
+    BarRow, CommitUnit, LakeWriter, SOURCE_ID, read_committed_bars_within,
+};
 
 const NS: i64 = 1_000_000_000;
 const ROUTE: &str = "kr-bars";
@@ -425,24 +428,33 @@ fn out_of_order_rows_are_ordered_by_availability_with_deterministic_ties() {
 }
 
 /// A `bars.v2` row is replayed from the instant it was received, not from the
-/// generation's commit instant.
+/// generation's commit instant, and in the order it was received.
 ///
-/// The three rows below became knowable one second apart; the first reached us
-/// three seconds late and the other two on time, so the row clock is neither the
-/// availability clock nor one number shared by the generation.
+/// The rows below became knowable in one order and reached us in another: the
+/// first second of each instrument was received late, at +4 s, together with
+/// two bars that became knowable at +4 s. So the row clock is neither the
+/// availability clock nor one number shared by the generation, and the order
+/// is receipt first — a late bar never holds back the ones received before it
+/// (`DELIVERY_REPLAY`: ingest delay *and* order). Within the one receipt
+/// instant the declared tie-break holds: availability, then the lake's row
+/// order `(instrument_id, ts_ns, revision)`.
 /// `GenerationCommit` is the same generation read the other way: one instant,
 /// later than every recorded receipt, because the rows were durable only after
-/// they had all arrived.
+/// they had all arrived — and not a replay of delivery.
 #[test]
-fn bars_v2_rows_carry_their_own_ingest_instant_and_replay_reads_it() {
+fn bars_v2_rows_are_replayed_in_receipt_order_at_their_own_ingest_instant() {
+    const MS: i64 = 1_000_000;
     let temp = Temp::new();
     let anchor_ns = anchor();
     let partition = partition(anchor_ns);
     let mut writer = LakeWriter::new(temp.0.clone(), "market-source-golden");
     let rows = vec![
-        received(FIRST, anchor_ns, 0, NS, 101, 3 * NS),
+        received(FIRST, anchor_ns, 0, 1_500 * MS, 101, 2_500 * MS),
         received(FIRST, anchor_ns, 1, 2 * NS, 102, 0),
         received(FIRST, anchor_ns, 2, 3 * NS, 103, 0),
+        received(FIRST, anchor_ns, 3, 4 * NS, 104, 0),
+        received(SECOND, anchor_ns, 0, NS, 105, 3 * NS),
+        received(SECOND, anchor_ns, 1, 4 * NS, 106, 0),
     ];
     commit(&mut writer, &partition, rows);
 
@@ -450,20 +462,34 @@ fn bars_v2_rows_carry_their_own_ingest_instant_and_replay_reads_it() {
     let provenance = source.provenance();
     assert_eq!(provenance.schema_version, "bars.v2");
     assert_eq!(provenance.ingest_clock, IngestClock::Row);
+    assert!(provenance.reproduces_delivery());
     let emitted = facts(&mut source, provenance.committed_at_ns + NS);
-    let by_row: Vec<(i64, i64)> = emitted
+    let by_row: Vec<(&str, i64, i64)> = emitted
         .iter()
-        .map(|(_, _, available, ingested)| {
-            ((available - anchor_ns) / NS, (ingested - anchor_ns) / NS)
+        .map(|(instrument, _, available, ingested)| {
+            (
+                instrument.as_str(),
+                (available - anchor_ns) / MS,
+                (ingested - anchor_ns) / MS,
+            )
         })
         .collect();
     assert_eq!(
         by_row,
-        vec![(1, 4), (2, 2), (3, 3)],
-        "each row keeps the delay it was received with"
+        vec![
+            (FIRST, 2_000, 2_000),
+            (FIRST, 3_000, 3_000),
+            // One receipt instant: availability first — SECOND's late bar was
+            // knowable before FIRST's — then the lake's row order.
+            (SECOND, 1_000, 4_000),
+            (FIRST, 1_500, 4_000),
+            (FIRST, 4_000, 4_000),
+            (SECOND, 4_000, 4_000),
+        ],
+        "receipt order, each row with the delay it was received with"
     );
-    // Not the manifest instant: that would be one value for all three, and a
-    // later one than any of them.
+    // Not the manifest instant: that would be one value for all of them, and
+    // a later one than any.
     for (instrument, _, _, ingested) in &emitted {
         assert!(
             *ingested < provenance.committed_at_ns,
@@ -471,9 +497,11 @@ fn bars_v2_rows_carry_their_own_ingest_instant_and_replay_reads_it() {
         );
     }
 
-    // The same generation under the generation clock: one instant for every row.
+    // The same generation under the generation clock: one instant for every
+    // row, and a provenance that says it is no replay of delivery.
     let mut coarse =
         open(&temp.0, &partition, IngestClock::GenerationCommit).expect("committed generation");
+    assert!(!coarse.provenance().reproduces_delivery());
     let committed_at = coarse.provenance().committed_at_ns;
     for (instrument, _, _, ingested) in facts(&mut coarse, committed_at + NS) {
         assert_eq!(
@@ -482,21 +510,142 @@ fn bars_v2_rows_carry_their_own_ingest_instant_and_replay_reads_it() {
         );
     }
 
-    // A row is withheld until its own recorded receipt instant, and the two rows
-    // behind it are not reordered around it: the queue is availability order and
-    // the late head blocks, which is the delivery this partition recorded.
+    // A row is withheld until its own recorded receipt instant, and does not
+    // hold back the rows received before it.
     let mut early = open(&temp.0, &partition, IngestClock::Row).expect("bars.v2");
-    assert!(
-        early
-            .next(Time {
-                unix_ns: anchor_ns + 3 * NS,
-                monotonic_ns: 0,
-            })
-            .expect("no error")
-            .is_none(),
-        "the first row was received at +4s"
+    let before = facts(&mut early, anchor_ns + 4 * NS - 1);
+    assert_eq!(
+        before
+            .iter()
+            .map(|(instrument, occurred, _, _)| (instrument.as_str(), (occurred - anchor_ns) / NS))
+            .collect::<Vec<_>>(),
+        vec![(FIRST, 2), (FIRST, 3)],
+        "the bars received at +2 s and +3 s, not held behind the one knowable at +1.5 s"
     );
-    assert_eq!(early.remaining(), 3, "withheld, not consumed");
+    assert_eq!(early.remaining(), 4, "withheld, not consumed");
+}
+
+/// A drive of a source applies every fact at its own receipt instant and
+/// drains there, so the views — the engine's decision points — fall where the
+/// deliveries did, one drain per receipt instant, instead of all at the
+/// caller's `upto`.
+#[test]
+fn a_drive_decides_at_each_receipt_instant() {
+    let temp = Temp::new();
+    let anchor_ns = anchor();
+    let partition = partition(anchor_ns);
+    let mut writer = LakeWriter::new(temp.0.clone(), "market-source-golden");
+    let mut rows = interleaved(anchor_ns);
+    // Two rows received at the same instant: one delivery, one drain.
+    rows.push(row(SECOND, anchor_ns, 2, 5 * NS, 106));
+    rows.push(row(FIRST, anchor_ns, 2, 5 * NS, 107));
+    commit(&mut writer, &partition, rows);
+    let doc = boot_document(anchor_ns);
+
+    let mut source = open(&temp.0, &partition, IngestClock::Row).expect("bars.v2");
+    let mut rt = composition(&doc, anchor_ns);
+    let upto = Time {
+        unix_ns: anchor_ns + 10 * NS,
+        monotonic_ns: 10 * NS,
+    };
+    let drain = drain_source(&mut source, &mut rt, upto).expect("replay");
+    assert!(drain.backpressured.is_empty());
+    assert_eq!(drain.applied, 6);
+    let decisions: Vec<(&str, i64)> = drain
+        .views
+        .iter()
+        .map(|view| {
+            (
+                view.instrument.as_str(),
+                (view.decision_at_ns - anchor_ns) / NS,
+            )
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        vec![
+            (FIRST, 1),
+            (FIRST, 2),
+            (SECOND, 3),
+            (SECOND, 4),
+            (FIRST, 5),
+            (SECOND, 5),
+        ],
+        "a view at each delivery, not six at +10 s"
+    );
+    assert!(
+        drain
+            .views
+            .windows(2)
+            .all(|pair| pair[0].delivery_seq < pair[1].delivery_seq),
+        "engine delivery order is receipt order"
+    );
+    assert_eq!(rt.clock().unix_ns, upto.unix_ns, "the drive ends at upto");
+}
+
+/// A generation with a file that did not verify is refused whole: its rows
+/// are not all there, and a replay of the rest would hand common truth
+/// `HEALTHY` bars of a partition that is not whole.
+#[test]
+fn a_generation_with_a_file_that_did_not_verify_is_refused() {
+    let temp = Temp::new();
+    let anchor_ns = anchor();
+    let partition = partition(anchor_ns);
+    let mut writer = LakeWriter::new(temp.0.clone(), "market-source-golden");
+    commit(&mut writer, &partition, interleaved(anchor_ns));
+    let data = files(&temp.0.join("bars").join(&partition))
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|ext| ext == "parquet"))
+        .expect("a data file");
+    let mut bytes = fs::read(&data).expect("data bytes");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    fs::write(&data, bytes).expect("damaged");
+
+    for ingest in [IngestClock::Row, IngestClock::GenerationCommit] {
+        match open(&temp.0, &partition, ingest) {
+            Err(SourceError::ProvenanceMissing(reason)) => {
+                assert!(reason.contains("did not verify"), "{reason}");
+            }
+            other => panic!("a partial generation must be refused, got {other:?}"),
+        }
+    }
+}
+
+/// A reader that holds a generation states its bound, and a generation over
+/// it is refused before any of its files is decoded — never truncated.
+#[test]
+fn a_generation_over_the_reader_bound_is_refused_before_decoding() {
+    let temp = Temp::new();
+    let anchor_ns = anchor();
+    let partition = partition(anchor_ns);
+    let mut writer = LakeWriter::new(temp.0.clone(), "market-source-golden");
+    commit(&mut writer, &partition, interleaved(anchor_ns));
+
+    match read_committed_bars_within(&temp.0, &partition, 3) {
+        Err(StreamError::BarRow { reason }) => {
+            assert!(reason.contains("records 4 rows"), "{reason}");
+        }
+        other => panic!("four rows over a bound of three must be refused, got {other:?}"),
+    }
+    let read = read_committed_bars_within(&temp.0, &partition, 4)
+        .expect("at the bound")
+        .expect("committed");
+    assert_eq!(read.rows.len(), 4);
+}
+
+/// Every file below `dir`, recursively.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).expect("readable") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            out.extend(files(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// A `bars.v1` partition has no row clock, and a replay says so instead of

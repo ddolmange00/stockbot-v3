@@ -56,6 +56,7 @@ use stock_stream::pipeline::{
 };
 
 use super::bars::{Admitted, BarStore, HeldBar, WeeklyLane, derived_fact};
+use super::source::whole;
 use super::{BootInputs, IngestClock, MarketSource, RuntimeInput, SourceError, SourceProvenance};
 use crate::service::Time;
 
@@ -259,9 +260,13 @@ fn provenance_of(
 /// Pinned when opened: the whole generation is decoded then, so a later
 /// commit changes `CURRENT`, not what this source holds. Facts leave in
 /// availability order, ties by manifest row index then by the row's stable
-/// id — [`LakeReplaySource`](super::LakeReplaySource)'s order — each once its
-/// ingest instant is due. A generation with files that did not verify is
-/// replayed with the rows that did, and the provenance names the rest.
+/// id, each once its ingest instant is due — not the receipt order
+/// [`LakeReplaySource`](super::LakeReplaySource) replays `S1` bars in: the
+/// runner splices a reopened daily generation at its availability watermark
+/// (`runner.rs` `DailyFeed`), which holds only while availability is the
+/// order. A generation with files that did not verify is
+/// refused whole, as the replay and the backfill refuse it
+/// (`source.rs`, "Files that did not verify").
 #[derive(Debug)]
 pub struct LakeDailySource {
     provenance: SourceProvenance,
@@ -282,6 +287,7 @@ impl LakeDailySource {
         calendar: &dyn MarketCalendar,
     ) -> Result<Self, SourceError> {
         let committed = committed(root, partition, calendar.market(), ingest)?;
+        whole(partition, &committed)?;
         let mut ordered: Vec<(i64, u64, String, NormalizedFact)> =
             Vec::with_capacity(committed.rows.len());
         for (index, row) in committed.rows.iter().enumerate() {

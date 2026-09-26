@@ -35,18 +35,22 @@
 //!
 //! Every row of the date once, as the fact `NormalizedFact::from_bar` makes of
 //! it with the row's own receipt clock (`bars.v2` `ingested_at_ns`), in the
-//! replay source's order — availability, then the row's identity
+//! replay source's delivery order (`source.rs`, "Delivery order") — the
+//! receipt instant, then availability, then the row's identity
 //! `(instrument, second, revision)` — each once its ingest instant is at or
-//! before `upto`; the head of the queue waits for its own instant rather than
-//! being overtaken. A generation is a snapshot (the writer rewrites the day's
+//! before `upto`. The queue is ordered by receipt, so a row received late
+//! never holds back one received before it; the head waits only for its own
+//! instant. A generation is a snapshot (the writer rewrites the day's
 //! rows at every commit), so a re-read finds every row again: an identity
 //! already taken is not queued again, and never emitted twice. A correction is
 //! a new identity (`revision + 1`, `IMP-50-DATA.md` §9) and is emitted when it
 //! becomes knowable, whatever second it corrects — what a replay of the
 //! partition emits, and what common truth takes: its bar lanes revise the
 //! interval, and truth keeps the latest sample. A row committed after rows of
-//! a later availability were emitted (another bucket's commit landing later)
-//! is emitted when it is read: late, never dropped.
+//! a later receipt were emitted (another bucket's commit landing later) is
+//! emitted when it is read: late, never dropped — the one place the tail's
+//! order departs from a replay of the day's final generations, and the
+//! runner's journal records it.
 //!
 //! # Restart
 //!
@@ -162,9 +166,10 @@ struct Queued {
     pin: TailPin,
 }
 
-/// The queue order: availability, then the row's identity — instrument,
-/// second (the fact's event instant, its interval end) and revision.
-type Order = (i64, String, i64, u32);
+/// The queue order (module doc, "What it emits"): the receipt instant, then
+/// availability, then the row's identity — instrument, second (the fact's
+/// event instant, its interval end) and revision.
+type Order = (i64, i64, String, i64, u32);
 
 /// The day's `S1` partitions of one market as the collector commits them
 /// (module doc).
@@ -409,7 +414,14 @@ impl LakeTailSource {
             {
                 continue;
             }
+            let ingested_at_ns = row.ingested_at_ns.ok_or_else(|| {
+                SourceError::ProvenanceMissing(format!(
+                    "{} at {} revision {} carries no receipt instant",
+                    row.instrument_id, row.ts_ns, row.revision
+                ))
+            })?;
             let order = (
+                ingested_at_ns,
                 row.pit_available_at_ns,
                 row.instrument_id.clone(),
                 identity.0,
@@ -418,12 +430,6 @@ impl LakeTailSource {
             if self.queue.contains_key(&order) {
                 continue;
             }
-            let ingested_at_ns = row.ingested_at_ns.ok_or_else(|| {
-                SourceError::ProvenanceMissing(format!(
-                    "{} at {} revision {} carries no receipt instant",
-                    row.instrument_id, row.ts_ns, row.revision
-                ))
-            })?;
             let fact = NormalizedFact::from_bar(
                 row,
                 self.provider.clone(),
@@ -466,8 +472,8 @@ impl MarketSource for LakeTailSource {
             let Some(head) = self.queue.first_entry() else {
                 return Ok(None);
             };
-            // The head waits for its own ingest instant; it is never
-            // overtaken, and `upto` is never moved onto it.
+            // The head is the earliest receipt read; it waits for its own
+            // ingest instant, and `upto` is never moved onto it.
             if head.get().fact.ingested_at_ns > upto.unix_ns {
                 return Ok(None);
             }

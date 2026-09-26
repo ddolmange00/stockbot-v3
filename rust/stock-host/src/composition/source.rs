@@ -39,15 +39,56 @@
 //!
 //! Either way the provenance records the clock *and* the schema version it came
 //! from, so no consumer has to guess which of the two it is looking at.
+//!
+//! # Delivery order
+//!
+//! A replay hands its facts out in the order they were **received** — the
+//! ingest clock above, never availability first: `STRATEGY.md` §3-5 makes
+//! timestamps metadata rather than the causal key, and `DELIVERY_REPLAY`
+//! (§3-6) reproduces the ingest delay *and order*. A bar that became knowable
+//! early and reached us late therefore comes after the bars received before
+//! it, and never holds them back. What the stored bytes do not order is broken
+//! by a declared rule, the same one the live tail
+//! ([`LakeTailSource`](super::lake_tail::LakeTailSource)) uses: rows received
+//! at one instant — one frame or one idle tick of the streaming process, which
+//! records no finer arrival sequence — go by availability, then by the lake's
+//! stable row order `(instrument_id, ts_ns, revision)`. So:
+//!
+//! | clock | order | reproduces delivery |
+//! |---|---|---|
+//! | [`IngestClock::Row`] (`bars.v2`) | row receipt instant → availability → lake order | yes, to the receipt instant ([`SourceProvenance::reproduces_delivery`]) |
+//! | [`IngestClock::GenerationCommit`] | one instant for the generation → availability → lake order | **no**: the receipt order was never recorded, and this is an availability-ordered replay dated at the commit |
+//!
+//! A replay of the lake reproduces what the streaming process received. The
+//! runtime that followed the day live read it one lake commit and one tail
+//! probe later; what it actually took, and when, is its own journal's record.
+//!
+//! # Bounds
+//!
+//! [`LakeReplaySource::open`] refuses a generation whose manifest records
+//! more than [`REPLAY_MAX_ROWS`] rows before decoding any file of it, and
+//! holds the decoded rows once: each fact is built from its row when it is
+//! handed out (every row is converted once at open as well, so a row that
+//! cannot become a fact refuses the whole generation there and not halfway
+//! through a replay).
+//!
+//! # Files that did not verify
+//!
+//! A generation with a quarantined file is refused whole
+//! ([`SourceError::ProvenanceMissing`]), as the tail, the daily source and the
+//! quote reader refuse it: the rows of that file are missing, and a replay of
+//! the rest would hand common truth `HEALTHY` bars of a partition that is not
+//! whole.
 
-use std::collections::VecDeque;
 use std::path::Path;
 
 use serde::Serialize;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::digest;
 use stock_stream::facts::NormalizedFact;
-use stock_stream::pipeline::{BARS_DATASET, BARS_V1, BARS_V2, CommittedBars, read_committed_bars};
+use stock_stream::pipeline::{
+    BARS_DATASET, BARS_V1, BARS_V2, BarRow, CommittedBars, read_committed_bars_within,
+};
 
 use super::{CompositionError, RuntimeComposition, RuntimeInput, TruthView};
 use crate::service::Time;
@@ -58,6 +99,16 @@ const BARS_SCHEMAS: [&str; 2] = [BARS_V1, BARS_V2];
 /// Timeframe `NormalizedFact::from_bar` is defined for: it adds exactly one
 /// second to reach the interval end.
 const BARS_TIMEFRAME: &str = "S1";
+
+/// Most rows one [`LakeReplaySource`] opens (module doc, "Bounds").
+///
+/// `[U]` prior: a whole regular session of the collector at its subscription
+/// cap — at most `stock_feed::alloc::KIS_WS_SUBSCRIPTION_CAP_DEFAULT` (40)
+/// instruments, each trading every one of a 6.5-hour session's 23,400
+/// seconds, is 936,000 rows — fits one bucket partition. At an estimated
+/// 0.3 KiB a decoded row (not measured) the cap is about 0.3 GiB held. A
+/// larger generation is refused before it is decoded, never truncated.
+pub const REPLAY_MAX_ROWS: u64 = 1_000_000;
 
 /// Which recorded clock a replayed datum's `ingested_at_ns` comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -99,8 +150,10 @@ pub struct SourceProvenance {
     pub rows: usize,
     /// Files of the generation that did not verify, `path: reason`.
     ///
-    /// Carried rather than dropped: a replay over a partially readable
-    /// generation is a replay of fewer rows, and the hash must say so.
+    /// Empty for every lake source that hands facts out: the replay, the
+    /// daily source and the tail refuse a generation with one (module doc,
+    /// "Files that did not verify"). Kept in the provenance — and so in its
+    /// digest — so that a reader that ever carries one says so.
     pub quarantined: Vec<String>,
 }
 
@@ -108,6 +161,15 @@ impl SourceProvenance {
     /// Digest of the whole provenance, for pinning a replay.
     pub fn digest(&self) -> Result<String, SourceError> {
         Ok(digest(&serde_json::to_vec(self)?))
+    }
+
+    /// Whether the facts come out in the order, and at the instants, they
+    /// were received (module doc, "Delivery order"): only under the row
+    /// ingest clock. A generation-commit replay dates every row at one commit
+    /// instant and orders them by availability — it is not `DELIVERY_REPLAY`
+    /// evidence, and a run fed by one must not be recorded as that mode.
+    pub fn reproduces_delivery(&self) -> bool {
+        self.ingest_clock == IngestClock::Row
     }
 }
 
@@ -169,6 +231,33 @@ pub(super) fn readable(committed: &CommittedBars, ingest: IngestClock) -> Result
     }
 }
 
+/// Refuses a committed generation with a file that did not verify (module
+/// doc, "Files that did not verify"): its rows are not all there.
+pub(super) fn whole(partition: &str, committed: &CommittedBars) -> Result<(), SourceError> {
+    if committed.quarantined.is_empty() {
+        return Ok(());
+    }
+    Err(SourceError::ProvenanceMissing(format!(
+        "{partition:?} generation {} has files that did not verify: {}",
+        committed.generation,
+        committed.quarantined.join("; ")
+    )))
+}
+
+/// The instant `row` was received under `ingest`: its own `ingested_at_ns`,
+/// or the generation's commit instant.
+fn ingest_of(row: &BarRow, ingest: IngestClock, committed_at_ns: i64) -> Result<i64, SourceError> {
+    match ingest {
+        IngestClock::Row => row.ingested_at_ns.ok_or_else(|| {
+            SourceError::ProvenanceMissing(format!(
+                "{} at {} revision {} carries no receipt instant",
+                row.instrument_id, row.ts_ns, row.revision
+            ))
+        }),
+        IngestClock::GenerationCommit => Ok(committed_at_ns),
+    }
+}
+
 /// A bounded, replayable origin of runtime inputs.
 ///
 /// `next` is pull-based on purpose: the composition's queue is bounded and a
@@ -177,11 +266,10 @@ pub trait MarketSource {
     /// The next input whose recorded admission instant is at or before `upto`,
     /// or `None` when there is none yet.
     ///
-    /// The queue order is availability and the gate is the recorded ingest
-    /// instant. The two agree for a bar this platform aggregated — it became
-    /// knowable to us when we received it — and where a stored generation makes
-    /// them disagree the head of the queue waits for its own ingest instant
-    /// rather than being silently reordered around.
+    /// The queue order is the recorded delivery order — the ingest instant,
+    /// with the declared tie-break (module doc, "Delivery order") — and the
+    /// gate is that same instant: nothing is handed out before it, and a fact
+    /// received late never holds back one received before it.
     fn next(&mut self, upto: Time) -> Result<Option<RuntimeInput>, SourceError>;
 
     /// Exactly which stored bytes this source is replaying.
@@ -191,11 +279,16 @@ pub trait MarketSource {
 /// Replays one committed generation of a `bars` partition into runtime inputs.
 ///
 /// The whole generation is decoded when the source is opened, which is what
-/// pins it: a later commit changes `CURRENT`, not what this source holds.
+/// pins it: a later commit changes `CURRENT`, not what this source holds. It
+/// holds the rows, at most [`REPLAY_MAX_ROWS`] of them, in delivery order, and
+/// builds each fact when it hands it out.
 #[derive(Debug)]
 pub struct LakeReplaySource {
     provenance: SourceProvenance,
-    pending: VecDeque<NormalizedFact>,
+    /// The generation's rows in delivery order (module doc).
+    rows: Vec<BarRow>,
+    /// Rows handed out: `rows[next]` is the head.
+    next: usize,
 }
 
 impl LakeReplaySource {
@@ -204,6 +297,11 @@ impl LakeReplaySource {
     /// `route` and `provider` are the binding the replayed facts enter truth
     /// under; the composition checks both against its own registry, so a fact
     /// cannot be smuggled onto a route the config never bound.
+    ///
+    /// Refused: a partition that is not `tf=S1`, one with no committed
+    /// generation, a generation over [`REPLAY_MAX_ROWS`] rows or with a file
+    /// that did not verify, a clock the generation cannot give, and a row that
+    /// cannot become a fact.
     pub fn open(
         root: &Path,
         partition: &str,
@@ -220,87 +318,100 @@ impl LakeReplaySource {
                  other timeframe is not one second and this source would mislabel it"
             )));
         }
-        let committed = read_committed_bars(root, partition)?.ok_or_else(|| {
-            SourceError::ProvenanceMissing(format!(
-                "{partition:?} has no committed generation, so neither its rows nor the instant \
-                 they were admitted exist to replay"
-            ))
-        })?;
+        let committed =
+            read_committed_bars_within(root, partition, REPLAY_MAX_ROWS)?.ok_or_else(|| {
+                SourceError::ProvenanceMissing(format!(
+                    "{partition:?} has no committed generation, so neither its rows nor the \
+                     instant they were admitted exist to replay"
+                ))
+            })?;
         readable(&committed, ingest)?;
+        whole(partition, &committed)?;
+        let CommittedBars {
+            generation,
+            committed_at_ns,
+            schema_version,
+            mut rows,
+            quarantined,
+            ..
+        } = committed;
 
-        // Manifest order is the lake's own stable order — `(instrument_id,
-        // ts_ns, revision)`, the bar identity of `IMP-50-DATA.md` §8 — so the
-        // row index below is a real per-source sequence, not a scan artefact.
-        let mut ordered: Vec<(i64, u64, String, NormalizedFact)> =
-            Vec::with_capacity(committed.rows.len());
-        for (index, row) in committed.rows.iter().enumerate() {
-            // Per row, because that is the whole point of the row clock: the
-            // generation instant is one number for rows that arrived minutes
-            // apart. `from_bar` re-applies the PIT-4 order to whichever clock
-            // this is, so a stored instant that precedes publication is refused
-            // here rather than admitted to truth.
-            let ingested_at_ns = match ingest {
-                IngestClock::Row => row.ingested_at_ns.ok_or_else(|| {
-                    SourceError::ProvenanceMissing(format!(
-                        "{} at {} revision {} carries no receipt instant",
-                        row.instrument_id, row.ts_ns, row.revision
-                    ))
-                })?,
-                IngestClock::GenerationCommit => committed.committed_at_ns,
-            };
-            let fact =
-                NormalizedFact::from_bar(row, provider.clone(), route.to_string(), ingested_at_ns)
-                    .map_err(SourceError::Row)?;
-            let source_seq = u64::try_from(index)
-                .map_err(|_| SourceError::Contract("generation row index overflows".into()))?;
-            let stable_id = format!("{}|{}|{}", row.instrument_id, row.ts_ns, row.revision);
-            ordered.push((fact.available_at_ns, source_seq, stable_id, fact));
+        // Every row becomes a fact once here, so a row that cannot is refused
+        // with the generation rather than halfway through a replay. Per row,
+        // because that is the whole point of the row clock: the generation
+        // instant is one number for rows that arrived minutes apart.
+        // `from_bar` re-applies the PIT-4 order to whichever clock this is, so
+        // a stored instant that precedes publication is refused here rather
+        // than admitted to truth.
+        for row in &rows {
+            let ingested_at_ns = ingest_of(row, ingest, committed_at_ns)?;
+            NormalizedFact::from_bar(row, provider.clone(), route.to_string(), ingested_at_ns)
+                .map_err(SourceError::Row)?;
         }
-        // Availability decides the order — a row is replayable when it became
-        // knowable — and the tie-break is `OrderingKey`'s tail rule
-        // (`stock_domain::time::OrderingKey`: source sequence, then stable id).
-        // `engine_delivery_seq` is deliberately absent: nothing has been
-        // delivered to an engine yet, and the composition assigns that number
-        // when it admits the fact.
-        ordered.sort_by(|left, right| (left.0, left.1, &left.2).cmp(&(right.0, right.1, &right.2)));
+        // Delivery order (module doc): the receipt instant, then availability.
+        // The sort is stable, so rows equal on both keep the manifest order —
+        // the lake's `(instrument_id, ts_ns, revision)` — which is the
+        // `OrderingKey` tail rule (`stock_domain::time::OrderingKey`: source
+        // sequence, then stable id) with the manifest index as the source
+        // sequence. Every row has its instant (checked above). The engine's
+        // own `engine_delivery_seq` is assigned when the composition admits a
+        // fact, in exactly this order.
+        rows.sort_by_key(|row| {
+            (
+                ingest_of(row, ingest, committed_at_ns).unwrap_or(i64::MAX),
+                row.pit_available_at_ns,
+            )
+        });
 
         Ok(Self {
             provenance: SourceProvenance {
                 kind: "LAKE_REPLAY",
                 dataset: BARS_DATASET.to_string(),
                 partition: partition.to_string(),
-                generation: committed.generation,
-                schema_version: committed.schema_version,
-                committed_at_ns: committed.committed_at_ns,
+                generation,
+                schema_version,
+                committed_at_ns,
                 ingest_clock: ingest,
                 route: route.to_string(),
                 provider,
-                rows: ordered.len(),
-                quarantined: committed.quarantined,
+                rows: rows.len(),
+                quarantined,
             },
-            pending: ordered.into_iter().map(|(_, _, _, fact)| fact).collect(),
+            rows,
+            next: 0,
         })
     }
 
     /// Facts not yet emitted.
     pub fn remaining(&self) -> usize {
-        self.pending.len()
+        self.rows.len().saturating_sub(self.next)
     }
 }
 
 impl MarketSource for LakeReplaySource {
     fn next(&mut self, upto: Time) -> Result<Option<RuntimeInput>, SourceError> {
-        match self.pending.front() {
-            Some(fact) if fact.ingested_at_ns <= upto.unix_ns => {}
-            // Either exhausted, or the recorded admission instant is still in
-            // the caller's future. Withholding is not the same as finishing,
-            // and neither is a reason to move the clock on the datum.
-            _ => return Ok(None),
+        let Some(row) = self.rows.get(self.next) else {
+            return Ok(None);
+        };
+        let ingested_at_ns = ingest_of(
+            row,
+            self.provenance.ingest_clock,
+            self.provenance.committed_at_ns,
+        )?;
+        // The recorded admission instant is still in the caller's future.
+        // Withholding is not the same as finishing, and neither is a reason
+        // to move the clock on the datum.
+        if ingested_at_ns > upto.unix_ns {
+            return Ok(None);
         }
-        let fact = self
-            .pending
-            .pop_front()
-            .ok_or_else(|| SourceError::Contract("queue emptied concurrently".into()))?;
+        let fact = NormalizedFact::from_bar(
+            row,
+            self.provenance.provider.clone(),
+            self.provenance.route.clone(),
+            ingested_at_ns,
+        )
+        .map_err(SourceError::Row)?;
+        self.next += 1;
         Ok(Some(RuntimeInput::Fact { fact }))
     }
 
@@ -321,11 +432,23 @@ pub struct SourceDrain {
     pub backpressured: Vec<NormalizedFact>,
 }
 
-/// Drives a source into the composition up to `upto`.
+/// Drives a source into the composition up to `upto`, one delivery instant
+/// at a time.
+///
+/// Every fact is applied at its own recorded ingest instant, and the
+/// composition is drained at that instant before the clock moves on to the
+/// next one — so a decision the engine would have made between two
+/// deliveries is made there, on what had arrived by then, and not collapsed
+/// onto `upto` (`DELIVERY_REPLAY`, module doc). Facts received at one instant
+/// are applied together and drained once. The instant never goes back: a
+/// fact whose receipt precedes the composition's clock (handed out late — a
+/// tail row read after later ones — or left behind by an earlier drive's
+/// backpressure) is applied at the clock. An input that is not a fact
+/// records no instant and is applied at `upto`, the runner's rule. Last, the
+/// composition is drained at `upto`.
 ///
 /// Pure in the sense that matters here: no clock is read, no file is named and
-/// nothing is retried behind the caller's back. The instant every input is
-/// applied at is `upto`, the caller's, which is why the same source and the
+/// nothing is retried behind the caller's back, so the same source and the
 /// same `upto` produce the same views.
 ///
 /// Backpressure stops the drive. Continuing would mean either dropping the
@@ -337,19 +460,66 @@ pub fn drain_source<S: MarketSource + ?Sized>(
     upto: Time,
 ) -> Result<SourceDrain, SourceError> {
     let mut applied = 0;
+    let mut views = Vec::new();
     let mut backpressured = Vec::new();
-    while let Some(input) = source.next(upto)? {
-        let refused = composition.apply(input, upto)?;
-        if refused.is_empty() {
+    let mut held: Option<RuntimeInput> = None;
+    while backpressured.is_empty() {
+        let first = match held.take() {
+            Some(input) => input,
+            None => match source.next(upto)? {
+                Some(input) => input,
+                None => break,
+            },
+        };
+        let at = delivery_instant(&first, composition.clock(), upto);
+        let mut input = first;
+        loop {
+            let refused = composition.apply(input, at)?;
+            if !refused.is_empty() {
+                backpressured = refused;
+                break;
+            }
             applied += 1;
-        } else {
-            backpressured = refused;
-            break;
+            match source.next(upto)? {
+                Some(next)
+                    if delivery_instant(&next, composition.clock(), upto).unix_ns == at.unix_ns =>
+                {
+                    input = next;
+                }
+                Some(next) => {
+                    held = Some(next);
+                    break;
+                }
+                None => break,
+            }
         }
+        views.extend(composition.drain(at)?);
     }
+    views.extend(composition.drain(upto)?);
     Ok(SourceDrain {
         applied,
-        views: composition.drain(upto)?,
+        views,
         backpressured,
     })
+}
+
+/// The instant [`drain_source`] applies `input` at, given the composition's
+/// `clock` and the caller's `upto`: a fact's recorded ingest instant — never
+/// before the clock, never after `upto` — on the monotonic axis at `upto`'s
+/// offset, never before the clock's; `upto` for any other input.
+fn delivery_instant(input: &RuntimeInput, clock: Time, upto: Time) -> Time {
+    let RuntimeInput::Fact { fact } = input else {
+        return upto;
+    };
+    let at = fact.ingested_at_ns.min(upto.unix_ns);
+    if at <= clock.unix_ns {
+        return clock;
+    }
+    Time {
+        unix_ns: at,
+        monotonic_ns: upto
+            .monotonic_ns
+            .saturating_sub(upto.unix_ns.saturating_sub(at))
+            .max(clock.monotonic_ns),
+    }
 }

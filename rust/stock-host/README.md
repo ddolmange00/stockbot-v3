@@ -801,8 +801,10 @@ policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
   back), probing each `CURRENT` at most once per `TAIL_PROBE_NS` = 1 s `[U]`
   (the collector commits every 5 s) and decoding the partitions whose
   generation moved. Every row once, as `NormalizedFact::from_bar` under the
-  row's own receipt clock (`bars.v2`), in the replay order (availability, then
-  identity), each once its ingest instant is due — a re-read snapshot hands out
+  row's own receipt clock (`bars.v2`), in the replay's delivery order (receipt
+  instant, then availability, then identity — a bar received late never holds
+  back one received before it), each once its ingest instant is due — a
+  re-read snapshot hands out
   only identities not taken, and a correction of an earlier second comes when
   knowable, as a replay emits it. A date not started or a partition without
   `CURRENT` is no data; a generation that cannot be read (lake failure, a file

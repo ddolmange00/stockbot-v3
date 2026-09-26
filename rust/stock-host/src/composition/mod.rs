@@ -26,8 +26,8 @@ pub use dispatch::{
 };
 pub use input::{RecordedInput, RuntimeInput};
 pub use source::{
-    IngestClock, LakeReplaySource, MarketSource, SourceDrain, SourceError, SourceProvenance,
-    drain_source,
+    IngestClock, LakeReplaySource, MarketSource, REPLAY_MAX_ROWS, SourceDrain, SourceError,
+    SourceProvenance, drain_source,
 };
 pub use truth::DerivedRoute;
 pub use truth::{Admission, CommonTruth, RuntimeComposition, TruthView};

@@ -1661,32 +1661,91 @@ pub struct CommittedBars {
 /// with quarantined files: a writer must not commit on top of rows it could not
 /// read, while a reader can degrade the capability and say why. The decode is
 /// the same [`BarRow`] decode either way.
+///
+/// # One generation
+///
+/// The rows and the manifest facts (commit instant, schema version, source
+/// revisions) are those of **one** generation: [`read_committed_bars_within`].
 pub fn read_committed_bars(
     root: &Path,
     partition: &str,
 ) -> Result<Option<CommittedBars>, StreamError> {
+    read_committed_bars_within(root, partition, u64::MAX)
+}
+
+/// How many times [`read_committed_bars_within`] reads a partition whose
+/// `CURRENT` moved between its manifest read and its file read before it
+/// gives up. `[U]` prior: the streaming writer commits a partition at most
+/// once per `DEFAULT_BATCH_INTERVAL_NS` (5 s), and one read takes a fraction
+/// of that, so a second collision in a row is already a writer committing far
+/// faster than this platform's own.
+const COMMITTED_READ_ATTEMPTS: usize = 3;
+
+/// [`read_committed_bars`], refusing a generation whose manifest records more
+/// than `max_rows` rows **before** any file of it is decoded — a caller that
+/// holds a generation in memory states its bound here instead of finding out
+/// from the allocator.
+///
+/// `CURRENT` names the generation once per attempt; its manifest is read and
+/// its files are read, and the file read (which reads `CURRENT` itself, the
+/// lake reader's contract) must land on that same generation. When a writer
+/// swapped `CURRENT` in between, the attempt is thrown away and the partition
+/// read again — never rows of one generation reported under the commit
+/// instant, schema version or provenance of another. After
+/// [`COMMITTED_READ_ATTEMPTS`] moving reads it is an error, not a guess.
+pub fn read_committed_bars_within(
+    root: &Path,
+    partition: &str,
+    max_rows: u64,
+) -> Result<Option<CommittedBars>, StreamError> {
     let partition_dir = layout::partition_dir(root, BARS_DATASET, partition)?;
-    let Some(generation) = layout::read_current(&partition_dir)? else {
-        return Ok(None);
-    };
-    let outcome = read_partition(root, BARS_DATASET, partition, Verify::Sha256)?;
-    let manifest = stock_lake::reader::read_manifest_at(root, BARS_DATASET, partition, generation)?;
-    let mut rows = Vec::new();
-    for batch in &outcome.batches {
-        rows.append(&mut batch_to_rows(batch)?);
-    }
-    Ok(Some(CommittedBars {
-        generation: outcome.generation,
-        committed_at_ns: manifest.committed_at_ns(),
-        schema_version: manifest.schema_version().to_string(),
-        source_revisions: manifest.source_revisions().to_vec(),
-        rows,
-        quarantined: outcome
+    let mut moved = Vec::with_capacity(COMMITTED_READ_ATTEMPTS);
+    for _ in 0..COMMITTED_READ_ATTEMPTS {
+        let Some(generation) = layout::read_current(&partition_dir)? else {
+            return Ok(None);
+        };
+        let manifest =
+            stock_lake::reader::read_manifest_at(root, BARS_DATASET, partition, generation)?;
+        let recorded = manifest.total_rows();
+        if recorded > max_rows {
+            return Err(StreamError::BarRow {
+                reason: format!(
+                    "{partition} generation {generation} records {recorded} rows, over the \
+                     {max_rows} this reader holds"
+                ),
+            });
+        }
+        let outcome = read_partition(root, BARS_DATASET, partition, Verify::Sha256)?;
+        if outcome.generation != generation {
+            moved.push(format!("{generation}->{}", outcome.generation));
+            continue;
+        }
+        let quarantined = outcome
             .quarantined
             .iter()
             .map(|file| format!("{}: {}", file.path, file.reason))
-            .collect(),
-    }))
+            .collect();
+        let mut rows = Vec::new();
+        // Each batch is dropped once decoded: the columnar copy and the row
+        // copy of the generation never coexist whole.
+        for batch in outcome.batches {
+            rows.append(&mut batch_to_rows(&batch)?);
+        }
+        return Ok(Some(CommittedBars {
+            generation,
+            committed_at_ns: manifest.committed_at_ns(),
+            schema_version: manifest.schema_version().to_string(),
+            source_revisions: manifest.source_revisions().to_vec(),
+            rows,
+            quarantined,
+        }));
+    }
+    Err(StreamError::BarRow {
+        reason: format!(
+            "{partition}: CURRENT moved during each of {COMMITTED_READ_ATTEMPTS} reads ({})",
+            moved.join(", ")
+        ),
+    })
 }
 
 /// What the writer knows about one partition.

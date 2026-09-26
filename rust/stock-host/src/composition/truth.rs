@@ -614,6 +614,12 @@ impl RuntimeComposition {
         Ok(key)
     }
 
+    /// The last instant [`RuntimeComposition::tick`] accepted: the engine's
+    /// present, which no later input may be applied before.
+    pub const fn clock(&self) -> Time {
+        self.last_time
+    }
+
     /// Time moves in one place, before either data or strategy evaluation.
     /// Clock failure latches for this process; a good next tick cannot erase it.
     pub fn tick(&mut self, now: Time) -> Result<()> {
