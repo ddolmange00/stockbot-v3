@@ -55,7 +55,8 @@ use stock_host::packages::{
 use stock_host::supervisor::{
     self, SupervisorError,
     config::Config,
-    health, lock::{self, LockRecord},
+    health,
+    lock::{self, LockRecord},
     stack,
 };
 
@@ -327,7 +328,10 @@ fn report_health(state_dir: &Path, as_json: bool, config: &Config) -> Result<Exi
         config.collector.is_some(),
     );
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&report.to_json(state_dir))?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report.to_json(state_dir))?
+        );
     } else {
         let rows = &report.rows;
         let width = rows.iter().map(|r| r.document.len()).max().unwrap_or(0);

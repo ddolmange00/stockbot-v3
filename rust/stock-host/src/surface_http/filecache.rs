@@ -205,7 +205,8 @@ impl<T> CachedDir<T> {
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let changed = self.present || !self.files.is_empty() || self.listing_error.is_some();
+                let changed =
+                    self.present || !self.files.is_empty() || self.listing_error.is_some();
                 self.present = false;
                 self.files.clear();
                 self.listing_error = None;
@@ -268,7 +269,11 @@ impl<T> CachedDir<T> {
         } else {
             (
                 SourceStatus::Ok,
-                Some(format!("읽지 못한 파일 {}개 — {}", bad.len(), bad.join(" · "))),
+                Some(format!(
+                    "읽지 못한 파일 {}개 — {}",
+                    bad.len(),
+                    bad.join(" · ")
+                )),
             )
         };
         SourceFile {
@@ -312,13 +317,19 @@ mod tests {
     fn a_directory_follows_added_changed_and_removed_files() {
         let root = temp("dir");
         let mut dir: CachedDir<String> = CachedDir::new(&root, "d");
-        assert!(!dir.poll(|_| true, text), "absent and never seen: no change");
+        assert!(
+            !dir.poll(|_| true, text),
+            "absent and never seen: no change"
+        );
         assert_eq!(dir.source_file("d", "없음").status, SourceStatus::Missing);
         std::fs::create_dir_all(root.join("d")).unwrap();
         std::fs::write(root.join("d/a.json"), "a").unwrap();
         std::fs::write(root.join("d/b.txt"), "b").unwrap();
         assert!(dir.poll(|name| name.ends_with(".json"), text));
-        assert_eq!(dir.loaded().collect::<Vec<_>>(), vec![("a.json", &"a".to_string())]);
+        assert_eq!(
+            dir.loaded().collect::<Vec<_>>(),
+            vec![("a.json", &"a".to_string())]
+        );
         assert!(!dir.poll(|name| name.ends_with(".json"), text), "unchanged");
         std::fs::remove_file(root.join("d/a.json")).unwrap();
         assert!(dir.poll(|name| name.ends_with(".json"), text), "removed");

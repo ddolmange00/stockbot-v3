@@ -47,13 +47,22 @@ pub fn stack_health(config: &RuntimeConfig, now_ns: i64) -> (bool, Value) {
             let failed: Vec<String> = report
                 .rows
                 .iter()
-                .filter(|row| !matches!(row.status.as_str(), "SERVING" | "RUNNING" | "STARTING" | "IDLE" | "STREAMING"))
+                .filter(|row| {
+                    !matches!(
+                        row.status.as_str(),
+                        "SERVING" | "RUNNING" | "STARTING" | "IDLE" | "STREAMING"
+                    )
+                })
                 .map(|row| format!("{} {}", row.document, row.status))
                 .collect();
             reasons.push(format!(
                 "{}: {}",
                 state_dir.display(),
-                if failed.is_empty() { "not serving".to_string() } else { failed.join(", ") }
+                if failed.is_empty() {
+                    "not serving".to_string()
+                } else {
+                    failed.join(", ")
+                }
             ));
         }
         deployments.push(json!({

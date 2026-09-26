@@ -95,7 +95,8 @@ fn at_ns(ns: i64) -> Value {
 }
 
 fn at_us(us: Option<i64>) -> Value {
-    us.and_then(rfc3339_micros).map_or(Value::Null, Value::String)
+    us.and_then(rfc3339_micros)
+        .map_or(Value::Null, Value::String)
 }
 
 // ── secret masking (dev_reader._redact) ─────────────────────────────────────
@@ -312,7 +313,10 @@ impl TailFile {
         SourceFile {
             name,
             path: self.rel.clone(),
-            mtime: self.meta.and_then(|m| m.modified_us).and_then(rfc3339_micros),
+            mtime: self
+                .meta
+                .and_then(|m| m.modified_us)
+                .and_then(rfc3339_micros),
             status,
             blank_reason: reason,
         }
@@ -331,10 +335,14 @@ struct LakeSummary {
     quarantined: Vec<String>,
     /// Session → (rows, distinct instruments).
     dates: BTreeMap<String, (usize, usize)>,
-    /// Session → (sources `(id, scope)`, `NO_TRADE` count, `MISSING` count).
-    coverage: BTreeMap<String, (Vec<(String, String)>, usize, usize)>,
+    /// Session → what the lineage states about it.
+    coverage: BTreeMap<String, SessionCoverage>,
     malformed: usize,
 }
+
+/// One session's lineage statements: the sources `(id, scope)` that
+/// collected it, and the `NO_TRADE` and `MISSING` counts.
+type SessionCoverage = (Vec<(String, String)>, usize, usize);
 
 fn summarise(market: &str, bars: &CommittedBars) -> LakeSummary {
     let mut per_date: BTreeMap<String, (usize, std::collections::BTreeSet<&str>)> = BTreeMap::new();
@@ -345,7 +353,7 @@ fn summarise(market: &str, bars: &CommittedBars) -> LakeSummary {
             slot.1.insert(row.instrument_id.as_str());
         }
     }
-    let mut coverage: BTreeMap<String, (Vec<(String, String)>, usize, usize)> = BTreeMap::new();
+    let mut coverage: BTreeMap<String, SessionCoverage> = BTreeMap::new();
     let mut malformed = 0usize;
     for entry in &bars.source_revisions {
         let (body, is_coverage) = if let Some(body) = entry.strip_prefix("coverage:") {
@@ -418,7 +426,9 @@ pub struct IngestLog {
 
 fn line_time(line: &str) -> (Option<i64>, &str) {
     match line.split_once(' ') {
-        Some((stamp, rest)) if stamp.ends_with('Z') && stamp.len() == 20 => (parse_iso_text(stamp), rest),
+        Some((stamp, rest)) if stamp.ends_with('Z') && stamp.len() == 20 => {
+            (parse_iso_text(stamp), rest)
+        }
         _ => (None, line),
     }
 }
@@ -498,7 +508,10 @@ fn parse_completeness(bytes: &[u8]) -> Result<Value, String> {
                 .map(|axis| {
                     let mut row = Map::new();
                     for key in AXIS_FIELDS {
-                        row.insert(key.to_string(), axis.get(key).cloned().unwrap_or(Value::Null));
+                        row.insert(
+                            key.to_string(),
+                            axis.get(key).cloned().unwrap_or(Value::Null),
+                        );
                     }
                     Value::Object(row)
                 })
@@ -626,8 +639,14 @@ impl SystemReader {
             .timestamp_micros(now_us)
             .single()
             .unwrap_or_else(|| Utc.timestamp_micros(0).single().expect("epoch"));
-        let this_month = NaiveDate::from_ymd_opt(now.year(), now.month(), 1).expect("first of month");
-        let months = [this_month, this_month.checked_sub_months(Months::new(1)).unwrap_or(this_month)];
+        let this_month =
+            NaiveDate::from_ymd_opt(now.year(), now.month(), 1).expect("first of month");
+        let months = [
+            this_month,
+            this_month
+                .checked_sub_months(Months::new(1))
+                .unwrap_or(this_month),
+        ];
         let mut seen = Vec::new();
         for (market, id) in MARKETS {
             let mut state = LakeMarket::default();
@@ -659,7 +678,8 @@ impl SystemReader {
                 if !cached {
                     match read_committed_bars_within(&self.lake_root, &partition, LAKE_MAX_ROWS) {
                         Ok(Some(bars)) => {
-                            self.lake_cache.insert(partition.clone(), summarise(market, &bars));
+                            self.lake_cache
+                                .insert(partition.clone(), summarise(market, &bars));
                         }
                         Ok(None) => {
                             self.lake_cache.remove(&partition);
@@ -679,7 +699,8 @@ impl SystemReader {
             }
             self.lake.insert(market, state);
         }
-        self.lake_cache.retain(|partition, _| seen.contains(partition));
+        self.lake_cache
+            .retain(|partition, _| seen.contains(partition));
     }
 }
 
@@ -894,12 +915,19 @@ fn authority_block(reader: &SystemReader, read: &RuntimeRead) -> Value {
             json!({"present": true, "valid": valid, "state_directory": state_directory,
                    "blank_reason": if valid { None } else { Some("표지 머리가 형식과 다름 — 러너가 거부함") }})
         }
-        Outcome::Missing => json!({"present": false, "valid": null, "state_directory": null, "blank_reason": null}),
-        Outcome::Unreadable(reason) => json!({"present": null, "valid": null, "state_directory": null, "blank_reason": reason}),
+        Outcome::Missing => {
+            json!({"present": false, "valid": null, "state_directory": null, "blank_reason": null})
+        }
+        Outcome::Unreadable(reason) => {
+            json!({"present": null, "valid": null, "state_directory": null, "blank_reason": reason})
+        }
     };
     let mut artifacts = Vec::new();
     let mut unknown = false;
-    let mut any = matches!(reader.marker.outcome, Outcome::Loaded(_) | Outcome::Unreadable(_));
+    let mut any = matches!(
+        reader.marker.outcome,
+        Outcome::Loaded(_) | Outcome::Unreadable(_)
+    );
     if matches!(reader.marker.outcome, Outcome::Unreadable(_)) {
         unknown = true;
     }
@@ -1000,9 +1028,13 @@ fn sections_block(importer: &Importer) -> Value {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for (name, health) in &index {
         let health_code = health.as_str().map(str::to_string);
-        *counts.entry(health_code.clone().unwrap_or_else(|| "UNKNOWN".to_string())).or_default() += 1;
+        *counts
+            .entry(health_code.clone().unwrap_or_else(|| "UNKNOWN".to_string()))
+            .or_default() += 1;
         let section = digest.section(name);
-        let as_of_raw = section.and_then(|s| s.as_of.as_ref()).and_then(Value::as_str);
+        let as_of_raw = section
+            .and_then(|s| s.as_of.as_ref())
+            .and_then(Value::as_str);
         let as_of = as_of_raw.and_then(parse_iso_text).and_then(rfc3339_micros);
         rows.push(json!({
             "name": name,
@@ -1037,8 +1069,7 @@ fn completeness_block(reader: &SystemReader) -> Value {
             .completeness
             .files
             .iter()
-            .filter(|(name, _)| completeness_key(name).is_some_and(|(m, _)| m == market))
-            .next_back();
+            .rfind(|(name, _)| completeness_key(name).is_some_and(|(m, _)| m == market));
         let value = match latest {
             None => json!({
                 "file": null, "report_date": null, "report": null,
@@ -1067,11 +1098,7 @@ fn completeness_block(reader: &SystemReader) -> Value {
 }
 
 /// `ui.data_health.v1`.
-pub fn data_health(
-    reader: &SystemReader,
-    importer: &Importer,
-    read: &RuntimeRead,
-) -> ModelOutput {
+pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRead) -> ModelOutput {
     let mut files = vec![
         SourceFile {
             name: "lake_d1",
@@ -1090,15 +1117,33 @@ pub fn data_health(
                 .filter_map(|m| m.problem.clone())
                 .reduce(|a, b| format!("{a} · {b}")),
         },
-        reader.ingest.source_file("ingest_daily_logs", "일봉 적재 로그 폴더 없음"),
-        reader.completeness.source_file("data_completeness", "완결성 리포트 폴더 없음"),
-        reader.marker.source_file("rust_authority_marker", "Rust 권한 표지 없음 — 전환 전"),
-        reader.manifest.source_file("legacy_runtime_manifest", "legacy 러너 권한 기록 없음"),
+        reader
+            .ingest
+            .source_file("ingest_daily_logs", "일봉 적재 로그 폴더 없음"),
+        reader
+            .completeness
+            .source_file("data_completeness", "완결성 리포트 폴더 없음"),
+        reader
+            .marker
+            .source_file("rust_authority_marker", "Rust 권한 표지 없음 — 전환 전"),
+        reader
+            .manifest
+            .source_file("legacy_runtime_manifest", "legacy 러너 권한 기록 없음"),
     ];
-    files.extend(read.files().into_iter().filter(|file| file.name == "health_stockctl" || file.path.ends_with("stock-stream.json")));
+    files.extend(
+        read.files().into_iter().filter(|file| {
+            file.name == "health_stockctl" || file.path.ends_with("stock-stream.json")
+        }),
+    );
     let gaps = vec![
-        gap("rust_logs", "Rust 서비스 로그 파일이 없음 — 감독기가 자식의 표준 오류를 자기 콘솔로 넘김"),
-        gap("lake_freshness", "D1 신선도 판정은 러너 몫 — 러너가 게시하는 준비 조건으로 봄"),
+        gap(
+            "rust_logs",
+            "Rust 서비스 로그 파일이 없음 — 감독기가 자식의 표준 오류를 자기 콘솔로 넘김",
+        ),
+        gap(
+            "lake_freshness",
+            "D1 신선도 판정은 러너 몫 — 러너가 게시하는 준비 조건으로 봄",
+        ),
     ];
     let data = json!({
         "lake": lake_block(reader),
@@ -1119,17 +1164,35 @@ pub fn data_health(
 /// `ui.log_tail.v1`.
 pub fn log_tail(reader: &SystemReader) -> ModelOutput {
     let mut logs = vec![
-        reader.runner_log.to_value("legacy 러너", "legacy 러너 로그 없음"),
-        reader.discord_log.to_value("디스코드 표면", "디스코드 로그 없음"),
+        reader
+            .runner_log
+            .to_value("legacy 러너", "legacy 러너 로그 없음"),
+        reader
+            .discord_log
+            .to_value("디스코드 표면", "디스코드 로그 없음"),
     ];
     let mut files = vec![
-        reader.runner_log.source_file("trade_runner_log", "legacy 러너 로그 없음"),
-        reader.discord_log.source_file("discord_bot_log", "디스코드 로그 없음"),
+        reader
+            .runner_log
+            .source_file("trade_runner_log", "legacy 러너 로그 없음"),
+        reader
+            .discord_log
+            .source_file("discord_bot_log", "디스코드 로그 없음"),
     ];
     for (market, tail) in &reader.ingest_tails {
         let word = if *market == "KR" { "국장" } else { "미장" };
-        logs.push(tail.to_value(&format!("{word} 일봉 적재(최근 실행일)"), &format!("{word} 일봉 적재 로그 없음")));
-        files.push(tail.source_file(if *market == "KR" { "ingest_daily_kr_log" } else { "ingest_daily_us_log" }, "일봉 적재 로그 없음"));
+        logs.push(tail.to_value(
+            &format!("{word} 일봉 적재(최근 실행일)"),
+            &format!("{word} 일봉 적재 로그 없음"),
+        ));
+        files.push(tail.source_file(
+            if *market == "KR" {
+                "ingest_daily_kr_log"
+            } else {
+                "ingest_daily_us_log"
+            },
+            "일봉 적재 로그 없음",
+        ));
     }
     let data = json!({
         "logs": logs,
@@ -1154,10 +1217,21 @@ mod tests {
         assert_eq!(redact("\"token\": \"abcdefgh\""), "\"token\": \"***\"");
         assert_eq!(redact("Authorization : Bearer"), "Authorization : ***");
         assert_eq!(redact("token=abc"), "token=abc", "shorter than six stays");
-        assert_eq!(redact("tokens=abcdefgh"), "tokens=abcdefgh", "not the word token");
-        assert_eq!(redact("my_secret=abcdefgh"), "my_secret=abcdefgh", "no word boundary");
+        assert_eq!(
+            redact("tokens=abcdefgh"),
+            "tokens=abcdefgh",
+            "not the word token"
+        );
+        assert_eq!(
+            redact("my_secret=abcdefgh"),
+            "my_secret=abcdefgh",
+            "no word boundary"
+        );
         assert_eq!(redact("price=123456 qty=10"), "price=123456 qty=10");
-        assert_eq!(redact("가격 password=hunter22,다음"), "가격 password=***,다음");
+        assert_eq!(
+            redact("가격 password=hunter22,다음"),
+            "가격 password=***,다음"
+        );
     }
 
     #[test]
@@ -1172,7 +1246,10 @@ mod tests {
         let (_, exit, results) = log.last_done.unwrap();
         assert_eq!(exit, Some(0));
         assert_eq!(results, json!({"2026-09-24": 0}));
-        assert_eq!(ingest_log_key("US-2026-09-25.log"), Some(("US", "2026-09-25")));
+        assert_eq!(
+            ingest_log_key("US-2026-09-25.log"),
+            Some(("US", "2026-09-25"))
+        );
         assert_eq!(ingest_log_key("XX-2026-09-25.log"), None);
     }
 }

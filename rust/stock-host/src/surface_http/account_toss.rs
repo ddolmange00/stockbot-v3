@@ -172,11 +172,13 @@ impl Dec {
             }
         }
         let s = u32::try_from(keep).ok()?;
-        Some(Dec {
-            m: if negative { -m } else { m },
-            s,
-        }
-        .normalized())
+        Some(
+            Dec {
+                m: if negative { -m } else { m },
+                s,
+            }
+            .normalized(),
+        )
     }
 
     /// A JSON value as `toss_account_ledger.parse_decimal` reads it: a string
@@ -203,7 +205,7 @@ impl Dec {
     }
 
     /// `self + other`.
-    pub fn add(self, other: Dec) -> Option<Dec> {
+    pub fn checked_add(self, other: Dec) -> Option<Dec> {
         let s = self.s.max(other.s);
         Some(
             Dec {
@@ -215,15 +217,15 @@ impl Dec {
     }
 
     /// `self - other`.
-    pub fn sub(self, other: Dec) -> Option<Dec> {
-        self.add(Dec {
+    pub fn checked_sub(self, other: Dec) -> Option<Dec> {
+        self.checked_add(Dec {
             m: other.m.checked_neg()?,
             s: other.s,
         })
     }
 
     /// `self * other`, half-even to [`MAX_SCALE`].
-    pub fn mul(self, other: Dec) -> Option<Dec> {
+    pub fn checked_mul(self, other: Dec) -> Option<Dec> {
         let m = self.m.checked_mul(other.m)?;
         let s = self.s + other.s;
         let (m, s) = if s > MAX_SCALE {
@@ -236,7 +238,7 @@ impl Dec {
 
     /// `self / other`, half-even to `scale` fractional digits; `None` for a
     /// zero divisor.
-    pub fn div(self, other: Dec, scale: u32) -> Option<Dec> {
+    pub fn checked_div(self, other: Dec, scale: u32) -> Option<Dec> {
         if other.m == 0 {
             return None;
         }
@@ -387,7 +389,8 @@ struct Lot {
 pub fn annotate_fifo(orders: &[Order]) -> HashMap<String, Realized> {
     let mut chronological: Vec<&Order> = orders.iter().collect();
     chronological.sort_by(|a, b| {
-        (a.stamp_us.unwrap_or(i64::MIN), &a.order_id).cmp(&(b.stamp_us.unwrap_or(i64::MIN), &b.order_id))
+        (a.stamp_us.unwrap_or(i64::MIN), &a.order_id)
+            .cmp(&(b.stamp_us.unwrap_or(i64::MIN), &b.order_id))
     });
     let mut lots: HashMap<(String, String), Vec<Lot>> = HashMap::new();
     let mut out = HashMap::new();
@@ -407,26 +410,58 @@ pub fn annotate_fifo(orders: &[Order]) -> HashMap<String, Realized> {
         let symbol = text_of(row, "symbol");
         let currency = text_of(row, "currency");
         let (Some(qty), Some(price)) = (qty, price) else {
-            out.insert(order.order_id.clone(), Realized { pnl: None, status: "NOT_APPLICABLE" });
+            out.insert(
+                order.order_id.clone(),
+                Realized {
+                    pnl: None,
+                    status: "NOT_APPLICABLE",
+                },
+            );
             continue;
         };
         if symbol.is_empty() {
-            out.insert(order.order_id.clone(), Realized { pnl: None, status: "NOT_APPLICABLE" });
+            out.insert(
+                order.order_id.clone(),
+                Realized {
+                    pnl: None,
+                    status: "NOT_APPLICABLE",
+                },
+            );
             continue;
         }
         let commission = Dec::of(row.get("commission")).unwrap_or(Dec::ZERO);
         let tax = Dec::of(row.get("tax")).unwrap_or(Dec::ZERO);
         let verdict = match side.as_str() {
-            "BUY" => match commission.add(tax) {
+            "BUY" => match commission.checked_add(tax) {
                 Some(fee) => {
-                    lots.entry((symbol, currency)).or_default().push(Lot { qty, price, fee });
-                    Realized { pnl: None, status: "OPEN_LOT" }
+                    lots.entry((symbol, currency))
+                        .or_default()
+                        .push(Lot { qty, price, fee });
+                    Realized {
+                        pnl: None,
+                        status: "OPEN_LOT",
+                    }
                 }
-                None => Realized { pnl: None, status: "OUT_OF_RANGE" },
+                None => Realized {
+                    pnl: None,
+                    status: "OUT_OF_RANGE",
+                },
             },
-            "SELL" => sell(lots.entry((symbol, currency)).or_default(), qty, price, commission, tax)
-                .unwrap_or(Realized { pnl: None, status: "OUT_OF_RANGE" }),
-            _ => Realized { pnl: None, status: "NOT_APPLICABLE" },
+            "SELL" => sell(
+                lots.entry((symbol, currency)).or_default(),
+                qty,
+                price,
+                commission,
+                tax,
+            )
+            .unwrap_or(Realized {
+                pnl: None,
+                status: "OUT_OF_RANGE",
+            }),
+            _ => Realized {
+                pnl: None,
+                status: "NOT_APPLICABLE",
+            },
         };
         out.insert(order.order_id.clone(), verdict);
     }
@@ -443,21 +478,24 @@ fn sell(lots: &mut Vec<Lot>, qty: Dec, price: Dec, commission: Dec, tax: Dec) ->
         let fee_share = if lot.qty.is_zero() {
             Dec::ZERO
         } else {
-            lot.fee.mul(take)?.div(lot.qty, MAX_SCALE)?
+            lot.fee.checked_mul(take)?.checked_div(lot.qty, MAX_SCALE)?
         };
-        realized = realized.add(price.sub(lot.price)?.mul(take)?)?.sub(fee_share)?;
-        lot.qty = lot.qty.sub(take)?;
-        lot.fee = lot.fee.sub(fee_share)?;
-        remaining = remaining.sub(take)?;
-        matched = matched.add(take)?;
+        realized = realized
+            .checked_add(price.checked_sub(lot.price)?.checked_mul(take)?)?
+            .checked_sub(fee_share)?;
+        lot.qty = lot.qty.checked_sub(take)?;
+        lot.fee = lot.fee.checked_sub(fee_share)?;
+        remaining = remaining.checked_sub(take)?;
+        matched = matched.checked_add(take)?;
         if !lot.qty.is_positive() {
             lots.remove(0);
         }
     }
-    let sell_fee = commission.add(tax)?;
+    let sell_fee = commission.checked_add(tax)?;
     let mut pnl = None;
     if matched.is_positive() {
-        realized = realized.sub(sell_fee.mul(matched)?.div(qty, MAX_SCALE)?)?;
+        realized =
+            realized.checked_sub(sell_fee.checked_mul(matched)?.checked_div(qty, MAX_SCALE)?)?;
         pnl = Some(realized);
     }
     let status = if remaining.is_positive() && !matched.is_positive() {
@@ -486,7 +524,8 @@ fn parse_flow_rows(bytes: &[u8]) -> Result<Vec<Value>, String> {
         .filter(|line| !line.is_empty())
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|row| {
-            row.is_object() && row.get("schema_version").and_then(Value::as_str) == Some("capital_flow.v1")
+            row.is_object()
+                && row.get("schema_version").and_then(Value::as_str) == Some("capital_flow.v1")
         })
         .collect())
 }
@@ -496,7 +535,8 @@ fn is_json(name: &str) -> bool {
 }
 
 fn is_flow_partition(name: &str) -> bool {
-    name == "capital_flows.jsonl" || (name.starts_with("capital_flows-") && name.ends_with(".jsonl"))
+    name == "capital_flows.jsonl"
+        || (name.starts_with("capital_flows-") && name.ends_with(".jsonl"))
 }
 
 /// The Toss files, each re-read only when it changed.
@@ -629,12 +669,21 @@ fn check_position(row: &Value) -> Result<(), String> {
             .ok_or(format!("{key} 가 10진 문자열이 아님"))?;
     }
     for (block, keys) in [
-        ("market_value", &["purchase_amount", "amount", "amount_after_cost"][..]),
-        ("profit_loss", &["amount", "amount_after_cost", "rate", "rate_after_cost"][..]),
+        (
+            "market_value",
+            &["purchase_amount", "amount", "amount_after_cost"][..],
+        ),
+        (
+            "profit_loss",
+            &["amount", "amount_after_cost", "rate", "rate_after_cost"][..],
+        ),
         ("daily_profit_loss", &["amount", "rate"][..]),
         ("cost", &["commission"][..]),
     ] {
-        let object = row.get(block).and_then(Value::as_object).ok_or(format!("{block} 가 객체가 아님"))?;
+        let object = row
+            .get(block)
+            .and_then(Value::as_object)
+            .ok_or(format!("{block} 가 객체가 아님"))?;
         for key in keys {
             object
                 .get(*key)
@@ -658,7 +707,14 @@ fn at_us(us: i64) -> Value {
 
 /// `toss_acct_…` + the last four characters of the pseudonymous id.
 pub fn mask_account(id: &str) -> String {
-    let tail: String = id.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail: String = id
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     let head = id.split_once('_').map_or("", |_| "toss_acct_");
     format!("{head}…{tail}")
 }
@@ -698,8 +754,9 @@ fn holding_row(row: &Value, observed_at: &Value) -> Value {
 /// Sums one column over `rows`; `None` when one row's value is not a decimal
 /// or the sum overflows.
 fn sum(rows: &[&Value], pointer: &str) -> Option<Dec> {
-    rows.iter()
-        .try_fold(Dec::ZERO, |acc, row| acc.add(pointer_dec(row, pointer)?))
+    rows.iter().try_fold(Dec::ZERO, |acc, row| {
+        acc.checked_add(pointer_dec(row, pointer)?)
+    })
 }
 
 /// The market block: holdings, that currency's cash, sums in that currency.
@@ -749,7 +806,7 @@ fn market_block(
     let purchase = sum(&counted, "/market_value/purchase_amount");
     let pnl = sum(&counted, "/profit_loss/amount");
     let nav = match (cash, holdings_value) {
-        (Some(cash), Some(value)) => cash.add(value),
+        (Some(cash), Some(value)) => cash.checked_add(value),
         _ => None,
     };
     let nav_reason = match (&cash_reason, holdings_value, nav) {
@@ -759,7 +816,9 @@ fn market_block(
         _ => None,
     };
     let pnl_rate = match (pnl, purchase) {
-        (Some(pnl), Some(purchase)) if !purchase.is_zero() => pnl.div(purchase, RATIO_SCALE),
+        (Some(pnl), Some(purchase)) if !purchase.is_zero() => {
+            pnl.checked_div(purchase, RATIO_SCALE)
+        }
         _ => None,
     };
     let holdings: Vec<Value> = rows
@@ -769,9 +828,14 @@ fn market_block(
             let counted_row = row.get("currency").and_then(Value::as_str) == Some(currency);
             let value = pointer_dec(row, "/market_value/amount");
             let (weight, reason) = match (counted_row, value, nav) {
-                (false, _, _) => (None, Some(format!("통화가 {currency} 가 아니어서 {word} 계좌 비중에서 뺌"))),
+                (false, _, _) => (
+                    None,
+                    Some(format!(
+                        "통화가 {currency} 가 아니어서 {word} 계좌 비중에서 뺌"
+                    )),
+                ),
                 (true, Some(value), Some(nav)) if nav.is_positive() => {
-                    (value.div(nav, RATIO_SCALE), None)
+                    (value.checked_div(nav, RATIO_SCALE), None)
                 }
                 (true, _, Some(_)) => (None, Some("계좌 NAV 가 0 이하 — 비중 없음".to_string())),
                 (true, _, None) => (None, nav_reason.clone()),
@@ -811,6 +875,9 @@ fn market_block(
     })
 }
 
+/// A realized-P&L window: its name, its first day and whether a day is in it.
+type Window = (&'static str, NaiveDate, Box<dyn Fn(NaiveDate) -> bool>);
+
 /// One market's realized windows (market-local calendar: today, ISO week,
 /// month, year — each window judged on its own).
 fn realized_block(
@@ -829,7 +896,7 @@ fn realized_block(
     else {
         return json!({"currency": currency, "tz_basis": "MARKET_LOCAL", "today": null, "periods": null, "unstamped": null, "blank_reason": "시계가 시장 날짜를 주지 않음"});
     };
-    let windows: [(&str, NaiveDate, Box<dyn Fn(NaiveDate) -> bool>); 4] = [
+    let windows: [Window; 4] = [
         ("today", today, Box::new(move |day| day == today)),
         (
             "week",
@@ -839,7 +906,9 @@ fn realized_block(
         (
             "month",
             today.with_day(1).unwrap_or(today),
-            Box::new(move |day: NaiveDate| (day.year(), day.month()) == (today.year(), today.month())),
+            Box::new(move |day: NaiveDate| {
+                (day.year(), day.month()) == (today.year(), today.month())
+            }),
         ),
         (
             "year",
@@ -865,7 +934,8 @@ fn realized_block(
     let mut periods = Map::new();
     for (name, start, inside) in &windows {
         let mut amount = Some(Dec::ZERO);
-        let (mut realized_count, mut fill_count, mut unmatched, mut out_of_range) = (0usize, 0usize, 0usize, 0usize);
+        let (mut realized_count, mut fill_count, mut unmatched, mut out_of_range) =
+            (0usize, 0usize, 0usize, 0usize);
         for (day, order) in &dated {
             if !inside(*day) {
                 continue;
@@ -881,7 +951,7 @@ fn realized_block(
             }
             if let Some(pnl) = verdict.pnl {
                 realized_count += 1;
-                amount = amount.and_then(|acc| acc.add(pnl));
+                amount = amount.and_then(|acc| acc.checked_add(pnl));
             }
         }
         let reason = if amount.is_none() || out_of_range > 0 {
@@ -912,7 +982,12 @@ fn realized_block(
     })
 }
 
-fn fill_row(order: &Order, verdict: Option<&Realized>, names: &HashMap<(String, String), String>, index: &NameIndex) -> Value {
+fn fill_row(
+    order: &Order,
+    verdict: Option<&Realized>,
+    names: &HashMap<(String, String), String>,
+    index: &NameIndex,
+) -> Value {
     let row = &order.raw;
     let currency = text_of(row, "currency");
     let market = match currency.as_str() {
@@ -998,8 +1073,11 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             "NOT_WIRED",
             "토스 계좌 스냅샷이 아직 발행되지 않음 — 토스 폴러가 돌지 않았음".to_string(),
         )),
-        Outcome::Unreadable(reason) => Err(("BROKEN", format!("토스 계좌 스냅샷을 읽지 못함 — {reason}"))),
-        Outcome::Loaded(doc) => check_snapshot(doc).map_err(|why| ("BROKEN", format!("토스 계좌 스냅샷 계약 불일치 — {why}"))),
+        Outcome::Unreadable(reason) => {
+            Err(("BROKEN", format!("토스 계좌 스냅샷을 읽지 못함 — {reason}")))
+        }
+        Outcome::Loaded(doc) => check_snapshot(doc)
+            .map_err(|why| ("BROKEN", format!("토스 계좌 스냅샷 계약 불일치 — {why}"))),
     };
     let broker_status = match &checked {
         Ok(snapshot) if now_us - snapshot.observed_us > STALE_AFTER_SEC * 1_000_000 => "STALE",
@@ -1050,9 +1128,14 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     files.push(snapshot_file);
 
     // Orders → FIFO.
-    let orders_file = reader.orders.source_file("toss_orders", "토스 주문 원장 폴더 없음 — 체결 0건으로 보지 않음");
+    let orders_file = reader.orders.source_file(
+        "toss_orders",
+        "토스 주문 원장 폴더 없음 — 체결 0건으로 보지 않음",
+    );
     let orders_reason: Option<String> = match orders_file.status {
-        SourceStatus::Missing => Some("토스 주문 원장 폴더가 없음 — 체결·실현 손익을 모름".to_string()),
+        SourceStatus::Missing => {
+            Some("토스 주문 원장 폴더가 없음 — 체결·실현 손익을 모름".to_string())
+        }
         SourceStatus::Unreadable => orders_file.blank_reason.clone(),
         _ => None,
     };
@@ -1077,7 +1160,10 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             .iter()
             .filter_map(|row| {
                 Some((
-                    (row.get("market")?.as_str()?.to_string(), row.get("symbol")?.as_str()?.to_string()),
+                    (
+                        row.get("market")?.as_str()?.to_string(),
+                        row.get("symbol")?.as_str()?.to_string(),
+                    ),
                     row.get("name")?.as_str()?.to_string(),
                 ))
             })
@@ -1086,9 +1172,19 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     };
     let mut markets = Map::new();
     for (market, currency) in MARKETS {
-        let realized = realized_block(market, currency, &orders, &verdicts, now_us, orders_reason.as_deref());
+        let realized = realized_block(
+            market,
+            currency,
+            &orders,
+            &verdicts,
+            now_us,
+            orders_reason.as_deref(),
+        );
         let snapshot = checked.as_ref().map_err(|(_, reason)| reason.as_str());
-        markets.insert(market.to_string(), market_block(market, currency, snapshot, realized));
+        markets.insert(
+            market.to_string(),
+            market_block(market, currency, snapshot, realized),
+        );
     }
     let other_holdings: Vec<Value> = match &checked {
         Ok(snapshot) => {
@@ -1096,7 +1192,9 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             snapshot
                 .positions
                 .iter()
-                .filter(|row| !matches!(row.get("market").and_then(Value::as_str), Some("KR" | "US")))
+                .filter(|row| {
+                    !matches!(row.get("market").and_then(Value::as_str), Some("KR" | "US"))
+                })
                 .map(|row| holding_row(row, &observed))
                 .collect()
         }
@@ -1104,7 +1202,10 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     };
 
     // Fills (latest first).
-    let mut filled: Vec<&Order> = orders.iter().filter(|o| filled_qty(&o.raw).is_some()).collect();
+    let mut filled: Vec<&Order> = orders
+        .iter()
+        .filter(|o| filled_qty(&o.raw).is_some())
+        .collect();
     filled.sort_by(|a, b| (b.stamp_us, &b.order_id).cmp(&(a.stamp_us, &a.order_id)));
     let fills_total = filled.len();
     let fills: Vec<Value> = filled
@@ -1114,7 +1215,10 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
         .collect();
 
     // Combined (display only).
-    let capital_file = reader.capital.source_file("toss_capital_samples", "자본 스냅샷 폴더 없음 — 토스 후속 소비자가 아직 쓰지 않음");
+    let capital_file = reader.capital.source_file(
+        "toss_capital_samples",
+        "자본 스냅샷 폴더 없음 — 토스 후속 소비자가 아직 쓰지 않음",
+    );
     let capital_reason = match capital_file.status {
         SourceStatus::Ok => None,
         _ => capital_file.blank_reason.clone(),
@@ -1156,7 +1260,9 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
                 }
                 totals
             }
-            None => json!({"source": "TOSS_OVERVIEW", "blank_reason": "토스 스냅샷에 원화 개요가 없음"}),
+            None => {
+                json!({"source": "TOSS_OVERVIEW", "blank_reason": "토스 스냅샷에 원화 개요가 없음"})
+            }
         },
         Err((_, reason)) => json!({"source": "TOSS_OVERVIEW", "blank_reason": reason}),
     };
@@ -1170,7 +1276,9 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     });
 
     // Curve + flows.
-    let flows_file = reader.flows.source_file("toss_capital_flows", "학습 폴더 없음");
+    let flows_file = reader
+        .flows
+        .source_file("toss_capital_flows", "학습 폴더 없음");
     files.push(flows_file);
     let mut latest_flow: BTreeMap<String, &Value> = BTreeMap::new();
     for (_, rows) in reader.flows.loaded() {
@@ -1180,18 +1288,24 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
                 .and_then(Value::as_str)
                 .filter(|k| !k.is_empty())
                 .map(str::to_string)
-                .unwrap_or_else(|| format!("{}->{}", text_of(row, "from_date"), text_of(row, "to_date")));
+                .unwrap_or_else(|| {
+                    format!("{}->{}", text_of(row, "from_date"), text_of(row, "to_date"))
+                });
             let revision = row.get("revision").and_then(Value::as_i64).unwrap_or(1);
-            let keep = latest_flow
-                .get(&key)
-                .is_none_or(|kept| revision >= kept.get("revision").and_then(Value::as_i64).unwrap_or(1));
+            let keep = latest_flow.get(&key).is_none_or(|kept| {
+                revision >= kept.get("revision").and_then(Value::as_i64).unwrap_or(1)
+            });
             if keep {
                 latest_flow.insert(key, row);
             }
         }
     }
     let mut flows: Vec<&Value> = latest_flow.into_values().collect();
-    flows.sort_by(|a, b| a.get("to_date").and_then(Value::as_str).cmp(&b.get("to_date").and_then(Value::as_str)));
+    flows.sort_by(|a, b| {
+        a.get("to_date")
+            .and_then(Value::as_str)
+            .cmp(&b.get("to_date").and_then(Value::as_str))
+    });
     let curve = json!({
         "basis": "KRW_CONVERTED_DISPLAY",
         "points": samples.iter().map(|s| json!({
@@ -1215,7 +1329,9 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     });
 
     // Plan (frozen entry reviews).
-    let reviews_file = reader.reviews.source_file("toss_entry_reviews", "진입 검토 폴더 없음");
+    let reviews_file = reader
+        .reviews
+        .source_file("toss_entry_reviews", "진입 검토 폴더 없음");
     let reviews_reason = match reviews_file.status {
         SourceStatus::Missing => Some("진입 검토 기록이 없음".to_string()),
         SourceStatus::Unreadable => reviews_file.blank_reason.clone(),
@@ -1228,25 +1344,51 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
         .map(|(_, review)| {
             let mut row = Map::new();
             for key in REVIEW_FIELDS {
-                row.insert(key.to_string(), review.get(key).cloned().unwrap_or(Value::Null));
+                row.insert(
+                    key.to_string(),
+                    review.get(key).cloned().unwrap_or(Value::Null),
+                );
             }
             for key in ["first_seen_at", "buy_score_frozen_at"] {
                 let (value, _) = iso_value(review.get(key));
                 row.insert(key.to_string(), value);
             }
-            let market = review.get("market").and_then(Value::as_str).unwrap_or_default().to_string();
-            let symbol = review.get("symbol").and_then(Value::as_str).unwrap_or_default().to_string();
+            let market = review
+                .get("market")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let symbol = review
+                .get("symbol")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             row.insert("name".into(), json!(holding_names.get(&(market, symbol))));
             Value::Object(row)
         })
         .collect();
 
     let gaps = vec![
-        gap("live_quote", "보유 종목 실시간 시세 구독 경로가 아직 없음 — 현재가·평가는 토스 관측 시각 값(장중 90초 · 장외 5분 주기)"),
-        gap("plan_review", "체결의 계획 준수 복기는 아직 이 표면으로 옮기지 않음"),
-        gap("advice", "보유 조언 · 손절·목표 직접 지정은 운영 명령 계약 뒤"),
-        gap("per_market_curve", "시장별 일별 NAV 표본 없음 — 자본 표본은 원화 환산 합계만 저장"),
-        gap("combined_realized", "국장·미장 실현 손익 합산 없음 — 환산 기준을 정한 생산자가 없음"),
+        gap(
+            "live_quote",
+            "보유 종목 실시간 시세 구독 경로가 아직 없음 — 현재가·평가는 토스 관측 시각 값(장중 90초 · 장외 5분 주기)",
+        ),
+        gap(
+            "plan_review",
+            "체결의 계획 준수 복기는 아직 이 표면으로 옮기지 않음",
+        ),
+        gap(
+            "advice",
+            "보유 조언 · 손절·목표 직접 지정은 운영 명령 계약 뒤",
+        ),
+        gap(
+            "per_market_curve",
+            "시장별 일별 NAV 표본 없음 — 자본 표본은 원화 환산 합계만 저장",
+        ),
+        gap(
+            "combined_realized",
+            "국장·미장 실현 손익 합산 없음 — 환산 기준을 정한 생산자가 없음",
+        ),
     ];
 
     let data = json!({
@@ -1284,24 +1426,42 @@ mod tests {
         assert_eq!(d("1E+2").text(), "100");
         assert_eq!(d("0E-8").text(), "0");
         assert_eq!(d("-0.0500").text(), "-0.05");
-        assert_eq!(d("0.12345678901234567890123456789").text(), "0.123456789012");
-        assert_eq!(d("0.0000000000005").text(), "0", "half-even: 0.5e-12 rounds to even 0");
+        assert_eq!(
+            d("0.12345678901234567890123456789").text(),
+            "0.123456789012"
+        );
+        assert_eq!(
+            d("0.0000000000005").text(),
+            "0",
+            "half-even: 0.5e-12 rounds to even 0"
+        );
         assert_eq!(d("0.0000000000015").text(), "0.000000000002");
         assert!(Dec::parse("NaN").is_none());
         assert!(Dec::parse("Infinity").is_none());
         assert!(Dec::parse("").is_none());
         assert!(Dec::parse("1.2.3").is_none());
-        assert_eq!(d("10").div(d("3"), 6).unwrap().text(), "3.333333");
-        assert_eq!(d("2").div(d("3"), 6).unwrap().text(), "0.666667");
-        assert_eq!(d("-2").div(d("3"), 6).unwrap().text(), "-0.666667");
-        assert_eq!(d("1").div(d("8"), 2).unwrap().text(), "0.12", "0.125 → even");
-        assert_eq!(d("3").div(d("8"), 2).unwrap().text(), "0.38", "0.375 → even");
-        assert!(d("1").div(Dec::ZERO, 2).is_none());
-        assert_eq!(d("1.5").mul(d("-2")).unwrap().text(), "-3");
+        assert_eq!(d("10").checked_div(d("3"), 6).unwrap().text(), "3.333333");
+        assert_eq!(d("2").checked_div(d("3"), 6).unwrap().text(), "0.666667");
+        assert_eq!(d("-2").checked_div(d("3"), 6).unwrap().text(), "-0.666667");
+        assert_eq!(
+            d("1").checked_div(d("8"), 2).unwrap().text(),
+            "0.12",
+            "0.125 → even"
+        );
+        assert_eq!(
+            d("3").checked_div(d("8"), 2).unwrap().text(),
+            "0.38",
+            "0.375 → even"
+        );
+        assert!(d("1").checked_div(Dec::ZERO, 2).is_none());
+        assert_eq!(d("1.5").checked_mul(d("-2")).unwrap().text(), "-3");
     }
 
     #[test]
     fn the_account_id_is_masked() {
-        assert_eq!(mask_account("toss_acct_0123456789abcdef01234567"), "toss_acct_…4567");
+        assert_eq!(
+            mask_account("toss_acct_0123456789abcdef01234567"),
+            "toss_acct_…4567"
+        );
     }
 }

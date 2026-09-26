@@ -17,7 +17,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use stock_host::legacy_import::Importer;
-use stock_host::surface_http::account_toss::{self, Dec, Order, TossReader, annotate_fifo, order_stamp};
+use stock_host::surface_http::account_toss::{
+    self, Dec, Order, TossReader, annotate_fifo, order_stamp,
+};
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::envelope::SourceFile;
 use stock_host::surface_http::models::ModelOutput;
@@ -122,11 +124,14 @@ fn files_json(files: &[SourceFile]) -> Value {
 /// `data` + `files`, with the runner state directory as `<state>` and path
 /// separators as `/` (the goldens are shared by every platform).
 fn output_json(output: &ModelOutput, state: Option<&Path>) -> Value {
-    let raw = serde_json::to_string(&json!({"data": output.data, "files": files_json(&output.files)})).unwrap();
+    let raw =
+        serde_json::to_string(&json!({"data": output.data, "files": files_json(&output.files)}))
+            .unwrap();
     let raw = match state {
         Some(state) => {
             let text = state.display().to_string();
-            raw.replace(&text.replace('\\', "\\\\"), "<state>").replace(&text, "<state>")
+            raw.replace(&text.replace('\\', "\\\\"), "<state>")
+                .replace(&text, "<state>")
         }
         None => raw,
     };
@@ -143,8 +148,21 @@ fn position(
     numbers: [&str; 13],
     tax: Value,
 ) -> Value {
-    let [qty, price, avg, purchase, amount, after, pnl, pnl_after, rate, rate_after, daily, daily_rate, commission] =
-        numbers;
+    let [
+        qty,
+        price,
+        avg,
+        purchase,
+        amount,
+        after,
+        pnl,
+        pnl_after,
+        rate,
+        rate_after,
+        daily,
+        daily_rate,
+        commission,
+    ] = numbers;
     json!({
         "position_id": format!("external_pos_{symbol}"),
         "symbol": symbol, "name": name, "market": market, "currency": currency,
@@ -183,6 +201,8 @@ fn snapshot() -> Value {
     })
 }
 
+/// One `toss_order.v1` row, every field of the fixture table spelled out.
+#[allow(clippy::too_many_arguments)]
 fn order(
     id: &str,
     symbol: &str,
@@ -208,19 +228,140 @@ fn order(
 /// The orders of `scratchpad` parity run (`toss_account_ledger.annotate_realized_order_pnl`).
 fn orders() -> Vec<Value> {
     vec![
-        order("o1", "005930", "BUY", "10", "70000", "KRW", "2026-09-21T10:00:00+09:00", ["100", "0"], "FILLED", None),
-        order("o2", "005930", "BUY", "10", "72000", "KRW", "2026-09-22T10:00:00+09:00", ["110", "0"], "FILLED", None),
-        order("o3", "005930", "SELL", "15", "75000", "KRW", "2026-09-25T14:00:00+09:00", ["150", "300"], "FILLED", None),
-        order("o4", "005930", "SELL", "5", "71000", "KRW", "2026-08-29T10:00:00+09:00", ["50", "100"], "FILLED", None),
-        order("o5", "005930", "BUY", "3", "69000", "KRW", "2026-09-23T10:00:00+09:00", ["0", "0"], "CANCELED", Some("0")),
+        order(
+            "o1",
+            "005930",
+            "BUY",
+            "10",
+            "70000",
+            "KRW",
+            "2026-09-21T10:00:00+09:00",
+            ["100", "0"],
+            "FILLED",
+            None,
+        ),
+        order(
+            "o2",
+            "005930",
+            "BUY",
+            "10",
+            "72000",
+            "KRW",
+            "2026-09-22T10:00:00+09:00",
+            ["110", "0"],
+            "FILLED",
+            None,
+        ),
+        order(
+            "o3",
+            "005930",
+            "SELL",
+            "15",
+            "75000",
+            "KRW",
+            "2026-09-25T14:00:00+09:00",
+            ["150", "300"],
+            "FILLED",
+            None,
+        ),
+        order(
+            "o4",
+            "005930",
+            "SELL",
+            "5",
+            "71000",
+            "KRW",
+            "2026-08-29T10:00:00+09:00",
+            ["50", "100"],
+            "FILLED",
+            None,
+        ),
+        order(
+            "o5",
+            "005930",
+            "BUY",
+            "3",
+            "69000",
+            "KRW",
+            "2026-09-23T10:00:00+09:00",
+            ["0", "0"],
+            "CANCELED",
+            Some("0"),
+        ),
         // No offset: KST, as `order_stamp` reads it.
-        order("o6", "000660", "BUY", "2", "150000", "KRW", "2026-09-24T09:30:00", ["200", "0"], "FILLED", None),
-        order("u1", "NVDA", "BUY", "3", "120.50", "USD", "2026-09-23T23:00:00+09:00", ["0.05", "0"], "FILLED", None),
+        order(
+            "o6",
+            "000660",
+            "BUY",
+            "2",
+            "150000",
+            "KRW",
+            "2026-09-24T09:30:00",
+            ["200", "0"],
+            "FILLED",
+            None,
+        ),
+        order(
+            "u1",
+            "NVDA",
+            "BUY",
+            "3",
+            "120.50",
+            "USD",
+            "2026-09-23T23:00:00+09:00",
+            ["0.05", "0"],
+            "FILLED",
+            None,
+        ),
         // 2026-09-25 KST but 2026-09-24 in New York.
-        order("u2", "NVDA", "SELL", "1", "130.25", "USD", "2026-09-25T00:30:00+09:00", ["0.03", "0.01"], "FILLED", None),
-        order("u3", "NVDA", "SELL", "2", "140", "USD", "2026-09-25T01:00:00-04:00", ["0.06", "0"], "FILLED", None),
-        order("u4", "NVDA", "BUY", "1", "118", "USD", "2026-09-25T09:00:00+09:00", ["0", "0"], "OPEN", Some("0")),
-        order("x1", "7203", "BUY", "100", "2500", "JPY", "2026-09-24T10:00:00+09:00", ["0", "0"], "FILLED", None),
+        order(
+            "u2",
+            "NVDA",
+            "SELL",
+            "1",
+            "130.25",
+            "USD",
+            "2026-09-25T00:30:00+09:00",
+            ["0.03", "0.01"],
+            "FILLED",
+            None,
+        ),
+        order(
+            "u3",
+            "NVDA",
+            "SELL",
+            "2",
+            "140",
+            "USD",
+            "2026-09-25T01:00:00-04:00",
+            ["0.06", "0"],
+            "FILLED",
+            None,
+        ),
+        order(
+            "u4",
+            "NVDA",
+            "BUY",
+            "1",
+            "118",
+            "USD",
+            "2026-09-25T09:00:00+09:00",
+            ["0", "0"],
+            "OPEN",
+            Some("0"),
+        ),
+        order(
+            "x1",
+            "7203",
+            "BUY",
+            "100",
+            "2500",
+            "JPY",
+            "2026-09-24T10:00:00+09:00",
+            ["0", "0"],
+            "FILLED",
+            None,
+        ),
     ]
 }
 
@@ -232,7 +373,10 @@ fn toss_repo() -> Temp {
         repo.json(&format!("data/state/toss_orders/{id}.json"), &row);
     }
     // A file in the order folder that is not an order row.
-    repo.json("data/state/toss_orders/zz_stray.json", &json!({"note": "not an order"}));
+    repo.json(
+        "data/state/toss_orders/zz_stray.json",
+        &json!({"note": "not an order"}),
+    );
     repo.json(
         "data/state/toss_entry_reviews/external_pos_005930.json",
         &json!({
@@ -305,7 +449,10 @@ fn golden_account_now_a() {
     assert_eq!(kr["cash"]["amount"], "1500000");
     assert_eq!(us["cash"]["amount"], "250.75");
     assert_eq!(kr["totals"]["nav"], "2173500", "1500000 + 377500 + 296000");
-    assert_eq!(us["totals"]["nav"], "1112.95", "250.75 + 862.20 — no KRW anywhere");
+    assert_eq!(
+        us["totals"]["nav"], "1112.95",
+        "250.75 + 862.20 — no KRW anywhere"
+    );
     assert_eq!(kr["holdings"].as_array().unwrap().len(), 2);
     assert_eq!(us["holdings"][0]["weight"], "0.774698");
     assert_eq!(d["other_holdings"][0]["market"], "JP");
@@ -313,14 +460,23 @@ fn golden_account_now_a() {
     assert_eq!(kr["realized"]["periods"]["today"]["amount"], "64395");
     assert_eq!(kr["realized"]["periods"]["year"]["unmatched_sells"], 1);
     assert_eq!(us["realized"]["today"], "2026-09-25");
-    assert_eq!(us["realized"]["periods"]["today"]["amount"], "38.906666666667");
+    assert_eq!(
+        us["realized"]["periods"]["today"]["amount"],
+        "38.906666666667"
+    );
     assert_eq!(us["realized"]["periods"]["week"]["amount"], "48.6");
-    assert_eq!(d["fills_total_count"], 9, "cancelled, open and zero fills are not fills");
+    assert_eq!(
+        d["fills_total_count"], 9,
+        "cancelled, open and zero fills are not fills"
+    );
     // Latest first; o3 (14:00 KST) and u3 (01:00 ET) are the same instant, then id order.
     assert_eq!(d["fills"][0]["order_id"], "u3");
     assert_eq!(d["fills"][1]["order_id"], "o3");
     assert_eq!(d["row_defects"].as_array().unwrap().len(), 1);
-    assert_eq!(d["curve"]["flows"][0]["amount_krw"], "150000", "latest revision only");
+    assert_eq!(
+        d["curve"]["flows"][0]["amount_krw"], "150000",
+        "latest revision only"
+    );
     assert_eq!(d["combined"]["capital"]["status"], "FX_UNUSABLE");
     assert_eq!(d["combined"]["basis"], "DISPLAY_ONLY");
 }
@@ -359,9 +515,18 @@ fn the_fifo_matches_the_legacy_rule() {
         match (pnl, verdict.pnl) {
             (None, None) => {}
             (Some(expected), Some(actual)) => {
-                let diff = Dec::parse(expected).unwrap().sub(actual).unwrap();
-                let magnitude = if diff.text().starts_with('-') { Dec::ZERO.sub(diff).unwrap() } else { diff };
-                assert_eq!(magnitude.min(tolerance).unwrap(), magnitude, "{id}: {expected} vs {}", actual.text());
+                let diff = Dec::parse(expected).unwrap().checked_sub(actual).unwrap();
+                let magnitude = if diff.text().starts_with('-') {
+                    Dec::ZERO.checked_sub(diff).unwrap()
+                } else {
+                    diff
+                };
+                assert_eq!(
+                    magnitude.min(tolerance).unwrap(),
+                    magnitude,
+                    "{id}: {expected} vs {}",
+                    actual.text()
+                );
             }
             other => panic!("{id}: {other:?}"),
         }
@@ -378,10 +543,18 @@ fn a_stale_or_absent_snapshot_says_so() {
     let repo = toss_repo();
     let output = account_at(&repo, NOW_B);
     assert_eq!(output.data["broker"]["status"], "STALE");
-    assert!(output.data["broker"]["blank_reason"].as_str().unwrap().contains("300초"));
+    assert!(
+        output.data["broker"]["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("300초")
+    );
     assert_eq!(output.files[0].status.code(), "STALE");
     assert_eq!(
-        output.data["markets"]["KR"]["holdings"].as_array().unwrap().len(),
+        output.data["markets"]["KR"]["holdings"]
+            .as_array()
+            .unwrap()
+            .len(),
         2,
         "stale rows stay visible for diagnosis"
     );
@@ -390,10 +563,24 @@ fn a_stale_or_absent_snapshot_says_so() {
     let output = account_at(&empty, NOW_A);
     let d = &output.data;
     assert_eq!(d["broker"]["status"], "NOT_WIRED");
-    assert_eq!(d["markets"]["KR"]["holdings"], Value::Null, "unknown is not an empty list");
-    assert!(d["markets"]["KR"]["holdings_blank_reason"].as_str().unwrap().contains("스냅샷"));
+    assert_eq!(
+        d["markets"]["KR"]["holdings"],
+        Value::Null,
+        "unknown is not an empty list"
+    );
+    assert!(
+        d["markets"]["KR"]["holdings_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("스냅샷")
+    );
     assert_eq!(d["markets"]["US"]["realized"]["periods"], Value::Null);
-    assert!(d["fills_blank_reason"].as_str().unwrap().contains("주문 원장"));
+    assert!(
+        d["fills_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("주문 원장")
+    );
     assert_eq!(d["curve"]["points"], json!([]));
     assert!(d["curve"]["blank_reason"].is_string());
 
@@ -508,7 +695,12 @@ fn system_repo() -> (Temp, Temp) {
     let runner_log = repo.write(
         "logs/trade_runner.log",
         &(0..260)
-            .map(|n| format!("2026-09-25 14:{:02}:00 INFO tick {n} appkey=SECRETVALUE1 price=71000", n % 60))
+            .map(|n| {
+                format!(
+                    "2026-09-25 14:{:02}:00 INFO tick {n} appkey=SECRETVALUE1 price=71000",
+                    n % 60
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n"),
     );
@@ -598,23 +790,47 @@ fn golden_data_health_and_log_tail() {
     assert_eq!(kr["coverage"][0]["no_trade"], 1);
     assert_eq!(kr["coverage"][0]["missing"], 1);
     assert_eq!(d["lake"]["markets"]["US"]["status"], "MISSING");
-    assert_eq!(d["lake"]["freshness"], Value::Null, "the runner judges D1 freshness");
+    assert_eq!(
+        d["lake"]["freshness"],
+        Value::Null,
+        "the runner judges D1 freshness"
+    );
     let ingest = &d["ingest"]["markets"]["KR"];
     assert_eq!(ingest["latest_file"], "KR-2026-09-25.log");
     assert_eq!(ingest["unfinished"], true);
-    assert_eq!(ingest["last_line"], "[ingest_daily] token=*** 로 요청", "masked");
+    assert_eq!(
+        ingest["last_line"], "[ingest_daily] token=*** 로 요청",
+        "masked"
+    );
     assert!(d["ingest"]["markets"]["US"]["blank_reason"].is_string());
     assert_eq!(d["collector"]["rows"][0]["collector_state"], "IDLE");
     assert_eq!(d["authority"]["fence"], "PYTHON_LEGACY");
-    assert_eq!(d["authority"]["supervisors"][0]["attestation"], "matched(63)");
-    assert_eq!(d["sections"]["rows"][0]["health"], "BROKEN", "problems first");
-    assert_eq!(d["completeness"]["markets"]["KR"]["report"]["axes"][1]["reason"], "partial_fill");
+    assert_eq!(
+        d["authority"]["supervisors"][0]["attestation"],
+        "matched(63)"
+    );
+    assert_eq!(
+        d["sections"]["rows"][0]["health"], "BROKEN",
+        "problems first"
+    );
+    assert_eq!(
+        d["completeness"]["markets"]["KR"]["report"]["axes"][1]["reason"],
+        "partial_fill"
+    );
 
     let runner = &logs.data["logs"][0];
     let lines = runner["lines"].as_array().unwrap();
     assert_eq!(lines.len(), system_ext::TAIL_LINES);
-    assert!(lines.iter().all(|line| line.as_str().unwrap().contains("appkey=***")));
-    assert!(lines.iter().all(|line| !line.as_str().unwrap().contains("SECRETVALUE1")));
+    assert!(
+        lines
+            .iter()
+            .all(|line| line.as_str().unwrap().contains("appkey=***"))
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.as_str().unwrap().contains("SECRETVALUE1"))
+    );
 }
 
 #[test]
@@ -628,7 +844,10 @@ fn a_rust_authority_artifact_fences_the_legacy_path() {
     let authority = &data.data["authority"];
     assert_eq!(authority["fence"], "RUST");
     assert_eq!(authority["rust_marker"]["valid"], true);
-    assert_eq!(authority["rust_marker"]["state_directory"], "C:/stock/state");
+    assert_eq!(
+        authority["rust_marker"]["state_directory"],
+        "C:/stock/state"
+    );
 }
 
 // ── routes ──────────────────────────────────────────────────────────────────
@@ -660,12 +879,17 @@ mod http {
             .and_then(|code| code.parse().ok())
             .unwrap();
         let mut body = raw[split + 4..].to_vec();
-        if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        if head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
             let mut out = Vec::new();
             let mut data = &body[..];
             loop {
                 let end = data.windows(2).position(|w| w == b"\r\n").unwrap();
-                let size = usize::from_str_radix(std::str::from_utf8(&data[..end]).unwrap().trim(), 16).unwrap();
+                let size =
+                    usize::from_str_radix(std::str::from_utf8(&data[..end]).unwrap().trim(), 16)
+                        .unwrap();
                 data = &data[end + 2..];
                 if size == 0 {
                     break;
@@ -701,9 +925,15 @@ async fn the_stage6_routes_answer_and_an_unconfigured_stack_is_503() {
     assert_eq!(body["schema"], "ui.account.v1");
     assert_eq!(body["source"]["kind"], "LEGACY_IMPORT");
     let (status, body) = http::get(addr, "/api/v1/system/data").await;
-    assert_eq!((status, body["schema"].as_str()), (200, Some("ui.data_health.v1")));
+    assert_eq!(
+        (status, body["schema"].as_str()),
+        (200, Some("ui.data_health.v1"))
+    );
     let (status, body) = http::get(addr, "/api/v1/system/logs").await;
-    assert_eq!((status, body["schema"].as_str()), (200, Some("ui.log_tail.v1")));
+    assert_eq!(
+        (status, body["schema"].as_str()),
+        (200, Some("ui.log_tail.v1"))
+    );
     let (status, body) = http::get(addr, "/api/v1/stack/health").await;
     assert_eq!(status, 503, "no deployment named is never green: {body}");
     assert_eq!(body["ok"], false);
@@ -723,7 +953,15 @@ async fn stack_health_is_200_only_while_every_child_serves() {
 
     let repo = Temp::new("stack-repo");
     let state = Temp::new("stack-state");
-    let now_ns = || i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()).unwrap();
+    let now_ns = || {
+        i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        )
+        .unwrap()
+    };
     let (lock, _) = Lock::acquire(state.path(), now_ns()).unwrap();
     let publish = |name: &str, body: &Value| {
         state.json(&format!("health/{name}"), body);
@@ -748,10 +986,34 @@ async fn stack_health_is_200_only_while_every_child_serves() {
     };
     let green = || {
         publish("stockctl.json", &supervisor(now_ns()));
-        publish("stock-runtime.json", &child("STOCK_RUNTIME", json!({"lifecycle_state": "RECOVERING", "execution_connected": true})));
-        publish("stock-execd.json", &child("STOCK_EXECD", json!({"lifecycle_state": "STARTING", "execution_connected": true})));
-        publish("stock-surface.json", &child("STOCK_SURFACE", json!({"lifecycle_state": "STARTING", "execution_connected": false})));
-        publish("stock-stream.json", &child("STOCK_STREAM", json!({"lifecycle_state": "STARTING", "execution_connected": false, "collector_state": "IDLE"})));
+        publish(
+            "stock-runtime.json",
+            &child(
+                "STOCK_RUNTIME",
+                json!({"lifecycle_state": "RECOVERING", "execution_connected": true}),
+            ),
+        );
+        publish(
+            "stock-execd.json",
+            &child(
+                "STOCK_EXECD",
+                json!({"lifecycle_state": "STARTING", "execution_connected": true}),
+            ),
+        );
+        publish(
+            "stock-surface.json",
+            &child(
+                "STOCK_SURFACE",
+                json!({"lifecycle_state": "STARTING", "execution_connected": false}),
+            ),
+        );
+        publish(
+            "stock-stream.json",
+            &child(
+                "STOCK_STREAM",
+                json!({"lifecycle_state": "STARTING", "execution_connected": false, "collector_state": "IDLE"}),
+            ),
+        );
     };
     let config = RuntimeConfig {
         state_dirs: vec![state.path().to_path_buf()],
@@ -774,10 +1036,21 @@ async fn stack_health_is_200_only_while_every_child_serves() {
     assert_eq!(status, 200, "{body:#}");
     cases.insert("serving".into(), projection(status, &body));
 
-    publish("stock-runtime.json", &child("STOCK_RUNTIME", json!({"lifecycle_state": "DRAINING", "execution_connected": true})));
+    publish(
+        "stock-runtime.json",
+        &child(
+            "STOCK_RUNTIME",
+            json!({"lifecycle_state": "DRAINING", "execution_connected": true}),
+        ),
+    );
     let (status, body) = http::get(addr, "/api/v1/stack/health").await;
     assert_eq!(status, 503, "{body:#}");
-    assert!(body["reason"].as_str().unwrap().contains("stock-runtime.json DRAINING"));
+    assert!(
+        body["reason"]
+            .as_str()
+            .unwrap()
+            .contains("stock-runtime.json DRAINING")
+    );
     cases.insert("runtime_draining".into(), projection(status, &body));
 
     green();

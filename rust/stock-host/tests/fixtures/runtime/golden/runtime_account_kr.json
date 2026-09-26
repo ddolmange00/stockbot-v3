@@ -48,7 +48,7 @@
     "gaps": [
       {
         "field": "broker_account",
-        "reason": "Toss 실계좌 조회 모델 없음 — 이 절은 Shadow 가상 장부(브로커 계좌 아님 · 주문 없음)"
+        "reason": "이 장부는 Shadow 가상 장부 — 브로커 실계좌가 아니고 주문도 없음. Toss 실계좌는 계좌 페이지에 따로 있고 숫자를 섞지 않음"
       },
       {
         "field": "combined",
