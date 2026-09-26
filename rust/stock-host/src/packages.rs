@@ -1529,7 +1529,12 @@ mod tests {
     /// directory named with them is still the directory that was named.
     #[test]
     fn the_claim_opens_a_directory_whose_name_needs_escaping() {
-        let temp = Temp::booted("a?b#c%d e");
+        // `?` is not a legal file-name character on Windows; `#`, `%` and a space still need URI escaping there.
+        let temp = Temp::booted(if cfg!(windows) {
+            "a#b%c d"
+        } else {
+            "a?b#c%d e"
+        });
         let mut writer = open_existing_writer(&temp.db(), T0 + 1).expect("claimed");
         writer.release_lease().expect("released");
         assert_eq!(temp.lease_pid(), 0);
