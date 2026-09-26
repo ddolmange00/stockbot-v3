@@ -115,37 +115,37 @@
       },
       {
         "field": "benchmark_race",
-        "reason": "legacy `/api/portfolio` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/portfolio` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "P2"
       },
       {
         "field": "sleeve_discipline",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "placement_rationale",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "build_plan_status",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "market_scope",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "transition_triggers",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "pre_event_positioning",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "P5"
       }
     ],
@@ -163,19 +163,19 @@
     {
       "blank_reason": null,
       "name": "shadow_config",
-      "path": "<state>\\shadow_config.json",
+      "path": "<state>/shadow_config.json",
       "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "runtime_db",
-      "path": "<state>\\runtime.sqlite",
+      "path": "<state>/runtime.sqlite",
       "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "execution_db",
-      "path": "<state>\\execution.sqlite",
+      "path": "<state>/execution.sqlite",
       "status": "OK"
     }
   ]

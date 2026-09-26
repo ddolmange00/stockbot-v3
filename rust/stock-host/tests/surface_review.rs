@@ -266,9 +266,14 @@ fn normalized(value: &Value, state: &Path) -> Value {
 
 fn golden(name: &str, answer: runtime::Answer, state: &Path) -> Value {
     let (data, files) = answer.unwrap();
+    // A golden pins the file, not this platform's separator.
+    let text = state.display().to_string();
     let files: Vec<Value> = files
         .iter()
-        .map(|f| json!({"name": f.name, "path": f.path, "status": f.status.code(), "blank_reason": f.blank_reason}))
+        .map(|f| {
+            let path = f.path.replace(&text, "<state>").replace('\\', "/");
+            json!({"name": f.name, "path": path, "status": f.status.code(), "blank_reason": f.blank_reason})
+        })
         .collect();
     let actual = normalized(&json!({"data": data, "files": files}), state);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

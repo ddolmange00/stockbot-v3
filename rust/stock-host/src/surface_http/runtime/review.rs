@@ -63,9 +63,7 @@ fn gap(zone: &str, field: &str, reason: &str) -> Value {
 /// Why a legacy desk item has no runner producer (the `reason` of its gap;
 /// the desk names the item itself).
 fn legacy(route: &str) -> String {
-    format!(
-        "legacy `{route}` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음"
-    )
+    format!("legacy `{route}` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음")
 }
 
 /// `(zone, field, reason)`: the reason says why, never what (the field is
@@ -127,9 +125,13 @@ fn review_gaps() -> Vec<Value> {
         (
             "R2",
             "r_multiple",
-            "생산자 없음 — 행의 1R 과 실현 손익은 러너 사실",
+            "행의 1R 과 실현 손익은 러너 사실 — 그 비율을 게시하는 곳 없음",
         ),
-        ("R2", "sleeve_performance", "승률·평균 R·PF·MDD 생산자 없음"),
+        (
+            "R2",
+            "sleeve_performance",
+            "러너 원장 위의 집계(승률·평균 R·PF·MDD)를 게시하는 곳 없음",
+        ),
         (
             "R2",
             "no_trade_outcome_labels",
@@ -181,6 +183,31 @@ fn review_gaps() -> Vec<Value> {
         )
         .collect()
 }
+
+/// Per instrument: closed lots, open lots, realized P&L, fees.
+type Tally = (usize, usize, Sum, Sum);
+/// `(intent, instrument, simulated_at_ns, side, mode, market_path_hash, payload_hash)`.
+type IntentSql = (
+    String,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+);
+/// `(trial_spec_hash, execution_spec_hash, trial_id, holdout_id,
+/// label_generator_version, label_price_basis, recorded_at_ns, spec_json)`.
+type TrialSql = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    i64,
+    String,
+);
 
 // ── amounts ─────────────────────────────────────────────────────────────────
 
@@ -793,7 +820,7 @@ fn attribution_json(
         entry.3 = entry.3.add(Sum::fixed(lot.accrued_fee));
         total = total.add(Sum::fixed(lot.realized));
     }
-    let mut rows: Vec<(&str, (usize, usize, Sum, Sum))> = by.into_iter().collect();
+    let mut rows: Vec<(&str, Tally)> = by.into_iter().collect();
     rows.sort_by(|a, b| {
         let scale = a.1.2.scale.max(b.1.2.scale);
         b.1.2
@@ -1116,15 +1143,7 @@ fn shadow_json(
         [account_id],
         |r| r.get(0),
     )?;
-    let intents: Vec<(
-        String,
-        String,
-        i64,
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-    )> = {
+    let intents: Vec<IntentSql> = {
         let mut stmt = tx.prepare(&format!(
             "SELECT s.intent_id, i.instrument_id, max(s.simulated_at_ns), \
              (SELECT o.side FROM orders o WHERE o.intent_id = s.intent_id ORDER BY o.order_id LIMIT 1), \
@@ -1227,16 +1246,7 @@ fn trials_json(
          recorded_at_ns, spec_json FROM trial_registry WHERE substr(trial_id, 1, length(?1)) = ?1 \
          ORDER BY recorded_at_ns DESC, trial_id LIMIT {TRIAL_CAP}"
     ))?;
-    let trials: Vec<(
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        String,
-        i64,
-        String,
-    )> = stmt
+    let trials: Vec<TrialSql> = stmt
         .query_map([&prefix], |r| {
             Ok((
                 r.get(0)?,

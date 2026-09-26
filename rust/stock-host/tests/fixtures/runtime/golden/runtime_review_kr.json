@@ -50,12 +50,12 @@
     "gaps": [
       {
         "field": "r_multiple",
-        "reason": "생산자 없음 — 행의 1R 과 실현 손익은 러너 사실",
+        "reason": "행의 1R 과 실현 손익은 러너 사실 — 그 비율을 게시하는 곳 없음",
         "zone": "R2"
       },
       {
         "field": "sleeve_performance",
-        "reason": "승률·평균 R·PF·MDD 생산자 없음",
+        "reason": "러너 원장 위의 집계(승률·평균 R·PF·MDD)를 게시하는 곳 없음",
         "zone": "R2"
       },
       {
@@ -75,77 +75,77 @@
       },
       {
         "field": "eod_review",
-        "reason": "legacy `/api/eod_review` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/eod_review` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R1"
       },
       {
         "field": "weekly_review",
-        "reason": "legacy `/api/weekly_review` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/weekly_review` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R1"
       },
       {
         "field": "candidate_grade_forward",
-        "reason": "legacy `/api/candidate_grade_forward` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/candidate_grade_forward` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "direction_grade",
-        "reason": "legacy `/api/direction_grade` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/direction_grade` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "tag_edge",
-        "reason": "legacy `/api/tag_edge` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/tag_edge` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "event_window_cohort",
-        "reason": "legacy `/api/event_window_cohort` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/event_window_cohort` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "setup_tables",
-        "reason": "legacy `/api/shadow_perf` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/shadow_perf` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "llm_comparison",
-        "reason": "legacy `/api/cohort` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/cohort` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "deterministic_baseline",
-        "reason": "legacy `/api/cohort` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/cohort` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "adoption_hit_series",
-        "reason": "legacy `/api/shadow` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/shadow` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "external_signal_scorecard",
-        "reason": "legacy `signal_scorecard` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `signal_scorecard` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "holding_narrative_coverage",
-        "reason": "legacy `/api/position_narrative` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/position_narrative` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "improvement",
-        "reason": "legacy `/api/improvement` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/improvement` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R3"
       },
       {
         "field": "strategy_proposals",
-        "reason": "legacy `/api/strategy_proposals` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/strategy_proposals` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R3"
       },
       {
         "field": "live_session_audit",
-        "reason": "legacy `/api/live_session_audit` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음",
+        "reason": "legacy `/api/live_session_audit` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R4"
       }
     ],
@@ -302,19 +302,19 @@
     {
       "blank_reason": null,
       "name": "shadow_config",
-      "path": "<state>\\shadow_config.json",
+      "path": "<state>/shadow_config.json",
       "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "runtime_db",
-      "path": "<state>\\runtime.sqlite",
+      "path": "<state>/runtime.sqlite",
       "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "execution_db",
-      "path": "<state>\\execution.sqlite",
+      "path": "<state>/execution.sqlite",
       "status": "OK"
     }
   ]
