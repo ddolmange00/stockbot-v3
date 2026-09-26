@@ -134,6 +134,9 @@
     {:else if s.phase === 'refused' || s.phase === 'failed'}
       <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
       <span class="sr">{s.phase === 'refused' ? '거부' : '전달 실패'}</span>
+    {:else if s.phase === 'unknown'}
+      <span class="q" aria-hidden="true">?</span>
+      <span class="sr">결과 모름</span>
     {:else if s.phase === 'sending' || s.phase === 'accepted'}
       <span class="dot" aria-hidden="true"></span>
       <span class="sr">{s.phase === 'sending' ? '전송 중' : '접수됨'}</span>
@@ -254,6 +257,11 @@
     height: 10px;
     border-radius: 999px;
     background: var(--accent);
+  }
+
+  .q {
+    font-weight: 700;
+    color: var(--warn);
   }
 
   .check path {

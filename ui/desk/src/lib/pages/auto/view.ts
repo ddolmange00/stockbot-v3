@@ -124,6 +124,8 @@ export function ladder(p: PositionRow): LadderMark[] {
 /** Z1 의 시장 몫(KILL · 진입 정지) — 러너 제어 기록 그대로. 기록이 없으면 서버가 "제어 기록 없음"을 사유로 준다. */
 export function controlLine(control: RuntimeControl | null, reason: string | null): { tone: Tone; text: string; tip: string | null } {
   if (control === null) return { tone: 'muted', text: '제어 상태 모름', tip: reason };
+  // 러너가 판독하지 못하는 제어 기록 = 러너는 킬이 켜진 것으로 취급(서버 state · 사유 그대로).
+  if (control.state === 'UNREADABLE') return { tone: 'crit', text: '제어 기록 판독 불가 — 신규 진입 차단으로 취급', tip: control.blank_reason };
   if (control.kill.engaged === true) {
     return { tone: 'crit', text: `KILL 작동${control.kill.reason ? ` — ${control.kill.reason}` : ''}`, tip: control.kill.actor ? `작동 주체 ${control.kill.actor}` : null };
   }

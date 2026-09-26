@@ -19,8 +19,10 @@
 //!   Python dashboard already reads, plus two read-only process queries for
 //!   the runner PID); no route writes (see `server` for the 404/405 split)
 //!   except `POST /api/v1/commands` (plan/UI.md §22, [`command`]): with
-//!   `--stockctl-config`, an operator brake handed to the audited
-//!   `stock-human` path — no order, no mode change, same-origin + token.
+//!   `--stockctl-config`, an operator brake or one of the two manual releases
+//!   (kill release, new-risk resume) handed to the audited `stock-human`
+//!   path — no order, no mode change, same-origin + token + the operator's
+//!   own process.
 //!   No provider, broker or network call exists here.
 //! * **Materialised.** A dedicated thread polls the files (default 1 s),
 //!   re-imports only changed ones, rebuilds the read models and publishes a

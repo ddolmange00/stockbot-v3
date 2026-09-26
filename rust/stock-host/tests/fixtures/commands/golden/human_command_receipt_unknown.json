@@ -1,0 +1,21 @@
+{
+  "data": {
+    "asked_at": "2026-09-26T00:00:00.000000Z",
+    "command_id": "desk-rst-00000001",
+    "door_error": null,
+    "expected_revision": 0,
+    "in_flight": false,
+    "kind": "KILL_ACTIVATE",
+    "ledger": null,
+    "ledger_blank_reason": "결과 모름 — 원장에 행이 없고 이 표면은 전달 결과를 모름(표면 재기동 뒤일 수 있음 · stock-human 이 아직 돌고 있으면 행이 뒤늦게 생길 수 있음)",
+    "phase": "UNKNOWN",
+    "reason": "재기동 전",
+    "reason_blank_reason": null,
+    "settled": true,
+    "target": {
+      "id": "KR-SHADOW-1",
+      "kind": "SYSTEM"
+    }
+  },
+  "files": []
+}

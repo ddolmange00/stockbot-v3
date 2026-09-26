@@ -985,6 +985,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     APPLIED: '완료',
     REJECTED: '거부',
     FAILED: '전달 실패',
+    UNKNOWN: '결과 모름',
   },
   commandBlock: {
     NOT_RUNNING: '플랫폼 멈춤',
@@ -1022,7 +1023,7 @@ export const COMMAND_EFFECT: Readonly<Record<string, string>> = {
   PAUSE_NEW_RISK: '새 진입만 멈춘다 · 보유 관리·보호 청산은 계속',
   RESUME_NEW_RISK: '신규 진입 재개 — 보유 관리는 계속',
   KILL_ACTIVATE: '신규 진입을 막고 일시정지도 켠다 · 대기 중 매수 주문은 취소 요청 · 보호 청산은 계속 · 해제는 수동(킬 해제 → 신규 진입 재개)',
-  KILL_RELEASE: '신규 진입이 다시 가능해진다 — 일시정지는 따로 재개',
+  KILL_RELEASE: "긴급 차단(킬)만 풀린다 — 신규 진입 일시정지는 남아 있어 '신규 진입 재개'를 따로 해야 진입이 열린다",
   REQUEST_RECONCILE: '실행기(execd)에 장부 대사를 요청 · 주문 없음 · 매매 상태는 그대로',
   DRAIN: '신규 위험을 멈추고 정리 절차로 들어간다 · 감독기가 따라 스택을 내린다 · 다시 켜기는 커맨더 센터',
   STOP: 'DRAIN 과 같은 정리 절차 뒤 프로세스를 내리고 상태 폴더를 놓는다(즉시 끊기 아님) · 다시 켜기는 커맨더 센터',

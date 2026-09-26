@@ -27,6 +27,7 @@
       "paused": false,
       "reconcile_requested": false,
       "revision": null,
+      "state": "ABSENT",
       "updated_at": null
     },
     "gaps": [

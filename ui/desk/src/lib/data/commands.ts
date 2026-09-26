@@ -29,12 +29,15 @@ import {
 
 export const COMMAND_SCHEMA = { availability: 'ui.human_command.v1', receipt: 'ui.human_command_receipt.v1' } as const;
 
-/** 데스크가 보낼 수 있는 명령(서버 `OFFERED` — 전부 위험 축소) + 서버가 거절 사유와 함께 보이는 킬 해제. */
+/** 데스크가 보낼 수 있는 명령(서버 `OFFERED`) — 위험 축소 다섯(브레이크·종료) + 수동 해제 둘(킬 해제 · 신규 진입 재개, 위험 증가 등급). */
 export const COMMAND_KINDS = ['PAUSE_NEW_RISK', 'RESUME_NEW_RISK', 'KILL_ACTIVATE', 'KILL_RELEASE', 'REQUEST_RECONCILE', 'DRAIN', 'STOP'] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 export const RISK_CLASSES = ['RISK_REDUCING', 'RISK_INCREASING', 'NEUTRAL'] as const;
 export const BLOCKS = ['NOT_RUNNING', 'NOT_ALLOWED'] as const;
-export const PHASES = ['SENDING', 'RECEIVED', 'DISPATCHED', 'APPLIED', 'REJECTED', 'FAILED'] as const;
+/** UNKNOWN = 원장에 행이 없고 이 표면이 전달 결과를 모름(표면 재기동 뒤 등) — 보내지 않았다는 뜻이 아니다. */
+export const PHASES = ['SENDING', 'RECEIVED', 'DISPATCHED', 'APPLIED', 'REJECTED', 'FAILED', 'UNKNOWN'] as const;
+/** 러너 자신의 제어 판독(`KillView`) — UNREADABLE 은 러너가 킬이 켜진 것으로 취급한다. */
+export const CONTROL_STATES = ['ABSENT', 'CLEAR', 'ENGAGED', 'UNREADABLE'] as const;
 export type ReceiptPhase = (typeof PHASES)[number];
 export const INTAKES = ['ACCEPTED', 'ACCEPTED_STALE', 'REJECTED'] as const;
 export const SCOPES = ['MARKET', 'PLATFORM'] as const;
@@ -46,7 +49,7 @@ export interface CommandRow {
   allowed: boolean;
   block: (typeof BLOCKS)[number] | null;
   blank_reason: string | null;
-  /** 서버가 붙인 주의 문장(예: 첫 제어 명령이 킬도 켬). */
+  /** 서버가 붙인 주의 문장(예: 표면의 가동 판정 · 킬 해제 뒤에도 남는 일시정지). */
   notice: string | null;
 }
 
@@ -62,7 +65,14 @@ export interface CommandScope {
   target: CommandTarget | null;
   revision: number | null;
   revision_blank_reason: string | null;
-  control: { kill_engaged: boolean; paused: boolean; reconcile_requested: boolean; blank_reason: string | null } | null;
+  /** 판독 불가(UNREADABLE)면 세 값이 null — "열림"으로 보이지 않는다. */
+  control: {
+    state: (typeof CONTROL_STATES)[number];
+    kill_engaged: boolean | null;
+    paused: boolean | null;
+    reconcile_requested: boolean | null;
+    blank_reason: string | null;
+  } | null;
   commands: CommandRow[];
   gaps: { field: string; reason: string }[];
 }
@@ -159,12 +169,14 @@ function scope(value: unknown, path: string): CommandScope {
       control === null
         ? null
         : (() => {
-            const c = obj(control, `${path}.control`);
+            const cp = `${path}.control`;
+            const c = obj(control, cp);
             return {
-              kill_engaged: bool(has(c, 'kill_engaged', `${path}.control`), `${path}.control.kill_engaged`),
-              paused: bool(has(c, 'paused', `${path}.control`), `${path}.control.paused`),
-              reconcile_requested: bool(has(c, 'reconcile_requested', `${path}.control`), `${path}.control.reconcile_requested`),
-              blank_reason: blankReasonRequired(c, `${path}.control`),
+              state: oneOf(has(c, 'state', cp), `${cp}.state`, CONTROL_STATES),
+              kill_engaged: boolOrNull(has(c, 'kill_engaged', cp), `${cp}.kill_engaged`),
+              paused: boolOrNull(has(c, 'paused', cp), `${cp}.paused`),
+              reconcile_requested: boolOrNull(has(c, 'reconcile_requested', cp), `${cp}.reconcile_requested`),
+              blank_reason: blankReasonRequired(c, cp),
             };
           })(),
     commands: list(has(o, 'commands', path), `${path}.commands`, commandRow),

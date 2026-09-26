@@ -222,6 +222,8 @@ function parseAccount(value: unknown, path: string): RuntimeAccount | null {
 }
 
 export interface RuntimeControl {
+  /** 러너 자신의 판독(§22 `ControlView`) — UNREADABLE 이면 값들은 null 이고 러너는 킬이 켜진 것으로 취급한다. */
+  state: 'ABSENT' | 'CLEAR' | 'ENGAGED' | 'UNREADABLE' | null;
   kill: { engaged: boolean | null; reason: string | null; actor: string | null; engaged_at: string | null };
   paused: boolean | null;
   reconcile_requested: boolean | null;
@@ -235,6 +237,7 @@ function parseControl(value: unknown, path: string): RuntimeControl | null {
     const k = obj(has(o, 'kill', p), `${p}.kill`);
     const kp = `${p}.kill`;
     return {
+      state: oneOfOrNull(opt(o, 'state'), `${p}.state`, ['ABSENT', 'CLEAR', 'ENGAGED', 'UNREADABLE'] as const),
       kill: {
         engaged: boolOrNull(has(k, 'engaged', kp), `${kp}.engaged`),
         reason: strOrNull(has(k, 'reason', kp), `${kp}.reason`),

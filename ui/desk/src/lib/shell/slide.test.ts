@@ -123,6 +123,14 @@ describe('보낸 뒤', () => {
     expect(handlePosition(state)).toBe(0);
   });
 
+  it('결과 모름은 완료도 실패도 아니다 — 전송 칸에 멈추고 더 움직이지 않는다', () => {
+    let s = slide(sent, { t: 'server', phase: 'UNKNOWN' }, true).state;
+    expect(s.phase).toBe('unknown');
+    expect(handlePosition(s)).toBeCloseTo(1 / 3);
+    s = run([...drag(TRAVEL)], true, s).state;
+    expect(s.phase).toBe('unknown');
+  });
+
   it('전달 실패는 제자리 + 실패', () => {
     const s = slide(sent, { t: 'server', phase: 'FAILED' }, true).state;
     expect(s.phase).toBe('failed');

@@ -108,7 +108,8 @@
           "blank_reason": null,
           "kill_engaged": true,
           "paused": true,
-          "reconcile_requested": false
+          "reconcile_requested": false,
+          "state": "ENGAGED"
         },
         "gaps": [],
         "market": "KR",
@@ -168,7 +169,8 @@
           "blank_reason": "제어 기록 없음 — 열린 상태(킬 꺼짐 · 일시정지 없음)",
           "kill_engaged": false,
           "paused": false,
-          "reconcile_requested": false
+          "reconcile_requested": false,
+          "state": "ABSENT"
         },
         "gaps": [],
         "market": "US",

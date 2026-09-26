@@ -9,6 +9,12 @@ import stale from '../../../../../rust/stock-host/tests/fixtures/commands/golden
 import killed from '../../../../../rust/stock-host/tests/fixtures/commands/golden/human_command_killed.json';
 import killRelease from '../../../../../rust/stock-host/tests/fixtures/commands/golden/human_command_receipt_kill_release.json';
 import resume from '../../../../../rust/stock-host/tests/fixtures/commands/golden/human_command_receipt_resume.json';
+import unreadable from '../../../../../rust/stock-host/tests/fixtures/commands/golden/human_command_unreadable.json';
+import unknownReceipt from '../../../../../rust/stock-host/tests/fixtures/commands/golden/human_command_receipt_unknown.json';
+import autoKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
+import autoKrUnreadable from '../../../../../rust/stock-host/tests/fixtures/commands/golden/runtime_auto_kr_unreadable.json';
+import { controlLine } from '../pages/auto/view';
+import { parseRuntimeAuto } from './runtime';
 import { COMMAND_SCHEMA, newCommandId, parseCommands, parseReceipt, scopeOf } from './commands';
 
 function envelope(schema: string, golden: { data: unknown; files: unknown }): unknown {
@@ -100,6 +106,35 @@ describe('ui.human_command_receipt.v1', () => {
       expect(env.data.ledger?.intake).toBe('ACCEPTED');
       expect(env.data.ledger?.stale_observed).toEqual([]);
     }
+  });
+});
+
+describe('러너가 판독하지 못하는 제어 기록(감사 2 #3)', () => {
+  it('명령 모델: 상태 UNREADABLE · 값·revision 은 null · 모든 계좌 명령이 사유와 함께 꺼짐', () => {
+    const env = parseCommands(envelope(COMMAND_SCHEMA.availability, unreadable));
+    const kr = scopeOf(env.data, 'KR');
+    expect(kr?.control).toMatchObject({ state: 'UNREADABLE', kill_engaged: null, paused: null });
+    expect(kr?.revision).toBeNull();
+    expect(kr?.commands.filter((c) => c.allowed)).toEqual([]);
+  });
+
+  it('자동매매 Z1: 판독 불가는 "열림"이 아니라 차단으로 그린다(서버 state 그대로)', () => {
+    const env = parseRuntimeAuto(envelope('ui.runtime_auto.v1', autoKrUnreadable));
+    expect(env.data.control?.state).toBe('UNREADABLE');
+    expect(env.data.control?.revision).toBeNull();
+    expect(controlLine(env.data.control, null).tone).toBe('crit');
+    // 러너 원천 골든의 files 에는 mtime 이 없다 — 봉투의 files 는 이 확인과 무관해 비운다.
+    const open = parseRuntimeAuto(envelope('ui.runtime_auto.v1', { data: autoKr.data, files: [] }));
+    expect(open.data.control?.state).toBe('ABSENT');
+  });
+});
+
+describe('결과 모름(감사 2 #8)', () => {
+  it('표면 재기동 뒤 원장에 행이 없는 명령은 UNKNOWN — 보내지 않았다고 하지 않는다', () => {
+    const env = parseReceipt(envelope(COMMAND_SCHEMA.receipt, unknownReceipt));
+    expect(env.data.phase).toBe('UNKNOWN');
+    expect(env.data.door_error).toBeNull();
+    expect(env.data.ledger_blank_reason).toContain('결과 모름');
   });
 });
 

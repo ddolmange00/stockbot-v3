@@ -39,6 +39,18 @@ pub(crate) fn kill_view(conn: &Connection, account_id: &str) -> (KillView, bool)
     }
 }
 
+/// The same reader as [`kill_view`], with the control row it read — for the
+/// read-only desk (plan/UI.md §22): `Ok(None)` = absent (the open state),
+/// `Ok(Some)` = the authoritative control, `Err` = unreadable, which every gate
+/// treats as engaged. Read-only: it only queries.
+pub(crate) fn account_control(
+    conn: &Connection,
+    account_id: &str,
+) -> std::result::Result<Option<AccountControl>, DomainError> {
+    let id = AccountId::new(account_id).map_err(invalid)?;
+    account(conn, &id)
+}
+
 fn account(
     conn: &Connection,
     id: &AccountId,

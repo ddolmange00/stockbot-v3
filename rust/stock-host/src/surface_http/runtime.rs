@@ -630,7 +630,34 @@ fn account_json(account: &read::Account) -> Value {
     })
 }
 
-fn control_json(control: Option<&read::Control>) -> Value {
+/// `control` of a market model: the rows' detail (who, why, when) under the
+/// runtime's own reading of them (`state` = `ABSENT|CLEAR|ENGAGED|UNREADABLE`,
+/// [`read::ControlView`]). Rows the runtime cannot read are not shown as an
+/// open account: their flags and revision are `null` and the reason says the
+/// gates treat the account as killed (plan/UI.md §22).
+fn control_json(control: Option<&read::Control>, view: Option<&read::ControlView>) -> Value {
+    if let Some(read::ControlView::Unreadable(why)) = view {
+        return json!({
+            "state": "UNREADABLE",
+            "kill": {"engaged": null, "reason": null, "actor": null, "engaged_at": null},
+            "paused": null,
+            "reconcile_requested": null,
+            "revision": null,
+            "updated_at": null,
+            "blank_reason": format!("제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단): {why}"),
+        });
+    }
+    let mut value = control_rows_json(control);
+    if let Value::Object(map) = &mut value {
+        map.insert(
+            "state".into(),
+            view.map_or(Value::Null, |v| Value::String(v.code().into())),
+        );
+    }
+    value
+}
+
+fn control_rows_json(control: Option<&read::Control>) -> Value {
     let control = control.cloned().unwrap_or_default();
     let blank = (control.kill.is_none() && control.human.is_none()).then_some("제어 기록 없음");
     let kill = match &control.kill {
@@ -1042,11 +1069,10 @@ pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput 
             .map_or(Value::Null, Value::String),
     );
     let control = scope.account.map(|(index, account)| {
+        let facts = read.deployments[index].facts.as_ref();
         control_json(
-            read.deployments[index]
-                .facts
-                .as_ref()
-                .and_then(|f| f.controls.get(&account.account_id)),
+            facts.and_then(|f| f.controls.get(&account.account_id)),
+            facts.and_then(|f| f.control_views.get(&account.account_id)),
         )
     });
     data.insert("control".into(), control.unwrap_or(Value::Null));
@@ -1224,7 +1250,10 @@ pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutp
     data.insert(
         "control".into(),
         scope.account.map_or(Value::Null, |_| {
-            control_json(facts.and_then(|f| f.controls.get(&account_id)))
+            control_json(
+                facts.and_then(|f| f.controls.get(&account_id)),
+                facts.and_then(|f| f.control_views.get(&account_id)),
+            )
         }),
     );
     let with_names = |mut row: read::Row| {

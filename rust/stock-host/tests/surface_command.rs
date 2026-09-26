@@ -36,7 +36,9 @@ use stock_host::service::{HostService, Time};
 use stock_host::supervisor::health::{self, ChildHealth, ChildMeta, Phase, SupervisorHealth};
 use stock_host::supervisor::legacy::LegacyScan;
 use stock_host::supervisor::lock::Lock;
+use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::command::{CommandConfig, Gate, HumanDoor, PeerIdentity};
+use stock_host::surface_http::runtime::{self, RuntimeConfig, RuntimeRead};
 use stock_host::surface_http::{ServeConfig, parse_bind, start_with_commands};
 use stock_runtime::human::HumanRequest;
 use stock_runtime::lifecycle::{ServiceKind, ServiceState};
@@ -47,6 +49,7 @@ use tokio::net::TcpStream;
 const PRINCIPAL: &str = "S-1-5-21-TEST-OPERATOR";
 const PIPE_ACCOUNT: &str = "KR-SHADOW-1";
 const US_ACCOUNT: &str = "US-SHADOW-1";
+const RETIRED_ACCOUNT: &str = "KR-RETIRED-0";
 const FIXED_AT: &str = "2026-09-26T00:00:00.000000Z";
 
 fn now_ns() -> i64 {
@@ -90,6 +93,8 @@ struct HarnessDoor {
     calls: AtomicUsize,
     /// The runtime's human pipe does not answer.
     pipe_down: AtomicBool,
+    /// The next submission dies mid-way (a thread that never answers).
+    panic_next: AtomicBool,
 }
 
 impl HarnessDoor {
@@ -175,6 +180,9 @@ impl HumanDoor for HarnessDoor {
 
     fn submit(&self, submission: &HumanSubmission) -> Result<CommandRecord, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.panic_next.swap(false, Ordering::SeqCst) {
+            panic!("the forward died before any answer");
+        }
         if self.pipe_down.load(Ordering::SeqCst) {
             // stock-human reads the runtime revision over the pipe before the
             // durable intake: an unreachable pipe leaves no ledger row.
@@ -227,6 +235,11 @@ impl Fixture {
             runtime_sid: PRINCIPAL.into(),
             operator_sid: PRINCIPAL.into(),
             accounts: vec![PIPE_ACCOUNT.into(), US_ACCOUNT.into()],
+            markets: vec![
+                ("KR".into(), PIPE_ACCOUNT.into()),
+                ("US".into(), US_ACCOUNT.into()),
+            ],
+            markets_blank_reason: None,
             human_exe: PathBuf::from("stock-human.exe"),
         }
     }
@@ -330,6 +343,7 @@ fn fixture(tag: &str, supervised: bool) -> Fixture {
         epoch,
         calls: AtomicUsize::new(0),
         pipe_down: AtomicBool::new(false),
+        panic_next: AtomicBool::new(false),
     });
     let lock = supervised.then(|| Lock::acquire(&temp.0, now_ns()).unwrap().0);
     let fx = Fixture {
@@ -1256,4 +1270,302 @@ async fn without_a_command_path_everything_is_off_with_the_reason() {
     .await;
     assert_eq!(reply.status, 403);
     running.stop().await.unwrap();
+}
+
+// ── audit 2 ────────────────────────────────────────────────────────────────
+
+/// #3: the desk shows the runtime's own reading of the control rows. A pair
+/// the runtime cannot read (here: the kill row lost behind an applied
+/// receipt) is UNREADABLE — no flags, no revision (never a coerced 0), every
+/// account command refused with the reason — on the command model and on the
+/// §16 market model alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_the_runtime_cannot_read_are_shown_unreadable_never_open() {
+    let fx = fixture("unreadable", true);
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let token = token(&availability(addr).await);
+    let kill = post(
+        addr,
+        &token,
+        &command("desk-unr-00000001", "KILL_ACTIVATE", 0, "급변"),
+    )
+    .await;
+    assert_eq!(kill.status, 202);
+    assert_eq!(settled(addr, "desk-unr-00000001").await["phase"], "APPLIED");
+    // One side of the pair goes missing: the runtime's reader refuses it.
+    fx.runtime_db()
+        .execute(
+            "DELETE FROM kill_switch WHERE account_id = ?1",
+            [PIPE_ACCOUNT],
+        )
+        .unwrap();
+
+    let envelope = availability(addr).await;
+    let kr = &envelope["data"]["scopes"][0];
+    assert_eq!(kr["control"]["state"], "UNREADABLE");
+    assert_eq!(kr["control"]["kill_engaged"], Value::Null);
+    assert_eq!(kr["revision"], Value::Null);
+    for kind in [
+        "PAUSE_NEW_RISK",
+        "KILL_ACTIVATE",
+        "KILL_RELEASE",
+        "RESUME_NEW_RISK",
+    ] {
+        let row = command_row(&envelope, 0, kind);
+        assert_eq!(row["allowed"], false, "{kind}");
+        assert!(
+            row["blank_reason"].as_str().unwrap().contains("판독 불가"),
+            "{kind}"
+        );
+    }
+    golden("human_command_unreadable", &envelope, fx.state());
+    let refused = post(
+        addr,
+        &token,
+        &command("desk-unr-00000002", "KILL_RELEASE", 1, "해제"),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (409, "NOT_ALLOWED")
+    );
+
+    // The §16 market model reads the same rows the same way.
+    let read = RuntimeRead::poll(
+        &RuntimeConfig {
+            state_dirs: vec![fx.state().to_path_buf()],
+            shadow_configs: Vec::new(),
+        },
+        now_ns() / 1_000,
+    );
+    let names = NameIndex::default();
+    let auto = runtime::auto(&read, "KR", &names);
+    let control = &auto.data["control"];
+    assert_eq!(control["state"], "UNREADABLE", "{control}");
+    assert_eq!(control["revision"], Value::Null);
+    assert_eq!(control["kill"]["engaged"], Value::Null);
+    assert_eq!(control["paused"], Value::Null);
+    golden(
+        "runtime_auto_kr_unreadable",
+        &json!({"data": auto.data, "source": {"files": []}}),
+        fx.state(),
+    );
+    running.stop().await.unwrap();
+}
+
+/// #4: a market's account is the one the deployment declares, not the first
+/// `execution_accounts` row of that market (a retired KR account sorts first
+/// here); a command naming an account the pipe does not serve is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_market_command_is_addressed_to_the_declared_account_only() {
+    let fx = fixture("declared", true);
+    // A retired KR account the deployment no longer declares; it sorts first,
+    // which is exactly the row a "first account of the market" mapping picks.
+    fx.door
+        .runtime
+        .lock()
+        .unwrap()
+        .initialize_execution_account(
+            &AccountKey::new(RETIRED_ACCOUNT, MarketId::Kr).unwrap(),
+            Money::new(1_000, 0).unwrap(),
+            fx.door.time(),
+        )
+        .unwrap();
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    assert_eq!(envelope["data"]["scopes"][0]["account_id"], PIPE_ACCOUNT);
+    assert_eq!(envelope["data"]["scopes"][0]["target"]["id"], PIPE_ACCOUNT);
+    let token = token(&envelope);
+    let mut retired = command("desk-dec-00000001", "KILL_ACTIVATE", 0, "옛 계좌");
+    retired["target"]["id"] = json!(RETIRED_ACCOUNT);
+    let reply = post(addr, &token, &retired).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (422, "TARGET_REFUSED")
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+
+    // The deployment's own files decide the mapping: shadow_config accounts
+    // ∩ the pipe's --human-account.
+    let dir = Temp::new("declared-config");
+    let shadow = dir.0.join("shadow_config.json");
+    std::fs::write(
+        &shadow,
+        json!({"accounts": [
+            {"market": "KR", "account_id": PIPE_ACCOUNT},
+            {"market": "US", "account_id": US_ACCOUNT},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let stockctl = dir.0.join("stockctl.toml");
+    let shadow_text = shadow.display().to_string();
+    let args = [
+        "--pipe",
+        "p",
+        "--runtime-sid",
+        PRINCIPAL,
+        "--execd-sid",
+        "S-1-5-80-X",
+        "--human-pipe",
+        "p",
+        "--human-sid",
+        PRINCIPAL,
+        "--human-account",
+        PIPE_ACCOUNT,
+        "--human-account",
+        RETIRED_ACCOUNT,
+        "--shadow-config",
+        shadow_text.as_str(),
+    ];
+    let toml_args: Vec<String> = args.iter().map(|a| format!("'{a}'")).collect();
+    std::fs::write(
+        &stockctl,
+        format!(
+            "human_exe = 'stock-human.exe'\nruntime_args = [{}]\n",
+            toml_args.join(", ")
+        ),
+    )
+    .unwrap();
+    let config = CommandConfig::from_stockctl(fx.state(), &stockctl).unwrap();
+    assert_eq!(
+        config.markets,
+        vec![("KR".to_string(), PIPE_ACCOUNT.to_string())]
+    );
+    assert!(
+        config
+            .markets_blank_reason
+            .as_deref()
+            .unwrap()
+            .contains(RETIRED_ACCOUNT)
+    );
+    running.stop().await.unwrap();
+}
+
+/// #5: the forward belongs to no request. A forward that dies without an
+/// answer ends "in flight" (the receipt says so) and the next command is not
+/// BUSY; a client that hangs up right after sending leaves nothing stuck.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forward_that_dies_or_a_client_that_hangs_up_leaves_nothing_in_flight() {
+    let fx = fixture("inflight", true);
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let token = token(&availability(addr).await);
+
+    fx.door.panic_next.store(true, Ordering::SeqCst);
+    let died = post(
+        addr,
+        &token,
+        &command("desk-inf-00000001", "PAUSE_NEW_RISK", 0, "죽는 전달"),
+    )
+    .await;
+    assert_eq!(died.status, 202);
+    let receipt = settled(addr, "desk-inf-00000001").await;
+    assert_eq!(receipt["phase"], "FAILED");
+    assert!(
+        receipt["door_error"]
+            .as_str()
+            .unwrap()
+            .contains("답 없이 끝남")
+    );
+
+    // A client that sends a whole command and hangs up at once.
+    let origin = format!("http://{addr}");
+    let body = command("desk-inf-00000002", "REQUEST_RECONCILE", 0, "끊긴 요청").to_string();
+    let request = format!(
+        "POST /api/v1/commands HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nX-Desk-Token: {token}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let reply = http(
+            addr,
+            "GET",
+            "/api/v1/commands/receipt?id=desk-inf-00000002",
+            &[],
+            b"",
+        )
+        .await;
+        if reply.status == 404 || (reply.status == 200 && reply.json()["data"]["settled"] == true) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the hung-up command never settled"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let next = post(
+        addr,
+        &token,
+        &command("desk-inf-00000003", "KILL_ACTIVATE", 0, "다음 명령"),
+    )
+    .await;
+    assert_eq!(next.status, 202, "{}", String::from_utf8_lossy(&next.body));
+    assert_eq!(settled(addr, "desk-inf-00000003").await["phase"], "APPLIED");
+    running.stop().await.unwrap();
+}
+
+/// #8: after a surface restart, a command asked (its reason on disk) but with
+/// no ledger row and no answer this process saw is UNKNOWN, not "not sent" —
+/// the stock-human child can outlive the surface; an id nobody recorded is
+/// answered as unknown too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restart_an_unanswered_command_is_unknown_not_unsent() {
+    let fx = fixture("restart", true);
+    fx.door.pipe_down.store(true, Ordering::SeqCst);
+    let first = serve(&fx).await;
+    let token = token(&availability(first.addr).await);
+    let reply = post(
+        first.addr,
+        &token,
+        &command("desk-rst-00000001", "KILL_ACTIVATE", 0, "재기동 전"),
+    )
+    .await;
+    assert_eq!(reply.status, 202);
+    assert_eq!(
+        settled(first.addr, "desk-rst-00000001").await["phase"],
+        "FAILED"
+    );
+    first.stop().await.unwrap();
+
+    let second = serve(&fx).await;
+    let envelope = http(
+        second.addr,
+        "GET",
+        "/api/v1/commands/receipt?id=desk-rst-00000001",
+        &[],
+        b"",
+    )
+    .await
+    .json();
+    assert_eq!(envelope["data"]["phase"], "UNKNOWN");
+    assert_eq!(envelope["data"]["door_error"], Value::Null);
+    golden("human_command_receipt_unknown", &envelope, fx.state());
+    let never = http(
+        second.addr,
+        "GET",
+        "/api/v1/commands/receipt?id=desk-rst-99999999",
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(
+        (never.status, never.code().as_str()),
+        (404, "RECEIPT_UNKNOWN")
+    );
+    assert!(
+        never.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("결과 모름")
+    );
+    second.stop().await.unwrap();
 }

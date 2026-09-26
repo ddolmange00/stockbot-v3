@@ -14,10 +14,10 @@ export const HOLD_MS = 1200;
 /** 끝 판정(이동 가능 길이의 비율). */
 export const END = 0.98;
 
-export type SlidePhase = 'idle' | 'dragging' | 'holding' | 'sending' | 'accepted' | 'done' | 'refused' | 'failed';
+export type SlidePhase = 'idle' | 'dragging' | 'holding' | 'sending' | 'accepted' | 'done' | 'refused' | 'failed' | 'unknown';
 
-/** 서버 영수증의 `phase`(ui.human_command_receipt.v1). */
-export type ServerPhase = 'SENDING' | 'RECEIVED' | 'DISPATCHED' | 'APPLIED' | 'REJECTED' | 'FAILED';
+/** 서버 영수증의 `phase`(ui.human_command_receipt.v1). UNKNOWN = 결과 모름(보내지 않았다는 뜻 아님). */
+export type ServerPhase = 'SENDING' | 'RECEIVED' | 'DISPATCHED' | 'APPLIED' | 'REJECTED' | 'FAILED' | 'UNKNOWN';
 
 export interface SlideState {
   phase: SlidePhase;
@@ -53,7 +53,7 @@ export function initialSlide(): SlideState {
 }
 
 const IN_FLIGHT: readonly SlidePhase[] = ['sending', 'accepted'];
-const TERMINAL: readonly SlidePhase[] = ['done', 'refused', 'failed'];
+const TERMINAL: readonly SlidePhase[] = ['done', 'refused', 'failed', 'unknown'];
 
 /** 서버 상태 → 컨트롤 상태와 그 순위(뒤로 가지 않는다 — 늦게 도착한 조회가 진행을 되돌리지 않게). */
 function fromServer(phase: ServerPhase): { phase: SlidePhase; rank: number } {
@@ -69,6 +69,8 @@ function fromServer(phase: ServerPhase): { phase: SlidePhase; rank: number } {
       return { phase: 'refused', rank: 3 };
     case 'FAILED':
       return { phase: 'failed', rank: 3 };
+    case 'UNKNOWN':
+      return { phase: 'unknown', rank: 3 };
   }
 }
 
@@ -128,7 +130,7 @@ export function slide(state: SlideState, event: SlideEvent, enabled: boolean): S
 
 /**
  * 손잡이 위치(0–1). 손 입력 중에는 손의 진행, 보낸 뒤에는 서버 상태의 칸(전송 중 ⅓ · 접수됨 ⅔ · 완료 끝),
- * 거부·실패는 제자리(사유는 컨트롤 아래에).
+ * 거부·실패는 제자리(사유는 컨트롤 아래에), 결과 모름은 전송 칸에 멈춘다(완료로도 실패로도 그리지 않는다).
  */
 export function handlePosition(state: SlideState): number {
   switch (state.phase) {
@@ -138,6 +140,7 @@ export function handlePosition(state: SlideState): number {
     case 'holding':
       return state.progress;
     case 'sending':
+    case 'unknown':
       return 1 / 3;
     case 'accepted':
       return 2 / 3;

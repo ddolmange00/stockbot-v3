@@ -28,7 +28,7 @@
     {#if receipt.ledger.rejection}
       <p class="line refused">거부 — {say('rejectReason', receipt.ledger.rejection.reason)} · {receipt.ledger.rejection.detail}</p>
     {/if}
-  {:else if !compact && receipt.ledger_blank_reason}
+  {:else if (!compact || receipt.phase === 'UNKNOWN') && receipt.ledger_blank_reason}
     <p class="line dim">{receipt.ledger_blank_reason}</p>
   {/if}
   <p class="line">
@@ -68,7 +68,8 @@
   }
 
   .receipt[data-phase='REJECTED'] .phase,
-  .receipt[data-phase='FAILED'] .phase {
+  .receipt[data-phase='FAILED'] .phase,
+  .receipt[data-phase='UNKNOWN'] .phase {
     color: var(--warn);
   }
 

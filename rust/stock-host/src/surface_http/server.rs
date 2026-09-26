@@ -49,7 +49,8 @@
 //! `Retry-After` — not a verdict, nothing is kept.
 //!
 //! The only write route is `POST /api/v1/commands` (plan/UI.md §22 — the
-//! audited human path, brakes only, same-origin + token; see
+//! audited human path — brakes and the two manual releases, no order, no
+//! mode change — same-origin, token and the operator's own process; see
 //! [`super::command`]). Every request must name a loopback `Host`
 //! (DNS-rebinding guard) and a WebSocket upgrade from a browser must come
 //! from a loopback `Origin`.

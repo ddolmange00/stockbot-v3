@@ -435,6 +435,65 @@ pub struct Control {
     pub human: Option<(i64, bool, bool, i64)>,
 }
 
+/// One account's controls as the runtime itself reads them
+/// (`service::durable::control::account_control` — the reader `kill_view`
+/// uses for every new-risk gate). The raw rows above are what is written;
+/// this is what they mean: a lost, one-sided, negative-revision or
+/// receipt-contradicted pair is [`ControlView::Unreadable`], which every gate
+/// treats as an engaged kill (`STRATEGY.md` §8 판독불가 = ACTIVE).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ControlView {
+    /// No control was ever put on the account: the open state.
+    Absent,
+    /// The authoritative control.
+    Read {
+        revision: u64,
+        kill_engaged: bool,
+        paused: bool,
+        reconcile_requested: bool,
+    },
+    /// The rows cannot be trusted; why.
+    Unreadable(String),
+}
+
+impl ControlView {
+    /// The runtime's reading of `account_id` on `conn` (read-only).
+    pub fn of(conn: &Connection, account_id: &str) -> ControlView {
+        match crate::service::durable::control::account_control(conn, account_id) {
+            Ok(None) => ControlView::Absent,
+            Ok(Some(control)) => ControlView::Read {
+                revision: control.revision,
+                kill_engaged: control.kill_engaged,
+                paused: control.paused,
+                reconcile_requested: control.reconcile_requested,
+            },
+            Err(error) => ControlView::Unreadable(error.to_string()),
+        }
+    }
+
+    /// `ABSENT|CLEAR|ENGAGED|UNREADABLE` — the four states `KillView` names.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            ControlView::Absent => "ABSENT",
+            ControlView::Read {
+                kill_engaged: true, ..
+            } => "ENGAGED",
+            ControlView::Read { .. } => "CLEAR",
+            ControlView::Unreadable(_) => "UNREADABLE",
+        }
+    }
+
+    /// The revision the runtime compares a command against: 0 for no row
+    /// (`human_revision`), none for rows it cannot read — never coerced.
+    pub const fn revision(&self) -> Option<u64> {
+        match self {
+            ControlView::Absent => Some(0),
+            ControlView::Read { revision, .. } => Some(*revision),
+            ControlView::Unreadable(_) => None,
+        }
+    }
+}
+
 /// One candidate row, parsed by its owner.
 #[derive(Clone, Debug)]
 pub struct Candidate {
@@ -540,6 +599,8 @@ pub struct Packages {
 pub struct RuntimeFacts {
     pub accounts: Vec<Account>,
     pub controls: BTreeMap<String, Control>,
+    /// The runtime's reading of each account's controls ([`ControlView`]).
+    pub control_views: BTreeMap<String, ControlView>,
     /// Every open candidate.
     pub open: Vec<Candidate>,
     /// Closed candidates ended within [`TIMELINE_WINDOW_NS`] (the newest [`ROW_CAP`]).
@@ -1058,6 +1119,20 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
             let (account, revision, paused, reconcile, at) = row?;
             facts.controls.entry(account).or_default().human =
                 Some((revision, paused == 1, reconcile == 1, at));
+        }
+        // What those rows mean, per the runtime's own reader — every opened
+        // account and every account a row names.
+        let mut ids: Vec<String> = facts
+            .accounts
+            .iter()
+            .map(|a| a.account_id.clone())
+            .collect();
+        ids.extend(facts.controls.keys().cloned());
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            let view = ControlView::of(&tx, &id);
+            facts.control_views.insert(id, view);
         }
     }
     let mut defects = Vec::new();

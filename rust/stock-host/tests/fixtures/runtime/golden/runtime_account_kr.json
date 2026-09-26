@@ -26,6 +26,7 @@
       "paused": false,
       "reconcile_requested": false,
       "revision": null,
+      "state": "ABSENT",
       "updated_at": null
     },
     "execution_blank_reason": null,

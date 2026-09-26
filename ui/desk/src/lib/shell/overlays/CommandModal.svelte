@@ -99,8 +99,8 @@
   }
 
   /**
-   * 결과를 모를 때 명령 id 로 영수증을 다시 묻는다. 404 = 서버에 이 id 의 요청·원장 기록이 없음(보내지지 않음).
-   * 끝내 못 받으면 "확인 불가"로 멈춘다 — 보냈다고도 안 보냈다고도 말하지 않는다.
+   * 결과를 모를 때 명령 id 로 영수증을 다시 묻는다. 404 = 서버에 이 id 의 사유·원장 기록이 모두 없음 — 그래도 "보내지 않음"이라
+   * 하지 않는다(표면 재기동 뒤일 수 있다). 끝내 못 받으면 "확인 불가"로 멈춘다 — 보냈다고도 안 보냈다고도 말하지 않는다.
    */
   function confirm(attempt: number): void {
     unknown = 'checking';
@@ -111,7 +111,7 @@
         lastError = got.error;
         if (got.error.status === 404) {
           unknown = 'absent';
-          server = 'FAILED';
+          server = 'UNKNOWN';
           return;
         }
         if (attempt + 1 >= CONFIRM_TRIES) unknown = 'unavailable';
@@ -192,7 +192,7 @@
     {:else if unknown === 'unavailable'}
       <p class="why">결과 모름 — 영수증 확인 불가. 명령이 원장에 들어갔을 수 있다 · P-10 명령 기록에서 id <span class="mono">{commandId}</span> 로 확인{#if lastError} · 마지막 오류 <span class="mono">{lastError.code}</span> {lastError.message}{/if}</p>
     {:else if unknown === 'absent'}
-      <p class="why">서버에 이 id 의 요청·원장 기록이 없음 — 보내지지 않았다(id <span class="mono">{commandId}</span>)</p>
+      <p class="why">결과 모름 — 기록 없음(표면 재기동 뒤일 수 있음): 서버의 사유 기록·원장 어디에도 id <span class="mono">{commandId}</span> 가 없다 · P-10 명령 기록에서 다시 확인</p>
     {/if}
     {#if receipt}<CommandReceipt {receipt} />{/if}
   {/if}
