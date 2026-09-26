@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * 운용 상태 드로어(P-10) — ui.safety.v1(셸) + §16 ui.runtime_health.v1(Rust 러너 · execd · 감독기 · 시계 · 임대).
-   * 드로어가 열려 있는 동안 러너 원천 시스템 주제를 요구한다. 운영 명령 버튼(진입 정지/재개 · KILL)은 자리만 둔다(P-11 계약 전
-   * 비활성 — 쓰기 0).
+   * 드로어가 열려 있는 동안 러너 원천 시스템 주제를 요구한다. 운영 명령 = §22 CommandBar(국장 · 미장 · 플랫폼, 누르면 P-11)
+   * + 명령 기록(이 세션의 영수증 + 서버 원장 최신 20).
    */
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import Term from '../../widgets/Term.svelte';
@@ -12,7 +12,23 @@
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import Drawer from '../Drawer.svelte';
   import type { OverlayEntry } from '../overlay.svelte';
-  import { tip } from '../tooltip.svelte';
+  import { commandDesk } from '../../data/commands.svelte';
+  import type { Receipt, ScopeKey } from '../../data/commands';
+  import CommandBar from '../CommandBar.svelte';
+  import CommandReceipt from '../CommandReceipt.svelte';
+
+  const COMMAND_SCOPES: { scope: ScopeKey; word: string }[] = [
+    { scope: 'KR', word: '국장' },
+    { scope: 'US', word: '미장' },
+    { scope: 'PLATFORM', word: '플랫폼(러너 스택 전체)' },
+  ];
+
+  /** 이 세션의 영수증(서버 기록에 아직 없는 것) + 서버 원장 기록(human.sqlite 최신 20). */
+  const history = $derived.by((): Receipt[] => {
+    const recent = commandDesk.state.kind === 'ready' ? commandDesk.state.env.data.recent : [];
+    const known = new Set(recent.map((r) => r.command_id));
+    return [...commandDesk.session.filter((r) => !known.has(r.command_id)), ...recent];
+  });
 
   let { entry }: { entry: OverlayEntry } = $props();
 
@@ -144,13 +160,20 @@
     </dl>
   {/if}
 
-  {#snippet footer()}
-    <div class="cmds">
-      <button type="button" class="cmd" aria-disabled="true" use:tip={'운영 명령 계약 대기 — P-11(단계 8) 전에는 쓰기 없음'}>진입 정지/재개</button>
-      <button type="button" class="cmd" aria-disabled="true" use:tip={'운영 명령 계약 대기 — P-11(단계 8) 전에는 쓰기 없음'}>KILL</button>
-      <span class="why">운영 명령 계약 대기</span>
-    </div>
-  {/snippet}
+  <h3 class="rt-h">운영 명령</h3>
+  <p class="blank">허용·사유는 러너 상태 그대로(서버 ui.human_command.v1) · 누르면 P-11 확인(사유 · revision · 밀어서 보내기)</p>
+  {#each COMMAND_SCOPES as c (c.scope)}
+    <h4 class="cmd-h">{c.word}</h4>
+    <CommandBar scope={c.scope} owner="p10-{c.scope}" />
+  {/each}
+
+  <h3 class="rt-h">명령 기록</h3>
+  {#if history.length === 0}
+    <p class="blank">{commandDesk.state.kind === 'ready' ? (commandDesk.state.env.data.recent_blank_reason ?? '명령 기록 없음') : '명령 기록을 아직 받지 못함'}</p>
+  {/if}
+  {#each history as r (r.command_id)}
+    <CommandReceipt receipt={r} compact />
+  {/each}
 </Drawer>
 
 <style>
@@ -195,25 +218,11 @@
     color: var(--ink2);
   }
 
-  .cmds {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .cmd {
-    height: 32px;
-    padding: 0 12px;
-    border: 1px dashed var(--line2);
-    border-radius: var(--r-chip);
-    color: var(--ink3);
-    font-size: var(--fs-14);
-  }
-
-  .why {
-    font-size: var(--fs-12);
-    color: var(--ink3);
+  .cmd-h {
+    margin: 14px 0 6px;
+    font-size: var(--fs-13);
+    font-weight: 600;
+    color: var(--ink2);
   }
 
   .rt-h {

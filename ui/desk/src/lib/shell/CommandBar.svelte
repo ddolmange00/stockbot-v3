@@ -1,0 +1,147 @@
+<script lang="ts">
+  /**
+   * §22 운영 명령 단추 줄 — 자동매매 Z1(시장) · P-10 · 시스템(플랫폼). 단추마다 이름(사전) + 아래 한 줄 영향(COMMAND_EFFECT).
+   * 켜짐·꺼짐과 꺼진 사유·주의 문장은 서버 `ui.human_command.v1` 값 그대로(러너 자신의 상태로 서버가 정한다).
+   * 누르면 P-11 확인 모달이 열린다 — 이 줄 자체는 아무것도 보내지 않는다.
+   */
+  import { commandDesk } from '../data/commands.svelte';
+  import { scopeOf, type CommandKind, type ScopeKey } from '../data/commands';
+  import { COMMAND_EFFECT, say } from '../glossary';
+  import { overlays } from './overlay.svelte';
+
+  let { scope, owner }: { scope: ScopeKey; owner: string } = $props();
+
+  $effect(() => commandDesk.demand(`bar-${owner}`));
+
+  type Item = { key: string; kind: string; allowed: boolean; why: string | null; notice: string | null };
+
+  const cs = $derived(commandDesk.state);
+  const data = $derived(cs.kind === 'ready' ? cs.env.data : cs.kind === 'error' ? (cs.env?.data ?? null) : null);
+  const s = $derived(data ? scopeOf(data, scope) : null);
+
+  const items = $derived.by((): Item[] => {
+    if (!s) return [];
+    const out: Item[] = [];
+    for (const c of s.commands) {
+      const why = c.allowed ? null : `${say('commandBlock', c.block, '보낼 수 없음')} — ${c.blank_reason ?? '사유 미제공'}`;
+      out.push({ key: c.kind, kind: c.kind, allowed: c.allowed && cs.kind === 'ready', why, notice: c.notice });
+      // 대표님 짝(일시정지 / 재개): 재개는 러너 어휘에 없어 서버 공백 줄로 온다 — 일시정지 바로 옆에 꺼진 단추로.
+      if (c.kind === 'PAUSE_NEW_RISK') {
+        const gap = s.gaps.find((g) => g.field === 'resume_new_risk');
+        if (gap) out.push({ key: 'RESUME_NEW_RISK', kind: 'RESUME_NEW_RISK', allowed: false, why: `백엔드 공백 — ${gap.reason}`, notice: null });
+      }
+    }
+    return out;
+  });
+
+  const offReason = $derived(
+    cs.kind === 'off'
+      ? cs.reason
+      : cs.kind === 'error'
+        ? `운영 명령 상태를 받지 못함 — ${cs.error.code} ${cs.error.message}`
+        : data && !data.configured
+          ? (data.blank_reason ?? '운영 명령 통로 미설정')
+          : (data?.blank_reason ?? null),
+  );
+
+  // 시장 범위의 모든 명령이 같은 사유로 꺼져 있으면(예: 통로 밖 계좌·러너 멈춤) 사유는 한 번만 — 단추 밑에 되풀이하지 않는다.
+  // 킬 해제·재개는 그 자체의 사유(러너가 받지 않음·어휘 없음)라 따로 둔다.
+  const shared = $derived.by((): string | null => {
+    const whys = items.filter((i) => i.kind !== 'KILL_RELEASE' && i.kind !== 'RESUME_NEW_RISK').map((i) => i.why);
+    return whys.length > 1 && whys[0] !== null && whys.every((w) => w === whys[0]) ? whys[0] : null;
+  });
+
+  function open(item: Item, event: MouseEvent): void {
+    if (!item.allowed) return;
+    overlays.open('modal', { type: 'command', kind: item.kind as CommandKind, scope }, { returnFocus: event.currentTarget as HTMLElement });
+  }
+</script>
+
+<div class="bar" data-scope={scope}>
+  {#if cs.kind === 'idle'}
+    <p class="note">운영 명령 상태 확인 중</p>
+  {/if}
+  {#if offReason}<p class="note">{offReason}</p>{/if}
+  {#if shared && shared !== offReason}<p class="note">{shared}</p>{/if}
+  {#if items.length}
+    <ul class="cmds">
+      {#each items as item (item.key)}
+        <li>
+          <button type="button" class="cmd" aria-disabled={!item.allowed} onclick={(e) => open(item, e)}>
+            {say('humanCommand', item.kind)}
+          </button>
+          <span class="effect">{COMMAND_EFFECT[item.kind] ?? ''}</span>
+          {#if item.why && item.why !== shared}<span class="why">{item.why}</span>{:else if item.allowed && item.notice}<span class="notice">{item.notice}</span>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</div>
+
+<style>
+  .bar {
+    display: grid;
+    gap: 8px;
+  }
+
+  .note {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .cmds {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .cmds li {
+    display: grid;
+    align-content: start;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .cmd {
+    justify-self: start;
+    min-height: 32px;
+    padding: 4px 12px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    color: var(--ink);
+    font-size: var(--fs-14);
+    text-align: left;
+  }
+
+  .cmd:hover:not([aria-disabled='true']) {
+    background: var(--s2);
+  }
+
+  .cmd[aria-disabled='true'] {
+    color: var(--ink3);
+    border-style: dashed;
+    cursor: not-allowed;
+  }
+
+  .effect {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .why {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .notice {
+    font-size: var(--fs-12);
+    color: var(--warn);
+    overflow-wrap: anywhere;
+  }
+</style>

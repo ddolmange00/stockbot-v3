@@ -109,7 +109,13 @@ export type Domain =
   | 'knowledgeKind'
   | 'symbolConfidence'
   | 'lakeCoverage'
-  | 'relationType';
+  | 'relationType'
+  // §22 운영 명령(단계 8)
+  | 'humanCommand'
+  | 'commandPhase'
+  | 'commandBlock'
+  | 'commandIntake'
+  | 'rejectReason';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -961,6 +967,65 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     LIMIT_UP_NEAR: '상한가 근접',
     LIMIT_UP_MID: '상한가 중간',
   },
+  /** §22 운영 명령 이름표(대표님 2026-09-26 "명칭을 명확하게") — 뜻은 러너 실제 동작 그대로(아래 COMMAND_EFFECT). */
+  humanCommand: {
+    PAUSE_NEW_RISK: '신규 진입 일시정지',
+    RESUME_NEW_RISK: '신규 진입 재개',
+    KILL_ACTIVATE: '긴급 차단(킬) 켜기',
+    KILL_RELEASE: '긴급 차단(킬) 해제',
+    REQUEST_RECONCILE: '장부 대사 요청',
+    DRAIN: '봇 정상 종료(DRAIN)',
+    STOP: '봇 종료(STOP)',
+  },
+  /** 영수증 `phase` — 컨트롤 손잡이가 따라가는 서버 상태. */
+  commandPhase: {
+    SENDING: '전송 중',
+    RECEIVED: '접수됨',
+    DISPATCHED: '러너에 전달됨',
+    APPLIED: '완료',
+    REJECTED: '거부',
+    FAILED: '전달 실패',
+  },
+  commandBlock: {
+    NOT_RUNNING: '플랫폼 멈춤',
+    NOT_ALLOWED: '지금 보낼 수 없음',
+  },
+  commandIntake: {
+    ACCEPTED: '접수(화면의 revision 그대로)',
+    ACCEPTED_STALE: '접수(revision 이 바뀌었지만 보호 명령이라 통과 · 기록됨)',
+    REJECTED: '접수 거부',
+  },
+  /** stock-surface `RejectReason` — 원장의 거부 코드. */
+  rejectReason: {
+    EXPIRED: '유효 시간 지남',
+    STALE_COMMAND: '대상이 바뀜(낡은 화면)',
+    MISSING_STATE_REFRESH: '최신 상태 확인 없음',
+    STATE_REFRESH_REVISION_MISMATCH: '확인한 revision 불일치',
+    MISSING_EXPECTED_REVISION: '승인 revision 없음',
+    EXPECTED_REVISION_MISMATCH: '승인 revision 불일치',
+    MISSING_CONFIRM: '명시 확인 없음',
+    MISSING_ACTOR_AUTH: '인증된 사용자 없음',
+    ACTOR_MISMATCH: '사용자 불일치',
+    MISSING_APPROVAL: '승인 기록 없음',
+    FUTURE_EVIDENCE: '미래 시각 증거',
+    EVIDENCE_PRECEDES_COMMAND: '명령 이전 증거',
+    RUNTIME_REFUSED: '러너가 거부',
+  },
+};
+
+/**
+ * §22 운영 명령의 한 줄 영향(단추 아래 · 확인 2단의 영향 요약) — 러너 코드의 실제 동작을 옮긴 설명문이지 판정이 아니다
+ * (stock-runtime `human::effect` · stock-host `service/durable/control.rs apply_human` · supervisor `follow_runtime` ·
+ * STRATEGY §8 kill = 보호 청산은 게이트 밖). 허용 여부·사유·주의는 서버 값(`allowed`·`blank_reason`·`notice`)만 쓴다.
+ */
+export const COMMAND_EFFECT: Readonly<Record<string, string>> = {
+  PAUSE_NEW_RISK: '새 진입만 멈춘다 · 보유 관리·보호 청산은 계속',
+  RESUME_NEW_RISK: '멈춘 신규 진입을 다시 연다',
+  KILL_ACTIVATE: '신규 진입을 막고 일시정지도 켠다 · 보호 청산은 계속 · 해제는 러너에 경로 없음',
+  KILL_RELEASE: '신규 진입 차단을 푼다 — 위험을 늘리는 명령이라 이 러너가 받지 않음',
+  REQUEST_RECONCILE: '실행기(execd)에 장부 대사를 요청 · 주문 없음 · 매매 상태는 그대로',
+  DRAIN: '신규 위험을 멈추고 정리 절차로 들어간다 · 감독기가 따라 스택을 내린다 · 다시 켜기는 커맨더 센터',
+  STOP: 'DRAIN 과 같은 정리 절차 뒤 프로세스를 내리고 상태 폴더를 놓는다(즉시 끊기 아님) · 다시 켜기는 커맨더 센터',
 };
 
 export interface Term {

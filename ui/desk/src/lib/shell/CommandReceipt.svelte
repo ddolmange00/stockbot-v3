@@ -1,0 +1,91 @@
+<script lang="ts">
+  /**
+   * §22 명령 영수증 한 건(ui.human_command_receipt.v1) — 명령 id · 무엇 · 대상 · 사유 · 원장 상태 · 판정 · 거부 사유 원문 ·
+   * revision(화면이 본 값 → 원장이 본 값) · 시각. P-11 결과와 P-10 기록이 같이 쓴다. 값은 서버 영수증 그대로.
+   */
+  import type { Receipt } from '../data/commands';
+  import { kstStamp } from '../format';
+  import { say } from '../glossary';
+  import { now } from '../now.svelte';
+
+  let { receipt, compact = false }: { receipt: Receipt; compact?: boolean } = $props();
+
+  const stale = $derived(receipt.ledger?.stale_observed ?? []);
+  const waiting = $derived(!receipt.in_flight && (receipt.phase === 'RECEIVED' || receipt.phase === 'DISPATCHED'));
+</script>
+
+<div class="receipt" class:compact data-phase={receipt.phase}>
+  <p class="head">
+    <span class="phase">{say('commandPhase', receipt.phase)}{waiting ? ' — 전달이 끝나지 않아 다음 stock-human 실행 때 복구' : ''}</span>
+    · {say('humanCommand', receipt.kind, '명령 미상')}
+    {#if receipt.target}· 대상 <span class="mono">{receipt.target.kind}:{receipt.target.id}</span>{/if}
+    {#if receipt.ledger?.received_at}· 접수 {kstStamp(receipt.ledger.received_at, now.ms)}{:else if receipt.asked_at}· 요청 {kstStamp(receipt.asked_at, now.ms)}{/if}
+  </p>
+  <p class="line">명령 id <span class="mono">{receipt.command_id}</span></p>
+  <p class="line">사유 — {receipt.reason ?? receipt.reason_blank_reason ?? '사유 미제공'}</p>
+  {#if receipt.ledger}
+    {#if !compact}<p class="line">원장 판정 — {say('commandIntake', receipt.ledger.intake)}{#if receipt.ledger.applied_at} · 적용 {kstStamp(receipt.ledger.applied_at, now.ms)}{/if}</p>{/if}
+    {#if receipt.ledger.rejection}
+      <p class="line refused">거부 — {say('rejectReason', receipt.ledger.rejection.reason)} · {receipt.ledger.rejection.detail}</p>
+    {/if}
+  {:else if !compact && receipt.ledger_blank_reason}
+    <p class="line dim">{receipt.ledger_blank_reason}</p>
+  {/if}
+  <p class="line">
+    revision — 화면 {receipt.expected_revision ?? '—'}
+    {#each stale as s (s.stage)}
+      · {s.stage === 'INTAKE' ? '접수' : '전달'} 때 원장 {s.current_revision}(바뀐 채 보호 명령으로 통과 · 기록)
+    {/each}
+  </p>
+  {#if receipt.door_error}<p class="line refused">전달 — {receipt.door_error}</p>{/if}
+</div>
+
+<style>
+  .receipt {
+    display: grid;
+    gap: 4px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .receipt.compact {
+    padding: 8px 0;
+  }
+
+  .head {
+    color: var(--ink);
+    font-size: var(--fs-14);
+  }
+
+  .phase {
+    font-weight: 600;
+  }
+
+  .receipt[data-phase='APPLIED'] .phase {
+    color: var(--ok);
+  }
+
+  .receipt[data-phase='REJECTED'] .phase,
+  .receipt[data-phase='FAILED'] .phase {
+    color: var(--warn);
+  }
+
+  .refused {
+    color: var(--warn);
+  }
+
+  .dim {
+    color: var(--ink3);
+  }
+
+  .line {
+    overflow-wrap: anywhere;
+  }
+
+  .mono {
+    font-family: var(--f-mono);
+    font-size: var(--fs-12);
+  }
+</style>

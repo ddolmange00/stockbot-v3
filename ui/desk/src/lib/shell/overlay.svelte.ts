@@ -5,6 +5,7 @@
  * - Esc = 가장 위 오버레이 닫기, 닫히면 연 요소로 포커스 복귀.
  * - 주소 기록: 드로어는 `?d=` 에 키를 남겨 새로고침·공유 시 복원한다.
  */
+import type { CommandKind, ScopeKey } from '../data/commands';
 import { router } from '../router.svelte';
 
 export type OverlayContent =
@@ -32,7 +33,9 @@ export type OverlayContent =
   /** §19 P-06 종목 공시·뉴스 모달 — 종목분석 공시·뉴스 탭 · 종합 A3 · P-01 의 사건 id(ui.instrument_overview.v1 news). 모달이라 주소에 남기지 않는다. */
   | { type: 'instrumentEvent'; market: 'KR' | 'US'; symbol: string; id: string }
   /** P-13 리포트·지식 드로어(§21) — 지식 항목 id 또는 리포트 기록 해시. 값은 열려 있는 지도·자료실 주제에서 읽는다. */
-  | { type: 'atlasItem'; source: 'knowledge' | 'library'; id: string };
+  | { type: 'atlasItem'; source: 'knowledge' | 'library'; id: string }
+  /** §22 P-11 운영 명령 확인 모달 — 명령 종류와 범위(시장 계좌 · 플랫폼). 쓰기라 주소(`?d=`)에 남기지 않는다. */
+  | { type: 'command'; kind: CommandKind; scope: ScopeKey };
 
 export type OverlayKind = 'drawer' | 'modal' | 'popover';
 

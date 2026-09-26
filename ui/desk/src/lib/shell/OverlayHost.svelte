@@ -50,6 +50,12 @@
     return import('../pages/atlas/AtlasItemDrawer.svelte');
   }
   const atlasModule = () => (atlasDrawer ??= loadAtlasDrawer());
+  // §22 P-11 운영 명령 확인 모달 — 처음 열 때 받는다.
+  let commandModal: ReturnType<typeof loadCommandModal> | null = null;
+  function loadCommandModal() {
+    return import('./overlays/CommandModal.svelte');
+  }
+  const commandModule = () => (commandModal ??= loadCommandModal());
 
   function onPointerDown(event: PointerEvent) {
     const top = overlays.top;
@@ -131,6 +137,13 @@
       <m.default {entry} />
     {:catch e}
       {@render loadFailed(entry.id, 'P-09 비교', e)}
+    {/await}
+  {:else if entry.content.type === 'command'}
+    {@const c = entry.content}
+    {#await commandModule() then m}
+      <m.default {entry} kind={c.kind} scope={c.scope} />
+    {:catch e}
+      {@render loadFailed(entry.id, 'P-11 운영 명령 확인', e)}
     {/await}
   {:else if entry.content.type === 'instrumentEvent'}
     {@const c = entry.content}

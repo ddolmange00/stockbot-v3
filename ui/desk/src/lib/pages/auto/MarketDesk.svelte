@@ -3,8 +3,9 @@
    * 자동매매 국장/미장 — plan/UI.md §5.2 Z1–Z8, 원천 = §16 `ui.runtime_auto.v1`(Rust Shadow 러너 · 읽기 전용).
    * 두 시장이 같은 배치·같은 깊이(시장 값만 다르다). 화면은 서버 값을 그린다 — 현재가·손익·R·리스크 예산·슬리브 성과처럼
    * 러너가 게시하지 않는 값은 서버가 선언한 계약 공백(`gaps`) 줄로만 말한다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
-   * 사유를 보인다(0·빈 목록으로 바꾸지 않음). 운영 명령 단추는 자리만(P-11 계약 전 비활성 — 쓰기 0).
+   * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 운영 명령 단추 = §22 CommandBar(허용·사유는 서버 값, 누르면 P-11).
    */
+  import CommandBar from '../../shell/CommandBar.svelte';
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { RuntimeTopicId } from '../../data/protocol';
   import type { CandidateRow, NoTradeReason, RuntimeAutoEnvelope, RuntimeMarket, TimelineRow } from '../../data/runtime';
@@ -92,8 +93,7 @@
               <span class="cell"><span class="k">기준 시각</span><span class="v tnum" use:tip={d.runtime_source.as_of_blank_reason}>{asOf(env)}</span></span>
             </button>
             <div class="cmds">
-              <button type="button" class="cmd" aria-disabled="true" use:tip={'운영 명령 계약 대기 — P-11(단계 8) 전에는 쓰기 없음'}>진입 정지/재개</button>
-              <button type="button" class="cmd" aria-disabled="true" use:tip={'운영 명령 계약 대기 — P-11(단계 8) 전에는 쓰기 없음'}>KILL</button>
+              <CommandBar scope={market} owner="z1-{market}" />
             </div>
           </Section>
         </div>
@@ -491,19 +491,7 @@
   }
 
   .cmds {
-    display: flex;
-    gap: 8px;
     margin-top: 12px;
-  }
-
-  .cmd {
-    font-size: var(--fs-13);
-    color: var(--ink3);
-    background: none;
-    border: 1px solid var(--line);
-    border-radius: var(--r-chip);
-    padding: 4px 10px;
-    cursor: not-allowed;
   }
 
   .readout {

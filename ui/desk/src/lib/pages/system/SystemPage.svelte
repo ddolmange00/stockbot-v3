@@ -10,6 +10,7 @@
   import { ago, kstStamp } from '../../format';
   import { pageDef, tabPath } from '../../nav';
   import { now } from '../../now.svelte';
+  import CommandBar from '../../shell/CommandBar.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
@@ -94,6 +95,10 @@
                   </li>
                 {/each}
               </ul>
+            </Section>
+
+            <Section id="sys-commands" eyebrow="P-11" title="운영 명령 — 플랫폼" meta={{ tone: 'muted', text: '허용·사유 = 러너 상태 그대로 · 누르면 확인' }}>
+              <CommandBar scope="PLATFORM" owner="system-platform" />
             </Section>
 
             <Section id="sys-services" eyebrow="SERVICES" title="서비스 램프" meta={{ tone: 'muted', text: '칸 = 감독기·자식 스냅샷 값 그대로' }}>
