@@ -36,6 +36,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
+use super::account_toss::{self, TossReader};
 use super::briefing::{self, AiDate, NameIndex, View};
 use super::discover::{self, DiscoverFiles};
 use super::envelope::{Effort, Published, SourceFile, stable_key};
@@ -43,6 +44,7 @@ use super::hub::Hub;
 use super::market_context::{self, LakeFeatures};
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
 use super::runtime::{self, RuntimeConfig, RuntimeRead};
+use super::system_ext::{self, SystemReader};
 use crate::legacy_import::reports::{Catalog, ReportEntry};
 use crate::legacy_import::rules::OsProcessQuery;
 use crate::legacy_import::universe::UniverseItem;
@@ -160,10 +162,16 @@ pub enum Model {
     Watchlist,
     /// `ui.screener.v1`.
     Screener,
+    /// `ui.account.v1` — the Toss account (plan/UI.md §20).
+    Account,
+    /// `ui.data_health.v1` (§20).
+    DataHealth,
+    /// `ui.log_tail.v1` (§20).
+    LogTail,
 }
 
 impl Model {
-    const ALL: [Model; 21] = [
+    const ALL: [Model; 24] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -185,6 +193,9 @@ impl Model {
         Model::DiscoverUs,
         Model::Watchlist,
         Model::Screener,
+        Model::Account,
+        Model::DataHealth,
+        Model::LogTail,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -213,6 +224,9 @@ impl Model {
             Model::DiscoverUs => ("discover_us", discover::DISCOVER),
             Model::Watchlist => ("watchlist", discover::WATCHLIST),
             Model::Screener => ("screener", discover::SCREENER),
+            Model::Account => ("account", account_toss::ACCOUNT),
+            Model::DataHealth => ("data_health", system_ext::DATA_HEALTH),
+            Model::LogTail => ("system_logs", system_ext::LOG_TAIL),
         }
     }
 
@@ -545,6 +559,10 @@ pub struct Materializer {
     root: PathBuf,
     /// The latest core screens and tag-edge reports (§17).
     discover_files: DiscoverFiles,
+    /// The Toss account files (plan/UI.md §20).
+    toss: TossReader,
+    /// The system page's lake, log and state files (§20).
+    system: SystemReader,
 }
 
 impl Materializer {
@@ -563,6 +581,8 @@ impl Materializer {
             first: true,
             root: root.to_path_buf(),
             discover_files: DiscoverFiles::default(),
+            toss: TossReader::new(root),
+            system: SystemReader::new(root),
         }
     }
 
@@ -690,6 +710,19 @@ impl Materializer {
             }
         }
         built.push((Model::RuntimeSystem, runtime::system(&runtime_read)));
+        // Stage 6 (plan/UI.md §20): the Toss account and the system page's
+        // data and log models, each file re-read only when it changed.
+        self.toss.poll();
+        built.push((
+            Model::Account,
+            account_toss::account(&self.toss, &self.names, now_us),
+        ));
+        self.system.poll(now_us);
+        built.push((
+            Model::DataHealth,
+            system_ext::data_health(&self.system, &self.importer, &runtime_read),
+        ));
+        built.push((Model::LogTail, system_ext::log_tail(&self.system)));
         for (model, output) in &built {
             if let Some(id) = self.publish(*model, output, now_us) {
                 report.invalidated.push((model.identity().0, id));

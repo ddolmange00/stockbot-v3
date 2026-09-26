@@ -38,7 +38,7 @@ export const SYSTEM: PageSpec = {
       {
         name: '완결성',
         content: '결정 축 채움률(단계별 scan/score/scenario/entry/manage) · 생산자 없는 축 목록',
-        data: '/api/data_completeness · /api/progress data_health(Rust 이관 대상) → ui.data_health.v1',
+        data: 'data_completeness 리포트 · lake D1 · 일봉 적재 로그 · 수집기 · 권한 울타리 → ui.data_health.v1(§20, /api/progress 36초 경로 대체)',
       },
     ],
   },
@@ -61,11 +61,11 @@ export const SYSTEM: PageSpec = {
     summary: '로그 — 프로세스별 로그 꼬리',
     stage: 6,
     zones: [
-      { name: '프로세스 선택', content: '로그를 볼 프로세스 선택', data: '/api/dev/status' },
+      { name: '프로세스 선택', content: '로그를 볼 프로세스 선택', data: 'ui.log_tail.v1(§20)' },
       {
         name: '로그 꼬리',
         content: '최근 로그(고정폭, 오류 줄 강조, 검색) · 자동 스크롤 멈춤 토글',
-        data: '/api/dev/logs',
+        data: 'ui.log_tail.v1(§20, /api/dev/logs 대체)',
       },
     ],
   },

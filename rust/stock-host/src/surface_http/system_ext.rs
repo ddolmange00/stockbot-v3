@@ -1,0 +1,1178 @@
+//! System page read models beyond the runner's own health (`plan/UI.md` §5.6
+//! · §20): "플랫폼·데이터·런타임을 믿어도 되나".
+//!
+//! | model | route | built |
+//! |---|---|---|
+//! | `ui.data_health.v1` | `/api/v1/system/data` | every importer tick, published on change |
+//! | `ui.log_tail.v1` | `/api/v1/system/logs` | every importer tick, published on change |
+//!
+//! Both replace the legacy dashboard's slow paths for this page (`/api/progress`
+//! `data_health`, measured 36 s; `/api/dev/logs`): nothing is assembled on a
+//! request. Everything is read only — a lake generation's manifest and rows
+//! through the committed-bars reader, small state files whole, logs by their
+//! tail — and a SQLite file is never opened (its presence is a directory fact).
+//!
+//! What the page reads, and from where:
+//!
+//! * **lake D1 per market** — the committed generation of this or last month's
+//!   `bars` `D1` partition: its commit instant, rows, the latest sessions with
+//!   rows, and the ingest's lineage statements (`coverage:` · `bar-status:`,
+//!   `composition/lake_daily.rs` "Coverage"). The D1 freshness verdict is the
+//!   runner's (a budget in trading-session minutes on the market calendar);
+//!   this module has no calendar and does not judge it.
+//! * **daily ingest** — `data/state/logs/ingest_daily/<M>-<date>.log`
+//!   (`scripts/ops/ingest_daily.py`): the last run's start, `done … exit=N
+//!   results=…` line verbatim, and whether a start has no `done` after it.
+//! * **collector** — each deployment's `health/stock-stream.json` snapshot
+//!   (`stock_stream::collector::CollectorSnapshot`), fields verbatim.
+//! * **authority** — the Python fence's own rule (`legacy_retirement
+//!   ._artifact_present`): a Rust artifact (`rust-authority.v1`,
+//!   `runtime.sqlite`, `execution.sqlite`) in the state root means the legacy
+//!   trading path is fenced; plus the legacy runner's `active_runtime.json` and
+//!   each supervisor's legacy scan (`stockctl.json`).
+//! * **export sections** — `section_health` and each section's head fields
+//!   from the export digest the importer already holds.
+//! * **data completeness** — the latest `data/learning/data_completeness/
+//!   <M>_<date>.json` per market, axes trimmed to their verdict fields.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use chrono::{Datelike, Months, NaiveDate, TimeZone, Utc};
+use serde_json::{Map, Value, json};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::lake::{LAKE_CANONICAL, bars_partition};
+use stock_domain::market::MarketId;
+use stock_lake::layout;
+use stock_stream::pipeline::{BARS_DATASET, CommittedBars, read_committed_bars_within};
+
+use crate::legacy_import::py::{parse_iso_text, rfc3339_micros};
+use crate::legacy_import::{FileMeta, Importer, Outcome, SourceStatus, is_contention};
+use crate::supervisor::stack::attestation_detail;
+
+use super::envelope::SourceFile;
+use super::filecache::{CachedDir, CachedFile};
+use super::models::ModelOutput;
+use super::runtime::read::Doc;
+use super::runtime::{RuntimeRead, local_date};
+
+/// `ui.data_health.v1`.
+pub const DATA_HEALTH: &str = "ui.data_health.v1";
+/// `ui.log_tail.v1`.
+pub const LOG_TAIL: &str = "ui.log_tail.v1";
+/// The daily ingest's log directory (`<state-dir>/logs/ingest_daily`).
+pub const INGEST_LOG_REL: &str = "data/state/logs/ingest_daily";
+/// Data completeness reports (`data_completeness_dir`).
+pub const COMPLETENESS_REL: &str = "data/learning/data_completeness";
+/// The Python fence's state root (`legacy_retirement.authority_root`).
+pub const AUTHORITY_ROOT_REL: &str = "data/state";
+/// Lines of a log tail.
+pub const TAIL_LINES: usize = 200;
+/// Bytes read from a log's end for its tail.
+pub const TAIL_BYTES: u64 = 64 * 1024;
+/// Largest D1 generation held while summarising it.
+const LAKE_MAX_ROWS: u64 = 2_000_000;
+/// Sessions listed per market (dates with rows, lineage statements).
+const LAKE_DATES: usize = 5;
+/// Ingest log files listed per market.
+const INGEST_FILES: usize = 7;
+/// The Rust authority marker (`safety::RUST_MARKER`).
+const RUST_MARKER: &str = "rust-authority.v1";
+/// Its first two lines (`safety::MARKER_PREAMBLE`).
+const MARKER_PREAMBLE: &str = "stockbot.rust-authority.v1\nNO_PYTHON_FALLBACK\n";
+/// The legacy runner's authority record (`runtime_manifest.py`).
+const LEGACY_MANIFEST: &str = "active_runtime.json";
+
+const MARKETS: [(&str, MarketId); 2] = [("KR", MarketId::Kr), ("US", MarketId::Us)];
+
+fn gap(field: &str, reason: &str) -> Value {
+    json!({"field": field, "reason": reason})
+}
+
+fn at_ns(ns: i64) -> Value {
+    rfc3339_micros(ns.div_euclid(1_000)).map_or(Value::Null, Value::String)
+}
+
+fn at_us(us: Option<i64>) -> Value {
+    us.and_then(rfc3339_micros).map_or(Value::Null, Value::String)
+}
+
+// ── secret masking (dev_reader._redact) ─────────────────────────────────────
+
+const SECRET_KEYS: [&str; 9] = [
+    "appkey",
+    "appsecret",
+    "app_key",
+    "app_secret",
+    "secret",
+    "token",
+    "authorization",
+    "password",
+    "api_key",
+];
+
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// `dev_reader._redact`: `key[=:]value` pairs whose key is a secret name get
+/// the value (six characters or more) replaced by `***` — the display layer's
+/// second defence (logs are secret-safe by design).
+pub fn redact(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    'scan: while i < chars.len() {
+        let boundary_before = i == 0 || !word(chars[i - 1]);
+        if boundary_before {
+            for key in SECRET_KEYS {
+                let len = key.chars().count();
+                if i + len > chars.len() {
+                    continue;
+                }
+                let candidate: String = chars[i..i + len].iter().collect();
+                if !candidate.eq_ignore_ascii_case(key) {
+                    continue;
+                }
+                let after = i + len;
+                if after < chars.len() && word(chars[after]) {
+                    continue;
+                }
+                // (['"]?\s*[:=]\s*)(['"]?)([^\s'",}]{6,})
+                let mut j = after;
+                if j < chars.len() && (chars[j] == '\'' || chars[j] == '"') {
+                    j += 1;
+                }
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j >= chars.len() || (chars[j] != ':' && chars[j] != '=') {
+                    continue;
+                }
+                j += 1;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                let value_start = |k: usize| -> usize {
+                    let mut end = k;
+                    while end < chars.len()
+                        && !chars[end].is_whitespace()
+                        && !matches!(chars[end], '\'' | '"' | ',' | '}')
+                    {
+                        end += 1;
+                    }
+                    end
+                };
+                let mut quote_end = j;
+                if j < chars.len() && (chars[j] == '\'' || chars[j] == '"') {
+                    quote_end = j + 1;
+                }
+                let end = value_start(quote_end);
+                if end - quote_end < 6 {
+                    continue;
+                }
+                out.extend(chars[i..quote_end].iter());
+                out.push_str("***");
+                i = end;
+                continue 'scan;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+// ── log tails ───────────────────────────────────────────────────────────────
+
+/// The end of one log file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tail {
+    /// Its last lines, masked.
+    pub lines: Vec<String>,
+    /// Byte offset the read started at (0 = the whole file).
+    pub from_offset: u64,
+}
+
+/// Reads the last [`TAIL_BYTES`] of `path` (the handle held only for the
+/// copy) and keeps its last [`TAIL_LINES`] complete lines, masked.
+fn read_tail(path: &Path, len: u64) -> std::io::Result<Tail> {
+    let mut file = std::fs::File::open(path)?;
+    let from = len.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(TAIL_BYTES).read_to_end(&mut bytes)?;
+    drop(file);
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if from > 0 && !lines.is_empty() {
+        lines.remove(0); // a partial first line
+    }
+    let start = lines.len().saturating_sub(TAIL_LINES);
+    Ok(Tail {
+        lines: lines[start..].iter().map(|line| redact(line)).collect(),
+        from_offset: from,
+    })
+}
+
+/// One tailed log, re-read when its length or mtime changed.
+#[derive(Debug)]
+struct TailFile {
+    id: &'static str,
+    rel: String,
+    path: PathBuf,
+    meta: Option<FileMeta>,
+    tail: Outcome<Tail>,
+    polled: bool,
+}
+
+impl TailFile {
+    fn new(id: &'static str, root: &Path, rel: &str) -> TailFile {
+        TailFile {
+            id,
+            rel: rel.to_string(),
+            path: root.join(rel),
+            meta: None,
+            tail: Outcome::Missing,
+            polled: false,
+        }
+    }
+
+    fn retarget(&mut self, root: &Path, rel: &str) {
+        if self.rel != rel {
+            self.rel = rel.to_string();
+            self.path = root.join(rel);
+            self.meta = None;
+            self.polled = false;
+        }
+    }
+
+    fn poll(&mut self) {
+        match std::fs::metadata(&self.path) {
+            Ok(metadata) if metadata.is_file() => {
+                let meta = FileMeta::of(&metadata);
+                if self.polled && self.meta == Some(meta) {
+                    return;
+                }
+                match read_tail(&self.path, meta.len) {
+                    Ok(tail) => {
+                        self.tail = Outcome::Loaded(tail);
+                        self.meta = Some(meta);
+                    }
+                    Err(error) if is_contention(&error) => return,
+                    Err(error) => {
+                        self.tail = Outcome::Unreadable(format!("{}: {error}", self.rel));
+                        self.meta = None;
+                    }
+                }
+            }
+            Ok(_) => {
+                self.tail = Outcome::Unreadable(format!("{} 은 파일이 아님", self.rel));
+                self.meta = None;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.tail = Outcome::Missing;
+                self.meta = None;
+            }
+            Err(error) if is_contention(&error) => return,
+            Err(error) => {
+                self.tail = Outcome::Unreadable(format!("{}: {error}", self.rel));
+                self.meta = None;
+            }
+        }
+        self.polled = true;
+    }
+
+    fn to_value(&self, label: &str, missing: &str) -> Value {
+        let (lines, from_offset, reason) = match &self.tail {
+            Outcome::Loaded(tail) => (json!(tail.lines), json!(tail.from_offset), Value::Null),
+            Outcome::Missing => (Value::Null, Value::Null, json!(missing)),
+            Outcome::Unreadable(reason) => (Value::Null, Value::Null, json!(reason)),
+        };
+        json!({
+            "id": self.id,
+            "label": label,
+            "path": self.rel,
+            "status": self.tail.status().code(),
+            "bytes": self.meta.map(|m| m.len),
+            "modified_at": at_us(self.meta.and_then(|m| m.modified_us)),
+            "from_offset": from_offset,
+            "lines": lines,
+            "blank_reason": reason,
+        })
+    }
+
+    fn source_file(&self, name: &'static str, missing: &str) -> SourceFile {
+        let (status, reason) = match &self.tail {
+            Outcome::Loaded(_) => (SourceStatus::Ok, None),
+            Outcome::Missing => (SourceStatus::Missing, Some(missing.to_string())),
+            Outcome::Unreadable(reason) => (SourceStatus::Unreadable, Some(reason.clone())),
+        };
+        SourceFile {
+            name,
+            path: self.rel.clone(),
+            mtime: self.meta.and_then(|m| m.modified_us).and_then(rfc3339_micros),
+            status,
+            blank_reason: reason,
+        }
+    }
+}
+
+// ── lake D1 ─────────────────────────────────────────────────────────────────
+
+/// What one committed D1 generation says, summarised once per generation.
+#[derive(Clone, Debug, PartialEq)]
+struct LakeSummary {
+    generation: u64,
+    committed_at_ns: i64,
+    schema_version: String,
+    rows: usize,
+    quarantined: Vec<String>,
+    /// Session → (rows, distinct instruments).
+    dates: BTreeMap<String, (usize, usize)>,
+    /// Session → (sources `(id, scope)`, `NO_TRADE` count, `MISSING` count).
+    coverage: BTreeMap<String, (Vec<(String, String)>, usize, usize)>,
+    malformed: usize,
+}
+
+fn summarise(market: &str, bars: &CommittedBars) -> LakeSummary {
+    let mut per_date: BTreeMap<String, (usize, std::collections::BTreeSet<&str>)> = BTreeMap::new();
+    for row in &bars.rows {
+        if let Some(date) = local_date(market, row.ts_ns) {
+            let slot = per_date.entry(date).or_default();
+            slot.0 += 1;
+            slot.1.insert(row.instrument_id.as_str());
+        }
+    }
+    let mut coverage: BTreeMap<String, (Vec<(String, String)>, usize, usize)> = BTreeMap::new();
+    let mut malformed = 0usize;
+    for entry in &bars.source_revisions {
+        let (body, is_coverage) = if let Some(body) = entry.strip_prefix("coverage:") {
+            (body, true)
+        } else if let Some(body) = entry.strip_prefix("bar-status:") {
+            (body, false)
+        } else {
+            continue;
+        };
+        let parts: Vec<&str> = body.splitn(4, ':').collect();
+        let [tf, day, third, fourth] = parts.as_slice() else {
+            malformed += 1;
+            continue;
+        };
+        if *tf != "D1" || NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() {
+            malformed += 1;
+            continue;
+        }
+        let slot = coverage.entry((*day).to_string()).or_default();
+        if is_coverage {
+            slot.0.push(((*third).to_string(), (*fourth).to_string()));
+        } else {
+            match *third {
+                "NO_TRADE" => slot.1 += 1,
+                "MISSING" => slot.2 += 1,
+                _ => malformed += 1,
+            }
+        }
+    }
+    LakeSummary {
+        generation: bars.generation,
+        committed_at_ns: bars.committed_at_ns,
+        schema_version: bars.schema_version.clone(),
+        rows: bars.rows.len(),
+        quarantined: bars.quarantined.clone(),
+        dates: per_date
+            .into_iter()
+            .map(|(date, (rows, instruments))| (date, (rows, instruments.len())))
+            .collect(),
+        coverage,
+        malformed,
+    }
+}
+
+/// The D1 partition of `market` for the month of `month` below `bars`.
+fn d1_partition(market: MarketId, month: NaiveDate) -> Option<String> {
+    let path = bars_partition(market, Timeframe::D1, &month.to_string()).ok()?;
+    path.strip_prefix(&format!("{LAKE_CANONICAL}/{BARS_DATASET}/"))
+        .map(str::to_string)
+}
+
+#[derive(Debug, Default)]
+struct LakeMarket {
+    partition: Option<String>,
+    summary: Option<LakeSummary>,
+    problem: Option<String>,
+}
+
+// ── ingest logs ─────────────────────────────────────────────────────────────
+
+/// One `ingest_daily` log, parsed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IngestLog {
+    lines: usize,
+    last_start_at: Option<i64>,
+    last_done: Option<(Option<i64>, Option<i64>, Value)>,
+    last_line: Option<(Option<i64>, String)>,
+    unfinished: bool,
+}
+
+fn line_time(line: &str) -> (Option<i64>, &str) {
+    match line.split_once(' ') {
+        Some((stamp, rest)) if stamp.ends_with('Z') && stamp.len() == 20 => (parse_iso_text(stamp), rest),
+        _ => (None, line),
+    }
+}
+
+fn parse_ingest_log(bytes: &[u8]) -> Result<IngestLog, String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut log = IngestLog {
+        lines: 0,
+        last_start_at: None,
+        last_done: None,
+        last_line: None,
+        unfinished: false,
+    };
+    let mut start_seen_after_done = false;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        log.lines += 1;
+        let (at, message) = line_time(line);
+        if message.starts_with("[ingest_daily] start ") {
+            log.last_start_at = at;
+            start_seen_after_done = true;
+        } else if let Some(rest) = message.strip_prefix("[ingest_daily] done ") {
+            let exit = rest
+                .split_whitespace()
+                .find_map(|token| token.strip_prefix("exit="))
+                .and_then(|code| code.parse::<i64>().ok());
+            let results = rest
+                .split_once("results=")
+                .and_then(|(_, json)| serde_json::from_str::<Value>(json).ok())
+                .unwrap_or(Value::Null);
+            log.last_done = Some((at, exit, results));
+            start_seen_after_done = false;
+        }
+        log.last_line = Some((at, redact(message)));
+    }
+    log.unfinished = start_seen_after_done;
+    Ok(log)
+}
+
+fn is_ingest_log(name: &str) -> bool {
+    ingest_log_key(name).is_some()
+}
+
+/// `KR-2026-09-25.log` → `("KR", "2026-09-25")`.
+fn ingest_log_key(name: &str) -> Option<(&str, &str)> {
+    let stem = name.strip_suffix(".log")?;
+    let (market, date) = stem.split_once('-')?;
+    (matches!(market, "KR" | "US") && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok())
+        .then_some((market, date))
+}
+
+// ── data completeness ───────────────────────────────────────────────────────
+
+const AXIS_FIELDS: [&str; 10] = [
+    "id",
+    "stage",
+    "source",
+    "status",
+    "reason",
+    "fill_rate",
+    "attempted",
+    "filled",
+    "freshness_status",
+    "last_seen_at",
+];
+
+/// A completeness report, trimmed at parse time to what the page reads.
+fn parse_completeness(bytes: &[u8]) -> Result<Value, String> {
+    let body: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if body.get("schema_version").and_then(Value::as_str) != Some("data_completeness.v1") {
+        return Err("schema_version ≠ data_completeness.v1".to_string());
+    }
+    let axes: Vec<Value> = body
+        .get("axes")
+        .and_then(Value::as_array)
+        .map(|axes| {
+            axes.iter()
+                .map(|axis| {
+                    let mut row = Map::new();
+                    for key in AXIS_FIELDS {
+                        row.insert(key.to_string(), axis.get(key).cloned().unwrap_or(Value::Null));
+                    }
+                    Value::Object(row)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let window = body.get("window").cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "generated_at": body.get("generated_at_utc").and_then(Value::as_str).and_then(parse_iso_text).and_then(rfc3339_micros),
+        "market": body.get("market"),
+        "window": {
+            "sessions_requested": window.get("sessions_requested"),
+            "sessions_observed": window.get("sessions_observed"),
+            "calendar_latest_session": window.get("calendar_latest_session"),
+            "baseline_session": window.get("baseline_session"),
+        },
+        "summary": body.get("summary").cloned().unwrap_or(Value::Null),
+        "axes_without_producer": body.pointer("/requirements/axes_without_producer").cloned().unwrap_or(Value::Null),
+        "axes": axes,
+        "errors": body.get("errors").and_then(Value::as_array).map_or(0, Vec::len),
+    }))
+}
+
+fn is_completeness(name: &str) -> bool {
+    completeness_key(name).is_some()
+}
+
+/// `KR_2026-09-25.json` → `("KR", "2026-09-25")`.
+fn completeness_key(name: &str) -> Option<(&str, &str)> {
+    let stem = name.strip_suffix(".json")?;
+    let (market, date) = stem.split_once('_')?;
+    (matches!(market, "KR" | "US") && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok())
+        .then_some((market, date))
+}
+
+// ── the reader ──────────────────────────────────────────────────────────────
+
+fn parse_value(bytes: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(bytes).map_err(|error| error.to_string())
+}
+
+fn parse_text(bytes: &[u8]) -> Result<String, String> {
+    String::from_utf8(bytes.to_vec()).map_err(|error| error.to_string())
+}
+
+/// Every file the two models read, each re-read only when it changed.
+#[derive(Debug)]
+pub struct SystemReader {
+    root: PathBuf,
+    lake_root: PathBuf,
+    lake_cache: BTreeMap<String, LakeSummary>,
+    lake: BTreeMap<&'static str, LakeMarket>,
+    ingest: CachedDir<IngestLog>,
+    completeness: CachedDir<Value>,
+    marker: CachedFile<String>,
+    manifest: CachedFile<Value>,
+    runner_log: TailFile,
+    discord_log: TailFile,
+    ingest_tails: BTreeMap<&'static str, TailFile>,
+}
+
+impl SystemReader {
+    /// A reader over the repository at `root`. Nothing is read until [`SystemReader::poll`].
+    pub fn new(root: &Path) -> SystemReader {
+        SystemReader {
+            root: root.to_path_buf(),
+            lake_root: root.join("data").join(LAKE_CANONICAL),
+            lake_cache: BTreeMap::new(),
+            lake: BTreeMap::new(),
+            ingest: CachedDir::new(root, INGEST_LOG_REL),
+            completeness: CachedDir::new(root, COMPLETENESS_REL),
+            marker: CachedFile::new(root, &format!("{AUTHORITY_ROOT_REL}/{RUST_MARKER}")),
+            manifest: CachedFile::new(root, &format!("{AUTHORITY_ROOT_REL}/{LEGACY_MANIFEST}")),
+            runner_log: TailFile::new("trade_runner", root, "logs/trade_runner.log"),
+            discord_log: TailFile::new("discord_bot", root, "logs/discord_bot.log"),
+            ingest_tails: [
+                ("KR", TailFile::new("ingest_daily_kr", root, INGEST_LOG_REL)),
+                ("US", TailFile::new("ingest_daily_us", root, INGEST_LOG_REL)),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    /// Re-reads what changed; `now_us` picks the months of the D1 partitions.
+    pub fn poll(&mut self, now_us: i64) {
+        self.poll_lake(now_us);
+        self.ingest.poll(is_ingest_log, parse_ingest_log);
+        self.completeness.poll(is_completeness, parse_completeness);
+        self.marker.poll(parse_text);
+        self.manifest.poll(parse_value);
+        self.runner_log.poll();
+        self.discord_log.poll();
+        let latest = self.latest_ingest_names();
+        for (market, tail) in &mut self.ingest_tails {
+            match latest.get(market) {
+                Some(name) => {
+                    tail.retarget(&self.root, &format!("{INGEST_LOG_REL}/{name}"));
+                    tail.poll();
+                }
+                None => {
+                    tail.retarget(&self.root, INGEST_LOG_REL);
+                    tail.tail = Outcome::Missing;
+                    tail.meta = None;
+                    tail.polled = true;
+                }
+            }
+        }
+    }
+
+    fn latest_ingest_names(&self) -> BTreeMap<&'static str, String> {
+        let mut latest = BTreeMap::new();
+        for name in self.ingest.files.keys() {
+            if let Some((market, _)) = ingest_log_key(name) {
+                let market: &'static str = if market == "KR" { "KR" } else { "US" };
+                // Names sort by date within a market.
+                latest.insert(market, name.clone());
+            }
+        }
+        latest
+    }
+
+    fn poll_lake(&mut self, now_us: i64) {
+        let now = Utc
+            .timestamp_micros(now_us)
+            .single()
+            .unwrap_or_else(|| Utc.timestamp_micros(0).single().expect("epoch"));
+        let this_month = NaiveDate::from_ymd_opt(now.year(), now.month(), 1).expect("first of month");
+        let months = [this_month, this_month.checked_sub_months(Months::new(1)).unwrap_or(this_month)];
+        let mut seen = Vec::new();
+        for (market, id) in MARKETS {
+            let mut state = LakeMarket::default();
+            for month in months {
+                let Some(partition) = d1_partition(id, month) else {
+                    continue;
+                };
+                let dir = match layout::partition_dir(&self.lake_root, BARS_DATASET, &partition) {
+                    Ok(dir) => dir,
+                    Err(error) => {
+                        state.problem = Some(format!("{partition}: {error}"));
+                        break;
+                    }
+                };
+                let generation = match layout::read_current(&dir) {
+                    Ok(None) => continue,
+                    Ok(Some(generation)) => generation,
+                    Err(error) => {
+                        state.problem = Some(format!("{partition}: CURRENT {error}"));
+                        state.partition = Some(partition);
+                        break;
+                    }
+                };
+                seen.push(partition.clone());
+                let cached = self
+                    .lake_cache
+                    .get(&partition)
+                    .is_some_and(|summary| summary.generation == generation);
+                if !cached {
+                    match read_committed_bars_within(&self.lake_root, &partition, LAKE_MAX_ROWS) {
+                        Ok(Some(bars)) => {
+                            self.lake_cache.insert(partition.clone(), summarise(market, &bars));
+                        }
+                        Ok(None) => {
+                            self.lake_cache.remove(&partition);
+                            continue;
+                        }
+                        Err(error) => {
+                            self.lake_cache.remove(&partition);
+                            state.problem = Some(format!("{partition}: {error}"));
+                            state.partition = Some(partition);
+                            break;
+                        }
+                    }
+                }
+                state.summary = self.lake_cache.get(&partition).cloned();
+                state.partition = Some(partition);
+                break;
+            }
+            self.lake.insert(market, state);
+        }
+        self.lake_cache.retain(|partition, _| seen.contains(partition));
+    }
+}
+
+// ── models ──────────────────────────────────────────────────────────────────
+
+fn lake_block(reader: &SystemReader) -> Value {
+    let mut markets = Map::new();
+    for (market, _) in MARKETS {
+        let state = reader.lake.get(market);
+        let value = match state {
+            Some(LakeMarket {
+                partition,
+                summary: Some(summary),
+                problem: None,
+            }) => {
+                let dates: Vec<Value> = summary
+                    .dates
+                    .iter()
+                    .rev()
+                    .take(LAKE_DATES)
+                    .map(|(date, (rows, instruments))| json!({"date": date, "rows": rows, "instruments": instruments}))
+                    .collect();
+                let coverage: Vec<Value> = summary
+                    .coverage
+                    .iter()
+                    .rev()
+                    .take(LAKE_DATES)
+                    .map(|(date, (sources, no_trade, missing))| {
+                        json!({
+                            "date": date,
+                            "sources": sources.iter().map(|(id, scope)| json!({"source_id": id, "scope": scope})).collect::<Vec<_>>(),
+                            "no_trade": no_trade,
+                            "missing": missing,
+                        })
+                    })
+                    .collect();
+                let latest = summary.dates.iter().next_back();
+                json!({
+                    "partition": partition,
+                    "status": "OK",
+                    "generation": summary.generation,
+                    "schema_version": summary.schema_version,
+                    "committed_at": at_ns(summary.committed_at_ns),
+                    "rows": summary.rows,
+                    "quarantined": summary.quarantined,
+                    "latest_date": latest.map(|(date, _)| date.clone()),
+                    "latest_rows": latest.map(|(_, (rows, _))| *rows),
+                    "latest_instruments": latest.map(|(_, (_, instruments))| *instruments),
+                    "dates": dates,
+                    "coverage": coverage,
+                    "coverage_blank_reason": if summary.coverage.is_empty() {
+                        Some("이 세대에 수집 표지가 없음 — 이관 세대는 거래 없음과 결손을 구분하지 않음")
+                    } else { None },
+                    "malformed_lineage": summary.malformed,
+                    "blank_reason": if summary.quarantined.is_empty() { None } else {
+                        Some(format!("검증을 통과하지 못한 파일 {}개 — 그 행은 빠짐", summary.quarantined.len()))
+                    },
+                })
+            }
+            Some(LakeMarket {
+                partition,
+                problem: Some(problem),
+                ..
+            }) => json!({"partition": partition, "status": "UNREADABLE", "blank_reason": problem}),
+            _ => json!({
+                "partition": null, "status": "MISSING",
+                "blank_reason": "이번 달·지난달 D1 파티션에 커밋된 세대가 없음",
+            }),
+        };
+        markets.insert(market.to_string(), value);
+    }
+    json!({
+        "root": format!("data/{LAKE_CANONICAL}"),
+        "markets": markets,
+        "freshness": null,
+        "freshness_blank_reason": "D1 신선도는 러너가 거래 세션 시간 예산으로 판정 — 표면은 거래 달력이 없어 판정하지 않음(러너 서비스의 준비 조건을 볼 것)",
+    })
+}
+
+fn ingest_block(reader: &SystemReader) -> Value {
+    let mut markets = Map::new();
+    for (market, _) in MARKETS {
+        let mut files: Vec<(&String, &CachedFile<IngestLog>)> = reader
+            .ingest
+            .files
+            .iter()
+            .filter(|(name, _)| ingest_log_key(name).is_some_and(|(m, _)| m == market))
+            .collect();
+        files.sort_by(|a, b| b.0.cmp(a.0));
+        let listed: Vec<Value> = files
+            .iter()
+            .take(INGEST_FILES)
+            .map(|(name, file)| {
+                json!({
+                    "file": name,
+                    "date": ingest_log_key(name).map(|(_, date)| date),
+                    "bytes": file.meta.map(|m| m.len),
+                    "modified_at": at_us(file.modified_us()),
+                    "status": file.outcome.status().code(),
+                })
+            })
+            .collect();
+        let value = match files.first() {
+            None => json!({
+                "latest_file": null, "file_date": null, "modified_at": null, "started_at": null,
+                "finished_at": null, "exit": null, "results": null, "unfinished": null,
+                "last_line": null, "last_line_at": null, "lines": null, "files": listed,
+                "blank_reason": if reader.ingest.present {
+                    format!("{} 일봉 적재 로그가 아직 없음", if market == "KR" { "국장" } else { "미장" })
+                } else {
+                    "일봉 적재 로그 폴더가 없음 — 적재가 한 번도 돌지 않았음".to_string()
+                },
+            }),
+            Some((name, file)) => {
+                let date = ingest_log_key(name).map(|(_, date)| date);
+                match &file.outcome {
+                    Outcome::Loaded(log) => json!({
+                        "latest_file": name,
+                        "file_date": date,
+                        "modified_at": at_us(file.modified_us()),
+                        "started_at": at_us(log.last_start_at),
+                        "finished_at": at_us(log.last_done.as_ref().and_then(|(at, _, _)| *at)),
+                        "exit": log.last_done.as_ref().and_then(|(_, exit, _)| *exit),
+                        "results": log.last_done.as_ref().map_or(Value::Null, |(_, _, results)| results.clone()),
+                        "unfinished": log.unfinished,
+                        "last_line": log.last_line.as_ref().map(|(_, line)| line.clone()),
+                        "last_line_at": at_us(log.last_line.as_ref().and_then(|(at, _)| *at)),
+                        "lines": log.lines,
+                        "files": listed,
+                        "blank_reason": if log.last_done.is_none() {
+                            Some("이 로그에 끝남 줄이 없음 — 도는 중이거나 중간에 끊김")
+                        } else { None },
+                    }),
+                    other => json!({
+                        "latest_file": name, "file_date": date, "modified_at": at_us(file.modified_us()),
+                        "started_at": null, "finished_at": null, "exit": null, "results": null,
+                        "unfinished": null, "last_line": null, "last_line_at": null, "lines": null,
+                        "files": listed,
+                        "blank_reason": match other { Outcome::Unreadable(r) => r.clone(), _ => "읽지 못함".to_string() },
+                    }),
+                }
+            }
+        };
+        markets.insert(market.to_string(), value);
+    }
+    json!({"dir": INGEST_LOG_REL, "markets": markets})
+}
+
+fn collector_block(read: &RuntimeRead) -> Value {
+    let mut rows = Vec::new();
+    for deployment in &read.deployments {
+        let dir = deployment.state_dir.display().to_string();
+        for (stem, doc) in &deployment.health.children {
+            if stem != "stock-stream" {
+                continue;
+            }
+            rows.push(match doc {
+                Doc::Loaded(child, _) => {
+                    let snapshot = child.snapshot.as_ref();
+                    let get = |key: &str| snapshot.and_then(|s| s.get(key)).cloned().unwrap_or(Value::Null);
+                    let meta = &child.supervisor;
+                    json!({
+                        "state_dir": dir,
+                        "status": "OK",
+                        "supervisor": {
+                            "running": meta.running,
+                            "pid": meta.pid,
+                            "restarts": meta.restarts,
+                            "last_snapshot_at": meta.last_snapshot_ns.map_or(Value::Null, at_ns),
+                            "health_stale": meta.health_stale,
+                        },
+                        "lifecycle_state": get("lifecycle_state"),
+                        "collector_state": get("collector_state"),
+                        "markets": get("markets"),
+                        "session": get("session"),
+                        "next_session": get("next_session"),
+                        "overlapping_session": get("overlapping_session"),
+                        "calendar_unknown": get("calendar_unknown"),
+                        "demand": get("demand"),
+                        "hot": get("hot"),
+                        "wire": get("wire"),
+                        "rows_committed": get("rows_committed"),
+                        "quote_rows_committed": get("quote_rows_committed"),
+                        "fault": get("fault"),
+                        "blank_reason": if snapshot.is_none() { Some("수집기가 아직 스냅샷을 내지 않음") } else { None },
+                    })
+                }
+                Doc::Missing => json!({"state_dir": dir, "status": "MISSING", "blank_reason": "수집기 상태 문서 없음"}),
+                Doc::Unreadable(reason) => json!({"state_dir": dir, "status": "UNREADABLE", "blank_reason": reason}),
+            });
+        }
+    }
+    let reason = if !read.config.configured() {
+        Some("러너 상태 폴더가 지정되지 않음 — 수집기 문서를 찾을 곳이 없음".to_string())
+    } else if rows.is_empty() {
+        Some("감독기가 수집기 상태를 게시하지 않음(수집기 미구성 또는 미기동)".to_string())
+    } else {
+        None
+    };
+    json!({"rows": rows, "blank_reason": reason})
+}
+
+fn authority_block(reader: &SystemReader, read: &RuntimeRead) -> Value {
+    let state_root = reader.root.join(AUTHORITY_ROOT_REL);
+    let marker = match &reader.marker.outcome {
+        Outcome::Loaded(text) => {
+            let valid = text.starts_with(MARKER_PREAMBLE);
+            let state_directory = text
+                .lines()
+                .find_map(|line| line.strip_prefix("state_directory="))
+                .map(str::to_string);
+            json!({"present": true, "valid": valid, "state_directory": state_directory,
+                   "blank_reason": if valid { None } else { Some("표지 머리가 형식과 다름 — 러너가 거부함") }})
+        }
+        Outcome::Missing => json!({"present": false, "valid": null, "state_directory": null, "blank_reason": null}),
+        Outcome::Unreadable(reason) => json!({"present": null, "valid": null, "state_directory": null, "blank_reason": reason}),
+    };
+    let mut artifacts = Vec::new();
+    let mut unknown = false;
+    let mut any = matches!(reader.marker.outcome, Outcome::Loaded(_) | Outcome::Unreadable(_));
+    if matches!(reader.marker.outcome, Outcome::Unreadable(_)) {
+        unknown = true;
+    }
+    for name in ["runtime.sqlite", "execution.sqlite"] {
+        let present = match std::fs::symlink_metadata(state_root.join(name)) {
+            Ok(_) => Some(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        };
+        any |= present == Some(true);
+        unknown |= present.is_none();
+        artifacts.push(json!({"name": name, "present": present}));
+    }
+    let fence = if any {
+        Value::from("RUST")
+    } else if unknown {
+        Value::Null
+    } else {
+        Value::from("PYTHON_LEGACY")
+    };
+    let manifest = match &reader.manifest.outcome {
+        Outcome::Loaded(doc) => {
+            let (updated, _) = doc
+                .get("updated_at_utc")
+                .and_then(Value::as_str)
+                .and_then(parse_iso_text)
+                .map_or((Value::Null, ()), |us| (at_us(Some(us)), ()));
+            json!({
+                "present": true,
+                "schema": doc.get("schema"),
+                "mode": doc.get("mode"),
+                "pid": doc.get("pid"),
+                "boot_id": doc.get("boot_id"),
+                "desired_state": doc.get("desired_state"),
+                "generation": doc.get("generation"),
+                "updated_at": updated,
+                "blank_reason": null,
+            })
+        }
+        Outcome::Missing => json!({"present": false, "blank_reason": "legacy 러너 권한 기록 없음"}),
+        Outcome::Unreadable(reason) => json!({"present": null, "blank_reason": reason}),
+    };
+    let supervisors: Vec<Value> = read
+        .deployments
+        .iter()
+        .map(|deployment| {
+            let dir = deployment.state_dir.display().to_string();
+            match &deployment.health.stockctl {
+                Doc::Loaded(doc, raw) => json!({
+                    "state_dir": dir,
+                    "status": "OK",
+                    "legacy_daemon_detected": doc.legacy_daemon_detected,
+                    "legacy_autostart_detected": doc.legacy_autostart_detected,
+                    "legacy_scan_incomplete": doc.legacy_scan_incomplete,
+                    "attestation": attestation_detail(raw),
+                    "daemons": raw.pointer("/legacy/daemons").and_then(Value::as_array).map(Vec::len),
+                    "candidates": raw.pointer("/legacy/candidates").and_then(Value::as_array).map(Vec::len),
+                    "autostart": raw.pointer("/legacy/autostart").and_then(Value::as_array).map(Vec::len),
+                    "errors": raw.pointer("/legacy/errors").and_then(Value::as_array).map(Vec::len),
+                    "blank_reason": null,
+                }),
+                Doc::Missing => json!({"state_dir": dir, "status": "MISSING", "blank_reason": "감독기 상태 문서 없음"}),
+                Doc::Unreadable(reason) => json!({"state_dir": dir, "status": "UNREADABLE", "blank_reason": reason}),
+            }
+        })
+        .collect();
+    json!({
+        "root": AUTHORITY_ROOT_REL,
+        "rust_marker": marker,
+        "sqlite_artifacts": artifacts,
+        "fence": fence,
+        "fence_basis": "ARTIFACT_PRESENT",
+        "fence_blank_reason": if unknown && !any {
+            Some("권한 표지 자리를 확인하지 못함 — 전환 여부를 모름")
+        } else {
+            Some("환경 변수로 고른 권한은 다른 프로세스의 것이라 보이지 않음 — 파일 표지만 판정")
+        },
+        "legacy_manifest": manifest,
+        "supervisors": supervisors,
+        "supervisors_blank_reason": if read.config.configured() { None } else { Some("러너 상태 폴더가 지정되지 않음") },
+    })
+}
+
+fn sections_block(importer: &Importer) -> Value {
+    let slot = &importer.sources.surface;
+    let Some(digest) = slot.outcome.loaded() else {
+        let reason = match &slot.outcome {
+            Outcome::Unreadable(reason) => reason.clone(),
+            _ => "표면 export 가 아직 없음".to_string(),
+        };
+        return json!({"export_generated_at": null, "rows": null, "counts": null, "blank_reason": reason});
+    };
+    let index: BTreeMap<String, Value> = digest
+        .section("section_health")
+        .map(|section| section.fields.clone().into_iter().collect())
+        .unwrap_or_default();
+    let mut rows: Vec<Value> = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (name, health) in &index {
+        let health_code = health.as_str().map(str::to_string);
+        *counts.entry(health_code.clone().unwrap_or_else(|| "UNKNOWN".to_string())).or_default() += 1;
+        let section = digest.section(name);
+        let as_of_raw = section.and_then(|s| s.as_of.as_ref()).and_then(Value::as_str);
+        let as_of = as_of_raw.and_then(parse_iso_text).and_then(rfc3339_micros);
+        rows.push(json!({
+            "name": name,
+            "health": health_code,
+            "as_of": as_of,
+            "as_of_blank_reason": match (as_of_raw, &as_of) {
+                (Some(raw), None) => Some(format!("구획 시각을 읽지 못함 — 원문 「{raw}」")),
+                (None, _) => Some("구획 시각 없음".to_string()),
+                _ => None,
+            },
+            "error_code": section.and_then(|s| s.error_code.clone()),
+            "blank_reason": section.and_then(|s| s.blank_reason.clone()),
+        }));
+    }
+    // Problems first (anything but LIVE), then by name — the order the page shows.
+    rows.sort_by(|a, b| {
+        let live = |row: &Value| row["health"].as_str() == Some("LIVE");
+        (live(a), a["name"].as_str()).cmp(&(live(b), b["name"].as_str()))
+    });
+    json!({
+        "export_generated_at": digest.generated_at_utc.as_ref().and_then(Value::as_str).and_then(parse_iso_text).and_then(rfc3339_micros),
+        "rows": rows,
+        "counts": counts,
+        "blank_reason": if index.is_empty() { Some("export 에 구획 건강 색인이 없음") } else { None },
+    })
+}
+
+fn completeness_block(reader: &SystemReader) -> Value {
+    let mut markets = Map::new();
+    for (market, _) in MARKETS {
+        let latest = reader
+            .completeness
+            .files
+            .iter()
+            .filter(|(name, _)| completeness_key(name).is_some_and(|(m, _)| m == market))
+            .next_back();
+        let value = match latest {
+            None => json!({
+                "file": null, "report_date": null, "report": null,
+                "status": null,
+                "blank_reason": format!("{} 완결성 리포트 산출이 아직 없음", if market == "KR" { "국장" } else { "미장" }),
+            }),
+            Some((name, file)) => match &file.outcome {
+                Outcome::Loaded(report) => json!({
+                    "file": name,
+                    "report_date": completeness_key(name).map(|(_, date)| date),
+                    "report": report,
+                    "status": null,
+                    "status_blank_reason": "리포트의 최신 관측 세션과 달력 최신 완료 세션의 대조는 표면에 거래 달력이 없어 하지 않음 — 산출 시각으로 판단",
+                    "blank_reason": null,
+                }),
+                other => json!({
+                    "file": name, "report_date": completeness_key(name).map(|(_, date)| date), "report": null,
+                    "status": null,
+                    "blank_reason": match other { Outcome::Unreadable(r) => r.clone(), _ => "읽지 못함".to_string() },
+                }),
+            },
+        };
+        markets.insert(market.to_string(), value);
+    }
+    json!({"dir": COMPLETENESS_REL, "markets": markets})
+}
+
+/// `ui.data_health.v1`.
+pub fn data_health(
+    reader: &SystemReader,
+    importer: &Importer,
+    read: &RuntimeRead,
+) -> ModelOutput {
+    let mut files = vec![
+        SourceFile {
+            name: "lake_d1",
+            path: format!("data/{LAKE_CANONICAL}/{BARS_DATASET}"),
+            mtime: None,
+            status: if reader.lake.values().any(|m| m.problem.is_some()) {
+                SourceStatus::Unreadable
+            } else if reader.lake.values().all(|m| m.summary.is_none()) {
+                SourceStatus::Missing
+            } else {
+                SourceStatus::Ok
+            },
+            blank_reason: reader
+                .lake
+                .values()
+                .filter_map(|m| m.problem.clone())
+                .reduce(|a, b| format!("{a} · {b}")),
+        },
+        reader.ingest.source_file("ingest_daily_logs", "일봉 적재 로그 폴더 없음"),
+        reader.completeness.source_file("data_completeness", "완결성 리포트 폴더 없음"),
+        reader.marker.source_file("rust_authority_marker", "Rust 권한 표지 없음 — 전환 전"),
+        reader.manifest.source_file("legacy_runtime_manifest", "legacy 러너 권한 기록 없음"),
+    ];
+    files.extend(read.files().into_iter().filter(|file| file.name == "health_stockctl" || file.path.ends_with("stock-stream.json")));
+    let gaps = vec![
+        gap("rust_logs", "Rust 서비스 로그 파일이 없음 — 감독기가 자식의 표준 오류를 자기 콘솔로 넘김"),
+        gap("lake_freshness", "D1 신선도 판정은 러너 몫 — 러너가 게시하는 준비 조건으로 봄"),
+    ];
+    let data = json!({
+        "lake": lake_block(reader),
+        "ingest": ingest_block(reader),
+        "collector": collector_block(read),
+        "authority": authority_block(reader, read),
+        "sections": sections_block(importer),
+        "completeness": completeness_block(reader),
+        "gaps": gaps,
+    });
+    ModelOutput {
+        data,
+        files,
+        volatile: &[],
+    }
+}
+
+/// `ui.log_tail.v1`.
+pub fn log_tail(reader: &SystemReader) -> ModelOutput {
+    let mut logs = vec![
+        reader.runner_log.to_value("legacy 러너", "legacy 러너 로그 없음"),
+        reader.discord_log.to_value("디스코드 표면", "디스코드 로그 없음"),
+    ];
+    let mut files = vec![
+        reader.runner_log.source_file("trade_runner_log", "legacy 러너 로그 없음"),
+        reader.discord_log.source_file("discord_bot_log", "디스코드 로그 없음"),
+    ];
+    for (market, tail) in &reader.ingest_tails {
+        let word = if *market == "KR" { "국장" } else { "미장" };
+        logs.push(tail.to_value(&format!("{word} 일봉 적재(최근 실행일)"), &format!("{word} 일봉 적재 로그 없음")));
+        files.push(tail.source_file(if *market == "KR" { "ingest_daily_kr_log" } else { "ingest_daily_us_log" }, "일봉 적재 로그 없음"));
+    }
+    let data = json!({
+        "logs": logs,
+        "line_cap": TAIL_LINES,
+        "masking": "비밀 이름 뒤의 값(6자 이상)은 *** 로 가림",
+        "gaps": [gap("rust_logs", "Rust 서비스 로그 파일이 없음 — 감독기가 자식의 표준 오류를 자기 콘솔로 넘김")],
+    });
+    ModelOutput {
+        data,
+        files,
+        volatile: &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_are_masked_like_the_legacy_reader() {
+        assert_eq!(redact("appkey=ABCDEFG123 next"), "appkey=*** next");
+        assert_eq!(redact("\"token\": \"abcdefgh\""), "\"token\": \"***\"");
+        assert_eq!(redact("Authorization : Bearer"), "Authorization : ***");
+        assert_eq!(redact("token=abc"), "token=abc", "shorter than six stays");
+        assert_eq!(redact("tokens=abcdefgh"), "tokens=abcdefgh", "not the word token");
+        assert_eq!(redact("my_secret=abcdefgh"), "my_secret=abcdefgh", "no word boundary");
+        assert_eq!(redact("price=123456 qty=10"), "price=123456 qty=10");
+        assert_eq!(redact("가격 password=hunter22,다음"), "가격 password=***,다음");
+    }
+
+    #[test]
+    fn an_ingest_log_names_its_last_run() {
+        let text = "2026-09-25T07:00:00Z [ingest_daily] start market=KR lake=x catch_up=False\n\
+                    2026-09-25T07:00:05Z [ingest_daily] 2026-09-24 bars exit=0\n\
+                    2026-09-25T07:00:09Z [ingest_daily] done market=KR exit=0 results={\"2026-09-24\": 0}\n\
+                    2026-09-25T08:00:00Z [ingest_daily] start market=KR lake=x catch_up=False\n";
+        let log = parse_ingest_log(text.as_bytes()).unwrap();
+        assert_eq!(log.lines, 4);
+        assert!(log.unfinished, "a start with no done after it");
+        let (_, exit, results) = log.last_done.unwrap();
+        assert_eq!(exit, Some(0));
+        assert_eq!(results, json!({"2026-09-24": 0}));
+        assert_eq!(ingest_log_key("US-2026-09-25.log"), Some(("US", "2026-09-25")));
+        assert_eq!(ingest_log_key("XX-2026-09-25.log"), None);
+    }
+}

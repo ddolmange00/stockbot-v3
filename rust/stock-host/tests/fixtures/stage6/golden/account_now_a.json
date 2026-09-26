@@ -1,0 +1,617 @@
+{
+  "data": {
+    "broker": {
+      "account_ref": "toss_acct_…aabb",
+      "authority": "READ_ONLY",
+      "blank_reason": null,
+      "name": "TOSS",
+      "observed_at": "2026-09-25T05:58:30.000000Z",
+      "position_count": 4,
+      "snapshot_id": "external_snapshot_0123456789abcdef01234567",
+      "stale_after_sec": 300,
+      "status": "LIVE"
+    },
+    "combined": {
+      "basis": "DISPLAY_ONLY",
+      "broker_totals": {
+        "blank_reason": null,
+        "daily_pnl_krw": "5900",
+        "daily_pnl_rate": "0.0031",
+        "market_krw": "1882000",
+        "pnl_krw": "41000",
+        "pnl_rate": "0.0222",
+        "purchase_krw": "1841000",
+        "source": "TOSS_OVERVIEW"
+      },
+      "capital": {
+        "blank_reason": "USD/KRW 환율이 없거나 6시간을 넘겨 USD 예수금을 원화로 환산하지 않습니다.",
+        "components": {
+          "cash_krw": "1500000",
+          "cash_usd": "250.75",
+          "cash_usd_krw": null,
+          "holdings_krw": "1882000"
+        },
+        "fx": {
+          "as_of": "2026-09-24T20:00:00.000000Z",
+          "pair": "USD/KRW",
+          "rate": "1390.10",
+          "status": "STALE"
+        },
+        "kst_date": "2026-09-25",
+        "nav_krw": null,
+        "observed_at": "2026-09-25T05:58:30.000000Z",
+        "status": "FX_UNUSABLE"
+      },
+      "capital_blank_reason": null
+    },
+    "curve": {
+      "basis": "KRW_CONVERTED_DISPLAY",
+      "blank_reason": null,
+      "flow_adjusted": null,
+      "flow_adjusted_blank_reason": "입금·출금을 뺀 시간가중 자본곡선은 생산자가 아직 만들지 않음 — 곡선의 오르내림에 입금이 섞여 있음",
+      "flows": [
+        {
+          "amount_krw": "150000",
+          "attribution_basis": "settlement_date",
+          "flow_id": "2026-09-24->2026-09-25#2",
+          "from_date": "2026-09-24",
+          "kind": "CAPITAL_DEPOSIT",
+          "to_date": "2026-09-25"
+        }
+      ],
+      "points": [
+        {
+          "blank_reason": null,
+          "date": "2026-09-24",
+          "fx_status": "OK",
+          "nav_krw": "3700000.50",
+          "status": "OK"
+        },
+        {
+          "blank_reason": "USD/KRW 환율이 없거나 6시간을 넘겨 USD 예수금을 원화로 환산하지 않습니다.",
+          "date": "2026-09-25",
+          "fx_status": "STALE",
+          "nav_krw": null,
+          "status": "FX_UNUSABLE"
+        }
+      ]
+    },
+    "fills": [
+      {
+        "amount": null,
+        "commission": "0.06",
+        "currency": "USD",
+        "filled_at": "2026-09-25T05:00:00.000000Z",
+        "local_date": "2026-09-25",
+        "market": "US",
+        "name": null,
+        "name_blank_reason": "종목명 사전에 NVDA 없음",
+        "order_id": "u3",
+        "order_type": "LIMIT",
+        "price": "140",
+        "quantity": "2",
+        "realized_pnl": "38.906666666667",
+        "realized_status": "REALIZED",
+        "settlement_date": null,
+        "side": "SELL",
+        "status": "FILLED",
+        "symbol": "NVDA",
+        "tax": "0"
+      },
+      {
+        "amount": null,
+        "commission": "150",
+        "currency": "KRW",
+        "filled_at": "2026-09-25T05:00:00.000000Z",
+        "local_date": "2026-09-25",
+        "market": "KR",
+        "name": "삼성전자",
+        "name_blank_reason": null,
+        "order_id": "o3",
+        "order_type": "LIMIT",
+        "price": "75000",
+        "quantity": "15",
+        "realized_pnl": "64395",
+        "realized_status": "REALIZED",
+        "settlement_date": null,
+        "side": "SELL",
+        "status": "FILLED",
+        "symbol": "005930",
+        "tax": "300"
+      },
+      {
+        "amount": null,
+        "commission": "0.03",
+        "currency": "USD",
+        "filled_at": "2026-09-24T15:30:00.000000Z",
+        "local_date": "2026-09-24",
+        "market": "US",
+        "name": null,
+        "name_blank_reason": "종목명 사전에 NVDA 없음",
+        "order_id": "u2",
+        "order_type": "LIMIT",
+        "price": "130.25",
+        "quantity": "1",
+        "realized_pnl": "9.693333333333",
+        "realized_status": "REALIZED",
+        "settlement_date": null,
+        "side": "SELL",
+        "status": "FILLED",
+        "symbol": "NVDA",
+        "tax": "0.01"
+      },
+      {
+        "amount": null,
+        "commission": "0",
+        "currency": "JPY",
+        "filled_at": "2026-09-24T01:00:00.000000Z",
+        "local_date": null,
+        "market": null,
+        "name": null,
+        "name_blank_reason": "통화 JPY — 시장을 정하지 않음",
+        "order_id": "x1",
+        "order_type": "LIMIT",
+        "price": "2500",
+        "quantity": "100",
+        "realized_pnl": null,
+        "realized_status": "OPEN_LOT",
+        "settlement_date": null,
+        "side": "BUY",
+        "status": "FILLED",
+        "symbol": "7203",
+        "tax": "0"
+      },
+      {
+        "amount": null,
+        "commission": "200",
+        "currency": "KRW",
+        "filled_at": "2026-09-24T00:30:00.000000Z",
+        "local_date": "2026-09-24",
+        "market": "KR",
+        "name": "SK하이닉스",
+        "name_blank_reason": null,
+        "order_id": "o6",
+        "order_type": "LIMIT",
+        "price": "150000",
+        "quantity": "2",
+        "realized_pnl": null,
+        "realized_status": "OPEN_LOT",
+        "settlement_date": null,
+        "side": "BUY",
+        "status": "FILLED",
+        "symbol": "000660",
+        "tax": "0"
+      },
+      {
+        "amount": null,
+        "commission": "0.05",
+        "currency": "USD",
+        "filled_at": "2026-09-23T14:00:00.000000Z",
+        "local_date": "2026-09-23",
+        "market": "US",
+        "name": null,
+        "name_blank_reason": "종목명 사전에 NVDA 없음",
+        "order_id": "u1",
+        "order_type": "LIMIT",
+        "price": "120.50",
+        "quantity": "3",
+        "realized_pnl": null,
+        "realized_status": "OPEN_LOT",
+        "settlement_date": null,
+        "side": "BUY",
+        "status": "FILLED",
+        "symbol": "NVDA",
+        "tax": "0"
+      },
+      {
+        "amount": null,
+        "commission": "110",
+        "currency": "KRW",
+        "filled_at": "2026-09-22T01:00:00.000000Z",
+        "local_date": "2026-09-22",
+        "market": "KR",
+        "name": "삼성전자",
+        "name_blank_reason": null,
+        "order_id": "o2",
+        "order_type": "LIMIT",
+        "price": "72000",
+        "quantity": "10",
+        "realized_pnl": null,
+        "realized_status": "OPEN_LOT",
+        "settlement_date": null,
+        "side": "BUY",
+        "status": "FILLED",
+        "symbol": "005930",
+        "tax": "0"
+      },
+      {
+        "amount": null,
+        "commission": "100",
+        "currency": "KRW",
+        "filled_at": "2026-09-21T01:00:00.000000Z",
+        "local_date": "2026-09-21",
+        "market": "KR",
+        "name": "삼성전자",
+        "name_blank_reason": null,
+        "order_id": "o1",
+        "order_type": "LIMIT",
+        "price": "70000",
+        "quantity": "10",
+        "realized_pnl": null,
+        "realized_status": "OPEN_LOT",
+        "settlement_date": null,
+        "side": "BUY",
+        "status": "FILLED",
+        "symbol": "005930",
+        "tax": "0"
+      },
+      {
+        "amount": null,
+        "commission": "50",
+        "currency": "KRW",
+        "filled_at": "2026-08-29T01:00:00.000000Z",
+        "local_date": "2026-08-29",
+        "market": "KR",
+        "name": "삼성전자",
+        "name_blank_reason": null,
+        "order_id": "o4",
+        "order_type": "LIMIT",
+        "price": "71000",
+        "quantity": "5",
+        "realized_pnl": null,
+        "realized_status": "UNMATCHED",
+        "settlement_date": null,
+        "side": "SELL",
+        "status": "FILLED",
+        "symbol": "005930",
+        "tax": "100"
+      }
+    ],
+    "fills_blank_reason": null,
+    "fills_total_count": 9,
+    "fills_truncated": false,
+    "gaps": [
+      {
+        "field": "live_quote",
+        "reason": "보유 종목 실시간 시세 구독 경로가 아직 없음 — 현재가·평가는 토스 관측 시각 값(장중 90초 · 장외 5분 주기)"
+      },
+      {
+        "field": "plan_review",
+        "reason": "체결의 계획 준수 복기는 아직 이 표면으로 옮기지 않음"
+      },
+      {
+        "field": "advice",
+        "reason": "보유 조언 · 손절·목표 직접 지정은 운영 명령 계약 뒤"
+      },
+      {
+        "field": "per_market_curve",
+        "reason": "시장별 일별 NAV 표본 없음 — 자본 표본은 원화 환산 합계만 저장"
+      },
+      {
+        "field": "combined_realized",
+        "reason": "국장·미장 실현 손익 합산 없음 — 환산 기준을 정한 생산자가 없음"
+      }
+    ],
+    "markets": {
+      "KR": {
+        "cash": {
+          "amount": "1500000",
+          "blank_reason": null,
+          "currency": "KRW"
+        },
+        "currency": "KRW",
+        "holdings": [
+          {
+            "avg_price": "72000",
+            "commission": "300",
+            "currency": "KRW",
+            "daily_pnl": "2500",
+            "daily_rate": "0.0067",
+            "execution_authority": "ADVISORY_ONLY",
+            "last_price": "75500",
+            "market": "KR",
+            "market_value": "377500",
+            "market_value_after_cost": "377200",
+            "name": "삼성전자",
+            "ownership": "MANUAL_EXTERNAL",
+            "pnl": "17500",
+            "pnl_after_cost": "17200",
+            "pnl_rate": "0.0486",
+            "pnl_rate_after_cost": "0.0478",
+            "position_id": "external_pos_005930",
+            "price_as_of": "2026-09-25T05:58:30.000000Z",
+            "purchase_amount": "360000",
+            "quantity": "5",
+            "symbol": "005930",
+            "tax": null,
+            "weight": "0.173683",
+            "weight_basis": "MARKET_NAV",
+            "weight_blank_reason": null
+          },
+          {
+            "avg_price": "150000",
+            "commission": "200",
+            "currency": "KRW",
+            "daily_pnl": "-1000",
+            "daily_rate": "-0.0034",
+            "execution_authority": "ADVISORY_ONLY",
+            "last_price": "148000",
+            "market": "KR",
+            "market_value": "296000",
+            "market_value_after_cost": "295800",
+            "name": "SK하이닉스",
+            "ownership": "MANUAL_EXTERNAL",
+            "pnl": "-4000",
+            "pnl_after_cost": "-4200",
+            "pnl_rate": "-0.0133",
+            "pnl_rate_after_cost": "-0.014",
+            "position_id": "external_pos_000660",
+            "price_as_of": "2026-09-25T05:58:30.000000Z",
+            "purchase_amount": "300000",
+            "quantity": "2",
+            "symbol": "000660",
+            "tax": null,
+            "weight": "0.136186",
+            "weight_basis": "MARKET_NAV",
+            "weight_blank_reason": null
+          }
+        ],
+        "holdings_blank_reason": null,
+        "market": "KR",
+        "realized": {
+          "blank_reason": null,
+          "currency": "KRW",
+          "periods": {
+            "month": {
+              "amount": "64395",
+              "blank_reason": null,
+              "fill_count": 4,
+              "realized_count": 1,
+              "start": "2026-09-01",
+              "through": "2026-09-25",
+              "unmatched_sells": 0
+            },
+            "today": {
+              "amount": "64395",
+              "blank_reason": null,
+              "fill_count": 1,
+              "realized_count": 1,
+              "start": "2026-09-25",
+              "through": "2026-09-25",
+              "unmatched_sells": 0
+            },
+            "week": {
+              "amount": "64395",
+              "blank_reason": null,
+              "fill_count": 4,
+              "realized_count": 1,
+              "start": "2026-09-21",
+              "through": "2026-09-25",
+              "unmatched_sells": 0
+            },
+            "year": {
+              "amount": "64395",
+              "blank_reason": null,
+              "fill_count": 5,
+              "realized_count": 1,
+              "start": "2026-01-01",
+              "through": "2026-09-25",
+              "unmatched_sells": 1
+            }
+          },
+          "today": "2026-09-25",
+          "tz_basis": "MARKET_LOCAL",
+          "unstamped": 0
+        },
+        "totals": {
+          "commission": "500",
+          "daily_pnl": "1500",
+          "excluded_count": 0,
+          "excluded_reason": null,
+          "holding_count": 2,
+          "market_value": "673500",
+          "market_value_after_cost": "673000",
+          "nav": "2173500",
+          "nav_basis": "CASH_PLUS_HOLDINGS",
+          "nav_blank_reason": null,
+          "pnl": "13500",
+          "pnl_after_cost": "13000",
+          "pnl_rate": "0.020455",
+          "purchase": "660000"
+        },
+        "totals_blank_reason": null
+      },
+      "US": {
+        "cash": {
+          "amount": "250.75",
+          "blank_reason": null,
+          "currency": "USD"
+        },
+        "currency": "USD",
+        "holdings": [
+          {
+            "avg_price": "210.10",
+            "commission": "0.10",
+            "currency": "USD",
+            "daily_pnl": "3.20",
+            "daily_rate": "0.0037",
+            "execution_authority": "ADVISORY_ONLY",
+            "last_price": "215.55",
+            "market": "US",
+            "market_value": "862.20",
+            "market_value_after_cost": "862.10",
+            "name": "Apple",
+            "ownership": "MANUAL_EXTERNAL",
+            "pnl": "21.80",
+            "pnl_after_cost": "21.70",
+            "pnl_rate": "0.0259",
+            "pnl_rate_after_cost": "0.0258",
+            "position_id": "external_pos_AAPL",
+            "price_as_of": "2026-09-25T05:58:30.000000Z",
+            "purchase_amount": "840.40",
+            "quantity": "4",
+            "symbol": "AAPL",
+            "tax": "0.02",
+            "weight": "0.774698",
+            "weight_basis": "MARKET_NAV",
+            "weight_blank_reason": null
+          }
+        ],
+        "holdings_blank_reason": null,
+        "market": "US",
+        "realized": {
+          "blank_reason": null,
+          "currency": "USD",
+          "periods": {
+            "month": {
+              "amount": "48.6",
+              "blank_reason": null,
+              "fill_count": 3,
+              "realized_count": 2,
+              "start": "2026-09-01",
+              "through": "2026-09-25",
+              "unmatched_sells": 0
+            },
+            "today": {
+              "amount": "38.906666666667",
+              "blank_reason": null,
+              "fill_count": 1,
+              "realized_count": 1,
+              "start": "2026-09-25",
+              "through": "2026-09-25",
+              "unmatched_sells": 0
+            },
+            "week": {
+              "amount": "48.6",
+              "blank_reason": null,
+              "fill_count": 3,
+              "realized_count": 2,
+              "start": "2026-09-21",
+              "through": "2026-09-25",
+              "unmatched_sells": 0
+            },
+            "year": {
+              "amount": "48.6",
+              "blank_reason": null,
+              "fill_count": 3,
+              "realized_count": 2,
+              "start": "2026-01-01",
+              "through": "2026-09-25",
+              "unmatched_sells": 0
+            }
+          },
+          "today": "2026-09-25",
+          "tz_basis": "MARKET_LOCAL",
+          "unstamped": 0
+        },
+        "totals": {
+          "commission": "0.1",
+          "daily_pnl": "3.2",
+          "excluded_count": 0,
+          "excluded_reason": null,
+          "holding_count": 1,
+          "market_value": "862.2",
+          "market_value_after_cost": "862.1",
+          "nav": "1112.95",
+          "nav_basis": "CASH_PLUS_HOLDINGS",
+          "nav_blank_reason": null,
+          "pnl": "21.8",
+          "pnl_after_cost": "21.7",
+          "pnl_rate": "0.02594",
+          "purchase": "840.4"
+        },
+        "totals_blank_reason": null
+      }
+    },
+    "other_holdings": [
+      {
+        "avg_price": "2500",
+        "commission": "100",
+        "currency": "JPY",
+        "daily_pnl": "500",
+        "daily_rate": "0.0019",
+        "execution_authority": "ADVISORY_ONLY",
+        "last_price": "2600",
+        "market": "JP",
+        "market_value": "260000",
+        "market_value_after_cost": "259900",
+        "name": "Toyota",
+        "ownership": "MANUAL_EXTERNAL",
+        "pnl": "10000",
+        "pnl_after_cost": "9900",
+        "pnl_rate": "0.04",
+        "pnl_rate_after_cost": "0.0396",
+        "position_id": "external_pos_7203",
+        "price_as_of": "2026-09-25T05:58:30.000000Z",
+        "purchase_amount": "250000",
+        "quantity": "100",
+        "symbol": "7203",
+        "tax": null
+      }
+    ],
+    "other_holdings_blank_reason": null,
+    "plan": {
+      "blank_reason": null,
+      "entry_reviews": [
+        {
+          "buy_score": 71.5,
+          "buy_score_frozen_at": "2026-09-21T01:00:05.000000Z",
+          "buy_score_grade": "B+",
+          "buy_score_horizon": "SWING",
+          "buy_score_status": "FROZEN",
+          "entry_avg": "70000",
+          "entry_qty": "10",
+          "entry_style": "BREAKOUT",
+          "first_seen_at": "2026-09-21T01:00:00.000000Z",
+          "market": "KR",
+          "name": "삼성전자",
+          "position_id": "external_pos_005930",
+          "scale_in_count": 1,
+          "stock_score": 64.0,
+          "stock_score_grade": "B",
+          "stock_score_status": "SCORED",
+          "symbol": "005930"
+        }
+      ]
+    },
+    "row_defects": [
+      {
+        "key": "zz_stray.json",
+        "reason": "order_id 없음 — 원장 행이 아님",
+        "table": "toss_orders"
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "toss_snapshot",
+      "path": "data/state/external_broker_snapshot.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "toss_orders",
+      "path": "data/state/toss_orders",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "toss_capital_samples",
+      "path": "data/learning/capital_samples",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "toss_capital_flows",
+      "path": "data/learning",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "toss_entry_reviews",
+      "path": "data/state/toss_entry_reviews",
+      "status": "OK"
+    }
+  ]
+}

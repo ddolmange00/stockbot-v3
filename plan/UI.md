@@ -1189,7 +1189,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - `lots[]` = `open_positions` 그 계좌(`position_id · instrument_id · symbol · name · qty · avg_price · strategy · package_version · scenario_id · scenario_revision · opened_at · updated_at · state_revision`).
   - `reservations[]` = `capital_reservations` 진행 상태(`REQUESTED`·`PREPARED`·`SUBMITTING`·`BROKER_ACK`·`PARTIAL`·`UNKNOWN`·`RECOVERY_LOCK`) · `pending_buys[]` · `open_orders[]`(러너가 믿는 주문, 종결 제외) — 현금 판독의 근거.
   - `orders[]` = `execution.sqlite orders` 그 계좌 최근 50(`order_id · intent_id · instrument_id · side · order_kind · qty · filled_qty · limit_price · state · execution_mode · submitted_at · updated_at`) · `fills[]` = `fills` 최근 100(`fill_id · order_id · instrument_id · side · qty · price · fee · attribution · occurred_at`).
-  - 계좌 페이지(§5.5)의 Toss 실계좌 칸(AC1 평가·예수금 · AC3 성장 곡선 · AC5 계획 준수)은 Rust 표면에 조회 모델이 없다 → `gaps` "Toss 실계좌 조회 모델 없음". Shadow 장부는 "Shadow 가상 장부 — 브로커 계좌 아님 · 주문 없음" 머리 아래 따로 그리고 실계좌 숫자와 섞지 않는다. **2026-09-26 대표님 결정: Shadow 장부 절은 자동매매 · 포트폴리오로 옮겼다(§18) — 계좌 페이지는 §5.5 Toss 실계좌만. 이 모델의 `gaps.broker_account` 사유 문구("이 절은 Shadow 가상 장부")는 옛 배치를 말한다 — 계좌 모델을 새로 짓는 단계 6 에서 바꾼다.**
+  - 계좌 페이지(§5.5)의 Toss 실계좌 칸(AC1 평가·예수금 · AC3 성장 곡선 · AC5 계획 준수)은 Rust 표면에 조회 모델이 없다 → `gaps` "Toss 실계좌 조회 모델 없음". Shadow 장부는 "Shadow 가상 장부 — 브로커 계좌 아님 · 주문 없음" 머리 아래 따로 그리고 실계좌 숫자와 섞지 않는다. **2026-09-26 대표님 결정: Shadow 장부 절은 자동매매 · 포트폴리오로 옮겼다(§18) — 계좌 페이지는 §5.5 Toss 실계좌만. 이 모델의 `gaps.broker_account` 사유는 단계 6 에서 "이 장부는 Shadow 가상 장부 — Toss 실계좌는 계좌 페이지에 따로"로 바꿨다. Toss 실계좌는 §20 `ui.account.v1`.**
 - `ui.runtime_health.v1` — `runtime_source · supervisors[] · services[] · leases[] · generations[] · alerts[] · packages · gaps[]`.
   - `supervisors[]` = 폴더마다 `health/stockctl.json`: `state_dir · status(OK|MISSING|UNREADABLE|STALE) · phase · pid · started_at · observed_at · health_stale_after_ms · legacy_daemon_detected · legacy_autostart_detected · legacy_scan_incomplete · services[] · fault · blank_reason`. `observed_at` 나이가 `health_stale_after_ms` 를 넘으면 `STALE`(감독기가 멈추면 문서가 "가동 중"인 채 굳는다 — 그대로 믿지 않는다).
   - `services[]` = 폴더마다 그 밖의 `health/*.json`: `state_dir · service · status · supervisor{pid, running, restarts, started_at, last_snapshot_at, observed_at, health_stale, exit_code, fault}` · 자식 자기 보고(스냅샷 원문에서) `lifecycle_state · fenced · fault · execution_connected · broker_truth_healthy · broker_write_capable · new_risk_blocked · dirty_restart · host_safety_verified · release_identity · missing[] · unacked_frames · clock{status, healthy, offset_ns, skew_budget_ns, sync_fault}` · `blank_reason`. 감독기 문서가 낡았으면 자식 문서도 `STALE`. 수집기 문서가 없으면 `gaps` "수집기(stock-stream)는 감독기가 상태를 게시하지 않음".
@@ -1209,7 +1209,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 - Z1 = `ui.safety.v1`(모드·러너·셸 경보) + 그 시장 `control`(KILL·진입 정지) + `runtime_source`(NOT_READY 사유). Z2 = `account`·`today`·`positions` 수·`waiting` 수(없는 손익 칸은 계약 공백). Z3 = `lanes`(역 = 커널 어휘, 이름은 사전). Z4 = `waiting`. Z5 = `positions`(가격 사다리 = 손절(최초→현재)·평단·기준가). Z6 = `no_trade`. Z7 = `timeline`. Z8 = `gaps.sleeve_performance` + `tape` 한 줄. P-10 = `ui.runtime_health.v1` 서비스·시계·임대 + 그 시장 `control`.
 - 국장·미장 탭은 같은 배치·같은 깊이(시장 값만 다름). 미장 배포가 없으면 `account: null` + 사유 · `runtime_source` 사유로 같은 배치를 유지한다.
-- 계좌 페이지 = [국장 · 미장] 토글(합산은 환율 생산자 없음 = 계약 공백) · Toss 실계좌 칸 계약 공백. Shadow 가상 장부 절(판독줄 · 보유 · 예약·대기 매수 · 주문 · 체결)은 2026-09-26 대표님 결정으로 자동매매 · 포트폴리오에 있다(§18) — 계좌 페이지에는 그 자리를 가리키는 한 줄만.
+- 계좌 페이지 = [국장 · 미장 · 합산(환산 명시)] 토글 · Toss 실계좌(§20 `ui.account.v1`, 단계 6). Shadow 가상 장부 절(판독줄 · 보유 · 예약·대기 매수 · 주문 · 체결)은 2026-09-26 대표님 결정으로 자동매매 · 포트폴리오에 있다(§18) — 계좌 페이지에는 그 자리를 가리키는 한 줄만.
 - 시스템 상태 탭 = 감독기·서비스 램프 행렬 + 시계·임대·세대 · 패키지 칸 · 요청·알림 탭 = `alerts` + legacy 조치 요청(`ui.safety.v1.owner_requests`). 데이터·로그 탭은 이 단계 밖(단계 6).
 
 구현 반영(2026-09-26):
@@ -1415,3 +1415,81 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 지평 점수·슬리브 신호의 저장(Python 분석 워커가 정본에 저장하거나 Rust 연구 모델이 생산) — 그 전까지 A3 규칙 기반 칸은 공백 줄.
 - 관계망·섹터 동료 모델(지도·자료실 단계) · 러너 후보 등급 · 시나리오 개정 이력 · 평가 요청 상태(명령 단계) · Toss 실계좌 보유.
 - 국장 기술지표·컨센서스·투자자 흐름·신용잔고(정본에 생산자 사유가 있고 칸에 그대로 보인다 — §8 패리티 표와 같은 공백).
+
+## 20 단계 6 계약 — 계좌(Toss 실계좌) · 시스템 데이터·로그 · 스택 가동 판정 (정본: 이 절 · 2026-09-26)
+
+> 끝 조건(§13 단계 6): 계좌 5초 폴링 제거 · 시스템 36초 경로 제거. 세 모델 모두 임포터 틱(기본 1초)에 **바뀐 파일만** 다시 읽어 물질화하고, 내용이 바뀔 때만 게시·`/ws/v1` invalidate 한다 — 화면은 주기 조회를 하지 않는다(§14 의 스트림 끊김 대비 15초 재조회만 남는다). 요청 때 조립 0. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 상속한다. 쓰기·브로커 호출·env 파일 읽기 0.
+> 2026-09-26 대표님 결정: Shadow 가상 장부는 계좌에서 자동매매 · 포트폴리오로 옮긴다(단계 5 작업자 몫). 계좌 페이지는 Toss 실계좌만 남는다.
+
+| 주소 | 조회 모델 | 원천(`source.kind`) | 쓰는 곳 | topic |
+|---|---|---|---|---|
+| `GET /api/v1/account` | `ui.account.v1` | `LEGACY_IMPORT` | 계좌 AC1–AC5 | `account` |
+| `GET /api/v1/system/data` | `ui.data_health.v1` | `LEGACY_IMPORT`(lake · 상태 파일 · 러너 감독 문서) | 시스템 · 데이터 | `data_health` |
+| `GET /api/v1/system/logs` | `ui.log_tail.v1` | `LEGACY_IMPORT` | 시스템 · 로그 | `system_logs` |
+| `GET /api/v1/stack/health` | — (봉투 아님) | 러너 감독 문서 | orca 커맨더 센터(HTTP 상태만 읽음) | — |
+
+### `ui.account.v1` — "브로커에 실제로 무엇이 있나"(§5.5)
+
+원천(생산자 = 자격 격리 Toss 폴러 `scripts/ops/toss_position_poller.py` + 무키 소비자 `toss_snapshot_consumer.py`, 파일만 읽는다):
+
+| 파일 | 읽는 것 |
+|---|---|
+| `data/state/external_broker_snapshot.json`(`external_broker_snapshot.v1`) | 보유 · 예수금(`cash.krw`·`cash.usd`) · 토스 원화 개요(`totals`) · 관측 시각 · 가명 계좌 id |
+| `data/state/toss_orders/*.json`(`toss_order.v1`) | 체결 · 실현 손익(선입선출) |
+| `data/state/toss_entry_reviews/*.json` | 진입 때 얼린 검토(AC5) |
+| `data/learning/capital_samples/*.json`(`capital_snapshot.v1`) | 원화 환산 NAV 일별 표본(AC3 · 합산) |
+| `data/learning/capital_flows[-<날짜>].jsonl`(`capital_flow.v1`) | 입금·출금 사건(날짜쌍당 최신 revision) |
+
+규칙:
+
+- **시장별 계좌**(STRATEGY §1): `markets.KR` = 국장 보유 + `KRW` 예수금 + 원화 합계, `markets.US` = 미장 보유 + `USD` 예수금 + USD 합계. 시장 계좌 NAV = 그 통화 예수금 + 그 시장 보유 평가(`nav_basis: "CASH_PLUS_HOLDINGS"`). 통화가 시장 통화와 다른 보유 행은 합계·비중에서 빼고 `excluded_count`·`excluded_reason`. KR·US 밖 시장 행은 `other_holdings`(합산 보기에만).
+- **합산은 표시용**(`combined.basis: "DISPLAY_ONLY"`): 토스가 환산한 원화 개요(`broker_totals`, 토스 값 그대로)와 소비자가 만든 자본 스냅샷(`capital` — `nav_krw`·구성·`fx{pair, rate, as_of, status}`·상태·사유). 표면은 환산하지 않는다. 국장·미장 실현 손익 합산은 없음(`gaps.combined_realized`).
+- **신선도는 생산자 규칙**: 스냅샷 관측 뒤 300초(`EXTERNAL_BROKER_STALE_AFTER_SECONDS`)를 넘으면 `broker.status = STALE` + 사유, `source.files` 의 스냅샷도 `STALE`. 행은 진단용으로 그대로 보인다. 파일 없음 = `NOT_WIRED`(보유·예수금·합계 `null` + 사유), 계약 불일치 = `BROKEN`(부분 판독 없음 — legacy 레인과 같다).
+- **실현 손익 = legacy 선입선출 규칙**(`toss_account_ledger.annotate_realized_order_pnl`의 Rust 이식): `(종목, 통화)` 별 선입선출, 매수 수수료는 로트 수량 비례, 매도 수수료·세금은 매칭 수량 비례. 결과 어휘 `REALIZED · PARTIAL_MATCH · UNMATCHED · OPEN_LOT · NOT_APPLICABLE`(+ 10진 범위 초과 `OUT_OF_RANGE`, 0 으로 두지 않음). 파이썬 `Decimal`(28자리) 대신 소수 12자리 고정소수(절반은 짝수) — 같은 입력의 차이 1e-12 이하를 대조 테스트가 확인한다. 체결 시각 = `filled_at`, 없으면 `ordered_at`, 시간대 없는 값은 KST(`order_stamp`).
+- **기간 = 그 시장 현지 날짜**(국장 Asia/Seoul · 미장 America/New_York, `tz_basis: "MARKET_LOCAL"`): 오늘 · 이번 주(ISO 주) · 이번 달 · 올해, 창마다 따로 판정(`start`·`through`). 기간 창의 경계는 서버가 준다 — 화면의 체결 기간 선택도 이 값으로 거른다.
+- 금액은 토스 문자열 그대로(지수 표기 포함 원문), 서버가 더한 합계·비율은 서버 10진 문자열(비율은 소수 6자리). 가명 계좌 id 는 끝 네 자리만(`toss_acct_…abcd`) — 원 계좌번호는 이 파일들에 없다.
+
+필드:
+
+- `broker{name:"TOSS", authority:"READ_ONLY", status(LIVE|STALE|NOT_WIRED|BROKEN), observed_at, snapshot_id, account_ref, stale_after_sec, position_count, blank_reason}`.
+- `markets{KR|US:{market, currency, holdings[]|null, holdings_blank_reason, cash{amount, currency, blank_reason}, totals{holding_count, excluded_count, excluded_reason, purchase, market_value, market_value_after_cost, pnl, pnl_after_cost, pnl_rate, daily_pnl, commission, nav, nav_basis, nav_blank_reason}|null, totals_blank_reason, realized{currency, tz_basis, today, periods{today|week|month|year:{amount, start, through, fill_count, realized_count, unmatched_sells, blank_reason}}|null, unstamped, blank_reason}}}`.
+  - 보유 행 = `position_id · symbol · name · market · currency · quantity · avg_price · last_price · price_as_of · purchase_amount · market_value · market_value_after_cost · pnl · pnl_after_cost · pnl_rate · pnl_rate_after_cost · daily_pnl · daily_rate · commission · tax · ownership · execution_authority · weight · weight_basis:"MARKET_NAV" · weight_blank_reason`. 비율은 분수(0.0486 = 4.86%).
+- `other_holdings[]` · `fills[]`(늦은 순 100, 같은 시각이면 id 역순) = `order_id · market(KRW→KR · USD→US · 그 밖 null) · symbol · name · name_blank_reason · side · order_type · status · quantity(체결 수량) · price · amount · commission · tax · currency · filled_at · local_date · settlement_date · realized_pnl · realized_status` · `fills_total_count` · `fills_truncated` · `fills_blank_reason`(주문 원장 폴더가 없으면 "모름" — 0건과 구별).
+- `combined{basis, broker_totals{purchase_krw, market_krw, pnl_krw, pnl_rate, daily_pnl_krw, daily_pnl_rate, source:"TOSS_OVERVIEW", blank_reason}, capital{kst_date, observed_at, status, nav_krw, components, fx, blank_reason}|null, capital_blank_reason}`.
+- `curve{basis:"KRW_CONVERTED_DISPLAY", points[{date, nav_krw, status, fx_status, blank_reason}], flows[{flow_id, kind, amount_krw, from_date, to_date, attribution_basis}], flow_adjusted:null, flow_adjusted_blank_reason, blank_reason}` — 입금 보정(시간가중) 곡선은 생산자가 없다(STRATEGY §1 "자본곡선 flow 조정은 미구현"); 곡선의 오르내림에 입금이 섞여 있음을 사유로 싣는다.
+- `plan{entry_reviews[{position_id, symbol, name, market, first_seen_at, entry_qty, entry_avg, scale_in_count, entry_style, buy_score, buy_score_grade, buy_score_status, buy_score_horizon, buy_score_frozen_at, stock_score, stock_score_grade, stock_score_status}], blank_reason}` — 생산자가 진입 때 얼린 값 그대로.
+- `gaps[]` = `live_quote`(보이는 종목 실시간 시세 구독 경로 없음 — 현재가·평가는 토스 관측 시각 값) · `plan_review`(체결의 계획 준수 복기 미이관) · `advice`(보유 조언·손절·목표 지정은 명령 계약 뒤) · `per_market_curve`(시장별 일별 NAV 표본 없음) · `combined_realized`. `row_defects[{table, key, reason}]`(주문 폴더의 원장 행이 아닌 파일).
+
+화면(§5.5): 상단 토글 [국장 · 미장 · 합산(환산 명시)] · AC1 판독줄(동기화 상태 → 그 시장 NAV·예수금·보유 평가·평가손익·오늘 손익 → 오늘/이번 주/이번 달/올해 실현, 합산 보기 = 토스 원화 개요 + 자본 스냅샷 NAV·USD/KRW, "표시용" 문장) · AC2 보유(행 이름 = P-01, 비중 = 시장 계좌 NAV 대비) · AC3 성장 곡선(원화 환산 NAV 스파크라인 + 입출금 + 입금 보정 공백 줄) · AC4 체결(기간 칩 = 서버 창) · AC5 진입 검토 + 복기·조언 공백. 화면 표기는 통화 최소 단위(원 정수 · USD 둘째 자리) 반올림과 분수 → 백분율 글자뿐(원값은 툴팁).
+
+### `ui.data_health.v1` — 시스템 · 데이터(§5.6, 옛 `/api/progress` data_health 36초 경로 대체)
+
+- `lake{root, markets{KR|US:{partition, status(OK|MISSING|UNREADABLE), generation, schema_version, committed_at, rows, quarantined[], latest_date, latest_rows, latest_instruments, dates[{date, rows, instruments}](최근 5), coverage[{date, sources[{source_id, scope}], no_trade, missing}](최근 5), coverage_blank_reason, malformed_lineage, blank_reason}}, freshness:null, freshness_blank_reason}` — `bars` D1 파티션의 이번 달(없으면 지난달) 커밋 세대를 committed-bars 판독기로 읽는다(세대가 바뀔 때만). 날짜 = 행 `ts_ns` 의 시장 현지 날짜. 수집 표지 = 생성 계보의 `coverage:D1:…` · `bar-status:D1:<날짜>:NO_TRADE|MISSING:<id>`(`composition/lake_daily.rs`). **D1 신선도 판정은 러너 몫**(거래 세션 분 예산 — 표면에 거래 달력이 없다) → `freshness: null` + 사유, 화면은 러너 서비스 준비 조건을 가리킨다.
+- `ingest{dir, markets{KR|US:{latest_file, file_date, modified_at, started_at, finished_at, exit, results(생산자 원문), unfinished, last_line(가림), last_line_at, lines, files[{file, date, bytes, modified_at, status}](최근 7), blank_reason}}}` — `data/state/logs/ingest_daily/<M>-<날짜>.log`(`scripts/ops/ingest_daily.py`): 마지막 `start` · `done … exit=N results=…` 줄. 시작 뒤 끝남 줄이 없으면 `unfinished: true`("도는 중이거나 끊김" — 둘을 가르지 않는다).
+- `collector{rows[{state_dir, status, supervisor{running, pid, restarts, last_snapshot_at, health_stale}, lifecycle_state, collector_state, markets, session, next_session, overlapping_session, calendar_unknown, demand, hot, wire, rows_committed, quote_rows_committed, fault, blank_reason}], blank_reason}` — 각 `--runtime-state` 의 `health/stock-stream.json` 스냅샷(`CollectorSnapshot`) 원문.
+- `authority{root:"data/state", rust_marker{present, valid, state_directory, blank_reason}, sqlite_artifacts[{name, present}], fence(RUST|PYTHON_LEGACY|null), fence_basis:"ARTIFACT_PRESENT", fence_blank_reason, legacy_manifest{present, schema, mode, pid, boot_id, desired_state, generation, updated_at, blank_reason}, supervisors[{state_dir, status, legacy_daemon_detected, legacy_autostart_detected, legacy_scan_incomplete, attestation, daemons, candidates, autostart, errors, blank_reason}], supervisors_blank_reason}` — 울타리 판정 = 파이썬 `legacy_retirement._artifact_present` 와 같은 규칙(권한 폴더에 `rust-authority.v1`·`runtime.sqlite`·`execution.sqlite` 중 하나라도 있으면 `RUST`). SQLite 는 열지 않고 존재만 본다. 환경 변수 선택은 다른 프로세스 것이라 보이지 않음을 사유로 싣는다. `attestation` = `stockctl health` 의 봉인 표기(`not_needed`·`matched(N)`·`absent(N unread)`·`mismatch`·`unknown`).
+- `sections{export_generated_at, rows[{name, health, as_of, as_of_blank_reason, error_code, blank_reason}], counts{health: n}, blank_reason}` — export 의 `section_health` + 각 구획 머리. 서버가 LIVE 아닌 행을 먼저 정렬(화면 "문제 먼저, 정상 접힘").
+- `completeness{dir, markets{KR|US:{file, report_date, report{generated_at, window{sessions_requested, sessions_observed, calendar_latest_session, baseline_session}, summary(원문), axes_without_producer[], axes[{id, stage, source, status, reason, fill_rate, attempted, filled, freshness_status, last_seen_at}], errors}|null, status:null, status_blank_reason, blank_reason}}}` — 최신 `data/learning/data_completeness/<M>_<날짜>.json`. 리포트 낡음(관측 최신 세션 < 달력 최신 완료 세션) 판정은 달력이 필요해 `status: null` + 사유.
+- `gaps[]` = `rust_logs`(Rust 서비스 로그 파일 없음 — 감독기가 자식 표준 오류를 자기 콘솔로 넘김) · `lake_freshness`. 시계 건강은 이미 `ui.runtime_health.v1.services[].clock`(러너 자기 보고)에 있어 화면이 그 모델을 같이 받는다(새 필드 없음).
+
+### `ui.log_tail.v1` — 시스템 · 로그(§5.6, 옛 `/api/dev/logs` 대체)
+
+- `logs[{id, label, path, status, bytes, modified_at, from_offset, lines[]|null, blank_reason}]` · `line_cap`(200) · `masking` · `gaps[]`. 로그 = `logs/trade_runner.log` · `logs/discord_bot.log`(legacy 화이트리스트와 같다) · 시장별 최신 `ingest_daily` 로그. 파일이 바뀔 때 끝 64KB 만 열어 읽고 곧 닫는다(첫 줄이 잘렸으면 버림, `from_offset`), 마지막 200줄. 비밀 가림 = `dev_reader._redact` 이식(비밀 이름 `key[:=]값` 의 6자 이상 값 → `***`).
+- 화면: 프로세스 칩 · 고정폭 꼬리 · 글자 검색(보이는 줄 거르기) · 오류 모양 줄 강조 · 맨 아래 따라가기 토글.
+
+### `GET /api/v1/stack/health` — 스택 가동 판정(orca 커맨더 센터)
+
+- `200` 은 **`stockctl health` 가 초록일 때만**: 같은 판정 함수(`supervisor::stack::stack_report` — `bin/stockctl.rs` 에서 라이브러리로 옮긴 그대로, `stockctl health` 도 이것을 부른다)를 모든 `--runtime-state` 폴더에 적용한다 — `stockctl.owner.json` 의 감독기 프로세스가 살아 있고, `stockctl.json` 이 자기 `health_stale_after_ms` 안으로 신선 · 단계 `SERVING` · legacy 데몬·자동 시작 없음 · `legacy_scan_incomplete: false`(없으면 불완전), 러너·집행 `STARTING|RECOVERING|READY` + 집행 연결, 표면 `STARTING`, 수집기(감독기 `services` 에 있으면) `STARTING` + `IDLE|STREAMING`, 자식마다 실행 중 · `health_stale` 아님.
+- 그 밖은 `503` + `{"ok":false, "observed_at", "reason":"<폴더>: <문서> <상태>, …", "deployments":[{state_dir, ok, rows[{document, status, detail}]}]}` — 러너 폴더 미지정 · 문서 없음·못 읽음·낡음 · 자식 하나라도 비가동. 없는 것을 통과로 보지 않는다. 요청 때 읽고(문서 + 읽기 전용 프로세스 조회 1회), 캐시하지 않는다(`Cache-Control: no-store`).
+- 골든 `stack_health_cases.json`: 가동 = 200 · 러너 `DRAINING` = 503 · 감독기 문서 낡음 = 503 · 수집기 문서 없음 = 503(Windows — 감독기 신원이 실제 프로세스 조회).
+
+구현 반영(2026-09-26):
+
+- 새 원천은 §14 `SourceId` 표에 넣지 않았다(건강 모델 원천 목록 불변) — `surface_http/filecache.rs` 가 같은 규칙(바뀐 파일만 · 통째로 읽고 닫은 뒤 파싱 · 공유 위반은 이전 값 유지)으로 읽는다.
+- 체결 기간을 KST 로 자르던 legacy(`_period_bucket`)와 달리 시장 현지 날짜로 자른다 — 미장 한 세션이 KST 이틀로 갈리지 않게(§16 "시장 현지 날짜는 서버가 판정"). legacy 는 이번 ISO 주에 든 지난달 날을 "이번 달"에도 넣었다 — 창마다 따로 판정해 고쳤다. legacy 데스크는 최근 500 주문만 선입선출했다 — 원장 전체를 쓴다.
+- 보유 종목의 실시간 시세 덧씌우기(legacy `apply_live_quotes_to_lane`)는 옮기지 않았다 — 값은 토스 관측 시각 값(장중 90초 · 장외 5분 주기)이고 `gaps.live_quote` 로 말한다. 보이는 종목만 구독하는 시세 스트림이 생기면 그때 붙인다.
+
+백엔드 공백(lead 로):
+
+- 시장별 일별 NAV 표본(자본 표본이 원화 환산 합계만 저장) · 입금 보정 자본곡선(STR-1 잔여) · 체결의 계획 준수 복기(`build_plan_review`) 이관 · 보유 조언(명령 계약 뒤) · 보이는 종목 시세 구독.
+- Rust 서비스 로그 파일(감독기가 자식 stderr 를 상속만 함) · 표면 쪽 거래 달력(D1 신선도 · 완결성 낡음을 표면이 판정하려면 필요 — 지금은 러너·생산자 몫으로 둔다).

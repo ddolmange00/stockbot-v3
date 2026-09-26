@@ -1,0 +1,135 @@
+/**
+ * §20 단계 6 가드 · 화면 표기. 입력은 Rust 생산자 골든(rust/stock-host/tests/fixtures/stage6/golden — 합성 원천을 표면 모듈로 읽은 값)이다.
+ */
+import { describe, expect, it } from 'vitest';
+import { fixtureTopic } from '../fixtures/index';
+import { fillsOf, fracPct, holdingsOf, roundDecimal, signedAmount, amountText } from '../pages/account/view';
+import { ContractError } from './contracts';
+import { STAGE6_TOPICS, topicForWs } from './protocol';
+import { parseAccount, parseDataHealth, parseLogTail } from './stage6';
+
+// eslint 없는 테스트 전용 느슨한 모양 — 골든 복사본을 고쳐 가드가 거부하는지 본다.
+type Loose = Record<string, any>;
+
+const raw = (id: (typeof STAGE6_TOPICS)[number]): Loose => structuredClone(fixtureTopic('a', id)) as Loose;
+
+function contractPath(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof ContractError) return e.path;
+    throw e;
+  }
+  throw new Error('ContractError 가 나지 않음');
+}
+
+describe('계좌(ui.account.v1) — 생산자 골든', () => {
+  it('두 시장은 따로 — 그 시장 통화의 예수금·NAV·실현만', () => {
+    const d = parseAccount(raw('account')).data;
+    expect(d.broker.status).toBe('LIVE');
+    expect(d.broker.account_ref).toBe('toss_acct_…aabb');
+    expect(d.markets.KR.currency).toBe('KRW');
+    expect(d.markets.US.currency).toBe('USD');
+    expect(d.markets.KR.totals?.nav).toBe('2173500');
+    expect(d.markets.US.totals?.nav).toBe('1112.95');
+    expect(d.markets.KR.realized.periods?.today.amount).toBe('64395');
+    expect(d.markets.US.realized.periods?.today.amount).toBe('38.906666666667');
+    expect(d.combined.basis).toBe('DISPLAY_ONLY');
+    expect(d.curve.flow_adjusted).toBeNull();
+    expect(d.defects).toEqual([]);
+    expect(d.row_defects).toHaveLength(1);
+  });
+
+  it('주제·WS 이름이 서버 invalidate topic 과 맞는다', () => {
+    expect(topicForWs('account')).toBe('account');
+    expect(topicForWs('data_health')).toBe('systemData');
+    expect(topicForWs('system_logs')).toBe('systemLogs');
+  });
+
+  it('보유 행 하나의 결함은 그 행만 뺀다 · 모르는 상태 어휘는 모델 오류', () => {
+    const r = raw('account');
+    r.data.markets.KR.holdings[0].quantity = 'five';
+    const d = parseAccount(r).data;
+    expect(d.markets.KR.holdings).toHaveLength(1);
+    expect(d.defects[0].list).toBe('$.data.markets.KR.holdings');
+
+    const bad = raw('account');
+    bad.data.broker.status = 'FRESH';
+    expect(contractPath(() => parseAccount(bad))).toBe('$.data.broker.status');
+
+    // 입금 보정 곡선은 생산자가 없다 — 값이 오면(화면이 만든 것처럼) 거부.
+    const faked = raw('account');
+    faked.data.curve.flow_adjusted = [];
+    expect(contractPath(() => parseAccount(faked))).toBe('$.data.curve.flow_adjusted');
+  });
+
+  it('스냅샷이 없으면 보유는 null(빈 목록이 아니다)', () => {
+    const r = raw('account');
+    r.data.markets.US.holdings = null;
+    r.data.markets.US.holdings_blank_reason = '토스 계좌 스냅샷이 아직 발행되지 않음';
+    const d = parseAccount(r).data;
+    expect(holdingsOf(d, 'US')).toBeNull();
+    // 국장 2 + 시장 밖 1.
+    expect(holdingsOf(d, 'ALL')?.length).toBe(3);
+  });
+
+  it('체결 기간 창은 서버가 준 그 시장 현지 날짜로 자른다', () => {
+    const d = parseAccount(raw('account')).data;
+    expect(fillsOf(d, 'US', 'today').map((f) => f.order_id)).toEqual(['u3']);
+    // u2 는 KST 로 09-25 지만 뉴욕 날짜 09-24 — 미장 '오늘'이 아니다.
+    expect(fillsOf(d, 'US', 'week').map((f) => f.order_id)).toEqual(['u3', 'u2', 'u1']);
+    expect(fillsOf(d, 'KR', 'today').map((f) => f.order_id)).toEqual(['o3']);
+    expect(fillsOf(d, 'ALL', 'all')).toHaveLength(d.fills.length);
+  });
+});
+
+describe('시스템(ui.data_health.v1 · ui.log_tail.v1) — 생산자 골든', () => {
+  it('lake·적재·수집기·권한·구획·완결성', () => {
+    const d = parseDataHealth(raw('systemData')).data;
+    expect(d.lake.markets.KR.status).toBe('OK');
+    expect(d.lake.markets.KR.committed_at).toBeNull(); // 골든의 벽시계 자리표시 → null
+    expect(d.lake.markets.US.status).toBe('MISSING');
+    expect(d.ingest.markets.KR.unfinished).toBe(true);
+    expect(d.collector.rows[0].collector_state).toBe('IDLE');
+    expect(d.authority.fence).toBe('PYTHON_LEGACY');
+    expect(d.sections.rows?.[0].health).toBe('BROKEN');
+    expect(d.completeness.markets.KR.report?.axes).toHaveLength(2);
+  });
+
+  it('D1 신선도 판정을 화면에 흘리면 거부(러너 몫)', () => {
+    const r = raw('systemData');
+    r.data.lake.freshness = 'FRESH';
+    expect(contractPath(() => parseDataHealth(r))).toBe('$.data.lake.freshness');
+  });
+
+  it('로그는 가려진 채 최근 200줄', () => {
+    const d = parseLogTail(raw('systemLogs')).data;
+    const runner = d.logs.find((l) => l.id === 'trade_runner');
+    expect(runner?.lines).toHaveLength(200);
+    expect(runner?.lines?.every((l) => l.includes('appkey=***'))).toBe(true);
+    expect(d.logs.find((l) => l.id === 'discord_bot')?.lines).toBeNull();
+  });
+});
+
+describe('계좌 표기 — 통화 최소 단위 · 백분율(문자열, 부동소수 없음)', () => {
+  it('반올림', () => {
+    expect(roundDecimal('1234.567', 2)).toBe('1234.57');
+    expect(roundDecimal('0.995', 2)).toBe('1.00');
+    expect(roundDecimal('-0.004', 2)).toBe('0.00');
+    expect(roundDecimal('7050.00000000000000000001', 0)).toBe('7050');
+    expect(roundDecimal('999.5', 0)).toBe('1000');
+    expect(roundDecimal('1E+2', 0)).toBeNull();
+  });
+
+  it('금액 · 비율', () => {
+    expect(amountText('377500', 'KRW')).toBe('377,500원');
+    expect(amountText('862.2', 'USD')).toBe('862.20 USD');
+    expect(signedAmount('-4000', 'KRW')).toBe('−4,000원');
+    expect(signedAmount('17500', 'KRW')).toBe('+17,500원');
+    expect(fracPct('0.0486')).toBe('+4.86%');
+    expect(fracPct('-0.0133')).toBe('−1.33%');
+    expect(fracPct('0.020455')).toBe('+2.05%');
+    expect(fracPct('0.15160000000000000001')).toBe('+15.16%');
+    expect(fracPct(null)).toBe('—');
+  });
+});

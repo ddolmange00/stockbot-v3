@@ -17,6 +17,7 @@ import { parseDiscover, parseScreener, parseWatchlist } from './discover';
 import { parseMarketContext } from './market_context';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
+import { parseAccount, parseDataHealth, parseLogTail } from './stage6';
 import {
   parseAutomation,
   parseBriefing,
@@ -107,6 +108,9 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   discoverUs: parseDiscover,
   watchlist: parseWatchlist,
   screener: parseScreener,
+  account: parseAccount,
+  systemData: parseDataHealth,
+  systemLogs: parseLogTail,
 };
 
 /** 지금 페이지가 요구하는 주제(§15 브리핑 · §16 러너 원천). */

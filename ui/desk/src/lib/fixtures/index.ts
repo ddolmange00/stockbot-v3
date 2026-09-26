@@ -40,6 +40,9 @@ import discoverKr from '../../../../../rust/stock-host/tests/fixtures/discover/g
 import discoverUs from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_us.json';
 import screenerGolden from '../../../../../rust/stock-host/tests/fixtures/discover/golden/screener.json';
 import watchlistGolden from '../../../../../rust/stock-host/tests/fixtures/discover/golden/watchlist.json';
+import accountA from '../../../../../rust/stock-host/tests/fixtures/stage6/golden/account_now_a.json';
+import dataHealthA from '../../../../../rust/stock-host/tests/fixtures/stage6/golden/data_health_now_a.json';
+import logTailA from '../../../../../rust/stock-host/tests/fixtures/stage6/golden/log_tail_now_a.json';
 import type { FactsRequest, FixtureVariant, ReportRequest, TopicId } from '../data/protocol';
 import type { RuntimeRequest } from '../data/runtime';
 import type { InstrumentRequest } from '../data/instrument';
@@ -97,7 +100,7 @@ export function healthEnvelope(variant: FixtureVariant, importer?: ImporterPart)
  * 생산자 골든 테스트가 기계마다 달라 고정하지 않은 값의 자리표시(`surface_briefing.rs` — 미장 장부 mtime · 리포트 파일 크기).
  * 골든에는 값이 없으므로 예제에서는 null(값 미상)로 둔다 — 계약상 두 필드 모두 null 허용.
  */
-const GOLDEN_PLACEHOLDERS = new Set(['<book mtime>', '<file size>']);
+const GOLDEN_PLACEHOLDERS = new Set(['<book mtime>', '<file size>', '<commit instant>']);
 
 function unpinned(value: unknown): unknown {
   if (typeof value === 'string') return GOLDEN_PLACEHOLDERS.has(value) ? null : value;
@@ -153,6 +156,10 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
     case 'watchlist':
     case 'screener':
       return discoverEnvelope(id);
+    case 'account':
+    case 'systemData':
+    case 'systemLogs':
+      return stage6Envelope(id);
     default: {
       const brief = GOLDEN_BRIEF[id];
       if (!brief || variant !== 'a') return null;
@@ -283,4 +290,23 @@ export function discoverEnvelope(id: keyof typeof GOLDEN_DISCOVER) {
 export { FIXTURE_INSTRUMENT_SCOPE } from './instrument';
 export function fixtureInstrument(_variant: FixtureVariant, req: InstrumentRequest): unknown {
   return instrumentGolden(req);
+}
+
+// ─────────────────────────────── §20 단계 6 ───────────────────────────────
+
+/**
+ * §20 골든(`rust/stock-host/tests/fixtures/stage6/golden/` — `surface_account_system.rs` 가 합성 원천을 읽어 만든 `data`·`files`).
+ * 평가 시각 = 2026-09-25 15:00 KST(now_a). lake 커밋 시각은 쓰는 쪽의 벽시계라 골든에서 `<commit instant>` → null.
+ */
+export const STAGE6_GOLDEN_NOW = '2026-09-25T06:00:00Z';
+
+const GOLDEN_STAGE6: Record<'account' | 'systemData' | 'systemLogs', { schema: string; golden: Golden; id: string }> = {
+  account: { schema: 'ui.account.v1', golden: accountA as Golden, id: 'f1a0c3e5b7d96a01' },
+  systemData: { schema: 'ui.data_health.v1', golden: dataHealthA as Golden, id: 'f1a0c3e5b7d96a02' },
+  systemLogs: { schema: 'ui.log_tail.v1', golden: logTailA as Golden, id: 'f1a0c3e5b7d96a03' },
+};
+
+function stage6Envelope(id: keyof typeof GOLDEN_STAGE6) {
+  const g = GOLDEN_STAGE6[id];
+  return goldenEnvelope(g.schema, g.id, STAGE6_GOLDEN_NOW, unpinned(g.golden) as Golden);
 }

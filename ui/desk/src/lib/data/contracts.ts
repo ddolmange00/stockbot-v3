@@ -59,6 +59,9 @@ export const SCHEMA = {
   discover: 'ui.discover.v1',
   watchlist: 'ui.watchlist.v1',
   screener: 'ui.screener.v1',
+  account: 'ui.account.v1',
+  dataHealth: 'ui.data_health.v1',
+  logTail: 'ui.log_tail.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];

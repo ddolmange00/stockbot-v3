@@ -55,10 +55,9 @@ use stock_host::packages::{
 use stock_host::supervisor::{
     self, SupervisorError,
     config::Config,
-    health::{self, Child},
-    lock::{self, LockRecord},
+    health, lock::{self, LockRecord},
+    stack,
 };
-use stock_runtime::lifecycle::{ServiceKind, ServiceState};
 
 type Result<T> = std::result::Result<T, SupervisorError>;
 
@@ -314,341 +313,34 @@ fn legacy_attest(state_dir: &Path, config: &Config) -> Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
-/// One line of the `health` table.
-struct Row {
-    document: String,
-    status: String,
-    detail: String,
-}
-
-/// Age of a published document, in seconds, from its `observed_at_ns`.
-fn age_ms(document: &Value, now_ns: i64) -> Option<i64> {
-    let observed = document
-        .get("observed_at_ns")
-        .or_else(|| document.pointer("/supervisor/observed_at_ns"))
-        .and_then(Value::as_i64)?;
-    Some(now_ns.saturating_sub(observed) / 1_000_000)
-}
-
-/// How the administrator's seal was judged in the scan this document carries.
-///
-/// A document that does not publish the verdict is read as `unknown`, for the
-/// same reason a missing `legacy_scan_incomplete` is read as incomplete: an
-/// absent field is not evidence.
-fn attestation_detail(body: &Value) -> String {
-    let attested = body.pointer("/legacy/attested");
-    let files = attested
-        .and_then(|a| a.get("files"))
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
-    match attested
-        .and_then(|a| a.get("status"))
-        .and_then(Value::as_str)
-    {
-        Some("NOT_NEEDED") => "not_needed".to_string(),
-        Some("MATCHED") => format!("matched({files})"),
-        Some("ABSENT") => format!("absent({files} unread)"),
-        Some("MISMATCH") => "mismatch".to_string(),
-        _ => "unknown".to_string(),
-    }
-}
-
-fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Option<Value>, bool) {
-    let record = match lock::read_record(state_dir) {
-        Ok(record) => record,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (
-                Row {
-                    document: "stockctl.owner.json".to_string(),
-                    status: "MISSING".into(),
-                    detail: format!(
-                        "{} does not exist: no supervisor has ever owned this directory",
-                        lock::record_path(state_dir).display()
-                    ),
-                },
-                None,
-                false,
-            );
-        }
-        Err(error) => {
-            return (
-                Row {
-                    document: "stockctl.owner.json".to_string(),
-                    status: "UNREADABLE".into(),
-                    detail: format!("{}: {error}", lock::record_path(state_dir).display()),
-                },
-                None,
-                false,
-            );
-        }
-    };
-    let live = match record.is_live() {
-        Ok(live) => live,
-        Err(error) => {
-            return (
-                Row {
-                    document: "stockctl.owner.json".to_string(),
-                    status: "UNREADABLE".into(),
-                    detail: format!("pid {} liveness: {error}", record.pid),
-                },
-                None,
-                false,
-            );
-        }
-    };
-    let document = health::read(state_dir, "stockctl.json").ok();
-    let Some(body) = document else {
-        return (
-            Row {
-                document: "stockctl.json".to_string(),
-                status: "MISSING".into(),
-                detail: format!(
-                    "pid {} {}; no health document was ever published",
-                    record.pid,
-                    if live { "is alive" } else { "is gone" }
-                ),
-            },
-            None,
-            false,
-        );
-    };
-    let phase = body
-        .get("phase")
-        .and_then(Value::as_str)
-        .unwrap_or("UNKNOWN")
-        .to_string();
-    let stale_after = body
-        .get("health_stale_after_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(config.health_stale_after_ms);
-    let age = age_ms(&body, now_ns);
-    let stale = age.is_none_or(|age| age > i64::try_from(stale_after).unwrap_or(i64::MAX));
-    let legacy_daemon = body.get("legacy_daemon_detected") == Some(&Value::Bool(true));
-    let legacy_autostart = body.get("legacy_autostart_detected") == Some(&Value::Bool(true));
-    // Absence of a field is not evidence that the scan completed: a document
-    // written by something that does not publish `legacy_scan_incomplete` is
-    // read as incomplete, never as clean (GPT-AUTO-CHECK-0056 P0-6).
-    let legacy_unknown = body.get("legacy_scan_incomplete") != Some(&Value::Bool(false));
-    let fault = body
-        .get("fault")
-        .and_then(Value::as_str)
-        .map(|f| format!(" fault={f}"))
-        .unwrap_or_default();
-    let attestation = attestation_detail(&body);
-    let detail = format!(
-        "pid {} {} phase={phase} age={}ms legacy_daemon={legacy_daemon} \
-         legacy_autostart={legacy_autostart} legacy_scan_incomplete={legacy_unknown} \
-         legacy_attestation={attestation}{fault}",
-        record.pid,
-        if live { "alive" } else { "GONE" },
-        age.map_or_else(|| "?".to_string(), |age| age.to_string()),
-    );
-    let ok = live
-        && !stale
-        && !legacy_daemon
-        && !legacy_autostart
-        && !legacy_unknown
-        && phase == "SERVING";
-    let status = if !live {
-        "NOT_RUNNING"
-    } else if legacy_daemon || legacy_autostart {
-        "LEGACY_DAEMON"
-    } else if legacy_unknown {
-        "LEGACY_UNKNOWN"
-    } else if stale {
-        "STALE"
-    } else if ok {
-        "SERVING"
-    } else {
-        "DEGRADED"
-    };
-    (
-        Row {
-            document: "stockctl.json".to_string(),
-            status: status.to_string(),
-            detail,
-        },
-        Some(body),
-        ok,
-    )
-}
-
-/// One supervised child's row.
-///
-/// Two services are judged on the execution handshake and the others are not
-/// ([`health::owns_execution_state`]): the read model and the collector have
-/// no transport at all, so `execution_connected=false` there is the absence of
-/// machinery rather than a link that broke, and §8 declares no readiness
-/// conditions for them, so `STARTING` is their steady state and not a failure
-/// (`local.rs::surface`, `IMP-60` §1/§8). What still fails for every child is
-/// absence: a missing or unreadable document, an unparseable state, a child
-/// that exited and a snapshot older than the staleness budget — and a child
-/// that is up but not serving ([`health::child_serving`]): a service that is
-/// `DEGRADED`, `DRAINING` or `STOPPED`, a read model in any state but its
-/// steady one, a collector whose feed is not delivering (GPT-AUTO-CHECK
-/// A-0070/B-0072).
-fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Value>, bool) {
-    let name = child.file_name();
-    let linked = child.owns_execution_state();
-    let body = match health::read(state_dir, name) {
-        Ok(body) => body,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (
-                Row {
-                    document: name.to_string(),
-                    status: "MISSING".into(),
-                    detail: format!(
-                        "{} does not exist",
-                        health::directory(state_dir).join(name).display()
-                    ),
-                },
-                None,
-                false,
-            );
-        }
-        Err(error) => {
-            return (
-                Row {
-                    document: name.to_string(),
-                    status: "UNREADABLE".into(),
-                    detail: error.to_string(),
-                },
-                None,
-                false,
-            );
-        }
-    };
-    let running = body.pointer("/supervisor/running") == Some(&Value::Bool(true));
-    let stale = body.pointer("/supervisor/health_stale") == Some(&Value::Bool(true));
-    let lifecycle = body
-        .pointer("/snapshot/lifecycle_state")
-        .and_then(Value::as_str);
-    // A state this build does not know is not health either; `declared` is the
-    // §8 state the child published, parsed rather than echoed.
-    let declared = lifecycle.and_then(|code| ServiceState::from_code(code).ok());
-    let connected = body.pointer("/snapshot/execution_connected") == Some(&Value::Bool(true));
-    let restarts = body
-        .pointer("/supervisor/restarts")
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
-    // Two different authors: the supervisor's verdict about the child, and the child's own
-    // fault code. A running service that refuses its host sample — an unproven rollback, an
-    // incomplete inventory — has only the latter, and it is the one an operator acts on.
-    let fault = body
-        .pointer("/supervisor/fault")
-        .and_then(Value::as_str)
-        .or_else(|| body.pointer("/snapshot/fault").and_then(Value::as_str))
-        .map(|f| format!(" fault={f}"))
-        .unwrap_or_default();
-    // The collector's own verdict on its feed, published beside its lifecycle.
-    let collector_state = body
-        .pointer("/snapshot/collector_state")
-        .and_then(Value::as_str);
-    let detail = format!(
-        "lifecycle={}{} execution_connected={connected} restarts={restarts} age={}ms{fault}",
-        lifecycle.unwrap_or("NO_SNAPSHOT"),
-        collector_state
-            .map(|state| format!(" collector={state}"))
-            .unwrap_or_default(),
-        age_ms(&body, now_ns).map_or_else(|| "?".to_string(), |age| age.to_string()),
-    );
-    let serving = body
-        .get("snapshot")
-        .is_some_and(|snapshot| health::child_serving(child, snapshot));
-    let status: String = match declared {
-        None if lifecycle.is_none() => "NO_SNAPSHOT".to_string(),
-        None => "UNKNOWN_STATE".to_string(),
-        Some(_) if !running => "EXITED".to_string(),
-        Some(_) if stale => "STALE".to_string(),
-        // The collector answers with its feed's state while it is up; once it
-        // is leaving, its lifecycle says so.
-        Some(ServiceState::Starting) if child == Child::Collector => {
-            collector_state.unwrap_or("NO_COLLECTOR_STATE").to_string()
-        }
-        // The read model answers for itself: its own §8 state is the status.
-        // Only its steady state is green ([`health::child_serving`]).
-        Some(state) if !linked => state.code().to_string(),
-        // A service that is leaving or lost a condition says which.
-        Some(state @ (ServiceState::Degraded | ServiceState::Draining | ServiceState::Stopped)) => {
-            state.code().to_string()
-        }
-        Some(_) if connected => "RUNNING".to_string(),
-        Some(_) => "DEGRADED".to_string(),
-    };
-    let ok = running && !stale && declared.is_some() && serving;
-    (
-        Row {
-            document: name.to_string(),
-            status,
-            detail,
-        },
-        Some(body),
-        ok,
-    )
-}
-
+/// `stockctl health`: the rows and verdict of [`stack::stack_report`] — the
+/// same rule `stock-surface serve` answers on `GET /api/v1/stack/health`.
 fn report_health(state_dir: &Path, as_json: bool, config: &Config) -> Result<ExitCode> {
     let now = supervisor::now_ns()?;
-    let mut rows = Vec::new();
-    let mut documents = serde_json::Map::new();
-    let (row, body, mut ok) = supervisor_row(state_dir, now, config);
     // The collector is judged when either side says it is supervised: the
     // configuration this reader was given, or the supervisor's own list of
-    // what it manages. A collector the supervisor manages and this reader was
-    // not told about is still a row — skipping it would call an unwatched feed
-    // green.
-    let collector = config.collector.is_some()
-        || body
-            .as_ref()
-            .and_then(|overview| overview.get("services"))
-            .and_then(Value::as_array)
-            .is_some_and(|services| {
-                services
-                    .iter()
-                    .any(|service| service.as_str() == Some(health::COLLECTOR_CODE))
-            });
-    documents.insert("stockctl".to_string(), body.unwrap_or(Value::Null));
-    rows.push(row);
-    // Every child the supervisor starts, in start order.
-    let children = ServiceKind::ALL
-        .into_iter()
-        .map(Child::Service)
-        .chain(collector.then_some(Child::Collector));
-    for child in children {
-        let name = child.file_name();
-        let (row, body, child_ok) = child_row(state_dir, child, now);
-        documents.insert(
-            name.trim_end_matches(".json").to_string(),
-            body.unwrap_or(Value::Null),
-        );
-        rows.push(row);
-        ok = ok && child_ok;
-    }
+    // what it manages (`stack_report`).
+    let report = stack::stack_report(
+        state_dir,
+        now,
+        config.health_stale_after_ms,
+        config.collector.is_some(),
+    );
     if as_json {
-        let report = json!({
-            "ok": ok,
-            "observed_at_ns": now,
-            "state_dir": state_dir,
-            "rows": rows.iter().map(|row| json!({
-                "document": row.document,
-                "status": row.status,
-                "detail": row.detail,
-            })).collect::<Vec<_>>(),
-            "documents": Value::Object(documents),
-        });
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!("{}", serde_json::to_string_pretty(&report.to_json(state_dir))?);
     } else {
+        let rows = &report.rows;
         let width = rows.iter().map(|r| r.document.len()).max().unwrap_or(0);
         println!("{:<width$}  {:<14}  DETAIL", "DOCUMENT", "STATUS");
-        for row in &rows {
+        for row in rows {
             println!(
                 "{:<width$}  {:<14}  {}",
                 row.document, row.status, row.detail
             );
         }
-        println!("ok = {ok}");
+        println!("ok = {}", report.ok);
     }
-    Ok(if ok {
+    Ok(if report.ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

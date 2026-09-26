@@ -60,6 +60,7 @@ pub mod config;
 pub mod health;
 pub mod legacy;
 pub mod lock;
+pub mod stack;
 // Also read by the legacy importer's runner liveness rule (`legacy_import::rules`).
 pub(crate) mod os;
 

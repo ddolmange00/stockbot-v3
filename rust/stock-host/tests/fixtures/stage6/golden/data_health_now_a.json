@@ -1,0 +1,365 @@
+{
+  "data": {
+    "authority": {
+      "fence": "PYTHON_LEGACY",
+      "fence_basis": "ARTIFACT_PRESENT",
+      "fence_blank_reason": "환경 변수로 고른 권한은 다른 프로세스의 것이라 보이지 않음 — 파일 표지만 판정",
+      "legacy_manifest": {
+        "blank_reason": null,
+        "boot_id": "boot-7",
+        "desired_state": "stopped",
+        "generation": 3,
+        "mode": "shadow",
+        "pid": 4242,
+        "present": true,
+        "schema": "active_runtime.v2",
+        "updated_at": "2026-09-24T12:00:00.000000Z"
+      },
+      "root": "data/state",
+      "rust_marker": {
+        "blank_reason": null,
+        "present": false,
+        "state_directory": null,
+        "valid": null
+      },
+      "sqlite_artifacts": [
+        {
+          "name": "runtime.sqlite",
+          "present": false
+        },
+        {
+          "name": "execution.sqlite",
+          "present": false
+        }
+      ],
+      "supervisors": [
+        {
+          "attestation": "matched(63)",
+          "autostart": 0,
+          "blank_reason": null,
+          "candidates": 0,
+          "daemons": 0,
+          "errors": 0,
+          "legacy_autostart_detected": false,
+          "legacy_daemon_detected": false,
+          "legacy_scan_incomplete": false,
+          "state_dir": "<state>",
+          "status": "OK"
+        }
+      ],
+      "supervisors_blank_reason": null
+    },
+    "collector": {
+      "blank_reason": null,
+      "rows": [
+        {
+          "blank_reason": null,
+          "calendar_unknown": [],
+          "collector_state": "IDLE",
+          "demand": {
+            "instruments": 25
+          },
+          "fault": null,
+          "hot": null,
+          "lifecycle_state": "STARTING",
+          "markets": [
+            "KR",
+            "US"
+          ],
+          "next_session": {
+            "date": "2026-09-28",
+            "market": "KR"
+          },
+          "overlapping_session": null,
+          "quote_rows_committed": 0,
+          "rows_committed": 0,
+          "session": null,
+          "state_dir": "<state>",
+          "status": "OK",
+          "supervisor": {
+            "health_stale": false,
+            "last_snapshot_at": "2026-09-25T05:59:58.000000Z",
+            "pid": 5155,
+            "restarts": 0,
+            "running": true
+          },
+          "wire": {
+            "state": "DISCONNECTED"
+          }
+        }
+      ]
+    },
+    "completeness": {
+      "dir": "data/learning/data_completeness",
+      "markets": {
+        "KR": {
+          "blank_reason": null,
+          "file": "KR_2026-09-24.json",
+          "report": {
+            "axes": [
+              {
+                "attempted": 10,
+                "fill_rate": 1.0,
+                "filled": 10,
+                "freshness_status": "fresh",
+                "id": "scan.universe_daily_bars",
+                "last_seen_at": "2026-09-24",
+                "reason": null,
+                "source": "pykrx archive",
+                "stage": "scan",
+                "status": "ok"
+              },
+              {
+                "attempted": 10,
+                "fill_rate": 0.4,
+                "filled": 4,
+                "freshness_status": "fresh",
+                "id": "scan.turnover",
+                "last_seen_at": "2026-09-24",
+                "reason": "partial_fill",
+                "source": "krx",
+                "stage": "scan",
+                "status": "gap"
+              }
+            ],
+            "axes_without_producer": [
+              "scan.us_screener_layer"
+            ],
+            "errors": 0,
+            "generated_at": "2026-09-24T10:00:00.000000Z",
+            "market": "KR",
+            "summary": {
+              "by_reason": {
+                "partial_fill": 1
+              },
+              "gaps": 1,
+              "ok": 1,
+              "total_axes": 2
+            },
+            "window": {
+              "baseline_session": "2026-09-24",
+              "calendar_latest_session": "2026-09-24",
+              "sessions_observed": [
+                "2026-09-23",
+                "2026-09-24"
+              ],
+              "sessions_requested": 5
+            }
+          },
+          "report_date": "2026-09-24",
+          "status": null,
+          "status_blank_reason": "리포트의 최신 관측 세션과 달력 최신 완료 세션의 대조는 표면에 거래 달력이 없어 하지 않음 — 산출 시각으로 판단"
+        },
+        "US": {
+          "blank_reason": "미장 완결성 리포트 산출이 아직 없음",
+          "file": null,
+          "report": null,
+          "report_date": null,
+          "status": null
+        }
+      }
+    },
+    "gaps": [
+      {
+        "field": "rust_logs",
+        "reason": "Rust 서비스 로그 파일이 없음 — 감독기가 자식의 표준 오류를 자기 콘솔로 넘김"
+      },
+      {
+        "field": "lake_freshness",
+        "reason": "D1 신선도 판정은 러너 몫 — 러너가 게시하는 준비 조건으로 봄"
+      }
+    ],
+    "ingest": {
+      "dir": "data/state/logs/ingest_daily",
+      "markets": {
+        "KR": {
+          "blank_reason": "이 로그에 끝남 줄이 없음 — 도는 중이거나 중간에 끊김",
+          "exit": null,
+          "file_date": "2026-09-25",
+          "files": [
+            {
+              "bytes": 156,
+              "date": "2026-09-25",
+              "file": "KR-2026-09-25.log",
+              "modified_at": "2026-09-25T05:40:02.000000Z",
+              "status": "OK"
+            },
+            {
+              "bytes": 327,
+              "date": "2026-09-24",
+              "file": "KR-2026-09-24.log",
+              "modified_at": "2026-09-24T07:06:11.000000Z",
+              "status": "OK"
+            }
+          ],
+          "finished_at": null,
+          "last_line": "[ingest_daily] token=*** 로 요청",
+          "last_line_at": "2026-09-25T05:40:02.000000Z",
+          "latest_file": "KR-2026-09-25.log",
+          "lines": 2,
+          "modified_at": "2026-09-25T05:40:02.000000Z",
+          "results": null,
+          "started_at": "2026-09-25T05:40:00.000000Z",
+          "unfinished": true
+        },
+        "US": {
+          "blank_reason": "미장 일봉 적재 로그가 아직 없음",
+          "exit": null,
+          "file_date": null,
+          "files": [],
+          "finished_at": null,
+          "last_line": null,
+          "last_line_at": null,
+          "latest_file": null,
+          "lines": null,
+          "modified_at": null,
+          "results": null,
+          "started_at": null,
+          "unfinished": null
+        }
+      }
+    },
+    "lake": {
+      "freshness": null,
+      "freshness_blank_reason": "D1 신선도는 러너가 거래 세션 시간 예산으로 판정 — 표면은 거래 달력이 없어 판정하지 않음(러너 서비스의 준비 조건을 볼 것)",
+      "markets": {
+        "KR": {
+          "blank_reason": null,
+          "committed_at": "<commit instant>",
+          "coverage": [
+            {
+              "date": "2026-09-24",
+              "missing": 1,
+              "no_trade": 1,
+              "sources": [
+                {
+                  "scope": "ALL",
+                  "source_id": "krx_openapi"
+                }
+              ]
+            },
+            {
+              "date": "2026-09-23",
+              "missing": 0,
+              "no_trade": 0,
+              "sources": [
+                {
+                  "scope": "ALL",
+                  "source_id": "krx_openapi"
+                }
+              ]
+            }
+          ],
+          "coverage_blank_reason": null,
+          "dates": [
+            {
+              "date": "2026-09-24",
+              "instruments": 1,
+              "rows": 1
+            },
+            {
+              "date": "2026-09-23",
+              "instruments": 2,
+              "rows": 2
+            }
+          ],
+          "generation": 1,
+          "latest_date": "2026-09-24",
+          "latest_instruments": 1,
+          "latest_rows": 1,
+          "malformed_lineage": 0,
+          "partition": "market=KR/tf=D1/period=2026-09",
+          "quarantined": [],
+          "rows": 3,
+          "schema_version": "bars.v2",
+          "status": "OK"
+        },
+        "US": {
+          "blank_reason": "이번 달·지난달 D1 파티션에 커밋된 세대가 없음",
+          "partition": null,
+          "status": "MISSING"
+        }
+      },
+      "root": "data/lake/canonical"
+    },
+    "sections": {
+      "blank_reason": null,
+      "counts": {
+        "BROKEN": 1,
+        "LIVE": 1,
+        "STALE": 1
+      },
+      "export_generated_at": "2026-09-25T05:59:00.000000Z",
+      "rows": [
+        {
+          "as_of": null,
+          "as_of_blank_reason": "구획 시각을 읽지 못함 — 원문 「어제」",
+          "blank_reason": null,
+          "error_code": "SECTION_BROKEN",
+          "health": "BROKEN",
+          "name": "candidates"
+        },
+        {
+          "as_of": "2026-09-24T07:00:00.000000Z",
+          "as_of_blank_reason": null,
+          "blank_reason": "원장 낡음",
+          "error_code": null,
+          "health": "STALE",
+          "name": "positions"
+        },
+        {
+          "as_of": "2026-09-25T05:59:00.000000Z",
+          "as_of_blank_reason": null,
+          "blank_reason": null,
+          "error_code": null,
+          "health": "LIVE",
+          "name": "system"
+        }
+      ]
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "lake_d1",
+      "path": "data/lake/canonical/bars",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "ingest_daily_logs",
+      "path": "data/state/logs/ingest_daily",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "data_completeness",
+      "path": "data/learning/data_completeness",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "Rust 권한 표지 없음 — 전환 전",
+      "name": "rust_authority_marker",
+      "path": "data/state/rust-authority.v1",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": null,
+      "name": "legacy_runtime_manifest",
+      "path": "data/state/active_runtime.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_stockctl",
+      "path": "<state>/health/stockctl.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-stream.json",
+      "status": "OK"
+    }
+  ]
+}

@@ -11,7 +11,7 @@ const ZONES: ZoneSpec[] = [
     width: 12,
     kind: '실시간',
     content: '평가 · 예수금 · 오늘/이번 주/이번 달/올해 실현 · USD/KRW · 동기화 시각',
-    data: 'positions lanes MANUAL_EXTERNAL · performance · /api/capital → ui.account.v1',
+    data: 'Toss 스냅샷 · 주문 원장 · 자본 스냅샷 → ui.account.v1(§20)',
   },
   {
     id: 'AC2',

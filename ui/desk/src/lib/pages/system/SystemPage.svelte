@@ -2,7 +2,7 @@
   /**
    * 시스템 — plan/UI.md §5.6 · §16 `ui.runtime_health.v1`.
    * 상태 = 감독기 · 서비스 램프 행렬(각 칸은 자식 스냅샷·감독기 문서 값 그대로) · 시계 · 쓰기 임대 · 세대 · 전략 패키지.
-   * 요청·알림 = 러너 경보 원장 + 셸의 조치 요청·경보(ui.safety.v1). 데이터 · 로그 = 단계 6 자리표시.
+   * 요청·알림 = 러너 경보 원장 + 셸의 조치 요청·경보(ui.safety.v1). 데이터 = §20 ui.data_health.v1(DataTab) · 로그 = §20 ui.log_tail.v1(LogsTab).
    * 램프 색은 서버 값의 참·거짓에 붙는 표시일 뿐이다(판정은 러너·감독기 문서가 한다). 모르는 값은 흐린 "?" + 사유.
    */
   import { demandTopics, desk } from '../../data/client.svelte';
@@ -20,6 +20,8 @@
   import { sourceLine } from '../auto/view';
   import PageFrame from '../PageFrame.svelte';
   import Placeholder from '../Placeholder.svelte';
+  import DataTab from './DataTab.svelte';
+  import LogsTab from './LogsTab.svelte';
   import { SYSTEM } from './spec';
 
   let { tab }: { tab: string } = $props();
@@ -59,7 +61,11 @@
 </script>
 
 <PageFrame page="system" {tab} tabHref={(t) => tabPath('system', t)}>
-  {#if !wired}
+  {#if tab === 'data'}
+    <DataTab />
+  {:else if tab === 'logs'}
+    <LogsTab />
+  {:else if !wired}
     <Placeholder {spec} pageQuestion={pageDef('system').question} />
   {:else}
     <TopicBody state={topic} topic="runtimeSystem">

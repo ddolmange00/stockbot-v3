@@ -28,6 +28,7 @@ import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './di
 import type { MarketContextEnvelope } from './market_context';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 import type { InstrumentEnvelope, InstrumentRequest } from './instrument';
+import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
 
 /**
  * 구독 주제. `path` = §14·§15 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
@@ -60,6 +61,10 @@ export const TOPICS = {
   discoverUs: { path: '/api/v1/discover?market=US', schema: SCHEMA.discover, ws: 'discover_us' },
   watchlist: { path: '/api/v1/watchlist', schema: SCHEMA.watchlist, ws: 'watchlist' },
   screener: { path: '/api/v1/screener', schema: SCHEMA.screener, ws: 'screener' },
+  /** §20 단계 6 — Toss 실계좌(읽기 전용, `LEGACY_IMPORT`) · 시스템 데이터 · 로그 꼬리. 폴링 없이 WS invalidate 로만 다시 받는다. */
+  account: { path: '/api/v1/account', schema: SCHEMA.account, ws: 'account' },
+  systemData: { path: '/api/v1/system/data', schema: SCHEMA.dataHealth, ws: 'data_health' },
+  systemLogs: { path: '/api/v1/system/logs', schema: SCHEMA.logTail, ws: 'system_logs' },
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
@@ -74,9 +79,13 @@ export type RuntimeTopicId = (typeof RUNTIME_TOPICS)[number];
 export const DISCOVER_TOPICS = ['discoverKr', 'discoverUs', 'watchlist', 'screener'] as const;
 export type DiscoverTopicId = (typeof DISCOVER_TOPICS)[number];
 
+/** §20 단계 6 주제 — 계좌·시스템 페이지가 열려 있는 동안만 받는다. */
+export const STAGE6_TOPICS = ['account', 'systemData', 'systemLogs'] as const;
+export type Stage6TopicId = (typeof STAGE6_TOPICS)[number];
+
 /** 요구가 있을 때만 받는 주제(셸 주제는 늘 받는다). */
-export type DemandTopicId = BriefTopicId | RuntimeTopicId | DiscoverTopicId;
-export const DEMAND_TOPICS: readonly DemandTopicId[] = [...BRIEF_TOPICS, ...RUNTIME_TOPICS, ...DISCOVER_TOPICS];
+export type DemandTopicId = BriefTopicId | RuntimeTopicId | DiscoverTopicId | Stage6TopicId;
+export const DEMAND_TOPICS: readonly DemandTopicId[] = [...BRIEF_TOPICS, ...RUNTIME_TOPICS, ...DISCOVER_TOPICS, ...STAGE6_TOPICS];
 
 export const REPORT_PATH = '/api/v1/briefing/report';
 export const REPORT_FACTS_PATH = '/api/v1/briefing/report/facts';
@@ -121,6 +130,9 @@ export interface TopicEnvelopes {
   discoverUs: DiscoverEnvelope;
   watchlist: WatchlistEnvelope;
   screener: ScreenerEnvelope;
+  account: AccountEnvelope;
+  systemData: DataHealthEnvelope;
+  systemLogs: LogTailEnvelope;
 }
 
 export type FetchErrorKind = 'network' | 'timeout' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
@@ -280,6 +292,9 @@ export type FromWorker =
   | { t: 'discoverUs'; state: TopicWire<DiscoverEnvelope> }
   | { t: 'watchlist'; state: TopicWire<WatchlistEnvelope> }
   | { t: 'screener'; state: TopicWire<ScreenerEnvelope> }
+  | { t: 'account'; state: TopicWire<AccountEnvelope> }
+  | { t: 'systemData'; state: TopicWire<DataHealthEnvelope> }
+  | { t: 'systemLogs'; state: TopicWire<LogTailEnvelope> }
   | { t: 'dictionary'; state: TopicWire<DictionaryMeta> }
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }

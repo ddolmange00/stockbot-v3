@@ -1346,7 +1346,7 @@ pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutp
     data.insert(
         "gaps".into(),
         json!([
-            gap("broker_account", "Toss 실계좌 조회 모델 없음 — 이 절은 Shadow 가상 장부(브로커 계좌 아님 · 주문 없음)"),
+            gap("broker_account", "이 장부는 Shadow 가상 장부 — 브로커 실계좌가 아니고 주문도 없음. Toss 실계좌는 계좌 페이지에 따로 있고 숫자를 섞지 않음"),
             gap("combined", "국장·미장 합산은 환율 생산자가 없어 싣지 않음"),
             gap("growth_curve", "입금 보정 NAV 곡선 생산자 없음"),
             gap("plan_compliance", "보유 계획 준수 조회 모델 없음"),

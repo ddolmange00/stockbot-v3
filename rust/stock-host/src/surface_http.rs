@@ -28,15 +28,19 @@
 //!   and the last eight bodies are kept.
 
 pub mod analysis;
+pub mod account_toss;
 pub mod briefing;
 pub mod discover;
 pub mod envelope;
+pub mod filecache;
 pub mod hub;
 pub mod market_context;
 pub mod materializer;
 pub mod models;
 pub mod runtime;
 pub mod server;
+pub mod stack_health;
+pub mod system_ext;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;

@@ -16,6 +16,7 @@ import type {
 import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 import type { InstrumentRequest } from './instrument';
+import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
 import {
   mergeTopic,
   type DemandTopicId,
@@ -70,6 +71,10 @@ class DeskData {
   discoverUs = $state.raw<TopicState<DiscoverEnvelope>>(IDLE);
   watchlist = $state.raw<TopicState<WatchlistEnvelope>>(IDLE);
   screener = $state.raw<TopicState<ScreenerEnvelope>>(IDLE);
+  /** §20 단계 6 — Toss 실계좌 · 시스템 데이터 · 로그 꼬리(계좌·시스템 페이지가 열려 있는 동안 갱신). */
+  account = $state.raw<TopicState<AccountEnvelope>>(IDLE);
+  systemData = $state.raw<TopicState<DataHealthEnvelope>>(IDLE);
+  systemLogs = $state.raw<TopicState<LogTailEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -167,6 +172,15 @@ function handle(message: FromWorker): void {
     case 'screener':
       desk.screener = mergeTopic(desk.screener, message.state);
       break;
+    case 'account':
+      desk.account = mergeTopic(desk.account, message.state);
+      break;
+    case 'systemData':
+      desk.systemData = mergeTopic(desk.systemData, message.state);
+      break;
+    case 'systemLogs':
+      desk.systemLogs = mergeTopic(desk.systemLogs, message.state);
+      break;
     case 'runtime': {
       const resolve = runtimeWaiters.get(message.id);
       if (resolve) {
@@ -253,6 +267,9 @@ function workerFailed(reason: string): void {
   desk.discoverUs = { kind: 'error', env: desk.discoverUs.env, error, at, retryAt: null };
   desk.watchlist = { kind: 'error', env: desk.watchlist.env, error, at, retryAt: null };
   desk.screener = { kind: 'error', env: desk.screener.env, error, at, retryAt: null };
+  desk.account = { kind: 'error', env: desk.account.env, error, at, retryAt: null };
+  desk.systemData = { kind: 'error', env: desk.systemData.env, error, at, retryAt: null };
+  desk.systemLogs = { kind: 'error', env: desk.systemLogs.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });

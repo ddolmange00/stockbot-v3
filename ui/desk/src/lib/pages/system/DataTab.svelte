@@ -1,0 +1,367 @@
+<script lang="ts">
+  /**
+   * 시스템 · 데이터 — plan/UI.md §5.6 · §20 `ui.data_health.v1`. 옛 `/api/progress` data_health(실측 36초) 대신 서버가 틱마다
+   * 물질화한 모델을 WS invalidate 로 받는다(요청 때 조립 0). 문제 먼저 · 정상은 접힘.
+   * 칸: lake D1(시장별 같은 깊이) · 일봉 적재 로그 · 수집기 · 시계(러너 서비스 자기 보고) · 매매 권한 울타리 · export 구획 건강 · 결정 축 완결성.
+   * 판정은 만들지 않는다 — D1 신선도는 러너 몫(서버가 null + 사유), 완결성 낡음 판정은 달력이 필요해 서버가 null + 사유.
+   */
+  import { demandTopics, desk } from '../../data/client.svelte';
+  import type { CompletenessAxis, SectionRow } from '../../data/stage6';
+  import { ACCOUNT_MARKETS } from '../../data/stage6';
+  import { ago, kstStamp } from '../../format';
+  import { now } from '../../now.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
+  import Term from '../../widgets/Term.svelte';
+  import TopicBody from '../brief/TopicBody.svelte';
+  import ValueView from '../brief/ValueView.svelte';
+  import Section from '../auto/Section.svelte';
+
+  $effect(() => demandTopics('system-data', ['systemData', 'runtimeSystem']));
+  const topic = $derived(desk.systemData);
+  const clocks = $derived(desk.runtimeSystem.env?.data.services.filter((s) => s.clock !== null) ?? null);
+
+  const WORD = { KR: '국장', US: '미장' } as const;
+
+  function problem(row: SectionRow): boolean {
+    return row.health !== 'LIVE';
+  }
+
+  function axisProblem(a: CompletenessAxis): boolean {
+    return a.status !== 'ok';
+  }
+
+  function pct(v: number | null): string {
+    return v === null ? '—' : `${(v * 100).toFixed(1)}%`;
+  }
+
+  function stamp(iso: string | null): string {
+    return iso ? `${kstStamp(iso, now.minute)} (${ago(iso, now.minute)})` : '—';
+  }
+</script>
+
+<TopicBody state={topic} topic="systemData">
+  {#snippet skeleton()}<SkLines lines={12} />{/snippet}
+  {#snippet children(env)}
+    {@const d = env.data}
+    <div class="page">
+      <Section id="sys-lake" eyebrow="LAKE" title="일봉(D1) 레이크 — 시장별" meta={{ tone: 'muted', text: d.lake.root }}>
+        <div class="two">
+          {#each ACCOUNT_MARKETS as m (m)}
+            {@const l = d.lake.markets[m]}
+            <div class="col">
+              <h3>{WORD[m]} <span class="mono dim">{l.partition ?? '파티션 없음'}</span></h3>
+              {#if l.status === 'OK'}
+                <p>최신 세션 <b class="tnum">{l.latest_date ?? '—'}</b> · {l.latest_rows ?? '—'}행 · {l.latest_instruments ?? '—'}종목</p>
+                <p class="dim">세대 {l.generation} · {l.schema_version} · 커밋 {stamp(l.committed_at)} · 전체 {l.rows}행</p>
+                <ul class="rows">
+                  {#each l.dates as x (x.date)}<li class="tnum">{x.date} · {x.rows}행 · {x.instruments}종목</li>{/each}
+                </ul>
+                <h4>수집 표지(세션별)</h4>
+                {#if l.coverage.length}
+                  <ul class="rows">
+                    {#each l.coverage as c (c.date)}
+                      <li>
+                        <span class="tnum">{c.date}</span> · {#each c.sources as s, i (s.source_id + s.scope)}{i ? ', ' : ''}<span class="mono">{s.source_id}</span>({s.scope === 'ALL' ? '전 종목' : s.scope}){/each}{#if !c.sources.length}수집 표지 없음{/if}
+                        · 거래 없음 {c.no_trade} · <span class:warn={c.missing > 0}>결손 {c.missing}</span>
+                      </li>
+                    {/each}
+                  </ul>
+                {:else}
+                  <p class="blank">{l.coverage_blank_reason ?? '수집 표지 없음'}</p>
+                {/if}
+                {#if l.malformed_lineage}<p class="warn">형식이 맞지 않는 계보 항목 {l.malformed_lineage}건</p>{/if}
+                {#each l.quarantined as q (q)}<p class="warn mono">{q}</p>{/each}
+              {:else}
+                <p class="blank"><Term domain="status" code={l.status} /> — {l.blank_reason ?? '사유 미제공'}</p>
+              {/if}
+            </div>
+          {/each}
+        </div>
+        <ContractGap field="D1 신선도 판정" reason={d.lake.freshness_blank_reason ?? '러너 몫'} compact />
+      </Section>
+
+      <Section id="sys-ingest" eyebrow="INGEST" title="일봉 적재 작업" meta={{ tone: 'muted', text: d.ingest.dir }}>
+        <div class="two">
+          {#each ACCOUNT_MARKETS as m (m)}
+            {@const g = d.ingest.markets[m]}
+            <div class="col">
+              <h3>{WORD[m]} {#if g.latest_file}<span class="mono dim">{g.latest_file}</span>{/if}</h3>
+              {#if g.latest_file}
+                <p>
+                  시작 {stamp(g.started_at)} · 끝 {stamp(g.finished_at)}
+                  {#if g.exit !== null} · <span class:warn={g.exit !== 0}>종료 코드 {g.exit}</span>{/if}
+                  {#if g.unfinished}<span class="warn"> · 시작 뒤 끝남 줄 없음</span>{/if}
+                </p>
+                {#if g.last_line}<p class="mono line" use:tip={g.last_line_at ? `마지막 줄 ${kstStamp(g.last_line_at, now.ms)}` : null}>{g.last_line}</p>{/if}
+                {#if g.results !== null}<details><summary>날짜별 결과(생산자 원문)</summary><ValueView value={g.results} /></details>{/if}
+              {/if}
+              {#if g.blank_reason}<p class="blank">{g.blank_reason}</p>{/if}
+              {#if g.files.length > 1}
+                <details>
+                  <summary>최근 로그 {g.files.length}개</summary>
+                  <ul class="rows">{#each g.files as f (f.file)}<li class="mono">{f.file} · {f.bytes ?? '—'}B · {f.modified_at ? kstStamp(f.modified_at, now.minute) : '—'}</li>{/each}</ul>
+                </details>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      </Section>
+
+      <Section id="sys-collector" eyebrow="STREAM" title="시세 수집기(stock-stream)">
+        {#if d.collector.blank_reason}<p class="blank">{d.collector.blank_reason}</p>{/if}
+        <ul class="rows">
+          {#each d.collector.rows as c (c.state_dir)}
+            <li>
+              <span><Term domain="collector" code={c.collector_state} empty="판정 없음" /> · 수명 <Term domain="lifecycle" code={c.lifecycle_state} /> · 문서 <span class="mono">{c.status}</span> · 커밋 봉 {c.rows_committed ?? '—'} · 호가 {c.quote_rows_committed ?? '—'}{#if c.fault} · <span class="warn">결함 {c.fault}</span>{/if}</span>
+              <span class="mono dim">{c.state_dir}</span>
+              {#if c.blank_reason}<span class="blank">{c.blank_reason}</span>{/if}
+              <details>
+                <summary>세션 · 요구 · 연결(생산자 원문)</summary>
+                <ValueView value={{ markets: c.markets, session: c.session, next_session: c.next_session, calendar_unknown: c.calendar_unknown, demand: c.demand, hot: c.hot, wire: c.wire, supervisor: c.supervisor }} />
+              </details>
+            </li>
+          {/each}
+        </ul>
+      </Section>
+
+      <Section id="sys-clock" eyebrow="CLOCK" title="시계 — 러너 서비스 자기 보고">
+        {#if clocks === null}
+          <p class="blank">러너 원천을 아직 받지 못함</p>
+        {:else if clocks.length === 0}
+          <p class="blank">시계를 보고한 서비스 없음 — 러너 서비스가 떠 있지 않거나 스냅샷 전</p>
+        {:else}
+          <ul class="rows">
+            {#each clocks as s (s.state_dir + s.file)}
+              <li>
+                <span><Term domain="service" code={s.service ?? s.file} /> · <Term domain="clock" code={s.clock?.status ?? null} empty="상태 없음" />{#if s.clock?.offset_ns !== null && s.clock?.offset_ns !== undefined} · 차이 {(Number(s.clock.offset_ns) / 1e6).toFixed(1)}ms{/if}{#if s.clock?.skew_budget_ns !== null && s.clock?.skew_budget_ns !== undefined} / 허용 {(Number(s.clock.skew_budget_ns) / 1e6).toFixed(0)}ms{/if}</span>
+                {#if s.clock?.sync_fault}<span class="warn">{s.clock.sync_fault}</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </Section>
+
+      <Section id="sys-authority" eyebrow="AUTHORITY" title="매매 권한 — legacy 울타리">
+        {@const a = d.authority}
+        <p><Term domain="fence" code={a.fence} empty="모름" /> <span class="dim">(판정 = 권한 폴더 {a.root} 의 Rust 표지 · DB 파일 존재)</span></p>
+        {#if a.fence_blank_reason}<p class="dim">{a.fence_blank_reason}</p>{/if}
+        <ul class="rows">
+          <li>Rust 권한 표지 · {a.rust_marker.present === null ? '모름' : a.rust_marker.present ? '있음' : '없음'}{#if a.rust_marker.valid === false}<span class="warn"> · 형식 불일치</span>{/if}{#if a.rust_marker.state_directory} · 상태 폴더 <span class="mono">{a.rust_marker.state_directory}</span>{/if}{#if a.rust_marker.blank_reason}<span class="blank"> · {a.rust_marker.blank_reason}</span>{/if}</li>
+          {#each a.sqlite_artifacts as x (x.name)}<li><span class="mono">{x.name}</span> · {x.present === null ? '모름' : x.present ? '있음' : '없음'}</li>{/each}
+          <li>
+            legacy 러너 권한 기록 · {a.legacy_manifest.present === null ? '모름' : a.legacy_manifest.present ? '있음' : '없음'}
+            {#if a.legacy_manifest.present} · 모드 {a.legacy_manifest.mode ?? '—'} · 원하는 상태 {a.legacy_manifest.desired_state ?? '—'} · PID <span class="mono">{a.legacy_manifest.pid ?? '—'}</span> · 세대 {a.legacy_manifest.generation ?? '—'} · 갱신 {stamp(a.legacy_manifest.updated_at)}{/if}
+            {#if a.legacy_manifest.blank_reason}<span class="blank"> · {a.legacy_manifest.blank_reason}</span>{/if}
+          </li>
+        </ul>
+        <h4>감독기 legacy 검사</h4>
+        {#if a.supervisors_blank_reason}<p class="blank">{a.supervisors_blank_reason}</p>{/if}
+        <ul class="rows">
+          {#each a.supervisors as s (s.state_dir)}
+            <li>
+              <span>
+                문서 <span class="mono">{s.status}</span>
+                {#if s.status === 'OK'} · legacy 데몬 <span class:warn={s.legacy_daemon_detected !== false}>{s.legacy_daemon_detected ? '감지' : s.legacy_daemon_detected === false ? '없음' : '모름'}</span>
+                  · 자동 시작 <span class:warn={s.legacy_autostart_detected !== false}>{s.legacy_autostart_detected ? '감지' : s.legacy_autostart_detected === false ? '없음' : '모름'}</span>
+                  · 검사 <span class:warn={s.legacy_scan_incomplete !== false}>{s.legacy_scan_incomplete === false ? '완결' : '불완전'}</span>
+                  · 봉인 <span class="mono">{s.attestation ?? '—'}</span>{/if}
+              </span>
+              <span class="mono dim">{s.state_dir}</span>
+              {#if s.blank_reason}<span class="blank">{s.blank_reason}</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      </Section>
+
+      <Section id="sys-sections" eyebrow="EXPORT" title="표면 export 구획 건강" meta={d.sections.export_generated_at ? { tone: 'muted', text: `export ${stamp(d.sections.export_generated_at)}` } : null}>
+        {#if d.sections.rows === null}
+          <p class="blank">{d.sections.blank_reason ?? '구획 건강을 받지 못함'}</p>
+        {:else}
+          {@const bad = d.sections.rows.filter(problem)}
+          {@const good = d.sections.rows.filter((r) => !problem(r))}
+          <p class="dim">
+            {#each Object.entries(d.sections.counts ?? {}) as [k, n], i (k)}{i ? ' · ' : ''}<Term domain="status" code={k} /> {n}{/each}
+          </p>
+          {#if bad.length === 0}<p class="blank">문제 구획 없음</p>{/if}
+          <ul class="rows">
+            {#each bad as r (r.name)}
+              <li>
+                <span><span class="mono">{r.name}</span> · <span class="warn"><Term domain="status" code={r.health} /></span>{#if r.error_code} · <span class="mono">{r.error_code}</span>{/if} · as-of {r.as_of ? stamp(r.as_of) : (r.as_of_blank_reason ?? '—')}</span>
+                {#if r.blank_reason}<span class="blank">{r.blank_reason}</span>{/if}
+              </li>
+            {/each}
+          </ul>
+          {#if good.length}
+            <details>
+              <summary>정상 구획 {good.length}개 펼치기</summary>
+              <ul class="rows">{#each good as r (r.name)}<li><span class="mono">{r.name}</span> · as-of {r.as_of ? stamp(r.as_of) : '—'}</li>{/each}</ul>
+            </details>
+          {/if}
+        {/if}
+      </Section>
+
+      <Section id="sys-completeness" eyebrow="AXES" title="결정 축 완결성 — 시장별" meta={{ tone: 'muted', text: d.completeness.dir }}>
+        <div class="two">
+          {#each ACCOUNT_MARKETS as m (m)}
+            {@const c = d.completeness.markets[m]}
+            <div class="col">
+              <h3>{WORD[m]} {#if c.file}<span class="mono dim">{c.file}</span>{/if}</h3>
+              {#if c.report}
+                {@const r = c.report}
+                {@const bad = r.axes.filter(axisProblem)}
+                {@const good = r.axes.filter((a) => !axisProblem(a))}
+                <p class="dim">산출 {stamp(r.generated_at)} · 관측 세션 {r.window.sessions_observed.join(', ') || '—'} · 달력 최신 {r.window.calendar_latest_session ?? '—'}</p>
+                <p>축 {r.axes.length} · 정상 {good.length} · <span class:warn={bad.length > 0}>결손 {bad.length}</span>{#if r.errors} · <span class="warn">오류 {r.errors}</span>{/if}</p>
+                {#if r.axes_without_producer.length}<p class="warn">생산자 없는 축 — <span class="mono">{r.axes_without_producer.join(', ')}</span></p>{/if}
+                {#if bad.length}
+                  <div class="tbl-wrap">
+                    <table class="tbl">
+                      <thead><tr><th>단계</th><th>축</th><th>사유</th><th class="num">채움</th><th>마지막</th></tr></thead>
+                      <tbody>
+                        {#each bad as a, i (a.id ?? i)}
+                          <tr>
+                            <td><Term domain="pipelineStage" code={a.stage} /></td>
+                            <td class="mono">{a.id}</td>
+                            <td><Term domain="completeness" code={a.reason} /></td>
+                            <td class="num tnum" use:tip={a.attempted !== null ? `${a.filled ?? '—'} / ${a.attempted}` : null}>{pct(a.fill_rate)}</td>
+                            <td class="tnum">{a.last_seen_at ?? '—'}</td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                {/if}
+                {#if good.length}
+                  <details><summary>정상 축 {good.length}개 펼치기</summary><ul class="rows">{#each good as a, i (a.id ?? i)}<li class="mono">{a.id} · {pct(a.fill_rate)}</li>{/each}</ul></details>
+                {/if}
+                {#if r.summary}<details><summary>요약(생산자 원문)</summary><ValueView value={r.summary} /></details>{/if}
+                {#if c.status_blank_reason}<ContractGap field="리포트 낡음 판정" reason={c.status_blank_reason} compact />{/if}
+              {:else}
+                <p class="blank">{c.blank_reason ?? '리포트 없음'}</p>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      </Section>
+
+      <div class="gaps">
+        {#each d.gaps as g (g.field)}<ContractGap field={g.field === 'rust_logs' ? 'Rust 서비스 로그' : g.field === 'lake_freshness' ? 'D1 신선도' : g.field} reason={g.reason} compact />{/each}
+      </div>
+    </div>
+  {/snippet}
+</TopicBody>
+
+<style>
+  .page {
+    display: grid;
+    gap: var(--sp-32);
+    min-width: 0;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+  }
+
+  .two {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 20px 32px;
+  }
+
+  .col {
+    display: grid;
+    align-content: start;
+    gap: 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  h3 {
+    margin: 0;
+    font-size: var(--fs-14);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  h4 {
+    margin: 10px 0 2px;
+    font-size: var(--fs-13);
+    font-weight: 600;
+    color: var(--ink2);
+  }
+
+  p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .rows {
+    display: grid;
+    gap: 6px;
+    padding: 0;
+    margin: 4px 0;
+    list-style: none;
+    font-size: var(--fs-13);
+    overflow-wrap: anywhere;
+  }
+
+  .rows li {
+    display: grid;
+    gap: 2px;
+  }
+
+  .dim,
+  .blank {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .warn {
+    color: var(--warn);
+  }
+
+  .line {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+  }
+
+  .tbl-wrap {
+    overflow-x: auto;
+  }
+
+  .tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-13);
+  }
+
+  .tbl th {
+    padding: 0 8px 6px 0;
+    font-size: var(--fs-12);
+    font-weight: 500;
+    color: var(--ink3);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .tbl td {
+    padding: 6px 8px 6px 0;
+    border-top: 1px solid var(--line);
+    vertical-align: top;
+  }
+
+  .tbl .num {
+    text-align: right;
+  }
+
+  details summary {
+    cursor: pointer;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .gaps {
+    display: grid;
+    gap: 2px;
+  }
+</style>

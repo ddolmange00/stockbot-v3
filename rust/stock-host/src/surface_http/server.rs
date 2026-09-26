@@ -123,6 +123,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/screener", get(screener_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
         .route("/api/v1/runtime/review", get(runtime_review))
+        .route("/api/v1/account", get(account_model))
+        .route("/api/v1/system/data", get(system_data))
+        .route("/api/v1/system/logs", get(system_logs))
+        .route("/api/v1/stack/health", get(stack_health))
         .route("/ws/v1", get(websocket))
         .merge(super::analysis::routes())
         .fallback(fallback)
@@ -478,6 +482,53 @@ async fn watchlist_model(State(state): State<AppState>, headers: HeaderMap) -> R
 
 async fn screener_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::Screener), &headers)
+}
+
+/// `ui.account.v1` (plan/UI.md §20) — the Toss account, read only.
+async fn account_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::Account), &headers)
+}
+
+/// `ui.data_health.v1` (§20).
+async fn system_data(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::DataHealth), &headers)
+}
+
+/// `ui.log_tail.v1` (§20).
+async fn system_logs(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::LogTail), &headers)
+}
+
+/// The platform's serving verdict as a status code (§20): `200` only when
+/// `stockctl health` would be green for every `--runtime-state`, `503`
+/// otherwise. Read at request time, never cached.
+async fn stack_health(State(state): State<AppState>) -> Response {
+    let store = Arc::clone(&state.store);
+    let task = tokio::task::spawn_blocking(move || {
+        let now_ns = now_us().saturating_mul(1_000);
+        super::stack_health::stack_health(store.runtime_config(), now_ns)
+    })
+    .await;
+    let (ok, body) = match task {
+        Ok(verdict) => verdict,
+        Err(_) => (
+            false,
+            json!({"ok": false, "reason": "stack health task failed", "deployments": []}),
+        ),
+    };
+    let mut response = Response::new(Body::from(body.to_string()));
+    *response.status_mut() = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// One request-time runner read: the configured deployments, the name

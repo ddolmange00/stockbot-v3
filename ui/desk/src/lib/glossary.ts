@@ -92,7 +92,16 @@ export type Domain =
   | 'bookComponent'
   | 'inputSnapshot'
   | 'exchange'
-  | 'priceSession';
+  | 'priceSession'
+  // §20 계좌 · 시스템(단계 6)
+  | 'realized'
+  | 'tossOrder'
+  | 'capital'
+  | 'flowKind'
+  | 'collector'
+  | 'fence'
+  | 'completeness'
+  | 'pipelineStage';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -126,6 +135,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SOURCE_DATE_MISMATCH: '원천 날짜 불일치',
     SECTION_UNSUPPORTED: '미지원 구획',
     SECTION_SOURCE_DATE_MISMATCH: '원천 날짜 불일치',
+    NOT_WIRED: '아직 발행 안 됨',
   },
   basis: {
     LATEST_COMPLETED_KR_SESSION: '직전에 끝난 국장 세션',
@@ -615,6 +625,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     STOCK_RUNTIME: '러너(stock-runtime)',
     STOCK_EXECD: '집행(stock-execd)',
     STOCK_SURFACE: '표면(stock-surface)',
+    STOCK_STREAM: '수집기(stock-stream)',
   },
   clock: {
     HEALTHY: '정상',
@@ -719,6 +730,66 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   inputSnapshot: {
     FIXED: '고정 입력',
     LIVE_PROVIDER: '실시간 공급자',
+  },
+  // 계좌(§20 ui.account.v1) — 토스 주문 원장 FIFO 판정 · 주문 상태 · 자본 스냅샷 · 입출금.
+  realized: {
+    REALIZED: '실현',
+    PARTIAL_MATCH: '일부만 매칭',
+    UNMATCHED: '맞는 매수 없음',
+    OPEN_LOT: '매수 로트',
+    NOT_APPLICABLE: '해당 없음',
+    OUT_OF_RANGE: '계산 범위 초과',
+  },
+  tossOrder: {
+    FILLED: '체결',
+    CANCELED: '취소',
+    OPEN: '미체결',
+  },
+  capital: {
+    OK: '정상',
+    INCOMPLETE: '구성 값 부족',
+    USD_CASH_UNKNOWN: 'USD 예수금 모름',
+    FX_UNUSABLE: '환율 사용 불가',
+    STALE: '낡음',
+    MISSING: '없음',
+  },
+  flowKind: {
+    CAPITAL_DEPOSIT: '입금',
+    CAPITAL_WITHDRAWAL: '출금',
+  },
+  // 시스템(§20 ui.data_health.v1) — 수집기 판정 · 권한 울타리 · 완결성 축.
+  collector: {
+    IDLE: '대기(세션 밖)',
+    CONNECTING: '연결 중',
+    STREAMING: '수신 중',
+    FEED_STALE: '시세 끊김',
+    CALENDAR_UNKNOWN: '달력 판정 없음',
+    DEMAND_MISSING: '러너 요구 없음',
+    DEMAND_STALE: '러너 요구 낡음',
+    DEMAND_INVALID: '러너 요구 판독 불가',
+    CAPACITY_BREACH: '보유 종목 시세 누락',
+    SESSION_FAILED: '연결 실패 — 재시도',
+  },
+  fence: {
+    RUST: 'Rust 러너가 매매 권한 보유(legacy 경로 차단)',
+    PYTHON_LEGACY: '전환 전 — legacy 경로가 권한 보유',
+  },
+  completeness: {
+    ok: '정상',
+    gap: '결손',
+    absent_data: '데이터 없음',
+    absent_imprint: '기록 흔적 없음',
+    absent_producer: '생산자 없음',
+    partial_fill: '일부만 채움',
+    stale: '지연',
+    fresh: '최신',
+  },
+  pipelineStage: {
+    scan: '스캔',
+    score: '점수',
+    scenario: '시나리오',
+    entry: '진입',
+    manage: '관리',
   },
   axis: {
     SUPPORT_CONFLUENCE: '지지 합류',
