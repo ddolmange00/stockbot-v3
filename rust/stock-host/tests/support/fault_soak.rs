@@ -18,7 +18,7 @@ pub fn release() -> ReleaseBundle {
     let h = "a".repeat(64);
     let draft: ReleaseBundleDraft = serde_json::from_value(serde_json::json!({
         "release_bundle_id": "offline-fault-soak",
-        "source": { "git_commit": "offline-fixture", "git_tree": "offline-tree", "dirty": false },
+        "source": { "git_commit": "0".repeat(40), "git_tree": "1".repeat(40), "dirty": false },
         "rust": { "toolchain": "1.97.1", "cargo_lock_sha256": h,
             "stock_runtime_sha256": h, "stock_execd_sha256": h, "stock_surface_sha256": h },
         "python": { "version": "3.12", "uv_lock_sha256": h, "stockcore_wheel_sha256": h },

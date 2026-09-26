@@ -668,6 +668,81 @@ fn a_forty_character_git_id_is_accepted_and_a_blank_one_is_not() {
     assert_eq!(invalid_field(err), "release_bundle.source.git_commit");
 }
 
+/// GPT-AUTO-CHECK B-0030 P1-1: the source ids name Git objects, so text that
+/// is not a 40- or 64-hex object id names no commit and is refused.
+#[test]
+fn source_ids_must_be_git_object_ids() {
+    for (tree, commit, accepted) in [
+        ("a".repeat(40), "b".repeat(40), true),
+        ("a".repeat(64), "b".repeat(64), true),
+        ("tree".to_string(), "b".repeat(40), false),
+        ("a".repeat(40), "HEAD".to_string(), false),
+        ("A".repeat(40), "b".repeat(40), false),
+        ("a".repeat(39), "b".repeat(40), false),
+        ("a".repeat(40), "g".repeat(40), false),
+    ] {
+        let mut draft = bundle_draft(false);
+        draft.source.git_tree = tree.clone();
+        draft.source.git_commit = commit.clone();
+        assert_eq!(
+            ReleaseBundle::try_from(draft).is_ok(),
+            accepted,
+            "{tree} / {commit}"
+        );
+    }
+}
+
+/// GPT-AUTO-CHECK B-0030 P1-2: freshness is per check. A linked change
+/// reported late — stamped before an unrelated check's newer verification —
+/// still stales the pass it reaches, instead of being refused as a whole and
+/// leaving that pass standing. A pass verified after the change outlives it.
+#[test]
+fn a_late_linked_change_still_stales_what_it_reaches() {
+    let mut registry = CheckRegistry::new(ImpactGraph::new());
+    registry
+        .append(record(
+            "P100.OLD.001",
+            LadderStage::Kernel,
+            CheckStatus::Pass,
+            "rb-1",
+        ))
+        .expect("verified at 1_000");
+    let mut newer = record_draft("P100.NEW.001", LadderStage::Data, CheckStatus::Pass, "rb-1");
+    newer.last_verified_at_ns = 5_000;
+    registry
+        .append(CheckRecord::try_from(newer).expect("record"))
+        .expect("verified at 5_000");
+    let staled = registry
+        .stale_on(
+            &ChangeKind::Code(path("rust/stock-runtime/src/release.rs")),
+            2_000,
+        )
+        .expect("a late change is recorded, not refused");
+    assert_eq!(staled, vec![check("P100.OLD.001")]);
+    assert_eq!(status_of(&registry, "P100.OLD.001"), CheckStatus::Stale);
+    assert_eq!(status_of(&registry, "P100.NEW.001"), CheckStatus::Pass);
+    assert!(
+        registry
+            .stale_on(&ChangeKind::ReleaseBundle, -1)
+            .is_err(),
+        "a negative instant is still refused"
+    );
+}
+
+/// GPT-AUTO-CHECK B-0030 P2: a Windows producer's casing of a Git path reaches
+/// the same checks — folding can only stale more, never less.
+#[test]
+fn path_casing_does_not_hide_a_linked_change() {
+    let mut registry = freshness_registry();
+    let stale = registry
+        .stale_on(
+            &ChangeKind::Code(path(r"Rust\Stock-Domain\SRC\lib.rs")),
+            2_000,
+        )
+        .expect("invalidate");
+    assert_eq!(stale, vec![check("P100.SCHEMA.001")]);
+}
+
 /// An unknown manifest key is refused rather than ignored: a field nobody reads
 /// is a field whose meaning was never agreed.
 #[test]

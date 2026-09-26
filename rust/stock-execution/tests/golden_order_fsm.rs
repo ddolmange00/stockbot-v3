@@ -1260,7 +1260,7 @@ fn execution_taxonomy_identity_reaches_release_evidence_without_redefinition() {
     let digest = "a".repeat(64);
     let wire = serde_json::json!({
         "release_bundle_id": "rb-taxonomy-interop",
-        "source": {"git_tree": "tree", "git_commit": "commit", "dirty": false},
+        "source": {"git_tree": "b".repeat(40), "git_commit": "a".repeat(40), "dirty": false},
         "rust": {"toolchain": "1.97.1", "cargo_lock_sha256": digest,
             "stock_runtime_sha256": digest, "stock_execd_sha256": digest,
             "stock_surface_sha256": digest},

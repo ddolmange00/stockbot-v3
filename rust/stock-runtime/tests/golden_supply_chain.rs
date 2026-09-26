@@ -331,7 +331,7 @@ fn foreign_source_or_lock_cannot_reuse_verified_evidence() {
     for axis in ["source", "cargo", "python", "pnpm"] {
         let mut fixture = Fixture::new();
         if axis == "source" {
-            fixture.data["source"]["git_commit"] = "foreign-commit".into();
+            fixture.data["source"]["git_commit"] = "f".repeat(40).into();
         } else {
             fixture.data["locks"][axis] = "f".repeat(64).into();
         }

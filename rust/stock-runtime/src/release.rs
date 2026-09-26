@@ -294,19 +294,32 @@ impl TryFrom<SourceDraft> for SourceRef {
 
     /// # Errors
     ///
-    /// [`ReleaseError::InvalidField`] for a blank object id.
-    ///
-    /// The two ids are checked for non-blankness only, **not** for the 64-hex
-    /// shape the digests below use: git object ids in this repository are
-    /// sha1 (40 hex), so applying the sha256 rule would refuse every real
-    /// manifest.
+    /// [`ReleaseError::InvalidField`] for a blank object id, or one that is not
+    /// a Git object id: 40 lower-case hex (SHA-1, what this repository uses)
+    /// or 64 lower-case hex (a SHA-256 repository), exactly as `git rev-parse`
+    /// prints it (GPT-AUTO-CHECK B-0030 P1-1 — arbitrary text named no commit).
     fn try_from(draft: SourceDraft) -> Result<SourceRef, ReleaseError> {
         Ok(SourceRef {
-            git_tree: non_blank("release_bundle.source.git_tree", draft.git_tree)?,
-            git_commit: non_blank("release_bundle.source.git_commit", draft.git_commit)?,
+            git_tree: git_object_id("release_bundle.source.git_tree", draft.git_tree)?,
+            git_commit: git_object_id("release_bundle.source.git_commit", draft.git_commit)?,
             dirty: draft.dirty,
         })
     }
+}
+
+/// A Git object id as `git rev-parse` prints it.
+fn git_object_id(field: &str, value: String) -> Result<String, ReleaseError> {
+    let value = non_blank(field, value)?;
+    let hex = value
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !hex || !(value.len() == 40 || value.len() == 64) {
+        return Err(ReleaseError::invalid(
+            field,
+            "must be a Git object id: 40 or 64 lower-case hex characters",
+        ));
+    }
+    Ok(value)
 }
 
 /// §1's `rust` block: the toolchain and the four digests it produced.
@@ -1507,10 +1520,14 @@ impl core::fmt::Display for ImplementationPath {
 
 /// Whether `outer` is `inner` or a directory prefix of it.
 fn contains_path(outer: &str, inner: &str) -> bool {
+    // ASCII case is folded: a Windows producer may report `Rust/Stock-Host/...`
+    // for the file Git calls `rust/stock-host/...` (GPT-AUTO-CHECK B-0030 P2).
+    // Folding can only reach more checks, never fewer — the stale direction.
+    let (outer, inner) = (outer.to_ascii_lowercase(), inner.to_ascii_lowercase());
     if outer == inner {
         return true;
     }
-    match inner.strip_prefix(outer) {
+    match inner.strip_prefix(outer.as_str()) {
         Some(rest) => outer.ends_with('/') || rest.starts_with('/'),
         None => false,
     }
@@ -2108,10 +2125,17 @@ impl CheckRegistry {
     /// list. The change instant is retained even when no row currently passes,
     /// so a delayed pre-change result cannot restore freshness.
     ///
+    /// Freshness is judged per check (GPT-AUTO-CHECK B-0030 P1-2): a change
+    /// reported late — stamped before some *other* check's latest verification
+    /// — still stales every reached pass that was verified at or before it.
+    /// Only a pass verified after the change outlives it. There used to be one
+    /// global barrier (the newest verification of any row), and a delayed
+    /// change was refused as a whole, leaving the passes it reached standing.
+    ///
     /// # Errors
     ///
-    /// [`ReleaseError::InvalidField`] for a negative or regressing change
-    /// instant. Refusal leaves both the rows and the history unchanged.
+    /// [`ReleaseError::InvalidField`] for a negative change instant. Refusal
+    /// leaves both the rows and the history unchanged.
     pub fn stale_on(
         &mut self,
         change: &ChangeKind,
@@ -2121,23 +2145,11 @@ impl CheckRegistry {
         if matches!(change, ChangeKind::DocOnly) {
             return Ok(Vec::new());
         }
-        let previous = self.changes.last().map_or(0, |(_, at)| *at).max(
-            self.records
-                .values()
-                .map(|row| row.last_verified_at_ns)
-                .max()
-                .unwrap_or(0),
-        );
-        if changed_at_ns < previous {
-            return Err(ReleaseError::invalid(
-                "check_registry.changed_at_ns",
-                "must not precede an accepted verification or change",
-            ));
-        }
         let affected: Vec<CheckId> = self
             .records
             .iter()
             .filter(|(_, record)| record.status.is_pass())
+            .filter(|(_, record)| record.last_verified_at_ns <= changed_at_ns)
             .filter(|(check_id, record)| reached_by(change, check_id, record, &self.graph))
             .map(|(check_id, _)| check_id.clone())
             .collect();
@@ -2147,7 +2159,7 @@ impl CheckRegistry {
                 self.history.push(record.clone());
             }
         }
-        if self.changes.last() != Some(&(change.clone(), changed_at_ns)) {
+        if !self.changes.contains(&(change.clone(), changed_at_ns)) {
             self.changes.push((change.clone(), changed_at_ns));
         }
         Ok(affected)
