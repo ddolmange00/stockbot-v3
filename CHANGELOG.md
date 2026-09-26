@@ -2,6 +2,22 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-26 — 주말 캠페인: GPT 감사 대조·KR/US 동일 깊이·Shadow 컷오버 준비(대표님 "주말동안 코드작업·UI 배선 마무리, 월요일 국장부터 실가동")
+
+- **GPT 감사 대조**: GPT-AUTO-CHECK 0001~0079(두 인박스 사본, 같은 번호 다른 문서 다수) + 요청서 전수를 HEAD 91bd8cd7 코드와 정적 대조 → 미해결 약 45건(실데이터 경로 21 · 릴리스 증거 9 · 전략 3 · 위생) 을 워커 7명에 배분, 아래 커밋으로 종결. 남은 것 = 아래 '잔여'.
+- **실데이터 경로(W1)**: 수신 순서 재생·tail·수신 시각별 판단·세대 1개 읽기·격리/초과 세대 거부(08c94068) · D1 coverage(행/NO_TRADE/MISSING/미수집)·NO_TRADE 신선도·시장별 가격 스케일 KR 0/US 4(4d6393b4) · canonical 현지 날짜·고아 정정 거부·중복 이벤트 접기(1a2646c5) · execd 봉 스케일(6f20a668).
+- **수집·감독(W2)**: stock-stream = stockctl 감독 상주, KR·US 세션 창을 boot 달력에서 자동 전환, 러너 HOT 수요(`hot_demand.v1.json`) 추종·KIS ack 뒤에만 보유·US 1호가 HDFSASP0 → `quotes.v1`(567de503) · `stockctl health` = 전 자식 serving 일 때만 green·자발 정지 자식 오탐 fault 제거(e1fa9b75).
+- **US 이식(W3)**: 한 S04 엔진으로 US `SESSION.ACTIVITY`(하한 10,000,000 USD = legacy `US_SCAN_MIN_ADV_USD`)·시나리오 팩토리·한 배포 KR+US 계좌/venue/세션·US would-submit(TTTT1002U/1006U, 실전송 0)(7c8232cb).
+- **일봉 수집(W4)**: 정정 = revision+1·무거래/결측 표기·US KIS 일봉(시세 전용 키)·US 유니버스 135·원시 티커 id·`scripts/ops/ingest_daily.py`(15211c0e·afdbf685) · 벤치마크 KOSPI/SPY 일봉(cea7ffec) · 벤치마크 이력 자기 복구(dc0b38d9).
+- **데스크(W5)**: `plan/UI.md` §16 러너 조회 모델 계약 · `stock-surface` RUNTIME 원천(읽기 전용) · 자동매매 국장/미장 Z1–Z8·P-02~05·P-10·계좌(Shadow 장부)·시스템(517b94d9·52099ec3).
+- **릴리스·lake(W6)**: lake 보존 fail-closed(cdafce3e) · PLATFORM-100 검사별 증거·요구 그래프 IN 매핑(c20c6c16) · 1st-party 해시(95dcc466) · 롤백 증거 순서/reconcile/READY(dc35ffcc) · IPC 재생 seq(91058c23) · git id·stale 검사별(e16a586c) · Python 3.12 고정(c3d64715).
+- **ACC(W7)**: 정본 ACC 컴파일·`BENCHMARK.MA50_MA200` 생산자·따옴표 guard, 생산자 없는 ACCUMULATE 입력 4종은 NOT_READY(c3f7ce28 외 2).
+- **배포(W8)**: `stockctl deploy init` = 운영자 파일 하나 → boot/shadow_config/host_deployment/stockctl 2종/US venue 맵 + 실 로더 재적재 + 러너 부팅 리허설(c33a1d90) · stock-migrate 장중 스냅샷 제외 + `--supersede`(592f52c4).
+- **lead**: 지침 통합 커밋(8696bf2e) · 컷오버 뒤 데스크 부팅이 분석 워커·legacy 러너 미기동 + 바깥 인터프리터(e209f456·084b515d) · execd 신원 요구 = 자격증명 보유 시만(대표님 결정, 18229ed7) · packages 테스트 Windows 파일명(a2b1b71c).
+- **운영(대표님 승인 운영 단계)**: lake D1 적재 KR 1,066종목 722,442행 · US 135종목(장중 스냅샷 49행 제외 → 2026-08·09 세대 2) · 예약작업 `\STOCK\` 일봉 수집 4개(KR 18:30·07:30, US 07:00·08:00 `--catch-up 40`) · 저장소 밖 venv `C:\stockenv-desk`.
+- **검증(최종 1회)**: 맥 cargo 워크스페이스 164 바이너리 실패 0 + stock-host 비프로세스 31종 실패 0 · clippy = 맥 cfg 스텁 7건 · fmt clean · Windows stock-host lib 103·cutover 15·deploy 4·service 34·stockctl 22 통과 · pytest 영향 479 통과. 교차 모델 검수 = 미실행(대표님 09-25 지침: 중간 검수 금지).
+- **잔여**: ACC 입력 4종 생산자(재무·수급·트랜치·논지 무효) · L13 repro capsule 축 정의 · PressureGate 임계(IN-0044) · R7 커널 롤백 전체 아티팩트 · IN→check 매핑 검토 · 캔들 현재가·미실현 손익 등 화면 백엔드 gap(§16) · KIS 실응답 실측(HDFSASP0 배치·AMS SPY·KRX 발행 시각).
+
 ## 2026-09-25 — KOSPI 공포·탐욕 7지표 실데이터(DAT-22, d2)
 
 - **2.0.0(0a7d4ed2·8371deb7)**: KRX 옵션 일별 → KOSPI200 정규장 풋/콜 · KRX 유가증권 일별 → 종가 기준 KOSPI 상승·하락 종목 수(09-23 311/548 = KIS 와 같음) · 725거래일 채움(2023-10-04~) · 일별 창 규칙(창 250 을 덮는 이력 + 표본 225) · 늦는 일별 원자료 대기 · 파티션별 계보 · 표면은 같은 순간 높은 판본.
