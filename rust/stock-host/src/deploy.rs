@@ -1,0 +1,1896 @@
+//! `stockctl deploy init <operator.toml>` — the Shadow deployment's files from
+//! one operator file, each loaded back through the loader that will read it.
+//!
+//! A Shadow cutover needs five documents that pin one another: the runtime's
+//! boot document (`composition::boot`, whose `runtime` part pins the digests
+//! of its own provider registry, fault profile and calendar), the
+//! `shadow_config.v1` both execution services read (pinning the boot
+//! document's digest), the `host_deployment.v1` manifest (naming the
+//! `ReleaseBundle`), and the two `stockctl.toml` files the supervisor starts
+//! the platform with (pinning the shadow config's digest). Written by hand
+//! they drift; here they are rendered from one input and then verified:
+//!
+//! 1. **Packages.** Every strategy source the operator names is compiled
+//!    under `packages::context` — what `stockctl packages register` will do.
+//!    Their `data_contract` is what the boot binds (below), and their bar
+//!    warmups are the bar store's depths in the rehearsal (step 6).
+//! 2. **Bindings, derived.** Per market the operator deploys, one route per
+//!    capability, `<market>-<suffix>` (`kr-s1`, `us-d1`, `kr-structure-zones`):
+//!    * `OHLCV.S1` always — the collector's prints the tail follows;
+//!    * every other intraday `OHLCV.<TF>` a package declares, as a bar lane
+//!      rolled up from `S1` (`REGULAR_ONLY`);
+//!    * `OHLCV.D1` when a package declares it or any daily-derived fact is
+//!      bound (the daily feed and backfill), `OHLCV.W1` when a package
+//!      declares it or the zones are derived (the weekly lane);
+//!    * every capability a package declares that the host derives
+//!      (`derive::DERIVED_CAPABILITIES`, `derive_acc::DERIVED_CAPABILITIES`),
+//!      and `FEATURE.atr_14`, which no package declares and the host's own
+//!      discovery planner (scenario inputs) and position manager (trail)
+//!      read.
+//!
+//!    A declared capability nothing produces is bound to nothing and reported
+//!    — the package stays `DATA_NOT_READY` on it, which is the honest state.
+//!    The operator states each bound capability's provider, freshness and
+//!    route semantics once (`[capabilities."<id>"]`, mirrored to every
+//!    market) and each provider's budget and fault row (`[providers.<id>]`):
+//!    none of these has a value in the spec, so none is defaulted.
+//! 3. **Calendar.** The KR table is the operator's calendar file (the
+//!    `exchange_calendars` export: `{"kr","us","kr_early_closes",
+//!    "us_early_closes"}`) over the stated range, which must reach back to the
+//!    Monday of the earliest KR `daily_history_from` — the daily backfill and
+//!    the weekly lane refuse a day the table does not hold. US runs on the
+//!    NYSE rule: the collector's `--calendar` reader takes a boot calendar
+//!    with no US table, so the file's US days and early closes are checked
+//!    against the rule instead, and any disagreement refuses.
+//! 4. **Universe, from the lake.** Instrument ids are the lake's raw tickers.
+//!    A market's universe is either every id with a committed `D1` row from
+//!    its `daily_history_from` through the last session before today
+//!    (`LAKE_D1`), or the members of a `stockbot_universe.v1` file, each of
+//!    which must have such a row — an id the lake does not hold (a prefixed
+//!    `KRX:005930` included) is refused. A benchmark (`benchmarks.v1.json`) is
+//!    context, never a universe member. Every row of the range must fall on an
+//!    open day of its market's calendar; an open day with no row at all is
+//!    reported as a lake hole.
+//! 5. **Written, then loaded.** `boot.json` → `BootInputs::load` and the
+//!    collector's `schedule::calendars_from_boot`, `shadow_config.json` →
+//!    `ShadowConfig::load`, `host_deployment.json` → `Deployment::load`,
+//!    `us_venues.json` → the collector's `load_us_venues`, both `stockctl`
+//!    files → `supervisor::config::Config::parse`.
+//! 6. **Rehearsal.** In a scratch state directory (removed afterwards): a
+//!    `runtime.sqlite` as a clean stop leaves it, the packages registered and
+//!    activated through `packages::{register, activate}`, the accounts opened
+//!    and `Runner::boot` over the real lake — the daily backfill, the weekly
+//!    roll-up and the derivation's depth checks included. A failed runtime
+//!    boot leaves its writer lease held, so this is where a bad deployment is
+//!    refused, not at the cutover.
+//!
+//! Nothing here starts a process, opens a socket or reads the collector's
+//! env file (its path is passed through). Nothing is written outside the
+//! output directory and the scratch directory.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Datelike, Days, Months, NaiveDate};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use stock_data::calendar::{
+    MarketCalendar, TradingDaySet, TradingDayVerdict, UsRuleCalendar, local_datetime, market_tz,
+};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::error::DomainError;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, LAKE_CANONICAL, bars_partition};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Money};
+use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterId};
+use stock_domain::time::Clock;
+use stock_provider::orchestrator::registry::ProviderRegistry;
+use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
+use stock_runtime::lifecycle::ServiceKind;
+use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
+
+use crate::composition::lake_daily::daily_fact;
+use crate::composition::runner::Runner;
+use crate::composition::{
+    BootDocument, BootInputs, CalendarInput, KrCalendarInput, derive, derive_acc, session_revision,
+};
+use crate::cutover::Deployment;
+use crate::packages::{self, Member};
+use crate::service::{HostService, Time};
+use crate::shadow_config::ShadowConfig;
+use crate::supervisor::config::Config;
+
+/// Schema id of the operator file.
+pub const OPERATOR_SCHEMA: &str = "stock_deploy_operator.v1";
+
+/// The files written, by name, below the output directory.
+pub const BOOT_FILE: &str = "boot.json";
+pub const SHADOW_CONFIG_FILE: &str = "shadow_config.json";
+pub const DEPLOYMENT_FILE: &str = "host_deployment.json";
+pub const STOCKCTL_FILE: &str = "stockctl.toml";
+pub const FIRST_BOOT_FILE: &str = "stockctl.first-boot.toml";
+pub const US_VENUES_FILE: &str = "us_venues.json";
+
+const PRINTS: &str = "OHLCV.S1";
+const DAILY: &str = "OHLCV.D1";
+const WEEKLY: &str = "OHLCV.W1";
+const UNIVERSE_SCHEMA: &str = "stockbot_universe.v1";
+const BENCHMARKS_SCHEMA: &str = "stockbot_benchmarks.v1";
+/// How far back the last session before today is looked for — the runner's
+/// own bound (`shadow_config.rs` `SESSION_SEARCH_DAYS`).
+const SESSION_SEARCH_DAYS: u64 = 14;
+/// A listing in a refusal or a warning names at most this many items.
+const LISTED: usize = 10;
+/// Warn when the calendar ends within this many days of today.
+const CALENDAR_HORIZON_DAYS: u64 = 45;
+
+/// The Shadow venue's declared `[U]` inputs, as `shadow_config.rs` states
+/// them (module doc example; `STRATEGY.md` §15): one share lots, no added
+/// latency, the stress profile ×2 spread / ÷2 liquidity / ×2 latency with a
+/// 0.1 % adverse move, and the Shadow book's routing.
+const VENUE_LOT_SIZE: i64 = 1;
+const VENUE_STRESS_MULT_PPM: i64 = 2_000_000;
+const VENUE_ADVERSE_MOVE_PPM: i64 = 1_000;
+const SHADOW_CANO: &str = "SHADOW-BOOK";
+const SHADOW_PRODUCT_CODE: &str = "01";
+
+/// Why the generator refused. Nothing is left half-written: the files are
+/// rendered and checked before the first one is written, and a loader that
+/// refuses afterwards names the file it refused.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct DeployError(String);
+
+type Result<T> = std::result::Result<T, DeployError>;
+
+fn refuse(message: impl Into<String>) -> DeployError {
+    DeployError(message.into())
+}
+
+fn listed<T: std::fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
+    let items: Vec<String> = items.into_iter().map(|item| item.to_string()).collect();
+    let shown = items
+        .iter()
+        .take(LISTED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if items.len() > LISTED {
+        format!("{shown}, … ({} in all)", items.len())
+    } else {
+        shown
+    }
+}
+
+// ── the operator file ────────────────────────────────────────────────────────
+
+/// `stock_deploy_operator.v1` (README "Monday cutover"). Every key is required
+/// unless marked optional; an unknown key is refused.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorFile {
+    pub schema: String,
+    pub paths: PathsDecl,
+    pub calendar: CalendarDecl,
+    pub boot: BootDecl,
+    pub runner: RunnerDecl,
+    /// `KR` and/or `US`.
+    pub markets: BTreeMap<String, MarketDecl>,
+    pub providers: BTreeMap<String, ProviderDecl>,
+    pub capabilities: BTreeMap<String, CapabilityDecl>,
+    pub identities: IdentitiesDecl,
+    pub deployment: DeploymentDecl,
+    #[serde(default)]
+    pub supervisor: SupervisorDecl,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathsDecl {
+    /// The repository the retired Python deployment lives in: `legacy_root`.
+    pub repo: PathBuf,
+    /// Where `stockctl.exe`, `stock-runtime.exe`, `stock-execd.exe`,
+    /// `stock-surface.exe`, `stock-human.exe` and `stock-stream.exe` are.
+    pub install_dir: PathBuf,
+    /// The services' state directory (the SQLite home).
+    pub state_dir: PathBuf,
+    /// Where the Python fence reads the authority marker (`<repo>/data/state`).
+    pub authority_root: PathBuf,
+    pub lake_root: PathBuf,
+    pub output_dir: PathBuf,
+    /// The `ReleaseBundle` manifest `release_bundle` wrote.
+    pub release_bundle: PathBuf,
+    /// The calendar export (`{"kr","us","kr_early_closes","us_early_closes"}`).
+    pub calendar: PathBuf,
+    /// `stockbot_benchmarks.v1`.
+    pub benchmarks: PathBuf,
+    /// The collector's `--env-file`; passed through, never read.
+    pub collector_env_file: PathBuf,
+    /// The strategy sources to register and activate.
+    pub packages: Vec<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarDecl {
+    /// First and last day the calendar file answers for (quoted ISO dates).
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    pub kr_revision: String,
+    pub us_revision: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootDecl {
+    pub queue_capacity: usize,
+    pub clock_tolerance_ns: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerDecl {
+    pub quote_max_age_ns: i64,
+    /// RFC 3339 instant from which the collector's prints are complete
+    /// (`Derivations::tape_from_ns`).
+    pub tape_from: String,
+    pub corporate_action_revision: String,
+    pub preregistered_change_axis: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketDecl {
+    pub account_id: String,
+    /// At the market's price scale (the planner sizes only a scenario whose
+    /// prices share the account's money scale).
+    pub opening_cash: Money,
+    /// A fee schedule version tag this build carries.
+    pub fee_schedule: String,
+    pub universe: UniverseDecl,
+    /// First day of the daily backfill (quoted ISO date).
+    pub daily_history_from: NaiveDate,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "source", deny_unknown_fields)]
+pub enum UniverseDecl {
+    /// Every raw ticker with a committed `D1` row in the backfill range.
+    #[serde(rename = "LAKE_D1")]
+    LakeD1 {},
+    /// The members of a `stockbot_universe.v1` file.
+    #[serde(rename = "FILE")]
+    File { path: PathBuf },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderDecl {
+    /// The registry's budget object, as `ProviderRegistry` reads it.
+    pub budget: Value,
+    /// The fault profile row, as `FaultProfile` reads it.
+    pub fault: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilityDecl {
+    pub provider: String,
+    pub freshness_ns: i64,
+    pub freshness_clock: Clock,
+    pub class: String,
+    pub budget_priority: String,
+    pub timestamp_semantics: String,
+    pub revision_policy: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentitiesDecl {
+    /// The execution and human pipe namespace.
+    pub pipe_namespace: String,
+    pub runtime_sid: String,
+    pub execd_sid: String,
+    /// The Windows principal that runs `stockctl stop|drain|reconcile`.
+    pub operator_sid: String,
+    /// The account the human pipe serves (`stockctl stop --account`).
+    pub human_account: String,
+    /// `--session`; absent = the services' default.
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeploymentDecl {
+    /// The installer's attestation (`CredentialOwnership`); `false` refuses.
+    pub isolated_service_identity: bool,
+    pub minimum_disk_bytes: u64,
+    pub observation_max_age_ns: i64,
+    /// Absent = `ClockSyncPolicy::default()`.
+    #[serde(default)]
+    pub clock_sync: Option<Value>,
+    /// Absent = this machine's own task store.
+    #[serde(default)]
+    pub legacy_task_store: Option<PathBuf>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupervisorDecl {
+    /// Absent = `stockctl`'s own default (1).
+    #[serde(default)]
+    pub restart_limit: Option<u32>,
+}
+
+impl OperatorFile {
+    /// Parses the operator file.
+    pub fn parse(text: &str) -> Result<OperatorFile> {
+        let file: OperatorFile =
+            toml::from_str(text).map_err(|error| refuse(format!("operator file: {error}")))?;
+        if file.schema != OPERATOR_SCHEMA {
+            return Err(refuse(format!(
+                "operator file: schema is not {OPERATOR_SCHEMA}"
+            )));
+        }
+        Ok(file)
+    }
+}
+
+// ── the other inputs ─────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CalendarFile {
+    kr: BTreeSet<NaiveDate>,
+    us: BTreeSet<NaiveDate>,
+    kr_early_closes: BTreeSet<NaiveDate>,
+    us_early_closes: BTreeSet<NaiveDate>,
+}
+
+#[derive(Deserialize)]
+struct UniverseFile {
+    schema: String,
+    market: String,
+    id_scheme: String,
+    members: Vec<UniverseMember>,
+}
+
+#[derive(Deserialize)]
+struct UniverseMember {
+    instrument_id: String,
+    symbol: String,
+    #[serde(default)]
+    kis_excd: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BenchmarksFile {
+    schema: String,
+    benchmarks: Vec<BenchmarkEntry>,
+}
+
+#[derive(Deserialize)]
+struct BenchmarkEntry {
+    market: String,
+    instrument_id: String,
+}
+
+fn read(path: &Path, what: &str) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|error| refuse(format!("{what} {}: {error}", path.display())))
+}
+
+fn json_file<T: for<'de> Deserialize<'de>>(path: &Path, what: &str) -> Result<T> {
+    serde_json::from_slice(&read(path, what)?)
+        .map_err(|error| refuse(format!("{what} {}: {error}", path.display())))
+}
+
+// ── the capability plan ──────────────────────────────────────────────────────
+
+/// One compiled package: its identity and its data contract.
+struct Package {
+    source: PathBuf,
+    strategy_id: String,
+    version: String,
+    /// `(capability, required)`.
+    requirements: Vec<(String, bool)>,
+}
+
+fn compile_packages(sources: &[PathBuf], now_ns: i64) -> Result<Vec<Package>> {
+    if sources.is_empty() {
+        return Err(refuse("paths.packages names no strategy source"));
+    }
+    let ctx = packages::context(now_ns).map_err(|error| refuse(error.to_string()))?;
+    let mut compiled = Vec::with_capacity(sources.len());
+    for source in sources {
+        let text = String::from_utf8(read(source, "strategy source")?)
+            .map_err(|_| refuse(format!("{} is not UTF-8", source.display())))?;
+        let package = stock_strategy::compile(&text, &ctx).map_err(|error| {
+            refuse(format!(
+                "{} does not compile (stockctl packages register would refuse it): {error}",
+                source.display()
+            ))
+        })?;
+        let ir = &package.frozen.ir;
+        let contract = &ir.data_contract;
+        let requirements = contract
+            .required
+            .iter()
+            .map(|r| (r, true))
+            .chain(contract.optional.iter().map(|r| (r, false)))
+            .map(|(r, required)| (r.capability.0.clone(), required))
+            .collect();
+        compiled.push(Package {
+            source: source.clone(),
+            strategy_id: ir.identity.strategy_id.clone(),
+            version: ir.identity.version.clone(),
+            requirements,
+        });
+    }
+    Ok(compiled)
+}
+
+fn bar_timeframe(capability: &str) -> Option<Timeframe> {
+    let code = capability.strip_prefix("OHLCV.")?;
+    Timeframe::ALL.into_iter().find(|tf| tf.code() == code)
+}
+
+/// What the boot binds per market, and what it cannot.
+struct Plan {
+    /// Bound capabilities, in binding order.
+    capabilities: Vec<String>,
+    /// Intraday bar lanes rolled up from `S1`.
+    lanes: Vec<Timeframe>,
+    /// Facts the host derives.
+    derived: Vec<&'static str>,
+    weekly: bool,
+    daily: bool,
+    /// `strategy@version: capability (required|optional)` nothing produces.
+    unbound: Vec<String>,
+}
+
+fn plan(packages: &[Package]) -> Plan {
+    let derivable: Vec<&'static str> = derive::DERIVED_CAPABILITIES
+        .into_iter()
+        .chain(derive_acc::DERIVED_CAPABILITIES)
+        .collect();
+    let mut bars: BTreeSet<&'static str> = BTreeSet::new();
+    let mut derived: BTreeSet<&'static str> = BTreeSet::new();
+    // The host's own readers of the daily ATR (`discovery.rs` scenario
+    // inputs, `manage.rs` trail): bound whatever the packages declare.
+    derived.insert(derive::ATR_14);
+    let mut unbound = Vec::new();
+    for package in packages {
+        for (capability, required) in &package.requirements {
+            if let Some(tf) = bar_timeframe(capability) {
+                bars.insert(tf.code());
+            } else if let Some(known) = derivable.iter().find(|known| **known == capability) {
+                derived.insert(*known);
+            } else {
+                unbound.push(format!(
+                    "{}@{}: {capability} ({})",
+                    package.strategy_id,
+                    package.version,
+                    if *required { "required" } else { "optional" }
+                ));
+            }
+        }
+    }
+    let lanes: Vec<Timeframe> = Timeframe::ALL
+        .into_iter()
+        .filter(|tf| {
+            bars.contains(tf.code()) && ![Timeframe::S1, Timeframe::D1, Timeframe::W1].contains(tf)
+        })
+        .collect();
+    let daily = bars.contains(Timeframe::D1.code()) || !derived.is_empty();
+    let weekly = bars.contains(Timeframe::W1.code()) || derived.contains(derive::ZONES);
+    let mut capabilities = vec![PRINTS.to_owned()];
+    capabilities.extend(lanes.iter().map(|tf| format!("OHLCV.{}", tf.code())));
+    if daily {
+        capabilities.push(DAILY.to_owned());
+    }
+    if weekly {
+        capabilities.push(WEEKLY.to_owned());
+    }
+    // Derived facts in the vocabulary's own order.
+    let derived: Vec<&'static str> = derivable
+        .into_iter()
+        .filter(|known| derived.contains(known))
+        .collect();
+    capabilities.extend(derived.iter().map(|known| (*known).to_owned()));
+    Plan {
+        capabilities,
+        lanes,
+        derived,
+        weekly,
+        daily,
+        unbound,
+    }
+}
+
+/// The route a market binds `capability` to.
+pub fn route_id(market: MarketId, capability: &str) -> String {
+    let tail = match capability.strip_prefix("OHLCV.") {
+        Some(tf) => tf.to_ascii_lowercase(),
+        None => capability.to_ascii_lowercase().replace(['.', '_'], "-"),
+    };
+    format!("{}-{tail}", market.code().to_ascii_lowercase())
+}
+
+const fn currency(market: MarketId) -> &'static str {
+    match market {
+        MarketId::Kr => "KRW",
+        MarketId::Us => "USD",
+    }
+}
+
+// ── the calendar ─────────────────────────────────────────────────────────────
+
+struct Calendars {
+    input: CalendarInput,
+    kr: TradingDaySet,
+    us: UsRuleCalendar,
+}
+
+impl Calendars {
+    fn calendar(&self, market: MarketId) -> &dyn MarketCalendar {
+        match market {
+            MarketId::Kr => &self.kr,
+            MarketId::Us => &self.us,
+        }
+    }
+
+    fn is_open(&self, market: MarketId, day: NaiveDate) -> Result<bool> {
+        let verdict = match market {
+            MarketId::Kr => self.kr.is_open_day(day),
+            MarketId::Us => self.us.is_trading_day(day).ok(),
+        };
+        verdict.ok_or_else(|| refuse(format!("the {market} calendar has no verdict for {day}")))
+    }
+
+    /// The last trading day before `now`'s market-local date.
+    fn last_session_before(&self, market: MarketId, now_ns: i64) -> Result<NaiveDate> {
+        let mut day = local_date(market, now_ns);
+        for _ in 0..SESSION_SEARCH_DAYS {
+            day = day
+                .checked_sub_days(Days::new(1))
+                .ok_or_else(|| refuse("date underflow"))?;
+            if self.is_open(market, day)? {
+                return Ok(day);
+            }
+        }
+        Err(refuse(format!(
+            "the {market} calendar has no trading day in the {SESSION_SEARCH_DAYS} days before today"
+        )))
+    }
+}
+
+fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
+    local_datetime(at_ns, market_tz(market)).date_naive()
+}
+
+fn monday_of(day: NaiveDate) -> NaiveDate {
+    day - Days::new(u64::from(day.weekday().num_days_from_monday()))
+}
+
+fn calendars(
+    decl: &CalendarDecl,
+    path: &Path,
+    now_ns: i64,
+    warnings: &mut Vec<String>,
+) -> Result<Calendars> {
+    if decl.kr_revision.trim().is_empty() || decl.us_revision.trim().is_empty() {
+        return Err(refuse("calendar: a revision is blank"));
+    }
+    if decl.end < decl.start {
+        return Err(refuse("calendar: end is before start"));
+    }
+    let file: CalendarFile = json_file(path, "calendar file")?;
+    let range = decl.start..=decl.end;
+    for (name, days) in [
+        ("kr", &file.kr),
+        ("us", &file.us),
+        ("kr_early_closes", &file.kr_early_closes),
+        ("us_early_closes", &file.us_early_closes),
+    ] {
+        let stray: Vec<&NaiveDate> = days.iter().filter(|day| !range.contains(day)).collect();
+        if !stray.is_empty() {
+            return Err(refuse(format!(
+                "calendar file `{name}` lists days outside the stated {}..={}: {}",
+                decl.start,
+                decl.end,
+                listed(stray)
+            )));
+        }
+    }
+    if !file.kr_early_closes.is_empty() {
+        return Err(refuse(format!(
+            "calendar file lists KR early closes ({}); the KR boot table has none to state",
+            listed(&file.kr_early_closes)
+        )));
+    }
+    let kr = TradingDaySet::kr(file.kr.clone(), (decl.start, decl.end), &decl.kr_revision)
+        .map_err(|error| refuse(format!("KR table: {error}")))?;
+    let closed_by_kernel: Vec<&NaiveDate> = file
+        .kr
+        .iter()
+        .filter(|day| kr.is_open_day(**day) == Some(false))
+        .collect();
+    if !closed_by_kernel.is_empty() {
+        // `TradingDaySet::kr` closes them whatever the table says, in the
+        // runtime and the collector alike: stated, not refused.
+        warnings.push(format!(
+            "the calendar file opens KR days the kernel closes (KR_AD_HOC_CLOSURES, no \
+             instrument traded): {} — closed in the runtime and the collector",
+            listed(closed_by_kernel)
+        ));
+    }
+    let us = UsRuleCalendar::nyse(&decl.us_revision)
+        .map_err(|error| refuse(format!("NYSE rule: {error}")))?;
+    let mut disagree = Vec::new();
+    let mut early = Vec::new();
+    let mut day = decl.start;
+    while day <= decl.end {
+        let rule = us
+            .is_trading_day(day)
+            .map_err(|error| refuse(format!("NYSE rule {day}: {error}")))?;
+        if rule != file.us.contains(&day) {
+            disagree.push(format!(
+                "{day} (rule {}, file {})",
+                if rule { "open" } else { "closed" },
+                if rule { "closed" } else { "open" }
+            ));
+        }
+        if rule {
+            let rule_early = us
+                .is_early_close_day(day)
+                .map_err(|error| refuse(format!("NYSE rule {day}: {error}")))?;
+            if rule_early != file.us_early_closes.contains(&day) {
+                early.push(day);
+            }
+        }
+        day = day.succ_opt().ok_or_else(|| refuse("date overflow"))?;
+    }
+    if !disagree.is_empty() || !early.is_empty() {
+        return Err(refuse(format!(
+            "the calendar file's US sessions disagree with the NYSE rule the boot runs US on \
+             (the collector's --calendar reader takes no US table): days {}; early closes {}",
+            if disagree.is_empty() {
+                "none".to_owned()
+            } else {
+                listed(disagree)
+            },
+            if early.is_empty() {
+                "none".to_owned()
+            } else {
+                listed(early)
+            }
+        )));
+    }
+    let today = local_date(MarketId::Kr, now_ns);
+    if decl.end < today {
+        return Err(refuse(format!(
+            "calendar ends {} — before today ({today}): every session would be CALENDAR_UNKNOWN",
+            decl.end
+        )));
+    }
+    if decl.end < today + Days::new(CALENDAR_HORIZON_DAYS) {
+        warnings.push(format!(
+            "calendar ends {}: extend it before then (sessions after it are CALENDAR_UNKNOWN)",
+            decl.end
+        ));
+    }
+    let input = CalendarInput {
+        kr: KrCalendarInput {
+            revision: decl.kr_revision.clone(),
+            start: decl.start,
+            end: decl.end,
+            open_days: file.kr,
+        },
+        us_revision: decl.us_revision.clone(),
+        us: None,
+    };
+    Ok(Calendars { input, kr, us })
+}
+
+// ── the lake ─────────────────────────────────────────────────────────────────
+
+/// What a market's committed `D1` partitions hold over the backfill range.
+#[derive(Default)]
+struct LakeScan {
+    /// Rows per instrument id.
+    rows: BTreeMap<String, usize>,
+    /// Days with any row.
+    days: BTreeSet<NaiveDate>,
+    /// Price scales of the rows.
+    scales: BTreeSet<u8>,
+    /// Why the backfill's own conversion refuses a row, per instrument.
+    refused: BTreeMap<String, Vec<String>>,
+}
+
+/// Reads the committed `D1` generation of every month of `from..=to`, and
+/// puts each row of the range through the conversion the runner's backfill
+/// applies (`lake_daily::daily_fact`, the generation's commit instant as its
+/// ingest): a row it refuses refuses the runner's boot.
+fn scan_lake(
+    root: &Path,
+    calendar: &dyn MarketCalendar,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<LakeScan> {
+    let market = calendar.market();
+    let provider = stock_provider::orchestrator::registry::ProviderId::new("deploy-scan")
+        .map_err(|error| refuse(error.to_string()))?;
+    let prefix = format!("{LAKE_CANONICAL}/{BARS_DATASET}/");
+    let mut scan = LakeScan::default();
+    let mut month = from
+        .with_day(1)
+        .ok_or_else(|| refuse(format!("{from} has no first of the month")))?;
+    while month <= to {
+        let path = bars_partition(market, Timeframe::D1, &month.to_string())
+            .map_err(|error| refuse(error.to_string()))?;
+        let partition = path
+            .strip_prefix(&prefix)
+            .ok_or_else(|| refuse(format!("{path} is not below {prefix}")))?;
+        let committed = read_committed_bars(root, partition)
+            .map_err(|error| refuse(format!("{partition}: {error}")))?
+            .ok_or_else(|| {
+                refuse(format!(
+                    "{partition} has no committed generation: the daily backfill refuses a month \
+                     of its range with none (move daily_history_from, or fill the lake)"
+                ))
+            })?;
+        if !committed.quarantined.is_empty() {
+            return Err(refuse(format!(
+                "{partition} generation {} has files that did not verify: {}",
+                committed.generation,
+                listed(&committed.quarantined)
+            )));
+        }
+        for row in &committed.rows {
+            let day = local_date(market, row.ts_ns);
+            if day < from || day > to {
+                continue;
+            }
+            *scan.rows.entry(row.instrument_id.clone()).or_default() += 1;
+            scan.days.insert(day);
+            scan.scales.insert(row.price_scale);
+            if let Err(error) = daily_fact(
+                row,
+                calendar,
+                "deploy-scan",
+                provider.clone(),
+                committed.committed_at_ns,
+            ) {
+                scan.refused
+                    .entry(row.instrument_id.clone())
+                    .or_default()
+                    .push(error.to_string());
+            }
+        }
+        month = month
+            .checked_add_months(Months::new(1))
+            .ok_or_else(|| refuse("month overflow"))?;
+    }
+    Ok(scan)
+}
+
+/// One instrument of the universe, as `shadow_config.v1` declares it.
+#[derive(Serialize)]
+struct InstrumentOut {
+    instrument_id: String,
+    venue_symbol: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exchange: Option<&'static str>,
+}
+
+/// A US listing exchange, from the KIS exchange code the universe file
+/// carries: `NAS`/`NYS`/`AMS` → the overseas order's `NASD`/`NYSE`/`AMEX`.
+fn us_exchange(kis_excd: &str) -> Option<&'static str> {
+    match kis_excd {
+        "NAS" => Some("NASD"),
+        "NYS" => Some("NYSE"),
+        "AMS" => Some("AMEX"),
+        _ => None,
+    }
+}
+
+/// One market's universe: its instruments, and the collector's venue map.
+struct Universe {
+    instruments: Vec<InstrumentOut>,
+    /// `{ticker: NAS|NYS|AMS}`, US only.
+    venues: BTreeMap<String, String>,
+    source: String,
+}
+
+fn universe(
+    market: MarketId,
+    decl: &UniverseDecl,
+    scan: &LakeScan,
+    benchmark: Option<&str>,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Universe> {
+    let symbol = |id: &str| json!({"market": market.code(), "symbol": id, "valid_from_ns": 0, "valid_to_ns": null});
+    match decl {
+        UniverseDecl::LakeD1 {} => {
+            if market == MarketId::Us {
+                return Err(refuse(
+                    "markets.US.universe: LAKE_D1 carries no listing exchange for the US order; \
+                     name a stockbot_universe.v1 file",
+                ));
+            }
+            let instruments: Vec<InstrumentOut> = scan
+                .rows
+                .keys()
+                .filter(|id| Some(id.as_str()) != benchmark)
+                .map(|id| InstrumentOut {
+                    instrument_id: id.clone(),
+                    venue_symbol: symbol(id),
+                    exchange: None,
+                })
+                .collect();
+            Ok(Universe {
+                instruments,
+                venues: BTreeMap::new(),
+                source: format!("LAKE_D1 {from}..={to}"),
+            })
+        }
+        UniverseDecl::File { path } => {
+            let file: UniverseFile = json_file(path, "universe file")?;
+            if file.schema != UNIVERSE_SCHEMA || file.market != market.code() {
+                return Err(refuse(format!(
+                    "{} is not a {UNIVERSE_SCHEMA} file of market {market}",
+                    path.display()
+                )));
+            }
+            if file.id_scheme != "raw" {
+                return Err(refuse(format!(
+                    "{}: id_scheme `{}` — instrument ids are the lake's raw tickers",
+                    path.display(),
+                    file.id_scheme
+                )));
+            }
+            let missing: Vec<&str> = file
+                .members
+                .iter()
+                .map(|member| member.instrument_id.as_str())
+                .filter(|id| !scan.rows.contains_key(*id))
+                .collect();
+            if !missing.is_empty() {
+                return Err(refuse(format!(
+                    "{}: {} instrument id(s) have no committed {market} D1 row in {from}..={to} \
+                     (ids are the lake's raw tickers, never prefixed): {}",
+                    path.display(),
+                    missing.len(),
+                    listed(missing)
+                )));
+            }
+            let mut instruments = Vec::with_capacity(file.members.len());
+            let mut venues = BTreeMap::new();
+            for member in &file.members {
+                if Some(member.instrument_id.as_str()) == benchmark {
+                    return Err(refuse(format!(
+                        "{}: {} is the {market} benchmark — context, never a universe member",
+                        path.display(),
+                        member.instrument_id
+                    )));
+                }
+                let exchange = match market {
+                    MarketId::Kr => None,
+                    MarketId::Us => {
+                        let code = member.kis_excd.as_deref().unwrap_or_default();
+                        let exchange = us_exchange(code).ok_or_else(|| {
+                            refuse(format!(
+                                "{}: {} has kis_excd `{code}`, not NAS/NYS/AMS",
+                                path.display(),
+                                member.instrument_id
+                            ))
+                        })?;
+                        venues.insert(member.instrument_id.clone(), code.to_owned());
+                        Some(exchange)
+                    }
+                };
+                instruments.push(InstrumentOut {
+                    instrument_id: member.instrument_id.clone(),
+                    venue_symbol: symbol(&member.symbol),
+                    exchange,
+                });
+            }
+            Ok(Universe {
+                instruments,
+                venues,
+                source: path.display().to_string(),
+            })
+        }
+    }
+}
+
+// ── the documents ────────────────────────────────────────────────────────────
+
+/// One deployed market, resolved.
+struct MarketPlan {
+    market: MarketId,
+    decl: MarketDecl,
+    scan: LakeScan,
+    universe: Universe,
+    benchmark: Option<String>,
+}
+
+fn boot_document(
+    operator: &OperatorFile,
+    plan: &Plan,
+    markets: &[MarketPlan],
+    calendar: &CalendarInput,
+) -> Result<BootDocument> {
+    let mut routes = Vec::new();
+    let mut bindings = Vec::new();
+    let mut providers: BTreeSet<&str> = BTreeSet::new();
+    for market in markets {
+        for capability in &plan.capabilities {
+            let decl = operator.capabilities.get(capability).ok_or_else(|| {
+                refuse(format!(
+                    "capabilities.\"{capability}\" is not stated; the deployment binds it"
+                ))
+            })?;
+            providers.insert(&decl.provider);
+            let route = route_id(market.market, capability);
+            routes.push(json!({
+                "capability": route, "primary": decl.provider, "fallback": [],
+                "semantic_equivalence": "EXACT",
+                "timestamp_semantics": decl.timestamp_semantics,
+                "revision_policy": decl.revision_policy,
+                "unit": currency(market.market),
+                "class": decl.class, "budget_priority": decl.budget_priority
+            }));
+            bindings.push(CapabilityBinding {
+                capability: capability.clone(),
+                route,
+                market: market.market,
+                freshness_ns: decl.freshness_ns,
+                freshness_clock: decl.freshness_clock,
+                conflict_tolerance: Fixed::new(0, 0).map_err(|error| refuse(error.to_string()))?,
+            });
+        }
+    }
+    let stated: BTreeSet<&str> = plan.capabilities.iter().map(String::as_str).collect();
+    let extra: Vec<&String> = operator
+        .capabilities
+        .keys()
+        .filter(|key| !stated.contains(key.as_str()))
+        .collect();
+    if !extra.is_empty() {
+        return Err(refuse(format!(
+            "capabilities states what the deployment does not bind: {} (bound: {})",
+            listed(extra),
+            listed(&plan.capabilities)
+        )));
+    }
+    let named: BTreeSet<&str> = operator.providers.keys().map(String::as_str).collect();
+    if named != providers {
+        return Err(refuse(format!(
+            "providers must be exactly the providers the capabilities name: stated {}, named {}",
+            listed(&named),
+            listed(&providers)
+        )));
+    }
+    let mut budgets = serde_json::Map::new();
+    let mut rows = serde_json::Map::new();
+    for (id, provider) in &operator.providers {
+        budgets.insert(id.clone(), provider.budget.clone());
+        rows.insert(id.clone(), provider.fault.clone());
+    }
+    let registry = json!({"route": routes, "budget": budgets});
+    let profile = json!({"provider": rows});
+    let registry_hash = ProviderRegistry::from_json(&registry.to_string())
+        .and_then(|registry| registry.config_hash())
+        .map_err(|error| refuse(format!("provider registry: {error}")))?;
+    let compact = |bytes: serde_json::Result<Vec<u8>>| bytes.map_err(|e| refuse(e.to_string()));
+    Ok(BootDocument {
+        runtime: RuntimeConfigSnapshot {
+            schema: CONFIG_SCHEMA.into(),
+            mode: ExecutionMode::Shadow,
+            provider_registry_hash: registry_hash,
+            // The compact bytes `BootInputs::load` digests each part by.
+            fault_profile_hash: digest(&compact(serde_json::to_vec(&profile))?),
+            calendar_hash: digest(&compact(serde_json::to_vec(calendar))?),
+            session_revision: session_revision(),
+            bindings,
+            common_required: Vec::new(),
+            queue_capacity: operator.boot.queue_capacity,
+            clock_tolerance_ns: operator.boot.clock_tolerance_ns,
+        },
+        provider_registry: registry,
+        fault_profile: profile,
+        calendar: calendar.clone(),
+    })
+}
+
+fn shadow_config(
+    operator: &OperatorFile,
+    plan: &Plan,
+    markets: &[MarketPlan],
+    boot_path: &Path,
+    boot_sha256: &str,
+    tape_from_ns: i64,
+) -> Result<Value> {
+    let provider = |capability: &str| -> Result<&str> {
+        operator
+            .capabilities
+            .get(capability)
+            .map(|decl| decl.provider.as_str())
+            .ok_or_else(|| refuse(format!("capabilities.\"{capability}\" is not stated")))
+    };
+    let mut accounts = Vec::new();
+    let mut instruments = Vec::new();
+    let mut feeds = Vec::new();
+    let mut daily_feeds = Vec::new();
+    let mut daily_history = Vec::new();
+    let mut benchmarks = Vec::new();
+    let mut venues = Vec::new();
+    for market in markets {
+        let code = market.market.code();
+        accounts.push(json!({
+            "market": code, "account_id": market.decl.account_id,
+            "opening_cash": market.decl.opening_cash,
+            "fee_schedule": market.decl.fee_schedule
+        }));
+        for instrument in &market.universe.instruments {
+            instruments.push(serde_json::to_value(instrument).map_err(|e| refuse(e.to_string()))?);
+        }
+        feeds.push(json!({
+            "kind": "TAIL", "market": code, "route": route_id(market.market, PRINTS),
+            "provider": provider(PRINTS)?
+        }));
+        if plan.daily {
+            let route = route_id(market.market, DAILY);
+            daily_feeds.push(json!({
+                "market": code, "route": route, "provider": provider(DAILY)?,
+                "ingest": "GENERATION_COMMIT"
+            }));
+            daily_history.push(json!({
+                "market": code, "route": route, "provider": provider(DAILY)?,
+                "ingest": "GENERATION_COMMIT", "from": market.decl.daily_history_from
+            }));
+        }
+        if let Some(benchmark) = &market.benchmark {
+            benchmarks.push(json!({"market": code, "instrument_id": benchmark}));
+        }
+        venues.push(json!({
+            "market": code, "lot_size": VENUE_LOT_SIZE,
+            "decision_latency_ns": 0, "submit_latency_ns": 0,
+            "stress": {"spread_mult_ppm": VENUE_STRESS_MULT_PPM,
+                       "liquidity_div_ppm": VENUE_STRESS_MULT_PPM,
+                       "latency_mult_ppm": VENUE_STRESS_MULT_PPM,
+                       "adverse_move_ppm": VENUE_ADVERSE_MOVE_PPM},
+            "routing": {"cano": SHADOW_CANO, "account_product_code": SHADOW_PRODUCT_CODE},
+            "s1_buckets": INTRADAY_DEFAULT_BUCKETS
+        }));
+    }
+    // The trial's universe axis is the universe this file declares, by
+    // content: the instruments array's digest.
+    let universe_snapshot = format!(
+        "instruments-sha256:{}",
+        digest(&serde_json::to_vec(&instruments).map_err(|e| refuse(e.to_string()))?)
+    );
+    let lanes = if plan.lanes.is_empty() {
+        Value::Null
+    } else {
+        json!({
+            "timeframes": plan.lanes.iter().map(|tf| tf.code()).collect::<Vec<_>>(),
+            "session_policy": "REGULAR_ONLY"
+        })
+    };
+    Ok(json!({
+        "schema": crate::shadow_config::SHADOW_CONFIG_SCHEMA,
+        "boot": {"path": boot_path, "sha256": boot_sha256},
+        "lake_root": operator.paths.lake_root,
+        "quote_max_age_ns": operator.runner.quote_max_age_ns,
+        "accounts": accounts,
+        "instruments": instruments,
+        "runner": {
+            "feeds": feeds,
+            "daily_feeds": daily_feeds,
+            "history": [],
+            "daily_history": if daily_history.is_empty() { Value::Null } else { json!(daily_history) },
+            "bar_lanes": lanes,
+            "derivations": {
+                "weekly_from_daily": plan.weekly,
+                "facts": plan.derived,
+                "tape_from_ns": tape_from_ns,
+                "benchmarks": benchmarks
+            },
+            "trial": {
+                "universe_snapshot": universe_snapshot,
+                "corporate_action_revision": operator.runner.corporate_action_revision,
+                "preregistered_change_axis": operator.runner.preregistered_change_axis
+            },
+            "quotes": {"source": "LAKE", "lake_root": operator.paths.lake_root,
+                       "buckets": INTRADAY_DEFAULT_BUCKETS}
+        },
+        "venue": venues
+    }))
+}
+
+fn host_deployment(operator: &OperatorFile) -> Value {
+    let mut document = json!({
+        "schema": "host_deployment.v1",
+        "release_bundle": operator.paths.release_bundle,
+        "legacy_root": operator.paths.repo,
+        "credentials": {
+            "broker_owner": "STOCK_EXECD",
+            "runtime_has_broker_credentials": false,
+            "surface_has_broker_credentials": false,
+            "isolated_service_identity": operator.deployment.isolated_service_identity
+        },
+        "minimum_disk_bytes": operator.deployment.minimum_disk_bytes,
+        "observation_max_age_ns": operator.deployment.observation_max_age_ns,
+    });
+    if let Some(clock_sync) = &operator.deployment.clock_sync {
+        document["clock_sync"] = clock_sync.clone();
+    }
+    if let Some(store) = &operator.deployment.legacy_task_store {
+        document["legacy_task_store"] = json!(store);
+    }
+    document
+}
+
+#[derive(Serialize)]
+struct StockctlToml {
+    runtime_exe: PathBuf,
+    execd_exe: PathBuf,
+    surface_exe: PathBuf,
+    human_exe: PathBuf,
+    runtime_args: Vec<String>,
+    execd_args: Vec<String>,
+    surface_args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collector: Option<CollectorToml>,
+}
+
+#[derive(Serialize)]
+struct CollectorToml {
+    exe: PathBuf,
+    args: Vec<String>,
+}
+
+fn text(path: &Path) -> String {
+    path.display().to_string()
+}
+
+/// Both supervisor files: the Shadow one, and the first boot's — the same
+/// platform without the Shadow runner and venue and without the collector,
+/// which creates `runtime.sqlite` (and writes the authority marker) so the
+/// packages can be registered into it before the runner first boots.
+fn stockctl_files(
+    operator: &OperatorFile,
+    deployment: &Path,
+    shadow: Option<(&Path, &str)>,
+    boot: &Path,
+    markets: &[MarketPlan],
+    us_venues: Option<&Path>,
+) -> Result<String> {
+    let bin = |name: &str| operator.paths.install_dir.join(name);
+    let ids = &operator.identities;
+    let mut common = vec![
+        "--deployment".to_owned(),
+        text(deployment),
+        "--authority-root".to_owned(),
+        text(&operator.paths.authority_root),
+    ];
+    if let Some(session) = &ids.session {
+        common.extend(["--session".to_owned(), session.clone()]);
+    }
+    common.extend([
+        "--pipe".to_owned(),
+        ids.pipe_namespace.clone(),
+        "--runtime-sid".to_owned(),
+        ids.runtime_sid.clone(),
+        "--execd-sid".to_owned(),
+        ids.execd_sid.clone(),
+    ]);
+    let mut runtime_args = common.clone();
+    runtime_args.extend([
+        "--human-pipe".to_owned(),
+        ids.pipe_namespace.clone(),
+        "--human-sid".to_owned(),
+        ids.operator_sid.clone(),
+        "--human-account".to_owned(),
+        ids.human_account.clone(),
+    ]);
+    let mut execd_args = common;
+    let mut collector = None;
+    if let Some((path, sha256)) = shadow {
+        for args in [&mut runtime_args, &mut execd_args] {
+            args.extend([
+                "--shadow-config".to_owned(),
+                text(path),
+                "--shadow-config-sha256".to_owned(),
+                sha256.to_owned(),
+            ]);
+        }
+        let mut args = vec![
+            "--env-file".to_owned(),
+            text(&operator.paths.collector_env_file),
+            "--market".to_owned(),
+            markets
+                .iter()
+                .map(|market| market.market.code())
+                .collect::<Vec<_>>()
+                .join(","),
+            "--calendar".to_owned(),
+            text(boot),
+            "--lake-root".to_owned(),
+            text(&operator.paths.lake_root),
+            "--quotes".to_owned(),
+        ];
+        if let Some(venues) = us_venues {
+            args.extend(["--us-venues".to_owned(), text(venues)]);
+        }
+        collector = Some(CollectorToml {
+            exe: bin("stock-stream.exe"),
+            args,
+        });
+    }
+    let document = StockctlToml {
+        runtime_exe: bin("stock-runtime.exe"),
+        execd_exe: bin("stock-execd.exe"),
+        surface_exe: bin("stock-surface.exe"),
+        human_exe: bin("stock-human.exe"),
+        runtime_args,
+        execd_args,
+        surface_args: vec!["--deployment".to_owned(), text(deployment)],
+        restart_limit: operator.supervisor.restart_limit,
+        collector,
+    };
+    let body = toml::to_string(&document).map_err(|error| refuse(error.to_string()))?;
+    Ok(format!(
+        "# Generated by `stockctl deploy init`; regenerate rather than edit — the\n\
+         # shadow config digest below is the file's own.\n{body}"
+    ))
+}
+
+// ── writing and loading ──────────────────────────────────────────────────────
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, bytes)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .map_err(|error| refuse(format!("write {}: {error}", path.display())))
+}
+
+/// A lease clock that reads one instant, for the rehearsal's registry calls.
+struct At(i64);
+
+impl LeaseClock for At {
+    fn now_ns(&self) -> std::result::Result<i64, DomainError> {
+        Ok(self.0)
+    }
+}
+
+/// What the rehearsal's runner held after its boot.
+#[derive(Debug)]
+pub struct Rehearsal {
+    /// `(market, universe size, instruments with ≥ 60 D1, ≥ 252 D1)`.
+    pub daily: Vec<(MarketId, usize, usize, usize)>,
+    /// `(market, benchmark, D1 bars held)`.
+    pub benchmarks: Vec<(MarketId, String, usize)>,
+    /// `strategy@version` activated.
+    pub activated: Vec<String>,
+}
+
+/// Boots the Shadow runner from the written config in a scratch state
+/// directory (module doc, step 6).
+fn rehearse(
+    config: &ShadowConfig,
+    release_identity: &str,
+    packages: &[Package],
+    markets: &[MarketPlan],
+    now_ns: i64,
+) -> Result<Rehearsal> {
+    let scratch = std::env::temp_dir().join(format!(
+        "stock-deploy-rehearsal-{}-{now_ns}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&scratch)
+        .map_err(|error| refuse(format!("rehearsal {}: {error}", scratch.display())))?;
+    let result = rehearse_in(
+        &scratch,
+        config,
+        release_identity,
+        packages,
+        markets,
+        now_ns,
+    );
+    let cleaned = std::fs::remove_dir_all(&scratch);
+    let rehearsal = result?;
+    cleaned.map_err(|error| {
+        refuse(format!(
+            "the rehearsal passed but its scratch directory {} could not be removed: {error}",
+            scratch.display()
+        ))
+    })?;
+    Ok(rehearsal)
+}
+
+fn rehearse_in(
+    scratch: &Path,
+    config: &ShadowConfig,
+    release_identity: &str,
+    packages: &[Package],
+    markets: &[MarketPlan],
+    now_ns: i64,
+) -> Result<Rehearsal> {
+    let actor = "stockctl-deploy-rehearsal";
+    let failed = |stage: &str, error: &dyn std::fmt::Display| {
+        refuse(format!(
+            "rehearsal: {stage}: {error} — the runtime would refuse this deployment at boot"
+        ))
+    };
+    sqlite::open_with_wal_at(
+        &scratch.join(packages::RUNTIME_DATABASE),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        sqlite::durability_for(WriterId::StockRuntime),
+        now_ns - 3_000_000_000,
+        LeasePolicy::DEFAULT,
+    )
+    .and_then(|mut db| db.release_lease())
+    .map_err(|error| failed("runtime.sqlite", &error))?;
+    let sources: Vec<PathBuf> = packages.iter().map(|p| p.source.clone()).collect();
+    packages::register(scratch, &sources, &At(now_ns - 2_000_000_000), actor)
+        .map_err(|error| failed("packages register", &error))?;
+    let activated: Vec<String> = packages
+        .iter()
+        .map(|p| format!("{}@{}", p.strategy_id, p.version))
+        .collect();
+    let members = activated
+        .iter()
+        .map(|token| Member::parse(token))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|error| failed("packages activate", &error))?;
+    packages::activate(scratch, &members, 0, &At(now_ns - 1_000_000_000), actor)
+        .map_err(|error| failed("packages activate", &error))?;
+    let at = Time {
+        monotonic_ns: 0,
+        unix_ns: now_ns,
+    };
+    let mut host = HostService::open(
+        scratch,
+        ServiceKind::Runtime,
+        "stock-deploy-rehearsal",
+        at,
+        LeasePolicy::DEFAULT,
+        2_000_000_000,
+    )
+    .map_err(|error| failed("runtime open", &error))?;
+    config
+        .initialize_accounts(&mut host, at)
+        .map_err(|error| failed("accounts", &error))?;
+    let runner_config = config
+        .runner_config(release_identity, at)
+        .map_err(|error| failed("runner config", &error))?;
+    let runner = Runner::boot(&mut host, runner_config, at)
+        .map_err(|error| failed("Runner::boot", &error))?;
+    let bars = runner.bars();
+    let mut daily = Vec::new();
+    let mut benchmarks = Vec::new();
+    for market in markets {
+        let held: Vec<usize> = market
+            .universe
+            .instruments
+            .iter()
+            .map(|i| bars.completed_len(&i.instrument_id, Timeframe::D1))
+            .collect();
+        daily.push((
+            market.market,
+            held.len(),
+            held.iter()
+                .filter(|n| **n >= stock_data::structure::breakout::RECTANGLE_MIN_BARS)
+                .count(),
+            held.iter()
+                .filter(|n| **n >= stock_data::structure::breakout::MOMENTUM_52W_MIN_BARS)
+                .count(),
+        ));
+        if let Some(benchmark) = &market.benchmark {
+            benchmarks.push((
+                market.market,
+                benchmark.clone(),
+                bars.completed_len(benchmark, Timeframe::D1),
+            ));
+        }
+    }
+    drop(runner);
+    drop(host);
+    Ok(Rehearsal {
+        daily,
+        benchmarks,
+        activated,
+    })
+}
+
+// ── the generator ────────────────────────────────────────────────────────────
+
+/// What `deploy init` wrote and verified.
+#[derive(Debug)]
+pub struct Generated {
+    /// `(file, sha256)` of every file written, in writing order.
+    pub files: Vec<(PathBuf, String)>,
+    pub boot_sha256: String,
+    pub shadow_config_sha256: String,
+    /// `(market, universe source, instruments, rows, price scales, account scale)`.
+    pub universes: Vec<(MarketId, String, usize, usize, Vec<u8>, u8)>,
+    pub bound: Vec<String>,
+    pub unbound: Vec<String>,
+    pub warnings: Vec<String>,
+    pub rehearsal: Rehearsal,
+    /// The Monday commands, in order.
+    pub commands: Vec<String>,
+}
+
+/// Reads the operator file at `path`, writes the deployment's files into its
+/// output directory, and loads each back (module doc). `now_ns` is today:
+/// the backfill's last day and the rehearsal's instant.
+pub fn init(path: &Path, now_ns: i64) -> Result<Generated> {
+    let text = String::from_utf8(read(path, "operator file")?)
+        .map_err(|_| refuse("operator file is not UTF-8"))?;
+    let operator = OperatorFile::parse(&text)?;
+    generate(operator, now_ns)
+}
+
+fn absolute(paths: &PathsDecl) -> Result<()> {
+    let mut all = vec![
+        ("repo", &paths.repo),
+        ("install_dir", &paths.install_dir),
+        ("state_dir", &paths.state_dir),
+        ("authority_root", &paths.authority_root),
+        ("lake_root", &paths.lake_root),
+        ("output_dir", &paths.output_dir),
+        ("release_bundle", &paths.release_bundle),
+        ("calendar", &paths.calendar),
+        ("benchmarks", &paths.benchmarks),
+        ("collector_env_file", &paths.collector_env_file),
+    ];
+    all.extend(paths.packages.iter().map(|p| ("packages", p)));
+    for (name, path) in all {
+        if !path.is_absolute() {
+            return Err(refuse(format!(
+                "paths.{name} must be absolute: {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn identities(ids: &IdentitiesDecl) -> Result<()> {
+    for (name, sid) in [
+        ("runtime_sid", &ids.runtime_sid),
+        ("execd_sid", &ids.execd_sid),
+        ("operator_sid", &ids.operator_sid),
+    ] {
+        let numeric = sid.strip_prefix("S-1-").is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        });
+        if !numeric {
+            return Err(refuse(format!(
+                "identities.{name} is not a numeric Windows SID: `{sid}`"
+            )));
+        }
+    }
+    if ids.runtime_sid == ids.execd_sid {
+        return Err(refuse(
+            "identities: runtime and execd must have distinct Windows SIDs",
+        ));
+    }
+    if ids.pipe_namespace.trim().is_empty() || ids.human_account.trim().is_empty() {
+        return Err(refuse(
+            "identities: pipe_namespace and human_account are required",
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
+    let mut warnings = Vec::new();
+    absolute(&operator.paths)?;
+    identities(&operator.identities)?;
+    let tape_from_ns = DateTime::parse_from_rfc3339(&operator.runner.tape_from)
+        .ok()
+        .and_then(|at| at.timestamp_nanos_opt())
+        .filter(|at| *at >= 0)
+        .ok_or_else(|| refuse("runner.tape_from is not an RFC 3339 instant"))?;
+
+    // 1–2: the packages and what they need bound.
+    let packages = compile_packages(&operator.paths.packages, now_ns)?;
+    let plan = plan(&packages);
+
+    // 3: the calendar.
+    let calendars = calendars(
+        &operator.calendar,
+        &operator.paths.calendar,
+        now_ns,
+        &mut warnings,
+    )?;
+
+    // 4: per market, the lake and the universe.
+    let benchmark_file: BenchmarksFile = json_file(&operator.paths.benchmarks, "benchmarks")?;
+    if benchmark_file.schema != BENCHMARKS_SCHEMA {
+        return Err(refuse(format!(
+            "{} is not {BENCHMARKS_SCHEMA}",
+            operator.paths.benchmarks.display()
+        )));
+    }
+    let gate = plan.derived.contains(&derive_acc::BENCHMARK_GATE);
+    if operator.markets.is_empty() {
+        return Err(refuse("markets names no market"));
+    }
+    let mut markets: Vec<MarketPlan> = Vec::new();
+    for (code, decl) in &operator.markets {
+        let market = MarketId::from_code(code)
+            .map_err(|_| refuse(format!("markets.{code}: not KR or US")))?;
+        let from = decl.daily_history_from;
+        if market == MarketId::Kr && monday_of(from) < operator.calendar.start {
+            return Err(refuse(format!(
+                "markets.KR.daily_history_from {from}: the KR calendar starts {} and the \
+                 backfill's weekly lane reads from the Monday {} — state a calendar file whose \
+                 range covers it",
+                operator.calendar.start,
+                monday_of(from)
+            )));
+        }
+        let to = calendars.last_session_before(market, now_ns)?;
+        if from > to {
+            return Err(refuse(format!(
+                "markets.{code}.daily_history_from {from} is after the last session {to}"
+            )));
+        }
+        let scan = scan_lake(
+            &operator.paths.lake_root,
+            calendars.calendar(market),
+            from,
+            to,
+        )?;
+        let benchmark = benchmark_file
+            .benchmarks
+            .iter()
+            .find(|entry| entry.market == market.code())
+            .map(|entry| entry.instrument_id.clone());
+        if gate && benchmark.is_none() {
+            return Err(refuse(format!(
+                "{} names no {market} benchmark and the deployment derives {}",
+                operator.paths.benchmarks.display(),
+                derive_acc::BENCHMARK_GATE
+            )));
+        }
+        let benchmark = benchmark.filter(|_| gate);
+        let universe = universe(
+            market,
+            &decl.universe,
+            &scan,
+            benchmark.as_deref(),
+            from,
+            to,
+        )?;
+        if universe.instruments.is_empty() {
+            return Err(refuse(format!("markets.{code}: the universe is empty")));
+        }
+        // Every row the backfill reads — the universe's and the benchmark's —
+        // converts; an open day with no row at all is a lake hole.
+        let read: BTreeSet<&str> = universe
+            .instruments
+            .iter()
+            .map(|instrument| instrument.instrument_id.as_str())
+            .chain(benchmark.as_deref())
+            .collect();
+        let refused: Vec<&String> = scan
+            .refused
+            .iter()
+            .filter(|(id, _)| read.contains(id.as_str()))
+            .flat_map(|(_, reasons)| reasons)
+            .collect();
+        if !refused.is_empty() {
+            return Err(refuse(format!(
+                "the {market} lake holds {} D1 row(s) of {from}..={to} the runner's daily \
+                 backfill refuses (lake_daily::daily_fact), so the runtime would not boot — \
+                 rewrite those generations without them: {}",
+                refused.len(),
+                listed(refused)
+            )));
+        }
+        let mut holes = Vec::new();
+        let mut day = from;
+        while day <= to {
+            if calendars.is_open(market, day)? && !scan.days.contains(&day) {
+                holes.push(day);
+            }
+            day = day.succ_opt().ok_or_else(|| refuse("date overflow"))?;
+        }
+        if !holes.is_empty() {
+            warnings.push(format!(
+                "{market} lake: open days with no D1 row at all (a hole the daily windows span): {}",
+                listed(holes)
+            ));
+        }
+        if let Some(id) = &benchmark {
+            let rows = scan.rows.get(id).copied().unwrap_or(0);
+            if rows < derive_acc::SLOW_WINDOW {
+                warnings.push(format!(
+                    "{market} benchmark {id}: {rows} D1 rows in {from}..={to}; the gate stays \
+                     unknown (ACC DATA_NOT_READY) until {} are held",
+                    derive_acc::SLOW_WINDOW
+                ));
+            }
+        }
+        let scale = decl.opening_cash.scale();
+        if scan.scales.iter().any(|s| *s != scale) {
+            warnings.push(format!(
+                "{market}: the lake's D1 price scales {:?} are not the account's money scale \
+                 {scale}; the planner sizes only a scenario whose prices share it",
+                scan.scales
+            ));
+        }
+        markets.push(MarketPlan {
+            market,
+            decl: decl.clone(),
+            scan,
+            universe,
+            benchmark,
+        });
+    }
+    markets.sort_by_key(|market| market.market.code());
+
+    // 5: render every document before writing any.
+    let out = &operator.paths.output_dir;
+    let boot_path = out.join(BOOT_FILE);
+    let shadow_path = out.join(SHADOW_CONFIG_FILE);
+    let deployment_path = out.join(DEPLOYMENT_FILE);
+    let stockctl_path = out.join(STOCKCTL_FILE);
+    let first_boot_path = out.join(FIRST_BOOT_FILE);
+    let venues_path = out.join(US_VENUES_FILE);
+
+    let boot = boot_document(&operator, &plan, &markets, &calendars.input)?;
+    let boot_bytes = serde_json::to_vec_pretty(&boot).map_err(|e| refuse(e.to_string()))?;
+    let boot_sha256 = digest(&boot_bytes);
+    let shadow = shadow_config(
+        &operator,
+        &plan,
+        &markets,
+        &boot_path,
+        &boot_sha256,
+        tape_from_ns,
+    )?;
+    let shadow_bytes = serde_json::to_vec_pretty(&shadow).map_err(|e| refuse(e.to_string()))?;
+    let shadow_sha256 = digest(&shadow_bytes);
+    let deployment_bytes = serde_json::to_vec_pretty(&host_deployment(&operator))
+        .map_err(|e| refuse(e.to_string()))?;
+    let us_venues: BTreeMap<&String, &String> = markets
+        .iter()
+        .flat_map(|market| market.universe.venues.iter())
+        .collect();
+    let venues_bytes = (!us_venues.is_empty())
+        .then(|| serde_json::to_vec_pretty(&us_venues))
+        .transpose()
+        .map_err(|e| refuse(e.to_string()))?;
+    let stockctl = stockctl_files(
+        &operator,
+        &deployment_path,
+        Some((&shadow_path, &shadow_sha256)),
+        &boot_path,
+        &markets,
+        venues_bytes.as_ref().map(|_| venues_path.as_path()),
+    )?;
+    let first_boot = stockctl_files(
+        &operator,
+        &deployment_path,
+        None,
+        &boot_path,
+        &markets,
+        None,
+    )?;
+
+    std::fs::create_dir_all(out)
+        .map_err(|error| refuse(format!("output_dir {}: {error}", out.display())))?;
+    let mut files = Vec::new();
+    let mut written: Vec<(&Path, &[u8])> = vec![
+        (&boot_path, &boot_bytes),
+        (&shadow_path, &shadow_bytes),
+        (&deployment_path, &deployment_bytes),
+    ];
+    if let Some(bytes) = &venues_bytes {
+        written.push((&venues_path, bytes));
+    }
+    written.push((&first_boot_path, first_boot.as_bytes()));
+    written.push((&stockctl_path, stockctl.as_bytes()));
+    for (path, bytes) in written {
+        write_atomic(path, bytes)?;
+        files.push((path.to_path_buf(), digest(bytes)));
+    }
+
+    // 5: each document through its own loader.
+    BootInputs::load(&boot_bytes, &boot_sha256)
+        .map_err(|error| refuse(format!("{BOOT_FILE} refused by BootInputs::load: {error}")))?;
+    // The collector reads the same document for its sessions, and the venue map.
+    stock_stream::schedule::calendars_from_boot(&boot_bytes).map_err(|error| {
+        refuse(format!(
+            "{BOOT_FILE} refused by the collector's --calendar reader: {error}"
+        ))
+    })?;
+    if venues_bytes.is_some() {
+        stock_stream::collector::load_us_venues(&venues_path).map_err(|error| {
+            refuse(format!(
+                "{US_VENUES_FILE} refused by the collector's --us-venues reader: {error}"
+            ))
+        })?;
+    }
+    let config = ShadowConfig::load(&shadow_path, &shadow_sha256).map_err(|error| {
+        refuse(format!(
+            "{SHADOW_CONFIG_FILE} refused by ShadowConfig::load: {error}"
+        ))
+    })?;
+    for (name, body) in [(STOCKCTL_FILE, &stockctl), (FIRST_BOOT_FILE, &first_boot)] {
+        Config::parse(body).map_err(|error| {
+            refuse(format!(
+                "{name} refused by the supervisor's config parser: {error}"
+            ))
+        })?;
+    }
+    let deployment = Deployment::load(
+        &operator.paths.state_dir,
+        &operator.paths.authority_root,
+        &deployment_path,
+        ServiceKind::Runtime,
+    )
+    .map_err(|error| {
+        refuse(format!(
+            "{DEPLOYMENT_FILE} refused by Deployment::load: {error}"
+        ))
+    })?;
+    let release_identity = deployment.compatibility().release_identity;
+
+    // 6: the runner boots on it.
+    let rehearsal = rehearse(&config, &release_identity, &packages, &markets, now_ns)?;
+
+    let universes = markets
+        .iter()
+        .map(|market| {
+            (
+                market.market,
+                market.universe.source.clone(),
+                market.universe.instruments.len(),
+                market.scan.rows.values().sum(),
+                market.scan.scales.iter().copied().collect(),
+                market.decl.opening_cash.scale(),
+            )
+        })
+        .collect();
+    let commands = commands(
+        &operator,
+        &packages,
+        &stockctl_path,
+        &first_boot_path,
+        &shadow_path,
+    );
+    Ok(Generated {
+        files,
+        boot_sha256,
+        shadow_config_sha256: shadow_sha256,
+        universes,
+        bound: plan.capabilities.clone(),
+        unbound: plan.unbound,
+        warnings,
+        rehearsal,
+        commands,
+    })
+}
+
+fn commands(
+    operator: &OperatorFile,
+    packages: &[Package],
+    stockctl: &Path,
+    first_boot: &Path,
+    shadow: &Path,
+) -> Vec<String> {
+    let bin = |name: &str| text(&operator.paths.install_dir.join(name));
+    let ctl = bin("stockctl.exe");
+    let state = text(&operator.paths.state_dir);
+    let ids = &operator.identities;
+    let stop = |config: &Path| {
+        format!(
+            "{ctl} stop {state} --namespace {} --runtime-sid {} --account {} --config {}",
+            ids.pipe_namespace,
+            ids.runtime_sid,
+            ids.human_account,
+            text(config)
+        )
+    };
+    let sources: Vec<String> = packages.iter().map(|p| text(&p.source)).collect();
+    let members: Vec<String> = packages
+        .iter()
+        .map(|p| format!("{}@{}", p.strategy_id, p.version))
+        .collect();
+    vec![
+        format!("{ctl} start {state} --config {}", text(first_boot)),
+        format!("{ctl} health {state} --config {}", text(first_boot)),
+        stop(first_boot),
+        format!("{ctl} packages register {state} {}", sources.join(" ")),
+        format!(
+            "{ctl} packages activate {state} {} --expected-revision 0",
+            members.join(" ")
+        ),
+        format!("{ctl} start {state} --config {}", text(stockctl)),
+        format!("{ctl} health {state} --config {}", text(stockctl)),
+        format!(
+            "{} serve --repo-root {} --runtime-state {state} --shadow-config {}",
+            bin("stock-surface.exe"),
+            text(&operator.paths.repo),
+            text(shadow)
+        ),
+        stop(stockctl),
+    ]
+}
+
+impl Generated {
+    /// The operator's summary: digests, what is bound, warnings, the
+    /// rehearsal and the ordered commands.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "deploy init: every file loaded through its own loader");
+        for (path, sha256) in &self.files {
+            let _ = writeln!(out, "  {}  sha256={sha256}", path.display());
+        }
+        let _ = writeln!(out, "boot sha256          {}", self.boot_sha256);
+        let _ = writeln!(out, "shadow config sha256 {}", self.shadow_config_sha256);
+        for (market, source, instruments, rows, scales, scale) in &self.universes {
+            let _ = writeln!(
+                out,
+                "{market}: {instruments} instruments ({source}); {rows} D1 rows in range; \
+                 price scales {scales:?}, account scale {scale}"
+            );
+        }
+        let _ = writeln!(out, "bound per market: {}", self.bound.join(", "));
+        if !self.unbound.is_empty() {
+            let _ = writeln!(
+                out,
+                "declared by a package, produced by nothing (stays DATA_NOT_READY): {}",
+                self.unbound.join("; ")
+            );
+        }
+        let _ = writeln!(
+            out,
+            "rehearsal: Runner::boot passed with {} active; bars held at boot (a D1 generation \
+             committed after the day's start reaches the runner through the daily feed instead)",
+            self.rehearsal.activated.join(", ")
+        );
+        for (market, universe, rect, momentum) in &self.rehearsal.daily {
+            let _ = writeln!(
+                out,
+                "  {market}: of {universe} instruments, {rect} hold >= {} D1 bars (rectangle), \
+                 {momentum} hold >= {} (52-week)",
+                stock_data::structure::breakout::RECTANGLE_MIN_BARS,
+                stock_data::structure::breakout::MOMENTUM_52W_MIN_BARS
+            );
+        }
+        for (market, id, held) in &self.rehearsal.benchmarks {
+            let _ = writeln!(
+                out,
+                "  {market} benchmark {id}: {held} D1 bars held (gate needs {})",
+                derive_acc::SLOW_WINDOW
+            );
+        }
+        for warning in &self.warnings {
+            let _ = writeln!(out, "WARNING {warning}");
+        }
+        let _ = writeln!(out, "commands, in order:");
+        for (step, command) in self.commands.iter().enumerate() {
+            let _ = writeln!(out, "  {}. {command}", step + 1);
+        }
+        out
+    }
+}

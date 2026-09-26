@@ -1,0 +1,728 @@
+//! Golden for `stockctl deploy init` (`stock_host::deploy`): one operator file
+//! over a KR + US lake renders the boot document, the shadow config, the
+//! deployment manifest, the collector's venue map and both supervisor files;
+//! each loads through the loader that will read it on the cutover, the
+//! runner boots on them with S04 and ACC active, and a universe id the lake
+//! does not hold or a calendar that does not reach the backfill's first day
+//! refuses before anything is written.
+//!
+//! A `GENERATION_COMMIT` daily bar is knowable from its commit instant — the
+//! wall clock when the fixture is written — so the fixture's dates are laid
+//! out around today rather than a fixed day.
+
+#[path = "support/deployment.rs"]
+mod support;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::{Datelike, Days, NaiveDate, Weekday};
+use serde_json::{Value, json};
+use stock_data::calendar::{
+    MarketCalendar, TradingDaySet, TradingDayVerdict, UsRuleCalendar, local_datetime, market_tz,
+};
+use stock_data::resample::session_interval;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::market::MarketId;
+use stock_host::composition::BootInputs;
+use stock_host::cutover::Deployment;
+use stock_host::deploy::{self, DeployError, Generated};
+use stock_host::shadow_config::ShadowConfig;
+use stock_host::supervisor::config::Config;
+use stock_runtime::config::digest;
+use stock_runtime::lifecycle::ServiceKind;
+use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
+
+const NS: i64 = 1_000_000_000;
+const KR_REVISION: &str = "xkrx-deploy-golden";
+const US_REVISION: &str = "nyse-deploy-golden";
+
+/// A directory of its own under the system temp directory, removed on drop.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Temp {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "stock-host-deploy-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).expect("temp dir");
+        Temp(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wall_ns() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_nanos(),
+    )
+    .expect("in range")
+}
+
+fn local(market: MarketId, at_ns: i64) -> NaiveDate {
+    local_datetime(at_ns, market_tz(market)).date_naive()
+}
+
+fn monday_of(day: NaiveDate) -> NaiveDate {
+    day - Days::new(u64::from(day.weekday().num_days_from_monday()))
+}
+
+fn days(from: NaiveDate, to: NaiveDate) -> impl Iterator<Item = NaiveDate> {
+    from.iter_days().take_while(move |day| *day <= to)
+}
+
+/// A KR + US deployment's inputs: the lake, the calendar export, the
+/// universe and benchmark files, a clean release bundle and a legacy tree.
+struct World {
+    root: Temp,
+    lake: PathBuf,
+    start: NaiveDate,
+    end: NaiveDate,
+    from: NaiveDate,
+    calendar: PathBuf,
+    benchmarks: PathBuf,
+    us_universe: PathBuf,
+    release_bundle: PathBuf,
+    legacy: PathBuf,
+}
+
+/// Daily rows of `ids` on every open day of `calendar` in `from..=to`, the
+/// provider's label (the regular open), received 35 minutes after the close.
+fn daily_rows(
+    calendar: &dyn MarketCalendar,
+    ids: &[&str],
+    from: NaiveDate,
+    to: NaiveDate,
+    scale: u8,
+) -> BTreeMap<String, Vec<BarRow>> {
+    let mut months: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
+    let market = calendar.market();
+    for id in ids {
+        for (n, day) in days(from, to).enumerate() {
+            let Some(session) = session_interval(Timeframe::D1, calendar, day).expect("a verdict")
+            else {
+                continue;
+            };
+            let close = 10_000 + i64::try_from(n % 50).expect("small");
+            let received = session.end_ns + 35 * 60 * NS;
+            months
+                .entry(format!(
+                    "market={}/tf=D1/period={:04}-{:02}",
+                    market.code(),
+                    day.year(),
+                    day.month()
+                ))
+                .or_default()
+                .push(BarRow {
+                    instrument_id: (*id).to_string(),
+                    market: market.code().to_string(),
+                    ts_ns: session.start_ns,
+                    open: close,
+                    high: close + 20,
+                    low: close - 20,
+                    close,
+                    price_scale: scale,
+                    volume: 1_000_000,
+                    turnover: None,
+                    pit_available_at_ns: received,
+                    quality: "HEALTHY".to_string(),
+                    source_id: "deploy-golden".to_string(),
+                    revision: 0,
+                    ingested_at_ns: Some(received + NS),
+                });
+        }
+    }
+    for rows in months.values_mut() {
+        rows.sort_by(|a, b| (&a.instrument_id, a.ts_ns).cmp(&(&b.instrument_id, b.ts_ns)));
+    }
+    months
+}
+
+impl World {
+    fn new() -> World {
+        let root = Temp::new();
+        let today = local(MarketId::Kr, wall_ns());
+        let start = monday_of(today - Days::new(150));
+        let end = today + Days::new(400);
+        let from = start + Days::new(7);
+
+        // The calendar export: KR weekdays less the kernel's ad-hoc closures,
+        // US the NYSE rule's sessions and early closes.
+        let weekdays: BTreeSet<NaiveDate> = days(start, end)
+            .filter(|day| !matches!(day.weekday(), Weekday::Sat | Weekday::Sun))
+            .collect();
+        let kernel = TradingDaySet::kr(weekdays.clone(), (start, end), KR_REVISION).expect("kr");
+        let kr_open: BTreeSet<NaiveDate> = weekdays
+            .into_iter()
+            .filter(|day| kernel.is_open_day(*day) == Some(true))
+            .collect();
+        let rule = UsRuleCalendar::nyse(US_REVISION).expect("rule");
+        let us_open: BTreeSet<NaiveDate> = days(start, end)
+            .filter(|day| rule.is_trading_day(*day).expect("verdict"))
+            .collect();
+        let us_early: BTreeSet<NaiveDate> = us_open
+            .iter()
+            .copied()
+            .filter(|day| rule.is_early_close_day(*day).expect("verdict"))
+            .collect();
+        let calendar = root.0.join("calendar.json");
+        std::fs::write(
+            &calendar,
+            serde_json::to_vec(&json!({
+                "kr": kr_open, "us": us_open,
+                "kr_early_closes": [], "us_early_closes": us_early
+            }))
+            .expect("json"),
+        )
+        .expect("calendar written");
+
+        // The lake: two KR tickers and KOSPI, AAPL and SPY, from `from`
+        // through the last session before each market's today.
+        let lake = root.0.join("lake");
+        std::fs::create_dir(&lake).expect("lake dir");
+        let kr = TradingDaySet::kr(kr_open, (start, end), KR_REVISION).expect("kr table");
+        let now = wall_ns();
+        let last = |calendar: &dyn MarketCalendar, market| {
+            let mut day = local(market, now);
+            loop {
+                day = day.pred_opt().expect("a day");
+                if session_interval(Timeframe::D1, calendar, day)
+                    .expect("a verdict")
+                    .is_some()
+                {
+                    return day;
+                }
+            }
+        };
+        let mut writer = LakeWriter::new(lake.clone(), "deploy-golden");
+        for months in [
+            daily_rows(
+                &kr,
+                &["005930", "000660", "KOSPI"],
+                from,
+                last(&kr, MarketId::Kr),
+                0,
+            ),
+            daily_rows(&rule, &["AAPL", "SPY"], from, last(&rule, MarketId::Us), 4),
+        ] {
+            for (partition, rows) in months {
+                writer
+                    .commit(&CommitUnit {
+                        partition,
+                        rows,
+                        source_revisions: Vec::new(),
+                    })
+                    .expect("committed");
+            }
+        }
+
+        let benchmarks = root.0.join("benchmarks.v1.json");
+        std::fs::write(
+            &benchmarks,
+            serde_json::to_vec(&json!({
+                "schema": "stockbot_benchmarks.v1", "version": "1.0.0",
+                "benchmarks": [
+                    {"market": "KR", "instrument_id": "KOSPI"},
+                    {"market": "US", "instrument_id": "SPY"}
+                ]
+            }))
+            .expect("json"),
+        )
+        .expect("benchmarks written");
+        let us_universe = World::universe(&root.0, "us-universe.json", "AAPL");
+        let release_bundle =
+            support::write_release_bundle(&root.0, ("1".repeat(64), "2".repeat(64)));
+        let legacy = support::empty_legacy_root(&root.0);
+        World {
+            lake,
+            start,
+            end,
+            from,
+            calendar,
+            benchmarks,
+            us_universe,
+            release_bundle,
+            legacy,
+            root,
+        }
+    }
+
+    /// A one-member US `stockbot_universe.v1` file.
+    fn universe(dir: &Path, name: &str, id: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "schema": "stockbot_universe.v1", "universe_id": "GOLDEN", "version": "1.0.0",
+                "market": "US", "id_scheme": "raw",
+                "members": [{"instrument_id": id, "symbol": "AAPL", "kis_excd": "NAS",
+                             "listing_exchange": "NASDAQ", "name": "Apple Inc."}]
+            }))
+            .expect("json"),
+        )
+        .expect("universe written");
+        path
+    }
+
+    fn out(&self) -> PathBuf {
+        self.root.0.join("deploy")
+    }
+
+    /// The operator file, with `us_universe` and the calendar's first day.
+    fn operator(&self, us_universe: &Path, calendar_start: NaiveDate) -> PathBuf {
+        let package = |id: &str| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../strategies/packages")
+                .join(id)
+                .join("1.0.0/strategy.toml")
+        };
+        let capability = |id: &str, provider: &str, freshness_ns: i64| {
+            format!(
+                "[capabilities.\"{id}\"]\nprovider = \"{provider}\"\nfreshness_ns = {freshness_ns}\n\
+                 freshness_clock = \"EVENT\"\nclass = \"NEW_ENTRY\"\n\
+                 budget_priority = \"REQUIRED_LIVE_TRUTH\"\n\
+                 timestamp_semantics = \"exchange_event_time\"\n\
+                 revision_policy = \"append_revision\"\n"
+            )
+        };
+        let minute = 60 * NS;
+        let capabilities = [
+            capability("OHLCV.S1", "KIS_WS", 5 * minute),
+            capability("OHLCV.M15", "KIS_WS", 1_350_000_000_000),
+            capability("OHLCV.M30", "KIS_WS", 2_700_000_000_000),
+            capability("OHLCV.H1", "KIS_WS", 5_400_000_000_000),
+            capability("OHLCV.D1", "LAKE_D1", 35_100_000_000_000),
+            capability("OHLCV.W1", "LAKE_D1", 175_500_000_000_000),
+            capability("SESSION.ACTIVITY", "KIS_WS", 60 * minute),
+            capability("STRUCTURE.ZONES", "LAKE_D1", 5_400_000_000_000),
+            capability("STRUCTURE.BREAKOUT", "LAKE_D1", 35_100_000_000_000),
+            capability("FEATURE.atr_14", "LAKE_D1", 35_100_000_000_000),
+            capability("BENCHMARK.MA50_MA200", "LAKE_D1", 35_100_000_000_000),
+        ]
+        .join("\n");
+        let path_of = |path: &Path| format!("'{}'", path.display());
+        let tape_from =
+            chrono::DateTime::from_timestamp_nanos(wall_ns() - 86_400 * NS).to_rfc3339();
+        let text = format!(
+            r#"schema = "stock_deploy_operator.v1"
+
+[paths]
+repo = {repo}
+install_dir = {bin}
+state_dir = {state}
+authority_root = {authority}
+lake_root = {lake}
+output_dir = {out}
+release_bundle = {bundle}
+calendar = {calendar}
+benchmarks = {benchmarks}
+collector_env_file = {env}
+packages = [{s04}, {acc}]
+
+[calendar]
+start = "{start}"
+end = "{end}"
+kr_revision = "{KR_REVISION}"
+us_revision = "{US_REVISION}"
+
+[boot]
+queue_capacity = 512
+clock_tolerance_ns = 1000000000
+
+[runner]
+quote_max_age_ns = 30000000000
+tape_from = "{tape_from}"
+corporate_action_revision = "ca-deploy-golden"
+preregistered_change_axis = "NONE"
+
+[markets.KR]
+account_id = "KR-SHADOW-1"
+opening_cash = {{ raw = 20000000, scale = 0 }}
+fee_schedule = "KR-CASH-2026-01"
+universe = {{ source = "LAKE_D1" }}
+daily_history_from = "{from}"
+
+[markets.US]
+account_id = "US-SHADOW-1"
+opening_cash = {{ raw = 150000000, scale = 4 }}
+fee_schedule = "US-CASH-2026-04"
+universe = {{ source = "FILE", path = {us_universe} }}
+daily_history_from = "{from}"
+
+[providers.KIS_WS]
+budget = {{ req_per_sec = 20, concurrent = 1, daily_quota = 100000, monthly_quota = 3000000, monthly_cost_cap = {{ raw = 0, scale = 0 }}, cost_per_request = {{ raw = 0, scale = 0 }} }}
+fault = {{ auth = "KEYED", hysteresis_n = 2, requires_resync = true }}
+
+[providers.LAKE_D1]
+budget = {{ req_per_sec = 10, concurrent = 1, daily_quota = 10000, monthly_quota = 300000, monthly_cost_cap = {{ raw = 0, scale = 0 }}, cost_per_request = {{ raw = 0, scale = 0 }} }}
+fault = {{ auth = "ANONYMOUS", hysteresis_n = 2, requires_resync = false }}
+
+{capabilities}
+[identities]
+pipe_namespace = "stockbot-golden"
+runtime_sid = "S-1-5-21-1-2-3-1001"
+execd_sid = "S-1-5-80-4267341169-2882910712-659946508-2704364837-2204554466"
+operator_sid = "S-1-5-21-1-2-3-1001"
+human_account = "KR"
+
+[deployment]
+isolated_service_identity = true
+minimum_disk_bytes = 1024
+observation_max_age_ns = 60000000000
+
+[supervisor]
+restart_limit = 10
+"#,
+            repo = path_of(&self.legacy),
+            bin = path_of(&self.root.0.join("bin")),
+            state = path_of(&self.root.0.join("state")),
+            authority = path_of(&self.root.0.join("authority")),
+            lake = path_of(&self.lake),
+            out = path_of(&self.out()),
+            bundle = path_of(&self.release_bundle),
+            calendar = path_of(&self.calendar),
+            benchmarks = path_of(&self.benchmarks),
+            env = path_of(&self.root.0.join("stream.env")),
+            s04 = path_of(&package("S04_SWING_BREAKOUT")),
+            acc = path_of(&package("ACC_HIDDEN_GEM")),
+            start = calendar_start,
+            end = self.end,
+            from = self.from,
+            us_universe = path_of(us_universe),
+        );
+        let path = self.root.0.join("operator.toml");
+        std::fs::write(&path, text).expect("operator written");
+        path
+    }
+
+    /// Runs the generator a day after the lake was committed, as a cutover
+    /// runs over a lake committed before its day: the runner's backfill takes
+    /// what was knowable before the day's start, and a daily bar committed on
+    /// the day itself is the daily feed's to deliver.
+    fn init(
+        &self,
+        us_universe: &Path,
+        calendar_start: NaiveDate,
+    ) -> Result<Generated, DeployError> {
+        deploy::init(
+            &self.operator(us_universe, calendar_start),
+            wall_ns() + 86_400 * NS,
+        )
+    }
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).expect("read")).expect("json")
+}
+
+fn args(list: &[String]) -> Vec<&str> {
+    list.iter().map(String::as_str).collect()
+}
+
+/// The pair `flag value` appears in `list`.
+fn has(list: &[String], flag: &str, value: &str) -> bool {
+    list.windows(2)
+        .any(|pair| pair[0] == flag && pair[1] == value)
+}
+
+#[test]
+fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_runner_boots_on() {
+    let world = World::new();
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let out = world.out();
+    println!("{}", generated.render());
+
+    // The boot document: under its own pin, with every KR binding mirrored
+    // for US — the capabilities S04 and ACC need that the host produces,
+    // plus the daily ATR the discovery planner and the position manager
+    // read — and no US table, so the collector can read its calendar.
+    let boot_bytes = std::fs::read(out.join(deploy::BOOT_FILE)).expect("boot.json");
+    assert_eq!(digest(&boot_bytes), generated.boot_sha256);
+    let boot = BootInputs::load(&boot_bytes, &generated.boot_sha256).expect("BootInputs::load");
+    let bound = |market: MarketId| -> Vec<(String, String)> {
+        boot.config()
+            .bindings
+            .iter()
+            .filter(|binding| binding.market == market)
+            .map(|binding| (binding.capability.clone(), binding.route.clone()))
+            .collect()
+    };
+    let expected = [
+        ("OHLCV.S1", "s1"),
+        ("OHLCV.M15", "m15"),
+        ("OHLCV.M30", "m30"),
+        ("OHLCV.H1", "h1"),
+        ("OHLCV.D1", "d1"),
+        ("OHLCV.W1", "w1"),
+        ("FEATURE.atr_14", "feature-atr-14"),
+        ("STRUCTURE.BREAKOUT", "structure-breakout"),
+        ("STRUCTURE.ZONES", "structure-zones"),
+        ("SESSION.ACTIVITY", "session-activity"),
+        ("BENCHMARK.MA50_MA200", "benchmark-ma50-ma200"),
+    ];
+    for (market, prefix) in [(MarketId::Kr, "kr"), (MarketId::Us, "us")] {
+        let mut want: Vec<(String, String)> = expected
+            .iter()
+            .map(|(capability, route)| ((*capability).to_owned(), format!("{prefix}-{route}")))
+            .collect();
+        let mut have = bound(market);
+        want.sort();
+        have.sort();
+        assert_eq!(have, want, "{market} bindings");
+    }
+    let boot_json: Value = serde_json::from_slice(&boot_bytes).expect("json");
+    assert!(
+        boot_json["calendar"].get("us").is_none(),
+        "US runs on the NYSE rule"
+    );
+    stock_stream::schedule::calendars_from_boot(&boot_bytes).expect("the collector's reader");
+    assert!(
+        generated
+            .unbound
+            .iter()
+            .any(|line| line.contains("HIDDEN_GEM.GRADE") && line.contains("required")),
+        "ACC's unproduced inputs are reported, not bound: {:?}",
+        generated.unbound
+    );
+
+    // The shadow config: raw lake ids, the US exchange from the universe
+    // file, benchmarks as context only, both markets' tails, dailies and
+    // backfills on the generation clock.
+    let shadow_path = out.join(deploy::SHADOW_CONFIG_FILE);
+    let shadow_bytes = std::fs::read(&shadow_path).expect("shadow_config.json");
+    assert_eq!(digest(&shadow_bytes), generated.shadow_config_sha256);
+    let config = ShadowConfig::load(&shadow_path, &generated.shadow_config_sha256)
+        .expect("ShadowConfig::load");
+    assert_eq!(config.markets(), [MarketId::Kr, MarketId::Us]);
+    let shadow: Value = serde_json::from_slice(&shadow_bytes).expect("json");
+    assert_eq!(shadow["boot"]["sha256"], json!(generated.boot_sha256));
+    assert_eq!(shadow["quote_max_age_ns"], json!(30_000_000_000_i64));
+    let instruments: Vec<(String, Value)> = shadow["instruments"]
+        .as_array()
+        .expect("instruments")
+        .iter()
+        .map(|i| {
+            (
+                i["instrument_id"].as_str().expect("id").to_owned(),
+                i["exchange"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        instruments,
+        [
+            ("000660".to_owned(), Value::Null),
+            ("005930".to_owned(), Value::Null),
+            ("AAPL".to_owned(), json!("NASD")),
+        ]
+    );
+    assert_eq!(
+        shadow["runner"]["derivations"]["benchmarks"],
+        json!([{"market": "KR", "instrument_id": "KOSPI"},
+               {"market": "US", "instrument_id": "SPY"}])
+    );
+    assert_eq!(
+        shadow["accounts"],
+        json!([
+            {"market": "KR", "account_id": "KR-SHADOW-1",
+             "opening_cash": {"raw": 20_000_000, "scale": 0}, "fee_schedule": "KR-CASH-2026-01"},
+            {"market": "US", "account_id": "US-SHADOW-1",
+             "opening_cash": {"raw": 150_000_000, "scale": 4}, "fee_schedule": "US-CASH-2026-04"}
+        ])
+    );
+    assert_eq!(
+        shadow["runner"]["feeds"],
+        json!([{"kind": "TAIL", "market": "KR", "route": "kr-s1", "provider": "KIS_WS"},
+               {"kind": "TAIL", "market": "US", "route": "us-s1", "provider": "KIS_WS"}])
+    );
+    for history in shadow["runner"]["daily_history"]
+        .as_array()
+        .expect("history")
+    {
+        assert_eq!(history["ingest"], json!("GENERATION_COMMIT"));
+        assert_eq!(history["from"], json!(world.from.to_string()));
+    }
+    assert_eq!(
+        shadow["runner"]["bar_lanes"],
+        json!({"timeframes": ["M15", "M30", "H1"], "session_policy": "REGULAR_ONLY"})
+    );
+
+    // The supervisor files: both services pinned to the file's own digest,
+    // the collector on both markets over the boot calendar; the first boot
+    // has neither.
+    let stockctl = std::fs::read_to_string(out.join(deploy::STOCKCTL_FILE)).expect("toml");
+    let config = Config::parse(&stockctl).expect("stockctl.toml");
+    for list in [&config.runtime_args, &config.execd_args] {
+        assert!(has(
+            list,
+            "--shadow-config",
+            &shadow_path.display().to_string()
+        ));
+        assert!(has(list, "--shadow-config-sha256", &digest(&shadow_bytes)));
+        assert!(has(
+            list,
+            "--deployment",
+            &out.join(deploy::DEPLOYMENT_FILE).display().to_string()
+        ));
+    }
+    assert!(has(&config.runtime_args, "--human-account", "KR"));
+    assert!(!args(&config.execd_args).contains(&"--human-pipe"));
+    assert_eq!(config.restart_limit, 10);
+    let collector = config.collector.expect("the collector is supervised");
+    assert!(has(&collector.args, "--market", "KR,US"));
+    assert!(has(
+        &collector.args,
+        "--calendar",
+        &out.join(deploy::BOOT_FILE).display().to_string()
+    ));
+    assert!(has(
+        &collector.args,
+        "--us-venues",
+        &out.join(deploy::US_VENUES_FILE).display().to_string()
+    ));
+    assert!(args(&collector.args).contains(&"--quotes"));
+    let first =
+        Config::parse(&std::fs::read_to_string(out.join(deploy::FIRST_BOOT_FILE)).expect("toml"))
+            .expect("stockctl.first-boot.toml");
+    assert!(first.collector.is_none());
+    assert!(!args(&first.runtime_args).contains(&"--shadow-config"));
+    assert!(has(&first.runtime_args, "--pipe", "stockbot-golden"));
+    assert_eq!(
+        read_json(&out.join(deploy::US_VENUES_FILE)),
+        json!({"AAPL": "NAS"})
+    );
+
+    // The deployment manifest names the bundle and the legacy tree.
+    Deployment::load(
+        &world.root.0.join("state"),
+        &world.root.0.join("authority"),
+        &out.join(deploy::DEPLOYMENT_FILE),
+        ServiceKind::Runtime,
+    )
+    .unwrap_or_else(|error| panic!("Deployment::load: {error}"));
+
+    // The runner booted on it with both packages active and the lake's
+    // daily history in its store.
+    assert_eq!(
+        generated.rehearsal.activated,
+        ["S04_SWING_BREAKOUT@1.0.0", "ACC_HIDDEN_GEM@1.0.0"]
+    );
+    for (market, universe, rectangle_warm, _) in &generated.rehearsal.daily {
+        assert_eq!(*universe, if *market == MarketId::Kr { 2 } else { 1 });
+        assert_eq!(
+            rectangle_warm, universe,
+            "{market}: the backfill filled the D1 lanes"
+        );
+    }
+    for (market, _, held) in &generated.rehearsal.benchmarks {
+        assert!(
+            *held > 50,
+            "{market} benchmark history reached the store: {held}"
+        );
+    }
+    assert!(
+        !std::env::temp_dir()
+            .read_dir()
+            .expect("temp")
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("stock-deploy-rehearsal-{}-", std::process::id()))),
+        "the rehearsal's scratch directory is removed"
+    );
+}
+
+/// The Monday operator file the README points at states exactly the
+/// capabilities the generator binds for S04 + ACC — no more, no fewer — so
+/// copying it cannot fail on a missing or an extra `[capabilities]` entry.
+#[test]
+fn the_shipped_example_is_an_operator_file_for_what_s04_and_acc_bind() {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/operator.example.toml"),
+    )
+    .expect("the example");
+    let operator = deploy::OperatorFile::parse(&text).expect("the example parses");
+    let stated: BTreeSet<&str> = operator.capabilities.keys().map(String::as_str).collect();
+    assert_eq!(
+        stated,
+        BTreeSet::from([
+            "OHLCV.S1",
+            "OHLCV.M15",
+            "OHLCV.M30",
+            "OHLCV.H1",
+            "OHLCV.D1",
+            "OHLCV.W1",
+            "FEATURE.atr_14",
+            "STRUCTURE.BREAKOUT",
+            "STRUCTURE.ZONES",
+            "SESSION.ACTIVITY",
+            "BENCHMARK.MA50_MA200",
+        ])
+    );
+    assert_eq!(
+        operator
+            .markets
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["KR", "US"]
+    );
+}
+
+#[test]
+fn an_instrument_id_the_lake_does_not_hold_refuses_before_anything_is_written() {
+    let world = World::new();
+    let prefixed = World::universe(&world.root.0, "prefixed.json", "NAS:AAPL");
+    let error = world
+        .init(&prefixed, world.start)
+        .expect_err("a prefixed id is not a lake id");
+    let message = error.to_string();
+    assert!(
+        message.contains("NAS:AAPL") && message.contains("no committed US D1 row"),
+        "{message}"
+    );
+    assert!(!world.out().exists(), "nothing written");
+}
+
+#[test]
+fn a_calendar_that_does_not_reach_the_backfills_first_day_refuses() {
+    let world = World::new();
+    // The export regenerated from a later first day than the backfill's.
+    let start = world.from + Days::new(7);
+    let mut calendar = read_json(&world.calendar);
+    for key in ["kr", "us", "us_early_closes"] {
+        let kept: Vec<Value> = calendar[key]
+            .as_array()
+            .expect("days")
+            .iter()
+            .filter(|day| day.as_str().expect("a date") >= start.to_string().as_str())
+            .cloned()
+            .collect();
+        calendar[key] = Value::Array(kept);
+    }
+    std::fs::write(&world.calendar, calendar.to_string()).expect("calendar rewritten");
+    let error = world
+        .init(&world.us_universe, start)
+        .expect_err("the KR table starts after the backfill");
+    let message = error.to_string();
+    assert!(
+        message.contains("daily_history_from") && message.contains("KR calendar starts"),
+        "{message}"
+    );
+    assert!(!world.out().exists(), "nothing written");
+}

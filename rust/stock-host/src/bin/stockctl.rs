@@ -13,7 +13,14 @@
 //! stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision N
 //! stockctl packages list <state-dir>
 //! stockctl packages rollback <state-dir> --to-revision N --expected-revision M
+//! stockctl deploy init <operator.toml> [--at <RFC 3339>]  write + verify the Shadow deployment's files
 //! ```
+//!
+//! `deploy init` (`stock_host::deploy`) takes no state directory: it renders the
+//! Shadow deployment's files from one operator file into that file's output
+//! directory, loads each back through its own loader, rehearses the runner's
+//! boot in a scratch directory and prints the digests and the ordered cutover
+//! commands. It starts nothing and reads no env file.
 //!
 //! `start` is the only long-running verb. `health` is a reader. `drain`, `stop`
 //! and `reconcile` are the same audited operator path and nothing else:
@@ -66,7 +73,8 @@ const USAGE: &str = "usage:
   stockctl packages register <state-dir> <strategy.toml>...
   stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision <n>
   stockctl packages list <state-dir>
-  stockctl packages rollback <state-dir> --to-revision <n> --expected-revision <n>";
+  stockctl packages rollback <state-dir> --to-revision <n> --expected-revision <n>
+  stockctl deploy init <operator.toml> [--at <RFC 3339>]";
 
 /// The operator verbs that carry a `HumanCommand`. Each one names the command
 /// the ledger will record and what `stockctl` must observe before it can say
@@ -250,6 +258,7 @@ fn run() -> Result<ExitCode> {
         }
         "verify-platform-100" => verify_platform_100(input),
         "packages" => packages_command(input),
+        "deploy" => deploy_command(input),
         other => Err(refused(format!("unknown command `{other}`\n{USAGE}"))),
     }
 }
@@ -871,6 +880,39 @@ fn dispatch_human(
     Err(refused(
         "operator commands go through the authenticated Windows human pipe",
     ))
+}
+
+/// `stockctl deploy init <operator.toml>` (`stock_host::deploy`): the summary
+/// on stdout and exit 0, or the refusal on stderr and exit 1.
+fn deploy_command(input: impl Iterator<Item = String>) -> Result<ExitCode> {
+    let words: Vec<String> = input.collect();
+    let usage = || {
+        refused(format!(
+            "usage: stockctl deploy init <operator.toml> [--at <RFC 3339>]\n{USAGE}"
+        ))
+    };
+    let (verb, operator, at) = match words.as_slice() {
+        [verb, operator] => (verb, operator, None),
+        [verb, operator, flag, at] if flag == "--at" => (verb, operator, Some(at)),
+        _ => return Err(usage()),
+    };
+    if verb != "init" {
+        return Err(refused(format!("unknown deploy verb `{verb}`\n{USAGE}")));
+    }
+    // `--at`: rehearse as of another instant (the cutover's), which also
+    // moves the backfill's last day; the files are the same either way but
+    // for what the lake held by then.
+    let now = match at {
+        None => supervisor::now_ns()?,
+        Some(at) => chrono::DateTime::parse_from_rfc3339(at)
+            .ok()
+            .and_then(|at| at.timestamp_nanos_opt())
+            .ok_or_else(|| refused(format!("--at `{at}` is not an RFC 3339 instant")))?,
+    };
+    let generated = stock_host::deploy::init(Path::new(&operator), now)
+        .map_err(|error| refused(format!("deploy init refused: {error}")))?;
+    print!("{}", generated.render());
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Hands every argument through to `verify_platform_100` and returns its code.

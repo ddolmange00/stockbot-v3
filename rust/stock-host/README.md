@@ -671,6 +671,94 @@ and no file anywhere in the state directory can drain or stop the platform.
 They therefore need the runtime's human pipe arguments:
 `stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <id>`.
 
+## Monday cutover — `stockctl deploy init` (`src/deploy.rs`)
+
+The runbook above needs five files that pin one another — `boot.json` (whose
+runtime snapshot pins its own registry, fault profile and calendar),
+`shadow_config.json` (pins the boot digest), `host_deployment.json` (names the
+`ReleaseBundle`), and `stockctl.toml` plus `stockctl.first-boot.toml` (pin the
+shadow config digest) — and the collector's `us_venues.json`. None is written
+by hand:
+
+```text
+stockctl deploy init <operator.toml> [--at <RFC 3339>]
+```
+
+reads one operator file (`stock_deploy_operator.v1`; the complete Monday file
+is [`deploy/operator.example.toml`](deploy/operator.example.toml) — replace the
+three SIDs), writes the files into its `paths.output_dir`, loads each back
+through the loader that reads it on the day (`BootInputs::load`, the
+collector's `schedule::calendars_from_boot` and `load_us_venues`,
+`ShadowConfig::load`, `Deployment::load`, `supervisor::config::Config::parse`),
+then **rehearses the runtime's boot** in a scratch state directory it removes
+afterwards: a clean-stop `runtime.sqlite`, the packages registered and activated
+through `packages::{register, activate}`, the accounts opened and
+`Runner::boot` over the real lake. It prints every digest, the bindings, what
+the packages declare that nothing produces, the rehearsal's D1 depth per market
+and the ordered commands below. `--at` rehearses as of another instant (the
+cutover's): a D1 generation is knowable from its commit instant, and the boot's
+backfill admits what was knowable before the day's start — one committed on the
+day reaches the runner through the daily feed. A refusal writes nothing when it
+comes before the files are rendered, and names the file and loader otherwise.
+It starts no process, opens no socket and never reads the collector's env file.
+
+What it derives, and from where:
+
+| output | rule |
+|---|---|
+| bindings per market (`kr-s1`, `us-structure-zones`, …) | compiled from `paths.packages` (`packages::context`): `OHLCV.S1` always (the tails), every other intraday `OHLCV.<TF>` a package declares as a `REGULAR_ONLY` bar lane, `OHLCV.D1`/`W1` (daily feed, backfill, weekly lane), every capability a package declares that `derive.rs`/`derive_acc.rs` derive, and `FEATURE.atr_14` (read by `discovery.rs` and `manage.rs`, declared by no package). S04 + ACC today: `S1 M15 M30 H1 D1 W1 FEATURE.atr_14 STRUCTURE.BREAKOUT STRUCTURE.ZONES SESSION.ACTIVITY BENCHMARK.MA50_MA200`, the same list for KR and US. A declared capability nothing produces (ACC's four ACCUMULATE inputs and `CALENDAR.TRADING_DAYS`, `SECTOR_RS.MAP`) is bound to nothing and listed: the package stays `DATA_NOT_READY` on it |
+| route semantics, freshness, providers | stated once per capability (`[capabilities."<id>"]`, mirrored to every market) and per provider (`[providers.<id>]`: registry budget and fault row); the generator refuses a missing or an extra entry. The example's freshness is the tightest `max_staleness_ms` S04/ACC declare (session time); `S1` and `FEATURE.atr_14` are `[U]` |
+| calendar | KR = the file's `kr` days over `[calendar] start..=end`, which must reach the Monday of the KR `daily_history_from` (the backfill and the weekly lane refuse a day the table does not hold); the kernel's `KR_AD_HOC_CLOSURES` still close 2026-06-03 and 2026-07-17 (a warning). US = the NYSE rule (`calendar.us` absent: the collector's `--calendar` reader takes no US table); the file's `us` days and `us_early_closes` must agree with the rule over the range, or it refuses |
+| universe | instrument ids are the lake's **raw** tickers (`005930`, `AAPL`). `{ source = "LAKE_D1" }` = every id with a committed `D1` row from `daily_history_from` through the last session before today (KR; the benchmark excluded); `{ source = "FILE", path }` = a `stockbot_universe.v1` file whose ids must each have such a row (a prefixed `NAS:AAPL` is refused), US exchanges from `kis_excd` `NAS`/`NYS`/`AMS` → `NASD`/`NYSE`/`AMEX`, the collector's `us_venues.json` from the same codes. Every row the backfill will read goes through `lake_daily::daily_fact` first: a row it refuses (a closed day, a label off the regular open, a bar received before its session completed) refuses the deployment, all of them listed |
+| benchmarks | `benchmarks.v1.json` → `runner.derivations.benchmarks` (context, never `instruments`); fewer than 200 D1 rows is a warning (the gate stays unknown) |
+| shadow config | accounts as stated; `TAIL` feeds, daily feeds and daily history per market on `GENERATION_COMMIT`; `quotes` `LAKE` with the collector's 16 buckets; venues with `shadow_config.rs`'s stated `[U]` priors (lot 1, no added latency, stress ×2/÷2/×2 + 1,000 ppm, routing `SHADOW-BOOK`/`01`, 16 S1 buckets); `trial.universe_snapshot` = `instruments-sha256:<digest of the instruments array>` |
+| `stockctl.toml` | exes in `install_dir`; runtime `--deployment --authority-root --pipe --runtime-sid --execd-sid --human-pipe --human-sid --human-account --shadow-config --shadow-config-sha256`, execd the same less the human pipe, surface `--deployment`; `[collector]` `--env-file --market KR,US --calendar <boot.json> --lake-root --quotes --us-venues`; `restart_limit` as stated (the example's 10: the collector runs for weeks, each restart waits `restart_backoff_ms`) |
+| `stockctl.first-boot.toml` | the same platform without `--shadow-config` and without the collector: it creates `runtime.sqlite` so the packages can be registered before the runner first boots — a runner boot that fails leaves the writer lease held, which `packages register` never takes over |
+
+The desk's HTTP server is **not** a supervised child: `stockctl` starts
+`stock-surface <state-dir> --deployment …`, which serves no HTTP by design; the
+§14/§16 read models are `stock-surface serve`, started by hand (step 9).
+
+### The order (Windows, `C:/stock`; runbook steps in brackets)
+
+1. **Build and install.** `cargo build --release -p stock-host -p stock-stream`,
+   then copy `stockctl.exe`, `stock-runtime.exe`, `stock-execd.exe`,
+   `stock-surface.exe`, `stock-human.exe`, `stock-stream.exe` and
+   `release_bundle.exe` into `C:/stock/bin`.
+2. **Calendar export** reaching back past the backfill (`calendar_2026H2.json`
+   starts 2026-06-01; `daily_history_from = 2025-06-02` needs 2025):
+   `.venv\Scripts\python.exe -c "import json,exchange_calendars as xc; s,e='2025-01-02','2027-03-31'; d={}; [d.update({k:[x.strftime('%Y-%m-%d') for x in c.sessions_in_range(s,e)], k+'_early_closes':[x.strftime('%Y-%m-%d') for x in c.early_closes if s<=x.strftime('%Y-%m-%d')<=e]}) for k,c in (('kr',xc.get_calendar('XKRX',start=s,end=e)),('us',xc.get_calendar('XNYS',start=s,end=e)))]; json.dump(d,open('C:/stock/etc/calendar_2025_2027.json','w'))"`
+3. **ReleaseBundle** [4] — from a **clean** checkout of the release commit
+   (`release_bundle` refuses a dirty tree, and the working repository carries
+   untracked files): `git worktree add C:/stock/src <commit>`, then
+   `C:/stock/bin/release_bundle.exe --repo C:/stock/src --target x86_64-pc-windows-msvc --out C:/stock/deploy/release-bundle.json --artifact-dir C:/stock/bin --python-version <3.12.x> --stockcore-wheel C:/stock/wheels/stockcore-0.1.0-cp312-abi3-win_amd64.whl --asset-manifest <the desk build's file>`.
+4. **Generate** — `C:/stock/bin/stockctl.exe deploy init C:/stock/etc/deploy.toml --at 2026-09-28T07:30:00+09:00`
+   (and again without `--at` on the day). Resolve every refusal; read the warnings.
+5. **Legacy preconditions** [0–3]: book flat, daemons stopped (a live
+   `stock_analysis_worker` refuses the start), read-only consumers outside the
+   legacy tree, then as administrator, once for this state directory:
+   `stockctl legacy-attest C:/stock/state --config C:/stock/deploy/stockctl.toml`.
+6. **First boot = the cutover** [5–6]: `stockctl start C:/stock/state --config C:/stock/deploy/stockctl.first-boot.toml`
+   (foreground; its own console), then in another console
+   `stockctl health C:/stock/state --config C:/stock/deploy/stockctl.first-boot.toml`
+   (runtime/execd `RUNNING`, surface `STARTING`, marker in `authority_root`), then
+   `stockctl stop C:/stock/state --namespace stockbot-shadow --runtime-sid <runtime_sid> --account KR --config C:/stock/deploy/stockctl.first-boot.toml`.
+7. **Packages**, platform stopped:
+   `stockctl packages register C:/stock/state <repo>/strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml <repo>/strategies/packages/ACC_HIDDEN_GEM/1.0.0/strategy.toml`,
+   then `stockctl packages activate C:/stock/state S04_SWING_BREAKOUT@1.0.0 ACC_HIDDEN_GEM@1.0.0 --expected-revision 0`
+   (`packages list` to confirm).
+8. **Shadow start** [5–6]: `stockctl start C:/stock/state --config C:/stock/deploy/stockctl.toml`
+   (stderr: `SHADOW_RUNNER_BOOTED`, `SHADOW_VENUE_OPENED` with the config digest),
+   then `stockctl health C:/stock/state --config C:/stock/deploy/stockctl.toml` —
+   green adds `stock-stream.json` `IDLE` (outside a window) or `STREAMING`.
+9. **Desk**: `C:/stock/bin/stock-surface.exe serve --repo-root <repo> --runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json`.
+10. **Rollback** [7]: `stockctl stop C:/stock/state --namespace stockbot-shadow --runtime-sid <runtime_sid> --account KR --config C:/stock/deploy/stockctl.toml`.
+
+`deploy init` prints steps 6–10 with the operator file's own paths and
+identities. Golden: `tests/deploy.rs` (a KR + US lake, S04 + ACC, every loader
+and the rehearsal; a prefixed id and a calendar short of the backfill refuse
+before anything is written).
+
 ## Clock health (OPS-17, IN-0014 P0-6)
 
 Durations, deadlines, retries and lease ages are on the monotonic clock. The

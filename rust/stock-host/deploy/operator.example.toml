@@ -1,0 +1,182 @@
+# `stockctl deploy init` operator file (stock_deploy_operator.v1) for the
+# 2026-09-28 KR + US Shadow cutover — README "Monday cutover". Copy it to
+# C:/stock/etc/deploy.toml, replace the three SIDs, and run
+#   C:/stock/bin/stockctl.exe deploy init C:/stock/etc/deploy.toml
+# Every key is required unless noted; an unknown key is refused. Dates are
+# quoted ISO strings; paths are absolute. [U] marks a declared value no spec
+# fixes: state it, do not trust it.
+schema = "stock_deploy_operator.v1"
+
+[paths]
+repo = 'C:/Users/ddolm/orca/stockbot-v3'                          # legacy_root; the desk's --repo-root
+install_dir = 'C:/stock/bin'                                       # stockctl, stock-runtime, stock-execd, stock-surface, stock-human, stock-stream .exe
+state_dir = 'C:/stock/state'                                       # the services' SQLite home
+authority_root = 'C:/Users/ddolm/orca/stockbot-v3/data/state'      # where the Python fence reads rust-authority.v1
+lake_root = 'C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical'
+output_dir = 'C:/stock/deploy'
+release_bundle = 'C:/stock/deploy/release-bundle.json'             # written by release_bundle first
+calendar = 'C:/stock/etc/calendar_2025_2027.json'                  # exchange_calendars export, see [calendar]
+benchmarks = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/benchmarks.v1.json'
+collector_env_file = 'C:/stock/env/stream.env'                     # KIS_QUOTE_* only; passed through, never read
+packages = [
+  'C:/Users/ddolm/orca/stockbot-v3/strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml',
+  'C:/Users/ddolm/orca/stockbot-v3/strategies/packages/ACC_HIDDEN_GEM/1.0.0/strategy.toml',
+]
+
+[calendar]
+start = "2025-01-02"          # the file's first day; must reach the Monday of the KR daily_history_from
+end = "2027-03-31"
+kr_revision = "XKRX:exchange_calendars-4.13.2:2025-01-02..2027-03-31"
+us_revision = "XNYS-rule:2025-01-02..2027-03-31"
+
+[boot]
+queue_capacity = 1024         # [U] per-route queue bound and one tick's input budget (a KR daily burst is ~1 row per ticker)
+clock_tolerance_ns = 1_000_000_000
+
+[runner]
+quote_max_age_ns = 30_000_000_000                      # owner decision 2026-09-26: 30 s
+tape_from = "2026-09-28T08:40:00+09:00"                # [U] the collector is supervised from here on (KR window opens 08:50)
+corporate_action_revision = "lake-d1:as-committed-2026-09-26"   # [U] state the adjustment basis the lake's D1 carries
+preregistered_change_axis = "NONE"
+
+[markets.KR]
+account_id = "KR-SHADOW-1"
+opening_cash = { raw = 20_000_000, scale = 0 }         # 20,000,000 KRW
+fee_schedule = "KR-CASH-2026-01"
+universe = { source = "LAKE_D1" }
+daily_history_from = "2025-06-02"                      # ~325 KR sessions before 2026-09-28 (the D1 store keeps 264)
+
+[markets.US]
+account_id = "US-SHADOW-1"
+opening_cash = { raw = 150_000_000, scale = 4 }        # 15,000 USD at the US price scale 4
+fee_schedule = "US-CASH-2026-04"
+universe = { source = "FILE", path = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/us_legacy_chart_series.v1.json' }
+daily_history_from = "2025-06-02"
+
+# Budgets: [U] — the Shadow runtime issues no provider call; the registry requires one per provider.
+# Fault rows: KIS_WS = the shipped default (fault_profile::default_profile: keyed, 3, resync);
+# LAKE_D1 (the committed daily generations the runner reads) = the reference-data default (anonymous, 2).
+[providers.KIS_WS]
+budget = { req_per_sec = 20, concurrent = 1, daily_quota = 1_000_000, monthly_quota = 30_000_000, monthly_cost_cap = { raw = 0, scale = 0 }, cost_per_request = { raw = 0, scale = 0 } }
+fault = { auth = "KEYED", hysteresis_n = 3, requires_resync = true }
+
+[providers.LAKE_D1]
+budget = { req_per_sec = 100, concurrent = 4, daily_quota = 1_000_000, monthly_quota = 30_000_000, monthly_cost_cap = { raw = 0, scale = 0 }, cost_per_request = { raw = 0, scale = 0 } }
+fault = { auth = "ANONYMOUS", hysteresis_n = 2, requires_resync = false }
+
+# One entry per capability the generator binds (it refuses a missing or an extra one).
+# freshness_ns = the tightest max_staleness_ms S04/ACC declare for it (session time), x 1e6;
+# S1 and FEATURE.atr_14 are declared by no package: [U].
+[capabilities."OHLCV.S1"]
+provider = "KIS_WS"
+freshness_ns = 300_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."OHLCV.M15"]
+provider = "KIS_WS"
+freshness_ns = 1_350_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."OHLCV.M30"]
+provider = "KIS_WS"
+freshness_ns = 2_700_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."OHLCV.H1"]
+provider = "KIS_WS"
+freshness_ns = 5_400_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."OHLCV.D1"]
+provider = "LAKE_D1"
+freshness_ns = 35_100_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."OHLCV.W1"]
+provider = "LAKE_D1"
+freshness_ns = 175_500_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."SESSION.ACTIVITY"]
+provider = "KIS_WS"
+freshness_ns = 1_350_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."STRUCTURE.ZONES"]
+provider = "LAKE_D1"
+freshness_ns = 5_400_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."STRUCTURE.BREAKOUT"]
+provider = "LAKE_D1"
+freshness_ns = 35_100_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."FEATURE.atr_14"]
+provider = "LAKE_D1"
+freshness_ns = 35_100_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."BENCHMARK.MA50_MA200"]
+provider = "LAKE_D1"
+freshness_ns = 35_100_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[identities]
+pipe_namespace = "stockbot-shadow"
+runtime_sid = "S-1-5-21-REPLACE"      # the user stockctl runs as: `whoami /user`
+execd_sid = "S-1-5-80-REPLACE"        # a dedicated principal distinct from runtime_sid (owner decision)
+operator_sid = "S-1-5-21-REPLACE"     # who types `stockctl stop`: normally runtime_sid
+human_account = "KR"                  # `stockctl stop … --account KR`
+
+[deployment]
+isolated_service_identity = true      # installer attestation; see the report's note on execd_sid
+minimum_disk_bytes = 5_368_709_120    # [U] 5 GiB free on the state volume
+observation_max_age_ns = 60_000_000_000
+
+[supervisor]
+restart_limit = 10                    # the collector runs for weeks; each restart waits restart_backoff_ms (31 s)
