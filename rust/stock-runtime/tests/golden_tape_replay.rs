@@ -1265,13 +1265,23 @@ fn repro_capsule_records_restore_references_and_gates_retention() {
     let capsule = ReproCapsule::try_from(capsule_draft()).expect("capsule");
     assert_eq!(capsule.restore_gaps(), ["gen-us-1"]);
     let kr = capsule
-        .retention_may_delete("gen-kr-1")
+        .restore_ref("gen-kr-1")
         .expect("restore reference recorded");
     assert_eq!(
         kr.location(),
         "archive://lake/canonical/bars/gen-kr-1.tar.zst"
     );
     assert_eq!(kr.sha256(), hex64('5'));
+    // GPT-AUTO-CHECK 0065-A P0-1: the reference is a claim, not a verified
+    // restore (ARCHITECTURE.md §6 ⓒ/ⓔ), so retention still retains.
+    assert!(
+        matches!(
+            capsule.retention_may_delete("gen-kr-1"),
+            Err(TapeError::InvalidField { field, .. })
+                if field == "repro_capsule.dataset_restores[].verification"
+        ),
+        "an unverified restore reference must not permit deletion"
+    );
     assert!(
         matches!(
             capsule.retention_may_delete("gen-us-1"),

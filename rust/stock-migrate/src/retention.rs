@@ -896,7 +896,10 @@ fn check_target(
         return;
     }
     let target = target_path(request.archive_root, relative);
-    if target.exists() {
+    // `symlink_metadata`, not `exists`: a dangling or looping link at the
+    // destination follows to nothing, yet the rename would still collide with
+    // the link itself.
+    if fs::symlink_metadata(&target).is_ok() {
         refuse(format!(
             "archive target {} already exists; an occupied destination is a collision, \
              not a shortcut",
@@ -907,30 +910,48 @@ fn check_target(
     // `create_dir_all` fails when any ancestor of the destination is a regular
     // file, and it fails *during* the apply — after earlier candidates are
     // already gone. The whole chain is therefore proven buildable here.
-    if let Some(blocker) = file_in_path(&target) {
+    if let Some((blocker, why)) = file_in_path(&target) {
         refuse(format!(
-            "archive target {} cannot be created: {} is a file, not a directory",
+            "archive target {} cannot be created: {} {why}",
             target.display(),
             blocker.display()
         ));
     }
 }
 
-/// First ancestor of `target` that exists and is **not** a directory.
+/// First ancestor of `target` that `create_dir_all` could not pass through,
+/// with the reason.
 ///
 /// `target` itself is excluded: its existence is the collision check above.
 /// Symlinks are followed, exactly as `create_dir_all` follows them: a link to a
 /// directory is a usable ancestor (macOS keeps every temp path under `/var`,
-/// itself a link to `/private/var`), so only a real non-directory blocks the
-/// chain.
-fn file_in_path(target: &Path) -> Option<PathBuf> {
+/// itself a link to `/private/var`). Everything else that is *present* blocks
+/// the chain — a real non-directory, and a link that resolves to nothing
+/// (dangling) or to itself (a loop). Those two answer `fs::metadata` with an
+/// error, and an error is not evidence that the path is free: `create_dir_all`
+/// fails on them during the apply, after earlier candidates are already gone.
+/// Only an ancestor that is genuinely absent (`NotFound` on the link itself) is
+/// left for `create_dir_all` to build.
+fn file_in_path(target: &Path) -> Option<(PathBuf, &'static str)> {
     let mut chain: Vec<&Path> = target.ancestors().skip(1).collect();
     chain.reverse();
     chain
         .into_iter()
         .filter(|ancestor| !ancestor.as_os_str().is_empty())
-        .find(|ancestor| fs::metadata(ancestor).is_ok_and(|meta| !meta.is_dir()))
-        .map(Path::to_path_buf)
+        .find_map(|ancestor| {
+            let blocked = match fs::symlink_metadata(ancestor) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => Some("cannot be inspected"),
+                Ok(link) if link.file_type().is_symlink() => match fs::metadata(ancestor) {
+                    Ok(meta) if meta.is_dir() => None,
+                    Ok(_) => Some("is a file, not a directory"),
+                    Err(_) => Some("is a symlink that does not resolve to a directory"),
+                },
+                Ok(meta) if meta.is_dir() => None,
+                Ok(_) => Some("is a file, not a directory"),
+            };
+            blocked.map(|why| (ancestor.to_path_buf(), why))
+        })
 }
 
 /// The plan exactly as [`write_plan`] would write it.

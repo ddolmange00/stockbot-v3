@@ -738,16 +738,26 @@ impl ReproCapsule {
             .collect()
     }
 
-    /// The gate a retention/GC job consults before removing `generation_id`:
-    /// deletion is allowed only once an immutable restore location and checksum
-    /// are recorded here, so the capsule can still be replayed afterwards.
+    /// The gate a retention/GC job consults before removing `generation_id`.
+    ///
+    /// Local deletion follows a **verified** archive (`ARCHITECTURE.md` §6 ⓒ/ⓔ:
+    /// checksum recomputed on the archived artifact, a restore-test that replays
+    /// the same decision, upload verified — *보관 성공 기준 = 복원 후 같은 판단을
+    /// 재생할 수 있는가*). A [`DatasetRestore`] is where the archive says the bytes
+    /// are and what they hash to; it is a claim written by whoever built the
+    /// capsule, and a well-formed claim is not a verification (GPT-AUTO-CHECK
+    /// 0065-A P0-1). No producer of restore verification exists yet — the OPS-16
+    /// archive pipeline has not been built — so this gate has no passing branch:
+    /// every generation a capsule read is retained. When that evidence exists it
+    /// is bound here, and only here.
     ///
     /// # Errors
     ///
-    /// [`TapeError::InvalidField`] when this capsule never read the generation
-    /// (nothing to delete on its behalf) or when it read it and no restore
-    /// reference exists.
-    pub fn retention_may_delete(&self, generation_id: &str) -> Result<&DatasetRestore, TapeError> {
+    /// Always [`TapeError::InvalidField`], naming why retention must retain:
+    /// the capsule never read the generation (`dataset_generation_ids`), it has
+    /// no restore reference (`dataset_restores`), or the reference is not
+    /// verified (`dataset_restores[].verification`).
+    pub fn retention_may_delete(&self, generation_id: &str) -> Result<(), TapeError> {
         if !self
             .dataset_generation_ids
             .iter()
@@ -758,12 +768,17 @@ impl ReproCapsule {
                 "capsule did not read this generation",
             ));
         }
-        self.restore_ref(generation_id).ok_or_else(|| {
-            TapeError::invalid(
+        if self.restore_ref(generation_id).is_none() {
+            return Err(TapeError::invalid(
                 "repro_capsule.dataset_restores",
                 "no restore location/checksum recorded; retention must retain",
-            )
-        })
+            ));
+        }
+        Err(TapeError::invalid(
+            "repro_capsule.dataset_restores[].verification",
+            "a recorded location and checksum is not a verified restore (no archive checksum \
+             recompute or restore-test replay evidence exists yet, OPS-16); retention must retain",
+        ))
     }
 
     /// How the inputs were fixed.

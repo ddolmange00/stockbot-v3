@@ -148,6 +148,13 @@ pub struct EvidenceRows {
     pub trials: Vec<String>,
     /// Every stored `ReproCapsule` document.
     pub capsules: Vec<String>,
+    /// The newest `runner_journal` entry — the runner's carry, which names the
+    /// lake generations its open runs have read but not yet registered as a
+    /// trial (they register at the run's seal). `None` when no runner has
+    /// committed. Read in the same transaction as the registry, so a read the
+    /// runner committed before the retention lock was taken is in the snapshot;
+    /// `stock_runtime::lake_pins` pins what it names.
+    pub runner_carry: Option<String>,
 }
 
 /// Registers a trial and its lake pins, idempotently.
@@ -335,7 +342,20 @@ pub fn export_lake_pin_evidence(conn: &Connection) -> Result<EvidenceRows, Domai
     let capsules: Vec<String> = capsules
         .query_map([], |row| row.get(0))?
         .collect::<Result<Vec<String>, rusqlite::Error>>()?;
-    Ok(EvidenceRows { trials, capsules })
+    // The newest entry only: every runner commit leaves its carry as the newest
+    // entry, and the carry holds every generation its open runs have read.
+    let runner_carry = conn
+        .query_row(
+            "SELECT recorded_json FROM runner_journal ORDER BY journal_seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(EvidenceRows {
+        trials,
+        capsules,
+        runner_carry,
+    })
 }
 
 /// Holds the authority's write lock while a retention decision is made on it.

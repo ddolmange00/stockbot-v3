@@ -776,11 +776,18 @@ fn lake_pins(root: &str, evidence_json: &str) -> PyResult<(String, String)> {
 /// 이 함수가 하나인 이유가 계약이다. 증거를 읽어 돌려주고 호출자가 다음 줄에서 [`lake_gc`] 를
 /// 부르면, 그 사이에 등록된 trial 의 pin 은 스냅샷에 없고 그 trial 이 읽은 세대는 지워질 수
 /// 있다. 운영자에게 "GC 동안 등록을 멈추라"고 요구하는 것은 `plan/OPS.md` OPS-17 의 hidden
-/// manual step 0 계약에 정면으로 어긋난다. 그래서 **증거 읽기 → pin 생산 → 수거 판정 → 파일
-/// 삭제**가 `runtime.sqlite` 의 `BEGIN IMMEDIATE` 하나 안에서 끝난다
-/// (`stock_domain::sqlite::research::with_retention_lock`). 같은 잠금을 필요로 하는
-/// `record_trial` 은 `busy_timeout`(5s) 만큼 기다렸다가 이 호출이 끝난 뒤 커밋한다 — 등록이
-/// 먼저면 스냅샷에 들어오고, 판정이 먼저면 등록이 기다린다. 세 번째 순서는 없다.
+/// manual step 0 계약에 정면으로 어긋난다. 그래서 **증거 읽기 → pin 생산 → 수거 판정 → 수거
+/// 세대 manifest 의 tombstone rename**이 `runtime.sqlite` 의 `BEGIN IMMEDIATE` 하나 안에서
+/// 끝난다 (`stock_domain::sqlite::research::with_retention_lock`). 같은 잠금을 필요로 하는
+/// `record_trial` 은 `busy_timeout`(5s) 만큼 기다렸다가 판정이 끝난 뒤 커밋한다 — 등록이
+/// 먼저면 스냅샷에 들어오고, 판정이 먼저면 등록이 기다린다. 세 번째 순서는 없다. 스냅샷에는
+/// 러너의 최신 carry(`runner_journal` 최신 항목)도 들어가, 열린 run 이 읽고 아직 trial 로
+/// 등록하지 않은 세대도 pin 된다(GPT-AUTO-CHECK 0065-B P0-1).
+///
+/// **데이터 디렉터리 삭제는 잠금을 푼 뒤다**(`stock_lake::gc_deferred` →
+/// `DeferredSweep::finish`, GPT-AUTO-CHECK 0065-A P1-2). tombstone 된 세대는 이미 어떤
+/// reader 도 따라가지 않으므로 순서가 안전하고, 느리거나 큰 삭제가 런타임의 쓰기를
+/// `SQLITE_BUSY` 로 몰지 않는다. 삭제가 중간에 실패하면 남은 데이터는 `lake_recover` 가 치운다.
 ///
 /// lease 는 잡지 않는다. 보존 job 은 러너가 아니고, lease 를 잡으면 살아 있는 러너 앞에서
 /// 거부되거나(`LeaseHeld`) TTL 이 지난 뒤 fencing token 을 올려 느린 writer 를 끊는다. 필요한
@@ -841,8 +848,10 @@ fn lake_gc_from_authority(
                         now_ns,
                         pinned,
                     };
-                    let report = stock_lake::gc(&request).map_err(RetentionError::Lake)?;
-                    Ok(Some((report, pinned.to_vec(), binding)))
+                    // Only the manifest renames happen under the lock; the
+                    // data deletion runs after it is released (below).
+                    let sweep = stock_lake::gc_deferred(&request).map_err(RetentionError::Lake)?;
+                    Ok(Some((sweep, pinned.to_vec(), binding)))
                 },
             )
         })
@@ -855,7 +864,12 @@ fn lake_gc_from_authority(
             skipped.set_item("skipped", "no_pin_entry")?;
             Ok(skipped.unbind())
         }
-        Ok(Some((report, pinned, binding))) => {
+        Ok(Some((sweep, pinned, binding))) => {
+            // `runtime.sqlite` is no longer locked: a large or stalled deletion
+            // cannot make the runtime's writes wait (GPT-AUTO-CHECK 0065-A
+            // P1-2). The tombstoned generations are already unreachable, and a
+            // failure here leaves their data for `lake_recover`.
+            let report = py.detach(|| sweep.finish()).map_err(lake_arg_err)?;
             let result = gc_dict(py, &report)?;
             result.bind(py).set_item("pinned", pinned)?;
             result.bind(py).set_item("pin_binding_sha256", binding)?;

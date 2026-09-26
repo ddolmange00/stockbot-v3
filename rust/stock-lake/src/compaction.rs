@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use arrow::array::{RecordBatch, UInt32Array};
 use arrow::compute::{concat_batches, take_record_batch};
@@ -368,6 +368,119 @@ pub fn gc_with(
             reason: "AfterNewGenCommit belongs to compact_with, not gc_with".to_string(),
         });
     }
+    validate_grace(request)?;
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let (mut report, tombstoned) =
+        tombstone_unreachable(request, &partition_dir, &lock, fail_point)?;
+    remove_tombstoned(&partition_dir, &lock, &tombstoned, &mut report)?;
+    collect_quarantine(
+        &partition_dir,
+        request.quarantine_grace_ns,
+        request.now_ns,
+        &lock,
+        &mut report,
+    )?;
+    Ok(report)
+}
+
+/// The data deletion [`gc_deferred`] leaves for after its caller's lock.
+///
+/// Holds no partition lock between the two phases; [`DeferredSweep::finish`]
+/// takes it again.
+#[derive(Debug)]
+#[must_use = "a tombstoned generation's data stays on disk until finish() or recover() removes it"]
+pub struct DeferredSweep {
+    partition_dir: PathBuf,
+    tombstoned: Vec<u64>,
+    quarantine_grace_ns: i64,
+    now_ns: i64,
+    report: GcReport,
+}
+
+impl DeferredSweep {
+    /// Generations whose manifests this pass tombstoned. No reader can reach
+    /// them any more; their data is what [`DeferredSweep::finish`] removes.
+    pub fn tombstoned(&self) -> &[u64] {
+        &self.tombstoned
+    }
+
+    /// The report so far: every retention verdict, `collected` still empty.
+    pub fn report(&self) -> &GcReport {
+        &self.report
+    }
+
+    /// Deletes the tombstoned generations' data and the expired quarantine,
+    /// under the partition lock, and returns the finished report.
+    ///
+    /// A generation is removed only while its manifest is still a tombstone
+    /// and it is still behind `CURRENT`; anything else found in between is
+    /// left alone. A failure here deletes nothing further and leaves the rest
+    /// to [`crate::recover`], which removes tombstoned data.
+    ///
+    /// # Errors
+    /// Lock acquisition and filesystem failures.
+    pub fn finish(self) -> Result<GcReport, LakeError> {
+        let DeferredSweep {
+            partition_dir,
+            tombstoned,
+            quarantine_grace_ns,
+            now_ns,
+            mut report,
+        } = self;
+        let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+        let current = layout::read_current(&partition_dir)?;
+        let still_tombstoned: Vec<u64> = tombstoned
+            .into_iter()
+            .filter(|generation| {
+                current.is_some_and(|current| *generation < current)
+                    && !layout::manifest_path(&partition_dir, *generation).exists()
+                    && layout::tombstone_path(&partition_dir, *generation).exists()
+            })
+            .collect();
+        remove_tombstoned(&partition_dir, &lock, &still_tombstoned, &mut report)?;
+        collect_quarantine(
+            &partition_dir,
+            quarantine_grace_ns,
+            now_ns,
+            &lock,
+            &mut report,
+        )?;
+        Ok(report)
+    }
+}
+
+/// [`gc`] split at the only point a crash is already safe: the manifests of
+/// every collectible generation are tombstoned (fast renames — no reader can
+/// reach them afterwards), and the data deletion, the slow part, is returned
+/// as a [`DeferredSweep`] to run later.
+///
+/// This exists for a caller that must decide *under another lock*: the pin
+/// authority's `runtime.sqlite` write lock is held for the decision and the
+/// renames, and released before any directory is deleted, so a large or
+/// stalled deletion never makes the runtime's own writes wait
+/// (GPT-AUTO-CHECK 0065-A P1-2). The selection rules are exactly [`gc`]'s.
+///
+/// # Errors
+/// As [`gc`].
+pub fn gc_deferred(request: &GcRequest<'_>) -> Result<DeferredSweep, LakeError> {
+    validate_grace(request)?;
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let (report, tombstoned) =
+        tombstone_unreachable(request, &partition_dir, &lock, MaintenanceFailPoint::None)?;
+    drop(lock);
+    Ok(DeferredSweep {
+        partition_dir,
+        tombstoned,
+        quarantine_grace_ns: request.quarantine_grace_ns,
+        now_ns: request.now_ns,
+        report,
+    })
+}
+
+/// The grace floor both entry points refuse before touching the partition.
+fn validate_grace(request: &GcRequest<'_>) -> Result<(), LakeError> {
     if request.min_grace_ns <= 0 {
         return Err(LakeError::InvalidArgument {
             field: "min_grace_ns".to_string(),
@@ -385,10 +498,19 @@ pub fn gc_with(
             ),
         });
     }
-    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
-    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    Ok(())
+}
 
-    let current = layout::read_current(&partition_dir)?;
+/// Tombstones every collectible generation's manifest. Returns the report
+/// (retention verdicts; `collected` still empty) and the tombstoned
+/// generations, ascending.
+fn tombstone_unreachable(
+    request: &GcRequest<'_>,
+    partition_dir: &Path,
+    lock: &PartitionLock,
+    fail_point: MaintenanceFailPoint,
+) -> Result<(GcReport, Vec<u64>), LakeError> {
+    let current = layout::read_current(partition_dir)?;
     let mut report = GcReport {
         current,
         ..GcReport::default()
@@ -402,6 +524,7 @@ pub fn gc_with(
         .collect();
     generations.sort_unstable();
 
+    let mut tombstoned = Vec::new();
     for generation in generations {
         if current == Some(generation) {
             continue;
@@ -415,7 +538,7 @@ pub fn gc_with(
             continue;
         }
 
-        let manifest_path = layout::manifest_path(&partition_dir, generation);
+        let manifest_path = layout::manifest_path(partition_dir, generation);
         let manifest = match crate::manifest::read_manifest(&manifest_path) {
             Ok(manifest) => manifest,
             // A manifest this build cannot read has no readable age, so its data
@@ -434,27 +557,39 @@ pub fn gc_with(
         lock.verify()?;
         layout::rename(
             &manifest_path,
-            &layout::tombstone_path(&partition_dir, generation),
+            &layout::tombstone_path(partition_dir, generation),
         )?;
         if fail_point == MaintenanceFailPoint::AfterTombstoneRename {
             return Err(LakeError::MaintenanceFailPointTriggered(
                 MaintenanceFailPoint::AfterTombstoneRename,
             ));
         }
+        tombstoned.push(generation);
+    }
+    Ok((report, tombstoned))
+}
+
+/// Deletes the data of generations whose manifests are already tombstoned.
+fn remove_tombstoned(
+    partition_dir: &Path,
+    lock: &PartitionLock,
+    tombstoned: &[u64],
+    report: &mut GcReport,
+) -> Result<(), LakeError> {
+    for &generation in tombstoned {
         lock.verify()?;
-        layout::remove_dir_all(&layout::generation_dir(&partition_dir, generation))?;
+        layout::remove_dir_all(&layout::generation_dir(partition_dir, generation))?;
         report.collected.push(generation);
     }
-
-    collect_quarantine(&partition_dir, request, &lock, &mut report)?;
-    Ok(report)
+    Ok(())
 }
 
 /// Quarantined output is evidence, so it is only removed once it is older than
 /// its own grace window — and never when its age cannot be established.
 fn collect_quarantine(
     partition_dir: &Path,
-    request: &GcRequest<'_>,
+    quarantine_grace_ns: i64,
+    now_ns: i64,
     lock: &PartitionLock,
     report: &mut GcReport,
 ) -> Result<(), LakeError> {
@@ -475,7 +610,7 @@ fn collect_quarantine(
                     .and_then(serde_json::Value::as_i64)
             });
         match quarantined_at {
-            Some(at) if at.saturating_add(request.quarantine_grace_ns) < request.now_ns => {
+            Some(at) if at.saturating_add(quarantine_grace_ns) < now_ns => {
                 lock.verify()?;
                 layout::remove_dir_all(&path)?;
                 report.collected_quarantine.push(name);

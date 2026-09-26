@@ -17,7 +17,7 @@ use common::{
 };
 use stock_lake::commit::commit_partition;
 use stock_lake::compaction::{
-    GcRequest, MaintenanceFailPoint, TieBreak, compact, compact_with, gc_with,
+    GcRequest, MaintenanceFailPoint, TieBreak, compact, compact_with, gc_deferred, gc_with,
 };
 use stock_lake::error::LakeError;
 use stock_lake::layout;
@@ -426,6 +426,72 @@ fn gc_after_the_grace_window_collects_only_superseded_generations() {
 
     let again = run_gc(&gc_request(root.path(), common::MIN_GRACE_NS, now)).expect("gc twice");
     assert!(again.collected.is_empty(), "{again:?}");
+}
+
+/// GPT-AUTO-CHECK 0065-A P1-2: the pin authority's caller decides under the
+/// `runtime.sqlite` write lock, and must not hold it across directory
+/// deletion. `gc_deferred` does the decision and the manifest renames only —
+/// the generations are unreachable from that instant, their data still on disk
+/// — and `finish` deletes later, reaching exactly the report `gc` would have.
+#[test]
+fn deferred_gc_tombstones_first_and_deletes_only_at_finish() {
+    let root = TempRoot::new("gc-deferred");
+    seed_three_generations(root.path());
+    let now = read_manifest_at(root.path(), DATASET, PARTITION, 3)
+        .expect("manifest 3")
+        .committed_at_ns()
+        + 3_600_000_000_000;
+    let request = GcRequest {
+        pinned: &[1],
+        ..gc_request(root.path(), common::MIN_GRACE_NS, now)
+    };
+
+    let sweep = gc_deferred(&request).expect("decide and tombstone");
+    assert_eq!(sweep.tombstoned(), [2]);
+    assert!(sweep.report().collected.is_empty());
+    assert_eq!(sweep.report().retained_pinned, vec![1]);
+    assert_eq!(
+        generation_dirs(root.path()),
+        vec!["gen-1", "gen-2", "gen-3"],
+        "no directory is deleted before finish"
+    );
+    assert_eq!(
+        manifest_entries(root.path()),
+        vec![
+            "gen-0000000001.json",
+            "gen-0000000002.json.tombstone",
+            "gen-0000000003.json",
+        ]
+    );
+
+    let report = sweep.finish().expect("sweep");
+    assert_eq!(report.collected, vec![2]);
+    assert_eq!(report.retained_pinned, vec![1]);
+    assert_eq!(generation_dirs(root.path()), vec!["gen-1", "gen-3"]);
+
+    // Same verdicts as the one-phase gc on an identical lake.
+    let twin = TempRoot::new("gc-deferred-twin");
+    seed_three_generations(twin.path());
+    let one_phase = run_gc(&GcRequest {
+        root: twin.path(),
+        ..request
+    })
+    .expect("gc");
+    assert_eq!(one_phase.collected, report.collected);
+    assert_eq!(one_phase.retained_pinned, report.retained_pinned);
+
+    // A sweep abandoned after its renames leaves data recovery removes.
+    let crashed = TempRoot::new("gc-deferred-crash");
+    seed_three_generations(crashed.path());
+    let abandoned = gc_deferred(&GcRequest {
+        root: crashed.path(),
+        ..request
+    })
+    .expect("tombstone");
+    drop(abandoned);
+    let recovered = recover_partition(crashed.path()).expect("recover");
+    assert_eq!(recovered.removed_tombstoned_generations, vec![2]);
+    assert_eq!(generation_dirs(crashed.path()), vec!["gen-1", "gen-3"]);
 }
 
 /// A pinned generation survives its grace window, because a replay is still

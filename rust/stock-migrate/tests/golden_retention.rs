@@ -652,6 +652,60 @@ fn a_symlinked_archive_ancestor_is_a_directory_not_a_blocker() {
     assert!(real.join("orphan_tmp").join("tmpstale.tmp").exists());
 }
 
+/// GPT-AUTO-CHECK A-0075 / B-0078: a link that resolves to nothing (dangling)
+/// or to itself (a loop) is not a free path. `fs::metadata` answers both with
+/// an error, and `create_dir_all` fails on both during the apply — after the
+/// earlier candidates are gone — so the whole-plan preflight must refuse them
+/// before anything moves. A dangling link sitting at the destination itself is
+/// an occupied destination, not an absent one.
+#[cfg(unix)]
+#[test]
+fn a_dangling_or_looping_archive_ancestor_is_refused_before_any_mutation() {
+    let dangling = |fixture: &ApplyFixture| {
+        std::fs::create_dir_all(&fixture.archive).expect("mkdir archive root");
+        std::os::unix::fs::symlink(
+            fixture.root.join("nowhere"),
+            fixture.archive.join("orphan_tmp"),
+        )
+        .expect("dangling link");
+    };
+    let looping = |fixture: &ApplyFixture| {
+        std::fs::create_dir_all(&fixture.archive).expect("mkdir archive root");
+        let link = fixture.archive.join("orphan_tmp");
+        std::os::unix::fs::symlink(&link, &link).expect("self loop");
+    };
+    let dangling_root = |fixture: &ApplyFixture| {
+        std::os::unix::fs::symlink(fixture.root.join("nowhere"), &fixture.archive)
+            .expect("dangling archive root");
+    };
+    let dangling_target = |fixture: &ApplyFixture| {
+        let parent = fixture.archive.join("orphan_tmp");
+        std::fs::create_dir_all(&parent).expect("mkdir target parent");
+        std::os::unix::fs::symlink(fixture.root.join("nowhere"), parent.join("tmpstale.tmp"))
+            .expect("dangling destination");
+    };
+    let cases: [(&str, &dyn Fn(&ApplyFixture)); 4] = [
+        ("dangling ancestor", &dangling),
+        ("looping ancestor", &looping),
+        ("dangling archive root", &dangling_root),
+        ("dangling destination", &dangling_target),
+    ];
+    for (label, arrange) in cases {
+        let fixture = ApplyFixture::new("ftd_d");
+        arrange(&fixture);
+        let err = apply_plan(&fixture.request()).expect_err(label);
+        let MigrateError::PreflightFailed { failures } = &err else {
+            panic!("{label}: expected a preflight refusal, got {err}");
+        };
+        assert!(!failures.is_empty(), "{label}");
+        assert!(
+            fixture.all_sources_present(),
+            "{label}: every source must be untouched"
+        );
+        assert!(!fixture.journal().exists(), "{label}: no journal is begun");
+    }
+}
+
 #[test]
 fn applying_a_plan_that_is_not_the_document_on_disk_is_refused() {
     let fixture = ApplyFixture::new("ftd_d");

@@ -324,43 +324,50 @@ fn unrestored_generation_stays_pinned() {
     );
 }
 
-/// The other side of the same rule: once every trial that read the generation
-/// carries a restore location and checksum for it, the local original may be
-/// collected — that is what makes the archive contract completable. The
-/// partition stays in the document as an explicit empty entry, which is a
-/// decision; an absent entry means "unknown" and still refuses GC.
+/// GPT-AUTO-CHECK 0065-A P0-1: a well-formed restore reference is a claim, not
+/// a verified archive. `ARCHITECTURE.md` §6 ⓒ/ⓔ makes local deletion follow a
+/// recomputed checksum and a restore-test that replays the same decision; no
+/// producer of that evidence exists yet, so an invented URI with an invented
+/// hash — the shape a missing or corrupt archive also has — keeps the
+/// generation pinned exactly as no reference does. The capsule is still bound:
+/// adding the claim moves the evidence digest without moving the pins.
 #[test]
-fn verified_restorable_generation_may_be_collected_locally() {
+fn format_only_restore_metadata_keeps_the_generation_pinned() {
     let body = fixture();
     let id = reference("bars", PARTITION, 1);
     let authority = registry(&body["trials"]);
     let mut cap = capsule(&body["trials"][0]);
     let before =
         produce_lake_pins(&authority, &[serde_json::from_value(cap.clone()).unwrap()]).unwrap();
-    cap["dataset_restores"] = json!([restore(&id, "archive://verified")]);
-    let restored: ReproCapsule = serde_json::from_value(cap).unwrap();
-    assert!(restored.retention_may_delete(&id).is_ok());
+    for location in [
+        "archive://verified",
+        "archive://missing/never-uploaded.tar.zst",
+        "C:/archive/corrupt.tar.zst",
+    ] {
+        cap["dataset_restores"] = json!([restore(&id, location)]);
+        let claimed: ReproCapsule = serde_json::from_value(cap.clone()).unwrap();
+        assert!(claimed.restore_ref(&id).is_some());
+        assert!(
+            claimed.retention_may_delete(&id).is_err(),
+            "{location}: a location and checksum is not a verified restore"
+        );
 
-    let after = produce_lake_pins(&authority, std::slice::from_ref(&restored)).unwrap();
-    assert_eq!(after.pinned("bars", PARTITION), Some(&[][..]));
-    assert_eq!(
-        after.canonical_json().unwrap(),
-        r#"{"schema_version":"lake_pins.v1","entries":[{"dataset":"bars","partition":"market=KR/tf=D1/period=2026-09","pinned_generations":[]}]}"#
-    );
-    // Released here, unknown there — a partition no trial named is still None.
-    assert_eq!(after.pinned("events", PARTITION), None);
-    assert_ne!(before.binding_sha256(), after.binding_sha256());
-    assert_ne!(
-        before.canonical_json().unwrap(),
-        after.canonical_json().unwrap()
-    );
-    let transport = LakePinEvidence::new(&authority, vec![restored]);
-    let roundtrip: LakePinEvidence =
-        serde_json::from_str(&serde_json::to_string(&transport).unwrap()).unwrap();
-    assert_eq!(
-        roundtrip.produce().unwrap().binding_sha256(),
-        after.binding_sha256()
-    );
+        let after = produce_lake_pins(&authority, std::slice::from_ref(&claimed)).unwrap();
+        assert_eq!(after.pinned("bars", PARTITION), Some([1].as_slice()));
+        assert_eq!(
+            after.canonical_json().unwrap(),
+            before.canonical_json().unwrap()
+        );
+        assert_eq!(after.pinned("events", PARTITION), None);
+        assert_ne!(before.binding_sha256(), after.binding_sha256());
+        let transport = LakePinEvidence::new(&authority, vec![claimed]);
+        let roundtrip: LakePinEvidence =
+            serde_json::from_str(&serde_json::to_string(&transport).unwrap()).unwrap();
+        assert_eq!(
+            roundtrip.produce().unwrap().binding_sha256(),
+            after.binding_sha256()
+        );
+    }
 }
 
 /// Release is a conjunction over every reader and every capsule. One trial that
@@ -387,7 +394,7 @@ fn one_unrestored_reference_keeps_the_generation_pinned() {
     )
     .unwrap();
     assert_eq!(pins.pinned("bars", PARTITION), Some([1].as_slice()));
-    // Archive the second mode too and the generation is released.
+    // Claims on both modes are still claims: nothing is released.
     delivery["dataset_restores"] = json!([restore(&first, "archive://delivery")]);
     let pins = produce_lake_pins(
         &authority,
@@ -397,7 +404,7 @@ fn one_unrestored_reference_keeps_the_generation_pinned() {
         ],
     )
     .unwrap();
-    assert_eq!(pins.pinned("bars", PARTITION), Some(&[][..]));
+    assert_eq!(pins.pinned("bars", PARTITION), Some([1].as_slice()));
 
     // Two trials on one generation; one of them never archived it.
     let mut body = fixture();
@@ -425,7 +432,7 @@ fn one_unrestored_reference_keeps_the_generation_pinned() {
     let mut partial = capsule(&body["trials"][0]);
     partial["dataset_restores"] = json!([restore(&first, "archive://one")]);
     let pins = produce_lake_pins(&authority, &[serde_json::from_value(partial).unwrap()]).unwrap();
-    assert_eq!(pins.pinned("bars", PARTITION), Some([2].as_slice()));
+    assert_eq!(pins.pinned("bars", PARTITION), Some([1, 2].as_slice()));
 }
 
 #[test]
@@ -554,6 +561,7 @@ fn exported_lake_pin_evidence_matches_the_fixture_shape_and_is_deterministic() {
     let rows = EvidenceRows {
         trials: vec![trial.spec_json.clone()],
         capsules: vec![stored.capsule_json.clone()],
+        runner_carry: None,
     };
     let from_storage = LakePinEvidence::from_rows(&rows)
         .unwrap()
@@ -613,6 +621,7 @@ fn stored_rows_that_no_longer_parse_refuse_the_whole_snapshot() {
         let rows = EvidenceRows {
             trials: vec![document, trial.spec_json.clone()],
             capsules: Vec::new(),
+            runner_carry: None,
         };
         assert!(
             LakePinEvidence::from_rows(&rows).is_err(),
@@ -622,8 +631,23 @@ fn stored_rows_that_no_longer_parse_refuse_the_whole_snapshot() {
     let rows = EvidenceRows {
         trials: vec![trial.spec_json.clone()],
         capsules: vec![stored.capsule_json.replace("SHADOW_REPLAY", "LIVE")],
+        runner_carry: None,
     };
     assert!(LakePinEvidence::from_rows(&rows).is_err());
+    // A carry that names a generation id it cannot spell is refused too: a
+    // read the runner holds is never skipped.
+    let valid = reference("bars", PARTITION, 2);
+    for carry in [
+        "{".to_owned(),
+        json!({"runs": {"r": {"generations": [valid.replace(":2}", ":0}")]}}}).to_string(),
+    ] {
+        let rows = EvidenceRows {
+            trials: vec![trial.spec_json.clone()],
+            capsules: Vec::new(),
+            runner_carry: Some(carry),
+        };
+        assert!(LakePinEvidence::from_rows(&rows).is_err());
+    }
 
     // A clock reading that is not an instant is refused, not clamped.
     assert!(lake_pins::trial_row(&spec, -1).is_err());
@@ -826,12 +850,61 @@ fn manual_quiesce_is_not_a_prerequisite() {
         // decision that raced it.
         2 => assert_eq!((pinned, collected), (vec![1, 2], vec![3])),
         // The decision won: generation 2 was declared by no registered trial at
-        // that instant. This is why a trial declares its lake addresses before
-        // reading them — the authority can only defend what it has been told.
+        // that instant, and nothing else named it. The authority can only
+        // defend what it has been told — which is why a runner's reads are in
+        // its committed carry long before its trial registers (next test).
         1 => assert_eq!((pinned, collected), (vec![1], vec![2, 3])),
         other => panic!("a torn snapshot of {other} trials"),
     }
 
+    let (snapshot, pinned, collected) = decide_with(scratch.path(), || {});
+    assert_eq!(snapshot.len(), 2);
+    assert_eq!((pinned, collected), (vec![1, 2], vec![3]));
+}
+
+/// Appends one `runner_journal` entry through the fenced writer, as the
+/// runner's commit does.
+fn append_journal(writer: &mut WriterConnection, seq: i64, record: &Value) {
+    let sql = format!(
+        "INSERT INTO runner_journal (journal_seq, recorded_at_ns, recorded_json) \
+         VALUES ({seq}, 1, '{}')",
+        record.to_string().replace('\'', "''")
+    );
+    writer
+        .write_transaction(|tx| Ok(tx.execute(&sql, [])?))
+        .expect("the journal entry commits");
+}
+
+/// GPT-AUTO-CHECK 0065-B P0-1: the Shadow runner registers its trial when the
+/// run seals, hours after it read the generations — the GC-first interleaving
+/// above, stretched over a trading day. What an open run has read is in the
+/// runner's carry (the newest `runner_journal` entry, same file) from the first
+/// commit after the read, and the retention decision pins it under the same
+/// lock. Only the newest entry is the runner's state: a generation an older
+/// carry named and the current one does not is not held by the runner.
+#[test]
+fn a_read_the_runner_committed_is_pinned_before_its_trial_registers() {
+    let scratch = Scratch::new("gc-carry");
+    let mut writer = scratch.open();
+    register(
+        &mut writer,
+        &spec_of("trial-pins-1", &[reference("bars", PARTITION, 1)]),
+    );
+    let read = reference("bars", PARTITION, 2);
+    let carry = |generations: Vec<String>| {
+        json!({"kind": "CARRY", "state": {"runs": {"run-1": {
+            "generations": generations, "trials": []}}}})
+    };
+    append_journal(&mut writer, 1, &carry(vec![reference("bars", PARTITION, 3)]));
+    append_journal(&mut writer, 2, &carry(vec![read.clone()]));
+    let (snapshot, pinned, collected) = decide_with(scratch.path(), || {});
+    assert_eq!(snapshot.len(), 1, "no trial has registered generation 2");
+    assert_eq!((pinned, collected), (vec![1, 2], vec![3]));
+
+    // The run seals: its trial takes the read over, and the next carry no
+    // longer names it. The pin never lapsed in between.
+    register(&mut writer, &spec_of("trial-pins-2", std::slice::from_ref(&read)));
+    append_journal(&mut writer, 3, &json!({"kind": "CARRY", "state": {"runs": {}}}));
     let (snapshot, pinned, collected) = decide_with(scratch.path(), || {});
     assert_eq!(snapshot.len(), 2);
     assert_eq!((pinned, collected), (vec![1, 2], vec![3]));

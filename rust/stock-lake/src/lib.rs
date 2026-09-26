@@ -67,8 +67,8 @@ pub use commit::{
     commit_partition_with,
 };
 pub use compaction::{
-    CompactionReport, DEFAULT_MIN_GRACE_NS, GcReport, GcRequest, MaintenanceFailPoint, TieBreak,
-    compact, compact_with, gc, gc_with,
+    CompactionReport, DEFAULT_MIN_GRACE_NS, DeferredSweep, GcReport, GcRequest,
+    MaintenanceFailPoint, TieBreak, compact, compact_with, gc, gc_deferred, gc_with,
 };
 pub use error::LakeError;
 pub use layout::PartitionLock;
