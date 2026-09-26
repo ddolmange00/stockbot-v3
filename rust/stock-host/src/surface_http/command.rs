@@ -45,14 +45,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
@@ -388,6 +388,154 @@ pub struct Gate {
     setup: Option<Setup>,
     token: String,
     inner: Mutex<Inner>,
+    /// Who owns the client end of a POST's connection.
+    peer: Arc<dyn PeerIdentity>,
+    /// The bound address — the server end every POST connection names.
+    server: OnceLock<SocketAddr>,
+    /// `(market, account_id)` as last read from `execution_accounts`. An
+    /// account's market never changes once opened, so a brake can still find
+    /// its account while `runtime.sqlite` cannot be read right now.
+    known_accounts: Mutex<Vec<(String, String)>>,
+}
+
+// ── who is on the other end ─────────────────────────────────────────────────
+
+/// The OS user behind a loopback connection. The anti-CSRF token keeps a
+/// browser page of another origin out; this keeps every local process that is
+/// not the operator's out — they could read the token with a plain GET.
+pub trait PeerIdentity: Send + Sync {
+    /// The Windows user SID of the process that owns the client end `peer` of
+    /// a TCP connection to `server`.
+    ///
+    /// # Errors
+    ///
+    /// Why the owner cannot be established — the POST is then refused.
+    fn peer_sid(&self, peer: SocketAddr, server: SocketAddr) -> Result<String, String>;
+}
+
+/// The operating system's answer ([`tcp_peer_sid`]).
+pub struct OsPeer;
+
+impl PeerIdentity for OsPeer {
+    fn peer_sid(&self, peer: SocketAddr, server: SocketAddr) -> Result<String, String> {
+        tcp_peer_sid(peer, server)
+    }
+}
+
+/// The user SID of the process owning the client end `peer` of a loopback TCP
+/// connection to `server`: the connection's owner PID from the IPv4 TCP table
+/// (`GetExtendedTcpTable`, `TCP_TABLE_OWNER_PID_ALL`), then that process's
+/// token user (`stock_ipc::windows::process_user_sid`).
+///
+/// # Errors
+///
+/// Not IPv4, no row or more than one owner for the endpoint pair, or the
+/// process cannot be opened (another user's process usually cannot).
+#[cfg(windows)]
+pub fn tcp_peer_sid(peer: SocketAddr, server: SocketAddr) -> Result<String, String> {
+    let pid = tcp_owner_pid(peer, server)?;
+    stock_ipc::windows::process_user_sid(Some(pid))
+        .map_err(|error| format!("접속 프로세스(pid {pid})의 사용자를 읽지 못함 — {error}"))
+}
+
+/// Not Windows: no owner lookup, so every POST is refused.
+///
+/// # Errors
+///
+/// Always.
+#[cfg(not(windows))]
+pub fn tcp_peer_sid(_peer: SocketAddr, _server: SocketAddr) -> Result<String, String> {
+    Err("접속 프로세스의 사용자 확인은 Windows 전용 — 이 플랫폼에서는 명령을 받지 않음".to_string())
+}
+
+#[cfg(windows)]
+fn tcp_owner_pid(peer: SocketAddr, server: SocketAddr) -> Result<u32, String> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, TCP_TABLE_OWNER_PID_ALL,
+    };
+    const AF_INET: u32 = 2;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    /// `MIB_TCPROW_OWNER_PID`: six `u32` — state, local addr, local port,
+    /// remote addr, remote port, owning pid — after the `u32` row count.
+    const ROW: usize = 24;
+    let (SocketAddr::V4(peer), SocketAddr::V4(server)) = (peer, server) else {
+        return Err("IPv4 루프백 접속만 확인한다".to_string());
+    };
+    let mut size: u32 = 0;
+    let mut buffer: Vec<u64> = Vec::new();
+    let mut filled = false;
+    for _ in 0..4 {
+        let table = if buffer.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        // SAFETY: `table` is null with `size` 0 (a size query) or points to
+        // `buffer`, whose byte length is at least `size`.
+        let status = unsafe {
+            GetExtendedTcpTable(table, &mut size, 0, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0)
+        };
+        match status {
+            0 if !buffer.is_empty() => {
+                filled = true;
+                break;
+            }
+            0 | ERROR_INSUFFICIENT_BUFFER => {
+                buffer = vec![0u64; (size as usize).div_ceil(8) + 1];
+                size = u32::try_from(buffer.len() * 8).unwrap_or(u32::MAX);
+            }
+            other => return Err(format!("TCP 표를 읽지 못함(GetExtendedTcpTable {other})")),
+        }
+    }
+    if !filled {
+        return Err("TCP 표가 계속 커져 읽지 못함".to_string());
+    }
+    // SAFETY: the call succeeded and wrote at most `size` bytes into `buffer`,
+    // which is at least that long; the bytes are read as plain integers.
+    let bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(
+            buffer.as_ptr().cast::<u8>(),
+            (size as usize).min(buffer.len() * 8),
+        )
+    };
+    let word = |at: usize| -> Option<u32> {
+        bytes
+            .get(at..at + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_ne_bytes)
+    };
+    let count = word(0).ok_or("TCP 표가 비었음")? as usize;
+    let port = |raw: u32| u16::from_be((raw & 0xffff) as u16);
+    let mut owners: Vec<u32> = Vec::new();
+    for index in 0..count {
+        let at = 4 + index * ROW;
+        let (Some(local), Some(local_port), Some(remote), Some(remote_port), Some(pid)) = (
+            word(at + 4),
+            word(at + 8),
+            word(at + 12),
+            word(at + 16),
+            word(at + 20),
+        ) else {
+            return Err("TCP 표 행이 잘림".to_string());
+        };
+        if local.to_ne_bytes() == peer.ip().octets()
+            && port(local_port) == peer.port()
+            && remote.to_ne_bytes() == server.ip().octets()
+            && port(remote_port) == server.port()
+            && !owners.contains(&pid)
+        {
+            owners.push(pid);
+        }
+    }
+    match owners.as_slice() {
+        [pid] if *pid != 0 => Ok(*pid),
+        [] => Err(format!(
+            "{peer} → {server} 접속을 가진 프로세스를 찾지 못함"
+        )),
+        _ => Err(format!(
+            "{peer} → {server} 접속의 소유 프로세스가 하나로 정해지지 않음"
+        )),
+    }
 }
 
 /// What the runtime does to an account nobody has put a control on yet.
@@ -403,11 +551,19 @@ impl Gate {
             setup: None,
             token: fresh_token(),
             inner: Mutex::new(Inner::default()),
+            peer: Arc::new(OsPeer),
+            server: OnceLock::new(),
+            known_accounts: Mutex::new(Vec::new()),
         }
     }
 
-    /// The gate of `config`, forwarding through `door`.
-    pub fn new(config: CommandConfig, door: Arc<dyn HumanDoor>) -> Gate {
+    /// The gate of `config`, forwarding through `door`; a POST is taken only
+    /// from a connection whose owning process runs as the operator (`peer`).
+    pub fn new(
+        config: CommandConfig,
+        door: Arc<dyn HumanDoor>,
+        peer: Arc<dyn PeerIdentity>,
+    ) -> Gate {
         let principal = door.principal().and_then(|principal| {
             if principal == config.operator_sid {
                 Ok(principal)
@@ -423,6 +579,50 @@ impl Gate {
             }),
             token: fresh_token(),
             inner: Mutex::new(Inner::default()),
+            peer,
+            server: OnceLock::new(),
+            known_accounts: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The bound address (set once by `start_with_commands`).
+    pub fn bind(&self, server: SocketAddr) {
+        let _ = self.server.set(server);
+    }
+
+    /// Refuses a POST whose connection is not owned by an operator process.
+    fn check_peer(&self, peer: SocketAddr) -> Result<(), Refused> {
+        let forbidden = |message: String| Refused(StatusCode::FORBIDDEN, "PEER_REFUSED", message);
+        let Some(setup) = &self.setup else {
+            return Ok(());
+        };
+        let server = self.server.get().copied().ok_or_else(|| {
+            forbidden("서버 주소를 아직 모름 — 접속 프로세스를 확인할 수 없어 거절".to_string())
+        })?;
+        let sid = self
+            .peer
+            .peer_sid(peer, server)
+            .map_err(|why| forbidden(format!("접속 프로세스를 확인하지 못해 거절 — {why}")))?;
+        if sid != setup.config.operator_sid {
+            return Err(forbidden(
+                "요청한 프로세스의 사용자가 배포의 운영자가 아님 — 운영 명령은 운영자 사용자의 브라우저에서만".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Accounts as read now, or — when `runtime.sqlite` cannot be read — as
+    /// last read (`accounts_remembered`).
+    fn remember_accounts(&self, now: &mut Now) {
+        let mut known = self
+            .known_accounts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if now.db_reason.is_none() {
+            known.clone_from(&now.accounts);
+        } else if now.accounts.is_empty() && !known.is_empty() {
+            now.accounts.clone_from(&known);
+            now.accounts_remembered = true;
         }
     }
 
@@ -479,6 +679,8 @@ struct Now {
     db_reason: Option<String>,
     /// `(market, account_id)` from `execution_accounts`.
     accounts: Vec<(String, String)>,
+    /// `accounts` is the last successful read, not this one.
+    accounts_remembered: bool,
     /// The pipe account's control row.
     control: Control,
 }
@@ -533,6 +735,7 @@ fn read_now(config: &CommandConfig, now_ns: i64) -> Now {
         db_reason: runtime_db.reason.clone(),
         runtime_db,
         accounts: Vec::new(),
+        accounts_remembered: false,
         control: Control::default(),
     };
     if let Some(conn) = conn {
@@ -622,18 +825,39 @@ fn market_word(market: &str) -> &str {
     }
 }
 
-fn runtime_block(now: &Now) -> Option<Block> {
-    match now.runtime_alive {
+/// The surface's reading of the runtime's health, as a sentence when it is not
+/// "running" — a notice on a brake, never its block: stale health, a
+/// supervisor fault or an unreadable database are exactly when a brake is
+/// needed, and the pipe and the ledger answer whether it was carried out.
+fn runtime_notice(now: &Now) -> Option<String> {
+    let why = now.runtime_reason.as_deref().unwrap_or("사유 미제공");
+    let health = match now.runtime_alive {
         Some(true) => None,
-        Some(false) => Some(Block::NotRunning(format!(
-            "러너가 가동 중이 아님 — {}",
-            now.runtime_reason.as_deref().unwrap_or("사유 미제공")
-        ))),
-        None => Some(Block::NotRunning(format!(
-            "러너 가동 여부를 확인할 수 없음 — {}",
-            now.runtime_reason.as_deref().unwrap_or("사유 미제공")
-        ))),
-    }
+        Some(false) => Some(format!("표면 판정: 러너 가동 확인 안 됨 — {why}")),
+        None => Some(format!("표면 판정: 러너 가동 여부 모름 — {why}")),
+    };
+    let lifecycle = now
+        .lifecycle
+        .as_deref()
+        .filter(|state| matches!(*state, "DRAINING" | "STOPPING" | "STOPPED"))
+        .map(|state| format!("러너 수명 상태 {state}"));
+    let db = now.db_reason.as_ref().map(|reason| {
+        format!(
+            "러너 DB 를 지금 읽지 못함({reason}){}",
+            if now.accounts_remembered {
+                " — 계좌는 마지막으로 읽은 값"
+            } else {
+                ""
+            }
+        )
+    });
+    let parts: Vec<String> = [health, lifecycle, db].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| {
+        format!(
+            "{} · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            parts.join(" · ")
+        )
+    })
 }
 
 fn supervisor_block(now: &Now) -> Option<Block> {
@@ -667,11 +891,6 @@ impl Gate {
                 kind.code()
             )));
         }
-        if let Some(reason) = &now.db_reason {
-            return Some(Block::NotAllowed(format!(
-                "러너 제어 상태를 읽지 못함 — {reason}"
-            )));
-        }
         if let Some(market) = market {
             let account = now
                 .accounts
@@ -679,6 +898,12 @@ impl Gate {
                 .find(|(m, _)| m == market)
                 .map(|(_, a)| a.as_str());
             match account {
+                None if now.db_reason.is_some() => {
+                    return Some(Block::NotAllowed(format!(
+                        "{} 계좌를 모름 — 러너 DB 를 읽지 못했고 이 표면이 아직 한 번도 읽지 못함",
+                        market_word(market)
+                    )));
+                }
                 None => {
                     return Some(Block::NotAllowed(format!(
                         "{} Shadow 계좌가 러너에 없음",
@@ -693,24 +918,31 @@ impl Gate {
                 Some(_) => {}
             }
         }
-        if matches!(
-            kind,
-            HumanCommandKind::RiskReducing(RiskReducing::Drain | RiskReducing::Stop)
-        ) && let Some(block) = supervisor_block(now)
-        {
-            return Some(block);
+        if matches!(kind, DRAIN | STOP) {
+            // A shutdown is gated as `stockctl drain|stop` gates it: a live
+            // supervisor must own the directory. A runtime already shutting
+            // down refuses a second one (`HostService::apply_human`: "runtime is
+            // draining"), which would strand a DISPATCHED row — so that stays a
+            // block too. Health that is merely stale is a notice.
+            if let Some(block) = supervisor_block(now) {
+                return Some(block);
+            }
+            if let Some(state) = now
+                .lifecycle
+                .as_deref()
+                .filter(|state| matches!(*state, "DRAINING" | "STOPPING" | "STOPPED"))
+            {
+                return Some(Block::NotAllowed(format!(
+                    "러너가 이미 종료 절차 중(수명 상태 {state})"
+                )));
+            }
+            return None;
         }
-        if let Some(block) = runtime_block(now) {
-            return Some(block);
-        }
-        if matches!(
-            now.lifecycle.as_deref(),
-            Some("DRAINING" | "STOPPING" | "STOPPED")
-        ) {
-            return Some(Block::NotAllowed(format!(
-                "러너가 이미 종료 절차 중(수명 상태 {})",
-                now.lifecycle.as_deref().unwrap_or("")
-            )));
+        // A brake is never held back by the surface's health reading
+        // (`runtime_notice`). Only a state the runtime's own rows say is
+        // already in effect is.
+        if now.db_reason.is_some() {
+            return None;
         }
         let c = now.control;
         let already = match kind {
@@ -739,12 +971,15 @@ impl Gate {
         // rows is initialised kill-engaged (`UNINITIALIZED_FAIL_CLOSED`) before
         // any effect, so its first pause or reconcile also engages the kill.
         let first_control = pipe_market && now.db_reason.is_none() && !now.control.recorded;
+        let health = runtime_notice(now);
         kinds
             .iter()
             .map(|kind| {
                 let block = self.block(*kind, market, now);
-                let notice = (first_control && matches!(*kind, PAUSE_NEW_RISK | REQUEST_RECONCILE))
-                    .then_some(FIRST_CONTROL_NOTICE);
+                let first = (first_control && matches!(*kind, PAUSE_NEW_RISK | REQUEST_RECONCILE))
+                    .then_some(FIRST_CONTROL_NOTICE.to_string());
+                let parts: Vec<String> = [first, health.clone()].into_iter().flatten().collect();
+                let notice = (block.is_none() && !parts.is_empty()).then(|| parts.join(" · "));
                 json!({
                     "kind": kind.code(),
                     "risk_class": kind.risk_class().code(),
@@ -770,13 +1005,15 @@ impl Gate {
                     "scopes": [],
                     "recent": [],
                     "recent_blank_reason": NOT_CONFIGURED,
+                    "reason_log": null,
                     "limits": limits(),
                 }),
                 Vec::new(),
             );
         };
         let config = &setup.config;
-        let now = read_now(config, now_ns);
+        let mut now = read_now(config, now_ns);
+        self.remember_accounts(&mut now);
         let pipe = config.account.as_str();
         let revision = |account: Option<&str>| -> (Value, Option<String>) {
             if now.db_reason.is_some() {
@@ -840,14 +1077,33 @@ impl Gate {
             "gaps": [],
         }));
         let db = config.human_db();
+        let reasons = config.reasons();
+        let journal = read_asked(&reasons);
+        let reason_log = match &journal {
+            Ok(journal) if journal.defects.is_empty() => json!({
+                "status": if reasons.is_file() { "OK" } else { "MISSING" },
+                "blank_reason": (!reasons.is_file()).then_some("사유 기록 없음 — 아직 데스크에서 보낸 명령이 없음"),
+                "defects": [],
+            }),
+            Ok(journal) => json!({
+                "status": "DEFECTS",
+                "blank_reason": format!("사유 기록 {}줄을 읽지 못함 — 그 명령의 사유는 비어 보인다", journal.defects.len()),
+                "defects": journal.defects_json(),
+            }),
+            Err(error) => json!({
+                "status": "UNREADABLE",
+                "blank_reason": format!("사유 기록을 읽지 못함 — {error} · 이 동안 명령을 받지 않음"),
+                "defects": [],
+            }),
+        };
         let (recent, recent_blank) = match read_recent(&db, HISTORY) {
             Ok(records) => {
-                let asked = read_asked(&config.reasons());
                 let rows: Vec<Value> = records
                     .iter()
                     .map(|r| {
                         let id = r.command().command_id().as_str();
-                        receipt_value(id, asked.get(id), Some(r), None, false, None)
+                        let (asked, blank) = asked_of(&journal, id);
+                        receipt_value(id, asked, blank, Some(r), None, false, None)
                     })
                     .collect();
                 let blank = rows
@@ -878,6 +1134,7 @@ impl Gate {
             "scopes": scopes,
             "recent": recent,
             "recent_blank_reason": recent_blank,
+            "reason_log": reason_log,
             "limits": limits(),
         });
         let files = vec![
@@ -949,25 +1206,59 @@ impl Asked {
     }
 }
 
-/// Every asked command by id (the last line of an id wins — there is only
-/// ever one: an id is appended once).
-fn read_asked(path: &Path) -> BTreeMap<String, Asked> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<Asked>(line).ok())
-        .map(|asked| (asked.command_id.clone(), asked))
-        .collect()
+/// The reason journal as read: every asked command by id, and the lines that
+/// did not parse (reported, never silently dropped).
+#[derive(Default)]
+struct Journal {
+    asked: BTreeMap<String, Asked>,
+    /// `(1-based line, why)`.
+    defects: Vec<(usize, String)>,
 }
 
+impl Journal {
+    fn defects_json(&self) -> Vec<Value> {
+        self.defects
+            .iter()
+            .map(|(line, reason)| json!({"line": line, "reason": reason}))
+            .collect()
+    }
+}
+
+/// Reads [`REASONS_FILE`]. A missing file is an empty journal; any other read
+/// failure is an error — a journal that cannot be read is not "no reasons".
+fn read_asked(path: &Path) -> std::io::Result<Journal> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Journal::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut journal = Journal::default();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Asked>(line) {
+            Ok(asked) => {
+                journal.asked.insert(asked.command_id.clone(), asked);
+            }
+            Err(error) => journal.defects.push((index + 1, error.to_string())),
+        }
+    }
+    Ok(journal)
+}
+
+/// Appends one line with a single write (line and newline together), then
+/// fsyncs.
 fn append_asked(path: &Path, asked: &Asked) -> std::io::Result<()> {
-    let line = serde_json::to_string(asked).map_err(std::io::Error::other)?;
+    let mut line = serde_json::to_string(asked).map_err(std::io::Error::other)?;
+    line.push('\n');
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)?;
-    writeln!(file, "{line}")?;
+    file.write_all(line.as_bytes())?;
     file.sync_all()
 }
 
@@ -977,9 +1268,34 @@ fn ns_text(ns: i64) -> Option<String> {
     rfc3339_micros(ns.div_euclid(1_000))
 }
 
+/// The asked line of `id`, or why the receipt has no reason.
+fn asked_of<'j>(
+    journal: &'j std::io::Result<Journal>,
+    id: &str,
+) -> (Option<&'j Asked>, Option<String>) {
+    match journal {
+        Ok(journal) => match journal.asked.get(id) {
+            Some(asked) => (Some(asked), None),
+            None if journal.defects.is_empty() => (
+                None,
+                Some("데스크 사유 기록에 없음(데스크 밖에서 보낸 명령)".to_string()),
+            ),
+            None => (
+                None,
+                Some(format!(
+                    "데스크 사유 기록에 없음 — 읽지 못한 줄 {}개 중 하나일 수 있음",
+                    journal.defects.len()
+                )),
+            ),
+        },
+        Err(error) => (None, Some(format!("사유 기록을 읽지 못함 — {error}"))),
+    }
+}
+
 fn receipt_value(
     id: &str,
     asked: Option<&Asked>,
+    asked_blank: Option<String>,
     record: Option<&CommandRecord>,
     ledger_blank: Option<String>,
     in_flight: bool,
@@ -1035,7 +1351,7 @@ fn receipt_value(
         "target": target,
         "expected_revision": expected,
         "reason": asked.map(|a| a.reason.clone()),
-        "reason_blank_reason": asked.is_none().then_some("데스크 사유 기록에 없음(데스크 밖에서 보낸 명령)"),
+        "reason_blank_reason": asked_blank,
         "asked_at": asked.and_then(|a| a.asked_at.clone()),
         "phase": phase,
         "in_flight": in_flight,
@@ -1051,10 +1367,10 @@ impl Gate {
     /// ledger has no such row.
     fn receipt(&self, id: &str) -> Option<Value> {
         let setup = self.setup.as_ref()?;
-        let asked = read_asked(&setup.config.reasons()).remove(id);
-        let ledger = CommandId::new(id)
-            .ok()
-            .map(|cid| read_record(&setup.config.human_db(), &cid));
+        // The door's side first: the door writes the ledger before it answers,
+        // and its answer and the end of "in flight" land under one lock — so a
+        // snapshot taken before the ledger read can never pair "not in flight"
+        // with a ledger that has not been written yet.
         let (in_flight, door_error, answered) = {
             let inner = self.inner();
             (
@@ -1063,20 +1379,27 @@ impl Gate {
                 inner.answered.get(id).cloned(),
             )
         };
+        let journal = read_asked(&setup.config.reasons());
+        let (asked, asked_blank) = asked_of(&journal, id);
+        let ledger = CommandId::new(id)
+            .ok()
+            .map(|cid| read_record(&setup.config.human_db(), &cid));
         let (record, ledger_blank) = match ledger {
-            Some(Ok(record)) => (record, None),
+            Some(Ok(Some(record))) => (Some(record), None),
+            Some(Ok(None)) => (answered, None),
             Some(Err(error)) => (
                 answered,
                 Some(format!("human.sqlite 를 읽지 못함 — {error}")),
             ),
             None => (None, None),
         };
-        if asked.is_none() && record.is_none() && !in_flight {
+        if asked.is_none() && record.is_none() && !in_flight && door_error.is_none() {
             return None;
         }
         Some(receipt_value(
             id,
-            asked.as_ref(),
+            asked,
+            asked_blank,
             record.as_ref(),
             ledger_blank,
             in_flight,
@@ -1155,7 +1478,7 @@ fn check_headers(gate: &Gate, headers: &HeaderMap) -> Result<(), Refused> {
 }
 
 fn check_body(bytes: &[u8], pipe: &str) -> Result<(Asked, HumanCommandKind), Refused> {
-    let asked: Asked = serde_json::from_slice(bytes).map_err(|error| {
+    let mut asked: Asked = serde_json::from_slice(bytes).map_err(|error| {
         unprocessable("INVALID_BODY", format!("본문이 명령 계약과 다름 — {error}"))
     })?;
     if asked.asked_at.is_some() {
@@ -1204,6 +1527,9 @@ fn check_body(bytes: &[u8], pipe: &str) -> Result<(Asked, HumanCommandKind), Ref
             format!("사유는 필수 — 공백이 아닌 {REASON_MAX_CHARS}자 이하(제어 문자 없음)"),
         ));
     }
+    // From here on the reason is the trimmed one: the journal stores it and
+    // every idempotency comparison uses it.
+    asked.reason = reason.to_string();
     Ok((asked, kind))
 }
 
@@ -1253,8 +1579,17 @@ impl Gate {
         // The inner lock is held from the idempotency check to the in-flight
         // mark, so two POSTs of one id cannot both reach the door.
         let mut inner = self.inner();
+        // A journal that cannot be read is not an empty one: idempotency and
+        // the reason-before-action rule both depend on it.
+        let mut journal = read_asked(&config.reasons()).map_err(|error| {
+            Refused(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "REASONS_UNREADABLE",
+                format!("사유 기록을 읽지 못해 받지 않음 — {error}"),
+            )
+        })?;
         if inner.in_flight.as_deref() == Some(id.as_str()) {
-            let known = read_asked(&config.reasons()).remove(id.as_str());
+            let known = journal.asked.remove(id.as_str());
             return match known {
                 Some(known) if known.same(&asked) => Ok(Accepted::Known),
                 _ => Err(Refused(
@@ -1264,7 +1599,7 @@ impl Gate {
                 )),
             };
         }
-        if let Some(known) = read_asked(&config.reasons()).remove(id.as_str()) {
+        if let Some(known) = journal.asked.remove(id.as_str()) {
             return if known.same(&asked) {
                 Ok(Accepted::Known)
             } else {
@@ -1300,7 +1635,8 @@ impl Gate {
             ));
         }
         let now_ns = now_us().saturating_mul(1_000);
-        let now = read_now(config, now_ns);
+        let mut now = read_now(config, now_ns);
+        self.remember_accounts(&mut now);
         let market = match kind {
             DRAIN | STOP => None,
             _ => Some(
@@ -1309,14 +1645,17 @@ impl Gate {
                     .find(|(_, account)| *account == config.account)
                     .map(|(market, _)| market.clone())
                     .ok_or_else(|| {
-                        Refused(
-                            StatusCode::CONFLICT,
-                            "NOT_ALLOWED",
-                            format!(
+                        let message = match &now.db_reason {
+                            Some(reason) => format!(
+                                "러너 명령 통로 계좌 {} 의 시장을 모름 — 러너 DB 를 읽지 못했고({reason}) 이 표면이 아직 한 번도 읽지 못함",
+                                config.account
+                            ),
+                            None => format!(
                                 "러너 명령 통로 계좌 {} 가 어느 시장 Shadow 계좌도 아님 — 킬·일시정지·대사는 시장 계좌에만",
                                 config.account
                             ),
-                        )
+                        };
+                        Refused(StatusCode::CONFLICT, "NOT_ALLOWED", message)
                     })?,
             ),
         };
@@ -1493,8 +1832,14 @@ async fn answer_receipt(
     }
 }
 
-async fn post_command(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
+async fn post_command(State(state): State<AppState>, request: Request) -> Response {
     let gate = Arc::clone(&state.commands);
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0);
+    let (parts, body) = request.into_parts();
+    let headers = parts.headers;
     if let Err(refused) = check_headers(&gate, &headers) {
         return refused.response();
     }
@@ -1506,6 +1851,28 @@ async fn post_command(State(state): State<AppState>, headers: HeaderMap, body: B
         )
         .response();
     };
+    // The token keeps other origins out; this keeps other local users' processes
+    // out — any of them could read the token with a plain GET.
+    let checking = Arc::clone(&gate);
+    let peer_ok = match peer {
+        None => Err(Refused(
+            StatusCode::FORBIDDEN,
+            "PEER_REFUSED",
+            "접속 주소를 모름 — 접속 프로세스를 확인할 수 없어 거절".to_string(),
+        )),
+        Some(peer) => tokio::task::spawn_blocking(move || checking.check_peer(peer))
+            .await
+            .unwrap_or_else(|_| {
+                Err(Refused(
+                    StatusCode::FORBIDDEN,
+                    "PEER_REFUSED",
+                    "접속 프로세스 확인 작업 실패 — 거절".to_string(),
+                ))
+            }),
+    };
+    if let Err(refused) = peer_ok {
+        return refused.response();
+    }
     if let Err(refused) = gate.rate() {
         let mut response = refused.response();
         response

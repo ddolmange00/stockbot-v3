@@ -248,15 +248,24 @@ pub async fn start_with_commands(
         store,
         hub: Arc::clone(&hub),
         assets,
-        commands: Arc::new(commands),
+        commands: {
+            // The server end every POST connection names (§22 peer check).
+            commands.bind(addr);
+            Arc::new(commands)
+        },
     });
     let (shutdown, signal) = oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = signal.await;
-            })
-            .await
+        // Peer addresses reach the handlers (`ConnectInfo`) so the command
+        // route can ask the OS who owns the client end (plan/UI.md §22).
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = signal.await;
+        })
+        .await
     });
     Ok(Running {
         addr,
@@ -323,7 +332,7 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
                     let command_config = command::CommandConfig::from_stockctl(state_dir, &path)
                         .map_err(ServeError::Usage)?;
                     let door = Arc::new(command::StockHumanDoor::new(command_config.clone()));
-                    command::Gate::new(command_config, door)
+                    command::Gate::new(command_config, door, Arc::new(command::OsPeer))
                 }
             };
             Ok((config, commands))

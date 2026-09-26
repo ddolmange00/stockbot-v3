@@ -1,0 +1,13 @@
+{
+  "data": {
+    "other_user": {
+      "error": "요청한 프로세스의 사용자가 배포의 운영자가 아님 — 운영 명령은 운영자 사용자의 브라우저에서만",
+      "error_code": "PEER_REFUSED"
+    },
+    "owner_unknown": {
+      "error": "접속 프로세스를 확인하지 못해 거절 — 접속을 가진 프로세스를 찾지 못함",
+      "error_code": "PEER_REFUSED"
+    }
+  },
+  "files": []
+}

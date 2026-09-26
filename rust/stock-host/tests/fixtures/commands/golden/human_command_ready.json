@@ -22,6 +22,11 @@
       "supervisor_blank_reason": null,
       "supervisor_live": true
     },
+    "reason_log": {
+      "blank_reason": "사유 기록 없음 — 아직 데스크에서 보낸 명령이 없음",
+      "defects": [],
+      "status": "MISSING"
+    },
     "recent": [],
     "recent_blank_reason": "human.sqlite 에 명령 기록 없음",
     "scopes": [

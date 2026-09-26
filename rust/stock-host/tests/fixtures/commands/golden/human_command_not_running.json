@@ -22,6 +22,11 @@
       "supervisor_blank_reason": "감독기 기록(stockctl.owner.json) 없음 — stockctl 이 이 폴더를 감독하지 않음",
       "supervisor_live": false
     },
+    "reason_log": {
+      "blank_reason": "사유 기록 없음 — 아직 데스크에서 보낸 명령이 없음",
+      "defects": [],
+      "status": "MISSING"
+    },
     "recent": [],
     "recent_blank_reason": "human.sqlite 에 명령 기록 없음",
     "scopes": [
@@ -29,19 +34,19 @@
         "account_id": "KR-SHADOW-1",
         "commands": [
           {
-            "allowed": false,
-            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3)",
-            "block": "NOT_RUNNING",
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
             "kind": "PAUSE_NEW_RISK",
-            "notice": "이 계좌의 첫 제어 명령 — 러너가 제어 기록 없는 계좌를 '킬 켜짐'으로 초기화(UNINITIALIZED_FAIL_CLOSED)하므로 긴급 차단(킬)도 함께 켜지고, 러너에는 해제 경로가 없음",
+            "notice": "이 계좌의 첫 제어 명령 — 러너가 제어 기록 없는 계좌를 '킬 켜짐'으로 초기화(UNINITIALIZED_FAIL_CLOSED)하므로 긴급 차단(킬)도 함께 켜지고, 러너에는 해제 경로가 없음 · 표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
             "risk_class": "RISK_REDUCING"
           },
           {
-            "allowed": false,
-            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3)",
-            "block": "NOT_RUNNING",
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
             "kind": "KILL_ACTIVATE",
-            "notice": null,
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
             "risk_class": "RISK_REDUCING"
           },
           {
@@ -53,11 +58,11 @@
             "risk_class": "RISK_INCREASING"
           },
           {
-            "allowed": false,
-            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3)",
-            "block": "NOT_RUNNING",
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
             "kind": "REQUEST_RECONCILE",
-            "notice": "이 계좌의 첫 제어 명령 — 러너가 제어 기록 없는 계좌를 '킬 켜짐'으로 초기화(UNINITIALIZED_FAIL_CLOSED)하므로 긴급 차단(킬)도 함께 켜지고, 러너에는 해제 경로가 없음",
+            "notice": "이 계좌의 첫 제어 명령 — 러너가 제어 기록 없는 계좌를 '킬 켜짐'으로 초기화(UNINITIALIZED_FAIL_CLOSED)하므로 긴급 차단(킬)도 함께 켜지고, 러너에는 해제 경로가 없음 · 표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
             "risk_class": "RISK_REDUCING"
           }
         ],

@@ -48,10 +48,18 @@
   let receipt = $state.raw<Receipt | null>(null);
   let refused = $state.raw<CommandError | null>(null);
   let fired = $state(false);
+  /** 보냈는지·결과가 무엇인지 모르는 동안(202 뒤 조회 실패, 응답 전 연결 끊김) — 명령 id 로 영수증을 다시 묻는다. */
+  let unknown = $state<null | 'checking' | 'unavailable' | 'absent'>(null);
+  let lastError = $state.raw<CommandError | null>(null);
   let polling: ReturnType<typeof setTimeout> | null = null;
+  const CONFIRM_TRIES = 10;
+  const CONFIRM_MS = 1000;
 
   const token = $derived(live?.csrf_token ?? null);
-  const allowed = $derived(liveRow?.allowed === true && token !== null && opened.target !== null && opened.revision !== null);
+  // 보호 명령은 revision 이 바뀌어도(또는 모르더라도) 원장이 통과시키고 차이를 기록한다 — revision 을 모르면 0 을 싣고 그렇게 적는다.
+  const protective = $derived(liveRow?.risk_class === 'RISK_REDUCING');
+  const sendRevision = $derived(opened.revision ?? (protective ? 0 : null));
+  const allowed = $derived(liveRow?.allowed === true && token !== null && opened.target !== null && sendRevision !== null);
   const why = $derived(
     liveRow && !liveRow.allowed
       ? `${say('commandBlock', liveRow.block, '보낼 수 없음')} — ${liveRow.blank_reason ?? '사유 미제공'}`
@@ -59,7 +67,7 @@
         ? commandDesk.state.reason
         : live && !live.configured
           ? (live.blank_reason ?? '운영 명령 통로 미설정')
-          : opened.revision === null
+          : sendRevision === null
             ? (liveScope?.revision_blank_reason ?? '현재 revision 을 모름 — 보내지 않음')
             : null,
   );
@@ -71,6 +79,7 @@
   });
 
   function follow(next: Receipt): void {
+    unknown = null;
     receipt = next;
     server = next.phase;
     commandDesk.record(next);
@@ -82,26 +91,61 @@
       const got = await fetchReceipt(next.command_id);
       if (got.ok) follow(got.value.data);
       else {
-        // 영수증을 못 받았다고 명령이 없던 일이 되지 않는다 — 서버 상태를 모름으로 두고 멈춘다.
-        refused = got.error;
+        // 영수증을 못 받았다고 명령이 없던 일이 되지 않는다 — 결과를 모름으로 두고 id 로 다시 묻는다.
+        lastError = got.error;
+        confirm(0);
       }
     }, POLL_MS);
   }
 
+  /**
+   * 결과를 모를 때 명령 id 로 영수증을 다시 묻는다. 404 = 서버에 이 id 의 요청·원장 기록이 없음(보내지지 않음).
+   * 끝내 못 받으면 "확인 불가"로 멈춘다 — 보냈다고도 안 보냈다고도 말하지 않는다.
+   */
+  function confirm(attempt: number): void {
+    unknown = 'checking';
+    polling = setTimeout(
+      async () => {
+        const got = await fetchReceipt(commandId);
+        if (got.ok) return follow(got.value.data);
+        lastError = got.error;
+        if (got.error.status === 404) {
+          unknown = 'absent';
+          server = 'FAILED';
+          return;
+        }
+        if (attempt + 1 >= CONFIRM_TRIES) unknown = 'unavailable';
+        else confirm(attempt + 1);
+      },
+      attempt === 0 ? 0 : CONFIRM_MS,
+    );
+  }
+
+  /**
+   * POST 가 서버의 JSON 오류 코드로 거절됐는가(= 보내기 전에 거절 — 원장 행 없음). 연결 끊김·시간 초과·응답 형식 불일치·
+   * 코드 없는 5xx·작업 실패(COMMAND_TASK_FAILED)는 서버가 받았는지 모르므로 거절로 보지 않는다.
+   */
+  function refusedBeforeSending(error: CommandError): boolean {
+    return error.status >= 400 && /^[A-Z][A-Z_]+$/.test(error.code) && error.code !== 'COMMAND_TASK_FAILED';
+  }
+
   async function fire(): Promise<void> {
-    if (fired || !token || !opened.target || opened.revision === null) return;
+    if (fired || !token || !opened.target || sendRevision === null) return;
     fired = true;
     const got = await postCommand(token, {
       command_id: commandId,
       kind,
       target: opened.target,
-      expected_revision: opened.revision,
+      expected_revision: sendRevision,
       reason: reason.trim(),
     });
     if (got.ok) follow(got.value.data);
-    else {
+    else if (refusedBeforeSending(got.error)) {
       refused = got.error;
       server = 'FAILED';
+    } else {
+      lastError = got.error;
+      confirm(0);
     }
   }
 </script>
@@ -119,6 +163,7 @@
         <dt>현재 revision</dt>
         <dd>
           <span class="mono">{opened.revision ?? '—'}</span>
+          {#if opened.revision === null && protective}<span class="warn"> · 모름({liveScope?.revision_blank_reason ?? '사유 미제공'}) — 보호 명령이라 0 을 싣고 보낸다: 원장이 실제 revision 과의 차이를 기록</span>{/if}
           {#if liveScope && liveScope.revision !== opened.revision}<span class="warn"> · 연 뒤 바뀜: 지금 {liveScope.revision ?? '—'} (보호 명령은 통과하고 원장에 기록)</span>{/if}
         </dd>
       </div>
@@ -139,7 +184,14 @@
     <SlideConfirm label={say('humanCommand', kind)} enabled={allowed || fired} {server} onfire={() => void fire()} />
     {#if !fired && why}<p class="why">{why}</p>{/if}
     {#if refused}
-      <p class="why">보내지 않음·확인 실패 — <span class="mono">{refused.code}</span> {refused.message}{refused.status === 0 ? '' : ` (HTTP ${refused.status})`}</p>
+      <p class="why">보내지 않음(서버가 보내기 전에 거절) — <span class="mono">{refused.code}</span> {refused.message} (HTTP {refused.status})</p>
+    {/if}
+    {#if unknown === 'checking'}
+      <p class="why">결과 모름 — 영수증 확인 중(명령 id <span class="mono">{commandId}</span>){#if lastError} · 마지막 오류 <span class="mono">{lastError.code}</span> {lastError.message}{/if}</p>
+    {:else if unknown === 'unavailable'}
+      <p class="why">결과 모름 — 영수증 확인 불가. 명령이 원장에 들어갔을 수 있다 · P-10 명령 기록에서 id <span class="mono">{commandId}</span> 로 확인{#if lastError} · 마지막 오류 <span class="mono">{lastError.code}</span> {lastError.message}{/if}</p>
+    {:else if unknown === 'absent'}
+      <p class="why">서버에 이 id 의 요청·원장 기록이 없음 — 보내지지 않았다(id <span class="mono">{commandId}</span>)</p>
     {/if}
     {#if receipt}<CommandReceipt {receipt} />{/if}
   {/if}

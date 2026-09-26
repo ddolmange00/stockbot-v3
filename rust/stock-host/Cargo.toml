@@ -79,9 +79,12 @@ futures-util = { workspace = true }
 # process enumeration, Wdk_System_Threading = NtQueryInformationProcess
 # (ProcessCommandLineInformation) so the supervisor reads a command line without
 # shelling out, Registry = Run/RunOnce autostart residue, Storage_FileSystem =
-# atomic no-replace rename and free-space read. All read-only queries; only
+# atomic no-replace rename and free-space read, NetworkManagement_IpHelper =
+# GetExtendedTcpTable (the owner PID of a loopback connection to
+# `stock-surface serve`, plan/UI.md §22). All read-only queries; only
 # feature gates on the windows-sys the workspace already pins.
 windows-sys = { workspace = true, features = [
+  "Win32_NetworkManagement_IpHelper",
   "Win32_Storage_FileSystem",
   "Win32_System_ProcessStatus",
   "Win32_System_Diagnostics_ToolHelp",

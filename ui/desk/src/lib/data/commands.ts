@@ -8,6 +8,7 @@
  * - 이 모듈은 Worker 캐시를 거치지 않는다(쓰기와 그 영수증은 캐시 대상이 아니다).
  */
 import {
+  ContractError,
   blankReasonRequired,
   boolOrNull,
   fail,
@@ -37,6 +38,7 @@ export const PHASES = ['SENDING', 'RECEIVED', 'DISPATCHED', 'APPLIED', 'REJECTED
 export type ReceiptPhase = (typeof PHASES)[number];
 export const INTAKES = ['ACCEPTED', 'ACCEPTED_STALE', 'REJECTED'] as const;
 export const SCOPES = ['MARKET', 'PLATFORM'] as const;
+export const REASON_LOG_STATUSES = ['OK', 'MISSING', 'DEFECTS', 'UNREADABLE'] as const;
 
 export interface CommandRow {
   kind: CommandKind;
@@ -111,6 +113,8 @@ export interface CommandsData {
   scopes: CommandScope[];
   recent: Receipt[];
   recent_blank_reason: string | null;
+  /** 사유 기록 파일(desk_command_reasons.jsonl) 상태 — 못 읽은 줄은 여기 보고된다. 통로 미설정이면 null. */
+  reason_log: { status: (typeof REASON_LOG_STATUSES)[number]; blank_reason: string | null; defects: { line: number; reason: string }[] } | null;
   limits: { ttl_ms: number; rate_max: number; rate_window_ms: number; body_max_bytes: number; reason_max_chars: number; id_prefix: string };
 }
 
@@ -269,6 +273,20 @@ export function parseCommandsData(value: unknown, path: string): CommandsData {
     scopes: list(has(o, 'scopes', path), `${path}.scopes`, scope),
     recent: list(has(o, 'recent', path), `${path}.recent`, parseReceiptData),
     recent_blank_reason: strOrNull(has(o, 'recent_blank_reason', path), `${path}.recent_blank_reason`),
+    reason_log: (() => {
+      const p = `${path}.reason_log`;
+      const value = has(o, 'reason_log', path);
+      if (value === null) return null;
+      const l = obj(value, p);
+      return {
+        status: oneOf(has(l, 'status', p), `${p}.status`, REASON_LOG_STATUSES),
+        blank_reason: strOrNull(has(l, 'blank_reason', p), `${p}.blank_reason`),
+        defects: list(has(l, 'defects', p), `${p}.defects`, (d, dp) => {
+          const dobj = obj(d, dp);
+          return { line: num(has(dobj, 'line', dp), `${dp}.line`), reason: str(has(dobj, 'reason', dp), `${dp}.reason`) };
+        }),
+      };
+    })(),
     limits: limits(has(o, 'limits', path), `${path}.limits`),
   };
 }
@@ -322,8 +340,10 @@ async function request<T>(url: string, init: RequestInit, parse: (raw: unknown) 
     if (!res.ok) return { ok: false, error: await readError(res) };
     return { ok: true, value: parse(await res.json()), status: res.status };
   } catch (e) {
+    // 연결 끊김·시간 초과·응답이 계약과 다름 — 어느 것도 "서버가 거절했다"가 아니다(status 0).
     const message = e instanceof Error ? e.message : String(e);
-    return { ok: false, error: { status: 0, code: ctrl.signal.aborted ? 'TIMEOUT' : 'NETWORK', message } };
+    const code = ctrl.signal.aborted ? 'TIMEOUT' : e instanceof ContractError ? 'CONTRACT' : 'NETWORK';
+    return { ok: false, error: { status: 0, code, message } };
   } finally {
     clearTimeout(timer);
   }

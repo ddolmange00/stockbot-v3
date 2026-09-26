@@ -38,12 +38,17 @@ describe('ui.human_command.v1', () => {
     expect(env.data.csrf_token).toBe('<token>');
   });
 
-  it('플랫폼이 멈추면 모든 명령이 NOT_RUNNING 과 사유를 단다', () => {
+  it('러너가 멈춘 것으로 보여도 브레이크는 열려 있고(주의 문장만), 종료는 감독기가 없으면 NOT_RUNNING', () => {
     const env = parseCommands(envelope(COMMAND_SCHEMA.availability, notRunning));
     expect(env.data.platform?.runtime_alive).toBe(false);
-    const kinds = env.data.scopes.flatMap((s) => s.commands.filter((c) => c.kind !== 'KILL_RELEASE'));
-    expect(kinds.filter((c) => c.allowed)).toEqual([]);
+    const kr = scopeOf(env.data, 'KR');
+    for (const kind of ['PAUSE_NEW_RISK', 'KILL_ACTIVATE', 'REQUEST_RECONCILE']) {
+      const row = kr?.commands.find((c) => c.kind === kind);
+      expect(row?.allowed).toBe(true);
+      expect(row?.notice).toContain('표면 판정');
+    }
     expect(scopeOf(env.data, 'PLATFORM')?.commands.every((c) => c.block === 'NOT_RUNNING' && c.blank_reason)).toBe(true);
+    expect(env.data.reason_log?.status).toBe('MISSING');
   });
 
   it('다른 schema 는 계약 불일치', () => {

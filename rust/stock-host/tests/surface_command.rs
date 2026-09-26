@@ -21,7 +21,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,7 @@ use stock_host::service::{HostService, Time};
 use stock_host::supervisor::health::{self, ChildHealth, ChildMeta, Phase, SupervisorHealth};
 use stock_host::supervisor::legacy::LegacyScan;
 use stock_host::supervisor::lock::Lock;
-use stock_host::surface_http::command::{CommandConfig, Gate, HumanDoor};
+use stock_host::surface_http::command::{CommandConfig, Gate, HumanDoor, PeerIdentity};
 use stock_host::surface_http::{ServeConfig, parse_bind, start_with_commands};
 use stock_runtime::human::HumanRequest;
 use stock_runtime::lifecycle::{ServiceKind, ServiceState};
@@ -88,6 +88,8 @@ struct HarnessDoor {
     runtime: Mutex<HostService>,
     epoch: Instant,
     calls: AtomicUsize,
+    /// The runtime's human pipe does not answer.
+    pipe_down: AtomicBool,
 }
 
 impl HarnessDoor {
@@ -173,7 +175,21 @@ impl HumanDoor for HarnessDoor {
 
     fn submit(&self, submission: &HumanSubmission) -> Result<CommandRecord, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.pipe_down.load(Ordering::SeqCst) {
+            // stock-human reads the runtime revision over the pipe before the
+            // durable intake: an unreachable pipe leaves no ledger row.
+            return Err("human runtime pipe unavailable".into());
+        }
         self.run(submission)
+    }
+}
+
+/// The OS answer for the client end of a connection, scripted.
+struct FakePeer(Result<&'static str, &'static str>);
+
+impl PeerIdentity for FakePeer {
+    fn peer_sid(&self, _peer: SocketAddr, _server: SocketAddr) -> Result<String, String> {
+        self.0.map(str::to_string).map_err(str::to_string)
     }
 }
 
@@ -313,6 +329,7 @@ fn fixture(tag: &str, supervised: bool) -> Fixture {
         runtime: Mutex::new(runtime),
         epoch,
         calls: AtomicUsize::new(0),
+        pipe_down: AtomicBool::new(false),
     });
     let lock = supervised.then(|| Lock::acquire(&temp.0, now_ns()).unwrap().0);
     let fx = Fixture {
@@ -326,7 +343,19 @@ fn fixture(tag: &str, supervised: bool) -> Fixture {
 }
 
 async fn serve(fx: &Fixture) -> stock_host::surface_http::Running {
-    let gate = Gate::new(fx.config(), Arc::new(Shared(Arc::clone(&fx.door))));
+    serve_as(fx, Ok(PRINCIPAL)).await
+}
+
+/// The server, with the OS naming `peer` as the owner of every client end.
+async fn serve_as(
+    fx: &Fixture,
+    peer: Result<&'static str, &'static str>,
+) -> stock_host::surface_http::Running {
+    let gate = Gate::new(
+        fx.config(),
+        Arc::new(Shared(Arc::clone(&fx.door))),
+        Arc::new(FakePeer(peer)),
+    );
     start_with_commands(
         ServeConfig {
             bind: parse_bind("127.0.0.1:0").unwrap(),
@@ -737,11 +766,13 @@ async fn a_kill_is_applied_once_and_the_same_id_answers_the_first_verdict() {
     let running = serve(&fx).await;
     let addr = running.addr;
     let token = token(&availability(addr).await);
+    // Padded on purpose: the journal keeps the trimmed reason and the resend
+    // below is compared with that same trimmed reason.
     let body = command(
         "desk-kill-0000001",
         "KILL_ACTIVATE",
         0,
-        "장 급변 — 신규 진입 막기",
+        "  장 급변 — 신규 진입 막기 \n",
     );
 
     let first = post(addr, &token, &body).await;
@@ -890,37 +921,140 @@ async fn a_drain_takes_the_runtime_out_of_service_and_closes_the_platform_button
     running.stop().await.unwrap();
 }
 
-/// No supervisor and no running runtime: every command says why, and a POST
-/// answers NOT_RUNNING without touching the ledger (the desk starts nothing).
+/// No supervisor and health saying the runtime is not running. A shutdown is
+/// refused NOT_RUNNING (as `stockctl drain|stop` refuses it); a brake is not
+/// held back by that reading — it carries the reading as a notice, is
+/// forwarded, and the pipe answers truthfully: here it does not answer, the
+/// receipt says so, and the ledger has no row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_platform_that_is_not_running_answers_not_running() {
+async fn a_brake_is_forwarded_whatever_the_health_says_and_a_shutdown_needs_the_supervisor() {
     let fx = fixture("down", false);
+    fx.door.pipe_down.store(true, Ordering::SeqCst);
     let running = serve(&fx).await;
     let addr = running.addr;
     let envelope = availability(addr).await;
     assert_eq!(envelope["data"]["platform"]["runtime_alive"], false);
     assert_eq!(envelope["data"]["platform"]["supervisor_live"], false);
-    assert_eq!(
-        command_row(&envelope, 0, "KILL_ACTIVATE")["block"],
-        "NOT_RUNNING"
-    );
+    let kill = command_row(&envelope, 0, "KILL_ACTIVATE");
+    assert_eq!(kill["allowed"], true);
+    assert!(kill["notice"].as_str().unwrap().contains("표면 판정"));
     assert_eq!(command_row(&envelope, 2, "STOP")["block"], "NOT_RUNNING");
     golden("human_command_not_running", &envelope, fx.state());
     let token = token(&envelope);
-    for (id, kind) in [
-        ("desk-down-00000001", "KILL_ACTIVATE"),
-        ("desk-down-00000002", "STOP"),
-    ] {
-        let reply = post(addr, &token, &command(id, kind, 0, "멈춤 확인")).await;
-        assert_eq!(
-            (reply.status, reply.code().as_str()),
-            (503, "NOT_RUNNING"),
-            "{kind}"
-        );
-    }
+
+    let stop = post(
+        addr,
+        &token,
+        &command("desk-down-00000002", "STOP", 0, "멈춤 확인"),
+    )
+    .await;
+    assert_eq!((stop.status, stop.code().as_str()), (503, "NOT_RUNNING"));
     assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+
+    let kill = post(
+        addr,
+        &token,
+        &command("desk-down-00000001", "KILL_ACTIVATE", 0, "멈춤 확인"),
+    )
+    .await;
+    assert_eq!(kill.status, 202, "{}", String::from_utf8_lossy(&kill.body));
+    let receipt = settled(addr, "desk-down-00000001").await;
+    assert_eq!(receipt["phase"], "FAILED");
+    assert_eq!(receipt["door_error"], "human runtime pipe unavailable");
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 1);
     assert_eq!(ledger_rows(fx.state()), 0);
     running.stop().await.unwrap();
+}
+
+/// §22 peer rule: the token is readable by any local process, so a POST is
+/// taken only when the OS names the operator as the owner of the connection's
+/// client end. Another user, or an owner the OS cannot name, is refused before
+/// anything is written or forwarded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_post_from_a_process_that_is_not_the_operators_is_refused() {
+    let fx = fixture("peer", true);
+    let mut refusals = serde_json::Map::new();
+    for (name, peer) in [
+        ("other_user", Ok("S-1-5-21-SOMEONE-ELSE")),
+        ("owner_unknown", Err("접속을 가진 프로세스를 찾지 못함")),
+    ] {
+        let running = serve_as(&fx, peer).await;
+        let addr = running.addr;
+        let token = token(&availability(addr).await);
+        let reply = post(
+            addr,
+            &token,
+            &command("desk-peer-00000001", "KILL_ACTIVATE", 0, "점검"),
+        )
+        .await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (403, "PEER_REFUSED"),
+            "{name}"
+        );
+        refusals.insert(name.into(), reply.json());
+        running.stop().await.unwrap();
+    }
+    let envelope = json!({"data": refusals, "source": {"files": []}});
+    golden("human_command_peer_refused", &envelope, fx.state());
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ledger_rows(fx.state()), 0);
+    assert!(!fx.state().join("desk_command_reasons.jsonl").exists());
+}
+
+/// §22 reason journal: a line that does not parse is reported on the model,
+/// not dropped silently; a journal that cannot be read refuses the POST.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reason_journal_is_reported_and_an_unreadable_one_refuses() {
+    let fx = fixture("journal", true);
+    let journal = fx.state().join("desk_command_reasons.jsonl");
+    std::fs::write(&journal, "{\"command_id\":\"desk-cut\n").unwrap();
+    let running = serve(&fx).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    let log = &envelope["data"]["reason_log"];
+    assert_eq!(log["status"], "DEFECTS");
+    assert_eq!(log["defects"][0]["line"], 1);
+    let token = token(&envelope);
+
+    std::fs::remove_file(&journal).unwrap();
+    std::fs::create_dir(&journal).unwrap();
+    let reply = post(
+        addr,
+        &token,
+        &command("desk-journal-0001", "KILL_ACTIVATE", 0, "점검"),
+    )
+    .await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (503, "REASONS_UNREADABLE")
+    );
+    assert_eq!(
+        availability(addr).await["data"]["reason_log"]["status"],
+        "UNREADABLE"
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+    running.stop().await.unwrap();
+}
+
+/// The Windows lookup itself: the owner of a real loopback connection made by
+/// this process is this process's user; an endpoint pair with no connection
+/// has no owner.
+#[cfg(windows)]
+#[test]
+fn the_os_names_the_user_behind_a_loopback_connection() {
+    use stock_host::surface_http::command::tcp_peer_sid;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    let client = std::net::TcpStream::connect(server).unwrap();
+    let (_accepted, _) = listener.accept().unwrap();
+    let me = stock_ipc::windows::process_user_sid(None).unwrap();
+    assert_eq!(
+        tcp_peer_sid(client.local_addr().unwrap(), server).unwrap(),
+        me
+    );
+    let nobody: SocketAddr = "127.0.0.1:1".parse().unwrap();
+    assert!(tcp_peer_sid(nobody, server).is_err());
 }
 
 /// Without `--stockctl-config` the routes still answer: nothing is offered,

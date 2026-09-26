@@ -168,6 +168,10 @@
   {/each}
 
   <h3 class="rt-h">명령 기록</h3>
+  {#if commandDesk.state.kind === 'ready' && commandDesk.state.env.data.reason_log && (commandDesk.state.env.data.reason_log.status === 'DEFECTS' || commandDesk.state.env.data.reason_log.status === 'UNREADABLE')}
+    {@const log = commandDesk.state.env.data.reason_log}
+    <p class="blank">{log.blank_reason ?? '사유 기록 이상'}{#each log.defects as d (d.line)} · {d.line}줄: {d.reason}{/each}</p>
+  {/if}
   {#if history.length === 0}
     <p class="blank">{commandDesk.state.kind === 'ready' ? (commandDesk.state.env.data.recent_blank_reason ?? '명령 기록 없음') : '명령 기록을 아직 받지 못함'}</p>
   {/if}
