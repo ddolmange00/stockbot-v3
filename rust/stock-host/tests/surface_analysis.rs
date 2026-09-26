@@ -157,6 +157,7 @@ fn install_lake(root: &Path) {
             kr_row("005930", "2026-08-27", 270_000, 1_000),
             kr_row("005930", "2026-08-28", 272_500, 1_200),
             kr_row("000660", "2026-08-28", 610_000, 800),
+            kr_row("035720", "2026-08-28", 48_000, 500),
         ],
     );
     commit(
@@ -571,6 +572,7 @@ fn golden_instrument_models_for_both_markets() {
 
     // Charts: completed daily bars, oldest first, the correction wins.
     let reads = analysis::InstrumentReads::new(root);
+    warm(&reads, root);
     let kr_chart = answer_golden(
         "instrument_chart_kr",
         chart::read(&reads, &kr_samsung(), 731),
@@ -597,7 +599,11 @@ fn golden_instrument_models_for_both_markets() {
             "HEALTHY"
         ])
     );
-    assert_eq!(reads.charts().len(), 2);
+    assert_eq!(
+        reads.index().len(),
+        4,
+        "two months per market, each decoded once"
+    );
 
     // The runner's view: A/B in expiry order, the observing one open without a card.
     let kr_bot = answer_golden(
@@ -667,6 +673,7 @@ fn golden_instrument_models_for_both_markets() {
     );
     materializer.prime();
     let store = materializer.store();
+    warm(store.instrument(), root);
     for (inst, tag) in [(kr_samsung(), "kr"), (us_nvda(), "us")] {
         let out = answer_golden(
             &format!("symbol_quick_{tag}"),
@@ -719,6 +726,7 @@ fn missing_foreign_or_corrupt_sources_say_why() {
     bytes[middle] ^= 0xFF;
     std::fs::write(&part, bytes).unwrap();
     let reads = analysis::InstrumentReads::new(root);
+    warm(&reads, root);
     let (data, files) = chart::read(&reads, &kr_samsung(), 731).unwrap();
     assert_eq!(files[0].status.code(), "UNREADABLE");
     assert_eq!(data["bar_count"], 2, "August stays: {data}");
@@ -735,6 +743,79 @@ fn missing_foreign_or_corrupt_sources_say_why() {
     assert_eq!(data["runtime_source"]["status"], "NOT_CONFIGURED");
     assert_eq!(data["tracked"], Value::Null);
     assert!(data["scenario_blank_reason"].is_string());
+}
+
+// ── the month index ─────────────────────────────────────────────────────────
+
+/// Warms both markets' month index to completion (a background warmer a
+/// read started may hold a month for a moment — wait for it).
+fn warm(reads: &analysis::InstrumentReads, root: &Path) {
+    let lake = chart::lake_root(root);
+    for _ in 0..200 {
+        reads.index().warm(&lake, "KR");
+        reads.index().warm(&lake, "US");
+        let complete = [kr_samsung(), us_nvda()]
+            .iter()
+            .all(|inst| chart::read(reads, inst, 731).unwrap().0["completeness"] == "COMPLETE");
+        if complete {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("month index did not warm");
+}
+
+/// A cold index answers from what it holds and says what it does not
+/// (PARTIAL · NOT_READY, never a short series as a whole one); a new
+/// generation of a month is read again, never served from the older one.
+#[test]
+fn a_cold_index_says_partial_and_follows_new_generations() {
+    let fx = fixture("analysis-index");
+    let root = fx.repo.root();
+    let reads = analysis::InstrumentReads::new(root);
+
+    // Cold: the request decodes the newest month itself, August is pending.
+    let (data, files) = chart::read(&reads, &kr_samsung(), 731).unwrap();
+    assert_eq!(data["completeness"], "PARTIAL", "{data}");
+    assert_eq!(data["pending_months"], json!(["period=2026-08"]));
+    assert_eq!(data["bar_count"], 2);
+    assert!(data["completeness_blank_reason"].is_string());
+    assert_eq!(files[0].status.code(), "OK");
+    // An instrument whose bars are all in a pending month is NOT_READY: rows
+    // null with the reason, not an empty series.
+    let only_august = analysis::instrument(Some("KR"), Some("035720")).unwrap();
+    let fresh = analysis::InstrumentReads::new(root);
+    let (data, _) = chart::read(&fresh, &only_august, 731).unwrap();
+    assert_eq!(data["completeness"], "NOT_READY", "{data}");
+    assert_eq!(data["rows"], Value::Null);
+    assert!(
+        data["rows_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("준비 중")
+    );
+
+    warm(&reads, root);
+    let (data, _) = chart::read(&reads, &kr_samsung(), 731).unwrap();
+    assert_eq!(data["completeness"], "COMPLETE");
+    assert_eq!(data["bar_count"], 4);
+
+    // A new September generation (a new day) is read again at once.
+    let lake = chart::lake_root(root);
+    commit(
+        &lake,
+        "market=KR/tf=D1/period=2026-09",
+        vec![
+            kr_row("005930", "2026-09-01", 275_000, 1_500),
+            kr_row("005930", "2026-09-02", 276_500, 1_100),
+            kr_row("005930", "2026-09-03", 278_000, 900),
+            kr_row("000660", "2026-09-01", 615_000, 900),
+        ],
+    );
+    let (data, _) = chart::read(&reads, &kr_samsung(), 731).unwrap();
+    assert_eq!(data["completeness"], "COMPLETE", "{data}");
+    assert_eq!(data["bar_count"], 5);
+    assert_eq!(data["last_trade_date"], "2026-09-03");
 }
 
 // ── the routes ──────────────────────────────────────────────────────────────

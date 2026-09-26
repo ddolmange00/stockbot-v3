@@ -34,6 +34,17 @@
   const lead = $derived(d?.lead_disclosure ?? null);
   const leadSteps = $derived(lead ? steps(lead.interpretation, lead.reaction).slice(1) : []);
 
+  // 일봉 색인이 데워지는 중이면(§19) 잠시 뒤 다시 묻는다(20번까지).
+  let retries = 0;
+  $effect(() => {
+    if (!d || d.mini.completeness === 'COMPLETE' || retries >= 20) return;
+    const timer = setTimeout(() => {
+      retries += 1;
+      q.reload(req);
+    }, 1500);
+    return () => clearTimeout(timer);
+  });
+
   function openEvent(id: string) {
     overlays.open('modal', { type: 'instrumentEvent', market, symbol: code, id });
   }
@@ -63,6 +74,7 @@
     {#if d.mini.bars && d.mini.bars.length}
       <CandleChart bars={d.mini.bars} {levels} height={150} interactive={false} initialSpan={60} label="{code} 최근 일봉 {d.mini.bars.length}개" />
       <p class="dim tnum">일봉 {d.mini.bars.length}개 · 마지막 거래일 {d.mini.last_trade_date ?? '—'}{levels.length ? ' · 선 = 러너 레벨' : ''}</p>
+      {#if d.mini.completeness === 'PARTIAL'}<p class="warn">{d.mini.completeness_blank_reason}</p>{/if}
     {:else}
       <Blank reason={d.mini.bars_blank_reason} compact />
     {/if}

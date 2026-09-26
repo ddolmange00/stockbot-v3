@@ -117,6 +117,32 @@
           "regular_close": 227.25,
           "shares_basis": null
         }
+      },
+      "valuation": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "fundamentals",
+        "health": "LIVE",
+        "note": null,
+        "value": {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "bps": 9.408497000575233,
+          "bps_source": "sec",
+          "eps": 4.9,
+          "fundamentals_revision": "sec:1045810:2026:FY",
+          "interest_coverage": null,
+          "kis_reference_pbr": null,
+          "net_debt": -2137000000.0,
+          "pbr": 24.362552274394716,
+          "pbr_reference_deviation_pct": null,
+          "pbr_reference_mismatch": null,
+          "pbr_source": "sec",
+          "per": 46.778571428571425,
+          "price": 229.215,
+          "price_revision": "bars_16641b63661272de7ec5686f",
+          "shares_basis": "SEC_DILUTED_WAVG",
+          "shares_outstanding": 24338000000.0
+        }
       }
     },
     "lead_disclosure": {
@@ -189,6 +215,8 @@
         "turnover",
         "quality"
       ],
+      "completeness": "COMPLETE",
+      "completeness_blank_reason": null,
       "last_trade_date": "2026-09-02",
       "rows": [
         [

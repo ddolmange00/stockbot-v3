@@ -212,6 +212,9 @@ pub async fn start(config: ServeConfig) -> Result<Running, ServeError> {
         runtime: config.runtime.clone(),
     };
     let mut materializer = Materializer::new(&config.repo_root, Arc::clone(&hub), facts);
+    // plan/UI.md §19: the daily-bar month index warms on its own threads —
+    // the first import, the socket and every other route do not wait for it.
+    materializer.store().instrument().spawn_warm();
     let materializer = tokio::task::spawn_blocking(move || {
         materializer.prime();
         materializer

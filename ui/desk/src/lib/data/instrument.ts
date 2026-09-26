@@ -364,6 +364,9 @@ export function parseOverview(raw: unknown): OverviewEnvelope {
 // ─────────────────────────────── ui.instrument_chart.v1 ───────────────────────────────
 
 /** 서버 `columns` 순서(바뀌면 계약 불일치로 멈춘다 — 화면이 열을 추측하지 않게). */
+export const COMPLETENESS = ['COMPLETE', 'PARTIAL', 'NOT_READY'] as const;
+export type Completeness = (typeof COMPLETENESS)[number];
+
 export const CHART_COLUMNS = ['trade_date', 'open', 'high', 'low', 'close', 'volume', 'turnover', 'quality'] as const;
 
 export interface Bar {
@@ -391,6 +394,10 @@ export interface ChartData {
   basis: string;
   bars: Bar[] | null;
   bars_blank_reason: string | null;
+  /** 일봉 색인 상태(§19) — COMPLETE · PARTIAL(검증·해독 전인 달이 있어 그 달의 봉이 빠짐) · NOT_READY(창 안의 봉이 아직 없음, bars = null). */
+  completeness: Completeness;
+  pending_months: string[];
+  completeness_blank_reason: string | null;
   bar_count: number;
   total_count: number | null;
   last_trade_date: string | null;
@@ -446,6 +453,9 @@ export function parseChart(raw: unknown): ChartEnvelope {
       basis: str(has(o, 'basis', path), `${path}.basis`),
       bars: parseBars(has(o, 'columns', path), has(o, 'rows', path), path),
       bars_blank_reason: strOrNull(has(o, 'rows_blank_reason', path), `${path}.rows_blank_reason`),
+      completeness: oneOf(has(o, 'completeness', path), `${path}.completeness`, COMPLETENESS),
+      pending_months: strs('pending_months'),
+      completeness_blank_reason: strOrNull(has(o, 'completeness_blank_reason', path), `${path}.completeness_blank_reason`),
       bar_count: num(has(o, 'bar_count', path), `${path}.bar_count`),
       total_count: numOrNull(has(o, 'total_count', path), `${path}.total_count`),
       last_trade_date: dateOrNull(has(o, 'last_trade_date', path), `${path}.last_trade_date`),
@@ -583,9 +593,9 @@ export interface QuickData {
   symbol: string;
   name: string | null;
   name_blank_reason: string | null;
-  header: { sector: string | null; industry: string | null; corp_class: string | null; snapshot: Block } | null;
+  header: { sector: string | null; industry: string | null; corp_class: string | null; snapshot: Block; valuation: Block } | null;
   analysis_blank_reason: string | null;
-  mini: { bars: Bar[] | null; bars_blank_reason: string | null; last_trade_date: string | null };
+  mini: { bars: Bar[] | null; bars_blank_reason: string | null; last_trade_date: string | null; completeness: Completeness; completeness_blank_reason: string | null };
   bot: {
     runtime_source: InstrumentSource;
     tracked: boolean | null;
@@ -625,12 +635,15 @@ export function parseQuick(raw: unknown): QuickEnvelope {
         industry: strOrNull(has(h, 'industry', hp), `${hp}.industry`),
         corp_class: strOrNull(has(h, 'corp_class', hp), `${hp}.corp_class`),
         snapshot: parseBlock(has(h, 'snapshot', hp), `${hp}.snapshot`),
+        valuation: parseBlock(has(h, 'valuation', hp), `${hp}.valuation`),
       })),
       analysis_blank_reason: strOrNull(has(o, 'analysis_blank_reason', path), `${path}.analysis_blank_reason`),
       mini: {
         bars: parseBars(has(m, 'columns', path), has(m, 'rows', path), `${path}.mini_chart`),
         bars_blank_reason: strOrNull(has(m, 'rows_blank_reason', path), `${path}.mini_chart.rows_blank_reason`),
         last_trade_date: dateOrNull(has(m, 'last_trade_date', path), `${path}.mini_chart.last_trade_date`),
+        completeness: oneOf(has(m, 'completeness', path), `${path}.mini_chart.completeness`, COMPLETENESS),
+        completeness_blank_reason: strOrNull(has(m, 'completeness_blank_reason', path), `${path}.mini_chart.completeness_blank_reason`),
       },
       bot: {
         runtime_source: parseInstrumentSource(has(b, 'runtime_source', bp), `${bp}.runtime_source`),

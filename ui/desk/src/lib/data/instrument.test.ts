@@ -30,11 +30,14 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
       const chart = parseChart(golden({ kind: 'chart', market, symbol }));
       expect(chart.data.bars?.length).toBeGreaterThan(0);
       expect(chart.data.timeframes.find((t) => t.tf === 'D1')?.available).toBe(true);
+      expect(chart.data.completeness).toBe('COMPLETE');
+      expect(chart.data.pending_months).toEqual([]);
       const bot = parseBot(golden({ kind: 'bot', market, symbol }));
       expect(bot.data.tracked).toBe(true);
       expect(bot.data.scenario_cards[0]?.slot).toBe('A');
       const quick = parseQuick(golden({ kind: 'quick', market, symbol }));
       expect(quick.data.mini.bars?.length).toBeGreaterThan(0);
+      expect(quick.data.header?.valuation.evidence_section).toBe('fundamentals');
     }
   });
 

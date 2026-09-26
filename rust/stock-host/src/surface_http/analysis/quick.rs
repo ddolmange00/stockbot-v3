@@ -1,5 +1,5 @@
 //! `ui.symbol_quick.v1` — the P-01 drawer in one request (`plan/UI.md` §19):
-//! the header facts of the stored analysis, the last 60 daily bars, the
+//! the header facts of the stored analysis (price snapshot, valuation), the last 60 daily bars, the
 //! runner's coordinates for the instrument, the newest disclosure with its
 //! four-step reading and the three newest events. Built from the same three
 //! readers as the page ([`super::overview`], [`super::chart`], [`super::bot`]),
@@ -73,6 +73,7 @@ pub fn read(store: &Store, inst: &Instrument) -> Answer {
                     "industry": pick("industry"),
                     "corp_class": pick("corp_class"),
                     "snapshot": snapshot,
+                    "valuation": doc.block("valuation", "fundamentals"),
                 }),
                 lead,
                 recent,
@@ -112,6 +113,8 @@ pub fn read(store: &Store, inst: &Instrument) -> Answer {
         "rows": chart_data["rows"],
         "rows_blank_reason": chart_data["rows_blank_reason"],
         "last_trade_date": chart_data["last_trade_date"],
+        "completeness": chart_data["completeness"],
+        "completeness_blank_reason": chart_data["completeness_blank_reason"],
     });
 
     let mut files = vec![analysis_file];

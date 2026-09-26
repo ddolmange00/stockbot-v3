@@ -14,6 +14,8 @@
       "turnover",
       "quality"
     ],
+    "completeness": "COMPLETE",
+    "completeness_blank_reason": null,
     "id_schemes": [
       "raw"
     ],
@@ -23,6 +25,7 @@
       "period=2026-09",
       "period=2026-08"
     ],
+    "pending_months": [],
     "received_at": "2026-09-02T20:30:00.000000Z",
     "rows": [
       [

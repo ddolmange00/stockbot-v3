@@ -78,6 +78,20 @@
     return () => clearInterval(timer);
   });
 
+  // 일봉 색인이 데워지는 중이면(PARTIAL·NOT_READY, §19) 잠시 뒤 다시 묻는다 — 서버가 뒤에서 데우고 있다(20번까지).
+  const CHART_RETRY_MS = 1_500;
+  let chartRetries = 0;
+  $effect(() => {
+    const req = chartReq;
+    const completeness = chart.state.env?.data.completeness ?? null;
+    if (!req || completeness === null || completeness === 'COMPLETE' || chartRetries >= 20) return;
+    const timer = setTimeout(() => {
+      chartRetries += 1;
+      chart.reload(req);
+    }, CHART_RETRY_MS);
+    return () => clearTimeout(timer);
+  });
+
   // ── 종목 사전(이름이 먼저 보이게 — 조회 모델보다 빨리 온다) ──
   function altName(r: DictionaryEntry): string | null {
     return r.name_ko ?? (r.name_en !== null && r.name_en !== r.name ? r.name_en : null);

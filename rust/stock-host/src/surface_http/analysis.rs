@@ -56,12 +56,12 @@ pub const COMPOSITE_KIND: &str = "COMPOSITE";
 /// The longest symbol a request may name.
 const SYMBOL_MAX: usize = 16;
 
-/// The repository root the instrument reads resolve against, and the lake
-/// series cache.
+/// The repository root the instrument reads resolve against, and the shared
+/// daily-bar month index ([`chart::D1Index`]).
 #[derive(Debug)]
 pub struct InstrumentReads {
     root: PathBuf,
-    charts: chart::ChartCache,
+    index: Arc<chart::D1Index>,
 }
 
 impl InstrumentReads {
@@ -69,7 +69,7 @@ impl InstrumentReads {
     pub fn new(root: &Path) -> InstrumentReads {
         InstrumentReads {
             root: root.to_path_buf(),
-            charts: chart::ChartCache::default(),
+            index: Arc::new(chart::D1Index::default()),
         }
     }
 
@@ -78,9 +78,15 @@ impl InstrumentReads {
         &self.root
     }
 
-    /// The lake series cache.
-    pub fn charts(&self) -> &chart::ChartCache {
-        &self.charts
+    /// The daily-bar month index.
+    pub fn index(&self) -> &Arc<chart::D1Index> {
+        &self.index
+    }
+
+    /// Warms the month index of both markets in the background (`serve`
+    /// start) — never blocks the caller.
+    pub fn spawn_warm(&self) {
+        self.index.spawn_warm_all(chart::lake_root(&self.root));
     }
 }
 

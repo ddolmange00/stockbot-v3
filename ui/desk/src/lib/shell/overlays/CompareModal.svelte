@@ -12,6 +12,7 @@
   import { discoverState } from '../../pages/discover/state.svelte';
   import { priceText, primaryRunner, rowKey, scoreText } from '../../pages/discover/view';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
+  import CompareQuickCell from './CompareQuickCell.svelte';
   import Term from '../../widgets/Term.svelte';
   import Modal from '../Modal.svelte';
   import { overlays, type OverlayEntry } from '../overlay.svelte';
@@ -35,9 +36,7 @@
   const gaps = $derived.by(() => {
     const all: Gap[] = [...(desk.discoverKr.env?.data.gaps ?? []), ...(desk.discoverUs.env?.data.gaps ?? [])];
     const want: [string, string][] = [
-      ['compare_price_60d', '60일 정규화 가격'],
-      ['compare_valuation', '밸류에이션'],
-      ['compare_recent_events', '최근 이벤트'],
+      // 60일 가격 · 밸류에이션 · 최근 이벤트는 칸마다 §19 ui.symbol_quick.v1 이 채운다(CompareQuickCell) — 서버 공백 줄로 다시 말하지 않는다.
     ];
     return want.flatMap(([field, label]) => {
       const g = all.find((x) => x.field === field);
@@ -98,6 +97,7 @@
                 </dd>
               </div>
             </dl>
+            {#if (r.market === 'KR' || r.market === 'US') && r.symbol}<CompareQuickCell market={r.market} symbol={r.symbol} />{/if}
           {:else}
             <header class="ch">
               <h3 class="mono">{p.key}</h3>

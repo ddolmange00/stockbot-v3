@@ -57,6 +57,9 @@
     {:else}
       <Blank reason={data.bars_blank_reason} />
     {/if}
+    {#if data.completeness === 'PARTIAL'}
+      <p class="warn">{data.completeness_blank_reason ?? '일봉 색인 준비 중 — 일부 달의 봉이 빠져 있음'}</p>
+    {/if}
     {#if data.unread.length}
       <p class="warn">읽지 못한 달·파일 {data.unread.length}건 — 그 달의 봉은 빠져 있음 · {data.unread.join(' · ')}</p>
     {/if}
