@@ -220,6 +220,26 @@ def test_python_names_normalize_without_using_host_inventory(tmp_path):
     assert evidence.python_requirements(tmp_path) == b"py-dep==2.0.0\n"
 
 
+@pytest.mark.parametrize("source", ['{ editable = "." }', '{ virtual = "." }'])
+def test_first_party_python_hash_is_the_captured_pyproject_digest(tmp_path, source):
+    """GPT-0044: an editable/virtual root may not carry any well-formed hash."""
+    inputs = make_inputs(tmp_path)
+    path = tmp_path / evidence.LOCKS["python"]
+    path.write_text(path.read_text() + f'[[package]]\nname = "app"\nversion = "1.0.0"\n'
+                    f'source = {source}\n', encoding="utf-8")
+    result = inputs.produce()
+    assert result["summary"]["status"] == evidence.VERIFIED
+    artifact = inputs.artifact(result)
+    inventory = evidence.read_json(inputs.store.get(artifact["inventories"]["python"]))
+    root = next(p for p in inventory["components"] if p["origin"] == evidence.FIRST_PARTY)
+    pyproject = (tmp_path / "pyproject.toml").read_bytes()
+    assert root["hashes"] == ["sha256:" + hashlib.sha256(pyproject).hexdigest()]
+    # A forged hash — well formed, and the whole inventory rehashed around it.
+    root["hashes"] = ["sha256:" + "d" * 64]
+    artifact["inventories"]["python"] = inputs.store.json(inventory)
+    assert evidence.summarize(artifact, inputs.store)["status"] == evidence.NOT_VERIFIED
+
+
 def test_pnpm_v9_multiple_documents_merge_all_packages_and_bind_raw_lock(tmp_path):
     inputs = make_inputs(tmp_path)
     path = tmp_path / evidence.LOCKS["pnpm"]

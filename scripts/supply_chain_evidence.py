@@ -572,6 +572,9 @@ def summarize(artifact: dict, store: Objects) -> dict:
                         ecosystem == "python" and component["source"] in (
                             canonical({"editable": "."}).decode(), canonical({"virtual": "."}).decode(),
                         )
+                        # GPT-0044: the first-party hash is the captured
+                        # pyproject.toml's SHA-256, re-derived — not any hash.
+                        and component["hashes"] == ["sha256:" + local["files"][local["manifest"]]]
                     )
                     continue
                 complete &= component["origin"] == THIRD_PARTY and component["audit_required"] is True

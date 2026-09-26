@@ -314,6 +314,10 @@ fn local_verified<'a>(
         _ => return Ok(false),
     };
     complete &= metadata_matches(&native_toml(object(manifest, resolve)?)?[key], component);
+    // Cargo's first-party hash is the provenance object's; Python's is the
+    // captured manifest's (`scripts/supply_chain_evidence.py` records
+    // `sha256(pyproject.toml)`). Either way it is re-derived here, never
+    // taken on the component's word (GPT-AUTO-CHECK 0044).
     complete &= (ecosystem == "cargo"
         && component.source == format!("workspace:{}", local.manifest)
         && component.hashes == [format!("sha256:{sha}")])
@@ -321,7 +325,8 @@ fn local_verified<'a>(
             && matches!(
                 component.source.as_str(),
                 "{\"editable\":\".\"}\n" | "{\"virtual\":\".\"}\n"
-            ));
+            )
+            && component.hashes == [format!("sha256:{manifest}")]);
     Ok(complete)
 }
 
@@ -379,4 +384,50 @@ pub(super) fn inventory_verified<'a>(
         complete &= license_verified(component, ecosystem, resolve)?;
     }
     Ok(complete)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Component, local_verified};
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    fn put(store: &mut BTreeMap<String, Vec<u8>>, bytes: &[u8]) -> String {
+        let sha = hex::encode(Sha256::digest(bytes));
+        store.insert(sha.clone(), bytes.to_vec());
+        sha
+    }
+
+    /// GPT-AUTO-CHECK 0044: an editable/virtual first-party Python root is
+    /// verified only when its hash is the SHA-256 of the captured
+    /// `pyproject.toml`; any other well-formed hash is a forgery.
+    #[test]
+    fn first_party_python_hash_must_be_the_captured_pyproject_digest() {
+        let mut store = BTreeMap::new();
+        let pyproject = put(&mut store, b"[project]\nname=\"app\"\nversion=\"1.0.0\"\n");
+        let local = format!(
+            "{{\"files\":{{\"pyproject.toml\":\"{pyproject}\"}},\"manifest\":\"pyproject.toml\"}}\n"
+        );
+        let provenance = put(&mut store, local.as_bytes());
+        for source in ["{\"editable\":\".\"}\n", "{\"virtual\":\".\"}\n"] {
+            for (hash, expected) in [
+                (pyproject.clone(), true),
+                ("d".repeat(64), false),
+                (provenance.clone(), false),
+            ] {
+                let component: Component = serde_json::from_value(serde_json::json!({
+                    "name": "app", "version": "1.0.0", "source": source,
+                    "hashes": [format!("sha256:{hash}")], "license": null,
+                    "audit_required": false, "origin": "first-party",
+                    "provenance": provenance,
+                }))
+                .expect("component");
+                let verified = local_verified(&component, "python", &|sha: &str| {
+                    store.get(sha).map(Vec::as_slice)
+                })
+                .expect("well-formed evidence");
+                assert_eq!(verified, expected, "{source} sha256:{hash}");
+            }
+        }
+    }
 }
