@@ -2236,6 +2236,75 @@ fn packages_that_cannot_decide_are_isolated_when_the_scan_loads() {
     assert!(drifted.not_ready()[ACC].starts_with("IN_GUARD: "));
 }
 
+/// The canonical ACC loads and steps: its guards compile against the
+/// ACCUMULATE bindings, its candidate is kept, and with its bars warm its
+/// decision waits `DATA_NOT_READY` on exactly what nothing publishes here —
+/// the benchmark gate this world does not derive, the four ACCUMULATE
+/// capabilities no producer publishes (`composition/derive_acc.rs`) and the
+/// trading-day axis — never arming on a default value.
+#[test]
+fn the_canonical_acc_steps_and_waits_on_what_nothing_publishes() {
+    let canonical = verified(&lf(include_str!(
+        "../../../strategies/packages/ACC_HIDDEN_GEM/1.0.0/strategy.toml"
+    )));
+    let mut world = World::new(&active(vec![(
+        ACC,
+        member(&canonical, RuntimeState::Active),
+    )]));
+    assert!(
+        world.scan.not_ready().is_empty(),
+        "{:?}",
+        world.scan.not_ready()
+    );
+    world.warm(WARMUP);
+    let last = bar_end(WARMUP);
+    assert!(
+        world
+            .warm_lanes(&[Lane::D1, Lane::W1], last + MINUTE)
+            .0
+            .is_empty()
+    );
+    assert!(
+        world
+            .signal(ACC, Horizon::Months, last + 2 * MINUTE)
+            .is_empty()
+    );
+    let id = world.open_candidates()[0].clone();
+    let ready_at = last + 3 * MINUTE;
+    assert!(world.deliver(zones(ready_at)).is_empty());
+    world
+        .scan
+        .on_scenario_facts(
+            &id,
+            ScenarioFacts {
+                scenario_id: "SCN-ACC".to_string(),
+                entry_price: price(100),
+                stop_price: None,
+                target_price: Some(price(150)),
+                expiry_at_ns: far(ready_at),
+            },
+            pit(ready_at),
+        )
+        .expect("scenario ready");
+
+    let outputs = world.deliver(zones(ready_at + MINUTE));
+    assert_eq!(outputs.len(), 1);
+    let row = no_trade(&outputs[0]);
+    assert_eq!(row.reasons(), [NoTradeReason::DataNotReady]);
+    assert_eq!(
+        row.missing_condition(),
+        Some(
+            "blocked required capabilities: BENCHMARK.MA50_MA200=MISSING, \
+             HIDDEN_GEM.GRADE=MISSING, PROMOTION.SWING_TO_ACCUMULATE=MISSING, \
+             ACCUMULATION.TRANCHE_DUE=MISSING, THESIS.INVALIDATION=MISSING, \
+             CALENDAR.TRADING_DAYS=MISSING"
+        )
+    );
+    let record = world.scan.candidates().get(&id).expect("record");
+    assert_eq!(record.entry(), Some(EntryState::Watch));
+    assert_eq!(record.last_step_at_ns(), None, "no step was taken");
+}
+
 /// A package whose guard bars the bar store cannot serve — `M30`, for which
 /// no capacity is stated — is not ready for the view: its decisions are
 /// discarded and its candidates marked, while its expiries still apply and
