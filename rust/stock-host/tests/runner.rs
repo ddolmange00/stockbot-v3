@@ -1349,6 +1349,123 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
     assert!(!rig.runtime().snapshot().fenced);
 }
 
+// ── the HOT demand the collector follows ─────────────────────────────────────
+
+/// `composition::hot_set` over the same day: the candidate is demanded as
+/// `ENTRY_NEAR_CANDIDATE` while it waits, its lot as `PENDING_ORDER` while the
+/// entry works and as `OPEN_POSITION` once it fills — one claim per
+/// instrument, the lot's — and nothing once the lot is closed. The publisher
+/// writes the same demand where the collector reads it.
+#[test]
+fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
+    use stock_host::composition::hot_set::{HotSetPublisher, demand};
+    use stock_stream::hot_demand::{DemandReason, HotDemandDocument, HotDemandEntry};
+
+    fn demanded(
+        rig: &mut Rig,
+        at: i64,
+        seen: &mut BTreeMap<(String, &'static str), i64>,
+    ) -> Vec<HotDemandEntry> {
+        let runner: &Runner = rig.runner();
+        let (entries, unplaced) = demand(
+            runner.scan(),
+            runner.manage(),
+            &|instrument| runner.instrument_market(instrument),
+            at,
+            seen,
+        );
+        assert!(unplaced.is_empty(), "{unplaced:?}");
+        entries
+    }
+    let reasons = |entries: &[HotDemandEntry]| -> Vec<(String, MarketId, DemandReason)> {
+        entries
+            .iter()
+            .map(|entry| (entry.instrument_id.clone(), entry.market, entry.reason))
+            .collect()
+    };
+
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let mut seen = BTreeMap::new();
+    let mut reports = Vec::new();
+    rig.boot(day(8, 55, 0));
+    assert!(demanded(&mut rig, day(8, 55, 0), &mut seen).is_empty());
+    for (name, at) in [
+        ("warm-1", day(9, 0, 1)),
+        ("warm-2", day(9, 0, 2)),
+        ("discover", day(9, 1, 0)),
+        ("scenario", day(9, 2, 0)),
+    ] {
+        reports.push((name, rig.tick(at)));
+    }
+    let waiting = demanded(&mut rig, day(9, 2, 0), &mut seen);
+    assert_eq!(
+        reasons(&waiting),
+        [(
+            INSTRUMENT.to_string(),
+            MarketId::Kr,
+            DemandReason::EntryNearCandidate
+        )]
+    );
+    assert_eq!(waiting[0].strategy_id.as_deref(), Some(S04));
+    assert!(
+        waiting[0].requested_at_ns <= day(9, 2, 0),
+        "raised when it began waiting, not now"
+    );
+
+    let dir = Temp::new();
+    let mut publisher = HotSetPublisher::new(&dir.0, "runner-golden");
+    assert_eq!(publisher.publish(rig.runner(), day(9, 2, 0)), None);
+    let written = HotDemandDocument::read(&dir.0)
+        .expect("readable")
+        .expect("written");
+    assert_eq!(written.entries, waiting);
+    assert_eq!(written.produced_at_ns, day(9, 2, 0));
+
+    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
+    reports.push(("trigger", rig.tick(day(9, 15, 1))));
+    let entry = admitted(&reports).expect("the entry was admitted");
+    assert_eq!(
+        reasons(&demanded(&mut rig, day(9, 15, 1), &mut seen)),
+        [(
+            INSTRUMENT.to_string(),
+            MarketId::Kr,
+            DemandReason::PendingOrder
+        )],
+        "the working entry is the lot's claim, once"
+    );
+
+    rig.pump(day(9, 15, 1) + 100 * MS);
+    rig.drive(
+        &entry,
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        day(9, 15, 1) + 200 * MS,
+    );
+    reports.push(("filled", rig.tick(day(9, 15, 2))));
+    assert_eq!(
+        reasons(&demanded(&mut rig, day(9, 15, 2), &mut seen)),
+        [(
+            INSTRUMENT.to_string(),
+            MarketId::Kr,
+            DemandReason::OpenPosition
+        )]
+    );
+
+    reports.push(("breach", rig.tick(day(9, 20, 1))));
+    let exit = admitted(&reports).expect("the exit was admitted");
+    rig.pump(day(9, 20, 1) + 100 * MS);
+    let orders = rig.mirror();
+    rig.reconcile(SHARES, orders, day(9, 20, 1) + 200 * MS);
+    let mut venue = ScriptAdapter::filling_at("F-OUT", 9_850, 10);
+    venue.position_revision = rig.lot_revision();
+    rig.drive(&exit, &mut venue, day(9, 20, 1) + 300 * MS);
+    reports.push(("exited", rig.tick(day(9, 20, 2))));
+    assert!(
+        demanded(&mut rig, day(9, 20, 2), &mut seen).is_empty(),
+        "a closed lot claims nothing"
+    );
+}
+
 // ── refusal ─────────────────────────────────────────────────────────────────
 
 /// The host refuses a whole tick when the outbox cannot take its frames: the

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! stockctl start <state-dir> [--config stockctl.toml]   foreground supervisor: cold boot in dependency order
-//! stockctl health <state-dir> [--json] [--config ...]   read published health of all three services; MISSING/STALE/legacy = exit 1
+//! stockctl health <state-dir> [--json] [--config ...]   read published health of every supervised child; anything not serving = exit 1
 //! stockctl legacy-attest <state-dir> [--config ...]     administrator, once: seal the scheduled-task store
 //! stockctl drain <state-dir> --namespace N --runtime-sid S --account KR
 //! stockctl stop <state-dir> --namespace N --runtime-sid S --account KR
@@ -48,7 +48,7 @@ use stock_host::packages::{
 use stock_host::supervisor::{
     self, SupervisorError,
     config::Config,
-    health,
+    health::{self, Child},
     lock::{self, LockRecord},
 };
 use stock_runtime::lifecycle::{ServiceKind, ServiceState};
@@ -308,7 +308,7 @@ fn legacy_attest(state_dir: &Path, config: &Config) -> Result<ExitCode> {
 /// One line of the `health` table.
 struct Row {
     document: String,
-    status: &'static str,
+    status: String,
     detail: String,
 }
 
@@ -351,7 +351,7 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
             return (
                 Row {
                     document: "stockctl.owner.json".to_string(),
-                    status: "MISSING",
+                    status: "MISSING".into(),
                     detail: format!(
                         "{} does not exist: no supervisor has ever owned this directory",
                         lock::record_path(state_dir).display()
@@ -365,7 +365,7 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
             return (
                 Row {
                     document: "stockctl.owner.json".to_string(),
-                    status: "UNREADABLE",
+                    status: "UNREADABLE".into(),
                     detail: format!("{}: {error}", lock::record_path(state_dir).display()),
                 },
                 None,
@@ -379,7 +379,7 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
             return (
                 Row {
                     document: "stockctl.owner.json".to_string(),
-                    status: "UNREADABLE",
+                    status: "UNREADABLE".into(),
                     detail: format!("pid {} liveness: {error}", record.pid),
                 },
                 None,
@@ -392,7 +392,7 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
         return (
             Row {
                 document: "stockctl.json".to_string(),
-                status: "MISSING",
+                status: "MISSING".into(),
                 detail: format!(
                     "pid {} {}; no health document was ever published",
                     record.pid,
@@ -456,7 +456,7 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
     (
         Row {
             document: "stockctl.json".to_string(),
-            status,
+            status: status.to_string(),
             detail,
         },
         Some(body),
@@ -464,26 +464,30 @@ fn supervisor_row(state_dir: &Path, now_ns: i64, config: &Config) -> (Row, Optio
     )
 }
 
-/// One supervised service's row.
+/// One supervised child's row.
 ///
-/// Two services are judged on the execution handshake and one is not
-/// ([`health::owns_execution_state`]): the read model has no transport at all, so
-/// `execution_connected=false` there is the absence of machinery rather than a
-/// link that broke, and §8 declares no
-/// readiness conditions for it, so `STARTING` is its steady state and not a
-/// failure (`local.rs::surface`, `IMP-60` §1/§8). What still fails for every
-/// service is absence: a missing or unreadable document, an unparseable state,
-/// a child that exited and a snapshot older than the staleness budget.
-fn child_row(state_dir: &Path, kind: ServiceKind, now_ns: i64) -> (Row, Option<Value>, bool) {
-    let name = health::file_name(kind);
-    let linked = health::owns_execution_state(kind);
+/// Two services are judged on the execution handshake and the others are not
+/// ([`health::owns_execution_state`]): the read model and the collector have
+/// no transport at all, so `execution_connected=false` there is the absence of
+/// machinery rather than a link that broke, and §8 declares no readiness
+/// conditions for them, so `STARTING` is their steady state and not a failure
+/// (`local.rs::surface`, `IMP-60` §1/§8). What still fails for every child is
+/// absence: a missing or unreadable document, an unparseable state, a child
+/// that exited and a snapshot older than the staleness budget — and a child
+/// that is up but not serving ([`health::child_serving`]): a service that is
+/// `DEGRADED`, `DRAINING` or `STOPPED`, a read model in any state but its
+/// steady one, a collector whose feed is not delivering (GPT-AUTO-CHECK
+/// A-0070/B-0072).
+fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Value>, bool) {
+    let name = child.file_name();
+    let linked = child.owns_execution_state();
     let body = match health::read(state_dir, name) {
         Ok(body) => body,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return (
                 Row {
                     document: name.to_string(),
-                    status: "MISSING",
+                    status: "MISSING".into(),
                     detail: format!(
                         "{} does not exist",
                         health::directory(state_dir).join(name).display()
@@ -497,7 +501,7 @@ fn child_row(state_dir: &Path, kind: ServiceKind, now_ns: i64) -> (Row, Option<V
             return (
                 Row {
                     document: name.to_string(),
-                    status: "UNREADABLE",
+                    status: "UNREADABLE".into(),
                     detail: error.to_string(),
                 },
                 None,
@@ -527,23 +531,42 @@ fn child_row(state_dir: &Path, kind: ServiceKind, now_ns: i64) -> (Row, Option<V
         .or_else(|| body.pointer("/snapshot/fault").and_then(Value::as_str))
         .map(|f| format!(" fault={f}"))
         .unwrap_or_default();
+    // The collector's own verdict on its feed, published beside its lifecycle.
+    let collector_state = body
+        .pointer("/snapshot/collector_state")
+        .and_then(Value::as_str);
     let detail = format!(
-        "lifecycle={} execution_connected={connected} restarts={restarts} age={}ms{fault}",
+        "lifecycle={}{} execution_connected={connected} restarts={restarts} age={}ms{fault}",
         lifecycle.unwrap_or("NO_SNAPSHOT"),
+        collector_state
+            .map(|state| format!(" collector={state}"))
+            .unwrap_or_default(),
         age_ms(&body, now_ns).map_or_else(|| "?".to_string(), |age| age.to_string()),
     );
-    let status = match declared {
-        None if lifecycle.is_none() => "NO_SNAPSHOT",
-        None => "UNKNOWN_STATE",
-        Some(_) if !running => "EXITED",
-        Some(_) if stale => "STALE",
-        // The read model answers for itself: its own §8 state is the status,
-        // which is never READY and is not a failure.
-        Some(state) if !linked => state.code(),
-        Some(_) if connected => "RUNNING",
-        Some(_) => "DEGRADED",
+    let serving = body
+        .get("snapshot")
+        .is_some_and(|snapshot| health::child_serving(child, snapshot));
+    let status: String = match declared {
+        None if lifecycle.is_none() => "NO_SNAPSHOT".to_string(),
+        None => "UNKNOWN_STATE".to_string(),
+        Some(_) if !running => "EXITED".to_string(),
+        Some(_) if stale => "STALE".to_string(),
+        // The collector answers with its feed's state while it is up; once it
+        // is leaving, its lifecycle says so.
+        Some(ServiceState::Starting) if child == Child::Collector => {
+            collector_state.unwrap_or("NO_COLLECTOR_STATE").to_string()
+        }
+        // The read model answers for itself: its own §8 state is the status.
+        // Only its steady state is green ([`health::child_serving`]).
+        Some(state) if !linked => state.code().to_string(),
+        // A service that is leaving or lost a condition says which.
+        Some(state @ (ServiceState::Degraded | ServiceState::Draining | ServiceState::Stopped)) => {
+            state.code().to_string()
+        }
+        Some(_) if connected => "RUNNING".to_string(),
+        Some(_) => "DEGRADED".to_string(),
     };
-    let ok = running && !stale && declared.is_some() && (connected || !linked);
+    let ok = running && !stale && declared.is_some() && serving;
     (
         Row {
             document: name.to_string(),
@@ -560,12 +583,31 @@ fn report_health(state_dir: &Path, as_json: bool, config: &Config) -> Result<Exi
     let mut rows = Vec::new();
     let mut documents = serde_json::Map::new();
     let (row, body, mut ok) = supervisor_row(state_dir, now, config);
+    // The collector is judged when either side says it is supervised: the
+    // configuration this reader was given, or the supervisor's own list of
+    // what it manages. A collector the supervisor manages and this reader was
+    // not told about is still a row — skipping it would call an unwatched feed
+    // green.
+    let collector = config.collector.is_some()
+        || body
+            .as_ref()
+            .and_then(|overview| overview.get("services"))
+            .and_then(Value::as_array)
+            .is_some_and(|services| {
+                services
+                    .iter()
+                    .any(|service| service.as_str() == Some(health::COLLECTOR_CODE))
+            });
     documents.insert("stockctl".to_string(), body.unwrap_or(Value::Null));
     rows.push(row);
-    // Every service the supervisor starts, in start order.
-    for kind in ServiceKind::ALL {
-        let name = health::file_name(kind);
-        let (row, body, child_ok) = child_row(state_dir, kind, now);
+    // Every child the supervisor starts, in start order.
+    let children = ServiceKind::ALL
+        .into_iter()
+        .map(Child::Service)
+        .chain(collector.then_some(Child::Collector));
+    for child in children {
+        let name = child.file_name();
+        let (row, body, child_ok) = child_row(state_dir, child, now);
         documents.insert(
             name.trim_end_matches(".json").to_string(),
             body.unwrap_or(Value::Null),

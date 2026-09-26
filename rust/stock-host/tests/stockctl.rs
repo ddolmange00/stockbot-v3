@@ -720,6 +720,186 @@ fn cold_boot_supervises_all_three_services_and_stops_them_in_reverse() {
     );
 }
 
+/// The collector as a supervised child: `stock-stream.exe` in its supervised
+/// mode, started after the read model, published as its own health row, kept
+/// up by the same restart policy, told `STOP` first and gone before the core.
+///
+/// Its calendar knows today and no session in reach, so it idles and never
+/// opens a socket — nothing here reaches a network. The executable is the
+/// sibling `stockctl` resolves by default, which `cargo test -p stock-host`
+/// does not build: build it first (`cargo build -p stock-stream`).
+#[test]
+fn a_supervised_collector_idles_restarts_and_stops_first() {
+    let _serial = serial();
+    let collector_exe = Path::new(STOCKCTL).with_file_name("stock-stream.exe");
+    assert!(
+        collector_exe.is_file(),
+        "{} is missing: run `cargo build -p stock-stream` before this golden",
+        collector_exe.display()
+    );
+    let inputs = Temp::new("stockctl-collector-inputs");
+    // An account-less paper credential that is never used: no window opens.
+    let env = inputs.path().join("stream.env");
+    std::fs::write(
+        &env,
+        "KIS_ENV=paper\nKIS_APP_KEY=not-a-key\nKIS_APP_SECRET=not-a-secret\n",
+    )
+    .unwrap();
+    // The runtime's boot document shape, calendar section only: a KR table
+    // that covers today and lists no open day, so the plan is idle and known.
+    let today = chrono::DateTime::from_timestamp(
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap(),
+        0,
+    )
+    .unwrap()
+    .date_naive();
+    let calendar = inputs.path().join("boot.json");
+    std::fs::write(
+        &calendar,
+        serde_json::to_vec(&json!({
+            "calendar": {
+                "kr": {
+                    "revision": "test",
+                    "start": (today - chrono::Days::new(40)).to_string(),
+                    "end": (today + chrono::Days::new(40)).to_string(),
+                    "open_days": [],
+                },
+                "us_revision": "test",
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let overrides = format!(
+        "restart_backoff_ms = 300\n[collector]\nexe = '{}'\nargs = [\"--env-file\", '{}', \
+         \"--market\", \"KR\", \"--calendar\", '{}', \"--dry-run\"]\n",
+        collector_exe.display(),
+        env.display(),
+        calendar.display()
+    );
+    let marker = unique("legacy-marker");
+    let setup = Setup::new("stockctl-collector", &[&marker], &overrides);
+    let mut started = Started::spawn(&setup);
+    let overview = serving(&setup, &mut started);
+    assert_eq!(
+        overview["services"],
+        json!([
+            "STOCK_RUNTIME",
+            "STOCK_EXECD",
+            "STOCK_SURFACE",
+            "STOCK_STREAM"
+        ]),
+        "{overview:#}"
+    );
+    let document = |name: &str| setup.document(name).expect(name);
+    let collector = document("stock-stream.json");
+    assert_eq!(collector["service"], "STOCK_STREAM", "{collector:#}");
+    assert_eq!(collector["supervisor"]["running"], true, "{collector:#}");
+    // Logs go to stderr: every stdout line was a snapshot.
+    assert_eq!(
+        collector["supervisor"]["unrecognised_output"], 0,
+        "{collector:#}"
+    );
+    assert_eq!(
+        collector["snapshot"]["lifecycle_state"], "STARTING",
+        "{collector:#}"
+    );
+    assert_eq!(
+        collector["snapshot"]["collector_state"], "IDLE",
+        "{collector:#}"
+    );
+    assert_eq!(
+        collector["snapshot"]["broker_write_capable"], false,
+        "{collector:#}"
+    );
+    assert_eq!(
+        collector["snapshot"]["session"],
+        Value::Null,
+        "{collector:#}"
+    );
+    let started_at = |name: &str| {
+        document(name)["supervisor"]["started_at_ns"]
+            .as_i64()
+            .expect("started")
+    };
+    assert!(
+        started_at("stock-surface.json") <= started_at("stock-stream.json"),
+        "the collector starts after the read model"
+    );
+
+    let report = |setup: &Setup| -> Value {
+        serde_json::from_slice(&setup.run("health", &["--json"]).stdout).unwrap()
+    };
+    let health = report(&setup);
+    assert_eq!(health["ok"], true, "{health:#}");
+    assert_eq!(
+        health["rows"][4]["document"], "stock-stream.json",
+        "{health:#}"
+    );
+    assert_eq!(health["rows"][4]["status"], "IDLE", "{health:#}");
+
+    // A crash is restarted under the same budget, and the core never noticed.
+    let pid = collector["supervisor"]["pid"].as_u64().unwrap();
+    kill(u32::try_from(pid).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let current = document("stock-stream.json");
+        if current["supervisor"]["restarts"] == 1
+            && current["supervisor"]["running"] == true
+            && current["snapshot"]["collector_state"] == "IDLE"
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not restarted: {current:#}");
+        assert!(
+            started.alive(),
+            "the supervisor must survive a collector crash"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(lock_collector_record(setup.path()).is_some());
+
+    let stop = setup.control("stop");
+    assert!(stop.status.success(), "{stop:?}");
+    assert_eq!(started.wait_exit(90), 0);
+    let overview = document("stockctl.json");
+    assert_eq!(overview["phase"], "STOPPED", "{overview:#}");
+    assert_eq!(overview["fault"], Value::Null, "{overview:#}");
+    let collector = document("stock-stream.json");
+    assert_eq!(collector["supervisor"]["running"], false, "{collector:#}");
+    assert_eq!(collector["supervisor"]["exit_code"], 0, "{collector:#}");
+    assert_eq!(
+        collector["supervisor"]["fault"],
+        Value::Null,
+        "{collector:#}"
+    );
+    assert_eq!(
+        collector["snapshot"]["lifecycle_state"], "STOPPED",
+        "{collector:#}"
+    );
+    let last_word = |name: &str| {
+        document(name)["supervisor"]["last_snapshot_ns"]
+            .as_i64()
+            .expect("published")
+    };
+    assert!(
+        last_word("stock-stream.json") < last_word("stock-execd.json"),
+        "the collector is told to stop before execd finishes"
+    );
+}
+
+/// The collector's reaper record, when one was written.
+fn lock_collector_record(state_dir: &Path) -> Option<Value> {
+    let bytes = std::fs::read(state_dir.join("stockctl.collector.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// `IMP-60` §10: *"surface 먼저 죽어도 core 는 계속 가능"*. A read model that will
 /// not stay up is a failed child, not a failed platform — the core keeps serving,
 /// `stockctl health` refuses to call it green, and an audited stop still works.
@@ -936,6 +1116,261 @@ fn surface_health_is_reported_starting_never_ready_and_missing_is_a_failure() {
             "{label}: {document:#}"
         );
     }
+}
+
+/// GPT-AUTO-CHECK A-0070/B-0072: `stockctl health` is green only while every
+/// supervised child is actually serving. A parsed state is not enough: a read
+/// model that is recovering, degraded, draining or stopped, a runtime or execd
+/// that lost a condition or is leaving, and a collector whose feed is not
+/// delivering all fail the report — each with its own state as the status, so
+/// the operator reads why.
+///
+/// Hand-written documents, for the reason given above.
+#[test]
+fn health_is_green_only_while_every_child_serves() {
+    let root = Temp::new("stockctl-serving-health");
+    let health = root.path().join("health");
+    std::fs::create_dir(&health).unwrap();
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("stockctl.owner.json"),
+        serde_json::to_vec(&json!({
+            "pid": std::process::id(),
+            "start_time_ns": start_time_of(std::process::id()),
+            "boot_unix_ns": now,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let publish = |name: &str, body: &Value| {
+        std::fs::write(health.join(name), serde_json::to_vec_pretty(body).unwrap()).unwrap();
+    };
+    publish(
+        "stockctl.json",
+        &json!({
+            "pid": std::process::id(),
+            "start_time_ns": start_time_of(std::process::id()),
+            "started_at_ns": now,
+            "observed_at_ns": now,
+            "phase": "SERVING",
+            "state_dir": root.path(),
+            "health_stale_after_ms": 5_000,
+            "legacy_daemon_detected": false,
+            "legacy_autostart_detected": false,
+            "legacy_scan_incomplete": false,
+            "legacy": {"attested": {"status": "NOT_NEEDED", "files": 0}},
+            "services": ["STOCK_RUNTIME", "STOCK_EXECD", "STOCK_SURFACE", "STOCK_STREAM"],
+            "fault": Value::Null,
+        }),
+    );
+    let child = |service: &str, snapshot: Value| {
+        json!({
+            "service": service,
+            "supervisor": {
+                "running": true, "health_stale": false, "restarts": 0,
+                "observed_at_ns": now, "fault": Value::Null,
+            },
+            "snapshot": snapshot,
+        })
+    };
+    let service = |service: &str, lifecycle: &str, connected: bool| {
+        child(
+            service,
+            json!({"lifecycle_state": lifecycle, "execution_connected": connected}),
+        )
+    };
+    let collector = |lifecycle: &str, state: Option<&str>| {
+        child(
+            "STOCK_STREAM",
+            json!({
+                "service": "STOCK_STREAM", "lifecycle_state": lifecycle,
+                "readiness_declared": false, "execution_connected": false,
+                "collector_state": state,
+            }),
+        )
+    };
+    let report = |root: &Temp| -> (bool, Value) {
+        let output = Command::new(STOCKCTL)
+            .arg("health")
+            .arg(root.path())
+            .arg("--json")
+            .output()
+            .unwrap();
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.success(), document)
+    };
+    let green = || {
+        publish(
+            "stock-runtime.json",
+            &service("STOCK_RUNTIME", "RECOVERING", true),
+        );
+        publish(
+            "stock-execd.json",
+            &service("STOCK_EXECD", "STARTING", true),
+        );
+        publish(
+            "stock-surface.json",
+            &service("STOCK_SURFACE", "STARTING", false),
+        );
+        publish("stock-stream.json", &collector("STARTING", Some("IDLE")));
+    };
+
+    // The baseline: every child serving, the collector idle between sessions.
+    green();
+    let (ok, document) = report(&root);
+    assert!(ok, "{document:#}");
+    assert_eq!(document["rows"][1]["status"], "RUNNING", "{document:#}");
+    assert_eq!(document["rows"][4]["document"], "stock-stream.json");
+    assert_eq!(document["rows"][4]["status"], "IDLE", "{document:#}");
+    publish(
+        "stock-stream.json",
+        &collector("STARTING", Some("STREAMING")),
+    );
+    assert!(report(&root).0, "a streaming collector serves");
+
+    // One child at a time out of service; everything else stays green.
+    let cases: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "surface recovering",
+            "stock-surface.json",
+            service("STOCK_SURFACE", "RECOVERING", false),
+            "RECOVERING",
+        ),
+        (
+            "surface degraded",
+            "stock-surface.json",
+            service("STOCK_SURFACE", "DEGRADED", false),
+            "DEGRADED",
+        ),
+        (
+            "surface draining",
+            "stock-surface.json",
+            service("STOCK_SURFACE", "DRAINING", false),
+            "DRAINING",
+        ),
+        (
+            "surface stopped",
+            "stock-surface.json",
+            service("STOCK_SURFACE", "STOPPED", false),
+            "STOPPED",
+        ),
+        (
+            "surface ready without declared readiness",
+            "stock-surface.json",
+            service("STOCK_SURFACE", "READY", false),
+            "READY",
+        ),
+        (
+            "runtime degraded",
+            "stock-runtime.json",
+            service("STOCK_RUNTIME", "DEGRADED", true),
+            "DEGRADED",
+        ),
+        (
+            "runtime draining",
+            "stock-runtime.json",
+            service("STOCK_RUNTIME", "DRAINING", true),
+            "DRAINING",
+        ),
+        (
+            "runtime stopped",
+            "stock-runtime.json",
+            service("STOCK_RUNTIME", "STOPPED", true),
+            "STOPPED",
+        ),
+        (
+            "execd draining",
+            "stock-execd.json",
+            service("STOCK_EXECD", "DRAINING", true),
+            "DRAINING",
+        ),
+        (
+            "execd stopped",
+            "stock-execd.json",
+            service("STOCK_EXECD", "STOPPED", true),
+            "STOPPED",
+        ),
+        (
+            "collector feed stale",
+            "stock-stream.json",
+            collector("STARTING", Some("FEED_STALE")),
+            "FEED_STALE",
+        ),
+        (
+            "collector without demand",
+            "stock-stream.json",
+            collector("STARTING", Some("DEMAND_MISSING")),
+            "DEMAND_MISSING",
+        ),
+        (
+            "collector capacity breach",
+            "stock-stream.json",
+            collector("STARTING", Some("CAPACITY_BREACH")),
+            "CAPACITY_BREACH",
+        ),
+        (
+            "collector calendar blind",
+            "stock-stream.json",
+            collector("STARTING", Some("CALENDAR_UNKNOWN")),
+            "CALENDAR_UNKNOWN",
+        ),
+        (
+            "collector without a verdict",
+            "stock-stream.json",
+            collector("STARTING", None),
+            "NO_COLLECTOR_STATE",
+        ),
+        (
+            "collector draining",
+            "stock-stream.json",
+            collector("DRAINING", Some("IDLE")),
+            "DRAINING",
+        ),
+    ];
+    let row = |name: &str| match name {
+        "stock-runtime.json" => 1,
+        "stock-execd.json" => 2,
+        "stock-surface.json" => 3,
+        _ => 4,
+    };
+    for (label, name, body, expected) in cases {
+        green();
+        publish(name, &body);
+        let (ok, document) = report(&root);
+        assert!(!ok, "{label} must fail the report: {document:#}");
+        assert_eq!(document["ok"], false, "{label}: {document:#}");
+        assert_eq!(
+            document["rows"][row(name)]["status"],
+            expected,
+            "{label}: {document:#}"
+        );
+    }
+
+    // The read model's READY is green only where readiness is declared.
+    green();
+    publish(
+        "stock-surface.json",
+        &child(
+            "STOCK_SURFACE",
+            json!({"lifecycle_state": "READY", "readiness_declared": true,
+                   "execution_connected": false}),
+        ),
+    );
+    assert!(report(&root).0, "a declared-ready read model serves");
+
+    // A collector the supervisor manages is judged even when it published
+    // nothing: absence is not health.
+    green();
+    std::fs::remove_file(health.join("stock-stream.json")).unwrap();
+    let (ok, document) = report(&root);
+    assert!(!ok, "{document:#}");
+    assert_eq!(document["rows"][4]["status"], "MISSING", "{document:#}");
 }
 
 /// The boundary GPT-0052 found open: a process that can write the state

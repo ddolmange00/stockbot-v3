@@ -165,7 +165,9 @@ impl Lock {
                 LockError::Identity("the supervisor cannot read its own start time".to_string())
             })?;
         let reaped = if previous.is_some() {
-            reap_orphans(state_dir, now_ns)
+            let mut reaped = reap_orphans(state_dir, now_ns);
+            reaped.extend(reap_collector(state_dir, now_ns));
+            reaped
         } else {
             Vec::new()
         };
@@ -216,6 +218,96 @@ pub fn read_record(state_dir: &Path) -> std::io::Result<LockRecord> {
 /// The OS error from writing or renaming.
 pub fn write_children(state_dir: &Path, children: &[ChildRecordWire]) -> std::io::Result<()> {
     write_json(&children_path(state_dir), children)
+}
+
+/// `<state-dir>/stockctl.collector.json`.
+pub fn collector_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("stockctl.collector.json")
+}
+
+/// The collector child, as the reaper needs to recognise it.
+///
+/// Not a [`ChildRecordWire`]: that record's `owner_service` and `lease_id`
+/// axes are a §1 service's writer-lease identity, and the collector holds no
+/// lease. What it keeps is exactly the identity the reaper matches a live
+/// process by — pid **and** start time — plus the heartbeat that says when the
+/// supervisor last heard from it and the digest of the command it started.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectorRecord {
+    /// Collector process id.
+    pub pid: u32,
+    /// Collector process creation time, Unix nanoseconds.
+    pub start_time_ns: i64,
+    /// Last snapshot the supervisor read from it, Unix nanoseconds.
+    pub heartbeat_ns: i64,
+    /// sha256 of the executable and arguments it was started with.
+    pub command_hash: String,
+}
+
+/// Replaces the recorded collector.
+///
+/// # Errors
+///
+/// The OS error from writing or renaming.
+pub fn write_collector(state_dir: &Path, record: &CollectorRecord) -> std::io::Result<()> {
+    write_json(&collector_path(state_dir), record)
+}
+
+/// Reaps a collector a dead supervisor left behind, by the reaper's own rule
+/// (`IMP-60` §11): parent gone — this runs only after the recorded owner of
+/// the lock was proven gone — the heartbeat older than the lease TTL, and the
+/// live pid still the exact recorded process. A collector left running would
+/// keep a second websocket session and a second lake writer next to the one
+/// the new supervisor starts.
+fn reap_collector(state_dir: &Path, now_ns: i64) -> Option<String> {
+    let bytes = match std::fs::read(collector_path(state_dir)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => return Some(format!("collector record: {error}")),
+    };
+    let record: CollectorRecord = match serde_json::from_slice(&bytes) {
+        Ok(record) => record,
+        Err(error) => return Some(format!("collector record: {error}")),
+    };
+    let pid = record.pid;
+    let identity = match os::identity(pid) {
+        Ok(identity) => identity,
+        Err(error) => return Some(format!("collector pid {pid}: process query: {error}")),
+    };
+    match identity {
+        Identity::Gone => return Some(format!("collector pid {pid}: already gone")),
+        // Unreadable identity is never proof of anything: keep.
+        Identity::Opaque => {
+            return Some(format!("collector pid {pid}: KEEP (identity unreadable)"));
+        }
+        Identity::Alive { start_time_ns } if start_time_ns != record.start_time_ns => {
+            return Some(format!(
+                "collector pid {pid}: KEEP (pid reused by another process)"
+            ));
+        }
+        Identity::Alive { .. } => {}
+    }
+    let age = now_ns.saturating_sub(record.heartbeat_ns);
+    if record.heartbeat_ns > now_ns {
+        return Some(format!(
+            "collector pid {pid}: KEEP (heartbeat in the future: clock incident)"
+        ));
+    }
+    if age <= LEASE_TTL_NS {
+        return Some(format!(
+            "collector pid {pid}: KEEP (heard from {}ms ago, inside the lease TTL)",
+            age / 1_000_000
+        ));
+    }
+    Some(match os::terminate(pid, record.start_time_ns) {
+        Ok(true) => format!(
+            "collector pid {pid}: REAP ({})",
+            super::health::COLLECTOR_CODE
+        ),
+        Ok(false) => format!("collector pid {pid}: vanished before the signal"),
+        Err(error) => format!("collector pid {pid}: terminate: {error}"),
+    })
 }
 
 /// Temp file, sync, rename: a reader never sees a half-written record.

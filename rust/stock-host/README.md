@@ -524,6 +524,70 @@ synthetic; the §15 part is rebuilt by
 The importer is transitional: it retires at S8 H, when the same read models
 switch to the Rust runtime's own source.
 
+## The collector under `stockctl` (`stock-stream <state-dir>`, `composition/hot_set.rs`)
+
+`stock-stream` is the KIS websocket collector that commits the intraday `S1`
+bars (and, with `--quotes`, the KRX book) the Shadow runner's tails read. Under
+`stockctl` it is a fourth, optional child, declared by a `[collector]` table:
+
+```toml
+[collector]
+exe = 'C:/stock/bin/stock-stream.exe'   # optional: default = stock-stream.exe beside stockctl
+args = [
+  "--env-file", 'C:/stock/env/stream.env',        # KIS_QUOTE_* (account-less) preferred
+  "--market", "KR",                               # or "KR,US"
+  "--calendar", 'C:/stock/deploy/boot.json',      # the runtime's boot document (its `calendar`)
+  "--lake-root", 'C:/stock/data/lake/canonical',  # the shadow config's lake_root
+  "--quotes",                                     # KRX book → quotes.v1 (runner.quotes = LAKE)
+  # "--us-venues", 'C:/stock/deploy/us_venues.json',  # {"AAPL":"NAS"} for bare US tickers
+  # "--symbols", "KRX:005930",                        # operator ON_DEMAND_UI extras
+]
+```
+
+The supervisor starts it with the state directory first, like every child
+(`stock-stream <state-dir> …`), which selects the supervised mode:
+
+* **Sessions.** It serves each market's window in turn, from the boot
+  document's calendar in the market's own zone: KR 08:50–15:40 KST (continuous
+  open − 10 min … session complete + 10 min), US 09:20–16:10 ET (13:10 on an
+  early close; 22:20–05:10 KST in summer, 23:20–06:10 in winter). Each window
+  gets its own session date, pipeline, HOT set with the whole 40-subscription
+  cap and connection; between windows no socket is held. A date the KR table
+  does not cover is `CALENDAR_UNKNOWN`, never a holiday.
+* **HOT set.** The runtime's Shadow runner writes `<state-dir>/hot_demand.v1.json`
+  (`composition/hot_set.rs`, atomic, rewritten on change and every 30 s): open
+  lots → `OPEN_POSITION`, working entries → `PENDING_ORDER`, `OBSERVING` /
+  `SCENARIO_READY` candidates → `ENTRY_NEAR_CANDIDATE` (FIFO from the instant
+  they began observing). The collector polls it every 2 s and lets the IN-0065
+  allocator decide what fits: KR costs 2 feeds per instrument, 3 with
+  `--quotes` (≈13 instruments), US 2. Every demanded instrument is listed in
+  the collector's health with `SUBSCRIBED`, `REJECTED` (+ allocator reason) or
+  `UNSUPPORTED` (+ why) — what does not fit has no intraday facts and the
+  runner reads it as not ready. A feed KIS refuses holds its instrument out
+  for 5 minutes. A subscription is held only once KIS acknowledges it; a
+  refused unsubscribe reconnects the socket (GPT-AUTO-CHECK B-0016).
+* **Ids.** A demand id is read as its wire identity: `KRX:005930` or `005930`
+  (KR), `NAS:AAPL` / `NYS:…` / `AMS:…` (US), or a bare US ticker with its venue
+  from `--us-venues`. Anything else is `UNSUPPORTED`, never guessed. The bars it
+  commits are keyed by the raw ticker (`005930`), as before.
+* **Control.** `HEALTH` prints its snapshot; `DRAIN`/`STOP` and the end of its
+  stdin (the supervisor is gone) close the socket, close the open second,
+  commit what is held and exit 0. Logs go to stderr.
+* **Supervision.** Started after the read model (gate: `lifecycle_state`
+  `STARTING` — it declares no readiness), told `STOP` first at shutdown,
+  restarted under `restart_limit`/`restart_backoff_ms`, and — owning no
+  execution state — a collector that exhausts the budget is a failed row in
+  `stockctl health`, never a failed platform. A collector left by a crashed
+  supervisor is reaped from `stockctl.collector.json` under the reaper's rule
+  (parent gone, identity pid+start time, heartbeat older than the lease TTL).
+
+`stockctl health` gives it the fifth row, `stock-stream.json`, whose status is
+its `collector_state`. Green only for `IDLE` (no window, or nothing demanded)
+and `STREAMING`; `CONNECTING`, `FEED_STALE`, `DEMAND_MISSING`, `DEMAND_STALE`,
+`DEMAND_INVALID`, `CAPACITY_BREACH` (an open position without a feed),
+`SESSION_FAILED` (e.g. a refused approval, retried every 60 s) and
+`CALENDAR_UNKNOWN` fail the report.
+
 ## Cutover runbook — one order, every step verifiable (S8 H, PLAN 95)
 
 The Python trading authority is retired by the Rust runtime writing the
@@ -540,7 +604,7 @@ proves it. Do not reorder.
 | 3 | **Autostart residue is gone**: the Startup folder, `Run`/`RunOnce` and the **Task Scheduler store** (`%SystemRoot%\System32\Tasks`, walked recursively) are all scanned, and a marker in any of them refuses the boot. A store that cannot be **enumerated** refuses too. Individual definitions that cannot be **read** — Task Scheduler writes a per-task DACL (`SYSTEM`, `Administrators`, `NT TASK\<task>`; inheritance blocked) that it re-applies, so granting read on the folder does not open them; measured here: 296 definitions, 233 readable, 63 refused — are covered by one administrator command: `stockctl legacy-attest <state-dir>` reads **every** definition or exits 1, and seals what it read into `<state-dir>/legacy_attestation.v1.json` (`legacy_attestation.v1`: host fingerprint, store root, marker-list digest, per-file path/size/mtime/sha256/marker verdict, whole-document `sealed_sha256`). There is no allow list: an ordinary scan may skip a refused definition only while the seal accounts for exactly it. **Re-seal** whenever a sealed definition's size or last-write time changes (Windows Update servicing its own tasks does this), whenever `legacy_markers` changes, or on a different host — each of those returns the scan to `legacy_scan_incomplete` until `legacy-attest` is run again. The seal does not expire; the set comparison is its validity. | `stockctl start` refuses (`legacy_autostart_detected`, or `legacy_scan_incomplete` with the reason in `legacy.errors`); the registry walk refuses an unreadable hive, an over-long value and an enumeration that ends early. `stockctl legacy-attest` exits 1 naming the definitions it could not read, and writes nothing; a sealed definition that carries a marker is reported and still refuses the boot. A manual `schtasks /query /fo LIST /v \| findstr /i stockbot` is development evidence only — it is not completion authority for stage 95. Declaring `legacy_autostart_dirs` in `stockctl.toml` relocates the Startup-folder scan only: the task store is observed on every scan and its seal consulted whatever the configuration says (`legacy_task_store` may relocate it for a test platform, never skip it — `GPT-AUTO-CHECK-0059` P0-2). `legacy_task_store` (in `stockctl.toml` and in `host_deployment.v1`) names **where** the store is, never what may be skipped. |
 | 4 | **Deployment manifest** (`host_deployment.v1`): `release_bundle` with the real `stock-runtime.exe`/`stock-execd.exe` digests, `legacy_root` = the repository that owns the retired Python deployment (must resolve), credential ownership as installed. Pass `--authority-root <repo>/data/state` so the marker lands where the fence reads. | `Deployment::load` refuses an unresolvable `legacy_root`, a dirty bundle or a credential contract violation. |
 | 5 | `stockctl start <state-dir> --config stockctl.toml` — runtime boots first (verify rollback → inventory → cutover → open → verify_storage → select_release → observe_host), then execd, then the read model. | Marker exists: `<authority-root>\rust-authority.v1`. The runtime's own cold-boot inventory observes the task store through the same function as the supervisor's scan, so a service started **by hand** refuses on an unobserved store too (`cold boot inventory is incomplete`). Fence latched: `.venv\Scripts\python.exe -c "from stockbot.shared.legacy_retirement import rust_selected; print(rust_selected())"` → `True`; `python -m stockbot.app.runner` → `LegacyAuthorityRetired`. |
-| 6 | `stockctl health` — `stockctl.json` SERVING with `legacy_scan_incomplete=false` and `legacy_attestation=not_needed` or `matched(N)`, both execution services RUNNING with `host_safety_verified=true` and `stock-surface.json` `STARTING`. `READY` is **not** reachable in this slice (execd's broker conditions have no producer yet; `CALENDAR_LOADED` and `COMMON_TRUTH_HEALTH` have one only while the runtime runs the Shadow runner, `--shadow-config`) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy, and on `LEGACY_UNKNOWN` — a document that does not publish `legacy_scan_incomplete` is read as incomplete, and one that does not publish `legacy.attested` reports `legacy_attestation=unknown`). `absent(N unread)` means step 3's `legacy-attest` has not been run; `mismatch` means it must be run again. |
+| 6 | `stockctl health` — `stockctl.json` SERVING with `legacy_scan_incomplete=false` and `legacy_attestation=not_needed` or `matched(N)`, both execution services RUNNING with `host_safety_verified=true` and `stock-surface.json` `STARTING` (and, with a `[collector]`, `stock-stream.json` `IDLE` or `STREAMING`). Green is **serving only** (GPT-AUTO-CHECK A-0070/B-0072): a runtime or execd that is `DEGRADED`, `DRAINING` or `STOPPED`, or a read model in any state but `STARTING`, fails the report with that state as its status. `READY` is **not** reachable in this slice (execd's broker conditions have no producer yet; `CALENDAR_LOADED` and `COMMON_TRUTH_HEALTH` have one only while the runtime runs the Shadow runner, `--shadow-config`) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy, and on `LEGACY_UNKNOWN` — a document that does not publish `legacy_scan_incomplete` is read as incomplete, and one that does not publish `legacy.attested` reports `legacy_attestation=unknown`). `absent(N unread)` means step 3's `legacy-attest` has not been run; `mismatch` means it must be run again. |
 | 7 | **Rollback** = `stockctl stop`. Reviving the Python authority is an owner decision, never automatic: the fence stays latched while any of `rust-authority.v1`, `runtime.sqlite`, `execution.sqlite` exists in the state root. | `legacy_retirement.py` (`_AUTHORITY_ARTIFACTS`). |
 
 ### Rolling back to a previous ReleaseBundle

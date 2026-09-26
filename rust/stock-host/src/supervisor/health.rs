@@ -20,6 +20,55 @@ use stock_runtime::lifecycle::ServiceKind;
 
 use super::legacy::LegacyScan;
 
+/// Whether a child's own published state is one in which it serves, for
+/// `stockctl health` (GPT-AUTO-CHECK A-0070/B-0072).
+///
+/// Green only when the child is actually serving:
+///
+/// * runtime and execd: `STARTING`, `RECOVERING` or `READY` **and** the
+///   execution link up — never `DEGRADED` (a condition was lost), `DRAINING`
+///   or `STOPPED` (it is leaving);
+/// * the read model: `STARTING`, its steady state because §8 declares no
+///   readiness conditions for it, or `READY` only if its snapshot says
+///   readiness is declared — never `RECOVERING`, `DEGRADED`, `DRAINING` or
+///   `STOPPED`;
+/// * the collector: lifecycle `STARTING` (it declares no readiness either)
+///   and a `collector_state` in [`COLLECTOR_SERVING_STATES`].
+///
+/// `snapshot` is the child's own document, unmodified.
+pub fn child_serving(child: Child, snapshot: &serde_json::Value) -> bool {
+    use stock_runtime::lifecycle::ServiceState;
+    let Some(state) = snapshot
+        .get("lifecycle_state")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|code| ServiceState::from_code(code).ok())
+    else {
+        return false;
+    };
+    match child {
+        Child::Service(kind) if owns_execution_state(kind) => {
+            matches!(
+                state,
+                ServiceState::Starting | ServiceState::Recovering | ServiceState::Ready
+            ) && snapshot.get("execution_connected") == Some(&serde_json::Value::Bool(true))
+        }
+        Child::Service(_) => match state {
+            ServiceState::Starting => true,
+            ServiceState::Ready => {
+                snapshot.get("readiness_declared") == Some(&serde_json::Value::Bool(true))
+            }
+            _ => false,
+        },
+        Child::Collector => {
+            state == ServiceState::Starting
+                && snapshot
+                    .get("collector_state")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|code| COLLECTOR_SERVING_STATES.contains(&code))
+        }
+    }
+}
+
 /// Where the supervisor is in its own lifecycle.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -160,6 +209,71 @@ pub const fn file_name(kind: ServiceKind) -> &'static str {
         ServiceKind::Surface => "stock-surface.json",
     }
 }
+
+/// Contract string of the market-data collector (`stock-stream.exe`).
+pub const COLLECTOR_CODE: &str = "STOCK_STREAM";
+
+/// File the collector's health is published under.
+pub const COLLECTOR_FILE: &str = "stock-stream.json";
+
+/// One child the supervisor starts: one of the three `IMP-60` §1 services, or
+/// the market-data collector.
+///
+/// The collector is not a §1 service. It holds no database, no writer lease,
+/// no execution transport and no broker credential that can order
+/// (`stock-stream` reads the account-less `KIS_QUOTE_*` namespace); it writes
+/// the lake the runtime and execd read. So it is not a
+/// [`ServiceKind`] — that enum is the lease and readiness identity of §1 and
+/// the collector has neither — and the supervisor parents it the way it
+/// parents the read model: started last, stopped first, never the reason the
+/// core goes down.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum Child {
+    /// A §1 service.
+    Service(ServiceKind),
+    /// `stock-stream.exe`, the HOT websocket collector.
+    Collector,
+}
+
+impl Child {
+    /// Contract string, e.g. `STOCK_RUNTIME` or `STOCK_STREAM`.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Child::Service(kind) => kind.code(),
+            Child::Collector => COLLECTOR_CODE,
+        }
+    }
+
+    /// File the child's health is published under.
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Child::Service(kind) => file_name(kind),
+            Child::Collector => COLLECTOR_FILE,
+        }
+    }
+
+    /// [`owns_execution_state`]; the collector owns none.
+    pub const fn owns_execution_state(self) -> bool {
+        match self {
+            Child::Service(kind) => owns_execution_state(kind),
+            Child::Collector => false,
+        }
+    }
+
+    /// The §1 service, when this child is one.
+    pub const fn service(self) -> Option<ServiceKind> {
+        match self {
+            Child::Service(kind) => Some(kind),
+            Child::Collector => None,
+        }
+    }
+}
+
+/// Collector states that mean it is doing its job: idle between its markets'
+/// sessions, or streaming inside one with a live feed. Everything else it
+/// publishes (`CONNECTING`, `FEED_STALE`, `CALENDAR_UNKNOWN`, …) is a
+/// collector that is up and not delivering.
+pub const COLLECTOR_SERVING_STATES: [&str; 2] = ["IDLE", "STREAMING"];
 
 /// Writes `bytes` to `<health>/<name>` with a temp file and a rename.
 ///

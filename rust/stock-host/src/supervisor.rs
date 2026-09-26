@@ -44,6 +44,16 @@
 //! Shutdown is the reverse: the read model is the first service told to leave
 //! and the core finishes afterwards, which is `IMP-60` §10's *"surface 먼저
 //! 죽어도 core 는 계속 가능"* in the one order that is always safe.
+//!
+//! # The collector
+//!
+//! With a `[collector]` table in `stockctl.toml` the supervisor also parents
+//! `stock-stream.exe` in its supervised mode ([`health::Child::Collector`]): it
+//! starts after the read model and on the same gate (serving; it declares no
+//! readiness), is told `STOP` first at shutdown, is restarted under the same
+//! budget, and — owning no execution state — never takes the core down when
+//! that budget is spent. Its orphan record is `stockctl.collector.json`
+//! ([`lock::CollectorRecord`]).
 
 pub mod attestation;
 pub mod config;
@@ -56,7 +66,7 @@ pub(crate) mod os;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child as Process, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -68,7 +78,7 @@ use stock_runtime::reaper::{ChildRecord, ChildRecordWire, CommandHash, LeaseId, 
 
 use crate::service::Request;
 use config::Config;
-use health::{ChildHealth, ChildMeta, Phase, SupervisorHealth};
+use health::{Child, ChildHealth, ChildMeta, Phase, SupervisorHealth};
 use legacy::LegacyScan;
 use lock::Lock;
 
@@ -122,23 +132,30 @@ pub fn sibling_exe(name: &str) -> Result<PathBuf> {
     Ok(directory.join(name))
 }
 
-const fn exe_name(kind: ServiceKind) -> &'static str {
-    match kind {
-        ServiceKind::Runtime => "stock-runtime.exe",
-        ServiceKind::Execd => "stock-execd.exe",
-        ServiceKind::Surface => "stock-surface.exe",
+const fn exe_name(child: Child) -> &'static str {
+    match child {
+        Child::Service(ServiceKind::Runtime) => "stock-runtime.exe",
+        Child::Service(ServiceKind::Execd) => "stock-execd.exe",
+        Child::Service(ServiceKind::Surface) => "stock-surface.exe",
+        Child::Collector => "stock-stream.exe",
     }
+}
+
+/// Whether a write error means the reading end of the pipe is already gone
+/// (`ERROR_NO_DATA` 232 on Windows, `EPIPE` elsewhere): the child is exiting.
+fn pipe_closing(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::BrokenPipe || error.raw_os_error() == Some(232)
 }
 
 /// A live child process and its control pipe.
 struct Running {
-    child: Child,
+    child: Process,
     stdin: ChildStdin,
 }
 
-/// One supervised service.
+/// One supervised child.
 struct Managed {
-    kind: ServiceKind,
+    child: Child,
     exe: PathBuf,
     args: Vec<String>,
     command_hash: String,
@@ -162,6 +179,19 @@ struct Managed {
     /// as a closing pipe (`os error 232`) and would be recorded as a fault the
     /// child never had.
     stop_requested: bool,
+    /// A control write found the pipe already closing (`os error 232` / broken
+    /// pipe) while the child had not yet been seen to exit — the race
+    /// GPT-AUTO-CHECK B-0071 found: a child that stops **on its own** (the
+    /// runtime after an audited `STOP`, which the supervisor never sends it)
+    /// publishes `STOPPED` and exits between two supervisor ticks, and the
+    /// next `HEALTH` probe meets its closed stdin before its last snapshot has
+    /// been read. A closing pipe is what an exiting child looks like from the
+    /// writing end, so it is not judged at the write: it is held here and
+    /// judged when the exit is observed ([`Managed::pump`]). A child that ended
+    /// cleanly (`STOPPED`, or exit code 0) leaves no fault; one that did not is
+    /// recorded, with the write that found it gone. Nothing else is written to
+    /// the pipe meanwhile.
+    closing_write: Option<String>,
     restart_at: Option<Instant>,
     /// Whether the restart budget is spent and this child is no longer being
     /// brought back. Set for a service the supervisor has given up on but whose
@@ -170,7 +200,7 @@ struct Managed {
 }
 
 impl Managed {
-    fn new(kind: ServiceKind, exe: PathBuf, args: Vec<String>) -> Managed {
+    fn new(child: Child, exe: PathBuf, args: Vec<String>) -> Managed {
         // The digest, not the argument vector: `IMP-CODE-RULES` §9 keeps command
         // lines — which is where a credential ends up — out of published state.
         let mut digest = Sha256::new();
@@ -180,7 +210,7 @@ impl Managed {
             digest.update(argument.as_bytes());
         }
         Managed {
-            kind,
+            child,
             exe,
             args,
             command_hash: hex::encode(digest.finalize()),
@@ -198,13 +228,14 @@ impl Managed {
             unrecognised_output: 0,
             last_health: None,
             stop_requested: false,
+            closing_write: None,
             restart_at: None,
             exhausted: false,
         }
     }
 
     fn spawn(&mut self, state_dir: &Path, now_ns: i64) -> Result<()> {
-        let mut child = Command::new(&self.exe)
+        let child = Command::new(&self.exe)
             .arg(state_dir)
             .args(&self.args)
             .current_dir(state_dir)
@@ -215,6 +246,11 @@ impl Managed {
             .map_err(|error| {
                 SupervisorError::Refused(format!("start {}: {error}", self.exe.display()))
             })?;
+        self.adopt(child, now_ns)
+    }
+
+    /// Takes a freshly started process with piped stdin/stdout as this child.
+    fn adopt(&mut self, mut child: Process, now_ns: i64) -> Result<()> {
         let stdout = child
             .stdout
             .take()
@@ -246,6 +282,7 @@ impl Managed {
         self.running = Some(Running { child, stdin });
         // A fresh child accepts controls again, whatever its predecessor was told.
         self.stop_requested = false;
+        self.closing_write = None;
         self.exhausted = false;
         Ok(())
     }
@@ -298,7 +335,27 @@ impl Managed {
         if let Some(status) = exited {
             self.exit_code = status.code();
             self.running = None;
+            // A write that met the closing pipe is judged now that the exit it
+            // announced is known ([`Managed::closing_write`]).
+            if let Some(write) = self.closing_write.take()
+                && !self.ended_cleanly()
+            {
+                self.fault = Some(format!(
+                    "{write}; the child then exited with code {:?} in state {}",
+                    self.exit_code,
+                    self.lifecycle_state().unwrap_or("NO_SNAPSHOT")
+                ));
+            }
         }
+    }
+
+    /// Whether the child's exit was its own orderly end: its last snapshot said
+    /// `STOPPED`, or the process reported success. The runtime returns success
+    /// only from `STOPPED`, and its last snapshot can be lost — the health sink
+    /// drops a document a slow reader has not taken (`local.rs::HealthOutput`) —
+    /// so either fact is enough and neither is required.
+    fn ended_cleanly(&self) -> bool {
+        self.lifecycle_state() == Some("STOPPED") || self.exit_code == Some(0)
     }
 
     /// Writes one request on the child's own stdin control channel, in the
@@ -307,9 +364,23 @@ impl Managed {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if self.stop_requested {
-            // The child is shutting down on our own instruction; a later probe
-            // proves nothing and its write error is not the child's fault.
+        if self.stop_requested || self.closing_write.is_some() {
+            // The child is shutting down on our own instruction, or its pipe
+            // was already found closing; a later probe proves nothing and its
+            // write error is not the child's fault.
+            return;
+        }
+        if matches!(request, Request::Health)
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.get("lifecycle_state"))
+                .and_then(Value::as_str)
+                == Some("STOPPED")
+        {
+            // The child said it has stopped: its sequence is over, and it
+            // publishes nothing more to ask for. It is about to exit, and a
+            // probe would only race its closing stdin.
             return;
         }
         if matches!(request, Request::Stop) {
@@ -327,14 +398,17 @@ impl Managed {
             .write_all(payload.as_bytes())
             .and_then(|()| running.stdin.flush());
         if let Err(error) = written {
-            // A STOP that finds the pipe already closing (ERROR_NO_DATA 232 /
-            // broken pipe) has nothing left to do: the child is leaving, which
-            // is what was asked. Any other request, or any other error, is a
-            // control channel failure and is recorded.
-            let closing =
-                error.kind() == std::io::ErrorKind::BrokenPipe || error.raw_os_error() == Some(232);
-            if !(matches!(request, Request::Stop) && closing) {
+            if !pipe_closing(&error) {
+                // Any error other than a closing pipe is a control channel
+                // failure, recorded as it happens.
                 self.fault = Some(format!("{} control write: {error}", request.code()));
+            } else if !matches!(request, Request::Stop) {
+                // A closing pipe (ERROR_NO_DATA 232 / broken pipe) is an
+                // exiting child seen from the writing end. Whether that exit
+                // was a fault is decided when it is observed, not here. A STOP
+                // that meets it has nothing left to do: the child is leaving,
+                // which is what was asked.
+                self.closing_write = Some(format!("{} control write: {error}", request.code()));
             }
         }
     }
@@ -353,7 +427,7 @@ impl Managed {
 
     /// [`health::owns_execution_state`] for this child.
     const fn owns_execution_state(&self) -> bool {
-        health::owns_execution_state(self.kind)
+        self.child.owns_execution_state()
     }
 
     /// Whether the child reports no pending order, no capital reservation and
@@ -393,25 +467,48 @@ impl Managed {
             )
     }
 
+    fn heartbeat_ns(&self, start_time_ns: i64) -> i64 {
+        self.last_snapshot_ns
+            .unwrap_or(start_time_ns)
+            .max(start_time_ns)
+    }
+
+    /// The reaper record of a §1 service. `None` for the collector, whose
+    /// record is [`Managed::collector_record`].
     fn record(&self, supervisor_pid: u32) -> Option<std::result::Result<ChildRecordWire, String>> {
+        let kind = self.child.service()?;
         let pid = self.pid?;
         let start_time_ns = self.start_time_ns?;
-        let heartbeat_ns = self
-            .last_snapshot_ns
-            .unwrap_or(start_time_ns)
-            .max(start_time_ns);
+        let heartbeat_ns = self.heartbeat_ns(start_time_ns);
         let built = (|| -> Result<ChildRecordWire> {
             Ok(ChildRecord::new(
-                self.kind,
+                kind,
                 Pid::new(pid)?,
                 start_time_ns,
-                LeaseId::new(format!("stockctl-{supervisor_pid}-{}", self.kind.code()))?,
+                LeaseId::new(format!("stockctl-{supervisor_pid}-{}", self.child.code()))?,
                 heartbeat_ns,
                 CommandHash::new(self.command_hash.clone())?,
             )?
             .into())
         })();
         Some(built.map_err(|error| error.to_string()))
+    }
+
+    /// The collector's reaper record: the same identity axes as a §1 child's
+    /// (pid, start time, heartbeat, command hash) without the service and
+    /// lease axes it does not have ([`lock::CollectorRecord`]).
+    fn collector_record(&self) -> Option<lock::CollectorRecord> {
+        if self.child != Child::Collector {
+            return None;
+        }
+        let pid = self.pid?;
+        let start_time_ns = self.start_time_ns?;
+        Some(lock::CollectorRecord {
+            pid,
+            start_time_ns,
+            heartbeat_ns: self.heartbeat_ns(start_time_ns),
+            command_hash: self.command_hash.clone(),
+        })
     }
 
     fn meta(&self, supervisor_pid: u32, now_ns: i64, stale_after_ms: u64) -> ChildMeta {
@@ -474,33 +571,43 @@ impl Supervisor {
     pub fn new(state_dir: &Path, config: Config) -> Result<Supervisor> {
         let started_at_ns = now_ns()?;
         let (lock, reaped) = Lock::acquire(state_dir, started_at_ns)?;
-        let runtime_exe = match &config.runtime_exe {
-            Some(path) => path.clone(),
-            None => sibling_exe(exe_name(ServiceKind::Runtime))?,
+        let exe = |configured: &Option<PathBuf>, child: Child| -> Result<PathBuf> {
+            match configured {
+                Some(path) => Ok(path.clone()),
+                None => sibling_exe(exe_name(child)),
+            }
         };
-        let execd_exe = match &config.execd_exe {
-            Some(path) => path.clone(),
-            None => sibling_exe(exe_name(ServiceKind::Execd))?,
-        };
-        let surface_exe = match &config.surface_exe {
-            Some(path) => path.clone(),
-            None => sibling_exe(exe_name(ServiceKind::Surface))?,
-        };
+        let runtime = Child::Service(ServiceKind::Runtime);
+        let execd = Child::Service(ServiceKind::Execd);
+        let surface = Child::Service(ServiceKind::Surface);
         // Start order. Everything that walks the services in reverse — the
-        // shutdown mirror, the reaper — takes it from this vector.
-        let services = vec![
+        // shutdown mirror, the reaper — takes it from this vector. The indices
+        // are fixed: runtime 0, execd 1, read model 2, collector 3 when
+        // configured.
+        let mut services = vec![
             Managed::new(
-                ServiceKind::Runtime,
-                runtime_exe,
+                runtime,
+                exe(&config.runtime_exe, runtime)?,
                 config.runtime_args.clone(),
             ),
-            Managed::new(ServiceKind::Execd, execd_exe, config.execd_args.clone()),
             Managed::new(
-                ServiceKind::Surface,
-                surface_exe,
+                execd,
+                exe(&config.execd_exe, execd)?,
+                config.execd_args.clone(),
+            ),
+            Managed::new(
+                surface,
+                exe(&config.surface_exe, surface)?,
                 config.surface_args.clone(),
             ),
         ];
+        if let Some(collector) = &config.collector {
+            services.push(Managed::new(
+                Child::Collector,
+                exe(&collector.exe, Child::Collector)?,
+                collector.args.clone(),
+            ));
+        }
         Ok(Supervisor {
             state_dir: state_dir.to_path_buf(),
             config,
@@ -615,11 +722,20 @@ impl Supervisor {
         let state_dir = self.state_dir.clone();
         self.surface().spawn(&state_dir, now)?;
         self.wait_until(deadline, "the read model did not start serving", |s| {
-            s.services
-                .iter()
-                .filter(|service| !service.owns_execution_state())
-                .all(Managed::serving)
+            s.services[2].serving()
         })?;
+        // The collector, when configured, after the read model and on the same
+        // terms: gated on serving (its lifecycle declares no readiness), and a
+        // collector that never starts refuses the cold boot. Whether its feed
+        // is delivering is its health, not a boot gate — outside a session it
+        // is idle by design.
+        if self.services.len() > 3 {
+            let now = now_ns()?;
+            self.services[3].spawn(&state_dir, now)?;
+            self.wait_until(deadline, "the collector did not start serving", |s| {
+                s.services[3].serving()
+            })?;
+        }
         self.phase = Phase::Serving;
         self.publish(true);
         Ok(())
@@ -649,7 +765,7 @@ impl Supervisor {
             {
                 let message = format!(
                     "{} exited with code {:?} during boot",
-                    service.kind.code(),
+                    service.child.code(),
                     service.exit_code
                 );
                 self.fault = Some(message.clone());
@@ -662,7 +778,7 @@ impl Supervisor {
                     .map(|s| {
                         format!(
                             "{}={} execution_connected={}",
-                            s.kind.code(),
+                            s.child.code(),
                             s.lifecycle_state().unwrap_or("NO_SNAPSHOT"),
                             s.execution_connected()
                         )
@@ -752,8 +868,18 @@ impl Supervisor {
     /// A snapshot that never arrives is not a missed shutdown: the child's
     /// health sink may drop an intermediate snapshot under load, so `STOPPED`
     /// alone is enough to complete the sequence.
+    ///
+    /// And `STOPPED` itself can be the snapshot that was lost: the runtime
+    /// exits with success only after reaching it, so a runtime that is gone
+    /// with exit code 0 has stopped on its own decision and is followed the
+    /// same way — never restarted against the command that stopped it.
     fn follow_runtime(&mut self) {
-        match self.services[0].lifecycle_state() {
+        let runtime = &self.services[0];
+        if runtime.running.is_none() && runtime.started_at_ns.is_some() && runtime.ended_cleanly() {
+            self.begin_stop();
+            return;
+        }
+        match runtime.lifecycle_state() {
             Some("DRAINING") => self.begin_drain(),
             Some("STOPPED") => self.begin_stop(),
             _ => {}
@@ -807,7 +933,7 @@ impl Supervisor {
                     if service.restarts >= limit {
                         let message = format!(
                             "{} exited with code {:?} after {} restart(s); limit is {limit}",
-                            service.kind.code(),
+                            service.child.code(),
                             service.exit_code,
                             service.restarts
                         );
@@ -863,8 +989,12 @@ impl Supervisor {
         self.publish(true);
     }
 
-    /// `STOP` for every service that owns no execution state, in reverse start
-    /// order — today that is the read model alone.
+    /// `STOP` for every child that owns no execution state, in reverse start
+    /// order — the collector, when there is one, then the read model.
+    ///
+    /// The collector's `STOP` is its whole shutdown: it closes the socket,
+    /// closes its open second and commits what it holds (`stock-stream`'s
+    /// supervised mode), and nothing it holds is pending execution work.
     ///
     /// It is `STOP` and not `DRAIN` because §10 gives the surface no drain of its
     /// own: its whole sequence is `RELEASE_LEASE` then `STOP`
@@ -933,7 +1063,7 @@ impl Supervisor {
                 .services
                 .iter()
                 .filter(|s| s.running.is_some())
-                .map(|s| s.kind.code())
+                .map(|s| s.child.code())
                 .collect();
             let message = format!(
                 "{} did not exit within {}ms of STOP",
@@ -1032,17 +1162,17 @@ impl Supervisor {
         let mut documents: Vec<(String, String, String)> = Vec::new();
         for service in &self.services {
             let document = ChildHealth {
-                service: service.kind.code().to_string(),
+                service: service.child.code().to_string(),
                 supervisor: service.meta(supervisor_pid, now, stale_after),
                 snapshot: service.snapshot.clone(),
             };
             match serde_json::to_string_pretty(&document) {
                 Ok(body) => documents.push((
-                    health::file_name(service.kind).to_string(),
+                    service.child.file_name().to_string(),
                     signature(&body, "observed_at_ns"),
                     body,
                 )),
-                Err(error) => eprintln!("health {}: {error}", service.kind.code()),
+                Err(error) => eprintln!("health {}: {error}", service.child.code()),
             }
         }
         let overview = SupervisorHealth {
@@ -1060,7 +1190,7 @@ impl Supervisor {
             services: self
                 .services
                 .iter()
-                .map(|s| s.kind.code().to_string())
+                .map(|s| s.child.code().to_string())
                 .collect(),
             fault: self.fault.clone(),
         };
@@ -1102,11 +1232,17 @@ impl Supervisor {
         for service in &self.services {
             match service.record(supervisor_pid) {
                 Some(Ok(wire)) => wires.push(wire),
-                Some(Err(error)) => eprintln!("child record {}: {error}", service.kind.code()),
+                Some(Err(error)) => eprintln!("child record {}: {error}", service.child.code()),
                 None => {}
             }
         }
-        match lock::write_children(&self.state_dir, &wires) {
+        let written = lock::write_children(&self.state_dir, &wires).and_then(|()| {
+            match self.services.iter().find_map(Managed::collector_record) {
+                Some(record) => lock::write_collector(&self.state_dir, &record),
+                None => Ok(()),
+            }
+        });
+        match written {
             Ok(()) => self.children_written = Some(Instant::now()),
             Err(error) => eprintln!("child record: {error}"),
         }
@@ -1141,4 +1277,106 @@ pub fn run(state_dir: &Path, config: Config) -> Result<()> {
     supervisor.publish(true);
     supervisor.release();
     result
+}
+
+/// The supervisor's side of a child that stops on its own (GPT-AUTO-CHECK
+/// B-0071). Windows only: child identity is read through the Win32 process
+/// API, which is the one platform the supervisor runs on.
+#[cfg(all(test, windows))]
+mod tests {
+    use std::os::windows::process::CommandExt;
+
+    use super::*;
+
+    /// A child that prints `line` on stdout and exits with `code` straight
+    /// away — the shape of a runtime that published its last snapshot and left.
+    fn exiting_child(line: &str, code: i32) -> Process {
+        Command::new("cmd")
+            .raw_arg(format!("/C echo {line}& exit /b {code}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("cmd starts")
+    }
+
+    /// Waits until the adopted process has exited **without** pumping it, so
+    /// the supervisor has not yet read the last snapshot or seen the exit —
+    /// the exact window in which the next tick's `HEALTH` probe is written.
+    fn wait_exited(managed: &mut Managed) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let running = managed.running.as_mut().expect("adopted");
+            if running.child.try_wait().expect("wait").is_some() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the child did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn runtime() -> Managed {
+        Managed::new(
+            Child::Service(ServiceKind::Runtime),
+            PathBuf::from("stock-runtime.exe"),
+            Vec::new(),
+        )
+    }
+
+    fn probe_after_exit(line: &str, code: i32) -> Managed {
+        let mut managed = runtime();
+        managed
+            .adopt(exiting_child(line, code), 1)
+            .expect("adopt the child");
+        wait_exited(&mut managed);
+        // The probe meets the closed stdin: the race, forced every time.
+        managed.send(&Request::Health);
+        managed.pump(2);
+        assert!(managed.running.is_none(), "the exit was observed");
+        managed
+    }
+
+    /// Every round forces the race rather than hoping for it: the child has
+    /// published and exited before the probe is written, and its last line has
+    /// not been read. A clean self-stop — `STOPPED` read afterwards, or only a
+    /// success exit code because the snapshot was lost — is never a fault.
+    #[test]
+    fn a_probe_racing_a_self_stopped_child_is_not_a_fault() {
+        for round in 0..25 {
+            let stopped = probe_after_exit(r#"{"lifecycle_state":"STOPPED"}"#, 0);
+            assert_eq!(stopped.fault, None, "round {round}: STOPPED + exit 0");
+            assert_eq!(stopped.lifecycle_state(), Some("STOPPED"), "round {round}");
+
+            let lost = probe_after_exit(r#"{"lifecycle_state":"DRAINING"}"#, 0);
+            assert_eq!(lost.fault, None, "round {round}: STOPPED lost, exit 0");
+        }
+    }
+
+    /// The same closing pipe on a child that did **not** end cleanly is still
+    /// recorded — the write is judged at the exit, not excused.
+    #[test]
+    fn a_probe_that_meets_a_crashed_child_is_still_recorded() {
+        for round in 0..10 {
+            let crashed = probe_after_exit(r#"{"lifecycle_state":"READY"}"#, 3);
+            let fault = crashed.fault.as_deref().unwrap_or_default();
+            assert!(
+                fault.contains("HEALTH control write") && fault.contains("Some(3)"),
+                "round {round}: {fault:?}"
+            );
+        }
+    }
+
+    /// A child whose own snapshot already says `STOPPED` is not probed at all.
+    #[test]
+    fn a_child_that_said_stopped_is_not_probed() {
+        let mut managed = runtime();
+        managed
+            .adopt(exiting_child(r#"{"lifecycle_state":"STOPPED"}"#, 0), 1)
+            .expect("adopt the child");
+        wait_exited(&mut managed);
+        managed.ingest(r#"{"lifecycle_state":"STOPPED"}"#, 2);
+        managed.send(&Request::Health);
+        assert_eq!(managed.closing_write, None);
+        assert_eq!(managed.fault, None);
+    }
 }

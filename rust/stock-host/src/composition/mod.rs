@@ -6,6 +6,7 @@ pub mod derive;
 pub mod derive_acc;
 pub mod discovery;
 mod dispatch;
+pub mod hot_set;
 mod input;
 pub mod lake_daily;
 pub mod lake_tail;

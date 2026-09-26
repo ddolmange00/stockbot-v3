@@ -2168,6 +2168,19 @@ impl Runner {
 
     // ── observation ──────────────────────────────────────────────────────────
 
+    /// The market an instrument trades on: the market of the views it arrived
+    /// on, or the runner's only market; `None` when neither says
+    /// (`hot_set.rs` lists such an instrument as unplaced).
+    pub fn instrument_market(&self, instrument: &str) -> Option<MarketId> {
+        self.markets
+            .get(instrument)
+            .copied()
+            .or(match self.accounts.as_slice() {
+                [only] => Some(only.key.market()),
+                _ => None,
+            })
+    }
+
     /// The scan, as it stands.
     pub fn scan(&self) -> &ScanRuntime {
         &self.scan

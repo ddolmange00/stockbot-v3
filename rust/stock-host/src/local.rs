@@ -521,6 +521,13 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         )),
         _ => Evidence::Absent,
     };
+    // The runner's HOT demand, for the collector (`composition::hot_set`).
+    let mut hot_demand = matches!(evidence, Evidence::Runner { .. }).then(|| {
+        crate::composition::hot_set::HotSetPublisher::new(
+            &options.directory,
+            format!("stock-runtime:{}", std::process::id()),
+        )
+    });
     let mut shadow_execd = match shadow {
         Some(config) if kind == ServiceKind::Execd => {
             let config_sha256 = config.sha256().to_owned();
@@ -766,6 +773,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         Err(_) => eprintln!("shadow runner tick log line refused"),
                     }
                     runner_fault = None;
+                    if let Some(publisher) = hot_demand.as_mut()
+                        && let Some(reason) = publisher.publish(runner, now.unix_ns)
+                    {
+                        eprintln!("{reason}");
+                    }
                 }
                 Err(error) => {
                     if let Err(error) = shadow_failure(error, "runner", &mut runner_fault) {

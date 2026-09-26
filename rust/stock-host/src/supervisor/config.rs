@@ -130,6 +130,28 @@ pub struct Config {
     /// looked for, only where.
     #[serde(default)]
     pub legacy_task_store: Option<PathBuf>,
+    /// The market-data collector, when this deployment supervises one. Absent
+    /// = no collector is started, and `stockctl health` has no row for it.
+    #[serde(default)]
+    pub collector: Option<CollectorConfig>,
+}
+
+/// `[collector]`: the `stock-stream.exe` child.
+///
+/// Started last and stopped first, like the read model: it owns no execution
+/// state, and a collector that will not stay up is a failed child in health —
+/// the core keeps running and reads the intraday facts it lacks as missing.
+/// Its arguments follow the same pass-through rule as every other child's:
+/// the supervisor puts the state directory first and never parses the rest.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectorConfig {
+    /// `stock-stream.exe`. Defaults to the sibling of the running `stockctl`.
+    #[serde(default)]
+    pub exe: Option<PathBuf>,
+    /// Arguments appended after the state directory.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 impl Default for Config {
@@ -154,6 +176,7 @@ impl Default for Config {
             legacy_markers: default_markers(),
             legacy_autostart_dirs: Vec::new(),
             legacy_task_store: None,
+            collector: None,
         }
     }
 }
