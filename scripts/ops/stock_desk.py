@@ -60,6 +60,11 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:  # 경로 SSOT(stockbot.shared.paths) 재사용 — 리터럴 복제 금지
     sys.path.insert(0, str(_REPO))
 
+from stockbot.shared.legacy_retirement import (  # noqa: E402
+    AuthorityProbeError,
+    LegacyAuthorityRetired,
+    rust_selected,
+)
 from stockbot.shared.paths import entry_pause_path  # noqa: E402
 from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state  # noqa: E402
 from stockbot.shared.utils.process_probe import (  # noqa: E402
@@ -1021,12 +1026,28 @@ def ensure(port: int, *, with_runner: bool = False, force_restart: bool = False)
                   file=sys.stderr)
             return 1
         print(f"ready: http://{_HOST}:{port}/desk")
-    if not _ensure_worker(force=force_restart):  # 연구 기능(분석) — 계정없는 quote + DART
+    retired, why = _legacy_retired()
+    if retired:
+        # 컷오버 뒤(rust-authority.v1 · runtime.sqlite · execution.sqlite 중 하나라도 있음) 분석 워커와
+        # legacy 러너는 되살리지 않는다 — 재부팅 뒤 구 daemon 자동 기동 = PLATFORM-100 95 FAIL, 그리고
+        # 워커가 떠 있으면 `stockctl start` 가 legacy_daemon_detected 로 거부한다(README 컷오버 1단계).
+        print(f"legacy authority retired ({why}) — analysis worker and legacy runner are not started")
+        _append_ensure_log(f"ensure: worker/runner skipped — legacy authority retired ({why})")
+    elif not _ensure_worker(force=force_restart):  # 연구 기능(분석) — 계정없는 quote + DART
         return 1
     _ensure_toss_poller()  # 토스 조회 폴러(자격증명 단독 소유) — 키 파일 없으면 no-op
     _ensure_toss_consumer()  # 그 스냅샷의 무키 후속(원장·자본·표면) — 폴러와 한 쌍
-    _ensure_runner(enabled=with_runner)  # 데이터 봇 — 기본 미기동(화면 ON 토글이 소유)
+    if not retired:
+        _ensure_runner(enabled=with_runner)  # 데이터 봇 — 기본 미기동(화면 ON 토글이 소유)
     return 0
+
+
+def _legacy_retired() -> tuple[bool, str]:
+    """Rust 권한이 선택됐는지 — 판독 불가도 '선택됨'(안전측: legacy daemon 을 띄우지 않는다)."""
+    try:
+        return (True, "rust authority selected") if rust_selected() else (False, "")
+    except (AuthorityProbeError, LegacyAuthorityRetired) as exc:
+        return True, f"authority probe failed closed: {type(exc).__name__}"
 
 
 def stop(port: int) -> int:
@@ -1123,6 +1144,11 @@ def boot(port: int) -> int:
     rc = ensure(port, with_runner=False)
     if rc != 0:
         return rc
+    retired, why = _legacy_retired()
+    if retired:
+        print(f"boot: 러너 미기동 — legacy 권한 은퇴({why}); Rust 스택은 stockctl 이 소유")
+        _append_ensure_log(f"boot: runner skipped — legacy authority retired ({why})")
+        return 0
     pause_file = _REPO / entry_pause_path()
     open_, why = _last_toggle_left_entries_open(pause_file)
     if not open_:

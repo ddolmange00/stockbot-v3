@@ -47,6 +47,8 @@ def _no_real_processes(monkeypatch, desk):
 
     monkeypatch.setattr(desk.subprocess, "Popen", _boom)
     monkeypatch.setattr(desk.subprocess, "run", _boom)
+    # 실제 data/state 의 Rust 권한 산출물 유무가 테스트 결과를 바꾸지 않게 기본 = legacy 권한.
+    monkeypatch.setattr(desk, "_legacy_retired", lambda: (False, ""))
     monkeypatch.setattr(
         desk, "_dashboard_runtime_status_impl", desk._dashboard_runtime_status, raising=False,
     )
@@ -758,6 +760,45 @@ def test_launcher_does_not_attach_stdout_to_the_worker_owned_log(desk):
 def _boot_harness(monkeypatch, desk, runner_harness):
     monkeypatch.setattr(desk, "ensure", lambda port, **kw: 0)  # 데스크 보장은 항상(주입)
     _write_trade_env(runner_harness["trade_env"])
+
+
+def test_after_cutover_boot_leaves_the_legacy_runner_down_even_if_the_last_toggle_was_on(
+    monkeypatch, desk, runner_harness,
+):
+    """컷오버 뒤(Rust 권한 선택) 로그온 부팅은 legacy 러너를 되살리지 않는다(PLATFORM-100 95)."""
+    _boot_harness(monkeypatch, desk, runner_harness)
+    monkeypatch.setattr(desk, "_legacy_retired", lambda: (True, "rust authority selected"))
+    pause = runner_harness["pause"]
+    pause.parent.mkdir(parents=True, exist_ok=True)
+    pause.write_text(json.dumps({"active": False, "reason": "operator:dashboard — 자동매매 ON"}), encoding="utf-8")
+    assert desk.boot(9101) == 0
+    assert runner_harness["delegated"] == []
+
+
+def test_after_cutover_ensure_keeps_the_desk_but_not_the_worker_or_runner(desk, monkeypatch):
+    """분석 워커는 legacy marker(`stockctl start` 가 legacy_daemon_detected 로 거부) — 컷오버 뒤엔
+    대시보드·토스 조회만 보장한다."""
+    monkeypatch.setattr(desk, "_legacy_retired", lambda: (True, "rust authority selected"))
+    monkeypatch.setattr(desk, "_is_listening", lambda port, timeout=0.4: True)
+    monkeypatch.setattr(desk, "_append_ensure_log", lambda text: None)
+    calls = []
+    monkeypatch.setattr(desk, "_ensure_worker", lambda force=False: calls.append("worker") or True)
+    monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: calls.append("poller") or True)
+    monkeypatch.setattr(desk, "_ensure_toss_consumer", lambda: calls.append("consumer") or True)
+    monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: calls.append("runner"))
+    assert desk.ensure(9101, with_runner=True) == 0
+    assert calls == ["poller", "consumer"]
+
+
+def test_an_unreadable_authority_root_counts_as_retired(monkeypatch):
+    fresh = _load_launcher()  # 자동 픽스처가 덮지 않은 실제 판정 함수
+
+    def _raise():
+        raise fresh.AuthorityProbeError("unreadable")
+
+    monkeypatch.setattr(fresh, "rust_selected", _raise)
+    retired, why = fresh._legacy_retired()
+    assert retired is True and "AuthorityProbeError" in why
 
 
 def test_boot_starts_the_runner_only_when_the_last_toggle_left_entries_open(monkeypatch, desk, runner_harness):
