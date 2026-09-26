@@ -790,6 +790,14 @@ def test_after_cutover_ensure_keeps_the_desk_but_not_the_worker_or_runner(desk, 
     assert calls == ["poller", "consumer"]
 
 
+def test_after_cutover_children_run_on_the_launchers_own_interpreter(desk, monkeypatch):
+    """저장소 .venv 인터프리터는 컷오버 인벤토리가 legacy 로 센다 — 은퇴 뒤엔 바깥 인터프리터."""
+    monkeypatch.setattr(desk, "_legacy_retired", lambda: (True, "rust authority selected"))
+    assert desk._python() == desk.sys.executable
+    monkeypatch.setattr(desk, "_legacy_retired", lambda: (False, ""))
+    assert desk._python() == desk.repo_python(desk._REPO, fallback=desk.sys.executable)
+
+
 def test_an_unreadable_authority_root_counts_as_retired(monkeypatch):
     fresh = _load_launcher()  # 자동 픽스처가 덮지 않은 실제 판정 함수
 

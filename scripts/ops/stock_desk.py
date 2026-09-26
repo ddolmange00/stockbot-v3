@@ -270,6 +270,10 @@ def _stop_stale_dashboard(status: DashboardRuntimeStatus, port: int, *, force: b
 
 
 def _python() -> str:
+    # 컷오버 뒤에는 저장소 .venv 인터프리터가 legacy 로 집계된다(README 컷오버 2단계: 읽기 전용
+    # 소비자는 legacy 트리 **밖** 인터프리터에서만) — 이 런처를 띄운 바깥 인터프리터를 그대로 쓴다.
+    if _legacy_retired()[0]:
+        return sys.executable
     return repo_python(_REPO, fallback=sys.executable)
 
 
