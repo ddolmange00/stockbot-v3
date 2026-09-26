@@ -226,7 +226,7 @@ pub fn validate_rows(
     Ok(())
 }
 
-fn domain_err(dataset: &str, err: stock_domain::error::DomainError) -> LakeError {
+pub(crate) fn domain_err(dataset: &str, err: stock_domain::error::DomainError) -> LakeError {
     match err {
         stock_domain::error::DomainError::InvalidField { field, reason } => {
             LakeError::InvalidArgument {

@@ -47,6 +47,7 @@ use sha2::{Digest, Sha256};
 
 use crate::arrow_schema::{corporate_actions_schema, events_schema, fundamentals_schema};
 use crate::error::DomainError;
+use crate::market::MarketId;
 use crate::numeric::MAX_SCALE;
 use crate::quality::Quality;
 
@@ -210,13 +211,37 @@ fn require_date(field: &str, days: i32) -> Result<(), DomainError> {
 
 /// The UTC calendar day a nanosecond instant falls on, as a day count.
 ///
-/// UTC, not a market-local calendar: this compares a date column with an instant
-/// column of the *same* row (ex-date against announcement, available_date
-/// against ingest), and a second timezone rule here would be a second calendar
-/// that the trading-day calendar — not this module — owns.
+/// Placement only (a partition's period, an instant with no market date to
+/// compare against). A date column that states a market's own date — a
+/// date-only availability, an ex-date — is compared with an instant on the
+/// market's calendar instead ([`local_day_of_instant`]).
 pub(crate) fn utc_day_of_instant(ns: i64) -> i64 {
     // Floor division: instants before 1970 must round down, not toward zero.
     ns.div_euclid(NS_PER_DAY)
+}
+
+/// Days from 0001-01-01 (day 1 in `chrono`'s count) to 1970-01-01.
+const UNIX_EPOCH_DAYS_FROM_CE: i64 = 719_163;
+
+/// The market-local calendar day a nanosecond instant falls on, as a day
+/// count: the date a market's own sources state — a DART receipt date is a
+/// Korean date, a US filing date a New York one — in the zones the trading
+/// calendar keeps (`stock_data::calendar::market_tz`: Asia/Seoul,
+/// America/New_York; the IANA rules, daylight saving included).
+pub(crate) fn local_day_of_instant(market: MarketId, ns: i64) -> i64 {
+    let local = chrono::DateTime::from_timestamp_nanos(ns);
+    let date = match market {
+        MarketId::Kr => local.with_timezone(&chrono_tz::Asia::Seoul).date_naive(),
+        MarketId::Us => local
+            .with_timezone(&chrono_tz::America::New_York)
+            .date_naive(),
+    };
+    i64::from(chrono::Datelike::num_days_from_ce(&date)) - UNIX_EPOCH_DAYS_FROM_CE
+}
+
+/// The market a canonical instrument id is namespaced under (`KR-…`, `US-…`).
+fn market_id_of(instrument_id: &str) -> Result<MarketId, DomainError> {
+    MarketId::from_code(market_of(instrument_id)?)
 }
 
 fn is_leap(year: i32) -> bool {
@@ -547,6 +572,9 @@ struct Availability<'a> {
     available_date: Option<i32>,
     availability_policy: &'a str,
     ingested_at_ns: i64,
+    /// The market whose calendar a date-only availability is a date of — the
+    /// instrument's; `None` for a row without an instrument.
+    market: Option<MarketId>,
 }
 
 fn validate_availability(av: &Availability<'_>) -> Result<(), DomainError> {
@@ -614,11 +642,22 @@ fn validate_availability(av: &Availability<'_>) -> Result<(), DomainError> {
             }
             require_date("available_date", date)?;
             // The instant columns are absent, so the ordering has to be checked
-            // on the coarsest grain both sides share: the UTC day. Without it a
-            // date-only row is the one shape where `occurred > available` and
-            // `available > ingested` pass unexamined.
+            // on the coarsest grain both sides share: the day — the market's
+            // own, because that is whose date the source stated (a DART
+            // receipt date is a Korean date; a Korean morning is the previous
+            // UTC day). Without it a date-only row is the one shape where
+            // `occurred > available` and `available > ingested` pass
+            // unexamined.
+            let Some(market) = av.market else {
+                return Err(invalid(
+                    "available_date",
+                    "a date-only availability is a market's own date, and a row without an \
+                     instrument names no market whose date it is — state the instrument or an \
+                     exact instant",
+                ));
+            };
             let day = i64::from(date);
-            let ingested_day = utc_day_of_instant(av.ingested_at_ns);
+            let ingested_day = local_day_of_instant(market, av.ingested_at_ns);
             if day > ingested_day {
                 return Err(invalid(
                     "available_date",
@@ -631,7 +670,7 @@ fn validate_availability(av: &Availability<'_>) -> Result<(), DomainError> {
                 ));
             }
             if let Some(occurred) = av.occurred_at_ns {
-                let occurred_day = utc_day_of_instant(occurred);
+                let occurred_day = local_day_of_instant(market, occurred);
                 if occurred_day > day {
                     return Err(invalid(
                         av.occurred_field,
@@ -825,6 +864,7 @@ pub fn validate_fundamentals_row(row: &FundamentalsRow<'_>) -> Result<(), Domain
         available_date: row.available_date,
         availability_policy: row.availability_policy,
         ingested_at_ns: row.ingested_at_ns,
+        market: Some(market_id_of(row.instrument_id)?),
     })?;
     validate_revision(row.fact_id, row.revision, row.supersedes)
 }
@@ -879,6 +919,7 @@ pub fn validate_event_row(row: &EventRow<'_>) -> Result<(), DomainError> {
         available_date: row.available_date,
         availability_policy: row.availability_policy,
         ingested_at_ns: row.ingested_at_ns,
+        market: row.instrument_id.map(market_id_of).transpose()?,
     })?;
     validate_revision(row.event_id, row.revision, row.supersedes)
 }
@@ -953,6 +994,7 @@ pub fn validate_corporate_action_row(row: &CorporateActionRow<'_>) -> Result<(),
         available_date: row.available_date,
         availability_policy: row.availability_policy,
         ingested_at_ns: row.ingested_at_ns,
+        market: Some(market_id_of(row.instrument_id)?),
     })?;
     validate_revision(row.action_row_id, row.revision, row.supersedes)
 }
@@ -1159,7 +1201,8 @@ fn validate_action_dates(
     let (Some(ex_date), Some(announced)) = (row.ex_date, row.announced_at_ns) else {
         return Ok(());
     };
-    let announced_day = utc_day_of_instant(announced);
+    // The ex-date is the market's own date: compare on its calendar.
+    let announced_day = local_day_of_instant(market_id_of(row.instrument_id)?, announced);
     if i64::from(ex_date) >= announced_day {
         return Ok(());
     }
@@ -1546,9 +1589,10 @@ fn corporate_action_logical_key(row: &CorporateActionRow<'_>) -> String {
 /// already-committed generation; this build can only check the part that is in
 /// front of it. Within the request the rule is exact: the target must state the
 /// same logical fact and be exactly one revision older. A `supersedes` pointing
-/// outside the request is **not** verified here — proving that would mean
-/// reading the committed ledger back, which is a lake-layer concern and is
-/// recorded as residual work rather than silently treated as checked.
+/// outside the request is not verified here — that needs the committed ledger
+/// read back, which the lake commit does before it publishes a generation
+/// (`stock_lake::commit`, with [`external_supersedes`] and
+/// [`check_external_supersedes`]): an orphan correction is refused there.
 struct Lineage<'a> {
     /// Row id → (logical key, revision, row position).
     by_id: HashMap<&'a str, (String, u32, usize)>,
@@ -1607,7 +1651,8 @@ impl<'a> Lineage<'a> {
         for (index, logical, revision, target) in &self.references {
             let Some((target_logical, target_revision, target_index)) = self.by_id.get(target)
             else {
-                // Outside this request: unverifiable here, on purpose.
+                // Outside this request: the lake commit proves it against
+                // committed history (`check_external_supersedes`).
                 continue;
             };
             if target_logical != logical {
@@ -1690,7 +1735,9 @@ pub fn validate_events_batch(batch: &RecordBatch) -> Result<(), DomainError> {
 /// conflict, not a last-write-wins: the second one is refused so the
 /// disagreement is resolved upstream (as a new revision, or as `CONFLICTED`
 /// evidence) instead of disappearing into the partition. Identical content
-/// under the same key stays idempotent.
+/// under the same key is one event delivered twice, whatever its `event_id`
+/// or ingest instant say: the lake commit keeps its first receipt and reports
+/// the copies it folded ([`event_duplicates`], `stock_lake::commit::collapse_rows`).
 ///
 /// The check spans the **whole request**: one commit writes several batches into
 /// one partition, so a per-batch check would let the conflict through by putting
@@ -1764,6 +1811,257 @@ pub fn validate_corporate_actions_batches(batches: &[RecordBatch]) -> Result<(),
         }
     }
     lineage.resolve("action_row_id")
+}
+
+// ── lineage across generations ─────────────────────────────────────────────
+
+/// A row of a commit request whose `supersedes` names a row the request does
+/// not hold — a correction of a row an earlier generation committed. The
+/// request's own rows cannot prove that row exists; the lake commit checks it
+/// against committed history ([`check_external_supersedes`]) before the
+/// generation is published.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalSupersedes {
+    /// Row position across the request.
+    pub index: usize,
+    /// The row's own id.
+    pub id: String,
+    /// Its logical fact.
+    pub logical: String,
+    /// Its revision.
+    pub revision: u32,
+    /// The row id it supersedes.
+    pub target: String,
+}
+
+/// One row's lineage: its id, logical fact, revision and `supersedes`.
+type LineageRow = (String, String, u32, Option<String>);
+
+/// Whether rows of `dataset` carry `supersedes` lineage — the three
+/// canonical source datasets.
+pub fn has_supersedes_lineage(dataset: &str) -> bool {
+    matches!(
+        dataset,
+        FUNDAMENTALS_DATASET | EVENTS_DATASET | CORPORATE_ACTIONS_DATASET
+    )
+}
+
+/// The lineage of every row of `batches`, in order.
+fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow>, DomainError> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    for batch in batches {
+        match dataset {
+            FUNDAMENTALS_DATASET => {
+                let columns = FundamentalsColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.fact_id.to_owned(),
+                        fundamentals_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            EVENTS_DATASET => {
+                let columns = EventColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.event_id.to_owned(),
+                        event_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            CORPORATE_ACTIONS_DATASET => {
+                let columns = CorporateActionColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.action_row_id.to_owned(),
+                        corporate_action_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            other => {
+                return Err(invalid(
+                    "dataset",
+                    format!("{other} carries no supersedes lineage"),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The rows of a `dataset` commit request whose `supersedes` names a row
+/// outside the request ([`ExternalSupersedes`]), in request order.
+pub fn external_supersedes(
+    dataset: &str,
+    batches: &[RecordBatch],
+) -> Result<Vec<ExternalSupersedes>, DomainError> {
+    let rows = lineage_rows(dataset, batches)?;
+    let held: std::collections::HashSet<&str> = rows.iter().map(|row| row.0.as_str()).collect();
+    Ok(rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (id, logical, revision, target))| {
+            let target = target.as_deref()?;
+            (!held.contains(target)).then(|| ExternalSupersedes {
+                index,
+                id: id.clone(),
+                logical: logical.clone(),
+                revision: *revision,
+                target: target.to_owned(),
+            })
+        })
+        .collect())
+}
+
+/// Row id → (logical fact, revision) of committed rows of `dataset` — one
+/// generation's batches; a caller merges the generations it read.
+pub fn committed_lineage(
+    dataset: &str,
+    batches: &[RecordBatch],
+) -> Result<HashMap<String, (String, u32)>, DomainError> {
+    Ok(lineage_rows(dataset, batches)?
+        .into_iter()
+        .map(|(id, logical, revision, _)| (id, (logical, revision)))
+        .collect())
+}
+
+/// Proves every external `supersedes` against committed history (`history`:
+/// row id → logical fact and revision, over every committed generation of the
+/// dataset): the target exists, states the same logical fact and is exactly
+/// one revision older (GPT-PROPOSAL-0004 §4, the in-request rule of
+/// [`validate_fundamentals_batches`] and its siblings). A target no committed
+/// generation holds is an orphan correction and is refused.
+pub fn check_external_supersedes(
+    references: &[ExternalSupersedes],
+    history: &HashMap<String, (String, u32)>,
+) -> Result<(), DomainError> {
+    for reference in references {
+        let Some((logical, revision)) = history.get(&reference.target) else {
+            return Err(at_row(
+                reference.index,
+                invalid(
+                    "supersedes",
+                    format!(
+                        "revision {} supersedes {:?}, which neither the request nor any committed \
+                         generation of the dataset holds — an orphan correction",
+                        reference.revision, reference.target
+                    ),
+                ),
+            ));
+        };
+        if logical != &reference.logical {
+            return Err(at_row(
+                reference.index,
+                invalid(
+                    "supersedes",
+                    format!(
+                        "committed row {:?} states a different logical fact — a revision may \
+                         only supersede an earlier revision of the same one",
+                        reference.target
+                    ),
+                ),
+            ));
+        }
+        if revision.checked_add(1) != Some(reference.revision) {
+            return Err(at_row(
+                reference.index,
+                invalid(
+                    "supersedes",
+                    format!(
+                        "revision {} supersedes committed {:?}, which is revision {revision} — \
+                         lineage is one step at a time",
+                        reference.revision, reference.target
+                    ),
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ── duplicate deliveries (IN-0053) ─────────────────────────────────────────
+
+/// A row of an `events.v1` request that restates an earlier-received row:
+/// the same IN-0053 identity — `(source_id, source_event_id, event_kind)` at
+/// the same revision — and the same payload, under other delivery metadata
+/// (another `event_id`, a later `ingested_at_ns`, another quality). One event
+/// delivered twice is one event ([`event_duplicates`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventDuplicate {
+    /// Row position across the request of the copy folded away.
+    pub dropped: usize,
+    /// Its `event_id`.
+    pub dropped_event_id: String,
+    /// Row position of the copy kept.
+    pub kept: usize,
+    /// Its `event_id`.
+    pub kept_event_id: String,
+}
+
+/// The rows of an `events.v1` request that restate another row's IN-0053
+/// identity and payload, each with the row kept in its place: of each such
+/// group the first receipt (earliest `ingested_at_ns`, then the smallest
+/// `event_id`, so the choice does not depend on the order rows arrive in) is
+/// kept. Rows that share the identity and revision with **another** payload
+/// are not duplicates — [`validate_events_batches`] refuses them as a
+/// conflict. In order of the dropped row.
+pub fn event_duplicates(batches: &[RecordBatch]) -> Result<Vec<EventDuplicate>, DomainError> {
+    /// (IN-0053 identity, revision, payload digest).
+    type Delivered = (String, u32, Vec<u8>);
+    /// (row position, ingested_at_ns, event_id).
+    type Receipt = (usize, i64, String);
+    let mut groups: HashMap<Delivered, Vec<Receipt>> = HashMap::new();
+    let mut index = 0;
+    for batch in batches {
+        let columns = EventColumns::new(batch)?;
+        for position in 0..batch.num_rows() {
+            let row = columns.row(position).map_err(|err| at_row(index, err))?;
+            groups
+                .entry((
+                    event_logical_key(&row),
+                    row.revision,
+                    row.payload_sha256.to_vec(),
+                ))
+                .or_default()
+                .push((index, row.ingested_at_ns, row.event_id.to_owned()));
+            index += 1;
+        }
+    }
+    let mut duplicates = Vec::new();
+    for rows in groups.into_values() {
+        let Some((kept, _, kept_event_id)) = rows
+            .iter()
+            .min_by(|left, right| (left.1, &left.2).cmp(&(right.1, &right.2)))
+            .cloned()
+        else {
+            continue;
+        };
+        for (dropped, _, dropped_event_id) in rows {
+            if dropped != kept {
+                duplicates.push(EventDuplicate {
+                    dropped,
+                    dropped_event_id,
+                    kept,
+                    kept_event_id: kept_event_id.clone(),
+                });
+            }
+        }
+    }
+    duplicates.sort_by_key(|duplicate| duplicate.dropped);
+    Ok(duplicates)
 }
 
 // ── partition placement ────────────────────────────────────────────────────

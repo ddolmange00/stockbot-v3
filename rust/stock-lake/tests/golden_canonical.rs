@@ -20,7 +20,7 @@ use stock_domain::canonical::{
     CorporateActionRow, EventRow, FundamentalsRow, corporate_actions_batch, date32_from_iso,
     events_batch, fundamentals_batch,
 };
-use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::commit::{CommitRequest, collapse_rows, commit_partition};
 use stock_lake::error::LakeError;
 use stock_lake::reader::{Verify, read_partition};
 use stock_lake::{layout, schema};
@@ -580,6 +580,183 @@ fn the_event_dedup_key_spans_every_batch_of_one_commit() {
         "events.rows[1].payload_sha256",
     );
     assert_eq!(committed_generation(root.path(), "events", partition), None);
+}
+
+/// One event delivered twice — a reconnect or a replay that generated another
+/// `event_id` and stamped a later ingest instant — is one event (IN-0053): the
+/// commit keeps the first receipt, and `collapse_rows` reports which copy it
+/// folded into which. Whatever order the copies arrive in, the same one is
+/// kept; the same identity with another payload is still a refused conflict.
+#[test]
+fn one_event_delivered_twice_is_one_event_and_the_fold_is_reported() {
+    let root = TempRoot::new("canonical-events-redelivery");
+    let partition = "market=US/period=2026";
+    let payload = r#"{"form":"8-K","item":"2.02","summary":"fictional earnings release"}"#;
+    let digest = Sha256::digest(payload.as_bytes()).to_vec();
+    let first = EventRow {
+        event_id: "event:a",
+        instrument_id: Some("US-000000456"),
+        source_id: "SEC_EDGAR:fictional-v1",
+        source_event_id: "0000123456-26-000001",
+        event_kind: "MATERIAL_EVENT",
+        source_event_kind: Some("8-K:2.02"),
+        occurred_at_ns: Some(1_784_743_200_000_000_000),
+        available_at_ns: Some(1_784_744_100_000_000_000),
+        available_date: Some(day("2026-07-22")),
+        availability_policy: "EXACT",
+        ingested_at_ns: 1_784_744_115_000_000_000,
+        revision: 0,
+        supersedes: None,
+        payload_json: payload,
+        payload_sha256: &digest,
+        quality: "HEALTHY",
+    };
+    let again = EventRow {
+        event_id: "event:b",
+        ingested_at_ns: first.ingested_at_ns + 1_000_000_000,
+        ..first.clone()
+    };
+
+    for rows in [
+        [first.clone(), again.clone()],
+        [again.clone(), first.clone()],
+    ] {
+        let batches = [events_batch(&rows).expect("each row is valid")];
+        let (folded, report) = collapse_rows("events", &batches).expect("folded");
+        assert_eq!(folded.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+        assert_eq!(report.identical_rows, 0);
+        assert_eq!(report.folded(), 1);
+        assert_eq!(report.duplicate_events.len(), 1);
+        assert_eq!(report.duplicate_events[0].kept_event_id, "event:a");
+        assert_eq!(report.duplicate_events[0].dropped_event_id, "event:b");
+    }
+
+    let batches = [events_batch(&[again.clone(), first.clone()]).expect("valid")];
+    let request = CommitRequest {
+        root: root.path(),
+        dataset: "events",
+        partition,
+        batches: &batches,
+        schema_version: schema::EVENTS_V1,
+        key_columns: &["event_id"],
+        expected_prev: 0,
+        writer_id: WRITER,
+        source_revisions: &NO_REVISIONS,
+        heartbeat_rows: None,
+    };
+    let manifest = commit_partition(&request).expect("one event");
+    assert_eq!(
+        manifest.total_rows(),
+        1,
+        "the redelivery is not a second event"
+    );
+    let outcome = read_partition(root.path(), "events", partition, Verify::Sha256).expect("read");
+    let ids = outcome.batches[0]
+        .column_by_name("event_id")
+        .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+        .expect("event_id");
+    assert_eq!(ids.value(0), "event:a", "the first receipt stands");
+
+    // An exact repeat is counted as such.
+    let batches = [events_batch(&[first.clone(), first.clone()]).expect("valid")];
+    let (_, report) = collapse_rows("events", &batches).expect("folded");
+    assert_eq!(
+        (report.identical_rows, report.duplicate_events.len()),
+        (1, 0)
+    );
+
+    // Same identity and revision, another payload: a conflict, not a copy.
+    let other = r#"{"form":"8-K","item":"2.02","summary":"different"}"#;
+    let other_digest = Sha256::digest(other.as_bytes()).to_vec();
+    let conflicting = EventRow {
+        event_id: "event:c",
+        payload_json: other,
+        payload_sha256: &other_digest,
+        ..first.clone()
+    };
+    let batches = [
+        events_batch(&[first]).expect("valid"),
+        events_batch(&[conflicting]).expect("valid on its own"),
+    ];
+    let request = CommitRequest {
+        root: root.path(),
+        batches: &batches,
+        expected_prev: 1,
+        ..request
+    };
+    refused(
+        commit_partition(&request).map(|manifest| manifest.generation()),
+        "events.rows[1].payload_sha256",
+    );
+}
+
+/// A correction of a row outside its commit must correct a committed row
+/// (GPT B-0026): a revision 1 whose revision 0 no committed generation holds
+/// is an orphan and never becomes a generation; one whose revision 0 is
+/// committed is proven against it; a revision that skips a step, or names a
+/// committed row of another fact, is refused.
+#[test]
+fn a_correction_must_correct_a_committed_row() {
+    let root = TempRoot::new("canonical-supersedes-history");
+    let partition = "market=KR/period=2025";
+    let rows = fundamentals_rows();
+    let original = rows.slice(0, 1);
+    let restated = rows.slice(1, 1);
+    let at = |batch: &RecordBatch, expected_prev: u64| {
+        let batches = [batch.clone()];
+        commit_partition(&CommitRequest {
+            root: root.path(),
+            dataset: "fundamentals",
+            partition,
+            batches: &batches,
+            schema_version: schema::FUNDAMENTALS_V1,
+            key_columns: &["fact_id"],
+            expected_prev,
+            writer_id: WRITER,
+            source_revisions: &NO_REVISIONS,
+            heartbeat_rows: None,
+        })
+        .map(|manifest| manifest.generation())
+    };
+
+    // Nothing committed: revision 1 corrects nothing.
+    refused(at(&restated, 0), "fundamentals.rows[0].supersedes");
+    assert_eq!(
+        committed_generation(root.path(), "fundamentals", partition),
+        None
+    );
+
+    // Revision 0 committed first, then its correction on its own.
+    assert_eq!(at(&original, 0).expect("revision 0"), 1);
+    assert_eq!(at(&restated, 1).expect("proven against generation 1"), 2);
+
+    // Generation 2 holds revision 1 only: a revision 3 that supersedes it
+    // skips a step.
+    let mut columns = restated.columns().to_vec();
+    let schema = restated.schema();
+    columns[schema.index_of("fact_id").expect("column")] = Arc::new(StringArray::from(vec![
+        "fact:fictional-dart-2025-fy-revenue:r3",
+    ]));
+    columns[schema.index_of("supersedes").expect("column")] = Arc::new(StringArray::from(vec![
+        "fact:fictional-dart-2025-fy-revenue:r1",
+    ]));
+    columns[schema.index_of("revision").expect("column")] =
+        Arc::new(arrow::array::UInt32Array::from(vec![3_u32]));
+    let skipping = RecordBatch::try_new(schema.clone(), columns.clone()).expect("batch");
+    refused(at(&skipping, 2), "fundamentals.rows[0].supersedes");
+
+    // A revision 1 of another fact naming the committed row.
+    columns[schema.index_of("revision").expect("column")] =
+        Arc::new(arrow::array::UInt32Array::from(vec![2_u32]));
+    columns[schema.index_of("metric_id").expect("column")] =
+        Arc::new(StringArray::from(vec!["FS.NET_INCOME"]));
+    let foreign = RecordBatch::try_new(schema, columns).expect("batch");
+    refused(at(&foreign, 2), "fundamentals.rows[0].supersedes");
+    assert_eq!(
+        committed_generation(root.path(), "fundamentals", partition),
+        Some(2),
+        "no refused correction became a generation"
+    );
 }
 
 /// A re-sent row is a restatement of the same fact, not a conflict: an exact

@@ -1677,7 +1677,10 @@ fn commit_rows(
     }
     // 커밋이 실제로 쓸 행으로 접는다 — ack 유실 재전송이 보낸 완전 동일 행은 같은 사실의
     // 재진술이고, canonical 은 접기 전 목록을 검증하면 그 재전송이 "한 사실에 두 행"으로 거부된다.
-    let batches = stock_lake::commit::collapse_identical_rows(&[batch]).map_err(lake_err)?;
+    // events 는 같은 사건의 재전달(IN-0053 식별자·revision·payload 같음, event_id·수신 시각만 다름)도
+    // 첫 수신 하나로 접힌다. 접은 기록은 커밋 요약의 `collapsed` 로 남긴다(IN-0053 증거).
+    let (batches, collapsed) =
+        stock_lake::commit::collapse_rows(target.dataset, &[batch]).map_err(lake_err)?;
     if !target.validate_before_collapse {
         validate_rows_arg(target.dataset, target.partition, &batches)?;
     }
@@ -1700,7 +1703,19 @@ fn commit_rows(
     let manifest = py
         .detach(|| stock_lake::commit_partition(&request))
         .map_err(lake_err)?;
-    manifest_summary(py, &manifest)
+    let summary = manifest_summary(py, &manifest)?;
+    let report = PyDict::new(py);
+    report.set_item("identical_rows", collapsed.identical_rows)?;
+    let events = PyList::empty(py);
+    for duplicate in &collapsed.duplicate_events {
+        let entry = PyDict::new(py);
+        entry.set_item("kept_event_id", &duplicate.kept_event_id)?;
+        entry.set_item("dropped_event_id", &duplicate.dropped_event_id)?;
+        events.append(entry)?;
+    }
+    report.set_item("duplicate_events", events)?;
+    summary.bind(py).set_item("collapsed", report)?;
+    Ok(summary)
 }
 
 /// 커밋된 generation 의 canonical source 행을 읽는다 (S8 E-5c).

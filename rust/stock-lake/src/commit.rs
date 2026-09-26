@@ -45,9 +45,12 @@ use stock_domain::lake::TARGET_ROW_GROUP_ROWS;
 /// built around, at the cost of more footer metadata.
 pub const HEARTBEAT_ROWS: usize = 131_072;
 
+use stock_domain::canonical::{self, EventDuplicate};
+
 use crate::error::LakeError;
 use crate::layout::{self, PartitionLock};
 use crate::manifest::{FileEntry, GenerationManifest, ManifestDraft};
+use crate::reader::{Verify, read_partition};
 use crate::schema;
 
 /// Everything one commit needs.
@@ -266,10 +269,15 @@ fn run_commit(
     // not a conflict; collapsing it here is what makes the commit idempotent at
     // row grain. Rows that share the key but differ in any column are a real
     // disagreement and still fail below.
-    let batches = collapse_identical_rows(request.batches)?;
+    // An event delivered twice under other delivery metadata is folded the
+    // same way (IN-0053, `collapse_rows`); a caller that wants the evidence of
+    // what was folded calls `collapse_rows` itself first.
+    let (batches, _) = collapse_rows(request.dataset, request.batches)?;
     // Dataset row rules run over the whole request, and against the partition
     // it is addressed to, before anything is encoded.
     schema::validate_rows(request.dataset, request.partition, &batches)?;
+    // A correction of a row outside the request must correct a committed row.
+    verify_supersedes_history(request.root, request.dataset, &batches)?;
     let keys = row_keys(&batches, request.key_columns)?;
     reject_duplicate_keys(&keys, request.key_columns)?;
 
@@ -844,6 +852,155 @@ pub fn collapse_identical_rows(batches: &[RecordBatch]) -> Result<Vec<RecordBatc
         return Err(LakeError::EmptyCommit);
     }
     Ok(out)
+}
+
+/// What [`collapse_rows`] folded: the evidence IN-0053 asks a duplicate drop
+/// to leave ("duplicate drop 도 observability counter 와 evidence ref 를
+/// 남긴다").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CollapseReport {
+    /// Rows that repeated an earlier row in every column
+    /// ([`collapse_identical_rows`]).
+    pub identical_rows: usize,
+    /// `events.v1` rows that restated an earlier-received event under other
+    /// delivery metadata, each with the row kept in its place
+    /// (`stock_domain::canonical::event_duplicates`). Row positions are those
+    /// after the identical rows were folded.
+    pub duplicate_events: Vec<EventDuplicate>,
+}
+
+impl CollapseReport {
+    /// Rows folded, of both kinds.
+    pub fn folded(&self) -> usize {
+        self.identical_rows + self.duplicate_events.len()
+    }
+}
+
+/// The rows a commit of `dataset` actually writes, and what was folded to get
+/// them: rows repeated in every column ([`collapse_identical_rows`]), then —
+/// `events.v1` only — the copies of one event delivered twice: the same
+/// IN-0053 identity `(source_id, source_event_id, event_kind)` at the same
+/// revision with the same payload, whatever `event_id`, ingest instant or
+/// quality the copy carries. Of those the first receipt is kept
+/// (`stock_domain::canonical::event_duplicates`). Same identity and revision
+/// with another payload is not folded: the dataset's row rules refuse it as a
+/// conflict.
+///
+/// Every commit folds this way; a caller that reports what was folded (the
+/// `stockcore` binding does, into the job's commit summary) calls this first
+/// and commits its result, which the commit then folds to itself.
+pub fn collapse_rows(
+    dataset: &str,
+    batches: &[RecordBatch],
+) -> Result<(Vec<RecordBatch>, CollapseReport), LakeError> {
+    let before: usize = batches.iter().map(RecordBatch::num_rows).sum();
+    let collapsed = collapse_identical_rows(batches)?;
+    let after: usize = collapsed.iter().map(RecordBatch::num_rows).sum();
+    let mut report = CollapseReport {
+        identical_rows: before.saturating_sub(after),
+        duplicate_events: Vec::new(),
+    };
+    if dataset != canonical::EVENTS_DATASET {
+        return Ok((collapsed, report));
+    }
+    report.duplicate_events =
+        canonical::event_duplicates(&collapsed).map_err(|err| schema::domain_err(dataset, err))?;
+    if report.duplicate_events.is_empty() {
+        return Ok((collapsed, report));
+    }
+    let dropped: HashSet<usize> = report
+        .duplicate_events
+        .iter()
+        .map(|duplicate| duplicate.dropped)
+        .collect();
+    let mut out = Vec::with_capacity(collapsed.len());
+    let mut offset = 0;
+    for batch in &collapsed {
+        let keep: Vec<bool> = (0..batch.num_rows())
+            .map(|row| !dropped.contains(&(offset + row)))
+            .collect();
+        offset += batch.num_rows();
+        let filtered = filter_record_batch(batch, &BooleanArray::from(keep))?;
+        if filtered.num_rows() > 0 {
+            out.push(filtered);
+        }
+    }
+    Ok((out, report))
+}
+
+/// How deep below a dataset directory a partition may sit — the canonical
+/// datasets are two levels (`market=…/period=…`); the walk stops well past
+/// that rather than following an unbounded tree.
+const MAX_PARTITION_DEPTH: usize = 6;
+
+/// Proves every `supersedes` of a canonical commit request that names a row
+/// outside the request against the dataset's committed history: the current
+/// generation of every partition of the dataset, which holds every row that
+/// partition ever committed (a generation is a snapshot, and a revision is
+/// appended, never overwritten). An orphan correction — a target no committed
+/// generation holds — another logical fact, or a revision that is not exactly
+/// one step on, is refused before anything is written
+/// (`stock_domain::canonical::check_external_supersedes`); so is a committed
+/// generation with a file that did not verify, because the target may be in
+/// that file.
+fn verify_supersedes_history(
+    root: &Path,
+    dataset: &str,
+    batches: &[RecordBatch],
+) -> Result<(), LakeError> {
+    if !canonical::has_supersedes_lineage(dataset) {
+        return Ok(());
+    }
+    let domain = |err| schema::domain_err(dataset, err);
+    let references = canonical::external_supersedes(dataset, batches).map_err(domain)?;
+    if references.is_empty() {
+        return Ok(());
+    }
+    let mut history = HashMap::new();
+    for partition in committed_partitions(&root.join(dataset))? {
+        let outcome = read_partition(root, dataset, &partition, Verify::Sha256)?;
+        if let Some(first) = outcome.quarantined.first() {
+            return Err(LakeError::InvalidArgument {
+                field: format!("{dataset}.supersedes"),
+                reason: format!(
+                    "committed partition {partition} generation {} has a file that did not \
+                     verify ({}: {}), so a corrected row cannot be proven to exist",
+                    outcome.generation, first.path, first.reason
+                ),
+            });
+        }
+        history.extend(canonical::committed_lineage(dataset, &outcome.batches).map_err(domain)?);
+    }
+    canonical::check_external_supersedes(&references, &history).map_err(domain)
+}
+
+/// Every partition below `dataset_dir` with a committed generation, as the
+/// dataset-relative path `read_partition` takes — the directories that hold a
+/// `CURRENT`, never the layout's own (`_manifests`, `_tmp`, …, `gen-*`).
+fn committed_partitions(dataset_dir: &Path) -> Result<Vec<String>, LakeError> {
+    let mut found = Vec::new();
+    let mut pending = vec![(dataset_dir.to_path_buf(), Vec::<String>::new())];
+    while let Some((dir, segments)) = pending.pop() {
+        if !segments.is_empty() && layout::current_path(&dir).is_file() {
+            found.push(segments.join("/"));
+        }
+        if segments.len() >= MAX_PARTITION_DEPTH {
+            continue;
+        }
+        for (name, is_dir) in layout::list_dir(&dir)? {
+            if !is_dir
+                || layout::RESERVED_SEGMENTS.contains(&name.as_str())
+                || name.starts_with(layout::GENERATION_PREFIX)
+            {
+                continue;
+            }
+            let mut child = segments.clone();
+            child.push(name.clone());
+            pending.push((dir.join(&name), child));
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// Encodes one batch as one Parquet file, in row groups of `rows_per_group`,

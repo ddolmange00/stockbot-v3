@@ -845,6 +845,53 @@ fn date_only_availability_is_still_ordered() {
     validate_fundamentals_row(&row).expect("filed before it became public");
 }
 
+/// A DART receipt date is a Korean date, so the day both sides share is the
+/// Korean day: a filing received at 00:30 KST on its receipt date is the same
+/// day (the UTC day is the day before), one received at 23:30 KST the day
+/// before is a day early, and an event at 01:00 KST the next day is a day
+/// late even though the UTC day matches. A date-only row with no instrument
+/// names no market whose date it is, and is refused.
+#[test]
+fn date_only_availability_is_ordered_on_the_markets_own_day() {
+    const HOUR: i64 = 3_600 * 1_000_000_000;
+    const DAY: i64 = 24 * HOUR;
+    let value = dart();
+    let base = fundamentals_row(&value);
+    let available = base.available_date.expect("fixture is date-only");
+    // 00:00 KST of the receipt date, as a UTC instant.
+    let kst_midnight = i64::from(available) * DAY - 9 * HOUR;
+
+    let mut row = base.clone();
+    row.ingested_at_ns = kst_midnight + HOUR / 2;
+    validate_fundamentals_row(&row).expect("00:30 KST is the receipt date in Korea");
+
+    let mut row = base.clone();
+    row.ingested_at_ns = kst_midnight - HOUR / 2;
+    refused(validate_fundamentals_row(&row), "available_date");
+
+    let mut row = base.clone();
+    row.ingested_at_ns = kst_midnight + DAY + 2 * HOUR;
+    row.occurred_at_ns = Some(kst_midnight + DAY + HOUR);
+    refused(validate_fundamentals_row(&row), "occurred_at_ns");
+
+    let mut row = base.clone();
+    row.ingested_at_ns = kst_midnight + 10 * HOUR;
+    row.occurred_at_ns = Some(kst_midnight + 8 * HOUR);
+    validate_fundamentals_row(&row).expect("08:00 KST on the receipt date");
+
+    // An event with no instrument: no market, no local date.
+    let sec = sec();
+    let digest = digest_of(&sec);
+    let mut event = event_row(&sec, &digest);
+    event.instrument_id = None;
+    event.available_at_ns = None;
+    event.available_date = Some(available);
+    event.availability_policy = "NEXT_SESSION";
+    event.occurred_at_ns = None;
+    event.ingested_at_ns = kst_midnight + 10 * HOUR;
+    refused(validate_event_row(&event), "available_date");
+}
+
 /// Two rows may not both claim to be the same logical fact at the same
 /// revision: one of them is wrong and nothing in the file says which.
 #[test]
