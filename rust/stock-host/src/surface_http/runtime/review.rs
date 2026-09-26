@@ -60,201 +60,126 @@ fn gap(zone: &str, field: &str, reason: &str) -> Value {
     json!({"zone": zone, "field": field, "reason": reason})
 }
 
-const LEGACY_BOOK: &str =
-    "legacy Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음";
+/// Why a legacy desk item has no runner producer (the `reason` of its gap;
+/// the desk names the item itself).
+fn legacy(route: &str) -> String {
+    format!(
+        "legacy `{route}` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음 — Rust 러너에 생산자 없음"
+    )
+}
 
+/// `(zone, field, reason)`: the reason says why, never what (the field is
+/// what, and the desk words it).
 fn portfolio_gaps() -> Vec<Value> {
-    vec![
-        gap(
+    let fixed = [
+        (
             "P1",
             "valuation",
-            "평가액 · 수익률 · 노출 % — 종목 현재가·평가 손익 생산자 없음(원가 기준 장부만)",
+            "종목 현재가·평가 손익 생산자 없음 — 원가 기준 장부만",
         ),
-        gap("P1", "combined", "국장·미장 합산 — 환율 생산자 없음"),
-        gap(
+        ("P1", "combined", "환율 생산자 없음"),
+        (
             "P2",
             "equity_curve",
-            "평가 NAV 곡선 · MDD — 평가 생산자 없음. 아래는 세션 봉인 장부(원가·실현 기준)",
+            "평가 생산자 없음 — 아래는 세션 봉인 장부(원가·실현 기준)",
         ),
-        gap(
-            "P2",
-            "benchmark_race",
-            &format!(
-                "벤치마크 레이스(브리핑에서 이동) — legacy `/api/portfolio` benchmark_race 는 {LEGACY_BOOK}"
-            ),
-        ),
-        gap(
+        (
             "P3",
             "sleeve_targets",
-            "목표 비중(공격·코어·현금) — 러너 배포 설정(shadow_config.v1)에 목표 비중 항목 없음",
+            "러너 배포 설정(shadow_config.v1)에 목표 비중 항목 없음",
         ),
-        gap(
-            "P3",
-            "sector_allocation",
-            "섹터 배분 — 러너에 종목 → 섹터 귀속 없음",
-        ),
-        gap(
-            "P3",
-            "top_up_allocation",
-            "충전 배분 — 입금·충전 배분 계획 생산자 없음",
-        ),
-        gap("P4", "unrealized_pnl", "보유 손익 — 평가 손익 생산자 없음"),
-        gap(
+        ("P3", "sector_allocation", "러너에 종목 → 섹터 귀속 없음"),
+        ("P3", "top_up_allocation", "입금·충전 배분 계획 생산자 없음"),
+        ("P4", "unrealized_pnl", "평가 손익 생산자 없음"),
+        (
             "P4",
             "thesis_state",
-            "논지 상태 — 보유 시나리오의 현재 판정 조회 모델 없음(시나리오 id 는 행에 있음)",
+            "보유 시나리오의 현재 판정 조회 모델 없음(시나리오 id 는 행에 있음)",
         ),
-        gap(
-            "P5",
-            "sleeve_discipline",
-            &format!(
-                "슬리브 규율(지평·손절폭·손익비) — legacy `/api/regime_plan` 은 {LEGACY_BOOK}"
-            ),
-        ),
-        gap(
-            "P5",
-            "placement_rationale",
-            &format!("세부 배치 근거 — {LEGACY_BOOK}"),
-        ),
-        gap(
-            "P5",
-            "build_plan_status",
-            &format!("구축 계획 상태(VALID) — {LEGACY_BOOK}"),
-        ),
-        gap("P5", "market_scope", &format!("시장 범위 — {LEGACY_BOOK}")),
-        gap(
-            "P5",
-            "transition_triggers",
-            &format!("전이 트리거 — {LEGACY_BOOK}"),
-        ),
-        gap(
-            "P5",
-            "pre_event_positioning",
-            &format!("지표 선행 포지셔닝(D-1) — {LEGACY_BOOK}"),
-        ),
-        gap(
+        (
             "P6",
             "tax_split",
-            "세금 분리 — 러너 체결 기록의 fee 는 수수료·세금 한 값",
+            "러너 체결 기록의 fee 는 수수료·세금 한 값",
         ),
-    ]
+    ];
+    let legacy_items = [
+        ("P2", "benchmark_race", "/api/portfolio"),
+        ("P5", "sleeve_discipline", "/api/regime_plan"),
+        ("P5", "placement_rationale", "/api/regime_plan"),
+        ("P5", "build_plan_status", "/api/regime_plan"),
+        ("P5", "market_scope", "/api/regime_plan"),
+        ("P5", "transition_triggers", "/api/regime_plan"),
+        ("P5", "pre_event_positioning", "/api/regime_plan"),
+    ];
+    fixed
+        .into_iter()
+        .map(|(zone, field, reason)| gap(zone, field, reason))
+        .chain(
+            legacy_items
+                .into_iter()
+                .map(|(zone, field, route)| gap(zone, field, &legacy(route))),
+        )
+        .collect()
 }
 
 fn review_gaps() -> Vec<Value> {
-    vec![
-        gap(
-            "R1",
-            "eod_review",
-            &format!("EOD 복기·자기 비판·요청 — legacy `/api/eod_review` 는 {LEGACY_BOOK}"),
-        ),
-        gap(
-            "R1",
-            "weekly_review",
-            &format!(
-                "주간 복기(손실 4분류·규칙 준수율·조치) — legacy `/api/weekly_review` 는 {LEGACY_BOOK}"
-            ),
-        ),
-        gap(
+    let fixed = [
+        (
             "R2",
             "r_multiple",
-            "청산 R 배수 — 생산자 없음(행의 1R 과 실현 손익은 러너 사실)",
+            "생산자 없음 — 행의 1R 과 실현 손익은 러너 사실",
         ),
-        gap(
-            "R2",
-            "sleeve_performance",
-            "슬리브·전략 성과(승률·평균 R·PF·MDD) — 생산자 없음",
-        ),
-        gap(
+        ("R2", "sleeve_performance", "승률·평균 R·PF·MDD 생산자 없음"),
+        (
             "R2",
             "no_trade_outcome_labels",
-            "미진입 사후 결과 라벨 — 러너에 no_trade_outcome 을 쓰는 곳 없음(표는 있음 · 라벨 전 건수만 셈)",
+            "러너에 no_trade_outcome 을 쓰는 곳 없음 — 표는 있음, 라벨 전 건수만 셈",
         ),
-        gap(
-            "R2",
-            "candidate_grade_forward",
-            &format!(
-                "후보 등급 사후 적중(국장·미장) — legacy `/api/candidate_grade_forward` 는 {LEGACY_BOOK}"
-            ),
-        ),
-        gap(
-            "R2",
-            "direction_grade",
-            &format!("방향 등급 — legacy `/api/direction_grade` 는 {LEGACY_BOOK}"),
-        ),
-        gap(
-            "R2",
-            "tag_edge",
-            &format!("태그 edge(FDR) · 태그 lift 상위 8 — legacy `/api/tag_edge` 는 {LEGACY_BOOK}"),
-        ),
-        gap(
-            "R2",
-            "event_window_cohort",
-            &format!("이벤트 창 코호트 — legacy `/api/event_window_cohort` 는 {LEGACY_BOOK}"),
-        ),
-        gap(
-            "R2",
-            "setup_tables",
-            &format!(
-                "셋업·등급·상황·레짐×방향·LLM arm 표 — legacy `/api/shadow_perf` 는 {LEGACY_BOOK}"
-            ),
-        ),
-        gap(
-            "R2",
-            "llm_comparison",
-            &format!("LLM 비교군(미장 LLM 증분가치) — legacy `/api/cohort` 는 {LEGACY_BOOK}"),
-        ),
-        gap(
-            "R2",
-            "deterministic_baseline",
-            &format!("비교군 DETERMINISTIC_BASELINE — {LEGACY_BOOK}"),
-        ),
-        gap(
-            "R2",
-            "adoption_hit_series",
-            &format!("채택 적중률 시계열 — {LEGACY_BOOK}"),
-        ),
-        gap(
-            "R2",
-            "external_signal_scorecard",
-            &format!("외부 컨텍스트 신호 적중 점수판(브리핑에서 이동) — {LEGACY_BOOK}"),
-        ),
-        gap(
-            "R2",
-            "holding_narrative_coverage",
-            &format!(
-                "보유 서술 커버리지(품질) — legacy `/api/position_narrative` 는 {LEGACY_BOOK}"
-            ),
-        ),
-        gap(
+        (
             "R2",
             "fill_calibration",
-            "체결 모델 보정(IMP-80 §8 — Brier·신뢰도 구간·무체결률) — live-dry 관측 생산자 없음",
+            "IMP-80 §8 live-dry 관측 생산자 없음",
         ),
-        gap(
+        (
             "R2",
             "shadow_divergence",
-            "Python↔Rust 결정 차이 원장(IMP-80 §12) — 러너 DB 에 게시되지 않음",
+            "IMP-80 §12 차이 원장이 러너 DB 에 게시되지 않음",
         ),
-        gap(
-            "R3",
-            "improvement",
-            &format!(
-                "개선 실행(유의 태그·승격/미승격·이력) — legacy `/api/improvement` 는 {LEGACY_BOOK}"
-            ),
+    ];
+    let legacy_items = [
+        ("R1", "eod_review", "/api/eod_review"),
+        ("R1", "weekly_review", "/api/weekly_review"),
+        (
+            "R2",
+            "candidate_grade_forward",
+            "/api/candidate_grade_forward",
         ),
-        gap(
-            "R3",
-            "strategy_proposals",
-            &format!("대기 전략 제안 — legacy `/api/strategy_proposals` 는 {LEGACY_BOOK}"),
+        ("R2", "direction_grade", "/api/direction_grade"),
+        ("R2", "tag_edge", "/api/tag_edge"),
+        ("R2", "event_window_cohort", "/api/event_window_cohort"),
+        ("R2", "setup_tables", "/api/shadow_perf"),
+        ("R2", "llm_comparison", "/api/cohort"),
+        ("R2", "deterministic_baseline", "/api/cohort"),
+        ("R2", "adoption_hit_series", "/api/shadow"),
+        ("R2", "external_signal_scorecard", "signal_scorecard"),
+        (
+            "R2",
+            "holding_narrative_coverage",
+            "/api/position_narrative",
         ),
-        gap(
-            "R4",
-            "live_session_audit",
-            &format!(
-                "legacy 세션 감사 — legacy `/api/live_session_audit` 는 {LEGACY_BOOK}. Rust 러너의 세션 감사는 봉인된 결정 기록"
-            ),
-        ),
-    ]
+        ("R3", "improvement", "/api/improvement"),
+        ("R3", "strategy_proposals", "/api/strategy_proposals"),
+        ("R4", "live_session_audit", "/api/live_session_audit"),
+    ];
+    fixed
+        .into_iter()
+        .map(|(zone, field, reason)| gap(zone, field, reason))
+        .chain(
+            legacy_items
+                .into_iter()
+                .map(|(zone, field, route)| gap(zone, field, &legacy(route))),
+        )
+        .collect()
 }
 
 // ── amounts ─────────────────────────────────────────────────────────────────
