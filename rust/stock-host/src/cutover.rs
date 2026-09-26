@@ -249,6 +249,9 @@ impl Deployment {
         if let Some(fault) = self.rollback_fault {
             return Err(HostError::Contract(fault));
         }
+        if self.manifest.rollback_from_revision.is_some() {
+            ready_now(&self.state_directory, now_unix_ns).map_err(HostError::Contract)?;
+        }
         Ok(HostObservation {
             inventory: self.inventory(now_unix_ns)?,
             compatibility: self.compatibility(),
@@ -873,6 +876,31 @@ fn user_version(path: &Path) -> std::result::Result<i64, &'static str> {
         .map_err(|_| "rollback step evidence names a state database that cannot be read")
 }
 
+/// What the live store says about the record one step names.
+struct ObservedRecord {
+    /// SHA-256 of the record's canonical rendering.
+    digest: String,
+    /// When the record says the step itself completed: the drain command's
+    /// `applied_at_ns`, the reconcile's `resolved_at_ns`. §3's order is read
+    /// from these, never from the evidence object's own `produced_at_ns`
+    /// (GPT-AUTO-CHECK 0068 P0-1).
+    completed_at_ns: Option<i64>,
+    /// When the record came into existence, for records whose time is not the
+    /// step's completion (a deployment set created before the rollback, the
+    /// supervisor generation's boot). Evidence cannot predate it.
+    exists_since_ns: Option<i64>,
+}
+
+impl ObservedRecord {
+    fn untimed(digest: String) -> ObservedRecord {
+        ObservedRecord {
+            digest,
+            completed_at_ns: None,
+            exists_since_ns: None,
+        }
+    }
+}
+
 /// Re-derives, from the live store, the digest of the record a step names.
 ///
 /// Nothing here reads the evidence object's own `digest`: the caller compares
@@ -884,7 +912,7 @@ fn observed_record(
     release: &ReleaseBundle,
     revision: u64,
     source: &RollbackSource,
-) -> std::result::Result<String, &'static str> {
+) -> std::result::Result<ObservedRecord, &'static str> {
     let unrenderable = |_| "rollback step evidence record could not be rendered";
     match source.kind {
         RollbackSourceKind::HumanCommandReceipt => {
@@ -922,7 +950,13 @@ fn observed_record(
             {
                 return Err("rollback NEW_RISK_DRAIN names a command that does not stop new risk");
             }
-            record_digest(&receipt).map_err(unrenderable)
+            Ok(ObservedRecord {
+                digest: record_digest(&receipt).map_err(unrenderable)?,
+                completed_at_ns: Some(receipt.applied_at_ns.ok_or(
+                    "rollback NEW_RISK_DRAIN names a human command that was never applied",
+                )?),
+                exists_since_ns: None,
+            })
         }
         RollbackSourceKind::StateCompatibility => {
             let observed = Compatibility {
@@ -934,11 +968,17 @@ fn observed_record(
             if source.reference != observed.release_identity {
                 return Err("rollback COMPATIBILITY_RECONCILE names another release identity");
             }
-            record_digest(&observed).map_err(unrenderable)
+            record_digest(&observed)
+                .map(ObservedRecord::untimed)
+                .map_err(unrenderable)
         }
         RollbackSourceKind::ReleaseBundleArtifact => match source.reference.as_str() {
-            "stock-runtime" => Ok(release.rust().stock_runtime_sha256().to_string()),
-            "stock-execd" => Ok(release.rust().stock_execd_sha256().to_string()),
+            "stock-runtime" => Ok(ObservedRecord::untimed(
+                release.rust().stock_runtime_sha256().to_string(),
+            )),
+            "stock-execd" => Ok(ObservedRecord::untimed(
+                release.rust().stock_execd_sha256().to_string(),
+            )),
             _ => Err("rollback ARTIFACT_CHECKSUM names no artifact of the previous bundle"),
         },
         RollbackSourceKind::DeploymentActivePointer => {
@@ -984,7 +1024,13 @@ fn observed_record(
             {
                 return Err("the restored revision shipped another ReleaseBundle");
             }
-            record_digest(&deployment).map_err(unrenderable)
+            // `active_pointer` keeps no swap time; the set it points at only
+            // bounds the evidence from below.
+            Ok(ObservedRecord {
+                digest: record_digest(&deployment).map_err(unrenderable)?,
+                completed_at_ns: None,
+                exists_since_ns: Some(deployment.created_at_ns),
+            })
         }
         RollbackSourceKind::SupervisorLockRecord => {
             let record = lock::read_record(state_directory).map_err(|_| {
@@ -993,7 +1039,13 @@ fn observed_record(
             if source.reference != record.pid.to_string() {
                 return Err("rollback SERVICE_RESTART_IF_REQUIRED names another supervisor");
             }
-            record_digest(&record).map_err(unrenderable)
+            // A restart *if required*: a supervisor that did not need to restart
+            // booted before the drain, so its boot is not a step time.
+            Ok(ObservedRecord {
+                digest: record_digest(&record).map_err(unrenderable)?,
+                completed_at_ns: None,
+                exists_since_ns: Some(record.boot_unix_ns),
+            })
         }
         RollbackSourceKind::ExecutionReconcileObservation => {
             let connection = open_state_database(&state_directory.join("execution.sqlite"))?;
@@ -1025,10 +1077,47 @@ fn observed_record(
                 opened_at_ns: row.4,
                 resolved_at_ns: row.5,
             };
-            if observation.state != "MATCHED" || observation.resolved_at_ns.is_none() {
+            let Some(resolved_at_ns) = observation
+                .resolved_at_ns
+                .filter(|_| observation.state == "MATCHED")
+            else {
                 return Err("rollback BROKER_RECONCILE names an unresolved broker observation");
+            };
+            // One matched row is one instrument of one account. The step is the
+            // admission gate the reconcile exists for (GPT-AUTO-CHECK 0068
+            // P0-2): no broker finding left unresolved, no account/instrument
+            // truth other than MATCHED, and no human handoff that never reached
+            // the execution service.
+            let unclear: i64 = connection
+                .query_row(
+                    "SELECT (SELECT count(*) FROM execution_reconcile \
+                             WHERE resolved_at_ns IS NULL) \
+                          + (SELECT count(*) FROM execution_truth WHERE state <> 'MATCHED')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| "rollback BROKER_RECONCILE could not read the broker truth")?;
+            if unclear != 0 {
+                return Err(
+                    "rollback BROKER_RECONCILE leaves an unresolved broker finding or unmatched truth",
+                );
             }
-            record_digest(&observation).map_err(unrenderable)
+            let runtime = open_state_database(&state_directory.join("runtime.sqlite"))?;
+            let unhandled: i64 = runtime
+                .query_row(
+                    "SELECT count(*) FROM human_execution_handoffs WHERE enqueued = 0",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| "rollback BROKER_RECONCILE could not read the human handoffs")?;
+            if unhandled != 0 {
+                return Err("rollback BROKER_RECONCILE leaves a human handoff that was never applied");
+            }
+            Ok(ObservedRecord {
+                digest: record_digest(&observation).map_err(unrenderable)?,
+                completed_at_ns: Some(resolved_at_ns),
+                exists_since_ns: None,
+            })
         }
         RollbackSourceKind::PublishedHealth => {
             if source.reference != SUPERVISOR_HEALTH {
@@ -1057,9 +1146,78 @@ fn observed_record(
             if owner.pid != identity.pid || owner.start_time_ns != identity.start_time_ns {
                 return Err("the published health document is not this directory's supervisor");
             }
-            record_digest(&identity).map_err(unrenderable)
+            // Whether that supervisor is serving *now* is a question for the
+            // sample, not for load: see [`ready_now`].
+            record_digest(&identity)
+                .map(ObservedRecord::untimed)
+                .map_err(unrenderable)
         }
     }
+}
+
+/// `READY`, asked of the published document at sample time (GPT-AUTO-CHECK
+/// 0068 P0-3). The receipt's evidence proves *which* supervisor published it;
+/// only the current document can say that supervisor is serving: phase
+/// `SERVING`, no fault, no legacy daemon, autostart or incomplete scan, both
+/// execution services named, published by this directory's owner and not older
+/// than the staleness window it declares. Asked at every sample rather than at
+/// load, because the supervisor is still `STARTING` while a service loads.
+fn ready_now(state_directory: &Path, now_unix_ns: i64) -> std::result::Result<(), &'static str> {
+    let document = health::read(state_directory, SUPERVISOR_HEALTH)
+        .map_err(|_| "rollback READY: this host has not published supervisor health")?;
+    let owner = lock::read_record(state_directory)
+        .map_err(|_| "rollback READY names no supervisor of this state directory")?;
+    let int = |key: &str| document.get(key).and_then(serde_json::Value::as_i64);
+    if document.get("pid").and_then(serde_json::Value::as_u64) != Some(u64::from(owner.pid))
+        || int("start_time_ns") != Some(owner.start_time_ns)
+    {
+        return Err("the published health document is not this directory's supervisor");
+    }
+    if document.get("phase").and_then(serde_json::Value::as_str) != Some("SERVING") {
+        return Err("rollback READY: the supervisor is not serving");
+    }
+    if !document.get("fault").is_some_and(serde_json::Value::is_null) {
+        return Err("rollback READY: the supervisor reports a fault");
+    }
+    for flag in [
+        "legacy_daemon_detected",
+        "legacy_autostart_detected",
+        "legacy_scan_incomplete",
+    ] {
+        if document.get(flag).and_then(serde_json::Value::as_bool) != Some(false) {
+            return Err("rollback READY: the legacy scan is not clean");
+        }
+    }
+    let services: Vec<&str> = document
+        .get("services")
+        .and_then(serde_json::Value::as_array)
+        .map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+    if !["STOCK_RUNTIME", "STOCK_EXECD"]
+        .iter()
+        .all(|name| services.contains(name))
+    {
+        return Err("rollback READY: the supervisor does not serve both execution services");
+    }
+    let (Some(observed), Some(stale_after_ms)) =
+        (int("observed_at_ns"), int("health_stale_after_ms"))
+    else {
+        return Err("rollback READY: the published health document carries no freshness");
+    };
+    let age = now_unix_ns.saturating_sub(observed);
+    if age < 0 || stale_after_ms <= 0 || age > stale_after_ms.saturating_mul(1_000_000) {
+        return Err("rollback READY: the published health document is stale");
+    }
+    Ok(())
+}
+
+/// The running §3 clock of one receipt replay.
+#[derive(Default)]
+struct StepClock {
+    /// The previous step's evidence time; evidence times rise strictly.
+    produced_at_ns: i64,
+    /// The latest completion time a durable record of an earlier step carries.
+    completed_floor_ns: i64,
 }
 
 /// Why this step's evidence does not prove the step, or `None` when it does.
@@ -1069,7 +1227,7 @@ fn unproven_step(
     binding: &RollbackBinding,
     step: RollbackStep,
     entry: &RollbackReceiptStep,
-    produced_at_ns: &mut i64,
+    clock: &mut StepClock,
 ) -> Option<&'static str> {
     let Ok(bytes) = fs::read(evidence_directory(state_directory).join(&entry.evidence_sha256))
     else {
@@ -1092,10 +1250,10 @@ fn unproven_step(
     }
     // §3's order is a time order as well: a step cannot have been completed before the
     // step it depends on, and an object reused from an earlier attempt shows up here.
-    if evidence.produced_at_ns <= *produced_at_ns {
+    if evidence.produced_at_ns <= clock.produced_at_ns {
         return Some("rollback step evidence is not later than the step before it");
     }
-    *produced_at_ns = evidence.produced_at_ns;
+    clock.produced_at_ns = evidence.produced_at_ns;
     if evidence.source.kind != RollbackSourceKind::for_step(step) {
         return Some("rollback step evidence names the wrong kind of durable record");
     }
@@ -1110,16 +1268,37 @@ fn unproven_step(
     {
         return Some("rollback ARTIFACT_CHECKSUM receipt and evidence name different artifacts");
     }
-    match observed_record(
+    let observed = match observed_record(
         state_directory,
         release,
         binding.previous_revision,
         &evidence.source,
     ) {
-        Ok(digest) if digest == evidence.source.digest => None,
-        Ok(_) => Some("rollback step evidence disagrees with the durable record it names"),
-        Err(reason) => Some(reason),
+        Ok(observed) if observed.digest == evidence.source.digest => observed,
+        Ok(_) => return Some("rollback step evidence disagrees with the durable record it names"),
+        Err(reason) => return Some(reason),
+    };
+    // The order is the records' own (GPT-AUTO-CHECK 0068 P0-1). Evidence
+    // cannot be written before the record it names existed or completed, nor
+    // before an earlier step's record says that step completed; and a step's
+    // own completion cannot precede an earlier step's.
+    if observed
+        .completed_at_ns
+        .or(observed.exists_since_ns)
+        .is_some_and(|recorded| recorded > evidence.produced_at_ns)
+    {
+        return Some("rollback step evidence predates the durable record it names");
     }
+    if evidence.produced_at_ns < clock.completed_floor_ns {
+        return Some("rollback step evidence predates an earlier step's durable record");
+    }
+    if let Some(completed) = observed.completed_at_ns {
+        if completed < clock.completed_floor_ns {
+            return Some("rollback step records complete out of §3's order");
+        }
+        clock.completed_floor_ns = completed;
+    }
+    None
 }
 
 /// Why this rollback boot is unproven, or `None` when it is proven — or is not a rollback.
@@ -1169,7 +1348,7 @@ fn unproven_rollback(
         superseded_release_bundle_id: receipt.superseded_release_bundle_id.clone(),
     };
     let mut plan = RollbackPlan::new(DeploymentRevision::new(revision), bundle);
-    let mut produced_at_ns = 0_i64;
+    let mut clock = StepClock::default();
     for entry in &receipt.steps {
         let Ok(step) = RollbackStep::from_code(&entry.step) else {
             return Some("rollback receipt names a step outside the frozen procedure");
@@ -1216,7 +1395,7 @@ fn unproven_rollback(
             &binding,
             step,
             entry,
-            &mut produced_at_ns,
+            &mut clock,
         ) {
             return Some(reason);
         }

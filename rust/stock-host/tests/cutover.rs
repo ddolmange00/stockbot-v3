@@ -184,6 +184,12 @@ impl Fixture {
     /// nothing but 64 arbitrary hex characters, so the receipt below could be
     /// written without any of these records existing.
     fn completed_procedure(&self) -> Vec<RollbackEvidence> {
+        self.completed_procedure_resolved_at(NOW_NS - 400)
+    }
+
+    /// [`Fixture::completed_procedure`] with the broker reconcile resolved at
+    /// `resolved_at_ns` — the one step time a hostile order test moves.
+    fn completed_procedure_resolved_at(&self, resolved_at_ns: i64) -> Vec<RollbackEvidence> {
         let directory = &self.temp.0;
         let binding = binding();
         let compatibility = self.load().compatibility();
@@ -251,8 +257,8 @@ impl Fixture {
             instrument_id: "005930".to_string(),
             order_id: None,
             state: "MATCHED".to_string(),
-            opened_at_ns: NOW_NS - 500,
-            resolved_at_ns: Some(NOW_NS - 400),
+            opened_at_ns: resolved_at_ns - 100,
+            resolved_at_ns: Some(resolved_at_ns),
         };
         let mut execution = state_database(directory, WriterId::StockExecd);
         execution
@@ -305,7 +311,9 @@ impl Fixture {
         )
         .unwrap();
 
-        let at = |step: i64| NOW_NS - 700 + step * 10;
+        // Each object is written after the record it names (GPT-AUTO-CHECK 0068
+        // P0-1): the drain applied at -900 and the reconcile resolved at -400.
+        let at = |step: i64| NOW_NS - 300 + step * 10;
         vec![
             RollbackEvidence::from_human_receipt(&binding, at(0), &receipt).unwrap(),
             RollbackEvidence::from_state_compatibility(&binding, at(1), &compatibility).unwrap(),
@@ -382,6 +390,46 @@ impl Fixture {
             .observe(NOW_NS, true, true)
             .unwrap_err()
             .to_string()
+    }
+}
+
+/// Republishes the supervisor's health document with one change.
+fn republish(directory: &Path, change: impl FnOnce(&mut SupervisorHealth)) {
+    let mut published: SupervisorHealth =
+        serde_json::from_value(health::read(directory, "stockctl.json").unwrap()).unwrap();
+    change(&mut published);
+    health::publish(
+        directory,
+        "stockctl.json",
+        &serde_json::to_vec_pretty(&published).unwrap(),
+    )
+    .unwrap();
+}
+
+/// GPT-AUTO-CHECK 0068 P0-1: §3's order is the order the durable records say
+/// the steps completed in, not the order the evidence objects claim. A broker
+/// reconcile resolved before the drain was applied, and reconcile evidence
+/// written before the reconcile resolved, are both refused even though every
+/// `produced_at_ns` still rises.
+#[test]
+fn rollback_order_comes_from_the_durable_records() {
+    let _serial = serial();
+    for (tag, resolved_at_ns, reason) in [
+        (
+            "reconcile-before-drain",
+            NOW_NS - 950,
+            "complete out of §3's order",
+        ),
+        (
+            "evidence-before-resolved",
+            NOW_NS - 245,
+            "predates the durable record it names",
+        ),
+    ] {
+        let fixture = Fixture::new(Some(ROLLBACK_REVISION));
+        let complete = fixture.steps_of(&fixture.completed_procedure_resolved_at(resolved_at_ns));
+        let error = fixture.refusal(tag, complete);
+        assert!(error.contains(reason), "{tag}: {error}");
     }
 }
 
@@ -781,6 +829,86 @@ fn a_receipt_is_refused_when_its_durable_record_no_longer_proves_the_step() {
                 .unwrap();
             },
             "names another supervisor",
+        ),
+        // GPT-AUTO-CHECK 0068 P0-2: one matched row is not the reconcile gate.
+        (
+            "second-finding-open",
+            &|directory: &Path| {
+                state_database(directory, WriterId::StockExecd)
+                    .write_transaction(|tx| {
+                        tx.execute(
+                            "INSERT INTO execution_reconcile VALUES ('rc-other','KR-PAPER',\
+                             '000660',NULL,'DIVERGED_UNKNOWN','{}','{}','open finding',?1,NULL)",
+                            params![NOW_NS - 350],
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+            },
+            "unresolved broker finding or unmatched truth",
+        ),
+        (
+            "truth-diverged",
+            &|directory: &Path| {
+                state_database(directory, WriterId::StockExecd)
+                    .write_transaction(|tx| {
+                        tx.execute(
+                            "INSERT INTO execution_truth VALUES ('KR-PAPER','000660','obs-1',\
+                             'DIVERGED_UNKNOWN',?1,?1,'{}')",
+                            params![NOW_NS - 350],
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+            },
+            "unresolved broker finding or unmatched truth",
+        ),
+        (
+            "handoff-never-applied",
+            &|directory: &Path| {
+                state_database(directory, WriterId::StockRuntime)
+                    .write_transaction(|tx| {
+                        tx.execute(
+                            "INSERT INTO human_runtime_receipts VALUES \
+                             ('protect-1','KR-PAPER','{}','{}')",
+                            [],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO human_execution_handoffs VALUES \
+                             ('protect-1','KR-PAPER','{}',0)",
+                            [],
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+            },
+            "human handoff that was never applied",
+        ),
+        // GPT-AUTO-CHECK 0068 P0-3: READY is the supervisor serving now, not
+        // merely the same supervisor.
+        (
+            "supervisor-draining",
+            &|directory: &Path| republish(directory, |health| health.phase = Phase::Draining),
+            "the supervisor is not serving",
+        ),
+        (
+            "supervisor-fault",
+            &|directory: &Path| {
+                republish(directory, |health| health.fault = Some("child exited".into()));
+            },
+            "the supervisor reports a fault",
+        ),
+        (
+            "legacy-scan-incomplete",
+            &|directory: &Path| republish(directory, |health| health.legacy_scan_incomplete = true),
+            "the legacy scan is not clean",
+        ),
+        (
+            "health-stale",
+            &|directory: &Path| {
+                republish(directory, |health| health.observed_at_ns = NOW_NS - 11_000_000_000);
+            },
+            "the published health document is stale",
         ),
     ] {
         let fixture = Fixture::new(Some(ROLLBACK_REVISION));
